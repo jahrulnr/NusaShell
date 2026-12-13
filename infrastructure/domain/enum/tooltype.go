@@ -1,14 +1,11 @@
 package enum
 
-// Tooltype distinguishes a tool call originated by the model from a
-// hydration entry the application injects into the conversation.
+// Tooltype distinguishes who a tool call belongs to: the model issued it
+// (origin), or an external agent ran it inside its own process and the
+// application only recorded it (delegated).
 type Tooltype string
 
 const (
-	// TooltypeInjection marks a hydration tool: the application injects it
-	// into the conversation to supply context, e.g. announcements,
-	// subagent results, or follow-up information.
-	TooltypeInjection Tooltype = "injection"
 	// TooltypeOrigin marks a tool call that originated from the model and
 	// is executed by the application.
 	TooltypeOrigin Tooltype = "origin"
@@ -23,7 +20,7 @@ func (t Tooltype) String() string {
 
 func ParseTooltype(v string) (Tooltype, bool) {
 	switch t := Tooltype(v); t {
-	case TooltypeInjection, TooltypeOrigin, TooltypeDelegated:
+	case TooltypeOrigin, TooltypeDelegated:
 		return t, true
 	}
 	return "", false

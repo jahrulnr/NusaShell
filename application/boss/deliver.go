@@ -253,7 +253,7 @@ func (a *App) eventOutcome(ctx context.Context, o outcomeWork) {
 					urgent = e.Severity == enum.EventUrgent
 					break
 				}
-				if m.UserType() != enum.LLMUserTypeSystem {
+				if m.UserType() != enum.LLMUserTypeSystem && !m.Reminder() {
 					break
 				}
 			}

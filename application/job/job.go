@@ -177,6 +177,9 @@ type Deps struct {
 	// Projects resolves the folders of rooms that belong to a project;
 	// nil means projects are not wired and project bindings are ignored.
 	Projects drepo.Project
+	// Skills resolves the catalog the committed head's skills section
+	// renders and diffs; nil means no skills section joins the head.
+	Skills drepo.Skills
 	// OnDeleted runs after a room is deleted, for state other use cases
 	// keep about it (chat links). Nil means nothing else to clean.
 	OnDeleted func(convID string)

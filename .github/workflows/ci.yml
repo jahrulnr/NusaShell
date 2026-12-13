@@ -214,11 +214,7 @@ jobs:
           mkdir -p dist
           out="dist/nusashell-${GOOS}-${GOARCH}"
           [ "$GOOS" = windows ] && out="$out.exe"
-          # The published binary carries the symbol engine. `make tags` reads the
-          # one tag list in the Makefile, so a release cannot quietly ship the
-          # regex-only build (build-lean stays a local choice).
-          tags="$(make -s tags)"
-          CGO_ENABLED=0 go build -trimpath -tags "$tags" -ldflags "-X main.version=${VERSION}" -o "$out" ./cmd/nusashell
+          CGO_ENABLED=0 go build -trimpath -ldflags "-X main.version=${VERSION}" -o "$out" ./cmd/nusashell
           # The windowless service launcher ships beside the Windows CLI.
           if [ "$GOOS" = windows ]; then
             CGO_ENABLED=0 go build -trimpath -ldflags "-H=windowsgui" -o "dist/nusashellw-${GOOS}-${GOARCH}.exe" ./cmd/nusashellw

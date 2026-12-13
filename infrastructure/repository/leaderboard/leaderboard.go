@@ -1,7 +1,7 @@
 // Package leaderboard stores the benchmark cache as one JSON document —
-// a map of source to snapshot — written atomically through a temp file
-// and rename. The file's path is the caller's choice; this package owns
-// only its encoding and write discipline.
+// {"arena": <snapshot>} — written atomically through a temp file and
+// rename. The file's path is the caller's choice; this package owns only
+// its encoding and write discipline.
 package leaderboard
 
 import (
@@ -18,6 +18,13 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
+// cacheDocument is the on-disk shape: one subsection per benchmark
+// source. Keys the decoder does not know — a source this build dropped —
+// are ignored on read and absent again on the next save.
+type cacheDocument struct {
+	Arena valueobject.SourceSnapshot `json:"arena"`
+}
+
 type Store struct {
 	path string
 	mu   sync.Mutex
@@ -31,28 +38,32 @@ func New(path string) (drepo.Leaderboard, error) {
 	return &Store{path: abs}, nil
 }
 
-func (s *Store) Load(ctx context.Context) (drepo.BenchmarkCache, error) {
+func (s *Store) Load(ctx context.Context) (valueobject.SourceSnapshot, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return valueobject.SourceSnapshot{}, err
 	}
-	return s.load()
+	raw, err := os.ReadFile(s.path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return valueobject.SourceSnapshot{}, nil
+	}
+	if err != nil {
+		return valueobject.SourceSnapshot{}, err
+	}
+	var doc cacheDocument
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return valueobject.SourceSnapshot{}, fmt.Errorf("leaderboard cache %s: %w", s.path, err)
+	}
+	return doc.Arena, nil
 }
 
-// Save merges the one source into the stored document and rewrites it
-// whole, atomically. The mutex serializes the read-modify-write: two
-// sources saving concurrently must not lose each other's snapshot.
-func (s *Store) Save(ctx context.Context, source valueobject.BenchmarkSource, snap valueobject.SourceSnapshot) error {
+// Save rewrites the whole document with the given snapshot, atomically.
+func (s *Store) Save(ctx context.Context, snap valueobject.SourceSnapshot) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	cache, err := s.load()
-	if err != nil {
-		return err
-	}
-	cache[source] = snap
-	raw, err := json.Marshal(cache)
+	raw, err := json.Marshal(cacheDocument{Arena: snap})
 	if err != nil {
 		return err
 	}
@@ -83,24 +94,4 @@ func (s *Store) Save(ctx context.Context, source valueobject.BenchmarkSource, sn
 	}
 	defer dir.Close()
 	return dir.Sync()
-}
-
-// load is Load without the context check — Save already holds the lock
-// and checked ctx.
-func (s *Store) load() (drepo.BenchmarkCache, error) {
-	raw, err := os.ReadFile(s.path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return drepo.BenchmarkCache{}, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	cache := drepo.BenchmarkCache{}
-	if err := json.Unmarshal(raw, &cache); err != nil {
-		return nil, fmt.Errorf("leaderboard cache %s: %w", s.path, err)
-	}
-	if cache == nil {
-		cache = drepo.BenchmarkCache{}
-	}
-	return cache, nil
 }

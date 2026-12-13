@@ -27,7 +27,6 @@ func TestSignalRecoveredNeedsAFailureThenASuccessOfTheSameTool(t *testing.T) {
 		{"failure then success of the same tool", []entity.Message{callRound(t, "a1", "search", "", true), callRound(t, "a2", "search", "hits", false)}, true},
 		{"success then failure", []entity.Message{callRound(t, "a1", "search", "hits", false), callRound(t, "a2", "search", "", true)}, false},
 		{"failure then success of another tool", []entity.Message{callRound(t, "a1", "search", "", true), callRound(t, "a2", "read", "text", false)}, false},
-		{"an injection failure does not count", []entity.Message{toolRound(t, "a1", "search", enum.TooltypeInjection, "", true), callRound(t, "a2", "search", "hits", false)}, false},
 	} {
 		if got := Detect(windowOf(t, tc.msgs...), false).Recovered; got != tc.want {
 			t.Fatalf("%s: Recovered = %v, want %v", tc.name, got, tc.want)
@@ -35,22 +34,19 @@ func TestSignalRecoveredNeedsAFailureThenASuccessOfTheSameTool(t *testing.T) {
 	}
 }
 
-func TestSignalLongCountsModelRoundsNotInjections(t *testing.T) {
-	rounds := func(n int, typ enum.Tooltype) []entity.Message {
+func TestSignalLongCountsModelRounds(t *testing.T) {
+	rounds := func(n int) []entity.Message {
 		var msgs []entity.Message
 		for i := range n {
-			msgs = append(msgs, toolRound(t, fmt.Sprintf("a%d", i), "read", typ, "ok", false))
+			msgs = append(msgs, callRound(t, fmt.Sprintf("a%d", i), "read", "ok", false))
 		}
 		return msgs
 	}
-	if Detect(windowOf(t, rounds(7, enum.TooltypeOrigin)...), false).Long {
+	if Detect(windowOf(t, rounds(7)...), false).Long {
 		t.Fatal("seven model rounds are not long")
 	}
-	if !Detect(windowOf(t, rounds(8, enum.TooltypeOrigin)...), false).Long {
+	if !Detect(windowOf(t, rounds(8)...), false).Long {
 		t.Fatal("eight model rounds are long")
-	}
-	if Detect(Window{Msgs: rounds(8, enum.TooltypeInjection)}, false).Long {
-		t.Fatal("injection calls were counted as model rounds")
 	}
 }
 
@@ -72,7 +68,6 @@ func TestSignalUnrecoveredIsTheComplementOfRecovered(t *testing.T) {
 		{"success of another tool does not recover this one", []entity.Message{callRound(t, "a1", "search", "", true), callRound(t, "a2", "read", "text", false)}, true},
 		{"a later failure reopens what mid-turn success closed", []entity.Message{callRound(t, "a1", "search", "", true), callRound(t, "a2", "search", "hits", false), callRound(t, "a3", "search", "", true)}, true},
 		{"a clean turn has nothing to recover", []entity.Message{callRound(t, "a1", "search", "hits", false)}, false},
-		{"an injection failure does not count", []entity.Message{toolRound(t, "a1", "search", enum.TooltypeInjection, "", true)}, false},
 	} {
 		if got := Detect(windowOf(t, tc.msgs...), false).Unrecovered; got != tc.want {
 			t.Fatalf("%s: Unrecovered = %v, want %v", tc.name, got, tc.want)

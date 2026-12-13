@@ -227,6 +227,15 @@ func safeName(name string) string {
 // reads are bounded before allocation and a sha256 pin must still match.
 func ResolveURI(a valueobject.Attachment, fileRoot MediaRoot) (string, error) {
 	uri, mt := a.URI(), a.MediaType()
+	// An import's inert marker names nothing on this install — readable
+	// not-found, never a fetch.
+	if valueobject.IsUnavailableAttachmentURI(uri) {
+		name := a.Name()
+		if name == "" {
+			name = "file"
+		}
+		return "", apperror.NewNotFoundError("attachment "+name, nil)
+	}
 	if strings.HasPrefix(uri, "file://") {
 		raw, err := readLocal(a, fileRoot)
 		if err != nil {

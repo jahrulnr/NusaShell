@@ -147,10 +147,10 @@ func TestSteerFoldsIntoRunningTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	msgs := conv.Messages()
-	// user / context record / assistant+gated call / folded steer /
-	// assistant done — no second record: the pin after "run it" still
-	// cites this directory.
-	if len(msgs) != 5 || msgs[3].Role() != enum.RoleUser || msgs[3].Content() != "also check X" {
+	// user / assistant+gated call / folded steer / assistant done — the
+	// committed head carries the workspace section, so no pin record
+	// trails the editable line anymore.
+	if len(msgs) != 4 || msgs[2].Role() != enum.RoleUser || msgs[2].Content() != "also check X" {
 		t.Fatalf("steer did not fold into history: %d msgs", len(msgs))
 	}
 	if svc.prevSeen != "need a tool" || svc.lastSeen != "also check X" {
@@ -190,7 +190,7 @@ func TestRecallSteer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(conv.Messages()) != 4 {
+	if len(conv.Messages()) != 3 {
 		t.Fatalf("recalled steer entered history: %d msgs", len(conv.Messages()))
 	}
 	if svc.lastSeen != "need a tool" {

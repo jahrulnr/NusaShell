@@ -48,3 +48,33 @@ func ParseGuardVerdict(v string) (GuardVerdict, bool) {
 	}
 	return "", false
 }
+
+// GuardAuditKind distinguishes an audit row that records a checkpoint
+// decision from one that records an owner configuration change (ticket
+// #126): the same log, so a change sits beside the decisions it explains.
+type GuardAuditKind string
+
+const (
+	// GuardAuditDecision is a checkpoint decision row.
+	GuardAuditDecision GuardAuditKind = "decision"
+	// GuardAuditChange is a guard configuration change row.
+	GuardAuditChange GuardAuditKind = "change"
+)
+
+// String returns the stored kind value.
+func (k GuardAuditKind) String() string { return string(k) }
+
+// GuardScope names what a configuration change row scopes to.
+type GuardScope string
+
+const (
+	// GuardScopePolicy is an owner-defined access policy's guard block.
+	GuardScopePolicy GuardScope = "policy"
+	// GuardScopeContact is a contact's guard override.
+	GuardScopeContact GuardScope = "contact"
+	// GuardScopeGroup is a contact group's checkpoint toggles.
+	GuardScopeGroup GuardScope = "group"
+)
+
+// String returns the stored scope value.
+func (s GuardScope) String() string { return string(s) }

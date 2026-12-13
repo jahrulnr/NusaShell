@@ -41,3 +41,13 @@ type Uploads interface {
 	// referenced them are gone.
 	Purge(ctx context.Context) error
 }
+
+// ImportUploadResolver resolves one imported upload reference — the
+// (id, file) pair an export's file:// URI named — against this store's
+// own root. The source path is never dereferenced: the adapter owns the
+// metadata read and the canonical local URI it answers. ok is false when
+// the store does not hold that exact file under that id; a genuine
+// repository failure is an error, not ok=false.
+type ImportUploadResolver interface {
+	ResolveImportUpload(ctx context.Context, id, file string) (a valueobject.Attachment, ok bool, err error)
+}

@@ -38,6 +38,10 @@ type Memories interface {
 	// stale in-memory copy cannot resurrect it. Same write rules as Save.
 	Update(ctx context.Context, m *aggregate.Memory) error
 	Get(ctx context.Context, id string) (*aggregate.Memory, error)
+	// ListAll returns every memory the store holds — live, stale, and
+	// archived — with no listing cap. List's maxList bound is a read
+	// budget; an export that must not silently drop rows uses this.
+	ListAll(ctx context.Context) ([]*aggregate.Memory, error)
 	// FindByName answers the live memory of that name in the scope.
 	FindByName(ctx context.Context, scope valueobject.MemoryScope, name string) (*aggregate.Memory, error)
 	List(ctx context.Context, f MemoryFilter) ([]MemoryHit, error)

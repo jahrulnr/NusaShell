@@ -280,13 +280,11 @@ func TestTurnSendEndToEnd(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
 		t.Fatal(err)
 	}
-	// user "ping" / workspace context record / origin context record /
-	// assistant "pong" — the hydration records trail every editable line
-	// as empty system-role messages carrying one injection-typed call each.
-	if len(body.Messages) != 4 || body.Messages[0].Role != "user" || body.Messages[0].Content != "ping" ||
-		body.Messages[1].Role != "system" || body.Messages[1].Content != "" ||
-		body.Messages[2].Role != "system" || body.Messages[2].Content != "" ||
-		body.Messages[3].Role != "assistant" || body.Messages[3].Content != "pong" {
+	// user "ping" / origin context reminder / assistant "pong" — the
+	// origin record trails the editable line as a harness reminder.
+	if len(body.Messages) != 3 || body.Messages[0].Role != "user" || body.Messages[0].Content != "ping" ||
+		body.Messages[1].Role != "user" || !strings.Contains(body.Messages[1].Content, "turn origin:") ||
+		body.Messages[2].Role != "assistant" || body.Messages[2].Content != "pong" {
 		t.Fatalf("history: %+v", body.Messages)
 	}
 
@@ -340,10 +338,10 @@ func TestTurnSendEndToEnd(t *testing.T) {
 	if err := json.NewDecoder(resp2.Body).Decode(&body2); err != nil {
 		t.Fatal(err)
 	}
-	if len(body2.Messages) != 4 || body2.Messages[0].Content != "second" ||
-		body2.Messages[1].Role != "system" || body2.Messages[1].Content != "" ||
-		body2.Messages[2].Role != "system" || body2.Messages[2].Content != "" ||
-		body2.Messages[3].Role != "assistant" {
+	// The rewrite dropped the reminder line with the rest of the tail, and
+	// the regenerated turn re-announces nothing — the origin baseline held.
+	if len(body2.Messages) != 2 || body2.Messages[0].Content != "second" ||
+		body2.Messages[1].Role != "assistant" {
 		t.Fatalf("post-edit history: %+v", body2.Messages)
 	}
 }

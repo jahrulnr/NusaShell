@@ -38,7 +38,7 @@ func mustContact(t *testing.T, repo *repocontact.Repository, ctx context.Context
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.Create(ctx, c); err != nil {
+	if err := repo.Create(ctx, c, nil); err != nil {
 		t.Fatal(err)
 	}
 	return c
@@ -50,7 +50,7 @@ func mustGroup(t *testing.T, repo *repocontact.Repository, ctx context.Context, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.SaveGroup(ctx, g); err != nil {
+	if err := repo.SaveGroup(ctx, g, nil); err != nil {
 		t.Fatal(err)
 	}
 	return g

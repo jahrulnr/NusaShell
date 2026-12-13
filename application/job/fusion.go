@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
@@ -37,27 +38,72 @@ func ResetSidekickForFusionChange(ctx context.Context, d Deps, convID, before, a
 	return d.Sidekicks.ResetSidekick(ctx, convID)
 }
 
+// roomAdmitsTool is the structural half of a room's call surface — the
+// catalog rules that decide whether a schema may ride tools[] at all,
+// independent of the deferred-family partition and the per-turn policy
+// gate. RoomTools applies it to the whole catalog; the direct-call
+// branch and the builtin inventory read the same predicate, so a tool a
+// room could never be offered is never activated for it or listed to it.
+func roomAdmitsTool(conv *aggregate.Conversation, s valueobject.ToolSchema) bool {
+	if conv.FusionID() == "" && slices.Contains(FusionTools, s.Name()) {
+		return false
+	}
+	if s.Name() == dservice.ToolAskOwner {
+		return false
+	}
+	if !conv.Resident() && (s.Name() == conversationDeleteTool || s.Name() == conversationEditProjectTool ||
+		s.Name() == conversationDeleteProjectTool) {
+		return false
+	}
+	if conv.ProjectID() == "" && strings.HasPrefix(s.Name(), dservice.BoardToolPrefix) {
+		return false
+	}
+	return true
+}
+
 // RoomTools is the call surface a harness room is offered on the wire:
 // the driver's fixed tools, without the fusion tools unless the room
-// leads a fusion, plus the harness-owned schemas — ask_owner, and the
-// deferred-catalog pair mcp_search/mcp_call that stand in for the
-// driver's reloadable Extra tools, which never ride tools[]. A same-name
-// harness schema replaces any same-name driver schema because the turn
-// intercepts the call before an executor could run. A turn and the
-// context meter read it here, so they agree on what the model sees.
+// leads a fusion, without the board tools while the room is outside a
+// project, and without the members of each deferred built-in family the
+// room has not activated — plus the harness-owned schemas: ask_owner,
+// the deferred-catalog pair mcp_search/mcp_call that stand in for the
+// driver's reloadable Extra tools, which never ride tools[], and the
+// tool_load family loader. A same-name harness schema replaces any
+// same-name driver schema because the turn intercepts the call before
+// an executor could run. tools[] is a pure function of (room policy,
+// active family set): the core list keeps driver order, active family
+// members append in table order with members in driver order, and
+// roomToolSchemas lands the summary schema last. A turn and the context
+// meter read it here, so they agree on what the model sees.
 func RoomTools(conv *aggregate.Conversation, driver EnvironmentDriver) []valueobject.ToolSchema {
-	all := driver.CoreToolSchemas()
-	if conv.FusionID() == "" {
-		all = slices.DeleteFunc(all, func(s valueobject.ToolSchema) bool { return slices.Contains(FusionTools, s.Name()) })
+	all := slices.DeleteFunc(driver.CoreToolSchemas(), func(s valueobject.ToolSchema) bool {
+		return !roomAdmitsTool(conv, s)
+	})
+	// Deferred built-in families: a member of an inactive family leaves
+	// the core list here and rejoins — in table order, members in driver
+	// order — once the room activated the family. The resident room's
+	// chat exemption is decided inside deferredFamily.
+	resident := conv.Resident()
+	active := make(map[string]bool, len(conv.ToolFamilies()))
+	for _, name := range conv.ToolFamilies() {
+		active[name] = true
 	}
-	all = slices.DeleteFunc(all, func(s valueobject.ToolSchema) bool { return s.Name() == dservice.ToolAskOwner })
-	if !conv.Resident() {
-		all = slices.DeleteFunc(all, func(s valueobject.ToolSchema) bool {
-			return s.Name() == conversationDeleteTool || s.Name() == conversationEditProjectTool ||
-				s.Name() == conversationDeleteProjectTool
-		})
+	familyTools := map[string][]valueobject.ToolSchema{}
+	kept := make([]valueobject.ToolSchema, 0, len(all))
+	for _, s := range all {
+		if fam := deferredFamily(s.Name(), resident); fam != "" {
+			familyTools[fam] = append(familyTools[fam], s)
+			continue
+		}
+		kept = append(kept, s)
 	}
-	return append(all, askOwnerSchema, mcpSearchSchema, mcpCallSchema)
+	out := append(kept, askOwnerSchema, mcpSearchSchema, mcpCallSchema, toolLoadSchema)
+	for _, f := range toolFamilies {
+		if active[f.name] {
+			out = append(out, familyTools[f.name]...)
+		}
+	}
+	return out
 }
 
 // roomToolSet is a room's call surface split by source: wire is the
@@ -87,6 +133,7 @@ func roomToolSchemas(ctx context.Context, conv *aggregate.Conversation, driver E
 		dservice.ToolAskOwner:  true,
 		dservice.ToolMCPSearch: true,
 		dservice.ToolMCPCall:   true,
+		toolLoadTool:           true,
 	}
 	if summary != nil {
 		name := summary.Schema().Name()

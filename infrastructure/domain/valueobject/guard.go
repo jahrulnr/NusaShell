@@ -157,7 +157,43 @@ func (f GuardFeedback) Text() string {
 	return b.String()
 }
 
-// GuardRecord is one audit row: a decision as the guard recorded it.
+// GuardChange is the payload of a kind=change audit row (ticket #126):
+// the owner changed which checkpoints ask the guard, from what set to
+// what, and whether a guard model was assigned at that moment. Actor is
+// always the owner — these routes are owner-only.
+type GuardChange struct {
+	Actor         string           `json:"actor"`
+	ScopeKind     enum.GuardScope  `json:"scopeKind"`
+	ScopeID       string           `json:"scopeId"`
+	Before        GuardCheckpoints `json:"before"`
+	After         GuardCheckpoints `json:"after"`
+	GuardAssigned bool             `json:"guardAssigned"`
+}
+
+// NewGuardChange builds the audit row for an owner guard configuration
+// change and reports ok=false when before equals after — the "record only
+// when the effective checkpoint set changes" rule lives here, not in the
+// use case. A contact-scoped row also carries the contact id so the
+// existing contact index covers it.
+func NewGuardChange(id string, at time.Time, scope enum.GuardScope, scopeID string, before, after GuardCheckpoints, guardAssigned bool) (GuardRecord, bool) {
+	if before == after {
+		return GuardRecord{}, false
+	}
+	rec := GuardRecord{
+		ID:     id,
+		At:     at,
+		Kind:   enum.GuardAuditChange,
+		Change: &GuardChange{Actor: "owner", ScopeKind: scope, ScopeID: scopeID, Before: before, After: after, GuardAssigned: guardAssigned},
+	}
+	if scope == enum.GuardScopeContact {
+		rec.ContactID = scopeID
+	}
+	return rec, true
+}
+
+// GuardRecord is one audit row: a checkpoint decision, or — when Kind is
+// change — an owner configuration change carrying Change instead of the
+// decision fields.
 type GuardRecord struct {
 	ID             string               `json:"id"`
 	At             time.Time            `json:"at"`
@@ -174,4 +210,8 @@ type GuardRecord struct {
 	InputTokens    int                  `json:"inputTokens"`
 	OutputTokens   int                  `json:"outputTokens"`
 	Model          string               `json:"model"`
+	// Kind is decision unless the row records a configuration change;
+	// empty reads as decision. Change is set only on change rows.
+	Kind   enum.GuardAuditKind `json:"kind"`
+	Change *GuardChange        `json:"change,omitempty"`
 }

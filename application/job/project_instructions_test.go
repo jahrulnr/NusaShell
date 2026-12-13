@@ -70,8 +70,8 @@ func roomInProject(t *testing.T, d Deps, convID string, p *aggregate.Project) *a
 }
 
 // turnOn runs one turn on a freshly loaded room — what the worker does —
-// and answers the system prompt the provider read.
-func turnOn(t *testing.T, d Deps, ctx context.Context, convID string) string {
+// and answers the system prompt the provider read plus the room it left.
+func turnOn(t *testing.T, d Deps, ctx context.Context, convID string) (string, *aggregate.Conversation) {
 	t.Helper()
 	conv, err := d.Convs.Load(ctx, convID)
 	if err != nil {
@@ -81,24 +81,27 @@ func turnOn(t *testing.T, d Deps, ctx context.Context, convID string) string {
 	if err := d.runTurn(ctx, convID, conv, EnvironmentBundle{}, nil, entity.Model{}, svc, nil, nil, valueobject.TurnOrigin{}); err != nil {
 		t.Fatal(err)
 	}
-	return svc.sawPrompt
+	return svc.sawPrompt, conv
 }
 
 // A room in a project reads the owner's instructions as a labeled section
-// after the room's prompt; a later edit reaches the next turn, and a room
-// moved out of the project reads none.
+// of the committed head; a later edit reaches the next turn as one
+// harness reminder — the frozen prompt never rewrites — and a room moved
+// out of the project hears the section was removed.
 func TestProjectInstructionsReachTheNextTurn(t *testing.T) {
 	d, projects := projectDeps(t)
 	p := projectWith(t, projects, "Always run go test ./... before you report.")
 	roomInProject(t, d, "room", p)
 
-	sp := turnOn(t, d, t.Context(), "room")
+	sp, conv := turnOn(t, d, t.Context(), "room")
 	if !strings.Contains(sp, "# Project instructions") || !strings.Contains(sp, "Always run go test ./... before you report.") {
 		t.Fatalf("system prompt lacks the project instructions:\n%s", sp[max(0, len(sp)-400):])
 	}
+	requireAnnounced(t, conv, headProject, "Always run go test ./... before you report.")
 
-	// The owner edits the project: the next turn carries the new text, not
-	// the old one.
+	// The owner edits the project: the next turn's prompt is the frozen
+	// head — still the committed text — and exactly one reminder carries
+	// the replacement the model must now follow.
 	stored, err := projects.Get(t.Context(), p.ID())
 	if err != nil {
 		t.Fatal(err)
@@ -111,13 +114,23 @@ func TestProjectInstructionsReachTheNextTurn(t *testing.T) {
 	if err := projects.Update(t.Context(), stored, readAt); err != nil {
 		t.Fatal(err)
 	}
-	sp = turnOn(t, d, t.Context(), "room")
-	if !strings.Contains(sp, "Report in Indonesian.") || strings.Contains(sp, "Always run go test ./...") {
-		t.Fatalf("edited instructions did not replace the old ones:\n%s", sp[max(0, len(sp)-400):])
+	sp, conv = turnOn(t, d, t.Context(), "room")
+	if !strings.Contains(sp, "Always run go test ./...") || strings.Contains(sp, "Report in Indonesian.") {
+		t.Fatalf("the frozen head rewrote its project section:\n%s", sp[max(0, len(sp)-400):])
 	}
+	reminders := headReminders(conv)
+	if len(reminders) != 1 {
+		t.Fatalf("edit turn reminders = %d, want exactly 1:\n%v", len(reminders), reminders)
+	}
+	if !strings.Contains(reminders[0], `Head section "project" changed:`) || !strings.Contains(reminders[0], "Report in Indonesian.") {
+		t.Fatalf("project reminder = %q", reminders[0])
+	}
+	requireAnnounced(t, conv, headProject, "Report in Indonesian.")
 
-	// Moving the room out of the project ends them.
-	conv, err := d.Convs.Load(t.Context(), "room")
+	// Moving the room out of the project announces the removal; the
+	// announced baseline empties and the frozen prompt still shows what
+	// the room committed with.
+	conv, err = d.Convs.Load(t.Context(), "room")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,24 +140,37 @@ func TestProjectInstructionsReachTheNextTurn(t *testing.T) {
 	if err := d.Convs.Save(t.Context(), conv); err != nil {
 		t.Fatal(err)
 	}
-	if sp := turnOn(t, d, t.Context(), "room"); strings.Contains(sp, "# Project instructions") || strings.Contains(sp, "Report in Indonesian.") {
-		t.Fatalf("a room outside the project still carries instructions:\n%s", sp[max(0, len(sp)-400):])
+	sp, conv = turnOn(t, d, t.Context(), "room")
+	reminders = headReminders(conv)
+	if len(reminders) != 2 {
+		t.Fatalf("removal turn reminders = %d, want the edit plus the removal:\n%v", len(reminders), reminders)
+	}
+	if !strings.Contains(reminders[1], `Head section "project" was removed.`) {
+		t.Fatalf("removal reminder = %q", reminders[1])
+	}
+	if text := conv.Announced()[headProject]; text != "" {
+		t.Fatalf("announced[project] = %q after the section was removed", text)
+	}
+	if !strings.Contains(sp, "Always run go test ./...") {
+		t.Fatal("the frozen head lost its committed project text — it must never rewrite")
 	}
 }
 
-// A room moved from one project to another reads the second project's
-// instructions on its next turn — the first project's text is gone, not
-// layered under the new one.
+// A room moved from one project to another hears the second project's
+// instructions as the next reminder — the announced baseline carries the
+// new text whole, and the frozen prompt keeps citing project A until a
+// fold rebuilds the head.
 func TestProjectInstructionsFollowAProjectSwitch(t *testing.T) {
 	d, projects := projectDeps(t)
 	a := projectWith(t, projects, "A-text: answer in Indonesian.")
 	b := projectWith(t, projects, "B-text: answer in English.")
 	roomInProject(t, d, "room", a)
 
-	sp := turnOn(t, d, t.Context(), "room")
+	sp, conv := turnOn(t, d, t.Context(), "room")
 	if !strings.Contains(sp, "A-text: answer in Indonesian.") || strings.Contains(sp, "B-text") {
 		t.Fatalf("turn in project A = prompt without A-text:\n%s", sp[max(0, len(sp)-400):])
 	}
+	requireAnnounced(t, conv, headProject, "A-text: answer in Indonesian.")
 
 	conv, err := d.Convs.Load(t.Context(), "room")
 	if err != nil {
@@ -157,13 +183,21 @@ func TestProjectInstructionsFollowAProjectSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	sp = turnOn(t, d, t.Context(), "room")
-	if !strings.Contains(sp, "# Project instructions") || !strings.Contains(sp, "B-text: answer in English.") {
-		t.Fatalf("turn after moving to project B lacks B-text:\n%s", sp[max(0, len(sp)-400):])
+	sp, conv = turnOn(t, d, t.Context(), "room")
+	if !strings.Contains(sp, "A-text: answer in Indonesian.") {
+		t.Fatal("the frozen head rewrote its project section on a switch")
 	}
-	if strings.Contains(sp, "A-text: answer in Indonesian.") {
-		t.Fatalf("turn after moving to project B still carries project A's text:\n%s", sp[max(0, len(sp)-400):])
+	reminders := headReminders(conv)
+	if len(reminders) != 1 {
+		t.Fatalf("switch turn reminders = %d, want exactly 1:\n%v", len(reminders), reminders)
 	}
+	if !strings.Contains(reminders[0], `Head section "project" changed:`) || !strings.Contains(reminders[0], "B-text: answer in English.") {
+		t.Fatalf("switch reminder = %q", reminders[0])
+	}
+	if strings.Contains(reminders[0], "A-text") {
+		t.Fatalf("the reminder still carries project A's text: %q", reminders[0])
+	}
+	requireAnnounced(t, conv, headProject, "B-text: answer in English.")
 }
 
 // The gate is the owner-profile gate: a contact-scoped turn without owner
@@ -181,13 +215,13 @@ func TestProjectInstructionsFollowTheOwnerMemoryGate(t *testing.T) {
 		MCPServers: []string{},
 	}
 	ctx := dservice.WithContactAccess(t.Context(), confined)
-	if sp := turnOn(t, d, ctx, "room"); strings.Contains(sp, "# Project instructions") || strings.Contains(sp, "Ask before you touch production.") {
+	if sp, _ := turnOn(t, d, ctx, "room"); strings.Contains(sp, "# Project instructions") || strings.Contains(sp, "Ask before you touch production.") {
 		t.Fatalf("a confined turn read the project's owner context:\n%s", sp[max(0, len(sp)-400):])
 	}
 
 	granted := ownerRules(t)
 	ctx = dservice.WithContactAccess(t.Context(), granted)
-	if sp := turnOn(t, d, ctx, "room"); !strings.Contains(sp, "Ask before you touch production.") {
+	if sp, _ := turnOn(t, d, ctx, "room"); !strings.Contains(sp, "Ask before you touch production.") {
 		t.Fatalf("a turn granted owner memory read no project instructions:\n%s", sp[max(0, len(sp)-400):])
 	}
 }

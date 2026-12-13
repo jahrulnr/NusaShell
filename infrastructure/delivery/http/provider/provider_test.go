@@ -250,6 +250,86 @@ func TestModelStyleRoundTrip(t *testing.T) {
 	}
 }
 
+// usableContextWindow is a real per-model limit on the wire, not a read-only
+// display field: the PUT body carries it into the application, GET projects it,
+// and a full-replace PUT that omits (or nulls) it clears it. A present zero or
+// a value above the known maximum is not coerced to unset — it reaches the
+// application's validation and answers the 400 it already raises.
+func TestUsableContextWindowRoundTrip(t *testing.T) {
+	app := appprovider.New(repoprovider.NewProviderRepository(t.TempDir(), nil), nil, nil)
+	r := router(Deps{Reads: app, Writes: app})
+
+	put := func(models string) *httptest.ResponseRecorder {
+		return doJSON(r, "PUT", "/api/providers/g",
+			`{"name":"G","style":"completion","stream":false,"endpoint":"https://x","models":[`+models+`]}`)
+	}
+	readModels := func(t *testing.T) []map[string]any {
+		t.Helper()
+		rec := do(r, "GET", "/api/providers/g")
+		if rec.Code != 200 {
+			t.Fatalf("get = %d: %s", rec.Code, rec.Body.String())
+		}
+		var doc struct {
+			Models []map[string]any `json:"models"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+			t.Fatal(err)
+		}
+		return doc.Models
+	}
+
+	// Set: the projection carries the usable window beside the maximum.
+	if rec := put(`{"id":"m","contextWindow":1000000,"usableContextWindow":256000}`); rec.Code != 200 {
+		t.Fatalf("set = %d: %s", rec.Code, rec.Body.String())
+	}
+	model := readModels(t)[0]
+	if model["usableContextWindow"] != float64(256_000) || model["contextWindow"] != float64(1_000_000) {
+		t.Fatalf("set projection = %v", model)
+	}
+
+	// Full replace without the field clears it; the maximum stays.
+	if rec := put(`{"id":"m","contextWindow":1000000}`); rec.Code != 200 {
+		t.Fatalf("clear = %d: %s", rec.Code, rec.Body.String())
+	}
+	model = readModels(t)[0]
+	if _, present := model["usableContextWindow"]; present {
+		t.Fatalf("a PUT without the field must clear it: %v", model)
+	}
+	if model["contextWindow"] != float64(1_000_000) {
+		t.Fatalf("clearing the usable window must not touch the maximum: %v", model)
+	}
+
+	// null is the same unset spelling.
+	if rec := put(`{"id":"m","contextWindow":1000000,"usableContextWindow":null}`); rec.Code != 200 {
+		t.Fatalf("null = %d: %s", rec.Code, rec.Body.String())
+	}
+	if _, present := readModels(t)[0]["usableContextWindow"]; present {
+		t.Fatal("a null usable window must read as unset")
+	}
+
+	// A present zero is invalid, not unset: the application's 400 answers.
+	if rec := put(`{"id":"m","contextWindow":1000000,"usableContextWindow":0}`); rec.Code != 400 {
+		t.Fatalf("zero = %d, want 400: %s", rec.Code, rec.Body.String())
+	}
+	// Above a known maximum is the same impossible pair.
+	if rec := put(`{"id":"m","contextWindow":1000000,"usableContextWindow":2000000}`); rec.Code != 400 {
+		t.Fatalf("above the maximum = %d, want 400: %s", rec.Code, rec.Body.String())
+	}
+	// The rejected writes left the stored record as it was.
+	if _, present := readModels(t)[0]["usableContextWindow"]; present {
+		t.Fatal("a rejected write changed the stored record")
+	}
+
+	// With no known maximum the usable window stands alone.
+	if rec := put(`{"id":"u","usableContextWindow":200000}`); rec.Code != 200 {
+		t.Fatalf("unknown maximum = %d: %s", rec.Code, rec.Body.String())
+	}
+	alone := readModels(t)[0]
+	if alone["id"] != "u" || alone["usableContextWindow"] != float64(200_000) || alone["contextWindow"] != float64(0) {
+		t.Fatalf("unknown-maximum projection = %v", alone)
+	}
+}
+
 // The refresh endpoint answers the same write shape — here the merged
 // and pruned ids.
 func TestImportModelsRoute(t *testing.T) {

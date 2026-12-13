@@ -107,6 +107,18 @@ func (d Deps) compact(ctx context.Context, convID string, conv *aggregate.Conver
 			prefix[i] = message.WithoutToolCalls(allow)
 		}
 	}
+	// Whole-message hiding applies on the same terms: a head reminder a
+	// confined turn never saw must not be paraphrased into the checkpoint
+	// the whole room later reads.
+	if keep := contactMessageFilter(ctx); keep != nil {
+		kept := make([]entity.Message, 0, len(prefix))
+		for _, message := range prefix {
+			if keep(message) {
+				kept = append(kept, message)
+			}
+		}
+		prefix = kept
+	}
 	instruction, err := entity.NewMessage(enum.RoleUser, prompt.UserPrompt("compaction"))
 	if err != nil {
 		return err

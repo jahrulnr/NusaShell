@@ -242,7 +242,14 @@ func serveControl(action string, stdout, stderr io.Writer, svc system.Service) i
 	}
 	port := listenPort(configPath)
 	if action == "status" {
-		fmt.Fprintf(stdout, "%s: WebUI available at http://127.0.0.1:%d\n", CLIName, port)
+		fmt.Fprintf(stdout, "%s: WebUI available at %s\n", CLIName, localWebBase(configPath))
+		// The marker says a generated password is in effect — observed
+		// only: status never creates the database or mints a password.
+		if spec, specConfig, err := webServiceSpec(); err != nil {
+			printErr(stderr, err)
+		} else if err := serviceLogin(spec, specConfig, false, stdout); err != nil {
+			printErr(stderr, err)
+		}
 		report, state, err := svc.Status(CLIName)
 		if report != "" {
 			fmt.Fprintln(stdout, report)
@@ -265,6 +272,21 @@ func serveControl(action string, stdout, stderr io.Writer, svc system.Service) i
 	// idempotent.
 	if !svc.Active(CLIName) && portInUse(port) {
 		fmt.Fprintln(stderr, portHeldMessage(port))
+		return 1
+	}
+	// The owner password is settled before the manager starts the
+	// service: a generated one prints even when Start then fails,
+	// because the database already holds it. A bootstrap that cannot
+	// settle it — an unreadable config, a storage the lease refuses —
+	// refuses the start: proceeding would boot a service that can
+	// demand a login nobody holds the password to.
+	spec, specConfig, err := webServiceSpec()
+	if err != nil {
+		printErr(stderr, err)
+		return 1
+	}
+	if err := serviceLogin(spec, specConfig, true, stdout); err != nil {
+		printErr(stderr, err)
 		return 1
 	}
 	if err := svc.Start(CLIName); err != nil {
@@ -321,17 +343,32 @@ func serviceWorkingDir(home, configPath string) string {
 	return cfg.Storage.Dir
 }
 
-// localWebURL is where the menu/desktop shortcut points: the
-// configured server's local authority, or the defaults when the
-// config cannot be read.
-func localWebURL(configPath string) string {
+// localServerConfig is the server section the local URL resolves
+// against — the file's validated values, or the defaults when the file
+// cannot be read.
+func localServerConfig(configPath string) config.ServerConfig {
 	srv := config.NewConfig().Server
 	if raw, err := os.ReadFile(configPath); err == nil {
 		if cfg, err := config.Validate(raw); err == nil {
 			srv = cfg.Server
 		}
 	}
+	return srv
+}
+
+// localWebURL is where the menu/desktop shortcut points: the
+// configured server's local authority, or the defaults when the
+// config cannot be read.
+func localWebURL(configPath string) string {
+	srv := localServerConfig(configPath)
 	return "http://" + srv.LocalAuthority(srv.Port) + "/"
+}
+
+// localWebBase is localWebURL without the trailing slash — the
+// "WebUI available at" lines.
+func localWebBase(configPath string) string {
+	srv := localServerConfig(configPath)
+	return "http://" + srv.LocalAuthority(srv.Port)
 }
 
 // desktopEntry is the XDG applications entry `serve install` writes on
@@ -533,6 +570,15 @@ func installWebService(svc system.Service, restarting, linger bool, stdout, stde
 		fmt.Fprintf(stderr, "%s: %s; service was not installed\n", CLIName, err)
 		return 0
 	}
+	// The owner password is settled before the manager is asked: a
+	// generated one prints even when Register then fails, because the
+	// database already holds it. A bootstrap that cannot settle it
+	// refuses the registration — a service started without it could
+	// demand a login nobody holds the password to.
+	if err := serviceLogin(spec, configPath, true, stdout); err != nil {
+		printErr(stderr, err)
+		return 1
+	}
 	// The report names what Register actually did: a running service is
 	// restarted onto the new binary, a stopped one is started — install
 	// and update are one command either way.
@@ -544,7 +590,7 @@ func installWebService(svc system.Service, restarting, linger bool, stdout, stde
 	if restarting {
 		action = "service restarted onto the new binary"
 	}
-	fmt.Fprintf(stdout, "%s: WebUI available at http://127.0.0.1:%d (%s, starts at login)\n", CLIName, listenPort(configPath), action)
+	fmt.Fprintf(stdout, "%s: WebUI available at %s (%s, starts at login)\n", CLIName, localWebBase(configPath), action)
 	if linger {
 		if err := svc.PersistAcrossLogout(); err != nil {
 			if errors.Is(err, system.ErrUnsupported) {

@@ -16,6 +16,7 @@ import (
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+	repoguard "github.com/jahrulnr/nusashell/infrastructure/repository/guard"
 )
 
 // Repository is the SQLite contact store.
@@ -62,8 +63,17 @@ func modelJSON(m valueobject.ServingModel) (string, error) {
 	return string(b), nil
 }
 
+// auditTx writes the optional guard change row inside tx, so the
+// mutation and its audit commit or roll back together.
+func auditTx(ctx context.Context, tx *sql.Tx, audit *valueobject.GuardRecord) error {
+	if audit == nil {
+		return nil
+	}
+	return repoguard.Insert(ctx, tx, *audit)
+}
+
 // Create implements the repository port.
-func (r *Repository) Create(ctx context.Context, c *aggregate.Contact) error {
+func (r *Repository) Create(ctx context.Context, c *aggregate.Contact, audit *valueobject.GuardRecord) error {
 	override, err := json.Marshal(c.AccessOverride())
 	if err != nil {
 		return err
@@ -83,6 +93,9 @@ func (r *Repository) Create(ctx context.Context, c *aggregate.Contact) error {
 		return constraint(err)
 	}
 	if err := insertIDs(ctx, tx, c); err != nil {
+		return err
+	}
+	if err := auditTx(ctx, tx, audit); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -113,13 +126,16 @@ func saveTx(ctx context.Context, tx *sql.Tx, c *aggregate.Contact) error {
 }
 
 // Save implements the repository port.
-func (r *Repository) Save(ctx context.Context, c *aggregate.Contact) error {
+func (r *Repository) Save(ctx context.Context, c *aggregate.Contact, audit *valueobject.GuardRecord) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	if err := saveTx(ctx, tx, c); err != nil {
+		return err
+	}
+	if err := auditTx(ctx, tx, audit); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -324,7 +340,7 @@ func (r *Repository) Groups(ctx context.Context) ([]*aggregate.ContactGroup, err
 }
 
 // SaveGroup implements the repository port.
-func (r *Repository) SaveGroup(ctx context.Context, g *aggregate.ContactGroup) error {
+func (r *Repository) SaveGroup(ctx context.Context, g *aggregate.ContactGroup, audit *valueobject.GuardRecord) error {
 	model, err := modelJSON(g.Model())
 	if err != nil {
 		return err
@@ -333,10 +349,21 @@ func (r *Repository) SaveGroup(ctx context.Context, g *aggregate.ContactGroup) e
 	if err != nil {
 		return err
 	}
-	_, err = r.db.ExecContext(ctx, `INSERT INTO contact_groups(channel,chat_id,name,brief,model,guard,ceiling,member_default,enabled,configured,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	_, err = tx.ExecContext(ctx, `INSERT INTO contact_groups(channel,chat_id,name,brief,model,guard,ceiling,member_default,enabled,configured,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(channel,chat_id) DO UPDATE SET name=excluded.name,brief=excluded.brief,model=excluded.model,guard=excluded.guard,ceiling=excluded.ceiling,member_default=excluded.member_default,enabled=excluded.enabled,configured=excluded.configured,updated_at=excluded.updated_at`,
 		g.Channel(), g.ChatID(), g.Name(), g.Brief(), model, string(guardRaw), string(g.Ceiling()), string(g.MemberDefault()), g.Enabled(), g.Configured(), unix(g.CreatedAt()), unix(g.UpdatedAt()))
-	return err
+	if err != nil {
+		return err
+	}
+	if err := auditTx(ctx, tx, audit); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // RenameGroup implements the repository port: only the name column

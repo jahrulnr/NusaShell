@@ -8,9 +8,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
 // ErrUploadImportConflict reports an existing upload whose stored content
@@ -71,6 +75,107 @@ func (s *Store) Import(ctx context.Context, id, name, mediaType, sha256sum strin
 		_ = d.Close()
 	}
 	return nil
+}
+
+// importMetaLimit bounds the metadata document this seam will read; the
+// store writes a few hundred bytes, so anything near the cap is corrupt.
+const importMetaLimit = 1 << 20
+
+// ResolveImportUpload answers the attachment an imported (id, file)
+// reference names in this store — the target side of an import's upload
+// reconciliation. The pair must match the stored record exactly: the
+// file name meta.json recorded, a content pin, and both the id directory
+// and the file itself real non-symlink entries inside the root. Nothing
+// from the source path is read; the answered URI is this store's own
+// canonical file:// form with the stored pin.
+//
+// Unlike load, every lookup stays beneath the configured root through
+// os.Root: the id directory, meta.json, and the payload must each prove
+// a real non-symlink entry before anything is opened, so a tampered store
+// cannot make this read reach outside it — and a non-regular meta.json
+// is refused before it can stall a read on a pipe.
+func (s *Store) ResolveImportUpload(ctx context.Context, id, file string) (valueobject.Attachment, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return valueobject.Attachment{}, false, err
+	}
+	if valueobject.ValidID(id) != nil || !strings.HasPrefix(id, "u_") {
+		return valueobject.Attachment{}, false, nil
+	}
+	root, err := os.OpenRoot(s.root)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return valueobject.Attachment{}, false, nil
+		}
+		return valueobject.Attachment{}, false, err
+	}
+	defer root.Close()
+
+	info, err := root.Lstat(id)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return valueobject.Attachment{}, false, nil
+		}
+		return valueobject.Attachment{}, false, err
+	}
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return valueobject.Attachment{}, false, nil
+	}
+	dirRoot, err := root.OpenRoot(id)
+	if err != nil {
+		return valueobject.Attachment{}, false, err
+	}
+	defer dirRoot.Close()
+
+	minfo, err := dirRoot.Lstat("meta.json")
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return valueobject.Attachment{}, false, nil
+		}
+		return valueobject.Attachment{}, false, err
+	}
+	if !minfo.Mode().IsRegular() || minfo.Mode()&os.ModeSymlink != 0 {
+		return valueobject.Attachment{}, false, nil
+	}
+	metaFile, err := dirRoot.Open("meta.json")
+	if err != nil {
+		return valueobject.Attachment{}, false, err
+	}
+	raw, readErr := io.ReadAll(io.LimitReader(metaFile, importMetaLimit+1))
+	closeErr := metaFile.Close()
+	if readErr != nil {
+		return valueobject.Attachment{}, false, readErr
+	}
+	if closeErr != nil {
+		return valueobject.Attachment{}, false, closeErr
+	}
+	if int64(len(raw)) > importMetaLimit {
+		return valueobject.Attachment{}, false, fmt.Errorf("upload %s: metadata exceeds %d bytes", id, importMetaLimit)
+	}
+	m, err := decodeMeta(id, raw)
+	if err != nil {
+		return valueobject.Attachment{}, false, err
+	}
+	// The stored file name is a plain basename by construction; anything
+	// else is a tampered record, not a resolvable upload.
+	if file != m.File || m.SHA256 == "" || m.File == "" || m.File == "meta.json" ||
+		strings.ContainsAny(m.File, `/\`) {
+		return valueobject.Attachment{}, false, nil
+	}
+	pinfo, err := dirRoot.Lstat(m.File)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return valueobject.Attachment{}, false, nil
+		}
+		return valueobject.Attachment{}, false, err
+	}
+	if !pinfo.Mode().IsRegular() || pinfo.Mode()&os.ModeSymlink != 0 {
+		return valueobject.Attachment{}, false, nil
+	}
+	a, err := s.attachment(filepath.Join(s.root, id), m)
+	if err != nil {
+		return valueobject.Attachment{}, false, err
+	}
+	return a, true, nil
 }
 
 // ImportDigest digests the stored upload as sha256(meta.json bytes || file

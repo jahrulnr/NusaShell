@@ -40,20 +40,19 @@ type EnvironmentDriver interface {
 	// ToolContexts renders the system-owned context records a turn
 	// persists before each provider call — the enabled, system-callable
 	// tool snapshots, each under its real tool name. skip names the slots
-	// the application already carries (or ruled out): their tool is not
-	// executed at all, so an orientation record costs neither its probe
-	// nor its build on a turn that does not need it.
+	// the access policy denied this turn: their tool is not executed at
+	// all, so a denied record costs neither its probe nor its build.
 	ToolContexts(ctx context.Context, skip map[string]bool) ([]ToolContext, error)
 }
 
 // ToolContext is one environment-rendered record for the pre-call
 // discovery phase. The driver owns what it produces; the turn persists it
-// verbatim as a TooltypeInjection call. Dedup, when set, normalizes both
-// the newest stored output and this render before the unchanged-record
-// comparison so volatile fields (a rendered timestamp) never trigger a
-// re-record — Output always persists at full fidelity. Once and
-// Provisional carry the producer's cadence declaration: the application
-// decides what to do with them.
+// verbatim as a harness reminder. Dedup, when set, normalizes both
+// the newest announced baseline and this render before the
+// unchanged-record comparison so volatile fields (a rendered timestamp)
+// never trigger a re-record — Output always persists at full fidelity.
+// Delta and DeltaName carry the producer's delta declaration; the
+// application owns the cadence.
 type ToolContext struct {
 	Name   string
 	Input  string
@@ -62,14 +61,6 @@ type ToolContext struct {
 	// Delta and DeltaName carry a DeltaHydration declaration; see there.
 	Delta     func(baseline, current string) (notice string, changed, ok bool)
 	DeltaName string
-	// Once marks a record the application writes at most once per live
-	// tail — orientation, not a claim about the tree. Presence alone
-	// skips it; only a fold, a clear, or a rebind re-opens the slot.
-	Once bool
-	// Provisional marks a render that must not be persisted: the tool
-	// answered before it had a real result. The slot stays open and the
-	// next step retries.
-	Provisional bool
 }
 
 // ToolDeduper is the optional contract a tool implements when its output
@@ -81,19 +72,10 @@ type ToolDeduper interface {
 	DedupKey(output string) string
 }
 
-// OneShotHydration is the optional contract a tool implements when its
-// pre-call record is orientation rather than a statement about the
-// current tree: the application records it once per live tail and leaves
-// it alone until a compaction seals it or the workspace binding changes.
-// The tool declares; the application owns the cadence.
-type OneShotHydration interface {
-	OneShotHydration() bool
-}
-
 // DeltaHydration is the optional contract a tool implements when its
 // pre-call record is a baseline the model keeps for the live tail. The
-// application writes the full render only while the live tail carries no
-// baseline for this binding (first chat, after a fold, after a rebind);
+// application writes the full render only while the announced baseline
+// for this binding is missing (first chat, after a fold, after a rebind);
 // while one stands it persists only what changed since it, under
 // DeltaRecordName — a name no callable tool owns, so the model never reads
 // the notice as its own call to the tool. The tool owns the diff format;
@@ -107,14 +89,6 @@ type DeltaHydration interface {
 	// baseline, rendered even when changed is false.
 	HydrationDelta(baseline, current string) (notice string, changed, ok bool)
 	DeltaRecordName() string
-}
-
-// ProvisionalHydration is the optional contract a tool implements when
-// some of its renders are too early to keep — a first build still
-// running. The application drops such a record and retries on the next
-// step instead of freezing a placeholder into the room's orientation.
-type ProvisionalHydration interface {
-	ProvisionalHydration(output string) bool
 }
 
 // EnvironmentBundle is the basic driver built from injected ports. Backends
@@ -208,11 +182,10 @@ func (b EnvironmentBundle) DeferredTools() []dservice.Tool {
 // errors still returns a record — its output carries the error text, the
 // same evidence the model would see from a failed call. A tool
 // implementing ToolDeduper attaches its normalizer; a tool implementing
-// OneShotHydration, ProvisionalHydration, or DeltaHydration marks its
-// record so the job can apply the cadence it owns. A name in skip is not
-// executed: the application already carries (or ruled out) that slot, and
-// rendering it would still pay the probe and any build the record exists
-// to avoid.
+// DeltaHydration marks its record so the job can apply the cadence it
+// owns. A name in skip is not executed: the access policy denied that
+// slot this turn, and rendering it would still pay the probe and any
+// build the record exists to avoid.
 func (b EnvironmentBundle) ToolContexts(ctx context.Context, skip map[string]bool) ([]ToolContext, error) {
 	names := make([]string, 0, len(b.Tools))
 	for name, tool := range b.Tools {
@@ -221,10 +194,8 @@ func (b EnvironmentBundle) ToolContexts(ctx context.Context, skip map[string]boo
 		}
 	}
 	slices.Sort(names)
-	// The input shape mirrors the workspace pin in appendWorkspaceContext
-	// — identical name+input lets one dedup key serve both producers, so
-	// a project with extra folders keeps exactly one pin instead of a
-	// second record that never matches the pin's folders.
+	// The input shape every workspace-aware context record shares —
+	// path plus extra folders — so records dedup on one key.
 	raw, err := json.Marshal(struct {
 		Path    string   `json:"path"`
 		Folders []string `json:"folders,omitempty"`
@@ -238,7 +209,10 @@ func (b EnvironmentBundle) ToolContexts(ctx context.Context, skip map[string]boo
 		if err != nil {
 			return nil, err
 		}
-		call, err := entity.NewToolCall(id.String(), name, string(raw), enum.TooltypeInjection)
+		// These calls exist only as tool.Execute arguments — the records
+		// they produce persist as harness reminders, never as calls, so
+		// the type is never stored.
+		call, err := entity.NewToolCall(id.String(), name, string(raw), enum.TooltypeOrigin)
 		if err != nil {
 			return nil, err
 		}
@@ -261,15 +235,9 @@ func (b EnvironmentBundle) ToolContexts(ctx context.Context, skip map[string]boo
 		if deduper, ok := tool.(ToolDeduper); ok {
 			record.Dedup = deduper.DedupKey
 		}
-		if oneShot, ok := tool.(OneShotHydration); ok && oneShot.OneShotHydration() {
-			record.Once = true
-		}
 		if delta, ok := tool.(DeltaHydration); ok {
 			record.Delta = delta.HydrationDelta
 			record.DeltaName = delta.DeltaRecordName()
-		}
-		if provisional, ok := tool.(ProvisionalHydration); ok && provisional.ProvisionalHydration(result.Text) {
-			record.Provisional = true
 		}
 		contexts = append(contexts, record)
 	}

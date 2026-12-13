@@ -314,18 +314,24 @@ func TestSend413DoesNotLoop(t *testing.T) {
 	if svc.sawCompact.Load() {
 		t.Fatal("no compaction may run on a single message")
 	}
-	// Each failed send leaves a user line plus its context record — the
-	// second send crosses keepTail → exactly one fold, then the retried
-	// call still 413s and must surface, not re-compact.
+	// Each failed send leaves one user line — sends two and three stay at
+	// or under keepTail, the fourth crosses it → exactly one fold, then
+	// the retried call still 413s and must surface, not re-compact.
 	if _, err := app.Send(t.Context(), "room", "gw1", "m1", "two", nil, appjob.SendOptions{}, nil); err == nil || apperror.As(err).StatusCode() != 413 {
 		t.Fatalf("persistent overflow must surface the provider's 413: %v", err)
 	}
-	if !svc.sawCompact.Load() {
-		t.Fatal("the second send must force exactly one compaction")
+	if svc.sawCompact.Load() {
+		t.Fatal("two user lines must stay under keepTail — no compaction yet")
 	}
-	// Third send: the history crosses keepTail again → one more fold —
+	if _, err := app.Send(t.Context(), "room", "gw1", "m1", "three", nil, appjob.SendOptions{}, nil); err == nil || apperror.As(err).StatusCode() != 413 {
+		t.Fatalf("persistent overflow must surface the provider's 413: %v", err)
+	}
+	if !svc.sawCompact.Load() {
+		t.Fatal("the third send must force exactly one compaction")
+	}
+	// Fourth send: the history crosses keepTail again → one more fold —
 	// each turn folds at most once, never loop-compacts within a turn.
-	_, err := app.Send(t.Context(), "room", "gw1", "m1", "three", nil, appjob.SendOptions{}, nil)
+	_, err := app.Send(t.Context(), "room", "gw1", "m1", "four", nil, appjob.SendOptions{}, nil)
 	if err == nil || apperror.As(err).StatusCode() != 413 {
 		t.Fatalf("persistent overflow must surface the provider's 413: %v", err)
 	}

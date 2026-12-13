@@ -26,8 +26,8 @@ func TestNewToolCall(t *testing.T) {
 			t.Fatalf("expected error for %+v", c)
 		}
 	}
-	tc := mustCall(t, "i", "n", "{}", enum.TooltypeInjection)
-	if tc.ID() != "i" || tc.Name() != "n" || tc.Type() != enum.TooltypeInjection {
+	tc := mustCall(t, "i", "n", "{}", enum.TooltypeDelegated)
+	if tc.ID() != "i" || tc.Name() != "n" || tc.Type() != enum.TooltypeDelegated {
 		t.Fatalf("unexpected call: %+v", tc)
 	}
 	if tc.CallAt().IsZero() {

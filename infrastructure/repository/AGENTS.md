@@ -21,7 +21,7 @@ and say which in the package comment:
 | Per-room directory (`meta.json` + segmented JSONL history) | `conversation/` |
 | Application database (`nusashell.db`, opened by `store/`) | `auth/`, `automation/`, `approvalrule/`, `board/`, `browserhistory/`, `browserlogin/`, `channel/`, `chatindex/` (FTS5), `contact/`, `fusion/`, `mcpserver/`, `memory/` (FTS5), `modelcall/`, `persona/`, `project/`, `threadview/`, and `secret/` (its own SQLite, AES-GCM sealed) |
 | One JSON document per record, written atomically | `agent/`, `provider/`, `boss/`, `pick/`, `config/` |
-| Files and folders the record is | `upload/`, `recording/`, `mediadescription/`, `symbolmap/`, `profile/` (user.md, soul.md), `skill/`, `plugin/`, `browserprofile/`, `binary/`, `runtime/`, `appicon/`, `log/` (rotating JSONL) |
+| Files and folders the record is | `upload/`, `recording/`, `mediadescription/`, `profile/` (user.md, soul.md), `skill/`, `plugin/`, `browserprofile/`, `binary/`, `runtime/`, `appicon/`, `log/` (rotating JSONL) |
 
 Package notes:
 

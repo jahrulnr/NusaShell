@@ -154,7 +154,7 @@ func TestRelayedPromptStoresItsBodyAndItsProvenance(t *testing.T) {
 	}
 	var stored *entity.Message
 	for i, m := range conv.Messages() {
-		if m.Role() == enum.RoleUser {
+		if m.Role() == enum.RoleUser && m.UserType() != enum.LLMUserTypeHarness {
 			stored = &conv.Messages()[i]
 		}
 	}

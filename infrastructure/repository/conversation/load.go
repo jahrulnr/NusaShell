@@ -125,9 +125,6 @@ func (r *ConversationRepository) Load(ctx context.Context, convID string) (*aggr
 	c.SetPinned(meta.Pinned)
 	c.SetResident(meta.Resident)
 	c.SetMemoryOff(meta.MemoryOff)
-	if meta.SymbolMapRefusedAt != "" {
-		c.RefuseSymbolMap(meta.SymbolMapRefusedAt)
-	}
 	c.SetTerminal(meta.Terminal)
 	if meta.Terminal == "failed" && meta.Failure != nil {
 		c.Fail(valueobject.TurnFailure{Status: meta.Failure.Status, Code: meta.Failure.Code, Message: meta.Failure.Message, At: meta.Failure.At, AfterText: meta.Failure.AfterText})
@@ -162,7 +159,10 @@ func (r *ConversationRepository) Load(ctx context.Context, convID string) (*aggr
 	}
 	// systemPrompt is not restored: it is code (embedded templates), and
 	// older metas carrying a stamped copy are ignored so every room gets
-	// the current template.
+	// the current template. The committed head is different — it is room
+	// state the turn persists, restored with the texts of what the
+	// model was already told.
+	c.CommitHead(meta.Head, meta.Announced)
 	u, err := decodeUsage(meta.Usage)
 	if err != nil {
 		return nil, err
@@ -177,6 +177,9 @@ func (r *ConversationRepository) Load(ctx context.Context, convID string) (*aggr
 		schemas = append(schemas, s)
 	}
 	c.SetTools(schemas)
+	// Activation rides ActivateToolFamilies so hydration normalizes the
+	// stored set — sorted, deduplicated — the same way tool_load writes it.
+	c.ActivateToolFamilies(meta.ToolFamilies...)
 
 	msgs, err := r.loadMessages(convID, 0)
 	if err != nil {

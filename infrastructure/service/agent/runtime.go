@@ -1542,6 +1542,14 @@ func (r *Runtime) attachmentBlocks(ctx context.Context, attachments []valueobjec
 	root := wire.MediaRoot{Dir: workspace, Store: r.opts.Workspace}
 	var blocks []acp.ContentBlock
 	for _, a := range attachments {
+		// An import's inert marker has nothing to resolve or send; the
+		// omission note keeps the transcript honest like any unreadable
+		// reference.
+		if valueobject.IsUnavailableAttachmentURI(a.URI()) {
+			blocks = append(blocks, acp.ContentBlock{Type: "text",
+				Text: fmt.Sprintf("(attachment %q omitted: unavailable)", a.Name())})
+			continue
+		}
 		link := acp.ContentBlock{Type: "resource_link", URI: a.URI(), Name: a.Name(), MIMEType: a.MediaType()}
 		inline := root.Store != nil && ctx.Err() == nil
 		switch {

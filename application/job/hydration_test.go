@@ -24,7 +24,6 @@ import (
 	repoprovider "github.com/jahrulnr/nusashell/infrastructure/repository/provider"
 	repoworkspace "github.com/jahrulnr/nusashell/infrastructure/repository/workspace"
 	toolproject "github.com/jahrulnr/nusashell/infrastructure/service/tool/project"
-	toolskill "github.com/jahrulnr/nusashell/infrastructure/service/tool/skill"
 	toolsummary "github.com/jahrulnr/nusashell/infrastructure/service/tool/summary"
 )
 
@@ -52,56 +51,47 @@ func isFoldRequest(conv *aggregate.Conversation) bool {
 	return false
 }
 
-// requireWorkspaceContext asserts msg is the workspace context record the
-// turn loop appends after an editable user line: a system-role hydration
-// message carrying one completed injection-typed `workspace` call whose
-// JSON input names dir and whose stored output is exactly `workspace
-// changed to <dir-or-(unset)>` — no measured latency.
-func requireWorkspaceContext(t *testing.T, msg entity.Message, dir string) {
+// contextRecordCalls counts tool calls riding system-role messages —
+// the shape context records took before they became harness reminders.
+// No turn may write one again.
+func contextRecordCalls(msgs []entity.Message) int {
+	n := 0
+	for _, m := range msgs {
+		if m.Role() != enum.RoleSystem {
+			continue
+		}
+		n += len(m.ToolCalls())
+	}
+	return n
+}
+
+// recordReminders lists the reminder bodies carrying a context record of
+// the given name, oldest first — the shape every step-level announcement
+// takes since the injection records retired. Each body keeps its
+// `Context record "name":` header and payload.
+func recordReminders(conv *aggregate.Conversation, name string) []string {
+	var out []string
+	for _, m := range conv.Messages() {
+		if !m.Reminder() {
+			continue
+		}
+		body := strings.TrimSuffix(strings.TrimPrefix(m.Content(), entity.ReminderTag+"\n"), "\n</system-reminder>")
+		if strings.HasPrefix(body, "Context record \""+name+"\":") {
+			out = append(out, body)
+		}
+	}
+	return out
+}
+
+// requireAnnouncedWorkspace asserts the committed head carries dir inside
+// its workspace section — the text the retired pin record used to cite.
+func requireAnnouncedWorkspace(t *testing.T, conv *aggregate.Conversation, dir string) {
 	t.Helper()
-	if msg.Role() != enum.RoleSystem || msg.Editable() {
-		t.Fatalf("workspace context = %v editable=%v, want a synthetic system record", msg.Role(), msg.Editable())
-	}
-	if msg.Content() != "" {
-		t.Fatalf("workspace context content=%q", msg.Content())
-	}
-	calls := msg.ToolCalls()
-	if len(calls) != 1 || calls[0].Name() != "workspace" || calls[0].Type() != enum.TooltypeInjection {
-		t.Fatalf("workspace context calls = %+v", calls)
-	}
-	var input struct {
-		Path string `json:"path"`
-	}
-	if err := json.Unmarshal([]byte(calls[0].Input()), &input); err != nil {
-		t.Fatalf("workspace input is not valid JSON: %q", calls[0].Input())
-	}
-	if input.Path != dir {
-		t.Fatalf("workspace input path = %q, want %q", input.Path, dir)
-	}
 	shown := dir
 	if shown == "" {
 		shown = "(unset)"
 	}
-	if want := "workspace changed to " + shown; calls[0].Output() != want {
-		t.Fatalf("workspace output = %q, want %q", calls[0].Output(), want)
-	}
-	if calls[0].OutputLatency() != "" {
-		t.Fatalf("injection latency = %q, want empty — a stored record, not an execution", calls[0].OutputLatency())
-	}
-}
-
-// countWorkspaceContexts tallies the injection records in a history — at
-// most one live pin per directory: an unchanged pin is not repeated.
-func countWorkspaceContexts(msgs []entity.Message) int {
-	n := 0
-	for _, m := range msgs {
-		for _, call := range m.ToolCalls() {
-			if call.Type() == enum.TooltypeInjection && call.Name() == "workspace" {
-				n++
-			}
-		}
-	}
-	return n
+	requireAnnounced(t, conv, headWorkspace, "workspace changed to "+shown)
 }
 
 // seedRoom builds a saved conversation holding one editable user line —
@@ -122,6 +112,42 @@ func seedRoom(t *testing.T, convs drepo.Conversation, convID, text string) *aggr
 	}
 	if _, err := convs.AppendMessage(t.Context(), convID, user); err != nil {
 		t.Fatal(err)
+	}
+	return conv
+}
+
+// seedExchangedRoom saves a conversation holding one earlier
+// user/assistant exchange and then the editable user line — the history
+// a fold needs now that the workspace pin no longer pads the tail.
+func seedExchangedRoom(t *testing.T, convs drepo.Conversation, convID, text string) *aggregate.Conversation {
+	t.Helper()
+	conv, err := aggregate.NewConversation(convID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	user, err := entity.NewMessage(enum.RoleUser, "earlier")
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer, err := entity.NewMessage(enum.RoleAssistant, "earlier answer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer.SetFinishReason(enum.FinishReasonStop)
+	line, err := entity.NewMessage(enum.RoleUser, text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []entity.Message{user, answer, line} {
+		conv.Append(m)
+	}
+	if err := convs.Save(t.Context(), conv); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []entity.Message{user, answer, line} {
+		if _, err := convs.AppendMessage(t.Context(), convID, m); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return conv
 }
@@ -157,19 +183,19 @@ func hydrationDeps(t *testing.T, svc dservice.TextModelService) Deps {
 	}
 }
 
-// A completed turn is [user, workspace record, assistant]: the record
-// cites the bound workspace as valid JSON even with quoting in the path,
-// the system prompt stays verbatim, and the write persists.
-func TestRunTurnAppendsWorkspaceContextAfterEditableLine(t *testing.T) {
+// The workspace binding is a committed-head section now: the first turn
+// commits it into the system prompt — the directory verbatim, quoting and
+// all — and no injection record lands in the history. A prompt the caller
+// already set is kept verbatim: the head never commits under it.
+func TestRunTurnCommitsWorkspaceIntoHead(t *testing.T) {
 	d := Deps{
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
 	}
-	dir := `/tmp/work "quoted"\dir` // exercises JSON escaping end to end
+	dir := `/tmp/work "quoted"\dir` // plain text now — quoting needs no escaping
 	conv := seedRoom(t, d.Convs, "room", "hi")
 	conv.SetWorkspace(dir)
-	conv.SetSystemPrompt("EMBEDDED PROMPT — untouched")
 	if err := d.Convs.Save(t.Context(), conv); err != nil {
 		t.Fatal(err)
 	}
@@ -179,29 +205,50 @@ func TestRunTurnAppendsWorkspaceContextAfterEditableLine(t *testing.T) {
 		t.Fatal(err)
 	}
 	msgs := conv.Messages()
-	if len(msgs) != 3 {
-		t.Fatalf("history = %d msgs, want user+context+answer", len(msgs))
+	if len(msgs) != 2 {
+		t.Fatalf("history = %d msgs, want user+answer — the workspace rides the prompt, not a record", len(msgs))
 	}
-	requireWorkspaceContext(t, msgs[1], dir)
-	if msgs[2].Role() != enum.RoleAssistant || msgs[2].Content() != "done" {
-		t.Fatalf("reply = %+v", msgs[2])
+	if msgs[1].Role() != enum.RoleAssistant || msgs[1].Content() != "done" {
+		t.Fatalf("reply = %+v", msgs[1])
 	}
-	if svc.sawPrompt != "EMBEDDED PROMPT — untouched" {
-		t.Fatalf("provider saw prompt %q — the embedded prompt must pass through verbatim", svc.sawPrompt)
+	requireAnnouncedWorkspace(t, conv, dir)
+	if !strings.Contains(svc.sawPrompt, "# Workspace") || !strings.Contains(svc.sawPrompt, dir) {
+		t.Fatalf("provider prompt lacks the workspace section:\n%s", svc.sawPrompt)
+	}
+	if got := contextRecordCalls(msgs); got != 0 {
+		t.Fatalf("workspace injection records = %d, want 0", got)
 	}
 	stored, err := d.Convs.Load(t.Context(), "room")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(stored.Messages()) != 3 {
-		t.Fatalf("persisted history = %d, want 3", len(stored.Messages()))
+	if !stored.HeadCommitted() {
+		t.Fatal("the committed head did not persist")
 	}
-	requireWorkspaceContext(t, stored.Messages()[1], dir)
+	requireAnnouncedWorkspace(t, stored, dir)
+
+	// A caller-set prompt is kept verbatim and the head stays uncommitted.
+	conv2 := seedRoom(t, d.Convs, "embedded", "hi")
+	conv2.SetWorkspace(dir)
+	conv2.SetSystemPrompt("EMBEDDED PROMPT — untouched")
+	if err := d.Convs.Save(t.Context(), conv2); err != nil {
+		t.Fatal(err)
+	}
+	svc2 := &captureSvc{}
+	if err := d.runTurn(t.Context(), "embedded", conv2, EnvironmentBundle{DefaultRoot: "/elsewhere"}, nil, entity.Model{}, svc2, nil, nil, valueobject.TurnOrigin{}); err != nil {
+		t.Fatal(err)
+	}
+	if svc2.sawPrompt != "EMBEDDED PROMPT — untouched" {
+		t.Fatalf("provider saw prompt %q — the embedded prompt must pass through verbatim", svc2.sawPrompt)
+	}
+	if conv2.HeadCommitted() {
+		t.Fatal("a caller-set prompt must not commit the head")
+	}
 }
 
-// With no bound workspace the record cites the driver's fallback root;
-// with neither it renders "(unset)" and binds nothing into tool context.
-func TestRunTurnWorkspaceContextFallbackAndUnset(t *testing.T) {
+// With no bound workspace the section cites the driver's fallback root;
+// with neither it renders "(unset)".
+func TestRunTurnWorkspaceSectionFallbackAndUnset(t *testing.T) {
 	d := Deps{
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
@@ -212,21 +259,22 @@ func TestRunTurnWorkspaceContextFallbackAndUnset(t *testing.T) {
 	if err := d.runTurn(t.Context(), "room", conv, EnvironmentBundle{DefaultRoot: "/srv/root"}, nil, entity.Model{}, svc, nil, nil, valueobject.TurnOrigin{}); err != nil {
 		t.Fatal(err)
 	}
-	requireWorkspaceContext(t, conv.Messages()[1], "/srv/root")
+	requireAnnouncedWorkspace(t, conv, "/srv/root")
 
 	conv2 := seedRoom(t, d.Convs, "empty", "hi")
 	if err := d.runTurn(t.Context(), "empty", conv2, EnvironmentBundle{}, nil, entity.Model{}, svc, nil, nil, valueobject.TurnOrigin{}); err != nil {
 		t.Fatal(err)
 	}
-	requireWorkspaceContext(t, conv2.Messages()[1], "")
-	if out := conv2.Messages()[1].ToolCalls()[0].Output(); !strings.Contains(out, "(unset)") {
-		t.Fatalf("unset workspace output = %q, want the (unset) marker", out)
+	requireAnnouncedWorkspace(t, conv2, "")
+	if out := conv2.Announced()[headWorkspace]; !strings.Contains(out, "(unset)") {
+		t.Fatalf("unset workspace section = %q, want the (unset) marker", out)
 	}
 }
 
-// The record is exact-turn state, not a loop step: a tool round-trip
-// ends on an assistant message, so no second record lands.
-func TestRunTurnSingleContextThroughToolLoop(t *testing.T) {
+// The workspace section is committed once at the turn's start, not per
+// loop step: a tool round-trip changes nothing, so no reminder lands and
+// no record is written.
+func TestRunTurnSingleWorkspaceSectionThroughToolLoop(t *testing.T) {
 	d := Deps{
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
@@ -240,16 +288,19 @@ func TestRunTurnSingleContextThroughToolLoop(t *testing.T) {
 		t.Fatal(err)
 	}
 	msgs := conv.Messages()
-	// user / workspace record / assistant+push call / assistant done
-	if len(msgs) != 4 {
-		t.Fatalf("history = %d msgs, want 4", len(msgs))
+	// user / assistant+push call / assistant done — no workspace record.
+	if len(msgs) != 3 {
+		t.Fatalf("history = %d msgs, want 3", len(msgs))
 	}
-	requireWorkspaceContext(t, msgs[1], "")
-	if got := countWorkspaceContexts(msgs); got != 1 {
-		t.Fatalf("workspace records = %d, want exactly 1 per editable line", got)
+	if got := contextRecordCalls(msgs); got != 0 {
+		t.Fatalf("workspace records = %d, want 0", got)
 	}
-	if msgs[3].Content() != "done" {
-		t.Fatalf("final answer = %q", msgs[3].Content())
+	if got := len(headReminders(conv)); got != 0 {
+		t.Fatalf("reminders = %d, want 0 on the commit turn", got)
+	}
+	requireAnnouncedWorkspace(t, conv, "")
+	if msgs[2].Content() != "done" {
+		t.Fatalf("final answer = %q", msgs[2].Content())
 	}
 }
 
@@ -280,46 +331,52 @@ func (s *overflowOnceSvc) Send(_ context.Context, conv *aggregate.Conversation, 
 }
 
 // keepTail=1 is the tightest tail the config admits: after the 413-driven
-// fold, exactly one workspace record survives — seated right before the
-// retried reply — and the retry does not append a duplicate.
-func TestRunTurn413KeepTailOneLeavesSingleContext(t *testing.T) {
+// fold the history is checkpoint + kept tail + retried reply, with no
+// workspace record anywhere — the fold also dropped the committed head,
+// which the next turn rebuilds silently.
+func TestRunTurn413FoldLeavesNoWorkspaceRecord(t *testing.T) {
 	d := Deps{
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4, CompactKeepTail: 1},
 	}
-	conv := seedRoom(t, d.Convs, "room", "hi")
+	conv := seedExchangedRoom(t, d.Convs, "room", "hi")
 	svc := &overflowOnceSvc{}
 	if err := d.runTurn(t.Context(), "room", conv, EnvironmentBundle{}, nil, entity.Model{}, svc, nil, nil, valueobject.TurnOrigin{}); err != nil {
 		t.Fatal(err)
 	}
 	msgs := conv.Messages()
 	if len(msgs) != 3 {
-		t.Fatalf("history = %d msgs, want checkpoint+context+answer: %+v", len(msgs), msgs)
+		t.Fatalf("history = %d msgs, want checkpoint+tail+answer: %+v", len(msgs), msgs)
 	}
 	if msgs[0].UserType() != enum.LLMUserTypeCompaction || len(msgs[0].ToolCalls()) != 0 {
 		t.Fatalf("head = %+v, want the compaction checkpoint", msgs[0])
 	}
-	requireWorkspaceContext(t, msgs[1], "")
-	if msgs[2].Content() != "done" {
-		t.Fatalf("retried reply = %q", msgs[2].Content())
+	if msgs[len(msgs)-1].Content() != "done" {
+		t.Fatalf("retried reply = %q", msgs[len(msgs)-1].Content())
 	}
-	if got := countWorkspaceContexts(msgs); got != 1 {
-		t.Fatalf("workspace records = %d, want 1 — the retry must not duplicate it", got)
+	if got := contextRecordCalls(msgs); got != 0 {
+		t.Fatalf("workspace records = %d, want 0 — the fold retired the pin", got)
+	}
+	// The fold cleared the committed head; this turn's prompt still holds
+	// the text it started with, and the next turn recommits.
+	if conv.HeadCommitted() {
+		t.Fatal("the fold kept the committed head")
 	}
 	stored, err := d.Convs.Load(t.Context(), "room")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(stored.Messages()) != 3 || countWorkspaceContexts(stored.Messages()) != 1 {
-		t.Fatalf("persisted tail = %d msgs %d records", len(stored.Messages()), countWorkspaceContexts(stored.Messages()))
+	if len(stored.Messages()) != 3 || contextRecordCalls(stored.Messages()) != 0 {
+		t.Fatalf("persisted tail = %d msgs %d records", len(stored.Messages()), contextRecordCalls(stored.Messages()))
 	}
 }
 
 // Editing a user line rewrites the turn: RewriteFrom drops the old
-// workspace record with the rest of the suffix, and the regenerated turn
-// writes a fresh one citing the room's current binding.
-func TestEditDropsAndRegeneratesWorkspaceContext(t *testing.T) {
+// suffix, and the regenerated turn finds the committed head already
+// standing — the workspace section it carries is unchanged, so nothing
+// is announced and no record is written.
+func TestEditKeepsCommittedWorkspaceHead(t *testing.T) {
 	svc := &captureSvc{}
 	d := hydrationDeps(t, svc)
 	conv := seedRoom(t, d.Convs, "room", "original")
@@ -341,10 +398,10 @@ func TestEditDropsAndRegeneratesWorkspaceContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(before.Messages()) != 3 {
-		t.Fatalf("seeded history = %d, want 3", len(before.Messages()))
+	if len(before.Messages()) != 2 {
+		t.Fatalf("seeded history = %d, want 2", len(before.Messages()))
 	}
-	oldContextID := before.Messages()[1].ID()
+	headBefore := before.Head()
 
 	j := &Edit{Deps: d, MsgID: before.Messages()[0].ID(), Content: "edited"}
 	j.Bind("room", nil)
@@ -356,18 +413,21 @@ func TestEditDropsAndRegeneratesWorkspaceContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	msgs := after.Messages()
-	if len(msgs) != 3 || msgs[0].Content() != "edited" {
+	if len(msgs) != 2 || msgs[0].Content() != "edited" {
 		t.Fatalf("regenerated history = %+v", msgs)
 	}
-	requireWorkspaceContext(t, msgs[1], "/ws/one")
-	if msgs[1].ID() == oldContextID {
-		t.Fatal("the rewritten turn must mint a fresh workspace record, not keep the old one")
+	requireAnnouncedWorkspace(t, after, "/ws/one")
+	if after.Head() != headBefore {
+		t.Fatal("the committed head changed across an edit — it must stay frozen")
 	}
-	if got := countWorkspaceContexts(msgs); got != 1 {
-		t.Fatalf("workspace records = %d, want exactly 1", got)
+	if got := contextRecordCalls(msgs); got != 0 {
+		t.Fatalf("workspace records = %d, want 0", got)
 	}
-	if msgs[2].Content() != "done" {
-		t.Fatalf("regenerated answer = %q", msgs[2].Content())
+	if got := len(headReminders(after)); got != 0 {
+		t.Fatalf("reminders = %d, want 0 — the binding never changed", got)
+	}
+	if msgs[1].Content() != "done" {
+		t.Fatalf("regenerated answer = %q", msgs[1].Content())
 	}
 }
 
@@ -497,7 +557,7 @@ func TestTurnWorkspaceBindingFallbackAndExecution(t *testing.T) {
 	if probe.saw != "/fallback/dir" {
 		t.Fatalf("tool ctx workspace = %q, want the fallback", probe.saw)
 	}
-	requireWorkspaceContext(t, conv.Messages()[1], "/fallback/dir")
+	requireAnnouncedWorkspace(t, conv, "/fallback/dir")
 
 	// A binding wins over the default for both consumers.
 	probe2 := &dirProbe{schema: probeSchema}
@@ -516,7 +576,7 @@ func TestTurnWorkspaceBindingFallbackAndExecution(t *testing.T) {
 	if probe2.saw != "/bound/dir" {
 		t.Fatalf("tool ctx workspace = %q, want the binding", probe2.saw)
 	}
-	requireWorkspaceContext(t, conv2.Messages()[1], "/bound/dir")
+	requireAnnouncedWorkspace(t, conv2, "/bound/dir")
 }
 
 // fatTool answers with an oversized result — enough context weight to
@@ -531,14 +591,14 @@ func (t fatTool) Execute(context.Context, entity.ToolCall, dservice.ToolEmitter)
 // foldWatchSvc serves the compaction scratch call (the summary tool is
 // offered only there), asks for "push" on the first real call — whose
 // fat result is what trips the budget — and on the second real call
-// records whether a workspace record sat at the tail it was handed,
-// proving the pin lands ahead of the provider call it feeds. failAt
-// numbers a real call to fail with a bare 413 — the provider's own
-// overflow verdict — appending nothing.
+// records whether the system prompt it was handed still cites the
+// workspace, proving the committed head's text survives the fold it
+// triggered. failAt numbers a real call to fail with a bare 413 — the
+// provider's own overflow verdict — appending nothing.
 type foldWatchSvc struct {
 	realCalls atomic.Int32
 	failAt    int32 // real call number to 413; 0 = never
-	tailWS    bool
+	promptWS  bool
 }
 
 func (s *foldWatchSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
@@ -567,12 +627,8 @@ func (s *foldWatchSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *
 		m.AddToolCall(tc)
 		m.SetFinishReason(enum.FinishReasonToolCalls)
 	} else {
-		if last := conv.Last(); last != nil {
-			for _, tc := range last.ToolCalls() {
-				if tc.Type() == enum.TooltypeInjection && tc.Name() == "workspace" {
-					s.tailWS = true
-				}
-			}
+		if strings.Contains(conv.SystemPrompt(), "workspace changed to") {
+			s.promptWS = true
 		}
 		m, _ = entity.NewMessage(enum.RoleAssistant, "done")
 		m.SetFinishReason(enum.FinishReasonStop)
@@ -582,10 +638,11 @@ func (s *foldWatchSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *
 }
 
 // The fold fires mid-turn on a tail that ends with the answered
-// assistant call — the user line's record is sealed inside the
-// checkpoint — so the turn re-pins the workspace for the provider call
-// that follows: [checkpoint, answered call, fresh record, reply].
-func TestRunTurnCompactRepinsWorkspaceContext(t *testing.T) {
+// assistant call — the user line is sealed inside the checkpoint — and
+// it drops the committed head. The retried call still carries the head
+// text the turn started with, so the workspace citation is never lost;
+// the next turn recommits silently. [checkpoint, answered call, reply].
+func TestRunTurnCompactDropsHeadPromptSurvives(t *testing.T) {
 	d := Deps{
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
@@ -607,8 +664,8 @@ func TestRunTurnCompactRepinsWorkspaceContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	msgs := conv.Messages()
-	if len(msgs) != 4 {
-		t.Fatalf("history = %d msgs, want checkpoint+call+record+answer: %+v", len(msgs), msgs)
+	if len(msgs) != 3 {
+		t.Fatalf("history = %d msgs, want checkpoint+call+answer: %+v", len(msgs), msgs)
 	}
 	if msgs[0].UserType() != enum.LLMUserTypeCompaction || len(msgs[0].ToolCalls()) != 0 {
 		t.Fatalf("head = %+v, want the compaction checkpoint", msgs[0])
@@ -616,31 +673,33 @@ func TestRunTurnCompactRepinsWorkspaceContext(t *testing.T) {
 	if msgs[1].Role() != enum.RoleAssistant || !msgs[1].ToolCalls()[0].HasOutput() {
 		t.Fatalf("kept tail = %+v, want the answered assistant call", msgs[1])
 	}
-	requireWorkspaceContext(t, msgs[2], "/ws/repin")
-	if msgs[3].Content() != "done" {
-		t.Fatalf("final answer = %q", msgs[3].Content())
+	if msgs[2].Content() != "done" {
+		t.Fatalf("final answer = %q", msgs[2].Content())
 	}
-	if !svc.tailWS {
-		t.Fatal("the post-fold provider call saw no workspace record at the tail — the model ran blind")
+	if !svc.promptWS {
+		t.Fatal("the post-fold provider call lost the workspace citation — the prompt must keep the committed head's text")
 	}
-	if got := countWorkspaceContexts(msgs); got != 1 {
-		t.Fatalf("workspace records = %d, want 1 — the sealed one stays inside the checkpoint", got)
+	if conv.HeadCommitted() {
+		t.Fatal("the fold kept the committed head — the next turn must recommit")
+	}
+	if got := contextRecordCalls(msgs); got != 0 {
+		t.Fatalf("workspace records = %d, want 0", got)
 	}
 	stored, err := d.Convs.Load(t.Context(), "room")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(stored.Messages()) != 4 || countWorkspaceContexts(stored.Messages()) != 1 {
-		t.Fatalf("persisted history = %d msgs %d records", len(stored.Messages()), countWorkspaceContexts(stored.Messages()))
+	if len(stored.Messages()) != 3 || contextRecordCalls(stored.Messages()) != 0 {
+		t.Fatalf("persisted history = %d msgs %d records", len(stored.Messages()), contextRecordCalls(stored.Messages()))
 	}
-	requireWorkspaceContext(t, stored.Messages()[2], "/ws/repin")
 }
 
 // The provider's own 413 verdict folds mid-turn onto the same kind of
 // non-editable tail — the kept assistant call — so the retried call
-// must find the workspace re-pinned exactly as after a budget fold:
-// [checkpoint, answered call, fresh record, reply].
-func TestRunTurn413FoldRepinsWorkspaceContext(t *testing.T) {
+// finds the same state as after a budget fold: the committed head is
+// dropped, its text still rides the prompt, and nothing is re-recorded.
+// [checkpoint, answered call, reply].
+func TestRunTurn413FoldDropsHeadPromptSurvives(t *testing.T) {
 	d := Deps{
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
@@ -654,14 +713,14 @@ func TestRunTurn413FoldRepinsWorkspaceContext(t *testing.T) {
 	schema, _ := valueobject.NewToolSchema("push", "test tool", nil, true, enum.ToolPermissionAgent)
 	driver := EnvironmentBundle{Tools: map[string]dservice.Tool{"push": pushTool{schema: schema}}}
 	// The second real call 413s into a fold whose kept tail is the
-	// answered assistant call — the seed line's record is sealed.
+	// answered assistant call.
 	svc := &foldWatchSvc{failAt: 2}
 	if err := d.runTurn(t.Context(), "room", conv, driver, nil, entity.Model{}, svc, nil, nil, valueobject.TurnOrigin{}); err != nil {
 		t.Fatal(err)
 	}
 	msgs := conv.Messages()
-	if len(msgs) != 4 {
-		t.Fatalf("history = %d msgs, want checkpoint+call+record+answer: %+v", len(msgs), msgs)
+	if len(msgs) != 3 {
+		t.Fatalf("history = %d msgs, want checkpoint+call+answer: %+v", len(msgs), msgs)
 	}
 	if msgs[0].UserType() != enum.LLMUserTypeCompaction || len(msgs[0].ToolCalls()) != 0 {
 		t.Fatalf("head = %+v, want the compaction checkpoint", msgs[0])
@@ -669,36 +728,38 @@ func TestRunTurn413FoldRepinsWorkspaceContext(t *testing.T) {
 	if msgs[1].Role() != enum.RoleAssistant || !msgs[1].ToolCalls()[0].HasOutput() {
 		t.Fatalf("kept tail = %+v, want the answered assistant call", msgs[1])
 	}
-	requireWorkspaceContext(t, msgs[2], "/ws/repin")
-	if msgs[3].Content() != "done" {
-		t.Fatalf("retried reply = %q", msgs[3].Content())
+	if msgs[2].Content() != "done" {
+		t.Fatalf("retried reply = %q", msgs[2].Content())
 	}
-	if !svc.tailWS {
-		t.Fatal("the retried provider call saw no workspace record at the tail — the model ran blind")
+	if !svc.promptWS {
+		t.Fatal("the retried provider call lost the workspace citation")
 	}
-	if got := countWorkspaceContexts(msgs); got != 1 {
-		t.Fatalf("workspace records = %d, want 1 — the sealed one stays inside the checkpoint", got)
+	if conv.HeadCommitted() {
+		t.Fatal("the fold kept the committed head")
+	}
+	if got := contextRecordCalls(msgs); got != 0 {
+		t.Fatalf("workspace records = %d, want 0", got)
 	}
 	stored, err := d.Convs.Load(t.Context(), "room")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(stored.Messages()) != 4 || countWorkspaceContexts(stored.Messages()) != 1 {
-		t.Fatalf("persisted history = %d msgs %d records", len(stored.Messages()), countWorkspaceContexts(stored.Messages()))
+	if len(stored.Messages()) != 3 || contextRecordCalls(stored.Messages()) != 0 {
+		t.Fatalf("persisted history = %d msgs %d records", len(stored.Messages()), contextRecordCalls(stored.Messages()))
 	}
-	requireWorkspaceContext(t, stored.Messages()[2], "/ws/repin")
 }
 
-// A fold whose kept tail retains the live pin must NOT re-pin: the dedup
-// scan sees the surviving same-directory record and suppresses the
-// append — [checkpoint, kept pin, kept call, reply], one pin total.
-func TestRunTurn413FoldKeepsPinSuppressesRepin(t *testing.T) {
+// A fold whose kept tail retains the editable user line changes nothing
+// about delivery: the head drops with the fold, the prompt keeps its
+// text, and the kept tail rides forward untouched —
+// [checkpoint, user, answered call, reply].
+func TestRunTurn413FoldKeepsTailAcrossHeadDrop(t *testing.T) {
 	d := Deps{
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4, CompactKeepTail: 2},
 	}
-	conv := seedRoom(t, d.Convs, "room", "go")
+	conv := seedExchangedRoom(t, d.Convs, "room", "go")
 	conv.SetWorkspace("/ws/kept")
 	if err := d.Convs.Save(t.Context(), conv); err != nil {
 		t.Fatal(err)
@@ -711,24 +772,32 @@ func TestRunTurn413FoldKeepsPinSuppressesRepin(t *testing.T) {
 	}
 	msgs := conv.Messages()
 	if len(msgs) != 4 {
-		t.Fatalf("history = %d msgs, want checkpoint+pin+call+answer: %+v", len(msgs), msgs)
+		t.Fatalf("history = %d msgs, want checkpoint+user+call+answer: %+v", len(msgs), msgs)
 	}
-	requireWorkspaceContext(t, msgs[1], "/ws/kept")
+	if msgs[1].Role() != enum.RoleUser || msgs[1].Content() != "go" {
+		t.Fatalf("kept tail = %+v, want the user line", msgs[1])
+	}
 	if msgs[2].Role() != enum.RoleAssistant || !msgs[2].ToolCalls()[0].HasOutput() {
-		t.Fatalf("kept tail = %+v, want the answered assistant call", msgs[2])
+		t.Fatalf("kept call = %+v, want the answered assistant call", msgs[2])
 	}
 	if msgs[3].Content() != "done" {
 		t.Fatalf("retried reply = %q", msgs[3].Content())
 	}
-	if got := countWorkspaceContexts(msgs); got != 1 {
-		t.Fatalf("workspace records = %d, want 1 — the kept pin suppresses a second", got)
+	if !svc.promptWS {
+		t.Fatal("the retried provider call lost the workspace citation")
+	}
+	if conv.HeadCommitted() {
+		t.Fatal("the fold kept the committed head")
+	}
+	if got := contextRecordCalls(msgs); got != 0 {
+		t.Fatalf("workspace records = %d, want 0", got)
 	}
 }
 
-// The same loop shape without a fold keeps the old contract: a bare
-// assistant tail is not pinned — the record stays behind the editable
-// line that earned it.
-func TestRunTurnNoFoldLeavesNonEditableTailUnpinned(t *testing.T) {
+// The same loop shape without a fold commits the head once at the turn's
+// start and never touches it again: the tool round-trip lands no record
+// and no reminder — section delivery is not a loop step.
+func TestRunTurnNoFoldLeavesHeadQuiet(t *testing.T) {
 	d := Deps{
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
@@ -744,85 +813,90 @@ func TestRunTurnNoFoldLeavesNonEditableTailUnpinned(t *testing.T) {
 		t.Fatal(err)
 	}
 	msgs := conv.Messages()
-	if len(msgs) != 4 {
-		t.Fatalf("history = %d msgs, want user+record+call+answer", len(msgs))
+	if len(msgs) != 3 {
+		t.Fatalf("history = %d msgs, want user+call+answer", len(msgs))
 	}
-	requireWorkspaceContext(t, msgs[1], "")
-	if msgs[2].Role() != enum.RoleAssistant || msgs[3].Content() != "done" {
-		t.Fatalf("tail = %+v, want the call then the answer with no record between", msgs[2:])
+	if msgs[1].Role() != enum.RoleAssistant || msgs[2].Content() != "done" {
+		t.Fatalf("tail = %+v, want the call then the answer", msgs[1:])
 	}
-	if svc.tailWS {
-		t.Fatal("a non-editable tail was pinned without a fold — the re-pin belongs to the fold only")
+	if !conv.HeadCommitted() {
+		t.Fatal("the turn never committed the head")
 	}
-	if got := countWorkspaceContexts(msgs); got != 1 {
-		t.Fatalf("workspace records = %d, want the 1 behind the user line", got)
+	if got := contextRecordCalls(msgs); got != 0 {
+		t.Fatalf("workspace records = %d, want 0", got)
+	}
+	if got := len(headReminders(conv)); got != 0 {
+		t.Fatalf("reminders = %d, want 0 — nothing changed mid-turn", got)
 	}
 }
 
-// A pin already live in the tail for the same directory is not repeated —
-// an identical record per editable line spends tokens without telling the
-// model anything new. A directory change, or a tail that lost the pin to
-// compaction, still records.
-func TestWorkspacePinSkipsWhenUnchanged(t *testing.T) {
+// The workspace section's dedup is the announced baseline, not a record
+// scan: an unchanged binding announces nothing, and a rebind announces
+// exactly one reminder — the head string itself never moves.
+func TestWorkspaceSectionDedupsAcrossTurns(t *testing.T) {
 	d := Deps{
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
 	}
 	driver := EnvironmentBundle{DefaultRoot: "/fallback/dir"}
-	conv := seedRoom(t, d.Convs, "room", "first")
-	if err := d.runTurn(t.Context(), "room", conv, driver, nil, entity.Model{}, doneSvc{}, nil, nil, valueobject.TurnOrigin{}); err != nil {
-		t.Fatal(err)
-	}
-	requireWorkspaceContext(t, conv.Messages()[1], "/fallback/dir")
-
-	// A second turn over the same directory adds no second pin.
-	user2, _ := entity.NewMessage(enum.RoleUser, "second")
-	conv.Append(user2)
-	if _, err := d.Convs.AppendMessage(t.Context(), "room", user2); err != nil {
-		t.Fatal(err)
-	}
-	if err := d.runTurn(t.Context(), "room", conv, driver, nil, entity.Model{}, doneSvc{}, nil, nil, valueobject.TurnOrigin{}); err != nil {
-		t.Fatal(err)
-	}
-	if got := countWorkspaceContexts(conv.Messages()); got != 1 {
-		t.Fatalf("pins = %d, want 1 — the live pin already cites this dir", got)
-	}
-
-	// A bound workspace change is a real change: the new dir pins again
-	// and the newest record is what the wire cites.
-	conv.SetWorkspace("/other/dir")
-	user3, _ := entity.NewMessage(enum.RoleUser, "third")
-	conv.Append(user3)
-	if _, err := d.Convs.AppendMessage(t.Context(), "room", user3); err != nil {
-		t.Fatal(err)
-	}
-	if err := d.runTurn(t.Context(), "room", conv, driver, nil, entity.Model{}, doneSvc{}, nil, nil, valueobject.TurnOrigin{}); err != nil {
-		t.Fatal(err)
-	}
-	if got := countWorkspaceContexts(conv.Messages()); got != 2 {
-		t.Fatalf("pins = %d, want 2 — a dir change must re-record", got)
-	}
-	requireWorkspaceContext(t, conv.Messages()[len(conv.Messages())-2], "/other/dir")
-}
-
-// originContexts lists the injection records that name where a turn came
-// from, oldest first.
-func originContexts(msgs []entity.Message) []entity.ToolCall {
-	var out []entity.ToolCall
-	for _, m := range msgs {
-		for _, call := range m.ToolCalls() {
-			if call.Type() == enum.TooltypeInjection && call.Name() == "origin" {
-				out = append(out, call)
-			}
+	turn := func(text string) *aggregate.Conversation {
+		t.Helper()
+		conv, err := d.Convs.Load(t.Context(), "room")
+		if err != nil {
+			t.Fatal(err)
 		}
+		user, err := entity.NewMessage(enum.RoleUser, text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conv.Append(user)
+		if _, err := d.Convs.AppendMessage(t.Context(), "room", user); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.runTurn(t.Context(), "room", conv, driver, nil, entity.Model{}, doneSvc{}, nil, nil, valueobject.TurnOrigin{}); err != nil {
+			t.Fatal(err)
+		}
+		return conv
 	}
-	return out
+	seedRoom(t, d.Convs, "room", "seed")
+
+	conv := turn("first")
+	requireAnnouncedWorkspace(t, conv, "/fallback/dir")
+	if got := len(headReminders(conv)); got != 0 {
+		t.Fatalf("commit reminders = %d, want 0", got)
+	}
+
+	// A second turn over the same directory announces nothing.
+	conv = turn("second")
+	if got := len(headReminders(conv)); got != 0 {
+		t.Fatalf("unchanged turn reminders = %d, want 0", got)
+	}
+	if got := contextRecordCalls(conv.Messages()); got != 0 {
+		t.Fatalf("workspace records = %d, want 0", got)
+	}
+
+	// A bound workspace change is a real change: exactly one reminder,
+	// and the announced baseline advances to the new directory.
+	loaded, err := d.Convs.Load(t.Context(), "room")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded.SetWorkspace("/other/dir")
+	if err := d.Convs.Save(t.Context(), loaded); err != nil {
+		t.Fatal(err)
+	}
+	conv = turn("third")
+	reminders := headReminders(conv)
+	if len(reminders) != 1 || !strings.Contains(reminders[0], "/other/dir") {
+		t.Fatalf("rebind reminders = %v, want one naming /other/dir", reminders)
+	}
+	requireAnnouncedWorkspace(t, conv, "/other/dir")
 }
 
-// A turn records its origin next to the workspace pin. The same origin is
-// not repeated while its record is still in the live tail; a different
-// one — or a zero/unknown origin that has nothing to say — is handled
+// A turn announces its origin as one harness reminder. The same origin
+// is not repeated while its announced baseline stands; a different one
+// — or a zero/unknown origin that has nothing to say — is handled
 // without churning history.
 func TestRunTurnRecordsOriginAndDedups(t *testing.T) {
 	d := Deps{
@@ -848,33 +922,32 @@ func TestRunTurnRecordsOriginAndDedups(t *testing.T) {
 	}
 
 	turn("web turn", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb})
-	if got := originContexts(conv.Messages()); len(got) != 1 {
-		t.Fatalf("origin records = %d, want 1: %+v", len(got), got)
-	} else {
-		call := got[0]
-		if call.Input() != `{"kind":"web"}` || call.Output() != "turn origin: web" {
-			t.Fatalf("web origin = %q %q", call.Input(), call.Output())
-		}
-		if call.OutputLatency() != "" {
-			t.Fatalf("origin latency = %q, want empty — a stored record, not an execution", call.OutputLatency())
-		}
+	got := recordReminders(conv, "origin")
+	if len(got) != 1 {
+		t.Fatalf("origin reminders = %d, want 1: %v", len(got), got)
+	}
+	if !strings.Contains(got[0], "turn origin: web") {
+		t.Fatalf("web origin reminder = %q", got[0])
+	}
+	if want := `{"kind":"web"}`; conv.Announced()["origin"] != want {
+		t.Fatalf("announced origin = %q, want %q", conv.Announced()["origin"], want)
 	}
 
-	// The live tail still carries the web record, so a second web turn
-	// adds nothing.
+	// The announced baseline still cites web, so a second web turn adds
+	// nothing.
 	turn("another web turn", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb})
-	if got := originContexts(conv.Messages()); len(got) != 1 {
-		t.Fatalf("origin records = %d, want 1 — unchanged origin repeated", len(got))
+	if got := recordReminders(conv, "origin"); len(got) != 1 {
+		t.Fatalf("origin reminders = %d, want 1 — unchanged origin repeated", len(got))
 	}
 
-	// A channel turn is a real change and records its name.
+	// A channel turn is a real change and announces its name.
 	turn("from chat", valueobject.TurnOrigin{Kind: enum.TurnOriginChannel, Name: "telegram"})
-	got := originContexts(conv.Messages())
+	got = recordReminders(conv, "origin")
 	if len(got) != 2 {
-		t.Fatalf("origin records = %d, want 2", len(got))
+		t.Fatalf("origin reminders = %d, want 2", len(got))
 	}
-	if got[1].Input() != `{"kind":"channel","name":"telegram"}` || got[1].Output() != "turn origin: chat channel telegram" {
-		t.Fatalf("channel origin = %q %q", got[1].Input(), got[1].Output())
+	if !strings.Contains(got[1], "turn origin: chat channel telegram") {
+		t.Fatalf("channel origin reminder = %q", got[1])
 	}
 
 	// An automation names the run, and the zero/unknown values write
@@ -882,38 +955,53 @@ func TestRunTurnRecordsOriginAndDedups(t *testing.T) {
 	turn("scheduled", valueobject.TurnOrigin{Kind: enum.TurnOriginAutomation, Name: "Daily report"})
 	turn("no origin", valueobject.TurnOrigin{})
 	turn("bad origin", valueobject.TurnOrigin{Kind: "carrier-pigeon"})
-	got = originContexts(conv.Messages())
+	got = recordReminders(conv, "origin")
 	if len(got) != 3 {
-		t.Fatalf("origin records = %d, want 3: %+v", len(got), got)
+		t.Fatalf("origin reminders = %d, want 3: %v", len(got), got)
 	}
-	if got[2].Output() != `turn origin: automation "Daily report"` {
-		t.Fatalf("automation origin = %q", got[2].Output())
+	if !strings.Contains(got[2], `turn origin: automation "Daily report"`) {
+		t.Fatalf("automation origin reminder = %q", got[2])
 	}
 
 	stored, err := d.Convs.Load(t.Context(), "room")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(originContexts(stored.Messages())) != 3 {
-		t.Fatal("origin records did not persist")
+	if got := recordReminders(stored, "origin"); len(got) != 3 {
+		t.Fatal("origin reminders did not persist")
+	}
+	if want := `{"kind":"automation","name":"Daily report"}`; stored.Announced()["origin"] != want {
+		t.Fatalf("persisted announced origin = %q, want %q", stored.Announced()["origin"], want)
 	}
 }
 
 // contextScript is an EnvironmentDriver whose ToolContexts returns a
 // scripted record set — it exercises the job's append contract without a
-// real hydrator.
+// real hydrator. Like the real bundle it honors the skip set: a denied or
+// head-delivered name never reaches the record pass.
 type contextScript struct {
 	EnvironmentBundle
 	contexts []ToolContext
 	err      error
 }
 
-func (s *contextScript) ToolContexts(_ context.Context, _ map[string]bool) ([]ToolContext, error) {
-	return s.contexts, s.err
+func (s *contextScript) ToolContexts(_ context.Context, skip map[string]bool) ([]ToolContext, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	out := make([]ToolContext, 0, len(s.contexts))
+	for _, c := range s.contexts {
+		if !skip[c.Name] {
+			out = append(out, c)
+		}
+	}
+	return out, nil
 }
 
-// Each environment tool context lands as its own injection call under the
-// real tool name, gathered on a single hidden system message per pass.
+// Each environment tool context lands as its own harness reminder under
+// the real tool name, one per record per pass. The skills catalog is
+// skipped: it rides the committed head now, so its scripted context
+// never becomes a reminder.
 func TestAppendToolContextsRecordsEachCallOnOneMessage(t *testing.T) {
 	d := Deps{Convs: repoconversation.NewConversationRepository(t.TempDir())}
 	conv := seedRoom(t, d.Convs, "room", "go")
@@ -922,59 +1010,56 @@ func TestAppendToolContextsRecordsEachCallOnOneMessage(t *testing.T) {
 		{Name: "skills", Input: `{"path":"/ws"}`, Output: "catalog"},
 		{Name: "workspace", Input: `{"path":"/ws"}`, Output: "paths"},
 	}}
-	if err := d.appendToolContexts(t.Context(), conv.ID(), conv, driver, ""); err != nil {
+	if err := d.appendToolContexts(t.Context(), conv.ID(), conv, driver); err != nil {
 		t.Fatal(err)
 	}
 	msgs := conv.Messages()
-	if len(msgs) != 2 {
-		t.Fatalf("history = %d messages, want 2", len(msgs))
+	if len(msgs) != 3 {
+		t.Fatalf("history = %d messages, want 3 — one user line plus one reminder per record", len(msgs))
 	}
-	record := msgs[1]
-	if record.Role() != enum.RoleSystem {
-		t.Fatalf("role = %s, want %s", record.Role(), enum.RoleSystem)
+	for _, msg := range msgs[1:] {
+		if msg.Role() != enum.RoleUser || msg.UserType() != enum.LLMUserTypeHarness {
+			t.Fatalf("reminder role/type = %s/%s, want a harness user line", msg.Role(), msg.UserType())
+		}
+		if !strings.HasPrefix(msg.Content(), entity.ReminderTag+"\nContext record \"") {
+			t.Fatalf("reminder lacks the context-record envelope: %q", msg.Content())
+		}
 	}
-	calls := record.ToolCalls()
-	if len(calls) != 3 {
-		t.Fatalf("calls = %d, want 3", len(calls))
+	if got := recordReminders(conv, "runtime_context"); len(got) != 1 || !strings.Contains(got[0], `"currentDate":"2026-01-01T00:00:00Z"`) {
+		t.Fatalf("runtime_context reminders = %v", got)
 	}
-	for i, want := range []struct{ name, input, output string }{
-		{"runtime_context", `{"path":"/ws"}`, `{"currentDate":"2026-01-01T00:00:00Z"}`},
-		{"skills", `{"path":"/ws"}`, "catalog"},
-		{"workspace", `{"path":"/ws"}`, "paths"},
+	if got := recordReminders(conv, "workspace"); len(got) != 1 || !strings.Contains(got[0], "paths") {
+		t.Fatalf("workspace reminders = %v", got)
+	}
+	if got := recordReminders(conv, "skills"); len(got) != 0 {
+		t.Fatalf("skills reminders = %v, want none — the catalog rides the head", got)
+	}
+	// The announced baselines key on name+input and hold the full render.
+	for _, want := range []struct{ key, output string }{
+		{"runtime_context\x00{\"path\":\"/ws\"}", `{"currentDate":"2026-01-01T00:00:00Z"}`},
+		{"workspace\x00{\"path\":\"/ws\"}", "paths"},
 	} {
-		call := calls[i]
-		if call.Name() != want.name {
-			t.Fatalf("call[%d].Name = %q, want %q", i, call.Name(), want.name)
+		if got := conv.Announced()[want.key]; got != want.output {
+			t.Fatalf("announced[%q] = %q, want %q", want.key, got, want.output)
 		}
-		if call.Input() != want.input {
-			t.Fatalf("call[%d].Input = %q, want %q", i, call.Input(), want.input)
-		}
-		if call.Type() != enum.TooltypeInjection {
-			t.Fatalf("call[%d].Type = %s, want %s", i, call.Type(), enum.TooltypeInjection)
-		}
-		if !strings.HasPrefix(call.ID(), "call_") {
-			t.Fatalf("call[%d].ID = %q, want the minted call_ shape", i, call.ID())
-		}
-		if !call.HasOutput() || call.Output() != want.output {
-			t.Fatalf("call[%d].Output = %q, want %q", i, call.Output(), want.output)
-		}
-		if call.OutputLatency() != "" {
-			t.Fatalf("call[%d].Latency = %q, want empty — a stored record, not an execution", i, call.OutputLatency())
-		}
+	}
+	// The step's own meta save carries the baselines — mirror it here.
+	if err := d.Convs.Save(t.Context(), conv); err != nil {
+		t.Fatal(err)
 	}
 	stored, err := d.Convs.Load(t.Context(), conv.ID())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(stored.Messages()) != 2 || len(stored.Messages()[1].ToolCalls()) != 3 {
-		t.Fatal("the gathered record did not persist")
+	if got := conv.Announced()["workspace\x00{\"path\":\"/ws\"}"]; stored.Announced()["workspace\x00{\"path\":\"/ws\"}"] != got {
+		t.Fatal("the announced baselines did not persist")
 	}
 }
 
-// Volatile-only churn must not re-record: a tool that renders a fresh
+// Volatile-only churn must not re-announce: a tool that renders a fresh
 // timestamp every pass supplies a Dedup normalizer and the job compares
-// semantic content only. A semantic change still re-records — and
-// persists the full-fidelity output, never the key.
+// semantic content only. A semantic change still announces — and the
+// baseline keeps the full-fidelity output, never the key.
 func TestAppendToolContextsDedupsOnNormalizedOutput(t *testing.T) {
 	d := Deps{Convs: repoconversation.NewConversationRepository(t.TempDir())}
 	conv := seedRoom(t, d.Convs, "room", "go")
@@ -999,38 +1084,42 @@ func TestAppendToolContextsDedupsOnNormalizedOutput(t *testing.T) {
 			Dedup:  dedup,
 		}}
 	}
-	if err := d.appendToolContexts(t.Context(), conv.ID(), conv, &contextScript{contexts: contexts("2026-01-01T00:00:00Z", "nusashell")}, ""); err != nil {
+	if err := d.appendToolContexts(t.Context(), conv.ID(), conv, &contextScript{contexts: contexts("2026-01-01T00:00:00Z", "nusashell")}); err != nil {
 		t.Fatal(err)
 	}
 	if got := len(conv.Messages()); got != 2 {
 		t.Fatalf("history = %d messages, want 2", got)
 	}
 
-	// Same semantic payload behind a fresh timestamp: still one record.
-	if err := d.appendToolContexts(t.Context(), conv.ID(), conv, &contextScript{contexts: contexts("2026-01-01T00:00:13Z", "nusashell")}, ""); err != nil {
+	// Same semantic payload behind a fresh timestamp: still one reminder.
+	if err := d.appendToolContexts(t.Context(), conv.ID(), conv, &contextScript{contexts: contexts("2026-01-01T00:00:13Z", "nusashell")}); err != nil {
 		t.Fatal(err)
 	}
 	if got := len(conv.Messages()); got != 2 {
-		t.Fatalf("volatile-only change re-recorded — history = %d, want 2", got)
+		t.Fatalf("volatile-only change re-announced — history = %d, want 2", got)
 	}
 
-	// A semantic change re-records with the full output, timestamp and all.
-	if err := d.appendToolContexts(t.Context(), conv.ID(), conv, &contextScript{contexts: contexts("2026-01-01T00:00:26Z", "nusashell 1.2")}, ""); err != nil {
+	// A semantic change announces with the full output, timestamp and all.
+	if err := d.appendToolContexts(t.Context(), conv.ID(), conv, &contextScript{contexts: contexts("2026-01-01T00:00:26Z", "nusashell 1.2")}); err != nil {
 		t.Fatal(err)
 	}
-	msgs := conv.Messages()
-	if len(msgs) != 3 {
-		t.Fatalf("semantic change skipped — history = %d, want 3", len(msgs))
+	got := recordReminders(conv, "runtime_context")
+	if len(got) != 2 {
+		t.Fatalf("semantic change skipped — reminders = %d, want 2", len(got))
 	}
-	call := msgs[2].ToolCalls()[0]
-	if want := `{"currentDate":"2026-01-01T00:00:26Z","environment":"nusashell 1.2"}`; call.Output() != want {
-		t.Fatalf("output = %q, want %q", call.Output(), want)
+	if want := `"environment":"nusashell 1.2"`; !strings.Contains(got[1], want) {
+		t.Fatalf("reminder = %q, want the full render carrying %s", got[1], want)
+	}
+	key := "runtime_context\x00{\"path\":\"/ws\"}"
+	if want := `{"currentDate":"2026-01-01T00:00:26Z","environment":"nusashell 1.2"}`; conv.Announced()[key] != want {
+		t.Fatalf("announced baseline = %q, want %q", conv.Announced()[key], want)
 	}
 }
 
 // Only the records whose (name, input, normalized output) changed are
-// carried on the next pass's message; same-name records dedup per input
-// so one untouched record never anchors another same-name rescan.
+// carried on the next pass's reminders; same-name records dedup per
+// input so one untouched record never anchors another same-name rescan.
+// The skills entry proves the head-delivered name stays out of the pass.
 func TestAppendToolContextsReRecordsOnlyChanged(t *testing.T) {
 	d := Deps{Convs: repoconversation.NewConversationRepository(t.TempDir())}
 	conv := seedRoom(t, d.Convs, "room", "go")
@@ -1039,7 +1128,7 @@ func TestAppendToolContextsReRecordsOnlyChanged(t *testing.T) {
 			{Name: "skills", Input: `{"path":"/ws"}`, Output: skills},
 			{Name: "workspace", Input: `{"path":"/ws/a"}`, Output: pathsA},
 			{Name: "workspace", Input: `{"path":"/ws/b"}`, Output: pathsB},
-		}}, "")
+		}})
 	}
 	if err := pass("catalog", "bin-a", "bin-b"); err != nil {
 		t.Fatal(err)
@@ -1048,23 +1137,27 @@ func TestAppendToolContextsReRecordsOnlyChanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	msgs := conv.Messages()
-	if len(msgs) != 3 {
-		t.Fatalf("history = %d messages, want 3", len(msgs))
+	if len(msgs) != 4 {
+		t.Fatalf("history = %d messages, want 4 — user line plus three reminders", len(msgs))
 	}
-	calls := msgs[2].ToolCalls()
-	if len(calls) != 1 {
-		t.Fatalf("re-recorded calls = %d, want 1", len(calls))
+	got := recordReminders(conv, "workspace")
+	if len(got) != 3 {
+		t.Fatalf("workspace reminders = %d, want 3", len(got))
 	}
-	if calls[0].Name() != "workspace" || calls[0].Input() != `{"path":"/ws/b"}` {
-		t.Fatalf("re-recorded %s %s, want workspace /ws/b", calls[0].Name(), calls[0].Input())
+	if !strings.Contains(got[2], "bin-b v2") {
+		t.Fatalf("re-announced reminder = %q, want the /ws/b render", got[2])
+	}
+	// The two bindings announce independently: /ws/a still cites bin-a.
+	if baseline := conv.Announced()["workspace\x00{\"path\":\"/ws/a\"}"]; baseline != "bin-a" {
+		t.Fatalf("announced /ws/a baseline = %q, want bin-a", baseline)
 	}
 
-	// Nothing changed at all → no new message.
+	// Nothing changed at all → no new reminder.
 	if err := pass("catalog", "bin-a", "bin-b v2"); err != nil {
 		t.Fatal(err)
 	}
-	if got := len(conv.Messages()); got != 3 {
-		t.Fatalf("unchanged pass re-recorded — history = %d, want 3", got)
+	if got := len(conv.Messages()); got != 4 {
+		t.Fatalf("unchanged pass re-announced — history = %d, want 4", got)
 	}
 }
 
@@ -1073,14 +1166,14 @@ func TestAppendToolContextsReRecordsOnlyChanged(t *testing.T) {
 func TestAppendToolContextsEmptyAndError(t *testing.T) {
 	d := Deps{Convs: repoconversation.NewConversationRepository(t.TempDir())}
 	conv := seedRoom(t, d.Convs, "room", "go")
-	if err := d.appendToolContexts(t.Context(), conv.ID(), conv, &contextScript{}, ""); err != nil {
+	if err := d.appendToolContexts(t.Context(), conv.ID(), conv, &contextScript{}); err != nil {
 		t.Fatal(err)
 	}
 	if got := len(conv.Messages()); got != 1 {
 		t.Fatalf("empty contexts wrote a message — history = %d, want 1", got)
 	}
 	want := errors.New("production failed")
-	if err := d.appendToolContexts(t.Context(), conv.ID(), conv, &contextScript{err: want}, ""); !errors.Is(err, want) {
+	if err := d.appendToolContexts(t.Context(), conv.ID(), conv, &contextScript{err: want}); !errors.Is(err, want) {
 		t.Fatalf("err = %v, want %v", err, want)
 	}
 	if got := len(conv.Messages()); got != 1 {
@@ -1159,28 +1252,26 @@ func TestBundleToolContextsRunsSystemToolsSorted(t *testing.T) {
 		}
 	}
 
-	// Two passes differing only in the ticking field record once.
-	if err := d.appendToolContexts(ctx, conv.ID(), conv, driver, "/ws"); err != nil {
+	// Two passes differing only in the ticking field announce once each.
+	if err := d.appendToolContexts(ctx, conv.ID(), conv, driver); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.appendToolContexts(ctx, conv.ID(), conv, driver, "/ws"); err != nil {
+	if err := d.appendToolContexts(ctx, conv.ID(), conv, driver); err != nil {
 		t.Fatal(err)
 	}
 	msgs := conv.Messages()
-	if len(msgs) != 2 || len(msgs[1].ToolCalls()) != 2 {
-		t.Fatalf("volatile churn re-recorded — history = %d messages", len(msgs))
+	if len(msgs) != 3 || len(recordReminders(conv, "alpha_ctx")) != 1 || len(recordReminders(conv, "zeta_ctx")) != 1 {
+		t.Fatalf("volatile churn re-announced — history = %d messages", len(msgs))
 	}
 	if zeta.tick < 2 {
 		t.Fatalf("dedup skipped execution — tick = %d, want a render per pass", zeta.tick)
 	}
 }
 
-// With a project carrying extra folders, the generic context pass used to
-// write a `workspace` record naming only the path while the pin wrote
-// path+folders — two pins a turn, and "newest pin wins" dedup split. The
-// context input must now carry the same folders so one record serves both
-// producers.
-func TestBundleToolContextsPinCarriesExtraFolders(t *testing.T) {
+// With a project carrying extra folders, the workspace tool's context
+// input still names path+folders, and the committed head's workspace
+// section cites them in the same sentence the retired pin used to write.
+func TestBundleToolContextsExtraFoldersReachTheHead(t *testing.T) {
 	d := Deps{Convs: repoconversation.NewConversationRepository(t.TempDir())}
 	conv := seedRoom(t, d.Convs, "room", "go")
 	schema, err := valueobject.NewToolSchema("workspace", "stub", nil, true, enum.ToolPermissionSystem)
@@ -1199,37 +1290,24 @@ func TestBundleToolContextsPinCarriesExtraFolders(t *testing.T) {
 	if len(contexts) != 1 || contexts[0].Input != `{"path":"/ws","folders":["/ws/other"]}` {
 		t.Fatalf("context input = %+v, want the full pin shape", contexts)
 	}
-	if err := d.appendToolContexts(ctx, conv.ID(), conv, driver, "/ws"); err != nil {
-		t.Fatal(err)
-	}
-	if err := d.appendWorkspaceContext(ctx, conv.ID(), conv, "/ws"); err != nil {
-		t.Fatal(err)
-	}
-	if got := countWorkspaceContexts(conv.Messages()); got != 1 {
-		t.Fatalf("workspace records = %d, want 1 — the pin must dedup against the context record", got)
+	// The section the head commits names the same reach in prose.
+	if got := workspaceSectionText("/ws", []string{"/ws/other"}); got != "workspace changed to /ws; also reachable by absolute path: /ws/other" {
+		t.Fatalf("workspace section = %q", got)
 	}
 	dead, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := d.appendToolContexts(dead, conv.ID(), conv, driver, "/ws"); err != context.Canceled {
+	if err := d.appendToolContexts(dead, conv.ID(), conv, driver); err != context.Canceled {
 		t.Fatalf("cancel = %v", err)
 	}
-	if got := len(conv.Messages()); got != 2 {
-		t.Fatalf("canceled pass wrote a message — history = %d, want 2", got)
+	if got := len(conv.Messages()); got != 1 {
+		t.Fatalf("canceled pass wrote a message — history = %d, want 1", got)
 	}
 }
 
-// projectRecords are the live project_context injection records — the
+// projectReminders are the live project_context announcements — the
 // layout orientation the harness writes, never an agent call.
-func projectRecords(conv *aggregate.Conversation) []entity.ToolCall {
-	var calls []entity.ToolCall
-	for _, msg := range conv.Messages() {
-		for _, call := range msg.ToolCalls() {
-			if call.Type() == enum.TooltypeInjection && call.Name() == toolproject.ToolName {
-				calls = append(calls, call)
-			}
-		}
-	}
-	return calls
+func projectReminders(conv *aggregate.Conversation) []string {
+	return recordReminders(conv, toolproject.ToolName)
 }
 
 // A record whose only difference is a directory's file count must dedup
@@ -1259,41 +1337,54 @@ func TestProjectContextNotReinjectedWhenOnlyCountsChange(t *testing.T) {
 	driver := EnvironmentBundle{Tools: map[string]dservice.Tool{toolproject.ToolName: tool}}
 	ctx := dservice.WithWorkspaceDir(t.Context(), root)
 
-	if err := d.appendToolContexts(ctx, conv.ID(), conv, driver, root); err != nil {
+	if err := d.appendToolContexts(ctx, conv.ID(), conv, driver); err != nil {
 		t.Fatal(err)
 	}
-	records := projectRecords(conv)
+	records := projectReminders(conv)
 	if len(records) != 1 {
-		t.Fatalf("first pass records = %d, want 1", len(records))
+		t.Fatalf("first pass reminders = %d, want 1", len(records))
 	}
-	if out := records[0].Output(); !strings.Contains(out, "cmd/ — 2 files") || !strings.Contains(out, "app/ — 2 files") {
+	if out := records[0]; !strings.Contains(out, "cmd/ — 2 files") || !strings.Contains(out, "app/ — 2 files") {
 		t.Fatalf("fixture did not render the counts:\n%s", out)
 	}
 
 	// A file below the displayed depth moves both counts and no name.
 	write("cmd/app/deep/more.go", "package deep")
-	if err := d.appendToolContexts(ctx, conv.ID(), conv, driver, root); err != nil {
+	if err := d.appendToolContexts(ctx, conv.ID(), conv, driver); err != nil {
 		t.Fatal(err)
 	}
-	if got := len(projectRecords(conv)); got != 1 {
-		t.Fatalf("a count-only change re-recorded the layout — records = %d, want 1", got)
+	if got := len(projectReminders(conv)); got != 1 {
+		t.Fatalf("a count-only change re-announced the layout — reminders = %d, want 1", got)
 	}
 
-	// A real change still refreshes the record.
+	// A real change still refreshes the announcement.
 	write("AGENTS.md", "rules v2")
-	if err := d.appendToolContexts(ctx, conv.ID(), conv, driver, root); err != nil {
+	if err := d.appendToolContexts(ctx, conv.ID(), conv, driver); err != nil {
 		t.Fatal(err)
 	}
-	if got := len(projectRecords(conv)); got != 2 {
-		t.Fatalf("an edited AGENTS.md did not re-record — records = %d, want 2", got)
+	if got := len(projectReminders(conv)); got != 2 {
+		t.Fatalf("an edited AGENTS.md did not re-announce — reminders = %d, want 2", got)
 	}
 }
 
 // scriptedSkillsStore is a drepo.Skills whose catalog a test mutates
-// between hydration passes — the real SkillsTool reads it on every pass.
-type scriptedSkillsStore struct{ catalog drepo.SkillCatalog }
+// between head passes — the committed head reads it on every turn.
+// byDir answers a per-workspace catalog; err fails every List.
+type scriptedSkillsStore struct {
+	catalog drepo.SkillCatalog
+	byDir   map[string]drepo.SkillCatalog
+	err     error
+}
 
-func (s *scriptedSkillsStore) List(context.Context, string) (drepo.SkillCatalog, error) {
+func (s *scriptedSkillsStore) List(_ context.Context, dir string) (drepo.SkillCatalog, error) {
+	if s.err != nil {
+		return drepo.SkillCatalog{}, s.err
+	}
+	if s.byDir != nil {
+		if catalog, ok := s.byDir[dir]; ok {
+			return catalog, nil
+		}
+	}
 	return s.catalog, nil
 }
 func (s *scriptedSkillsStore) ListAcross(context.Context, string, []string) (drepo.SkillCatalog, map[string]string, error) {
@@ -1301,17 +1392,6 @@ func (s *scriptedSkillsStore) ListAcross(context.Context, string, []string) (dre
 }
 func (s *scriptedSkillsStore) Read(context.Context, string, string) (drepo.Skill, string, error) {
 	return drepo.Skill{}, "", errors.New("read not scripted")
-}
-
-// skillsDeltaDriver wires the real skills tool — DeltaHydration included —
-// as the driver's only tool.
-func skillsDeltaDriver(t *testing.T, store *scriptedSkillsStore) EnvironmentBundle {
-	t.Helper()
-	tool, err := toolskill.NewSkillsTool(store)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return EnvironmentBundle{Tools: map[string]dservice.Tool{"skills": tool}}
 }
 
 func deltaSkill(name string) drepo.Skill {
@@ -1332,366 +1412,298 @@ func deltaCatalog(names ...string) drepo.SkillCatalog {
 	return drepo.SkillCatalog{Skills: skills}
 }
 
-// skillsChangedRecords lists the skills_changed delta notices in the live
-// tail — the records a DeltaHydration producer persists instead of the
-// full catalog while a baseline stands.
-func skillsChangedRecords(conv *aggregate.Conversation) []entity.ToolCall {
-	var calls []entity.ToolCall
-	for _, msg := range conv.Messages() {
-		for _, call := range msg.ToolCalls() {
-			if call.Type() == enum.TooltypeInjection && call.Name() == "skills_changed" {
-				calls = append(calls, call)
-			}
-		}
-	}
-	return calls
-}
-
-// seedSkillsRecord writes a skills injection record by hand — the shape an
-// older build or a failed render left in the tail — so a test can prove it
-// still anchors the delta baseline.
-func seedSkillsRecord(t *testing.T, conv *aggregate.Conversation, convs drepo.Conversation, input, output string) {
+// headPass runs one head-maintenance pass on a freshly loaded room — the
+// same syncSystemHead call a turn makes — and answers the loaded
+// conversation.
+func headPass(t *testing.T, d Deps, convID string, driver EnvironmentDriver) *aggregate.Conversation {
 	t.Helper()
-	msg, err := entity.NewMessage(enum.RoleSystem, "")
+	conv, err := d.Convs.Load(t.Context(), convID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := valueobject.NewID("call", "")
+	if err := d.syncSystemHead(t.Context(), convID, conv, driver); err != nil {
+		t.Fatal(err)
+	}
+	return conv
+}
+
+// skillsHeadDriver offers a system-callable skills tool — the slot the
+// committed head's catalog section requires, mirroring the gate the
+// retired per-step record applied.
+func skillsHeadDriver(t *testing.T) EnvironmentBundle {
+	t.Helper()
+	schema, err := valueobject.NewToolSchema("skills", "catalog", nil, true, enum.ToolPermissionGeneral)
 	if err != nil {
 		t.Fatal(err)
 	}
-	call, err := entity.NewToolCall(id.String(), "skills", input, enum.TooltypeInjection)
-	if err != nil {
-		t.Fatal(err)
-	}
-	call.SetStoredOutput(output, "")
-	if err := msg.AddToolCall(call); err != nil {
-		t.Fatal(err)
-	}
-	conv.Append(msg)
-	if _, err := convs.AppendMessage(t.Context(), conv.ID(), msg); err != nil {
-		t.Fatal(err)
+	return EnvironmentBundle{
+		DefaultRoot: "/ws",
+		Tools:       map[string]dservice.Tool{"skills": &skillDiscovery{schema: schema, text: `{}`}},
 	}
 }
 
-// The delta cadence end to end: the first pass writes the full catalog,
-// an unchanged or digest-only render writes nothing, a real change lands
-// one cumulative skills_changed notice, a second change replaces it, and
-// reverting to the baseline writes one empty-lists notice before the slot
-// goes quiet again.
-func TestSkillsDeltaHydrationLifecycle(t *testing.T) {
-	d := Deps{Convs: repoconversation.NewConversationRepository(t.TempDir())}
-	conv := seedRoom(t, d.Convs, "delta-room", "go")
+// skillsNotice decodes the delta notice inside the newest harness
+// reminder — the JSON document a changed skills section carries.
+func skillsNotice(t *testing.T, conv *aggregate.Conversation) (added, changed, removed []string) {
+	t.Helper()
+	reminders := headReminders(conv)
+	if len(reminders) == 0 {
+		t.Fatal("no head reminders to decode")
+	}
+	body := reminders[len(reminders)-1]
+	start := strings.Index(body, "{")
+	end := strings.LastIndex(body, "}")
+	if start < 0 || end <= start {
+		t.Fatalf("reminder carries no JSON notice: %q", body)
+	}
+	var doc struct {
+		Added []struct {
+			Name string `json:"name"`
+		} `json:"added"`
+		Changed []struct {
+			Name string `json:"name"`
+		} `json:"changed"`
+		Removed []string `json:"removed"`
+	}
+	if err := json.Unmarshal([]byte(body[start:end+1]), &doc); err != nil {
+		t.Fatalf("notice JSON: %v\n%s", err, body)
+	}
+	for _, e := range doc.Added {
+		added = append(added, e.Name)
+	}
+	for _, e := range doc.Changed {
+		changed = append(changed, e.Name)
+	}
+	return added, changed, doc.Removed
+}
+
+// The skills delta cadence on the committed head: the first pass commits
+// the catalog silently, an unchanged or digest-only render announces
+// nothing, each real change lands exactly one reminder whose notice
+// diffs against the last announced text, and reverting reports the
+// removals before the section goes quiet again.
+func TestSkillsHeadDeltaLifecycle(t *testing.T) {
 	store := &scriptedSkillsStore{catalog: deltaCatalog("alpha", "beta")}
-	driver := skillsDeltaDriver(t, store)
-	pass := func() {
-		t.Helper()
-		if err := d.appendToolContexts(t.Context(), conv.ID(), conv, driver, ""); err != nil {
-			t.Fatal(err)
+	d := Deps{Convs: repoconversation.NewConversationRepository(t.TempDir()), Skills: store}
+	seedRoom(t, d.Convs, "skills-head", "go")
+	driver := skillsHeadDriver(t)
+
+	// Commit: the catalog joins the head, announced = its text, silent.
+	conv := headPass(t, d, "skills-head", driver)
+	requireAnnounced(t, conv, headSkills, `"name": "alpha"`)
+	if got := len(headReminders(conv)); got != 0 {
+		t.Fatalf("commit reminders = %d, want 0", got)
+	}
+
+	// Unchanged next pass: nothing.
+	conv = headPass(t, d, "skills-head", driver)
+	if got := len(headReminders(conv)); got != 0 {
+		t.Fatalf("unchanged pass reminders = %d, want 0", got)
+	}
+
+	// A digest-only change is invisible to the model — nothing lands, and
+	// the announced baseline keeps the text the model was actually told.
+	store.catalog.Skills[0].Digest = "d-alpha-v2"
+	conv = headPass(t, d, "skills-head", driver)
+	if got := len(headReminders(conv)); got != 0 {
+		t.Fatalf("digest-only pass reminders = %d, want 0", got)
+	}
+	if !strings.Contains(conv.Announced()[headSkills], `"digest": "d-alpha"`) {
+		t.Fatal("digest-only churn moved the announced baseline")
+	}
+
+	// An added skill lands one notice naming it.
+	store.catalog.Skills = append(store.catalog.Skills, deltaSkill("gamma"))
+	conv = headPass(t, d, "skills-head", driver)
+	if got := len(headReminders(conv)); got != 1 {
+		t.Fatalf("add pass reminders = %d, want 1", got)
+	}
+	added, changed, removed := skillsNotice(t, conv)
+	if len(added) != 1 || added[0] != "gamma" || len(changed) != 0 || len(removed) != 0 {
+		t.Fatalf("add notice = +%v ~%v -%v, want +[gamma]", added, changed, removed)
+	}
+	requireAnnounced(t, conv, headSkills, `"name": "gamma"`)
+
+	// The baseline advanced: a second change reports only what this pass
+	// added — the announced text is the diff's baseline, not the commit's.
+	store.catalog.Skills = append(store.catalog.Skills, deltaSkill("delta"))
+	conv = headPass(t, d, "skills-head", driver)
+	if got := len(headReminders(conv)); got != 2 {
+		t.Fatalf("second change reminders = %d, want 2", got)
+	}
+	added, _, _ = skillsNotice(t, conv)
+	if len(added) != 1 || added[0] != "delta" {
+		t.Fatalf("second notice added = %v, want [delta] — the baseline must have advanced", added)
+	}
+
+	// Reverting to the first catalog reports the removals — the model is
+	// told the skills it learned are gone — then the section goes quiet.
+	store.catalog = deltaCatalog("alpha", "beta")
+	conv = headPass(t, d, "skills-head", driver)
+	if got := len(headReminders(conv)); got != 3 {
+		t.Fatalf("revert pass reminders = %d, want 3", got)
+	}
+	_, _, removed = skillsNotice(t, conv)
+	if len(removed) != 2 || removed[0] != "delta" || removed[1] != "gamma" {
+		t.Fatalf("revert notice removed = %v, want [delta gamma]", removed)
+	}
+	conv = headPass(t, d, "skills-head", driver)
+	if got := len(headReminders(conv)); got != 3 {
+		t.Fatalf("post-revert pass reminders = %d, want still 3", got)
+	}
+}
+
+// An announced baseline the delta cannot parse — an error render, an
+// unknown shape — is incomparable: the reminder carries the full catalog
+// render, which becomes the announced baseline the next pass diffs
+// against.
+func TestSkillsHeadIncomparableBaselineAnnouncesFullCatalog(t *testing.T) {
+	store := &scriptedSkillsStore{catalog: deltaCatalog("alpha")}
+	d := Deps{Convs: repoconversation.NewConversationRepository(t.TempDir()), Skills: store}
+	seedRoom(t, d.Convs, "skills-incomparable", "go")
+	driver := skillsHeadDriver(t)
+
+	conv := headPass(t, d, "skills-incomparable", driver)
+	requireAnnounced(t, conv, headSkills, `"name": "alpha"`)
+
+	// Corrupt the baseline the way a foreign write or an old shape would.
+	conv.Announce(headSkills, "error: discovery failed")
+	if err := d.Convs.Save(t.Context(), conv); err != nil {
+		t.Fatal(err)
+	}
+	conv = headPass(t, d, "skills-incomparable", driver)
+	if got := len(headReminders(conv)); got != 1 {
+		t.Fatalf("incomparable pass reminders = %d, want 1", got)
+	}
+	reminder := headReminders(conv)[0]
+	if !strings.Contains(reminder, `"skills":`) || strings.Contains(reminder, `"note":`) {
+		t.Fatalf("incomparable reminder is not the full catalog render: %q", reminder)
+	}
+	requireAnnounced(t, conv, headSkills, `"name": "alpha"`)
+
+	// The fresh baseline holds: an unchanged pass announces nothing.
+	conv = headPass(t, d, "skills-incomparable", driver)
+	if got := len(headReminders(conv)); got != 1 {
+		t.Fatalf("post-recovery pass reminders = %d, want still 1", got)
+	}
+}
+
+// A catalog that cannot be listed is a failed section, not a removed one:
+// no reminder lands — neither a change nor a removal — and the announced
+// baseline survives the transient error so the next good pass still diffs
+// against what the model was told.
+func TestSkillsHeadCatalogFailureKeepsBaseline(t *testing.T) {
+	store := &scriptedSkillsStore{catalog: deltaCatalog("alpha")}
+	d := Deps{Convs: repoconversation.NewConversationRepository(t.TempDir()), Skills: store}
+	seedRoom(t, d.Convs, "skills-failure", "go")
+	driver := skillsHeadDriver(t)
+
+	conv := headPass(t, d, "skills-failure", driver)
+	requireAnnounced(t, conv, headSkills, `"name": "alpha"`)
+	baseline := conv.Announced()[headSkills]
+
+	store.err = errors.New("discovery failed")
+	conv = headPass(t, d, "skills-failure", driver)
+	if got := len(headReminders(conv)); got != 0 {
+		t.Fatalf("failed pass reminders = %d, want 0 — a transient error is not a removal", got)
+	}
+	if got := conv.Announced()[headSkills]; got != baseline {
+		t.Fatal("the failed pass moved the announced baseline")
+	}
+
+	store.err = nil
+	conv = headPass(t, d, "skills-failure", driver)
+	if got := len(headReminders(conv)); got != 0 {
+		t.Fatalf("recovered pass reminders = %d, want 0 — the catalog never changed", got)
+	}
+}
+
+// The catalog's audience gate is the tool's permission verdict: a driver
+// whose skills tool the agent may call but the system may not produces no
+// skills section at all — the head never carries what hydration would
+// have refused.
+func TestSkillsHeadRespectsTheCatalogAudience(t *testing.T) {
+	store := &scriptedSkillsStore{catalog: deltaCatalog("alpha")}
+	schema, err := valueobject.NewToolSchema("skills", "catalog", nil, true, enum.ToolPermissionAgent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	driver := EnvironmentBundle{
+		DefaultRoot: "/ws",
+		Tools:       map[string]dservice.Tool{"skills": &skillDiscovery{schema: schema, text: `{"skills":[]}`}},
+	}
+	d := Deps{Convs: repoconversation.NewConversationRepository(t.TempDir()), Skills: store}
+	seedRoom(t, d.Convs, "skills-audience", "go")
+
+	conv := headPass(t, d, "skills-audience", driver)
+	if conv.HeadCommitted() {
+		if strings.Contains(conv.Head(), "# Skills") {
+			t.Fatal("agent-only skills tool still produced a head section")
 		}
 	}
-	counts := func() (full, notices int) {
-		return len(skillRecords(conv)), len(skillsChangedRecords(conv))
+	if _, ok := conv.Announced()[headSkills]; ok {
+		t.Fatal("announced carries a skills baseline the audience cannot see")
 	}
+}
 
-	// First step: no baseline in the live tail — the full record lands.
-	pass()
-	if full, notices := counts(); full != 1 || notices != 0 {
-		t.Fatalf("first pass = %d full %d notices, want 1/0", full, notices)
+// A workspace rebind re-renders the catalog under the new binding: when
+// the catalog differs per workspace the skills section diffs against the
+// announced baseline and lands its own reminder beside the workspace
+// one.
+func TestSkillsHeadRebindDiffsTheCatalog(t *testing.T) {
+	store := &scriptedSkillsStore{
+		byDir: map[string]drepo.SkillCatalog{
+			"/ws/a": deltaCatalog("alpha"),
+			"/ws/b": deltaCatalog("alpha", "beta"),
+		},
 	}
+	d := Deps{Convs: repoconversation.NewConversationRepository(t.TempDir()), Skills: store}
+	conv := seedRoom(t, d.Convs, "skills-rebind", "go")
+	conv.SetWorkspace("/ws/a")
+	if err := d.Convs.Save(t.Context(), conv); err != nil {
+		t.Fatal(err)
+	}
+	driver := skillsHeadDriver(t)
 
-	// Unchanged next step writes nothing.
-	pass()
-	if full, notices := counts(); full != 1 || notices != 0 {
-		t.Fatalf("unchanged pass = %d full %d notices, want 1/0", full, notices)
-	}
+	conv = headPass(t, d, "skills-rebind", driver)
+	requireAnnounced(t, conv, headSkills, `"name": "alpha"`)
+	requireAnnounced(t, conv, headWorkspace, "workspace changed to /ws/a")
 
-	// A digest-only change is invisible to the model — nothing at all.
-	store.catalog.Skills[0].Digest = "d-alpha-v2"
-	pass()
-	if full, notices := counts(); full != 1 || notices != 0 {
-		t.Fatalf("digest-only pass = %d full %d notices, want 1/0", full, notices)
+	loaded, err := d.Convs.Load(t.Context(), "skills-rebind")
+	if err != nil {
+		t.Fatal(err)
 	}
+	loaded.SetWorkspace("/ws/b")
+	if err := d.Convs.Save(t.Context(), loaded); err != nil {
+		t.Fatal(err)
+	}
+	conv = headPass(t, d, "skills-rebind", driver)
 
-	// An added skill lands one notice and no second full record.
-	store.catalog.Skills = append(store.catalog.Skills, deltaSkill("gamma"))
-	pass()
-	if full, notices := counts(); full != 1 || notices != 1 {
-		t.Fatalf("add pass = %d full %d notices, want 1/1", full, notices)
+	reminders := headReminders(conv)
+	if len(reminders) != 2 {
+		t.Fatalf("rebind reminders = %d, want the skills and workspace changes:\n%v", len(reminders), reminders)
 	}
-
-	// The same state next step writes nothing — the notice dedups.
-	pass()
-	if full, notices := counts(); full != 1 || notices != 1 {
-		t.Fatalf("repeat pass = %d full %d notices, want 1/1", full, notices)
+	if !strings.Contains(reminders[0], `Head section "skills"`) {
+		t.Fatalf("first reminder = %q, want the skills section", reminders[0])
 	}
-
-	// A second change writes a cumulative notice against the baseline:
-	// both added skills are named, not just the newest.
-	store.catalog.Skills = append(store.catalog.Skills, deltaSkill("delta"))
-	pass()
-	if full, notices := counts(); full != 1 || notices != 2 {
-		t.Fatalf("second change = %d full %d notices, want 1/2", full, notices)
+	if !strings.Contains(reminders[1], `Head section "workspace"`) || !strings.Contains(reminders[1], "/ws/b") {
+		t.Fatalf("second reminder = %q, want the workspace rebind", reminders[1])
 	}
+	// The skills notice is the first reminder: diff its JSON directly.
+	body := reminders[0]
+	start := strings.Index(body, "{")
+	end := strings.LastIndex(body, "}")
 	var notice struct {
 		Added []struct {
 			Name string `json:"name"`
 		} `json:"added"`
 	}
-	if err := json.Unmarshal([]byte(skillsChangedRecords(conv)[1].Output()), &notice); err != nil {
+	if err := json.Unmarshal([]byte(body[start:end+1]), &notice); err != nil {
 		t.Fatal(err)
 	}
-	if len(notice.Added) != 2 || notice.Added[0].Name != "delta" || notice.Added[1].Name != "gamma" {
-		t.Fatalf("cumulative notice added = %+v, want delta+gamma sorted", notice.Added)
+	if len(notice.Added) != 1 || notice.Added[0].Name != "beta" {
+		t.Fatalf("rebind skills notice added = %+v, want [beta]", notice.Added)
 	}
-
-	// Reverting to the baseline writes one empty-lists notice — the model
-	// is told the earlier change is gone — then the slot goes quiet.
-	store.catalog = deltaCatalog("alpha", "beta")
-	pass()
-	if full, notices := counts(); full != 1 || notices != 3 {
-		t.Fatalf("revert pass = %d full %d notices, want 1/3", full, notices)
-	}
-	var reverted struct {
-		Added   []any `json:"added"`
-		Changed []any `json:"changed"`
-		Removed []any `json:"removed"`
-	}
-	if err := json.Unmarshal([]byte(skillsChangedRecords(conv)[2].Output()), &reverted); err != nil {
-		t.Fatal(err)
-	}
-	if len(reverted.Added) != 0 || len(reverted.Changed) != 0 || len(reverted.Removed) != 0 {
-		t.Fatalf("revert notice = %+v, want empty lists", reverted)
-	}
-	pass()
-	if full, notices := counts(); full != 1 || notices != 3 {
-		t.Fatalf("post-revert pass = %d full %d notices, want 1/3", full, notices)
-	}
-}
-
-// A baseline sealed by compaction is gone from the live tail, so the next
-// pass has nothing to diff against and writes the full catalog again —
-// the new record becomes the baseline.
-func TestSkillsDeltaHydrationSealedBaselineRerecords(t *testing.T) {
-	d := Deps{Convs: repoconversation.NewConversationRepository(t.TempDir())}
-	conv := seedRoom(t, d.Convs, "delta-fold", "go")
-	store := &scriptedSkillsStore{catalog: deltaCatalog("alpha")}
-	driver := skillsDeltaDriver(t, store)
-	pass := func() {
-		t.Helper()
-		if err := d.appendToolContexts(t.Context(), conv.ID(), conv, driver, ""); err != nil {
-			t.Fatal(err)
-		}
-	}
-	pass()
-	if got := len(skillRecords(conv)); got != 1 {
-		t.Fatalf("first pass records = %d, want 1", got)
-	}
-
-	// Fold the whole live tail into a checkpoint: the baseline is sealed.
-	summary, err := entity.NewMessage(enum.RoleUser, "checkpoint")
-	if err != nil {
-		t.Fatal(err)
-	}
-	conv.Compact(summary, len(conv.Messages()), nil)
-	if got := len(skillRecords(conv)); got != 0 {
-		t.Fatalf("sealed tail still carries %d skills records", got)
-	}
-
-	pass()
-	records := skillRecords(conv)
-	if len(records) != 1 {
-		t.Fatalf("post-fold records = %d, want the fresh full catalog", len(records))
-	}
-	var catalog drepo.SkillCatalog
-	if err := json.Unmarshal([]byte(records[0].Output()), &catalog); err != nil || len(catalog.Skills) != 1 {
-		t.Fatalf("post-fold record is not a full catalog: %v", err)
-	}
-	if got := len(skillsChangedRecords(conv)); got != 0 {
-		t.Fatalf("post-fold notices = %d, want 0", got)
-	}
-}
-
-// The baseline is scoped to the binding by the record's input: a rebind
-// renders under a new input with no baseline, so the full catalog lands
-// for the new workspace even while the old binding's notice stands.
-func TestSkillsDeltaHydrationRebindRerecords(t *testing.T) {
-	d := Deps{Convs: repoconversation.NewConversationRepository(t.TempDir())}
-	conv := seedRoom(t, d.Convs, "delta-rebind", "go")
-	store := &scriptedSkillsStore{catalog: deltaCatalog("alpha")}
-	driver := skillsDeltaDriver(t, store)
-	pass := func(dir string) {
-		t.Helper()
-		ctx := dservice.WithWorkspaceDir(t.Context(), dir)
-		if err := d.appendToolContexts(ctx, conv.ID(), conv, driver, dir); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	pass("/ws/a")
-	store.catalog.Skills = append(store.catalog.Skills, deltaSkill("beta"))
-	pass("/ws/a")
-	if got := len(skillRecords(conv)); got != 1 || len(skillsChangedRecords(conv)) != 1 {
-		t.Fatalf("binding A = %d full %d notices, want 1/1", len(skillRecords(conv)), len(skillsChangedRecords(conv)))
-	}
-
-	// The rebind has no baseline for its input: full record, and the old
-	// binding's notice neither suppresses nor diffs into it.
-	pass("/ws/b")
-	records := skillRecords(conv)
-	if len(records) != 2 {
-		t.Fatalf("post-rebind records = %d, want 2", len(records))
-	}
-	var input struct {
-		Path string `json:"path"`
-	}
-	if err := json.Unmarshal([]byte(records[1].Input()), &input); err != nil || input.Path != "/ws/b" {
-		t.Fatalf("rebind record input = %q", records[1].Input())
-	}
-	var catalog drepo.SkillCatalog
-	if err := json.Unmarshal([]byte(records[1].Output()), &catalog); err != nil || len(catalog.Skills) != 2 {
-		t.Fatalf("rebind record is not the full catalog: %v", err)
-	}
-	if got := len(skillsChangedRecords(conv)); got != 1 {
-		t.Fatalf("notices = %d, want still 1 — the rebind wrote no delta", got)
-	}
-}
-
-// A baseline the tool cannot parse — an error render, an unknown shape —
-// is incomparable: the pass falls back to the full record, which becomes
-// the new baseline the next pass diffs against.
-func TestSkillsDeltaHydrationIncomparableBaselineRerecords(t *testing.T) {
-	d := Deps{Convs: repoconversation.NewConversationRepository(t.TempDir())}
-	conv := seedRoom(t, d.Convs, "delta-error", "go")
-	store := &scriptedSkillsStore{catalog: deltaCatalog("alpha")}
-	driver := skillsDeltaDriver(t, store)
-	ctx := dservice.WithWorkspaceDir(t.Context(), "/ws")
-	seedSkillsRecord(t, conv, d.Convs, `{"path":"/ws"}`, "error: discovery failed")
-
-	if err := d.appendToolContexts(ctx, conv.ID(), conv, driver, "/ws"); err != nil {
-		t.Fatal(err)
-	}
-	records := skillRecords(conv)
-	if len(records) != 2 {
-		t.Fatalf("records = %d, want the error baseline plus the fresh full catalog", len(records))
-	}
-	var catalog drepo.SkillCatalog
-	if err := json.Unmarshal([]byte(records[1].Output()), &catalog); err != nil || len(catalog.Skills) != 1 {
-		t.Fatalf("recovery record is not a full catalog: %v", err)
-	}
-	if got := len(skillsChangedRecords(conv)); got != 0 {
-		t.Fatalf("notices = %d, want 0", got)
-	}
-
-	// The fresh record is the baseline now: an unchanged pass writes nothing.
-	if err := d.appendToolContexts(ctx, conv.ID(), conv, driver, "/ws"); err != nil {
-		t.Fatal(err)
-	}
-	if got := len(skillRecords(conv)); got != 2 {
-		t.Fatalf("post-recovery records = %d, want 2 — the new baseline must hold", got)
-	}
-}
-
-// A skills record already in the live tail — however it got there — is the
-// baseline: an unchanged catalog writes no duplicate full record, and a
-// change lands a notice, never a second catalog.
-func TestSkillsDeltaHydrationExistingRecordIsBaseline(t *testing.T) {
-	d := Deps{Convs: repoconversation.NewConversationRepository(t.TempDir())}
-	conv := seedRoom(t, d.Convs, "delta-existing", "go")
-	catalog := deltaCatalog("alpha", "beta")
-	store := &scriptedSkillsStore{catalog: catalog}
-	driver := skillsDeltaDriver(t, store)
-	ctx := dservice.WithWorkspaceDir(t.Context(), "/ws")
-
-	raw, err := json.MarshalIndent(catalog, "", "  ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	seedSkillsRecord(t, conv, d.Convs, `{"path":"/ws"}`, string(raw))
-
-	if err := d.appendToolContexts(ctx, conv.ID(), conv, driver, "/ws"); err != nil {
-		t.Fatal(err)
-	}
-	if got := len(skillRecords(conv)); got != 1 {
-		t.Fatalf("unchanged pass records = %d, want the seeded baseline only", got)
-	}
-
-	store.catalog.Skills = append(store.catalog.Skills, deltaSkill("gamma"))
-	if err := d.appendToolContexts(ctx, conv.ID(), conv, driver, "/ws"); err != nil {
-		t.Fatal(err)
-	}
-	if got := len(skillRecords(conv)); got != 1 || len(skillsChangedRecords(conv)) != 1 {
-		t.Fatalf("changed pass = %d full %d notices, want 1/1", len(skillRecords(conv)), len(skillsChangedRecords(conv)))
-	}
-}
-
-// The @loon sequence replayed on one live tail: 46 skills, then the exact
-// mix of digest-only edits and additions that used to re-send the whole
-// catalog. The counts are the contract — one full record for the whole
-// tail, and one notice per pass that added skills.
-func TestSkillsDeltaHydrationLoonReplay(t *testing.T) {
-	d := Deps{Convs: repoconversation.NewConversationRepository(t.TempDir())}
-	conv := seedRoom(t, d.Convs, "delta-replay", "go")
-	store := &scriptedSkillsStore{}
-	driver := skillsDeltaDriver(t, store)
-
-	next := 0
-	add := func(n int) {
-		for ; n > 0; n-- {
-			store.catalog.Skills = append(store.catalog.Skills, deltaSkill(fmt.Sprintf("skill-%02d", next)))
-			next++
-		}
-	}
-	redigest := func(n int) {
-		for i := 0; i < n && i < len(store.catalog.Skills); i++ {
-			store.catalog.Skills[i].Digest += "+"
-		}
-	}
-	pass := func() {
-		t.Helper()
-		if err := d.appendToolContexts(t.Context(), conv.ID(), conv, driver, ""); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	for i := 0; i < 46; i++ {
-		add(1)
-	}
-	pass() // 1. initial catalog — the one full record
-
-	redigest(2)
-	pass() // 2. digest change on 2 — nothing
-
-	add(7)
-	redigest(3)
-	pass() // 3. add 7 + digest — notice 1
-
-	redigest(2)
-	pass() // 4. digest — nothing
-
-	add(1)
-	pass() // 5. add 1 — notice 2
-	add(1)
-	pass() // 6. add 1 — notice 3
-
-	redigest(4)
-	pass() // 7. digest — nothing
-	redigest(4)
-	pass() // 8. digest — nothing
-	redigest(4)
-	pass() // 9. digest — nothing
-
-	add(1)
-	redigest(1)
-	pass() // 10. add 1 + digest — notice 4
-
-	redigest(1)
-	pass() // 11. digest — nothing
-
-	if got := len(skillRecords(conv)); got != 1 {
-		t.Fatalf("full skills records = %d, want exactly 1", got)
-	}
-	if got := len(skillsChangedRecords(conv)); got != 4 {
-		t.Fatalf("skills_changed notices = %d, want 4 — one per pass that added skills", got)
-	}
+	requireAnnounced(t, conv, headSkills, `"name": "beta"`)
+	requireAnnounced(t, conv, headWorkspace, "workspace changed to /ws/b")
 }

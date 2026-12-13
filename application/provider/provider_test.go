@@ -613,6 +613,79 @@ func TestUpsertRejectsZeroMaxOutputTokens(t *testing.T) {
 	}
 }
 
+// UsableContextWindow is a quality judgement below the maximum, never a
+// second spelling of unset: zero and negative totals are rejected (nil is
+// the unset form), and a total above a known window is impossible. With an
+// unknown window it stands alone. A full-replace Upsert that omits it clears
+// it while the maximum — the capacity every other read uses — stays intact.
+func TestUpsertValidatesUsableContextWindow(t *testing.T) {
+	app, _, _ := newApp(t)
+	base := ProviderInput{ID: "g", Name: "n", Style: enum.StyleCompletion, Endpoint: "https://x"}
+
+	for name, tc := range map[string]struct {
+		window int
+		usable int
+	}{
+		"zero":         {window: 1_000_000, usable: 0},
+		"negative":     {window: 1_000_000, usable: -1},
+		"zero unknown": {window: 0, usable: 0},
+		"above window": {window: 1_000_000, usable: 2_000_000},
+	} {
+		in := base
+		in.Models = []ModelInput{{ID: "m", ContextWindow: tc.window, UsableContextWindow: &tc.usable}}
+		if _, err := app.Upsert(t.Context(), in); err == nil || apperror.As(err).StatusCode() != 400 {
+			t.Fatalf("%s → %v, want 400", name, err)
+		}
+	}
+
+	// Unknown maximum: the usable total is the budgeting answer, allowed.
+	usable := 200_000
+	in := base
+	in.Models = []ModelInput{{ID: "m", UsableContextWindow: &usable}}
+	if _, err := app.Upsert(t.Context(), in); err != nil {
+		t.Fatalf("usable with unknown maximum: %v", err)
+	}
+	info, err := app.Get(t.Context(), "g")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := info.Models[0].UsableContextWindow(); !ok || v != usable {
+		t.Fatalf("stored usable = (%d, %v), want (%d, true)", v, ok, usable)
+	}
+	if info.Models[0].ContextWindow() != 0 {
+		t.Fatalf("usable must not write the maximum: %d", info.Models[0].ContextWindow())
+	}
+	// The read-modify-write codec carries the field — a rename rebuilt from
+	// the projection must not clear the owner's limit.
+	if rebuilt := InputFromInfo(info); rebuilt.Models[0].UsableContextWindow == nil || *rebuilt.Models[0].UsableContextWindow != usable {
+		t.Fatal("InputFromInfo dropped the usable window")
+	}
+
+	// Full replace: omitting the field clears it, and the maximum grows to
+	// the declared capacity without touching the usable rule.
+	in.Models = []ModelInput{{ID: "m", ContextWindow: 1_000_000}}
+	if _, err := app.Upsert(t.Context(), in); err != nil {
+		t.Fatal(err)
+	}
+	info, err = app.Get(t.Context(), "g")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := info.Models[0].UsableContextWindow(); ok {
+		t.Fatalf("full replace must clear the usable window, kept %d", v)
+	}
+	if info.Models[0].ContextWindow() != 1_000_000 {
+		t.Fatalf("maximum = %d, want 1000000", info.Models[0].ContextWindow())
+	}
+
+	// A usable total equal to the maximum is valid.
+	equal := 1_000_000
+	in.Models = []ModelInput{{ID: "m", ContextWindow: 1_000_000, UsableContextWindow: &equal}}
+	if _, err := app.Upsert(t.Context(), in); err != nil {
+		t.Fatalf("usable equal to the maximum: %v", err)
+	}
+}
+
 // TopK is a positive cutoff on a provider's token candidate set — an
 // explicit zero cannot mean "no tokens" or "provider default" while
 // still crossing the wire as top_k:0 (Gemini's range starts at 1, and

@@ -9,7 +9,7 @@ import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs
 import { askConfirm, toast, useStore } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
 import { loadAgents, loadProviders } from '../lib/chat.js';
-import { ACP_CONTACT_NOTICE, BROWSER_IDENTITY, GRANT_ABSENT, GRANT_EFFECT, GRANT_INERT, GRANT_MCP_RULE, GRANT_NO_PROMISE, GUARD_OFF, GUARD_OFF_GRANTS } from '../lib/disclosures.js';
+import { ACP_CONTACT_NOTICE, BROWSER_IDENTITY, GRANT_ABSENT, GRANT_EFFECT, GRANT_INERT, GRANT_MCP_RULE, GRANT_NO_PROMISE, GUARD_MATRIX_ACP, GUARD_MATRIX_PROVIDER, GUARD_OFF, GUARD_OFF_GRANTS } from '../lib/disclosures.js';
 import { Icon } from './icons.js';
 import { cx, Button, Checkbox, ErrorBlock, Select, Spinner, Toggle, relTime } from './ui.js';
 
@@ -230,6 +230,10 @@ export function personBody(entry, record, draft) {
     if (draft.notes) body.notes = draft.notes;
     if (draft.brief) body.brief = draft.brief;
     if (!isEmptyModel(draft.model)) body.model = draft.model;
+    // An explicitly edited guard override rides the create (#126): the
+    // endpoint accepts accessOverride, and dropping it here would lose the
+    // edit the matrix just warned about.
+    if (draft.guardOn) body.accessOverride = { guard: draft.guard };
     if (body.policy === 'blocked') body.policy = 'blocked';
     return { create: true, body };
   }
@@ -775,8 +779,8 @@ function Detail({ open, recordOf, policies, coverage, guardAssigned, chatModel, 
     </div>
 
     ${entry.kind === 'group'
-      ? html`<${GroupForm} entry=${entry} draft=${draft} edit=${edit} policies=${policies} guardAssigned=${guardAssigned} chatModel=${chatModel} showAll=${showAll} setShowAll=${setShowAll} onBack=${onBack} onReload=${onReload} />`
-      : html`<${PersonForm} entry=${entry} draft=${draft} edit=${edit} policies=${policies} guardAssigned=${guardAssigned} chatModel=${chatModel} duplicates=${view.duplicates} showAll=${showAll} setShowAll=${setShowAll} onBack=${onBack} onReload=${onReload} />`}
+      ? html`<${GroupForm} entry=${entry} record=${record} draft=${draft} edit=${edit} policies=${policies} guardAssigned=${guardAssigned} chatModel=${chatModel} showAll=${showAll} setShowAll=${setShowAll} onBack=${onBack} onReload=${onReload} />`
+      : html`<${PersonForm} entry=${entry} record=${record} draft=${draft} edit=${edit} policies=${policies} guardAssigned=${guardAssigned} chatModel=${chatModel} duplicates=${view.duplicates} showAll=${showAll} setShowAll=${setShowAll} onBack=${onBack} onReload=${onReload} />`}
 
     ${entry.request && html`<div class="rounded-xl border border-line bg-panel px-4 py-3 text-[12px] flex flex-wrap items-center gap-2">
       <span class="flex-1 min-w-0">Wrote ${entry.request.count} ${entry.request.count === 1 ? 'time' : 'times'}, last ${relTime(entry.request.lastAt)}${entry.request.chatName ? ` in ${entry.request.chatName}` : ''}.</span>
@@ -807,11 +811,22 @@ function FormSection({ title, children, hint }) {
 
 // PersonForm is a person's page: the decision first, then everything a
 // contact carries. Every control edits the draft; nothing writes until Save.
-function PersonForm({ entry, draft, edit, policies, guardAssigned, chatModel, duplicates, showAll, setShowAll, onBack, onReload }) {
+function PersonForm({ entry, record, draft, edit, policies, guardAssigned, chatModel, duplicates, showAll, setShowAll, onBack, onReload }) {
   const owner = draft.policy === 'owner';
   const policyOptions = policies.filter((p) => p.value !== 'owner');
   const runtimes = policies.find((p) => p.value === draft.policy)?.rules?.runtimes;
   const candidates = duplicates || [];
+  const policyGuard = (id) => guardValue(policies.find((p) => p.value === id)?.rules?.guard);
+  // The guard the save would replace, for the off-matrix (#126): a recorded
+  // contact's stored effective set — its own override when it has one, else
+  // its stored policy's — and for a new contact the guard it would inherit
+  // from the policy the draft picked. Compared against the draft's effective
+  // set, this covers a removed override, a policy swap, and a collapsed
+  // section alike, because it reads the draft, not the DOM.
+  const stored = initialDraft(entry, record);
+  const guardBaseline = draft.recorded
+    ? (stored.guardOn ? stored.guard : policyGuard(stored.policy))
+    : policyGuard(draft.policy);
   return html`<div class="flex flex-col gap-3">
     <${FormSection} title="Answering">
       <div class="flex gap-1 p-0.5 rounded-lg bg-raised border border-line w-fit" role="radiogroup" aria-label="Answering">
@@ -882,8 +897,8 @@ function PersonForm({ entry, draft, edit, policies, guardAssigned, chatModel, du
         <p class="text-[11px] text-faint">${draft.guardOn ? 'Replaces the policy’s guard entirely.' : 'Inherited from ' + policyName(policies, draft.policy) + '.'}</p>
         ${!guardAssigned && (draft.guardOn ? guardOn(draft.guard) : guardOn(policies.find((p) => p.value === draft.policy)?.rules?.guard)) && html`<p class="rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-[12px] text-warn">No guard model is assigned — every guarded checkpoint denies. Assign one in Settings → Models or turn this guard off.</p>`}
         ${draft.guardOn
-          ? html`<${GuardBlock} value=${draft.guard} onChange=${(g) => edit({ guard: g })} />`
-          : html`<${GuardBlock} value=${guardValue(policies.find((p) => p.value === draft.policy)?.rules?.guard)} readOnly onChange=${() => {}} />`}
+          ? html`<${GuardBlock} value=${draft.guard} baseline=${guardBaseline} onChange=${(g) => edit({ guard: g })} />`
+          : html`<${GuardBlock} value=${policyGuard(draft.policy)} baseline=${guardBaseline} readOnly onChange=${() => {}} />`}
       </div>`}
     </${FormSection}>
 
@@ -924,8 +939,13 @@ function IdentityAdd({ onAdd }) {
 }
 
 // GroupForm is a group's page: its audience, then what serves it.
-function GroupForm({ entry, draft, edit, policies, guardAssigned, chatModel, showAll, setShowAll, onBack, onReload }) {
+function GroupForm({ entry, record, draft, edit, policies, guardAssigned, chatModel, showAll, setShowAll, onBack, onReload }) {
   const ceilings = policies.filter((p) => p.value !== 'blocked');
+  // The group's stored toggles are the matrix baseline (#126); a group that
+  // does not exist yet compares against the all-on baseline of the editor.
+  const guardBaseline = record?.guard
+    ? { input: !!record.guard.input, tool: !!record.guard.tool, reply: !!record.guard.reply }
+    : { input: true, tool: true, reply: true };
   return html`<div class="flex flex-col gap-3">
     <${FormSection} title="Answering">
       <div class="flex gap-1 p-0.5 rounded-lg bg-raised border border-line w-fit" role="radiogroup" aria-label="Answering">
@@ -968,6 +988,7 @@ function GroupForm({ entry, draft, edit, policies, guardAssigned, chatModel, sho
           <${Toggle} checked=${!!draft.guard[c.key]} label=${c.label} onChange=${(v) => edit({ guard: { ...draft.guard, [c.key]: v } })} />
           <span>${c.label}</span>
         </div>`)}
+        ${!guardOn(draft.guard) && guardOn(guardBaseline) && html`<${GuardMatrix} />`}
         ${!guardAssigned && guardOn(draft.guard) && html`<p class="rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-[12px] text-warn">No guard model is assigned — every guarded checkpoint denies. Assign one in Settings → Models or turn this group's guard off.</p>`}
         <span class="text-[11px] text-faint">In a group these replace each member’s own toggles.</span>
       </div>`}
@@ -1064,6 +1085,9 @@ const GUARD_CHECKS = [
   { key: 'tool', label: 'Check sensitive tool calls' },
   { key: 'reply', label: 'Check replies' },
 ];
+// GUARD_ALL_ON is the editor's baseline for a guard that does not exist yet
+// (a new policy or group): the matrix compares the draft against it (#126).
+const GUARD_ALL_ON = { input: true, tool: true, reply: true };
 const guardValue = (g) => ({ input: !!g?.input, tool: !!g?.tool, reply: !!g?.reply, prompt: g?.prompt || '', sensitiveMcp: [...(g?.sensitiveMcp || [])] });
 const guardOn = (g) => !!(g && (g.input || g.tool || g.reply));
 const guardSummary = (g) => {
@@ -1098,10 +1122,24 @@ function ServerList({ label, hint, value, onChange, readOnly = false }) {
   </div>`;
 }
 
+// GuardMatrix is the runtime-split consequence pair shown at the moment a
+// draft turns the last checkpoint off (ticket #126): what the policy still
+// decides on each runtime and what nothing judges. The sentences live in
+// lib/disclosures.js; GuardBlock and the group toggles both render it, and
+// it appears before save, never after.
+function GuardMatrix() {
+  return html`<div class="flex flex-col gap-1">
+    <p class="text-[11px] text-faint">${GUARD_MATRIX_PROVIDER}</p>
+    <p class="text-[11px] text-faint">${GUARD_MATRIX_ACP}</p>
+  </div>`;
+}
+
 // GuardBlock is the guard editor shared by policies and contact
 // overrides: three checkpoint toggles, the instructions, and the
 // sensitive-server list. readOnly renders the same block disabled.
-function GuardBlock({ value, onChange, readOnly = false }) {
+// baseline is the guard the draft would replace — the runtime matrix shows
+// only while the draft's last active checkpoint goes off against it.
+function GuardBlock({ value, onChange, readOnly = false, baseline }) {
   const set = (patch) => onChange({ ...value, ...patch });
   const count = [...(value.prompt || '')].length;
   return html`<div class="flex flex-col gap-3">
@@ -1110,6 +1148,7 @@ function GuardBlock({ value, onChange, readOnly = false }) {
       <span>${c.label}</span>
     </div>`)}
     ${!guardOn(value) && html`<p class="text-[11px] text-faint">${GUARD_OFF} ${GUARD_OFF_GRANTS}</p>`}
+    ${!guardOn(value) && guardOn(baseline) && html`<${GuardMatrix} />`}
     <label class="flex flex-col gap-1.5"><span class="text-muted">Instructions to the guard <span class="text-faint">· ${count}/4000</span></span>
       <textarea class=${areaCls} rows="3" disabled=${readOnly} value=${value.prompt || ''} onInput=${(e) => set({ prompt: e.target.value })}
         placeholder="e.g. Never let them read credential files"></textarea></label>
@@ -1274,7 +1313,7 @@ function PolicyForm({ id = '', rules = {}, onSave, onCancel }) {
       ${otherFolders.length > 0 && html`<span class="text-[11px] text-faint break-all">Other folders granted: ${otherFolders.join(', ')}</span>`}
     </div>
     <span class="text-muted">Guard</span>
-    <${GuardBlock} value=${guard} onChange=${setGuard} />
+    <${GuardBlock} value=${guard} baseline=${id ? guardValue(rules.guard) : GUARD_ALL_ON} onChange=${setGuard} />
     <div class="flex flex-wrap items-center gap-2">
       <${Button} kind="primary" busy=${busy} disabled=${!pid.trim()} onClick=${save}>Save</${Button}>
       <${Button} kind="ghost" onClick=${onCancel}>Cancel</${Button}>

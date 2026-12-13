@@ -10,37 +10,76 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
-	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 )
 
 // ErrRoomImportConflict reports an existing room whose stored content differs
 // from the imported record under the same deterministic ID.
 var ErrRoomImportConflict = errors.New("room import conflicts with existing target object")
 
-// ImportedUsage is the usage accounting an imported room carries over.
-type ImportedUsage struct {
-	InputTokens      int
-	CacheReadTokens  int
-	CacheWriteTokens int
-	OutputTokens     int
+// ImportedUsage and ImportedRoom are the domain port's types; the aliases
+// keep this package's callers — the offline migration writer above all —
+// on the same shape the live import seam publishes.
+type ImportedUsage = drepo.ImportedUsage
+type ImportedRoom = drepo.ImportedRoom
+
+// importedMeta projects an imported room onto its record with the same
+// fields and encoders metaFor uses, so a room written by either path reads
+// back identically. Generation stays empty here: Import preserves whatever
+// a re-import finds, and ImportLive mints a fresh incarnation inside the
+// store lock.
+func importedMeta(room ImportedRoom) metaRecord {
+	m := metaRecord{
+		ID:             room.ID,
+		Title:          room.Title,
+		Label:          room.Label,
+		AgentID:        room.AgentID,
+		ProjectID:      room.ProjectID,
+		Workspace:      room.Workspace,
+		ProviderID:     room.ProviderID,
+		ModelID:        room.ModelID,
+		Environment:    room.Environment,
+		Pinned:         room.Pinned,
+		AgentOptions:   room.AgentOptions,
+		Studio:         room.Studio.String(),
+		Usage:          usageRecord{InputTokens: room.Usage.InputTokens, CacheReadTokens: room.Usage.CacheReadTokens, CacheWriteTokens: room.Usage.CacheWriteTokens, OutputTokens: room.Usage.OutputTokens},
+		MessageCount:   len(room.Messages),
+		ActiveCount:    len(room.Messages),
+		SealedSegments: 0,
+		CreatedAt:      room.CreatedAt,
+		UpdatedAt:      room.UpdatedAt,
+	}
+	if room.Routing != nil {
+		m.Routing = &routingRecord{ReplyToOrigin: room.Routing.ReplyToOrigin, MirrorFinal: room.Routing.MirrorFinal, NotifyApprovals: room.Routing.NotifyApprovals}
+	}
+	if o := room.StudioOptions; !o.IsZero() {
+		m.StudioOptions = &mediaOptionsRecord{Endpoint: o.Endpoint(), Options: o.Values(), ProviderOptions: o.ProviderOptions()}
+	}
+	if p := room.StudioParams; !p.IsZero() {
+		m.StudioParams = &studioParamsRecord{
+			AspectRatio: p.AspectRatio(), Size: p.Size(), Resolution: p.Resolution(),
+			Count: p.Count(), Duration: p.Duration(), GenerateAudio: p.GenerateAudio(),
+		}
+	}
+	return m
 }
 
-// ImportedRoom is one conversation's complete imported state: metadata with
-// its exact source timestamps plus the full message tail in order. Import
-// writes both files in one staging directory and swaps it in atomically, so a
-// crash never leaves a half-written live room.
-type ImportedRoom struct {
-	ID, Title, Label, AgentID, ProjectID, Workspace, ProviderID, ModelID string
-	Environment                                                          string
-	Pinned                                                               bool
-	AgentOptions                                                         valueobject.ConfigSelections
-	Routing                                                              *valueobject.Routing
-	Usage                                                                ImportedUsage
-	CreatedAt, UpdatedAt                                                 time.Time
-	Messages                                                             []entity.Message
+// importedActive encodes the message tail exactly as Import always has —
+// one message envelope per line — so both import paths write identical
+// history bytes for identical input.
+func importedActive(messages []entity.Message) ([]byte, error) {
+	var active bytes.Buffer
+	for _, msg := range messages {
+		line, err := json.Marshal(lineRecord{Type: lineMessage, Data: messageEnvelope(msg)})
+		if err != nil {
+			return nil, err
+		}
+		active.Write(line)
+		active.WriteByte('\n')
+	}
+	return active.Bytes(), nil
 }
 
 // Import writes meta.json and active.jsonl for the room exactly as given: no
@@ -55,40 +94,13 @@ func (r *ConversationRepository) Import(ctx context.Context, room ImportedRoom) 
 	if err := validID(room.ID); err != nil {
 		return err
 	}
-	m := metaRecord{
-		ID:             room.ID,
-		Title:          room.Title,
-		Label:          room.Label,
-		AgentID:        room.AgentID,
-		ProjectID:      room.ProjectID,
-		Workspace:      room.Workspace,
-		ProviderID:     room.ProviderID,
-		ModelID:        room.ModelID,
-		Environment:    room.Environment,
-		Pinned:         room.Pinned,
-		AgentOptions:   room.AgentOptions,
-		Usage:          usageRecord{InputTokens: room.Usage.InputTokens, CacheReadTokens: room.Usage.CacheReadTokens, CacheWriteTokens: room.Usage.CacheWriteTokens, OutputTokens: room.Usage.OutputTokens},
-		MessageCount:   len(room.Messages),
-		ActiveCount:    len(room.Messages),
-		SealedSegments: 0,
-		CreatedAt:      room.CreatedAt,
-		UpdatedAt:      room.UpdatedAt,
-	}
-	if room.Routing != nil {
-		m.Routing = &routingRecord{ReplyToOrigin: room.Routing.ReplyToOrigin, MirrorFinal: room.Routing.MirrorFinal, NotifyApprovals: room.Routing.NotifyApprovals}
-	}
-	metaRaw, err := json.Marshal(m)
+	metaRaw, err := json.Marshal(importedMeta(room))
 	if err != nil {
 		return err
 	}
-	var active bytes.Buffer
-	for _, msg := range room.Messages {
-		line, err := json.Marshal(lineRecord{Type: lineMessage, Data: messageEnvelope(msg)})
-		if err != nil {
-			return err
-		}
-		active.Write(line)
-		active.WriteByte('\n')
+	active, err := importedActive(room.Messages)
+	if err != nil {
+		return err
 	}
 
 	r.mu.Lock()
@@ -105,7 +117,7 @@ func (r *ConversationRepository) Import(ctx context.Context, room ImportedRoom) 
 		if activeErr != nil && !errors.Is(activeErr, os.ErrNotExist) {
 			return activeErr
 		}
-		if bytes.Equal(existingMeta, metaRaw) && bytes.Equal(existingActive, active.Bytes()) {
+		if bytes.Equal(existingMeta, metaRaw) && bytes.Equal(existingActive, active) {
 			return nil
 		}
 		return fmt.Errorf("%w: conversation %s", ErrRoomImportConflict, room.ID)
@@ -119,7 +131,7 @@ func (r *ConversationRepository) Import(ctx context.Context, room ImportedRoom) 
 	if err := writeFileAtomic(filepath.Join(staging, metaFile), metaRaw, 0o600); err != nil {
 		return err
 	}
-	if err := writeFileAtomic(filepath.Join(staging, activeFile), active.Bytes(), 0o600); err != nil {
+	if err := writeFileAtomic(filepath.Join(staging, activeFile), active, 0o600); err != nil {
 		return err
 	}
 	if d, err := os.Open(staging); err == nil {

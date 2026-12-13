@@ -40,7 +40,7 @@ export const WORKER_NEEDS_PROVIDER = 'Need a provider runtime (conversation_spaw
 // is a grant only the owner policy can exercise: AllowsHostExec and owner
 // memory scope are its alone (Validate refuses owner scope on any other id).
 export const GRANT_EFFECT = {
-  read_workspace: 'read_file, read_media, search, workspace, project_context, and symbol_map work only inside the granted folders.',
+  read_workspace: 'read_file, read_media, search, workspace, and project_context work only inside the granted folders.',
   write_workspace: 'write_file and apply_patch may change files inside the granted folders.',
   exec: 'A shell — only when the policy also covers the whole host: every tool category, "*" MCP servers, "*" folders, "*" projects, and owner memory.',
   network_egress: 'web_search, web_fetch, and web_answer reach the internet, and an external MCP server may attach over a remote transport.',
@@ -79,8 +79,17 @@ export const AUTO_CONTINUE_LIMIT = 'One automatic try within 60 minutes after a 
 
 // What an off guard checkpoint costs (ticket #160). Rendered under the three
 // checkpoints whenever none of them is on: the turn proceeds and nothing
-// reads that content. The runtime split and the configuration-change record
-// belong to #126.
+// reads that content. The runtime-split matrix and the configuration-change
+// record are #126's.
 export const GUARD_OFF = 'With no guard checkpoint on, NusaShell does not read the message, the tool call, or the reply for judgment — the turn proceeds without the guard.';
 
 export const GUARD_OFF_GRANTS = 'The policy’s grants still decide which tools, folders, projects, MCP servers, and runtimes the contact may reach.';
+
+// What stays and what is lost, split by runtime, at the moment a draft turns
+// the last checkpoint off (ticket #126; ADR-0015 §2). Rendered as a pair
+// before save — what the policy still decides on each runtime, and what
+// nothing judges any more. Neither row promises protection the runtime does
+// not give, and neither restates the guard's own prompt.
+export const GUARD_MATRIX_PROVIDER = 'Provider runtimes: the policy still decides every tool call — NusaShell runs them itself.';
+
+export const GUARD_MATRIX_ACP = 'ACP agents: only the permission requests an agent reports are decided, and the policy answers them; an action the agent never reports is judged by nothing.';

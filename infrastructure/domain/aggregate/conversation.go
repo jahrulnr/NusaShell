@@ -3,6 +3,7 @@ package aggregate
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -41,8 +42,10 @@ type Conversation struct {
 	workerNotify   bool                // the settlement also reaches the parent's origin chat
 	reviewOf       string              // the skill review scope this room ran a pass for; "" = an ordinary room
 	systemPrompt   string
-	title          string // optional display title for conversation lists
-	workspace      string // absolute directory the room's tools work in; empty = the delivery's default
+	head           string            // committed system head; "" = not yet committed
+	announced      map[string]string // section name -> text last announced to the model
+	title          string            // optional display title for conversation lists
+	workspace      string            // absolute directory the room's tools work in; empty = the delivery's default
 	environment    enum.Environment
 	agentID        string                       // bound external agent; empty = the model runtime
 	studio         enum.ModelType               // media kind a studio room generates; empty = a chat room
@@ -63,12 +66,12 @@ type Conversation struct {
 	routing   *valueobject.Routing // nil = the server's default routing
 	messages  []entity.Message
 	tools     []valueobject.ToolSchema
-	usage     valueobject.Usage
-	// symbolMapRefusedAt is the root whose marker probe refused this room's
-	// symbol-map record; "" = no verdict. It is keyed by root so a workspace
-	// rebind re-evaluates by comparison, and it is a cache of a deterministic
-	// probe, never a claim about the tree.
-	symbolMapRefusedAt string
+	// toolFamilies is the room's active set of deferred built-in tool
+	// families — sorted, deduplicated, sticky for the room's life. Which
+	// names are valid families is application policy; the domain only
+	// keeps the set.
+	toolFamilies []string
+	usage        valueobject.Usage
 	// terminal is the last turn's stored outcome: "completed", "failed",
 	// "interrupted", or "" when none was stored. Any other word cannot be
 	// read. It is not a lifecycle — a list derives that from this word
@@ -95,6 +98,11 @@ type Conversation struct {
 	// Turn-scoped like promptCacheRejected: never persisted, never applied
 	// to the live history, only to the ModelReplay view.
 	toolReplayFilter func(entity.ToolCall) bool
+	// messageReplayFilter drops whole messages from the replay window on
+	// the same terms: a confined turn must not read canonical announcements
+	// its fresh-rendered prompt already covers within its grant. Turn-scoped
+	// like toolReplayFilter: the stored history keeps every message.
+	messageReplayFilter func(entity.Message) bool
 	// speakerBriefs keyed "channel|externalId" names the group members
 	// whose owner brief ModelReplay renders beside their first line in
 	// the window. Turn-scoped like toolReplayFilter: never persisted,
@@ -115,6 +123,14 @@ func (c *Conversation) PromptCacheRejected() bool { return c.promptCacheRejected
 // history keeps every record, only the replay view is scoped.
 func (c *Conversation) SetToolReplayFilter(allow func(entity.ToolCall) bool) {
 	c.toolReplayFilter = allow
+}
+
+// SetMessageReplayFilter binds the predicate ReplayWindow applies to every
+// message before it enters the model's view: false drops the message
+// entirely. Turn-scoped like SetToolReplayFilter — never persisted, never
+// applied to the live history.
+func (c *Conversation) SetMessageReplayFilter(allow func(entity.Message) bool) {
+	c.messageReplayFilter = allow
 }
 
 // SetSpeakerBriefs binds the group members' briefs ModelReplay renders
@@ -148,7 +164,7 @@ func NewConversation(id string) (*Conversation, error) {
 // The copy drops what belongs to one room rather than to its content — the
 // @label, reply routing, pin, the agent's own session handle and context
 // report, the title an agent gave the room, approval rules, the saved view,
-// the symbol-map gate verdict, and accumulated usage — and starts with no
+// and accumulated usage — and starts with no
 // history: the repository copies the stored messages in.
 func (c Conversation) Fork() (*Conversation, error) {
 	fork, err := NewConversation("")
@@ -179,6 +195,9 @@ func (c Conversation) Fork() (*Conversation, error) {
 	}
 	fork.memoryOff = c.memoryOff
 	fork.autoContinue = c.autoContinue
+	fork.toolFamilies = slices.Clone(c.toolFamilies)
+	fork.head = c.head
+	fork.announced = maps.Clone(c.announced)
 	return fork, nil
 }
 
@@ -247,9 +266,9 @@ func (c *Conversation) Compact(summary entity.Message, dropBefore int, retained 
 		retained = live
 	}
 	c.messages = append([]entity.Message{summary}, retained...)
-	// A fold is a technical reset: the new tail is a new conversation in
-	// everything but id, so the symbol-map verdict must not outlive it.
-	c.symbolMapRefusedAt = ""
+	// A fold rebuilds the head next turn: the committed head and the
+	// section texts it announced describe the pre-fold context.
+	c.head, c.announced = "", nil
 }
 
 func sameMessageIDs(live, retained []entity.Message) bool {
@@ -341,11 +360,14 @@ func (c *Conversation) EditCapture(msgID string) (previous string, tail []entity
 // so the next turn opens a fresh agent-side session. Everything else — title,
 // provider or agent binding and its options, workspace, environment, project,
 // label, routing, pin, memory setting, and accumulated usage — stays. The
-// repository's Clear persists exactly this post-state.
+// deferred tool-family set resets with the history: a cleared room starts
+// from the lean catalog again. The repository's Clear persists exactly this
+// post-state.
 func (c *Conversation) ClearHistory() {
 	clear(c.messages)
 	c.messages = nil
-	c.symbolMapRefusedAt = ""
+	c.toolFamilies = nil
+	c.head, c.announced = "", nil
 	c.forgetSession()
 }
 
@@ -383,6 +405,9 @@ func (c *Conversation) AnsweredSinceInput() bool {
 			continue
 		}
 		if t := m.UserType(); t == enum.LLMUserTypeSystem || t == enum.LLMUserTypeCompaction {
+			continue
+		}
+		if m.Reminder() {
 			continue
 		}
 		for _, a := range c.messages[i+1:] {
@@ -473,12 +498,65 @@ func (c *Conversation) SetSystemPrompt(prompt string) {
 	c.systemPrompt = prompt
 }
 
+// CommitHead records the room's committed system head and the text of
+// each head section the model has already been told. The texts are
+// copied — the caller keeps its map. Only a fold or a cleared history
+// discards them; a committed head is never rewritten.
+func (c *Conversation) CommitHead(head string, texts map[string]string) {
+	c.head = head
+	c.announced = maps.Clone(texts)
+}
+
+// Head is the committed system head; "" until a turn commits one.
+func (c Conversation) Head() string { return c.head }
+
+// HeadCommitted reports whether the room carries a committed system head.
+func (c Conversation) HeadCommitted() bool { return c.head != "" }
+
+// Announced maps each head section to the text the model was last told —
+// a copy, so a caller cannot mutate the aggregate's.
+func (c Conversation) Announced() map[string]string { return maps.Clone(c.announced) }
+
+// Announce records the text last announced to the model for one head
+// section.
+func (c *Conversation) Announce(section, text string) {
+	if c.announced == nil {
+		c.announced = make(map[string]string)
+	}
+	c.announced[section] = text
+}
+
 // SetTools records this conversation's registered tool catalog — including
 // harness-side `ToolPermissionSystem` entries like the workspace record.
 // Adapters emit only the `CallableByAgent` subset as the provider's tool
 // definition array.
 func (c *Conversation) SetTools(tools []valueobject.ToolSchema) {
 	c.tools = tools
+}
+
+// ActivateToolFamilies adds family names to the room's active deferred
+// set — idempotent, kept sorted and deduplicated. It returns the names
+// this call newly added, in sorted order. The application validates the
+// names against its family table before calling; the domain stores what
+// it is given.
+func (c *Conversation) ActivateToolFamilies(names ...string) (added []string) {
+	for _, name := range names {
+		if !slices.Contains(c.toolFamilies, name) {
+			c.toolFamilies = append(c.toolFamilies, name)
+			added = append(added, name)
+		}
+	}
+	if len(added) > 0 {
+		slices.Sort(c.toolFamilies)
+		slices.Sort(added)
+	}
+	return added
+}
+
+// ToolFamilies is the room's active deferred-family set — a copy, so a
+// caller cannot mutate the aggregate's.
+func (c Conversation) ToolFamilies() []string {
+	return slices.Clone(c.toolFamilies)
 }
 
 // SetProviderID binds the conversation to a provider (provider/account selector) for
@@ -633,12 +711,12 @@ func (c *Conversation) ContinueEligibility(now time.Time, globalOn bool) Continu
 		return no(ContinueReasonPermission)
 	}
 	msgs := c.Messages()
-	// System-role records are provenance chrome — turn-origin notes and
-	// injection records appended before the provider call — not
-	// conversation. A turn cut before its first reply leaves one as the
-	// literal tail, so the tail's shape is read beneath them.
+	// System-role records and harness reminders are provenance chrome —
+	// turn-origin notes, context records, head-section announcements —
+	// not conversation. A turn cut before its first reply leaves one as
+	// the literal tail, so the tail's shape is read beneath them.
 	tail := len(msgs) - 1
-	for tail >= 0 && msgs[tail].Role() == enum.RoleSystem {
+	for tail >= 0 && (msgs[tail].Role() == enum.RoleSystem || msgs[tail].Reminder()) {
 		tail--
 	}
 	if tail < 0 {
@@ -897,27 +975,6 @@ func (c *Conversation) SetWorkspace(dir string) {
 	c.workspace = dir
 }
 
-// SymbolMapRefusedAt names the root whose marker probe refused this room's
-// symbol-map record, "" when no verdict is remembered. The gate reads it to
-// skip a root it already refused; the room's own transitions — Compact and
-// ClearHistory — drop it, and a different root re-evaluates by comparison,
-// which is how a rebind re-opens the question without a write.
-func (c *Conversation) SymbolMapRefusedAt() string {
-	return c.symbolMapRefusedAt
-}
-
-// RefuseSymbolMap remembers that root carries no project marker, so the room
-// pays one probe per episode rather than one per provider step.
-func (c *Conversation) RefuseSymbolMap(root string) {
-	c.symbolMapRefusedAt = root
-}
-
-// AllowSymbolMap drops a remembered refusal: the root now proves a project
-// (or the room folded, cleared, or moved, which voids the verdict anyway).
-func (c *Conversation) AllowSymbolMap() {
-	c.symbolMapRefusedAt = ""
-}
-
 // SetEnvironment binds this room to one execution environment. A registered
 // driver is checked by the application before work starts; the domain only
 // validates the known identity.
@@ -1140,6 +1197,9 @@ func (c Conversation) ReplayWindow() []entity.Message {
 			continue
 		}
 		m := c.messages[i]
+		if c.messageReplayFilter != nil && !c.messageReplayFilter(m) {
+			continue
+		}
 		if c.toolReplayFilter != nil {
 			m = m.WithoutToolCalls(c.toolReplayFilter)
 		}

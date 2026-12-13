@@ -42,6 +42,9 @@ type modelRecord struct {
 	OutputModalities []string            `json:"outputModalities,omitempty"`
 	OptionalContent  map[string]string   `json:"optionalContent,omitempty"`
 	MediaOptions     *mediaOptionsRecord `json:"mediaOptions,omitempty"`
+	// UsableContextWindow is the owner's usable window below the maximum —
+	// the total budgeting derives from. Absent means unset.
+	UsableContextWindow *int `json:"usableContextWindow,omitempty"`
 
 	// Catalog-declared metadata — what the provider's model list last
 	// advertised; zero values mean the provider stayed silent.
@@ -118,6 +121,9 @@ func encodeProvider(g *aggregate.Provider) providerRecord {
 		}
 		for _, e := range m.SupportedEfforts() {
 			mr.SupportedEfforts = append(mr.SupportedEfforts, e.String())
+		}
+		if v, ok := m.UsableContextWindow(); ok {
+			mr.UsableContextWindow = &v
 		}
 		if declared := m.PromptCacheDeclared(); len(declared) > 0 {
 			mr.PromptCacheTTL = append([]string(nil), declared...)
@@ -212,6 +218,16 @@ func decodeProvider(rec providerRecord, apiKey string) (*aggregate.Provider, err
 		if mr.MaxOutputTokens != nil && *mr.MaxOutputTokens <= 0 {
 			mr.MaxOutputTokens = nil
 		}
+		// The usable window is a positive total below the maximum. A zero,
+		// negative, or above-the-window value is the pair buildModel
+		// rejects — hydrate it as unset (the maximum still budgets) rather
+		// than let a hand-edited record starve or overrun the allowance.
+		if mr.UsableContextWindow != nil && *mr.UsableContextWindow <= 0 {
+			mr.UsableContextWindow = nil
+		}
+		if mr.UsableContextWindow != nil && mr.ContextWindow > 0 && *mr.UsableContextWindow > mr.ContextWindow {
+			mr.UsableContextWindow = nil
+		}
 		// The write-time pair rules hold on hydrate too: an output
 		// ceiling above the window — or a request cap above either bound
 		// — is the impossible pair buildModel rejects, so the lesser
@@ -262,6 +278,7 @@ func decodeProvider(rec providerRecord, apiKey string) (*aggregate.Provider, err
 			m.SetAddedBy(origin)
 		}
 		m.SetContextWindow(mr.ContextWindow)
+		m.SetUsableContextWindow(mr.UsableContextWindow)
 		m.SetName(mr.Name)
 		m.SetCanonical(mr.Canonical)
 		m.SetAliasOf(mr.AliasOf)

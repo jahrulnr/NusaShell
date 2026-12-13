@@ -23,7 +23,11 @@ func Config(args []string, stdout, stderr io.Writer) int {
 	}
 	// Config file operations need its location, not a decoded storage.dir.
 	// In particular, unset must work when storage.dir itself is malformed.
-	settings := setting.New(repoconfig.NewLocal(), resolveConfigPath())
+	configPath := resolveConfigPath()
+	settings := setting.New(repoconfig.NewLocal(), configPath)
+	// server.* writes are vetted against the owner password the resolved
+	// storage holds — the same refusal the WebUI's settings PATCH gets.
+	settings.UseServerGuard(serverWriteGuard())
 	switch args[0] {
 	case "show":
 		if len(args) != 1 {

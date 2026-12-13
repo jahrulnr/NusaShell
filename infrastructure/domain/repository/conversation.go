@@ -51,8 +51,12 @@ type ConversationInfo struct {
 	WorkerNotify   bool
 	// SidekickID is the sidekick room of a lead, once its first handoff
 	// opened one. The application decorates it; storage never holds it.
-	SidekickID  string
-	Workspace   string
+	SidekickID string
+	Workspace  string
+	// Cwd is the directory the room's tools actually run in — the bound
+	// workspace, or the environment driver's default when none is bound.
+	// The application resolves it; storage never holds it.
+	Cwd         string
 	Environment enum.Environment
 	// AgentID names the bound external agent; empty = no agent.
 	AgentID string

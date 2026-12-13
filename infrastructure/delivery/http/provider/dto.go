@@ -40,6 +40,10 @@ type modelDTO struct {
 	Listed        bool   `json:"listed"`
 	Style         string `json:"style,omitempty"`
 	ContextWindow int    `json:"contextWindow"`
+	// UsableContextWindow is the owner's usable window below the maximum —
+	// the total compaction budgeting derives from. Absent means unset, so
+	// budgeting follows ContextWindow; the maximum itself is never rewritten.
+	UsableContextWindow *int `json:"usableContextWindow,omitempty"`
 	// Pricing is the declared rate card — absent when the provider never
 	// published one, so "no price" reads as unknown rather than free.
 	Pricing *pricingDTO `json:"pricing,omitempty"`
@@ -79,26 +83,31 @@ func toMediaOptions(o valueobject.MediaOptions) *mediaOptionsDTO {
 
 func toModel(m entity.Model) modelDTO {
 	p := m.Pricing()
+	var usable *int
+	if v, ok := m.UsableContextWindow(); ok {
+		usable = &v
+	}
 	out := modelDTO{
-		ID:               m.ID(),
-		Temperature:      m.Temperature(),
-		TopP:             m.TopP(),
-		TopK:             m.TopK(),
-		MaxOutputTokens:  m.MaxOutputTokens(),
-		PresencePenalty:  m.PresencePenalty(),
-		FrequencyPenalty: m.FrequencyPenalty(),
-		Seed:             m.Seed(),
-		ModelType:        m.ModelType().String(),
-		Listed:           appprovider.ModelListedInPicker(m),
-		ContextWindow:    m.ContextWindow(),
-		Name:             m.Name(),
-		Canonical:        m.Canonical(),
-		AliasOf:          m.AliasOf(),
-		OutputLimit:      m.OutputLimit(),
-		MaxImages:        m.MaxImages(),
-		MediaOptions:     toMediaOptions(m.MediaOptions()),
-		AddedBy:          m.AddedBy().String(),
-		Free:             p.IsFree(),
+		ID:                  m.ID(),
+		Temperature:         m.Temperature(),
+		TopP:                m.TopP(),
+		TopK:                m.TopK(),
+		MaxOutputTokens:     m.MaxOutputTokens(),
+		PresencePenalty:     m.PresencePenalty(),
+		FrequencyPenalty:    m.FrequencyPenalty(),
+		Seed:                m.Seed(),
+		ModelType:           m.ModelType().String(),
+		Listed:              appprovider.ModelListedInPicker(m),
+		ContextWindow:       m.ContextWindow(),
+		UsableContextWindow: usable,
+		Name:                m.Name(),
+		Canonical:           m.Canonical(),
+		AliasOf:             m.AliasOf(),
+		OutputLimit:         m.OutputLimit(),
+		MaxImages:           m.MaxImages(),
+		MediaOptions:        toMediaOptions(m.MediaOptions()),
+		AddedBy:             m.AddedBy().String(),
+		Free:                p.IsFree(),
 	}
 	if p.Declared() {
 		out.Pricing = &pricingDTO{

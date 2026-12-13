@@ -84,11 +84,20 @@ func (s *Store) load(ctx context.Context, id string) (string, meta, error) {
 	if err != nil {
 		return "", meta{}, err
 	}
-	var m meta
-	if err := json.Unmarshal(raw, &m); err != nil {
-		return "", meta{}, fmt.Errorf("upload %s: %w", id, err)
+	m, err := decodeMeta(id, raw)
+	if err != nil {
+		return "", meta{}, err
 	}
 	return dir, m, nil
+}
+
+// decodeMeta is the one meta.json decode the store's read paths share.
+func decodeMeta(id string, raw []byte) (meta, error) {
+	var m meta
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return meta{}, fmt.Errorf("upload %s: %w", id, err)
+	}
+	return m, nil
 }
 
 func (s *Store) Get(ctx context.Context, id string) (valueobject.Attachment, error) {

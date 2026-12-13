@@ -269,15 +269,14 @@ func reviewScopeOf(ctx context.Context, conv *aggregate.Conversation, projects d
 	return "conv:" + conv.ID(), label
 }
 
-// reviewIterations counts the model-issued tool calls in the window — the
-// unit the cadence charges. Injection calls are context records, not work.
+// reviewIterations counts the tool calls in the window — the unit the
+// cadence charges. Context announcements are harness reminder lines and
+// carry no calls.
 func reviewIterations(msgs []entity.Message) int {
 	n := 0
 	for _, m := range msgs {
-		for _, tc := range m.ToolCalls() {
-			if modelCall(tc) {
-				n++
-			}
+		for range m.ToolCalls() {
+			n++
 		}
 	}
 	return n
@@ -397,9 +396,6 @@ func (deps ReviewDeps) reviewPass(st drepo.SkillReviewState, src *aggregate.Conv
 				continue
 			}
 			for _, tc := range m.ToolCalls() {
-				if !modelCall(tc) {
-					continue
-				}
 				calls++
 				if tc.Name() != "skill_manage" {
 					continue
@@ -528,9 +524,6 @@ func reviewDigest(msgs []entity.Message, capBytes int) string {
 			add(item{text: b.String()})
 		}
 		for _, tc := range m.ToolCalls() {
-			if !modelCall(tc) {
-				continue
-			}
 			state := "ok"
 			switch {
 			case tc.Failed():

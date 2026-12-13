@@ -3,7 +3,7 @@
 // calls fold into collapsible "work" groups between prose.
 import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { renderInto, renderUserInto, disposeTree, handleCopyClick } from '../lib/markdown.js';
-import { historyItems, liveHistory, liveSegments, joinText, group, foldGhosts, placeSubagents, applyLiveEnd, toolEnding, userLayout, relayName, chatOrigin, handoffTitle, provenance, turnEnds, turnSeconds, isQuietReply, foldHeartbeats, ownerResolution } from '../lib/turn.js';
+import { historyItems, liveHistory, liveSegments, joinText, group, foldGhosts, placeSubagents, applyLiveEnd, toolEnding, userLayout, relayName, chatOrigin, handoffTitle, provenance, turnEnds, turnSeconds, isQuietReply, foldHeartbeats, ownerResolution, reminderBody } from '../lib/turn.js';
 import { queuedFor, watchQueued } from '../lib/queued.js';
 import { ToolRow, SubagentCard, DelegatedRow } from './toolcard.js';
 import { Attachments, ToolMedia } from './media.js';
@@ -555,7 +555,7 @@ function Activity({ room, item, live, cwd }) {
     ${media.length > 0 && html`<div class="ml-[21px] mb-1"><${ToolMedia} room=${room} list=${media} size="strip" /></div>`}
     ${(open || tail.length > 0) && html`<div class="ml-[7px] pl-4 border-l border-line flex flex-col">
       ${(open ? item.items : tail).map((x) => x.kind === 'tool'
-        ? html`<${ToolRow} key=${x.id} room=${room} item=${x} cwd=${x.cwd || cwd} />`
+        ? html`<${ToolRow} key=${x.id} room=${room} item=${x} cwd=${cwd} />`
         : html`<${Thoughts} key=${x.id} room=${room} item=${x} live=${live && x === item.items[item.items.length - 1]} />`)}
     </div>`}
   </div>`;
@@ -878,8 +878,9 @@ export function RoomLine({ room }) {
 export function Transcript({ room, scroller }) {
   const r = room;
   let hist = liveHistory(historyItems(r.messages), r.live);
-  const lastTool = hist.findLast((x) => x.kind === 'tool');
-  const cwd = r.sel.workspace || r.info?.workspace || lastTool?.cwd || '';
+  // Tool cards name the directory the room's tools run in — the server's
+  // resolved cwd, with the owner's pending workspace pick ahead of it.
+  const cwd = r.sel.workspace || r.info?.cwd || '';
   // A steer already in history is drawn once, from the record — and where its
   // live segment sits, so the text that streamed before it stays above it. The
   // row is then not drawn again in its history place.
@@ -987,7 +988,7 @@ export function Transcript({ room, scroller }) {
         if (res) return html`<${HarnessResolution} key=${it.id} res=${res} />`;
         return html`<details key=${it.id} class="text-[13px] text-muted">
           <summary class="cursor-pointer py-1">Context note</summary>
-          <pre class="rawtext mt-1">${it.msg.content}</pre>
+          <pre class="rawtext mt-1">${reminderBody(it.msg.content)}</pre>
         </details>`;
       }
       // A compaction checkpoint marks where earlier history was sealed: a

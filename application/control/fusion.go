@@ -666,10 +666,11 @@ func (a *App) report(ctx context.Context, self, sideID string, done bool) (map[s
 		return nil, err
 	}
 	// The latest handoff is the last message the lead wrote; everything
-	// after it is the sidekick's work on it.
+	// after it is the sidekick's work on it. Server payloads — reminders,
+	// nudges, checkpoints — are user-role lines too but never the lead's.
 	from := 0
 	for i := len(hist) - 1; i >= 0; i-- {
-		if hist[i].Role() == enum.RoleUser {
+		if hist[i].Role() == enum.RoleUser && !hist[i].UserType().SystemPayload() {
 			from = i + 1
 			break
 		}

@@ -17,12 +17,14 @@ import (
 	"net/http"
 	"strings"
 
+	httpbackup "github.com/jahrulnr/nusashell/infrastructure/delivery/http/backup"
 	httpboard "github.com/jahrulnr/nusashell/infrastructure/delivery/http/board"
 	httpboss "github.com/jahrulnr/nusashell/infrastructure/delivery/http/boss"
 	httpcontact "github.com/jahrulnr/nusashell/infrastructure/delivery/http/contact"
 	httpfusion "github.com/jahrulnr/nusashell/infrastructure/delivery/http/fusion"
 	httppersona "github.com/jahrulnr/nusashell/infrastructure/delivery/http/persona"
 	httpprofile "github.com/jahrulnr/nusashell/infrastructure/delivery/http/profile"
+	httprestore "github.com/jahrulnr/nusashell/infrastructure/delivery/http/restore"
 
 	"github.com/gin-gonic/gin"
 
@@ -64,8 +66,11 @@ import (
 type Deps struct {
 	Conversations      conversation.Reader
 	ConversationWrites conversation.Writer
-	Providers          provider.Reader
-	ProviderWrites     provider.Writer
+	// Imports previews and confirms conversation imports; nil leaves the
+	// routes unregistered.
+	Imports        conversation.ImportSurface
+	Providers      provider.Reader
+	ProviderWrites provider.Writer
 	// MediaOptions reports media models' generation options for the
 	// provider editor; nil leaves the route unregistered.
 	MediaOptions   provider.MediaOptions
@@ -160,7 +165,13 @@ type Deps struct {
 	Commands conversation.CommandSurface
 	// Updates answers GET /api/update and POST /api/update/check; nil
 	// leaves both routes unregistered.
-	Updates  update.Checker
+	Updates update.Checker
+	// Backup serves the storage archive's preflight, job, download, and
+	// discard; nil registers nothing.
+	Backup httpbackup.Service
+	// Restore serves the archive intake, unlock, preview, and discard;
+	// nil registers nothing.
+	Restore  httprestore.Service
 	FileTree drepo.FileTree
 
 	// Git is a thread's source control; nil registers nothing.
@@ -216,6 +227,7 @@ func NewHandler(d Deps) *gin.Engine {
 	conversation.Register(api, conversation.Deps{
 		Reads:           d.Conversations,
 		Writes:          d.ConversationWrites,
+		Imports:         d.Imports,
 		Jobs:            d.Jobs,
 		LiveTurns:       d.LiveTurns,
 		Queue:           d.Queue,
@@ -260,6 +272,8 @@ func NewHandler(d Deps) *gin.Engine {
 	setting.Register(api, setting.Deps{Reads: d.Settings, Writes: d.SettingsWriter})
 	tool.Register(api, tool.Deps{Tools: d.Tools})
 	update.Register(api, update.Deps{Checks: d.Updates})
+	httpbackup.Register(api, httpbackup.Deps{Backup: d.Backup})
+	httprestore.Register(api, httprestore.Deps{Restore: d.Restore})
 	httpmcp.Register(api, d.MCP)
 	httpbrowser.Register(api, d.Browser)
 	if d.TerminalWS != nil {

@@ -16,6 +16,23 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/worker"
 )
 
+// completionReminder finds the harness reminder a turn rendered the
+// room's pending finishes as — the record's new carrier.
+func completionReminder(t *testing.T, app *ConversationApp, convID string) string {
+	t.Helper()
+	conv, err := app.deps.Convs.Load(t.Context(), convID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range conv.Messages() {
+		if m.Role() == enum.RoleUser && m.UserType() == enum.LLMUserTypeHarness &&
+			strings.Contains(m.Content(), `Context record "completions"`) {
+			return m.Content()
+		}
+	}
+	return ""
+}
+
 // recordsInHistory counts the messages a wake turn wrote.
 func recordsInHistory(t *testing.T, app *ConversationApp, convID string) int {
 	t.Helper()
@@ -51,26 +68,11 @@ func TestCompletionWakesAnIdleRoom(t *testing.T) {
 	if got := app.PendingCompletions("c_wake"); len(got) != 0 {
 		t.Fatalf("the record stayed pending after it was read: %+v", got)
 	}
-	// The data the model read is a record, not the message: the wake turn's step
-	// carries it as a TooltypeInjection, the same shape project_context and memory
-	// take, with the detail the line in history leaves out.
-	conv, err := app.deps.Convs.Load(ctx, "c_wake")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var found bool
-	for _, msg := range conv.Messages() {
-		for _, call := range msg.ToolCalls() {
-			if call.Type() == enum.TooltypeInjection && call.Name() == appjob.CompletionRecord {
-				found = true
-				if !strings.Contains(call.Output(), "exit 0") {
-					t.Fatalf("the record lost its detail: %s", call.Output())
-				}
-			}
-		}
-	}
-	if !found {
-		t.Fatal("the wake turn carried no completion record")
+	// The data the model read is a reminder, not the message: the wake
+	// turn's step carries it as one harness reminder with the detail the
+	// line in history leaves out.
+	if reminder := completionReminder(t, app, "c_wake"); !strings.Contains(reminder, "exit 0") {
+		t.Fatalf("the wake turn carried no completion reminder: %q", reminder)
 	}
 	// One exit, one record, ever: the same completion reported again is a no-op.
 	app.OnCompletion("c_wake", dservice.Completion{Source: "session", ID: "4242", Status: "exited", Detail: "exit 0\nall done"})
@@ -342,22 +344,11 @@ func TestCompletionWhileATurnRunsRidesItsHydration(t *testing.T) {
 	if pending := app.PendingCompletions("c_ride"); len(pending) != 0 {
 		t.Fatalf("the running turn did not read the record: %+v", pending)
 	}
-	conv, err := app.deps.Convs.Load(t.Context(), "c_ride")
-	if err != nil {
-		t.Fatal(err)
+	reminder := completionReminder(t, app, "c_ride")
+	if reminder == "" {
+		t.Fatal("the running turn's hydration carried no completion reminder")
 	}
-	var found bool
-	for _, msg := range conv.Messages() {
-		for _, call := range msg.ToolCalls() {
-			if call.Type() == enum.TooltypeInjection && call.Name() == appjob.CompletionRecord {
-				found = true
-				if !strings.Contains(call.Output(), "exit 0") || !strings.Contains(call.Input(), `"77"`) {
-					t.Fatalf("record shape: input=%s output=%s", call.Input(), call.Output())
-				}
-			}
-		}
-	}
-	if !found {
-		t.Fatal("the running turn's hydration carried no completion record")
+	if !strings.Contains(reminder, "exit 0") || !strings.Contains(reminder, "session 77: exited") {
+		t.Fatalf("reminder shape: %s", reminder)
 	}
 }

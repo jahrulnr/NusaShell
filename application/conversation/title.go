@@ -150,11 +150,12 @@ func (app *ConversationApp) recordUtilityCall(ctx context.Context, convID, agent
 	_ = deps.Calls.Record(context.WithoutCancel(ctx), call)
 }
 
-// UtilityWindow answers the assigned utility model's context window and max
-// output in tokens; 0 means the catalog does not know. 409 like Utility when
-// none is assigned; an agent has no catalog window, so it answers unknown.
-// Callers sizing a request to the model read this instead of assuming a
-// window.
+// UtilityWindow answers the assigned utility model's window and max output in
+// tokens: the owner's usable window when set, else the catalog maximum; 0
+// means the catalog does not know, so the caller applies its own fallback.
+// 409 like Utility when none is assigned; an agent has no catalog window, so
+// it answers unknown. Callers sizing a request to the model read this instead
+// of assuming a window.
 func (app *ConversationApp) UtilityWindow(ctx context.Context) (window, maxOutput int, err error) {
 	role := app.utilityRole()
 	if role.Agent != "" {
@@ -174,7 +175,11 @@ func (app *ConversationApp) UtilityWindow(ctx context.Context) (window, maxOutpu
 	if out := model.MaxOutputTokens(); out != nil {
 		maxOutput = *out
 	}
-	return model.ContextWindow(), maxOutput, nil
+	window = model.ContextWindow()
+	if usable, ok := model.UsableContextWindow(); ok {
+		window = usable
+	}
+	return window, maxOutput, nil
 }
 
 // AutoTitle names a thread after its first exchange, using the utility

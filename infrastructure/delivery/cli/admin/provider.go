@@ -438,6 +438,9 @@ func printModelRow(w io.Writer, m entity.Model) {
 	if m.ContextWindow() > 0 {
 		extra = append(extra, fmt.Sprintf("ctx=%d", m.ContextWindow()))
 	}
+	if v, ok := m.UsableContextWindow(); ok {
+		extra = append(extra, fmt.Sprintf("usable=%d", v))
+	}
 	if m.OutputLimit() > 0 {
 		extra = append(extra, fmt.Sprintf("out=%d", m.OutputLimit()))
 	}

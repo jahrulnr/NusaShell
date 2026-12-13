@@ -758,3 +758,107 @@ func TestModelAddedByUnknownFailsDecode(t *testing.T) {
 		t.Fatal("unknown addedBy hydrated")
 	}
 }
+
+// The usable window round-trips through the record: below the maximum when
+// the catalog declares both, and standing alone when the maximum is unknown.
+func TestModelUsableContextWindowRoundtrip(t *testing.T) {
+	repo := newRepo(t)
+	g, _ := aggregate.NewProvider("g", "n", "https://x", enum.StyleCompletion)
+	usable := 256_000
+	capped, _ := entity.NewModel("capped")
+	capped.SetContextWindow(1_000_000)
+	capped.SetUsableContextWindow(&usable)
+	alone, _ := entity.NewModel("alone")
+	alone.SetUsableContextWindow(&usable)
+	g.SetModels([]entity.Model{capped, alone})
+	if err := repo.Save(t.Context(), &g); err != nil {
+		t.Fatal(err)
+	}
+
+	raw, _ := os.ReadFile(repo.(*ProviderRepository).file("g"))
+	if !strings.Contains(string(raw), `"usableContextWindow": 256000`) {
+		t.Fatalf("usableContextWindow must be written: %s", raw)
+	}
+
+	got, err := repo.Load(t.Context(), "g")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cm, ok := got.Model("capped")
+	if !ok {
+		t.Fatal("capped model missing")
+	}
+	if v, has := cm.UsableContextWindow(); !has || v != usable {
+		t.Fatalf("capped usable = (%d, %v), want (%d, true)", v, has, usable)
+	}
+	if cm.ContextWindow() != 1_000_000 {
+		t.Fatalf("the maximum must round-trip unchanged: %d", cm.ContextWindow())
+	}
+	am, ok := got.Model("alone")
+	if !ok {
+		t.Fatal("alone model missing")
+	}
+	if v, has := am.UsableContextWindow(); !has || v != usable || am.ContextWindow() != 0 {
+		t.Fatalf("alone usable = (%d, %v), window %d", v, has, am.ContextWindow())
+	}
+	if got := am.BudgetWindow(); got != usable {
+		t.Fatalf("alone budget window = %d, want %d", got, usable)
+	}
+}
+
+// A record written before the field existed carries no usableContextWindow;
+// absent loads as unset, so budgeting follows the stored maximum as before.
+func TestModelUsableContextWindowAbsentReadsUnset(t *testing.T) {
+	dir := t.TempDir()
+	rec := `{"id":"g","style":"completion","endpoint":"https://x","stream":true,"models":[{"id":"old","contextWindow":200000}]}`
+	if err := os.WriteFile(filepath.Join(dir, "g.json"), []byte(rec), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g, err := NewProviderRepository(dir, nil).Load(t.Context(), "g")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, ok := g.Model("old")
+	if !ok {
+		t.Fatal("model missing")
+	}
+	if v, has := m.UsableContextWindow(); has {
+		t.Fatalf("legacy record hydrated with usable=%d", v)
+	}
+	if got := m.BudgetWindow(); got != 200_000 {
+		t.Fatalf("legacy budget window = %d, want the maximum", got)
+	}
+}
+
+// A hand-edited record whose usable window cannot be honored — zero,
+// negative, or above the maximum — hydrates as unset: the maximum still
+// budgets instead of a total that starves or overruns the allowance.
+func TestLoadNormalizesImpossibleUsableContextWindow(t *testing.T) {
+	for name, body := range map[string]string{
+		"zero":         `{"id":"m","contextWindow":200000,"usableContextWindow":0}`,
+		"negative":     `{"id":"m","contextWindow":200000,"usableContextWindow":-1}`,
+		"above window": `{"id":"m","contextWindow":200000,"usableContextWindow":400000}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			rec := `{"id":"g","style":"completion","endpoint":"https://x","stream":true,"models":[` + body + `]}`
+			if err := os.WriteFile(filepath.Join(dir, "g.json"), []byte(rec), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			g, err := NewProviderRepository(dir, nil).Load(t.Context(), "g")
+			if err != nil {
+				return // rejecting the record is also safe
+			}
+			m, ok := g.Model("m")
+			if !ok {
+				t.Fatal("model missing")
+			}
+			if v, has := m.UsableContextWindow(); has {
+				t.Fatalf("impossible usable window hydrated: %d", v)
+			}
+			if got := m.BudgetWindow(); got != 200_000 {
+				t.Fatalf("budget window = %d, want the maximum", got)
+			}
+		})
+	}
+}

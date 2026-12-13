@@ -6,6 +6,7 @@
 package reposecret
 
 import (
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
@@ -16,6 +17,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
 
 	_ "modernc.org/sqlite"
 )
@@ -145,3 +148,10 @@ var errSealed = errors.New("the stored value is not sealed with this server's se
 
 // Close releases the database handle.
 func (s *Store) Close() error { return s.db.Close() }
+
+// Finalize checkpoints and settles the private working copy's journal so
+// it publishes as one self-contained file — the same mechanics the
+// application database's store applies to its own working copies.
+func (s *Store) Finalize(ctx context.Context) error {
+	return store.Finalize(ctx, s.db)
+}

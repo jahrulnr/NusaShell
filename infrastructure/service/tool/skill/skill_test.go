@@ -222,6 +222,23 @@ func TestPluginCommandReadsThroughSkillTool(t *testing.T) {
 	}
 }
 
+// skillsDeltaEntry/skillsDeltaNotice mirror the delta notice's JSON
+// contract — the shape the tests decode, independent of where the
+// renderer lives.
+type skillsDeltaEntry struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Path        string `json:"path"`
+	Source      string `json:"source"`
+}
+
+type skillsDeltaNotice struct {
+	Note    string             `json:"note"`
+	Added   []skillsDeltaEntry `json:"added"`
+	Changed []skillsDeltaEntry `json:"changed"`
+	Removed []string           `json:"removed"`
+}
+
 // deltaFixture builds catalog JSON the way Execute renders it, and a
 // SkillsTool for HydrationDelta calls.
 func deltaFixture(t *testing.T) (*SkillsTool, func(...drepo.Skill) string) {

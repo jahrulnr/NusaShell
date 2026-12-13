@@ -129,6 +129,25 @@ func (r *Repository) Get(ctx context.Context, channel string) (json.RawMessage, 
 	return json.RawMessage(doc), err
 }
 
+func (r *Repository) Documents(ctx context.Context) ([]drepo.ChannelSettingsEntry, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT channel, document FROM channel_settings ORDER BY channel`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []drepo.ChannelSettingsEntry
+	for rows.Next() {
+		var e drepo.ChannelSettingsEntry
+		var doc string
+		if err := rows.Scan(&e.Channel, &doc); err != nil {
+			return nil, err
+		}
+		e.Document = json.RawMessage(doc)
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
 func (r *Repository) Put(ctx context.Context, channel string, doc json.RawMessage) error {
 	_, err := r.db.ExecContext(ctx, `INSERT INTO channel_settings (channel, document, updated_at) VALUES (?, ?, ?)
 		ON CONFLICT(channel) DO UPDATE SET document = excluded.document, updated_at = excluded.updated_at`,

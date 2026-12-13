@@ -1,9 +1,9 @@
 // Package leaderboard owns the benchmark data layer: the scheduled fetch
-// of the SWE-bench and LMArena leaderboards into a local cache, the owner
-// overrides and thresholds passed in from config, and the tier decision
-// every consumer — the leaderboard page and the reviewer brief — reads.
-// It coordinates; the matching rule lives in the domain, the wire shapes
-// in the service adapters, and the cache file in the repository.
+// of the LMArena leaderboard into a local cache, the owner overrides and
+// thresholds passed in from config, and the tier decision every consumer —
+// the leaderboard page and the reviewer brief — reads. It coordinates;
+// the matching rule lives in the domain, the wire shapes in the service
+// adapters, and the cache file in the repository.
 package leaderboard
 
 import (
@@ -23,17 +23,14 @@ import (
 const (
 	// refreshInterval is the daily cadence Run keeps.
 	refreshInterval = 24 * time.Hour
-	// maxCacheAge is how old the oldest source snapshot may be before Run
-	// refreshes at start.
+	// maxCacheAge is how old the snapshot may be before Run refreshes at
+	// start.
 	maxCacheAge = 24 * time.Hour
-	// sourceFetchTimeout bounds one source's fetch leg: the worst case is
-	// every page of a source paying getWithRetry's attempts and backoff,
-	// so without it one stalled upstream holds the whole flight open.
+	// sourceFetchTimeout bounds the fetch leg: the worst case is every
+	// page paying getWithRetry's attempts and backoff, so without it one
+	// stalled upstream holds the whole flight open.
 	sourceFetchTimeout = 5 * time.Minute
 )
-
-// sources is the fixed fetch order — also the display order of SourceView.
-var sources = []valueobject.BenchmarkSource{valueobject.SourceSwebench, valueobject.SourceArena}
 
 // ProviderModels is the read port the service needs: every configured
 // provider with its model catalog. drepo.Provider satisfies it.
@@ -45,7 +42,7 @@ type ProviderModels interface {
 // aliases into the use case as values; config parsing stays in
 // infrastructure/config.
 type Settings struct {
-	Thresholds map[valueobject.BenchmarkSource]valueobject.Thresholds
+	Thresholds valueobject.Thresholds
 	Overrides  map[string]valueobject.Tier
 	// Aliases pins a provider row's Arena match to an exact upstream
 	// display name, keyed "<providerId>:<modelId>:<wireEffort>" where
@@ -56,7 +53,7 @@ type Settings struct {
 // Deps are the use case's outside capabilities.
 type Deps struct {
 	Cache     drepo.Leaderboard
-	Fetchers  map[valueobject.BenchmarkSource]dservice.BenchmarkFetcher
+	Fetcher   dservice.BenchmarkFetcher
 	Providers ProviderModels
 	Settings  Settings
 	// Now is the cache clock; nil uses time.Now.
@@ -66,16 +63,10 @@ type Deps struct {
 	Lifetime context.Context
 }
 
-// SourceRefresh is one source's outcome inside a RefreshStatus.
-type SourceRefresh struct {
-	Source  valueobject.BenchmarkSource
+// RefreshStatus reports what one refresh did.
+type RefreshStatus struct {
 	Error   string // empty = the fetch and save succeeded
 	Entries int    // rows stored after dedupe; meaningless on Error
-}
-
-// RefreshStatus reports what one refresh did, one entry per source.
-type RefreshStatus struct {
-	Results []SourceRefresh
 }
 
 // SourceView is one source's cache status for the leaderboard page.
@@ -91,7 +82,7 @@ type SourceView struct {
 
 // ModelBenchmark is one configured model row's leaderboard entry: a
 // model at one effort ("" = the default row), its verdict, and the
-// entry each source matched it with — nil where unmatched or ambiguous.
+// entry the verdict matched it with — nil where unmatched or ambiguous.
 type ModelBenchmark struct {
 	ProviderID   string
 	ProviderName string
@@ -100,17 +91,15 @@ type ModelBenchmark struct {
 	Effort       enum.Effort
 	Key          string
 	Verdict      valueobject.Verdict
-	Swebench     *valueobject.BenchmarkEntry
 	Arena        *valueobject.BenchmarkEntry
 }
 
-// Snapshot is the leaderboard read model: per-source cache status, the
-// deduplicated rows of each source, and every configured model's verdict.
+// Snapshot is the leaderboard read model: the source's cache status, its
+// deduplicated rows, and every configured model's verdict.
 type Snapshot struct {
-	Sources  []SourceView
-	Swebench []valueobject.BenchmarkEntry
-	Arena    []valueobject.BenchmarkEntry
-	Models   []ModelBenchmark
+	Sources []SourceView
+	Arena   []valueobject.BenchmarkEntry
+	Models  []ModelBenchmark
 }
 
 type refreshFlight struct {
@@ -143,22 +132,16 @@ func New(deps Deps) *Service {
 // row ("" = default); the override lookup key is
 // "<providerId>:<modelId>" and stays effort-independent.
 func (s *Service) Verdict(ctx context.Context, providerID, modelID string, effort enum.Effort) (valueobject.Verdict, error) {
-	cache, err := s.deps.Cache.Load(ctx)
+	snap, err := s.deps.Cache.Load(ctx)
 	if err != nil {
 		return valueobject.Verdict{}, err
 	}
-	return s.decide(cache, providerID, modelID, effort), nil
-}
-
-// decide is the shared path Verdict and Snapshot both take: cache plus
-// settings in, the domain's Decide out.
-func (s *Service) decide(cache drepo.BenchmarkCache, providerID, modelID string, effort enum.Effort) valueobject.Verdict {
-	return valueobject.Decide(s.tierInput(cache, providerID, modelID, effort))
+	return valueobject.Decide(s.tierInput(snap, providerID, modelID, effort)), nil
 }
 
 // tierInput assembles everything Decide reads for one provider row —
-// key, effort, override, alias pin, and both sources' cache inputs.
-func (s *Service) tierInput(cache drepo.BenchmarkCache, providerID, modelID string, effort enum.Effort) valueobject.TierInput {
+// key, effort, override, alias pin, and the source's cache input.
+func (s *Service) tierInput(snap valueobject.SourceSnapshot, providerID, modelID string, effort enum.Effort) valueobject.TierInput {
 	in := valueobject.TierInput{Key: valueobject.NameKey(modelID), Effort: effort}
 	if tier, ok := s.deps.Settings.Overrides[providerID+":"+modelID]; ok {
 		t := tier
@@ -172,50 +155,36 @@ func (s *Service) tierInput(cache drepo.BenchmarkCache, providerID, modelID stri
 		a := alias
 		in.ArenaAlias = &a
 	}
-	in.Swebench = s.sourceInput(cache, valueobject.SourceSwebench)
-	in.Arena = s.sourceInput(cache, valueobject.SourceArena)
-	return in
-}
-
-func (s *Service) sourceInput(cache drepo.BenchmarkCache, source valueobject.BenchmarkSource) valueobject.SourceInput {
-	snap := cache[source]
-	return valueobject.SourceInput{
-		Source:     source,
+	in.Arena = valueobject.SourceInput{
+		Source:     valueobject.SourceArena,
 		Entries:    snap.Entries,
 		FetchedAt:  snap.FetchedAt,
-		Thresholds: s.deps.Settings.Thresholds[source],
+		Thresholds: s.deps.Settings.Thresholds,
 	}
+	return in
 }
 
 // Snapshot reads the cache and the configured providers — no network.
 func (s *Service) Snapshot(ctx context.Context) (Snapshot, error) {
-	cache, err := s.deps.Cache.Load(ctx)
+	snap, err := s.deps.Cache.Load(ctx)
 	if err != nil {
 		return Snapshot{}, err
 	}
 	out := Snapshot{
-		Sources:  make([]SourceView, 0, len(sources)),
-		Swebench: cache[valueobject.SourceSwebench].Entries,
-		Arena:    cache[valueobject.SourceArena].Entries,
-		Models:   []ModelBenchmark{},
-	}
-	if out.Swebench == nil {
-		out.Swebench = []valueobject.BenchmarkEntry{}
-	}
-	if out.Arena == nil {
-		out.Arena = []valueobject.BenchmarkEntry{}
-	}
-	for _, source := range sources {
-		snap := cache[source]
-		out.Sources = append(out.Sources, SourceView{
-			ID:           source,
-			Name:         source.Name(),
-			SourceURL:    source.URL(),
+		Sources: []SourceView{{
+			ID:           valueobject.SourceArena,
+			Name:         valueobject.SourceArena.Name(),
+			SourceURL:    valueobject.SourceArena.URL(),
 			FetchedAt:    snap.FetchedAt,
 			UpstreamDate: snap.UpstreamDate,
 			LastError:    snap.LastError,
 			LastErrorAt:  snap.LastErrorAt,
-		})
+		}},
+		Arena:  snap.Entries,
+		Models: []ModelBenchmark{},
+	}
+	if out.Arena == nil {
+		out.Arena = []valueobject.BenchmarkEntry{}
 	}
 	if s.deps.Providers == nil {
 		return out, nil
@@ -229,19 +198,17 @@ func (s *Service) Snapshot(ctx context.Context) (Snapshot, error) {
 			modelID := m.ID()
 			key := valueobject.NameKey(modelID)
 			for _, effort := range effortRows(m) {
-				in := s.tierInput(cache, prov.ID(), modelID, effort)
-				mb := ModelBenchmark{
+				verdict := valueobject.Decide(s.tierInput(snap, prov.ID(), modelID, effort))
+				out.Models = append(out.Models, ModelBenchmark{
 					ProviderID:   prov.ID(),
 					ProviderName: prov.Name(),
 					ModelID:      modelID,
 					ModelName:    m.Name(),
 					Effort:       effort,
 					Key:          key,
-					Verdict:      valueobject.Decide(in),
-				}
-				mb.Swebench = matchedEntry(valueobject.MatchEntries(in.Swebench.Entries, key, "", valueobject.SourceSwebench))
-				mb.Arena = matchedEntry(valueobject.ArenaMatches(in))
-				out.Models = append(out.Models, mb)
+					Verdict:      verdict,
+					Arena:        verdict.Match,
+				})
 			}
 		}
 	}
@@ -269,19 +236,6 @@ func effortRows(m entity.Model) []enum.Effort {
 	return rows
 }
 
-// matchedEntry returns the single entry a row hits — nil when nothing
-// matched and nil when the match is ambiguous, since neither names one
-// row the page could show as "the" match. The caller picks the match set
-// (MatchEntries for the model-level SWE card, ArenaMatches — the same
-// step Decide runs — for the effort row's Arena card).
-func matchedEntry(matches []valueobject.BenchmarkEntry) *valueobject.BenchmarkEntry {
-	if len(matches) != 1 {
-		return nil
-	}
-	e := matches[0]
-	return &e
-}
-
 // Start begins a refresh on the Lifetime context unless one is running;
 // it never blocks on the fetch. joined reports whether an in-flight
 // refresh was reused.
@@ -300,7 +254,7 @@ func (s *Service) Refreshing() bool {
 // Refresh starts or joins a refresh and waits for its result or ctx.
 // A refresh already running is joined, never duplicated: the caller
 // waits for its result and gets joined=true. The fetch work runs on the
-// Lifetime context — a closed request must not kill it — while each
+// Lifetime context — a closed request must not kill it — while the
 // source fails open on its own.
 func (s *Service) Refresh(ctx context.Context) (RefreshStatus, bool) {
 	f, joined := s.start()
@@ -335,79 +289,56 @@ func (s *Service) runFlight(f *refreshFlight) {
 	s.mu.Unlock()
 }
 
-func (s *Service) refresh() RefreshStatus {
-	now := s.now()
-	results := make([]SourceRefresh, len(sources))
-	var wg sync.WaitGroup
-	for i, source := range sources {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			results[i] = s.refreshSource(source, now)
-		}()
-	}
-	wg.Wait()
-	return RefreshStatus{Results: results}
-}
-
-// refreshSource is one source's fail-open leg: a good fetch replaces the
+// refresh is the fail-open fetch leg: a good fetch replaces the
 // snapshot; a failed one keeps the previous entries and only records the
 // error and its time.
-func (s *Service) refreshSource(source valueobject.BenchmarkSource, now time.Time) SourceRefresh {
-	res := SourceRefresh{Source: source}
-	fetcher := s.deps.Fetchers[source]
-	if fetcher == nil {
-		res.Error = "no fetcher configured"
-		return res
+func (s *Service) refresh() RefreshStatus {
+	now := s.now()
+	st := RefreshStatus{}
+	if s.deps.Fetcher == nil {
+		st.Error = "no fetcher configured"
+		return st
 	}
 	fetchCtx, cancel := context.WithTimeout(s.deps.Lifetime, sourceFetchTimeout)
-	fetched, err := fetcher.Fetch(fetchCtx)
+	fetched, err := s.deps.Fetcher.Fetch(fetchCtx)
 	cancel()
 	if err != nil {
-		res.Error = err.Error()
-		if saveErr := s.failOpen(source, err, now); saveErr != nil {
-			res.Error += "; cache save failed: " + saveErr.Error()
+		st.Error = err.Error()
+		if saveErr := s.failOpen(err, now); saveErr != nil {
+			st.Error += "; cache save failed: " + saveErr.Error()
 		}
-		return res
+		return st
 	}
 	snap := valueobject.SourceSnapshot{
 		Entries:      valueobject.DedupeBenchmarkEntries(fetched.Entries),
 		FetchedAt:    now,
 		UpstreamDate: fetched.UpstreamDate,
 	}
-	if err := s.deps.Cache.Save(s.deps.Lifetime, source, snap); err != nil {
-		res.Error = err.Error()
-		return res
+	if err := s.deps.Cache.Save(s.deps.Lifetime, snap); err != nil {
+		st.Error = err.Error()
+		return st
 	}
-	res.Entries = len(snap.Entries)
-	return res
+	st.Entries = len(snap.Entries)
+	return st
 }
 
-// failOpen preserves a source's previous entries and records the failed
-// refresh's error and time.
-func (s *Service) failOpen(source valueobject.BenchmarkSource, cause error, now time.Time) error {
-	cache, err := s.deps.Cache.Load(s.deps.Lifetime)
+// failOpen preserves the snapshot's previous entries and records the
+// failed refresh's error and time.
+func (s *Service) failOpen(cause error, now time.Time) error {
+	snap, err := s.deps.Cache.Load(s.deps.Lifetime)
 	if err != nil {
 		return err
 	}
-	snap := cache[source]
 	snap.LastError = cause.Error()
 	snap.LastErrorAt = now
-	return s.deps.Cache.Save(s.deps.Lifetime, source, snap)
+	return s.deps.Cache.Save(s.deps.Lifetime, snap)
 }
 
 // Run is the daily scheduler: refresh at start when the cache is missing
-// or its oldest source is over a day old, then every day until ctx is
-// done.
+// or its snapshot is over a day old, then every day until ctx is done.
 func (s *Service) Run(ctx context.Context) {
-	cache, err := s.deps.Cache.Load(ctx)
-	stale := err != nil
-	for _, source := range sources {
-		fetched := cache[source].FetchedAt
-		if !stale && (fetched.IsZero() || s.now().Sub(fetched) > maxCacheAge) {
-			stale = true
-		}
-	}
+	snap, err := s.deps.Cache.Load(ctx)
+	stale := err != nil || snap.FetchedAt.IsZero() || s.now().Sub(snap.FetchedAt) > maxCacheAge
 	if stale {
 		s.Refresh(ctx)
 	}

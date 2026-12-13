@@ -78,6 +78,13 @@ type ConversationApp struct {
 	// to the worker right now — the drain's one-claim-per-room mark,
 	// exclusive with the continuation's pending/active pair.
 	drainActive map[string]bool
+	// importing reserves room ids for an in-flight import publication:
+	// while marked, submit refuses new work for the room. roomAdmissions
+	// counts the ordinary pre-submit paths already inside a room — an
+	// owner-input acceptance, a report delete — which a reservation
+	// refuses to overlap. Both lazy-init so literal test apps work.
+	importing      map[string]bool
+	roomAdmissions map[string]int
 	// arrivals holds the latest input each room accepted in this process: a
 	// steer its turn took or a message its queue took. See LastArrival.
 	arrivals map[string]valueobject.InputArrival
@@ -174,6 +181,8 @@ func New(
 		continuePending: map[string]bool{},
 		continueActive:  map[string]bool{},
 		drainActive:     map[string]bool{},
+		importing:       map[string]bool{},
+		roomAdmissions:  map[string]int{},
 		arrivals:        map[string]valueobject.InputArrival{},
 		machineTurns:    map[string]int{},
 		stopGrace:       10 * time.Second,
@@ -231,6 +240,12 @@ func WithModelCalls(calls drepo.ModelCalls) Option {
 // folders, and rooms can move between projects.
 func WithProjects(projects drepo.Project) Option {
 	return func(app *ConversationApp) { app.deps.Projects = projects }
+}
+
+// WithSkills registers the skills catalog the committed system head
+// renders and diffs.
+func WithSkills(skills drepo.Skills) Option {
+	return func(app *ConversationApp) { app.deps.Skills = skills }
 }
 
 // WithToolOutputs lets a turn write the files a room owns beside its
@@ -514,6 +529,19 @@ func (app *ConversationApp) submit(convID string, j queuedJob, detached bool, re
 		if app.shuttingDown {
 			app.mu.Unlock()
 			refusal := apperror.New(503, "conversation application is shutting down", nil)
+			j.Reply(refusal)
+			return 0, refusal
+		}
+		// An import reservation owns the room until it publishes: no new
+		// work may queue behind it. Guarded machine posts get the same
+		// busy identity a busy worker gives so they retry at the next
+		// idle; public posts get the coded refusal.
+		if app.importing[convID] {
+			app.mu.Unlock()
+			if refuseIf != nil {
+				return 0, errRoomBusy
+			}
+			refusal := importBusy(convID)
 			j.Reply(refusal)
 			return 0, refusal
 		}

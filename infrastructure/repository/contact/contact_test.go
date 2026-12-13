@@ -45,10 +45,10 @@ func TestContactRepository(t *testing.T) {
 	r, ctx := open(t)
 	b := contact(t, "Budi", "trusted", cid("whatsapp", "b"))
 	a := contact(t, "Ani", "guest", cid("telegram", "a"))
-	if err := r.Create(ctx, b); err != nil {
+	if err := r.Create(ctx, b, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.Create(ctx, a); err != nil {
+	if err := r.Create(ctx, a, nil); err != nil {
 		t.Fatal(err)
 	}
 	list, err := r.List(ctx)
@@ -61,24 +61,24 @@ func TestContactRepository(t *testing.T) {
 	}
 
 	dup := contact(t, "Dup", "guest", cid("whatsapp", "b"))
-	if err := r.Create(ctx, dup); apperror.As(err).Code() != "identity_taken" {
+	if err := r.Create(ctx, dup, nil); apperror.As(err).Code() != "identity_taken" {
 		t.Fatalf("duplicate create %v", err)
 	}
 	dup = contact(t, "Dup", "guest", cid("whatsapp", "new"))
-	if err := r.Create(ctx, dup); err != nil {
+	if err := r.Create(ctx, dup, nil); err != nil {
 		t.Fatal(err)
 	}
 	dup.AddIdentities(time.Now(), cid("whatsapp", "b"))
-	if err := r.Save(ctx, dup); apperror.As(err).Code() != "identity_taken" {
+	if err := r.Save(ctx, dup, nil); apperror.As(err).Code() != "identity_taken" {
 		t.Fatalf("duplicate save %v", err)
 	}
 
 	owner1 := contact(t, "Owner", "owner")
 	owner2 := contact(t, "Other owner", "owner")
-	if err := r.Create(ctx, owner1); err != nil {
+	if err := r.Create(ctx, owner1, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.Create(ctx, owner2); apperror.As(err).Code() != "owner_exists" {
+	if err := r.Create(ctx, owner2, nil); apperror.As(err).Code() != "owner_exists" {
 		t.Fatalf("owner duplicate %v", err)
 	}
 
@@ -90,10 +90,10 @@ func TestContactRepository(t *testing.T) {
 	// Merge moves identities and removes the source atomically.
 	minto := contact(t, "Into", "trusted", cid("whatsapp", "into"))
 	mfrom := contact(t, "From", "guest", cid("telegram", "from"))
-	if err := r.Create(ctx, minto); err != nil {
+	if err := r.Create(ctx, minto, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.Create(ctx, mfrom); err != nil {
+	if err := r.Create(ctx, mfrom, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := minto.Absorb(mfrom, time.Now()); err != nil {
@@ -160,7 +160,7 @@ func TestContactAccessRepository(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := r.SaveGroup(ctx, g); err != nil {
+	if err := r.SaveGroup(ctx, g, nil); err != nil {
 		t.Fatal(err)
 	}
 	got, err := r.Group(ctx, "whatsapp", "g@g.us")
@@ -221,7 +221,7 @@ func TestAccessPolicyRepository(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := r.SavePolicy(ctx, p); err != nil {
+	if err := r.SavePolicy(ctx, p, nil); err != nil {
 		t.Fatal(err)
 	}
 	got, err := r.Policy(ctx, "team")
@@ -244,7 +244,7 @@ func TestAccessPolicyRepository(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := r.SavePolicy(ctx, p2); err != nil {
+	if err := r.SavePolicy(ctx, p2, nil); err != nil {
 		t.Fatal(err)
 	}
 	got, err = r.Policy(ctx, "team")
@@ -261,7 +261,7 @@ func TestContactAccessOverrideRoundTrip(t *testing.T) {
 	if err := c.SetAccess(valueobject.ContactPolicyTrusted, valueobject.AccessOverride{Tools: &tools, TurnsPerDay: &limit}, time.Unix(100, 0)); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.Create(ctx, c); err != nil {
+	if err := r.Create(ctx, c, nil); err != nil {
 		t.Fatal(err)
 	}
 	got, err := r.Get(ctx, c.ID())
@@ -294,7 +294,7 @@ func TestBriefAndModelRoundTrip(t *testing.T) {
 	if err := c.SetModel(valueobject.ServingModel{Provider: "or", Model: "auto"}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.Create(ctx, c); err != nil {
+	if err := r.Create(ctx, c, nil); err != nil {
 		t.Fatal(err)
 	}
 	got, err := r.Get(ctx, c.ID())
@@ -311,7 +311,7 @@ func TestBriefAndModelRoundTrip(t *testing.T) {
 	if err := got.SetModel(valueobject.ServingModel{Agent: "claude"}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.Save(ctx, got); err != nil {
+	if err := r.Save(ctx, got, nil); err != nil {
 		t.Fatal(err)
 	}
 	again, err := r.Get(ctx, c.ID())
@@ -332,7 +332,7 @@ func TestBriefAndModelRoundTrip(t *testing.T) {
 	if err := g.SetModel(valueobject.ServingModel{Agent: "claude"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.SaveGroup(ctx, g); err != nil {
+	if err := r.SaveGroup(ctx, g, nil); err != nil {
 		t.Fatal(err)
 	}
 	gg, err := r.Group(ctx, "whatsapp", "g@g.us")
@@ -349,7 +349,7 @@ func TestBriefAndModelRoundTrip(t *testing.T) {
 	if err := gg.SetModel(valueobject.ServingModel{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.SaveGroup(ctx, gg); err != nil {
+	if err := r.SaveGroup(ctx, gg, nil); err != nil {
 		t.Fatal(err)
 	}
 	gs, err := r.Groups(ctx)
@@ -368,7 +368,7 @@ func TestRenameGroupAndRequestChatName(t *testing.T) {
 		t.Fatal(err)
 	}
 	g.SetGuard(valueobject.GuardCheckpoints{Reply: true})
-	if err := r.SaveGroup(ctx, g); err != nil {
+	if err := r.SaveGroup(ctx, g, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.RenameGroup(ctx, "whatsapp", "g@g.us", "New Name"); err != nil {
@@ -422,13 +422,13 @@ func TestContactAndGroupOffRoundTrip(t *testing.T) {
 	r, ctx := open(t)
 	c := contact(t, "Ana", "trusted", cid("telegram", "42"))
 	_ = c.SetModel(valueobject.ServingModel{Provider: "or", Model: "auto"}, time.Unix(150, 0))
-	if err := r.Create(ctx, c); err != nil {
+	if err := r.Create(ctx, c, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.SetEnabled(false, time.Unix(200, 0)); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.Save(ctx, c); err != nil {
+	if err := r.Save(ctx, c, nil); err != nil {
 		t.Fatal(err)
 	}
 	got, err := r.Get(ctx, c.ID())
@@ -441,7 +441,7 @@ func TestContactAndGroupOffRoundTrip(t *testing.T) {
 	if err := got.SetEnabled(true, time.Unix(300, 0)); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.Save(ctx, got); err != nil {
+	if err := r.Save(ctx, got, nil); err != nil {
 		t.Fatal(err)
 	}
 	if again, _ := r.Get(ctx, c.ID()); !again.Enabled() {
@@ -452,14 +452,14 @@ func TestContactAndGroupOffRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := r.SaveGroup(ctx, g); err != nil {
+	if err := r.SaveGroup(ctx, g, nil); err != nil {
 		t.Fatal(err)
 	}
 	if stored, _ := r.Group(ctx, "whatsapp", "g@g.us"); !stored.UpdatedAt().Equal(time.Unix(10, 0).UTC()) {
 		t.Fatalf("a new group's updated_at = %v, want created_at", stored.UpdatedAt())
 	}
 	g.SetEnabled(false, time.Unix(20, 0))
-	if err := r.SaveGroup(ctx, g); err != nil {
+	if err := r.SaveGroup(ctx, g, nil); err != nil {
 		t.Fatal(err)
 	}
 	stored, err := r.Group(ctx, "whatsapp", "g@g.us")
@@ -480,7 +480,7 @@ func TestConfiguredRoundTrip(t *testing.T) {
 	if c.Configured() {
 		t.Fatal("a new contact is configured")
 	}
-	if err := r.Create(ctx, c); err != nil {
+	if err := r.Create(ctx, c, nil); err != nil {
 		t.Fatal(err)
 	}
 	got, err := r.Get(ctx, c.ID())
@@ -488,7 +488,7 @@ func TestConfiguredRoundTrip(t *testing.T) {
 		t.Fatalf("imported contact reads configured=%v, %v", got != nil && got.Configured(), err)
 	}
 	got.MarkConfigured(time.Unix(200, 0))
-	if err := r.Save(ctx, got); err != nil {
+	if err := r.Save(ctx, got, nil); err != nil {
 		t.Fatal(err)
 	}
 	again, err := r.Get(ctx, c.ID())
@@ -508,7 +508,7 @@ func TestConfiguredRoundTrip(t *testing.T) {
 	if g.Configured() {
 		t.Fatal("a new group is configured")
 	}
-	if err := r.SaveGroup(ctx, g); err != nil {
+	if err := r.SaveGroup(ctx, g, nil); err != nil {
 		t.Fatal(err)
 	}
 	stored, err := r.Group(ctx, "whatsapp", "g@g.us")
@@ -516,7 +516,7 @@ func TestConfiguredRoundTrip(t *testing.T) {
 		t.Fatalf("imported group reads configured=%v, %v", stored != nil && stored.Configured(), err)
 	}
 	stored.MarkConfigured(time.Unix(20, 0))
-	if err := r.SaveGroup(ctx, stored); err != nil {
+	if err := r.SaveGroup(ctx, stored, nil); err != nil {
 		t.Fatal(err)
 	}
 	againG, err := r.Group(ctx, "whatsapp", "g@g.us")
@@ -534,18 +534,18 @@ func TestConfiguredRoundTrip(t *testing.T) {
 func TestSaveConflictLeavesTheStoredContactUnchanged(t *testing.T) {
 	r, ctx := open(t)
 	taken := contact(t, "Taken", "guest", cid("whatsapp", "b"))
-	if err := r.Create(ctx, taken); err != nil {
+	if err := r.Create(ctx, taken, nil); err != nil {
 		t.Fatal(err)
 	}
 	ana := contact(t, "Ana", "trusted", cid("telegram", "42"))
-	if err := r.Create(ctx, ana); err != nil {
+	if err := r.Create(ctx, ana, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := ana.Rename("Ana Renamed", time.Unix(200, 0)); err != nil {
 		t.Fatal(err)
 	}
 	ana.AddIdentities(time.Unix(200, 0), cid("whatsapp", "b"))
-	if err := r.Save(ctx, ana); apperror.As(err).Code() != "identity_taken" {
+	if err := r.Save(ctx, ana, nil); apperror.As(err).Code() != "identity_taken" {
 		t.Fatalf("colliding save = %v, want identity_taken", err)
 	}
 	got, err := r.Get(ctx, ana.ID())

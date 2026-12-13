@@ -25,7 +25,9 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	appauth "github.com/jahrulnr/nusashell/application/auth"
 	appautomation "github.com/jahrulnr/nusashell/application/automation"
+	appbackup "github.com/jahrulnr/nusashell/application/backup"
 	appboard "github.com/jahrulnr/nusashell/application/board"
 	appbrowser "github.com/jahrulnr/nusashell/application/browser"
 	appchannel "github.com/jahrulnr/nusashell/application/channel"
@@ -39,6 +41,7 @@ import (
 	appnotify "github.com/jahrulnr/nusashell/application/notify"
 	appplanusage "github.com/jahrulnr/nusashell/application/planusage"
 	appprovider "github.com/jahrulnr/nusashell/application/provider"
+	apprestore "github.com/jahrulnr/nusashell/application/restore"
 	"github.com/jahrulnr/nusashell/application/setting"
 	appskill "github.com/jahrulnr/nusashell/application/skill"
 	appupdate "github.com/jahrulnr/nusashell/application/update"
@@ -58,6 +61,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	repoappicon "github.com/jahrulnr/nusashell/infrastructure/repository/appicon"
 	repoapprovalrule "github.com/jahrulnr/nusashell/infrastructure/repository/approvalrule"
+	repoauth "github.com/jahrulnr/nusashell/infrastructure/repository/auth"
 	repoautomation "github.com/jahrulnr/nusashell/infrastructure/repository/automation"
 	repoboss "github.com/jahrulnr/nusashell/infrastructure/repository/boss"
 	repobrowserhistory "github.com/jahrulnr/nusashell/infrastructure/repository/browserhistory"
@@ -71,6 +75,7 @@ import (
 	repoleaderboard "github.com/jahrulnr/nusashell/infrastructure/repository/leaderboard"
 	repomcpserver "github.com/jahrulnr/nusashell/infrastructure/repository/mcpserver"
 	reporecording "github.com/jahrulnr/nusashell/infrastructure/repository/recording"
+	reporestore "github.com/jahrulnr/nusashell/infrastructure/repository/restore"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/storagelease"
 	repothreadview "github.com/jahrulnr/nusashell/infrastructure/repository/threadview"
 	servicebenchmark "github.com/jahrulnr/nusashell/infrastructure/service/benchmark"
@@ -83,6 +88,7 @@ import (
 	toolmcp "github.com/jahrulnr/nusashell/infrastructure/service/tool/mcp"
 	"github.com/jahrulnr/nusashell/infrastructure/service/watch"
 	"github.com/jahrulnr/nusashell/infrastructure/system"
+	"github.com/jahrulnr/nusashell/migration"
 	"github.com/jahrulnr/nusashell/web"
 )
 
@@ -111,6 +117,16 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	cfg, configPath, err := admin.LoadConfig(true)
 	if err != nil {
 		return err
+	}
+	// A confirmed restore leaves pending.json in the staging area: this
+	// boot swaps the storage root under the exclusive lease before the
+	// shared server lease is taken. A failed apply is recorded and
+	// serve continues — it never refuses over a restore.
+	if reporestore.PendingExists(cfg.Storage.Dir) {
+		cfg, configPath, err = applyPendingRestore(cfg, configPath, version, slog.Default())
+		if err != nil {
+			return err
+		}
 	}
 	lease, err := admin.AcquireStorageLease(&cfg, storagelease.RoleServer)
 	if err != nil {
@@ -182,12 +198,21 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		}
 	}()
 	// A server that needs a login and has no password gets a generated
-	// one, shown once. `nusashell password` replaces it.
+	// one, shown once. `nusashell password` replaces it. A foreground
+	// serve prints it on stdout — the terminal the owner reads; a
+	// service manager may discard either stream (the Windows launcher
+	// does), so the managed route keeps it on stderr where journals
+	// still capture it, and the generated marker is what `serve status`
+	// reports for recovery.
+	pwOut := os.Stdout
+	if os.Getenv(admin.EnvManaged) != "" {
+		pwOut = os.Stderr
+	}
 	if generated, err := eng.auth.EnsurePassword(context.Background()); err != nil {
 		return err
 	} else if generated != "" {
-		fmt.Fprintf(os.Stderr, "%s: login is required; generated owner password (shown once): %s\n", admin.CLIName, generated)
-		fmt.Fprintf(os.Stderr, "%s: change it with `%s password`\n", admin.CLIName, admin.CLIName)
+		fmt.Fprintf(pwOut, "%s: login is required; generated owner password (shown once): %s\n", admin.CLIName, generated)
+		fmt.Fprintf(pwOut, "%s: change it with `%s password`\n", admin.CLIName, admin.CLIName)
 	}
 	defer func() {
 		// Registered before Listen/Serve so an early failure or a
@@ -331,15 +356,22 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	})
 	// The guard (ADR-0015 §4) is a decision model on OpenRouter's
 	// Decisions API; it reads its model from live config on every check,
-	// like the utility model above.
-	eng.guard = appguard.New(repoguard.New(eng.db), eng.providerRepo, eng.decision, eng.calls, func() (string, string) {
+	// like the utility model above. The audit's change rows read the same
+	// live answer for their guard_assigned flag, so the flag can never
+	// disagree with what the guard saw.
+	guardModel := func() (string, string) {
 		c, err := liveConfig()
 		if err != nil || !c.Models.Guard.Assigned() {
 			return "", ""
 		}
 		return c.Models.Guard.Provider, c.Models.Guard.Model
-	}, slog.Default())
+	}
+	eng.guard = appguard.New(repoguard.New(eng.db), eng.providerRepo, eng.decision, eng.calls, guardModel, slog.Default())
 	eng.conversations.UseGuard(eng.guard)
+	eng.contacts.UseGuardAssigned(func() bool {
+		p, m := guardModel()
+		return p != "" && m != ""
+	})
 	// After a compaction the utility model reads what the owner said in
 	// the sealed part and suggests memories for Settings → Memory. It runs
 	// beside the turn and never fails it.
@@ -761,6 +793,13 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	stopAutomations := sync.OnceFunc(func() { automations.Stop() })
 	defer stopAutomations()
 	settings := setting.New(repoconfig.NewLocal(), b.ConfigPath())
+	// server.* writes are vetted against the owner password the running
+	// database holds — the same check `config set` applies — so an
+	// exposed candidate cannot strand a UI-only owner without a login.
+	ownerAuth := repoauth.New(eng.db)
+	settings.UseServerGuard(func(srv config.ServerConfig) error {
+		return appauth.CheckServerWrite(ownerAuth, srv)
+	})
 	// The barrier is built here — before any update can run and long before a
 	// signal — so the update job's restart hook always has it. Its socket
 	// phase needs the listener, which is the one piece that arrives later; the
@@ -823,29 +862,69 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	// The release check also runs unattended: a newer release raises one
 	// desktop notification per version.
 	go updates.Watch(ctx, func(info appupdate.Info) { alerts.UpdateAvailable(info.Latest) })
+	// The backup use case snapshots the storage layout through the source
+	// adapter; its lifetime is the server's so shutdown cancels a running
+	// job and removes its files.
+	backups := appbackup.New(appbackup.Deps{
+		Source: eng.backupSource, Threads: eng.conversations,
+		AppVersion: version, Lifetime: ctx,
+	})
+	// The restore use case stages an uploaded archive next to the storage
+	// root, unlocks and verifies it, and previews what a restore would
+	// do; nothing outside the staging folder changes until the apply
+	// chapter. Its ports read the live install: rooms for the thread
+	// diff, busy threads a restart would cut, and the owner-password
+	// fact for the D9 login question.
+	ownerRepo := repoauth.New(eng.db)
+	restores := apprestore.New(apprestore.Deps{
+		StorageDir: eng.storageDir,
+		Rooms: restoreRoomsFunc(func(rctx context.Context) ([]valueobject.ThreadRef, error) {
+			infos, err := eng.convs.List(rctx)
+			if err != nil {
+				return nil, err
+			}
+			rooms := make([]valueobject.ThreadRef, 0, len(infos))
+			for _, info := range infos {
+				rooms = append(rooms, valueobject.ThreadRef{ID: info.ID, Title: info.Title, Label: info.Label})
+			}
+			return rooms, nil
+		}),
+		Threads: eng.conversations,
+		Owner: restoreOwnerFunc(func(rctx context.Context) (bool, error) {
+			hash, err := ownerRepo.OwnerPasswordHash(rctx)
+			if err != nil {
+				if se, ok := err.(interface{ StatusCode() int }); ok && se.StatusCode() == 404 {
+					return false, nil
+				}
+				return false, err
+			}
+			return hash != "", nil
+		}),
+		BinaryMigration: migrationCount(),
+		ConfigPaths: func(_ context.Context, raw []byte) []string {
+			return reporestore.ConfigPaths(raw)
+		},
+		Lifetime:      ctx,
+		Restarter:     restoreRestarter(svc),
+		BeforeRestart: restartHook(shutdown, &restarting),
+	})
 	terminals := wsdelivery.NewTerminalHandler(eng.conversations, eng.agents, authorities)
 	// The telemetry ledger prunes rows past its 90-day retention at
 	// start and daily after, on the server lifecycle.
 	go eng.telemetry.Run(ctx)
-	// The benchmark leaderboard refreshes its SWE-bench and LMArena
-	// cache daily on the server lifecycle and serves the tiered snapshot
-	// to the WebUI. Thresholds and overrides arrive as validated config
-	// values; an override tier that does not parse is a startup error.
+	// The benchmark leaderboard refreshes its LMArena cache daily on the
+	// server lifecycle and serves the tiered snapshot to the WebUI.
+	// Thresholds and overrides arrive as validated config values; an
+	// override tier that does not parse is a startup error.
 	lbCache, err := repoleaderboard.New(filepath.Join(eng.storageDir, "leaderboard", "cache.json"))
 	if err != nil {
 		return fmt.Errorf("leaderboard cache: %w", err)
 	}
 	lbCfg := b.Config().Leaderboard
 	lbSettings := appleaderboard.Settings{
-		Thresholds: map[valueobject.BenchmarkSource]valueobject.Thresholds{
-			valueobject.SourceSwebench: {
-				FrontierMin: lbCfg.Thresholds.Swebench.FrontierMin,
-				MidMin:      lbCfg.Thresholds.Swebench.MidMin,
-			},
-			valueobject.SourceArena: {
-				FrontierMin: lbCfg.Thresholds.Arena.FrontierMin,
-				MidMin:      lbCfg.Thresholds.Arena.MidMin,
-			},
+		Thresholds: valueobject.Thresholds{
+			FrontierMin: lbCfg.Thresholds.Arena.FrontierMin,
+			MidMin:      lbCfg.Thresholds.Arena.MidMin,
 		},
 		Overrides: make(map[string]valueobject.Tier, len(lbCfg.Overrides)),
 		Aliases:   make(map[string]string, len(lbCfg.Aliases)),
@@ -862,11 +941,8 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	}
 	lbHTTP := &http.Client{}
 	leaderboardSvc := appleaderboard.New(appleaderboard.Deps{
-		Cache: lbCache,
-		Fetchers: map[valueobject.BenchmarkSource]dservice.BenchmarkFetcher{
-			valueobject.SourceSwebench: servicebenchmark.NewSwebench("", lbHTTP),
-			valueobject.SourceArena:    servicebenchmark.NewArena("", lbHTTP),
-		},
+		Cache:     lbCache,
+		Fetcher:   servicebenchmark.NewArena("", lbHTTP),
 		Providers: eng.providerRepo,
 		Settings:  lbSettings,
 		Lifetime:  ctx,
@@ -875,6 +951,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	handler := httpdelivery.NewHandler(httpdelivery.Deps{
 		Conversations:      eng.conversations,
 		ConversationWrites: eng.conversations,
+		Imports:            eng.conversations,
 		Providers:          b.Providers(),
 		ProviderWrites:     b.Providers(),
 		MediaOptions:       eng.media,
@@ -916,6 +993,8 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		Uploads:            eng.conversations,
 		Views:              eng.conversations,
 		Updates:            updates,
+		Backup:             backups,
+		Restore:            restores,
 		PlanUsage:          planUsage,
 		FileTree:           fileTree,
 		Git:                httpgit.Deps{App: gitApp},
@@ -1122,6 +1201,52 @@ func (m mcpRuntime) Status() map[string]appmcp.Status {
 		out[st.Name] = appmcp.Status{Connected: st.Connected, Tools: st.Tools, Error: st.Error}
 	}
 	return out
+}
+
+// restoreRoomsFunc and restoreOwnerFunc adapt the composition's closures
+// to the restore use case's narrow ports.
+type restoreRoomsFunc func(context.Context) ([]valueobject.ThreadRef, error)
+
+func (f restoreRoomsFunc) Rooms(ctx context.Context) ([]valueobject.ThreadRef, error) {
+	return f(ctx)
+}
+
+type restoreOwnerFunc func(context.Context) (bool, error)
+
+func (f restoreOwnerFunc) HasOwnerPassword(ctx context.Context) (bool, error) {
+	return f(ctx)
+}
+
+// restoreRestarter builds the restart capability a confirmed restore
+// needs: this binary re-executes itself in process mode or asks the
+// service manager in service mode — unlike an update, the target is
+// the running binary, not the installed path. restartAfterBarrier owns
+// the post-shutdown failure path exactly as it does for updates. A nil
+// result leaves Confirm able to stage but not restart.
+func restoreRestarter(svc system.Service) apprestore.Restarter {
+	self, err := system.SelfPath()
+	if err != nil {
+		slog.Warn("restore: cannot resolve own executable; a confirmed restore cannot restart", "error", err)
+		return nil
+	}
+	return restartAfterBarrier{restarter: system.NewRestarter(svc, admin.CLIName, self, os.Args)}
+}
+
+// migrationCount is the highest migration number this binary embeds —
+// the files are numbered sequentially (store.Open enforces it), so the
+// count is the revision an archive's manifest is compared against.
+func migrationCount() int {
+	entries, err := fs.ReadDir(migration.Files, ".")
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".sql") {
+			n++
+		}
+	}
+	return n
 }
 
 // browserProfileDir resolves where profile folders live: the configured

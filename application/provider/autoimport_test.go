@@ -147,6 +147,52 @@ func TestRefreshModelsMergesCatalogMetadata(t *testing.T) {
 	}
 }
 
+// The usable window is owner knowledge no catalog advertises: a refresh that
+// fills the maximum leaves it untouched, and a declared window below it is
+// skipped rather than paired into the record the write path rejects.
+func TestRefreshModelsPreservesUsableWindow(t *testing.T) {
+	app, _, _ := newApp(t)
+	usable := 256_000
+	in := ProviderInput{
+		ID:       "or",
+		Style:    enum.StyleCompletion,
+		Endpoint: "https://openrouter.ai/api",
+		Models: []ModelInput{
+			{ID: "a", UsableContextWindow: &usable}, // maximum unknown — the catalog declares one
+			{ID: "b", UsableContextWindow: &usable}, // catalog declares less than the owner allows
+		},
+	}
+	if _, err := app.Upsert(t.Context(), in); err != nil {
+		t.Fatal(err)
+	}
+	app.catalog = fakeCatalog{list: []dservice.CatalogModel{
+		{ID: "a", ContextWindow: 1_000_000},
+		{ID: "b", ContextWindow: 128_000},
+	}}
+
+	if got := app.RefreshModels(t.Context()); len(got) != 1 || got[0].Error != "" {
+		t.Fatalf("refresh result: %+v", got)
+	}
+
+	info, err := app.Get(t.Context(), "or")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := info.Models[0], info.Models[1]
+	if a.ContextWindow() != 1_000_000 {
+		t.Fatalf("refresh must fill an unknown maximum: %d", a.ContextWindow())
+	}
+	if v, ok := a.UsableContextWindow(); !ok || v != usable {
+		t.Fatalf("refresh rewrote the usable window: (%d, %v)", v, ok)
+	}
+	if b.ContextWindow() != 0 {
+		t.Fatalf("a declaration below the usable window must be skipped: %d", b.ContextWindow())
+	}
+	if v, ok := b.UsableContextWindow(); !ok || v != usable {
+		t.Fatalf("skipping the maximum must keep the usable window: (%d, %v)", v, ok)
+	}
+}
+
 // A provider/catalog failure reports per provider and leaves its record
 // untouched — one bad credential never aborts the pass.
 func TestRefreshModelsReportsFailures(t *testing.T) {

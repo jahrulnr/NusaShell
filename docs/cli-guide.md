@@ -51,7 +51,14 @@ instead of failing on the bind.
 | `off` | never required; refused at startup when the server is reachable |
 
 The first start that needs a login and has no password generates one and
-prints it once. Set your own with:
+prints it once — `serve` in the foreground writes it to stdout, and
+`serve install`/`serve start` settle the password before asking the
+service manager to start, so the password and the `nusashell password`
+reset hint print even when the manager then fails. The generated password
+is marked in the database; `serve status` reports the marker ("the owner
+password in effect was generated") without ever printing the password
+itself, and `nusashell password` both replaces it and clears the mark.
+Set your own with:
 
 ```sh
 nusashell password
@@ -130,6 +137,16 @@ files.
 
 `nusashell serve start`, `stop`, and `status` manage that service through the
 same manager port, and `nusashell uninstall` removes it along with the binary.
+Before `start` (and during `install`) the CLI applies the owner-password
+policy the service's config requires: when login is needed and no password
+exists it generates one and prints it once on stdout with the reset hint —
+before the manager is asked, so the secret is never lost to a failed
+start. A config or storage the bootstrap cannot read refuses the command
+before the manager is asked — `start`/`install` exit non-zero rather than
+register a service that could demand a login nobody holds the password
+to. `status` only reports whether the stored password was generated; it
+reads an existing database without creating, migrating, or writing it,
+and mints nothing.
 `--linger` on `serve install` asks the manager to keep the WebUI running
 after logout — on systemd that is `loginctl enable-linger`; Task Scheduler has
 no equivalent. Without it, the service starts at login and stops when the
@@ -498,17 +515,12 @@ The config file holds tunables — never credentials — under these sections:
 | `service.header_timeout` | duration | `"2m0s"` | deadline for the provider's response headers; read at startup, so changes require a restart |
 | `service.idle_timeout` | duration | `"90s"` | per-progress deadline on streaming and unary response bodies; read at startup, so changes require a restart |
 | `agents.idle_timeout` | duration | `"5m0s"` | how long an agent's process may run no turn before the server stops it (at least `1m`); the next message starts it again. Read every minute, so a change needs no restart. An agent set `--auto-start` is never stopped |
-| `symbols.budget_tokens` | int | `3000` | token budget for the rendered `symbol_map` record (clamped 500–20000); read live |
-| `symbols.workers` | int | `1` | parser concurrency for an index build (clamped 1–8); read live |
-| `symbols.max_file_bytes` | int | `262144` | skip single files past this size when indexing (minimum 16 KiB); read live |
-| `symbols.include_tests` | bool | `false` | default for rendering test-file declarations (test files and folders for Go, JS/TS/JSX/TSX/MJS/CJS, Python, Java/Kotlin, C#, Rust, Ruby, PHP, Swift, and C/C++; one shared vocabulary in `domain/enum`) in the symbol map. The index always contains them; a per-call `include_tests` argument on `symbol_map` overrides this for that render. Read live |
 | `storage.dir` | string | `"./data"` | the data directory above |
 | `log.max_lines` | int | `2000` | rotate `active.jsonl` past this many records |
 | `log.max_files` | int | `9` | cap on compressed archives (10 files including active); oldest are pruned |
-| `leaderboard.thresholds.swebench.frontier_min` / `.mid_min` | number | unset | SWE-bench cutoffs in the source's own units (percent resolved): a matched model is `frontier` at/above `frontier_min`, `mid` at/above `mid_min`, `small` below. Both bounds must be set — a match with either unset stays `unknown` (`threshold_unset`), and thresholds are never guessed |
-| `leaderboard.thresholds.arena.frontier_min` / `.mid_min` | number | unset | the same cutoffs for the LMArena rating |
+| `leaderboard.thresholds.arena.frontier_min` / `.mid_min` | number | unset | LMArena cutoffs in Elo rating units — the only benchmark source: a matched model is `frontier` at/above `frontier_min`, `mid` at/above `mid_min`, `small` below. Both bounds must be set — a match with either unset stays `unknown` (`threshold_unset`), and thresholds are never guessed |
 | `leaderboard.overrides` | map | `{}` | `"<providerId>:<modelId>"` → `frontier`, `mid`, or `small`; an owner override wins over every fetched score and needs no benchmark match |
-| `leaderboard.aliases` | map | `{}` | `"<providerId>:<modelId>:<effort>"` (effort = `default` or an effort level) → the exact upstream Arena display name; pins the Arena row for that provider row — SWE-bench is never pinned, and a pinned name absent from the cache reports `alias_not_found` |
+| `leaderboard.aliases` | map | `{}` | `"<providerId>:<modelId>:<effort>"` (effort = `default` or an effort level) → the exact upstream Arena display name; pins the Arena row for that provider row, and a pinned name absent from the cache reports `alias_not_found` |
 | `skills.improvement` | `"off"`/`"observe"`/`"suggest"` | `"suggest"` | Mode for the finished-turn loop only (D-37): `off` neither observes nor learns; `observe` logs one `skill_observe` line per eligible finished turn that shows a signal; `suggest` (the default, labelled *Learn* on the Skills page) applies what the loop learns at once, and the owner reverts. Skills admin routes and the Skills page stay up in every mode — choosing `off` does not hide them. Projected and writable through `GET`/`PATCH /api/settings`; an illegal value is `400` naming the key. The hooks read the mode on each finished turn, so changes apply without a restart. See [Skill improvement](skills.md) |
 | `skills.catalog_max_bytes` | int | `32768` | the skill catalog's byte budget; read live for the Skills page and each `skill_manage` call. A draft or an apply that would take the catalog over it is refused. An absent leaf takes the default; an explicit `0` means no budget — the loop cannot learn a skill, and the Skills page and `skill list` say so. Negative is refused |
 | `websearch.enabled` | `"on"`/`"off"` | `"on"` | offer `web_search` and `web_fetch` to models; read live |
@@ -550,7 +562,17 @@ nusashell config validate             decode check on the file
 a JSON literal (`5`, `true`, `"2m"`), and falls back to a plain string
 for bare text — so `nusashell config set service.idle_timeout 2m` stores
 `"2m"`. `null` is refused. `set` requires a real leaf in the schema —
-typos fail instead of planting dead keys. `unset` removes an existing key
+typos fail instead of planting dead keys. A `server.*` write whose
+candidate would require the owner login while the storage holds no owner
+password is refused with `owner_password_required` — the same guard the
+WebUI's settings PATCH applies — so `config set server.bind 0.0.0.0`
+cannot lock out a UI-only owner; set a password first
+(`nusashell password`). The storage it checks resolves `storage.dir` the
+way the server it will run under resolves it: the registered install's
+service working directory — the home directory — for the user config,
+the process working directory for a custom `CONFIG_PATH` or a source
+build, so run `config set` from the directory the server runs from when
+`storage.dir` is relative. `unset` removes an existing key
 from the input document, including unknown keys left over from removed
 fields or comment-as-field additions;
 normalization restores its default when one exists. The file is rewritten
@@ -1188,6 +1210,132 @@ the process-only input to the registry merge.
 `/help` says it plainly: *exec is
 unsandboxed — review command activity.* Watch the `exec <tool>` phase in
 the status line.
+
+## Storage backup: `nusashell backup`
+
+A live snapshot of this install's storage, built for agents and
+operators. Unlike the `channel`/`automation` family it does not call the
+running server — it opens the same storage directly under the shared
+lease, so it works while `serve` is up (an exclusive holder such as a
+migration refuses it with the usual lease error). Each unit is copied
+consistently — rooms under the store's own lock, databases through
+`VACUUM INTO` — but the snapshot is live, not frozen: data written while
+the backup runs may be missing, while a corrupt room or database fails
+the job rather than shipping damage.
+
+```sh
+nusashell backup preflight                      # size a full backup, JSON
+nusashell backup preflight --categories settings,credentials
+nusashell backup create --out ~/backup.nsbak --password-stdin
+nusashell backup create --categories memory,logs
+```
+
+`preflight [--categories a,b,c]` prints the selection's per-category
+sizes and unit counts, `whole`, `includesCredentials`, and `busyThreads`
+as JSON. `create [--categories a,b,c] [--out FILE] [--password-stdin]`
+runs the job in-process — one-line progress on stderr — then writes the
+archive to `--out` (default `./nusashell-backup-<timestamp>.zip|.nsbak`,
+the name the backup chose) and prints `{"file","size","sealed","skipped"}`
+on stdout.
+
+Categories: `settings` (config.json, providers, agents, projects,
+automations, MCP servers, channel settings), `chats` (conversations),
+`memory`, `uploads` (uploads + picks), `credentials` (secrets.db,
+secrets.key, whatsapp.db, browser profiles), `logs` (logs + recordings).
+The default is all six — a full backup. Only a full backup copies
+`nusashell.db` whole; any partial selection exports the DB-backed parts
+of `settings` and `memory` as `domains/*.json` documents instead, so a
+scoped archive never carries the database file. `--password-stdin` reads
+the archive password from one stdin line — a password is never accepted
+on argv — and seals the result as `.nsbak` (AES-256-GCM, scrypt key
+derivation); without it the archive is a plain `.zip`. `manifest.json`
+lands last in every archive with the per-file SHA-256 list, the
+categories, app version, migration number, and running threads.
+
+The WebUI's Settings → Backup & restore page is the primary surface;
+this command exists for agents.
+
+## Storage restore: `nusashell restore`
+
+The other half of backup: staging an archive and confirming a restore
+through the **running** server — the same use case the WebUI's
+Settings → Backup & restore page drives. Unlike `backup` it never opens
+storage directly: every command talks to the server's loopback API
+(`--addr HOST:PORT`, else `$NUSASHELL_ADDR`, else the configured port),
+so the server must be up. A confirmed restore applies at the next boot
+the server requests — this command prints the confirm job's opening
+progress and exits; it never polls through the restart.
+
+```sh
+nusashell restore preview --file ~/backup.nsbak --password-stdin
+nusashell restore confirm --mode replace --yes
+nusashell restore confirm --mode extend --categories settings,memory --yes
+nusashell restore status
+nusashell restore discard
+```
+
+`preview --file PATH` streams the archive to `POST
+/api/restore/upload` — never buffered — then prints `GET /api/restore`
+as JSON: the intake, the preview (modes on offer, thread collisions,
+missing paths, login outcome), the last result, and confirm progress.
+A plain `.zip` verifies in the same call; a sealed `.nsbak` answers
+`locked` — pass `--password-stdin` to unlock with one stdin line (a
+password is never accepted on argv, and never appears in output); without
+it the locked state simply prints. An archive that fails validation
+prints its reason and exits `1`.
+
+`confirm --mode replace|extend [--categories a,b] [--restore-owner-password] --yes`
+posts the exact confirm request — `categories` is required for `extend`
+(a non-empty subset of the archive's declared categories), ignored for
+`replace` — and prints the `202` progress JSON. `--yes` is required:
+confirming requests a restart that interrupts running turns. The
+command's client closes before it exits, releasing the shared storage
+lease ahead of the boot's exclusive one.
+
+`status` prints the same `GET /api/restore` JSON; `discard` DELETEs the
+staged intake and prints the resulting state. Exit codes: `0` success,
+`1` a server or runtime failure, `2` a usage error.
+
+## Conversation import: `nusashell chat-import`
+
+Imports one thread's export — the `{exportedAt, conversation, messages}`
+document `GET /api/conversations/{id}/export` (or the WebUI's export
+download) produces — into this install through the **running** server.
+Like `restore` it never opens conversation storage itself: the file's
+bytes stream to the import API unchanged, and the server owns every
+planning, staleness, and busy decision.
+
+```sh
+nusashell chat-import preview --file ~/thread-export.json > preview.json
+STATE=$(jq -r .state preview.json)
+nusashell chat-import confirm --file ~/thread-export.json --state "$STATE" --yes
+```
+
+`preview --file PATH` POSTs the document to
+`/api/conversations/import/preview` and prints the plan JSON verbatim:
+the effective room (`id`, `title`, `label`, binding ids, `runtime`),
+`existing`/`willOverwrite`/`noOp` verdicts, `renames` and `fallbacks`,
+`warnings`, `missingUploads` (exported files this install does not
+store — they import as unavailable), and `state`, the opaque token the
+confirm needs. Read the plan before confirming: an overwrite replaces
+the stored room — picks and their screenshots, recordings, the saved
+thread view, and media descriptions are removed and nothing merges.
+
+`confirm --file PATH --state STATE --yes` sends the **same file** to
+`/api/conversations/import` with `If-Match: "<state>"`. `--state` is the
+preview response's `state` value; `--yes` is required because an import
+can overwrite a room. The server refuses changed bytes as
+`409 conversation_import_stale` — re-run `preview` on the current file
+and confirm with the new state — and a busy room as
+`409 conversation_import_busy`, never preempted. An identical document
+is a no-op: nothing is written and the room's generation stays. The
+command prints the result JSON and exits; there is no local parser, no
+implicit re-preview, and no retry.
+
+`--addr HOST:PORT` selects the server (default `$NUSASHELL_ADDR`, else
+the configured port). Exit codes: `0` success, `1` a server or runtime
+failure (the coded API error prints on stderr), `2` a usage error.
+Studio rooms are refused `400 conversation_import_unsupported` for now.
 
 ## Usage, logs, and diagnostics
 

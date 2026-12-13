@@ -351,10 +351,10 @@ func TestEnqueuedBoardWakeIsRecordedAndAttributed(t *testing.T) {
 			return false
 		}
 		for _, msg := range conv.Messages() {
-			for _, call := range msg.ToolCalls() {
-				if call.Name() == "origin" && call.Input() == `{"kind":"board"}` && call.Output() == "turn origin: the project board" {
-					return true
-				}
+			if msg.Role() == enum.RoleUser && msg.UserType() == enum.LLMUserTypeHarness &&
+				strings.Contains(msg.Content(), `Context record "origin"`) &&
+				strings.Contains(msg.Content(), "turn origin: the project board") {
+				return true
 			}
 		}
 		return false
@@ -388,19 +388,21 @@ func TestBoardWakeFollowUpKeepsBoardOrigin(t *testing.T) {
 	if err := app.deps.FollowUp("c_follow", *rec); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "the follow-up turn's board injection", func() bool {
+	waitFor(t, "the follow-up turn's board origin", func() bool {
 		conv, err := app.deps.Convs.Load(ctx, "c_follow")
 		if err != nil {
 			return false
 		}
 		for _, msg := range conv.Messages() {
-			for _, call := range msg.ToolCalls() {
-				if call.Name() == "origin" && strings.Contains(call.Input(), `"kind":"event"`) {
-					t.Fatalf("the follow-up read the wake as a resident event: %s", call.Input())
-				}
-				if call.Name() == "origin" && call.Input() == `{"kind":"board"}` {
-					return true
-				}
+			if msg.Role() != enum.RoleUser || msg.UserType() != enum.LLMUserTypeHarness ||
+				!strings.Contains(msg.Content(), `Context record "origin"`) {
+				continue
+			}
+			if strings.Contains(msg.Content(), "system event") {
+				t.Fatalf("the follow-up read the wake as a resident event: %s", msg.Content())
+			}
+			if strings.Contains(msg.Content(), "turn origin: the project board") {
+				return true
 			}
 		}
 		return false

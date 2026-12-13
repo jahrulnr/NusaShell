@@ -18,7 +18,6 @@ import (
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
-	"github.com/jahrulnr/nusashell/infrastructure/prompt"
 )
 
 // Transient upstream failures earn one provider call plus this many
@@ -136,6 +135,7 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 	// per-turn state: refresh it every run so a scoped turn's filter never
 	// leaks into the owner's next turn.
 	conv.SetToolReplayFilter(contactReplayFilter(ctx, driver))
+	conv.SetMessageReplayFilter(contactMessageFilter(ctx))
 	// A group turn's replay carries each briefed member's brief beside
 	// their first line in the window: refresh it every run, like the
 	// replay filter above, so one turn's notes never leak into the next.
@@ -163,28 +163,23 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 			conv.SetSpeakerBriefs(notes)
 		}
 	}
-	// The system prompt is code plus the room's persona, never persisted: it
-	// is applied to the live aggregate every turn, after any parked pick, so
-	// a template upgrade or a persona switch reaches the room on its next
-	// turn. A prompt the caller already set is kept. A channel contact's
-	// register brief (ADR-0015 §3) joins it for this turn only — rendered
-	// at request time, never stored with the room.
+	// The system prompt is the room's committed head — base template,
+	// persona, project instructions, skills catalog, workspace binding —
+	// plus this turn's standing brief, never persisted: it is applied to
+	// the live aggregate every turn, after any parked pick, so a template
+	// upgrade or a persona switch reaches the room on its next turn. A
+	// prompt the caller already set is kept. A channel contact's register
+	// brief (ADR-0015 §3) joins it for this turn only — rendered at request
+	// time, never stored with the room, and never part of the head.
 	if conv.SystemPrompt() == "" {
-		persona, err := d.RoomPersona(ctx, conv)
-		if err != nil {
+		if err := d.syncSystemHead(ctx, convID, conv, driver); err != nil {
 			return err
 		}
-		instructions, err := d.ProjectInstructions(ctx, conv)
-		if err != nil {
-			return err
-		}
-		sp := prompt.ConversationPrompt(conv.Resident() || conv.WatchOf() != "", persona, instructions)
 		if brief, ok := dservice.ContactBriefFrom(ctx); ok {
 			if standing := brief.Standing(); standing != "" {
-				sp += "\n\n" + standing
+				conv.SetSystemPrompt(conv.SystemPrompt() + "\n\n" + standing)
 			}
 		}
-		conv.SetSystemPrompt(sp)
 	}
 	// A long turn can fill the window more than once, so it may fold
 	// again — but only over history it added since the last fold: a fat
@@ -215,11 +210,6 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 	if limit := model.MaxImages(); limit > 0 && conv.MediaCount(enum.ModalityImage) > limit {
 		hitMediaLimit = true
 	}
-	// pinnedID is the record the last pin attempt left the tail on — a
-	// kept tail ending on it must not take a second pin after a fold.
-	// The dedup inside appendWorkspaceContext makes this a fast path:
-	// an unchanged pin also skips the append there.
-	pinnedID := ""
 	if err := d.startOutcome(ctx, conv); err != nil {
 		return err
 	}
@@ -359,7 +349,6 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 				}
 			}
 		}
-		compacted := false
 		// The budget is a share of the model's window so headroom stays
 		// reserved for the reply; a checkpoint that would drop zero
 		// messages is noise in history, not headroom (canFold). The media
@@ -370,45 +359,38 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 			if err := fold(model); err != nil {
 				return err
 			}
-			compacted = true
 		}
-		if last := conv.Last(); last != nil && (last.Editable() || last.Chat().Set() || compacted) {
-			// The pin follows an editable line — the submitted message
-			// or a folded steer — or a just-run fold: after compaction
-			// the tail can end on a non-editable message and any
-			// earlier workspace record may be sealed inside the
-			// checkpoint, so re-pin the current path for the rest of
-			// the turn. The record the provider reads cites the current
-			// path, while the system prompt stays untouched. A confined
-			// turn with no usable root pins nothing — there is no
-			// directory to cite.
-			if !confined || (dir != "" && accessRules.AllowsTool(valueobject.AccessReadWorkspace)) {
-				if err := d.appendWorkspaceContext(ctx, convID, conv, dir); err != nil {
-					return err
-				}
+		// Context records — the turn's origin, the deferred inventories,
+		// the environment's tool snapshots, and pending completions — are
+		// canonical room announcements delivered as harness reminders.
+		// They belong to unconfined turns only: a confined contact's
+		// replay hides every reminder line, so writing one would move an
+		// announced baseline — or spend a completion — its audience never
+		// saw. Where the turn came from stays out of the committed head:
+		// the head is frozen for the room's life, so per-turn facts can
+		// never join it; a reminder lands only when the origin differs
+		// from the last announced one. The deferred catalogs' accessible
+		// refs ride the same way — a snapshot lands only when the name
+		// set changes. The environment renders its system tool snapshots
+		// each step; unchanged ones dedup away so only semantic change
+		// costs a reminder, and a record a contact's access denies never
+		// renders.
+		if !dservice.ConfinedWorkspace(ctx) {
+			if err := d.appendOriginContext(ctx, convID, conv, origin); err != nil {
+				return err
 			}
-			pinnedID = conv.Last().ID()
-		}
-		// Where the turn came from is per-turn context, recorded next to
-		// the workspace pin rather than in the system prompt: a prompt
-		// edited per request loses its cache prefix. The same origin in
-		// the live tail is not repeated; a fold that sealed it restores it.
-		if err := d.appendOriginContext(ctx, convID, conv, origin); err != nil {
-			return err
-		}
-		// The deferred MCP catalog's accessible refs ride as a message
-		// record — a snapshot lands only when the name set changes, so
-		// add/disable/remove moves history once instead of rewriting
-		// tools[] and burning the provider's prefix cache.
-		if err := d.appendMCPInventoryContext(ctx, convID, conv); err != nil {
-			return err
-		}
-		// The environment renders its system tool snapshots each step;
-		// unchanged ones dedup away so only semantic change costs a
-		// record, and a one-shot record the tail already carries for this
-		// binding is skipped before its tool runs at all.
-		if err := d.appendToolContexts(ctx, convID, conv, driver, dir); err != nil {
-			return err
+			if err := d.appendMCPInventoryContext(ctx, convID, conv); err != nil {
+				return err
+			}
+			if err := d.appendBuiltinInventoryContext(ctx, convID, conv, driver); err != nil {
+				return err
+			}
+			if err := d.appendToolContexts(ctx, convID, conv, driver); err != nil {
+				return err
+			}
+			if err := d.appendCompletionReminder(ctx, convID, conv); err != nil {
+				return err
+			}
 		}
 		author := valueobject.Author{ModelID: model.ID()}
 		if prov != nil {
@@ -578,18 +560,6 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 			// (or becomes the interrupted reply the resume path builds on).
 			if err := fold(wireModel); err != nil {
 				return err
-			}
-			// Same blind spot as the proactive fold: the kept tail can
-			// end on a non-editable message the pin check skips —
-			// re-pin the workspace for the retry unless the tail
-			// already carries this turn's record.
-			if last := conv.Last(); last != nil && !(last.Editable() || last.Chat().Set()) && last.ID() != pinnedID {
-				if !confined || (dir != "" && accessRules.AllowsTool(valueobject.AccessReadWorkspace)) {
-					if err := d.appendWorkspaceContext(ctx, convID, conv, dir); err != nil {
-						return err
-					}
-				}
-				pinnedID = conv.Last().ID()
 			}
 			continue
 		}
@@ -867,6 +837,28 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 			failed := false
 			spilled := false
 			var outAtts []valueobject.Attachment
+			// A call naming a deferred built-in member whose family the
+			// room has not activated is the activation itself: the family
+			// joins the room's set and persists, the arguments validate
+			// against the member's own schema, and a valid call rebuilds
+			// the tool set so the normal dispatch below runs it. A
+			// refused validation is the call's own result — nothing
+			// executes.
+			var directInvalid string
+			if fam := deferredFamily(call.Name(), conv.Resident()); fam != "" && !slices.Contains(conv.ToolFamilies(), fam) {
+				if schema, ok := builtinMemberSchema(call.Name(), driver); ok && roomAdmitsTool(conv, schema) && restrictedToolAllowed(ctx, schema) {
+					if added := conv.ActivateToolFamilies(fam); len(added) > 0 {
+						if err := d.Convs.Save(context.WithoutCancel(ctx), conv); err != nil {
+							return err
+						}
+					}
+					if verr := validateMCPArguments(schema.Parameters(), json.RawMessage(call.Input())); verr != nil {
+						directInvalid = fmt.Sprintf("error: invalid %s input: %v", call.Name(), verr)
+					} else {
+						conv.SetTools(roomToolSchemas(ctx, conv, driver, d.SummaryTool).wire)
+					}
+				}
+			}
 			permitted := false
 			for _, s := range conv.Tools() {
 				if s.Name() == call.Name() && s.CallableByAgent() && restrictedToolAllowed(ctx, s) {
@@ -931,6 +923,10 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 				}
 			}
 			switch {
+			case directInvalid != "":
+				// The direct-call branch already ran the family
+				// activation; a schema refusal is the call's result.
+				out, failed = directInvalid, true
 			case !permitted || execDenied:
 				out, failed = "error: tool not permitted", true
 			case inputDenial != nil:
@@ -963,6 +959,24 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 				out, outAtts, failed, aerr = d.mcpCall(ctx, driver, call, emit)
 				if aerr != nil {
 					return aerr
+				}
+			case call.Name() == toolLoadTool:
+				// Harness-owned family loader: activates the room's
+				// deferred built-in families on the aggregate — never
+				// an executor.
+				var aerr error
+				out, failed, aerr = d.toolLoad(ctx, convID, conv, driver, call)
+				if aerr != nil {
+					return aerr
+				}
+				if !failed {
+					// A successful load may have grown the active set:
+					// rebuild the room's call surface so the next
+					// provider request of this same turn carries the
+					// new declarations — the same roomToolSchemas the
+					// turn's first build and the fold use, so tools[]
+					// stays a pure function of (policy, active set).
+					conv.SetTools(roomToolSchemas(ctx, conv, driver, d.SummaryTool).wire)
 				}
 			case summaryName != "" && call.Name() == summaryName:
 				// Offered on the wire so the fold's request is
@@ -1369,85 +1383,14 @@ func hasMessage(conv *aggregate.Conversation, id string) bool {
 	return false
 }
 
-// appendWorkspaceContext records the turn's working directory as one
-// injection-typed `workspace` call on a system-role message, appended
-// right after the editable line it describes — a mid-conversation system
-// turn marking harness-injected context, not the system prompt (that
-// layer is separate). Adapters emit it as the completed tool_call +
-// result pair it records, so the evidence rides at tool-output trust;
-// renderers show it as a context line, not a user quote or tool card.
-// The empty latency marks it as a stored record, not a measured
-// execution.
-//
-// A pin already sitting in the live tail for the same directories is not
-// repeated — re-pinning on every editable line spends tokens without
-// telling the model anything new. A different path, or no pin in the live
-// tail (e.g. the last one was folded into a compaction checkpoint),
-// still records.
-func (d Deps) appendWorkspaceContext(ctx context.Context, convID string, conv *aggregate.Conversation, dir string) error {
-	// A project's other folders ride the pin: the file tools reach them
-	// by absolute path.
-	extra := dservice.ExtraFolders(ctx)
-	// Newest workspace pin wins: identical → the tail already cites this
-	// directory; different or absent → record this turn's.
-scan:
-	for _, v := range slices.Backward(conv.Messages()) {
-		for _, tc := range v.ToolCalls() {
-			if tc.Type() != enum.TooltypeInjection || tc.Name() != "workspace" {
-				continue
-			}
-			var prior struct {
-				Path    string   `json:"path"`
-				Folders []string `json:"folders"`
-			}
-			if err := json.Unmarshal([]byte(tc.Input()), &prior); err == nil && prior.Path == dir && slices.Equal(prior.Folders, extra) {
-				return nil
-			}
-			break scan // newest pin cites a different directory — re-pin
-		}
-	}
-	shown := dir
-	if shown == "" {
-		shown = "(unset)"
-	}
-	raw, err := json.Marshal(struct {
-		Path    string   `json:"path"`
-		Folders []string `json:"folders,omitempty"`
-	}{Path: dir, Folders: extra})
-	if err != nil {
-		return apperror.New(500, "workspace context marshal failed", err)
-	}
-	if len(extra) > 0 {
-		shown += "; also reachable by absolute path: " + strings.Join(extra, ", ")
-	}
-	msg, err := entity.NewMessage(enum.RoleSystem, "")
-	if err != nil {
-		return err
-	}
-	callID, err := valueobject.NewID("call", "")
-	if err != nil {
-		return err
-	}
-	call, err := entity.NewToolCall(callID.String(), "workspace", string(raw), enum.TooltypeInjection)
-	if err != nil {
-		return err
-	}
-	call.SetStoredOutput("workspace changed to "+shown, "")
-	if err := msg.AddToolCall(call); err != nil {
-		return err
-	}
-	conv.Append(msg)
-	_, err = d.Convs.AppendMessage(ctx, convID, msg)
-	return err
-}
-
-// appendOriginContext records where the turn came from as one
-// injection-typed `origin` call on a system-role message, appended before
-// the provider call it informs. It stays out of the system prompt so the
-// cached prefix never changes with the transport. The record carries the
-// structured origin as input and a one-line description as output; an
-// origin already sitting in the live tail is not repeated, while a
-// different one — or a sealed one after compaction — is.
+// appendOriginContext records where the turn came from as one harness
+// reminder, appended before the provider call it informs. It stays out
+// of the system prompt so the cached prefix never changes with the
+// transport, and out of the committed head because per-turn facts can
+// never join it. The announced baseline is the structured origin: a
+// reminder lands only when this turn's origin differs from the last one
+// announced — the same origin repeated costs nothing, a different one —
+// or a sealed one after compaction — is told again.
 func (d Deps) appendOriginContext(ctx context.Context, convID string, conv *aggregate.Conversation, origin valueobject.TurnOrigin) error {
 	origin, ok := origin.Normalized()
 	if !ok {
@@ -1457,38 +1400,8 @@ func (d Deps) appendOriginContext(ctx context.Context, convID string, conv *aggr
 	if err != nil {
 		return apperror.New(500, "turn origin marshal failed", err)
 	}
-	input := string(raw)
-scan:
-	for _, v := range slices.Backward(conv.Messages()) {
-		for _, tc := range v.ToolCalls() {
-			if tc.Type() != enum.TooltypeInjection || tc.Name() != "origin" {
-				continue
-			}
-			if tc.Input() == input {
-				return nil
-			}
-			break scan // newest origin record names a different place — re-record
-		}
-	}
-	msg, err := entity.NewMessage(enum.RoleSystem, "")
-	if err != nil {
-		return err
-	}
-	callID, err := valueobject.NewID("call", "")
-	if err != nil {
-		return err
-	}
-	call, err := entity.NewToolCall(callID.String(), "origin", input, enum.TooltypeInjection)
-	if err != nil {
-		return err
-	}
-	call.SetStoredOutput("turn origin: "+origin.Description(), "")
-	if err := msg.AddToolCall(call); err != nil {
-		return err
-	}
-	conv.Append(msg)
-	_, err = d.Convs.AppendMessage(ctx, convID, msg)
-	return err
+	return d.announceContext(ctx, convID, conv, "origin", string(raw),
+		entity.RecordReminder("origin", "turn origin: "+origin.Description()))
 }
 
 // pendingCalls returns the model-originated calls still awaiting output on

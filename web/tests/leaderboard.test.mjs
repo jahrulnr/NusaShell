@@ -1,7 +1,8 @@
 // Leaderboard page: the helpers' rules and what the owner actually sees —
-// the never-fetched CTA, the stale banner, the effort rows under one model
-// header, the unmapped section with its ambiguous candidates, the
-// "All leaderboards" search narrowing rows, and the variants toggle.
+// the never-fetched CTA, the one fetch-failure warning, the effort rows
+// under one model header, the unmapped section with its ambiguous
+// candidates, and the single LMArena table's search, rating sort, and
+// ambiguous badges. LMArena is the only benchmark source.
 import { mockApi, calls, sleep } from './env.mjs';
 import { installDOM, doc, Ev } from './dom.mjs';
 import { test } from 'node:test';
@@ -17,63 +18,52 @@ const AT = '2026-12-13T12:33:13+07:00';
 const source = (id, name, url, patch = {}) => ({
   id, name, sourceUrl: url, fetchedAt: AT, upstreamDate: '', lastError: '', lastErrorAt: null, ...patch,
 });
-const SWE_URL = 'https://www.swebench.com';
 const ARENA_URL = 'https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset';
 const SOURCES = [
-  source('swebench', 'SWE-bench', SWE_URL, { upstreamDate: '2026-02-26' }),
   source('arena', 'LMArena', ARENA_URL, { upstreamDate: '2026-11-22' }),
 ];
 
-const sweMatch = (score, display, harness, submitted) => ({ score, display, harness, submitted });
 const arenaMatch = (rating, display, lo, hi, votes) => ({ rating, display, ratingLower: lo, ratingUpper: hi, voteCount: votes });
 
-// One model-level SWE match shared by every effort row of the model.
-const OPUS_SWE = sweMatch(74.8, 'Claude Opus 5.5', 'Sonar Foundation Agent', '2025-10-15');
 const MODELS = [
-  // Anthropic claude-opus-5.5 — three effort rows, all judged.
+  // Anthropic claude-opus-5.5 — three effort rows, all judged on Arena.
   { providerId: 'p1', providerName: 'Anthropic', modelId: 'claude-opus-5.5', modelName: 'Claude Opus 5.5', effort: 'default',
-    tier: 'frontier', reason: 'arena', source: 'arena', score: 1300, harness: '', matchedDisplay: 'Claude Opus 5.5',
-    swebench: OPUS_SWE, arena: arenaMatch(1300, 'Claude Opus 5.5', 1290, 1310, 2311), candidates: [] },
+    tier: 'frontier', reason: 'arena', source: 'arena', score: 1300, matchedDisplay: 'Claude Opus 5.5',
+    arena: arenaMatch(1300, 'Claude Opus 5.5', 1290, 1310, 2311), candidates: [] },
   { providerId: 'p1', providerName: 'Anthropic', modelId: 'claude-opus-5.5', modelName: 'Claude Opus 5.5', effort: 'high',
-    tier: 'frontier', reason: 'arena', source: 'arena', score: 1514, harness: '', matchedDisplay: 'Claude Opus 5.5 (High)',
-    swebench: OPUS_SWE, arena: arenaMatch(1514, 'Claude Opus 5.5 (High)', 1498, 1530, 2311), candidates: [] },
+    tier: 'frontier', reason: 'arena', source: 'arena', score: 1514, matchedDisplay: 'Claude Opus 5.5 (High)',
+    arena: arenaMatch(1514, 'Claude Opus 5.5 (High)', 1498, 1530, 2311), candidates: [] },
   { providerId: 'p1', providerName: 'Anthropic', modelId: 'claude-opus-5.5', modelName: 'Claude Opus 5.5', effort: 'max',
-    tier: 'mid', reason: 'swebench', source: 'swebench', score: 74.8, harness: 'Sonar Foundation Agent', matchedDisplay: 'Claude Opus 5.5',
-    swebench: OPUS_SWE, arena: arenaMatch(1600, 'Claude Opus 5.5 (Max)', 1580, 1620, 987), candidates: [] },
-  // Google gemini — an owner override.
+    tier: 'mid', reason: 'arena', source: 'arena', score: 1600, matchedDisplay: 'Claude Opus 5.5 (Max)',
+    arena: arenaMatch(1600, 'Claude Opus 5.5 (Max)', 1580, 1620, 987), candidates: [] },
+  // Google gemini — an owner override that still carries its Arena match.
   { providerId: 'p2', providerName: 'Google', modelId: 'gemini-2.5-pro', modelName: 'Gemini 2.5 Pro', effort: 'default',
-    tier: 'mid', reason: 'override', source: null, score: null, harness: '', matchedDisplay: null,
-    swebench: null, arena: null, candidates: [] },
+    tier: 'mid', reason: 'override', source: 'arena', score: 1420, matchedDisplay: 'Gemini 2.5 Pro',
+    arena: arenaMatch(1420, 'Gemini 2.5 Pro', 1400, 1440, 512), candidates: [] },
   // Anthropic claude-twin — an ambiguous Arena match the owner must pin.
   { providerId: 'p1', providerName: 'Anthropic', modelId: 'claude-twin', modelName: '', effort: 'high',
-    tier: 'unknown', reason: 'ambiguous_match', source: 'arena', score: null, harness: '', matchedDisplay: null,
-    swebench: null, arena: null,
+    tier: 'unknown', reason: 'ambiguous_match', source: 'arena', score: null, matchedDisplay: null, arena: null,
     candidates: [
-      { source: 'arena', modelDisplay: 'Twin Model (High)', key: 'twin', score: 1500, effort: 'high', ratingLower: 1480, ratingUpper: 1520, voteCount: 412, ambiguous: true },
-      { source: 'arena', modelDisplay: 'Twin Model Plus (High)', key: 'twin', score: 1480, effort: 'high', ratingLower: 1460, ratingUpper: 1500, voteCount: 388, ambiguous: true },
+      { source: 'arena', modelDisplay: 'Twin Model (High)', key: 'twin', score: 1500, effort: 'high', submitted: '2026-11-20', ratingLower: 1480, ratingUpper: 1520, voteCount: 412, ambiguous: true },
+      { source: 'arena', modelDisplay: 'Twin Model Plus (High)', key: 'twin', score: 1480, effort: 'high', submitted: '2026-11-19', ratingLower: 1460, ratingUpper: 1500, voteCount: 388, ambiguous: true },
     ] },
   // Other unknown-model — two unmapped rows under one header.
   { providerId: 'p3', providerName: 'Other', modelId: 'unknown-model', modelName: '', effort: 'default',
-    tier: 'unknown', reason: 'unmatched', source: null, score: null, harness: '', matchedDisplay: null, swebench: null, arena: null, candidates: [] },
+    tier: 'unknown', reason: 'unmatched', source: null, score: null, matchedDisplay: null, arena: null, candidates: [] },
   { providerId: 'p3', providerName: 'Other', modelId: 'unknown-model', modelName: '', effort: 'high',
-    tier: 'unknown', reason: 'alias_not_found', source: null, score: null, harness: '', matchedDisplay: null, swebench: null, arena: null, candidates: [] },
+    tier: 'unknown', reason: 'alias_not_found', source: null, score: null, matchedDisplay: null, arena: null, candidates: [] },
 ];
 
-const SWE = [
-  { source: 'swebench', modelDisplay: 'Claude Sonnet 4.5', key: '4 5 claude sonnet', score: 74.8, agent: 'Sonar Foundation Agent', submitted: '2025-10-15',
-    variants: [{ source: 'swebench', modelDisplay: 'Claude Sonnet 4.5', key: '4 5 claude sonnet', score: 71.2, agent: 'Mini-SWE-Agent' }] },
-  { source: 'swebench', modelDisplay: 'GPT-5', key: '5 gpt', score: 72.5, submitted: '2025-09-01' },
-];
 const ARENA = [
-  { source: 'arena', modelDisplay: 'Claude Opus 5.5', key: '5 5 claude opus', score: 1300, effort: '', ratingLower: 1290, ratingUpper: 1310, voteCount: 2311 },
-  { source: 'arena', modelDisplay: 'Claude Opus 5.5 (High)', key: '5 5 claude opus', score: 1514, effort: 'high', ratingLower: 1498, ratingUpper: 1530, voteCount: 2311 },
-  { source: 'arena', modelDisplay: 'Claude Opus 5.5 (Max)', key: '5 5 claude opus', score: 1600, effort: 'max', ratingLower: 1580, ratingUpper: 1620, voteCount: 987 },
-  { source: 'arena', modelDisplay: 'Twin Model (High)', key: 'twin', score: 1500, effort: 'high', ratingLower: 1480, ratingUpper: 1520, voteCount: 412, ambiguous: true },
-  { source: 'arena', modelDisplay: 'Twin Model Plus (High)', key: 'twin', score: 1480, effort: 'high', ratingLower: 1460, ratingUpper: 1500, voteCount: 388, ambiguous: true },
-  { source: 'arena', modelDisplay: 'Gemini 2.5 Pro', key: '2 5 gemini pro', score: 1420 },
+  { source: 'arena', modelDisplay: 'Claude Opus 5.5', key: '5 5 claude opus', score: 1300, effort: '', submitted: '2026-11-22', ratingLower: 1290, ratingUpper: 1310, voteCount: 2311 },
+  { source: 'arena', modelDisplay: 'Claude Opus 5.5 (High)', key: '5 5 claude opus', score: 1514, effort: 'high', submitted: '2026-11-22', ratingLower: 1498, ratingUpper: 1530, voteCount: 2311 },
+  { source: 'arena', modelDisplay: 'Claude Opus 5.5 (Max)', key: '5 5 claude opus', score: 1600, effort: 'max', submitted: '2026-11-22', ratingLower: 1580, ratingUpper: 1620, voteCount: 987 },
+  { source: 'arena', modelDisplay: 'Twin Model (High)', key: 'twin', score: 1500, effort: 'high', submitted: '2026-11-20', ratingLower: 1480, ratingUpper: 1520, voteCount: 412, ambiguous: true },
+  { source: 'arena', modelDisplay: 'Twin Model Plus (High)', key: 'twin', score: 1480, effort: 'high', submitted: '2026-11-19', ratingLower: 1460, ratingUpper: 1500, voteCount: 388, ambiguous: true },
+  { source: 'arena', modelDisplay: 'Gemini 2.5 Pro', key: '2 5 gemini pro', score: 1420, effort: '', submitted: '2026-11-21' },
 ];
 
-const snapshot = (patch = {}) => ({ refreshing: false, sources: SOURCES, swebench: SWE, arena: ARENA, models: MODELS, ...patch });
+const snapshot = (patch = {}) => ({ refreshing: false, sources: SOURCES, arena: ARENA, models: MODELS, ...patch });
 
 const settle = async (ready, what) => {
   for (let i = 0; i < 100 && !ready(); i++) await sleep(10);
@@ -102,16 +92,13 @@ chat.start();
 
 test('basisLabel names each verdict reason from server fields only', () => {
   assert.equal(lb.basisLabel({ reason: 'override' }), 'Owner override');
-  assert.equal(lb.basisLabel({ reason: 'swebench', score: 74.8, harness: 'Sonar Foundation Agent' }), 'SWE-bench · 74.8% · Sonar Foundation Agent');
-  assert.equal(lb.basisLabel({ reason: 'swebench', score: 72.5, harness: '' }), 'SWE-bench · 72.5%');
   assert.equal(lb.basisLabel({ reason: 'arena', score: 1514, effort: 'high' }), 'LMArena · 1514 · High');
   assert.equal(lb.basisLabel({ reason: 'arena', score: 1300, effort: 'default' }), 'LMArena · 1300 · Default effort');
-  assert.equal(lb.basisLabel({ reason: 'threshold_unset', source: 'swebench' }), 'SWE-bench: threshold not set');
   assert.equal(lb.basisLabel({ reason: 'threshold_unset', source: 'arena' }), 'LMArena: threshold not set');
   assert.equal(lb.basisLabel({ reason: 'threshold_unset', source: null }), 'Threshold not set');
   assert.equal(lb.basisLabel({ reason: 'unmatched' }), 'No benchmark match');
   assert.equal(lb.basisLabel({ reason: 'not_fetched' }), 'Never fetched');
-  assert.equal(lb.basisLabel({ reason: 'ambiguous_match', candidates: [{}, {}, {}] }), 'Ambiguous: 3 candidates. Pin one with leaderboard.aliases.');
+  assert.equal(lb.basisLabel({ reason: 'ambiguous_match', candidates: [{}, {}, {}] }), 'Ambiguous: 3 candidates. Check leaderboard.aliases.');
   assert.equal(lb.basisLabel({ reason: 'alias_not_found' }), 'Pinned name not in the latest fetch. Check leaderboard.aliases.');
   assert.equal(lb.basisLabel({ reason: 'something_else' }), '');
 });
@@ -132,25 +119,24 @@ test('arenaDetail renders the rating interval and votes as display text', () => 
   assert.equal(lb.arenaDetail(null), '');
 });
 
-test('entryDetail subtitles SWE submit dates and Arena effort with CI', () => {
-  assert.equal(lb.entryDetail({ submitted: '2025-10-15' }, 'swebench'), 'Submitted 2025-10-15');
-  assert.equal(lb.entryDetail({}, 'swebench'), '');
-  assert.equal(lb.entryDetail({ effort: 'high', ratingLower: 1498, ratingUpper: 1530, voteCount: 2311 }, 'arena'), 'High · 1498–1530 · 2,311 votes');
-  assert.equal(lb.entryDetail({ effort: '' }, 'arena'), 'Default effort');
+test('entryDetail subtitles Arena rows with effort, interval, and votes', () => {
+  assert.equal(lb.entryDetail({ effort: 'high', ratingLower: 1498, ratingUpper: 1530, voteCount: 2311 }), 'High · 1498–1530 · 2,311 votes');
+  assert.equal(lb.entryDetail({ effort: '', ratingLower: 1290, ratingUpper: 1310, voteCount: 2311 }), 'Default effort · 1290–1310 · 2,311 votes');
+  assert.equal(lb.entryDetail({ effort: 'high' }), 'High');
+  assert.equal(lb.entryDetail({}), 'Default effort');
 });
 
-test('candidateDetail tells rival rows apart by effort, score, and date', () => {
-  assert.equal(lb.candidateDetail({ source: 'arena', effort: 'high', score: 1500 }), 'High · 1500');
-  assert.equal(lb.candidateDetail({ source: 'arena', effort: '', score: 1400 }), 'Default effort · 1400');
-  assert.equal(lb.candidateDetail({ source: 'swebench', score: 74.8, submitted: '2025-10-15' }), '74.8% · Submitted 2025-10-15');
+test('candidateDetail tells rival rows apart by effort, rating, and publish date', () => {
+  assert.equal(lb.candidateDetail({ effort: 'high', score: 1500 }), 'High · 1500');
+  assert.equal(lb.candidateDetail({ effort: '', score: 1400, submitted: '2026-11-20' }), 'Default effort · 1400 · Published 2026-11-20');
 });
 
-test('fmtScore renders each source in its own unit and dashes a missing score', () => {
-  assert.equal(lb.fmtScore('swebench', 74.75), '74.8%');
-  assert.equal(lb.fmtScore('swebench', 72), '72%');
-  assert.equal(lb.fmtScore('arena', 1450.4), '1450');
-  assert.equal(lb.fmtScore('swebench', null), '—');
-  assert.equal(lb.fmtScore('arena', undefined), '—');
+test('fmtRating rounds the Arena rating and dashes a missing one', () => {
+  assert.equal(lb.fmtRating(1450.4), '1450');
+  assert.equal(lb.fmtRating(1450.5), '1451');
+  assert.equal(lb.fmtRating(1300), '1300');
+  assert.equal(lb.fmtRating(null), '—');
+  assert.equal(lb.fmtRating(undefined), '—');
 });
 
 test('fmtStamp renders an English short date and rejects bad input', () => {
@@ -160,7 +146,7 @@ test('fmtStamp renders an English short date and rejects bad input', () => {
 });
 
 test('searchEntries narrows rows by display name, case-insensitive', () => {
-  const rows = [{ modelDisplay: 'Claude Sonnet 4.5' }, { modelDisplay: 'GPT-5' }, { modelDisplay: 'Gemini 2.5 Pro' }];
+  const rows = [{ modelDisplay: 'Claude Opus 5.5' }, { modelDisplay: 'GPT-5' }, { modelDisplay: 'Gemini 2.5 Pro' }];
   assert.equal(lb.searchEntries(rows, 'gpt').length, 1);
   assert.equal(lb.searchEntries(rows, 'GPT')[0].modelDisplay, 'GPT-5');
   assert.equal(lb.searchEntries(rows, '  ').length, 3);
@@ -190,23 +176,12 @@ test('groupModels keeps effort order under one group per model per section', () 
   assert.deepEqual(lb.groupModels([]), { mapped: [], unmapped: [] });
 });
 
-test('ambiguousGroups buckets flagged entries by key and effort', () => {
-  const groups = lb.ambiguousGroups(ARENA);
-  const twins = groups.get(lb.ambigKey(ARENA[3]));
-  assert.equal(twins.length, 2);
-  assert.ok(!groups.has(lb.ambigKey(ARENA[0])), 'a plain row was bucketed');
-});
-
-test('source state helpers separate never-fetched, unfetched, and stale', () => {
-  const fresh = source('swebench', 'SWE-bench', SWE_URL);
+test('neverFetched reports whether the one source has a snapshot', () => {
+  const fresh = source('arena', 'LMArena', ARENA_URL);
   const never = source('arena', 'LMArena', ARENA_URL, { fetchedAt: null });
-  const stale = source('arena', 'LMArena', ARENA_URL, { lastError: 'timeout', lastErrorAt: AT });
-  const errNever = source('arena', 'LMArena', ARENA_URL, { fetchedAt: null, lastError: 'x' });
-  assert.equal(lb.neverFetched([never, source('x', 'X', 'u', { fetchedAt: null })]), true);
-  assert.equal(lb.neverFetched([fresh, never]), false);
-  assert.deepEqual(lb.unfetchedSources([fresh, never, errNever]).map((s) => s.id), ['arena', 'arena']);
-  assert.deepEqual(lb.staleSources([fresh, stale, errNever]).map((s) => s.id), ['arena']);
-  assert.deepEqual(lb.staleSources([fresh, never]), []);
+  assert.equal(lb.neverFetched(never), true);
+  assert.equal(lb.neverFetched(fresh), false);
+  assert.equal(lb.neverFetched(undefined), true);
 });
 
 test('pollStep stops when refreshing clears and notes after the bound', () => {
@@ -220,10 +195,12 @@ test('pollStep stops when refreshing clears and notes after the bound', () => {
 
 test('never fetched shows the explanation and the "Run first fetch" CTA', async () => {
   const emptySources = SOURCES.map((s) => ({ ...s, fetchedAt: null, upstreamDate: '' }));
-  const host = await mount(snapshot({ sources: emptySources, swebench: [], arena: [], models: [] }));
+  const host = await mount(snapshot({ sources: emptySources, arena: [], models: [] }));
   try {
     await settle(() => texts(host).includes('Run first fetch'), 'first-run state never rendered');
-    assert.ok(texts(host).includes('SWE-bench'), 'the page does not say what it is');
+    const text = texts(host);
+    assert.ok(text.includes('LMArena'), 'the page does not name its benchmark');
+    assert.ok(text.includes('no snapshot has been cached yet'), 'the cache wording is missing');
     const cta = button(host, 'Run first fetch');
     assert.ok(cta, 'the fetch CTA is missing');
     cta.click();
@@ -233,43 +210,46 @@ test('never fetched shows the explanation and the "Run first fetch" CTA', async 
   }
 });
 
-test('a failing source keeps its old rows under a stale banner', async () => {
-  const staleSwe = { ...SOURCES[0], lastError: 'upstream timeout', lastErrorAt: AT };
-  const host = await mount(snapshot({ sources: [staleSwe, SOURCES[1]] }));
+test('a failed fetch keeps its cached rows under one warning', async () => {
+  const stale = { ...SOURCES[0], lastError: 'upstream timeout', lastErrorAt: AT };
+  const host = await mount(snapshot({ sources: [stale] }));
   try {
-    await settle(() => texts(host).includes('last fetch failed'), 'stale banner never rendered');
+    await settle(() => texts(host).includes('last fetch failed'), 'the fetch warning never rendered');
     const text = texts(host);
-    assert.ok(text.includes('SWE-bench: last fetch failed'), 'the banner title is missing');
+    assert.ok(text.includes('LMArena: last fetch failed'), 'the warning title is missing');
     assert.ok(text.includes('Dec 13, 12:33 — upstream timeout'), 'the error line is missing');
     assert.ok(text.includes('Showing data from Dec 13, 12:33.'), 'the kept-data line is missing');
-    assert.ok(!text.includes('http'), 'a URL leaked into the banner copy');
-    assert.ok(text.includes('74.8%'), 'the old model rows are gone');
-    assert.ok(text.includes('1514'), 'the healthy source still renders');
+    assert.ok(!text.includes('http'), 'a URL leaked into the warning copy');
+    assert.ok(text.includes('1514'), 'the cached rating is gone');
+    assert.equal(text.split('last fetch failed').length - 1, 1, 'the warning rendered more than once');
   } finally {
     render(null, host);
   }
 });
 
-test('a never-fetched source with an error shows the note, not a banner', async () => {
-  const errArena = { ...SOURCES[1], fetchedAt: null, lastError: 'arena: page 2 failed: context deadline exceeded (after 3 attempts)', lastErrorAt: AT };
-  const host = await mount(snapshot({ sources: [SOURCES[0], errArena], arena: [] }));
+test('a first-fetch failure warns and still shows the first-run CTA', async () => {
+  const failed = { ...SOURCES[0], fetchedAt: null, lastError: 'arena: page 2 failed: context deadline exceeded (after 3 attempts)', lastErrorAt: AT };
+  const host = await mount(snapshot({ sources: [failed], arena: [], models: [] }));
   try {
-    await settle(() => texts(host).includes('has not been fetched yet'), 'the unfetched note never rendered');
+    await settle(() => texts(host).includes('Run first fetch'), 'the first-run state never rendered');
     const text = texts(host);
-    assert.ok(text.includes('LMArena has not been fetched yet. Last fetch failed Dec 13, 12:33: arena: page 2 failed: context deadline exceeded (after 3 attempts)'), 'the one-line error note is missing');
-    assert.ok(!text.includes('Showing data from'), 'a stale banner rendered for a never-fetched source');
-    assert.ok(!text.includes(': last fetch failed'), 'the banner title rendered for a never-fetched source');
+    assert.ok(text.includes('LMArena: last fetch failed'), 'the fetch warning is missing');
+    assert.ok(text.includes('context deadline exceeded'), 'the error detail is missing');
+    assert.ok(!text.includes('Showing data from'), 'a stale-data line rendered with no snapshot');
+    assert.ok(text.includes('no snapshot has been cached yet'), 'the CTA copy is missing');
   } finally {
     render(null, host);
   }
 });
 
-test('My models renders effort rows under one header and the model-level SWE once', async () => {
+test('My models renders effort rows under one header with Arena provenance only', async () => {
   const host = await mount(snapshot());
   try {
     await settle(() => texts(host).includes('claude-opus-5.5'), 'model rows never rendered');
+    // One table per section: the judged models, then the Unmapped rows.
+    assert.equal(tables(host).length, 2, 'the mapped and unmapped tables are not the only ones');
     const table = tables(host)[0];
-    assert.ok(table, 'the models table never rendered');
+    assert.equal(table.querySelectorAll('thead th').length, 4, 'the column count changed');
     const text = table.textContent;
     assert.equal(text.split('claude-opus-5.5').length - 1, 1, 'the model header rendered more than once');
     assert.ok(text.includes('Anthropic · claude-opus-5.5'), 'the provider · model header is missing');
@@ -283,14 +263,18 @@ test('My models renders effort rows under one header and the model-level SWE onc
     assert.ok(text.includes('Matched as: Claude Opus 5.5 (High)'), 'the matchedDisplay line is missing');
     assert.ok(text.includes('1498–1530 · 2,311 votes'), 'the Arena CI/votes detail is missing');
     assert.ok(text.includes('LMArena · 1514 · High'), 'the arena basis line is missing');
-    assert.ok(text.includes('SWE-bench · 74.8% · Sonar Foundation Agent'), 'the swebench basis line is missing');
     assert.ok(text.includes('Owner override'), 'the override basis line is missing');
-    // SWE-bench is model-level: the value renders on the first sub-row only.
-    const sweCells = [...host.querySelectorAll('td')].filter((td) => td.textContent.trim() === '74.8%');
-    assert.equal(sweCells.length, 1, 'the model-level SWE value must render exactly once');
+    assert.ok(text.includes('1420'), 'the override row lost its Arena rating');
+    // No benchmark but LMArena survives anywhere on the page.
+    assert.ok(!texts(host).includes('SWE'), 'a SWE reference survived');
     // The unmapped section counts effort rows, not models.
-    assert.ok(texts(host).includes('Unmapped'), 'the unmapped section header is missing');
-    assert.ok(texts(host).includes('3 rows'), 'the unmapped row count is missing');
+    const page = texts(host);
+    assert.ok(page.includes('Unmapped'), 'the unmapped section header is missing');
+    assert.ok(page.includes('3 rows'), 'the unmapped row count is missing');
+    // The footer names the one source and its upstream date.
+    assert.ok(page.includes('Data:'), 'the footer attribution is missing');
+    assert.ok(page.includes('(2026-11-22)'), 'the upstream date is missing');
+    assert.ok(page.includes('My models') && page.includes('LMArena'), 'the tab labels are missing');
   } finally {
     render(null, host);
   }
@@ -301,7 +285,7 @@ test('unmapped rows carry their reason and ambiguous candidates expand', async (
   try {
     await settle(() => texts(host).includes('claude-twin'), 'the unmapped rows never rendered');
     const text = texts(host);
-    assert.ok(text.includes('Ambiguous: 2 candidates. Pin one with leaderboard.aliases.'), 'the ambiguous basis is missing');
+    assert.ok(text.includes('Ambiguous: 2 candidates. Check leaderboard.aliases.'), 'the ambiguous basis is missing');
     assert.ok(text.includes('Pinned name not in the latest fetch. Check leaderboard.aliases.'), 'the alias basis is missing');
     assert.ok(text.includes('No benchmark match'), 'the unmatched basis is missing');
     assert.ok(!text.includes('Twin Model Plus (High)'), 'a candidate rendered before expanding');
@@ -310,45 +294,60 @@ test('unmapped rows carry their reason and ambiguous candidates expand', async (
     toggle.click();
     await settle(() => texts(host).includes('Twin Model Plus (High)'), 'the candidates list never opened');
     assert.ok(texts(host).includes('Twin Model (High)'), 'the first candidate is missing');
-    assert.ok(texts(host).includes('High · 1480'), 'the candidate detail is missing');
+    assert.ok(texts(host).includes('High · 1480 · Published 2026-11-19'), 'the candidate detail is missing');
   } finally {
     render(null, host);
   }
 });
 
-test('All leaderboards expands variants and ambiguous candidates; search narrows', async () => {
+test('LMArena lists every upstream row, searchable and sortable by rating', async () => {
   const host = await mount(snapshot(), '/all');
   try {
-    await settle(() => texts(host).includes('GPT-5'), 'leaderboard rows never rendered');
-    const arenaTable = () => tables(host)[1];
-    // Ambiguous rows are shown, marked, never hidden.
-    assert.ok(texts(host).includes('Ambiguous'), 'the ambiguous marker is missing');
-    assert.ok(arenaTable().textContent.includes('Twin Model (High)'), 'an ambiguous row vanished');
-    assert.ok(arenaTable().textContent.includes('Twin Model Plus (High)'), 'its rival row vanished');
-    assert.ok(arenaTable().textContent.includes('Default effort · 1290–1310 · 2,311 votes'), 'the Arena detail line is missing');
-    assert.ok(tables(host)[0].textContent.includes('Submitted 2025-10-15'), 'the SWE submit date is missing');
-    // The variant harness is detail behind the toggle, not a rival row.
-    assert.ok(!texts(host).includes('Mini-SWE-Agent'), 'a variant rendered before expanding');
-    const variantsToggle = [...host.querySelectorAll('button')].find((b) => (b.getAttribute('aria-label') || '').includes('variants for Claude Sonnet 4.5'));
-    assert.ok(variantsToggle, 'the variants toggle is missing');
-    variantsToggle.click();
-    await settle(() => texts(host).includes('Mini-SWE-Agent'), 'the variant detail never opened');
-    // An ambiguous row's candidates expand the same way.
-    const before = arenaTable().textContent.split('Twin Model Plus (High)').length - 1;
-    const candsToggle = [...host.querySelectorAll('button')].find((b) => (b.getAttribute('aria-label') || '').includes('candidates for Twin Model (High)'));
-    assert.ok(candsToggle, 'the candidates toggle is missing');
-    candsToggle.click();
-    await settle(() => arenaTable().textContent.split('Twin Model Plus (High)').length - 1 === before + 1, 'the candidates list never opened');
-    // One search narrows both sections: "gemini" keeps only its rows —
-    // the emptied SWE-bench section swaps its table for the empty note.
+    await settle(() => texts(host).includes('Twin Model'), 'leaderboard rows never rendered');
+    assert.equal(tables(host).length, 1, 'the LMArena tab rendered more than one table');
+    const table = () => tables(host)[0];
+    assert.equal(table().querySelectorAll('thead th').length, 2, 'the column count changed');
+    const head = table().querySelector('thead').textContent;
+    assert.ok(head.includes('Rating'), 'the rating column label is missing');
+    assert.ok(!head.includes('Score'), 'a generic score label survived');
+    // Every upstream row renders; ambiguous rows keep their server badge.
+    assert.equal(table().querySelectorAll('tr').length, 7, 'not every upstream row rendered');
+    assert.ok(texts(host).includes('Ambiguous'), 'the ambiguous badge is missing');
+    assert.ok(table().textContent.includes('Twin Model (High)'), 'an ambiguous row vanished');
+    assert.ok(table().textContent.includes('Twin Model Plus (High)'), 'its rival row vanished');
+    assert.ok(table().textContent.includes('Default effort · 1290–1310 · 2,311 votes'), 'the detail line is missing');
+    // The speculative variant/rival expansion is retired on this tab.
+    assert.ok(![...host.querySelectorAll('button')].some((b) => /candidates for|variants for/.test(b.getAttribute('aria-label') || '')), 'a speculative toggle rendered');
+    // Rating sort: the dense table header and the compact cards control
+    // drive the one order; descending puts 1600 first, a click flips it.
+    const ratingBtns = () => [...host.querySelectorAll('button')].filter((b) => (b.getAttribute('aria-label') || '').includes('Sort by rating'));
+    assert.equal(ratingBtns().length, 2, 'the desktop and mobile rating sorts are not both rendered');
+    const ratingTh = () => table().querySelectorAll('thead th')[1];
+    assert.equal(ratingTh().getAttribute('aria-sort'), 'descending', 'the rating column lacks aria-sort');
+    const firstScore = () => table().querySelectorAll('tr')[1].textContent;
+    assert.ok(firstScore().includes('1600'), 'the default order is not best-first');
+    ratingBtns()[0].click();
+    await settle(() => firstScore().includes('1300'), 'the desktop sort did not reorder');
+    assert.equal(ratingTh().getAttribute('aria-sort'), 'ascending', 'aria-sort did not follow the direction');
+    ratingBtns()[1].click();
+    await settle(() => firstScore().includes('1600'), 'the mobile sort did not reorder');
+    assert.equal(ratingTh().getAttribute('aria-sort'), 'descending', 'aria-sort did not flip back');
+    // Sorting keeps the active query.
     const input = host.querySelector('input');
+    input.value = 'claude';
+    input.dispatchEvent(new Ev('input', { bubbles: true }));
+    await settle(() => table().querySelectorAll('tr').length === 4, 'search did not narrow the rows');
+    ratingBtns()[0].click();
+    await settle(() => firstScore().includes('1300'), 'sorting dropped the query');
+    assert.ok(!texts(host).includes('Gemini 2.5 Pro'), 'a filtered-out row returned after sorting');
+    // One search narrows the single table; no match shows the empty state.
     input.value = 'gemini';
     input.dispatchEvent(new Ev('input', { bubbles: true }));
-    await settle(() => !texts(host).includes('Twin Model'), 'search did not narrow the arena rows');
-    const after = texts(host);
-    assert.ok(after.includes('Gemini 2.5 Pro'), 'the matching row vanished');
-    assert.ok(!after.includes('Ambiguous'), 'an ambiguous row stayed after search');
-    assert.ok(after.includes('No models match'), 'the swebench section did not narrow');
+    await settle(() => !texts(host).includes('Twin Model'), 'search did not narrow the rows');
+    assert.ok(texts(host).includes('Gemini 2.5 Pro'), 'the matching row vanished');
+    input.value = 'zzz';
+    input.dispatchEvent(new Ev('input', { bubbles: true }));
+    await settle(() => texts(host).includes('No models match the search.'), 'the empty state never rendered');
   } finally {
     render(null, host);
   }
@@ -373,13 +372,19 @@ test('a failed load shows the friendly error and retry recovers', async () => {
   }
 });
 
-test('an unfetched source notes itself while the other still renders', async () => {
-  const partial = SOURCES.map((s) => (s.id === 'arena' ? { ...s, fetchedAt: null } : s));
-  const host = await mount(snapshot({ sources: partial, arena: [] }));
+test('a refreshing snapshot keeps its rows and blocks a duplicate refresh', async () => {
+  const host = await mount(snapshot({ refreshing: true }));
   try {
-    await settle(() => texts(host).includes('has not been fetched yet'), 'the unfetched note never rendered');
-    assert.ok(texts(host).includes('LMArena'), 'the note does not name its source');
-    assert.ok(texts(host).includes('74.8%'), 'the fetched source lost its data');
+    await settle(() => texts(host).includes('claude-opus-5.5'), 'model rows never rendered');
+    assert.ok(texts(host).includes('Refreshing'), 'the refreshing indicator is missing');
+    const refreshBtn = [...host.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Refresh leaderboard');
+    assert.ok(refreshBtn, 'the refresh control is missing');
+    assert.ok(refreshBtn.disabled === true || refreshBtn.hasAttribute('disabled'), 'the refresh control is not disabled while refreshing');
+    const posts = () => calls.filter((c) => c.method === 'POST').length;
+    const before = posts();
+    refreshBtn.click();
+    await sleep(20);
+    assert.equal(posts(), before, 'a duplicate refresh fired');
   } finally {
     render(null, host);
   }

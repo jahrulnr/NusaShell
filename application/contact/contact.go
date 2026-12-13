@@ -29,9 +29,14 @@ type App struct {
 	// archive is the chat archive an unlink cleans up; nil means the
 	// composition wired none and unlinking only forgets the stored records.
 	archive drepo.ChatIndex
-	now     func() time.Time
-	log     *slog.Logger
-	mu      sync.Mutex
+	// guardAssigned reports whether a guard model is assigned, read live
+	// on every owner guard change for the audit row's guard_assigned flag;
+	// nil records false.
+	guardAssigned func() bool
+	newAuditID    func() string
+	now           func() time.Time
+	log           *slog.Logger
+	mu            sync.Mutex
 }
 
 // New wires the use case. Timestamps are whole UTC seconds — what storage
@@ -42,7 +47,40 @@ func New(contacts drepo.Contact, access drepo.ContactAccess, log *slog.Logger) *
 		log = slog.Default()
 	}
 	return &App{contacts: contacts, access: access,
+		newAuditID: func() string {
+			id, err := valueobject.NewID("guard", "")
+			if err != nil {
+				return ""
+			}
+			return id.String()
+		},
 		now: func() time.Time { return time.Now().UTC().Truncate(time.Second) }, log: log}
+}
+
+// UseGuardAssigned wires the live guard-model check the audit rows read.
+func (a *App) UseGuardAssigned(assigned func() bool) { a.guardAssigned = assigned }
+
+// guardCheckpoints resolves the effective guard checkpoints for a policy
+// under a contact override: the override's block replaces the policy's
+// whole guard block when present, else the policy's stands.
+func guardCheckpoints(p aggregate.AccessPolicy, override valueobject.AccessOverride) valueobject.GuardCheckpoints {
+	return override.Apply(p.Rules()).Guard.GuardCheckpoints
+}
+
+// guardChange builds the audit row for an owner guard configuration
+// change, or nil when the effective checkpoint set did not move. The
+// ledger keeps real time — a.now is the contact record's whole-second
+// clock, not the audit's — and the live guard-model read runs only when a
+// row is actually written.
+func (a *App) guardChange(scope enum.GuardScope, scopeID string, before, after valueobject.GuardCheckpoints) *valueobject.GuardRecord {
+	if before == after {
+		return nil
+	}
+	rec, ok := valueobject.NewGuardChange(a.newAuditID(), time.Now(), scope, scopeID, before, after, a.guardAssigned != nil && a.guardAssigned())
+	if !ok {
+		return nil
+	}
+	return &rec
 }
 
 // View is the contact projection.
@@ -229,7 +267,18 @@ func (a *App) Create(ctx context.Context, in CreateInput) (View, error) {
 	// The owner's create is a save: the record counts as configured, so
 	// unlinking its channel never forgets it (ADR-0015 §1).
 	c.MarkConfigured(a.now())
-	if err := a.contacts.Create(ctx, c); err != nil {
+	// An explicit override that moves the guard checkpoints is a
+	// configuration change like any other; without one the contact
+	// inherits its policy and nothing changed.
+	var audit *valueobject.GuardRecord
+	if pol, err := a.policy(ctx, p); err != nil {
+		return View{}, err
+	} else {
+		audit = a.guardChange(enum.GuardScopeContact, c.ID(),
+			pol.Rules().Guard.GuardCheckpoints,
+			in.AccessOverride.Apply(pol.Rules()).Guard.GuardCheckpoints)
+	}
+	if err := a.contacts.Create(ctx, c, audit); err != nil {
 		return View{}, err
 	}
 	a.dismiss(ctx, c.Identities())
@@ -291,7 +340,25 @@ func (a *App) Update(ctx context.Context, id string, in UpdateInput) (View, erro
 	if in.AccessOverride != nil {
 		override = *in.AccessOverride
 	}
+	var audit *valueobject.GuardRecord
 	if in.Policy != nil || in.AccessOverride != nil {
+		// The audit row compares the effective checkpoint set before and
+		// after — override else policy — so a policy swap, an override
+		// change, and an override removal are all seen; a prompt-only or
+		// unrelated edit records nothing.
+		beforePolicy, err := a.policy(ctx, c.Policy())
+		if err != nil {
+			return View{}, err
+		}
+		afterPolicy := beforePolicy
+		if in.Policy != nil {
+			if afterPolicy, err = a.policy(ctx, policy); err != nil {
+				return View{}, err
+			}
+		}
+		audit = a.guardChange(enum.GuardScopeContact, id,
+			guardCheckpoints(beforePolicy, c.AccessOverride()),
+			guardCheckpoints(afterPolicy, override))
 		if err := c.SetAccess(policy, override, now); err != nil {
 			return View{}, bad(err)
 		}
@@ -306,7 +373,7 @@ func (a *App) Update(ctx context.Context, id string, in UpdateInput) (View, erro
 		}
 		c.AddIdentities(now, ids...)
 	}
-	if err := a.contacts.Save(ctx, c); err != nil {
+	if err := a.contacts.Save(ctx, c, audit); err != nil {
 		return View{}, err
 	}
 	a.dismiss(ctx, c.Identities())
@@ -386,6 +453,10 @@ func (a *App) Groups(ctx context.Context) ([]GroupView, error) {
 
 // SaveGroup creates or updates a contact group.
 func (a *App) SaveGroup(ctx context.Context, in GroupView) (GroupView, error) {
+	// The aggregate trims the keys; the lookup, the write and the audit
+	// scope id must all speak the same canonical form, so the trim
+	// happens once here — a padded request still finds its group.
+	channel, chatID := strings.TrimSpace(in.Channel), strings.TrimSpace(in.ChatID)
 	ceiling, err := a.policyID(ctx, in.Ceiling)
 	if err != nil {
 		return GroupView{}, err
@@ -396,10 +467,16 @@ func (a *App) SaveGroup(ctx context.Context, in GroupView) (GroupView, error) {
 	}
 	created := a.now()
 	guard := valueobject.AllGuardCheckpoints
-	// Off is carried only when the request says so: a save that omits it
-	// keeps an existing group's state, and a new group starts on.
+	// before is the stored checkpoint set the save compares against — all-on
+	// for a group that does not exist yet, the editor's baseline. Off is
+	// carried only when the request says so: a save that omits it keeps an
+	// existing group's state, and a new group starts on.
+	before := valueobject.AllGuardCheckpoints
 	enabled := true
-	if old, err := a.access.Group(ctx, in.Channel, in.ChatID); err == nil {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	old, err := a.access.Group(ctx, channel, chatID)
+	if err == nil {
 		// A save of a group that moved since the owner opened it is refused:
 		// another editor's ceiling or member rule is never silently reverted.
 		if in.ExpectUpdatedAt != nil && !in.ExpectUpdatedAt.Equal(old.UpdatedAt()) {
@@ -408,6 +485,9 @@ func (a *App) SaveGroup(ctx context.Context, in GroupView) (GroupView, error) {
 		created = old.CreatedAt()
 		guard = old.Guard()
 		enabled = old.Enabled()
+		before = old.Guard()
+	} else if apperror.As(err).StatusCode() != apperror.StatusNotFound {
+		return GroupView{}, err
 	}
 	if in.Enabled != nil {
 		enabled = *in.Enabled
@@ -415,7 +495,7 @@ func (a *App) SaveGroup(ctx context.Context, in GroupView) (GroupView, error) {
 	if in.Guard != nil {
 		guard = *in.Guard
 	}
-	g, err := aggregate.NewContactGroup(in.Channel, in.ChatID, in.Name, ceiling, r, created)
+	g, err := aggregate.NewContactGroup(channel, chatID, in.Name, ceiling, r, created)
 	if err != nil {
 		return GroupView{}, bad(err)
 	}
@@ -430,15 +510,20 @@ func (a *App) SaveGroup(ctx context.Context, in GroupView) (GroupView, error) {
 	// This is the owner's create-or-update path: the group counts as
 	// configured, so unlinking its channel never forgets it (ADR-0015 §1).
 	g.MarkConfigured(a.now())
-	if err := a.access.SaveGroup(ctx, g); err != nil {
+	audit := a.guardChange(enum.GuardScopeGroup, g.Channel()+":"+g.ChatID(), before, guard)
+	if err := a.access.SaveGroup(ctx, g, audit); err != nil {
 		return GroupView{}, err
 	}
 	return groupView(g), nil
 }
 
-// DeleteGroup removes a contact group.
+// DeleteGroup removes a contact group. It takes the same mutex the
+// owner saves hold, so a delete cannot slip between a save's baseline
+// read and its commit and resurrect the row the save just wrote.
 func (a *App) DeleteGroup(ctx context.Context, channel, chatID string) error {
-	return a.access.DeleteGroup(ctx, channel, chatID)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.access.DeleteGroup(ctx, strings.TrimSpace(channel), strings.TrimSpace(chatID))
 }
 
 // UnknownRule answers a channel's unknown-sender rule.
@@ -512,7 +597,7 @@ func (a *App) Resolve(ctx context.Context, in ResolveInput) (aggregate.Admission
 	if len(found) == 1 {
 		c = found[0]
 		if added := c.AddIdentities(a.now(), ids...); len(added) > 0 {
-			if err := a.contacts.Save(ctx, c); err != nil {
+			if err := a.contacts.Save(ctx, c, nil); err != nil {
 				a.log.Warn("could not link a sender identity", "contact", c.ID(), "error", err)
 			}
 		}

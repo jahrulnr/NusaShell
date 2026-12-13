@@ -206,6 +206,7 @@ func serviceEnv(home, configPath string) map[string]string {
 	return map[string]string{
 		"CONFIG_PATH": configPath,
 		"PATH":        servicePath(home),
+		EnvManaged:    "1",
 	}
 }
 

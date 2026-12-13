@@ -273,17 +273,22 @@ func applyCatalogModel(m *entity.Model, cm dservice.CatalogModel, provStyle enum
 	// The request cap (maxOutputTokens) is a third side of the same
 	// triangle the write path validates: a window or ceiling below it
 	// pairs into a request the provider can never honor — skip the
-	// claim that would create it.
+	// claim that would create it. The usable window is owner-declared
+	// knowledge no catalog advertises: a refresh never clears or
+	// rewrites it, so it joins the guard rather than letting a declared
+	// window pair into the usable>window record the write path rejects.
 	maxOut := 0
 	if v := m.MaxOutputTokens(); v != nil {
 		maxOut = *v
 	}
+	usable, hasUsable := m.UsableContextWindow()
 	if m.ContextWindow() == 0 && cm.ContextWindow > 0 {
 		// A window smaller than the declared output ceiling would pair
 		// into an impossible request — skip a claim that conflicts with
 		// what the record already says.
 		if (m.OutputLimit() == 0 || cm.ContextWindow >= m.OutputLimit()) &&
-			(maxOut == 0 || cm.ContextWindow >= maxOut) {
+			(maxOut == 0 || cm.ContextWindow >= maxOut) &&
+			(!hasUsable || cm.ContextWindow >= usable) {
 			m.SetContextWindow(cm.ContextWindow)
 			changed = true
 		}

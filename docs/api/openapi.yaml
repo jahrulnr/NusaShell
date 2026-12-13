@@ -112,7 +112,7 @@ tags:
   - name: usage
     description: Cached subscription-plan usage of agents and API providers.
   - name: leaderboard
-    description: Benchmark leaderboards (SWE-bench, LMArena) and per-model capability tiers.
+    description: The LMArena leaderboard and per-model capability tiers.
   - name: automations
     description: Prompts run on a schedule, with their run history.
   - name: channels
@@ -1212,6 +1212,11 @@ paths:
         picked up by the next submitted job (the app re-reads that section
         per post), `models.*` by the next chat thread or title; `server.*`, `service.*`, and `log.*` apply on next
         process start.
+
+        A `server.*` write whose candidate would require the owner login
+        while no owner password is stored is refused `409
+        owner_password_required` — nothing is written; set a password and
+        send the same write again.
         Requires a same-origin `Origin` header.
       requestBody:
         required: true
@@ -1227,6 +1232,7 @@ paths:
               schema: { $ref: "#/components/schemas/Settings" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "409": { $ref: "#/components/responses/OwnerPasswordRequired" }
         "500": { $ref: "#/components/responses/Internal" }
 
   /api/tools:
@@ -1243,11 +1249,14 @@ paths:
         The registered tool schemas, sorted by name. Note this is the
         *registered* set, not what a room's wire carries: a provider room
         declares only the fixed tools plus the harness-owned `ask_owner`,
-        `mcp_search`, and `mcp_call` (and `summary` while folding), and
-        reaches the owner's external MCP tools through `mcp_search`/
-        `mcp_call` by ref rather than by their registered names;
-        `CallableByAgent` filters out disabled or `system`-permission
-        schemas per turn. `description`
+        `mcp_search`, `mcp_call`, and `tool_load` (and `summary` while
+        folding); the rarely used built-in families — browser, media,
+        chat, and parts of board, conversation, and memory — join the
+        wire only after the room activates them with `tool_load` or a
+        direct call, and the owner's external MCP tools are reached
+        through `mcp_search`/`mcp_call` by ref rather than by their
+        registered names; `CallableByAgent` filters out disabled or
+        `system`-permission schemas per turn. `description`
         and `parameters` are catalog text (they may reference the
         workspace by relative path) and may be redacted for tools whose
         internals are unsafe to expose; `permission` is always honest.
@@ -1446,6 +1455,291 @@ paths:
                       amount: { type: number, minimum: 0 }
                       currency: { type: string, example: USD }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/backup/preflight:
+    get:
+      operationId: getBackupPreflight
+      tags: [backups]
+      summary: Size a backup category selection
+      description: |
+        Lists what a backup of `categories` would hold — per-category byte
+        estimates and unit counts — plus the threads with work in flight
+        and whether credentials ride along. Every category combination is
+        exportable: a partial selection of `settings` or `memory` carries
+        the DB-backed domains as JSON documents under `domains/` in the
+        archive, never the whole database.
+      parameters:
+        - name: categories
+          in: query
+          required: true
+          description: Comma-separated category names — `settings`, `chats`, `memory`, `uploads`, `credentials`, `logs`.
+          schema: { type: string, example: "chats,uploads" }
+      responses:
+        "200":
+          description: The selection's preflight.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BackupPreflight" }
+        "400":
+          description: No categories given (`backup_no_categories`) or an unknown name (`invalid_argument`).
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/backup:
+    post:
+      operationId: startBackup
+      tags: [backups]
+      summary: Start a storage backup
+      description: |
+        Starts one background job that snapshots the selected categories
+        into a single archive. Only one job runs at a time — a ready
+        archive still waiting for download counts as busy until it is
+        downloaded, discarded, or expires. `password` seals the archive
+        (`.nsbak`, AES-256-GCM); without it the result is a plain `.zip`.
+        A refusal names its reason in `code`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/BackupRequest" }
+            example: { categories: ["chats", "uploads", "credentials"], password: "" }
+      responses:
+        "202":
+          description: The backup started; the body is its first progress state.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BackupProgress" }
+        "400":
+          description: "`backup_no_categories` or `invalid_argument` (unknown category)."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "409":
+          description: A backup is already running or awaiting download (`backup_busy`).
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "500":
+          description: The backup could not start (`backup_failed`).
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+    get:
+      operationId: getBackupProgress
+      tags: [backups]
+      summary: Progress of the current or most recent backup
+      responses:
+        "200":
+          description: The backup's progress; `idle` when none has run since the process started.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BackupProgress" }
+    delete:
+      operationId: discardBackup
+      tags: [backups]
+      summary: Cancel a running backup or discard a ready archive
+      description: Stops the running job — removing its working files — and/or deletes a ready archive. The state returns to `idle`.
+      responses:
+        "204": { description: Discarded. }
+
+  /api/backup/download:
+    get:
+      operationId: downloadBackup
+      tags: [backups]
+      summary: Download the ready archive
+      description: |
+        Streams the archive the succeeded job produced — `application/zip`
+        for an unsealed backup, `application/octet-stream` for a sealed
+        `.nsbak`. The file is deleted once the whole body is delivered;
+        an interrupted download keeps it until the archive's expiry so
+        the browser can retry.
+      responses:
+        "200":
+          description: The archive bytes.
+          headers:
+            Content-Disposition:
+              schema: { type: string }
+              description: '`attachment; filename="nusashell-backup-<timestamp>.zip|.nsbak"`.'
+            Content-Length:
+              schema: { type: integer }
+            Cache-Control:
+              schema: { type: string }
+              description: Always `no-store`.
+          content:
+            application/zip: {}
+            application/octet-stream: {}
+        "409":
+          description: Nothing is ready to download (`backup_not_ready`).
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+
+  /api/restore/upload:
+    post:
+      operationId: uploadRestoreArchive
+      tags: [restores]
+      summary: Stage a backup archive for restore
+      description: |
+        Streams the raw archive body into the restore staging area —
+        `application/octet-stream`, passed through without buffering. A
+        plain `.zip` is verified against its manifest in the same call; a
+        sealed `.nsbak` answers `locked` and waits for
+        `/api/restore/unlock`. A new upload replaces any staged intake.
+        Nothing outside the staging folder changes until a later confirm.
+      parameters:
+        - name: name
+          in: query
+          required: false
+          schema: { type: string }
+          description: The archive's file name, carried for display.
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        "200":
+          description: The staged intake's state — `locked`, `invalid` (with `reason`), or `ready`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RestoreIntake" }
+        "409":
+          description: "The staging area cannot be created (`restore_unavailable`) or an upload/confirm is in flight (`restore_busy`)."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "413":
+          description: The upload exceeded the size cap (`restore_too_large`).
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/restore/unlock:
+    post:
+      operationId: unlockRestoreArchive
+      tags: [restores]
+      summary: Decrypt a sealed staged archive
+      description: |
+        Unseals a `locked` intake with the owner password and validates the
+        result. A wrong password or damaged file answers
+        `400 restore_wrong_password` and keeps the sealed upload staged so
+        the owner can retry. The password is used for this call only — it
+        is never stored, logged, or echoed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              properties:
+                password: { type: string }
+              additionalProperties: false
+      responses:
+        "200":
+          description: The intake after validation — `ready` or `invalid`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RestoreIntake" }
+        "400":
+          description: Wrong password or damaged file (`restore_wrong_password`).
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "409":
+          description: "No sealed archive is staged (`restore_not_locked`) or an upload is in flight (`restore_busy`)."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/restore:
+    get:
+      operationId: getRestoreState
+      tags: [restores]
+      summary: Staged intake and restore preview
+      description: |
+        The current intake plus, once `ready`, the preview of what a
+        restore would do — modes on offer, threads
+        overwritten/removed/added, the room label/title collisions an
+        extend would resolve, paths the archive names that are missing
+        here, turns a restart would cut, and the D9 login outcome.
+        `preview` is null until the archive validates.
+      responses:
+        "200":
+          description: The intake and preview.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RestoreState" }
+        "500": { $ref: "#/components/responses/Internal" }
+    delete:
+      operationId: discardRestore
+      tags: [restores]
+      summary: Discard the staged intake
+      description: Removes the staging directory and returns the intake to `idle`.
+      responses:
+        "204": { description: Discarded. }
+
+  /api/restore/confirm:
+    post:
+      operationId: confirmRestore
+      tags: [restores]
+      summary: Confirm and stage a restore
+      description: |
+        Validates the `ready` intake against the request, extracts the
+        archive into the staging area — `storage/**` into `root/` for
+        `replace`, the selected categories into `extend/` for `extend` —
+        payload under `extend/storage/`, merge inputs (`config.json`,
+        scoped `domains/*.json`, the private `storage/nusashell.db`,
+        `storage/secrets.db`/`secrets.key`) under `extend/input/` —
+        writes the `pending.json`
+        marker (with the extend room-rename decisions), deletes
+        `archive.zip`, and requests the restart that applies the
+        restore at next boot. `202` carries the job's opening progress —
+        poll `GET /api/restore/confirm` or the `confirm` field of
+        `GET /api/restore`. The process normally does not return from
+        the restart.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RestoreConfirmRequest" }
+      responses:
+        "202":
+          description: The confirm job started.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RestoreProgress" }
+        "400":
+          description: "`restore_mode_unavailable` (mode not offered) or `restore_invalid_choice` (missing/undeclared extend categories, or `restoreOwnerPassword` without an `ask` login outcome)."
+        "409":
+          description: "`restore_busy` (an upload or confirm is in flight) or `restore_not_ready` (no validated intake)."
+        "500": { $ref: "#/components/responses/Internal" }
+    get:
+      operationId: getRestoreConfirm
+      tags: [restores]
+      summary: Confirm job progress
+      description: The running or last confirm attempt's progress; `state` is `idle` before any confirm.
+      responses:
+        "200":
+          description: The confirm progress.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RestoreProgress" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/restore/result:
+    delete:
+      operationId: clearRestoreResult
+      tags: [restores]
+      summary: Clear the last restore's result record
+      description: Removes `restore-result.json` from the storage root; `GET /api/restore` then reports `lastResult` null.
+      responses:
+        "204": { description: Cleared. }
         "500": { $ref: "#/components/responses/Internal" }
 
   /api/update:
@@ -4074,8 +4368,13 @@ paths:
       tags: [telemetry]
       summary: The guard's audit log
       description: >
-        Every guard decision (ADR-0015 §4), newest first — the operational
-        record behind Telemetry → Guard. `range` is the page's shared window
+        Every guard audit row (ADR-0015 §4), newest first — the operational
+        record behind Telemetry → Guard. A row is either a checkpoint
+        decision or, since #126, an owner configuration change
+        (`kind: "change"`, scope and before/after checkpoint sets, no
+        decision fields); the `checkpoint` and `verdict` filters match
+        decision rows only, `contact` matches a contact's decisions and its
+        changes. `range` is the page's shared window
         (`24h`, `7d`, `30d` or `90d`, default `7d`); `contact`, `checkpoint`,
         and `verdict` narrow it; `before` pages older rows; `limit` defaults
         to 100 and is capped at 500. The verdict is binary and final — a deny
@@ -4096,7 +4395,7 @@ paths:
                 type: object
                 required: [decisions]
                 properties:
-                  decisions: { type: array, items: { $ref: "#/components/schemas/GuardRecord" } }
+                  decisions: { type: array, items: { oneOf: [{ $ref: "#/components/schemas/GuardRecord" }, { $ref: "#/components/schemas/GuardChangeRecord" }] } }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
 
@@ -4262,25 +4561,23 @@ paths:
       tags: [leaderboard]
       summary: The benchmark leaderboard snapshot
       description: >
-        The cached SWE-bench and LMArena leaderboards plus every configured
-        model row's capability tier — one row per model at one effort.
-        This reads the local cache only — it never fetches upstream;
-        `refreshing` reports whether a refresh is in flight. `sources` is
-        each feed's cache status in fetch order; `swebench` and `arena`
-        are the deduplicated rows (one per source, key, and effort —
-        `ambiguous` rows never match silently, SWE-bench sibling harness
-        results under `variants`); `models` is every provider row's
-        verdict — tier decided by the owner override first, then
-        SWE-bench, then LMArena (key+effort, or the owner's alias pin on
-        the exact upstream display). `tier`, `reason`, `source`, `score`,
-        `harness`, and `matchedDisplay` describe the deciding match: an
-        `override` still shows the benchmark match's fields when one
-        exists, `ambiguous_match` names the candidates' source with
+        The cached LMArena leaderboard plus every configured model row's
+        capability tier — one row per model at one effort. This reads the
+        local cache only — it never fetches upstream; `refreshing` reports
+        whether a refresh is in flight. `sources` is the cache status of
+        the one benchmark source (always exactly one `arena` record);
+        `arena` is the deduplicated rows (one per key and effort —
+        `ambiguous` rows never match silently); `models` is every provider
+        row's verdict — tier decided by the owner override first, then
+        LMArena (key+effort, or the owner's alias pin on the exact
+        upstream display). `tier`, `reason`, `source`, `score`, and
+        `matchedDisplay` describe the deciding match: an `override` still
+        shows the benchmark match's fields when exactly one unambiguous
+        match exists, `ambiguous_match` names the candidates' source with
         `score`/`matchedDisplay` null, and `candidates` lists the rows the
-        ambiguous match could have meant. `swebench`/`arena` on a model row are each
-        source's own matched entry under the plain lookup — `ratingLower`,
-        `ratingUpper`, and `voteCount` are display-only and never feed
-        `tier`.
+        ambiguous match could have meant. `arena` on a model row is the
+        verdict's own matched entry — `ratingLower`, `ratingUpper`, and
+        `voteCount` are display-only and never feed `tier`.
       responses:
         "200":
           description: The snapshot.
@@ -4296,13 +4593,12 @@ paths:
       tags: [leaderboard]
       summary: Start a leaderboard refresh
       description: >
-        Fetches both sources in the background and merges each into the
-        cache — a failed source keeps its previous rows and records
-        `lastError`/`lastErrorAt` on its `sources` entry, while the other
-        still updates. Answers `202` immediately; `joined` is true when a
-        refresh was already in flight and this call reused it instead of
-        starting a second. Per-source outcomes are read through
-        `GET /api/leaderboard`.
+        Fetches LMArena in the background and merges it into the cache —
+        a failed fetch keeps the previous rows and records
+        `lastError`/`lastErrorAt` on the `sources` entry. Answers `202`
+        immediately; `joined` is true when a refresh was already in flight
+        and this call reused it instead of starting a second. The outcome
+        is read through `GET /api/leaderboard`.
       responses:
         "202":
           description: Refresh started or joined.
@@ -4800,6 +5096,183 @@ paths:
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
         "500": { $ref: "#/components/responses/Internal" }
+
+  /api/conversations/import/preview:
+    post:
+      operationId: previewConversationImport
+      tags: [conversations]
+      summary: Plan a conversation import
+      description: |
+        Previews importing one released export document — the
+        `{exportedAt, conversation, messages}` shape
+        `GET /api/conversations/{conversationId}/export` serves — without
+        writing anything. The body must be `application/json` (media-type
+        parameters allowed) and at most 64 MiB; it is exactly one document,
+        never a JSONL stream. The 200 `state` is an opaque token binding
+        the application's plan digest to the SHA-256 of the exact request
+        bytes, trailing whitespace included — the confirm echoes it back
+        in `If-Match`. A room that is busy, protected, or an ephemeral
+        worker answers a coded `409`. A studio document keeps its binding
+        only when this install's catalog holds that provider+model pair
+        serving the exported kind (`image`, `video`, or `speech`); a
+        missing or wrong-kind pair falls back to the configured same-kind
+        role — its model's saved options replace the exported ones, a
+        `fallbacks` entry plus one warning say so, and the call-owned
+        `studioParams` are retained. With no valid same-kind pair the
+        transcript still imports, as an unbound harness room — the
+        `runtime` fallback and a warning report it, and the result's
+        `studio` field is absent. The exported `workspace` path is never
+        carried over — it names
+        the source install's filesystem. An existing room keeps the
+        workspace and environment this install already selected; any
+        other room lands with an empty workspace so the matched project
+        or environment driver default applies, and a non-default
+        environment with no registered driver falls back to the default.
+        Each adjustment is named in `warnings` without echoing the
+        source path. Both import routes answer `Cache-Control: no-store`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [exportedAt, conversation, messages]
+              description: One export document, identical to the export response body.
+              properties:
+                exportedAt: { type: string, format: date-time }
+                conversation: { $ref: "#/components/schemas/Conversation" }
+                messages: { type: array, items: { $ref: "#/components/schemas/Message" } }
+      responses:
+        "200":
+          description: The plan — effective names, binding fallbacks, overwrite/no-op verdict, warnings, and the state token to confirm with.
+          headers:
+            Cache-Control:
+              schema: { type: string }
+              description: "`no-store`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ImportPreview" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "409":
+          description: >-
+            `conversation_import_protected` (the existing room belongs to
+            a live role), `conversation_import_busy` (a turn, import, or
+            open durable input holds the room — never preempted), or
+            `conversation_import_stale` (the room or its sidekick changed
+            under the plan).
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "413": { $ref: "#/components/responses/InputTooLarge" }
+        "415":
+          description: The body is not `application/json`.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+              example:
+                type: "urn:nusashell:problem:unsupported_media_type"
+                title: "Unsupported Media Type"
+                status: 415
+                code: "unsupported_media_type"
+                detail: "import document must be sent as application/json"
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+
+  /api/conversations/import:
+    post:
+      operationId: importConversation
+      tags: [conversations]
+      summary: Apply a previewed conversation import
+      description: |
+        Confirms the import its preview described. The body is the same
+        single export document under the same `application/json` and
+        64 MiB rules. `If-Match` must carry exactly one strong quoted
+        state token from a preview of these same bytes —
+        `If-Match: "<state>"` where `<state>` is `<application-state>.<64
+        lowercase hex>`; wildcard, lists, and weak tags are refused, and
+        the byte digest is checked before the application is asked, so a
+        changed body is `409 conversation_import_stale` without side
+        effects. An identical document is a no-op: nothing is written,
+        cleaned up, or notified, and the stored generation stays. A real
+        replacement commits through the live-publication seam and then
+        cleans the old incarnation's attributable artifacts; warnings on
+        the result name what an overwrite removed (picks and their
+        screenshots, recordings, saved thread view, media descriptions —
+        uploads not linked to picks remain) and what could not be carried
+        (`missingUploads`, unavailable references). Requires a same-origin
+        `Origin` header.
+      parameters:
+        - name: If-Match
+          in: header
+          required: true
+          schema: { type: string }
+          description: >-
+            One strong quoted preview token, e.g.
+            `"9f2c…a1.b3e8…04"` — the preview response's `state` verbatim,
+            quotes included.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [exportedAt, conversation, messages]
+              description: One export document, identical to the export response body.
+              properties:
+                exportedAt: { type: string, format: date-time }
+                conversation: { $ref: "#/components/schemas/Conversation" }
+                messages: { type: array, items: { $ref: "#/components/schemas/Message" } }
+      responses:
+        "200":
+          description: The applied plan — the preview fields plus `overwritten`, whether stored content was actually replaced.
+          headers:
+            Cache-Control:
+              schema: { type: string }
+              description: "`no-store`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ImportResult" }
+        "400":
+          description: >-
+            `conversation_import_invalid_document` (malformed document —
+            detail names the field or message index) or
+            `conversation_import_bad_state` (If-Match missing its strong
+            quoted token shape).
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "409":
+          description: >-
+            `conversation_import_stale` (the bytes differ from the
+            previewed document, or the room changed since the preview),
+            `conversation_import_protected`, or
+            `conversation_import_busy` — a busy room is never preempted.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "413": { $ref: "#/components/responses/InputTooLarge" }
+        "415":
+          description: The body is not `application/json`.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "428":
+          description: >-
+            `conversation_import_preview_required` — no `If-Match`
+            header, so there is no preview to confirm.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+              example:
+                type: "urn:nusashell:problem:conversation_import_preview_required"
+                title: "Precondition Required"
+                status: 428
+                code: "conversation_import_preview_required"
+                detail: "confirm an import with the state its preview returned in If-Match"
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
 
   /api/conversations/{conversationId}/approvals:
     parameters:
@@ -7730,7 +8203,7 @@ components:
         status: { type: integer, example: 404 }
         code:
           type: string
-          enum: [invalid_argument, agent_unavailable, nothing_to_compact, nothing_to_clear, nothing_to_fork, forbidden_origin, unauthenticated, csrf, too_many_attempts, not_found, route_not_mounted, interrupted, busy, confirmation_required, conflict, gone, input_too_large, queue_full, internal, upstream_error, quota_exhausted, agent_credential, unavailable, upstream_timeout]
+          enum: [invalid_argument, agent_unavailable, nothing_to_compact, nothing_to_clear, nothing_to_fork, forbidden_origin, unauthenticated, csrf, too_many_attempts, not_found, route_not_mounted, interrupted, busy, confirmation_required, conflict, gone, input_too_large, queue_full, internal, upstream_error, quota_exhausted, agent_credential, unavailable, upstream_timeout, owner_password_required]
           description: Stable machine code for programmatic routing.
         detail:
           type: string
@@ -8132,6 +8605,14 @@ components:
         agent: { type: string, description: "The id of a configured ACP agent." }
         provider: { type: string, description: "A configured provider's id; requires `model`." }
         model: { type: string, description: "A model id on `provider`; requires `provider`." }
+    GuardCheckpoints:
+      type: object
+      required: [input, tool, reply]
+      description: "Which checkpoints ask the guard — the set a configuration change moves from and to."
+      properties:
+        input: { type: boolean }
+        tool: { type: boolean }
+        reply: { type: boolean }
     GuardRules:
       type: object
       required: [input, tool, reply]
@@ -8143,23 +8624,43 @@ components:
         sensitiveMcp: { type: array, items: { type: string }, description: "MCP servers whose calls the tool checkpoint always judges; `*` marks every server sensitive." }
     GuardRecord:
       type: object
-      required: [id, at, conversationId, channel, contactId, contactName, checkpoint, decision, reason, failed, confidence, latencyMs, inputTokens, outputTokens, model]
+      description: "One guard audit row that is a checkpoint decision (`kind: \"decision\"`). A row that records an owner configuration change is `GuardChangeRecord` (`kind: \"change\"`); both ride the same `decisions` list, newest first."
+      required: [id, at, kind, conversationId, channel, contactId, contactName, checkpoint, decision, reason, failed, confidence, latencyMs, inputTokens, outputTokens, model]
       properties:
         id: { type: string }
         at: { type: string, format: date-time }
+        kind: { type: string, enum: [decision] }
         conversationId: { type: string }
         channel: { type: string }
         contactId: { type: string }
         contactName: { type: string }
         checkpoint: { $ref: "#/components/schemas/GuardCheckpoint" }
         decision: { $ref: "#/components/schemas/GuardVerdict" }
-        reason: { type: string, description: "A mechanical summary — \"<decision> at <confidence> confidence\" — or why the guard failed; the decision model returns no prose." }
+        reason: { type: string, description: "A mechanical summary — \"<decision> at <confidence> confidence\" or \"<decision> without a confidence\" — or why the guard failed; the decision model returns no prose." }
         failed: { type: boolean, description: "The guard could not judge (no model, error, timeout, or refusal) and failed closed to a deny." }
-        confidence: { type: number, description: "The decision model's confidence in its pick, 0 when it gave none or the guard failed." }
+        confidence: { type: number, description: "The decision model's confidence in its pick, 0 when it gave none or the guard failed. Informational only — it never changes the verdict." }
         latencyMs: { type: integer, format: int64 }
         inputTokens: { type: integer }
         outputTokens: { type: integer }
         model: { type: string, description: "`provider/model` of the guard model, empty when none." }
+    GuardChangeRecord:
+      type: object
+      description: "One guard audit row that is an owner configuration change (ticket #126): which checkpoints a policy, a contact, or a group guards, moved from one set to another. It carries no decision fields — `checkpoint` and `decision` stay empty, so the checkpoint and verdict filters never match it, while `contact` still finds a contact's changes."
+      required: [id, at, kind, change]
+      properties:
+        id: { type: string }
+        at: { type: string, format: date-time }
+        kind: { type: string, enum: [change] }
+        change:
+          type: object
+          required: [actor, scopeKind, scopeId, before, after, guardAssigned]
+          properties:
+            actor: { type: string, description: "Always `owner` — these writes are owner-only." }
+            scopeKind: { type: string, enum: [policy, contact, group] }
+            scopeId: { type: string, description: "The policy id, the contact id, or `channel:chatId` for a group." }
+            before: { $ref: "#/components/schemas/GuardCheckpoints" }
+            after: { $ref: "#/components/schemas/GuardCheckpoints" }
+            guardAssigned: { type: boolean, description: "Whether a guard model was assigned at that moment." }
     TelemetryTotals:
       type: object
       description: "Aggregated model-call totals over one set of rows. `input` is uncached input. `costUsd` is null when no call in the set carried a price. `avgTtftMs` is 0 when no call had a TTFT sample."
@@ -8313,7 +8814,7 @@ components:
       description: "One benchmark source's cache status. `fetchedAt` and `lastErrorAt` are null until that event happened; `lastError` is the last failed refresh's message (empty when the last refresh succeeded or none ran)."
       required: [id, name, sourceUrl, fetchedAt, upstreamDate, lastError, lastErrorAt]
       properties:
-        id: { type: string, enum: [swebench, arena] }
+        id: { type: string, enum: [arena] }
         name: { type: string }
         sourceUrl: { type: string, format: uri }
         fetchedAt: { type: string, format: date-time, nullable: true }
@@ -8322,33 +8823,22 @@ components:
         lastErrorAt: { type: string, format: date-time, nullable: true }
     LeaderboardEntry:
       type: object
-      description: "One deduplicated leaderboard row — one row per (source, key, effort). `score` is the source's native unit: percent resolved for swebench, rating for arena. `agent` is the harness that earned the score and is absent for arena rows. `effort` is the Arena reasoning effort the upstream name stated (absent when unstated); `submitted` is the row's upstream date; `ratingLower`/`ratingUpper`/`voteCount` are Arena display metadata; `ambiguous` marks rows whose key is claimed by more than one display or duplicated upstream — they never match silently; `variants` keeps SWE-bench sibling harness results (sorted, no scoring effect)."
+      description: "One deduplicated leaderboard row — one row per (key, effort). `score` is the Arena rating. `effort` is the reasoning effort the upstream name stated (absent when unstated); `submitted` is the row's upstream publish date; `ratingLower`/`ratingUpper`/`voteCount` are display metadata; `ambiguous` marks rows whose key is claimed by more than one display or duplicated upstream — they never match silently."
       required: [source, modelDisplay, key, score]
       properties:
-        source: { type: string, enum: [swebench, arena] }
+        source: { type: string, enum: [arena] }
         modelDisplay: { type: string }
         key: { type: string, description: "Normalized match key — sorted lowercase alphanumeric tokens of the base name (effort tokens excluded)." }
         score: { type: number, format: double }
-        agent: { type: string }
         effort: { type: string, enum: [none, minimal, low, medium, high, xhigh, max], description: "Arena reasoning effort parsed from the upstream name; absent when unstated." }
-        submitted: { type: string, description: "The row's upstream date (SWE-bench submit date or Arena publish date)." }
+        submitted: { type: string, description: "The row's upstream publish date (the Arena leaderboard_publish_date)." }
         ratingLower: { type: number, format: double, nullable: true }
         ratingUpper: { type: number, format: double, nullable: true }
         voteCount: { type: integer, nullable: true }
         ambiguous: { type: boolean, description: "True when the row's key is claimed by more than one display or duplicated upstream; such rows never match a provider row silently." }
-        variants: { type: array, items: { $ref: "#/components/schemas/LeaderboardEntry" } }
-    LeaderboardSwebenchMatch:
-      type: object
-      description: "The model-level SWE-bench match — identical on every effort row of the model."
-      required: [score, display, harness, submitted]
-      properties:
-        score: { type: number, format: double }
-        display: { type: string }
-        harness: { type: string }
-        submitted: { type: string }
     LeaderboardArenaMatch:
       type: object
-      description: "This effort row's LMArena match under the plain key+effort lookup. `ratingLower`/`ratingUpper`/`voteCount` are display-only and never feed the tier decision."
+      description: "The Arena entry the verdict matched this row to — null when the row is unmatched, ambiguous, or an override with several candidates. `ratingLower`/`ratingUpper`/`voteCount` are display-only and never feed the tier decision."
       required: [rating, display, ratingLower, ratingUpper, voteCount]
       properties:
         rating: { type: number, format: double }
@@ -8358,8 +8848,8 @@ components:
         voteCount: { type: integer, nullable: true }
     LeaderboardModel:
       type: object
-      description: "One provider row's leaderboard verdict — a model at one effort. `tier`/`reason`/`source`/`score`/`harness`/`matchedDisplay` describe the deciding match — owner override first, then SWE-bench, then LMArena (key+effort, or the owner's alias pin on the exact upstream display). An `override` still shows the benchmark match's fields when one exists; `ambiguous_match` sets `source` to the candidates' source with `score`/`matchedDisplay` null and `harness` empty; `candidates` lists every entry an ambiguous match could have meant (`[]` otherwise). `swebench`/`arena` are each source's own matched entry under the plain lookup (null when unmatched there)."
-      required: [providerId, providerName, modelId, modelName, effort, tier, reason, source, score, harness, matchedDisplay, swebench, arena, candidates]
+      description: "One provider row's leaderboard verdict — a model at one effort. `tier`/`reason`/`source`/`score`/`matchedDisplay` describe the deciding match — owner override first, then LMArena (key+effort, or the owner's alias pin on the exact upstream display). An `override` still shows the benchmark match's fields when exactly one unambiguous match exists; `ambiguous_match` sets `source` to the candidates' source with `score`/`matchedDisplay` null and `candidates` listing every entry it could have meant (`[]` otherwise). `arena` is the verdict's own matched entry (null when unmatched, ambiguous, or an override with several candidates)."
+      required: [providerId, providerName, modelId, modelName, effort, tier, reason, source, score, matchedDisplay, arena, candidates]
       properties:
         providerId: { type: string }
         providerName: { type: string }
@@ -8367,21 +8857,18 @@ components:
         modelName: { type: string }
         effort: { type: string, enum: [default, none, minimal, low, medium, high, xhigh, max], description: "\"default\" for the effort-unset row, else the effort level." }
         tier: { type: string, enum: [frontier, mid, small, unknown] }
-        reason: { type: string, enum: [override, swebench, arena, threshold_unset, unmatched, not_fetched, ambiguous_match, alias_not_found] }
-        source: { type: string, enum: [swebench, arena], nullable: true }
+        reason: { type: string, enum: [override, arena, threshold_unset, unmatched, not_fetched, ambiguous_match, alias_not_found] }
+        source: { type: string, enum: [arena], nullable: true }
         score: { type: number, format: double, nullable: true, description: "Point estimate of the deciding match; null when none." }
-        harness: { type: string, description: "SWE-bench harness of the deciding match; empty otherwise." }
         matchedDisplay: { type: string, nullable: true, description: "Upstream display the deciding match used; null when no single match." }
-        swebench: { anyOf: [{ $ref: "#/components/schemas/LeaderboardSwebenchMatch" }, { type: "null" }] }
         arena: { anyOf: [{ $ref: "#/components/schemas/LeaderboardArenaMatch" }, { type: "null" }] }
         candidates: { type: array, items: { $ref: "#/components/schemas/LeaderboardEntry" }, description: "Every entry an ambiguous_match could have meant; [] otherwise." }
     LeaderboardSnapshot:
       type: object
-      required: [refreshing, sources, swebench, arena, models]
+      required: [refreshing, sources, arena, models]
       properties:
         refreshing: { type: boolean, description: "Whether a refresh is in flight." }
-        sources: { type: array, items: { $ref: "#/components/schemas/LeaderboardSource" } }
-        swebench: { type: array, items: { $ref: "#/components/schemas/LeaderboardEntry" } }
+        sources: { type: array, minItems: 1, maxItems: 1, items: { $ref: "#/components/schemas/LeaderboardSource" } }
         arena: { type: array, items: { $ref: "#/components/schemas/LeaderboardEntry" } }
         models: { type: array, items: { $ref: "#/components/schemas/LeaderboardModel" } }
     LeaderboardRefresh:
@@ -8735,6 +9222,9 @@ components:
         workspace:
           type: string
           description: Directory the room's tools work in according to its selected environment; empty defers to that driver's default workspace.
+        cwd:
+          type: string
+          description: The directory the room's tools actually run in — `workspace` when bound, else the selected environment driver's default root. Resolved by the application on every projection; empty only when the room's environment has no registered driver.
         environment:
           type: string
           enum: [local, ssh, docker]
@@ -9086,8 +9576,8 @@ components:
           items: { $ref: "#/components/schemas/MessagePart" }
         userType:
           type: string
-          enum: [origin, system, compaction, relay, event]
-          description: 'Present on `role: "user"` messages only — `origin` is real user input, `system` is a synthetic user-role artifact (compaction instruction, or a binding-fallback notice), `compaction` is the checkpoint a fold writes, `relay` is a prompt another thread sent, `event` is a system event the harness delivered to NusaBoss.'
+          enum: [origin, system, compaction, relay, event, harness]
+          description: 'Present on `role: "user"` messages only — `origin` is real user input, `system` is a synthetic user-role artifact (compaction instruction, or a binding-fallback notice), `compaction` is the checkpoint a fold writes, `relay` is a prompt another thread sent, `event` is a system event the harness delivered to NusaBoss, `harness` is a line the harness itself wrote — an auto-continue nudge, a resume prompt, or a context reminder announcing a change to standing context (its text is wrapped in `<system-reminder>`). Harness lines are model-facing data, never owner words.'
         bindingFallback:
           $ref: "#/components/schemas/BindingFallbackNotice"
         guard:
@@ -9237,7 +9727,7 @@ components:
           maxLength: 120
           description: "What this call does — the server's projection of the stored call as one bounded line with its verb (never the input, the output, or stdin). A projection, not a field of its own: it is derived on read from the stored call, so a later edit of that record reads differently here, while a live frame keeps the line it was drawn with. An empty description is never sent; a call with nothing safe to say reads as its tool name."
           example: "Run the control package tests"
-        type: { type: string, enum: [injection, origin, delegated], description: "`origin` = a call the model issued; `injection` = a call the application inserted as context (e.g. workspace hydration); `delegated` = a call an external ACP agent ran inside its own turn — its `name` is the tool name the agent reported, or the ACP kind, and its activity description carries the agent's own label when that names the action." }
+        type: { type: string, enum: [origin, delegated], description: "`origin` = a call the model issued; `delegated` = a call an external ACP agent ran inside its own turn — its `name` is the tool name the agent reported, or the ACP kind, and its activity description carries the agent's own label when that names the action. Context the application announces is not a call: it arrives as user-role `harness` lines wrapped in `<system-reminder>`." }
         status:
           type: string
           enum: [pending, completed, failed]
@@ -9537,6 +10027,17 @@ components:
           type: integer
           minimum: 0
           description: Total context window in tokens; `0` = unknown (the engine budgets against a floor).
+        usableContextWindow:
+          type: [integer, "null"]
+          minimum: 1
+          description: |
+            The owner's usable window in tokens — the total below the
+            physical maximum the model is still trusted at. Compaction
+            budgeting (and the context footer and utility-request sizing)
+            derives from it; the maximum `contextWindow` stays unchanged and
+            is what capacity displays and validation read. Omitted or null =
+            unset, and budgeting follows `contextWindow`. When set it must
+            not exceed a known `contextWindow`.
         outputLimit:
           type: integer
           minimum: 0
@@ -9633,6 +10134,14 @@ components:
           enum: [completion, responses, messages, generatecontent]
           description: Wire-surface override; absent/empty = inherit the provider's `style`.
         contextWindow: { type: integer, minimum: 0 }
+        usableContextWindow:
+          type: [integer, "null"]
+          minimum: 1
+          description: |
+            The owner's usable window below the maximum — budgeting derives
+            from it. Omitted or null clears it (the document replaces the
+            stored one); a present value must be positive and must not exceed
+            a known `contextWindow`, otherwise `400` `invalid_argument`.
         outputLimit: { type: integer, minimum: 0 }
         maxImages: { type: integer, minimum: 0 }
         name: { type: string }
@@ -10115,6 +10624,301 @@ components:
         bytesTotal: { type: integer, minimum: 0 }
         restart: { type: string, enum: [service, process, ""], description: "`service`: the service manager restarts the WebUI. `process`: a foreground run replaces itself." }
         error: { type: string, description: "Why the install failed; empty otherwise." }
+      additionalProperties: false
+
+    BackupCategorySize:
+      type: object
+      required: [category, size, units]
+      properties:
+        category: { type: string, enum: [settings, chats, memory, uploads, credentials, logs] }
+        size: { type: integer, minimum: 0, description: Estimated bytes the category's units hold. }
+        units: { type: integer, minimum: 0, description: Snapshot units the category contributes. }
+      additionalProperties: false
+
+    BusyThread:
+      type: object
+      required: [conversationId, title, running, queued]
+      properties:
+        conversationId: { type: string }
+        title: { type: string }
+        running: { type: boolean, description: A turn is executing in the room. }
+        queued: { type: boolean, description: Input waits on the room's worker. }
+      additionalProperties: false
+
+    BackupPreflight:
+      type: object
+      required: [categories, whole, includesCredentials, busyThreads]
+      properties:
+        categories:
+          type: array
+          description: "The requested categories in canonical order; a category with no units still appears with `units: 0`."
+          items: { $ref: "#/components/schemas/BackupCategorySize" }
+        whole: { type: boolean, description: "True when the selection is all six categories — the only selection that includes the application database." }
+        includesCredentials: { type: boolean, description: "True when `credentials` is in the selection." }
+        busyThreads:
+          type: array
+          description: Conversations with a turn running or input queued at preflight time; their ids land in the manifest's `runningThreads`.
+          items: { $ref: "#/components/schemas/BusyThread" }
+      additionalProperties: false
+
+    BackupRequest:
+      type: object
+      required: [categories]
+      properties:
+        categories:
+          type: array
+          minItems: 1
+          description: Category names — duplicates collapse; unknown names are `400 invalid_argument`.
+          items: { type: string, enum: [settings, chats, memory, uploads, credentials, logs] }
+        password:
+          type: string
+          description: When non-empty the archive is sealed (`.nsbak`, AES-256-GCM, scrypt key derivation). Never stored or echoed back.
+      additionalProperties: false
+
+    BackupProgress:
+      type: object
+      required: [id, state, phase, unitsDone, unitsTotal, bytesDone, bytesTotal, current, sealed, fileName, fileSize, expiresAt, skipped, error]
+      properties:
+        id: { type: string, description: The job's id; empty while idle. }
+        state: { type: string, enum: [idle, running, succeeded, failed, canceled] }
+        phase: { type: string, enum: [prepare, archive, ready, ""], description: "The step the job is on; empty before it starts." }
+        unitsDone: { type: integer, minimum: 0 }
+        unitsTotal: { type: integer, minimum: 0 }
+        bytesDone: { type: integer, minimum: 0, description: Plaintext bytes added to the archive so far. }
+        bytesTotal: { type: integer, minimum: 0, description: Sum of the units' size estimates. }
+        current: { type: string, description: Label of the unit in progress; empty when none. }
+        sealed: { type: boolean, description: A password was set — the download is `.nsbak`. }
+        fileName: { type: string, description: Set once ready — `nusashell-backup-<UTC timestamp>.zip|.nsbak`. }
+        fileSize: { type: integer, minimum: 0 }
+        expiresAt: { type: [string, "null"], format: date-time, description: When the ready archive is discarded; null until ready. }
+        skipped: { type: integer, minimum: 0, description: Units that vanished mid-backup and were skipped. }
+        error: { type: string, description: Why the job failed or was canceled; empty otherwise. The password never appears here. }
+      additionalProperties: false
+
+    RestoreIntake:
+      type: object
+      required: [state, name, size, bytesReceived, sealed, reason]
+      properties:
+        state: { type: string, enum: [idle, uploading, locked, invalid, ready], description: "`uploading` streams the body without blocking reads; `locked` waits for `/api/restore/unlock`; `invalid` carries `reason`." }
+        name: { type: string, description: The uploaded file's name. }
+        size: { type: integer, minimum: 0, description: The uploaded body's byte count. }
+        bytesReceived: { type: integer, minimum: 0, description: Bytes streamed so far; equals `size` once the upload finishes. }
+        sealed: { type: boolean, description: True for a `.nsbak` envelope awaiting its password. }
+        reason:
+          type: [object, "null"]
+          description: Why the archive is `invalid`; null otherwise.
+          required: [code, detail]
+          properties:
+            code:
+              type: string
+              description: "An archive code (`manifest_missing`, `manifest_invalid`, `entry_unlisted`, `entry_missing`, `checksum_mismatch`, `size_mismatch`, `name_invalid`) or an intake code (`revision_too_new`, `preview_failed`)."
+            detail: { type: string }
+          additionalProperties: false
+      additionalProperties: false
+
+    RestoreState:
+      type: object
+      required: [intake, preview, lastResult, confirm]
+      properties:
+        intake: { $ref: "#/components/schemas/RestoreIntake" }
+        preview:
+          anyOf:
+            - $ref: "#/components/schemas/RestorePreview"
+            - type: "null"
+          description: The restore preview; null until the intake is `ready`.
+        lastResult:
+          anyOf:
+            - $ref: "#/components/schemas/RestoreResult"
+            - type: "null"
+          description: The last completed restore's outcome record; null when none ran here.
+        confirm: { $ref: "#/components/schemas/RestoreProgress" }
+      additionalProperties: false
+
+    RestoreConfirmRequest:
+      type: object
+      required: [mode]
+      properties:
+        mode:
+          type: string
+          enum: [replace, extend]
+          description: "The restore mode; must be one the preview offers. `extend` requires `categories` — a non-empty subset of the archive's declared categories (`chats`, `uploads`, `logs`, `settings`, `memory`, `credentials`)."
+        categories:
+          type: array
+          description: "Category selection for extend — required there, ignored for replace which carries all six. Every entry must be declared by the archive; an empty list or undeclared entry answers `400 restore_invalid_choice`."
+          items: { type: string }
+        restoreOwnerPassword:
+          type: boolean
+          description: "Keep the archive's owner password — valid only when the preview's login outcome is `ask`; otherwise `400 restore_invalid_choice`."
+      additionalProperties: false
+
+    RestoreProgress:
+      type: object
+      required: [state, phase, filesDone, filesTotal, bytesDone, bytesTotal, restart, error]
+      properties:
+        state:
+          type: string
+          enum: [idle, running, succeeded, failed]
+          description: "`idle` before any confirm; `running` while staging or restarting; terminal states persist until the next confirm."
+        phase: { type: string, enum: [stage, restart], description: Which half of the confirm is running. }
+        filesDone: { type: integer, minimum: 0 }
+        filesTotal: { type: integer, minimum: 0 }
+        bytesDone: { type: integer, minimum: 0 }
+        bytesTotal: { type: integer, minimum: 0 }
+        restart:
+          type: string
+          description: "How the restart will happen once reached — `service` or `process`; empty before then."
+        error: { type: string, description: The failure text when `state` is `failed`. }
+      additionalProperties: false
+
+    RestoreResult:
+      type: object
+      description: restore-result.json — the outcome of the last apply, success or rollback.
+      required: [state, at, mode, categories, files, threads, login, preRestorePath, error, rolledBack]
+      properties:
+        state: { type: string, enum: [succeeded, failed] }
+        at: { type: string, format: date-time }
+        mode: { type: string }
+        categories:
+          type: array
+          items: { type: string }
+        files: { type: integer, minimum: 0 }
+        threads:
+          type: object
+          required: [before, after]
+          properties:
+            before: { type: integer, minimum: 0 }
+            after: { type: integer, minimum: 0 }
+          additionalProperties: false
+        login:
+          type: string
+          enum: [kept, restored, none]
+          description: "D9 outcome — the target's password kept, the archive's restored, or none set."
+        preRestorePath: { type: string, description: The `.pre-restore-*` sibling holding the replaced tree or displaced originals, when one was made. }
+        error: { type: string }
+        rolledBack: { type: boolean, description: True when the install was restored to its pre-restore state. }
+        overwritten:
+          type: array
+          description: "Extend mode only — the live rooms the apply displaced with the archive's same-id rooms; the names shown are the pre-restore ones. Absent for replace."
+          items: { $ref: "#/components/schemas/RestoreThreadRef" }
+        renames:
+          type: array
+          description: "Extend mode only — the room naming decisions the apply wrote into the staged copies before placing them: the archive's original label/title and the names the room took. Absent for replace."
+          items:
+            type: object
+            required: [id, oldLabel, newLabel, oldTitle, newTitle]
+            properties:
+              id: { type: string }
+              oldLabel: { type: string }
+              newLabel: { type: string }
+              oldTitle: { type: string }
+              newTitle: { type: string }
+            additionalProperties: false
+        counts:
+          type: object
+          description: "Extend mode only — staged items placed per backup category (`chats` counts rooms, `uploads` covers `uploads/` and `picks/`, `logs` covers `recordings/` children and the whole staged logs tree under `logs/restored-<timestamp>`, `settings`/`credentials` count their payload items) plus the merged domain-document totals (`projects`, `automations`, `mcp_servers`, `channel_settings`, `memories`). Absent for replace."
+          additionalProperties: { type: integer, minimum: 0 }
+        skipped:
+          type: array
+          description: "Extend mode only — relative names of browser profiles not restored because the effective `browser.dir` resolved outside the storage lease. Absent or empty otherwise."
+          items: { type: string }
+      additionalProperties: false
+
+    RestorePreview:
+      type: object
+      required: [archive, modes, threads, missingPaths, interrupted, login, collisions, stagingPath]
+      properties:
+        archive: { $ref: "#/components/schemas/RestoreArchiveInfo" }
+        modes:
+          type: array
+          description: "Restore modes on offer; the first is the default. `replace` appears only for a whole archive; `extend` appears when the archive declares at least one category."
+          items: { type: string, enum: [replace, extend] }
+        threads: { $ref: "#/components/schemas/RestoreThreadsPreview" }
+        missingPaths:
+          type: array
+          description: Absolute paths the archive's config.json and project folders name that do not exist on this machine (D5).
+          items: { type: string }
+        interrupted:
+          type: array
+          description: Threads with a turn running or input queued now — a restart to apply the restore cuts them.
+          items: { $ref: "#/components/schemas/BusyThread" }
+        login: { $ref: "#/components/schemas/RestoreLoginPreview" }
+        collisions:
+          type: array
+          description: "The room label/title renames an extend restore would apply, computed against the rooms live now (the naming decision itself is taken at confirm with real randomness — this is the deterministic preview). The UI shows them only for the extend reading."
+          items:
+            type: object
+            required: [conversationId, kind, old, new]
+            properties:
+              conversationId: { type: string, description: The archive room id. }
+              kind: { type: string, enum: [label, title] }
+              old: { type: string, description: The name the archive carried. }
+              new: { type: string, description: The name the room will take. }
+            additionalProperties: false
+        stagingPath: { type: string, description: The staging directory the archive waits in. }
+      additionalProperties: false
+
+    RestoreArchiveInfo:
+      type: object
+      required: [name, size, sealed, createdAt, appVersion, migrationNumber, whole, categories, includesCredentials, hasOwnerPassword]
+      properties:
+        name: { type: string }
+        size: { type: integer, minimum: 0, description: The plain archive's byte count. }
+        sealed: { type: boolean }
+        createdAt: { type: string, format: date-time }
+        appVersion: { type: string }
+        migrationNumber: { type: integer, description: The archive's schema revision; higher than the binary's is refused (`revision_too_new`). }
+        whole: { type: boolean, description: All six categories were selected. }
+        categories:
+          type: array
+          items: { $ref: "#/components/schemas/RestoreCategoryCount" }
+        includesCredentials: { type: boolean }
+        hasOwnerPassword: { type: boolean, description: The archived database holds an owner password row (D9). }
+      additionalProperties: false
+
+    RestoreCategoryCount:
+      type: object
+      required: [category, files, bytes]
+      properties:
+        category: { type: string, enum: [settings, chats, memory, uploads, credentials, logs] }
+        files: { type: integer, minimum: 0 }
+        bytes: { type: integer, minimum: 0 }
+      additionalProperties: false
+
+    RestoreThreadRef:
+      type: object
+      required: [id, title]
+      properties:
+        id: { type: string }
+        title: { type: string }
+        label: { type: string, description: The room's @handle label when it has one. }
+      additionalProperties: false
+
+    RestoreThreadsPreview:
+      type: object
+      required: [inArchive, current, overwritten, removed, added]
+      properties:
+        inArchive: { type: integer, minimum: 0, description: Conversation rooms the archive carries. }
+        current: { type: integer, minimum: 0, description: Rooms on this install now. }
+        overwritten:
+          type: array
+          description: Rooms in both — the archive's version takes their place under either mode (extend only when `chats` is selected); titles shown are the current ones.
+          items: { $ref: "#/components/schemas/RestoreThreadRef" }
+        removed:
+          type: array
+          description: Current rooms absent from the archive — they survive in the pre-restore folder under replace, and are untouched under extend.
+          items: { $ref: "#/components/schemas/RestoreThreadRef" }
+        added: { type: integer, minimum: 0, description: Archive rooms this install does not have. }
+      additionalProperties: false
+
+    RestoreLoginPreview:
+      type: object
+      required: [outcome, message]
+      properties:
+        outcome:
+          type: string
+          enum: [kept, ask, none]
+          description: "`kept` — the target has a password and keeps it; `ask` — the target has none and the archive has one (the question defaults to No); `none` — neither side has one."
+        message: { type: string }
       additionalProperties: false
 
     Project:
@@ -11308,6 +12112,62 @@ components:
           type: array
           items: { $ref: "#/components/schemas/WebSearchAgentOption" }
 
+    ImportPreview:
+      type: object
+      description: >-
+        What importing the document would do. `state` is the opaque
+        confirm token — `<application-state>.<sha256 of the exact request
+        bytes>` — echoed back in `If-Match` on the confirm.
+      required: [id, title, label, projectId, agentId, providerId, modelId, runtime, messageCount, existing, willOverwrite, noOp, renames, fallbacks, warnings, exportedAt, state, missingUploads]
+      properties:
+        id: { type: string, description: The room id the document carries. }
+        title: { type: string, description: The effective title after fallbacks. }
+        label: { type: string, description: The effective label after fallbacks. }
+        projectId: { type: string }
+        agentId: { type: string }
+        providerId: { type: string }
+        modelId: { type: string }
+        runtime: { type: string, enum: [harness, agent, studio] }
+        studio:
+          type: string
+          enum: [image, video, speech]
+          description: >-
+            The media kind, present only when the effective `runtime` is
+            `studio` — absent when a studio document imported as an
+            unbound harness.
+        messageCount: { type: integer }
+        existing: { type: boolean, description: A room with this id already exists. }
+        willOverwrite: { type: boolean, description: The confirm would replace stored content. }
+        noOp: { type: boolean, description: The document is identical — confirm writes nothing. }
+        busy: { type: boolean, description: Advisory only — the room looked in-flight at preview time; absent when false. }
+        renames: { type: array, items: { $ref: "#/components/schemas/ImportRename" } }
+        fallbacks: { type: array, items: { $ref: "#/components/schemas/ImportFallback" } }
+        warnings: { type: array, items: { type: string }, description: Overwrite removals, protected/busy notes, unavailable references, workspace/environment adjustments, and studio binding notes (options reset on a same-kind fallback, or the unbound-harness import) — the source path is never echoed. }
+        exportedAt: { type: string, format: date-time, description: Response metadata only — never part of the no-op or state decision. }
+        state: { type: string, description: The confirm token described above. }
+        missingUploads: { type: integer, description: Distinct upload ids the document referenced that this install does not store; they import as unavailable. }
+    ImportRename:
+      type: object
+      required: [field, from, to]
+      properties:
+        field: { type: string, enum: [label, title] }
+        from: { type: string }
+        to: { type: string }
+    ImportFallback:
+      type: object
+      required: [field, from, to]
+      properties:
+        field: { type: string, description: "One of projectId, agentId, providerId, modelId, runtime — runtime appears only when a studio document imports as an unbound harness." }
+        from: { type: string, description: The exported value; empty when unbound. }
+        to: { type: string, description: The effective value; empty when the plan leaves it unbound. }
+    ImportResult:
+      allOf:
+        - $ref: "#/components/schemas/ImportPreview"
+        - type: object
+          required: [overwritten]
+          properties:
+            overwritten: { type: boolean, description: Whether the confirm actually replaced stored content — false on a no-op or a create. }
+
   responses:
     BadRequest:
       description: Invalid request — malformed id, out-of-range parameter, unknown enum, unknown setting leaf, or a rejected `null`.
@@ -11397,6 +12257,22 @@ components:
             status: 429
             code: "queue_full"
             detail: "conversation queue full"
+    OwnerPasswordRequired:
+      description: >-
+        The write's candidate `server.*` leaves would require the owner
+        login while no owner password is stored — accepting it would
+        lock out a UI-only owner. Nothing was written. Set a password
+        (`POST /api/owner/password`, or `nusashell password` / `nusashell
+        serve install` on the host), then send the same write again.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+          example:
+            type: "urn:nusashell:problem:owner_password_required"
+            title: "Conflict"
+            status: 409
+            code: "owner_password_required"
+            detail: "this change makes the server require a login but no owner password is set — set one first"
     Internal:
       description: Engine or deployment fault — missing adapter, persistence failure, tool loop limit.
       content:

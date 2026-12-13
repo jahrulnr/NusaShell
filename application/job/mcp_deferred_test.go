@@ -89,6 +89,14 @@ func deferredNames(schemas []valueobject.ToolSchema) []string {
 func TestRoomToolSetKeepsCoreToolsWithoutExternalMCP(t *testing.T) {
 	ctx := context.Background()
 	conv := seedConv(t, "room")
+	// board_list rides only a project room's wire; this room joins one so
+	// the built-in sample stays on the surface under test. memory_recall
+	// and browser_open are deferred-family members — the room activates
+	// their families so they ride tools[] like any loaded tool.
+	if err := conv.SetProject("p_1"); err != nil {
+		t.Fatal(err)
+	}
+	conv.ActivateToolFamilies("browser", "memory")
 	tool := func(name string) dservice.Tool {
 		return fatTool{schema: allowlistSchema(t, name)}
 	}
@@ -427,23 +435,10 @@ func TestRunTurnContactScopeFiltersDeferredMCP(t *testing.T) {
 		t.Fatalf("denied external tool executed %d times", denied.calls)
 	}
 
-	// The inventory snapshot the turn wrote names only the allowed ref.
-	var inventory *entity.ToolCall
-	for _, m := range conv.Messages() {
-		for _, tc := range m.ToolCalls() {
-			if tc.Name() == mcpInventoryTool {
-				inventory = &tc
-			}
-		}
-	}
-	if inventory == nil {
-		t.Fatal("no mcp_inventory record was written")
-	}
-	if strings.Contains(inventory.Input(), "ext_stdio_run") {
-		t.Fatalf("inventory leaked a denied ref: %s", inventory.Input())
-	}
-	if !strings.Contains(inventory.Input(), "ext_http_ping") {
-		t.Fatalf("inventory missed the allowed ref: %s", inventory.Input())
+	// A confined turn announces no inventory: reminders are canonical
+	// room state its replay hides, so the snapshot never lands for it.
+	if got := recordReminders(conv, mcpInventoryTool); len(got) != 0 {
+		t.Fatalf("confined turn wrote inventory reminders: %v", got)
 	}
 
 	// Replay: a scoped turn's model view hides every trace of the denied
@@ -483,9 +478,10 @@ func TestRunTurnContactScopeFiltersDeferredMCP(t *testing.T) {
 	}
 }
 
-// The inventory record lands once per name-set change: a new snapshot on
-// add/remove, an empty snapshot when the last ref disappears, and nothing
-// for a room that never had external tools.
+// The inventory announcement lands once per name-set change: a new
+// reminder on add/remove, an empty snapshot when the last ref
+// disappears, and nothing for a room that never had external tools. The
+// announced baseline is the refs snapshot itself.
 func TestMCPInventorySnapshots(t *testing.T) {
 	convs := repoconversation.NewConversationRepository(t.TempDir())
 	d := Deps{Convs: convs}
@@ -494,28 +490,19 @@ func TestMCPInventorySnapshots(t *testing.T) {
 	ping := extToolFor(t, "srv", "srv_ping", `{"type":"object"}`, "pong", enum.MCPHTTP)
 	driver := EnvironmentBundle{Extra: stubExtra{tools: []dservice.Tool{ping}}}
 
-	inventoryInputs := func() []string {
-		var out []string
-		for _, m := range conv.Messages() {
-			for _, tc := range m.ToolCalls() {
-				if tc.Name() == mcpInventoryTool {
-					out = append(out, tc.Input())
-				}
-			}
-		}
-		return out
-	}
-
-	// No external tools: no record at all.
+	// No external tools: no reminder at all.
 	set := roomToolSchemas(t.Context(), conv, EnvironmentBundle{}, mustSummaryTool(t))
 	if err := d.appendMCPInventoryContext(withDeferredTools(t.Context(), set.deferred), conv.ID(), conv); err != nil {
 		t.Fatal(err)
 	}
-	if got := inventoryInputs(); len(got) != 0 {
-		t.Fatalf("empty room wrote inventory records: %v", got)
+	if got := recordReminders(conv, mcpInventoryTool); len(got) != 0 {
+		t.Fatalf("empty room wrote inventory reminders: %v", got)
+	}
+	if _, seen := conv.Announced()[mcpInventoryTool]; seen {
+		t.Fatal("empty room announced an inventory baseline")
 	}
 
-	// First ref appears → one snapshot.
+	// First ref appears → one reminder naming it.
 	set = roomToolSchemas(t.Context(), conv, driver, mustSummaryTool(t))
 	ctx := withDeferredTools(t.Context(), set.deferred)
 	if err := d.appendMCPInventoryContext(ctx, conv.ID(), conv); err != nil {
@@ -524,16 +511,19 @@ func TestMCPInventorySnapshots(t *testing.T) {
 	if err := d.appendMCPInventoryContext(ctx, conv.ID(), conv); err != nil {
 		t.Fatal(err)
 	}
-	got := inventoryInputs()
+	got := recordReminders(conv, mcpInventoryTool)
 	if len(got) != 1 || !strings.Contains(got[0], "srv_ping") {
-		t.Fatalf("inventory = %v, want one snapshot naming srv_ping", got)
+		t.Fatalf("inventory reminders = %v, want one naming srv_ping", got)
+	}
+	if baseline := conv.Announced()[mcpInventoryTool]; !strings.Contains(baseline, "srv_ping") {
+		t.Fatalf("announced baseline = %q, want the refs snapshot", baseline)
 	}
 
 	// Same set again → deduped, still one.
 	if err := d.appendMCPInventoryContext(ctx, conv.ID(), conv); err != nil {
 		t.Fatal(err)
 	}
-	if got := inventoryInputs(); len(got) != 1 {
+	if got := recordReminders(conv, mcpInventoryTool); len(got) != 1 {
 		t.Fatalf("inventory = %v, want dedup to one", got)
 	}
 
@@ -543,9 +533,12 @@ func TestMCPInventorySnapshots(t *testing.T) {
 	if err := d.appendMCPInventoryContext(ctx, conv.ID(), conv); err != nil {
 		t.Fatal(err)
 	}
-	got = inventoryInputs()
-	if len(got) != 2 || got[1] != `{"refs":[]}` {
-		t.Fatalf("inventory = %v, want a closing empty snapshot", got)
+	got = recordReminders(conv, mcpInventoryTool)
+	if len(got) != 2 || !strings.Contains(got[1], "no external MCP tools") {
+		t.Fatalf("inventory reminders = %v, want a closing empty snapshot", got)
+	}
+	if baseline := conv.Announced()[mcpInventoryTool]; baseline != `{"refs":[]}` {
+		t.Fatalf("closing baseline = %q, want the empty refs snapshot", baseline)
 	}
 }
 
@@ -566,7 +559,7 @@ func TestRoomToolSetTurnFoldParity(t *testing.T) {
 	for _, s := range set.wire {
 		names = append(names, s.Name())
 	}
-	wantTail := []string{dservice.ToolAskOwner, dservice.ToolMCPSearch, dservice.ToolMCPCall, summary.Schema().Name()}
+	wantTail := []string{dservice.ToolAskOwner, dservice.ToolMCPSearch, dservice.ToolMCPCall, toolLoadTool, summary.Schema().Name()}
 	if len(names) < len(wantTail) {
 		t.Fatalf("wire = %v", names)
 	}

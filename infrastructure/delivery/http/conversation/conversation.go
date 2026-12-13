@@ -156,6 +156,9 @@ type Deps struct {
 	// Views keeps each thread's draft and side pane across reloads; nil
 	// leaves its routes unregistered.
 	Views Viewer
+	// Imports previews and confirms conversation imports; nil leaves its
+	// routes unregistered.
+	Imports ImportSurface
 	// Jobs is the server-lifecycle context for accepted background work
 	// (delete, compact) — decoupled from any single request so a client
 	// disconnect can't cancel accepted work; nil means Background.
@@ -203,6 +206,9 @@ func Register(api *gin.RouterGroup, d Deps) {
 	}
 	if d.Views != nil {
 		registerViews(api, d.Views)
+	}
+	if d.Imports != nil {
+		registerImport(api, d.Imports)
 	}
 	if d.Inputs != nil {
 		api.GET("/conversations/:id/inputs", s.listInputs)

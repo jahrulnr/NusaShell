@@ -162,7 +162,7 @@ func TestSendRoundtrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(conv.Messages()) != 3 || conv.Last().Content() != "pong" {
+	if len(conv.Messages()) != 2 || conv.Last().Content() != "pong" {
 		t.Fatalf("turns: %+v", conv.Messages())
 	}
 	if conv.ProviderID() != "gw1" || conv.ModelID() != "m1" || conv.Usage().Total() != 15 {
@@ -328,21 +328,17 @@ func TestSendFailedKeepsUserTurn(t *testing.T) {
 		t.Fatal("failed provider send must report its committed user line")
 	}
 	conv, _ := app.deps.Convs.Load(t.Context(), "c2")
-	var user, pin, reply int
+	var user, reply int
 	for _, m := range conv.Messages() {
 		switch m.Role() {
 		case enum.RoleUser:
 			user++
 		case enum.RoleAssistant:
 			reply++
-		case enum.RoleSystem:
-			if len(m.ToolCalls()) == 1 && m.ToolCalls()[0].Type() == enum.TooltypeInjection {
-				pin++
-			}
 		}
 	}
-	if user != 1 || pin != 1 || reply != 0 {
-		t.Fatalf("failed send messages = user %d pin %d reply %d, want the user line, the pin, and no refusal", user, pin, reply)
+	if user != 1 || reply != 0 {
+		t.Fatalf("failed send messages = user %d reply %d, want the user line alone and no refusal", user, reply)
 	}
 	failure, ok := conv.Failure()
 	if !ok || failure.Message != "slow down" {
@@ -408,10 +404,10 @@ func TestSendSerializesPerConv(t *testing.T) {
 	close(release)
 	wg.Wait()
 	conv, _ := app.deps.Convs.Load(t.Context(), "ser")
-	// 2 serialized turns; the second send adds user+answer only — the
-	// unchanged workspace pin is not re-recorded.
-	if len(conv.Messages()) != 5 {
-		t.Fatalf("want 5 messages, got %d", len(conv.Messages()))
+	// 2 serialized turns of user+answer — the workspace section lives in
+	// the committed head, so no record trails either editable line.
+	if len(conv.Messages()) != 4 {
+		t.Fatalf("want 4 messages, got %d", len(conv.Messages()))
 	}
 }
 
@@ -703,10 +699,10 @@ func TestCancelPersistsArrivedDeltasAndCompleteTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	msgs := conv.Messages()
-	if len(msgs) != 3 || msgs[2].Role() != enum.RoleAssistant || msgs[2].Content() != "hello" {
+	if len(msgs) != 2 || msgs[1].Role() != enum.RoleAssistant || msgs[1].Content() != "hello" {
 		t.Fatalf("history: %+v", msgs)
 	}
-	asst := msgs[2]
+	asst := msgs[1]
 	var sawReason bool
 	for _, part := range asst.Parts() {
 		if part.Kind == entity.MessagePartReasoning && part.Text == "think" {
@@ -761,13 +757,12 @@ func TestCancelRunningSend(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("Cancel did not reach the running send")
 	}
-	// User turn and its workspace record stay; no assistant reply.
+	// The user turn stays; no assistant reply and no injection record —
+	// the workspace section lives in the committed head, not the tail.
 	conv, _ := app.deps.Convs.Load(t.Context(), "run")
 	last := conv.Last()
-	pinOK := last.Role() == enum.RoleSystem && len(last.ToolCalls()) == 1 &&
-		last.ToolCalls()[0].Type() == enum.TooltypeInjection
-	if len(conv.Messages()) != 2 || !pinOK {
-		t.Fatal("canceled send must keep the user turn + workspace pin only")
+	if len(conv.Messages()) != 1 || last.Role() != enum.RoleUser {
+		t.Fatal("canceled send must keep the user turn only")
 	}
 }
 
@@ -908,9 +903,9 @@ func TestCancelLeavesQueuedSend(t *testing.T) {
 		t.Fatal("queued send never ran after the cancel")
 	}
 	conv, _ := app.deps.Convs.Load(t.Context(), "q")
-	// user1+context, user2+assistant2 — no assistant1, and no second pin:
-	// the workspace record already in the tail cites the same directory.
-	if len(conv.Messages()) != 4 {
+	// user1, user2+assistant2 — no assistant1: the canceled turn leaves
+	// its user line alone, the workspace section lives in the head.
+	if len(conv.Messages()) != 3 {
 		t.Fatalf("queued turn must land after canceled one: %d msgs", len(conv.Messages()))
 	}
 }
@@ -1002,8 +997,8 @@ func TestAdapterNoAppendIsInternalError(t *testing.T) {
 		t.Fatal("adapter failure must still report the persisted user line")
 	}
 	conv, _ := app.deps.Convs.Load(t.Context(), result.ConversationID)
-	if len(conv.Messages()) != 2 {
-		t.Fatal("only the user turn and its context record may persist when the adapter adds nothing")
+	if len(conv.Messages()) != 1 {
+		t.Fatal("only the user turn may persist when the adapter adds nothing")
 	}
 }
 
@@ -1081,10 +1076,10 @@ func TestSendToolLoop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(conv.Messages()) != 4 {
-		t.Fatalf("want user+context+toolcall+final, got %d msgs", len(conv.Messages()))
+	if len(conv.Messages()) != 3 {
+		t.Fatalf("want user+toolcall+final, got %d msgs", len(conv.Messages()))
 	}
-	tc := conv.Messages()[2].ToolCalls()[0]
+	tc := conv.Messages()[1].ToolCalls()[0]
 	if tc.Output() == "" || !strings.Contains(tc.Output(), "echoed:") {
 		t.Fatalf("tool output not patched through: %q", tc.Output())
 	}

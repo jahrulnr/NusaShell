@@ -113,6 +113,7 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 	// scoped turn's filter never leaks into the owner's next turn and an
 	// owner-memory grant restores full replay.
 	conv.SetToolReplayFilter(contactReplayFilter(ctx, driver))
+	conv.SetMessageReplayFilter(contactMessageFilter(ctx))
 	var extra []string
 	if !follow {
 		if scoped {

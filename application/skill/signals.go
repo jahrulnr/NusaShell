@@ -40,9 +40,6 @@ func Detect(w Window, rewrote bool) Signals {
 		}
 		round := false
 		for _, tc := range m.ToolCalls() {
-			if !modelCall(tc) {
-				continue
-			}
 			round = true
 			switch {
 			case tc.Failed():

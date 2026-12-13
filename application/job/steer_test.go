@@ -98,28 +98,29 @@ func TestRunTurnFoldsSteerAfterToolResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	msgs := conv.Messages()
-	// user "go" / workspace record / assistant+push call / folded steer /
-	// assistant "done". The steer is followed by no second record: the pin
-	// after "go" still cites the same directory, so repeating it would
-	// spend tokens without telling the model anything new.
-	if len(msgs) != 5 {
-		t.Fatalf("folded history = %d msgs, want 5", len(msgs))
+	// user "go" / assistant+push call / folded steer / assistant "done".
+	// The workspace binding rides the committed head, so no record
+	// trails the steer — and none is needed: the prompt already cites it.
+	if len(msgs) != 4 {
+		t.Fatalf("folded history = %d msgs, want 4", len(msgs))
 	}
-	if msgs[3].Role() != enum.RoleUser || msgs[3].Content() != "also handle X" {
-		t.Fatalf("steer message = %v %q", msgs[3].Role(), msgs[3].Content())
+	if msgs[2].Role() != enum.RoleUser || msgs[2].Content() != "also handle X" {
+		t.Fatalf("steer message = %v %q", msgs[2].Role(), msgs[2].Content())
 	}
 	// The record says how the line arrived: the fold marks it, and the prompt
-	// the turn started from is no steer.
-	if !msgs[3].Steer() {
+	// the turn started from is not a steer.
+	if !msgs[2].Steer() {
 		t.Fatal("the folded steer line is not marked as a steer")
 	}
 	if msgs[0].Steer() {
 		t.Fatal("the turn's own prompt was marked as a steer")
 	}
-	if !msgs[2].ToolCalls()[0].HasOutput() {
+	if !msgs[1].ToolCalls()[0].HasOutput() {
 		t.Fatal("the tool result must be recorded before the steer folded")
 	}
-	requireWorkspaceContext(t, msgs[1], "")
+	if got := contextRecordCalls(msgs); got != 0 {
+		t.Fatalf("workspace records = %d, want 0", got)
+	}
 	// The second provider call saw the steer as the tail; the live pin
 	// after "go" is still the citation the wire carries for this dir.
 	if svc.prevSeen != "need a tool" || svc.lastSeen != "also handle X" {
@@ -132,7 +133,7 @@ func TestRunTurnFoldsSteerAfterToolResult(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(stored.Messages()) != 5 || stored.Messages()[3].Content() != "also handle X" {
+	if len(stored.Messages()) != 4 || stored.Messages()[2].Content() != "also handle X" {
 		t.Fatalf("persisted history missing the fold: %d msgs", len(stored.Messages()))
 	}
 }
@@ -433,15 +434,18 @@ func TestRunTurnFoldsSteerBeforeFirstCall(t *testing.T) {
 	if err := d.runTurn(t.Context(), "room", conv, EnvironmentBundle{}, nil, entity.Model{}, svc, nil, steers, valueobject.TurnOrigin{}); err != nil {
 		t.Fatal(err)
 	}
-	// Call 1 saw the folded steer with its context record trailing it.
-	if svc.prevSeen != "early input" || svc.lastSeen != "" {
-		t.Fatalf("provider call 1 saw prev=%q last=%q, want the steer then its context record", svc.prevSeen, svc.lastSeen)
+	// Call 1 saw the folded steer as the tail — no context record trails
+	// it; the committed head's workspace section is the citation.
+	if svc.prevSeen != "hi" || svc.lastSeen != "early input" {
+		t.Fatalf("provider call 1 saw prev=%q last=%q, want the prompt then the steer", svc.prevSeen, svc.lastSeen)
 	}
 	msgs := conv.Messages()
-	if len(msgs) != 4 || msgs[1].Role() != enum.RoleUser || msgs[1].Content() != "early input" {
+	if len(msgs) != 3 || msgs[1].Role() != enum.RoleUser || msgs[1].Content() != "early input" {
 		t.Fatalf("pre-start steer did not fold: %+v", msgs)
 	}
-	requireWorkspaceContext(t, msgs[2], "")
+	if got := contextRecordCalls(msgs); got != 0 {
+		t.Fatalf("workspace records = %d, want 0", got)
+	}
 }
 
 // doneSvc answers immediately; its onSend hook runs inside the single
@@ -481,7 +485,7 @@ func TestRunTurnLeavesUnconsumedSteer(t *testing.T) {
 	if err := d.runTurn(t.Context(), "room", conv, EnvironmentBundle{}, nil, entity.Model{}, svc, nil, steers, valueobject.TurnOrigin{}); err != nil {
 		t.Fatal(err)
 	}
-	if len(conv.Messages()) != 3 {
+	if len(conv.Messages()) != 2 {
 		t.Fatalf("unconsumed steer entered history: %+v", conv.Messages())
 	}
 	if got, ok := steers.popLast(); !ok || got != "too late" {
@@ -653,7 +657,7 @@ func TestRunTurnSteerIdenticalTextBothPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	msgs := conv.Messages()
-	if len(msgs) != 5 || msgs[1].Content() != "same text" || msgs[2].Content() != "same text" {
+	if len(msgs) != 4 || msgs[1].Content() != "same text" || msgs[2].Content() != "same text" {
 		t.Fatalf("identical steer lines must both fold: %+v", msgs)
 	}
 	if receipt.State() != SteeringPersisted {

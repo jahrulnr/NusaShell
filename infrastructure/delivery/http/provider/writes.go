@@ -51,25 +51,26 @@ func (b *upsertBody) toInput(id string) (appprovider.ProviderInput, error) {
 	}
 	for _, mb := range b.Models {
 		mi := appprovider.ModelInput{
-			ID:               mb.ID,
-			Temperature:      mb.Temperature,
-			TopP:             mb.TopP,
-			TopK:             mb.TopK,
-			MaxOutputTokens:  mb.MaxOutputTokens,
-			PresencePenalty:  mb.PresencePenalty,
-			FrequencyPenalty: mb.FrequencyPenalty,
-			Seed:             mb.Seed,
-			StopSequences:    mb.StopSequences,
-			Effort:           enum.Effort(mb.Effort),
-			ModelType:        enum.ModelType(mb.ModelType),
-			Style:            enum.Style(mb.Style),
-			ContextWindow:    mb.ContextWindow,
-			Name:             mb.Name,
-			Canonical:        mb.Canonical,
-			AliasOf:          mb.AliasOf,
-			OutputLimit:      mb.OutputLimit,
-			MaxImages:        mb.MaxImages,
-			PromptCacheTtl:   mb.PromptCacheTtl,
+			ID:                  mb.ID,
+			Temperature:         mb.Temperature,
+			TopP:                mb.TopP,
+			TopK:                mb.TopK,
+			MaxOutputTokens:     mb.MaxOutputTokens,
+			PresencePenalty:     mb.PresencePenalty,
+			FrequencyPenalty:    mb.FrequencyPenalty,
+			Seed:                mb.Seed,
+			StopSequences:       mb.StopSequences,
+			Effort:              enum.Effort(mb.Effort),
+			ModelType:           enum.ModelType(mb.ModelType),
+			Style:               enum.Style(mb.Style),
+			ContextWindow:       mb.ContextWindow,
+			UsableContextWindow: mb.UsableContextWindow,
+			Name:                mb.Name,
+			Canonical:           mb.Canonical,
+			AliasOf:             mb.AliasOf,
+			OutputLimit:         mb.OutputLimit,
+			MaxImages:           mb.MaxImages,
+			PromptCacheTtl:      mb.PromptCacheTtl,
 		}
 		for _, e := range mb.SupportedEfforts {
 			mi.SupportedEfforts = append(mi.SupportedEfforts, enum.Effort(e))
@@ -146,6 +147,11 @@ type modelInputBody struct {
 	// projection does not trip the strict decoder. The server derives
 	// provenance itself — this value is never mapped into the input.
 	AddedBy string `json:"addedBy"`
+	// UsableContextWindow is the owner's usable window below the maximum.
+	// A pointer tells "absent/null" (unset — the full-replace document
+	// clears it) from a present value; zero and negative reach application
+	// validation as the 400 it already returns, never coerced to unset.
+	UsableContextWindow *int `json:"usableContextWindow"`
 }
 
 // pricingInputBody is the write shape of a declared rate card: pointers

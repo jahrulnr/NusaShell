@@ -319,15 +319,22 @@ keys.
 
 **Catalog metadata** — `name`, `canonical`, `aliasOf`, `outputLimit`,
 `maxImages`, `supportedEfforts`, `mtype`, `pricing`, `contextWindow`,
-`inputModalities`, `outputModalities` — is descriptive, hydrated from the
-provider's model list, and never sent as request parameters. A zero
-`contextWindow` means *unknown* rather than *zero*: `EffectiveContextWindow`
-substitutes `DefaultUnknownContextWindow` (256K) for UI budgeting, and
-`ApplyUnknownContextDefaults` returns a copy with the 256K window and the
-output reserve (`maxOutputTokens` or a capped declared `outputLimit`)
-filled in for wire defaults while persisted records stay as-is. Catalog
-import (`ModelCatalog.ListModels`) backfills these fields from provider
-declarations onto entries that leave them unknown. `Family()` groups a
+`inputModalities`, `outputModalities` — is descriptive, hydrated from the provider's model list, and never sent as
+request parameters. A zero `contextWindow` means *unknown* rather than
+*zero*: `BudgetWindow` substitutes `DefaultUnknownContextWindow` (256K) for
+budgeting, and `ApplyUnknownContextDefaults` returns a copy with the 256K
+window and the output reserve (`maxOutputTokens` or a capped declared
+`outputLimit`) filled in for wire defaults while persisted records stay
+as-is. `usableContextWindow` is owner-declared rather than
+catalog-declared: an optional usable window below the physical maximum,
+held as `*int` so unset stays distinct from zero. Set, it caps the
+total budgeting derives from; unset, budgeting follows `contextWindow`. It
+never rewrites the maximum — the capacity every display, picker floor, and
+limit check reads stays the true `contextWindow`. Catalog import
+(`ModelCatalog.ListModels`) backfills these fields from provider
+declarations onto entries that leave them unknown; it never clears or
+overwrites an owner-set usable window, and skips a declared maximum below
+it because that pair is invalid. `Family()` groups a
 model to its alias target or canonical base (minus `:variant` suffix and
 trailing `-YYYYMMDD` snapshot date); `Variant()` reports the colon suffix
 the id carries. `SupportsEffort` gates effort selection against the
@@ -342,13 +349,15 @@ gets the benefit of the doubt; a permission check that can leak does not.
 
 **Compaction math.** `CompactionBudgetTokens(budgetPct)` returns the
 estimated input size that triggers proactive compaction — a percentage of
-`compactionInputAllowance`, which reserves output headroom: unknown
-windows assume 256K total; every window reserves the request
-`maxOutputTokens`, else the declared `outputLimit` capped at 64K — wide
-windows too, since a reasoning model's thinking is output and a long one
-fills whatever the input leaves.
-`CompactionInputAllowance` exposes the same number for the UI's
-`~estimate/total` footer.
+`compactionInputAllowance`, which budgets from `BudgetWindow()`: the
+owner's `usableContextWindow` when set, otherwise the catalog
+`contextWindow`, otherwise a 256K assumption. The allowance then reserves
+output headroom — every window reserves the request `maxOutputTokens`,
+else the declared `outputLimit` capped at 64K — wide windows too, since a
+reasoning model's thinking is output and a long one fills whatever the
+input leaves. A usable window of 256K on a 1M model therefore budgets
+exactly like a 256K-max model. `CompactionInputAllowance` exposes the same
+number for the UI's `~estimate/total` footer.
 
 `application/provider/catalog.go` owns model selection helpers: `MinListedContextWindow`
 (126K) hides tiny-window entries from `/model` listings while unknown

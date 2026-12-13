@@ -532,9 +532,9 @@ function GuardContactSelect({ contacts, bump }) {
 }
 
 // GuardTab is the guard's audit listing (ADR-0015 §4): what the decision
-// model was asked, what it answered, and what it cost — the operational
-// record, never contact configuration. It renders the server's record and
-// infers nothing beyond it.
+// model was asked, what it answered, and what it cost — plus the owner's
+// guard configuration changes recorded beside them. It renders the
+// server's record and infers nothing beyond it.
 function GuardTab({ onLoaded }) {
   const [, setTick] = useState(0);
   const bump = useCallback(() => setTick((t) => t + 1), []);
@@ -613,6 +613,42 @@ function GuardTab({ onLoaded }) {
       deny ? 'border-bad text-bad' : 'border-ok text-ok')}>${d.decision || '—'}${conf}</span>`;
   };
 
+  // A configuration-change row (#126) is not a decision: it carries the
+  // actor, the scope, the checkpoint sets before and after, and whether a
+  // guard model was assigned — never a verdict, a reason, or a cost. The
+  // contact scope's id resolves to the contact's name when the list knows it.
+  const contactName = (id) => contacts.find((c) => c.id === id)?.name;
+  const checkpointSet = (c) => {
+    const on = ['input', 'tool', 'reply'].filter((k) => c[k]);
+    return on.length ? on.join(' + ') : 'off';
+  };
+  const changeRow = (d) => {
+    // kind=change rows always carry the change payload — the server
+    // projects it as a required object, so it is read as sent.
+    const ch = d.change;
+    const scope = ch.scopeKind === 'contact' && ch.scopeId
+      ? `contact · ${contactName(ch.scopeId) || ch.scopeId}`
+      : [ch.scopeKind, ch.scopeId].filter(Boolean).join(' · ');
+    return html`<div key=${d.id} class="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 text-[13px]">
+      <span class="text-faint text-xs whitespace-nowrap" title=${d.at}>${fmtLocal(d.at)}</span>
+      <span class="text-[11px] px-1.5 py-0.5 rounded border border-line text-muted whitespace-nowrap">Configuration change</span>
+      <span class="text-muted">${ch.actor}</span>
+      <span class="text-faint">${scope}</span>
+      <span class="flex-1 min-w-40 text-muted break-words">${checkpointSet(ch.before)} → ${checkpointSet(ch.after)}</span>
+      <span class="text-faint text-xs whitespace-nowrap">${ch.guardAssigned ? 'guard model assigned' : 'no guard model assigned'}</span>
+    </div>`;
+  };
+  const decisionRow = (d) => html`<div key=${d.id} class="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 text-[13px]">
+    <span class="text-faint text-xs whitespace-nowrap" title=${d.at}>${fmtLocal(d.at)}</span>
+    <span class="font-medium max-w-40 truncate">${d.contactName || d.contactId || 'Unknown sender'}</span>
+    <span class="text-faint">${d.checkpoint}</span>
+    ${verdictBadge(d)}
+    ${d.failed && html`<span class="text-[11px] text-warn">fail-closed</span>`}
+    <span class="flex-1 min-w-40 text-muted break-words">${d.reason || ''}</span>
+    <span class="text-faint text-xs whitespace-nowrap">${fmtMs(d.latencyMs)} · in ${fmtCount(d.inputTokens)} · out ${fmtCount(d.outputTokens)}</span>
+    ${d.model && html`<span class="text-faint text-xs font-mono">${d.model}</span>`}
+  </div>`;
+
   return html`<div>
     ${head}
     ${error && status === 'ready' && html`<div class="mb-3"><${ErrorBlock} title="Could not refresh" message=${error} onRetry=${() => { setError(null); load(null, false); }} /></div>`}
@@ -620,16 +656,7 @@ function GuardTab({ onLoaded }) {
       ${status === 'loading'
         ? html`<div class="flex flex-col gap-2 px-4 pb-4">${[0, 1, 2, 3, 4].map((i) => html`<${Skeleton} key=${i} class="h-9" />`)}</div>`
         : html`<div class=${cx('divide-y divide-line', refreshing && 'opacity-60')}>
-            ${rows.map((d) => html`<div key=${d.id} class="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 text-[13px]">
-              <span class="text-faint text-xs whitespace-nowrap" title=${d.at}>${fmtLocal(d.at)}</span>
-              <span class="font-medium max-w-40 truncate">${d.contactName || d.contactId || 'Unknown sender'}</span>
-              <span class="text-faint">${d.checkpoint}</span>
-              ${verdictBadge(d)}
-              ${d.failed && html`<span class="text-[11px] text-warn">fail-closed</span>`}
-              <span class="flex-1 min-w-40 text-muted break-words">${d.reason || ''}</span>
-              <span class="text-faint text-xs whitespace-nowrap">${fmtMs(d.latencyMs)} · in ${fmtCount(d.inputTokens)} · out ${fmtCount(d.outputTokens)}</span>
-              ${d.model && html`<span class="text-faint text-xs font-mono">${d.model}</span>`}
-            </div>`)}
+            ${rows.map((d) => (d.kind === 'change' ? changeRow(d) : decisionRow(d)))}
             ${rows.length === 0 && html`<div class="px-4 py-10 text-center">
               <p class="text-muted text-[13px]">No guard decisions in this range.</p>
               <p class="text-faint text-xs mt-1">The guard runs on contact turns with a checkpoint on.</p>

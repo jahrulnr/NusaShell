@@ -606,11 +606,11 @@ func TestMessagesCompletedEmptyToolOutput(t *testing.T) {
 	}
 }
 
-// An injection call — the application's context record — projects its
-// provenance so the UI can render it as context, not model work.
-func TestMessagesInjectionCallType(t *testing.T) {
-	msg, _ := entity.NewMessage(enum.RoleSystem, "")
-	call, _ := entity.NewToolCall("call_ws", "workspace", `{"path":"/srv/ws"}`, enum.TooltypeInjection)
+// A delegated call — recorded, never executed — projects its provenance
+// so the UI can tell it apart from model work.
+func TestMessagesDelegatedCallType(t *testing.T) {
+	msg, _ := entity.NewMessage(enum.RoleAssistant, "")
+	call, _ := entity.NewToolCall("call_ws", "workspace", `{"path":"/srv/ws"}`, enum.TooltypeDelegated)
 	call.SetStoredOutput("workspace changed to /srv/ws", "")
 	msg.AddToolCall(call)
 	h := newTestHandler(t, Deps{Conversations: &fakeConversations{
@@ -623,11 +623,8 @@ func TestMessagesInjectionCallType(t *testing.T) {
 	}
 	msgs := decodeBody(t, rec)["messages"].([]any)
 	got := msgs[0].(map[string]any)["toolCalls"].([]any)[0].(map[string]any)
-	if got["type"] != "injection" || got["output"] != "workspace changed to /srv/ws" {
-		t.Fatalf("injection call projection wrong: %v", got)
-	}
-	if msgs[0].(map[string]any)["role"] != "system" {
-		t.Fatalf("context record role = %v", msgs[0])
+	if got["type"] != "delegated" || got["output"] != "workspace changed to /srv/ws" {
+		t.Fatalf("delegated call projection wrong: %v", got)
 	}
 }
 

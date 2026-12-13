@@ -17,10 +17,10 @@ provider-independent business rules.
 | Text adapters (`core/text/`: `completion`, `responses`, `messages`, `generatecontent`, one per wire style) | One request/response leg in that wire style, streaming frames, finish reasons, provider quirks on the wire | Route selection, retries, conversation mutations, compaction policy |
 | Media and model-service adapters (`core/`: image, speech, transcription, video, embedding, rerank, media options) | One request per media/model port in the provider's wire format | Which model serves a media role — application |
 | Wire helpers (`wire/`) | Reusable encoding, SSE reading, error and `Retry-After` mapping shared by adapters | Model choice or session state |
-| Tool implementations (`tool/`) | Executing a named tool’s side effect (files, terminal, web, media, memory, plan, project, skills, symbol map, MCP passthrough) | Whether an agent may call a tool — decided in domain and enforced in the application turn |
+| Tool implementations (`tool/`) | Executing a named tool’s side effect (files, terminal, web, media, memory, plan, project, skills, MCP passthrough) | Whether an agent may call a tool — decided in domain and enforced in the application turn |
 | Workspace flow | Attachment selection and workspace-scoped tool behavior through `repository.Workspace` | Opening, reading, or writing host files directly |
 | Agent runtime (`agent/`, `agent/acp/`) | ACP framing, agent processes and sessions, mapping session updates onto turn events | Approval policy, persistence, queueing — domain and application. Callbacks pass values to the turn's owner and never touch the aggregate (ADR-0008); a lost session is reported as `ErrAgentSessionLost`, not cleared here |
-| Host capabilities (`browser/`, `channel/`, `shell/`, `runtime/`, `symbol/`, `watch/`, `notify/`, `mcp/`, `plugin/`, `planusage/`, `release/`, `network/`, `password/`, `favicon/`) | The protocol or process behind each port | The use case that decides when to call it |
+| Host capabilities (`browser/`, `channel/`, `shell/`, `runtime/`, `watch/`, `notify/`, `mcp/`, `plugin/`, `planusage/`, `release/`, `network/`, `password/`, `favicon/`) | The protocol or process behind each port | The use case that decides when to call it |
 
 New external capability: add or extend an adapter here and keep the port
 contract in domain. Wire instances

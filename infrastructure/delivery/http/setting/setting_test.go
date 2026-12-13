@@ -1,6 +1,7 @@
 package setting
 
 import (
+	"context"
 	"encoding/json"
 	"net/http/httptest"
 	"os"
@@ -10,8 +11,15 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	appauth "github.com/jahrulnr/nusashell/application/auth"
 	appsetting "github.com/jahrulnr/nusashell/application/setting"
+	"github.com/jahrulnr/nusashell/infrastructure/config"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	repoauth "github.com/jahrulnr/nusashell/infrastructure/repository/auth"
 	repoconfig "github.com/jahrulnr/nusashell/infrastructure/repository/config"
+	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
+	"github.com/jahrulnr/nusashell/infrastructure/service/password"
+	"github.com/jahrulnr/nusashell/migration"
 )
 
 // fakes satisfy the consumer-defined interfaces, not the app.
@@ -587,5 +595,81 @@ func TestNotificationLeavesRoundTrip(t *testing.T) {
 	}
 	if events = notifications()["events"].(map[string]any); events["approval"] != "off" || len(events) != 1 {
 		t.Fatalf("refused writes changed the file: %v", events)
+	}
+}
+
+// A server.* write whose candidate would require a login is refused
+// with the coded conflict while no owner password exists — the wire
+// carries owner_password_required so the page can answer with the
+// password dialog — and the same write passes once a password stands.
+// Writes that need no login never consult the password at all.
+func TestPatchServerWriteOwnerPasswordGuard(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(cfgPath, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	db, err := store.Open(ctx, filepath.Join(dir, "app.db"), migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	repo := repoauth.New(db)
+	app := appsetting.New(repoconfig.NewLocal(), cfgPath)
+	app.UseServerGuard(func(srv config.ServerConfig) error {
+		return appauth.CheckServerWrite(repo, srv)
+	})
+	r := router(Deps{Reads: app, Writes: app})
+
+	// A loopback candidate needs no login: the write lands.
+	rec := doBody(t, r, "PATCH", "/api/settings", `{"values":{"server.port":10995}}`)
+	if rec.Code != 200 {
+		t.Fatalf("loopback write = %d: %s", rec.Code, rec.Body.String())
+	}
+	// An exposed candidate with no owner password is the coded refusal.
+	rec = doBody(t, r, "PATCH", "/api/settings", `{"values":{"server.bind":"0.0.0.0"}}`)
+	if rec.Code != 409 {
+		t.Fatalf("exposed write = %d: %s", rec.Code, rec.Body.String())
+	}
+	var problem struct {
+		Code   string `json:"code"`
+		Detail string `json:"detail"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &problem); err != nil {
+		t.Fatal(err)
+	}
+	if problem.Code != "owner_password_required" {
+		t.Fatalf("code = %q, want owner_password_required", problem.Code)
+	}
+	if !strings.Contains(problem.Detail, "owner password") {
+		t.Fatalf("detail = %q, want the reason", problem.Detail)
+	}
+	// The refused value never reached the file.
+	rec = do(r, "GET", "/api/settings")
+	var doc map[string]map[string]json.RawMessage
+	if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(doc["server"]["bind"]); got != `"127.0.0.1"` {
+		t.Fatalf("bind after refusal = %s, want the stored value", got)
+	}
+	// With an owner password set the same write passes.
+	auth, err := appauth.New(repo, password.Bcrypt{Cost: 4}, enum.AuthModeOn, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := auth.SetPassword(ctx, "owner-chosen"); err != nil {
+		t.Fatal(err)
+	}
+	rec = doBody(t, r, "PATCH", "/api/settings", `{"values":{"server.bind":"0.0.0.0"}}`)
+	if rec.Code != 200 {
+		t.Fatalf("exposed write with a password = %d: %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(doc["server"]["bind"]); got != `"0.0.0.0"` {
+		t.Fatalf("bind after the password = %s, want the written value", got)
 	}
 }

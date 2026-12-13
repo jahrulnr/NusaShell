@@ -7,7 +7,6 @@ import (
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
-	"github.com/jahrulnr/nusashell/infrastructure/prompt"
 )
 
 // ContextFooterStats is the estimated live input size and the model's input
@@ -40,24 +39,21 @@ func (app *ConversationApp) ContextFooterStats(ctx context.Context, convID, prov
 			stats.Total = stats.Agent.Size()
 			return stats, nil
 		} else {
-			// Mirror send/runTurn: system prompt and tool catalog are code
-			// applied every request, not restored from the conversation
-			// record — the project's instructions included, through the same
-			// gate the turn uses.
-			if conv.SystemPrompt() == "" {
-				persona, err := deps.RoomPersona(ctx, conv)
-				if err != nil {
-					return stats, err
-				}
-				instructions, err := deps.ProjectInstructions(ctx, conv)
-				if err != nil {
-					return stats, err
-				}
-				conv.SetSystemPrompt(prompt.ConversationPrompt(conv.Resident() || conv.WatchOf() != "", persona, instructions))
-			}
 			driver := deps.Environments[conv.Environment()]
 			if driver == nil {
 				return stats, apperror.New(400, "conversation environment unavailable", nil)
+			}
+			// Mirror send/runTurn: the system prompt is the committed
+			// head's wire form — code and standing sections applied every
+			// request, never restored from the conversation record. The
+			// canonical view is the room's upper bound, which is what an
+			// estimate wants.
+			if conv.SystemPrompt() == "" {
+				sp, err := deps.HeadPrompt(ctx, conv, driver)
+				if err != nil {
+					return stats, err
+				}
+				conv.SetSystemPrompt(sp)
 			}
 			// The turn's catalog carries the compaction contract's schema
 			// too — the estimate must count what the request sends, with

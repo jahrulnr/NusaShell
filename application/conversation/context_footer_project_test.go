@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	appjob "github.com/jahrulnr/nusashell/application/job"
@@ -17,8 +16,8 @@ import (
 )
 
 // The context footer estimates what the next turn will send, so a project's
-// instructions count: the same room measures larger while its project has
-// them and smaller once they are cleared — through the same gate the turn
+// instructions count: the room whose committed head carries them measures
+// larger than an identical room without — through the same gate the turn
 // uses, not a second reading of the project.
 func TestContextFooterCountsProjectInstructions(t *testing.T) {
 	ctx := context.Background()
@@ -46,33 +45,19 @@ func TestContextFooterCountsProjectInstructions(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The owner clears the project's instructions: the same room, the same
-	// history, a smaller estimate.
-	stored, err := projects.Get(ctx, p.ID)
+	// An identical room with no project commits a head without the
+	// instructions section — the estimate gap is the instructions' own
+	// size (≈ 4 KB ⇒ ≈ 1 K tokens), not a token or two of noise.
+	if _, err := app.Send(ctx, "plain", "gw1", "m1", "hello", nil, appjob.SendOptions{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	without, err := app.ContextFooterStats(ctx, "plain", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	readAt := stored.UpdatedAt()
-	if err := stored.SetInstructions(""); err != nil {
-		t.Fatal(err)
-	}
-	stored.Touch(readAt.Add(time.Minute))
-	if err := projects.Update(ctx, stored, readAt); err != nil {
-		t.Fatal(err)
-	}
-	cleared, err := app.ContextFooterStats(ctx, "room", "", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Logf("estimate with the project's instructions = %d, cleared = %d", withText.Estimate, cleared.Estimate)
-	if withText.Estimate <= cleared.Estimate {
-		t.Fatalf("footer estimate %d with instructions, %d without — the instructions are not counted",
-			withText.Estimate, cleared.Estimate)
-	}
-	// The difference is the instructions' own size (≈ 4 KB ⇒ ≈ 1 K tokens),
-	// not a token or two of noise.
-	if diff := withText.Estimate - cleared.Estimate; diff < 500 {
+	t.Logf("estimate with the project's instructions = %d, without = %d", withText.Estimate, without.Estimate)
+	if diff := withText.Estimate - without.Estimate; diff < 500 {
 		t.Fatalf("estimate difference = %d tokens, too small for 4 KB of instructions (with %d, without %d)",
-			diff, withText.Estimate, cleared.Estimate)
+			diff, withText.Estimate, without.Estimate)
 	}
 }

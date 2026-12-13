@@ -10,10 +10,9 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
-// CompletionRecord names the hydration record a room's unread finishes ride: the
-// same shape as project_context, symbol_map, or memory — one TooltypeInjection
-// call on a system message. A record the model reads as data, never prose it takes
-// for an instruction.
+// CompletionRecord names the context record a room's unread finishes ride:
+// one harness reminder at the step boundary. A record the model reads as
+// data, never prose it takes for an instruction.
 const CompletionRecord = "completions"
 
 // Completions is the store a wake reads and clears: the async finishes a room has

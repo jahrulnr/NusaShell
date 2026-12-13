@@ -29,7 +29,6 @@ type Config struct {
 	Skills        SkillsConfig        `json:"skills"`
 	WebSearch     WebSearchConfig     `json:"websearch"`
 	Browser       BrowserConfig       `json:"browser"`
-	Symbols       SymbolsConfig       `json:"symbols"`
 	Boss          BossConfig          `json:"boss"`
 	Chats         ChatsConfig         `json:"chats"`
 	Leaderboard   LeaderboardConfig   `json:"leaderboard"`
@@ -52,7 +51,6 @@ func (c *Config) Normalize() {
 	c.Skills.Normalize()
 	c.WebSearch.Normalize()
 	c.Browser.Normalize()
-	c.Symbols.Normalize()
 	c.Boss.Normalize()
 	c.Chats.Normalize()
 	c.Leaderboard.Normalize()
@@ -196,9 +194,12 @@ func validate(raw []byte, strict bool) (Config, error) {
 // skills.review.max_iterations never shipped — it only ever existed on
 // rolling development builds, whose owners' files can still carry it —
 // and it capped one review pass's steps while ordinary turns run under
-// conversation.max_turn_steps. Dropping the keys before the strict decode
-// keeps every other unknown key rejected.
-var retiredKeys = []string{"tools", "skills.review.max_iterations"}
+// conversation.max_turn_steps. "symbols" is the same story for the
+// symbol_map hydration record: released builds wrote the section and
+// owners' files still carry it, but the feature is gone and nothing
+// reads the key. Dropping the keys before the strict decode keeps every
+// other unknown key rejected.
+var retiredKeys = []string{"tools", "skills.review.max_iterations", "symbols"}
 
 // dropRetiredKeys removes retired keys from a config document ahead of
 // strict decoding. A document that does not unmarshal as a JSON object is

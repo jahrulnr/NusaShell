@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	repochannel "github.com/jahrulnr/nusashell/infrastructure/repository/channel"
@@ -210,6 +211,7 @@ func tgUpd(id int64, chat tgChat, from int64, text string) tgUpdate {
 type overlappingSettings struct {
 	inner interface {
 		Get(context.Context, string) (json.RawMessage, error)
+		Documents(context.Context) ([]drepo.ChannelSettingsEntry, error)
 		Put(context.Context, string, json.RawMessage) error
 	}
 	mu           sync.Mutex
@@ -220,6 +222,7 @@ type overlappingSettings struct {
 
 func newOverlappingSettings(inner interface {
 	Get(context.Context, string) (json.RawMessage, error)
+	Documents(context.Context) ([]drepo.ChannelSettingsEntry, error)
 	Put(context.Context, string, json.RawMessage) error
 }) *overlappingSettings {
 	return &overlappingSettings{inner: inner, firstPut: make(chan struct{}), releaseFirst: make(chan struct{})}
@@ -227,6 +230,10 @@ func newOverlappingSettings(inner interface {
 
 func (s *overlappingSettings) Get(ctx context.Context, channel string) (json.RawMessage, error) {
 	return s.inner.Get(ctx, channel)
+}
+
+func (s *overlappingSettings) Documents(ctx context.Context) ([]drepo.ChannelSettingsEntry, error) {
+	return s.inner.Documents(ctx)
 }
 
 func (s *overlappingSettings) Put(ctx context.Context, channel string, doc json.RawMessage) error {

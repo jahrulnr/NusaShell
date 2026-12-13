@@ -56,10 +56,15 @@ type Model struct {
 	supportedEfforts []enum.Effort
 	mtype            enum.ModelType
 	pricing          valueobject.Pricing
-	contextWindow    int // total context window in tokens, 0 = unknown
-	inputModalities  []enum.Modality
-	outputModalities []enum.Modality
-	maxImages        int // per-request image cap the serving enforces, 0 = none declared
+	// usableContextWindow is the owner's usable window — the total below the
+	// physical maximum at which the model is still trusted. nil means unset:
+	// budgeting follows contextWindow. It never rewrites contextWindow, which
+	// stays the capacity every read displays and validates against.
+	usableContextWindow *int
+	contextWindow       int // total context window in tokens, 0 = unknown
+	inputModalities     []enum.Modality
+	outputModalities    []enum.Modality
+	maxImages           int // per-request image cap the serving enforces, 0 = none declared
 	// promptCacheDeclared is the TTL vocabulary this model's catalog entry
 	// declares — `capabilities.prompt_cache.ttl`. Empty means the catalog did
 	// not declare prompt caching for this model, and the option is never sent.
@@ -187,6 +192,30 @@ func (m *Model) SetPricing(v valueobject.Pricing)    { m.pricing = v }
 func (m Model) ContextWindow() int                   { return m.contextWindow }
 func (m *Model) SetContextWindow(v int)              { m.contextWindow = v }
 
+// UsableContextWindow is the owner's usable window; false means unset.
+func (m Model) UsableContextWindow() (int, bool) {
+	if m.usableContextWindow == nil {
+		return 0, false
+	}
+	return *m.usableContextWindow, true
+}
+
+// SetUsableContextWindow pins the usable window; nil clears it.
+func (m *Model) SetUsableContextWindow(v *int) { m.usableContextWindow = v }
+
+// BudgetWindow is the total the budgeting math derives from — the usable
+// window when the owner set one, otherwise the maximum with the
+// unknown-catalog fallback. Reading it never writes contextWindow.
+func (m Model) BudgetWindow() int {
+	if m.usableContextWindow != nil {
+		return *m.usableContextWindow
+	}
+	if m.contextWindow > 0 {
+		return m.contextWindow
+	}
+	return DefaultUnknownContextWindow
+}
+
 // SupportsEffort reports whether the catalog lets the model take effort e.
 // Unset always passes (nothing is sent); an undeclared list fails open —
 // the provider remains the final validator, same rule as AcceptsInput.
@@ -241,15 +270,6 @@ func (m Model) Family() string {
 	return base
 }
 
-// EffectiveContextWindow is the total context size used for UI budgeting
-// when the catalog left contextWindow at zero.
-func (m Model) EffectiveContextWindow() int {
-	if m.contextWindow > 0 {
-		return m.contextWindow
-	}
-	return DefaultUnknownContextWindow
-}
-
 // ApplyUnknownContextDefaults returns a copy with assumed totals when the
 // catalog left contextWindow at zero. Persisted provider records stay as-is.
 func (m Model) ApplyUnknownContextDefaults() Model {
@@ -289,14 +309,11 @@ func (m Model) CompactionInputAllowance() int {
 }
 
 func (m Model) compactionInputAllowance() int {
-	total := m.contextWindow
-	if total <= 0 {
-		total = DefaultUnknownContextWindow
-	}
+	total := m.BudgetWindow()
 	if a := total - m.outputReserve(); a > 0 {
 		return a
 	}
-	return 0 // a reserve above the window is a misconfigured request — not a usable allowance
+	return 0 // a reserve above the budgeted window is a misconfigured request — not a usable allowance
 }
 
 // outputReserve is the reply headroom the input allowance subtracts. A

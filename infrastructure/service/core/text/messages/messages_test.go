@@ -948,10 +948,10 @@ func TestBetaHeaderValueFormats(t *testing.T) {
 	}
 }
 
-// The system-role workspace pin encodes as the completed-call pair it
-// records — an assistant turn of tool_use blocks immediately answered by
-// a user turn of tool_result blocks, with no empty text block.
-func TestSystemHydrationEmitsToolPair(t *testing.T) {
+// Context records are harness user lines now: an origin change and a
+// completion reminder reach the wire as ordinary user text — never a
+// fabricated tool_use/tool_result pair the model could answer.
+func TestSystemReminderEmitsUserText(t *testing.T) {
 	var captured map[string]any
 	svc, prov, _ := newService(t, false, func(w http.ResponseWriter, r *http.Request) {
 		captured = decodeReq(t, r)
@@ -966,50 +966,40 @@ func TestSystemHydrationEmitsToolPair(t *testing.T) {
 	conv := newConv(t)
 	u, _ := entity.NewMessage(enum.RoleUser, "hi")
 	conv.Append(u)
-	pin, _ := entity.NewMessage(enum.RoleSystem, "")
-	call, _ := entity.NewToolCall("call_ws", "workspace", `{"path":"/srv/ws"}`, enum.TooltypeInjection)
-	call.SetStoredOutput("workspace changed to /srv/ws", "")
-	pin.AddToolCall(call)
-	conv.Append(pin)
+	for _, inner := range []string{
+		"Context record \"origin\":\n\nturn origin: the project board",
+		"Context record \"completions\":\n\nBackground completions the room has not read yet.",
+	} {
+		reminder, _ := entity.NewMessage(enum.RoleUser, "<system-reminder>\n"+inner+"\n</system-reminder>")
+		reminder.SetUserType(enum.LLMUserTypeHarness)
+		conv.Append(reminder)
+	}
 
 	model, _ := entity.NewModel("claude-x")
 	if err := svc.Send(context.Background(), conv, prov, model, nil); err != nil {
 		t.Fatal(err)
 	}
 	msgs, _ := captured["messages"].([]any)
-	var use, result map[string]any
+	var userTexts []string
 	for _, raw := range msgs {
 		m := raw.(map[string]any)
 		blocks, _ := m["content"].([]any)
 		for _, rawB := range blocks {
 			b := rawB.(map[string]any)
 			switch b["type"] {
-			case "tool_use":
-				if b["name"] == "workspace" {
-					use = b
-					if m["role"] != "assistant" {
-						t.Fatalf("tool_use on %v turn", m["role"])
-					}
-				}
-			case "tool_result":
-				if b["tool_use_id"] == use["id"] {
-					result = b
-					if m["role"] != "user" {
-						t.Fatalf("tool_result on %v turn", m["role"])
-					}
-				}
+			case "tool_use", "tool_result":
+				t.Fatalf("context reminder fabricated a tool block: %+v", b)
 			case "text":
-				if b["text"] == "" {
-					t.Fatalf("empty text block emitted for pin turn")
+				if m["role"] == "user" {
+					userTexts = append(userTexts, b["text"].(string))
 				}
 			}
 		}
 	}
-	if use == nil || result == nil {
-		t.Fatalf("pin pair missing: %+v", msgs)
-	}
-	if !strings.Contains(result["content"].(string), "workspace changed to /srv/ws") {
-		t.Fatalf("pin output = %v", result["content"])
+	joined := strings.Join(userTexts, "\n")
+	if strings.Count(joined, "turn origin: the project board") != 1 ||
+		strings.Count(joined, "Background completions the room has not read yet.") != 1 {
+		t.Fatalf("reminder text missing or duplicated in user turns: %v", userTexts)
 	}
 }
 

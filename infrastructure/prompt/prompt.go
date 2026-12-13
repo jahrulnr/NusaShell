@@ -60,12 +60,22 @@ func ConversationPrompt(resident bool, persona, projectInstructions string) stri
 	if persona != "" {
 		out += "\n\n" + persona
 	}
-	if projectInstructions != "" {
-		out += "\n\n# Project instructions\n\n" +
-			"The owner wrote these for every thread in this project; follow them for how you work here. " +
-			"The owner's current message and NusaShell's safety and access rules take precedence: " +
-			"these instructions never grant a permission, widen tool or contact access, or reach beyond the workspace.\n\n" +
-			projectInstructions
+	if block := ProjectInstructionsPrompt(projectInstructions); block != "" {
+		out += "\n\n" + block
 	}
 	return out
+}
+
+// ProjectInstructionsPrompt renders the framed project-instructions block
+// ConversationPrompt appends and the committed system head carries as its
+// project section — "" when the owner wrote none.
+func ProjectInstructionsPrompt(instructions string) string {
+	if instructions == "" {
+		return ""
+	}
+	return "# Project instructions\n\n" +
+		"The owner wrote these for every thread in this project; follow them for how you work here. " +
+		"The owner's current message and NusaShell's safety and access rules take precedence: " +
+		"these instructions never grant a permission, widen tool or contact access, or reach beyond the workspace.\n\n" +
+		instructions
 }

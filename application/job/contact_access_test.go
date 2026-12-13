@@ -375,8 +375,10 @@ func TestSendContactAccessFailures(t *testing.T) {
 	}
 }
 
-// A system tool the grant denies is never executed for hydration; one
-// the grant allows still renders its context.
+// A confined contact turn renders no hydration context at all: reminders
+// are canonical room announcements its replay would hide anyway, so the
+// turn skips the whole discovery pass — a tool the grant denies never
+// executes, and one it allows does not run for a record nobody reads.
 func TestContactAccessDeniesHydration(t *testing.T) {
 	dir := t.TempDir()
 	deniedRan, allowedRan := false, false
@@ -404,8 +406,80 @@ func TestContactAccessDeniesHydration(t *testing.T) {
 	if deniedRan {
 		t.Fatal("a denied tool ran during hydration")
 	}
-	if !allowedRan {
-		t.Fatal("an allowed tool never hydrated")
+	if allowedRan {
+		t.Fatal("a confined turn hydrated a record its replay cannot read")
+	}
+	conv, err := d.Convs.Load(t.Context(), "room")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := headReminders(conv); len(got) != 0 {
+		t.Fatalf("confined turn wrote %d reminders: %v", len(got), got)
+	}
+}
+
+// The other half of the gate: reminders unconfined turns already wrote —
+// origin, both deferred inventories, a tool snapshot, completions, and
+// head sections — are canonical room context a confined turn's replay
+// must not read. The message filter drops every harness reminder line;
+// the contact's own input still arrives.
+func TestContactAccessHidesReminderReplay(t *testing.T) {
+	dir := t.TempDir()
+	svc := &headRecordingSvc{}
+	contacts := &fakeContactAccess{adm: admittedContact(contactRules(dir))}
+	d := contactJobDeps(t, svc, contacts, dir)
+
+	conv, err := d.Convs.Load(t.Context(), "room")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, inner := range []string{
+		"Context record \"origin\":\n\nturn origin: the project board",
+		"Context record \"mcp_inventory\":\n\n- browser_search",
+		"Context record \"builtin_inventory\":\n\n- workspace",
+		"Context record \"memory\":\n\nowner facts the grant hides",
+		"Context record \"completions\":\n\nBackground completions the room has not read yet.",
+		"Head section \"project\" changed:\n\nowner-only project text",
+	} {
+		reminder, err := entity.NewUserMessage(valueobject.UserInput{
+			Text: entity.ReminderText(inner),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		reminder.SetUserType(enum.LLMUserTypeHarness)
+		conv.Append(reminder)
+		if _, err := d.Convs.AppendMessage(t.Context(), "room", reminder); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := send(t, d, nil, channelOpts()); err != nil {
+		t.Fatal(err)
+	}
+	if len(svc.calls) == 0 {
+		t.Fatal("the confined turn never reached the provider")
+	}
+	for _, call := range svc.calls {
+		for _, line := range call.msgs {
+			if strings.Contains(line, "<system-reminder>") {
+				t.Fatalf("confined replay carried a reminder: %s", line)
+			}
+		}
+		joined := strings.Join(call.msgs, "\n")
+		for _, marker := range []string{
+			"the project board", "browser_search", "owner facts",
+			"Background completions", "owner-only project text",
+		} {
+			if strings.Contains(joined, marker) {
+				t.Fatalf("confined replay leaked %q: %s", marker, joined)
+			}
+		}
+	}
+	// Sanity: the filter hides reminders, not the conversation — the
+	// room's user lines still replay.
+	if !strings.Contains(strings.Join(svc.calls[0].msgs, "\n"), "user||hi") {
+		t.Fatal("confined replay lost the room's user lines")
 	}
 }
 

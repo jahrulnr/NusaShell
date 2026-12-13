@@ -133,17 +133,11 @@ func TestScratchMCPServerEndToEnd(t *testing.T) {
 		t.Fatalf("native tool ran %d times, want exactly 1", native.calls)
 	}
 
-	// The inventory record names only the reachable ref.
-	var inventory string
-	for _, m := range conv.Messages() {
-		for _, tc := range m.ToolCalls() {
-			if tc.Name() == mcpInventoryTool {
-				inventory = tc.Input()
-			}
-		}
-	}
-	if !strings.Contains(inventory, "scratch_deploy_probe") || strings.Contains(inventory, "scratch_deploy_status") {
-		t.Fatalf("inventory = %s, want only scratch_deploy_probe", inventory)
+	// The inventory announcement names only the reachable ref — its
+	// baseline is the refs snapshot the reminder announced.
+	baseline := conv.Announced()[mcpInventoryTool]
+	if !strings.Contains(baseline, "scratch_deploy_probe") || strings.Contains(baseline, "scratch_deploy_status") {
+		t.Fatalf("inventory baseline = %s, want only scratch_deploy_probe", baseline)
 	}
 }
 

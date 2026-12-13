@@ -659,3 +659,78 @@ func TestUnboundReadsTheWholeBinding(t *testing.T) {
 		}
 	}
 }
+
+// The committed head is the frozen prefix the model sees: CommitHead
+// records it with the digest of each section already announced, and the
+// aggregate owns its copies — neither the caller's map nor a getter's
+// result may alias the stored state.
+func TestConversationCommitHead(t *testing.T) {
+	c := mustConv(t)
+	if c.HeadCommitted() || c.Head() != "" || c.Announced() != nil {
+		t.Fatal("a fresh room must not report a committed head")
+	}
+	digests := map[string]string{"skills": "d1", "workspace": "d2"}
+	c.CommitHead("HEAD TEXT", digests)
+	if !c.HeadCommitted() || c.Head() != "HEAD TEXT" {
+		t.Fatalf("head = %q committed=%v", c.Head(), c.HeadCommitted())
+	}
+	if got := c.Announced(); len(got) != 2 || got["skills"] != "d1" || got["workspace"] != "d2" {
+		t.Fatalf("announced = %v", got)
+	}
+	// The aggregate copied the digests: mutating the caller's map changes
+	// nothing it stored.
+	digests["skills"] = "tampered"
+	if got := c.Announced()["skills"]; got != "d1" {
+		t.Fatal("CommitHead aliased the caller's digests map")
+	}
+	// Announce advances one section only.
+	c.Announce("skills", "d1b")
+	if got := c.Announced(); got["skills"] != "d1b" || got["workspace"] != "d2" {
+		t.Fatalf("announced after Announce = %v", got)
+	}
+	// The getter hands out a copy too.
+	got := c.Announced()
+	got["skills"] = "tampered"
+	if c.Announced()["skills"] != "d1b" {
+		t.Fatal("Announced aliased the aggregate's map")
+	}
+}
+
+// A fold or a cleared history discards the committed head and its
+// announced digests: the next turn rebuilds the head from current state.
+func TestConversationHeadReset(t *testing.T) {
+	c := mustConv(t)
+	c.CommitHead("HEAD", map[string]string{"skills": "d1"})
+	m, _ := entity.NewMessage(enum.RoleUser, "hi")
+	c.Append(m)
+	sum, _ := entity.NewMessage(enum.RoleUser, "SUMMARY")
+	sum.SetUserType(enum.LLMUserTypeSystem)
+	c.Compact(sum, 0, c.Messages())
+	if c.HeadCommitted() || c.Head() != "" || len(c.Announced()) != 0 {
+		t.Fatal("Compact kept the committed head")
+	}
+
+	c.CommitHead("HEAD 2", map[string]string{"skills": "d2"})
+	c.ClearHistory()
+	if c.HeadCommitted() || c.Head() != "" || len(c.Announced()) != 0 {
+		t.Fatal("ClearHistory kept the committed head")
+	}
+}
+
+// A fork carries the committed head and its announced digests — copied,
+// not aliased, so announcing on the copy never reaches the source.
+func TestConversationForkCopiesHead(t *testing.T) {
+	c := mustConv(t)
+	c.CommitHead("HEAD", map[string]string{"skills": "d1"})
+	fork, err := c.Fork()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fork.HeadCommitted() || fork.Head() != "HEAD" || fork.Announced()["skills"] != "d1" {
+		t.Fatalf("fork head = %q announced=%v", fork.Head(), fork.Announced())
+	}
+	fork.Announce("skills", "d2")
+	if c.Announced()["skills"] != "d1" {
+		t.Fatal("the fork shared its announced map with the source")
+	}
+}

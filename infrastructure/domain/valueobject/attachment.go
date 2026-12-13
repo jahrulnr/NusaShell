@@ -42,6 +42,18 @@ func (a Attachment) MediaType() string { return a.mediaType }
 func (a Attachment) Name() string      { return a.name }
 func (a Attachment) SHA256() string    { return a.sha256 }
 
+// UnavailableAttachmentURIPrefix marks an attachment reference that could
+// not be carried over — an import keeps the display metadata but never the
+// source URI, so the reference resolves to nothing on this install.
+const UnavailableAttachmentURIPrefix = "nusashell-missing:"
+
+// IsUnavailableAttachmentURI reports whether uri is one of those inert
+// markers. Transports use it to skip resolution entirely: there is nothing
+// to fetch and nothing to verify.
+func IsUnavailableAttachmentURI(uri string) bool {
+	return strings.HasPrefix(uri, UnavailableAttachmentURIPrefix)
+}
+
 func (a *Attachment) SetName(v string)   { a.name = v }
 func (a *Attachment) SetSHA256(v string) { a.sha256 = v }
 

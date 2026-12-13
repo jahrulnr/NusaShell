@@ -6,7 +6,8 @@ Accepted — 2026-11-25. The owner decided the budget, the queued-send and
 approval rules, that the supervisor stays the primary restart path with
 `reexec` as the fallback for foreground runs, and that the promise covers
 signals and updates only. This ADR records the ordering that follows from
-those decisions; it supersedes nothing and composes with ADR-0003's cadence,
+those decisions; it supersedes nothing and composes with ADR-0003's cadence
+(since retired with the symbol map, #184),
 `turn-retry`'s retry rule, and `tool-interrupt`'s vocabulary.
 
 Implementation is partial, and this section is the ledger. Landed with the

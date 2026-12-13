@@ -98,6 +98,26 @@ func (r *Repository) Get(ctx context.Context, id string) (*aggregate.Memory, err
 	return m, err
 }
 
+// ListAll returns every memory — live, stale, and archived — with no
+// listing cap. List's maxList bound is a read budget for interactive
+// callers; an export that must not silently drop rows uses this.
+func (r *Repository) ListAll(ctx context.Context) ([]*aggregate.Memory, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT `+cols+` FROM memories m ORDER BY m.updated_at DESC, m.seq DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*aggregate.Memory
+	for rows.Next() {
+		m, err := scanRow(rows, nil)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
 func (r *Repository) FindByName(ctx context.Context, scope valueobject.MemoryScope, name string) (*aggregate.Memory, error) {
 	row := r.db.QueryRowContext(ctx, `SELECT `+cols+` FROM memories m WHERE m.scope = ? AND m.name = ? AND m.status <> 'archived'`,
 		scope.String(), name)

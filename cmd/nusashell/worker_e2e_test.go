@@ -104,7 +104,8 @@ type e2eRequest struct {
 // this turn answers. Earlier user lines stay in history but must not
 // steer the script: a settlement turn still carries the parent's original
 // prompt, and a spawn's tool arguments name worker prompts that must not
-// be mistaken for the worker's own room.
+// be mistaken for the worker's own room. Harness reminders are user-role
+// lines too, but they announce standing context — never the turn's input.
 func (q e2eRequest) lastUserText() string {
 	for i := len(q.Messages) - 1; i >= 0; i-- {
 		if q.Messages[i].Role != "user" {
@@ -112,7 +113,10 @@ func (q e2eRequest) lastUserText() string {
 		}
 		var s string
 		if err := json.Unmarshal(q.Messages[i].Content, &s); err == nil {
-			return s
+			if !strings.HasPrefix(s, "<system-reminder>") {
+				return s
+			}
+			continue
 		}
 		// Some wires send content as typed parts; concatenate their text.
 		var parts []struct {
@@ -123,7 +127,9 @@ func (q e2eRequest) lastUserText() string {
 			for _, p := range parts {
 				b.WriteString(p.Text)
 			}
-			return b.String()
+			if !strings.HasPrefix(b.String(), "<system-reminder>") {
+				return b.String()
+			}
 		}
 	}
 	return ""

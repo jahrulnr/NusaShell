@@ -255,6 +255,50 @@ func TestLoadDropsRetiredReviewMaxIterations(t *testing.T) {
 	}
 }
 
+// The retired top-level "symbols" section — the symbol_map record's
+// tuning, gone with the feature (#184) — must not stop a load: released
+// installs' config.json files still carry it. The whole section drops,
+// siblings decode untouched, and the file itself is never rewritten.
+func TestLoadDropsRetiredSymbolsSection(t *testing.T) {
+	path := writeConfig(t, `{"symbols":{"budget_tokens":900,"workers":2,"max_file_bytes":4096,"include_tests":true},"storage":{"dir":"/tmp/ns-retired-symbols"}}`)
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var c Config
+	if err := c.Load(testStore{}, path); err != nil {
+		t.Fatalf("retired symbols section must not fail load: %v", err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(before) != string(after) {
+		t.Fatal("Load rewrote the config file — the retired section must be dropped in memory only")
+	}
+	if c.Storage.Dir != "/tmp/ns-retired-symbols" {
+		t.Fatalf("storage.dir = %q, want the file's value kept", c.Storage.Dir)
+	}
+	raw, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `"symbols"`) {
+		t.Fatalf("loaded config still carries symbols: %s", raw)
+	}
+	// Only the exact retired key drops: a near-miss or any other unknown
+	// top-level key still fails the strict decode.
+	for _, body := range []string{
+		`{"symbols2":{}}`,
+		`{"symbol":{}}`,
+		`{"symbolsx":{"budget_tokens":1}}`,
+	} {
+		if _, err := Validate([]byte(body)); err == nil {
+			t.Fatalf("%s must fail — only symbols is retired", body)
+		}
+	}
+}
+
 // storage.dir "~" expands to the user's home — otherwise
 // "dir": "~/nusashell" lands in a literal "~" directory under the CWD.
 func TestValidateExpandsHomeDir(t *testing.T) {

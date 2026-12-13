@@ -50,15 +50,15 @@ type metaRecord struct {
 	AgentContext   *agentContextRecord          `json:"agentContext,omitempty"`
 	AgentTitle     string                       `json:"agentTitle,omitempty"`
 	Tools          []toolSchemaRecord           `json:"tools,omitempty"`
-	Usage          usageRecord                  `json:"usage"`
-	MessageCount   int                          `json:"messageCount"`
-	ActiveCount    int                          `json:"activeCount"`
-	SealedSegments int                          `json:"sealedSegments"`
-	CreatedAt      time.Time                    `json:"createdAt"`
-	UpdatedAt      time.Time                    `json:"updatedAt"`
-	// SymbolMapRefusedAt is the root the symbol-map gate refused; absent
-	// means "never evaluated", so no migration is needed for older records.
-	SymbolMapRefusedAt string `json:"symbolMapRefusedAt,omitempty"`
+	// ToolFamilies is the room's active deferred built-in tool families —
+	// new data with no migration: absent means none activated.
+	ToolFamilies   []string    `json:"toolFamilies,omitempty"`
+	Usage          usageRecord `json:"usage"`
+	MessageCount   int         `json:"messageCount"`
+	ActiveCount    int         `json:"activeCount"`
+	SealedSegments int         `json:"sealedSegments"`
+	CreatedAt      time.Time   `json:"createdAt"`
+	UpdatedAt      time.Time   `json:"updatedAt"`
 	// Terminal is the last turn's outcome. Absent on rooms written before
 	// the field existed, which is "nothing stored", not a completed turn.
 	Terminal string `json:"terminal,omitempty"`
@@ -70,6 +70,11 @@ type metaRecord struct {
 	// AutoContinue is the room's resume pick; absent = inherit the server
 	// default, so on/off are the only words ever stored.
 	AutoContinue string `json:"autoContinue,omitempty"`
+	// Head is the room's committed system head and Announced the text of
+	// each head section the model was last told — new optional data, no
+	// migration: absent means the next turn builds the head.
+	Head      string            `json:"head,omitempty"`
+	Announced map[string]string `json:"announced,omitempty"`
 }
 
 type turnFailureRecord struct {
@@ -149,10 +154,9 @@ func metaFor(conv *aggregate.Conversation) metaRecord {
 		AgentOptions:   conv.AgentOptions(),
 		AgentTitle:     conv.AgentTitle(),
 		Usage:          encodeUsage(conv.Usage()),
-		// The symbol-map verdict is room state, not history: one root (or
-		// "" for none), dropped by the aggregate's own transitions.
-		SymbolMapRefusedAt: conv.SymbolMapRefusedAt(),
-		Terminal:           conv.Terminal(),
+		Terminal:       conv.Terminal(),
+		Head:           conv.Head(),
+		Announced:      conv.Announced(),
 		// SystemPrompt is deliberately absent: the prompt ships embedded in
 		// the binary, so it is applied in memory, never persisted.
 	}
@@ -184,6 +188,7 @@ func metaFor(conv *aggregate.Conversation) metaRecord {
 	for _, t := range conv.Tools() {
 		m.Tools = append(m.Tools, encodeToolSchema(t))
 	}
+	m.ToolFamilies = conv.ToolFamilies()
 	return m
 }
 

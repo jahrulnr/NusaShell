@@ -811,10 +811,11 @@ func TestMergeIncludeKeepsDefaults(t *testing.T) {
 	}
 }
 
-// The system-role workspace pin encodes as the completed-call pair it
-// records — a function_call item immediately answered by a
-// function_call_output item — never a role:"system" input message.
-func TestSystemHydrationEmitsCallPair(t *testing.T) {
+// Context records are harness user lines now: an origin change and a
+// completion reminder reach the wire as ordinary user text — never a
+// fabricated function_call/function_call_output pair the model could
+// answer, and never a role:"system" input item.
+func TestSystemReminderEmitsUserText(t *testing.T) {
 	var captured map[string]any
 	svc, prov, _ := newService(t, false, func(w http.ResponseWriter, r *http.Request) {
 		captured = decodeReq(t, r)
@@ -831,48 +832,49 @@ func TestSystemHydrationEmitsCallPair(t *testing.T) {
 	conv := newConv(t)
 	u, _ := entity.NewMessage(enum.RoleUser, "hi")
 	conv.Append(u)
-	pin, _ := entity.NewMessage(enum.RoleSystem, "")
-	call, _ := entity.NewToolCall("call_ws", "workspace", `{"path":"/srv/ws"}`, enum.TooltypeInjection)
-	call.SetStoredOutput("workspace changed to /srv/ws", "")
-	pin.AddToolCall(call)
-	conv.Append(pin)
+	for _, inner := range []string{
+		"Context record \"origin\":\n\nturn origin: the project board",
+		"Context record \"completions\":\n\nBackground completions the room has not read yet.",
+	} {
+		reminder, _ := entity.NewMessage(enum.RoleUser, "<system-reminder>\n"+inner+"\n</system-reminder>")
+		reminder.SetUserType(enum.LLMUserTypeHarness)
+		conv.Append(reminder)
+	}
 
 	model, _ := entity.NewModel("gpt-x")
 	if err := svc.Send(context.Background(), conv, prov, model, nil); err != nil {
 		t.Fatal(err)
 	}
 	input, _ := captured["input"].([]any)
-	var callItem, outItem map[string]any
+	var userTexts []string
 	for _, raw := range input {
 		m := raw.(map[string]any)
 		switch m["type"] {
-		case "function_call":
-			if m["name"] == "workspace" {
-				callItem = m
-			}
-		case "function_call_output":
-			if callItem != nil && m["call_id"] == callItem["call_id"] {
-				outItem = m
-			}
+		case "function_call", "function_call_output":
+			t.Fatalf("context reminder fabricated a call item: %+v", input)
 		case "message":
 			if m["role"] == "system" {
-				t.Fatalf("pin must not emit a role:system input item: %+v", input)
+				t.Fatalf("reminder must not emit a role:system input item: %+v", input)
 			}
-			if c, ok := m["content"].([]any); ok {
-				for _, p := range c {
-					if pm, ok := p.(map[string]any); ok && pm["text"] == "" {
-						t.Fatalf("empty output_text item emitted for pin turn")
+			if m["role"] == "user" {
+				if s, ok := m["content"].(string); ok {
+					userTexts = append(userTexts, s)
+				} else if parts, ok := m["content"].([]any); ok {
+					for _, p := range parts {
+						if pm, ok := p.(map[string]any); ok {
+							if s, ok := pm["text"].(string); ok {
+								userTexts = append(userTexts, s)
+							}
+						}
 					}
 				}
 			}
 		}
 	}
-	if callItem == nil || outItem == nil {
-		t.Fatalf("pin pair missing from input: %+v", input)
-	}
-	out, _ := outItem["output"].(string)
-	if !strings.Contains(out, "workspace changed to /srv/ws") {
-		t.Fatalf("pin output = %q", out)
+	joined := strings.Join(userTexts, "\n")
+	if strings.Count(joined, "turn origin: the project board") != 1 ||
+		strings.Count(joined, "Background completions the room has not read yet.") != 1 {
+		t.Fatalf("reminder text missing or duplicated in user turns: %v", userTexts)
 	}
 }
 

@@ -60,17 +60,19 @@ func callRound(t *testing.T, id, name, output string, failed bool) entity.Messag
 	return toolRound(t, id, name, enum.TooltypeOrigin, output, failed)
 }
 
-// originRecord is the system record appendOriginContext writes for a turn.
+// originRecord is the harness reminder an origin change writes — context
+// chrome: not a model call and not the owner's words.
 func originRecord(t *testing.T, id, kind string) entity.Message {
 	t.Helper()
-	m := newMsg(t, id, enum.RoleSystem, "")
-	tc, err := entity.NewToolCall(id+"-call", "origin", `{"kind":"`+kind+`"}`, enum.TooltypeInjection)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := m.AddToolCall(tc); err != nil {
-		t.Fatal(err)
-	}
+	return reminderLine(t, id, "Context record \"origin\":\n\nturn origin: "+kind)
+}
+
+// reminderLine is a harness context reminder — the shape every standing-
+// context announcement takes now.
+func reminderLine(t *testing.T, id, inner string) entity.Message {
+	t.Helper()
+	m := newMsg(t, id, enum.RoleUser, entity.ReminderText(inner))
+	m.SetUserType(enum.LLMUserTypeHarness)
 	return m
 }
 
@@ -144,12 +146,29 @@ func TestTurnWindowAnchorsWhenEveryOwnerLineCarriesAnInputID(t *testing.T) {
 func TestTurnWindowLeavesSystemRecordsOut(t *testing.T) {
 	conv := room(t,
 		newMsg(t, "m1", enum.RoleUser, "fix it"),
-		originRecord(t, "o1", "web"),
+		newMsg(t, "o1", enum.RoleSystem, "a legacy system note"),
 		finalReply(t, "a1", "done"),
 	)
 	w, ok := TurnWindow(conv.Messages())
 	if !ok || len(w.Msgs) != 1 || w.Msgs[0].ID() != "a1" {
 		t.Fatalf("msgs = %d, ok %v; want only the reply", len(w.Msgs), ok)
+	}
+}
+
+// A harness reminder is standing-context chrome, not turn content: it
+// joins neither the window's messages nor the digest the signals read.
+func TestTurnWindowLeavesRemindersOut(t *testing.T) {
+	conv := room(t,
+		newMsg(t, "m1", enum.RoleUser, "fix it"),
+		reminderLine(t, "r1", "Context record \"memory\":\n\nowner facts"),
+		finalReply(t, "a1", "done"),
+	)
+	w, ok := TurnWindow(conv.Messages())
+	if !ok || len(w.Msgs) != 1 || w.Msgs[0].ID() != "a1" {
+		t.Fatalf("msgs = %d, ok %v; want only the reply", len(w.Msgs), ok)
+	}
+	if strings.Contains(w.Digest, "system-reminder") || strings.Contains(w.Digest, "owner facts") {
+		t.Fatalf("digest carries reminder content: %q", w.Digest)
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jahrulnr/nusashell/infrastructure/config"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	repoauth "github.com/jahrulnr/nusashell/infrastructure/repository/auth"
@@ -167,5 +168,136 @@ func TestSetFirstPasswordFromAPage(t *testing.T) {
 	}
 	if _, _, err := app.ChangePassword(ctx, "", "second-pass", "127.0.0.1"); status(err) != 403 {
 		t.Fatalf("once set, the current password is asked: %v", err)
+	}
+}
+
+// A generated password records its provenance; an explicit set clears
+// it, and a second ensure never mints another.
+func TestEnsurePasswordMarksGenerated(t *testing.T) {
+	ctx := context.Background()
+	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "app.db"), migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	repo := repoauth.New(db)
+	app, err := New(repo, password.Bcrypt{Cost: 4}, enum.AuthModeOn, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pw, err := app.EnsurePassword(ctx)
+	if err != nil || pw == "" {
+		t.Fatalf("ensure: %q %v", pw, err)
+	}
+	generated, err := repo.OwnerPasswordGenerated(ctx)
+	if err != nil || !generated {
+		t.Fatalf("marker after generation: %v %v", generated, err)
+	}
+	if again, _ := app.EnsurePassword(ctx); again != "" {
+		t.Fatal("a stored password must not be regenerated")
+	}
+	if err := app.SetPassword(ctx, "owner-chosen"); err != nil {
+		t.Fatal(err)
+	}
+	generated, err = repo.OwnerPasswordGenerated(ctx)
+	if err != nil || generated {
+		t.Fatalf("an explicit set clears the marker: %v %v", generated, err)
+	}
+}
+
+// The set-if-missing insert never overwrites a password that appeared
+// between the check and the write — the racing owner's choice stands.
+func TestEnsurePasswordNeverOverwrites(t *testing.T) {
+	ctx := context.Background()
+	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "app.db"), migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	repo := repoauth.New(db)
+	hasher := password.Bcrypt{Cost: 4}
+	app, err := New(repo, hasher, enum.AuthModeOn, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.SetPassword(ctx, "owner-chosen"); err != nil {
+		t.Fatal(err)
+	}
+	if pw, err := app.EnsurePassword(ctx); err != nil || pw != "" {
+		t.Fatalf("ensure over an existing password: %q %v", pw, err)
+	}
+	if _, _, err := app.Login(ctx, "owner-chosen", "1.2.3.4"); err != nil {
+		t.Fatalf("the owner's password must still log in: %v", err)
+	}
+}
+
+// LoginRequired is the one policy serve's boot, the service CLI, and
+// the settings guard share — resolved from the server config alone.
+func TestLoginRequiredConfig(t *testing.T) {
+	loopback := config.ServerConfig{Bind: "127.0.0.1", Hosts: []string{"127.0.0.1", "localhost"}, Auth: "auto"}
+	exposed := config.ServerConfig{Bind: "0.0.0.0", Hosts: []string{"127.0.0.1", "localhost"}, Auth: "auto"}
+	for _, c := range []struct {
+		name string
+		srv  config.ServerConfig
+		want bool
+		err  int
+	}{
+		{"auto loopback", loopback, false, 0},
+		{"auto exposed", exposed, true, 0},
+		{"on loopback", config.ServerConfig{Bind: "127.0.0.1", Hosts: []string{"localhost"}, Auth: "on"}, true, 0},
+		{"off loopback", config.ServerConfig{Bind: "127.0.0.1", Hosts: []string{"localhost"}, Auth: "off"}, false, 0},
+		{"off exposed refused", config.ServerConfig{Bind: "0.0.0.0", Auth: "off"}, false, 400},
+		{"unknown mode", config.ServerConfig{Auth: "maybe"}, false, 400},
+	} {
+		got, err := LoginRequired(c.srv)
+		if c.err != 0 {
+			if status(err) != c.err {
+				t.Fatalf("%s: err = %v, want %d", c.name, err, c.err)
+			}
+			continue
+		}
+		if err != nil || got != c.want {
+			t.Fatalf("%s: required=%v err=%v, want %v", c.name, got, err, c.want)
+		}
+	}
+}
+
+// A settings write that would require a login is refused with the
+// coded conflict while no owner password exists — and passes once one
+// does, or when the candidate needs no login at all.
+func TestCheckServerWrite(t *testing.T) {
+	ctx := context.Background()
+	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "app.db"), migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	repo := repoauth.New(db)
+	exposed := config.ServerConfig{Bind: "0.0.0.0", Hosts: []string{"127.0.0.1"}, Auth: "auto"}
+	loopback := config.ServerConfig{Bind: "127.0.0.1", Hosts: []string{"localhost"}, Auth: "auto"}
+
+	err = CheckServerWrite(repo, loopback)
+	if err != nil {
+		t.Fatalf("a loopback candidate needs no password: %v", err)
+	}
+	err = CheckServerWrite(repo, exposed)
+	if ae := apperror.As(err); status(err) != 409 || ae.Code() != OwnerPasswordRequiredCode {
+		t.Fatalf("exposed without a password: %v (code %q)", err, ae.Code())
+	}
+	hasher := password.Bcrypt{Cost: 4}
+	app, err := New(repo, hasher, enum.AuthModeAuto, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.SetPassword(ctx, "owner-chosen"); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckServerWrite(repo, exposed); err != nil {
+		t.Fatalf("exposed with a password must pass: %v", err)
+	}
+	unsafe := config.ServerConfig{Bind: "0.0.0.0", Auth: "off"}
+	if err := CheckServerWrite(repo, unsafe); status(err) != 400 {
+		t.Fatalf("the unsafe pair stays refused: %v", err)
 	}
 }

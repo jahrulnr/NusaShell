@@ -83,10 +83,15 @@ NusaShell has real installs. The policy above is about code — no shims, no
 dual paths — not about the owner's data. When a change breaks the shape of
 data that a **released** version wrote (a tagged schema, a `channel_settings`
 document, a file format), the same change ships a migration that carries
-that data forward into the new shape. Every such migration is a numbered SQL
-file in `migration/` — a stored JSON document is rewritten there too, with
-SQLite's `json_each` / `json_extract` / `json_set`, never by a conversion in
-Go code at load. The migration must
+that data forward into the new shape. Data in `nusashell.db` migrates by a
+numbered SQL file in `migration/` — a stored JSON document is rewritten there
+too, with SQLite's `json_each` / `json_extract` / `json_set`. Data stored as
+files outside the database (conversation `meta.json` and `.jsonl` records)
+migrates by a numbered file step in Go, recorded in the ledger table that a
+`migration/` SQL file creates, run once at `serve` startup after the storage
+lease is held and before any request is served: back up each file, write it
+atomically, and keep the step idempotent so a crash resumes on the next boot.
+Never convert old shapes in Go code at load (on the read path). The migration must
 exist before the next version bump, and the CHANGELOG names it. A breaking
 change to something that only exists in `[Unreleased]` needs no migration.
 To tell which is which, check `git tag` and whether the old shape is in the

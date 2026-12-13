@@ -180,3 +180,65 @@ test('the guard model calls link narrows Requests to the guard purpose', async (
     render(null, host);
   }
 });
+
+// A configuration-change row (#126) rides the same listing: it renders as
+// "Configuration change" with actor, scope, before → after, and the guard
+// model's assignment — never a verdict, a reason, or a cost.
+const changeRow = (n, patch = {}) => ({
+  id: `guard_chg_${n}`, at: new Date(Date.UTC(2026, 11, 9, 11, 0, n)).toISOString(),
+  kind: 'change',
+  change: {
+    actor: 'owner', scopeKind: 'contact', scopeId: 'contact_1',
+    before: { input: true, tool: true, reply: true },
+    after: { input: false, tool: false, reply: false },
+    guardAssigned: true,
+  },
+  ...patch,
+});
+
+test('a change row renders actor, scope, before → after, and model assignment — no decision artifacts', async () => {
+  const host = await mount(() => ({ decisions: [
+    changeRow(2),
+    guardRow(1),
+  ] }));
+  try {
+    await settle(() => host.textContent.includes('Configuration change'), 'the change row never rendered');
+    const badge = [...host.querySelectorAll('span')].find((s) => s.textContent.trim() === 'Configuration change');
+    const row = badge.parentElement;
+    const text = row.textContent;
+    assert.ok(text.includes('owner'), 'the actor missing');
+    assert.ok(text.includes('contact · Ana'), 'the contact scope resolved to the contact name');
+    assert.ok(text.includes('input + tool + reply → off'), `the checkpoint sets missing: ${text}`);
+    assert.ok(text.includes('guard model assigned'), 'the model assignment missing');
+    for (const artifact of ['deny', 'allow ·', 'fail-closed', 'reads the owner secrets', 'latencyMs', ' or/fast']) {
+      assert.ok(!text.includes(artifact), `the change row carried a decision artifact: ${artifact}`);
+    }
+    // The decision row beside it still renders its own record.
+    assert.ok(host.textContent.includes('reads the owner secrets'), 'the decision row lost its reason');
+    assert.ok(host.textContent.includes('deny'), 'the decision row lost its verdict');
+  } finally {
+    render(null, host);
+  }
+});
+
+test('policy and group scopes render their ids, and an unassigned guard says so', async () => {
+  const host = await mount(() => ({ decisions: [
+    changeRow(3, { change: { actor: 'owner', scopeKind: 'policy', scopeId: 'family', before: { input: true, tool: false, reply: false }, after: { input: false, tool: false, reply: false }, guardAssigned: false } }),
+    changeRow(2, { change: { actor: 'owner', scopeKind: 'group', scopeId: 'whatsapp:120363@g.us', before: { input: false, tool: false, reply: false }, after: { input: true, tool: true, reply: true }, guardAssigned: false } }),
+  ] }));
+  try {
+    await settle(() => host.textContent.includes('Configuration change'), 'the change rows never rendered');
+    const text = host.textContent;
+    assert.ok(text.includes('policy · family'), 'the policy scope missing');
+    assert.ok(text.includes('group · whatsapp:120363@g.us'), 'the group scope missing');
+    assert.ok(text.includes('input → off'), 'the partial before-set missing');
+    assert.ok(text.includes('off → input + tool + reply'), 'the partial after-set missing');
+    // Every model-assignment mention is the negated one — no row claims a
+    // model the server said was not assigned.
+    const assigned = [...host.querySelectorAll('span')].filter((s) => s.textContent.trim() === 'guard model assigned');
+    assert.equal(assigned.length, 0, 'an unassigned guard must not claim a model');
+    assert.ok(text.includes('no guard model assigned'), 'the unassigned state missing');
+  } finally {
+    render(null, host);
+  }
+});

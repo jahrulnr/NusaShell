@@ -489,6 +489,19 @@ export function ownerResolution(text) {
   return v;
 }
 
+// reminderBody unwraps a harness context reminder for display: the
+// <system-reminder> envelope is the wire's marker — the model's signal
+// that standing context changed — not something the owner needs to read.
+// The stored text keeps the envelope; only the rendered body drops it.
+// Anything not wrapped passes through unchanged.
+export function reminderBody(text) {
+  const t = String(text ?? '');
+  if (!t.startsWith('<system-reminder>')) return t;
+  const end = t.lastIndexOf('</system-reminder>');
+  if (end < 0) return t;
+  return t.slice('<system-reminder>'.length, end).trim();
+}
+
 // A tool's stored output signals failure by convention.
 // closeStatus reads the status line exec closes its output with: how the
 // process ended, and — for an exit — how long it ran. The line is data the
@@ -696,7 +709,7 @@ export function withheldReplies(messages) {
 // { kind: 'user', msg } | { kind: 'note', msg } | { kind: 'guard', guard }
 // | segment-like items. A guarded line and a withheld reply are drawn from
 // the server's records, never inferred from prose or position.
-export function historyItems(messages, cwd = '') {
+export function historyItems(messages) {
   const out = [];
   const withheld = withheldReplies(messages);
   for (const m of messages) {
@@ -767,15 +780,14 @@ export function historyItems(messages, cwd = '') {
       else if (part.kind === 'tool_call') {
         const c = calls.get(part.toolCallId);
         if (!c) continue;
-        // The workspace injection records where later tools run.
-        if (c.type === 'injection') {
-          if (c.name === 'workspace') { try { cwd = JSON.parse(c.input).path || cwd; } catch { /* keep */ } }
-          continue;
-        }
+        // Legacy context records are data the model read, never a card —
+        // and never a cwd source: the room's directory is the server's
+        // `cwd` field on the room projection.
+        if (c.type === 'injection') continue;
         out.push({
           id: `${m.id}:${c.id}`, kind: 'tool', callId: c.id, name: c.name, input: c.input || '', output: c.output || '',
           status: c.status === 'pending' ? 'pending' : c.status === 'failed' ? 'failed' : 'settled',
-          calledAt: c.calledAt, stored: true, cwd, attachments: c.attachments || [],
+          calledAt: c.calledAt, stored: true, attachments: c.attachments || [],
           parent: toolParent(c), keys: toolKeys(c),
           title: typeof c.title === 'string' ? c.title : '',
           toolKind: typeof c.kind === 'string' ? c.kind : '',

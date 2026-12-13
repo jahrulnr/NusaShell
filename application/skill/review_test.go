@@ -1289,7 +1289,7 @@ func TestReviewDigestClippedOwnerLineStillProvesAQuote(t *testing.T) {
 
 func TestReviewIterationsCountsModelCallsOnly(t *testing.T) {
 	msgs := []entity.Message{
-		originRecord(t, "o1", "web"), // injection — not a model call
+		originRecord(t, "o1", "web"), // reminder — not a model call
 		callRound(t, "a1", "search", "ok", false),
 		callRound(t, "a2", "read_file", "ok", false),
 		newMsg(t, "m1", enum.RoleUser, "hi"),

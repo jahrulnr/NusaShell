@@ -48,12 +48,11 @@ func Register(api *gin.RouterGroup, svc Service) {
 	})
 }
 
-// snapshotDTO is the GET wire shape. swebench, arena, and models are
+// snapshotDTO is the GET wire shape. sources, arena, and models are
 // always arrays — empty is [], never null.
 type snapshotDTO struct {
 	Refreshing bool                         `json:"refreshing"`
 	Sources    []sourceDTO                  `json:"sources"`
-	Swebench   []valueobject.BenchmarkEntry `json:"swebench"`
 	Arena      []valueobject.BenchmarkEntry `json:"arena"`
 	Models     []modelDTO                   `json:"models"`
 }
@@ -69,11 +68,9 @@ type sourceDTO struct {
 }
 
 // modelDTO is one provider row's leaderboard verdict. tier/reason/
-// score/source/harness/matchedDisplay describe the deciding match;
-// swebench and arena carry each source's own matched entry for this row
-// (swebench is model-level — identical on every effort row — while
-// arena is this effort row's); candidates lists the rows an ambiguous
-// match could have meant and is [] otherwise.
+// score/source/matchedDisplay describe the deciding match; arena carries
+// the source's own matched entry for this row; candidates lists the rows
+// an ambiguous match could have meant and is [] otherwise.
 type modelDTO struct {
 	ProviderID     string                       `json:"providerId"`
 	ProviderName   string                       `json:"providerName"`
@@ -84,20 +81,9 @@ type modelDTO struct {
 	Reason         string                       `json:"reason"`
 	Source         *valueobject.BenchmarkSource `json:"source"`
 	Score          *float64                     `json:"score"`
-	Harness        string                       `json:"harness"`
 	MatchedDisplay *string                      `json:"matchedDisplay"`
-	Swebench       *swebenchMatchDTO            `json:"swebench"`
 	Arena          *arenaMatchDTO               `json:"arena"`
 	Candidates     []valueobject.BenchmarkEntry `json:"candidates"`
-}
-
-// swebenchMatchDTO is the model-level SWE-bench match: the score's
-// harness and submit date ride along for display.
-type swebenchMatchDTO struct {
-	Score     float64 `json:"score"`
-	Display   string  `json:"display"`
-	Harness   string  `json:"harness"`
-	Submitted string  `json:"submitted"`
 }
 
 // arenaMatchDTO is the effort row's Arena match. ratingLower,
@@ -140,9 +126,7 @@ func snapshotJSON(snap appleaderboard.Snapshot, refreshing bool) snapshotDTO {
 			Reason:         m.Verdict.Reason.String(),
 			Score:          m.Verdict.Score,
 			Source:         m.Verdict.Source,
-			Harness:        m.Verdict.Harness,
 			MatchedDisplay: matchedDisplay(m.Verdict.Match),
-			Swebench:       swebenchMatch(m.Swebench),
 			Arena:          arenaMatch(m.Arena),
 			Candidates:     nonNilEntries(m.Verdict.Candidates),
 		})
@@ -150,7 +134,6 @@ func snapshotJSON(snap appleaderboard.Snapshot, refreshing bool) snapshotDTO {
 	return snapshotDTO{
 		Refreshing: refreshing,
 		Sources:    sources,
-		Swebench:   nonNilEntries(snap.Swebench),
 		Arena:      nonNilEntries(snap.Arena),
 		Models:     models,
 	}
@@ -164,18 +147,6 @@ func matchedDisplay(e *valueobject.BenchmarkEntry) *string {
 	}
 	display := e.ModelDisplay
 	return &display
-}
-
-func swebenchMatch(e *valueobject.BenchmarkEntry) *swebenchMatchDTO {
-	if e == nil {
-		return nil
-	}
-	return &swebenchMatchDTO{
-		Score:     e.Score,
-		Display:   e.ModelDisplay,
-		Harness:   e.Agent,
-		Submitted: e.Submitted,
-	}
 }
 
 func arenaMatch(e *valueobject.BenchmarkEntry) *arenaMatchDTO {

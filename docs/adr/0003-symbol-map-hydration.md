@@ -2,6 +2,17 @@
 
 ## Status
 
+**Retired — 2026-12-13 (#184).** The `symbol_map` hydration record, its
+on-demand tool, the marker gate, and the whole symbol index are removed.
+The record cost every project room tokens and an index build on each fresh
+tail while the map went essentially unread — usage was near zero — and its
+language coverage stayed a narrow slice of what owners actually work in.
+Nothing below is in force; the body stays as the record of why the cadence
+was chosen.
+
+<details>
+<summary>Original status and decisions (historical)</summary>
+
 Accepted — 2026-11-25. The owner decided the cadence (hydrate on the first
 turn, stale afterwards, re-hydrate after compaction), the workspace rebind, the
 marker-only gate, and that a fold is a technical reset; the remaining rulings
@@ -14,6 +25,8 @@ Supersedes nothing; composes with ADR-0002 for `/compact`, `/clear`, and `/fork`
 exact bound root to any directory inside one. The cadence, gate ownership,
 and provisional-render rules here are unchanged; the separate on-demand gate
 drift is tracked in #150, not rewritten here.
+
+</details>
 
 ## Context
 

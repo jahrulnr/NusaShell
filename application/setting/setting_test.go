@@ -507,3 +507,54 @@ func TestSetAgentIdleTimeout(t *testing.T) {
 		t.Fatalf("show after a refused set: %v\n%s", err, after)
 	}
 }
+
+// The server guard sees only writes that touch server.* — and it sees
+// the candidate config, not the stored one: the write's own values are
+// what the login policy is judged against. A refusal blocks the write
+// and leaves the file untouched.
+func TestServerGuardVetsServerWrites(t *testing.T) {
+	app, path := newApp(t)
+	var got []config.ServerConfig
+	var refuse bool
+	app.UseServerGuard(func(srv config.ServerConfig) error {
+		got = append(got, srv)
+		if refuse {
+			return apperror.NewCoded(409, "owner_password_required", "no password", nil)
+		}
+		return nil
+	})
+
+	if _, err := app.Set("log.max_lines", "50"); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("guard consulted for a non-server write: %+v", got)
+	}
+	if _, err := app.Set("server.bind", "0.0.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Bind != "0.0.0.0" {
+		t.Fatalf("guard saw %+v, want the candidate with bind 0.0.0.0", got)
+	}
+
+	before, _ := os.ReadFile(path)
+	refuse = true
+	_, err := app.Set("server.port", "9999")
+	if ae := apperror.As(err); ae.StatusCode() != 409 || ae.Code() != "owner_password_required" {
+		t.Fatalf("refused server write = %v, want the coded conflict", err)
+	}
+	after, _ := os.ReadFile(path)
+	if string(before) != string(after) {
+		t.Fatal("a refused server write changed the file")
+	}
+	refuse = false
+
+	// Unsetting a server leaf is vetted the same way — the candidate is
+	// what remains after the removal.
+	if _, err := app.Unset("server.public_url"); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 || got[2].PublicURL != "" {
+		t.Fatalf("guard calls = %+v, want the unset candidate last", got)
+	}
+}

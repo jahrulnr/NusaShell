@@ -1,14 +1,15 @@
 // Leaderboard page state and rules: the two tabs' ids, the loaders over
 // lib/api.js, and the pure helpers the views need — basis labels, search,
-// numeric sort, model grouping, source-state selection, and the refresh
-// poll decision. Rendering lives in components/leaderboard.js; this
-// module owns meaning, not markup. The client never computes a tier or
-// a score — both come from the server's verdict.
+// numeric sort, model grouping, the source state, and the refresh poll
+// decision. Rendering lives in components/leaderboard.js; this module
+// owns meaning, not markup. The client never computes a tier or a score
+// — both come from the server's verdict. LMArena is the only benchmark
+// source.
 import { api } from './api.js';
 
 export const TABS = [
   { id: 'mine', label: 'My models', icon: 'bot' },
-  { id: 'all', label: 'All leaderboards', icon: 'layers' },
+  { id: 'all', label: 'LMArena', icon: 'layers' },
 ];
 export const TAB_IDS = TABS.map((t) => t.id);
 export const DEFAULT_TAB = 'mine';
@@ -22,21 +23,12 @@ export const POLL_LIMIT_MS = 5 * 60 * 1000;
 export const loadLeaderboard = () => api.getLeaderboard();
 export const startLeaderboardRefresh = () => api.refreshLeaderboard();
 
-// ---------- source states ----------
+// ---------- source state ----------
 
-// neverFetched reports whether no source has ever produced a snapshot —
-// the page's first-run state, distinct from a source that failed.
-export const neverFetched = (sources) => (sources || []).every((s) => !s.fetchedAt);
-
-// unfetchedSources are the sources with no successful fetch yet; the
-// page gives each its own "has not been fetched yet" note while the
-// others render their data.
-export const unfetchedSources = (sources) => (sources || []).filter((s) => !s.fetchedAt);
-
-// staleSources are the sources whose last refresh failed while holding
-// data — each gets a stale banner and the old rows stay visible. A
-// source that never fetched is not stale: its note carries the error.
-export const staleSources = (sources) => (sources || []).filter((s) => s.lastError && s.fetchedAt);
+// neverFetched reports whether the one source has ever produced a
+// snapshot — the page's first-run state, distinct from a fetch that
+// failed. The source's lastError carries a first-fetch failure's reason.
+export const neverFetched = (source) => !source?.fetchedAt;
 
 // ---------- model rows ----------
 
@@ -73,14 +65,10 @@ export const unmappedCount = (unmapped) => (unmapped || []).reduce((n, g) => n +
 
 // ---------- basis ----------
 
-// fmtScore renders a score in its source's own unit: percent resolved
-// for SWE-bench, rating for LMArena. null is the empty cell.
-export function fmtScore(source, score) {
+// fmtRating renders an Arena rating rounded to a whole number; null is
+// the empty cell.
+export function fmtRating(score) {
   if (score == null || Number.isNaN(score)) return '—';
-  if (source === 'swebench') {
-    const v = Math.round(score * 10) / 10;
-    return `${Number.isInteger(v) ? v : v.toFixed(1)}%`;
-  }
   return String(Math.round(score));
 }
 
@@ -116,50 +104,45 @@ export function arenaDetail(a) {
   return [ratingCi(a), a.voteCount != null ? fmtVotes(a.voteCount) : ''].filter(Boolean).join(' · ');
 }
 
-// entryDetail is the subtitle under an "All leaderboards" row: the SWE
-// submit date, or the Arena effort plus its CI and votes.
-export function entryDetail(e, source) {
-  if (source === 'swebench') return e.submitted ? `Submitted ${e.submitted}` : '';
+// entryDetail is the subtitle under an "LMArena" row: the effort plus
+// its rating interval and votes.
+export function entryDetail(e) {
   return [effortLabel(e.effort), ratingCi(e), e.voteCount != null ? fmtVotes(e.voteCount) : ''].filter(Boolean).join(' · ');
 }
 
 // candidateDetail is the muted tail of a candidate line — the fields
-// that tell rival benchmark rows apart: effort (Arena only), the score
-// in its own unit, and the SWE submit date when present.
+// that tell rival Arena rows apart: effort, the rating, and the
+// upstream publish date when present.
 export function candidateDetail(c) {
   return [
-    c.source === 'arena' ? effortLabel(c.effort) : '',
-    fmtScore(c.source, c.score),
-    c.submitted ? `Submitted ${c.submitted}` : '',
+    effortLabel(c.effort),
+    fmtRating(c.score),
+    c.submitted ? `Published ${c.submitted}` : '',
   ].filter(Boolean).join(' · ');
 }
 
 // ---------- basis ----------
 
 // basisLabel is the verdict's basis line, built only from server
-// fields: the reason picks the label and score/source/harness/effort/
-// candidates fill it. Every unknown reason stays distinct — a missing
-// threshold, no benchmark match, an ambiguous candidate set, a pinned
-// name absent from the fetch, and a source never fetched ask the owner
-// for different actions.
+// fields: the reason picks the label and score/effort/candidates fill
+// it. Every unknown reason stays distinct — a missing threshold, no
+// benchmark match, an ambiguous candidate set, a pinned name absent
+// from the fetch, and a source never fetched ask the owner for
+// different actions.
 export function basisLabel(m) {
   switch (m.reason) {
     case 'override':
       return 'Owner override';
-    case 'swebench':
-      return `SWE-bench · ${fmtScore('swebench', m.score)}${m.harness ? ' · ' + m.harness : ''}`;
     case 'arena':
-      return `LMArena · ${fmtScore('arena', m.score)} · ${effortLabel(m.effort)}`;
-    case 'threshold_unset': {
-      const name = m.source === 'arena' ? 'LMArena' : m.source === 'swebench' ? 'SWE-bench' : '';
-      return name ? `${name}: threshold not set` : 'Threshold not set';
-    }
+      return `LMArena · ${fmtRating(m.score)} · ${effortLabel(m.effort)}`;
+    case 'threshold_unset':
+      return m.source === 'arena' ? 'LMArena: threshold not set' : 'Threshold not set';
     case 'unmatched':
       return 'No benchmark match';
     case 'not_fetched':
       return 'Never fetched';
     case 'ambiguous_match':
-      return `Ambiguous: ${(m.candidates || []).length} candidates. Pin one with leaderboard.aliases.`;
+      return `Ambiguous: ${(m.candidates || []).length} candidates. Check leaderboard.aliases.`;
     case 'alias_not_found':
       return 'Pinned name not in the latest fetch. Check leaderboard.aliases.';
     default:
@@ -170,8 +153,7 @@ export function basisLabel(m) {
 // ---------- leaderboard rows ----------
 
 // searchEntries narrows leaderboard rows by display name,
-// case-insensitive — the one query both sections of "All leaderboards"
-// share.
+// case-insensitive.
 export function searchEntries(entries, query) {
   const q = (query || '').trim().toLowerCase();
   const rows = entries || [];
@@ -188,24 +170,6 @@ export function sortByScore(entries, dir) {
     sign * ((a.score || 0) - (b.score || 0)) || (a.modelDisplay || '').localeCompare(b.modelDisplay || ''));
 }
 
-// ambigKey is the (key, effort) bucket an ambiguous entry belongs to —
-// the rows the server could not tell apart.
-export const ambigKey = (e) => `${e.key}${e.effort || ''}`;
-
-// ambiguousGroups buckets the flagged entries so an ambiguous row can
-// name its rival candidates. Display grouping only: the client never
-// picks a winner.
-export function ambiguousGroups(entries) {
-  const groups = new Map();
-  for (const e of entries || []) {
-    if (!e.ambiguous) continue;
-    const key = ambigKey(e);
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(e);
-  }
-  return groups;
-}
-
 // ---------- refresh polling ----------
 
 // pollStep is the refresh watcher's decision after each snapshot read:
@@ -219,9 +183,9 @@ export function pollStep(refreshing, elapsedMs) {
 
 // ---------- stamps ----------
 
-// fmtStamp renders a cache timestamp as "Dec 13, 13:19" — the stale
-// banner's and unfetched note's times, always English regardless of the
-// browser locale. Unparseable input is ''.
+// fmtStamp renders a cache timestamp as "Dec 13, 13:19" — the fetch
+// warning's times, always English regardless of the browser locale.
+// Unparseable input is ''.
 export function fmtStamp(iso) {
   const d = new Date(iso);
   if (!iso || Number.isNaN(d.getTime())) return '';

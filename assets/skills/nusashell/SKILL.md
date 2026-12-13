@@ -27,7 +27,7 @@ nusashell automation list
 nusashell browser status
 ```
 
-`channel`, `automation`, `model`, and `conversations` talk to the running server over its loopback API; they need the server up. `provider`, `agent`, `persona`, `fusion`, `config`, `browser`, and `serve` read or write local state directly; persona/fusion writes still work without a server, but setting custom agent options asks the server for a validation catalog unless `--no-options-check` is passed. `--addr HOST:PORT` selects the server, else `$NUSASHELL_ADDR`, else the configured port. Where a command accepts `--json`, prefer it when you need to parse the result.
+`channel`, `automation`, `model`, and `conversations` talk to the running server over its loopback API; they need the server up. `provider`, `agent`, `persona`, `fusion`, `config`, `browser`, `backup`, and `serve` read or write local state directly; persona/fusion writes still work without a server, but setting custom agent options asks the server for a validation catalog unless `--no-options-check` is passed. `--addr HOST:PORT` selects the server, else `$NUSASHELL_ADDR`, else the configured port. Where a command accepts `--json`, prefer it when you need to parse the result.
 
 Never print API keys, bot tokens, or other secret values. Provider and agent records store references (`env:NAME` or a vault reference), not the key itself.
 
@@ -85,10 +85,6 @@ When setting persona/fusion agent session options, use the shared check rather t
 
 A project groups threads and supplies their workspace: the first folder is the working directory, additional folders are reachable by absolute path. A thread outside a project can bind its own workspace from the composer. The workspace binds file tools, terminal execution, and the `workspace` context record. Use the sidebar's project controls or the thread's project menu; project membership is metadata, not a copy of the files. When the owner asks a thread to create one, `conversation_create_project` binds existing folders (the first primary) without creating directories or moving the calling thread; shell-only agents can use `nusashell conversations create-project <folder...>`. When the owner asks to edit a project, the resident thread can call `conversation_edit_project` with the project id and only the name and/or folders to change. The first supplied folder is primary, and the tool does not change files on disk. The resident thread can also delete a project with `conversation_delete_project` when the owner asks: only the record goes, the folders on disk and the project's threads stay (the threads are released), and the WebUI's Undo only covers a delete made in the WebUI.
 
-## Symbol maps
-
-The `symbol_map` record lists declarations only (types, functions, methods with file and line) — never references or usages; use `gopls references` or search for those. Its `path` may be the workspace, a bound extra folder, or any directory inside one of them, so a subtree can be mapped without paying for the whole root. Test-file declarations across supported languages are hidden by default (`symbols.include_tests`, default false; the shared `enum.IsTestPath` vocabulary in domain/enum decides what counts as a test file or folder); pass `include_tests: true` on the call to include them for that render. The map's second line (`index built …; N files changed since; …`) is freshness metadata: the timestamp is when the index was built and the count is how many files changed size, appeared, or disappeared since — call `symbol_map` again to refresh.
-
 ## Chat channels
 
 ```sh
@@ -145,13 +141,25 @@ A pre-correction command watcher is retained as `unsupported` and disabled. Neve
 
 ## Config, data, and secrets
 
-`nusashell config path` prints the config file. An installed binary defaults to `~/.config/nusashell/config.json`; a source build uses `$CONFIG_PATH` or `./data/config.json`. `nusashell config show` prints effective values, `config set <dotted.key> <value>` patches one leaf, and `config validate` checks the file. Unknown keys are refused by the server rather than silently ignored.
+`nusashell config path` prints the config file. An installed binary defaults to `~/.config/nusashell/config.json`; a source build uses `$CONFIG_PATH` or `./data/config.json`. `nusashell config show` prints effective values, `config set <dotted.key> <value>` patches one leaf, and `config validate` checks the file. Unknown keys are refused by the server rather than silently ignored. A `server.*` write that would require the owner login while no password is stored is refused `owner_password_required` — set one first with `nusashell password`; the same refusal answers the WebUI's settings PATCH, which answers it with the password dialog.
 
 `soul.md` (the assistant's persona) and `user.md` (who the owner is) live beside the config file and are the owner's to write — Settings → Profile or `/api/profile`. Every thread reads them; the assistant suggests changes and never edits them.
 
 The data directory (`storage.dir`, default `./data`; installed default `~/.local/share/nusashell`) holds providers, agents, `conversations/`, logs, `secrets.db`, and `secrets.key`. `secrets.db` is useless without `secrets.key`; back them up together and never expose either. Do not edit the database or JSONL history directly when a CLI or web action exists.
 
 Common sections: `conversation.mailbox_cap`, `conversation.max_turn_steps`, `conversation.compact_budget_pct`, `conversation.compact_keep_tail`, `service.header_timeout`, `service.idle_timeout`, `agents.idle_timeout`, `storage.dir`, `log.max_lines`, `log.max_files`, `websearch.*`. `conversation` and `websearch` are reread per turn; `service`, `storage`, and `log` apply on restart.
+
+## Backup
+
+`nusashell backup` opens storage directly under the shared lease, so it runs while the server does (a migration's exclusive lease refuses it with the usual lease error). `backup preflight [--categories a,b,c]` prints per-category sizes as JSON; `backup create [--categories a,b,c] [--out FILE] [--password-stdin]` writes `./nusashell-backup-<timestamp>.zip` — or a sealed `.nsbak` — and prints `{"file","size","sealed","skipped"}` on stdout with one-line progress on stderr. Categories are `settings chats memory uploads credentials logs`; the default is all six, the only selection that copies `nusashell.db` whole — a partial selection exports the DB-backed domains as `domains/*.json` documents instead. An archive password arrives only on stdin via `--password-stdin`, never argv. The same surface exists on the API for the WebUI: `GET /api/backup/preflight`, `POST`/`GET`/`DELETE /api/backup`, `GET /api/backup/download`.
+
+## Restore
+
+`nusashell restore` drives the running server's restore API — it never opens storage directly, so `serve` must be up. `restore preview --file PATH [--password-stdin]` streams the archive (plain `.zip`, or a sealed `.nsbak` unlocked by one stdin password line — never argv) to `POST /api/restore/upload` and prints the `GET /api/restore` state: intake, preview modes and collisions, last result, confirm progress. `restore confirm --mode replace|extend [--categories a,b] [--restore-owner-password] --yes` posts the confirm — `extend` needs a non-empty subset of the archive's declared categories, `replace` needs the archive's whole `nusashell.db` — prints the opening progress JSON, and exits without polling through the restart the server then performs; `--yes` is required because running turns are interrupted. `restore status` re-reads the state; `restore discard` drops the staged archive. Exit codes: `0` ok, `1` failure, `2` usage. Browser-profile files are skipped (named in `skipped`) when the effective `browser.dir` resolves outside storage — never write into an external profile directory as part of a restore.
+
+## Conversation import
+
+`nusashell chat-import` imports one thread export — the `{exportedAt, conversation, messages}` document `GET /api/conversations/{id}/export` produces — through the running server; `serve` must be up and it never opens conversation storage itself. `chat-import preview --file PATH` posts the file's bytes unchanged to `/api/conversations/import/preview` and prints the plan JSON, including the opaque `state` token. `chat-import confirm --file PATH --state STATE --yes` sends the same file to `/api/conversations/import` with `If-Match: "<state>"` — `--state` is the preview's `state` value and `--yes` is required because an import can overwrite a room (picks, screenshots, recordings, thread view, media descriptions removed; nothing merges). Changed bytes answer `409 conversation_import_stale` — preview the current file again; a busy room answers `409 conversation_import_busy` and is never preempted; an identical document is a no-op. Exit codes: `0` ok, `1` failure (the coded API error prints on stderr), `2` usage. Studio rooms are refused `400 conversation_import_unsupported`.
 
 ## Troubleshooting
 

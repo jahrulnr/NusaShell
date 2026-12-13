@@ -328,40 +328,41 @@ func mustJSON(v any) string {
 	return string(raw)
 }
 
-func TestUserTurnKeepsInjectedToolEvidence(t *testing.T) {
-	msg, _ := entity.NewMessage(enum.RoleUser, "question")
-	call, _ := entity.NewToolCall("injected", "context", "{}", enum.TooltypeInjection)
-	call.SetOutput("extra context")
-	msg.AddToolCall(call)
-	contents := encodeMessage(msg, entity.Model{}, wire.MediaRoot{})
-	if len(contents) != 1 || contents[0].Role != "user" {
-		t.Fatalf("user turn missing: %+v", contents)
-	}
-	text := contents[0].Parts[0].(PartBody).Text
-	if !strings.Contains(text, "extra context") || !strings.Contains(text, "<untrusted_tool") {
-		t.Fatalf("injected evidence was dropped from user turn: %q", text)
-	}
-}
+// Context records are harness user lines now: an origin change and a
+// completion reminder reach the wire as ordinary user text — never
+// functionCall/functionResponse parts the model could answer.
+func TestSystemReminderEmitsUserText(t *testing.T) {
+	var captured map[string]any
+	svc, prov, _ := newService(t, false, func(w http.ResponseWriter, r *http.Request) {
+		captured = decodeReq(t, r)
+		json.NewEncoder(w).Encode(okBody([]any{map[string]any{"text": "ok"}}))
+	})
 
-// A system-role hydration record — the workspace pin — carries no
-// provider signature, so the call-pair shape other wires use is a
-// guaranteed 400 here. Evidence hydrates as tagged user text instead:
-// signature-free, still marked untrusted, still reaching the model.
-func TestSystemHydrationEmitsTaggedEvidence(t *testing.T) {
-	msg, _ := entity.NewMessage(enum.RoleSystem, "")
-	call, _ := entity.NewToolCall("call_ws", "workspace", `{"path":"/srv/ws"}`, enum.TooltypeInjection)
-	call.SetStoredOutput("workspace changed to /srv/ws", "")
-	msg.AddToolCall(call)
-	contents := encodeMessage(msg, entity.Model{}, wire.MediaRoot{})
-	if len(contents) != 1 || contents[0].Role != "user" {
-		t.Fatalf("hydration must ride one user turn: %+v", contents)
+	conv := newConv(t)
+	u, _ := entity.NewMessage(enum.RoleUser, "hi")
+	conv.Append(u)
+	for _, inner := range []string{
+		"Context record \"origin\":\n\nturn origin: the project board",
+		"Context record \"completions\":\n\nBackground completions the room has not read yet.",
+	} {
+		reminder, _ := entity.NewMessage(enum.RoleUser, "<system-reminder>\n"+inner+"\n</system-reminder>")
+		reminder.SetUserType(enum.LLMUserTypeHarness)
+		conv.Append(reminder)
 	}
-	p, ok := contents[0].Parts[0].(PartBody)
-	if !ok || p.FunctionCall != nil || p.FunctionResponse != nil {
-		t.Fatalf("hydration must not emit call parts: %+v", contents[0].Parts)
+
+	model, _ := entity.NewModel("gemini-3-flash")
+	if err := svc.Send(t.Context(), conv, prov, model, nil); err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(p.Text, "workspace changed to /srv/ws") || !strings.Contains(p.Text, "<untrusted_tool") {
-		t.Fatalf("hydration evidence missing or untrusted tag dropped: %q", p.Text)
+	wire := mustJSON(captured)
+	for _, banned := range []string{"functionCall", "functionResponse"} {
+		if strings.Contains(wire, `"`+banned+`"`) {
+			t.Fatalf("context reminder fabricated a %s part: %s", banned, wire)
+		}
+	}
+	if strings.Count(wire, "turn origin: the project board") != 1 ||
+		strings.Count(wire, "Background completions the room has not read yet.") != 1 {
+		t.Fatalf("reminder text missing or duplicated on the wire: %s", wire)
 	}
 }
 
@@ -844,12 +845,12 @@ func TestUnarySafetyWithoutTextFails(t *testing.T) {
 }
 
 // Gemini 3 rejects any replayed functionCall part without a
-// thoughtSignature (400 INVALID_ARGUMENT). Hydration records are
-// application-originated calls with no provider signature; encoding
-// them as a synthetic model turn therefore poisons every request.
-// Evidence must ride a surface that needs no signature, while still
-// reaching the model.
-func TestHydrationNeverEmitsUnsignedFunctionCall(t *testing.T) {
+// thoughtSignature (400 INVALID_ARGUMENT). A call on a non-assistant
+// message has no wire home — this surface replays only calls the
+// model made. Encoding one as a synthetic functionCall would emit an
+// unsigned part the API rejects, so the encoder drops it: the turn
+// carries text only.
+func TestNonAssistantCallNeverEmitsFunctionCall(t *testing.T) {
 	var captured map[string]any
 	svc, prov, _ := newService(t, false, func(w http.ResponseWriter, r *http.Request) {
 		captured = decodeReq(t, r)
@@ -858,7 +859,7 @@ func TestHydrationNeverEmitsUnsignedFunctionCall(t *testing.T) {
 
 	conv := newConv(t)
 	sys, _ := entity.NewMessage(enum.RoleSystem, "")
-	call, _ := entity.NewToolCall("call_ws", "workspace", `{"path":"/srv/ws"}`, enum.TooltypeInjection)
+	call, _ := entity.NewToolCall("call_ws", "workspace", `{"path":"/srv/ws"}`, enum.TooltypeDelegated)
 	call.SetStoredOutput("workspace changed to /srv/ws", "")
 	sys.AddToolCall(call)
 	conv.Append(sys)
@@ -887,8 +888,8 @@ func TestHydrationNeverEmitsUnsignedFunctionCall(t *testing.T) {
 			}
 		}
 	}
-	if !strings.Contains(mustJSON(captured), "workspace changed to /srv/ws") {
-		t.Fatal("hydration evidence was dropped instead of moved to a signature-free surface")
+	if strings.Contains(mustJSON(captured), "functionCall") {
+		t.Fatal("a call on a non-assistant message fabricated a functionCall part")
 	}
 }
 

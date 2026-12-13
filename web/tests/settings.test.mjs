@@ -3,7 +3,7 @@
 // the leaf is a JSON boolean, and a role without an effort has no such leaf —
 // so the tests hold the page to the wire, not to its own copy of the rules.
 import { calls, mockApi, sleep } from './env.mjs';
-import { doc, installDOM } from './dom.mjs';
+import { doc, installDOM, Ev } from './dom.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { html, render } from '/vendor/preact/htm-preact.mjs';
@@ -363,6 +363,181 @@ test('the provider dialog badges provenance and reports prune counts, not ids', 
     assert.equal(saved.wide, true, 'the count toast asks for the wide desktop cap');
     assert.ok(!saved.message.includes('rm-'), 'the save toast still lists pruned ids');
   } finally {
+    render(null, host);
+    host.remove();
+  }
+});
+
+// Settings → General → Server: a write whose candidate would require a
+// login with no owner password is refused 409 owner_password_required;
+// the page answers with the password dialog, and a successful set sends
+// the exact refused leaf again.
+const mountGeneral = async () => {
+  const proto = Object.getPrototypeOf(doc.createElement('div'));
+  proto.showModal = function showModal() { this.open = true; };
+  proto.close = function close() { this.open = false; };
+  // The shim's Element lacks the onsubmit IDL attribute a browser form
+  // has; without it Preact keys the handler 'Submit' and a dispatched
+  // submit finds nothing.
+  proto.onsubmit = null;
+  doc.body.textContent = '';
+  state.sidebarOpen = false;
+  state.auth = { phase: 'ready', required: false, hasPassword: false, error: null };
+  state.providers = { items: [], status: 'ready', error: null };
+  state.projects = { items: [], status: 'ready', error: null };
+  while (state.toasts[0]) dismissToast(state.toasts[0].id);
+  state.route = { view: 'settings', section: 'general' };
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${SettingsView} />`, host);
+  await until(() => [...doc.querySelectorAll('input')].some((el) => el.getAttribute('aria-label') === 'Listen address'), 'the Server fields did not render');
+  return { input: [...doc.querySelectorAll('input')].find((el) => el.getAttribute('aria-label') === 'Listen address'), host };
+};
+const typeAndCommit = (input, value) => {
+  input.value = value;
+  input.dispatchEvent(new Ev('input', { bubbles: true }));
+  const enter = new Ev('keydown', { bubbles: true });
+  enter.key = 'Enter';
+  input.dispatchEvent(enter);
+};
+
+test('a refused server write asks for the owner password, then retries the leaf', async () => {
+  let patchCount = 0;
+  mockApi({
+    'GET /api/skills': [404, { code: 'not_found', detail: 'no such skill' }],
+    'GET /api/settings': { server: { port: 10994, bind: '127.0.0.1', hosts: ['127.0.0.1', 'localhost'], public_url: '' } },
+    'GET /api/notifications': { enabled: true, available: true, backend: 'x', sidekick: false, categories: [] },
+    'PATCH /api/settings': () => patchCount++ === 0
+      ? [409, { code: 'owner_password_required', detail: 'this change makes the server require a login but no owner password is set — set one first' }]
+      : [200, { server: { bind: '0.0.0.0' } }],
+    'POST /api/owner/password': [200, { required: false, authenticated: true, hasPassword: true }],
+  });
+  calls.length = 0;
+  const { input, host } = await mountGeneral();
+  try {
+    typeAndCommit(input, '0.0.0.0');
+    await until(() => patchCount === 1, 'the refused write never reached the server');
+
+    // The dialog opens with the server's reason, and asks for the new
+    // password twice — no current one, none is set.
+    await until(() => doc.body.textContent.includes('Repeat the new password'), 'the password dialog did not open');
+    assert.ok(doc.body.textContent.includes('owner password'), 'the dialog lost the refusal reason');
+    const pwInputs = [...doc.querySelectorAll('input[autocomplete="new-password"]')];
+    assert.equal(pwInputs.length, 2, 'the dialog asks for the new password twice');
+    // The fields are controlled and each input handler closes over the
+    // last render's state: let Preact flush between the two fields or
+    // the second write would drop the first.
+    pwInputs[0].value = 'owner-pw-1';
+    pwInputs[0].dispatchEvent(new Ev('input', { bubbles: true }));
+    await sleep(20);
+    pwInputs[1].value = 'owner-pw-1';
+    pwInputs[1].dispatchEvent(new Ev('input', { bubbles: true }));
+    await sleep(20);
+    const dlgForm = [...doc.querySelectorAll('form')].find((f) => f.textContent.includes('New password'));
+    dlgForm.dispatchEvent(new Ev('submit', { bubbles: true }));
+
+    await until(() => patchCount === 2, 'the refused leaf was not retried');
+    const posts = calls.filter((c) => c.method === 'POST' && c.url === '/api/owner/password');
+    assert.equal(posts.length, 1, 'the password was not set once');
+    assert.equal(posts[0].body.new, 'owner-pw-1');
+    const patches = calls.filter((c) => c.method === 'PATCH');
+    assert.equal(patches.length, 2);
+    assert.deepEqual(patches[1].body, { values: { 'server.bind': '0.0.0.0' } }, 'the retry sends the exact refused leaf');
+    await until(() => !doc.body.textContent.includes('Repeat the new password'), 'the dialog stayed open');
+  } finally {
+    render(null, host);
+    host.remove();
+  }
+});
+
+// A 409 that means something else is not the password dialog's business:
+// it stays the field's own error and nothing is retried.
+test('an unrelated 409 stays the field error and opens no dialog', async () => {
+  mockApi({
+    'GET /api/skills': [404, { code: 'not_found', detail: 'no such skill' }],
+    'GET /api/settings': { server: { port: 10994, bind: '127.0.0.1', hosts: ['127.0.0.1'], public_url: '' } },
+    'GET /api/notifications': { enabled: true, available: true, backend: 'x', sidekick: false, categories: [] },
+    'PATCH /api/settings': [409, { code: 'conflict', detail: 'the project was changed since you opened it' }],
+  });
+  calls.length = 0;
+  const { input, host } = await mountGeneral();
+  try {
+    typeAndCommit(input, '0.0.0.0');
+    await until(() => calls.some((c) => c.method === 'PATCH'), 'the write never reached the server');
+    await until(() => doc.body.textContent.includes('the project was changed'), 'the refusal was not shown');
+    assert.ok(!doc.body.textContent.includes('Repeat the new password'), 'an unrelated 409 opened the password dialog');
+    assert.equal(calls.filter((c) => c.method === 'PATCH').length, 1, 'nothing was retried');
+  } finally {
+    render(null, host);
+    host.remove();
+  }
+});
+
+// Cancelling the password dialog keeps the typed draft and sends
+// nothing: the refused leaf is never written, and the field still shows
+// what the owner typed beside the refusal.
+test('cancelling the password dialog keeps the draft and sends nothing', async () => {
+  let patchCount = 0;
+  mockApi({
+    'GET /api/skills': [404, { code: 'not_found', detail: 'no such skill' }],
+    'GET /api/settings': { server: { port: 10994, bind: '127.0.0.1', hosts: ['127.0.0.1'], public_url: '' } },
+    'GET /api/notifications': { enabled: true, available: true, backend: 'x', sidekick: false, categories: [] },
+    'PATCH /api/settings': () => (++patchCount, [409, { code: 'owner_password_required', detail: 'this change makes the server require a login but no owner password is set — set one first' }]),
+    'POST /api/owner/password': [200, { required: false, authenticated: true, hasPassword: true }],
+  });
+  calls.length = 0;
+  const { input, host } = await mountGeneral();
+  try {
+    typeAndCommit(input, '0.0.0.0');
+    await until(() => doc.body.textContent.includes('Repeat the new password'), 'the password dialog did not open');
+    const cancel = [...doc.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Cancel');
+    assert.ok(cancel, 'the dialog has no cancel');
+    cancel.click();
+    await until(() => !doc.body.textContent.includes('Repeat the new password'), 'the dialog stayed open');
+    assert.equal(patchCount, 1, 'the refused leaf was retried without a password');
+    assert.equal(calls.filter((c) => c.method === 'POST').length, 0, 'a password was set anyway');
+    assert.equal(input.value, '0.0.0.0', 'the draft was lost');
+    assert.ok(doc.body.textContent.includes('owner password'), 'the refusal reason disappeared with the dialog');
+  } finally {
+    render(null, host);
+    host.remove();
+  }
+});
+
+// Enter and blur are both commit triggers, and either can land while a
+// write is still in flight. The field guards the pending window: a
+// second commit sends nothing, and the draft the owner typed stays.
+test('a second commit while a write is pending sends nothing', async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  mockApi({
+    'GET /api/skills': [404, { code: 'not_found', detail: 'no such skill' }],
+    'GET /api/settings': { server: { port: 10994, bind: '127.0.0.1', hosts: ['127.0.0.1'], public_url: '' } },
+    'GET /api/notifications': { enabled: true, available: true, backend: 'x', sidekick: false, categories: [] },
+    'PATCH /api/settings': async () => { await gate; return [200, { server: { bind: '0.0.0.0' } }]; },
+  });
+  calls.length = 0;
+  const { input, host } = await mountGeneral();
+  try {
+    typeAndCommit(input, '0.0.0.0');
+    await until(() => calls.some((c) => c.method === 'PATCH'), 'the first write never reached the server');
+
+    // While that PATCH is still pending, commit again two ways — a
+    // fresh Enter and a blur — each carrying a different value.
+    input.value = '192.168.1.1';
+    input.dispatchEvent(new Ev('input', { bubbles: true }));
+    const enter = new Ev('keydown', { bubbles: true });
+    enter.key = 'Enter';
+    input.dispatchEvent(enter);
+    input.dispatchEvent(new Ev('focusout', { bubbles: true }));
+    await sleep(30);
+    assert.equal(calls.filter((c) => c.method === 'PATCH').length, 1, 'a pending write let a second PATCH through');
+    assert.equal(input.value, '192.168.1.1', 'the draft was lost while pending');
+
+    release();
+    await until(() => calls.filter((c) => c.method === 'PATCH').length === 1 && !doc.body.textContent.includes('Saving'), 'the pending write never settled');
+  } finally {
+    release?.();
     render(null, host);
     host.remove();
   }

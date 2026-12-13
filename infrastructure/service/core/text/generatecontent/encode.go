@@ -119,33 +119,15 @@ func thinkingConfig(model entity.Model) *ThinkingConfigBody {
 // parts when the message carries executed calls. Roles with no wire home
 // (system/developer inside the list) encode as user turns — mid-
 // conversation system turns are model-conditional on this surface.
-// Injection calls are application-originated hydration: they carry no
-// provider signature, and this wire rejects an unsigned replayed
-// functionCall outright — the call-pair shape other adapters use is a
-// guaranteed 400 here. They hydrate as tagged trailing text like every
-// other injection record — signature-free, still marked untrusted.
 // A call's output attachments ride inlineData parts in the same user
 // turn — this wire carries media there natively.
 func encodeMessage(m entity.Message, model entity.Model, fileRoot wire.MediaRoot) []ContentBody {
-	var origin, injected []entity.ToolCall
-	for _, tc := range m.ToolCalls() {
-		if tc.Type() == enum.TooltypeInjection {
-			injected = append(injected, tc)
-		} else {
-			origin = append(origin, tc)
-		}
-	}
+	origin := m.ToolCalls()
 
 	text := coretext.UserText(m)
-	var injectedText strings.Builder
-	for _, tc := range injected {
-		if tc.HasOutput() {
-			injectedText.WriteString("\n" + tc.OutputWithUntrustedTag()) // untrusted-evidence envelope
-		}
-	}
 
 	if m.Role() == enum.RoleAssistant {
-		parts := modelParts(m, text, injectedText.String(), origin)
+		parts := modelParts(m, text, origin)
 		contents := []ContentBody{{Role: "model", Parts: parts}}
 		if len(origin) > 0 {
 			contents = append(contents, toolResultContents(origin, model, fileRoot))
@@ -154,7 +136,6 @@ func encodeMessage(m entity.Message, model entity.Model, fileRoot wire.MediaRoot
 	}
 
 	// user + homeless roles ride the user turn.
-	text += injectedText.String()
 	var parts []any
 	if text != "" {
 		parts = append(parts, PartBody{Text: text})
@@ -171,10 +152,8 @@ func encodeMessage(m entity.Message, model entity.Model, fileRoot wire.MediaRoot
 // modelParts rebuilds the model turn's parts in provider order. A stored
 // template replays signed and thought parts verbatim with text/
 // functionCall refilled at their marked positions; without one, text
-// leads and calls follow — the shape a non-thinking turn takes. Injected
-// output appends as a fresh unsigned text part — it must not touch the
-// signed prefix it wasn't part of.
-func modelParts(m entity.Message, text, injectedText string, origin []entity.ToolCall) []any {
+// leads and calls follow — the shape a non-thinking turn takes.
+func modelParts(m entity.Message, text string, origin []entity.ToolCall) []any {
 	var parts []any
 	var template []json.RawMessage
 	if raw := m.OptionalContent()[partsKey]; raw != "" {
@@ -251,9 +230,6 @@ func modelParts(m entity.Message, text, injectedText string, origin []entity.Too
 	}
 	for used < len(origin) {
 		emitCall()
-	}
-	if injectedText != "" {
-		parts = append(parts, PartBody{Text: injectedText})
 	}
 	return parts
 }

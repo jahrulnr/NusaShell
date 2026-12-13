@@ -528,9 +528,6 @@ func turnItems(w Window) []digestItem {
 		}
 		var calls []entity.ToolCall
 		for _, tc := range m.ToolCalls() {
-			if !modelCall(tc) {
-				continue
-			}
 			state := "ok"
 			switch {
 			case tc.Failed():
@@ -965,7 +962,7 @@ func priorContext(msgs []entity.Message, w Window) string {
 	var lines []string
 	for _, m := range msgs[start:anchor] {
 		switch {
-		case m.Role() == enum.RoleSystem:
+		case m.Role() == enum.RoleSystem || m.Reminder():
 			continue
 		case m.Editable():
 			lines = append(lines, fmt.Sprintf("owner: %s", clip(m.Content(), textClip)))
@@ -977,9 +974,6 @@ func priorContext(msgs []entity.Message, w Window) string {
 			lines = append(lines, fmt.Sprintf("other: %s", clip(m.Content(), priorClip)))
 		}
 		for _, tc := range m.ToolCalls() {
-			if !modelCall(tc) {
-				continue
-			}
 			state := "ok"
 			if tc.Failed() {
 				state = "failed"
@@ -1017,9 +1011,7 @@ func skillTexts(ctx context.Context, catalog drepo.Skills, workspace string, liv
 	var inputs []string
 	for _, m := range w.Msgs {
 		for _, tc := range m.ToolCalls() {
-			if modelCall(tc) {
-				inputs = append(inputs, tc.Input())
-			}
+			inputs = append(inputs, tc.Input())
 		}
 	}
 	used := func(name string) bool {

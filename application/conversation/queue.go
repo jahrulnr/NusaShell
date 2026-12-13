@@ -2,11 +2,13 @@ package appconversation
 
 import (
 	"context"
+	"sort"
 
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+	"github.com/jahrulnr/nusashell/infrastructure/worker"
 )
 
 // QueueDepth is how many jobs wait on the room's worker — a queued
@@ -153,4 +155,39 @@ func (app *ConversationApp) notifyQueue(convID string) {
 	if fn != nil {
 		fn(convID)
 	}
+}
+
+// BusyThreads lists the rooms with work in flight right now — a turn
+// executing or input waiting on the worker's queue — with the title the
+// store holds for each. The backup's prepare phase records their ids so
+// the manifest can say which threads were mid-work at snapshot time.
+func (app *ConversationApp) BusyThreads(ctx context.Context) ([]valueobject.BusyThread, error) {
+	app.mu.Lock()
+	workers := make(map[string]*worker.Worker, len(app.workers))
+	for id, w := range app.workers {
+		workers[id] = w
+	}
+	app.mu.Unlock()
+
+	ids := make([]string, 0, len(workers))
+	for id, w := range workers {
+		if w.Running() != nil || w.Depth() > 0 {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+
+	deps := app.depsSnapshot()
+	out := make([]valueobject.BusyThread, 0, len(ids))
+	for _, id := range ids {
+		bt := valueobject.BusyThread{ConversationID: id}
+		w := workers[id]
+		bt.Running = w.Running() != nil
+		bt.Queued = w.Depth() > 0
+		if info, err := deps.Convs.Info(ctx, id); err == nil {
+			bt.Title = info.Title
+		}
+		out = append(out, bt)
+	}
+	return out, nil
 }

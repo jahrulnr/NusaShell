@@ -887,11 +887,10 @@ func TestSanitizeCompactedTailDropsReasoningDetails(t *testing.T) {
 	}
 }
 
-// The system-role workspace pin encodes as the completed-call pair it
-// records: an assistant message of tool_calls immediately answered by
-// tool messages — observed evidence at tool-output trust, never an
-// orphan result or a mid-list system message.
-func TestSystemHydrationPinEmitsToolPair(t *testing.T) {
+// Context records are harness user lines now: an origin change and a
+// completion reminder reach the wire as ordinary user text — never a
+// fabricated tool_calls/tool-role pair the model could answer.
+func TestSystemReminderEmitsUserText(t *testing.T) {
 	var captured RequestBody
 	svc, prov, _ := newService(t, false, func(w http.ResponseWriter, r *http.Request) {
 		json.NewDecoder(r.Body).Decode(&captured)
@@ -906,38 +905,38 @@ func TestSystemHydrationPinEmitsToolPair(t *testing.T) {
 	conv := newConv(t)
 	u, _ := entity.NewMessage(enum.RoleUser, "hi")
 	conv.Append(u)
-	pin, _ := entity.NewMessage(enum.RoleSystem, "")
-	call, _ := entity.NewToolCall("call_ws", "workspace", `{"path":"/srv/ws"}`, enum.TooltypeInjection)
-	call.SetStoredOutput("workspace changed to /srv/ws", "")
-	pin.AddToolCall(call)
-	conv.Append(pin)
+	for _, inner := range []string{
+		"Context record \"origin\":\n\nturn origin: the project board",
+		"Context record \"completions\":\n\nBackground completions the room has not read yet.",
+	} {
+		reminder, _ := entity.NewMessage(enum.RoleUser, "<system-reminder>\n"+inner+"\n</system-reminder>")
+		reminder.SetUserType(enum.LLMUserTypeHarness)
+		conv.Append(reminder)
+	}
 
 	model, _ := entity.NewModel("m")
 	if err := svc.Send(t.Context(), conv, prov, model, nil); err != nil {
 		t.Fatal(err)
 	}
-	var callMsg, resultMsg *MessageBody
+	var userTexts []string
 	for i := range captured.Messages {
 		m := &captured.Messages[i]
-		switch {
-		case m.Role == "system" && i > 0:
-			t.Fatalf("pin must not emit a mid-list system message: %+v", captured.Messages)
-		case len(m.ToolCalls) > 0:
-			callMsg = m
-		case m.Role == "tool":
-			resultMsg = m
+		if m.Role == "system" && i > 0 {
+			t.Fatalf("reminder must not emit a mid-list system message: %+v", captured.Messages)
+		}
+		if len(m.ToolCalls) > 0 || m.Role == "tool" {
+			t.Fatalf("context reminder fabricated a tool message: %+v", captured.Messages)
+		}
+		if m.Role == "user" {
+			if s, ok := m.Content.(string); ok {
+				userTexts = append(userTexts, s)
+			}
 		}
 	}
-	if callMsg == nil || callMsg.Role != "assistant" ||
-		len(callMsg.ToolCalls) != 1 || callMsg.ToolCalls[0].Function.Name != "workspace" {
-		t.Fatalf("pin call missing on wire: %+v", captured.Messages)
-	}
-	if resultMsg == nil || resultMsg.ToolCallID != callMsg.ToolCalls[0].ID {
-		t.Fatalf("pin result missing or unpaired: %+v", captured.Messages)
-	}
-	text, _ := resultMsg.Content.(string)
-	if !strings.Contains(text, "workspace changed to /srv/ws") {
-		t.Fatalf("pin output = %q", text)
+	joined := strings.Join(userTexts, "\n")
+	if strings.Count(joined, "turn origin: the project board") != 1 ||
+		strings.Count(joined, "Background completions the room has not read yet.") != 1 {
+		t.Fatalf("reminder text missing or duplicated in user turns: %v", userTexts)
 	}
 }
 

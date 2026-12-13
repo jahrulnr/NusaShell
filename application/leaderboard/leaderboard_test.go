@@ -11,48 +11,36 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
-	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
-	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
 // fakeCache is an in-memory drepo.Leaderboard.
 type fakeCache struct {
 	mu      sync.Mutex
-	data    drepo.BenchmarkCache
+	snap    valueobject.SourceSnapshot
 	loadErr error
 }
 
-func (f *fakeCache) Load(context.Context) (drepo.BenchmarkCache, error) {
+func (f *fakeCache) Load(context.Context) (valueobject.SourceSnapshot, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.loadErr != nil {
-		return nil, f.loadErr
+		return valueobject.SourceSnapshot{}, f.loadErr
 	}
-	out := drepo.BenchmarkCache{}
-	for k, v := range f.data {
-		out[k] = v
-	}
-	return out, nil
+	return f.snap, nil
 }
 
-func (f *fakeCache) Save(_ context.Context, source valueobject.BenchmarkSource, snap valueobject.SourceSnapshot) error {
+func (f *fakeCache) Save(_ context.Context, snap valueobject.SourceSnapshot) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.data == nil {
-		f.data = drepo.BenchmarkCache{}
-	}
-	f.data[source] = snap
+	f.snap = snap
 	return nil
 }
 
-func (f *fakeCache) seed(source valueobject.BenchmarkSource, snap valueobject.SourceSnapshot) {
+func (f *fakeCache) seed(snap valueobject.SourceSnapshot) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.data == nil {
-		f.data = drepo.BenchmarkCache{}
-	}
-	f.data[source] = snap
+	f.snap = snap
 }
 
 // fakeFetcher counts calls and can be held open to test single-flight.
@@ -75,6 +63,8 @@ func (f *fakeFetcher) Fetch(ctx context.Context) (valueobject.FetchedBenchmark, 
 			return valueobject.FetchedBenchmark{}, ctx.Err()
 		}
 	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	return f.result, f.err
 }
 
@@ -130,64 +120,66 @@ func providerWithSpecs(t *testing.T, id string, specs ...effortModelSpec) aggreg
 
 func f64p(v float64) *float64 { return &v }
 
-func benchEntry(source valueobject.BenchmarkSource, display, key string, score float64) valueobject.BenchmarkEntry {
+func arenaBench(display, key string, score float64) valueobject.BenchmarkEntry {
 	return valueobject.BenchmarkEntry{
-		Source: source, ModelDisplay: display, Key: key, Score: score, Agent: "Harness",
+		Source: valueobject.SourceArena, ModelDisplay: display, Key: key, Score: score,
 	}
+}
+
+func arenaThresholds() valueobject.Thresholds {
+	return valueobject.Thresholds{FrontierMin: f64p(1400), MidMin: f64p(1200)}
 }
 
 func TestVerdictParityWithDecide(t *testing.T) {
 	now := time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)
 	cache := &fakeCache{}
-	cache.seed(valueobject.SourceSwebench, valueobject.SourceSnapshot{
-		Entries:   []valueobject.BenchmarkEntry{benchEntry(valueobject.SourceSwebench, "Claude Sonnet 4.5", "4 5 claude sonnet", 72.5)},
-		FetchedAt: now,
-	})
-	cache.seed(valueobject.SourceArena, valueobject.SourceSnapshot{
-		Entries:   []valueobject.BenchmarkEntry{{Source: valueobject.SourceArena, ModelDisplay: "GPT-5", Key: "5 gpt", Score: 1500}},
+	cache.seed(valueobject.SourceSnapshot{
+		Entries: []valueobject.BenchmarkEntry{
+			arenaBench("Claude Sonnet 4.5", "4 5 claude sonnet", 1500),
+			{Source: valueobject.SourceArena, ModelDisplay: "GPT-5 High", Key: "5 gpt", Score: 1520, Effort: enum.EffortHigh},
+		},
 		FetchedAt: now,
 	})
 	tier := valueobject.TierSmall
 	settings := Settings{
-		Thresholds: map[valueobject.BenchmarkSource]valueobject.Thresholds{
-			valueobject.SourceSwebench: {FrontierMin: f64p(80), MidMin: f64p(50)},
-			valueobject.SourceArena:    {FrontierMin: f64p(1400), MidMin: f64p(1200)},
-		},
-		Overrides: map[string]valueobject.Tier{"prov_a:ovr-model": tier},
+		Thresholds: arenaThresholds(),
+		Overrides:  map[string]valueobject.Tier{"prov_a:ovr-model": tier},
 	}
 	svc := New(Deps{Cache: cache, Settings: settings, Now: func() time.Time { return now }})
 
 	for name, tc := range map[string]struct {
 		providerID, modelID string
+		effort              enum.Effort
 	}{
-		"swebench classified":     {"prov_a", "anthropic/claude-sonnet-4.5"},
-		"arena classified":        {"prov_a", "openai/gpt-5"},
-		"override":                {"prov_a", "ovr-model"},
-		"unmatched":               {"prov_a", "unknown/model-x"},
-		"override other provider": {"prov_b", "ovr-model"},
+		"arena classified":        {"prov_a", "anthropic/claude-sonnet-4.5", ""},
+		"arena effort classified": {"prov_a", "openai/gpt-5", enum.EffortHigh},
+		"override":                {"prov_a", "ovr-model", ""},
+		"unmatched":               {"prov_a", "unknown/model-x", ""},
+		"override other provider": {"prov_b", "ovr-model", ""},
 	} {
-		got, err := svc.Verdict(context.Background(), tc.providerID, tc.modelID, "")
+		got, err := svc.Verdict(context.Background(), tc.providerID, tc.modelID, tc.effort)
 		if err != nil {
 			t.Fatalf("%s: Verdict: %v", name, err)
 		}
 		// Rebuild the same input Decide would see, independently.
-		key := valueobject.NameKey(tc.modelID)
-		in := valueobject.TierInput{Key: key}
+		in := valueobject.TierInput{Key: valueobject.NameKey(tc.modelID), Effort: tc.effort}
 		if ov, ok := settings.Overrides[tc.providerID+":"+tc.modelID]; ok {
 			t := ov
 			in.Override = &t
 		}
-		for _, source := range []valueobject.BenchmarkSource{valueobject.SourceSwebench, valueobject.SourceArena} {
-			snap := cache.data[source]
-			si := valueobject.SourceInput{
-				Source: source, Entries: snap.Entries, FetchedAt: snap.FetchedAt,
-				Thresholds: settings.Thresholds[source],
-			}
-			if source == valueobject.SourceSwebench {
-				in.Swebench = si
-			} else {
-				in.Arena = si
-			}
+		wireEffort := "default"
+		if tc.effort != "" {
+			wireEffort = tc.effort.String()
+		}
+		if alias, ok := settings.Aliases[tc.providerID+":"+tc.modelID+":"+wireEffort]; ok {
+			a := alias
+			in.ArenaAlias = &a
+		}
+		in.Arena = valueobject.SourceInput{
+			Source:     valueobject.SourceArena,
+			Entries:    cache.snap.Entries,
+			FetchedAt:  cache.snap.FetchedAt,
+			Thresholds: settings.Thresholds,
 		}
 		want := valueobject.Decide(in)
 		if !reflect.DeepEqual(got, want) {
@@ -207,17 +199,28 @@ func TestVerdictNotFetched(t *testing.T) {
 	}
 }
 
+func TestVerdictCacheError(t *testing.T) {
+	cache := &fakeCache{loadErr: errors.New("cache corrupt")}
+	svc := New(Deps{Cache: cache})
+	if _, err := svc.Verdict(context.Background(), "p", "m", ""); err == nil {
+		t.Fatal("Verdict must surface the cache error")
+	}
+	if _, err := svc.Snapshot(context.Background()); err == nil {
+		t.Fatal("Snapshot must surface the cache error")
+	}
+}
+
 func TestRefreshSingleFlight(t *testing.T) {
 	now := time.Now()
-	swe := &fakeFetcher{result: valueobject.FetchedBenchmark{Entries: []valueobject.BenchmarkEntry{benchEntry(valueobject.SourceSwebench, "M", "k", 70)}, UpstreamDate: "2026-02-26"}}
-	arena := &fakeFetcher{result: valueobject.FetchedBenchmark{Entries: []valueobject.BenchmarkEntry{{Source: valueobject.SourceArena, ModelDisplay: "A", Key: "a", Score: 1400}}, UpstreamDate: "2026-11-22"}}
-	swe.hold, arena.hold = make(chan struct{}), make(chan struct{})
+	arena := &fakeFetcher{
+		result: valueobject.FetchedBenchmark{
+			Entries:      []valueobject.BenchmarkEntry{arenaBench("A", "a", 1400)},
+			UpstreamDate: "2026-11-22",
+		},
+		hold: make(chan struct{}),
+	}
 	cache := &fakeCache{}
-	svc := New(Deps{
-		Cache:    cache,
-		Fetchers: map[valueobject.BenchmarkSource]dservice.BenchmarkFetcher{valueobject.SourceSwebench: swe, valueobject.SourceArena: arena},
-		Now:      func() time.Time { return now },
-	})
+	svc := New(Deps{Cache: cache, Fetcher: arena, Now: func() time.Time { return now }})
 
 	type result struct {
 		st RefreshStatus
@@ -229,18 +232,17 @@ func TestRefreshSingleFlight(t *testing.T) {
 		st, jn := svc.Refresh(context.Background())
 		first <- result{st, jn}
 	}()
-	// Wait until both fetches are in flight, then join from a second caller.
+	// Wait until the fetch is in flight, then join from a second caller.
 	deadline := time.Now().Add(2 * time.Second)
-	for swe.callCount()+arena.callCount() < 2 && time.Now().Before(deadline) {
+	for arena.callCount() < 1 && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
 	go func() {
 		st, jn := svc.Refresh(context.Background())
 		second <- result{st, jn}
 	}()
-	// Let the second caller reach the join wait, then release the fetches.
+	// Let the second caller reach the join wait, then release the fetch.
 	time.Sleep(20 * time.Millisecond)
-	close(swe.hold)
 	close(arena.hold)
 	res := <-first
 	res2 := <-second
@@ -250,46 +252,39 @@ func TestRefreshSingleFlight(t *testing.T) {
 	if !res2.jn {
 		t.Fatal("second Refresh must join the running one")
 	}
-	st2 := res2.st
-	if swe.callCount() != 1 || arena.callCount() != 1 {
-		t.Fatalf("fetcher calls = %d/%d, want 1 each", swe.callCount(), arena.callCount())
+	if arena.callCount() != 1 {
+		t.Fatalf("fetcher calls = %d, want 1", arena.callCount())
 	}
-	if len(res.st.Results) != 2 || len(st2.Results) != 2 {
-		t.Fatalf("statuses = %+v / %+v", res.st, st2)
+	if res.st.Error != "" || res.st.Entries != 1 {
+		t.Fatalf("refresh status = %+v", res.st)
 	}
-	for _, r := range res.st.Results {
-		if r.Error != "" {
-			t.Fatalf("refresh result = %+v", r)
-		}
+	if res2.st.Error != "" || res2.st.Entries != 1 {
+		t.Fatalf("joined refresh status = %+v", res2.st)
 	}
-	// Both snapshots landed in the cache.
+	// The snapshot landed in the cache.
 	stored, err := cache.Load(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(stored[valueobject.SourceSwebench].Entries) != 1 || len(stored[valueobject.SourceArena].Entries) != 1 {
+	if len(stored.Entries) != 1 {
 		t.Fatalf("cache = %+v", stored)
 	}
 }
 
 func TestStartDoesNotBlockOnFetch(t *testing.T) {
-	swe := &fakeFetcher{hold: make(chan struct{})}
-	arena := &fakeFetcher{}
-	svc := New(Deps{
-		Cache:    &fakeCache{},
-		Fetchers: map[valueobject.BenchmarkSource]dservice.BenchmarkFetcher{valueobject.SourceSwebench: swe, valueobject.SourceArena: arena},
-	})
+	arena := &fakeFetcher{hold: make(chan struct{})}
+	svc := New(Deps{Cache: &fakeCache{}, Fetcher: arena})
 
 	if joined := svc.Start(); joined {
 		t.Fatal("first Start must lead, not join")
 	}
-	// Start returned while the swebench fetch is still gated.
+	// Start returned while the fetch is still gated.
 	deadline := time.Now().Add(2 * time.Second)
-	for swe.callCount() == 0 && time.Now().Before(deadline) {
+	for arena.callCount() == 0 && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
-	if swe.callCount() != 1 {
-		t.Fatalf("fetcher calls = %d, want 1", swe.callCount())
+	if arena.callCount() != 1 {
+		t.Fatalf("fetcher calls = %d, want 1", arena.callCount())
 	}
 	if !svc.Refreshing() {
 		t.Fatal("Refreshing must be true while the fetch is gated")
@@ -297,11 +292,11 @@ func TestStartDoesNotBlockOnFetch(t *testing.T) {
 	if joined := svc.Start(); !joined {
 		t.Fatal("second Start during a refresh must report joined")
 	}
-	if swe.callCount() != 1 || arena.callCount() > 1 {
-		t.Fatalf("joined Start must not refetch: %d/%d", swe.callCount(), arena.callCount())
+	if arena.callCount() != 1 {
+		t.Fatalf("joined Start must not refetch: %d", arena.callCount())
 	}
 
-	close(swe.hold)
+	close(arena.hold)
 	deadline = time.Now().Add(2 * time.Second)
 	for svc.Refreshing() && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
@@ -311,125 +306,124 @@ func TestStartDoesNotBlockOnFetch(t *testing.T) {
 	}
 }
 
-func TestRefreshFailOpenPerSource(t *testing.T) {
+func TestRefreshFailOpenKeepsPriorSnapshot(t *testing.T) {
 	now := time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)
 	prev := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
 	cache := &fakeCache{}
-	cache.seed(valueobject.SourceSwebench, valueobject.SourceSnapshot{
-		Entries:   []valueobject.BenchmarkEntry{benchEntry(valueobject.SourceSwebench, "Old", "old", 55)},
+	cache.seed(valueobject.SourceSnapshot{
+		Entries:   []valueobject.BenchmarkEntry{arenaBench("Old", "old", 1300)},
 		FetchedAt: prev,
 	})
-	swe := &fakeFetcher{err: errors.New("swebench: context deadline exceeded (after 3 attempts)")}
-	arena := &fakeFetcher{result: valueobject.FetchedBenchmark{
-		Entries:      []valueobject.BenchmarkEntry{{Source: valueobject.SourceArena, ModelDisplay: "A", Key: "a", Score: 1400}},
-		UpstreamDate: "2026-11-22",
-	}}
-	svc := New(Deps{
-		Cache:    cache,
-		Fetchers: map[valueobject.BenchmarkSource]dservice.BenchmarkFetcher{valueobject.SourceSwebench: swe, valueobject.SourceArena: arena},
-		Now:      func() time.Time { return now },
-	})
+	arena := &fakeFetcher{err: errors.New("arena: HTTP 500 (after 3 attempts)")}
+	svc := New(Deps{Cache: cache, Fetcher: arena, Now: func() time.Time { return now }})
 
 	st, joined := svc.Refresh(context.Background())
 	if joined {
 		t.Fatal("unexpected join")
 	}
-	var sweRes, arenaRes *SourceRefresh
-	for i := range st.Results {
-		switch st.Results[i].Source {
-		case valueobject.SourceSwebench:
-			sweRes = &st.Results[i]
-		case valueobject.SourceArena:
-			arenaRes = &st.Results[i]
-		}
-	}
-	if sweRes == nil || arenaRes == nil {
-		t.Fatalf("results = %+v", st.Results)
-	}
-	if sweRes.Error == "" || arenaRes.Error != "" {
-		t.Fatalf("swebench err=%q arena err=%q", sweRes.Error, arenaRes.Error)
+	if st.Error != "arena: HTTP 500 (after 3 attempts)" {
+		t.Fatalf("refresh status = %+v", st)
 	}
 
 	stored, err := cache.Load(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	sweSnap := stored[valueobject.SourceSwebench]
-	if len(sweSnap.Entries) != 1 || sweSnap.Entries[0].ModelDisplay != "Old" {
-		t.Fatalf("fail-open lost previous entries: %+v", sweSnap.Entries)
+	if len(stored.Entries) != 1 || stored.Entries[0].ModelDisplay != "Old" {
+		t.Fatalf("fail-open lost previous entries: %+v", stored.Entries)
 	}
-	if !sweSnap.FetchedAt.Equal(prev) {
-		t.Fatalf("fail-open moved FetchedAt to %v", sweSnap.FetchedAt)
+	if !stored.FetchedAt.Equal(prev) {
+		t.Fatalf("fail-open moved FetchedAt to %v", stored.FetchedAt)
 	}
-	if sweSnap.LastError != "swebench: context deadline exceeded (after 3 attempts)" || !sweSnap.LastErrorAt.Equal(now) {
-		t.Fatalf("fail-open error fields = %q @ %v", sweSnap.LastError, sweSnap.LastErrorAt)
+	if stored.LastError != "arena: HTTP 500 (after 3 attempts)" || !stored.LastErrorAt.Equal(now) {
+		t.Fatalf("fail-open error fields = %q @ %v", stored.LastError, stored.LastErrorAt)
 	}
-	arenaSnap := stored[valueobject.SourceArena]
-	if len(arenaSnap.Entries) != 1 || arenaSnap.UpstreamDate != "2026-11-22" || arenaSnap.LastError != "" {
-		t.Fatalf("arena snapshot = %+v", arenaSnap)
+}
+
+func TestRefreshReplacesSnapshotOnSuccess(t *testing.T) {
+	now := time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)
+	prev := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
+	cache := &fakeCache{}
+	cache.seed(valueobject.SourceSnapshot{
+		Entries:     []valueobject.BenchmarkEntry{arenaBench("Old", "old", 1300)},
+		FetchedAt:   prev,
+		LastError:   "arena: HTTP 500 (after 3 attempts)",
+		LastErrorAt: prev,
+	})
+	arena := &fakeFetcher{result: valueobject.FetchedBenchmark{
+		Entries:      []valueobject.BenchmarkEntry{arenaBench("New", "new", 1500)},
+		UpstreamDate: "2026-11-22",
+	}}
+	svc := New(Deps{Cache: cache, Fetcher: arena, Now: func() time.Time { return now }})
+
+	st, _ := svc.Refresh(context.Background())
+	if st.Error != "" || st.Entries != 1 {
+		t.Fatalf("refresh status = %+v", st)
+	}
+	stored, err := cache.Load(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stored.Entries) != 1 || stored.Entries[0].ModelDisplay != "New" ||
+		!stored.FetchedAt.Equal(now) || stored.UpstreamDate != "2026-11-22" ||
+		stored.LastError != "" || !stored.LastErrorAt.IsZero() {
+		t.Fatalf("snapshot = %+v", stored)
 	}
 }
 
 func TestSnapshot(t *testing.T) {
 	now := time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)
 	cache := &fakeCache{}
-	cache.seed(valueobject.SourceSwebench, valueobject.SourceSnapshot{
-		Entries:      []valueobject.BenchmarkEntry{benchEntry(valueobject.SourceSwebench, "Claude Sonnet 4.5", "4 5 claude sonnet", 72.5)},
+	cache.seed(valueobject.SourceSnapshot{
+		Entries: []valueobject.BenchmarkEntry{
+			arenaBench("Claude Sonnet 4.5", "4 5 claude sonnet", 1500),
+			{Source: valueobject.SourceArena, ModelDisplay: "GPT-5 High", Key: "5 gpt", Score: 1520, Effort: enum.EffortHigh},
+		},
 		FetchedAt:    now,
-		UpstreamDate: "2026-02-26",
-	})
-	cache.seed(valueobject.SourceArena, valueobject.SourceSnapshot{
-		Entries:   []valueobject.BenchmarkEntry{{Source: valueobject.SourceArena, ModelDisplay: "GPT-5", Key: "5 gpt", Score: 1500}},
-		FetchedAt: now,
+		UpstreamDate: "2026-11-22",
 	})
 	providers := fakeProviders{list: []aggregate.Provider{
 		providerWithModels(t, "prov_a", "anthropic/claude-sonnet-4.5", "openai/gpt-5", "other/unknown"),
 	}}
-	settings := Settings{
-		Thresholds: map[valueobject.BenchmarkSource]valueobject.Thresholds{
-			valueobject.SourceSwebench: {FrontierMin: f64p(80), MidMin: f64p(50)},
-			valueobject.SourceArena:    {FrontierMin: f64p(1400), MidMin: f64p(1200)},
-		},
-	}
-	svc := New(Deps{Cache: cache, Providers: providers, Settings: settings, Now: func() time.Time { return now }})
+	svc := New(Deps{Cache: cache, Providers: providers, Settings: Settings{Thresholds: arenaThresholds()}, Now: func() time.Time { return now }})
 
 	snap, err := svc.Snapshot(context.Background())
 	if err != nil {
 		t.Fatalf("Snapshot: %v", err)
 	}
-	if len(snap.Sources) != 2 {
+	if len(snap.Sources) != 1 {
 		t.Fatalf("sources = %+v", snap.Sources)
 	}
-	if snap.Sources[0].ID != valueobject.SourceSwebench || snap.Sources[0].Name != "SWE-bench" ||
-		snap.Sources[0].UpstreamDate != "2026-02-26" {
+	if snap.Sources[0].ID != valueobject.SourceArena || snap.Sources[0].Name != "LMArena" ||
+		snap.Sources[0].UpstreamDate != "2026-11-22" {
 		t.Fatalf("source view = %+v", snap.Sources[0])
 	}
-	if len(snap.Swebench) != 1 || len(snap.Arena) != 1 {
-		t.Fatalf("rows = %d/%d", len(snap.Swebench), len(snap.Arena))
+	if len(snap.Arena) != 2 {
+		t.Fatalf("arena rows = %d", len(snap.Arena))
 	}
+	// Model rows: sonnet (default effort) matches the unstated arena row;
+	// gpt-5's only arena row is effort-high, so its default row is
+	// unmatched; unknown matches nothing.
 	if len(snap.Models) != 3 {
 		t.Fatalf("models = %+v", snap.Models)
 	}
 	byID := map[string]ModelBenchmark{}
 	for _, m := range snap.Models {
-		byID[m.ModelID] = m
+		byID[m.ModelID+"/"+string(m.Effort)] = m
 	}
-	swe := byID["anthropic/claude-sonnet-4.5"]
-	if swe.Verdict.Tier != valueobject.TierMid || swe.Verdict.Reason != valueobject.ReasonSwebench {
-		t.Fatalf("swe verdict = %+v", swe.Verdict)
+	sonnet := byID["anthropic/claude-sonnet-4.5/"]
+	if sonnet.Verdict.Tier != valueobject.TierFrontier || sonnet.Verdict.Reason != valueobject.ReasonArena {
+		t.Fatalf("sonnet verdict = %+v", sonnet.Verdict)
 	}
-	if swe.Swebench == nil || swe.Swebench.Score != 72.5 || swe.Arena != nil {
-		t.Fatalf("matched entries = %+v/%+v", swe.Swebench, swe.Arena)
+	if sonnet.Arena == nil || sonnet.Arena.Score != 1500 {
+		t.Fatalf("matched entry = %+v", sonnet.Arena)
 	}
-	arenaM := byID["openai/gpt-5"]
-	if arenaM.Verdict.Tier != valueobject.TierFrontier || arenaM.Verdict.Reason != valueobject.ReasonArena {
-		t.Fatalf("arena verdict = %+v", arenaM.Verdict)
+	gpt := byID["openai/gpt-5/"]
+	if gpt.Verdict.Reason != valueobject.ReasonUnmatched || gpt.Arena != nil {
+		t.Fatalf("gpt-5 default verdict = %+v arena=%+v", gpt.Verdict, gpt.Arena)
 	}
-	if arenaM.Arena == nil || arenaM.Arena.Score != 1500 || arenaM.Swebench != nil {
-		t.Fatalf("matched entries = %+v/%+v", arenaM.Swebench, arenaM.Arena)
-	}
-	unknown := byID["other/unknown"]
-	if unknown.Verdict.Reason != valueobject.ReasonUnmatched || unknown.Swebench != nil || unknown.Arena != nil {
+	unknown := byID["other/unknown/"]
+	if unknown.Verdict.Reason != valueobject.ReasonUnmatched || unknown.Arena != nil {
 		t.Fatalf("unknown verdict = %+v", unknown.Verdict)
 	}
 }
@@ -438,40 +432,58 @@ func TestRunRefreshesStaleCache(t *testing.T) {
 	now := time.Now()
 	old := now.Add(-25 * time.Hour)
 	cache := &fakeCache{}
-	cache.seed(valueobject.SourceSwebench, valueobject.SourceSnapshot{FetchedAt: old})
-	cache.seed(valueobject.SourceArena, valueobject.SourceSnapshot{FetchedAt: old})
-	swe := &fakeFetcher{result: valueobject.FetchedBenchmark{}}
+	cache.seed(valueobject.SourceSnapshot{FetchedAt: old})
 	arena := &fakeFetcher{result: valueobject.FetchedBenchmark{}}
 	svc := New(Deps{
-		Cache:    cache,
-		Fetchers: map[valueobject.BenchmarkSource]dservice.BenchmarkFetcher{valueobject.SourceSwebench: swe, valueobject.SourceArena: arena},
-		Now:      func() time.Time { return now },
+		Cache:   cache,
+		Fetcher: arena,
+		Now:     func() time.Time { return now },
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { svc.Run(ctx); close(done) }()
 	deadline := time.Now().Add(2 * time.Second)
-	for swe.callCount()+arena.callCount() < 2 && time.Now().Before(deadline) {
+	for arena.callCount() < 1 && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
 	cancel()
 	<-done
-	if swe.callCount() != 1 || arena.callCount() != 1 {
-		t.Fatalf("stale cache must refresh once at start: %d/%d", swe.callCount(), arena.callCount())
+	if arena.callCount() != 1 {
+		t.Fatalf("stale cache must refresh once at start: %d", arena.callCount())
+	}
+}
+
+func TestRunRefreshesMissingCache(t *testing.T) {
+	now := time.Now()
+	arena := &fakeFetcher{result: valueobject.FetchedBenchmark{}}
+	svc := New(Deps{
+		Cache:   &fakeCache{},
+		Fetcher: arena,
+		Now:     func() time.Time { return now },
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { svc.Run(ctx); close(done) }()
+	deadline := time.Now().Add(2 * time.Second)
+	for arena.callCount() < 1 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	<-done
+	if arena.callCount() != 1 {
+		t.Fatalf("missing cache must refresh once at start: %d", arena.callCount())
 	}
 }
 
 func TestRunSkipsFreshCache(t *testing.T) {
 	now := time.Now()
 	cache := &fakeCache{}
-	cache.seed(valueobject.SourceSwebench, valueobject.SourceSnapshot{FetchedAt: now})
-	cache.seed(valueobject.SourceArena, valueobject.SourceSnapshot{FetchedAt: now})
-	swe := &fakeFetcher{}
+	cache.seed(valueobject.SourceSnapshot{FetchedAt: now})
 	arena := &fakeFetcher{}
 	svc := New(Deps{
-		Cache:    cache,
-		Fetchers: map[valueobject.BenchmarkSource]dservice.BenchmarkFetcher{valueobject.SourceSwebench: swe, valueobject.SourceArena: arena},
-		Now:      func() time.Time { return now },
+		Cache:   cache,
+		Fetcher: arena,
+		Now:     func() time.Time { return now },
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -479,16 +491,15 @@ func TestRunSkipsFreshCache(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	cancel()
 	<-done
-	if swe.callCount() != 0 || arena.callCount() != 0 {
-		t.Fatalf("fresh cache must not refresh at start: %d/%d", swe.callCount(), arena.callCount())
+	if arena.callCount() != 0 {
+		t.Fatalf("fresh cache must not refresh at start: %d", arena.callCount())
 	}
 }
 
 func TestSnapshotEffortRows(t *testing.T) {
 	now := time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)
 	cache := &fakeCache{}
-	cache.seed(valueobject.SourceSwebench, valueobject.SourceSnapshot{FetchedAt: now})
-	cache.seed(valueobject.SourceArena, valueobject.SourceSnapshot{
+	cache.seed(valueobject.SourceSnapshot{
 		Entries: []valueobject.BenchmarkEntry{
 			{Source: valueobject.SourceArena, ModelDisplay: "Claude Opus 5 (High)", Key: "5 claude opus", Score: 1500, Effort: enum.EffortHigh},
 			{Source: valueobject.SourceArena, ModelDisplay: "Claude Opus 5 (Max)", Key: "5 claude opus", Score: 1520, Effort: enum.EffortMax},
@@ -501,12 +512,7 @@ func TestSnapshotEffortRows(t *testing.T) {
 			effortModelSpec{id: "other/plain"},
 		),
 	}}
-	settings := Settings{
-		Thresholds: map[valueobject.BenchmarkSource]valueobject.Thresholds{
-			valueobject.SourceArena: {FrontierMin: f64p(1400), MidMin: f64p(1200)},
-		},
-	}
-	svc := New(Deps{Cache: cache, Providers: providers, Settings: settings, Now: func() time.Time { return now }})
+	svc := New(Deps{Cache: cache, Providers: providers, Settings: Settings{Thresholds: arenaThresholds()}, Now: func() time.Time { return now }})
 
 	snap, err := svc.Snapshot(context.Background())
 	if err != nil {
@@ -556,13 +562,10 @@ func TestSnapshotEffortRows(t *testing.T) {
 func TestSnapshotVerdictParityPerRow(t *testing.T) {
 	now := time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)
 	cache := &fakeCache{}
-	cache.seed(valueobject.SourceSwebench, valueobject.SourceSnapshot{
-		Entries:   []valueobject.BenchmarkEntry{benchEntry(valueobject.SourceSwebench, "Claude Sonnet 4.5", "4 5 claude sonnet", 72.5)},
-		FetchedAt: now,
-	})
-	cache.seed(valueobject.SourceArena, valueobject.SourceSnapshot{
+	cache.seed(valueobject.SourceSnapshot{
 		Entries: []valueobject.BenchmarkEntry{
-			{Source: valueobject.SourceArena, ModelDisplay: "Claude Opus 5 (High)", Key: "5 claude opus", Score: 1500, Effort: enum.EffortHigh},
+			arenaBench("Claude Sonnet 4.5", "4 5 claude sonnet", 1500),
+			{Source: valueobject.SourceArena, ModelDisplay: "Claude Opus 5 (High)", Key: "5 claude opus", Score: 1520, Effort: enum.EffortHigh},
 		},
 		FetchedAt: now,
 	})
@@ -573,11 +576,8 @@ func TestSnapshotVerdictParityPerRow(t *testing.T) {
 		),
 	}}
 	settings := Settings{
-		Thresholds: map[valueobject.BenchmarkSource]valueobject.Thresholds{
-			valueobject.SourceSwebench: {FrontierMin: f64p(80), MidMin: f64p(50)},
-			valueobject.SourceArena:    {FrontierMin: f64p(1400), MidMin: f64p(1200)},
-		},
-		Overrides: map[string]valueobject.Tier{"prov_a:anthropic/claude-opus-5": valueobject.TierMid},
+		Thresholds: arenaThresholds(),
+		Overrides:  map[string]valueobject.Tier{"prov_a:anthropic/claude-opus-5": valueobject.TierMid},
 	}
 	svc := New(Deps{Cache: cache, Providers: providers, Settings: settings, Now: func() time.Time { return now }})
 
@@ -607,26 +607,20 @@ func TestRefreshStoresAmbiguousArenaRows(t *testing.T) {
 			{Source: valueobject.SourceArena, ModelDisplay: "Claude Opus 5 (High)", Key: "5 claude opus", Score: 1490, Effort: enum.EffortHigh},
 		},
 	}}
-	swe := &fakeFetcher{result: valueobject.FetchedBenchmark{}}
 	svc := New(Deps{
-		Cache: &fakeCache{},
-		Fetchers: map[valueobject.BenchmarkSource]dservice.BenchmarkFetcher{
-			valueobject.SourceSwebench: swe,
-			valueobject.SourceArena:    arena,
-		},
-		Now: func() time.Time { return now },
+		Cache:   &fakeCache{},
+		Fetcher: arena,
+		Now:     func() time.Time { return now },
 	})
 	st, _ := svc.Refresh(context.Background())
-	for _, r := range st.Results {
-		if r.Error != "" {
-			t.Fatalf("refresh result = %+v", r)
-		}
+	if st.Error != "" {
+		t.Fatalf("refresh status = %+v", st)
 	}
 	stored, err := svc.deps.Cache.Load(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	entries := stored[valueobject.SourceArena].Entries
+	entries := stored.Entries
 	if len(entries) != 2 {
 		t.Fatalf("stored entries = %+v, want both duplicates kept", entries)
 	}
@@ -640,8 +634,7 @@ func TestRefreshStoresAmbiguousArenaRows(t *testing.T) {
 func TestSnapshotAliasReachesOnlyItsRow(t *testing.T) {
 	now := time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)
 	cache := &fakeCache{}
-	cache.seed(valueobject.SourceSwebench, valueobject.SourceSnapshot{FetchedAt: now})
-	cache.seed(valueobject.SourceArena, valueobject.SourceSnapshot{
+	cache.seed(valueobject.SourceSnapshot{
 		Entries: []valueobject.BenchmarkEntry{
 			// Keys elsewhere — only the pinned display can find this row.
 			{Source: valueobject.SourceArena, ModelDisplay: "Pinned Display", Key: "unrelated", Score: 1550, Effort: enum.EffortHigh},
@@ -657,9 +650,7 @@ func TestSnapshotAliasReachesOnlyItsRow(t *testing.T) {
 		}),
 	}}
 	settings := Settings{
-		Thresholds: map[valueobject.BenchmarkSource]valueobject.Thresholds{
-			valueobject.SourceArena: {FrontierMin: f64p(1400), MidMin: f64p(1200)},
-		},
+		Thresholds: arenaThresholds(),
 		Aliases: map[string]string{
 			"prov_a:anthropic/claude-opus-5:high": "Pinned Display",
 		},

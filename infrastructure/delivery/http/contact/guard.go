@@ -82,6 +82,24 @@ func RegisterGuard(api *gin.RouterGroup, svc GuardService) {
 		if decisions == nil {
 			decisions = []valueobject.GuardRecord{}
 		}
-		c.JSON(http.StatusOK, gin.H{"decisions": decisions})
+		// A change row carries only id, at, kind, and its change payload —
+		// never the decision fields it does not have.
+		rows := make([]any, 0, len(decisions))
+		for _, d := range decisions {
+			if d.Kind == enum.GuardAuditChange {
+				rows = append(rows, guardChangeView{ID: d.ID, At: d.At, Kind: d.Kind, Change: d.Change})
+				continue
+			}
+			rows = append(rows, d)
+		}
+		c.JSON(http.StatusOK, gin.H{"decisions": rows})
 	})
+}
+
+// guardChangeView is the wire shape of a configuration-change audit row.
+type guardChangeView struct {
+	ID     string                   `json:"id"`
+	At     time.Time                `json:"at"`
+	Kind   enum.GuardAuditKind      `json:"kind"`
+	Change *valueobject.GuardChange `json:"change"`
 }

@@ -107,7 +107,7 @@ func TestMessagesCompactionSanitizesSignedThinking(t *testing.T) {
 	}
 
 	app, prov := styleFixture(t, enum.StyleMessages, textmessages.New(coretext.Options{}), false, handler)
-	setFixtureKeepTail(app, 4)
+	setFixtureKeepTail(app, 3)
 
 	for _, text := range []string{"first", "second"} {
 		if _, err := app.Send(t.Context(), "room", "gw1", "m1", text, nil, appjob.SendOptions{}, nil); err != nil {

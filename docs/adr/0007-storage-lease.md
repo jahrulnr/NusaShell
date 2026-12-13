@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted design direction — 2026-11-29, accepted by the Lead for BL-36. This is the binding SA contract for the storage lease. It is not implemented yet. BL-34 must not write to a target storage until this contract is implemented and the lock-aware server/CLI build is in use.
+Implemented — the shared/exclusive lease, holder records, and migration marker protocol below are in force in `infrastructure/repository/storagelease`; `serve` and every storage-opening CLI command acquire the lease before opening storage.
 
 ## Context
 

@@ -84,7 +84,7 @@ func prepareBinaryInstall(system.Service, string, io.Writer) error {
 // own default PATH remains available for service children that are not
 // agent processes.
 func serviceEnv(home, configPath string) map[string]string {
-	return map[string]string{"CONFIG_PATH": configPath}
+	return map[string]string{"CONFIG_PATH": configPath, EnvManaged: "1"}
 }
 
 func removeInstalledBinary(path string) (bool, error) {

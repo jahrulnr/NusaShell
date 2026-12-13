@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { newTurn, applyFrame, snapshotSegments, historyItems, liveHistory, liveSegments, joinText, group, foldGhosts, isGhostTool, toolSummary, toolFailed, closeStatus, toolEnding, userLayout, formatDuration, toolClock, provenance, chatOrigin, handoffTitle, relayName, turnEnds, toolRoom, shortHandle } from '../lib/turn.js';
+import { newTurn, applyFrame, snapshotSegments, historyItems, liveHistory, liveSegments, joinText, group, foldGhosts, isGhostTool, toolSummary, toolFailed, closeStatus, toolEnding, userLayout, formatDuration, toolClock, provenance, chatOrigin, handoffTitle, relayName, turnEnds, toolRoom, shortHandle, reminderBody } from '../lib/turn.js';
 
 const turn = () => newTurn({ turnId: 't1', requestId: 'r1', conversationId: 'c1', kind: 'send' });
 const frame = (type, payload, seq) => ({ type, payload, seq });
@@ -213,7 +213,7 @@ test('history emits a delivery item for a reply whose chats refused it', () => {
   assert.equal(delivery.receipt, '');
 });
 
-test('history keeps a workspace injection as the tools\' folder, not a row', () => {
+test('history skips a legacy context record without reading a cwd from it', () => {
   const items = historyItems([{
     id: 'm1', role: 'assistant',
     parts: [{ kind: 'tool_call', toolCallId: 'w' }, { kind: 'tool_call', toolCallId: 'c' }],
@@ -223,8 +223,20 @@ test('history keeps a workspace injection as the tools\' folder, not a row', () 
     ],
   }]);
   assert.equal(items.length, 1);
-  assert.equal(items[0].cwd, '/proj');
+  assert.equal(items[0].cwd, undefined);
   assert.equal(items[0].status, 'pending');
+});
+
+test('reminderBody shows a context reminder without its envelope', () => {
+  assert.equal(
+    reminderBody('<system-reminder>\nContext record "origin":\n\nturn origin: the project board\n</system-reminder>'),
+    'Context record "origin":\n\nturn origin: the project board',
+  );
+  assert.equal(reminderBody('Head section "skills" changed:\n\n- deploy'), 'Head section "skills" changed:\n\n- deploy');
+  // Not a reminder: owner and harness text pass through untouched.
+  assert.equal(reminderBody('[Continued by NusaShell after a restart]'), '[Continued by NusaShell after a restart]');
+  assert.equal(reminderBody('<system-reminder>\nunterminated'), '<system-reminder>\nunterminated');
+  assert.equal(reminderBody(''), '');
 });
 
 test('an assistant message with only content and tool calls still reads in order', () => {

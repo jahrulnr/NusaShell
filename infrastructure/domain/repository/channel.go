@@ -38,11 +38,23 @@ type InboundLog interface {
 	Prune(ctx context.Context, before time.Time) error
 }
 
+// ChannelSettingsEntry is one stored channel_settings row: the row's
+// channel key and its opaque document.
+type ChannelSettingsEntry struct {
+	Channel  string
+	Document json.RawMessage
+}
+
 // ChannelSettings stores each channel's own settings document. The shape
 // belongs to the channel adapter; the store keeps it opaque.
 type ChannelSettings interface {
 	// Get returns the stored document; not found, with a stable error identity, when the channel has none yet.
 	Get(ctx context.Context, channel string) (json.RawMessage, error)
+	// Documents returns every stored document, ordered by channel key —
+	// including keys that are not channel names (a channel's runtime
+	// state rows live in the same table). Named Documents, not List,
+	// because one store also answers ChannelLink.List.
+	Documents(ctx context.Context) ([]ChannelSettingsEntry, error)
 	// Put replaces the stored document.
 	Put(ctx context.Context, channel string, doc json.RawMessage) error
 }

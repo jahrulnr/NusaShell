@@ -86,7 +86,7 @@ func (a *App) Consolidate(ctx context.Context, convID string, sealed []entity.Me
 				lines = append(lines, line{text: "[assistant] " + a.scrub(clipRunes(text, consolidateContextMax))})
 			}
 			for _, call := range m.ToolCalls() {
-				if call.Type() == enum.TooltypeInjection || !call.HasOutput() {
+				if !call.HasOutput() {
 					continue
 				}
 				lines = append(lines, line{text: "[tool " + call.Name() + "] " + a.scrub(clipRunes(call.Output(), consolidateContextMax))})

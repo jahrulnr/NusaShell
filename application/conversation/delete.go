@@ -52,6 +52,14 @@ func (app *ConversationApp) Delete(ctx context.Context, convID string) error {
 // gone. Artifact cleanup after the room is gone is best-effort: a
 // failure there never turns a completed delete into an error.
 func (app *ConversationApp) DeleteReport(ctx context.Context, convID string, requireIdle bool) (report DeleteReport, err error) {
+	// The report reads room state and posts a destructive job, so it
+	// holds an admission permit for the whole operation: an import
+	// reservation refuses to overlap it.
+	admission, aerr := app.beginRoomAdmission(convID)
+	if aerr != nil {
+		return report, aerr
+	}
+	defer admission()
 	// A lead's sidekick works for that lead alone, so it goes first: when
 	// this delete later fails or is canceled, the lead can open a fresh
 	// sidekick; the reverse order would leave a hidden room no surface names.
@@ -73,8 +81,11 @@ func (app *ConversationApp) DeleteReport(ctx context.Context, convID string, req
 	if requireIdle {
 		post = app.postIdle
 	}
-	if _, perr := post(convID, j); errors.Is(perr, errRoomBusy) {
-		return report, apperror.New(409, "conversation is busy", perr)
+	if _, perr := post(convID, j); perr != nil {
+		if errors.Is(perr, errRoomBusy) {
+			return report, apperror.New(409, "conversation is busy", perr)
+		}
+		return report, perr
 	}
 	select {
 	case err := <-res:
@@ -94,50 +105,59 @@ func (app *ConversationApp) DeleteReport(ctx context.Context, convID string, req
 			}
 		}
 		// The thread's view goes with it; a stale one only wastes a row.
-		if views, err := app.threadViews(); err == nil {
-			_ = views.Delete(context.WithoutCancel(ctx), convID)
-		}
-		// The descriptions the room's files produced are that room's text:
-		// they leave with it rather than waiting for a delete-all.
-		app.mu.Lock()
-		descriptions := app.mediaDescriptions
-		app.mu.Unlock()
-		if descriptions != nil {
-			_ = descriptions.Purge(convID)
-		}
-		// Room-scoped artifacts leave with the room: the picks its pages
-		// made — each naming the screenshot upload it points at — and its
-		// browser recordings. Both cleanups run detached like the view
-		// cleanup above: the room is already gone, so an abandoned caller
-		// must not leave its artifacts behind.
-		app.mu.Lock()
-		picks, recordings, uploads := app.picks, app.recordings, app.uploads
-		app.mu.Unlock()
-		clean := context.WithoutCancel(ctx)
-		if picks != nil {
-			if removed, perr := picks.DeleteConversation(clean, convID); perr == nil {
-				report.Files.Picks = len(removed)
-				if uploads != nil {
-					for _, p := range removed {
-						if p.Upload == "" {
-							continue
-						}
-						if uerr := uploads.Delete(clean, p.Upload); uerr == nil {
-							report.Files.Uploads++
-						}
-					}
-				}
-			}
-		}
-		if recordings != nil {
-			if n, perr := recordings.DeleteConversation(clean, convID); perr == nil {
-				report.Files.Recordings = n
-			}
-		}
+		// Room-scoped artifacts leave with the room too — see
+		// cleanupDeletedFiles, shared with the import replacement path.
+		report.Files = app.cleanupDeletedFiles(ctx, convID)
 		return report, nil
 	case <-ctx.Done():
 		return report, apperror.New(408, "delete request canceled", ctx.Err())
 	}
+}
+
+// cleanupDeletedFiles removes the artifacts only the removed room owned:
+// its thread view, the media descriptions its files produced, the picks
+// its pages made — each naming the screenshot upload it points at — and
+// its browser recordings. Ordinary uploads are owner-scoped and stay;
+// only a pick's own linked screenshot goes. Every cleanup runs detached
+// like the view cleanup: the room is already gone, so an abandoned caller
+// must not leave its artifacts behind, and a failure never turns a
+// completed removal into an error.
+func (app *ConversationApp) cleanupDeletedFiles(ctx context.Context, convID string) DeleteFileReport {
+	var files DeleteFileReport
+	clean := context.WithoutCancel(ctx)
+	if views, err := app.threadViews(); err == nil {
+		_ = views.Delete(clean, convID)
+	}
+	app.mu.Lock()
+	descriptions := app.mediaDescriptions
+	app.mu.Unlock()
+	if descriptions != nil {
+		_ = descriptions.Purge(convID)
+	}
+	app.mu.Lock()
+	picks, recordings, uploads := app.picks, app.recordings, app.uploads
+	app.mu.Unlock()
+	if picks != nil {
+		if removed, perr := picks.DeleteConversation(clean, convID); perr == nil {
+			files.Picks = len(removed)
+			if uploads != nil {
+				for _, p := range removed {
+					if p.Upload == "" {
+						continue
+					}
+					if uerr := uploads.Delete(clean, p.Upload); uerr == nil {
+						files.Uploads++
+					}
+				}
+			}
+		}
+	}
+	if recordings != nil {
+		if n, perr := recordings.DeleteConversation(clean, convID); perr == nil {
+			files.Recordings = n
+		}
+	}
+	return files
 }
 
 // DeleteAll removes every stored conversation, then the artifacts that

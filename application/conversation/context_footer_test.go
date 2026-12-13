@@ -62,6 +62,22 @@ func TestContextFooterStats(t *testing.T) {
 	if stats.Estimate < 190_000 {
 		t.Fatalf("estimate = %d, want ~200k from chars/4", stats.Estimate)
 	}
+	// A usable window caps the footer's total. The value round-trips through
+	// the provider record, and the footer derives from the same allowance
+	// compaction budgets against.
+	usable := 256_000
+	m.SetUsableContextWindow(&usable)
+	prov.SetModels([]entity.Model{m})
+	if err := providers.Save(t.Context(), &prov); err != nil {
+		t.Fatal(err)
+	}
+	stats, err = app.ContextFooterStats(t.Context(), "room", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := 256_000 - entity.DefaultUnknownMaxOutputTokens; stats.Total != want {
+		t.Fatalf("usable total = %d, want %d", stats.Total, want)
+	}
 	if err := conv.SetEnvironment(enum.EnvironmentSSH); err != nil {
 		t.Fatal(err)
 	}

@@ -54,6 +54,7 @@ func (app *ConversationApp) Info(ctx context.Context, id string) (drepo.Conversa
 		info.ModelID = active.ModelID
 	}
 	info.BindingStatus, info.BindingFallback, info.ChatLinks = status, fallback, chatLinks
+	resolveCwd(&info, deps)
 	if info.FusionID != "" {
 		side, ok, err := app.Sidekick(ctx, id)
 		if err != nil {
@@ -162,7 +163,25 @@ func (app *ConversationApp) List(ctx context.Context) ([]drepo.ConversationInfo,
 	if err := decorateBindingHealth(ctx, deps, rows, links); err != nil {
 		return nil, err
 	}
+	for i := range rows {
+		resolveCwd(&rows[i], deps)
+	}
 	return rows, nil
+}
+
+// resolveCwd fills the projected tool directory: the bound workspace, or
+// the environment driver's default when none is bound — the same
+// resolution TurnWorkspace makes for a turn. An unregistered driver
+// leaves it empty rather than failing the projection: the room still
+// opens, its turns just cannot run.
+func resolveCwd(info *drepo.ConversationInfo, deps appjob.Deps) {
+	info.Cwd = info.Workspace
+	if info.Cwd != "" {
+		return
+	}
+	if driver, ok := deps.Environments[info.Environment]; ok && driver != nil {
+		info.Cwd = driver.FallbackRoot()
+	}
 }
 
 // decorateBindingHealth computes every row from one provider/agent catalog

@@ -213,7 +213,7 @@ func TestMediaGateFoldOnLimit(t *testing.T) {
 // next turn to replay the over-limit history.
 func TestMediaGateFoldAtTurnEnd(t *testing.T) {
 	d := mediaDeps(t, 0) // keepTail normalizes to the default 4
-	conv := snapRoom(t, d, 4, 1)
+	conv := snapRoom(t, d, 4, 2)
 	model := entity.Model{}
 	model.SetMaxImages(4)
 	svc := &snapSvc{live: conv}

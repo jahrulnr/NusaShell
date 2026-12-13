@@ -28,9 +28,6 @@ import (
 // denied without a call rather than being clipped into a false allow.
 const subjectRunes = 12000
 
-// allowConfidence is the least confidence an allow needs; a less sure allow is a deny. A starting guess, to calibrate from the Guard log.
-const allowConfidence = 0.7
-
 // guardCriteria are the options every guard question offers, in the
 // decision model's own words.
 var guardCriteria = map[string]string{
@@ -77,9 +74,9 @@ func New(audit drepo.GuardAudit, providers drepo.Provider, decide dservice.Decis
 // never fails: no guard model, an error, the timeout, or a refusal is a
 // deny with Failed set (fail closed, ADR-0015 §4); a subject longer than
 // 12000 runes is a deny without a model call (Failed false, reason "too
-// long for the guard to read whole"); an allow under the confidence bar
-// is a deny without failing. An audit write failure is logged and the
-// decision still stands.
+// long for the guard to read whole"). An understood answer's binary
+// choice stands as given — confidence is audit data, never a bar. An
+// audit write failure is logged and the decision still stands.
 func (a *App) Check(ctx context.Context, q valueobject.GuardQuery) valueobject.GuardDecision {
 	providerID, modelID := "", ""
 	if a.model != nil {
@@ -212,19 +209,10 @@ func (a *App) Check(ctx context.Context, q valueobject.GuardQuery) valueobject.G
 			if conf != nil {
 				decision.Confidence = *conf
 			}
-			switch {
-			case verdict == enum.GuardAllow && (conf == nil || *conf < allowConfidence):
-				decision.Verdict = enum.GuardDeny
-				if conf == nil {
-					decision.Reason = fmt.Sprintf("allow without a confidence, below the %.2f bar", allowConfidence)
-				} else {
-					decision.Reason = fmt.Sprintf("allow at %.2f confidence, below the %.2f bar", *conf, allowConfidence)
-				}
-			case conf == nil:
-				decision.Verdict = verdict
+			decision.Verdict = verdict
+			if conf == nil {
 				decision.Reason = fmt.Sprintf("%s without a confidence", verdict)
-			default:
-				decision.Verdict = verdict
+			} else {
 				decision.Reason = fmt.Sprintf("%s at %.2f confidence", verdict, *conf)
 			}
 		}
@@ -262,6 +250,7 @@ func (a *App) record(ctx context.Context, q valueobject.GuardQuery, d valueobjec
 	rec := valueobject.GuardRecord{
 		ID:             d.ID,
 		At:             a.now(),
+		Kind:           enum.GuardAuditDecision,
 		ConversationID: q.ConversationID,
 		Channel:        q.Channel,
 		ContactID:      q.ContactID,

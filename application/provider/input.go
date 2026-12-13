@@ -60,6 +60,10 @@ type ModelInput struct {
 	InputModalities  []enum.Modality
 	OutputModalities []enum.Modality
 	OptionalContent  map[string]string
+	// UsableContextWindow is the owner's usable window — the total budgeting
+	// may use, below the physical maximum. nil means unset; the stored
+	// contextWindow stays the maximum either way.
+	UsableContextWindow *int
 	// MediaOptions are the media model's generation defaults; zero clears
 	// them, like every other readable field of the full-replace document.
 	MediaOptions valueobject.MediaOptions
@@ -135,31 +139,36 @@ func InputFromInfo(info ProviderInfo) ProviderInput {
 		if p := m.Pricing(); p.Declared() {
 			pricing = &p
 		}
+		var usable *int
+		if v, ok := m.UsableContextWindow(); ok {
+			usable = &v
+		}
 		in.Models = append(in.Models, ModelInput{
-			ID:               m.ID(),
-			Temperature:      m.Temperature(),
-			TopP:             m.TopP(),
-			TopK:             m.TopK(),
-			MaxOutputTokens:  m.MaxOutputTokens(),
-			PresencePenalty:  m.PresencePenalty(),
-			FrequencyPenalty: m.FrequencyPenalty(),
-			Seed:             m.Seed(),
-			StopSequences:    m.StopSequences(),
-			Effort:           m.Effort(),
-			ModelType:        m.ModelType(),
-			Style:            m.Style(),
-			ContextWindow:    m.ContextWindow(),
-			Pricing:          pricing,
-			InputModalities:  m.InputModalities(),
-			OutputModalities: m.OutputModalities(),
-			OptionalContent:  m.OptionalContent(),
-			MediaOptions:     m.MediaOptions(),
-			Name:             m.Name(),
-			Canonical:        m.Canonical(),
-			AliasOf:          m.AliasOf(),
-			OutputLimit:      m.OutputLimit(),
-			MaxImages:        m.MaxImages(),
-			SupportedEfforts: m.SupportedEfforts(),
+			ID:                  m.ID(),
+			Temperature:         m.Temperature(),
+			TopP:                m.TopP(),
+			TopK:                m.TopK(),
+			MaxOutputTokens:     m.MaxOutputTokens(),
+			PresencePenalty:     m.PresencePenalty(),
+			FrequencyPenalty:    m.FrequencyPenalty(),
+			Seed:                m.Seed(),
+			StopSequences:       m.StopSequences(),
+			Effort:              m.Effort(),
+			ModelType:           m.ModelType(),
+			Style:               m.Style(),
+			ContextWindow:       m.ContextWindow(),
+			UsableContextWindow: usable,
+			Pricing:             pricing,
+			InputModalities:     m.InputModalities(),
+			OutputModalities:    m.OutputModalities(),
+			OptionalContent:     m.OptionalContent(),
+			MediaOptions:        m.MediaOptions(),
+			Name:                m.Name(),
+			Canonical:           m.Canonical(),
+			AliasOf:             m.AliasOf(),
+			OutputLimit:         m.OutputLimit(),
+			MaxImages:           m.MaxImages(),
+			SupportedEfforts:    m.SupportedEfforts(),
 		})
 	}
 	return in
@@ -228,6 +237,20 @@ func (app *ProviderApp) buildModel(in ModelInput) (entity.Model, error) {
 				fmt.Errorf("model %q: maxOutputTokens %d exceeds outputLimit %d", in.ID, *v, in.OutputLimit))
 		}
 	}
+	// UsableContextWindow is a quality judgement the owner records below the
+	// physical maximum, so it can sit under the window but never above it.
+	// Nil is the unset spelling; zero is rejected rather than read as unset —
+	// a stored zero would budget every turn against nothing.
+	if v := in.UsableContextWindow; v != nil {
+		if *v <= 0 {
+			return entity.Model{}, apperror.New(400, "invalid model",
+				fmt.Errorf("model %q: usableContextWindow %d must be positive", in.ID, *v))
+		}
+		if in.ContextWindow > 0 && *v > in.ContextWindow {
+			return entity.Model{}, apperror.New(400, "invalid model",
+				fmt.Errorf("model %q: usableContextWindow %d exceeds contextWindow %d", in.ID, *v, in.ContextWindow))
+		}
+	}
 	m.SetTemperature(in.Temperature)
 	m.SetTopP(in.TopP)
 	m.SetTopK(in.TopK)
@@ -258,6 +281,7 @@ func (app *ProviderApp) buildModel(in ModelInput) (entity.Model, error) {
 		m.SetStyle(s)
 	}
 	m.SetContextWindow(in.ContextWindow)
+	m.SetUsableContextWindow(in.UsableContextWindow)
 	m.SetName(in.Name)
 	m.SetCanonical(in.Canonical)
 	m.SetAliasOf(in.AliasOf)

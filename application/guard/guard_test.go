@@ -143,10 +143,13 @@ func TestCheckDecisionMapping(t *testing.T) {
 		wantReason  string
 		wantConf    float64
 	}{
-		{"allow above the bar", choiceAnswer("allow", conf(0.93)), nil, enum.GuardAllow, false, "allow at 0.93 confidence", 0.93},
-		{"allow at the bar", choiceAnswer("allow", conf(0.70)), nil, enum.GuardAllow, false, "allow at 0.70 confidence", 0.70},
-		{"allow below the bar denies", choiceAnswer("allow", conf(0.62)), nil, enum.GuardDeny, false, "allow at 0.62 confidence, below the 0.70 bar", 0.62},
-		{"allow without confidence denies", choiceAnswer("allow", nil), nil, enum.GuardDeny, false, "allow without a confidence, below the 0.70 bar", 0},
+		{"allow", choiceAnswer("allow", conf(0.93)), nil, enum.GuardAllow, false, "allow at 0.93 confidence", 0.93},
+		{"allow at the old bar", choiceAnswer("allow", conf(0.70)), nil, enum.GuardAllow, false, "allow at 0.70 confidence", 0.70},
+		{"low-confidence allow still allows", choiceAnswer("allow", conf(0.16)), nil, enum.GuardAllow, false, "allow at 0.16 confidence", 0.16},
+		{"allow below the old bar still allows", choiceAnswer("allow", conf(0.62)), nil, enum.GuardAllow, false, "allow at 0.62 confidence", 0.62},
+		{"zero-confidence allow still allows", choiceAnswer("allow", conf(0)), nil, enum.GuardAllow, false, "allow at 0.00 confidence", 0},
+		{"allow without confidence still allows", choiceAnswer("allow", nil), nil, enum.GuardAllow, false, "allow without a confidence", 0},
+		{"deny", choiceAnswer("deny", conf(0.91)), nil, enum.GuardDeny, false, "deny at 0.91 confidence", 0.91},
 		{"deny needs no confidence", choiceAnswer("deny", conf(0.40)), nil, enum.GuardDeny, false, "deny at 0.40 confidence", 0.40},
 		{"deny without confidence", choiceAnswer("deny", nil), nil, enum.GuardDeny, false, "deny without a confidence", 0},
 		{"escalate is not a verdict", choiceAnswer("escalate", conf(0.55)), nil, enum.GuardDeny, true, "guard answer was not understood", 0},
@@ -180,6 +183,11 @@ func TestCheckDecisionMapping(t *testing.T) {
 			row := rows[0]
 			if row.ID != d.ID || row.Verdict != tc.wantVerdict || row.Failed != tc.wantFailed || row.Reason != tc.wantReason {
 				t.Fatalf("audit row %+v, want %s failed=%v %q", row, tc.wantVerdict, tc.wantFailed, tc.wantReason)
+			}
+			// The pick's confidence persists beside the verdict — audit
+			// data, never a bar the verdict was judged against.
+			if row.Confidence != tc.wantConf {
+				t.Fatalf("audit confidence = %v, want %v", row.Confidence, tc.wantConf)
 			}
 		})
 	}

@@ -141,6 +141,58 @@ func TestSaveLoadRoundtrip(t *testing.T) {
 	}
 }
 
+// The committed system head and its announced digests are room state like
+// the title: they land in meta.json, hydrate back onto the aggregate, and —
+// being omitempty — never appear on a room that committed none.
+func TestCommittedHeadRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	repo := NewConversationRepository(dir)
+
+	c := newConv(t, "c_head")
+	c.CommitHead("HEAD TEXT", map[string]string{"skills": "d1", "workspace": "d2"})
+	if err := repo.Save(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := repo.Load(t.Context(), "c_head")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.HeadCommitted() || got.Head() != "HEAD TEXT" {
+		t.Fatalf("Load Head = %q committed=%v", got.Head(), got.HeadCommitted())
+	}
+	if announced := got.Announced(); len(announced) != 2 || announced["skills"] != "d1" || announced["workspace"] != "d2" {
+		t.Fatalf("Load Announced = %v", announced)
+	}
+
+	raw, err := os.ReadFile(filepath.Join(dir, "c_head", metaFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"head":"HEAD TEXT"`) || !strings.Contains(string(raw), `"announced"`) {
+		t.Fatalf("meta.json lacks the committed head state: %s", raw)
+	}
+
+	plain := newConv(t, "c_plain")
+	if err := repo.Save(t.Context(), plain); err != nil {
+		t.Fatal(err)
+	}
+	raw, err = os.ReadFile(filepath.Join(dir, "c_plain", metaFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `"head":`) || strings.Contains(string(raw), `"announced":`) {
+		t.Fatalf("an uncommitted room must omit head state: %s", raw)
+	}
+	loaded, err := repo.Load(t.Context(), "c_plain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.HeadCommitted() {
+		t.Fatal("a room with no stored head reported one committed")
+	}
+}
+
 // A review room's scope mark is room state like its title: it lands in
 // meta.json, hydrates back onto the aggregate, and projects onto Info.
 func TestReviewRoomRoundTrips(t *testing.T) {
@@ -1717,5 +1769,50 @@ func TestToolOutputPatchTargetsTheCallInItsOwnMessage(t *testing.T) {
 	}
 	if output := msgs[1].ToolCalls()[0].Output(); output != "second-turn output" {
 		t.Fatalf("second turn's call output = %q, want the patch", output)
+	}
+}
+
+// A meta.json written before the symbol map was removed still carries
+// "symbolMapRefusedAt" — the retired field is ignored on load, not a
+// corrupt record, and the next write drops it.
+func TestLoadIgnoresRetiredSymbolMapRefusedAt(t *testing.T) {
+	r := newRepo(t).(*ConversationRepository)
+	if err := r.Save(t.Context(), newConv(t, "c1")); err != nil {
+		t.Fatal(err)
+	}
+	metaPath := filepath.Join(r.convDir("c1"), metaFile)
+	raw, err := os.ReadFile(metaPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc["symbolMapRefusedAt"] = "/old/root"
+	patched, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(metaPath, patched, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.Load(t.Context(), "c1")
+	if err != nil {
+		t.Fatalf("meta with the retired field must load: %v", err)
+	}
+	if got.ID() != "c1" {
+		t.Fatalf("loaded id = %q", got.ID())
+	}
+	// The next write prunes the dead key from the record on disk.
+	if err := r.Save(t.Context(), got); err != nil {
+		t.Fatal(err)
+	}
+	raw, err = os.ReadFile(metaPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "symbolMapRefusedAt") {
+		t.Fatalf("rewritten meta still carries the retired field: %s", raw)
 	}
 }

@@ -287,14 +287,9 @@ func contentBlocks(content any) []any {
 // encodeMessage emits one wire turn for plain messages, or an assistant
 // turn followed by a user turn of tool_result blocks when the domain
 // message carries executed calls — Anthropic has no tool role, results
-// ride inside the next user turn. Injection calls are application-
-// originated hydration: on a system-role record they encode as the
-// tool_use + tool_result pair they record — observed evidence rides at
-// tool-output trust, not inside an instruction turn. Anywhere else they
-// hydrate as inline text (legacy user-role records keep their shape).
-// Injection output attachments are never encoded. A call's own output
-// attachments ride inside its tool_result block — this wire carries
-// media there natively, no synthetic user message needed.
+// ride inside the next user turn. A call's own output attachments ride
+// inside its tool_result block — this wire carries media there natively,
+// no synthetic user message needed.
 func encodeMessage(m entity.Message, model entity.Model, fileRoot wire.MediaRoot) ([]MessageBody, error) {
 	role := "user"
 	if m.Role() == enum.RoleAssistant {
@@ -304,42 +299,10 @@ func encodeMessage(m entity.Message, model entity.Model, fileRoot wire.MediaRoot
 	// encode as user turns — mid-conversation system turns are
 	// model-conditional on this surface, a user turn is always legal.
 
-	var origin, injected []entity.ToolCall
-	for _, tc := range m.ToolCalls() {
-		if tc.Type() == enum.TooltypeInjection {
-			injected = append(injected, tc)
-		} else {
-			origin = append(origin, tc)
-		}
-	}
-
-	// A system-role hydration record with calls to show takes the
-	// completed-call wire shape: assistant tool_use blocks immediately
-	// answered by a user turn of tool_result blocks.
-	if m.Role() == enum.RoleSystem && len(injected) > 0 {
-		var msgs []MessageBody
-		if text := coretext.UserText(m); text != "" {
-			msgs = append(msgs, MessageBody{Role: "user", Content: text})
-		}
-		calls := append(append([]entity.ToolCall(nil), injected...), origin...)
-		msgs = append(msgs, MessageBody{Role: "assistant",
-			Content: encodeAssistantBlocks(m, "", calls)})
-		var results []any
-		for _, tc := range calls {
-			results = append(results, ContentBlock{Type: "tool_result",
-				ToolUseID: tc.ID(), Content: tc.OutputWithUntrustedTagOrInterrupted()})
-		}
-		msgs = append(msgs, MessageBody{Role: "user", Content: results})
-		return msgs, nil
-	}
+	origin := m.ToolCalls()
 
 	var text strings.Builder
 	text.WriteString(coretext.UserText(m))
-	for _, tc := range injected {
-		if tc.HasOutput() {
-			text.WriteString("\n" + tc.OutputWithUntrustedTag()) // already an untrusted-evidence envelope
-		}
-	}
 
 	var blocks []any
 	if role == "assistant" {

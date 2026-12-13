@@ -9,15 +9,14 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 )
 
-// BenchmarkSource identifies one leaderboard feed the installation
-// caches: SWE-bench Verified (% resolved) and LMArena Text overall
-// (rating). The set is closed — a new source is a new constant here and
-// a new fetcher, never a string a caller invents.
+// BenchmarkSource identifies the leaderboard feed the installation
+// caches: LMArena Text latest overall (rating). The set is closed — a
+// new source is a new constant here and a new fetcher, never a string a
+// caller invents.
 type BenchmarkSource string
 
 const (
-	SourceSwebench BenchmarkSource = "swebench"
-	SourceArena    BenchmarkSource = "arena"
+	SourceArena BenchmarkSource = "arena"
 )
 
 func (s BenchmarkSource) String() string { return string(s) }
@@ -25,8 +24,6 @@ func (s BenchmarkSource) String() string { return string(s) }
 // Name is the display label a view shows for the source.
 func (s BenchmarkSource) Name() string {
 	switch s {
-	case SourceSwebench:
-		return "SWE-bench"
 	case SourceArena:
 		return "LMArena"
 	}
@@ -37,8 +34,6 @@ func (s BenchmarkSource) Name() string {
 // link a view renders, not the fetch endpoint.
 func (s BenchmarkSource) URL() string {
 	switch s {
-	case SourceSwebench:
-		return "https://www.swebench.com"
 	case SourceArena:
 		return "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset"
 	}
@@ -69,15 +64,13 @@ func ParseTier(raw string) (Tier, bool) {
 	return "", false
 }
 
-// TierReason says why a Verdict carries its tier. The classified reasons
-// double as the basis label: swebench and arena name the source whose
-// score decided the tier; override names the owner's config; the rest
-// name why no source could.
+// TierReason says why a Verdict carries its tier. The classified reason
+// names the source whose score decided the tier; the rest name why no
+// source could.
 type TierReason string
 
 const (
 	ReasonOverride       TierReason = "override"
-	ReasonSwebench       TierReason = "swebench"
 	ReasonArena          TierReason = "arena"
 	ReasonThresholdUnset TierReason = "threshold_unset"
 	ReasonUnmatched      TierReason = "unmatched"
@@ -88,32 +81,29 @@ const (
 
 func (r TierReason) String() string { return string(r) }
 
-// Thresholds are the opt-in cutoffs of one source, in that source's own
-// score units — percent resolved for SWE-bench, rating for LMArena. A nil
-// bound leaves the source unclassifiable: matching it yields
-// threshold_unset rather than a guessed tier.
+// Thresholds are the opt-in cutoffs of the source, in its own score
+// units — rating for LMArena. A nil bound leaves the source
+// unclassifiable: matching it yields threshold_unset rather than a
+// guessed tier.
 type Thresholds struct {
 	FrontierMin *float64
 	MidMin      *float64
 }
 
-// BenchmarkEntry is one deduplicated leaderboard row: the best single-
-// model result for a normalized model key, with the harness that earned
-// it as the score's basis and the sibling results kept as Variants. Score
-// is the source's native unit — % resolved or rating.
+// BenchmarkEntry is one deduplicated leaderboard row: the upstream row a
+// normalized model key resolved to. Score is the source's native unit —
+// rating for LMArena.
 type BenchmarkEntry struct {
-	Source       BenchmarkSource  `json:"source"`
-	ModelDisplay string           `json:"modelDisplay"`
-	Key          string           `json:"key"`
-	Score        float64          `json:"score"`
-	Agent        string           `json:"agent,omitempty"`
-	Effort       enum.Effort      `json:"effort,omitempty"`    // "" = effort not stated
-	Submitted    string           `json:"submitted,omitempty"` // SWE-bench submit date
-	RatingLower  *float64         `json:"ratingLower,omitempty"`
-	RatingUpper  *float64         `json:"ratingUpper,omitempty"`
-	VoteCount    *int             `json:"voteCount,omitempty"`
-	Ambiguous    bool             `json:"ambiguous,omitempty"`
-	Variants     []BenchmarkEntry `json:"variants,omitempty"`
+	Source       BenchmarkSource `json:"source"`
+	ModelDisplay string          `json:"modelDisplay"`
+	Key          string          `json:"key"`
+	Score        float64         `json:"score"`
+	Effort       enum.Effort     `json:"effort,omitempty"`    // "" = effort not stated
+	Submitted    string          `json:"submitted,omitempty"` // upstream publish date
+	RatingLower  *float64        `json:"ratingLower,omitempty"`
+	RatingUpper  *float64        `json:"ratingUpper,omitempty"`
+	VoteCount    *int            `json:"voteCount,omitempty"`
+	Ambiguous    bool            `json:"ambiguous,omitempty"`
 }
 
 // FetchedBenchmark is what one fetch produced: the parsed entries and
@@ -144,30 +134,27 @@ type SourceInput struct {
 }
 
 // TierInput is everything Decide reads: the model's normalized key and
-// effort, the owner's override when one exists, and both sources' inputs.
+// effort, the owner's override when one exists, and the source's input.
 type TierInput struct {
 	Key      string
 	Effort   enum.Effort
 	Override *Tier
 	// ArenaAlias is the exact upstream Arena display name the owner
 	// pinned for this provider row; nil means the key+effort lookup.
-	// It replaces only the Arena step — SWE-bench never reads it.
 	ArenaAlias *string
-	Swebench   SourceInput
 	Arena      SourceInput
 }
 
-// Verdict is the outcome of one tier decision. Source, Score, Harness,
-// and Match describe the benchmark match whenever one exists — including
-// a match left unclassified by unset thresholds — and stay empty when no
-// source matched. Candidates lists every row an ambiguous match could
-// have meant; it is set only with ReasonAmbiguousMatch.
+// Verdict is the outcome of one tier decision. Source, Score, and Match
+// describe the benchmark match whenever one exists — including a match
+// left unclassified by unset thresholds — and stay empty when no source
+// matched. Candidates lists every row an ambiguous match could have
+// meant; it is set only with ReasonAmbiguousMatch.
 type Verdict struct {
 	Tier       Tier
 	Reason     TierReason
 	Source     *BenchmarkSource
 	Score      *float64
-	Harness    string
 	Match      *BenchmarkEntry
 	Candidates []BenchmarkEntry
 }
@@ -241,12 +228,11 @@ func ArenaKey(raw string) (key string, effort enum.Effort) {
 	return NameKey(base), effort
 }
 
-// MatchEntries returns the entries a model row matches in one source.
-// SWE-bench keys on the base key alone — upstream states no effort —
-// while Arena requires the effort to be equal, so an effort "" row
-// matches only entries whose effort is also unstated. An empty key
-// matches nothing.
-func MatchEntries(entries []BenchmarkEntry, key string, effort enum.Effort, source BenchmarkSource) []BenchmarkEntry {
+// MatchEntries returns the entries a model row matches in the source.
+// Arena requires the effort to be equal, so an effort "" row matches
+// only entries whose effort is also unstated. An empty key matches
+// nothing.
+func MatchEntries(entries []BenchmarkEntry, key string, effort enum.Effort) []BenchmarkEntry {
 	if key == "" {
 		return nil
 	}
@@ -255,7 +241,7 @@ func MatchEntries(entries []BenchmarkEntry, key string, effort enum.Effort, sour
 		if e.Key != key {
 			continue
 		}
-		if source == SourceArena && e.Effort != effort {
+		if e.Effort != effort {
 			continue
 		}
 		out = append(out, e)
@@ -264,26 +250,17 @@ func MatchEntries(entries []BenchmarkEntry, key string, effort enum.Effort, sour
 }
 
 // Decide applies the bucket rule once, in order: owner override, then
-// SWE-bench Verified, then LMArena only when SWE-bench did not match,
-// then the never-classified reasons. A matched source with unset
-// thresholds ends the decision as unknown/threshold_unset — the other
-// source is never consulted as a fallback. A match that could mean more
-// than one row ends as unknown/ambiguous_match with every candidate
-// listed; nothing is picked silently. Match and Score are filled on
-// every verdict that had a match to show — including override — so the
-// display reads the same entry Decide used.
+// Arena, then the never-classified reasons. A matched source with unset
+// thresholds ends the decision as unknown/threshold_unset. A match that
+// could mean more than one row ends as unknown/ambiguous_match with
+// every candidate listed; nothing is picked silently. Match and Score
+// are filled on every verdict that had a match to show — including
+// override — so the display reads the same entry Decide used.
 func Decide(in TierInput) Verdict {
-	swe := MatchEntries(in.Swebench.Entries, in.Key, "", SourceSwebench)
 	arena := ArenaMatches(in)
 	if in.Override != nil {
 		v := Verdict{Tier: *in.Override, Reason: ReasonOverride}
-		fillMatch(&v, swe, in.Swebench)
-		if v.Match == nil {
-			fillMatch(&v, arena, in.Arena)
-		}
-		return v
-	}
-	if v, ok := decideSource(swe, in.Swebench); ok {
+		fillMatch(&v, arena, in.Arena)
 		return v
 	}
 	if in.ArenaAlias != nil {
@@ -300,19 +277,18 @@ func Decide(in TierInput) Verdict {
 	} else if v, ok := decideSource(arena, in.Arena); ok {
 		return v
 	}
-	if in.Swebench.FetchedAt.IsZero() || in.Arena.FetchedAt.IsZero() {
+	if in.Arena.FetchedAt.IsZero() {
 		return Verdict{Tier: TierUnknown, Reason: ReasonNotFetched}
 	}
 	return Verdict{Tier: TierUnknown, Reason: ReasonUnmatched}
 }
 
-// arenaMatches is the Arena step's candidate set: an owner-pinned alias
+// ArenaMatches is the Arena step's candidate set: an owner-pinned alias
 // matches the exact upstream display name — no normalization — while an
-// unpinned row uses the key+effort lookup. It is the one definition the
-// decision and the snapshot's Arena card share.
+// unpinned row uses the key+effort lookup.
 func ArenaMatches(in TierInput) []BenchmarkEntry {
 	if in.ArenaAlias == nil {
-		return MatchEntries(in.Arena.Entries, in.Key, in.Effort, SourceArena)
+		return MatchEntries(in.Arena.Entries, in.Key, in.Effort)
 	}
 	var out []BenchmarkEntry
 	for _, e := range in.Arena.Entries {
@@ -323,9 +299,10 @@ func ArenaMatches(in TierInput) []BenchmarkEntry {
 	return out
 }
 
-// decideSource answers for one source's matches: none reports false so
-// the caller may try the next source; an ambiguous set reports
-// ambiguous_match with every candidate; a single row is classified.
+// decideSource answers for the source's matches: none reports false so
+// the decision falls through to the never-classified reasons; an
+// ambiguous set reports ambiguous_match with every candidate; a single
+// row is classified.
 func decideSource(matches []BenchmarkEntry, src SourceInput) (Verdict, bool) {
 	if len(matches) == 0 {
 		return Verdict{}, false
@@ -343,19 +320,18 @@ func decideSource(matches []BenchmarkEntry, src SourceInput) (Verdict, bool) {
 }
 
 // classifyEntry turns one matched row into a verdict: the score, source,
-// harness, and the entry itself always ride along; the tier stays
-// unknown with threshold_unset when the source's bounds are unset.
+// and the entry itself always ride along; the tier stays unknown with
+// threshold_unset when the source's bounds are unset.
 func classifyEntry(e BenchmarkEntry, src SourceInput) Verdict {
 	source := src.Source
 	score := e.Score
 	match := e
 	v := Verdict{
-		Tier:    TierUnknown,
-		Reason:  ReasonThresholdUnset,
-		Source:  &source,
-		Score:   &score,
-		Harness: e.Agent,
-		Match:   &match,
+		Tier:   TierUnknown,
+		Reason: ReasonThresholdUnset,
+		Source: &source,
+		Score:  &score,
+		Match:  &match,
 	}
 	if src.Thresholds.FrontierMin != nil && src.Thresholds.MidMin != nil {
 		switch {
@@ -371,30 +347,25 @@ func classifyEntry(e BenchmarkEntry, src SourceInput) Verdict {
 	return v
 }
 
-// fillMatch copies the first match's display fields onto an override
-// verdict so the page can still show which benchmark row the model hit.
+// fillMatch copies the single unambiguous match's display fields onto an
+// override verdict so the page can still show which benchmark row the
+// model hit. An ambiguous set names no one row — nothing is attached.
 func fillMatch(v *Verdict, matches []BenchmarkEntry, src SourceInput) {
-	if len(matches) == 0 {
+	if len(matches) != 1 || matches[0].Ambiguous {
 		return
 	}
 	e := matches[0]
 	source, score, match := src.Source, e.Score, e
-	v.Source, v.Score, v.Harness, v.Match = &source, &score, e.Agent, &match
+	v.Source, v.Score, v.Match = &source, &score, &match
 }
 
 // DedupeBenchmarkEntries collapses raw fetch rows into leaderboard rows.
 // Entries with an empty key never match and are dropped. Rows group by
-// (source, key, effort): SWE-bench upstream states no effort so its
-// groups key on (source, key) in practice. A group whose members carry
-// more than one display name is ambiguous — every member is returned
-// flagged Ambiguous, with no primary and no variants, because picking
-// one would silently resolve what upstream left open. Arena groups with
-// several same-display members are duplicate upstream rows and get the
-// same treatment. A SWE-bench group with one display and several
-// harnesses keeps the existing shape: the best row (score desc, agent
-// asc, display asc) is the primary and the rest sorted Variants. Call
-// it per source; the group key carries Source so a mixed slice still
-// dedupes correctly.
+// (source, key, effort). A group with more than one member is ambiguous
+// — upstream left the rows indistinguishable, so every member is
+// returned flagged Ambiguous and nothing is picked silently. Call it per
+// source; the group key carries Source so a mixed slice still dedupes
+// correctly.
 func DedupeBenchmarkEntries(entries []BenchmarkEntry) []BenchmarkEntry {
 	type groupKey struct {
 		source BenchmarkSource
@@ -411,37 +382,14 @@ func DedupeBenchmarkEntries(entries []BenchmarkEntry) []BenchmarkEntry {
 	}
 	out := make([]BenchmarkEntry, 0, len(groups))
 	for _, members := range groups {
-		displays := make(map[string]bool, len(members))
-		for _, m := range members {
-			displays[m.ModelDisplay] = true
-		}
-		if len(displays) > 1 || (members[0].Source == SourceArena && len(members) > 1) {
+		if len(members) > 1 {
 			for _, m := range members {
 				m.Ambiguous = true
-				m.Variants = nil
 				out = append(out, m)
 			}
 			continue
 		}
-		best := 0
-		for i := range members {
-			if benchmarkEntryRank(members[i], members[best]) < 0 {
-				best = i
-			}
-		}
-		primary := members[best]
-		variants := make([]BenchmarkEntry, 0, len(members)-1)
-		for i, m := range members {
-			if i != best {
-				variants = append(variants, m)
-			}
-		}
-		slices.SortFunc(variants, benchmarkEntryRank)
-		if len(variants) == 0 {
-			variants = nil
-		}
-		primary.Variants = variants
-		out = append(out, primary)
+		out = append(out, members[0])
 	}
 	slices.SortStableFunc(out, func(a, b BenchmarkEntry) int {
 		if a.Score != b.Score {
@@ -456,20 +404,4 @@ func DedupeBenchmarkEntries(entries []BenchmarkEntry) []BenchmarkEntry {
 		return strings.Compare(string(a.Effort), string(b.Effort))
 	})
 	return out
-}
-
-// benchmarkEntryRank orders rows best-first — higher score, then lexical
-// agent, then lexical display. The primary pick and the variant list
-// share it so "best" and "sorted" mean the same thing everywhere.
-func benchmarkEntryRank(a, b BenchmarkEntry) int {
-	if a.Score != b.Score {
-		if a.Score > b.Score {
-			return -1
-		}
-		return 1
-	}
-	if a.Agent != b.Agent {
-		return strings.Compare(a.Agent, b.Agent)
-	}
-	return strings.Compare(a.ModelDisplay, b.ModelDisplay)
 }

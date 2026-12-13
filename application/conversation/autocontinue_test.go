@@ -91,7 +91,7 @@ func harnessNudges(t *testing.T, app *ConversationApp, convID string) []string {
 	}
 	var out []string
 	for _, m := range conv.Messages() {
-		if m.Role() == enum.RoleUser && m.UserType() == enum.LLMUserTypeHarness {
+		if m.Role() == enum.RoleUser && m.UserType() == enum.LLMUserTypeHarness && !strings.HasPrefix(m.Content(), "<system-reminder>") {
 			out = append(out, m.Content())
 		}
 	}

@@ -107,6 +107,21 @@ func TestResolveURI(t *testing.T) {
 		t.Fatal("data: passthrough broken")
 	}
 
+	// An import's inert marker resolves to a readable not-found, never a
+	// fetch and never the marker text itself.
+	for _, uri := range []string{
+		"nusashell-missing:upload:u_abc123",
+		"nusashell-missing:ref:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+	} {
+		a := mustAttachment(t, uri, "image/png")
+		a.SetName("gone.png")
+		if _, err := ResolveURI(a, localMediaRoot(t.TempDir())); err == nil {
+			t.Fatalf("unavailable marker %s resolved", uri)
+		} else if !strings.Contains(err.Error(), "gone.png") {
+			t.Fatalf("marker error = %v, want the display name", err)
+		}
+	}
+
 	root := t.TempDir()
 	rootPath, err := filepath.Abs(root)
 	if err != nil {

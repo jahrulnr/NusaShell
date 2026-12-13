@@ -14,7 +14,7 @@ installDOM();
 const { html, render } = await import('/vendor/preact/htm-preact.mjs');
 const { Contacts, effectSentence, statusOf, fallbackName, entryName, healthChips, primaryID, personBody, groupBody, resetDrafts, hostExec } = await import('../components/contacts.js');
 const { loadAgents, loadProviders } = await import('../lib/chat.js');
-const { ACP_CONTACT_NOTICE, BROWSER_IDENTITY, GRANT_ABSENT, GRANT_EFFECT, GRANT_INERT, GRANT_MCP_RULE, GRANT_NO_PROMISE, GUARD_OFF, GUARD_OFF_GRANTS } = await import('../lib/disclosures.js');
+const { ACP_CONTACT_NOTICE, BROWSER_IDENTITY, GRANT_ABSENT, GRANT_EFFECT, GRANT_INERT, GRANT_MCP_RULE, GRANT_NO_PROMISE, GUARD_MATRIX_ACP, GUARD_MATRIX_PROVIDER, GUARD_OFF, GUARD_OFF_GRANTS } = await import('../lib/disclosures.js');
 
 const fire = (el, type, props = {}) => { const e = new Ev(type, { bubbles: true }); Object.assign(e, props); el.dispatchEvent(e); return e; };
 const byText = (root, tag, text) => [...root.querySelectorAll(tag)].find((el) => el.textContent.trim() === text);
@@ -996,4 +996,173 @@ test('the no-guard-model warning and the off-guard sentence never claim the same
     assert.ok(!host.textContent.includes(GUARD_OFF), 'a guarded state carries no off-guard sentence');
     assert.ok(!host.textContent.includes(GUARD_OFF_GRANTS));
   } finally { unmount(host); }
+});
+
+// ── the off-guard matrix (#126) ────────────────────────────────────────
+// The runtime-split pair renders while a draft turns the last checkpoint
+// off against the guard it would replace — before save, on the policy
+// form, the person page (override or inherited), and the group's own
+// toggles. The sentences are the shared disclosures exports; a built-in
+// read-only block never shows the matrix.
+
+const hasMatrix = (root) => root.textContent.includes(GUARD_MATRIX_PROVIDER) && root.textContent.includes(GUARD_MATRIX_ACP);
+const CHECKS = ['Check messages', 'Check sensitive tool calls', 'Check replies'];
+const flipSwitch = async (root, label) => {
+  const sw = [...root.querySelectorAll('button')].find((b) => b.getAttribute('role') === 'switch' && b.getAttribute('aria-label') === label);
+  assert.ok(sw, `the ${label} toggle renders`);
+  fire(sw, 'click');
+  await sleep(10);
+};
+const openGuardSection = async (host, label) => {
+  const toggle = [...host.querySelectorAll('button')].find((b) => b.textContent.includes(label));
+  assert.ok(toggle, `the ${label} section toggle is offered`);
+  fire(toggle, 'click');
+  await sleep(10);
+};
+
+test('a custom policy draft shows the runtime matrix only while its last checkpoint goes off', async () => {
+  const dir = { people: [], groups: [], coverage: coverage() };
+  const routes = pageRoutes(dir);
+  const pols = policies();
+  pols.items.push({ id: 'guarded', builtIn: false, rules: { runtimes: ['harness'], guard: { input: true, tool: true, reply: true, prompt: 'be kind' } } });
+  routes['GET /api/access-policies'] = pols;
+  const host = await mount(routes);
+  try {
+    await openPolicy(host, 'guarded');
+    assert.ok(!hasMatrix(host), 'all checkpoints on: no matrix');
+    for (const label of CHECKS) await flipSwitch(host, label);
+    assert.ok(hasMatrix(host), 'every checkpoint off against an on baseline: the matrix is up before save');
+    await flipSwitch(host, 'Check messages');
+    assert.ok(!hasMatrix(host), 'one checkpoint back on: the matrix is gone');
+    await flipSwitch(host, 'Check messages');
+    assert.ok(hasMatrix(host), 'all off again: the matrix returns');
+  } finally { unmount(host); }
+});
+
+test('a policy whose stored guard is already off never shows the matrix — nothing is being disabled', async () => {
+  const dir = { people: [], groups: [], coverage: coverage() };
+  const routes = pageRoutes(dir);
+  const pols = policies();
+  pols.items.push({ id: 'guarded', builtIn: false, rules: { runtimes: ['harness'], guard: { input: false, tool: false, reply: false } } });
+  routes['GET /api/access-policies'] = pols;
+  const host = await mount(routes);
+  try {
+    await openPolicy(host, 'guarded');
+    assert.ok(host.textContent.includes(GUARD_OFF), 'the standing all-off sentence still renders (#160)');
+    assert.ok(!hasMatrix(host), 'an off baseline means no checkpoint is going off');
+    for (const label of CHECKS) await flipSwitch(host, label);
+    for (const label of CHECKS) await flipSwitch(host, label);
+    assert.ok(!hasMatrix(host), 'round-tripping the toggles still disables nothing');
+  } finally { unmount(host); }
+});
+
+test('built-in read-only guard blocks never show the matrix', async () => {
+  const dir = { people: [], groups: [], coverage: coverage() };
+  const host = await mount(pageRoutes(dir));
+  try {
+    // Owner's rules carry no checkpoints: all-off, read-only, no baseline.
+    await openPolicy(host, 'Owner');
+    assert.ok(host.textContent.includes(GUARD_OFF), 'the standing sentence renders');
+    assert.ok(!hasMatrix(host), 'a block that cannot change shows no matrix');
+    // Trusted guards everything and is read-only too.
+    const row = [...host.querySelectorAll('button')].find((b) => b.textContent.includes('Trusted') && b.getAttribute('aria-expanded') !== null);
+    fire(row, 'click');
+    await sleep(30);
+    assert.ok(!hasMatrix(host), 'the all-on read-only block shows no matrix either');
+  } finally { unmount(host); }
+});
+
+test('a person override draft shows the matrix when its last checkpoint goes off', async () => {
+  const dir = { people: [person()], groups: [], coverage: coverage() };
+  const host = await mount(pageRoutes(dir, [record()])); // trusted: every checkpoint on
+  try {
+    await openPerson(host);
+    await openGuardSection(host, 'Guard checks for this person');
+    // Inherited view first: trusted's guard is on, so no matrix.
+    assert.ok(!hasMatrix(host), 'the inherited all-on guard shows no matrix');
+    fire([...host.querySelectorAll('button')].find((b) => b.textContent.includes('Override the policy’s guard')), 'click');
+    await sleep(10);
+    assert.ok(!hasMatrix(host), 'the seeded override is still all on');
+    for (const label of CHECKS) await flipSwitch(host, label);
+    assert.ok(hasMatrix(host), 'the override turning every checkpoint off warns before save');
+    await flipSwitch(host, 'Check replies');
+    assert.ok(!hasMatrix(host), 'one checkpoint back on: the matrix is gone');
+  } finally { unmount(host); }
+});
+
+test('removing an override that inherited an off guard still shows the matrix', async () => {
+  const dir = { people: [person({ policy: 'family' })], groups: [], coverage: coverage() };
+  // family carries no guard (all off); the stored override guards everything.
+  const stored = record({
+    policy: 'family',
+    accessOverride: { guard: { input: true, tool: true, reply: true, prompt: 'be kind', sensitiveMcp: [] } },
+  });
+  const host = await mount(pageRoutes(dir, [stored]));
+  try {
+    await openPerson(host);
+    await openGuardSection(host, 'Guard checks for this person');
+    assert.ok(!hasMatrix(host), 'the override keeps every checkpoint on');
+    fire([...host.querySelectorAll('button')].find((b) => b.textContent.includes('Override the policy’s guard')), 'click');
+    await sleep(10);
+    // Now the draft inherits family's all-off guard: the effective set went
+    // from all on to all off, so the matrix renders inside the read-only block.
+    assert.ok(hasMatrix(host), 'inheriting an off guard after removing the override warns');
+  } finally { unmount(host); }
+});
+
+test('swapping to a policy whose guard is off shows the matrix on the person page', async () => {
+  const dir = { people: [person()], groups: [], coverage: coverage() };
+  const host = await mount(pageRoutes(dir, [record()])); // trusted, no override
+  try {
+    await openPerson(host);
+    await openGuardSection(host, 'Guard checks for this person');
+    const picker = host.querySelector('select[aria-label="Policy"]');
+    assert.ok(picker?._slim, 'the policy picker mounted');
+    picker._slim.events.afterChange([{ value: 'family' }]); // family guards nothing
+    await sleep(10);
+    assert.ok(hasMatrix(host), 'the policy swap to an off guard warns before save');
+  } finally { unmount(host); }
+});
+
+test('the group toggles show the same matrix against the stored guard', async () => {
+  const dir = { people: [], groups: [group()], coverage: coverage() };
+  const host = await mount(pageRoutes(dir, [], [groupRecord()])); // guard all on
+  try {
+    fire(byText(host, 'button', 'Groups (1)'), 'click');
+    await sleep(10);
+    await openPerson(host, 'Kopi Pagi');
+    await openGuardSection(host, 'Guard checks in this group');
+    assert.ok(!hasMatrix(host), 'the stored all-on guard shows no matrix');
+    for (const label of CHECKS) await flipSwitch(host, label);
+    assert.ok(hasMatrix(host), 'the group draft turning every checkpoint off warns before save');
+    await flipSwitch(host, 'Check messages');
+    assert.ok(!hasMatrix(host), 'one checkpoint back on: the matrix is gone');
+  } finally { unmount(host); }
+});
+
+test('a group that does not exist yet compares against the all-on editor baseline', async () => {
+  const notAdded = group({ contactId: undefined, recorded: false, enabled: false, status: 'off', statusReason: 'not_added', name: 'Bandung Mendadak', memberDefault: undefined, ceiling: undefined });
+  const dir = { people: [], groups: [notAdded], coverage: coverage() };
+  const host = await mount(pageRoutes(dir, [], []));
+  try {
+    fire(byText(host, 'button', 'Groups (1)'), 'click');
+    await sleep(10);
+    await openPerson(host, 'Bandung Mendadak');
+    await openGuardSection(host, 'Guard checks in this group');
+    for (const label of CHECKS) await flipSwitch(host, label);
+    assert.ok(hasMatrix(host), 'a new group saved all-off warns against the all-on baseline');
+  } finally { unmount(host); }
+});
+
+test('a person create keeps an explicitly edited guard override in the body', () => {
+  const draft = {
+    kind: 'person', recorded: false, name: 'Bo', policy: 'trusted', enabled: true,
+    notes: '', brief: '', model: {}, identities: [{ channel: 'telegram', externalId: '7' }],
+    override: {}, guardOn: true,
+    guard: { input: false, tool: false, reply: false, prompt: '', sensitiveMcp: [] },
+  };
+  const { body } = personBody(person({ recorded: false, contactId: undefined, policy: undefined }), undefined, draft);
+  assert.deepEqual(body.accessOverride, { guard: draft.guard }, 'the create carries the edited guard');
+  const plain = personBody(person({ recorded: false, contactId: undefined, policy: undefined }), undefined, { ...draft, guardOn: false });
+  assert.equal('accessOverride' in plain.body, false, 'no override edited: the key stays out');
 });

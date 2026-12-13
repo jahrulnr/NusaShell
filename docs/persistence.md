@@ -22,7 +22,10 @@ after a crash.
 root every repository derives its paths from. It defaults to `./data` via
 the `default:"./data"` struct tag and is set in the config file as
 `storage.dir`. One root means a deployment moves, backs up, or inspects
-all state in a single place.
+all state in a single place — but a raw copy of a live root can be
+inconsistent: WAL databases and conversation rooms change while they are
+read. Back up through `nusashell backup` or the WebUI's Backup page,
+which snapshots each unit consistently, or stop the server first.
 
 The layout is wired at the composition root, split by lifecycle:
 `admin.LoadBoot` opens `secrets.db` (and a `providers/` repository for
@@ -48,6 +51,8 @@ conventions:
 │   ├── active.jsonl            current diagnostic log
 │   └── 0.jsonl.gz, 1.jsonl.gz … compressed rotated archives
 ├── nusashell.db                application database (SQLite, WAL) — file 0600
+├── backups/file-migrations/    pre-write copies a file step took before rewriting
+│   └── <version>_<name>/<convID>/<file>   conversation files, by step
 ├── whatsapp.db                 WhatsApp device keys and sessions (whatsmeow) — created on first pairing
 ├── browser/<profile>/          a browser profile (Chrome user data: cookies, storage, history) — created on first use
 ├── uploads/<id>/               a file the owner attached to a message (or a live-page mark's screenshot): the file and meta.json (name, media type, sha256)
@@ -175,12 +180,16 @@ counters `Info` serves, so inspection never has to scan message files:
 | `messageCount` | total logical messages — sealed plus live |
 | `activeCount` | messages in the live tail only — the range `Load` returns |
 | `sealedSegments` | how many `N.jsonl` files are committed; also the index the next `Compact` writes |
+| `head` | the room's committed system head — the joined standing-context sections (persona, project, skills, workspace) the model was given once; optional, absent = the next turn builds it |
+| `announced` | per-section record of the text the model was last told — head section names to their text, plus named context records (`origin`, `mcp_inventory`, `builtin_inventory`, tool-context `name`+`input` keys); a change against it is what a `<system-reminder>` line announces; optional, absent = everything announces fresh |
 | `createdAt`, `updatedAt` | timestamps; `updatedAt` is restamped on every meta write |
 
 Two things are deliberately absent. There is no `systemPrompt` field — the
-prompt ships embedded in the binary, so it is applied in memory and never
+base prompt ships embedded in the binary, so it is applied in memory and never
 persisted (`load.go` ignores stamped copies in old metas for the same
-reason). And there is no credential material: `providerId` is just the provider
+reason); `head` persists only the committed *sections*, which are derived
+state the room must remember across restarts so a change is announced once,
+not re-delivered. And there is no credential material: `providerId` is just the provider
 ID, resolved through the provider repository at use time.
 
 `environment` is required in the current format. A record without it fails
@@ -229,7 +238,7 @@ A `message` line's `data` is a `messageRecord`:
 | Field | Notes |
 |---|---|
 | `id`, `role`, `content`, `createdAt` | `role` is `system`/`user`/`developer`/`assistant` |
-| `userType` | `origin` (real user input), `system` (harness-injected), `compaction`, `relay` (another thread's words), `event` (a system event), or `harness` (machine context the harness writes itself — an auto-continue nudge, or the typed `owner_question_resolution` record a settled non-blocking `ask_owner` question injects) |
+| `userType` | `origin` (real user input), `system` (harness-injected), `compaction`, `relay` (another thread's words), `event` (a system event), or `harness` (machine context the harness writes itself — an auto-continue nudge, the typed `owner_question_resolution` record a settled non-blocking `ask_owner` question injects, or a `<system-reminder>` context note announcing a change to standing context) |
 | `relay`, `event`, `handoff`, `chat` | provenance records, each its own object and never text inside `content`: who relayed the prompt `{id, label, title}`; the system event `{key, source, severity, title}`; a fusion lead's brief `{kind}` (`first`/`next`/`update`); the linked chat that delivered the line `{channel, sender, owner, quote, lost}`. The head or frame a model reads is rendered from them at request time |
 | `bindingFallback` | a fallback turn's routing provenance `{reason, role, from, to}` on its own system line — the notice clients draw from the record, never by parsing `content` |
 | `guard` | a guard denial (ADR-0015 §4) on its own system line: `{decisionId?, checkpoint, verdict, reason, confidence?, withheld, misconfigured?, messageId?}`. `content` is the feedback a model reads; a client draws the line from this record. `messageId` names the message judged — the contact's input line (`input`) or the withheld reply (`reply`) — and `verdict` is always `deny`; a record with any other checkpoint or verdict fails the load. `misconfigured` marks a deny that is a configuration gap, not a judgment: no guard model is assigned, so every checkpoint denies (fail-closed) |
@@ -237,7 +246,7 @@ A `message` line's `data` is a `messageRecord`:
 | `author` | on an assistant reply: `agentId` or `providerId`, plus `modelId` — the runtime that wrote it; absent = not recorded |
 | `finishReason` | `stop`/`tool_calls`/`length`/`content_filter` |
 | `parts` | Ordered assistant text, reasoning, and tool-call positions, and an agent's records: `plan` (its JSON entries, the latest only — ACP v2's `plan_update` item variant replaces it too), `approval` (`{id, callId, title, action, input, options, optionId}`), `elicitation` (`{id, mode, message, url, action, resolvedBy, content?, answerType?, options?, allowCustom?, blocking?}` — the request and its outcome; an `accept` keeps the canonical answer content, and the part's own `toolCallId` ties an `ask_owner` question to its call), and `steer` (input the owner sent into the running agent turn, where the agent took it) |
-| `toolCalls` | each with `id`, `name`, an optional `title` (the label an external agent gave a delegated call) and `kind` (the ACP kind it reported — both additive; display only, absent on every older line), `input`, raw `output`, `outputSet`, `outputLatency`, `outputBudget`, `outputAttachments`, `type` (`origin`/`injection`/`delegated`), `callAt`, `optionalContent`. The activity description is not stored: it is projected on read |
+| `toolCalls` | each with `id`, `name`, an optional `title` (the label an external agent gave a delegated call) and `kind` (the ACP kind it reported — both additive; display only, absent on every older line), `input`, raw `output`, `outputSet`, `outputLatency`, `outputBudget`, `outputAttachments`, `type` (`origin`/`delegated`), `callAt`, `optionalContent`. The activity description is not stored: it is projected on read |
 | `attachments` | `uri` + `mediaType`, optional `name` and `sha256` pin — stored references (`file://`, `https://`), materialized by adapters at send time. Owner uploads point into `uploads/` |
 | `references` | the owner's selections in `content`: `{kind, id, label, start, end}`, byte offsets; `kind` is `file`, `folder`, `skill`, `mcp`, `command`, `conversation`, or `project`. Checked against `content` on load; an edit of the text drops them |
 | `annotations` | live-page marks the message carried: `{marker, comment, screenshot, descriptor}`; `descriptor.kind` is `element`, `region`, or `page`. Their kept screenshots are the last `attachments`, in order |
@@ -250,6 +259,15 @@ and setters — there is no reconstitute seam — and stored enum strings are
 validated strictly. An unknown `role`, `userType`, `finishReason`, or tool
 `type`/`permission` fails the load as corrupt or forward-incompatible
 data rather than silently coercing.
+
+Context delivery changed shape and the stored records migrated with it:
+`head`/`announced` are optional meta fields (absent reads as "rebuild"),
+and the `injection_to_reminder` file step rewrote every stored
+`injection` tool-call record into the user-role `harness` line that
+carries the same announcement today — same message id and position, one
+`<system-reminder>` envelope per message, `tool_output`/`message_part`
+patches of removed calls dropped with them. No `injection` type remains
+in the enum, the decoders, or the encoders.
 
 ### Write mechanics
 
@@ -510,11 +528,17 @@ records may carry credential references.
 provider's), the generation parameters (`temperature`, `topP`, `topK`,
 `maxOutputTokens`, `presencePenalty`, `frequencyPenalty`, `seed`,
 `stopSequences`, `effort`), and catalog metadata (`modelType`,
-`contextWindow`, `outputLimit`, `maxImages`, `name`, `canonical`, `aliasOf`,
-`supportedEfforts`, `pricing` with per-million `inputPerM`/`outputPerM`/
-`cacheReadPerM`/`cacheWritePerM`, `inputModalities`, `outputModalities`,
-`optionalContent`, `addedBy`). Numeric parameters serialize as pointers'
-values and are `omitempty` — unset means "don't send", not zero.
+`contextWindow`, `usableContextWindow`, `outputLimit`, `maxImages`, `name`,
+`canonical`, `aliasOf`, `supportedEfforts`, `pricing` with per-million
+`inputPerM`/`outputPerM`/`cacheReadPerM`/`cacheWritePerM`,
+`inputModalities`, `outputModalities`, `optionalContent`, `addedBy`).
+Numeric parameters serialize as pointers' values and are `omitempty` —
+unset means "don't send", not zero. `usableContextWindow` is the owner's
+usable window below the maximum: optional and omitted when unset, so a
+record written before the field existed reads it as unset (an additive
+field — no migration is owed). A hand-edited zero, negative, or
+above-`contextWindow` value hydrates as unset too: the maximum still
+budgets, instead of a total that would starve or overrun the allowance.
 `addedBy` is the provenance flag — `owner` for a hand-entered entry,
 `api` for one the provider catalog imported. Encoding always writes the
 resolved value, so a record written before the field existed reads it as
@@ -586,6 +610,23 @@ version. A database whose version is newer than the binary knows is
 refused rather than run against an unknown schema. A schema change is a
 new numbered file; a shipped file never changes.
 
+Data that lives in files rather than tables — the conversation rooms'
+`meta.json` and `.jsonl` records — migrates by a numbered **file step**,
+not SQL. A `migration/` SQL file creates the `file_migrations` ledger
+(`version`, `name`, `applied_at`); at `serve` startup, after the storage
+lease is held and before any request is served,
+`infrastructure/repository/filemigration.Run` applies each pending step
+in version order and records it only after the step returns success. A
+ledger version newer than the binary knows is refused like a newer
+database. Each step must be idempotent — a crash mid-step leaves no row,
+so the next boot reruns it and already-converted files are skipped. A
+step backs up every file it changes under
+`<storage>/backups/file-migrations/<version>_<name>/<convID>/<file>`
+before writing it atomically. Conversation steps live in
+`infrastructure/repository/conversation` and are exported as
+`FileMigrationSteps()`; `cmd/nusashell/wire.go` is the only caller, so
+admin CLIs that open the store directly never run them.
+
 | Table | Contents |
 |---|---|
 | `owner` | one row: the bcrypt hash of the owner password |
@@ -600,7 +641,7 @@ new numbered file; a shipped file never changes.
 | `access_policies` | owner-defined policies by `id`: `rules` (the grant set as JSON, including its `guard` block — checkpoints, the owner's instructions to the guard, and the sensitive MCP servers; a contact's `access_override` may replace that block whole) |
 | `contact_channel_rules` | per channel, what a stranger's direct chat gets (`unknown_sender`) and what a message that arrives while the room's turn runs does (`intake`: `queue` — the default — or `steer`, ADR-0015 §7); no row is `refuse`/`queue` |
 | `contact_requests` | senders turned away: (`channel`, `external_id`, `chat_id`), `name`, `chat_name` (the group's title as the channel last reported it; empty in a direct chat), `is_group`, first / last time, `count`; the newest 200 are kept |
-| `guard_decisions` | the guard's audit log (ADR-0015 §4): `id`, `at_ms`, `conversation_id`, `channel`, `contact_id`, `contact_name`, `checkpoint` (`input`/`tool`/`reply`), `decision` (`allow`/`deny` — binary, and a question the guard could not judge is a deny), `reason` (a mechanical summary with the pick's confidence — the decision model returns no prose), `failed` (fail-closed: no model, an error, the timeout, or a refusal), `confidence` (the pick's confidence, 0 when none), latency and token counts, and the guard `model` (`provider/model`). Migration 0037 rewrote older `escalate` rows as `deny` and dropped the `resolution` column: a verdict is final |
+| `guard_decisions` | the guard's audit log (ADR-0015 §4): `id`, `at_ms`, `conversation_id`, `channel`, `contact_id`, `contact_name`, `checkpoint` (`input`/`tool`/`reply`), `decision` (`allow`/`deny` — binary, and a question the guard could not judge is a deny), `reason` (a mechanical summary with the pick's confidence — the decision model returns no prose), `failed` (fail-closed: no model, an error, the timeout, or a refusal), `confidence` (the pick's confidence, 0 when none), latency and token counts, and the guard `model` (`provider/model`). Migration 0037 rewrote older `escalate` rows as `deny` and dropped the `resolution` column: a verdict is final. Migration 0053 added the configuration-change kind (#126): `kind` (`decision` default | `change`), `actor`, `scope_kind` (`policy`/`contact`/`group`), `scope_id`, `checkpoints_before`/`checkpoints_after` (JSON `{input,tool,reply}`, `''` on decision rows), and `guard_assigned` — a change row leaves `checkpoint`/`decision` empty and commits in the same transaction as the owner save it records |
 | `model_calls` | the telemetry ledger (migration 0034): one row per model call — a provider request (`runtime` `harness`, `runtime_id` the provider) or one agent turn (`runtime` `agent`, `runtime_id` the agent; studio is never recorded). `at_ms`, `conversation_id`, `model`, `purpose` (`turn`/`compact`/`title`/`guard`/`utility`), `stream`, `failed`, `status_code`, `error_kind`, `error` (public message, ≤500 runes), `finish_reason`, token counts (`input` uncached, `cache_read`, `cache_write`, `output`), `cost_usd` (NULL when unpriced — a harness call on a model with no price set, or an agent turn whose agent reports no cost; an agent row otherwise carries the agent-reported per-turn USD cost), `duration_ms`, `ttft_ms`, `output_estimated` (1 when `output` is an estimate), `output_span_ms` (the span its visible answer text arrived over), `request_bytes`, `messages`, `tools`, `tool_schema_bytes`. Rows older than 90 days are pruned at start and daily. Read via `GET /api/telemetry/usage` and `/api/telemetry/calls` |
 | `automations` | scheduled prompts: name, prompt, runtime (`agent_id` or `provider_id` + `model_id`), schedule (`schedule_kind` `once`/`cron`, `cron`, `run_at`, `timezone`), `thread` (`new`/`same`) and the kept `conversation_id`, `project_id`, result chat (`notify_channel`, `notify_chat`, `notify_thread`), `expires_at`, `enabled`, `next_run_at`, `version`, created / updated times. Times are unix nanoseconds, `0` = unset. `version` grows on every write and guards claims and saves against each other; `updated_at` changes only on owner edits and refuses an edit based on a stale read |
 | `browser_logins` | logins saved in a browser profile: `profile`, `origin`, `username` (unique together), created / updated times. Passwords live in `secrets.db` under `browser-login/<id>` |
@@ -608,6 +649,7 @@ new numbered file; a shipped file never changes.
 | `approval_rules` | a room's "always allow" answers: `conversation_id`, `agent_id`, `action` (the tool action kind; unique with the room), created time. Deleting a room deletes its rules |
 | `chat_messages` | messages a channel account saw or sent, for search: (`channel`, `chat_id`, `message_id`) unique, sender id and name, chat name, `at_ms`, from-me and group flags, `text`, `raw` (the channel's own payload, protojson for WhatsApp), `is_live` (a history-sync copy never replaces a live one), `explicit` (sent by `nusashell channel … send`; votes on such a poll reach the room as text), `receipt`. An integer `id` keeps the FTS5 index `chat_messages_fts` (over `text`, kept by triggers) stable. A revoke clears `text`/`raw`; `retentionDays` drops old rows daily |
 | `automation_runs` | one row per firing: scheduled / started / ended times, the thread it ran in, `status` (`running`, `completed`, `failed`, `cancelled`, `interrupted`), and a note; the newest 100 per automation are kept, and they are deleted with their automation |
+| `file_migrations` | the file-step ledger (migration 0055): `version` (the step's number, contiguous from 1), `name`, `applied_at` — one row per file migration that ran at `serve` startup; see the file-step paragraph above |
 
 `at_ms` marks the model-call attempt start. `duration_ms` is one provider HTTP
 request for harness rows, and the whole ACP prompt turn for agent rows; an
@@ -772,6 +814,122 @@ case-insensitive substring of the raw line, and a `before` timestamp
 cursor. Undecodable lines are skipped, never fatal to the page. The
 active file is read under the logger's mutex so a read cannot race a
 rotation; sealed archives are immutable and read unlocked.
+
+## Backup archives
+
+`nusashell backup create` (and the WebUI's Backup page) writes one
+archive file — a plain `.zip`, or a sealed `.nsbak` when a password is
+given. The job builds it in a private `nusashell-backup-job-*` directory
+under the OS temp dir — never under `storage.dir` or the repository —
+and a succeeded archive waits 15 minutes for download before it is
+discarded; crash leftovers are swept once they are an hour old.
+
+The zip layout: `manifest.json` is written last; `config.json` sits at
+the root (the config file lives outside `storage.dir`); everything else
+mirrors the root as `storage/<path>` — `storage/nusashell.db`,
+`storage/providers/…`, `storage/conversations/<id>/…`, and so on.
+`manifest.json` records the app version, migration number, creation
+time, the selected categories, the threads that were busy, whether an
+owner password exists, and every payload file's entry name, category,
+size, and SHA-256 — the per-file integrity list restore verifies.
+
+A backup of all six categories is whole: `storage/nusashell.db` rides
+along as a `VACUUM INTO` snapshot and `hasOwnerPassword` reports whether
+it holds an owner row (the hash itself is never read out). Any partial
+selection never copies the database — the DB-backed parts export as
+`domains/*.json` documents instead: `projects.json`,
+`automations.json`, `mcp_servers.json`, and `channel_settings.json`
+under `settings`, `memories.json` under `memory`. Each is a
+`{"<domain>": [...]}` record list in the shape
+`valueobject.Exported*` defines; MCP env/header values appear only when
+`credentials` is in the selection, otherwise the documents carry key
+names alone, and automation run history, memory embeddings, and
+proposals are never exported. `hasOwnerPassword` stays false for a
+partial selection because no `nusashell.db` rides along.
+
+A `.nsbak` is the zip sealed in the envelope
+`infrastructure/repository/backup/seal.go` defines: magic `NSBAK\x00`,
+scrypt parameters (N=2^15, r=8, p=1) and a 16-byte salt in a 32-byte
+header used as GCM AAD, then the plaintext sealed in 64 KiB AES-256-GCM
+chunks — each chunk's nonce carries a counter and a last-chunk flag, and
+a final flagged chunk is always written even when empty, so a truncated
+file fails rather than reading short. The password is never stored;
+wrong password and damage report the same error.
+
+## Restore staging
+
+A confirmed restore waits beside the storage root at
+`<storage.dir>.restore-staging/` (0700) — never inside the live tree —
+until the restart applies it. `pending.json` is the apply marker; its
+absence means the area is an interrupted intake and is swept at
+startup. Inside it:
+
+- `incoming.bin` / `archive.zip` — the raw upload and its validated
+  plain zip; `archive.zip` is deleted once the extracted tree is
+  staged, so no second plaintext copy outlives the confirm.
+- `root/` + `config.json` — the replace mode's staged tree: the
+  archive's whole `storage/**` plus its config document.
+- `extend/storage/` — the extend mode's staged payload tree: the
+  selected categories' file payloads (`conversations/`, `uploads/`,
+  `picks/`, `recordings/`, `logs/`, `providers/`, `agents/`, `browser/`
+  profiles, `whatsapp.db`), laid out as `storage/<path>` under
+  `extend/`. `StageArchiveCategories` always creates
+  `extend/storage` — even for a selection that staged zero entries —
+  and refuses any entry whose manifest category does not own its
+  storage root.
+- `extend/input/` — the extend mode's merge inputs, never published as
+  files: `config.json`, the scoped `domains/*.json` documents, the
+  whole-archive `storage/nusashell.db` when settings, memory, or the
+  D9 opt-in needs it, and the credential pair
+  `storage/secrets.db`/`secrets.key` when credentials are selected.
+- `extend/work/` — the extend apply's private working copies, built
+  before any live item moves: a clone of the live `nusashell.db` (with
+  its `-wal`, never `-shm`) merged with the selected domain content and
+  finalized single-file, and — only when credentials need it — a clone
+  of the vault pair merged through the secret store. What publishes is
+  `work/nusashell.db` → `nusashell.db`, `work/vault/secrets.db` →
+  `secrets.db`, and `work/vault/secrets.key` → `secrets.key` only when
+  the target had no key.
+- `journal.jsonl` — the extend apply's write-ahead undo log: every
+  `displace` (live path → pre-restore dir) and `place` (staged path →
+  live path, with its staging-relative source) is appended and fsync'd
+  before the move runs. Recovery replays it in reverse by filesystem
+  facts — a torn final line is dropped because its operation never
+  ran.
+- `restore-previous-config.json` — the saved copy of the
+  pre-restore config: for replace it is written during the apply, for
+  extend during preparation when `settings` carries a config document,
+  and a second copy lands in the pre-restore dir after a successful
+  extend config write. Kept until the marker commits so every rollback
+  retry can restore it; the extend marker's `configWritePending` /
+  `configExisted` flags record the pending overwrite before it happens
+  so recovery restores the previous bytes — or removes the file when
+  none existed — idempotently.
+
+`pending.json` itself carries `state` (`staged` → `applying`), `mode`,
+`categories`, manifest facts, the D9 choice, the pre-restore dir name,
+and — for extend — the room `renames` decided at confirm; it never
+holds a password or secret. The commit point is removing
+`pending.json` first: the journal and the rest of staging may only go
+after the marker is gone, on success and on rollback alike.
+
+On apply, replace renames the live root to
+`<storage.dir>.pre-restore-<UTC timestamp>` — a name proven free and
+recorded in the marker before the mark, so a foreign directory is never
+read, written, or deleted — while extend parks each displaced original
+under the same sibling at its storage-relative path and keeps it
+whenever anything remains, reporting it as `preRestorePath` in
+`restore-result.json` (written into the live root, cleared by
+`DELETE /api/restore/result`). Extend's archive logs tree lands under
+`logs/restored-<UTC timestamp>`, taking a `-1`, `-2`, … suffix when a
+same-timestamp tree already exists. A replaced database's live
+`-journal`/`-shm`/`-wal` sidecars are displaced ahead of its main file
+in deterministic order, and the merged config document is written to
+the configured path — never a path the archive named — with the
+target's `storage.dir` and `server.*` preserved. Browser profiles whose
+effective `browser.dir` resolves outside `<storage>/browser` are
+skipped and reported by relative name in the result's `skipped`, never
+written outside the storage lease.
 
 ## File permissions at a glance
 

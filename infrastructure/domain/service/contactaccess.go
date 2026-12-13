@@ -47,3 +47,14 @@ func ConfinedWorkspace(ctx context.Context) bool {
 	rules, ok := ContactAccessFrom(ctx)
 	return ok && !rules.Unrestricted()
 }
+
+// WithoutContactAccess returns a context that reads as unscoped: the room's
+// own view of its standing context. State that belongs to the room rather
+// than to one turn's contact grant — the committed system head and the
+// section texts it announced — is computed under it, while the turn's own
+// context still decides what that turn's prompt may show.
+func WithoutContactAccess(ctx context.Context) context.Context {
+	return context.WithValue(ctx, contactAccessCtxKey{}, contactAccessCleared{})
+}
+
+type contactAccessCleared struct{}

@@ -312,7 +312,7 @@ func (g guardDecide) Choose(context.Context, *aggregate.Provider, entity.Model, 
 	if g.choice == "" {
 		return valueobject.ChoiceAnswer{Choice: "deny"}, nil
 	}
-	// An allow needs the confidence bar to clear (ADR-0015 §4).
+	// Confidence is audit data, never a bar (ADR-0015 §4).
 	conf := 0.9
 	return valueobject.ChoiceAnswer{Choice: g.choice, Confidence: &conf}, nil
 }
@@ -463,6 +463,82 @@ func TestGuardDecisionsFilters(t *testing.T) {
 	}
 }
 
+// A configuration-change row rides the same listing as id/at/kind/change —
+// never the decision fields it does not have — and the contact filter
+// covers it through the reused contact_id column.
+func TestGuardDecisionsChangeRows(t *testing.T) {
+	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "app.db"), migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	repo := repoguard.New(db)
+	guard := appguard.New(repo, guardProviders{}, guardDecide{}, nil, func() (string, string) { return "", "" }, nil)
+	RegisterGuard(r.Group("/api"), guard)
+
+	chg, ok := valueobject.NewGuardChange("guard_chg", time.Now(), enum.GuardScopeContact, "contact_1",
+		valueobject.AllGuardCheckpoints, valueobject.GuardCheckpoints{}, true)
+	if !ok {
+		t.Fatal("fixture change reported no row")
+	}
+	if err := repo.Record(t.Context(), chg); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Record(t.Context(), valueobject.GuardRecord{
+		ID: "guard_dec", At: time.Now().Add(-time.Second), ContactID: "contact_1", ContactName: "Ana",
+		Checkpoint: enum.GuardInput, Verdict: enum.GuardDeny, Kind: enum.GuardAuditDecision,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	code, body := do(t, r, http.MethodGet, "/api/guard-decisions", "")
+	if code != 200 {
+		t.Fatalf("list = %d %v", code, body)
+	}
+	rows, _ := body["decisions"].([]any)
+	if len(rows) != 2 {
+		t.Fatalf("decisions = %v", body)
+	}
+	change := rows[0].(map[string]any)
+	if change["id"] != "guard_chg" || change["kind"] != "change" {
+		t.Fatalf("change row head = %v", change)
+	}
+	for _, absent := range []string{"checkpoint", "decision", "reason", "confidence", "latencyMs", "inputTokens", "outputTokens", "model", "contactName"} {
+		if _, ok := change[absent]; ok {
+			t.Fatalf("change row carried decision field %q: %v", absent, change)
+		}
+	}
+	payload, _ := change["change"].(map[string]any)
+	if payload["actor"] != "owner" || payload["scopeKind"] != "contact" || payload["scopeId"] != "contact_1" ||
+		payload["guardAssigned"] != true {
+		t.Fatalf("change payload = %v", payload)
+	}
+	before, _ := payload["before"].(map[string]any)
+	if before["input"] != true || before["tool"] != true || before["reply"] != true {
+		t.Fatalf("before = %v", before)
+	}
+	after, _ := payload["after"].(map[string]any)
+	if after["input"] != false || after["tool"] != false || after["reply"] != false {
+		t.Fatalf("after = %v", after)
+	}
+	dec := rows[1].(map[string]any)
+	if dec["kind"] != "decision" || dec["decision"] != "deny" || dec["checkpoint"] != "input" {
+		t.Fatalf("decision row = %v", dec)
+	}
+	// The contact filter sees the change; the checkpoint filter does not.
+	if code, body := do(t, r, http.MethodGet, "/api/guard-decisions?contact=contact_1", ""); code != 200 {
+		t.Fatalf("contact filter = %d", code)
+	} else if rows, _ := body["decisions"].([]any); len(rows) != 2 {
+		t.Fatalf("contact filter rows = %v", body)
+	}
+	if code, body := do(t, r, http.MethodGet, "/api/guard-decisions?checkpoint=input", ""); code != 200 {
+		t.Fatalf("checkpoint filter = %d", code)
+	} else if rows, _ := body["decisions"].([]any); len(rows) != 1 || rows[0].(map[string]any)["kind"] != "decision" {
+		t.Fatalf("checkpoint filter rows = %v", body)
+	}
+}
+
 // directorySources is the discovery the channel app would answer, without a
 // live channel: a WhatsApp that lists people but not groups, and a Telegram
 // that can list neither.
@@ -507,7 +583,7 @@ func TestDirectoryRoute(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.SaveGroup(t.Context(), joined); err != nil {
+	if err := repo.SaveGroup(t.Context(), joined, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := repo.RecordRequest(t.Context(), valueobject.ContactRequest{Channel: "telegram", ExternalID: "77", Name: "Rina",

@@ -2,8 +2,6 @@ package job
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"strings"
 	"testing"
 
@@ -17,9 +15,7 @@ import (
 	repoconversation "github.com/jahrulnr/nusashell/infrastructure/repository/conversation"
 )
 
-// workspaceContextText is the extra system tool's fixture output. It must
-// differ from the workspace pin's own "workspace changed to …" line so the
-// provider-side check can tell the hydration record apart from the pin.
+// workspaceContextText is the extra system tool's fixture output.
 const workspaceContextText = `{"root":"/workspace","entries":["go.mod","cmd"]}`
 
 type skillDiscovery struct {
@@ -46,24 +42,20 @@ func skillsDriver(t *testing.T) (EnvironmentBundle, *skillDiscovery) {
 	return EnvironmentBundle{DefaultRoot: "/workspace", Tools: map[string]dservice.Tool{"skills": discovery}}, discovery
 }
 
-func skillRecords(conv *aggregate.Conversation) []entity.ToolCall {
-	var calls []entity.ToolCall
-	for _, msg := range conv.Messages() {
-		for _, call := range msg.ToolCalls() {
-			if call.Name() == "skills" && call.Type() == enum.TooltypeInjection {
-				calls = append(calls, call)
-			}
-		}
+// The provider reads the skills catalog inside the committed head from
+// the first call — never as an injection record — a catalog change lands
+// as one harness reminder, and persistence keeps the head and its
+// announced baseline.
+func TestRunTurnCarriesSkillsCatalogInTheHead(t *testing.T) {
+	store := &scriptedSkillsStore{catalog: deltaCatalog("fixture")}
+	d := Deps{
+		SummaryTool: mustSummaryTool(t),
+		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
+		Config:      config.ConversationConfig{MaxTurnStep: 4},
+		Skills:      store,
 	}
-	return calls
-}
-
-// The provider must see discovery before its first call, and persistence must
-// retain the exact hydration result with no fabricated latency.
-func TestRunTurnHydratesSkillsAndRefreshesChanges(t *testing.T) {
-	d := Deps{Convs: repoconversation.NewConversationRepository(t.TempDir()), Config: config.ConversationConfig{MaxTurnStep: 4}}
 	conv := seedRoom(t, d.Convs, "skills-room", "go")
-	driver, discovery := skillsDriver(t)
+	driver, _ := skillsDriver(t)
 	workspaceSchema, err := valueobject.NewToolSchema("workspace", "workspace", nil, true, enum.ToolPermissionSystem)
 	if err != nil {
 		t.Fatal(err)
@@ -72,6 +64,13 @@ func TestRunTurnHydratesSkillsAndRefreshesChanges(t *testing.T) {
 	svc := &skillsSeeingService{t: t}
 	for turn := range 3 {
 		if turn > 0 {
+			// The worker loads the room fresh every turn — the system
+			// prompt is not persisted, so each turn re-syncs the head.
+			var err error
+			conv, err = d.Convs.Load(t.Context(), conv.ID())
+			if err != nil {
+				t.Fatal(err)
+			}
 			user, _ := entity.NewMessage(enum.RoleUser, "again")
 			conv.Append(user)
 			if _, err := d.Convs.AppendMessage(t.Context(), conv.ID(), user); err != nil {
@@ -79,29 +78,23 @@ func TestRunTurnHydratesSkillsAndRefreshesChanges(t *testing.T) {
 			}
 		}
 		if turn == 2 {
-			discovery.text = `{"skills":[]}`
+			store.catalog.Skills = append(store.catalog.Skills, deltaSkill("late"))
 		}
 		if err := d.runTurn(t.Context(), conv.ID(), conv, driver, nil, entity.Model{}, svc, nil, nil, valueobject.TurnOrigin{}); err != nil {
 			t.Fatal(err)
 		}
-		want := 1
-		if turn == 2 {
-			want = 2
-		}
-		if len(skillRecords(conv)) != want {
-			t.Fatalf("turn %d records = %d", turn, len(skillRecords(conv)))
-		}
 	}
-	if discovery.workspace != "/workspace" {
-		t.Fatalf("bound workspace = %q", discovery.workspace)
+	if got := len(headSectionReminders(conv)); got != 1 {
+		t.Fatalf("catalog change reminders = %d, want exactly 1", got)
 	}
 	stored, err := d.Convs.Load(t.Context(), conv.ID())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(skillRecords(stored)) != 2 || skillRecords(stored)[1].Output() != discovery.text {
-		t.Fatal("discovery not persisted exactly")
+	if !stored.HeadCommitted() {
+		t.Fatal("the committed head did not persist")
 	}
+	requireAnnounced(t, stored, headSkills, `"name": "late"`)
 }
 
 func TestAgentCanCallSkillsCatalogAfterHydration(t *testing.T) {
@@ -170,34 +163,17 @@ type skillsSeeingService struct{ t *testing.T }
 
 func (s *skillsSeeingService) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
 	s.t.Helper()
-	if len(skillRecords(conv)) == 0 {
-		s.t.Fatal("provider called without skills hydration")
+	if !conv.HeadCommitted() {
+		s.t.Fatal("provider called before the head committed")
 	}
-	workspaceSeen := false
-	for _, msg := range conv.Messages() {
-		for _, call := range msg.ToolCalls() {
-			if call.Name() == "workspace" && call.Type() == enum.TooltypeInjection && call.HasOutput() && call.Output() == workspaceContextText {
-				workspaceSeen = true
-			}
-		}
+	if !strings.Contains(conv.SystemPrompt(), `"name": "fixture"`) {
+		s.t.Fatal("provider called without the skills catalog in the head")
 	}
-	if !workspaceSeen {
-		s.t.Fatal("provider called without workspace hydration")
+	if got := recordReminders(conv, "skills"); len(got) != 0 {
+		s.t.Fatal("skills catalog still arrives as a context reminder")
 	}
-	for _, msg := range conv.Messages() {
-		for _, call := range msg.ToolCalls() {
-			if call.Name() == "skills" {
-				if msg.Role() != enum.RoleSystem || !call.HasOutput() || call.OutputLatency() != "" {
-					s.t.Fatal("invalid skills provenance")
-				}
-				var input struct {
-					Path string `json:"path"`
-				}
-				if err := json.Unmarshal([]byte(call.Input()), &input); err != nil || input.Path != "/workspace" {
-					s.t.Fatalf("input = %q", call.Input())
-				}
-			}
-		}
+	if len(recordReminders(conv, "workspace")) == 0 {
+		s.t.Fatal("provider called without the workspace context reminder")
 	}
 	m, _ := entity.NewMessage(enum.RoleAssistant, "done")
 	m.SetFinishReason(enum.FinishReasonStop)
@@ -205,12 +181,21 @@ func (s *skillsSeeingService) Send(_ context.Context, conv *aggregate.Conversati
 	return nil
 }
 
-func TestSkillsHydrationReappearsAfterCompaction(t *testing.T) {
+// A fold clears the committed head, but the prompt the turn already
+// carries keeps the catalog text — the model never goes blind mid-turn —
+// and the next turn recommits silently (covered in head_test.go).
+func TestSkillsHeadSurvivesCompaction(t *testing.T) {
 	for _, reactive := range []bool{false, true} {
 		t.Run(map[bool]string{false: "budget", true: "413"}[reactive], func(t *testing.T) {
-			d := Deps{SummaryTool: mustSummaryTool(t), Convs: repoconversation.NewConversationRepository(t.TempDir()), Config: config.ConversationConfig{MaxTurnStep: 4, CompactBudgetPct: 100, CompactKeepTail: 1}}
+			store := &scriptedSkillsStore{catalog: deltaCatalog("fixture")}
+			d := Deps{
+				SummaryTool: mustSummaryTool(t),
+				Convs:       repoconversation.NewConversationRepository(t.TempDir()),
+				Config:      config.ConversationConfig{MaxTurnStep: 4, CompactBudgetPct: 100, CompactKeepTail: 1},
+				Skills:      store,
+			}
 			conv := seedRoom(t, d.Convs, "skills-fold", "go")
-			driver, discovery := skillsDriver(t)
+			driver, _ := skillsDriver(t)
 			schema, _ := valueobject.NewToolSchema("push", "test tool", nil, true, enum.ToolPermissionAgent)
 			driver.Tools["push"] = fatTool{schema: schema}
 			model := entity.Model{}
@@ -227,13 +212,18 @@ func TestSkillsHydrationReappearsAfterCompaction(t *testing.T) {
 			if conv.Messages()[0].UserType() != enum.LLMUserTypeCompaction {
 				t.Fatal("fixture did not compact")
 			}
-			calls := skillRecords(conv)
-			if len(calls) != 1 || calls[0].Output() != discovery.text {
-				t.Fatalf("post-fold catalog = %+v", calls)
+			if conv.HeadCommitted() {
+				t.Fatal("the fold kept the committed head — the next turn must recommit")
+			}
+			if !strings.Contains(conv.SystemPrompt(), `"name": "fixture"`) {
+				t.Fatal("the post-fold prompt lost the catalog the committed head carried")
 			}
 			stored, err := d.Convs.Load(t.Context(), conv.ID())
-			if err != nil || len(skillRecords(stored)) != 1 {
-				t.Fatalf("persisted catalog lost: %v", err)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stored.HeadCommitted() {
+				t.Fatal("persisted head state wrong: the fold's uncommitted head was stored")
 			}
 		})
 	}
@@ -248,43 +238,8 @@ func (s *skillsFoldService) Send(ctx context.Context, conv *aggregate.Conversati
 	if isFoldRequest(conv) {
 		return s.inner.Send(ctx, conv, prov, model, emit)
 	}
-	if len(skillRecords(conv)) == 0 {
+	if !strings.Contains(conv.SystemPrompt(), `"name": "fixture"`) {
 		s.t.Fatal("provider cannot see catalog after compaction")
 	}
 	return s.inner.Send(ctx, conv, prov, model, emit)
-}
-
-// A failing discovery still lands its error text as the record; a tool
-// the system may not call produces no context at all — the roster's
-// permission filter owns that gate, not the turn. A canceled request
-// aborts the pass before any record persists.
-func TestSkillsHydrationReportsErrorsAndChecksSystemPermission(t *testing.T) {
-	d := Deps{Convs: repoconversation.NewConversationRepository(t.TempDir())}
-	conv := seedRoom(t, d.Convs, "skills-errors", "go")
-	driver, discovery := skillsDriver(t)
-	discovery.err = errors.New("discovery failed")
-	if err := d.appendToolContexts(t.Context(), conv.ID(), conv, driver, driver.FallbackRoot()); err != nil {
-		t.Fatal(err)
-	}
-	if out := skillRecords(conv)[0].Output(); !strings.Contains(out, "discovery failed") {
-		t.Fatalf("error = %q", out)
-	}
-	discovery.err = nil
-	discovery.schema, _ = valueobject.NewToolSchema("skills", "catalog", nil, true, enum.ToolPermissionAgent)
-	if err := d.appendToolContexts(t.Context(), conv.ID(), conv, driver, driver.FallbackRoot()); err != nil {
-		t.Fatal(err)
-	}
-	if len(skillRecords(conv)) != 1 {
-		t.Fatal("agent-only tool produced a hydration record")
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	// Restore system permission: a canceled request must never persist a record.
-	discovery.schema, _ = valueobject.NewToolSchema("skills", "catalog", nil, true, enum.ToolPermissionGeneral)
-	if err := d.appendToolContexts(ctx, conv.ID(), conv, driver, driver.FallbackRoot()); err != context.Canceled {
-		t.Fatalf("cancel = %v", err)
-	}
-	if len(skillRecords(conv)) != 1 {
-		t.Fatal("canceled pass persisted a record")
-	}
 }

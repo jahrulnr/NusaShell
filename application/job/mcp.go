@@ -20,7 +20,7 @@ import (
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
-// mcpInventoryTool is the injection record that carries the room's
+// mcpInventoryTool is the context record that carries the room's
 // accessible external MCP refs — the message-level stand-in for the
 // declarations the deferred catalog no longer sends on the wire.
 const mcpInventoryTool = "mcp_inventory"
@@ -123,12 +123,13 @@ func deferredNameSet(schemas []valueobject.ToolSchema) map[string]valueobject.To
 	return set
 }
 
-// appendMCPInventoryContext records the room's accessible external MCP
-// refs as one injection call beside the workspace and origin pins. The
-// snapshot is written only when the name set changes — a description-only
+// appendMCPInventoryContext announces the room's accessible external MCP
+// refs as one harness reminder beside the workspace and origin
+// announcements. The announced baseline is the refs snapshot itself: a
+// reminder lands only when the name set changes — a description-only
 // refresh leaves tools[] and history untouched — and an empty snapshot
 // lands when the last entry disappears, so the model never trusts a stale
-// list. A room that never had external tools records nothing.
+// list. A room that never had external tools announces nothing.
 func (d Deps) appendMCPInventoryContext(ctx context.Context, convID string, conv *aggregate.Conversation) error {
 	deferred := deferredToolsFrom(ctx)
 	refs := make([]string, 0, len(deferred))
@@ -141,44 +142,15 @@ func (d Deps) appendMCPInventoryContext(ctx context.Context, convID string, conv
 	if err != nil {
 		return apperror.New(500, "mcp inventory marshal failed", err)
 	}
-	for _, v := range slices.Backward(conv.Messages()) {
-		for _, tc := range v.ToolCalls() {
-			if tc.Type() != enum.TooltypeInjection || tc.Name() != mcpInventoryTool {
-				continue
-			}
-			if tc.Input() == string(input) {
-				return nil // newest snapshot already cites this set
-			}
-			goto write
-		}
-	}
-	if len(refs) == 0 {
+	baseline := string(input)
+	if _, seen := conv.Announced()[mcpInventoryTool]; !seen && len(refs) == 0 {
 		return nil // never any external tools — no record to keep honest
 	}
-write:
 	output := "no external MCP tools are available to this room"
 	if len(refs) > 0 {
 		output = "external MCP tools reachable through mcp_search and mcp_call: " + strings.Join(refs, ", ")
 	}
-	msg, err := entity.NewMessage(enum.RoleSystem, "")
-	if err != nil {
-		return err
-	}
-	callID, err := valueobject.NewID("call", "")
-	if err != nil {
-		return err
-	}
-	call, err := entity.NewToolCall(callID.String(), mcpInventoryTool, string(input), enum.TooltypeInjection)
-	if err != nil {
-		return err
-	}
-	call.SetStoredOutput(output, "")
-	if err := msg.AddToolCall(call); err != nil {
-		return err
-	}
-	conv.Append(msg)
-	_, err = d.Convs.AppendMessage(ctx, convID, msg)
-	return err
+	return d.announceContext(ctx, convID, conv, mcpInventoryTool, baseline, entity.RecordReminder(mcpInventoryTool, output))
 }
 
 // mcpSearch answers one mcp_search call against the turn's deferred

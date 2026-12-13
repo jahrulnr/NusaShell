@@ -176,6 +176,24 @@ func (a *App) ThreadScope(ctx context.Context, self string) (string, valueobject
 	return info.ProjectID, valueobject.ThreadActor(info.ID, info.Label, info.Title), nil
 }
 
+// InProject reports whether the calling thread belongs to a project — the
+// board's tools are offered only there. An unknown or empty caller reads
+// as project-less; only a real lookup failure is an error, so the catalog
+// filter never hides tools on a transient miss.
+func (a *App) InProject(ctx context.Context, self string) (bool, error) {
+	if strings.TrimSpace(self) == "" {
+		return false, nil
+	}
+	info, err := a.convs.Info(ctx, self)
+	if err != nil {
+		if apperror.As(err).StatusCode() == apperror.StatusNotFound {
+			return false, nil
+		}
+		return false, err
+	}
+	return info.ProjectID != "", nil
+}
+
 // ActorView is a board actor as callers read it.
 type ActorView struct {
 	Kind string `json:"kind"`

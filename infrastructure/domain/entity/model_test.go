@@ -139,6 +139,65 @@ func TestModelOutputReserve(t *testing.T) {
 	}
 }
 
+// A usable window caps the total budgeting derives from without touching the
+// catalog maximum: 256K of a 1M model budgets exactly like a 256K-max model,
+// while every capacity read still sees 1M.
+func TestModelUsableContextWindow(t *testing.T) {
+	usable := 256_000
+	wide, _ := NewModel("w")
+	wide.SetContextWindow(1_000_000)
+	wide.SetUsableContextWindow(&usable)
+
+	if v, ok := wide.UsableContextWindow(); !ok || v != usable {
+		t.Fatalf("usable = (%d, %v), want (%d, true)", v, ok, usable)
+	}
+	if got := wide.BudgetWindow(); got != usable {
+		t.Fatalf("budget window = %d, want the usable %d", got, usable)
+	}
+	if got := wide.CompactionInputAllowance(); got != 192_000 {
+		t.Fatalf("allowance = %d, want 256000-64000", got)
+	}
+	if got := wide.CompactionBudgetTokens(90); got != 172_800 {
+		t.Fatalf("budget = %d, want 192000*90%%", got)
+	}
+	if got := wide.ContextWindow(); got != 1_000_000 {
+		t.Fatalf("the maximum must not be rewritten: %d", got)
+	}
+
+	// With no known maximum, the usable window is the whole budgeting total —
+	// better than the blind unknown-window fallback.
+	unknown, _ := NewModel("u")
+	unknown.SetUsableContextWindow(&usable)
+	if got := unknown.BudgetWindow(); got != usable {
+		t.Fatalf("unknown-max budget window = %d, want %d", got, usable)
+	}
+	if got := unknown.CompactionInputAllowance(); got != 192_000 {
+		t.Fatalf("unknown-max allowance = %d, want 192000", got)
+	}
+
+	// The reply reserve still comes off the usable total, never the maximum.
+	reserved, _ := NewModel("r")
+	reserved.SetContextWindow(1_000_000)
+	reserved.SetUsableContextWindow(&usable)
+	out := 32_000
+	reserved.SetMaxOutputTokens(&out)
+	if got := reserved.CompactionInputAllowance(); got != 224_000 {
+		t.Fatalf("reserve from usable = %d, want 224000", got)
+	}
+
+	// Clearing returns to today's numbers exactly.
+	wide.SetUsableContextWindow(nil)
+	if v, ok := wide.UsableContextWindow(); ok {
+		t.Fatalf("clearing must read as unset, got %d", v)
+	}
+	if got := wide.CompactionBudgetTokens(90); got != (1_000_000-DefaultUnknownMaxOutputTokens)*90/100 {
+		t.Fatalf("unset budget = %d, want the maximum's", got)
+	}
+	if got := wide.ContextWindow(); got != 1_000_000 {
+		t.Fatalf("clearing must not touch the maximum: %d", got)
+	}
+}
+
 func TestModelSupportsEffort(t *testing.T) {
 	m, _ := NewModel("m")
 	if !m.SupportsEffort(enum.EffortMax) {

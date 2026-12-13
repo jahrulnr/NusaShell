@@ -166,6 +166,14 @@ func (app *ConversationApp) WakeDone(convID string) {
 // and so do the in-memory marks that only that room used.
 func (app *ConversationApp) forgetCompletions(convID string) {
 	_ = app.depsSnapshot().Convs.DropCompletions(context.Background(), convID)
+	app.forgetCompletionState(convID)
+}
+
+// forgetCompletionState drops only the in-memory completion marks a room
+// used — machine-turn budget, queued wake, pending continuation. The
+// durable sidecar is the caller's separate concern: an import replacement
+// clears these after its commit without touching the new record's sidecar.
+func (app *ConversationApp) forgetCompletionState(convID string) {
 	app.mu.Lock()
 	delete(app.machineTurns, convID)
 	delete(app.wakeQueued, convID)

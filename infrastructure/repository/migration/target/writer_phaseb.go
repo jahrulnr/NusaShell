@@ -230,11 +230,11 @@ func (r *Repository) importChannelPeople(ctx context.Context, channel string, ke
 			}
 			if existing != nil {
 				existing.AddIdentities(now, id)
-				err = contacts.Save(ctx, existing)
+				err = contacts.Save(ctx, existing, nil)
 			} else {
 				var c *aggregate.Contact
 				if c, err = aggregate.NewContact("", "Owner", valueobject.ContactPolicyOwner, []valueobject.ContactIdentity{id}, now); err == nil {
-					err = contacts.Create(ctx, c)
+					err = contacts.Create(ctx, c, nil)
 				}
 			}
 			if err != nil {
@@ -270,7 +270,7 @@ func (r *Repository) importChannelPeople(ctx context.Context, channel string, ke
 		if err != nil {
 			return err
 		}
-		if err := contacts.Create(ctx, c); err != nil {
+		if err := contacts.Create(ctx, c, nil); err != nil {
 			return err
 		}
 	}
@@ -290,7 +290,7 @@ func (r *Repository) importChannelPeople(ctx context.Context, channel string, ke
 		if err != nil {
 			continue
 		}
-		if err := contacts.SaveGroup(ctx, g); err != nil {
+		if err := contacts.SaveGroup(ctx, g, nil); err != nil {
 			return err
 		}
 	}

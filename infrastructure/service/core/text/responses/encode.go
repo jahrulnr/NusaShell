@@ -116,45 +116,13 @@ func encodeRequest(conv *aggregate.Conversation, model entity.Model, stream bool
 // by function_call_output items and any media follow-up user items. Items
 // arrive pre-marshaled: template entries are raw bytes that must pass
 // through untouched, so a typed item envelope can't carry them.
-// Injection calls are application-originated hydration: on a system-role
-// record they encode as the function_call + function_call_output pair
-// they record — observed evidence rides at tool-output trust, not inside
-// an instruction turn. Anywhere else they hydrate as inline text (legacy
-// user-role records keep their shape). Injection output attachments are
-// never encoded. A call's output attachments ride inside its
-// function_call_output — this surface carries content parts there.
+// A call's output attachments ride inside its function_call_output —
+// this surface carries content parts there.
 func encodeMessage(m entity.Message, model entity.Model, fileRoot wire.MediaRoot) ([]json.RawMessage, error) {
-	var origin, injected []entity.ToolCall
-	for _, tc := range m.ToolCalls() {
-		if tc.Type() == enum.TooltypeInjection {
-			injected = append(injected, tc)
-		} else {
-			origin = append(origin, tc)
-		}
-	}
-
-	// A system-role hydration record with calls to show takes the
-	// completed-call wire shape: function_call items immediately answered
-	// by function_call_output items (output items — no assistant
-	// message wrapper needed on this surface).
-	if m.Role() == enum.RoleSystem && len(injected) > 0 {
-		var items []json.RawMessage
-		if text := coretext.UserText(m); text != "" {
-			it, _ := marshalItem(ItemBody{Type: "message", Role: m.Role().String(), Content: text})
-			items = append(items, it...)
-		}
-		calls := append(append([]entity.ToolCall(nil), injected...), origin...)
-		items = append(items, assistantItems(m, "", calls)...)
-		return append(items, toolResultItems(calls, model, fileRoot)...), nil
-	}
+	origin := m.ToolCalls()
 
 	var text strings.Builder
 	text.WriteString(coretext.UserText(m))
-	for _, tc := range injected {
-		if tc.HasOutput() {
-			text.WriteString("\n" + tc.OutputWithUntrustedTag()) // already an untrusted-evidence envelope
-		}
-	}
 
 	if m.Role() == enum.RoleAssistant {
 		items := assistantItems(m, text.String(), origin)

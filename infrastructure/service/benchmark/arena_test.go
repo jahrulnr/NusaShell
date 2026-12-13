@@ -114,7 +114,7 @@ func TestArenaFetchPages(t *testing.T) {
 	e := got.Entries[0]
 	if e.Source != valueobject.SourceArena || e.ModelDisplay != "Gemini 4 Carbon (High)" ||
 		e.Key != "4 carbon gemini" || e.Effort != enum.EffortHigh ||
-		e.Score != 1538.9 || e.Agent != "" || e.Submitted != "2026-11-22" {
+		e.Score != 1538.9 || e.Submitted != "2026-11-22" || e.Ambiguous {
 		t.Fatalf("entry = %+v", e)
 	}
 }

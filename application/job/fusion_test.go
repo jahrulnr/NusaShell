@@ -29,14 +29,14 @@ func TestFusionToolsAreOfferedToALeadOnly(t *testing.T) {
 		return out
 	}
 	plain, _ := aggregate.NewConversation("")
-	if got := names(plain); !slices.Equal(got, []string{"read_file", dservice.ToolAskOwner, dservice.ToolMCPSearch, dservice.ToolMCPCall}) {
+	if got := names(plain); !slices.Equal(got, []string{"read_file", dservice.ToolAskOwner, dservice.ToolMCPSearch, dservice.ToolMCPCall, toolLoadTool}) {
 		t.Fatalf("a room running alone is offered %v", got)
 	}
 	lead, _ := aggregate.NewConversation("")
 	if err := lead.SetFusion("fusion_x"); err != nil {
 		t.Fatal(err)
 	}
-	if got := names(lead); !slices.Equal(got, []string{"read_file", "sidekick", "sidekick_answer", "sidekick_stop", "sidekick_wait", dservice.ToolAskOwner, dservice.ToolMCPSearch, dservice.ToolMCPCall}) {
+	if got := names(lead); !slices.Equal(got, []string{"read_file", "sidekick", "sidekick_answer", "sidekick_stop", "sidekick_wait", dservice.ToolAskOwner, dservice.ToolMCPSearch, dservice.ToolMCPCall, toolLoadTool}) {
 		t.Fatalf("a lead is offered %v", got)
 	}
 }
@@ -111,6 +111,62 @@ func TestRoomToolsHidesResidentProjectAndThreadTools(t *testing.T) {
 	for _, name := range gated {
 		if !slices.Contains(names(resident), name) {
 			t.Fatalf("resident room lost %s: %v", name, names(resident))
+		}
+	}
+}
+
+// The board's ten tools reach the model only in a project room: outside
+// one the board refuses every call, so RoomTools keeps the declarations
+// off the wire — the same per-room rule the resident tools follow.
+func TestRoomToolsHidesBoardToolsOutsideAProject(t *testing.T) {
+	boardTools := []string{
+		"board_list", "board_get", "board_create", "board_update", "board_comment",
+		"board_watch", "board_unwatch", "board_archive", "board_restore", "board_delete",
+	}
+	tools := map[string]dservice.Tool{"read_file": quickTool{mustSchema(t, "read_file")}}
+	for _, name := range boardTools {
+		tools[name] = quickTool{mustSchema(t, name)}
+	}
+	driver := EnvironmentBundle{Tools: tools}
+	offered := func(conv *aggregate.Conversation) map[string]bool {
+		out := map[string]bool{}
+		for _, s := range RoomTools(conv, driver) {
+			out[s.Name()] = true
+		}
+		return out
+	}
+	plain, _ := aggregate.NewConversation("")
+	got := offered(plain)
+	for _, name := range boardTools {
+		if got[name] {
+			t.Fatalf("project-less room offered %s", name)
+		}
+	}
+	if !got["read_file"] {
+		t.Fatalf("project-less room lost read_file: %v", got)
+	}
+	project, _ := aggregate.NewConversation("")
+	if err := project.SetProject("p_1"); err != nil {
+		t.Fatal(err)
+	}
+	got = offered(project)
+	// The board family is partial: get/list/comment/update stay loaded,
+	// the six deferred members join only once the room activates board.
+	for _, name := range []string{"board_get", "board_list", "board_comment", "board_update"} {
+		if !got[name] {
+			t.Fatalf("project room lost %s: %v", name, got)
+		}
+	}
+	for _, name := range []string{"board_create", "board_watch", "board_unwatch", "board_archive", "board_restore", "board_delete"} {
+		if got[name] {
+			t.Fatalf("project room offered deferred %s before activation: %v", name, got)
+		}
+	}
+	project.ActivateToolFamilies("board")
+	got = offered(project)
+	for _, name := range boardTools {
+		if !got[name] {
+			t.Fatalf("project room lost %s after board activation: %v", name, got)
 		}
 	}
 }

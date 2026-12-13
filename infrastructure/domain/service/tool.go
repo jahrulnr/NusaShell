@@ -77,6 +77,12 @@ const (
 	ToolMCPCall   = "mcp_call"
 )
 
+// BoardToolPrefix is the wire prefix the runtime gives the board server's
+// tools — board_list and the rest of the catalog — so a room's call
+// surface scopes them to project rooms by prefix instead of naming each
+// tool.
+const BoardToolPrefix = "board_"
+
 // Unbounded reports whether a call is exempt from ToolCallDeadline. Two
 // calls qualify, for different reasons. A fusion lead's wait for its
 // sidekick's report parks the lead so it spends nothing while delegated

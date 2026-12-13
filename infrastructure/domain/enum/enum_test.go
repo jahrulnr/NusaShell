@@ -19,7 +19,7 @@ func TestParseRoundtrips(t *testing.T) {
 			t.Fatalf("Style %q not parsed", v)
 		}
 	}
-	for _, v := range []Tooltype{TooltypeInjection, TooltypeOrigin} {
+	for _, v := range []Tooltype{TooltypeOrigin, TooltypeDelegated} {
 		if got, f := ParseTooltype(v.String()); !f || got != v {
 			t.Fatalf("Tooltype %q roundtrip failed", v)
 		}

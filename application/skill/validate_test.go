@@ -84,10 +84,6 @@ func TestCitedAtIsTheTimeOfWhatItNames(t *testing.T) {
 	if got := citedAt(Citation{Call: "#call_1"}, enum.SkillEvidenceCall, fc); got.IsZero() || !got.Equal(call.CallAt()) {
 		t.Errorf("call: %v, want the call's own time %v", got, call.CallAt())
 	}
-	fc.Calls = []entity.ToolCall{validateInjected(t, "call_2", "x")}
-	if got := citedAt(Citation{Call: "call_2"}, enum.SkillEvidenceCall, fc); !got.IsZero() {
-		t.Errorf("an injected call supplied a time: %v", got)
-	}
 	if got := citedAt(Citation{Quote: "words the owner never said"}, enum.SkillEvidenceQuote, f); !got.IsZero() {
 		t.Errorf("a quote with no line supplied a time: %v", got)
 	}
@@ -110,16 +106,6 @@ func validatePendingCall(t *testing.T, id string) entity.ToolCall {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return tc
-}
-
-func validateInjected(t *testing.T, id, output string) entity.ToolCall {
-	t.Helper()
-	tc, err := entity.NewToolCall(id, "fetch_page", `{"path":"."}`, enum.TooltypeInjection)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tc.SetOutput(output)
 	return tc
 }
 
@@ -413,7 +399,6 @@ func TestEvidenceCallNeedsAWorkingModelCallWithItsResult(t *testing.T) {
 		{"a failed call", []entity.ToolCall{validateCall(t, "c1", "boom", true)}, false},
 		{"a call with no recorded result", []entity.ToolCall{validatePendingCall(t, "c1")}, false},
 		{"a call of another turn", []entity.ToolCall{validateCall(t, "c9", "ok", false)}, false},
-		{"an injected entry with a result", []entity.ToolCall{validateInjected(t, "c1", "ok")}, false},
 	} {
 		d := validateDraft()
 		d.Kind, d.Cite = "tool", Citation{Kind: "call", Call: "c1", Tool: "fetch_page"}

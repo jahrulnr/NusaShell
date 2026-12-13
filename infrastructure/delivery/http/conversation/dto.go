@@ -73,8 +73,12 @@ type conversationDTO struct {
 	// inherit follows the server default, on/off override it.
 	AutoContinue string `json:"autoContinue"`
 	// Routing is the room's reply routing override; absent = the default.
-	Routing        *valueobject.Routing   `json:"routing,omitempty"`
-	Workspace      string                 `json:"workspace,omitempty"`
+	Routing   *valueobject.Routing `json:"routing,omitempty"`
+	Workspace string               `json:"workspace,omitempty"`
+	// Cwd is the directory the room's tools run in — the bound workspace,
+	// or the environment driver's default when none is bound. The
+	// application resolves it; empty only when no driver answers.
+	Cwd            string                 `json:"cwd,omitempty"`
 	Environment    enum.Environment       `json:"environment"`
 	Usage          transport.UsagePayload `json:"usage"`
 	CreatedAt      time.Time              `json:"createdAt"`
@@ -352,6 +356,7 @@ func toConversation(i drepo.ConversationInfo) conversationDTO {
 		AutoContinue:    autoContinueWord(i.AutoContinue),
 		Routing:         i.Routing,
 		Workspace:       i.Workspace,
+		Cwd:             i.Cwd,
 		Environment:     i.Environment,
 		Usage:           transport.MarshalUsage(i.Usage),
 		CreatedAt:       i.CreatedAt,
@@ -381,7 +386,7 @@ type toolCallDTO struct {
 	// Description is what the call does, as the domain projects it: one
 	// bounded line, never the input and never the output.
 	Description string            `json:"description"`
-	Type        string            `json:"type"`   // "origin" | "injection"
+	Type        string            `json:"type"`   // "origin" | "delegated"
 	Status      string            `json:"status"` // "pending" | "completed" | "failed"
 	Input       string            `json:"input"`
 	CalledAt    *time.Time        `json:"calledAt,omitempty"`

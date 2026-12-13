@@ -174,8 +174,8 @@ func TestQueueCancelOfLiveSteerWithdrawsBothHalves(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(conv.Messages()) != 4 {
-		t.Fatalf("history = %d msgs, want the 4 of a turn with no fold", len(conv.Messages()))
+	if len(conv.Messages()) != 3 {
+		t.Fatalf("history = %d msgs, want the 3 of a turn with no fold", len(conv.Messages()))
 	}
 	if receipt.State() != appjob.SteeringRecalled {
 		t.Fatalf("receipt = %v, want recalled", receipt.State())

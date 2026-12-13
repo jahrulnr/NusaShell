@@ -19,31 +19,32 @@ func stubRetryTiming(t *testing.T, backoff []time.Duration, timeout time.Duratio
 	t.Cleanup(func() { retryBackoff, requestTimeout = oldBackoff, oldTimeout })
 }
 
-func TestSwebenchFetchRetriesTransient(t *testing.T) {
+func TestArenaFetchRetriesTransient(t *testing.T) {
 	stubRetryTiming(t, []time.Duration{time.Millisecond, time.Millisecond}, time.Second)
 	var calls atomic.Int32
+	page := arenaPageJSON([]arenaRow{{"GPT-5", 1500, "2026-11-22"}}, 1, false)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if calls.Add(1) < 3 {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
-		_, _ = w.Write([]byte(swebenchFixture))
+		_, _ = w.Write([]byte(page))
 	}))
 	defer srv.Close()
 
-	got, err := NewSwebench(srv.URL, srv.Client()).Fetch(context.Background())
+	got, err := NewArena(srv.URL, srv.Client()).Fetch(context.Background())
 	if err != nil {
 		t.Fatalf("Fetch: %v", err)
 	}
 	if calls.Load() != 3 {
 		t.Fatalf("requests = %d, want 3 (two 503s then 200)", calls.Load())
 	}
-	if len(got.Entries) != 4 {
-		t.Fatalf("entries = %d, want 4", len(got.Entries))
+	if len(got.Entries) != 1 || got.Entries[0].Score != 1500 {
+		t.Fatalf("entries = %+v", got.Entries)
 	}
 }
 
-func TestSwebenchFetchErrorHasNoURL(t *testing.T) {
+func TestArenaFetchErrorHasNoURL(t *testing.T) {
 	stubRetryTiming(t, []time.Duration{time.Millisecond, time.Millisecond}, time.Second)
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -52,7 +53,7 @@ func TestSwebenchFetchErrorHasNoURL(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	_, err := NewSwebench(srv.URL, srv.Client()).Fetch(context.Background())
+	_, err := NewArena(srv.URL, srv.Client()).Fetch(context.Background())
 	if err == nil {
 		t.Fatal("expected error on persistent 503")
 	}
@@ -72,7 +73,7 @@ func TestSwebenchFetchErrorHasNoURL(t *testing.T) {
 	}
 }
 
-func TestSwebenchFetchClientErrorNotRetried(t *testing.T) {
+func TestArenaFetchClientErrorNotRetried(t *testing.T) {
 	stubRetryTiming(t, []time.Duration{time.Millisecond, time.Millisecond}, time.Second)
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -81,7 +82,7 @@ func TestSwebenchFetchClientErrorNotRetried(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	_, err := NewSwebench(srv.URL, srv.Client()).Fetch(context.Background())
+	_, err := NewArena(srv.URL, srv.Client()).Fetch(context.Background())
 	if err == nil {
 		t.Fatal("expected error on 400")
 	}
@@ -93,7 +94,7 @@ func TestSwebenchFetchClientErrorNotRetried(t *testing.T) {
 	}
 }
 
-func TestSwebenchFetchTimeoutReason(t *testing.T) {
+func TestArenaFetchTimeoutReason(t *testing.T) {
 	stubRetryTiming(t, []time.Duration{time.Millisecond, time.Millisecond}, 50*time.Millisecond)
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -102,7 +103,7 @@ func TestSwebenchFetchTimeoutReason(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	_, err := NewSwebench(srv.URL, srv.Client()).Fetch(context.Background())
+	_, err := NewArena(srv.URL, srv.Client()).Fetch(context.Background())
 	if err == nil {
 		t.Fatal("expected error on hung upstream")
 	}

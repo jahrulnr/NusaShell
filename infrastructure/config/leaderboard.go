@@ -22,21 +22,19 @@ type LeaderboardConfig struct {
 	// Aliases maps "<providerId>:<modelId>:<effort>" to the exact
 	// upstream Arena display name — a pin that replaces the key+effort
 	// match for that one provider row. effort is "default" for the
-	// effort-unset row or an enum effort level. SWE-bench is never
-	// pinned.
+	// effort-unset row or an enum effort level.
 	Aliases map[string]string `json:"aliases,omitempty"`
 }
 
-// LeaderboardThresholds holds each source's cutoffs. The set of sources
+// LeaderboardThresholds holds the source's cutoffs. The set of sources
 // is closed, so unknown keys are rejected by the strict decoder.
 type LeaderboardThresholds struct {
-	Swebench LeaderboardThreshold `json:"swebench"`
-	Arena    LeaderboardThreshold `json:"arena"`
+	Arena LeaderboardThreshold `json:"arena"`
 }
 
-// LeaderboardThreshold is one source's cutoffs in that source's own score
-// units — percent resolved for swebench, rating for arena. A nil bound is
-// unset; both must be set for the source to classify at all.
+// LeaderboardThreshold is the source's cutoffs in its own score units —
+// rating for arena. A nil bound is unset; both must be set for the
+// source to classify at all.
 type LeaderboardThreshold struct {
 	FrontierMin *float64 `json:"frontier_min,omitempty"`
 	MidMin      *float64 `json:"mid_min,omitempty"`
@@ -49,19 +47,15 @@ func (c *LeaderboardConfig) Normalize() {
 }
 
 func (c LeaderboardConfig) validate() error {
-	for name, th := range map[string]LeaderboardThreshold{
-		"swebench": c.Thresholds.Swebench,
-		"arena":    c.Thresholds.Arena,
-	} {
-		if th.FrontierMin != nil && *th.FrontierMin < 0 {
-			return fmt.Errorf("leaderboard.thresholds.%s.frontier_min must be non-negative", name)
-		}
-		if th.MidMin != nil && *th.MidMin < 0 {
-			return fmt.Errorf("leaderboard.thresholds.%s.mid_min must be non-negative", name)
-		}
-		if th.FrontierMin != nil && th.MidMin != nil && *th.MidMin > *th.FrontierMin {
-			return fmt.Errorf("leaderboard.thresholds.%s.mid_min must not exceed frontier_min", name)
-		}
+	th := c.Thresholds.Arena
+	if th.FrontierMin != nil && *th.FrontierMin < 0 {
+		return fmt.Errorf("leaderboard.thresholds.arena.frontier_min must be non-negative")
+	}
+	if th.MidMin != nil && *th.MidMin < 0 {
+		return fmt.Errorf("leaderboard.thresholds.arena.mid_min must be non-negative")
+	}
+	if th.FrontierMin != nil && th.MidMin != nil && *th.MidMin > *th.FrontierMin {
+		return fmt.Errorf("leaderboard.thresholds.arena.mid_min must not exceed frontier_min")
 	}
 	for key, raw := range c.Overrides {
 		provider, model, ok := strings.Cut(key, ":")

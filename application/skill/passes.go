@@ -61,9 +61,7 @@ func passFacts(since []entity.Message) Facts {
 			continue
 		}
 		for _, tc := range m.ToolCalls() {
-			if modelCall(tc) {
-				f.Calls = append(f.Calls, tc)
-			}
+			f.Calls = append(f.Calls, tc)
 		}
 	}
 	return f

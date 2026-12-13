@@ -53,6 +53,10 @@ Open <http://127.0.0.1:10994>. With no runtime configured, NusaShell opens the s
 3. Start a new conversation and send a short prompt.
 4. Use the runtime picker above the composer to change the provider, model, or agent for a turn.
 
+## If the WebUI asks for a password
+
+When the server is reachable beyond this machine, NusaShell asks for an owner password at login. A Settings change that would require a login while no password exists is refused with a password dialog instead — set the password there (or with `nusashell password`) and the refused change is retried automatically. Changes under Settings → General → Server take effect on restart — restart the service (`nusashell serve stop` then `nusashell serve start`, or your service manager's restart).
+
 ## If the page does not open
 
 - Check that the service is running: `nusashell serve status`.

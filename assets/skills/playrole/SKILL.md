@@ -27,7 +27,7 @@ contribution guide, the owner's instructions) outrank this skill.
 ## 1. Take your role
 
 - Your role is the one the owner assigned: the first message or the thread
-  title (for example `BE · symbol hydration`). One thread holds one role. If it
+  title (for example `BE · API migration`). One thread holds one role. If it
   is unclear, ask the owner once; never pick one yourself.
 - A request that fits no role, or a thread with no role, uses
   `references/general.md`, which says which role's checklist to borrow.

@@ -244,6 +244,14 @@ func (app *ConversationApp) acceptOwnerInput(ctx context.Context, convID string,
 // "" mints one. It answers whether the acceptance is new; a dedupe hit
 // reports false so the explicit queue endpoint can answer 200, not 201.
 func (app *ConversationApp) acceptOwnerInputAs(ctx context.Context, convID string, j *appjob.Send, inputID string) (bool, error) {
+	// The acceptance commits durable state before the job queues, so it
+	// holds an admission permit for the whole operation: an import
+	// reservation refuses to overlap it.
+	release, err := app.beginRoomAdmission(convID)
+	if err != nil {
+		return false, err
+	}
+	defer release()
 	in := valueobject.UserInput{
 		Text:        j.Message,
 		Attachments: j.Attachments,

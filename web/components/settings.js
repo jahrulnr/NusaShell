@@ -1,7 +1,7 @@
 // Settings workspace: providers, agents, application settings, tool
 // catalog, and about/update. Global scope only — per-thread choices live in
 // the composer.
-import { html, useEffect, useState } from '/vendor/preact/htm-preact.mjs';
+import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, setPref, toast, emit, state, askConfirm } from '../lib/store.js';
 import { api, errorText, setCsrf } from '../lib/api.js';
 import { loadProviders, loadUsage, navigate, deleteAllRooms, loadBoss, bossHeartbeat } from '../lib/chat.js';
@@ -449,6 +449,7 @@ function ModelRow({ model: m, providerStyle, onChange, onRemove }) {
     <span class="text-xs text-muted">${label}</span>
     <input class=${inputCls} inputmode=${opts.int ? 'numeric' : 'decimal'} value=${m[k] ?? ''} placeholder=${opts.ph || 'Provider default'}
       onChange=${num(k, opts.int)} />
+    ${opts.hint && html`<span class="text-xs text-faint">${opts.hint}</span>`}
   </label>`;
   return html`<div class=${cx(m.listed === false && !open && 'opacity-50')}>
     <div class="flex items-center gap-2 px-3 h-9">
@@ -503,6 +504,8 @@ function ModelRow({ model: m, providerStyle, onChange, onRemove }) {
           onChange=${(v) => put('effort', v === 'default' ? '' : v)} />
       </label>
       ${field('Context window (tokens)', 'contextWindow', { int: true, ph: 'Unknown' })}
+      ${field('Usable window (tokens)', 'usableContextWindow', { int: true, ph: 'Same as maximum',
+        hint: 'Below the maximum; compaction budgets from it. Leave empty to use the maximum.' })}
       ${field('Max output tokens', 'maxOutputTokens', { int: true })}
       ${field('Temperature', 'temperature')}
       ${field('Top P', 'topP')}`}
@@ -557,7 +560,34 @@ export function SettingField({ field, value, onSaved }) {
   const show = (v) => (field.type === 'list' ? (v || []).join(', ') : v ?? '');
   const [text, setText] = useState(show(value));
   const [st, setSt] = useState({ s: 'idle' });
+  // pwAsk holds a refused server.* write while the owner sets the
+  // password the candidate's login policy demands; null when none waits.
+  const [pwAsk, setPwAsk] = useState(null);
+  // inFlight guards the commit paths — Enter and blur can both fire
+  // while a write is still pending, and a second PATCH must not race
+  // the first. The draft and the dialog's cancel stay untouched.
+  const inFlight = useRef(false);
   useEffect(() => setText(show(value)), [JSON.stringify(value)]);
+  const write = async (v) => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setSt({ s: 'saving' });
+    try {
+      onSaved(await api.setSetting(field.key, v));
+      setSt({ s: 'saved' });
+      setTimeout(() => setSt((x) => (x.s === 'saved' ? { s: 'idle' } : x)), 1500);
+    } catch (e) {
+      const m = errorText(e);
+      setSt({ s: 'error', m });
+      // The candidate would require a login no password can pass: the
+      // dialog sets one, then this exact leaf is sent again. Any other
+      // refusal — a 409 that means something else included — stays the
+      // field's own error.
+      if (e?.status === 409 && e?.code === 'owner_password_required') setPwAsk({ v, reason: m });
+    } finally {
+      inFlight.current = false;
+    }
+  };
   const save = async (e) => {
     // The box holds the commit. Reading it here keeps a keypress that lands
     // before the typed state has rendered from saving the previous value.
@@ -569,22 +599,13 @@ export function SettingField({ field, value, onSaved }) {
       if (!/^\d+$/.test(v)) { setSt({ s: 'error', m: 'Enter a whole number.' }); return; }
       v = Number(v);
     } else if (field.type === 'list') v = v.split(',').map((x) => x.trim()).filter(Boolean);
-    setSt({ s: 'saving' });
-    try {
-      onSaved(await api.setSetting(field.key, v));
-      setSt({ s: 'saved' });
-      setTimeout(() => setSt((x) => (x.s === 'saved' ? { s: 'idle' } : x)), 1500);
-    } catch (e) { setSt({ s: 'error', m: errorText(e) }); }
+    await write(v);
   };
+  const flip = async (on) => { await write(on === true); };
+  const pwDialog = pwAsk && html`<${PasswordDialog} hasPassword=${state.auth.hasPassword} reason=${pwAsk.reason}
+    onClose=${() => setPwAsk(null)}
+    onSet=${() => { const pending = pwAsk; setPwAsk(null); write(pending.v); }} />`;
   if (field.type === 'bool') {
-    const flip = async (on) => {
-      setSt({ s: 'saving' });
-      try {
-        onSaved(await api.setSetting(field.key, on === true));
-        setSt({ s: 'saved' });
-        setTimeout(() => setSt((x) => (x.s === 'saved' ? { s: 'idle' } : x)), 1500);
-      } catch (e) { setSt({ s: 'error', m: errorText(e) }); }
-    };
     return html`<${Row} title=${field.label} desc=${field.desc}>
       <div class="flex items-center gap-2">
         <input type="checkbox" class="size-4 accent-accent" aria-label=${field.label} checked=${value === true} disabled=${st.s === 'saving'} onChange=${(e) => flip(e.target.checked)} />
@@ -593,6 +614,7 @@ export function SettingField({ field, value, onSaved }) {
           ${st.s === 'saved' && html`<${Icon} name="check" size=${14} class="text-ok" />`}
         </span>
       </div>
+      ${pwDialog}
     </${Row}>`;
   }
   return html`<${Row} title=${field.label} desc=${field.desc}>
@@ -609,20 +631,27 @@ export function SettingField({ field, value, onSaved }) {
         </span>
       </div>
       ${st.s === 'error' && html`<span class="text-xs text-bad max-w-72">${st.m}</span>`}
+      ${pwDialog}
     </div>
   </${Row}>`;
 }
 
 // PasswordDialog sets or changes the owner password. The server ends every
-// other session and hands this page a new one.
-function PasswordDialog({ hasPassword, onClose }) {
+// other session and hands this page a new one. reason explains why the
+// dialog opened unasked — a refused settings write names it — and onSet
+// runs after the password lands, before the dialog closes, so a caller
+// can retry what it was refused.
+function PasswordDialog({ hasPassword, reason, onClose, onSet }) {
   const [f, setF] = useState({ current: '', next: '', again: '' });
   const [st, setSt] = useState({ busy: false, error: '' });
+  const inFlight = useRef(false);
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
   const mismatch = f.again && f.next !== f.again;
   const submit = async (e) => {
     e.preventDefault();
     if (f.next !== f.again) { setSt({ busy: false, error: 'The new passwords do not match.' }); return; }
+    if (inFlight.current) return;
+    inFlight.current = true;
     setSt({ busy: true, error: '' });
     try {
       const res = await api.changePassword(f.current, f.next);
@@ -630,9 +659,12 @@ function PasswordDialog({ hasPassword, onClose }) {
       state.auth.hasPassword = true;
       emit();
       toast(hasPassword ? 'Password changed. Other browsers were logged out.' : 'Password set.');
+      onSet?.();
       onClose();
     } catch (err) {
       setSt({ busy: false, error: errorText(err) });
+    } finally {
+      inFlight.current = false;
     }
   };
   const field = (k, label, auto, autofocus) => html`<label class="flex flex-col gap-1.5 text-[13px]">
@@ -641,6 +673,7 @@ function PasswordDialog({ hasPassword, onClose }) {
   </label>`;
   return html`<${Dialog} open title=${hasPassword ? 'Change password' : 'Set password'} onClose=${onClose} class="w-[min(420px,calc(100vw-24px))]">
     <form class="flex flex-col gap-3" onSubmit=${submit} noValidate>
+      ${reason && html`<p class="text-[13px] text-muted">${reason}</p>`}
       ${hasPassword && field('current', 'Current password', 'current-password', true)}
       ${field('next', 'New password', 'new-password', !hasPassword)}
       ${field('again', 'Repeat the new password', 'new-password', false)}

@@ -181,7 +181,7 @@ func TestResolveRouteModelStyleOverride(t *testing.T) {
 
 func TestPendingCallsFilter(t *testing.T) {
 	m, _ := entity.NewMessage(enum.RoleAssistant, "calls")
-	inject, _ := entity.NewToolCall("c1", "read", `{}`, enum.TooltypeInjection)
+	inject, _ := entity.NewToolCall("c1", "read", `{}`, enum.TooltypeDelegated)
 	answered, _ := entity.NewToolCall("c2", "echo", `{}`, enum.TooltypeOrigin)
 	answered.SetOutput("done")
 	pending, _ := entity.NewToolCall("c3", "echo", `{}`, enum.TooltypeOrigin)

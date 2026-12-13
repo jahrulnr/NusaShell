@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
@@ -66,13 +67,25 @@ func (a *App) Policies(ctx context.Context) ([]PolicyView, error) {
 }
 
 // SavePolicy creates or replaces an owner-defined policy. Built-in ids are
-// read-only and rejected.
+// read-only and rejected. A change to the guard checkpoints is audited
+// against the stored set — all-on for a policy that does not exist yet,
+// the editor's baseline.
 func (a *App) SavePolicy(ctx context.Context, id string, rules valueobject.AccessRules) (PolicyView, error) {
 	p, err := aggregate.NewAccessPolicy(valueobject.PolicyID(id), rules)
 	if err != nil {
 		return PolicyView{}, bad(err)
 	}
-	if err := a.access.SavePolicy(ctx, p); err != nil {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	before := valueobject.AllGuardCheckpoints
+	old, err := a.access.Policy(ctx, p.ID())
+	if err == nil {
+		before = old.Rules().Guard.GuardCheckpoints
+	} else if apperror.As(err).StatusCode() != apperror.StatusNotFound {
+		return PolicyView{}, err
+	}
+	audit := a.guardChange(enum.GuardScopePolicy, p.ID().String(), before, p.Rules().Guard.GuardCheckpoints)
+	if err := a.access.SavePolicy(ctx, p, audit); err != nil {
 		return PolicyView{}, err
 	}
 	return PolicyView{ID: p.ID().String(), BuiltIn: false, Rules: p.Rules()}, nil

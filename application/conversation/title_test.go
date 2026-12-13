@@ -80,9 +80,9 @@ func TestAutoTitle(t *testing.T) {
 	}
 }
 
-// UtilityWindow reports the assigned utility model's catalog window; the
-// fixture's model declares none, so a known assignment reads as unknown
-// while an unassigned one keeps Utility's 409.
+// UtilityWindow reports the assigned utility model's catalog window, capped by
+// an owner-set usable window; the fixture's model declares none, so a known
+// assignment reads as unknown while an unassigned one keeps Utility's 409.
 func TestUtilityWindow(t *testing.T) {
 	app, _ := fixture(t, okHandler)
 	ctx := t.Context()
@@ -103,6 +103,36 @@ func TestUtilityWindow(t *testing.T) {
 	app.UseUtility(func() UtilityRole { return UtilityRole{Provider: "gw1", Model: "nope"} })
 	if window, maxOut, err = app.UtilityWindow(ctx); err != nil || window != 0 || maxOut != 0 {
 		t.Fatalf("missing model = (%d, %d, %v), want (0, 0, nil)", window, maxOut, err)
+	}
+
+	// The owner's usable window caps the total a utility request is sized to;
+	// clearing it returns the catalog maximum.
+	prov, err := app.deps.Providers.Load(ctx, "gw1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, ok := prov.Model("m1")
+	if !ok {
+		t.Fatal("fixture model missing")
+	}
+	m.SetContextWindow(1_000_000)
+	usable := 256_000
+	m.SetUsableContextWindow(&usable)
+	prov.SetModels([]entity.Model{m})
+	if err := app.deps.Providers.Save(ctx, prov); err != nil {
+		t.Fatal(err)
+	}
+	app.UseUtility(func() UtilityRole { return UtilityRole{Provider: "gw1", Model: "m1"} })
+	if window, maxOut, err = app.UtilityWindow(ctx); err != nil || window != usable || maxOut != 0 {
+		t.Fatalf("usable window = (%d, %d, %v), want (%d, 0, nil)", window, maxOut, err, usable)
+	}
+	m.SetUsableContextWindow(nil)
+	prov.SetModels([]entity.Model{m})
+	if err := app.deps.Providers.Save(ctx, prov); err != nil {
+		t.Fatal(err)
+	}
+	if window, _, err = app.UtilityWindow(ctx); err != nil || window != 1_000_000 {
+		t.Fatalf("cleared window = (%d, %v), want the maximum", window, err)
 	}
 
 	// An unknown provider fails the lookup itself.

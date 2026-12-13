@@ -15,7 +15,7 @@ import (
 const digestClip = 600
 
 // Window is the turn the signals and the log read: its opening owner line and
-// every non-system message after it, in order.
+// every non-system, non-reminder message after it, in order.
 type Window struct {
 	AnchorID   string
 	AnchorText string    // the opening owner line, verbatim — Msgs starts after it
@@ -43,7 +43,7 @@ func TurnWindow(all []entity.Message) (Window, bool) {
 	}
 	w := Window{AnchorID: all[anchor].ID(), AnchorText: all[anchor].Content(), AnchorAt: all[anchor].CreatedAt(), Owner: all[anchor].Content()}
 	for _, m := range all[anchor+1:] {
-		if m.Role() == enum.RoleSystem {
+		if m.Role() == enum.RoleSystem || m.Reminder() {
 			continue
 		}
 		w.Msgs = append(w.Msgs, m)
@@ -54,10 +54,6 @@ func TurnWindow(all []entity.Message) (Window, bool) {
 	w.Digest = digest(w.Msgs)
 	return w, true
 }
-
-// modelCall reports whether the model issued a tool call. Injection calls are
-// the application's own context records, not work the model did.
-func modelCall(tc entity.ToolCall) bool { return tc.Type() != enum.TooltypeInjection }
 
 // digest renders messages as lines: owner lines verbatim, other user text and
 // model text clipped, each model call as its name and failed flag, and a failed
@@ -74,9 +70,6 @@ func digest(msgs []entity.Message) string {
 			fmt.Fprintf(&b, "other: %s\n", clip(m.Content(), digestClip))
 		}
 		for _, tc := range m.ToolCalls() {
-			if !modelCall(tc) {
-				continue
-			}
 			fmt.Fprintf(&b, "tool %s failed=%t\n", tc.Name(), tc.Failed())
 			if tc.Failed() {
 				fmt.Fprintf(&b, "error: %s\n", clip(tc.Output(), digestClip))

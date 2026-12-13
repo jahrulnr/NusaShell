@@ -23,6 +23,10 @@ import (
 type SettingApp struct {
 	path  string
 	store config.Store
+	// serverGuard vets a write touching server.* leaves against the
+	// candidate config — production wires the owner-password check;
+	// nil skips it (file-only tooling, tests).
+	serverGuard func(config.ServerConfig) error
 	// mu serializes the read-modify-write in Set and Unset. The file is
 	// one document, so two writers that both read before either writes
 	// would each rewrite it from their own read and the later write
@@ -43,6 +47,13 @@ func New(store config.Store, path string) *SettingApp {
 
 // Path reports the file the app edits — "" when running on defaults.
 func (a *SettingApp) Path() string { return a.path }
+
+// UseServerGuard installs the check run on the validated candidate
+// config whenever a write touches server.* — under the same lock as the
+// write itself, so the decision and the document never interleave.
+func (a *SettingApp) UseServerGuard(guard func(config.ServerConfig) error) {
+	a.serverGuard = guard
+}
 
 // Show returns the effective config — file values merged over the
 // `default` tags — as indented JSON. A missing file shows defaults.
@@ -160,6 +171,16 @@ func (a *SettingApp) SetMany(values map[string]string) ([]byte, error) {
 		return nil, apperror.New(400, "config still invalid: "+reason.Error(),
 			fmt.Errorf("after setting %s: %v", quotedKeys(values), reason))
 	}
+	if a.serverGuard != nil {
+		for key := range values {
+			if serverKey(key) {
+				if err := a.serverGuard(cfg.Server); err != nil {
+					return nil, err
+				}
+				break
+			}
+		}
+	}
 	return a.write(cfg)
 }
 
@@ -216,7 +237,19 @@ func (a *SettingApp) Unset(key string) ([]byte, error) {
 		return nil, apperror.New(400, "config still invalid: "+reason.Error(),
 			fmt.Errorf("after removing %q: %v", key, reason))
 	}
+	if a.serverGuard != nil && serverKey(key) {
+		if err := a.serverGuard(cfg.Server); err != nil {
+			return nil, err
+		}
+	}
 	return a.write(cfg)
+}
+
+// serverKey reports whether a dotted key lands in the server section —
+// "server" itself or one of its leaves — whose candidate decides
+// whether a login is required.
+func serverKey(key string) bool {
+	return key == "server" || strings.HasPrefix(key, "server.")
 }
 
 // doc returns the file's raw object. With create=true a missing file

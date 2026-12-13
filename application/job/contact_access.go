@@ -113,7 +113,7 @@ func restrictedToolAllowed(ctx context.Context, schema valueobject.ToolSchema) b
 		return rules.AllowsMCPServer(server, schema.MCPTransport() == "", schema.MCPTransport())
 	}
 	switch schema.Name() {
-	case "read_file", "read_media", "search", "workspace", "project_context", "symbol_map":
+	case "read_file", "read_media", "search", "workspace", "project_context":
 		return workspace && has(valueobject.AccessReadWorkspace)
 	case "write_file", "apply_patch":
 		return workspace && has(valueobject.AccessWriteWorkspace)
@@ -203,10 +203,28 @@ func contactReplayFilter(ctx context.Context, driver EnvironmentDriver) func(ent
 		if hideMemory && (tc.Name() == "memory" || tc.Name() == "owner" || strings.HasPrefix(tc.Name(), "memory_")) {
 			return false
 		}
-		if hideWorkspace && (tc.Name() == "workspace" || tc.Name() == "project_context" || tc.Name() == "symbol_map") {
+		if hideWorkspace && (tc.Name() == "workspace" || tc.Name() == "project_context") {
 			return false
 		}
+		if tc.Name() == builtinInventoryTool {
+			return builtinInventoryRecordAllowed(ctx, driver, tc)
+		}
 		return mcpRecordAllowed(tc, allowed, external)
+	}
+}
+
+// contactMessageFilter drops whole messages a scoped turn must not
+// replay: the committed head's section-change reminders carry canonical
+// room context — project text, the workspace binding, catalog deltas —
+// that the turn's fresh-rendered prompt already covers within its grant.
+// Live history keeps them; only this turn's view hides them.
+func contactMessageFilter(ctx context.Context) func(entity.Message) bool {
+	rules, scoped := dservice.ContactAccessFrom(ctx)
+	if !scoped || rules.Unrestricted() {
+		return nil
+	}
+	return func(m entity.Message) bool {
+		return !m.Reminder()
 	}
 }
 
@@ -259,4 +277,32 @@ func mcpRecordAllowed(tc entity.ToolCall, allowed map[string]valueobject.ToolSch
 		}
 		return true
 	}
+}
+
+// builtinInventoryRecordAllowed is the builtin_inventory counterpart of
+// the mcp_inventory ref check: every member name the snapshot cites must
+// still resolve in the driver catalog and pass this turn's policy — a
+// payload that cannot be read, or names a member the room may not call,
+// fails closed like an unreadable MCP ref.
+func builtinInventoryRecordAllowed(ctx context.Context, driver EnvironmentDriver, tc entity.ToolCall) bool {
+	if driver == nil {
+		return false
+	}
+	var in struct {
+		Families []struct {
+			Tools []string `json:"tools"`
+		} `json:"families"`
+	}
+	if err := json.Unmarshal([]byte(tc.Input()), &in); err != nil {
+		return false
+	}
+	for _, f := range in.Families {
+		for _, name := range f.Tools {
+			s, ok := builtinMemberSchema(name, driver)
+			if !ok || !restrictedToolAllowed(ctx, s) {
+				return false
+			}
+		}
+	}
+	return true
 }

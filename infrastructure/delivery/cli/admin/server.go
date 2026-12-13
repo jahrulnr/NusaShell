@@ -122,20 +122,45 @@ func (s *serverClient) close() { s.end() }
 
 // request builds one server request with the client's origin and auth.
 func (s *serverClient) request(ctx context.Context, method, path string, query url.Values, body []byte) (*http.Request, error) {
-	u := s.base + path
-	if len(query) > 0 {
-		u += "?" + query.Encode()
-	}
 	var rd io.Reader
 	if body != nil {
 		rd = bytes.NewReader(body)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, u, rd)
+	req, err := s.newRequest(ctx, method, path, query, rd)
 	if err != nil {
 		return nil, err
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	return req, nil
+}
+
+// requestStream builds one request whose body is an arbitrary reader —
+// the restore upload streams the archive file and must never buffer it.
+// The caller sets ContentLength and the content type itself.
+func (s *serverClient) requestStream(ctx context.Context, method, path string, query url.Values, body io.Reader, length int64, contentType string) (*http.Request, error) {
+	req, err := s.newRequest(ctx, method, path, query, body)
+	if err != nil {
+		return nil, err
+	}
+	req.ContentLength = length
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	return req, nil
+}
+
+// newRequest is the shared request skeleton: URL, origin, and the
+// client's session credentials.
+func (s *serverClient) newRequest(ctx context.Context, method, path string, query url.Values, body io.Reader) (*http.Request, error) {
+	u := s.base + path
+	if len(query) > 0 {
+		u += "?" + query.Encode()
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u, body)
+	if err != nil {
+		return nil, err
 	}
 	// The server refuses unsafe methods from another origin; this command
 	// is a same-origin caller.
@@ -165,6 +190,13 @@ func (s *serverClient) call(ctx context.Context, method, path string, query url.
 	if err != nil {
 		return err
 	}
+	return s.send(req, method, path, out)
+}
+
+// send transmits a built request and decodes a 2xx answer into out (or
+// copies it when out is a *[]byte). Any other answer becomes an error
+// carrying the server's detail.
+func (s *serverClient) send(req *http.Request, method, path string, out any) error {
 	resp, err := s.http.Do(req)
 	if err != nil {
 		return err

@@ -22,6 +22,10 @@ editor opened, so a stale edit is refused instead of overwriting (§2).
 **Amended — 2026-12-12 (#149):** unlinking a channel forgets what it showed
 and the owner never configured.
 
+**Amended — 2026-12-13 (#187):** the confidence bar is gone — an understood
+`allow` or `deny` stands as the model answered it, at any confidence or
+none; the score stays in the audit as information (§4).
+
 ## Context
 
 A linked chat (WhatsApp, Telegram) knows only two kinds of sender: the owner
@@ -287,9 +291,10 @@ The guard sits in a fixed order with other layers:
   @penguin's estimate is $0.17–0.34 a month, with latency, not money, as
   the real cost. That is why the tool checkpoint covers only sensitive
   categories.
-- **Confidence.** The answer carries the model's confidence in its pick.
-  An `allow` below 0.70 — or one the model gave no confidence for — is a
-  `deny`; a `deny` needs no bar.
+- **Confidence.** The answer carries the model's confidence in its pick,
+  and the audit keeps it — but it is information, never a bar: an understood
+  `allow` or `deny` stands as the model answered it, at any score or none
+  (#187).
 - **Fail closed.** No guard model, an error, a timeout, a refusal, an answer
   that is not `allow` or `deny`, and a subject too long to read whole are all
   a `deny`, with the mechanical cause as the audit reason. A host that cannot

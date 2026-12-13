@@ -49,6 +49,19 @@ func Board(app *appboard.App, readFile func(ctx context.Context, self, spec stri
 			{Name: "restore", Description: oneLine(`Restore an archived ticket to the board.`), InputSchema: schema(map[string]any{"ref": ref}, "ref")},
 			{Name: "delete", Description: oneLine(`Delete a ticket permanently with its comments and files. Only when the owner explicitly asked you to delete this ticket; otherwise archive it.`), InputSchema: schema(map[string]any{"ref": ref}, "ref")},
 		},
+		// The board belongs to projects: the relay's list hides the whole
+		// catalog from a thread outside one. Calls stay gated in
+		// ThreadScope, so a stale list cannot reach them either.
+		FilterTools: func(ctx context.Context, self string, tools []mcp.Tool) ([]mcp.Tool, error) {
+			inProject, err := app.InProject(ctx, self)
+			if err != nil {
+				return nil, err
+			}
+			if inProject {
+				return tools, nil
+			}
+			return []mcp.Tool{}, nil
+		},
 		Call: func(ctx context.Context, self, tool string, args json.RawMessage) (mcp.Result, error) {
 			projectID, actor, err := app.ThreadScope(ctx, self)
 			if err != nil {

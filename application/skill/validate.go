@@ -441,7 +441,7 @@ func proveEvidence(cite Citation, f Facts) (enum.SkillEvidenceKind, string) {
 			return "", "the citation names no tool; name the tool the cited call used"
 		}
 		for _, tc := range f.Calls {
-			if !modelCall(tc) || tc.ID() != strings.TrimPrefix(cite.Call, "#") {
+			if tc.ID() != strings.TrimPrefix(cite.Call, "#") {
 				continue
 			}
 			switch {
@@ -503,7 +503,7 @@ func citedAt(cite Citation, kind enum.SkillEvidenceKind, f Facts) time.Time {
 		return f.TurnAt
 	case enum.SkillEvidenceCall:
 		for _, tc := range f.Calls {
-			if modelCall(tc) && tc.ID() == strings.TrimPrefix(cite.Call, "#") {
+			if tc.ID() == strings.TrimPrefix(cite.Call, "#") {
 				return tc.CallAt()
 			}
 		}

@@ -35,15 +35,19 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/redact"
 	repoagent "github.com/jahrulnr/nusashell/infrastructure/repository/agent"
 	repoauth "github.com/jahrulnr/nusashell/infrastructure/repository/auth"
+	repoautomation "github.com/jahrulnr/nusashell/infrastructure/repository/automation"
+	repobackup "github.com/jahrulnr/nusashell/infrastructure/repository/backup"
 	repoboard "github.com/jahrulnr/nusashell/infrastructure/repository/board"
 	repochannel "github.com/jahrulnr/nusashell/infrastructure/repository/channel"
 	repoconfig "github.com/jahrulnr/nusashell/infrastructure/repository/config"
 	repocontact "github.com/jahrulnr/nusashell/infrastructure/repository/contact"
 	repoconversation "github.com/jahrulnr/nusashell/infrastructure/repository/conversation"
+	repofilemigration "github.com/jahrulnr/nusashell/infrastructure/repository/filemigration"
 	repofiletree "github.com/jahrulnr/nusashell/infrastructure/repository/filetree"
 	repofusion "github.com/jahrulnr/nusashell/infrastructure/repository/fusion"
 	repoinputqueue "github.com/jahrulnr/nusashell/infrastructure/repository/inputqueue"
 	repolog "github.com/jahrulnr/nusashell/infrastructure/repository/log"
+	repomcpserver "github.com/jahrulnr/nusashell/infrastructure/repository/mcpserver"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/mediadescription"
 	repomemory "github.com/jahrulnr/nusashell/infrastructure/repository/memory"
 	repomodelcall "github.com/jahrulnr/nusashell/infrastructure/repository/modelcall"
@@ -131,6 +135,9 @@ type engine struct {
 	// storageDir is the resolved storage root, for stores composed later
 	// (the WhatsApp device file).
 	storageDir string
+	// backupSource is the storage-layout adapter the backup use case
+	// snapshots through.
+	backupSource *repobackup.Source
 	// tools is the model runtime's tool catalog; the server adds the
 	// built-in MCP servers' tools before it serves. toolOutputs keeps tool
 	// files (images) per thread.
@@ -284,12 +291,6 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	if err != nil {
 		return nil, err
 	}
-	// symbol_map is the third hydration record — registered only when the
-	// binary carries the repomap tag (wire_symbolmap.go); the lean build
-	// stub registers nothing.
-	if err := wireSymbolMap(tools, configPath, dir, workspaceStore, workspaceRoot); err != nil {
-		return nil, err
-	}
 	// The compaction checkpoint contract's schema rides every room's
 	// catalog — the turn and the fold send the same tools array — and
 	// only the fold executes it.
@@ -348,6 +349,14 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	}
 	db, err := store.Open(context.Background(), filepath.Join(dir, "nusashell.db"), migration.Files)
 	if err != nil {
+		return nil, err
+	}
+	// compose runs only on the serve path, after the storage lease is
+	// held: the file steps migrate data outside the database before any
+	// repository or worker can read it, and the ledger row lands only
+	// after each step's files are converted.
+	if err := repofilemigration.Run(context.Background(), db, dir, repoconversation.FileMigrationSteps()); err != nil {
+		_ = db.Close()
 		return nil, err
 	}
 	pluginFiles := repoplugin.New(db, filepath.Join(dir, "plugins"))
@@ -655,6 +664,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		appconversation.WithProjects(projectRepo),
 		appconversation.WithPersonas(personaRepo),
 		appconversation.WithFusions(fusionRepo),
+		appconversation.WithSkills(skillStore),
 		appconversation.WithMedia(mediaModels, cfg.Boss.WorkspaceDir),
 		// Every linked chat's room works in its own folder under this root;
 		// the settings file is read on use, so a change reaches the next turn.
@@ -800,6 +810,19 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		return nil, err
 	}
 	eng.tools["skill_manage"] = skillManage
+	eng.backupSource = repobackup.NewSource(repobackup.SourceConfig{
+		StorageDir: dir, ConfigPath: configPath,
+		BrowserDir: browserProfileDir(cfg.Browser.Dir, dir), Rooms: convs,
+		// Partial backups export the DB-backed domains through the same
+		// repository ports the rest of the app reads them with.
+		Domains: &repobackup.DomainSources{
+			Projects:        projectRepo,
+			Automations:     repoautomation.New(db),
+			MCPServers:      repomcpserver.New(db, secrets),
+			ChannelSettings: repochannel.New(db),
+			Memories:        memoryRepo,
+		},
+	})
 	// A session the agent opted in to report ends here: its exit becomes a record
 	// the room reads, and — while idle and under the cap — a turn that reads it.
 	terminals.OnExit(conversations.OnCompletion)

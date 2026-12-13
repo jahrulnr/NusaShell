@@ -46,11 +46,69 @@ type AuthApp struct {
 func New(repo drepo.Auth, hasher dservice.PasswordHasher, mode enum.AuthMode, exposed bool) (*AuthApp, error) {
 	required, ok := mode.LoginRequired(exposed)
 	if !ok {
-		return nil, apperror.New(400, "server.auth is off but the server is reachable from the network — set server.auth to auto or on, or keep server.bind and server.hosts on loopback", nil)
+		return nil, unsafePairError()
 	}
 	conf := config.Session{}
 	defaults.Set(&conf)
 	return &AuthApp{repo: repo, hasher: hasher, required: required, session: conf, now: time.Now, failures: map[string][]time.Time{}}, nil
+}
+
+// unsafePairError refuses the one combination that must not serve:
+// logins off while the server is reachable from the network.
+func unsafePairError() error {
+	return apperror.New(400, "server.auth is off but the server is reachable from the network — set server.auth to auto or on, or keep server.bind and server.hosts on loopback", nil)
+}
+
+// LoginRequired resolves whether a server config requires the owner
+// login — the one decision serve's boot, the service CLI, and the
+// settings write guard share, through ServerConfig.Exposed and
+// AuthMode.LoginRequired. The unsafe off+exposed pair is refused with
+// the same error New reports.
+func LoginRequired(srv config.ServerConfig) (bool, error) {
+	mode, ok := enum.ParseAuthMode(srv.Auth)
+	if !ok {
+		return false, apperror.New(400, fmt.Sprintf("server.auth must be auto, on, or off, got %q", srv.Auth), nil)
+	}
+	required, ok := mode.LoginRequired(srv.Exposed())
+	if !ok {
+		return false, unsafePairError()
+	}
+	return required, nil
+}
+
+// NewServer binds the login policy for a server config — the entry
+// point for callers holding config.Server rather than a parsed mode.
+func NewServer(repo drepo.Auth, hasher dservice.PasswordHasher, srv config.ServerConfig) (*AuthApp, error) {
+	mode, ok := enum.ParseAuthMode(srv.Auth)
+	if !ok {
+		return nil, apperror.New(400, fmt.Sprintf("server.auth must be auto, on, or off, got %q", srv.Auth), nil)
+	}
+	return New(repo, hasher, mode, srv.Exposed())
+}
+
+// OwnerPasswordRequiredCode is the stable problem code a settings write
+// gets when it would require a login no stored password can pass — the
+// WebUI answers it with the password dialog.
+const OwnerPasswordRequiredCode = "owner_password_required"
+
+// CheckServerWrite vets a settings write that touches server.* leaves:
+// the candidate's login policy must not require a login while no owner
+// password is stored — that state locks out a UI-only owner, so the
+// write is refused with the coded conflict the page turns into the
+// password dialog. The settings write path is synchronous file I/O, so
+// the password read runs on a background context.
+func CheckServerWrite(repo drepo.Auth, srv config.ServerConfig) error {
+	required, err := LoginRequired(srv)
+	if err != nil || !required {
+		return err
+	}
+	if _, err := repo.OwnerPasswordHash(context.Background()); err == nil {
+		return nil
+	} else if apperror.As(err).StatusCode() != apperror.StatusNotFound {
+		return err
+	}
+	return apperror.NewCoded(apperror.StatusConflict, OwnerPasswordRequiredCode,
+		"this change makes the server require a login but no owner password is set — set one first (Settings → General → Account, or `nusashell password`)", nil)
 }
 
 // Required reports whether requests need a session.
@@ -67,7 +125,9 @@ func (a *AuthApp) HasPassword(ctx context.Context) (bool, error) {
 
 // EnsurePassword sets a generated owner password when logins are
 // required and none exists. It returns the password once so the caller
-// can show it; "" means nothing was generated.
+// can show it; "" means nothing was generated. The insert is
+// set-if-missing: a password the owner set in the meantime is never
+// overwritten, and the stored row records that the server minted it.
 func (a *AuthApp) EnsurePassword(ctx context.Context) (string, error) {
 	if !a.required {
 		return "", nil
@@ -77,7 +137,18 @@ func (a *AuthApp) EnsurePassword(ctx context.Context) (string, error) {
 		return "", err
 	}
 	pw := randomToken(18)
-	if err := a.SetPassword(ctx, pw); err != nil {
+	hash, err := a.hasher.Hash(pw)
+	if err != nil {
+		return "", err
+	}
+	inserted, err := a.repo.SetOwnerPasswordHashIfMissing(ctx, hash, true)
+	if err != nil {
+		return "", err
+	}
+	if !inserted {
+		return "", nil
+	}
+	if err := a.repo.DeleteSessions(ctx); err != nil {
 		return "", err
 	}
 	return pw, nil

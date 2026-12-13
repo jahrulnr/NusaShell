@@ -8,8 +8,10 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -54,6 +56,56 @@ func Open(ctx context.Context, path string, migrations fs.FS) (*sql.DB, error) {
 		return fail(err)
 	}
 	return db, nil
+}
+
+// Finalize makes an opened private working copy self-contained: the WAL
+// is checkpointed into the main file and the journal mode switches to
+// rollback, so the file publishes as one database with no sidecar
+// contents required. It runs on a handle the caller is about to close —
+// never on the live database.
+func Finalize(ctx context.Context, db *sql.DB) error {
+	var busy, logFrames, checkpointed int
+	if err := db.QueryRowContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &logFrames, &checkpointed); err != nil {
+		return fmt.Errorf("wal checkpoint: %w", err)
+	}
+	if busy != 0 {
+		return errors.New("wal checkpoint could not finish")
+	}
+	var mode string
+	if err := db.QueryRowContext(ctx, `PRAGMA journal_mode=DELETE`).Scan(&mode); err != nil {
+		return fmt.Errorf("journal_mode=DELETE: %w", err)
+	}
+	if mode != "delete" {
+		return fmt.Errorf("journal_mode is %q, want delete", mode)
+	}
+	return nil
+}
+
+// OpenReadOnly opens the database at path without creating it, migrating
+// it, or chmod'ing it — a status probe must leave the file exactly as
+// its owner left it. SQLite itself refuses writes on the handle; the
+// caller still coordinates whole-storage access through the storage
+// lease. mode=ro (not immutable) so a live WAL's committed rows read
+// back too.
+func OpenReadOnly(ctx context.Context, path string) (*sql.DB, error) {
+	db, err := sql.Open("sqlite", readOnlyURI(path))
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	if _, err := db.ExecContext(ctx, `PRAGMA busy_timeout = 5000`); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+func readOnlyURI(path string) string {
+	slashPath := filepath.ToSlash(path)
+	if filepath.VolumeName(path) != "" && !strings.HasPrefix(slashPath, "/") {
+		slashPath = "/" + slashPath
+	}
+	return (&url.URL{Scheme: "file", Path: slashPath, RawQuery: "mode=ro"}).String()
 }
 
 // migrate applies, in order and each in its own transaction, the files

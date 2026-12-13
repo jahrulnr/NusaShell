@@ -1,7 +1,7 @@
 // Package benchmark implements the BenchmarkFetcher port for the
-// leaderboard sources: SWE-bench's official JSON and LMArena's dataset
-// through the Hugging Face Datasets Server. It owns the wire shapes and
-// nothing else — matching, dedupe, and tiering live in the domain.
+// leaderboard source: LMArena's dataset through the Hugging Face
+// Datasets Server. It owns the wire shapes and nothing else — matching,
+// dedupe, and tiering live in the domain.
 package benchmark
 
 import (

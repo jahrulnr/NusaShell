@@ -55,14 +55,25 @@ func (r *Repository) Policies(ctx context.Context) ([]aggregate.AccessPolicy, er
 }
 
 // SavePolicy implements the repository port.
-func (r *Repository) SavePolicy(ctx context.Context, p aggregate.AccessPolicy) error {
+func (r *Repository) SavePolicy(ctx context.Context, p aggregate.AccessPolicy, audit *valueobject.GuardRecord) error {
 	raw, err := json.Marshal(p.Rules())
 	if err != nil {
 		return err
 	}
-	_, err = r.db.ExecContext(ctx, `INSERT INTO access_policies(id,rules) VALUES(?,?)
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	_, err = tx.ExecContext(ctx, `INSERT INTO access_policies(id,rules) VALUES(?,?)
 		ON CONFLICT(id) DO UPDATE SET rules=excluded.rules`, p.ID().String(), string(raw))
-	return err
+	if err != nil {
+		return err
+	}
+	if err := auditTx(ctx, tx, audit); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // ClaimTurn implements the repository port: one atomic upsert that

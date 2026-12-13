@@ -81,6 +81,40 @@ func callBoard(t *testing.T, cat Catalog, self, tool, args string) (string, erro
 	return res.Content[0].Text, nil
 }
 
+// The relay's list applies the catalog's project gate: a thread outside a
+// project — or one the store does not know — sees an empty tool set, a
+// project thread sees all ten, and calls stay gated in ThreadScope either
+// way.
+func TestBoardCatalogFilterTools(t *testing.T) {
+	cat, _ := boardCatalogFixture(t)
+	filtered := func(self string) []string {
+		tools, err := cat.FilterTools(context.Background(), self, cat.Tools)
+		if err != nil {
+			t.Fatalf("FilterTools(%q): %v", self, err)
+		}
+		out := make([]string, 0, len(tools))
+		for _, tool := range tools {
+			out = append(out, tool.Name)
+		}
+		return out
+	}
+	for _, self := range []string{"c_no", "c_missing", ""} {
+		if got := filtered(self); len(got) != 0 {
+			t.Fatalf("FilterTools(%q) = %v, want no tools", self, got)
+		}
+	}
+	got := filtered("c_a")
+	want := []string{"list", "get", "create", "update", "comment", "watch", "unwatch", "archive", "restore", "delete"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("FilterTools(c_a) = %v, want %v", got, want)
+	}
+	// The gate narrows the list only: a project-less caller's call still
+	// reaches ThreadScope's refusal.
+	if _, err := callBoard(t, cat, "c_no", "list", `{}`); err == nil || !strings.Contains(err.Error(), "not in a project") {
+		t.Fatalf("non-project call err=%v", err)
+	}
+}
+
 func TestBoardCatalogScopeCreateListAndMeAssignee(t *testing.T) {
 	cat, _ := boardCatalogFixture(t)
 	for _, tool := range []string{"list", "get", "create", "update", "comment", "watch", "unwatch", "archive", "restore", "delete"} {

@@ -46,6 +46,7 @@ const (
 	RoleServer     Role = "server"
 	RoleStorageCLI Role = "storage-cli"
 	RoleMigrator   Role = "migrator"
+	RoleRestorer   Role = "restorer"
 )
 
 // Options configures one lease acquisition.
@@ -118,7 +119,7 @@ func Acquire(storageDir string, mode Mode, opts Options) (*Lease, error) {
 		return nil, leasePathError("validate lease mode", storageDir, fmt.Errorf("unknown mode %d", mode))
 	}
 	switch opts.Role {
-	case RoleServer, RoleStorageCLI, RoleMigrator:
+	case RoleServer, RoleStorageCLI, RoleMigrator, RoleRestorer:
 	default:
 		return nil, leasePathError("validate lease role", storageDir, fmt.Errorf("unknown role %q", opts.Role))
 	}

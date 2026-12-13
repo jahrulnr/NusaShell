@@ -15,7 +15,7 @@ beforeEach(() => { doc.body.innerHTML = ''; });
 
 const inputDenial = {
   decisionId: 'guard_1', checkpoint: 'input', verdict: 'deny',
-  reason: 'allow at 0.62 confidence, below the 0.70 bar', messageId: 'm_in',
+  reason: 'deny at 0.62 confidence', messageId: 'm_in',
 };
 const replyDenial = {
   decisionId: 'guard_2', checkpoint: 'reply', verdict: 'deny',
@@ -76,7 +76,7 @@ test('the input row says the message was declined, with the reason', () => {
   try {
     const text = host.textContent;
     assert.match(text, /Guard declined this message — the assistant was told to refuse it\./);
-    assert.match(text, /allow at 0\.62 confidence, below the 0\.70 bar/);
+    assert.match(text, /deny at 0\.62 confidence/);
     assert.equal(host.querySelector('[data-guard-line]').getAttribute('data-guard-line'), 'input');
     assert.equal(text.includes('<guard_feedback'), false, 'the raw feedback body was rendered');
     assert.equal(text.includes('instructions'), false, 'the raw feedback body was rendered');

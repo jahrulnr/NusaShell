@@ -91,6 +91,12 @@ func main() {
 			os.Exit(admin.Git(args[1:], os.Stdin, os.Stdout, os.Stderr))
 		case "migrate":
 			os.Exit(admin.Migrate(args[1:], os.Stdout, os.Stderr))
+		case "backup":
+			os.Exit(admin.Backup(args[1:], os.Stdin, os.Stdout, os.Stderr))
+		case "restore":
+			os.Exit(admin.Restore(args[1:], os.Stdin, os.Stdout, os.Stderr))
+		case "chat-import":
+			os.Exit(admin.ChatImport(args[1:], os.Stdout, os.Stderr))
 		case "model":
 			os.Exit(admin.Model(args[1:], os.Stdout, os.Stderr))
 		case "conversations":
@@ -177,6 +183,10 @@ Usage:
   ` + admin.CLIName + ` watcher <...>    NusaBoss's checks that run without a model — list/get/add/set/enable/disable/remove/run
   ` + admin.CLIName + ` git <...>        a place's source control through the running server — repos/status/diff/stage/unstage/discard/commit/pull/push/message
   ` + admin.CLIName + ` migrate <...>    migrate an offline source through read-only preflight (nusamation)
+  ` + admin.CLIName + ` backup <...>     a live storage snapshot for agents — preflight/create, .zip or sealed .nsbak
+  ` + admin.CLIName + ` restore <...>    restore a backup through the running server — preview/confirm/status/discard
+  ` + admin.CLIName + ` chat-import <...>
+                               import a conversation export through the running server — preview/confirm
   ` + admin.CLIName + ` skill <...>       skills through the running server — list/show/level/delete; change list/show/revert
   ` + admin.CLIName + ` model <thread> [sel]  a thread's runtime binding — agent:<id>[/<model>] or <provider>/<model>
   ` + admin.CLIName + ` conversations <...>

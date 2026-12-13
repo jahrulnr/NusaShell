@@ -34,7 +34,7 @@ if no row fits, the type is probably not domain.
 | `enum/` | Closed string sets with `String()`; `Parse*()` only where the set is read from input | `Runtime`, `Role`, `LLMUserType`, `FinishReason`, `TurnOriginKind`, `InterruptCause`, `AutoContinue`, `TurnFactResolution` |
 | `event/` | `TurnEvent` + `TurnEventHandler` — the per-turn streaming contract between runtimes and subscribers, one payload per kind | — |
 | `repository/` | Storage **ports** only. Consumers declare the narrow interface they use; these are the shared contracts and secret-key namespaces | `Conversation`, `Provider`, `SecretStore`, `Logger`, `Board`, `Skills`, `Memories`, … |
-| `service/` | External-capability **ports**: model services, agent runtime, tools, channels, browser, terminal, symbol index | `TextModelService` (one `Send` attempt — fallback/routing is application work), `AgentRuntime`, `Tool`, `Channel` |
+| `service/` | External-capability **ports**: model services, agent runtime, tools, channels, browser, terminal | `TextModelService` (one `Send` attempt — fallback/routing is application work), `AgentRuntime`, `Tool`, `Channel` |
 | `migration/` | Migration semantics and ports (surfaces, records, ledger, verification) for importing another installation — no I/O, no file format | `SurfaceID`, `RunState`, `Receipt`, `IDMap` |
 
 ## Hard rules
