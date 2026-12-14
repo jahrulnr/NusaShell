@@ -14,6 +14,7 @@ import { TAB_IDS } from './telemetry.js';
 import { TAB_IDS as LB_TAB_IDS, DEFAULT_TAB as LB_DEFAULT_TAB } from './leaderboard.js';
 import { intakeFor, mediaKindOf, studioKind } from './studio-intake.js';
 import { placeParams } from './place.js';
+import { recordRecentModel } from './model-prefs.js';
 
 // studioKind lives in studio-intake.js with the intake rules that read it;
 // it is re-exported here because the room's studio medium is a chat
@@ -2169,6 +2170,7 @@ function queueAccepted(r, message) {
   payload.inputId = inputId;
   r.queuePosting = (r.queuePosting || 0) + 1;
   api.queueInput(r.id, payload).then(() => {
+    recordRecentModel(payload.modelId);
     loadInputs(r);
   }, (err) => {
     restoreDraft(r, message.text, message.references, message.files, message.recording);
@@ -2225,7 +2227,7 @@ function sendNow(r, message) {
     payload: turnPayload(r, extra),
   }, text);
   if (!requestId) return false;
-  r.pendingOpen = { requestId, text, references: message.references || [], files: message.files || [], recording: message.recording || null, kind: 'send' };
+  r.pendingOpen = { requestId, text, references: message.references || [], files: message.files || [], recording: message.recording || null, kind: 'send', modelId: s.modelId };
   r.failed = null;
   emit();
   return true;
@@ -2861,6 +2863,9 @@ function onFrame(f) {
 // input runs later through the drain as its own server-initiated turn.
 function onQueuedTerminal(r, f) {
   requests.delete(f.requestId);
+  // Deferred to the durable queue is still an accepted send — the model
+  // counts as a recent even though no turn opened for it.
+  recordRecentModel(r.pendingOpen?.modelId);
   r.pendingOpen = null;
   if (r.live && !r.live.terminal) r.live = null;
   r.settling = false;
@@ -2911,6 +2916,9 @@ function onOpened(f) {
   r.live.userAnnotations = req.kind === 'edit' ? r.pendingOpen?.annotations || null : null;
   r.live.userRecording = req.kind === 'send' || req.kind === 'edit' ? r.pendingOpen?.recording || null : null;
   r.live.editOf = req.kind === 'edit' ? r.pendingOpen?.messageId : null;
+  // An accepted send is the only moment a model becomes a recent: a refused
+  // or failed one restores the draft and records nothing.
+  if (req.kind === 'send') recordRecentModel(r.pendingOpen?.modelId);
   r.pendingOpen = null;
   r.failureDismissed = null;
   if (req.kind === 'resume') {

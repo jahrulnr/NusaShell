@@ -188,6 +188,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The Memory page's In use tab shows only active memories.** Stale memories stay under Stale, and Forgotten ones under Forgotten.
 - **The memory freshness badge reads Not verified, not Stale.** A memory that has not been checked for a long time shows "Not verified"; "Stale" now names only the Stale tab.
 - **The leaderboard opens at once and stays smooth at catalog size.** `GET /api/leaderboard` pages and filters on the server (`tab`, `q`, `mapped`, `offset`, `limit`) and returns `page` and `counts`; the page renders one layout, windows its rows, keeps Unmapped collapsed until you open it, and returns to its last view from cache.
+- **The model picker finds a model in a few keystrokes at catalog size.** Search matches each word across names and ids, with exact and prefix matches first. Current, Recent, and Pinned sit at the top, and each provider's models collapse to five rows until you show more. Recent and pinned models are kept in this browser.
 
 ## [0.1.9] - 2026-12-07
 

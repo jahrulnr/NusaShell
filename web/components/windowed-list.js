@@ -10,8 +10,12 @@
 // height and min-h-0 — the list scrolls inside itself, never as a trap
 // inside a pane that also scrolls. Scroll position and the uncontrolled
 // active key restore through restoreKey, a bounded LRU of { scrollTop,
-// activeKey }. Group headers are ordinary items the caller interleaves;
-// isSelectable marks them so keyboard and activation skip them.
+// activeKey }; resetKey, when its value changes, returns the scroll to
+// the top once — a new filter is a new target. Group headers are
+// ordinary items the caller interleaves; isSelectable marks them so
+// keyboard and activation skip them. Extra props land on the root
+// element, so a caller can mark its scroller (data-scroll) without the
+// list knowing why.
 import { html, useLayoutEffect, useMemo, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { createLru } from '../lib/lru.js';
 
@@ -38,7 +42,7 @@ function layoutOf(list, keyOf, heights, estimate) {
 export function WindowedList({
   items, keyOf, renderRow, height, estimateRowHeight = 44, overscan = 8,
   isSelectable = () => true, onEndReached, onStartReached, onActivate,
-  activeKey, onActiveChange, ariaLabel, restoreKey,
+  activeKey, onActiveChange, ariaLabel, restoreKey, resetKey, ...rest
 }) {
   const list = items || EMPTY;
   const rootRef = useRef(null);
@@ -51,6 +55,7 @@ export function WindowedList({
   const prevActiveRef = useRef(-1);
   const mountedElsRef = useRef(new Map());
   const restoredRef = useRef(false);
+  const prevResetRef = useRef(resetKey);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewH, setViewH] = useState(0);
   const [heightVersion, setHeightVersion] = useState(0);
@@ -143,6 +148,17 @@ export function WindowedList({
   useLayoutEffect(() => {
     const root = rootRef.current;
     if (!root) return;
+
+    // A changed resetKey is a new target: the list starts at its top. The
+    // scroll state update re-runs this effect, which then does the full
+    // pass — measuring, anchoring, and edge reports — from zero.
+    if (resetKey !== undefined && resetKey !== prevResetRef.current) {
+      prevResetRef.current = resetKey;
+      root.scrollTop = 0;
+      setScrollTop(0);
+      saveRestore(0, active);
+      return;
+    }
 
     // Measure the mounted rows; a changed height re-runs the layout.
     const els = root.querySelectorAll('[data-windowed-row]');
@@ -239,7 +255,7 @@ export function WindowedList({
   }
 
   return html`<div class="windowed-list overflow-y-auto" role="list" aria-label=${ariaLabel} tabindex="0"
-    ref=${rootRef} style=${{ height }} onScroll=${onScroll} onKeyDown=${onKeyDown}>
+    ...${rest} ref=${rootRef} style=${{ height }} onScroll=${onScroll} onKeyDown=${onKeyDown}>
     <div aria-hidden="true" style=${{ height: layout.prefix[view.start] }}></div>
     ${rows}
     <div aria-hidden="true" style=${{ height: layout.total - layout.prefix[view.end + 1] }}></div>

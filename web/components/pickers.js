@@ -8,10 +8,12 @@ import { html, useEffect, useMemo, useRef, useState } from '/vendor/preact/htm-p
 import { state, useStore } from '../lib/store.js';
 import { api } from '../lib/api.js';
 import { selection, setSelection, setFusion, loadProviders, loadAgents, loadAgentModels, isBusy, loadAgentOptions, sessionOptionValue, setSessionOption, agentOptionMap, setStudioModel, studioKind, studioOutputDir } from '../lib/chat.js';
-import { groupCatalogModels, modelRowId, shortModelName } from '../lib/models.js';
+import { groupCatalogModels, modelRowId, normalizeSearch, rankModels, shortModelName } from '../lib/models.js';
+import { pinnedModelIds, recentModelIds, togglePinnedModel } from '../lib/model-prefs.js';
 import { Icon } from './icons.js';
 import { AgentOptionsNotice } from './agentbar.js';
 import { FolderBrowser } from './folders.js';
+import { WindowedList } from './windowed-list.js';
 import { Button, cx, Popover, Spinner, ErrorBlock, Select, fmtTokens, usePopoverOpen, usePopoverTrigger } from './ui.js';
 import { COULD_NOT_CHECK, bindingName, catalogChecked, catalogFailed, chipName, fallbackOffer, isBindingBroken, missingRowTitle } from '../lib/binding.js';
 import { editProject } from './projects.js';
@@ -79,6 +81,19 @@ export function sideLabel(s, side) {
   return m?.name || side?.modelId || '—';
 }
 
+// pickerRankStats counts the flat item-list builds: the memoized list is
+// the picker's derived data, and a store tick that changes none of its
+// inputs must not rebuild it (web/AGENTS.md → Data growth).
+export const pickerRankStats = { calls: 0 };
+
+// The picker's scroll body is one flat item list for WindowedList: section
+// heads, group heads, rows, Show-all buttons, and state notes are all items,
+// and only model/fusion/bare rows activate. The callbacks are module-level
+// so WindowedList's layout memo keeps its keyOf dependency stable.
+const pickerItemKey = (item) => item.key;
+const pickerItemSelectable = (item) => item.t === 'model' || item.t === 'fusion' || item.t === 'bare';
+const PICKER_GROUP_VISIBLE = 5;
+
 // studioCatalogGroups is the studio picker's catalog read: exactly the
 // models of the room's medium, including entries hidden from chat pickers.
 export function studioCatalogGroups(providers, kind, needle = '') {
@@ -104,17 +119,14 @@ export function ModelPicker({ room, value, onPick, simple = false, allowFusion =
   }, [room?.pickAgents]);
   const [q, setQ] = useState('');
   const bodyRef = useRef();
+  const itemsRef = useRef([]);
   const searchRef = useRef();
-  // A changed filter is a new target: the list starts at its top. Anything
-  // else that re-renders the picker — a store tick, effort, upstream — leaves
-  // the scroll where the owner put it. The rows follow the same rule.
-  useEffect(() => { if (bodyRef.current) bodyRef.current.scrollTop = 0; }, [q]);
-  // Opened for an agent: the first agent group is what the owner came for.
-  useEffect(() => {
-    if (!open || !agentJump) return;
-    const el = bodyRef.current && bodyRef.current.querySelector('[data-picker-kind="agent"]');
-    if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'start' });
-  }, [open, agentJump]);
+  // The provider/agent chip narrows both views; the expanded set is the
+  // groups the owner opened, per picker session; activeKey is the row the
+  // search field's arrow keys highlight.
+  const [scope, setScope] = useState('');
+  const [expanded, setExpanded] = useState(() => new Set());
+  const [activeKey, setActiveKey] = useState(null);
   const [upstreams, setUpstreams] = useState({ status: 'idle', list: [] });
   // A sidekick room names its fusion through its lead: read the lead once the
   // picker opens.
@@ -146,6 +158,17 @@ export function ModelPicker({ room, value, onPick, simple = false, allowFusion =
   };
   const provs = s.providers;
   const agents = s.agents;
+  // lib/chat.js writes state.agentModels[agentId] in place, so the object's
+  // identity never moves; this signature is the catalog memo's real
+  // dependency. Same rows in, same key out — an unchanged catalog keeps its
+  // memo, and a content change still rebuilds it.
+  const agentModelsKey = agents.items.map((a) => {
+    const m = s.agentModels[a.id];
+    if (!m) return '';
+    return [m.status, m.report || '', m.error || '', m.reason || '', String(m.default || ''),
+      (m.list || []).map((x) => x.id + ':' + (x.name || '') + ':' + (x.current ? 1 : 0) + ':' + (x.contextWindow || 0)).join(',')]
+      .join('|');
+  }).join(';');
   const cur = sel.runtime === 'agent' ? null : provs.items.find((g) => g.id === sel.providerId)?.models.find((m) => m.id === sel.modelId);
 
   // Agents report their models from a live session; ask each once the
@@ -204,89 +227,220 @@ export function ModelPicker({ room, value, onPick, simple = false, allowFusion =
     return () => { live = false; };
   }, [open, sel.providerId, sel.modelId, upToken]);
 
-  const needle = q.trim().toLowerCase();
-  const hit = (...xs) => !needle || xs.some((x) => String(x || '').toLowerCase().includes(needle));
-  // One row per short model id: composite catalog entries (effort in the
-  // id) collapse here so the session panel keeps effort, not five Luna rows.
-  const groups = studio ? studioCatalogGroups(provs.items, studio, needle) : provs.items.map((g) => {
-    const listed = g.models.filter((m) => m.listed !== false);
-    const models = groupCatalogModels(listed, { source: 'provider' }).filter((m) => hit(m.name, m.id, g.id, g.name));
-    return { kind: 'provider', id: g.id, name: g.name || g.id, broken: g.broken, models };
-  }).filter((x) => x.models.length);
-  for (const a of studio ? [] : agents.items) {
-    const st = s.agentModels[a.id] || { status: 'idle', list: [] };
-    // unknown is an answer with no rows. A data array on that body is not
-    // the catalog, and it must not become the empty-list row.
-    const unknown = st.report === 'unknown';
-    const grouped = unknown ? [] : groupCatalogModels(st.list || [], { source: 'agent' });
-    const models = grouped.filter((m) => hit(m.name, m.id, a.id, a.name));
-    // An agent whose list came back empty still runs — on a model only it
-    // can name. The row says so instead of offering a fake model. That is
-    // a known empty catalog, not an unknown one.
-    const bare = st.status === 'ready' && !unknown && !(st.list || []).length;
-    const shown = !needle || models.length || st.status !== 'ready' || (bare && hit(a.id, a.name))
-      || (unknown && hit(a.id, a.name, st.reason, st.default?.id, st.default?.name, st.default?.by));
-    if (shown) {
-      groups.push({
-        kind: 'agent', id: a.id, name: a.name || a.id, status: st.status, error: st.error, models, bare, unknown,
-        reason: st.reason || '', deflt: st.default || null,
+  // The catalog is the expensive read, memoized on the catalog identities:
+  // provider and agent rows flattened once, with the provider fields
+  // rankModels needs attached — groupCatalogModels rows do not carry them;
+  // the group does. Agent bare/unknown answers ride the same flat list as
+  // synthetic rows so a query can still find them by the agent's name. One
+  // row per short model id: composite catalog entries (effort in the id)
+  // collapse here so the session panel keeps effort, not five Luna rows.
+  const catalog = useMemo(() => {
+    const groups = [];
+    const flat = [];
+    for (const g of provs.items) {
+      const pool = studio
+        ? (g.models || []).filter((m) => m.modelType === studio)
+        : (g.models || []).filter((m) => m.listed !== false);
+      const rows = groupCatalogModels(pool, { source: 'provider' })
+        .map((m) => ({ ...m, providerId: g.id, providerName: g.name || g.id, kind: 'provider', agentId: '' }));
+      if (rows.length) {
+        groups.push({ kind: 'provider', id: g.id, name: g.name || g.id, broken: g.broken, scopeId: g.id, rows });
+        flat.push(...rows);
+      }
+    }
+    if (!studio) {
+      for (const a of agents.items) {
+        const st = s.agentModels[a.id] || { status: 'idle', list: [] };
+        // unknown is an answer with no rows. A data array on that body is
+        // not the catalog, and it must not become the empty-list row.
+        const unknown = st.report === 'unknown';
+        const grouped = unknown ? [] : groupCatalogModels(st.list || [], { source: 'agent' });
+        const rows = grouped.map((m) => ({ ...m, providerId: 'agent:' + a.id, providerName: a.name || a.id, kind: 'agent', agentId: a.id }));
+        // An agent whose list came back empty still runs — on a model only
+        // it can name. That is a known empty catalog, not an unknown one.
+        const bare = st.status === 'ready' && !unknown && !(st.list || []).length;
+        const grp = {
+          kind: 'agent', id: a.id, name: a.name || a.id, status: st.status, error: st.error,
+          rows, bare, unknown, reason: st.reason || '', deflt: st.default || null, scopeId: 'agent:' + a.id,
+        };
+        groups.push(grp);
+        flat.push(...rows);
+        if (bare || unknown) {
+          flat.push({
+            id: a.id, name: a.name || a.id, providerId: 'agent:' + a.id, providerName: a.name || a.id,
+            kind: 'agent', agentId: a.id, __bare: bare || undefined, __unknown: unknown || undefined,
+            reason: grp.reason, deflt: grp.deflt,
+          });
+        }
+      }
+    }
+    const scopes = [{ id: '', name: 'All' }, ...groups.filter((g) => g.rows.length).map((g) => ({ id: g.scopeId, name: g.name }))];
+    return { groups, flat, scopes };
+  }, [provs.items, agents.items, agentModelsKey, studio]);
+
+  const pins = pinnedModelIds(s.prefs);
+  const recents = recentModelIds(s.prefs);
+  const pinsKey = pins.join('');
+  const recentsKey = recents.join('');
+  const expandedKey = [...expanded].sort().join('');
+  const selKey = [sel.runtime, sel.agentId, sel.providerId, sel.modelId, sel.fusionId, sel.effort, sel.upstream].join('');
+  const roomInfo = simple ? null : room?.info;
+
+  // The flat item list is the picker's one derived collection: an empty
+  // query shows Current, Recent, Pinned, then collapsed provider/agent
+  // groups; a query is rankModels' flat answer with the provider named on
+  // every row. Everything visible — heads, notes, the Show-all button, the
+  // no-results line — is an item, so WindowedList mounts only the window.
+  const items = useMemo(() => {
+    pickerRankStats.calls++;
+    const out = [];
+    const pinSet = new Set(pins);
+    const selShort = modelRowId(sel.modelId || '');
+    const searching = normalizeSearch(q) !== '';
+    const needle = q.trim().toLowerCase();
+    const hit = (...xs) => !needle || xs.some((x) => String(x || '').toLowerCase().includes(needle));
+    const info = simple ? {} : room?.info || {};
+    const healthRuntime = info.runtime || sel.runtime;
+    const broken = isBindingBroken(info);
+    const checked = catalogChecked(s, healthRuntime);
+    const missing = bindingName(info, s);
+    const offer = fallbackOffer(info, s);
+    const providerRow = (s.providers.items || []).find((x) => x.id === (info.providerId || sel.providerId));
+    const rowActive = (r) => !sel.fusionId && (r.kind === 'agent'
+      ? sel.runtime === 'agent' && sel.agentId === r.agentId && (sel.modelId ? selShort === r.id : !!r.current)
+      : (sel.runtime === (studio ? 'studio' : 'harness')) && r.providerId === sel.providerId && selShort === r.id);
+    const rowKey = (r) => r.kind + ':' + (r.agentId || r.providerId) + ':' + r.id;
+    const modelItem = (r, key, showProvider) => ({ key, t: 'model', row: r, showProvider, active: rowActive(r), pinned: pinSet.has(r.id) });
+
+    if (broken && checked) {
+      out.push({
+        key: 'banner', t: 'banner',
+        banner: { title: missingRowTitle(missing), sub: providerRow?.name || info.providerId || '', offer },
       });
     }
-  }
-  const loading = provs.status === 'loading' || (!studio && agents.status === 'loading');
-  const nothing = !loading && provs.status === 'ready' && !provs.items.length && (studio || (agents.status === 'ready' && !agents.items.length));
-  // The open list is rebuilt only when the model ids or their order change,
-  // or the checked row does. A store tick that leaves those alone keeps the
-  // same row nodes, so the scroll is not thrown back to the top.
-  const listKey = groups.map((g) => g.kind + ':' + g.id + '=' + g.models.map((m) => m.id).join(',')
-    + (g.unknown ? '|unknown:' + (g.deflt?.by || '') + ':' + (g.deflt?.id || '') + ':' + (g.reason || '') : '')
-    + (g.bare ? '|bare' : '')).join(';')
-    + '>' + (sel.agentId || '') + '/' + (sel.providerId || '') + '/' + (sel.modelId || '');
-  const modelRows = useMemo(() => groups.map((grp) => html`<div key=${grp.kind + ':' + grp.id} data-picker-kind=${grp.kind}>
-          <div class="px-3 pt-2 pb-1 text-[11px] text-faint flex items-center gap-1.5">
-            <span class="truncate">${grp.name}</span>
-            <span class="shrink-0 rounded px-1 border border-line text-[10px] leading-4">${grp.kind === 'agent' ? 'ACP' : 'API'}</span>
-            ${grp.broken && html`<span class="text-bad">· broken</span>`}
-            ${grp.status === 'loading' && html`<${Spinner} size=${11} />`}
-          </div>
-          ${grp.status === 'loading' && !grp.models.length && html`<div class="px-3 h-8 flex items-center text-faint text-[12px]">Starting agent…</div>`}
-          ${grp.status === 'error' && html`<div class="px-3 py-1.5 text-[12px] text-bad flex items-start gap-2">
-            <span class="flex-1 break-words">${grp.error}</span>
-            <button type="button" class="text-accent shrink-0" onClick=${() => loadAgentModels(grp.id, true)}>Retry</button>
-          </div>`}
-          ${grp.models.map((m) => {
-            // An agent room without a stored model runs the one the agent
-            // marks current: that row carries the check, so the pick the
-            // button names is the same one the list shows. Composite catalog
-            // ids match by their short base — never as the stored modelId.
-            const selShort = modelRowId(sel.modelId || '');
-            const active = !sel.fusionId && (grp.kind === 'agent'
-              ? sel.runtime === 'agent' && sel.agentId === grp.id && (sel.modelId ? selShort === m.id : !!m.current)
-              : (sel.runtime === (studio ? 'studio' : 'harness')) && grp.id === sel.providerId && selShort === m.id);
-            const pick = grp.kind === 'agent'
-              ? () => choose({ runtime: 'agent', agentId: grp.id, providerId: '', modelId: m.id, effort: 'default', upstream: '', fusionId: '' })
-              : studio
-                ? () => setStudioModel(room, grp.id, m.id)
-                : () => choose({ runtime: 'harness', agentId: '', providerId: grp.id, modelId: m.id, effort: 'default', upstream: '', fusionId: '' });
-            return html`<button key=${m.id || 'default'} type="button" onClick=${pick}
-              class=${cx('w-full flex items-center gap-2 px-3 h-8 text-left hover:bg-hover', active && 'bg-hover')}>
-              <span class="flex-1 truncate">${m.name || m.id}</span>
-              ${m.contextWindow > 0 && html`<span class="text-[11px] text-faint">${fmtTokens(m.contextWindow)}</span>`}
-              ${active && html`<${Icon} name="check" size=${14} class="text-accent" />`}
-            </button>`;
-          })}
-          ${grp.unknown && html`<div class="px-3 py-1.5 text-[12px] text-muted flex flex-col gap-0.5">
-            <span>unknown</span>
-            <span>${catalogDefaultLine(grp.deflt)}</span>
-            ${grp.reason ? html`<span class="break-words">${grp.reason}</span>` : null}
-          </div>`}
-          ${grp.bare && html`<button type="button"
-            onClick=${() => choose({ runtime: 'agent', agentId: grp.id, providerId: '', modelId: '', effort: 'default', upstream: '', fusionId: '' })}
-            class=${cx('w-full flex items-center gap-2 px-3 h-8 text-left hover:bg-hover', sel.runtime === 'agent' && sel.agentId === grp.id && !sel.modelId && 'bg-hover')}>
-            <span class="flex-1 truncate text-muted">This agent lists no models; it runs its own choice</span>
-            ${sel.runtime === 'agent' && sel.agentId === grp.id && !sel.modelId && html`<${Icon} name="check" size=${14} class="text-accent" />`}
-          </button>`}
-        </div>`), [listKey + '|' + (sel.fusionId || '')]);
+    const fusionPick = simple && allowFusion;
+    const loading = provs.status === 'loading' || (!studio && agents.status === 'loading');
+    const nothing = !loading && provs.status === 'ready' && !provs.items.length
+      && (studio || (agents.status === 'ready' && !agents.items.length));
+    if (loading && !catalog.groups.length) out.push({ key: 'note:loading', t: 'note', note: 'loading' });
+    if (provs.status === 'error') out.push({ key: 'note:perr', t: 'note', note: 'error', which: 'providers', title: 'Providers unavailable', message: provs.error });
+    if (!studio && agents.status === 'error') out.push({ key: 'note:aerr', t: 'note', note: 'error', which: 'agents', title: 'Agents unavailable', message: agents.error });
+    if (nothing && !(fusionPick && s.fusions.status === 'ready' && s.fusions.items.length > 0)) {
+      out.push({ key: 'note:nothing', t: 'note', note: 'nothing' });
+    }
+
+    // Fusions sit above the models: picking one binds the room to its lead
+    // and gives the lead its sidekick. Only a room picker offers them — a
+    // form field (simple) picks one runtime, not a pair — unless the caller
+    // opts into fusions (the automation editor), where the rows come from
+    // the ready catalog only.
+    const fusionRows = fusionPick
+      ? (s.fusions.status === 'ready' ? s.fusions.items : []).filter((f) => hit(f.name, f.description, sideLabel(s, f.lead), sideLabel(s, f.sidekick)))
+      : !simple && !studio ? s.fusions.items.filter((f) => hit(f.name, f.description, sideLabel(s, f.lead), sideLabel(s, f.sidekick))) : [];
+    if (fusionRows.length) {
+      out.push({ key: 'fusion:head', t: 'note', note: 'fusion-head' });
+      for (const f of fusionRows) out.push({ key: 'fusion:' + f.id, t: 'fusion', f, active: sel.fusionId === f.id });
+    }
+
+    if (searching) {
+      // Agents still starting or failed are not models, so they never rank;
+      // their status notes stay visible (scope permitting) ahead of the hits.
+      for (const grp of catalog.groups) {
+        if (grp.kind !== 'agent' || (scope && grp.scopeId !== scope)) continue;
+        if (grp.status === 'loading') out.push({ key: 'ast:' + grp.id + ':loading', t: 'note', note: 'agent-loading', grp });
+        else if (grp.status === 'error') out.push({ key: 'ast:' + grp.id + ':error', t: 'note', note: 'agent-error', grp });
+      }
+      const ranked = rankModels(catalog.flat, q, { scope, pins, recents });
+      for (const r of ranked) {
+        if (r.__bare) out.push({ key: 'q:bare:' + r.agentId, t: 'bare', row: r, active: sel.runtime === 'agent' && sel.agentId === r.agentId && !sel.modelId });
+        else if (r.__unknown) out.push({ key: 'q:unknown:' + r.agentId, t: 'note', note: 'agent-unknown', row: r });
+        else out.push(modelItem(r, 'q:' + rowKey(r), true));
+      }
+      if (!ranked.length) out.push({ key: 'note:nores', t: 'note', note: 'noresults', text: `No models match “${q}”.` });
+      return out;
+    }
+
+    // Empty search: Current (the selection, when the catalog still lists
+    // it), then Recent and Pinned — each filtered to catalog rows, each
+    // deduped against the sections above it — then the provider groups.
+    const byId = new Map();
+    for (const r of catalog.flat) {
+      if (r.__bare || r.__unknown || byId.has(r.id)) continue;
+      byId.set(r.id, r);
+    }
+    const seen = new Set();
+    let curRow = null;
+    if (!sel.fusionId) {
+      if (sel.runtime === 'agent' && sel.agentId) {
+        curRow = catalog.flat.find((r) => r.kind === 'agent' && !r.__bare && !r.__unknown && r.agentId === sel.agentId
+          && (sel.modelId ? r.id === selShort : !!r.current)) || null;
+      } else if (sel.providerId && (sel.runtime === 'harness' || sel.runtime === 'studio')) {
+        curRow = catalog.flat.find((r) => r.kind === 'provider' && r.providerId === sel.providerId && r.id === selShort) || null;
+      }
+    }
+    if (curRow) {
+      out.push({ key: 'sec:cur', t: 'section', sec: 'cur' });
+      // The Current row's key is stable across picks: WindowedList keys its
+      // rows, so an id-bearing key would remount the row on every pick —
+      // the panel invariant counts that as a structural removal.
+      out.push(modelItem(curRow, 'sec:cur:row', true));
+      seen.add(rowKey(curRow));
+    }
+    const sectionRows = (ids) => {
+      const rows = [];
+      for (const id of ids) {
+        const r = byId.get(id);
+        if (r && !seen.has(rowKey(r))) { seen.add(rowKey(r)); rows.push(r); }
+      }
+      return rows;
+    };
+    const recentRows = sectionRows(recents);
+    if (recentRows.length) {
+      out.push({ key: 'sec:recent', t: 'section', sec: 'recent' });
+      for (const r of recentRows) out.push(modelItem(r, 'sec:recent:' + rowKey(r), true));
+    }
+    const pinRows = sectionRows(pins);
+    if (pinRows.length) {
+      out.push({ key: 'sec:pinned', t: 'section', sec: 'pinned' });
+      for (const r of pinRows) out.push(modelItem(r, 'sec:pinned:' + rowKey(r), true));
+    }
+    const scoped = scope ? catalog.groups.filter((g) => g.scopeId === scope) : catalog.groups;
+    for (const grp of scoped) {
+      const gk = grp.kind + ':' + grp.id;
+      out.push({ key: 'head:' + gk, t: 'group', grp });
+      if (grp.kind === 'agent') {
+        if (grp.status === 'loading' && !grp.rows.length) out.push({ key: 'ast:' + gk + ':loading', t: 'note', note: 'agent-loading', grp });
+        if (grp.status === 'error') out.push({ key: 'ast:' + gk + ':error', t: 'note', note: 'agent-error', grp });
+      }
+      const open = expanded.has(gk);
+      const shown = open ? grp.rows : grp.rows.slice(0, PICKER_GROUP_VISIBLE);
+      for (const r of shown) out.push(modelItem(r, 'grp:' + gk + ':' + rowKey(r), false));
+      if (grp.rows.length > PICKER_GROUP_VISIBLE) out.push({ key: 'more:' + gk, t: 'more', grp, expanded: open, total: grp.rows.length });
+      if (grp.unknown) out.push({ key: 'ast:' + gk + ':unknown', t: 'note', note: 'agent-unknown', grp });
+      if (grp.bare) out.push({ key: 'bare:' + gk, t: 'bare', grp, active: sel.runtime === 'agent' && sel.agentId === grp.id && !sel.modelId });
+    }
+    if (!loading && !nothing && !catalog.groups.length && !(fusionPick && fusionRows.length > 0)) {
+      out.push({ key: 'note:empty', t: 'note', note: 'empty' });
+    }
+    return out;
+  }, [catalog, q, scope, pinsKey, recentsKey, expandedKey, selKey, roomInfo, simple, allowFusion, studio,
+    provs.status, provs.error, agents.status, agents.error, s.fusions.items, s.fusions.status]);
+  itemsRef.current = items;
+
+  // Opened for an agent: the chip scopes the list to that agent, so its
+  // group is the first thing the window mounts however deep the provider
+  // catalog runs; the scroll effect then brings its head into view.
+  useEffect(() => {
+    if (!open || !agentJump || studio || !agents.items.length) return;
+    const want = room?.info?.agentId || sel.agentId || '';
+    const a = agents.items.find((x) => x.id === want) || agents.items[0];
+    setScope('agent:' + a.id);
+  }, [open, agentJump]);
+  useEffect(() => {
+    if (!open || !agentJump) return;
+    const el = bodyRef.current && bodyRef.current.querySelector('[data-picker-kind="agent"]');
+    if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'start' });
+  }, [open, agentJump, scope]);
 
   // Fusions sit above the models: picking one binds the room to its lead and
   // gives the lead its sidekick. Only a room picker offers them — a form
@@ -307,9 +461,6 @@ export function ModelPicker({ room, value, onPick, simple = false, allowFusion =
   // catalog only: an error or a still-loading read offers nothing clickable,
   // not even items cached from an earlier good read.
   const fusionPick = simple && allowFusion;
-  const fusionRows = fusionPick
-    ? (s.fusions.status === 'ready' ? s.fusions.items : []).filter((f) => hit(f.name, f.description, sideLabel(s, f.lead), sideLabel(s, f.sidekick)))
-    : !simple && !studio ? s.fusions.items.filter((f) => hit(f.name, f.description, sideLabel(s, f.lead), sideLabel(s, f.sidekick))) : [];
   // A saved fusion id in a form field is a selection, not a catalog row: the
   // button names the fusion while the catalog is ready, admits the id is gone
   // only on a ready read that lacks it, and shows the raw id while the read
@@ -326,11 +477,8 @@ export function ModelPicker({ room, value, onPick, simple = false, allowFusion =
   const broken = isBindingBroken(info);
   const checked = catalogChecked(s, healthRuntime);
   const failed = catalogFailed(s, healthRuntime);
-  const missing = bindingName(info, s);
-  const offer = fallbackOffer(info, s);
   const storedLabel = sel.runtime === 'agent' ? agentModelLabel(s, sel.agentId, sel.modelId) : cur ? (cur.name || cur.id) : sel.modelId || 'Choose model';
   const label = fusionLabel || (fusion ? fusion.name : chipName(storedLabel, info, checked));
-  const providerRow = (s.providers.items || []).find((x) => x.id === (info.providerId || sel.providerId));
   // A fallback pick is a rebind: the room moves to the role's model.
   const useFallback = () => {
     const pv = info.bindingFallback;
@@ -346,6 +494,172 @@ export function ModelPicker({ room, value, onPick, simple = false, allowFusion =
   // chip names it already, and this small marker says it is not running yet.
   const pending = simple ? null : room.info?.pending;
   const pendOpts = agentOptionMap(pending?.options);
+
+  // Row activation is one path for clicks and for Enter in the search
+  // field: the flat item's kind says what the pick means, and the emitted
+  // id is the same modelRowId the picker always sent.
+  const activateItem = (item) => {
+    if (item.t === 'model') {
+      const r = item.row;
+      if (r.kind === 'agent') choose({ runtime: 'agent', agentId: r.agentId, providerId: '', modelId: r.id, effort: 'default', upstream: '', fusionId: '' });
+      else if (studio) setStudioModel(room, r.providerId, r.id);
+      else choose({ runtime: 'harness', agentId: '', providerId: r.providerId, modelId: r.id, effort: 'default', upstream: '', fusionId: '' });
+    } else if (item.t === 'bare') {
+      const aid = item.row ? item.row.agentId : item.grp.id;
+      choose({ runtime: 'agent', agentId: aid, providerId: '', modelId: '', effort: 'default', upstream: '', fusionId: '' });
+    } else if (item.t === 'fusion') {
+      const f = item.f;
+      if (fusionPick) { if (!item.active) choose({ runtime: 'fusion', fusionId: f.id, agentId: '', providerId: '', modelId: '', effort: 'default', upstream: '' }); }
+      else if (!item.active) setFusion(room, f.id);
+      setOpen(false);
+    }
+  };
+
+  // The search field keeps focus: arrows walk the highlight through the
+  // flat list's selectable rows, Enter picks it, and with an empty query
+  // Left/Right move the provider chip instead of the text cursor.
+  const stepHighlight = (dir) => {
+    const list = itemsRef.current;
+    let i = activeKey == null ? -1 : list.findIndex((it) => it.key === activeKey);
+    if (i < 0 && dir < 0) i = list.length;
+    for (let n = 0; n < list.length; n++) {
+      i += dir;
+      if (i < 0 || i >= list.length) break;
+      if (pickerItemSelectable(list[i])) { setActiveKey(list[i].key); return; }
+    }
+  };
+  const stepScope = (dir) => {
+    const scopes = catalog.scopes;
+    const i = scopes.findIndex((c) => c.id === scope);
+    const j = Math.min(Math.max((i < 0 ? 0 : i) + dir, 0), scopes.length - 1);
+    if (scopes[j] && scopes[j].id !== scope) setScope(scopes[j].id);
+  };
+  const onSearchKey = (e) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      stepHighlight(e.key === 'ArrowDown' ? 1 : -1);
+    } else if (e.key === 'Enter') {
+      const it = itemsRef.current.find((x) => x.key === activeKey);
+      if (it && pickerItemSelectable(it)) { e.preventDefault(); activateItem(it); }
+    } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !q.trim()) {
+      e.preventDefault();
+      stepScope(e.key === 'ArrowRight' ? 1 : -1);
+    }
+  };
+  const toggleGroup = (grp) => {
+    const k = grp.kind + ':' + grp.id;
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(k)) next.delete(k); else next.add(k);
+      return next;
+    });
+  };
+
+  const renderRow = (item) => {
+    const hi = activeKey === item.key;
+    switch (item.t) {
+      case 'banner': {
+        const b = item.banner;
+        return html`<div data-binding-missing class="px-3 py-2.5 border-b border-line">
+          <div class="text-[13px] font-medium break-words">${b.title}</div>
+          ${b.sub && html`<div class="text-[12px] text-muted break-words mt-0.5">${b.sub}</div>`}
+          <div class="mt-1.5 flex flex-wrap items-center gap-2">
+            ${b.offer && html`<${Button} onClick=${useFallback}>${b.offer}</${Button}>`}
+            <${Button} kind="ghost" onClick=${() => searchRef.current?.focus()}>Choose another model</${Button}>
+          </div>
+        </div>`;
+      }
+      case 'note': {
+        switch (item.note) {
+          case 'loading':
+            return html`<div class="flex items-center gap-2 px-3 py-3 text-muted"><${Spinner} /> Loading providers…</div>`;
+          case 'error':
+            return html`<div class="p-2"><${ErrorBlock} title=${item.title} message=${item.message} onRetry=${item.which === 'agents' ? loadAgents : loadProviders} /></div>`;
+          case 'nothing':
+            return html`<div class="px-3 py-4 text-muted">Nothing to chat with yet. <a class="text-accent underline" href="#/" onClick=${() => setOpen(false)}>Set one up</a>.</div>`;
+          case 'noresults':
+            return html`<div class="px-3 py-4 text-muted">${item.text}</div>`;
+          case 'empty':
+            return html`<div class="px-3 py-4 text-muted">No models are listed for these providers.</div>`;
+          case 'fusion-head':
+            return html`<div class="px-3 pt-2 pb-1 text-[11px] text-faint flex items-center gap-1.5">
+              <span class="truncate">NusaShell Fusion</span>
+              <span class="shrink-0 rounded px-1 border border-line text-[10px] leading-4">Lead + sidekick</span>
+            </div>`;
+          case 'agent-loading':
+            return html`<div class="px-3 h-8 flex items-center text-faint text-[12px]">Starting agent…</div>`;
+          case 'agent-error':
+            return html`<div class="px-3 py-1.5 text-[12px] text-bad flex items-start gap-2">
+              <span class="flex-1 break-words">${item.grp.error}</span>
+              <button type="button" class="text-accent shrink-0" onClick=${() => loadAgentModels(item.grp.id, true)}>Retry</button>
+            </div>`;
+          case 'agent-unknown': {
+            const src = item.row || item.grp;
+            return html`<div class="px-3 py-1.5 text-[12px] text-muted flex flex-col gap-0.5">
+              <span>unknown</span>
+              <span>${catalogDefaultLine(src.deflt)}</span>
+              ${src.reason ? html`<span class="break-words">${src.reason}</span>` : null}
+            </div>`;
+          }
+        }
+        return null;
+      }
+      case 'section':
+        return html`<div class="px-3 pt-2 pb-1 text-[11px] text-faint" data-picker-section=${item.sec}>${item.sec === 'cur' ? 'Current' : item.sec === 'recent' ? 'Recent' : 'Pinned'}</div>`;
+      case 'group': {
+        const grp = item.grp;
+        return html`<div class="px-3 pt-2 pb-1 text-[11px] text-faint flex items-center gap-1.5" data-picker-kind=${grp.kind}>
+          <span class="truncate">${grp.name}</span>
+          <span class="shrink-0 rounded px-1 border border-line text-[10px] leading-4">${grp.kind === 'agent' ? 'ACP' : 'API'}</span>
+          ${grp.broken && html`<span class="text-bad">· broken</span>`}
+          ${grp.status === 'loading' && html`<${Spinner} size=${11} />`}
+        </div>`;
+      }
+      case 'model': {
+        const r = item.row;
+        const name = r.name || r.id;
+        return html`<div class="relative flex items-center">
+          <button type="button" data-model-row
+            class=${cx('w-full flex items-center gap-2 px-3 h-8 text-left hover:bg-hover pr-10', (item.active || hi) && 'bg-hover')}>
+            ${item.showProvider && html`<span class="text-faint truncate max-w-[34%] shrink-0">${r.providerName}</span>`}
+            <span class="flex-1 truncate">${name}</span>
+            ${r.contextWindow > 0 && html`<span class="text-[11px] text-faint">${fmtTokens(r.contextWindow)}</span>`}
+            ${item.active && html`<${Icon} name="check" size=${14} class="text-accent" />`}
+          </button>
+          <button type="button" aria-label=${item.pinned ? `Unpin ${name}` : `Pin ${name}`} aria-pressed=${item.pinned}
+            onClick=${(e) => { e.stopPropagation(); togglePinnedModel(r.id); }}
+            class="absolute right-0 top-0 h-8 w-9 flex items-center justify-center text-faint hover:text-fg">
+            <${Icon} name="pin" size=${13} class=${item.pinned ? 'text-accent' : ''} />
+          </button>
+        </div>`;
+      }
+      case 'bare':
+        return html`<button type="button"
+          class=${cx('w-full flex items-center gap-2 px-3 h-8 text-left hover:bg-hover', (item.active || hi) && 'bg-hover')}>
+          <span class="flex-1 truncate text-muted">This agent lists no models; it runs its own choice</span>
+          ${item.active && html`<${Icon} name="check" size=${14} class="text-accent" />`}
+        </button>`;
+      case 'fusion': {
+        const f = item.f;
+        return html`<button type="button"
+          class=${cx('w-full flex items-center gap-2 px-3 py-1.5 text-left hover:bg-hover', (item.active || hi) && 'bg-hover')}>
+          <${Icon} name="link" size=${14} class="text-accent shrink-0" />
+          <span class="flex-1 min-w-0">
+            <span class="block truncate" title=${f.name}>${f.name}</span>
+            <span class="block truncate text-[11px] text-faint">${sideLabel(s, f.lead)} → ${sideLabel(s, f.sidekick)}</span>
+          </span>
+          ${item.active && html`<${Icon} name="check" size=${14} class="text-accent" />`}
+        </button>`;
+      }
+      case 'more': {
+        const grp = item.grp;
+        return html`<button type="button" onClick=${() => toggleGroup(grp)}
+          class="w-full px-3 h-8 text-left text-[12px] text-accent hover:bg-hover">${item.expanded ? 'Show fewer' : `Show all ${item.total}`}</button>`;
+      }
+    }
+    return null;
+  };
+
   return html`<div class="relative min-w-0 flex items-center">
     <button type="button" onPointerDownCapture=${press.onPointerDownCapture} onClick=${press.onClick} aria-haspopup="dialog" aria-expanded=${open}
       data-binding=${broken ? 'broken' : 'ok'}
@@ -366,50 +680,19 @@ export function ModelPicker({ room, value, onPick, simple = false, allowFusion =
     <${Popover} open=${open} onClose=${() => setOpen(false)} layer="top" placement=${placement} label="Choose model" scroll="list" class="sm:w-[400px]">
       <div class="shrink-0 bg-raised flex items-center gap-2 px-3 h-11 border-b border-line">
         <${Icon} name="search" class="text-faint" />
-        <input ref=${searchRef} autofocus value=${q} onInput=${(e) => setQ(e.target.value)} placeholder="Search models"
+        <input ref=${searchRef} autofocus value=${q} onInput=${(e) => setQ(e.target.value)} onKeyDown=${onSearchKey} placeholder="Search models"
           class="flex-1 bg-transparent outline-none text-[13px]" />
       </div>
-      <div ref=${bodyRef} data-scroll="list" class="flex-1 min-h-0 overflow-y-auto">
-      <div class="py-1">
-        ${broken && checked && html`<div data-binding-missing class="px-3 py-2.5 border-b border-line">
-          <div class="text-[13px] font-medium break-words">${missingRowTitle(missing)}</div>
-          ${(providerRow?.name || info.providerId) && html`<div class="text-[12px] text-muted break-words mt-0.5">${providerRow?.name || info.providerId}</div>`}
-          <div class="mt-1.5 flex flex-wrap items-center gap-2">
-            ${offer && html`<${Button} onClick=${useFallback}>${offer}</${Button}>`}
-            <${Button} kind="ghost" onClick=${() => searchRef.current?.focus()}>Choose another model</${Button}>
-          </div>
-        </div>`}
-        ${loading && !groups.length && html`<div class="flex items-center gap-2 px-3 py-3 text-muted"><${Spinner} /> Loading providers…</div>`}
-        ${provs.status === 'error' && html`<div class="p-2"><${ErrorBlock} title="Providers unavailable" message=${provs.error} onRetry=${loadProviders} /></div>`}
-        ${!studio && agents.status === 'error' && html`<div class="p-2"><${ErrorBlock} title="Agents unavailable" message=${agents.error} onRetry=${loadAgents} /></div>`}
-        ${nothing && !(fusionPick && s.fusions.status === 'ready' && s.fusions.items.length > 0) && html`<div class="px-3 py-4 text-muted">
-          Nothing to chat with yet. <a class="text-accent underline" href="#/" onClick=${() => setOpen(false)}>Set one up</a>.
-        </div>`}
-        ${!loading && !nothing && !groups.length && !(fusionPick && fusionRows.length > 0) && html`<div class="px-3 py-4 text-muted">${q.trim() ? `No model matches “${q}”.` : 'No models are listed for these providers.'}</div>`}
-        ${fusionRows?.length > 0 && html`<div data-picker-kind="fusion">
-          <div class="px-3 pt-2 pb-1 text-[11px] text-faint flex items-center gap-1.5">
-            <span class="truncate">NusaShell Fusion</span>
-            <span class="shrink-0 rounded px-1 border border-line text-[10px] leading-4">Lead + sidekick</span>
-          </div>
-          ${fusionRows.map((f) => {
-            const active = sel.fusionId === f.id;
-            return html`<button key=${f.id} type="button" onClick=${() => {
-              if (fusionPick) { if (!active) choose({ runtime: 'fusion', fusionId: f.id, agentId: '', providerId: '', modelId: '', effort: 'default', upstream: '' }); }
-              else if (!active) setFusion(room, f.id);
-              setOpen(false);
-            }}
-              class=${cx('w-full flex items-center gap-2 px-3 py-1.5 text-left hover:bg-hover', active && 'bg-hover')}>
-              <${Icon} name="link" size=${14} class="text-accent shrink-0" />
-              <span class="flex-1 min-w-0">
-                <span class="block truncate" title=${f.name}>${f.name}</span>
-                <span class="block truncate text-[11px] text-faint">${sideLabel(s, f.lead)} → ${sideLabel(s, f.sidekick)}</span>
-              </span>
-              ${active && html`<${Icon} name="check" size=${14} class="text-accent" />`}
-            </button>`;
-          })}
-        </div>`}
-        ${modelRows}
-      </div>
+      ${catalog.scopes.length > 1 && html`<div class="shrink-0 bg-raised flex items-center gap-1 px-3 py-1.5 border-b border-line overflow-x-auto">
+        ${catalog.scopes.map((c) => html`<button key=${c.id || 'all'} type="button" aria-pressed=${scope === c.id} onClick=${() => setScope(c.id)}
+          class=${cx('shrink-0 rounded-full px-2.5 h-6 text-[12px] border', scope === c.id ? 'border-accent text-accent' : 'border-line text-muted hover:text-fg hover:bg-hover')}>${c.name}</button>`)}
+      </div>`}
+      <div ref=${bodyRef} class="flex-1 min-h-0 grid grid-rows-1">
+        <${WindowedList}
+          items=${items} keyOf=${pickerItemKey} renderRow=${renderRow} isSelectable=${pickerItemSelectable}
+          onActivate=${activateItem} activeKey=${activeKey} onActiveChange=${setActiveKey}
+          height="100%" estimateRowHeight=${34} overscan=${8} resetKey=${q + ' ' + scope}
+          data-scroll="list" ariaLabel="Models" />
       </div>
       ${sideRoom && !fusion && html`<div class="shrink-0 border-t border-line bg-raised px-3 py-2.5 text-[12px] text-muted">Reading the fusion…</div>`}
       ${!simple && fusion && html`<${FusionSummary} s=${s} fusion=${fusion} room=${room} sideRoom=${sideRoom} close=${() => setOpen(false)} />`}

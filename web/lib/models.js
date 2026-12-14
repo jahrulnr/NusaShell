@@ -95,3 +95,53 @@ export function groupCatalogModels(models, { source = 'agent' } = {}) {
 export function modelRowId(id) {
   return parseCompositeModelId(id).base;
 }
+
+// normalizeSearch is the picker's query normal form: lower-case, the
+// separators - _ . / : become spaces, and whitespace runs collapse.
+export function normalizeSearch(text) {
+  return String(text || '')
+    .toLowerCase()
+    .replace(/[-_./:]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+// rankModels filters a flat catalog to the rows matching query and orders
+// them for the picker. Every whitespace-separated token of the normalized
+// query must match (AND). A row's tier is the first that applies:
+//   0 exact    — normalized name or id equals the normalized query
+//   1 prefix   — normalized name or id starts with the normalized query
+//   2 contains — every token appears in the normalized "name id" haystack
+//   3 provider — every token appears in the name/id haystack plus the
+//                normalized provider name, but not all in name/id alone
+// Within a tier, pinned rows come first, then recent, then the rest; ties
+// keep input order (the sort is stable). opts.scope narrows to one
+// providerId before matching; an empty query returns the scoped rows in
+// input order with no reordering. The input array and its rows are never
+// mutated.
+export function rankModels(models, query, opts) {
+  const { scope = '', pins = [], recents = [] } = opts || {};
+  const list = (models || []).filter((m) => !scope || m.providerId === scope);
+  const q = normalizeSearch(query);
+  const tokens = q ? q.split(' ') : [];
+  if (!tokens.length) return list;
+
+  const pinSet = new Set(pins || []);
+  const recentSet = new Set(recents || []);
+  const hits = [];
+  for (const m of list) {
+    const nameN = normalizeSearch(m.name);
+    const idN = normalizeSearch(m.id);
+    const nameHay = normalizeSearch(`${m.name || ''} ${m.id || ''}`);
+    const provHay = `${nameHay} ${normalizeSearch(m.providerName)}`;
+    let tier = -1;
+    if (nameN === q || idN === q) tier = 0;
+    else if (nameN.startsWith(q) || idN.startsWith(q)) tier = 1;
+    else if (tokens.every((t) => nameHay.includes(t))) tier = 2;
+    else if (tokens.every((t) => provHay.includes(t))) tier = 3;
+    if (tier < 0) continue;
+    hits.push({ m, tier, cls: pinSet.has(m.id) ? 0 : recentSet.has(m.id) ? 1 : 2 });
+  }
+  hits.sort((a, b) => a.tier - b.tier || a.cls - b.cls);
+  return hits.map((h) => h.m);
+}
