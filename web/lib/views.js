@@ -6,11 +6,17 @@
 import { api } from './api.js';
 import { state, subscribe } from './store.js';
 import { liveReferences } from './references.js';
+import { placeParams } from './place.js';
+import { defaultFilters } from './board.js';
+import { boardSlice, sanitizeBoardSlice } from './board-pane-state.js';
 
 const SAVE_DELAY = 700;
 // The side pane covers the whole screen below this width, so a pane left
 // open on a desktop is not reopened over a phone's transcript.
 const WIDE = '(min-width: 1024px)';
+// A kept commit-message draft is cut here, at save time — the input is
+// never refused, only what the view document carries is bounded.
+export const PANE_MESSAGE_MAX = 4000;
 
 // viewOf is what a room keeps: only what can be restored as it was.
 // Uploading or failed files are left out — the bytes never reached the
@@ -31,6 +37,31 @@ export function viewOf(r) {
   const pane = r.pane === undefined ? r.paneKept : r.pane;
   if (pane) doc.pane = pane;
   if (r.browserUrl) doc.browserUrl = r.browserUrl;
+  // The side panes' kept slices (r.panes, WebUI-owned): a folder with its
+  // dotfile toggle, a repository root with its commit-message draft. An
+  // empty slice is omitted rather than written empty, so a room that never
+  // opened those tabs keeps the document it had.
+  const panes = {};
+  const pf = r.panes?.files;
+  if (pf && typeof pf === 'object' && typeof pf.path === 'string' && pf.path) {
+    panes.files = { path: pf.path, hidden: pf.hidden === true };
+  }
+  const pg = r.panes?.git;
+  if (pg && typeof pg === 'object') {
+    const git = {};
+    if (typeof pg.root === 'string' && pg.root) git.root = pg.root;
+    if (typeof pg.message === 'string' && pg.message) git.message = pg.message.slice(0, PANE_MESSAGE_MAX);
+    if (git.root !== undefined || git.message !== undefined) panes.git = git;
+  }
+  // The board slice is derived at write time: r.panes.board holds the
+  // pane's live state and boardSlice decides what the document keeps —
+  // nothing worth restoring answers null and the key is omitted.
+  const bb = r.panes?.board;
+  if (bb && typeof bb === 'object') {
+    const board = boardSlice(bb.projectId, bb);
+    if (board) panes.board = board;
+  }
+  if (panes.files || panes.git || panes.board) doc.panes = panes;
   return doc;
 }
 
@@ -54,6 +85,54 @@ export function applyView(r, doc, wide = true) {
     else r.paneKept = doc.pane;
   }
   if (!r.browserUrl && typeof doc.browserUrl === 'string') r.browserUrl = doc.browserUrl;
+  // The panes slices restore on their own guard: once r.panes exists —
+  // restored or written in this page — it always wins over the kept copy.
+  if (r.panes === undefined && doc.panes && typeof doc.panes === 'object' && !Array.isArray(doc.panes)) {
+    r.panes = paneSlices(doc.panes, paneProjectId(r));
+  }
+}
+
+// paneProjectId is the same rule components/sidepane.js applies for the
+// board tab — the place's own project for a draft, else the thread's.
+// Duplicated here because lib cannot import a component; placeParams is
+// only asked when its own branches can answer (a bare test room has no
+// sel to read).
+function paneProjectId(r) {
+  const params = r.id || state.newProjectId || r.sel ? placeParams(r) : {};
+  return params.projectId ?? r.info?.projectId ?? '';
+}
+
+// paneSlices is the sanitized r.panes a kept view restores: only the known
+// keys, only with the right types — path/root/message must be strings,
+// hidden a boolean, and anything else is dropped rather than guessed at.
+// The board slice comes back in the pane's live shape — project, view,
+// filters, scrollTop — rebuilt from what sanitizeBoardSlice kept.
+function paneSlices(panes, projectId) {
+  const out = {};
+  const f = panes.files;
+  if (f && typeof f === 'object' && !Array.isArray(f) && typeof f.path === 'string' && f.path) {
+    out.files = { path: f.path, hidden: f.hidden === true };
+  }
+  const g = panes.git;
+  if (g && typeof g === 'object' && !Array.isArray(g)) {
+    const git = {};
+    if (typeof g.root === 'string') git.root = g.root;
+    if (typeof g.message === 'string') git.message = g.message;
+    if (git.root !== undefined || git.message !== undefined) out.git = git;
+  }
+  const b = panes.board;
+  if (b && typeof b === 'object' && !Array.isArray(b)) {
+    const s = sanitizeBoardSlice(b, projectId, defaultFilters());
+    if (s) {
+      out.board = {
+        projectId: b.projectId,
+        view: s.ticket ? { name: 'ticket', ref: s.ticket } : { name: 'list' },
+        filters: { ...defaultFilters(), ...(s.filters || {}) },
+        scrollTop: s.scroll || 0,
+      };
+    }
+  }
+  return out;
 }
 
 // loadView reads a room's kept view once per page. Saving starts only

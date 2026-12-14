@@ -14,5 +14,11 @@ func Local(ctx context.Context, s Server, clientName, clientVersion string) (*Cl
 		_ = Serve(context.WithoutCancel(ctx), b, b, s)
 		b.Close()
 	}()
-	return Connect(ctx, a, clientName, clientVersion)
+	c, err := Connect(ctx, a, clientName, clientVersion)
+	if err != nil {
+		return nil, err
+	}
+	// In-process is trusted: its _meta may name files this process wrote.
+	c.local = true
+	return c, nil
 }

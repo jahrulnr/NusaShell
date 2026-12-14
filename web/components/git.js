@@ -6,8 +6,9 @@
 // rule copied here.
 import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { api, errorText } from '../lib/api.js';
-import { askConfirm, toast } from '../lib/store.js';
+import { askConfirm, toast, emit } from '../lib/store.js';
 import { changeBadge, changeDeleted, changeName, changeTone, commitBlock, repoChoices, splitChanges, useGitRepos } from '../lib/git.js';
+import { generateKey, pendingGenerate, startGenerate, subscribeGenerate, takeSettled } from '../lib/git-generate.js';
 import { diffSides } from '../lib/gitdiff.js';
 import { Icon } from './icons.js';
 import { cx, Button, IconButton, Spinner, ErrorBlock, Dialog } from './ui.js';
@@ -44,12 +45,25 @@ function TransferButton({ kind, count, busy, onClick }) {
   </button>`;
 }
 
-export function GitPane({ place }) {
+// keepGit writes the room's git slice — the selected root and the message
+// draft — and emits, so the view save (views.js sync, fed by emit) carries
+// them across a room switch and a reload. It sits at module scope because a
+// generate that settles after its pane unmounted still has a room to write
+// to; a pane mounted without a room keeps its answer local only.
+function keepGit(r, patch) {
+  if (r) {
+    const cur = r.panes?.git || {};
+    r.panes = { ...(r.panes || {}), git: { root: cur.root || '', message: cur.message || '', ...patch } };
+  }
+  emit();
+}
+
+export function GitPane({ place, room: r }) {
   const repos = useGitRepos(place);
   const available = repoChoices(repos.roots);
-  const [root, setRoot] = useState('');
+  const [root, setRootState] = useState(() => r?.panes?.git?.root || '');
   const [view, setView] = useState({ status: 'idle', key: '', data: null, error: null });
-  const [message, setMessage] = useState('');
+  const [message, setMessage] = useState(() => r?.panes?.git?.message || '');
   const [op, setOp] = useState(null);
   const [note, setNote] = useState(null);
   const [diff, setDiff] = useState(null);
@@ -57,6 +71,28 @@ export function GitPane({ place }) {
   const noteBox = useRef(null);
   const gen = useRef(0);
   const keyRef = useRef('');
+  const genKeyRef = useRef('');
+  const rootEl = useRef(null);
+  // genTick re-renders the pane when a generate settles so pendingGenerate
+  // is read again — the request itself lives in lib/git-generate.js and
+  // does not need this pane to still be mounted.
+  const [, setGenTick] = useState(0);
+  // touched marks fields the owner already changed, so the kept view's git
+  // slice — which can land after mount — never overwrites their work;
+  // applied makes that restore a one-shot.
+  const touched = useRef({ root: false, message: false });
+  const applied = useRef(false);
+
+  const pickRoot = (p) => {
+    touched.current.root = true;
+    setRootState(p);
+    keepGit(r, { root: p });
+  };
+  const writeMessage = (text) => {
+    touched.current.message = true;
+    setMessage(text);
+    keepGit(r, { message: text });
+  };
 
   // git's verdict is the last thing it prints, so a long message shows its end
   // when it appears instead of its first hint.
@@ -78,9 +114,11 @@ export function GitPane({ place }) {
   // else the first one that is served — the server lists roots primary first.
   // It is derived, not stored, so the pane never paints a frame without a
   // folder while a keystroke's worth of state settles; a pick replaces it.
-  const active = available.some((r) => r.path === root) ? root : available[0]?.path || '';
+  const active = available.some((x) => x.path === root) ? root : available[0]?.path || '';
   const key = JSON.stringify([place, active]);
   keyRef.current = key;
+  const genKey = generateKey(place, active);
+  genKeyRef.current = genKey;
   const load = async () => {
     const wanted = active;
     if (!wanted) { setView({ status: 'idle', key: '', data: null, error: null }); return; }
@@ -95,6 +133,48 @@ export function GitPane({ place }) {
   };
   useEffect(() => { load(); }, [key]);
   useEffect(() => () => { gen.current++; }, []);
+
+  // A generate that failed while this pane was away left its failure in the
+  // controller; the first render on the key shows it once. Done jobs need
+  // no note — their text is already the room's message draft.
+  useEffect(() => {
+    const failed = takeSettled(genKey);
+    if (failed) setNote({ kind: 'error', text: failed.error });
+  }, [genKey]);
+  useEffect(() => subscribeGenerate(() => {
+    // A pane whose root left the document is gone for good — it must not
+    // consume the failure the next live pane is owed.
+    if (!rootEl.current?.isConnected) return;
+    setGenTick((t) => t + 1);
+    const failed = takeSettled(genKeyRef.current);
+    if (failed) {
+      setNote({ kind: 'error', text: failed.error });
+      return;
+    }
+    // A done settle wrote the room's message draft; show it unless the
+    // owner has typed since — typing marks touched and wins.
+    if (!touched.current.message) {
+      const text = r?.panes?.git?.message || '';
+      setMessage(text);
+      if (box.current) {
+        box.current.value = text;
+        grow();
+      }
+    }
+  }), []);
+
+  // The kept view's git slice can land after this pane mounted: apply it
+  // once — a root only while the place still serves it, the message only
+  // while the owner has not typed — and never over an in-page value.
+  useEffect(() => {
+    if (applied.current || (r?.view && !r.view.ready)) return;
+    if (repos.status === 'idle' || repos.status === 'loading') return;
+    applied.current = true;
+    const g = r?.panes?.git;
+    if (!g) return;
+    if (!touched.current.root && g.root && available.some((x) => x.path === g.root)) setRootState(g.root);
+    if (!touched.current.message && g.message) setMessage(g.message);
+  }, [r?.view?.ready, repos.status]);
 
   const reading = view.key === key ? view : { status: 'loading', key, data: null, error: null };
   const status = reading.data;
@@ -166,22 +246,25 @@ export function GitPane({ place }) {
     if (!canCommit) return;
     const res = await act('commit', '', () => api.gitCommit(place, { root: active, message }));
     if (!res) return;
-    setMessage('');
+    writeMessage('');
     if (box.current) box.current.value = '';
     grow();
     toast('Committed ' + (res.hash || '') + (res.subject ? ' — ' + res.subject : ''));
   };
 
-  const generate = async () => {
-    await act('generate', '', async () => {
-      const res = await api.gitMessage(place, { root: active });
-      const text = res?.message || '';
+  const generate = () => act('generate', '', async () => {
+    // The request lives in the controller, keyed by place and repository:
+    // it keeps running if this pane unmounts, apply lands the text on the
+    // room, and a remount reads pendingGenerate/takeSettled for the state.
+    const job = startGenerate(genKeyRef.current, () => api.gitMessage(place, { root: active }), (text) => keepGit(r, { message: text }));
+    const text = await job.promise;
+    if (typeof text === 'string') {
       setMessage(text);
       if (box.current) box.current.value = text;
       grow();
-      return res;
-    });
-  };
+    }
+    return null;
+  });
 
   const transfer = async (kind) => {
     const res = await act(kind, '', () => (kind === 'pull' ? api.gitPull : api.gitPush)(place, { root: active }));
@@ -201,15 +284,15 @@ export function GitPane({ place }) {
     </div>`;
   }
 
-  const generating = op?.kind === 'generate';
+  const generating = pendingGenerate(genKey) || op?.kind === 'generate';
   const genLabel = generating ? 'Writing…' : 'Generate message';
   const genTip = generating ? 'Writing…' : (groups.staged.length ? 'Generate message' : 'Stage changes to generate a message');
 
-  return html`<div class="flex flex-col h-full min-h-0">
+  return html`<div ref=${rootEl} class="flex flex-col h-full min-h-0">
     <div class="flex items-center gap-1 h-9 px-2 border-b border-line shrink-0">
       <div class="flex-1 min-w-0">
         ${available.length > 1
-          ? html`<${RootPicker} roots=${{ list: available.map((r) => r.path) }} path=${active} onPick=${setRoot} />`
+          ? html`<${RootPicker} roots=${{ list: available.map((x) => x.path) }} path=${active} onPick=${pickRoot} />`
           : html`<span class="flex items-center gap-1.5 min-w-0 text-[12px] text-muted" title=${status?.repoRoot || active}><${Icon} name="folder" size=${13} class="shrink-0" /><bdi class="truncate">${baseName(status?.repoRoot || active)}</bdi></span>`}
       </div>
       ${status && html`<span class="flex items-center gap-1 shrink-0 text-[12px] text-muted min-w-0" title=${status.upstream || 'No upstream branch'}>
@@ -229,7 +312,7 @@ export function GitPane({ place }) {
       <div class="rounded-lg border border-line bg-raised focus-within:border-accent">
         <textarea ref=${box} rows="2" aria-label="Commit message" placeholder="Message (Ctrl+Enter to commit)" class="block w-full resize-none bg-transparent border-0 outline-none px-2.5 pt-1.5 pb-1.5 text-[13px] placeholder:text-faint disabled:opacity-60"
           value=${message} disabled=${generating}
-          onInput=${(e) => { setMessage(e.target.value); grow(); }}
+          onInput=${(e) => { writeMessage(e.target.value); grow(); }}
           onKeyDown=${(e) => {
             if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing) { e.preventDefault(); commit(); }
           }}></textarea>

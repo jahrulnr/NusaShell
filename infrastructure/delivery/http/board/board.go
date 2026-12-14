@@ -224,6 +224,10 @@ func (s *server) writeDetail(c *gin.Context, projectID string, seen bool) {
 		transport.WriteProblem(c, 400, "invalid_argument", "commentsAfter must be an integer")
 		return
 	}
+	if q.CommentsBefore, err = int64Query(c, "commentsBefore"); err != nil {
+		transport.WriteProblem(c, 400, "invalid_argument", "commentsBefore must be an integer")
+		return
+	}
 	if q.ActivityBefore, err = int64Query(c, "activityBefore"); err != nil {
 		transport.WriteProblem(c, 400, "invalid_argument", "activityBefore must be an integer")
 		return

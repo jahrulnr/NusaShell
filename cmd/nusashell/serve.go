@@ -533,6 +533,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	eng.conversations.UseRecordings(recordings)
 	browsers.UseInstaller(browserMgr)
 	browsers.UseHistory(repobrowserhistory.New(eng.db))
+	browsers.UseToolOutputs(eng.toolOutputs)
 	control := appcontrol.New(context.WithoutCancel(ctx), eng.conversations, hub, eng.conversations, eng.conversations, eng.conversations, eng.uploads, eng.projectRepo, eng.projects, chats, eng.toolOutputs, slog.Default(), eng.agentCatalog, eng.personaRepo,
 		appcontrol.WorkerCaps{MaxConcurrent: b.Config().Conversation.WorkersMaxConcurrent, MaxPerTurn: b.Config().Conversation.WorkersMaxPerTurn})
 	control.UseFusions(eng.fusionRepo, eng.conversations)

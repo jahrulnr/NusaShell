@@ -3,6 +3,7 @@ package leaderboard
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"sync"
 	"testing"
@@ -885,5 +886,259 @@ func TestPageArenaOrderQueryAndPaging(t *testing.T) {
 	}
 	if past.Total != 3 || len(past.Arena) != 0 {
 		t.Fatalf("past-end page = total %d rows %d", past.Total, len(past.Arena))
+	}
+}
+
+func TestPageArenaSortRating(t *testing.T) {
+	now := time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)
+	cache := &fakeCache{}
+	entries := make([]valueobject.BenchmarkEntry, 0, 105)
+	for i := 0; i < 104; i++ {
+		key := fmt.Sprintf("k%03d", i)
+		entries = append(entries, arenaBench("Model "+key, key, 1000))
+	}
+	// The top score sits beyond the first 100-row page in cache order.
+	entries = append(entries, arenaBench("Top Model", "ktop", 2000))
+	cache.seed(valueobject.SourceSnapshot{Entries: entries, FetchedAt: now})
+	svc := New(Deps{Cache: cache, Now: func() time.Time { return now }})
+
+	def, err := svc.Page(context.Background(), Query{Tab: "arena", Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if def.Arena[0].Key != "k000" || def.Arena[99].Key != "k099" || def.Total != 105 {
+		t.Fatalf("default page = first %q last %q total %d", def.Arena[0].Key, def.Arena[99].Key, def.Total)
+	}
+
+	p1, err := svc.Page(context.Background(), Query{Tab: "arena", Sort: "rating", Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p1.Total != 105 || len(p1.Arena) != 100 {
+		t.Fatalf("sorted page1 = total %d rows %d", p1.Total, len(p1.Arena))
+	}
+	if p1.Arena[0].Key != "ktop" || p1.Arena[0].Score != 2000 {
+		t.Fatalf("sorted page1 head = %+v, want the beyond-page-1 top score", p1.Arena[0])
+	}
+	for i := 1; i < len(p1.Arena); i++ {
+		if p1.Arena[i].Score > p1.Arena[i-1].Score {
+			t.Fatalf("sorted page1 not monotonic at %d: %v > %v", i, p1.Arena[i].Score, p1.Arena[i-1].Score)
+		}
+	}
+	p2, err := svc.Page(context.Background(), Query{Tab: "arena", Sort: "rating", Offset: 100, Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p2.Arena) != 5 || p2.Arena[0].Key != "k099" || p2.Arena[4].Key != "k103" {
+		t.Fatalf("sorted page2 = %+v, want the tied tail in cache order", p2.Arena)
+	}
+	// Ties keep cache order across the page boundary: the full sorted
+	// order is ktop then k000..k103.
+	want := []string{"ktop"}
+	for i := 0; i < 104; i++ {
+		want = append(want, fmt.Sprintf("k%03d", i))
+	}
+	got := make([]string, 0, 105)
+	for _, e := range append(append([]valueobject.BenchmarkEntry{}, p1.Arena...), p2.Arena...) {
+		got = append(got, e.Key)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("sorted order = %v, want %v", got, want)
+	}
+	// The cache snapshot itself is untouched.
+	if cache.snap.Entries[0].Key != "k000" || cache.snap.Entries[104].Key != "ktop" {
+		t.Fatalf("cache order mutated: %q .. %q", cache.snap.Entries[0].Key, cache.snap.Entries[104].Key)
+	}
+
+	// q narrows first, then the same rating order applies to the rest.
+	q, err := svc.Page(context.Background(), Query{Tab: "arena", Sort: "rating", Q: "k1", Limit: 200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// "k1" matches k100..k103 only — all tied at 1000, so cache order holds.
+	if q.Total != 4 || q.Arena[0].Key != "k100" || q.Arena[3].Key != "k103" {
+		t.Fatalf("q+sort page = total %d rows %d", q.Total, len(q.Arena))
+	}
+
+	// "cache" and the zero value both mean the snapshot order.
+	for _, sort := range []string{"", "cache"} {
+		c, err := svc.Page(context.Background(), Query{Tab: "arena", Sort: sort, Limit: 3})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.Arena[0].Key != "k000" || c.Arena[2].Key != "k002" {
+			t.Fatalf("sort %q page head = %q %q %q, want cache order", sort, c.Arena[0].Key, c.Arena[1].Key, c.Arena[2].Key)
+		}
+	}
+}
+
+func TestPageArenaSortRatingAsc(t *testing.T) {
+	now := time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)
+	cache := &fakeCache{}
+	entries := make([]valueobject.BenchmarkEntry, 0, 105)
+	// Scores fall with the key order, so cache order is the exact reverse
+	// of ascending score order — a missing sort cannot pass for one.
+	for i := 0; i < 104; i++ {
+		key := fmt.Sprintf("k%03d", i)
+		entries = append(entries, arenaBench("Model "+key, key, float64(2000-i)))
+	}
+	// The lowest score sits at the cache tail — ascending order leads
+	// with it, descending order would bury it last-but-one.
+	entries = append(entries, arenaBench("Bottom Model", "kbot", 1500))
+	cache.seed(valueobject.SourceSnapshot{Entries: entries, FetchedAt: now})
+	svc := New(Deps{Cache: cache, Now: func() time.Time { return now }})
+
+	p1, err := svc.Page(context.Background(), Query{Tab: "arena", Sort: "rating-asc", Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p1.Total != 105 || len(p1.Arena) != 100 {
+		t.Fatalf("asc page1 = total %d rows %d", p1.Total, len(p1.Arena))
+	}
+	if p1.Arena[0].Key != "kbot" || p1.Arena[0].Score != 1500 {
+		t.Fatalf("asc page1 head = %+v, want the lowest score first", p1.Arena[0])
+	}
+	for i := 1; i < len(p1.Arena); i++ {
+		if p1.Arena[i].Score < p1.Arena[i-1].Score {
+			t.Fatalf("asc page1 not monotonic at %d: %v < %v", i, p1.Arena[i].Score, p1.Arena[i-1].Score)
+		}
+	}
+	p2, err := svc.Page(context.Background(), Query{Tab: "arena", Sort: "rating-asc", Offset: 100, Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p2.Arena) != 5 || p2.Arena[0].Key != "k004" || p2.Arena[4].Key != "k000" {
+		t.Fatalf("asc page2 = %+v, want the high-score tail in ascending order", p2.Arena)
+	}
+	// The full ascending order is kbot then k103 down to k000 — every
+	// score distinct here, so any stable-sort mistake shows.
+	want := []string{"kbot"}
+	for i := 103; i >= 0; i-- {
+		want = append(want, fmt.Sprintf("k%03d", i))
+	}
+	got := make([]string, 0, 105)
+	for _, e := range append(append([]valueobject.BenchmarkEntry{}, p1.Arena...), p2.Arena...) {
+		got = append(got, e.Key)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("asc order = %v, want %v", got, want)
+	}
+	// The cache snapshot itself is untouched.
+	if cache.snap.Entries[0].Key != "k000" || cache.snap.Entries[104].Key != "kbot" {
+		t.Fatalf("cache order mutated: %q .. %q", cache.snap.Entries[0].Key, cache.snap.Entries[104].Key)
+	}
+
+	// q narrows first, then the same ascending order applies to the rest:
+	// k100..k103 hold scores 1900, 1899, 1898, 1897 — reversed by asc.
+	q, err := svc.Page(context.Background(), Query{Tab: "arena", Sort: "rating-asc", Q: "k1", Limit: 200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q.Total != 4 || q.Arena[0].Key != "k103" || q.Arena[3].Key != "k100" {
+		t.Fatalf("q+asc page = total %d rows %d", q.Total, len(q.Arena))
+	}
+}
+
+func TestPageMineTierFilter(t *testing.T) {
+	now := time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)
+	cache := &fakeCache{}
+	cache.seed(valueobject.SourceSnapshot{
+		Entries: []valueobject.BenchmarkEntry{
+			arenaBench("Frontier X", "frontier x", 1500),
+			arenaBench("Mid Y", "mid y", 1300),
+			arenaBench("Small Z", "small z", 1100),
+		},
+		FetchedAt: now,
+	})
+	providers := fakeProviders{list: []aggregate.Provider{
+		providerWithModels(t, "prov_a",
+			"vendor/frontier-x", "vendor/lone-w", "vendor/mid-y", "vendor/override-v", "vendor/small-z"),
+	}}
+	settings := Settings{
+		Thresholds: arenaThresholds(),
+		Overrides:  map[string]valueobject.Tier{"prov_a:vendor/override-v": valueobject.TierMid},
+	}
+	svc := New(Deps{Cache: cache, Providers: providers, Settings: settings,
+		Now: func() time.Time { return now }})
+
+	base, err := svc.Page(context.Background(), Query{Tab: "mine", Limit: 200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// frontier-x/mid-y/small-z classify from their match; lone-w is
+	// unmatched-unknown; override-v is an owner-pinned mid with no match.
+	wantCounts := Counts{Mine: 5, Mapped: 3, Unmapped: 2, Arena: 3}
+	if base.Counts != wantCounts || base.Total != 5 {
+		t.Fatalf("base = counts %+v total %d", base.Counts, base.Total)
+	}
+	wantOrder := []string{"vendor/frontier-x", "vendor/lone-w", "vendor/mid-y", "vendor/override-v", "vendor/small-z"}
+	for i, m := range base.Models {
+		if m.ModelID != wantOrder[i] {
+			t.Fatalf("row %d = %s, want %s", i, m.ModelID, wantOrder[i])
+		}
+	}
+
+	keys := func(p Page) []string {
+		out := make([]string, 0, len(p.Models))
+		for _, m := range p.Models {
+			out = append(out, m.ModelID)
+		}
+		return out
+	}
+	for name, tc := range map[string]struct {
+		tiers []valueobject.Tier
+		want  []string
+	}{
+		"frontier":          {[]valueobject.Tier{valueobject.TierFrontier}, []string{"vendor/frontier-x"}},
+		"mid both kinds":    {[]valueobject.Tier{valueobject.TierMid}, []string{"vendor/mid-y", "vendor/override-v"}},
+		"unknown":           {[]valueobject.Tier{valueobject.TierUnknown}, []string{"vendor/lone-w"}},
+		"or mid+unknown":    {[]valueobject.Tier{valueobject.TierMid, valueobject.TierUnknown}, []string{"vendor/lone-w", "vendor/mid-y", "vendor/override-v"}},
+		"or frontier+small": {[]valueobject.Tier{valueobject.TierFrontier, valueobject.TierSmall}, []string{"vendor/frontier-x", "vendor/small-z"}},
+	} {
+		p, err := svc.Page(context.Background(), Query{Tab: "mine", Tiers: tc.tiers, Limit: 200})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if p.Total != len(tc.want) || !reflect.DeepEqual(keys(p), tc.want) {
+			t.Fatalf("%s = total %d rows %v, want %v", name, p.Total, keys(p), tc.want)
+		}
+		// Tier narrows Total only; the header counts are untouched.
+		if p.Counts != wantCounts {
+			t.Fatalf("%s counts = %+v, want %+v", name, p.Counts, wantCounts)
+		}
+	}
+
+	// tier ANDs with q: "lone" selects the unknown row, so a mid filter
+	// empties the page while an unknown filter keeps it.
+	empty, err := svc.Page(context.Background(), Query{Tab: "mine", Q: "lone", Tiers: []valueobject.Tier{valueobject.TierMid}, Limit: 200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if empty.Total != 0 || len(empty.Models) != 0 {
+		t.Fatalf("q+tier = total %d rows %v, want empty", empty.Total, keys(empty))
+	}
+	kept, err := svc.Page(context.Background(), Query{Tab: "mine", Q: "lone", Tiers: []valueobject.Tier{valueobject.TierUnknown}, Limit: 200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kept.Total != 1 || kept.Models[0].ModelID != "vendor/lone-w" {
+		t.Fatalf("q+tier kept = %+v", keys(kept))
+	}
+
+	// tier ANDs with mapped: mid splits into the matched row and the
+	// override's unmapped one.
+	mappedOnly, err := svc.Page(context.Background(), Query{Tab: "mine", Mapped: "mapped", Tiers: []valueobject.Tier{valueobject.TierMid}, Limit: 200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mappedOnly.Total != 1 || mappedOnly.Models[0].ModelID != "vendor/mid-y" {
+		t.Fatalf("mapped+tier = %+v", keys(mappedOnly))
+	}
+	unmappedOnly, err := svc.Page(context.Background(), Query{Tab: "mine", Mapped: "unmapped", Tiers: []valueobject.Tier{valueobject.TierMid}, Limit: 200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unmappedOnly.Total != 1 || unmappedOnly.Models[0].ModelID != "vendor/override-v" {
+		t.Fatalf("unmapped+tier = %+v", keys(unmappedOnly))
 	}
 }

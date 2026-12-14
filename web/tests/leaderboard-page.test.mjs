@@ -52,27 +52,45 @@ const countsFor = (models, arena) => ({
 
 // serveLeaderboard answers GET /api/leaderboard the way the server does:
 // tab picks the row set, q narrows it on the contract's fields, mapped
-// splits mine on the Arena match, offset/limit page it, and the inactive
-// tab's array is empty.
-const serveLeaderboard = ({ models = [], arena = [], sources = SOURCES, refreshing = false } = {}) => (call) => {
-  const url = new URL(call.url, 'http://local');
-  const tab = url.searchParams.get('tab') || 'mine';
-  const q = (url.searchParams.get('q') || '').toLowerCase();
-  const mapped = url.searchParams.get('mapped') || 'all';
-  const offset = +(url.searchParams.get('offset') || 0);
-  const limit = +(url.searchParams.get('limit') || 100);
-  let ms = models.filter((m) => !q || [m.modelName, m.modelId, m.providerName].some((f) => String(f || '').toLowerCase().includes(q)));
-  if (mapped === 'mapped') ms = ms.filter((m) => m.arena != null);
-  if (mapped === 'unmapped') ms = ms.filter((m) => m.arena == null);
-  const es = arena.filter((e) => !q || (e.modelDisplay || '').toLowerCase().includes(q) || (e.key || '').toLowerCase().includes(q));
-  const rows = tab === 'arena' ? es : ms;
-  const items = rows.slice(offset, offset + limit);
-  return {
-    refreshing, sources, tab,
-    page: { offset, limit, total: rows.length, hasMore: offset + items.length < rows.length },
-    counts: countsFor(models, arena),
-    models: tab === 'mine' ? items : [],
-    arena: tab === 'arena' ? items : [],
+// splits mine on the Arena match, tier filters mine rows on the verdict
+// tier (ANDed with q and mapped), sort orders arena rows by score —
+// 'rating' descending, 'rating-asc' ascending, anything else keeps the
+// snapshot order — offset/limit page it, and the inactive tab's array is
+// empty. arena may be a function for a mutable snapshot and stamp (a
+// value or () => value) becomes sources[0].fetchedAt, so a test can land
+// a new snapshot mid-scroll.
+const serveLeaderboard = ({ models = [], arena = [], sources = SOURCES, refreshing = false, stamp = null } = {}) => {
+  const arenaRows = typeof arena === 'function' ? arena : () => arena;
+  const stampOf = typeof stamp === 'function' ? stamp : () => stamp;
+  return (call) => {
+    const url = new URL(call.url, 'http://local');
+    const tab = url.searchParams.get('tab') || 'mine';
+    const q = (url.searchParams.get('q') || '').toLowerCase();
+    const mapped = url.searchParams.get('mapped') || 'all';
+    const tier = url.searchParams.get('tier') || '';
+    const sort = url.searchParams.get('sort') || '';
+    const offset = +(url.searchParams.get('offset') || 0);
+    const limit = +(url.searchParams.get('limit') || 100);
+    let ms = models.filter((m) => !q || [m.modelName, m.modelId, m.providerName].some((f) => String(f || '').toLowerCase().includes(q)));
+    if (mapped === 'mapped') ms = ms.filter((m) => m.arena != null);
+    if (mapped === 'unmapped') ms = ms.filter((m) => m.arena == null);
+    if (tier) ms = ms.filter((m) => (m.tier || 'unknown') === tier);
+    let es = arenaRows().filter((e) => !q || (e.modelDisplay || '').toLowerCase().includes(q) || (e.key || '').toLowerCase().includes(q));
+    if (sort === 'rating' || sort === 'rating-asc') {
+      const sign = sort === 'rating' ? -1 : 1;
+      es = [...es].sort((a, b) => sign * ((a.score || 0) - (b.score || 0)));
+    }
+    const rows = tab === 'arena' ? es : ms;
+    const items = rows.slice(offset, offset + limit);
+    return {
+      refreshing,
+      sources: stamp == null ? sources : sources.map((s) => ({ ...s, fetchedAt: stampOf() })),
+      tab,
+      page: { offset, limit, total: rows.length, hasMore: offset + items.length < rows.length },
+      counts: countsFor(models, arenaRows()),
+      models: tab === 'mine' ? items : [],
+      arena: tab === 'arena' ? items : [],
+    };
   };
 };
 
@@ -134,7 +152,7 @@ chat.start();
 
 beforeEach(async () => {
   await flushPagedCache();
-  lb.setLeaderboardView({ tab: 'mine', q: '', mapped: 'all' });
+  lb.setLeaderboardView({ tab: 'mine', q: '', mapped: 'all', tier: '', sort: '' });
   setWide(true);
   doc.body.textContent = '';
 });
@@ -177,6 +195,27 @@ test('C2 a 5,000-row mapped collection mounts a bounded window at the top and th
   await scrollToEnd();
   assert.ok(mountedRowCount(doc) <= 40, `mounted ${mountedRowCount(doc)} rows at the end`);
   await scrollToTop();
+});
+
+test('C2b a tier-filtered 5,000-row Mine collection stays bounded and keeps tier on paging', async () => {
+  const models = fixtureRows(5000, (i) => model(i, { tier: i % 2 ? 'mid' : 'frontier' }));
+  await mount(serveLeaderboard({ models }));
+  await until(() => mountedRowCount(doc) > 0, 'the first page did not render');
+
+  const sel = [...host.querySelectorAll('select')].find((s) => s.getAttribute('aria-label') === 'Tier');
+  assert.ok(sel, 'the tier picker is missing');
+  sel._slim.events.afterChange([{ value: 'mid' }]);
+  await until(() => lbCalls().some((c) => param(c.url, 'tier') === 'mid' && param(c.url, 'mapped') === 'mapped'),
+    'the tier-filtered read never fired');
+  await until(() => mountedRowCount(doc) > 0, 'the tiered page did not render');
+  assert.ok(mountedRowCount(doc) <= 40, `mounted ${mountedRowCount(doc)} rows under the tier filter`);
+
+  // Paging under the filter asks the same offset with the same tier.
+  const more = await until(() => button(host, 'Show more'), 'Show more missing');
+  more.click();
+  await until(() => lbCalls().some((c) => param(c.url, 'offset') === '100' && param(c.url, 'tier') === 'mid'),
+    'the next page lost the tier');
+  assert.ok(mountedRowCount(doc) <= 40, `mounted ${mountedRowCount(doc)} rows after paging`);
 });
 
 // ---------- C3–C4: Unmapped is collapsed and lazy ----------
@@ -355,4 +394,85 @@ test('C11 an ambiguous row shows its candidates', async () => {
   await until(() => host.textContent.includes('Cand A 10'), 'the candidates never opened');
   assert.ok(host.textContent.includes('Cand B 10'), 'the second candidate is missing');
   assert.ok(host.textContent.includes('High · 1480 · Published 2026-11-19'), 'the candidate detail is missing');
+});
+
+// ---------- C12–C13: arena sort and snapshot stamps ----------
+
+test('C12 a 5,000-row Arena sorts globally on the server at both widths, bounded and restored', async () => {
+  // Cache order puts both extrema deep: arenaRow scores run 1600 down to
+  // -3399 in fixture order, then the halves rotate so position 0 holds a
+  // middling row — only a server-side sort can surface them first.
+  const full = fixtureRows(5000, (i) => arenaRow(i));
+  const arena = [...full.slice(2500), ...full.slice(0, 2500)];
+  const ratingBtn = (h) => [...h.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Rating');
+
+  // Narrow first: the cards layout lost its own sort control, so the
+  // shared toolbar button must carry the whole interaction there.
+  setWide(false);
+  let h = await mount(serveLeaderboard({ arena }), '/all');
+  await until(() => cardRows(h).length > 0, 'the card rows never rendered at 390px');
+  assert.ok(ratingBtn(h), 'the rating control is missing at 390px');
+  assert.ok(!lbCalls().some((c) => param(c.url, 'sort')), 'a base arena read sent sort');
+  assert.ok(cardRows(h)[0].textContent.includes('Arena Model 2500'), 'the cache order does not lead with the rotated head');
+
+  ratingBtn(h).click();
+  await until(() => lbCalls().some((c) => param(c.url, 'sort') === 'rating-asc' && param(c.url, 'offset') === '0'),
+    'the low-first read never fired');
+  // The global minimum sat at cache position 4999 — the server sort is
+  // the only thing that can put it first.
+  await until(() => cardRows(h)[0]?.textContent.includes('Arena Model 4999'), 'the lowest score did not lead');
+  assert.equal(ratingBtn(h).getAttribute('aria-description'), 'Sorted by rating, lowest first');
+  assert.ok(mountedRowCount(doc) <= 40, `mounted ${mountedRowCount(doc)} rows under the sort at 390px`);
+
+  // Show more continues the same sorted snapshot at offset 100.
+  const more = await until(() => button(h, 'Show more'), 'Show more missing');
+  more.click();
+  await until(() => lbCalls().some((c) => param(c.url, 'offset') === '100' && param(c.url, 'sort') === 'rating-asc'),
+    'the next page lost the sort');
+  await sleep(30);
+  assert.ok(mountedRowCount(doc) <= 40, `mounted ${mountedRowCount(doc)} rows after Show more`);
+
+  // Wide: the direction restores from the view holder, the dense header
+  // carries aria-sort, and the sorted rows come back from the cache.
+  render(null, h);
+  setWide(true);
+  h = await mount(serveLeaderboard({ arena }), '/all');
+  await until(() => denseRows(h).length > 0, 'the dense rows never rendered at 1280px');
+  assert.equal(ratingBtn(h)?.getAttribute('aria-description'), 'Sorted by rating, lowest first', 'the direction was not restored');
+  const ratingTh = () => [...h.querySelectorAll('[role="columnheader"]')].find((x) => x.textContent.includes('Rating'));
+  assert.equal(ratingTh().getAttribute('aria-sort'), 'ascending', 'aria-sort did not restore');
+  await until(() => denseRows(h)[0]?.textContent.includes('Arena Model 4999'), 'the sorted rows did not restore');
+  await until(() => lbCalls().some((c) => param(c.url, 'tab') === 'arena' && param(c.url, 'sort') === 'rating-asc' && param(c.url, 'offset') === '0'),
+    'the return head read never carried the sort');
+  assert.ok(mountedRowCount(doc) <= 40, `mounted ${mountedRowCount(doc)} rows at 1280px`);
+  render(null, h);
+});
+
+test('C13 Show more discovering a new snapshot stamp restarts at offset 0, then continues on the new snapshot', async () => {
+  const rows = fixtureRows(250, (i) => arenaRow(i));
+  let stamp = 't1';
+  await mount(serveLeaderboard({ arena: () => rows, stamp: () => stamp }), '/all');
+  await until(() => denseRows(host).length > 0, 'the first page did not render');
+  // Two pages under t1: offsets 0 and 100.
+  button(host, 'Show more').click();
+  await until(() => lbCalls().some((c) => param(c.url, 'offset') === '100'), 'the second page never fired');
+  await sleep(30);
+
+  // The snapshot lands between pages — same rows reversed, new stamp.
+  // The offset-200 read discovers it, refuses its own stale slice, and
+  // re-reads offset 0 as a replacement first page.
+  rows.reverse();
+  stamp = 't2';
+  button(host, 'Show more').click();
+  const offsets = () => lbCalls().map((c) => param(c.url, 'offset'));
+  await until(() => offsets().join(',') === '0,100,200,0',
+    `the discovery did not re-read offset 0 (saw ${offsets().join(',')})`);
+  await until(() => denseRows(host)[0]?.textContent.includes('Arena Model 249'), 'the new snapshot head did not lead');
+  assert.ok(mountedRowCount(doc) <= 40, `mounted ${mountedRowCount(doc)} rows after the swap`);
+
+  // Paging continues on the NEW snapshot: the next page is offset 100
+  // of t2, not a stale tail.
+  button(host, 'Show more').click();
+  await until(() => offsets().join(',') === '0,100,200,0,100',
+    `paging did not continue at offset 100 of the new snapshot (saw ${offsets().join(',')})`);
 });

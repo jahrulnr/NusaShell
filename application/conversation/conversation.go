@@ -55,9 +55,13 @@ type ConversationApp struct {
 	cfg         config.ConversationConfig
 	configPath  string
 	configStore config.Store
-	deps        appjob.Deps
-	mu          sync.Mutex
-	workers     map[string]*worker.Worker
+	// configGeneration orders overlapping reloads under mu: a refresh
+	// publishes only while the generation it began under still stands, so
+	// a slower earlier read retries instead of restoring an older snapshot.
+	configGeneration uint64
+	deps             appjob.Deps
+	mu               sync.Mutex
+	workers          map[string]*worker.Worker
 	// turning counts the live turns per room: the gate a pick reads before it
 	// decides to apply now or wait.
 	turning map[string]int
@@ -444,22 +448,37 @@ func WithAgents(agents drepo.Agent, catalog drepo.AgentCatalogStore, runtime dse
 
 // refreshConfig reloads live settings once for the use about to run. A
 // failed reload keeps the last good values, matching post's existing rule.
+// configGeneration orders overlapping reloads: one whose read began before
+// a newer publish re-reads rather than restoring the older snapshot.
 func (app *ConversationApp) refreshConfig() {
 	if app.configPath == "" {
 		return
 	}
-	var fresh config.Config
-	if err := fresh.Load(app.configStore, app.configPath); err != nil {
+	for {
+		app.mu.Lock()
+		generation := app.configGeneration
+		app.mu.Unlock()
+
+		var fresh config.Config
+		if err := fresh.Load(app.configStore, app.configPath); err != nil {
+			return
+		}
+		ccfg := fresh.Conversation
+		ccfg.Normalize()
+
+		app.mu.Lock()
+		if app.configGeneration != generation {
+			app.mu.Unlock()
+			continue
+		}
+		app.cfg = ccfg
+		app.deps.Config = ccfg
+		app.deps.Models = fresh.Models
+		app.deps.ThreadsEffort = fresh.Models.Threads.Effort
+		app.configGeneration++
+		app.mu.Unlock()
 		return
 	}
-	ccfg := fresh.Conversation
-	ccfg.Normalize()
-	app.mu.Lock()
-	app.cfg = ccfg
-	app.deps.Config = ccfg
-	app.deps.Models = fresh.Models
-	app.deps.ThreadsEffort = fresh.Models.Threads.Effort
-	app.mu.Unlock()
 }
 
 // depsSnapshot returns a shallow copy of deps under app.mu so entry points

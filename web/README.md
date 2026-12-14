@@ -297,10 +297,12 @@ not-found view (`MissingView`).
   basis lines, and the matched upstream name; unmapped rows sit under a
   collapsed **Unmapped · N** header that loads on first expand, and
   ambiguous matches expand to the server's candidates. The page pages
-  and filters on the server (`tab`, `q`, `mapped`, `offset`, `limit`) and
-  windows its rows; one layout renders per width. **LMArena** searches the
-  whole table on the server and sorts only the rows loaded so far by
-  rating, with server-flagged ambiguous rows badged rather than hidden. A first fetch that fails warns beside the first-run CTA; a
+  and filters on the server (`tab`, `q`, `mapped`, `tier`, `offset`,
+  `limit`) and windows its rows; one layout renders per width. The **Tier**
+  filter covers both matched and Unmapped rows. **LMArena** searches the
+  whole table on the server and can sort it by rating (`sort=rating`)
+  before paging, with server-flagged ambiguous rows badged rather than
+  hidden. A first fetch that fails warns beside the first-run CTA; a
   failed refresh keeps the old rows under one warning naming the error
   and the snapshot's date, and a refresh in flight polls the snapshot
   until the server's flag clears. `POST /api/leaderboard/refresh` only
@@ -336,6 +338,9 @@ reference demo `tests/growth-demo.test.mjs`:
   `createPagedCollection` must be a module-level function or memoized —
   an inline arrow defeats the memo on every render, the same trap as
   `text` in `searchItems`.
+- A list in a scrolling Settings page can show a bounded slice with
+  Previous and Next instead of nesting a scroll area; the Skills
+  catalog uses this layout on phones.
 - **Search** — `searchItems` (`lib/search.js`) matches every word of
   the query and ranks pinned and recent hits first. Its per-item text
   cache is keyed on the identity of the `text` function, so `text`

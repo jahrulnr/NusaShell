@@ -6,8 +6,9 @@
 // refetches only the first page and merges it by keyOf: held rows inside
 // the head range that the page no longer carries are dropped, held rows
 // the page carries are replaced in place, and page rows not held are
-// inserted on the head side. A page sharing no key with the held rows is
-// treated as a new first page. Successful states are cached per key in a
+// inserted on the head side. A page carrying replace:true, or sharing no
+// key with the held rows, is treated as a new first page on either read.
+// Successful states are cached per key in a
 // bounded LRU, so a controller created later restores rows, params, and
 // paging position without fetching; the caller then calls refreshHead()
 // to catch up. Responses from an older generation are dropped silently.
@@ -80,6 +81,17 @@ export function createPagedCollection({ key, paging, pageSize, place = 'append',
     error = null;
   };
 
+  // replaceFirst restarts the collection from a page that declares
+  // itself a new first page — a fresh generation so in-flight answers
+  // drop, held rows gone, head state and cache rewritten.
+  const replaceFirst = (page) => {
+    generation += 1;
+    abortPending();
+    applyFirst(page);
+    notify();
+    writeCache();
+  };
+
   const loadFirst = async (nextParams) => {
     if (disposed) return;
     generation += 1;
@@ -115,6 +127,10 @@ export function createPagedCollection({ key, paging, pageSize, place = 'append',
       notify();
       return;
     }
+    if (res.page.replace === true) {
+      replaceFirst(res.page);
+      return;
+    }
     const items = res.page.items || [];
     rows = side === 'append' ? rows.concat(items) : items.concat(rows);
     hasMore = !!res.page.hasMore;
@@ -138,14 +154,11 @@ export function createPagedCollection({ key, paging, pageSize, place = 'append',
     const page = res.page;
     const items = page.items || [];
     const heldKeys = new Set(rows.map(keyOf));
-    if (rows.length > 0 && !items.some((item) => heldKeys.has(keyOf(item)))) {
-      // The refreshed first page shares no key with the held rows: the
-      // collection moved, so restart from this page like loadFirst.
-      generation += 1;
-      abortPending();
-      applyFirst(page);
-      notify();
-      writeCache();
+    if (page.replace === true || (rows.length > 0 && !items.some((item) => heldKeys.has(keyOf(item))))) {
+      // The page declares itself a replacement first page, or shares no
+      // key with the held rows: the collection moved, so restart from
+      // this page like loadFirst.
+      replaceFirst(page);
       return;
     }
     const pageByKey = new Map(items.map((item) => [keyOf(item), item]));

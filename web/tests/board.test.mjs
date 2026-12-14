@@ -349,54 +349,66 @@ test('a failed watcher write keeps the chips and frees the controls for a retry'
 
 // ---------- detail paging ----------
 
-const tlComment = (id, body, at) => ({ id, author: { kind: 'owner' }, body, files: [], createdAt: at });
-const tlActivity = (kind, field, from, to, at) => ({ actor: { kind: 'owner' }, kind, field, from, to, at });
+const tlComment = (id, body, at) => ({ id, seq: 1, author: { kind: 'owner' }, body, files: [], createdAt: at });
+const tlActivity = (kind, field, from, to, at, seq = 1) => ({ seq, actor: { kind: 'owner' }, kind, field, from, to, at });
 const pageInfo = (total, returned, hasMore, nextCursor = 0) => ({
   total, returned, remaining: total - returned, hasMore, ...(hasMore ? { nextCursor } : {}),
 });
 
-test('the detail loader follows commentsPage and activityPage cursors to the end', async () => {
+test('the detail opens with one read and pages comments and history through their cursors', async () => {
   const t0 = Date.now();
   const iso = (ms) => new Date(t0 + ms).toISOString();
   const first = {
     ticket: ticket({ ownerUnread: false }),
     comments: [tlComment('c1', 'first page comment', iso(1000))],
-    activity: [tlActivity('created', '', '', '', iso(500))],
+    activity: [tlActivity('created', '', '', '', iso(500), 5)],
     commentsPage: pageInfo(2, 1, true, 7),
     activityPage: pageInfo(2, 1, true, 9),
     watchers: [],
   };
   const commentPage = {
     ...first,
-    comments: [tlComment('c2', 'second page comment', iso(2000))],
+    comments: [tlComment('c2', 'older page comment', iso(2000))],
     commentsPage: pageInfo(2, 1, false),
     activity: [], activityPage: pageInfo(0, 0, false),
   };
   const activityPage = {
     ...first,
     comments: [], commentsPage: pageInfo(0, 0, false),
-    activity: [tlActivity('edited', 'title', 'a', 'b', iso(3000))],
+    activity: [tlActivity('edited', 'title', 'a', 'b', iso(3000), 4)],
     activityPage: pageInfo(2, 1, false),
   };
   mockApi({
     'GET /api/projects/p1/tickets/1': (call) => {
       const q = new URL(call.url, 'http://x').searchParams;
-      if (q.has('commentsAfter')) return commentPage;
+      if (q.has('commentsBefore')) return commentPage;
       if (q.has('activityBefore')) return activityPage;
       return first;
     },
     'GET /api/projects/p1/tickets': LIST_EMPTY,
   });
   const host = mountTicket();
-  await until('both page comments', () => host.textContent.includes('first page comment') && host.textContent.includes('second page comment'));
-  await until('both page activity rows', () => host.textContent.includes('created the ticket') && host.textContent.includes('edited the ticket'));
+  // One open read primes both lists: the first comment page is on screen
+  // and comments wait for ‹ Earlier — nothing pages ahead on its own.
+  await until('the first comment', () => host.textContent.includes('first page comment'));
+  let detailCalls = calls.filter((c) => c.method === 'GET' && c.url.startsWith('/api/projects/p1/tickets/1'));
+  assert.equal(detailCalls.length, 1, 'open is exactly one read');
+  assert.ok(detailCalls[0].url.includes('seen=1') && detailCalls[0].url.includes('limit=20'), 'the opening read marks the ticket seen');
 
-  const detailCalls = calls.filter((c) => c.method === 'GET' && c.url.startsWith('/api/projects/p1/tickets/1'));
-  assert.equal(detailCalls.length, 3, 'first page plus one follow-up per list');
-  assert.ok(detailCalls[0].url.includes('seen=1'), 'the opening read marks the ticket seen');
-  assert.ok(detailCalls[1].url.includes('commentsAfter=7'), 'comments resume at the first page cursor');
-  assert.ok(detailCalls[2].url.includes('activityBefore=9'), 'activity resumes at the first page cursor');
+  // History shows newest first; its guard follows the cursor while fewer
+  // than ten visible rows remain and pages are left.
+  const historyTab = [...host.querySelectorAll('button')].find((b) => b.textContent.trim() === 'History');
+  historyTab.click();
+  await until('the older activity row', () => host.textContent.includes('edited the ticket'));
+  detailCalls = calls.filter((c) => c.method === 'GET' && c.url.startsWith('/api/projects/p1/tickets/1'));
+  assert.equal(detailCalls.length, 2, 'one open read plus the history guard page');
+  assert.ok(detailCalls[1].url.includes('activityBefore=9') && detailCalls[1].url.includes('limit=20'), 'history resumes at its cursor');
+  assert.equal(detailCalls.some((c) => c.url.includes('commentsBefore') || c.url.includes('commentsAfter')), false, 'comments are not fetched ahead');
   for (const c of detailCalls.slice(1)) assert.equal(c.url.includes('seen='), false, 'paging reads do not re-mark seen');
+
+  const commentsTab = [...host.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Comments');
+  commentsTab.click();
+  await until('the comments view', () => host.textContent.includes('first page comment'));
   unmount(host);
 });
 

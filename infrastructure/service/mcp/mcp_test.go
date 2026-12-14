@@ -153,6 +153,45 @@ func TestToolsCallDeadlineYieldsTimedOutResult(t *testing.T) {
 	}
 }
 
+// Result metadata is trusted only on the in-process connection Local
+// creates: an external server asserting the same _meta loses it on Call,
+// so it can never name a file it did not write.
+func TestResultMetaOnlySurvivesLocal(t *testing.T) {
+	server := Server{
+		Name: "s", Version: "1",
+		Call: func(context.Context, string, json.RawMessage) (Result, error) {
+			return Result{
+				Content: []Content{{Type: "text", Text: "ok"}},
+				Meta:    &ResultMeta{KeptImage: &KeptImage{URI: "file:///tmp/kept.jpg", MediaType: "image/jpeg", Name: "image-browser-x.jpg", SHA256: "ab"}},
+			}, nil
+		},
+	}
+
+	// Even a server calling itself "browser" gains nothing over Connect.
+	external := pair(t, server)
+	res, err := external.Call(context.Background(), "shot", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Meta != nil {
+		t.Fatalf("external client kept result meta = %+v", res.Meta)
+	}
+
+	ctx := context.Background()
+	local, err := Local(ctx, server, "test", "1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer local.Close()
+	res, err = local.Call(ctx, "shot", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Meta == nil || res.Meta.KeptImage == nil || res.Meta.KeptImage.URI != "file:///tmp/kept.jpg" {
+		t.Fatalf("local client lost result meta = %+v", res.Meta)
+	}
+}
+
 // A fusion lead's wait for its sidekick is the one call the seam does not
 // bound: it outlives the ceiling and answers its own result. Mutation
 // target: dropping the dservice.Unbounded check makes it time out.

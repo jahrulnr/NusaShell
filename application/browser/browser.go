@@ -15,6 +15,7 @@ import (
 
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
@@ -33,6 +34,7 @@ type App struct {
 	recordings drepo.Recordings
 	uploads    drepo.Uploads
 	picks      drepo.Picks
+	outputs    drepo.ToolOutput
 	installer  dservice.BrowserInstaller
 	history    drepo.BrowserHistory
 	profiles   drepo.BrowserProfiles
@@ -62,6 +64,9 @@ type Result struct {
 	Text      string
 	Image     []byte
 	ImageType string // "" is image/jpeg
+	// ImageAttachment is the kept tool-output file KeepImage stored for
+	// Image; transports name it instead of carrying the bytes alone.
+	ImageAttachment *valueobject.Attachment
 }
 
 func (a *App) session(ctx context.Context, convID string) (dservice.BrowserSession, error) {
@@ -83,6 +88,32 @@ func withShot(ctx context.Context, s dservice.BrowserSession) (Result, error) {
 		return Result{}, err
 	}
 	return Result{Page: s.Page(), Image: shot}, nil
+}
+
+// UseToolOutputs sets the thread-owned store a result's image is kept in;
+// without it an imaged result cannot be answered.
+func (a *App) UseToolOutputs(outputs drepo.ToolOutput) { a.outputs = outputs }
+
+// KeepImage stores the result's image as the thread's tool output and pins
+// the attachment on the result, so every transport can name the saved file
+// — and the provider wrapper can attach it — instead of carrying bytes
+// alone. A result with no image is a no-op.
+func (a *App) KeepImage(ctx context.Context, convID string, r Result) (Result, error) {
+	if len(r.Image) == 0 {
+		return r, nil
+	}
+	if a.outputs == nil {
+		return Result{}, apperror.New(503, "browser image storage is unavailable", nil)
+	}
+	if r.ImageType == "" {
+		r.ImageType = "image/jpeg"
+	}
+	att, err := a.outputs.Keep(ctx, convID, "browser", r.ImageType, r.Image)
+	if err != nil {
+		return Result{}, apperror.New(500, "could not save the browser image", err)
+	}
+	r.ImageAttachment = &att
+	return r, nil
 }
 
 // Navigate opens url; a bare host gets https://.

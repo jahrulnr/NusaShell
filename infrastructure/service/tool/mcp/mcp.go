@@ -6,7 +6,9 @@ package toolmcp
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -154,11 +156,31 @@ func toolResult(ctx context.Context, outputs drepo.ToolOutput, convID, callID st
 		return dservice.ToolResult{}, errors.New(text)
 	}
 	out := dservice.ToolResult{Text: text}
+	// A built-in server may name the tool-output file it already kept for
+	// this result's image. Only the trusted in-process connection carries
+	// that metadata, so the attachment is restored here and the matching
+	// inline block is not kept a second time.
+	var keptSHA string
+	if res.Meta != nil && res.Meta.KeptImage != nil {
+		k := res.Meta.KeptImage
+		if att, err := valueobject.NewAttachment(k.URI, k.MediaType); err == nil {
+			att.SetName(k.Name)
+			att.SetSHA256(k.SHA256)
+			out.Attachments = append(out.Attachments, att)
+			keptSHA = k.SHA256
+		}
+	}
 	for i, c := range res.Content {
 		if c.Type != "image" || c.Data == "" {
 			continue
 		}
 		raw, err := base64.StdEncoding.DecodeString(c.Data)
+		if err == nil && keptSHA != "" {
+			sum := sha256.Sum256(raw)
+			if hex.EncodeToString(sum[:]) == keptSHA {
+				continue
+			}
+		}
 		mime := c.MimeType
 		if mime == "" {
 			mime = "image/png"

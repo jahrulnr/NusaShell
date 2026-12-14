@@ -8,6 +8,7 @@ package leaderboard
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -239,9 +240,11 @@ func effortRows(m entity.Model) []enum.Effort {
 
 // Query narrows and pages one leaderboard tab for the owner's page.
 type Query struct {
-	Tab    string // "mine" or "arena"; anything else reads as mine
-	Q      string // case-insensitive substring over the tab's name fields
-	Mapped string // mine only: "mapped"/"unmapped" split on the Arena match; anything else keeps every row
+	Tab    string             // "mine" or "arena"; anything else reads as mine
+	Q      string             // case-insensitive substring over the tab's name fields
+	Mapped string             // mine only: "mapped"/"unmapped" split on the Arena match; anything else keeps every row
+	Sort   string             // arena only: "rating"/"rating-asc" order by score descending/ascending, stable on ties; anything else keeps cache order
+	Tiers  []valueobject.Tier // mine only: empty keeps every tier; otherwise the verdict's tier must be listed
 	Offset int
 	Limit  int
 }
@@ -272,9 +275,9 @@ type Page struct {
 
 // Page answers one filtered, paged slice of the snapshot. The snapshot's
 // own order is the contract's: mine rows are already provider, model,
-// then effort order, and arena rows stay in cache order, so filtering
-// preserves both. Counts come from the whole snapshot, before Q and
-// Mapped narrow the page.
+// then effort order, and arena rows stay in cache order unless Sort asks
+// for rating order, so filtering preserves both. Counts come from the
+// whole snapshot, before Q, Mapped, and Tiers narrow the page.
 func (s *Service) Page(ctx context.Context, q Query) (Page, error) {
 	snap, err := s.Snapshot(ctx)
 	if err != nil {
@@ -300,13 +303,18 @@ func (s *Service) Page(ctx context.Context, q Query) (Page, error) {
 				rows = append(rows, e)
 			}
 		}
+		if q.Sort == "rating" {
+			sort.SliceStable(rows, func(i, j int) bool { return rows[i].Score > rows[j].Score })
+		} else if q.Sort == "rating-asc" {
+			sort.SliceStable(rows, func(i, j int) bool { return rows[i].Score < rows[j].Score })
+		}
 		out.Total = len(rows)
 		out.Arena = pageSlice(rows, q.Offset, q.Limit)
 		return out, nil
 	}
 	rows := make([]ModelBenchmark, 0, len(snap.Models))
 	for _, m := range snap.Models {
-		if modelMatchQ(m, q.Q) && mappedMatch(m, q.Mapped) {
+		if modelMatchQ(m, q.Q) && mappedMatch(m, q.Mapped) && tierMatch(m, q.Tiers) {
 			rows = append(rows, m)
 		}
 	}
@@ -348,6 +356,12 @@ func mappedMatch(m ModelBenchmark, mapped string) bool {
 	default:
 		return true
 	}
+}
+
+// tierMatch applies the mine tab's tier filter: an empty set keeps every
+// row; otherwise the verdict's tier must be one of the requested values.
+func tierMatch(m ModelBenchmark, tiers []valueobject.Tier) bool {
+	return len(tiers) == 0 || slices.Contains(tiers, m.Verdict.Tier)
 }
 
 // pageSlice cuts rows to the requested window; an offset past the end

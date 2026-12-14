@@ -79,30 +79,44 @@ const arenaHit = (e, q) => !q || (e.modelDisplay || '').toLowerCase().includes(q
 
 // leaderboardMock answers GET /api/leaderboard the way the server does:
 // tab picks the row set, q narrows it on the contract's fields, mapped
-// splits mine on the Arena match, offset/limit page it, and the inactive
+// splits mine on the Arena match, tier filters mine rows on the verdict
+// tier (ANDed with q and mapped, never sent on arena), sort orders arena
+// rows by score — 'rating' descending, 'rating-asc' ascending, anything
+// else keeps the snapshot order — offset/limit page it, and the inactive
 // tab's array is empty. patch.models / patch.arena replace the fixture
-// sets; every other patch key lands on the response verbatim.
+// sets (arena may be a function for a mutable snapshot); patch.stamp (a
+// value or () => value) becomes sources[0].fetchedAt so a test can land
+// a new snapshot; every other patch key lands on the response verbatim.
 const leaderboardMock = (patch = {}) => {
-  const { models: allModels = MODELS, arena: allArena = ARENA, ...rest } = patch;
+  const { models: allModels = MODELS, arena: allArena = ARENA, stamp = null, ...rest } = patch;
+  const arenaRows = typeof allArena === 'function' ? allArena : () => allArena;
+  const stampOf = typeof stamp === 'function' ? stamp : () => stamp;
   return (call) => {
     const url = new URL(call.url, 'http://local');
     const tab = url.searchParams.get('tab') || 'mine';
     const q = (url.searchParams.get('q') || '').toLowerCase();
     const mapped = url.searchParams.get('mapped') || 'all';
+    const tier = url.searchParams.get('tier') || '';
+    const sort = url.searchParams.get('sort') || '';
     const offset = +(url.searchParams.get('offset') || 0);
     const limit = +(url.searchParams.get('limit') || 100);
     let models = allModels.filter((m) => modelHit(m, q));
     if (mapped === 'mapped') models = models.filter((m) => m.arena != null);
     if (mapped === 'unmapped') models = models.filter((m) => m.arena == null);
-    const arena = allArena.filter((e) => arenaHit(e, q));
+    if (tier) models = models.filter((m) => (m.tier || 'unknown') === tier);
+    let arena = arenaRows().filter((e) => arenaHit(e, q));
+    if (sort === 'rating' || sort === 'rating-asc') {
+      const sign = sort === 'rating' ? -1 : 1;
+      arena = [...arena].sort((a, b) => sign * ((a.score || 0) - (b.score || 0)));
+    }
     const rows = tab === 'arena' ? arena : models;
     const items = rows.slice(offset, offset + limit);
     return {
       refreshing: false,
-      sources: SOURCES,
+      sources: stamp == null ? SOURCES : SOURCES.map((s) => ({ ...s, fetchedAt: stampOf() })),
       tab,
       page: { offset, limit, total: rows.length, hasMore: offset + items.length < rows.length },
-      counts: countsFor(allModels, allArena),
+      counts: countsFor(allModels, arenaRows()),
       models: tab === 'mine' ? items : [],
       arena: tab === 'arena' ? items : [],
       ...rest,
@@ -143,7 +157,7 @@ beforeEach(async () => {
   // module-level: each test starts from an empty cache and the default
   // view, or a mount restores the previous test's rows and filters.
   await flushPagedCache();
-  lb.setLeaderboardView({ tab: 'mine', q: '', mapped: 'all' });
+  lb.setLeaderboardView({ tab: 'mine', q: '', mapped: 'all', tier: '', sort: '' });
 });
 
 // ---------- helpers ----------
@@ -210,16 +224,6 @@ test('searchEntries narrows rows by display name, case-insensitive', () => {
   assert.equal(lb.searchEntries(rows, '  ').length, 3);
   assert.equal(lb.searchEntries(rows, 'zzz').length, 0);
   assert.deepEqual(lb.searchEntries(null, 'x'), []);
-});
-
-test('sortByScore orders numerically both ways with a name tiebreak', () => {
-  const rows = [
-    { modelDisplay: 'B', score: 10 },
-    { modelDisplay: 'A', score: 20 },
-    { modelDisplay: 'C', score: 20 },
-  ];
-  assert.deepEqual(lb.sortByScore(rows, 'desc').map((r) => r.modelDisplay), ['A', 'C', 'B']);
-  assert.deepEqual(lb.sortByScore(rows, 'asc').map((r) => r.modelDisplay), ['B', 'A', 'C']);
 });
 
 test('groupModels keeps effort order under one group per model per section', () => {
@@ -385,31 +389,63 @@ test('LMArena lists every upstream row, searchable and sortable by rating', asyn
     assert.ok(grid().textContent.includes('Default effort · 1290–1310 · 2,311 votes'), 'the detail line is missing');
     // The speculative variant/rival expansion is retired on this tab.
     assert.ok(![...host.querySelectorAll('button')].some((b) => /candidates for|variants for/.test(b.getAttribute('aria-label') || '')), 'a speculative toggle rendered');
-    // Rating sort: the one mounted layout's control drives the order —
-    // descending puts 1600 first, a click flips it.
-    const ratingBtns = () => [...host.querySelectorAll('button')].filter((b) => (b.getAttribute('aria-label') || '').includes('Sort by rating'));
-    assert.equal(ratingBtns().length, 1, 'the rating sort is not rendered exactly once');
-    const ratingTh = () => grid().querySelector('[role="columnheader"][aria-sort]');
-    assert.equal(ratingTh().getAttribute('aria-sort'), 'descending', 'the rating column lacks aria-sort');
-    const firstScore = () => denseRows(host)[0].textContent;
-    assert.ok(firstScore().includes('1600'), 'the default order is not best-first');
-    ratingBtns()[0].click();
-    await settle(() => firstScore().includes('1300'), 'the rating sort did not reorder');
-    assert.equal(ratingTh().getAttribute('aria-sort'), 'ascending', 'aria-sort did not follow the direction');
-    ratingBtns()[0].click();
-    await settle(() => firstScore().includes('1600'), 'the rating sort did not flip back');
-    // The search box is the server's q: each settled value is a new
-    // collection read, and sorting keeps working on the loaded rows.
+    // The rating control asks the server for the order: one button above
+    // both layouts, no sort on the wire until it is touched, and the
+    // rendered rows are exactly the order each response carried.
+    const ratingBtns = () => [...host.querySelectorAll('button')].filter((b) => b.getAttribute('aria-label') === 'Rating');
+    assert.equal(ratingBtns().length, 1, 'the rating control is not rendered exactly once');
+    const ratingBtn = () => ratingBtns()[0];
+    const ratingTh = () => [...grid().querySelectorAll('[role="columnheader"]')].find((h) => h.textContent.includes('Rating'));
+    assert.equal(ratingBtn().getAttribute('aria-description'), 'Sortable', 'the untouched control does not read Sortable');
+    assert.equal(ratingTh().getAttribute('aria-sort'), null, 'aria-sort rendered before an explicit sort');
     const arenaCalls = () => calls.filter((c) => c.method === 'GET' && c.url.startsWith('/api/leaderboard?') && c.url.includes('tab=arena'));
+    const arenaSort = () => {
+      const c = arenaCalls().at(-1);
+      return c ? new URL(c.url, 'http://x').searchParams.get('sort') : null;
+    };
+    assert.ok(arenaCalls().length > 0 && arenaCalls().every((c) => !new URL(c.url, 'http://x').searchParams.has('sort')), 'a base arena read sent sort');
+    // Cache order is the server's order: the fixture's first row leads —
+    // 1300, not a local best-first 1600.
+    const rowText = (i) => denseRows(host)[i].textContent;
+    assert.ok(rowText(0).includes('1300') && rowText(0).includes('Default effort'), 'the cache order does not lead with the first served row');
+    assert.ok(rowText(1).includes('1514'), 'the second served row is not second');
+    // First touch: low-first. The request carries sort=rating-asc and the
+    // rows come back in the server's ascending order — Gemini 1420 is
+    // now second, the 1600 Max row last.
+    ratingBtn().click();
+    await settle(() => arenaSort() === 'rating-asc', 'the low-first read never fired');
+    await settle(() => rowText(1).includes('Gemini 2.5 Pro'), 'the ascending order did not land');
+    assert.ok(rowText(5).includes('1600'), 'the highest score is not last under rating-asc');
+    assert.equal(ratingBtn().getAttribute('aria-description'), 'Sorted by rating, lowest first');
+    assert.equal(ratingTh().getAttribute('aria-sort'), 'ascending', 'aria-sort did not follow the direction');
+    // Second touch: high-first — 1600 leads again, this time from the
+    // server, and the description and aria-sort follow.
+    ratingBtn().click();
+    await settle(() => arenaSort() === 'rating', 'the high-first read never fired');
+    await settle(() => rowText(0).includes('1600'), 'the descending order did not land');
+    assert.ok(rowText(1).includes('1514'), 'the second-highest score is not second');
+    assert.equal(ratingBtn().getAttribute('aria-description'), 'Sorted by rating, highest first');
+    assert.equal(ratingTh().getAttribute('aria-sort'), 'descending');
+    // Third touch toggles back to low-first — the two explicit
+    // directions only; there is no way back to cache once chosen.
+    ratingBtn().click();
+    await settle(() => arenaSort() === 'rating-asc', 'the direction did not toggle back');
+    await settle(() => rowText(1).includes('Gemini 2.5 Pro'), 'the toggled order did not land');
+    // The search box is the server's q: each settled value is a new
+    // collection read, and the chosen direction rides along — sorting
+    // under a query re-reads with both params, never drops the query.
     const qReads = () => arenaCalls().filter((c) => new URL(c.url, 'http://x').searchParams.get('q'));
     const input = host.querySelector('input');
     input.value = 'claude';
     input.dispatchEvent(new Ev('input', { bubbles: true }));
     await settle(() => denseRows(host).length === 3, 'the query did not narrow the rows');
     assert.equal(qReads().length, 1, 'the debounced query was not one read');
-    assert.equal(new URL(qReads()[0].url, 'http://x').searchParams.get('q'), 'claude', 'the read carried the wrong q');
-    ratingBtns()[0].click();
-    await sleep(30);
+    const qUrl = new URL(qReads()[0].url, 'http://x');
+    assert.equal(qUrl.searchParams.get('q'), 'claude', 'the read carried the wrong q');
+    assert.equal(qUrl.searchParams.get('sort'), 'rating-asc', 'the query read lost the chosen sort');
+    ratingBtn().click();
+    await settle(() => arenaSort() === 'rating', 'the sorted re-read never fired');
+    await settle(() => rowText(0).includes('1600'), 'the sorted query order did not land');
     assert.equal(denseRows(host).length, 3, 'sorting dropped the query');
     assert.ok(!grid().textContent.includes('Gemini 2.5 Pro'), 'a filtered-out row returned after sorting');
     input.value = 'gemini';
@@ -457,6 +493,182 @@ test('a refreshing snapshot keeps its rows and blocks a duplicate refresh', asyn
     refreshBtn.click();
     await sleep(20);
     assert.equal(posts(), before, 'a duplicate refresh fired');
+  } finally {
+    render(null, host);
+  }
+});
+
+// ---------- tier filter ----------
+
+// The DOM shim splits selectors on whitespace, so the picker's accessible
+// name is matched in JS — the same rule board.test.mjs follows.
+const tierSelect = (host) => [...host.querySelectorAll('select')].find((s) => s.getAttribute('aria-label') === 'Tier');
+const lbCalls = () => calls.filter((c) => c.method === 'GET' && c.url.startsWith('/api/leaderboard?'));
+const lbParam = (url, name) => new URL(url, 'http://x').searchParams.get(name);
+const lbHas = (url, name) => new URL(url, 'http://x').searchParams.has(name);
+const pickTier = (host, value) => {
+  const sel = tierSelect(host);
+  assert.ok(sel, 'the tier picker is missing');
+  sel._slim.events.afterChange([{ value }]);
+};
+
+test('the tier picker sends tier on mapped and unmapped reads and restores on re-entry', async () => {
+  const host = await mount(snapshot());
+  try {
+    await settle(() => texts(host).includes('claude-opus-5.5'), 'model rows never rendered');
+    const sel = tierSelect(host);
+    assert.ok(sel, 'the tier picker is missing');
+    // The picker offers the contract's five values, All tiers first.
+    assert.deepEqual(
+      sel._slim.data.map((o) => [o.value, o.text]),
+      [['', 'All tiers'], ['frontier', 'Frontier'], ['mid', 'Mid'], ['small', 'Small'], ['unknown', 'Unknown']],
+      'the tier options are not the contract values');
+
+    // Picking Frontier is a new collection read carrying tier=frontier;
+    // only the rows the API selected render — gemini is gone, and the
+    // opus max row leaves with it (it is mid). The settle waits for the
+    // filtered state itself since gemini was on screen unfiltered.
+    pickTier(host, 'frontier');
+    await settle(() => lbCalls().some((c) => lbParam(c.url, 'tier') === 'frontier' && lbParam(c.url, 'mapped') === 'mapped'),
+      'the tier-filtered mapped read never fired');
+    await settle(() => texts(host).includes('claude-opus-5.5') && !texts(host).includes('gemini-2.5-pro'),
+      'the tier filter never narrowed the rows');
+
+    // The same tier rides the Unmapped collection, and the header keeps
+    // the global count — the empty section says so in its own words.
+    button(host, 'Show unmapped').click();
+    await settle(() => lbCalls().some((c) => lbParam(c.url, 'mapped') === 'unmapped' && lbParam(c.url, 'tier') === 'frontier'),
+      'the tier-filtered unmapped read never fired');
+    await settle(() => texts(host).includes('No unmapped models fit these filters.'),
+      'the unmapped empty state never rendered');
+    assert.ok(texts(host).includes('Unmapped · 3'), 'the unmapped header lost its global count');
+
+    // The arena tab never receives tier, whatever the Mine filter holds,
+    // and the open Unmapped section does not fetch while Arena is up.
+    chat.navigate('#/leaderboard/all');
+    await settle(() => lbCalls().some((c) => lbParam(c.url, 'tab') === 'arena'), 'the arena tab never read');
+    assert.ok(!lbCalls().some((c) => lbParam(c.url, 'tab') === 'arena' && lbHas(c.url, 'tier')),
+      'tier leaked onto an arena read');
+    const unmappedReads = () => lbCalls().filter((c) => lbParam(c.url, 'mapped') === 'unmapped').length;
+    const unmappedBefore = unmappedReads();
+    await sleep(50);
+    assert.equal(unmappedReads(), unmappedBefore, 'the unmapped collection fetched while the arena tab was active');
+
+    // Re-entry: the selection and the cached rows come back at once; the
+    // only new Mine reads are head refreshes, still carrying the tier.
+    // mockApi resets the call log on mount, so every recorded call here
+    // is a post-remount one.
+    render(null, host);
+    const back = await mount(snapshot(), '/mine');
+    try {
+      await settle(() => texts(back).includes('claude-opus-5.5') && !texts(back).includes('gemini-2.5-pro'),
+        'the tier-filtered rows never restored');
+      assert.equal(tierSelect(back)._value, 'frontier', 'the tier selection was not restored');
+      const mineReads = () => lbCalls().filter((c) => lbParam(c.url, 'tab') === 'mine');
+      // The cached rows render at once; the head refreshes land after.
+      await settle(() => mineReads().length > 0 && mineReads().some((c) => lbParam(c.url, 'mapped') === 'unmapped'),
+        'the return fired no Mine head reads');
+      for (const c of mineReads()) {
+        assert.equal(lbParam(c.url, 'offset'), '0', 'the return read more than the head');
+        assert.equal(lbParam(c.url, 'tier'), 'frontier', 'a return read lost the tier');
+      }
+
+      // Clearing the picker omits tier entirely — the unfiltered read.
+      pickTier(back, '');
+      await settle(() => lbCalls().some((c) => lbParam(c.url, 'mapped') === 'mapped' && !lbHas(c.url, 'tier') && lbParam(c.url, 'offset') === '0'),
+        'the cleared-tier read never fired');
+      await settle(() => texts(back).includes('gemini-2.5-pro'), 'the unfiltered rows never returned');
+    } finally {
+      render(null, back);
+    }
+  } finally {
+    render(null, host);
+  }
+});
+
+test('tier=unknown empties the mapped section and fills Unmapped', async () => {
+  const host = await mount(snapshot());
+  try {
+    await settle(() => texts(host).includes('claude-opus-5.5'), 'model rows never rendered');
+    pickTier(host, 'unknown');
+    await settle(() => lbCalls().some((c) => lbParam(c.url, 'tier') === 'unknown' && lbParam(c.url, 'mapped') === 'mapped'),
+      'the unknown-tier read never fired');
+    await settle(() => texts(host).includes('No matched models fit these filters.'),
+      'the mapped empty state never rendered');
+    assert.ok(!texts(host).includes('claude-opus-5.5'), 'a judged row rendered under tier=unknown');
+    assert.ok(!texts(host).includes('gemini-2.5-pro'), 'a mid row rendered under tier=unknown');
+
+    button(host, 'Show unmapped').click();
+    await settle(() => texts(host).includes('claude-twin'), 'the unknown unmapped rows never rendered');
+    assert.ok(lbCalls().some((c) => lbParam(c.url, 'mapped') === 'unmapped' && lbParam(c.url, 'tier') === 'unknown'),
+      'the unmapped read lost tier=unknown');
+    assert.ok(texts(host).includes('No benchmark match'), 'an unmapped reason line is missing');
+  } finally {
+    render(null, host);
+  }
+});
+
+test('the tier filter renders only what the API selected — no client verdict math', async () => {
+  // The stub ignores tier: it answers a mid request with every mapped
+  // row plus a frontier-tiered probe the unfiltered page never had. The
+  // probe rendering proves the tiered response landed, and the frontier
+  // rows staying prove the client never recomputes a verdict itself.
+  const probe = {
+    providerId: 'p9', providerName: 'Probe', modelId: 'tier-probe', modelName: '', effort: 'default',
+    tier: 'frontier', reason: 'arena', source: 'arena', score: 1500, matchedDisplay: 'Tier Probe',
+    arena: arenaMatch(1500, 'Tier Probe', 1490, 1510, 10), candidates: [],
+  };
+  const ignoreTier = (call) => {
+    const u = new URL(call.url, 'http://x');
+    const tiered = u.searchParams.has('tier');
+    u.searchParams.delete('tier');
+    return leaderboardMock({ models: tiered ? [...MODELS, probe] : MODELS })({ ...call, url: u.pathname + u.search });
+  };
+  const host = await mount(ignoreTier);
+  try {
+    await settle(() => texts(host).includes('claude-opus-5.5'), 'model rows never rendered');
+    pickTier(host, 'mid');
+    await settle(() => lbCalls().some((c) => lbParam(c.url, 'tier') === 'mid' && lbParam(c.url, 'mapped') === 'mapped'),
+      'the tier-filtered read never fired');
+    await settle(() => texts(host).includes('tier-probe'), 'the tiered response never rendered');
+    assert.ok(texts(host).includes('claude-opus-5.5'), 'the client filtered rows the API returned');
+    assert.ok(texts(host).includes('LMArena · 1300 · Default effort'), 'a returned basis line went missing');
+  } finally {
+    render(null, host);
+  }
+});
+
+// ---------- arena sort restore ----------
+
+test('the rating direction restores on re-entry with its sorted rows and head refresh', async () => {
+  const host = await mount(snapshot(), '/all');
+  try {
+    await settle(() => texts(host).includes('Twin Model'), 'leaderboard rows never rendered');
+    const ratingBtn = () => [...host.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Rating');
+    ratingBtn().click();
+    await settle(() => ratingBtn().getAttribute('aria-description') === 'Sorted by rating, lowest first', 'the direction never applied');
+    // Ascending order on screen: Gemini 1420 is the second row.
+    await settle(() => denseRows(host)[1]?.textContent.includes('Gemini 2.5 Pro'), 'the ascending rows never rendered');
+
+    // Leave for Mine and come back: the direction, the sorted cache, and
+    // a head refresh carrying the sort all return. mockApi resets the
+    // call log on mount, so every recorded call is a post-remount one.
+    chat.navigate('#/leaderboard/mine');
+    await settle(() => texts(host).includes('claude-opus-5.5'), 'the mine tab never rendered');
+    render(null, host);
+    const back = await mount(snapshot(), '/all');
+    try {
+      await settle(() => texts(back).includes('Twin Model'), 'the arena rows never restored');
+      const backBtn = () => [...back.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Rating');
+      assert.equal(backBtn().getAttribute('aria-description'), 'Sorted by rating, lowest first', 'the direction was not restored');
+      await settle(() => denseRows(back)[1]?.textContent.includes('Gemini 2.5 Pro'), 'the sorted rows did not restore');
+      await settle(() => lbCalls().some((c) => lbParam(c.url, 'tab') === 'arena' && lbParam(c.url, 'sort') === 'rating-asc' && lbParam(c.url, 'offset') === '0'),
+        'the return head read never carried the sort');
+      const arenaReads = () => lbCalls().filter((c) => lbParam(c.url, 'tab') === 'arena');
+      for (const c of arenaReads()) assert.equal(lbParam(c.url, 'offset'), '0', 'the return read more than the head');
+    } finally {
+      render(null, back);
+    }
   } finally {
     render(null, host);
   }

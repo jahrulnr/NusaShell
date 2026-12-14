@@ -61,6 +61,11 @@ class Node {
   }
   get ownerDocument() { return doc; }
   get parentElement() { return this.parentNode?.nodeType === 1 ? this.parentNode : null; }
+  get isConnected() {
+    let n = this;
+    while (n.parentNode) n = n.parentNode;
+    return n.nodeType === 9;
+  }
   appendChild(n) { return this.insertBefore(n, null); }
   insertBefore(n, ref) {
     if (n.parentNode) n.parentNode.removeChild(n);

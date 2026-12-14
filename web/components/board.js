@@ -6,9 +6,11 @@
 // open pane current without a poll.
 import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { api, errorText, ticketRef } from '../lib/api.js';
-import { state, useStore, emit, toast, askConfirm, setPref, currentRoomId } from '../lib/store.js';
+import { state, useStore, emit, toast, askConfirm, currentRoomId } from '../lib/store.js';
 import { loadProjectThreads, PROJECT_THREADS } from '../lib/chat.js';
-import { onBoardChanged, ticketCandidate, filterQuery, activeFilterChips, defaultFilters, STATUS, KIND, PRIORITY, STATUS_ORDER, KIND_ORDER, PRIORITY_ORDER } from '../lib/board.js';
+import { createTicketDetail } from '../lib/ticket-detail.js';
+import { WindowedList } from './windowed-list.js';
+import { onBoardChanged, ticketCandidate, filterQuery, refQuery, activeFilterChips, defaultFilters, blockedSummary, STATUS, KIND, PRIORITY, STATUS_ORDER, KIND_ORDER, PRIORITY_ORDER } from '../lib/board.js';
 import { renderInto, disposeTree, handleCopyClick } from '../lib/markdown.js';
 import { setDrag } from '../lib/dnd.js';
 import { openPreview, openFileLink } from './preview.js';
@@ -66,16 +68,60 @@ const normalizeTicketRef = (ref) => ticketRef(ref).replace(/^0+(?=\d+$)/, '');
 
 export function BoardPane({ projectId, open, room }) {
   useStore();
-  const [view, setView] = useState({ name: 'list' });
-  const [filters, setFilters] = useState(defaultFilters);
-  const [list, setList] = useState({ status: 'loading', tickets: [], total: 0, counts: null, error: null });
-  const [refreshing, setRefreshing] = useState(false);
-  const [detail, setDetail] = useState({ status: 'idle', ref: '', data: null, error: null });
   const gen = useRef(0);
   const dgen = useRef(0);
   const detailRef = useRef('');
+  // ctlRef holds the opened ticket's detail controller — one per ticket,
+  // disposed on back, forget, ticket change, and unmount.
+  const ctlRef = useRef({ ref: '', ctl: null });
   const root = useRef();
+  const listScroll = useRef(null);
+  const scrollTopRef = useRef(0);
+  const latest = useRef(null);
+  // kept is the room's board slice as this mount finds it — projectId must
+  // match or the slice belongs to another board and is ignored. When the
+  // view document is still in flight it is not here yet; the effect below
+  // applies it once r.view.ready lands.
+  const keptRaw = room?.panes?.board;
+  const kept = keptRaw && typeof keptRaw === 'object' && keptRaw.projectId === projectId ? keptRaw : null;
+  // A transcript shortcut (room.boardOpen) wins over the kept ticket.
+  const keptTicket = kept?.view?.name === 'ticket' && typeof kept.view.ref === 'string' && kept.view.ref && !room?.boardOpen?.ref
+    ? normalizeTicketRef(kept.view.ref) : '';
+  const [view, setView] = useState(() => {
+    if (keptTicket) {
+      detailRef.current = keptTicket;
+      return { name: 'ticket', ref: keptTicket };
+    }
+    return { name: 'list' };
+  });
+  const [filters, setFilters] = useState(() => (kept?.filters && typeof kept.filters === 'object' ? { ...defaultFilters(), ...kept.filters } : defaultFilters()));
+  const [list, setList] = useState({ status: 'loading', tickets: [], total: 0, counts: null, error: null });
+  const [refreshing, setRefreshing] = useState(false);
+  const [detail, setDetail] = useState({ status: 'idle', ref: '', data: null, error: null });
+  // settled opens the first list load: it stays false while the view
+  // document is in flight so api.tickets is never called with defaults
+  // and then again with the kept filters.
+  const [settled, setSettled] = useState(() => !(room?.view && !room.view.ready));
   const threads = useThreads(projectId);
+  latest.current = { view, filters, detail };
+
+  // keepBoard writes the pane's live state to the room's board slice —
+  // the same emit→sync path the Files and Git slices take. Scroll is only
+  // ever written by the unmount cleanup; change-writes carry scrollTop 0.
+  const keepBoard = (patch = {}) => {
+    if (!room) return;
+    const cur = latest.current || { view: { name: 'list' }, filters: defaultFilters() };
+    room.panes = {
+      ...(room.panes || {}),
+      board: {
+        projectId,
+        view: patch.view || cur.view,
+        filters: patch.filters || cur.filters,
+        scrollTop: patch.scrollTop ?? 0,
+      },
+    };
+    emit();
+  };
 
   const loadList = async ({ quiet = false, more = false } = {}) => {
     const n = ++gen.current;
@@ -101,7 +147,10 @@ export function BoardPane({ projectId, open, room }) {
   const back = () => {
     detailRef.current = '';
     dgen.current++;
+    ctlRef.current.ctl?.dispose();
+    ctlRef.current = { ref: '', ctl: null };
     setView({ name: 'list' });
+    keepBoard({ view: { name: 'list' } });
   };
   // forgetTicket retires every pointer at a ticket that is gone: the
   // transcript shortcut that opened it and the detail view itself.
@@ -114,26 +163,28 @@ export function BoardPane({ projectId, open, room }) {
     if (detailRef.current === gone) back();
   };
 
+  // loadDetail drives the ticket-detail controller: the first load of a
+  // ticket is one open() — the response primes both paged collections —
+  // and every quiet reload is one refresh(). detail.data stays
+  // { ticket, watchers } read back from the controller.
   const loadDetail = async (ref, { quiet = false } = {}) => {
     if (detailRef.current !== ref) return;
     const n = ++dgen.current;
+    const same = ctlRef.current.ref === ref && ctlRef.current.ctl;
+    if (!same) {
+      ctlRef.current.ctl?.dispose();
+      ctlRef.current = {
+        ref,
+        ctl: createTicketDetail({ projectId, ref, read: (opts) => api.ticket(projectId, ref, opts) }),
+      };
+    }
+    const ctl = ctlRef.current.ctl;
     if (!quiet) setDetail((d) => ({ status: 'loading', ref, data: d.ref === ref ? d.data : null, error: null }));
     try {
-      const res = await api.ticket(projectId, ref, { seen: true });
-      // The detail pages comments and activity by seq cursor; follow each
-      // list's hasMore/nextCursor so the pane holds the whole timeline, the
-      // same rows the server would have sent unpaged.
-      for (const [list, param] of [['comments', 'commentsAfter'], ['activity', 'activityBefore']]) {
-        let page = res[list + 'Page'];
-        while (page?.hasMore && page.nextCursor) {
-          if (n !== dgen.current) return;
-          const next = await api.ticket(projectId, ref, { [param]: page.nextCursor });
-          res[list] = [...(res[list] || []), ...(next[list] || [])];
-          page = next[list + 'Page'];
-          res[list + 'Page'] = page;
-        }
-      }
-      if (n === dgen.current) setDetail({ status: 'ready', ref, data: res, error: null });
+      if (quiet && same) await ctl.refresh();
+      else await ctl.open({ seen: !quiet });
+      if (n !== dgen.current) return;
+      setDetail({ status: 'ready', ref, data: { ticket: ctl.ticket, watchers: ctl.watchers }, error: null });
     } catch (e) {
       if (n !== dgen.current) return;
       // A deleted ticket is not an error to retry: forget every pointer
@@ -157,16 +208,54 @@ export function BoardPane({ projectId, open, room }) {
       setDetail({ status: 'loading', ref: wanted, data: null, error: null });
     }
     setView({ name: 'ticket', ref: wanted });
+    keepBoard({ view: { name: 'ticket', ref: wanted } });
   };
 
   // A "#N" link in a message asks the pane to open that ticket — each new
   // open stamp opens it again, even the same ref twice.
   useEffect(() => { if (open?.ref != null && open?.at) openTicket(open.ref); }, [open?.at]);
 
+  // The kept board slice lands with the view document; the lazy state
+  // initializers above already applied it when it was there at mount, so
+  // this pass is the same writes again — openTicket and setFilters are
+  // idempotent for an unchanged ref and an equal filter object.
+  useEffect(() => {
+    if (room?.view && !room.view.ready) return;
+    if (!settled) setSettled(true);
+    const raw = room?.panes?.board;
+    if (!raw || typeof raw !== 'object' || raw.projectId !== projectId) return;
+    if (!room?.boardOpen?.ref) {
+      const v = raw.view;
+      if (v?.name === 'ticket' && typeof v.ref === 'string' && v.ref) openTicket(v.ref);
+    }
+    if (raw.filters && typeof raw.filters === 'object' && !Array.isArray(raw.filters)) {
+      setFilters({ ...defaultFilters(), ...raw.filters });
+    }
+  }, [room?.view?.ready, projectId]);
+
+  // The kept scroll lands once, on the first ready list — the browser
+  // clamps it, and the owner scrolling afterwards is never overridden.
+  const scrollDone = useRef(false);
+  useEffect(() => {
+    if (scrollDone.current || list.status !== 'ready' || view.name !== 'list') return;
+    const el = listScroll.current;
+    if (!el) return;
+    scrollDone.current = true;
+    if (kept?.scrollTop) el.scrollTop = kept.scrollTop;
+  }, [list.status, view.name, kept?.scrollTop]);
+
   // The initial list load and every filter change. The search input debounces
   // itself; other filter writes land at once.
-  useEffect(() => { if (projectId) loadList(); }, [projectId, JSON.stringify(filterQuery(filters))]);
-  useEffect(() => () => { detailRef.current = ''; gen.current++; dgen.current++; }, []);
+  useEffect(() => { if (projectId && settled) loadList(); }, [projectId, JSON.stringify(filterQuery(filters)), settled]);
+  useEffect(() => () => {
+    detailRef.current = '';
+    gen.current++;
+    dgen.current++;
+    ctlRef.current.ctl?.dispose();
+    ctlRef.current = { ref: '', ctl: null };
+    // Unmount is the one place scroll is written — change-writes carry 0.
+    keepBoard({ scrollTop: scrollTopRef.current });
+  }, []);
 
   // Opening a ticket loads it owner-seen.
   useEffect(() => { if (view.name === 'ticket') loadDetail(view.ref); }, [view.name, view.ref]);
@@ -177,8 +266,12 @@ export function BoardPane({ projectId, open, room }) {
   useEffect(() => onBoardChanged((p) => {
     if (p.projectId !== projectId) return;
     loadList({ quiet: true });
-    if (detailRef.current && detail.ref === detailRef.current && p.ticketId && detail.data?.ticket?.id === p.ticketId) loadDetail(detailRef.current, { quiet: true });
-  }), [projectId, detail.data?.ticket?.id]);
+    // Read the committed detail through latest, not this render's
+    // closure: a frame landing between the ready commit and this
+    // effect's re-subscribe must still see the loaded ticket.
+    const d = latest.current.detail;
+    if (detailRef.current && d.ref === detailRef.current && p.ticketId && d.data?.ticket?.id === p.ticketId) loadDetail(detailRef.current, { quiet: true });
+  }), [projectId]);
 
   // Pane-scoped keys: Escape walks back, '/' focuses the search.
   const onKeyDown = (e) => {
@@ -191,6 +284,15 @@ export function BoardPane({ projectId, open, room }) {
   // Optimistic field edits and rollbacks leave the watcher list and timeline intact.
   const mutateTicket = (ticket) => setDetail((d) => d.data?.ticket.id === ticket.id
     ? { ...d, data: { ...d.data, ticket } } : d);
+
+  // changeFilters is the setFilters the list gets: every owner change also
+  // lands on the room's board slice. The updater form keeps rapid
+  // successive patches from losing each other.
+  const changeFilters = (up) => setFilters((f) => {
+    const next = typeof up === 'function' ? up(f) : up;
+    keepBoard({ filters: next });
+    return next;
+  });
 
   const changeWatch = async (ticketId, threadId, add) => {
     const ref = detailRef.current;
@@ -213,14 +315,16 @@ export function BoardPane({ projectId, open, room }) {
 
   return html`<div ref=${root} class="flex-1 min-h-0 flex flex-col" onKeyDown=${onKeyDown}>
     ${view.name === 'list' && html`<${ListPane}
-      list=${list} filters=${filters} setFilters=${setFilters} refreshing=${refreshing}
+      list=${list} filters=${filters} setFilters=${changeFilters} refreshing=${refreshing}
       reload=${loadList} onOpen=${openTicket} onNew=${() => setView({ name: 'new' })}
-      threads=${threads} projectId=${projectId} onDeleted=${forgetTicket} />`}
+      threads=${threads} projectId=${projectId} onDeleted=${forgetTicket}
+      scrollRef=${listScroll} onScroll=${(e) => { scrollTopRef.current = e.target.scrollTop; }} />`}
     ${view.name === 'ticket' && html`<${TicketPane} key=${view.ref}
       detail=${detail} projectId=${projectId} threads=${threads} onOpenTicket=${openTicket}
       reload=${() => loadDetail(view.ref)} reloadQuiet=${() => loadDetail(view.ref, { quiet: true })}
       mutateTicket=${mutateTicket} changeWatch=${changeWatch} reloadList=${() => loadList({ quiet: true })}
-      onBack=${back} onDeleted=${(ref) => { forgetTicket(ref); loadList({ quiet: true }); }} />`}
+      onBack=${back} onDeleted=${(ref) => { forgetTicket(ref); loadList({ quiet: true }); }}
+      ctl=${ctlRef.current?.ref === view.ref ? ctlRef.current.ctl : null} />`}
     ${view.name === 'new' && html`<${NewTicket}
       projectId=${projectId} threads=${threads} onCancel=${back}
       onCreated=${(t) => { loadList({ quiet: true }); openTicket(t.number); }} />`}
@@ -271,7 +375,7 @@ function presetCounts(counts) {
   };
 }
 
-function ListPane({ list, filters, setFilters, refreshing, reload, onOpen, onNew, threads, projectId, onDeleted }) {
+function ListPane({ list, filters, setFilters, refreshing, reload, onOpen, onNew, threads, projectId, onDeleted, scrollRef, onScroll }) {
   const [selected, setSelected] = useState([]);
   const [filterOpen, setFilterOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -311,6 +415,7 @@ function ListPane({ list, filters, setFilters, refreshing, reload, onOpen, onNew
     ['all', 'All', null],
   ];
   const chips = activeFilterChips(filters);
+  const refNum = refQuery(filters.q);
   const dropChip = (chip) => {
     if (chip.key === 'status' || chip.key === 'kind' || chip.key === 'priority') {
       set({ [chip.key]: filters[chip.key].filter((v) => v !== chip.value) });
@@ -421,15 +526,19 @@ function ListPane({ list, filters, setFilters, refreshing, reload, onOpen, onNew
         class=${cx('px-2 h-6.5 py-1 rounded-md text-[12px] inline-flex items-center gap-1', filters.preset === v && !filters.status.length ? 'bg-hover text-fg font-medium' : 'text-muted hover:text-fg')}
         onClick=${() => set({ preset: v, status: [] })}>${text}${n != null && html`<span class="text-faint text-[10.5px]">${n}</span>`}</button>`)}
     </div>`}
-    <div ref=${rowsRef} class="flex-1 min-h-0 overflow-y-auto py-1" onKeyDown=${onRowsKey}>
+    <div ref=${(el) => { rowsRef.current = el; if (scrollRef) scrollRef.current = el; }} class="flex-1 min-h-0 overflow-y-auto py-1" onKeyDown=${onRowsKey} onScroll=${onScroll}>
       ${list.status === 'loading' && !list.tickets.length && html`<${Skeleton} />`}
       ${list.status === 'error' && !list.tickets.length && html`<div class="p-3"><${ErrorBlock} title="Could not load the board" message=${list.error} onRetry=${() => reload()} /></div>`}
-      ${list.status === 'ready' && !list.tickets.length && (chips.length || filters.q.trim() || filters.preset !== 'open' ? html`
+      ${list.status === 'ready' && !list.tickets.length && (chips.length || filters.q.trim() || filters.preset !== 'open' ? (refNum ? html`
+        <div class="flex flex-col items-center gap-2 py-10 px-4 text-center">
+          <${Icon} name="search" size=${24} class="text-faint" />
+          <p class="text-[13px] text-muted">No ticket #${refNum} in this project.</p>
+        </div>` : html`
         <div class="flex flex-col items-center gap-2 py-10 px-4 text-center">
           <${Icon} name="search" size=${24} class="text-faint" />
           <p class="text-[13px] text-muted">No tickets match these filters.</p>
           <${Button} class="h-8" onClick=${() => setFilters(defaultFilters())}>Clear filters<//>
-        </div>` : (list.counts?.live || 0) > 0 ? html`
+        </div>`) : (list.counts?.live || 0) > 0 ? html`
         <div class="flex flex-col items-center gap-2 py-10 px-4 text-center">
           <${Icon} name="check" size=${24} class="text-faint" />
           <p class="text-[13px] text-muted max-w-60">Nothing is open. Every live ticket is done or canceled.</p>
@@ -619,7 +728,7 @@ function optimisticFields(patch) {
   return out;
 }
 
-function TicketPane({ detail, projectId, threads, onOpenTicket, reload, reloadQuiet, mutateTicket, changeWatch, reloadList, onBack, onDeleted }) {
+function TicketPane({ detail, projectId, threads, onOpenTicket, reload, reloadQuiet, mutateTicket, changeWatch, reloadList, onBack, onDeleted, ctl }) {
   const scrollRef = useRef();
   if (detail.status === 'loading' && !detail.data) {
     return html`<div class="flex-1 flex items-center justify-center gap-2 text-muted text-[13px]"><${Spinner} size=${14} /> Loading the ticket…</div>`;
@@ -632,18 +741,22 @@ function TicketPane({ detail, projectId, threads, onOpenTicket, reload, reloadQu
   }
   if (!detail.data) return null;
   return html`<${TicketBody} key=${detail.data.ticket.id} detail=${detail.data} projectId=${projectId} threads=${threads}
-    onOpenTicket=${onOpenTicket}
+    onOpenTicket=${onOpenTicket} ctl=${ctl}
     reloadQuiet=${reloadQuiet} mutateTicket=${mutateTicket} changeWatch=${changeWatch} reloadList=${reloadList}
     onBack=${onBack} onDeleted=${onDeleted} scrollRef=${scrollRef} />`;
 }
 
-function TicketBody({ detail, projectId, threads, onOpenTicket, reloadQuiet, mutateTicket, changeWatch, reloadList, onBack, onDeleted }) {
+function TicketBody({ detail, projectId, threads, onOpenTicket, reloadQuiet, mutateTicket, changeWatch, reloadList, onBack, onDeleted, ctl }) {
   const t = detail.ticket;
   const archived = t.archived;
+  const blocked = blockedSummary(t);
   const [menuOpen, setMenuOpen] = useState(false);
   const [editingTitle, setEditingTitle] = useState(false);
   const [busy, setBusy] = useState(false);
   const [newAgent, setNewAgent] = useState(false);
+  const [depsOpen, setDepsOpen] = useState(() => !!blocked || (t.blockedBy || []).length > 0 || (t.blocks || []).length > 0);
+  const [detailsOpen, setDetailsOpen] = useState(() => (t.labels || []).length > 0);
+  const depsRef = useRef();
   const spawnSeq = useRef(0);
 
   // assignee:"new" waits on the room spawn — the pick is not a stored value,
@@ -707,21 +820,25 @@ function TicketBody({ detail, projectId, threads, onOpenTicket, reloadQuiet, mut
         </${Popover}>
       </span>
     </div>
-    <div class="flex-1 min-h-0 overflow-y-auto">
-      ${archived && html`<div class="flex items-center gap-2 mx-3 mt-3 px-3 py-2 rounded-lg border border-line bg-raised text-[12.5px] text-muted">
-        <${Icon} name="compress" size=${14} class="shrink-0 text-faint" />
-        <span class="flex-1">Archived — restore it to make changes</span>
-        <${Button} class="h-7 text-[12px]" disabled=${busy} onClick=${toggleArchive}>Restore<//>
-      </div>`}
-      <div class="px-3 pt-2.5 pb-3 flex flex-col gap-3">
-        <${TitleLine} t=${t} readonly=${readonly} patch=${patch} editing=${editingTitle} setEditing=${setEditingTitle} />
-        <${FieldsGrid} t=${t} readonly=${readonly} patch=${patch} threads=${threads} newAgent=${newAgent} />
-        <${MetaLine} t=${t} watchers=${detail.watchers} threads=${threads} projectId=${projectId} readonly=${readonly} changeWatch=${changeWatch} />
-        <${Description} t=${t} projectId=${projectId} readonly=${readonly} patch=${patch} reloadQuiet=${reloadQuiet} reloadList=${reloadList} />
-        <${LinksSection} t=${t} readonly=${readonly} patch=${patch} onOpenTicket=${onOpenTicket} />
-        <${Timeline} detail=${detail} projectId=${projectId} t=${t} threads=${threads} />
-      </div>
+    ${archived && html`<div class="shrink-0 flex items-center gap-2 mx-3 mt-3 px-3 py-2 rounded-lg border border-line bg-raised text-[12.5px] text-muted">
+      <${Icon} name="compress" size=${14} class="shrink-0 text-faint" />
+      <span class="flex-1">Archived — restore it to make changes</span>
+      <${Button} class="h-7 text-[12px]" disabled=${busy} onClick=${toggleArchive}>Restore<//>
+    </div>`}
+    <div class="shrink-0 max-h-[45%] overflow-y-auto px-3 pt-2.5 pb-3 flex flex-col gap-3">
+      <${TitleLine} t=${t} readonly=${readonly} patch=${patch} editing=${editingTitle} setEditing=${setEditingTitle} />
+      <${FieldsGrid} t=${t} readonly=${readonly} patch=${patch} threads=${threads} newAgent=${newAgent} />
+      ${blocked && html`<button type="button" aria-controls="ticket-dependencies" aria-expanded=${depsOpen}
+        class="self-start inline-flex items-center gap-1 text-[12px] text-warn hover:underline"
+        onClick=${() => { setDepsOpen(true); depsRef.current?.scrollIntoView?.({ block: 'nearest' }); }}>
+        <${Icon} name="alert" size=${11} />${blocked.text}</button>`}
+      <${DependenciesSection} t=${t} readonly=${readonly} patch=${patch} onOpenTicket=${onOpenTicket}
+        open=${depsOpen} onToggle=${setDepsOpen} sectionRef=${depsRef} />
+      <${DetailsSection} t=${t} watchers=${detail.watchers} threads=${threads} projectId=${projectId}
+        readonly=${readonly} patch=${patch} changeWatch=${changeWatch} open=${detailsOpen} onToggle=${setDetailsOpen} />
+      <${Description} t=${t} projectId=${projectId} readonly=${readonly} patch=${patch} reloadQuiet=${reloadQuiet} reloadList=${reloadList} />
     </div>
+    <${Discussion} ctl=${ctl} projectId=${projectId} t=${t} threads=${threads} />
     ${!archived && html`<${Composer} projectId=${projectId} t=${t} reloadQuiet=${reloadQuiet} reloadList=${reloadList} />`}
   </div>`;
 }
@@ -773,14 +890,45 @@ function FieldsGrid({ t, readonly, patch, threads, newAgent }) {
           options=${assigneeOptions} onChange=${(v) => patch({ assignee: v })} />
         ${newAgent && html`<span class="inline-flex items-center gap-1 text-[11px] text-faint"><${Spinner} size=${11} /> Starting a new agent…</span>`}
       </div>`)}
-      <div class="flex flex-col gap-1 min-w-0">
-        <span class="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint">Blocked</span>
-        <span class="flex items-center h-8"><${Toggle} label="Blocked (manual)" disabled=${readonly} checked=${!!t.blockedManual}
-          onChange=${(v) => patch(v ? (t.blockedReason ? { blocked: true, blockedReason: t.blockedReason } : { blocked: true }) : { blocked: false })} /></span>
-      </div>
     </div>
-    ${t.blockedManual && html`<${BlockedReason} t=${t} readonly=${readonly} patch=${patch} />`}
-    <${LabelsEditor} labels=${t.labels || []} readonly=${readonly} onSave=${(next) => patch(next.length ? { labels: next } : { clear: ['labels'] })} />
+  </div>`;
+}
+
+// DependenciesSection gathers every dependency fact — the manual block,
+// its reason, and the blocked-by/blocks links — behind one disclosure.
+// The header's blocked indicator opens it; it starts open whenever the
+// ticket carries any dependency fact.
+function DependenciesSection({ t, readonly, patch, onOpenTicket, open, onToggle, sectionRef }) {
+  const empty = !t.blockedManual && !t.blockedReason && (t.blockedBy || []).length === 0 && (t.blocks || []).length === 0;
+  return html`<div id="ticket-dependencies" ref=${sectionRef} class="flex flex-col gap-1.5">
+    <button type="button" aria-expanded=${open} aria-controls="ticket-dependencies-panel"
+      class="self-start inline-flex items-center gap-1 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint hover:text-fg"
+      onClick=${() => onToggle(!open)}>
+      <${Icon} name=${open ? 'chevronDown' : 'chevronRight'} size=${11} />${empty ? 'Dependencies · None' : 'Dependencies'}</button>
+    ${open && html`<div id="ticket-dependencies-panel" class="flex flex-col gap-2.5">
+      <span class="flex items-center gap-2 text-[12.5px] text-muted">
+        <${Toggle} label="Blocked manually" disabled=${readonly} checked=${!!t.blockedManual}
+          onChange=${(v) => patch(v ? (t.blockedReason ? { blocked: true, blockedReason: t.blockedReason } : { blocked: true }) : { blocked: false })} />
+        Blocked manually
+      </span>
+      ${t.blockedManual && html`<${BlockedReason} t=${t} readonly=${readonly} patch=${patch} />`}
+      <${LinksSection} t=${t} readonly=${readonly} patch=${patch} onOpenTicket=${onOpenTicket} />
+    </div>`}
+  </div>`;
+}
+
+// DetailsSection folds labels, reporter/dates, and watchers behind a
+// one-line toggle; it starts open when the ticket has labels.
+function DetailsSection({ t, watchers, threads, projectId, readonly, patch, changeWatch, open, onToggle }) {
+  return html`<div class="flex flex-col gap-1.5">
+    <button type="button" aria-expanded=${open} aria-controls="ticket-details-panel"
+      class="self-start inline-flex items-center gap-1 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint hover:text-fg"
+      onClick=${() => onToggle(!open)}>
+      <${Icon} name=${open ? 'chevronDown' : 'chevronRight'} size=${11} />Details</button>
+    ${open && html`<div id="ticket-details-panel" class="flex flex-col gap-2.5">
+      <${LabelsEditor} labels=${t.labels || []} readonly=${readonly} onSave=${(next) => patch(next.length ? { labels: next } : { clear: ['labels'] })} />
+      <${MetaLine} t=${t} watchers=${watchers} threads=${threads} projectId=${projectId} readonly=${readonly} changeWatch=${changeWatch} />
+    </div>`}
   </div>`;
 }
 
@@ -796,7 +944,7 @@ function BlockedReason({ t, readonly, patch }) {
   const clearing = next === '' && saved !== '';
   const save = () => { if (next !== '' && next !== saved) patch({ blocked: true, blockedReason: next }); };
   return html`<div class="flex flex-col gap-1">
-    <input class=${inputCls} disabled=${readonly} value=${draft} placeholder="Why is it blocked?" aria-label="Blocked reason"
+    <input class=${inputCls} disabled=${readonly} value=${draft} placeholder="Why it is blocked" aria-label="Blocked reason"
       onInput=${(e) => setDraft(e.target.value)} onBlur=${save}
       onKeyDown=${(e) => { if (e.key === 'Enter') save(); e.stopPropagation(); }} />
     ${clearing && html`<span class="text-[11px] text-faint">An empty reason cannot be saved — turn Blocked off to clear it.</span>`}
@@ -813,7 +961,6 @@ function LinksSection({ t, readonly, patch, onOpenTicket }) {
   const [draft, setDraft] = useState('');
   const blockers = t.blockedBy || [];
   const blocks = t.blocks || [];
-  if (readonly && blockers.length === 0 && blocks.length === 0) return null;
   const refOf = (b) => b.ref || ('#' + b.number);
   const refs = () => blockers.map(refOf);
   const save = (next) => patch({ blockedBy: next });
@@ -840,10 +987,13 @@ function LinksSection({ t, readonly, patch, onOpenTicket }) {
         onKeyDown=${(e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } e.stopPropagation(); }}
         onBlur=${add} />`}
     </div>
-    ${blocks.length > 0 && html`<div class="flex flex-col gap-1">
+    <div class="flex flex-col gap-1">
       <span class="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint">Blocks</span>
-      <div class="flex flex-wrap items-center gap-1">${blocks.map((b) => chip(b, false))}</div>
-    </div>`}
+      <div class="flex flex-wrap items-center gap-1">
+        ${blocks.length === 0 && html`<span class="text-[11.5px] text-faint">None</span>`}
+        ${blocks.map((b) => chip(b, false))}
+      </div>
+    </div>
   </div>`;
 }
 
@@ -952,12 +1102,22 @@ function TicketWatchers({ ticketId, watchers, threads, projectId, readonly, chan
 // Description is the ticket's markdown body and its own attachments. Files
 // attach to the ticket the moment they are picked — while reading or while
 // editing — so a draft never holds bytes the server has not taken.
+// descOverflows estimates whether the body renders past the nine-line
+// clamp: ~90 characters per line of 13px prose plus one per hard break.
+// It only decides whether the toggle appears — the saved text and the
+// editor are untouched.
+const descOverflows = (body) => (body || '').split('\n')
+  .reduce((n, l) => n + Math.max(1, Math.ceil(l.length / 90)), 0) > 9;
+
 function Description({ t, projectId, readonly, patch, reloadQuiet, reloadList }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
+  const [expanded, setExpanded] = useState(false);
   const [uploading, setUploading] = useState(false);
   const picker = useRef();
   const files = t.files || [];
+  const overflowing = descOverflows(t.body);
+  const clamped = overflowing && !expanded;
   const save = () => {
     setEditing(false);
     const current = t.body || '';
@@ -1034,7 +1194,11 @@ function Description({ t, projectId, readonly, patch, reloadQuiet, reloadList })
           onChange=${(e) => { if (e.target.files?.length) attach(e.target.files); e.target.value = ''; }} />`}
     </div>
     ${(t.body || '').trim()
-      ? html`<${Markdown} text=${t.body} class="text-[13px]" />`
+      ? html`<div class=${clamped ? 'overflow-hidden max-h-[11rem]' : ''}>
+          <${Markdown} text=${t.body} class="text-[13px]" />
+        </div>
+        ${overflowing && html`<button type="button" class="self-start text-[11px] text-faint hover:text-fg"
+          onClick=${() => setExpanded(!expanded)}>${expanded ? 'Show less' : 'Show more'}</button>`}`
       : html`<button type="button" class="text-[13px] text-faint hover:text-muted text-left" disabled=${readonly}
           onClick=${() => { setDraft(''); setEditing(true); }}>No description. Add one.</button>`}
     ${attachments}
@@ -1135,34 +1299,93 @@ function fileIcon(mediaType) {
   return 'file';
 }
 
-function Timeline({ detail, projectId, t, threads }) {
-  const allActivity = (detail.activity || []).filter(activityVisible);
-  // The owner's explicit toggle wins; otherwise a chatty ticket (more than
-  // ten activity rows) starts hidden and a quiet one starts shown.
-  const hide = state.prefs.boardHideActivity !== undefined ? !!state.prefs.boardHideActivity : allActivity.length > 10;
-  const items = [];
-  for (const c of detail.comments || []) items.push({ type: 'comment', at: c.createdAt, c });
-  if (!hide) for (const a of allActivity) items.push({ type: 'activity', at: a.at, a });
-  items.sort((x, y) => new Date(x.at) - new Date(y.at));
-  const actCount = allActivity.length;
-  return html`<div class="flex flex-col gap-2.5">
-    <div class="flex items-center gap-2">
-      <span class="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint">Timeline</span>
-      ${actCount > 0 && html`<button type="button" class="text-[11px] text-faint hover:text-fg"
-        onClick=${() => { setPref('boardHideActivity', !hide); emit(); }}>${hide ? `Show activity (${actCount})` : 'Hide activity'}</button>`}
+// ---------- discussion ----------
+
+// Discussion is the ticket's conversation: comments oldest-first above the
+// composer, update history newest-first behind the toolbar switch. Both
+// lists page through the ticket-detail controller's collections — the
+// toolbar's ‹ Earlier walks comments backward, history loads on scroll
+// end and a visible-row guard for pages that are all filtered out.
+function Discussion({ ctl, projectId, t, threads }) {
+  const [which, setWhich] = useState('comments');
+  const [, bump] = useState(0);
+  const regionRef = useRef();
+  const pinned = useRef(false);
+  // Subscribing in a layout effect, not an effect: a collection notify
+  // that lands between commit and the deferred effect would be missed and
+  // leave the toolbar and lists stale until the next change.
+  useLayoutEffect(() => {
+    if (!ctl) return undefined;
+    const offC = ctl.comments.subscribe(() => bump((n) => n + 1));
+    const offH = ctl.history.subscribe(() => bump((n) => n + 1));
+    return () => { offC(); offH(); };
+  }, [ctl]);
+  const cst = ctl ? ctl.comments.getState() : null;
+  const hst = ctl ? ctl.history.getState() : null;
+  const crows = ctl ? ctl.chronologicalComments() : [];
+  const hrows = (hst?.rows || []).filter(activityVisible);
+  const ctotal = ctl?.comments.total || 0;
+
+  // Pin to the newest once, on the first comments list of this ticket —
+  // later refreshes and older pages never re-pin.
+  useEffect(() => {
+    if (!ctl || pinned.current || which !== 'comments' || !crows.length) return;
+    const el = regionRef.current?.querySelector('.windowed-list');
+    if (!el) return;
+    pinned.current = true;
+    el.scrollTop = el.scrollHeight;
+  }, [ctl, which, crows.length]);
+
+  // Pages that filter down to nothing still advance the cursor; keep
+  // asking until ten visible rows exist or the history ends.
+  useEffect(() => {
+    if (!ctl || which !== 'history' || hrows.length >= 10 || !hst.hasMore || hst.status === 'more') return;
+    ctl.loadEarlier('history');
+  }, [ctl, which, hrows.length, hst?.hasMore, hst?.status]);
+  if (!ctl || !cst || !hst) return null;
+
+  const pager = (kind, state, emptyText) => state.status === 'error'
+    ? html`<span class="truncate text-[11.5px] text-bad" title=${emptyText}>${emptyText}</span>
+        <button type="button" class="shrink-0 text-[11.5px] text-accent hover:underline" onClick=${() => ctl.loadEarlier(kind)}>Retry</button>`
+    : state.hasMore && html`<button type="button" class="shrink-0 text-[11.5px] text-muted hover:text-fg disabled:opacity-50"
+        disabled=${state.status === 'more'} onClick=${() => ctl.loadEarlier(kind)}>${state.status === 'more' ? 'Loading…' : '‹ Earlier'}</button>`;
+
+  return html`<div class="flex-1 min-h-[40vh] flex flex-col">
+    <div class="h-9 shrink-0 flex items-center gap-2 px-3 border-b border-line text-[12px]">
+      <div class="flex-1 min-w-0 flex items-center gap-2">
+        ${which === 'comments' && ctotal > 0 && html`<span class="truncate text-faint" title=${`Showing ${crows.length} of ${ctotal}`}>Showing ${crows.length} of ${ctotal}</span>`}
+        ${which === 'comments' ? pager('comments', cst, 'Could not load earlier comments') : pager('history', hst, 'Could not load earlier updates')}
+      </div>
+      <div class="flex items-center rounded-lg border border-line overflow-hidden shrink-0">
+        ${['comments', 'history'].map((k) => html`<button key=${k} type="button" aria-pressed=${which === k}
+          class=${cx('h-7 px-2.5 text-[11.5px]', which === k ? 'bg-accent/15 text-accent' : 'text-muted hover:text-fg')}
+          onClick=${() => setWhich(k)}>${k === 'comments' ? 'Comments' : 'History'}</button>`)}
+      </div>
     </div>
-    ${items.length === 0 && html`<p class="text-[12px] text-faint">Nothing yet — the first comment starts the timeline.</p>`}
-    ${items.map((it, i) => it.type === 'comment'
-      ? html`<${CommentItem} key=${'c' + it.c.id} c=${it.c} projectId=${projectId} t=${t} threads=${threads} />`
-      : html`<${ActivityItem} key=${'a' + i} a=${it.a} threads=${threads} />`)}
+    <div ref=${regionRef} class="flex-1 min-h-0 flex flex-col">
+      ${which === 'comments' && (crows.length
+        ? html`<${WindowedList} height="100%" items=${crows} keyOf=${(c) => c.id} estimateRowHeight=${120}
+            ariaLabel="Ticket comments"
+            renderRow=${(c) => html`<${CommentItem} c=${c} projectId=${projectId} t=${t} threads=${threads} />`} />`
+        : ctotal === 0 && html`<div class="flex-1 grid place-items-center text-[12.5px] text-faint">No comments yet.</div>`)}
+      ${which === 'history' && (hrows.length
+        ? html`<${WindowedList} height="100%" items=${hrows} keyOf=${(a) => String(a.seq)} estimateRowHeight=${28}
+            ariaLabel="Ticket history"
+            onEndReached=${() => { const s = ctl.history.getState(); if (s.hasMore && s.status !== 'more') ctl.loadEarlier('history'); }}
+            renderRow=${(a) => html`<${ActivityItem} a=${a} threads=${threads} />`} />`
+        : !hst.hasMore && html`<div class="flex-1 grid place-items-center text-[12.5px] text-faint">No updates yet.</div>`)}
+    </div>
   </div>`;
 }
 
 function CommentItem({ c, projectId, t, threads }) {
+  const [expanded, setExpanded] = useState(false);
   const author = c.author?.kind === 'owner' ? 'You' : c.author?.id
     ? threadName(threads.find((x) => x.id === c.author.id) || { label: c.author.name, title: c.author.name })
     : 'a thread';
   const href = c.author?.kind === 'thread' && c.author.id ? '#/c/' + encodeURIComponent(c.author.id) : null;
+  const overflowing = descOverflows(c.body);
+  const clamped = overflowing && !expanded;
   return html`<div class="rounded-xl border border-line bg-raised overflow-hidden">
     <div class="flex items-center gap-1.5 px-2.5 py-1.5 text-[11.5px] border-b border-line/60 bg-hover/40">
       ${href
@@ -1171,7 +1394,11 @@ function CommentItem({ c, projectId, t, threads }) {
       <span class="text-faint">· ${relTime(c.createdAt)}</span>
     </div>
     <div class="px-2.5 py-2 flex flex-col gap-2">
-      ${(c.body || '').trim() && html`<${Markdown} text=${c.body} class="text-[13px]" />`}
+      ${(c.body || '').trim() && html`<div class=${clamped ? 'overflow-hidden max-h-[11rem]' : ''}>
+        <${Markdown} text=${c.body} class="text-[13px]" />
+      </div>
+      ${overflowing && html`<button type="button" class="self-start text-[11px] text-faint hover:text-fg"
+        onClick=${() => setExpanded(!expanded)}>${expanded ? 'Show less' : 'Show more'}</button>`}`}
       ${(c.files || []).length > 0 && html`<${FileChips} files=${c.files} projectId=${projectId} t=${t} />`}
     </div>
   </div>`;

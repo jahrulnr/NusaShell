@@ -29,6 +29,11 @@ type Client struct {
 		Name    string `json:"name"`
 		Version string `json:"version"`
 	}
+
+	// local marks a client of an in-process server (Local): its result
+	// metadata is ours to trust. An external server's _meta is dropped on
+	// every Call — it could name a file it never wrote.
+	local bool
 }
 
 // Connect runs the initialize handshake over conn. conn is closed when the
@@ -74,6 +79,9 @@ func (c *Client) Call(ctx context.Context, name string, args json.RawMessage) (R
 	}
 	var out Result
 	err := c.request(ctx, "tools/call", map[string]any{"name": name, "arguments": args}, &out)
+	if err == nil && !c.local {
+		out.Meta = nil
+	}
 	return out, err
 }
 

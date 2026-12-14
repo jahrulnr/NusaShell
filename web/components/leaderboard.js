@@ -1,14 +1,14 @@
 // Leaderboard page: the owner's configured models against the cached
 // LMArena snapshot — the only benchmark source. "My models" joins the
-// server's verdicts to the provider catalog; "LMArena" searches and
-// sorts the fetched rows themselves. All rules — basis labels, grouping,
-// the source state, the poll decision — live in lib/leaderboard.js; this
-// file renders them and never computes a tier or a score. Rows page on
-// the server through lib/paged.js collections (one per tab, query, and
-// mapped filter); Unmapped is collapsed until asked, its rows a separate
-// mapped=unmapped collection. One layout renders at a time — the dense
-// grid at md and up, the cards below — picked by a width hook, never
-// both.
+// server's verdicts to the provider catalog; "LMArena" searches the
+// fetched rows and lets the server order them by rating. All rules —
+// basis labels, grouping, the source state, the poll decision — live in
+// lib/leaderboard.js; this file renders them and never computes a tier
+// or a score. Rows page on the server through lib/paged.js collections
+// (one per tab, query, mapped filter, tier, and arena sort); Unmapped is
+// collapsed until asked, its rows a separate mapped=unmapped collection
+// under the same tier. One layout renders at a time — the dense grid at
+// md and up, the cards below — picked by a width hook, never both.
 import { html, useEffect, useMemo, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore } from '../lib/store.js';
 import { errorText } from '../lib/api.js';
@@ -17,11 +17,11 @@ import {
   startLeaderboardRefresh, neverFetched,
   basisLabel, tierLabel, effortLabel, fmtRating, fmtStamp,
   arenaDetail, entryDetail, candidateDetail,
-  sortByScore, pollStep,
+  pollStep,
   createLeaderboardCollection, leaderboardKey, leaderboardView, setLeaderboardView,
 } from '../lib/leaderboard.js';
 import { WindowedList } from './windowed-list.js';
-import { cx, Spinner, ErrorBlock, Button, IconButton, Tabs } from './ui.js';
+import { cx, Spinner, ErrorBlock, Button, IconButton, Tabs, Select } from './ui.js';
 import { Icon } from './icons.js';
 import { MenuButton } from './chat.js';
 
@@ -42,6 +42,14 @@ const TIER_CLS = {
   small: 'border-line bg-raised text-muted',
   unknown: 'border-line text-faint',
 };
+
+// TIER_FILTER_OPTIONS is the My models tier picker's option list — the
+// contract's five values with All tiers first; the tier names come from
+// the same tierLabel the row badges use.
+const TIER_FILTER_OPTIONS = [
+  { value: '', text: 'All tiers' },
+  ...['frontier', 'mid', 'small', 'unknown'].map((t) => ({ value: t, text: tierLabel(t) })),
+];
 
 // TierBadge is the tier pill plus the visible "override" marker a row
 // whose bucket came from the owner's config carries.
@@ -152,6 +160,8 @@ export function LeaderboardView() {
     : TAB_IDS.includes(saved.current.tab) ? saved.current.tab : DEFAULT_TAB;
   const [query, setQuery] = useState(() => saved.current.q || '');
   const [q, setQ] = useState(() => saved.current.q || '');
+  const [tier, setTier] = useState(() => saved.current.tier || '');
+  const [sort, setSort] = useState(() => saved.current.sort || '');
   const [unmappedOpen, setUnmappedOpen] = useState(() => saved.current.mapped === 'unmapped');
   const [, setSnap] = useState(null);
   const [posting, setPosting] = useState(false);
@@ -170,31 +180,36 @@ export function LeaderboardView() {
   }, [query]);
 
   // Remember the view for the next visit: the tab, the debounced query,
-  // and whether Unmapped was open (mapped='unmapped').
+  // the tier, the arena sort, and whether Unmapped was open.
   useEffect(() => {
-    setLeaderboardView({ tab, q, mapped: unmappedOpen ? 'unmapped' : 'mapped' });
-  }, [tab, q, unmappedOpen]);
+    setLeaderboardView({ tab, q, mapped: unmappedOpen ? 'unmapped' : 'mapped', tier, sort });
+  }, [tab, q, unmappedOpen, tier, sort]);
 
   const arena = tab === 'all';
-  const activeKey = leaderboardKey(arena ? 'all' : 'mine', q, arena ? 'all' : 'mapped');
-  const unmappedKey = leaderboardKey('mine', q, 'unmapped');
+  const activeKey = leaderboardKey(arena ? 'all' : 'mine', q, arena ? 'all' : 'mapped', arena ? '' : tier, arena ? sort : '');
+  const unmappedKey = leaderboardKey('mine', q, 'unmapped', tier);
 
-  const getColl = (tabId, query2, mapped) => {
-    const key = leaderboardKey(tabId, query2, mapped);
+  const getColl = (tabId, query2, mapped, tier2 = '', sort2 = '') => {
+    const key = leaderboardKey(tabId, query2, mapped, tier2, sort2);
     let c = collsRef.current.get(key);
     if (!c) {
-      c = createLeaderboardCollection({ tab: tabId, q: query2, mapped: mapped || 'all' });
+      c = createLeaderboardCollection({ tab: tabId, q: query2, mapped: mapped || 'all', tier: tier2, sort: sort2 });
       collsRef.current.set(key, c);
     }
     return c;
   };
+
+  // The one rating control's cycle: untouched sends no sort (the server's
+  // cache order); the first touch asks for low-first, then it toggles
+  // high-first and low-first — there is no way back to cache once chosen.
+  const cycleSort = () => setSort((s) => (s === '' ? 'rating-asc' : s === 'rating-asc' ? 'rating' : 'rating-asc'));
 
   // Subscribe to the active tab's collection: a never-visited one loads
   // its first page, a cached one refreshes its head quietly. params is
   // the loaded marker the LRU restores — without it every revisit would
   // loadFirst and drop the held pages.
   useEffect(() => {
-    const c = getColl(arena ? 'all' : 'mine', q, arena ? 'all' : 'mapped');
+    const c = getColl(arena ? 'all' : 'mine', q, arena ? 'all' : 'mapped', arena ? '' : tier, arena ? sort : '');
     const push = () => {
       statesRef.current.set(activeKey, c.getState());
       setSnap(c.getState());
@@ -202,19 +217,22 @@ export function LeaderboardView() {
     push();
     const unsub = c.subscribe(push);
     const st = c.getState();
-    if (st.params === undefined) void c.loadFirst({ q, mapped: arena ? 'all' : 'mapped' });
+    if (st.params === undefined) void c.loadFirst({ q, mapped: arena ? 'all' : 'mapped', tier: arena ? '' : tier, sort: arena ? sort : '' });
     else void c.refreshHead();
     return unsub;
   }, [activeKey]);
 
   // Unmapped is its own collection, loaded only while the section is
-  // open — expanding it is the first mapped=unmapped request.
+  // open on the Mine tab — expanding it is the first mapped=unmapped
+  // request, under the same tier as the mapped list. On the arena tab
+  // the section stays closed to fetches even if it was left open.
   useEffect(() => {
     if (!unmappedOpen) {
       statesRef.current.delete(unmappedKey);
       return;
     }
-    const c = getColl('mine', q, 'unmapped');
+    if (arena) return;
+    const c = getColl('mine', q, 'unmapped', tier);
     const push = () => {
       statesRef.current.set(unmappedKey, c.getState());
       setSnap(c.getState());
@@ -222,10 +240,10 @@ export function LeaderboardView() {
     push();
     const unsub = c.subscribe(push);
     const st = c.getState();
-    if (st.params === undefined) void c.loadFirst({ q, mapped: 'unmapped' });
+    if (st.params === undefined) void c.loadFirst({ q, mapped: 'unmapped', tier });
     else void c.refreshHead();
     return unsub;
-  }, [unmappedOpen, unmappedKey]);
+  }, [unmappedOpen, unmappedKey, arena]);
 
   useEffect(() => () => {
     for (const c of collsRef.current.values()) c.dispose();
@@ -242,17 +260,17 @@ export function LeaderboardView() {
   const unmappedLoadNext = () => { void collsRef.current.get(unmappedKey)?.loadNext(); };
   const unmappedRetryFirst = () => {
     const c = collsRef.current.get(unmappedKey);
-    if (c) void c.loadFirst(c.getState().params || { q, mapped: 'unmapped' });
+    if (c) void c.loadFirst(c.getState().params || { q, mapped: 'unmapped', tier });
   };
 
   // The collections a refresh read should touch: the active tab's, plus
-  // Unmapped's while its section is open. Only loaded ones — a collapsed
-  // or never-visited collection must not fetch.
+  // Unmapped's while its section is open on Mine. Only loaded ones — a
+  // collapsed, never-visited, or arena-tab collection must not fetch.
   const liveColls = () => {
     const out = [];
     const a = collsRef.current.get(activeKey);
     if (a && a.getState().params !== undefined) out.push(a);
-    if (unmappedOpen) {
+    if (unmappedOpen && !arena) {
       const u = collsRef.current.get(unmappedKey);
       if (u && u.getState().params !== undefined) out.push(u);
     }
@@ -305,14 +323,14 @@ export function LeaderboardView() {
   const retryFirst = () => {
     const c = collsRef.current.get(activeKey);
     if (!c) return;
-    void c.loadFirst(c.getState().params || { q, mapped: arena ? 'all' : 'mapped' });
+    void c.loadFirst(c.getState().params || { q, mapped: arena ? 'all' : 'mapped', tier: arena ? '' : tier, sort: arena ? sort : '' });
   };
 
   const tabView = arena
-    ? html`<${ArenaTab} wide=${wide} st=${st} query=${query} onQuery=${setQuery}
+    ? html`<${ArenaTab} wide=${wide} st=${st} query=${query} sort=${sort}
         onShowMore=${loadNext} onRetryFirst=${retryFirst} restoreKey=${activeKey} />`
     : html`<${MineTab} wide=${wide} st=${st} unmappedSt=${unmappedSt} unmappedOpen=${unmappedOpen}
-        onToggleUnmapped=${() => setUnmappedOpen((o) => !o)} query=${query} onQuery=${setQuery}
+        onToggleUnmapped=${() => setUnmappedOpen((o) => !o)} query=${query} tier=${tier}
         onShowMore=${loadNext}
         onUnmappedShowMore=${unmappedLoadNext} onUnmappedRetryFirst=${unmappedRetryFirst}
         restoreKey=${activeKey} unmappedRestoreKey=${unmappedKey} />`;
@@ -333,6 +351,8 @@ export function LeaderboardView() {
     <div class="flex-1 min-h-0 overflow-y-auto">
       <div class="mx-auto w-full max-w-6xl px-4 sm:px-6 py-6">
         ${pagePhase === 'ready' && html`<${Notices} source=${source} actionError=${actionError} />`}
+        ${!arena && !(pagePhase === 'ready' && neverFetched(source)) && html`<${MineToolbar} query=${query} onQuery=${setQuery} tier=${tier} onTier=${setTier} />`}
+        ${arena && !(pagePhase === 'ready' && neverFetched(source)) && html`<${ArenaToolbar} query=${query} onQuery=${setQuery} sort=${sort} onSort=${cycleSort} />`}
         ${pagePhase === 'loading' && html`<div>
           <${Skeleton} class="h-9 w-64 mb-4" />
           <${Skeleton} class="h-64" />
@@ -418,31 +438,62 @@ function PageFooter({ st, onShowMore }) {
 // ---------- My models ----------
 
 // SearchBox is the tab's one query input; the page debounces it into q.
-function SearchBox({ value, onQuery, placeholder }) {
-  return html`<div class="mb-4 max-w-sm">
+function SearchBox({ value, onQuery, placeholder, class: cls = 'mb-4 max-w-sm' }) {
+  return html`<div class=${cls}>
     <input value=${value} onInput=${(e) => onQuery(e.target.value)} placeholder=${placeholder} aria-label=${placeholder}
       class="w-full h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent" />
   </div>`;
 }
 
-function MineTab({ wide, st, unmappedSt, unmappedOpen, onToggleUnmapped, query, onQuery,
+// MineToolbar is the My models filter row — the search box and the tier
+// picker together above every result phase, so changing a filter never
+// unmounts the control the owner is using. It wraps at narrow widths
+// rather than crushing the picker.
+function MineToolbar({ query, onQuery, tier, onTier }) {
+  return html`<div class="mb-4 flex flex-wrap items-end gap-x-3 gap-y-2">
+    <${SearchBox} value=${query} onQuery=${onQuery} placeholder="Search models or providers" class="mb-0 min-w-48 flex-1" />
+    <label class="flex flex-col gap-1">
+      <span class="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint">Tier</span>
+      <${Select} dense label="Tier" value=${tier} options=${TIER_FILTER_OPTIONS} onChange=${onTier} class="w-40" />
+    </label>
+  </div>`;
+}
+
+// ArenaToolbar is the LMArena filter row — the search box and the one
+// rating-sort control together above every result phase and both row
+// layouts, so choosing a direction never unmounts the button that fired
+// it: the sorted collection loads under a fresh key while the toolbar
+// stays put. The button's name never changes; its description says
+// whether the order is the server's cache order or an explicit rating
+// direction, and the dense header's aria-sort carries the same state on
+// wide screens.
+function ArenaToolbar({ query, onQuery, sort, onSort }) {
+  const desc = sort === 'rating-asc' ? 'Sorted by rating, lowest first'
+    : sort === 'rating' ? 'Sorted by rating, highest first'
+    : 'Sortable';
+  return html`<div class="mb-4 flex flex-wrap items-end gap-x-3 gap-y-2">
+    <${SearchBox} value=${query} onQuery=${onQuery} placeholder="Search LMArena models" class="mb-0 min-w-48 flex-1" />
+    <${Button} onClick=${onSort} aria-label="Rating" aria-description=${desc}>Rating${sort !== '' && html`<${Icon} name=${sort === 'rating' ? 'arrowDown' : 'arrowUp'} size=${11} />`}</${Button}>
+  </div>`;
+}
+
+function MineTab({ wide, st, unmappedSt, unmappedOpen, onToggleUnmapped, query, tier,
   onShowMore, onUnmappedShowMore, onUnmappedRetryFirst, restoreKey, unmappedRestoreKey }) {
   const { phase, rows, loaded } = collState(st);
   const counts = st?.counts || null;
   const unmappedN = counts?.unmapped || 0;
   return html`<div>
-    <${SearchBox} value=${query} onQuery=${onQuery} placeholder="Search models or providers" />
     ${!loaded && rows.length === 0 && phase !== 'error' && html`<div class="flex flex-col gap-2">${[1, 2, 3].map((i) => html`<div key=${i} class="skeleton h-[68px] rounded-xl"></div>`)}</div>`}
     ${loaded && counts?.mine === 0 && html`<p class="text-muted text-[13px] py-8 text-center">No configured models.</p>`}
-    ${loaded && counts?.mine !== 0 && html`${rows.length === 0 && (query || '').trim()
-      ? html`<p class="text-muted text-[13px] py-8 text-center">No models match the search.</p>`
+    ${loaded && counts?.mine !== 0 && html`${rows.length === 0 && ((query || '').trim() || tier !== '')
+      ? html`<p class="text-muted text-[13px] py-8 text-center">${tier !== '' ? 'No matched models fit these filters.' : 'No models match the search.'}</p>`
        : rows.length > 0 && html`<${ModelRows} wide=${wide} st=${st} label="Your models" restoreKey=${restoreKey} />`}
       ${unmappedN > 0 && html`<div class="mt-6">
         <div class="flex items-center justify-between gap-2 pb-2">
           <span class="text-[13px] font-medium">Unmapped · ${unmappedN}</span>
           <${Button} kind="ghost" onClick=${onToggleUnmapped} aria-expanded=${unmappedOpen}>${unmappedOpen ? 'Hide unmapped' : 'Show unmapped'}</${Button}>
         </div>
-        ${unmappedOpen && html`<${UnmappedBody} wide=${wide} st=${unmappedSt} query=${query} onShowMore=${onUnmappedShowMore}
+        ${unmappedOpen && html`<${UnmappedBody} wide=${wide} st=${unmappedSt} query=${query} tier=${tier} onShowMore=${onUnmappedShowMore}
           onRetryFirst=${onUnmappedRetryFirst} restoreKey=${unmappedRestoreKey} />`}
       </div>`}`}
     <${PageFooter} st=${st} onShowMore=${onShowMore} />
@@ -450,13 +501,14 @@ function MineTab({ wide, st, unmappedSt, unmappedOpen, onToggleUnmapped, query, 
 }
 
 // UnmappedBody is the collapsed section's collection: its own windowed
-// rows, its own paging tail. It mounts only while open.
-function UnmappedBody({ wide, st, query, onShowMore, onRetryFirst, restoreKey }) {
+// rows, its own paging tail. It mounts only while open, under the same
+// tier the mapped list is filtered by.
+function UnmappedBody({ wide, st, query, tier, onShowMore, onRetryFirst, restoreKey }) {
   const { phase, rows, loaded } = collState(st);
   return html`<div>
     ${!loaded && rows.length === 0 && phase !== 'error' && html`<div class="skeleton h-24 rounded-xl"></div>`}
     ${phase === 'error' && rows.length === 0 && html`<${ErrorBlock} title="Could not load unmapped models" message=${st?.error || ''} onRetry=${onRetryFirst} />`}
-    ${loaded && rows.length === 0 && (query || '').trim() && html`<p class="text-muted text-[13px] py-4 text-center">No models match the search.</p>`}
+    ${loaded && rows.length === 0 && ((query || '').trim() || tier !== '') && html`<p class="text-muted text-[13px] py-4 text-center">${tier !== '' ? 'No unmapped models fit these filters.' : 'No models match the search.'}</p>`}
     ${loaded && rows.length > 0 && html`<${ModelRows} wide=${wide} st=${st} label="Unmapped models" restoreKey=${restoreKey} />`}
     <${PageFooter} st=${st} onShowMore=${onShowMore} />
   </div>`;
@@ -579,22 +631,15 @@ function EffortCard({ m }) {
 
 // ---------- LMArena ----------
 
-function ArenaTab({ wide, st, query, onQuery, onShowMore, onRetryFirst, restoreKey }) {
-  const [dir, setDir] = useState('desc');
+// ArenaTab renders the server-ordered rows exactly as they arrive — the
+// rating direction is a collection parameter, never a client-side sort.
+// The dense header keeps its "Rating" label and carries aria-sort only
+// while an explicit direction is chosen; the toolbar button above holds
+// the control itself.
+function ArenaTab({ wide, st, query, sort, onShowMore, onRetryFirst, restoreKey }) {
   const { phase, rows, loaded } = collState(st);
-  // The rating sort orders the loaded rows; the server owns the query.
-  const sorted = useMemo(() => sortByScore(rows, dir), [rows, dir]);
-  const dirWord = dir === 'desc' ? 'descending' : 'ascending';
-  // sortButton drives the one dir state from either layout — the dense
-  // header's rating cell on md+, a compact control above the cards
-  // below it. A function so each call yields a fresh vnode.
-  const sortButton = () => html`<button type="button" onClick=${() => setDir(dir === 'desc' ? 'asc' : 'desc')}
-    aria-label=${`Sort by rating ${dirWord}`}
-    class="inline-flex items-center gap-1 hover:text-fg">
-    Rating <${Icon} name=${dir === 'desc' ? 'arrowDown' : 'arrowUp'} size=${11} />
-  </button>`;
+  const ariaSort = sort === 'rating-asc' ? 'ascending' : sort === 'rating' ? 'descending' : undefined;
   return html`<div>
-    <${SearchBox} value=${query} onQuery=${onQuery} placeholder="Search LMArena models" />
     ${!loaded && rows.length === 0 && phase !== 'error' && html`<div class="skeleton h-64 rounded-xl"></div>`}
     ${phase === 'error' && rows.length === 0 && html`<${ErrorBlock} title="Could not load the leaderboard" message=${st?.error || ''} onRetry=${onRetryFirst} />`}
     ${loaded && rows.length === 0 && html`<${Card} title="LMArena" flush=${true} class="overflow-hidden">
@@ -605,15 +650,14 @@ function ArenaTab({ wide, st, query, onQuery, onShowMore, onRetryFirst, restoreK
           <div class="overflow-x-auto" role="region" tabindex="0" aria-label="LMArena">
             <div class="${ARENA_GRID} border-b border-line text-xs text-faint" role="row">
               <span role="columnheader" class="py-2 px-3 font-medium">Model</span>
-              <span role="columnheader" aria-sort=${dir === 'desc' ? 'descending' : 'ascending'} class="py-2 px-3 font-medium text-right">${sortButton()}</span>
+              <span role="columnheader" aria-sort=${ariaSort} class="py-2 px-3 font-medium text-right">Rating</span>
             </div>
-            <${WindowedList} items=${sorted} keyOf=${arenaItemKey} renderRow=${renderArenaDense} isSelectable=${anyItem}
+            <${WindowedList} items=${rows} keyOf=${arenaItemKey} renderRow=${renderArenaDense} isSelectable=${anyItem}
               height="min(70vh, 44rem)" estimateRowHeight=${44} restoreKey=${restoreKey} ariaLabel="LMArena" />
           </div>
         </${Card}>`
       : html`<${Card} title="LMArena" flush=${true} class="lb-cards overflow-hidden">
-          <div class="flex items-center justify-end border-b border-line px-3 py-1.5">${sortButton()}</div>
-          <${WindowedList} items=${sorted} keyOf=${arenaItemKey} renderRow=${renderArenaCard} isSelectable=${anyItem}
+          <${WindowedList} items=${rows} keyOf=${arenaItemKey} renderRow=${renderArenaCard} isSelectable=${anyItem}
             height="min(70vh, 44rem)" estimateRowHeight=${72} restoreKey=${restoreKey} ariaLabel="LMArena" />
         </${Card}>`)}
     <${PageFooter} st=${st} onShowMore=${onShowMore} />

@@ -1419,8 +1419,9 @@ func TestRemovingWatcherKeepsAlreadyBatchedWake(t *testing.T) {
 
 func ptrStr(s string) *string { return &s }
 
-// Paging: 250 comments walk three pages of 100/100/50 in seq order, each
-// page's PageInfo naming what remains.
+// Paging: 250 comments walk three newest-first pages of 100/100/50 — the
+// first with no cursor, the rest through commentsBefore. Rows come back
+// ascending within each page and PageInfo names the older remainder.
 func TestGetPagesCommentsBySeqCursor(t *testing.T) {
 	fx := setupBoard(t)
 	ctx := context.Background()
@@ -1430,15 +1431,18 @@ func TestGetPagesCommentsBySeqCursor(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	seen := make([]string, 0, 250)
+	indexOf := func(body string) int {
+		return int(body[len("comment ")]-'a')*26 + int(body[len("comment ")+1]-'a')
+	}
 	var cursor int64
 	for page := 0; page < 3; page++ {
-		d, err := fx.app.Get(ctx, "p_1", v.Ref, false, DetailQuery{CommentsAfter: cursor})
+		q := DetailQuery{Limit: 100}
+		if page > 0 {
+			q.CommentsBefore = cursor
+		}
+		d, err := fx.app.Get(ctx, "p_1", v.Ref, false, q)
 		if err != nil {
 			t.Fatal(err)
-		}
-		for _, c := range d.Comments {
-			seen = append(seen, c.Body)
 		}
 		cp := d.CommentsPage
 		if cp.Total != 250 {
@@ -1446,11 +1450,17 @@ func TestGetPagesCommentsBySeqCursor(t *testing.T) {
 		}
 		wantReturned := []int{100, 100, 50}[page]
 		wantRemaining := []int{150, 50, 0}[page]
+		wantFirst := []int{150, 50, 0}[page]
 		if cp.Returned != wantReturned || len(d.Comments) != wantReturned || cp.Remaining != wantRemaining {
 			t.Fatalf("page %d pageInfo = %+v returned=%d", page, cp, len(d.Comments))
 		}
 		if cp.HasMore != (wantRemaining > 0) {
 			t.Fatalf("page %d HasMore = %v", page, cp.HasMore)
+		}
+		for j, c := range d.Comments {
+			if got := indexOf(c.Body); got != wantFirst+j {
+				t.Fatalf("page %d comment %d index = %d, want %d", page, j, got, wantFirst+j)
+			}
 		}
 		if wantRemaining > 0 {
 			if cp.NextCursor == 0 {
@@ -1461,14 +1471,93 @@ func TestGetPagesCommentsBySeqCursor(t *testing.T) {
 			t.Fatalf("page %d NextCursor = %d on the last page", page, cp.NextCursor)
 		}
 	}
-	if len(seen) != 250 {
-		t.Fatalf("walked %d comments", len(seen))
-	}
-	for i, body := range seen {
-		want := "comment " + string(rune('a'+i/26)) + string(rune('a'+i%26))
-		if body != want {
-			t.Fatalf("comment %d out of order: got %q want %q", i, body, want)
+}
+
+// Comments cursors: with neither cursor Get answers the newest page;
+// commentsBefore walks older pages and commentsAfter walks newer ones —
+// the two together are refused.
+func TestGetCommentsCursorDirections(t *testing.T) {
+	fx := setupBoard(t)
+	ctx := context.Background()
+	v := createFixtureTicket(t, fx.app, "Cursor comments")
+	for i := 0; i < 5; i++ {
+		if _, err := fx.app.Comment(ctx, "p_1", valueobject.OwnerActor(), v.Ref, CommentInput{Body: "c" + string(rune('a'+i))}); err != nil {
+			t.Fatal(err)
 		}
+	}
+	bodies := func(ds []CommentView) []string {
+		out := make([]string, len(ds))
+		for i, c := range ds {
+			out[i] = c.Body
+		}
+		return out
+	}
+
+	// CB5: no cursor answers the newest page — the two newest comments,
+	// ascending within the page, HasMore with the smaller seq as cursor.
+	d, err := fx.app.Get(ctx, "p_1", v.Ref, false, DetailQuery{Limit: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := bodies(d.Comments); !reflect.DeepEqual(got, []string{"cd", "ce"}) {
+		t.Fatalf("CB5 comments = %v", got)
+	}
+	cp := d.CommentsPage
+	if cp.Total != 5 || cp.Returned != 2 || cp.Remaining != 3 || !cp.HasMore || cp.NextCursor == 0 {
+		t.Fatalf("CB5 commentsPage = %+v", cp)
+	}
+	// The cursor is the smallest seq of the returned page.
+	all, _, err := fx.repo.Comments(ctx, v.ID, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seqOf := map[string]int64{}
+	for _, c := range all {
+		seqOf[c.Body()] = c.Seq()
+	}
+	if cp.NextCursor != seqOf["cd"] {
+		t.Fatalf("CB5 NextCursor = %d, want smallest returned seq %d", cp.NextCursor, seqOf["cd"])
+	}
+
+	// CB6: feeding it back as commentsBefore returns the next older page,
+	// no overlap.
+	d2, err := fx.app.Get(ctx, "p_1", v.Ref, false, DetailQuery{CommentsBefore: cp.NextCursor, Limit: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := bodies(d2.Comments); !reflect.DeepEqual(got, []string{"cb", "cc"}) {
+		t.Fatalf("CB6 comments = %v", got)
+	}
+	if d2.CommentsPage.Remaining != 1 || !d2.CommentsPage.HasMore {
+		t.Fatalf("CB6 commentsPage = %+v", d2.CommentsPage)
+	}
+	d3, err := fx.app.Get(ctx, "p_1", v.Ref, false, DetailQuery{CommentsBefore: d2.CommentsPage.NextCursor, Limit: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := bodies(d3.Comments); !reflect.DeepEqual(got, []string{"ca"}) {
+		t.Fatalf("CB6 last page comments = %v", got)
+	}
+	if d3.CommentsPage.Remaining != 0 || d3.CommentsPage.HasMore {
+		t.Fatalf("CB6 last pageInfo = %+v", d3.CommentsPage)
+	}
+
+	// CB7: both cursors at once is refused.
+	if _, err := fx.app.Get(ctx, "p_1", v.Ref, false, DetailQuery{CommentsAfter: 1, CommentsBefore: 3}); status(err) != 400 || !strings.Contains(err.Error(), "commentsAfter and commentsBefore are exclusive") {
+		t.Fatalf("CB7 err = %v, want 400 exclusive", err)
+	}
+
+	// CB8: commentsAfter alone still walks forward; nextCursor is the
+	// largest seq returned.
+	d4, err := fx.app.Get(ctx, "p_1", v.Ref, false, DetailQuery{CommentsAfter: seqOf["ca"], Limit: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := bodies(d4.Comments); !reflect.DeepEqual(got, []string{"cb", "cc"}) {
+		t.Fatalf("CB8 comments = %v", got)
+	}
+	if d4.CommentsPage.NextCursor != seqOf["cc"] {
+		t.Fatalf("CB8 NextCursor = %d, want largest returned seq %d", d4.CommentsPage.NextCursor, seqOf["cc"])
 	}
 }
 
@@ -1579,7 +1668,7 @@ func TestGetDetailPageInfoAndLimitRules(t *testing.T) {
 		t.Fatalf("unexpected comments page %+v", d2.CommentsPage)
 	}
 
-	for _, q := range []DetailQuery{{Limit: -1}, {CommentsAfter: -1}, {ActivityBefore: -1}} {
+	for _, q := range []DetailQuery{{Limit: -1}, {CommentsAfter: -1}, {CommentsBefore: -1}, {ActivityBefore: -1}} {
 		if _, err := fx.app.Get(ctx, "p_1", v.Ref, false, q); status(err) != 400 {
 			t.Fatalf("query %+v err = %v, want 400", q, err)
 		}
@@ -1826,5 +1915,35 @@ func TestBlockedSurfacesAgree(t *testing.T) {
 	}
 	if !d.Ticket.Blocked || !item.Blocked || !u.Blocked {
 		t.Fatalf("blocked disagree: get=%v list=%v update=%v", d.Ticket.Blocked, item.Blocked, u.Blocked)
+	}
+}
+
+// A query that is exactly a ticket ref passes through with the filters
+// ignored, and counts cover the same one-row set.
+func TestRefQueryBypassesFilters(t *testing.T) {
+	fx := setupBoard(t)
+	ctx := context.Background()
+	owner := valueobject.OwnerActor()
+	tk := createFixtureTicket(t, fx.app, "done target")
+	done := "done"
+	if _, err := fx.app.Update(ctx, "p_1", owner, tk.Ref, UpdateInput{Status: &done}); err != nil {
+		t.Fatal(err)
+	}
+	list, err := fx.app.List(ctx, "p_1", drepo.TicketFilter{Query: "#1", Status: []enum.TicketStatus{enum.TicketStatusTodo}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if list.Total != 1 || len(list.Tickets) != 1 || list.Tickets[0].Number != 1 {
+		t.Fatalf("ref list = %+v", list)
+	}
+	if list.Counts.Live != 1 || list.Counts.Archived != 0 || list.Counts.ByStatus[enum.TicketStatusDone] != 1 {
+		t.Fatalf("ref counts = %+v", list.Counts)
+	}
+	list, err = fx.app.List(ctx, "p_1", drepo.TicketFilter{Query: "#999", Status: []enum.TicketStatus{enum.TicketStatusTodo}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if list.Total != 0 || len(list.Tickets) != 0 || list.Counts.Live != 0 || len(list.Counts.ByStatus) != 0 {
+		t.Fatalf("missing ref list = %+v", list)
 	}
 }

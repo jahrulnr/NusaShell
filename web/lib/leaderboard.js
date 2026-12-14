@@ -1,6 +1,6 @@
 // Leaderboard page state and rules: the two tabs' ids, the loaders over
 // lib/api.js, and the pure helpers the views need — basis labels, search,
-// numeric sort, model grouping, the source state, and the refresh poll
+// model grouping, the source state, and the refresh poll
 // decision. Rendering lives in components/leaderboard.js; this module
 // owns meaning, not markup. The client never computes a tier or a score
 // — both come from the server's verdict. LMArena is the only benchmark
@@ -29,12 +29,19 @@ export const startLeaderboardRefresh = () => api.refreshLeaderboard();
 export const LB_PAGE = 100;
 
 // leaderboardKey is a collection's cache key: one collection per tab,
-// query, and mapped filter, so each keeps its own loaded pages. The tab
-// id 'all' is the page's name for the arena tab; empty mapped reads as
-// 'all'.
-export function leaderboardKey(tab, q, mapped) {
-  if (tab === 'all' || tab === 'arena') return `leaderboard:arena:${q || ''}`;
+// query, mapped filter, tier, and arena sort, so each keeps its own
+// loaded pages. The tab id 'all' is the page's name for the arena tab;
+// empty mapped reads as 'all'. A nonempty tier gets its own 'mine-tier'
+// prefix — a free query could otherwise spell the same 'tier=…' text and
+// collide — and a nonempty arena sort gets 'arena-sort', so the cache
+// order's key never mixes with a sorted one. Mine never carries a sort.
+export function leaderboardKey(tab, q, mapped, tier = '', sort = '') {
+  if (tab === 'all' || tab === 'arena') {
+    if (sort) return `leaderboard:arena-sort:${sort}:${q || ''}`;
+    return `leaderboard:arena:${q || ''}`;
+  }
   const m = mapped === 'mapped' || mapped === 'unmapped' ? mapped : 'all';
+  if (tier) return `leaderboard:mine-tier:${m}:${tier}:${q || ''}`;
   return `leaderboard:mine:${m}:${q || ''}`;
 }
 
@@ -51,33 +58,60 @@ const metas = new Map();
 
 // createLeaderboardCollection builds the paged controller for one tab
 // and filter combination. tab is 'mine' or the arena tab ('arena', or
-// the page's 'all' id); q is taken as given; mapped applies to the mine
-// tab only and is never sent on arena. The caller owns the instance —
-// loadFirst on a fresh combination, refreshHead on a cached one.
-export function createLeaderboardCollection({ tab = DEFAULT_TAB, q = '', mapped = 'all' } = {}) {
+// the page's 'all' id); q is taken as given; mapped and tier apply to
+// the mine tab only and are never sent on arena; sort applies to arena
+// only. The caller owns the instance — loadFirst on a fresh combination,
+// refreshHead on a cached one.
+export function createLeaderboardCollection({ tab = DEFAULT_TAB, q = '', mapped = 'all', tier = '', sort = '' } = {}) {
   const arena = tab === 'all' || tab === 'arena';
   const wireTab = arena ? 'arena' : 'mine';
-  const key = leaderboardKey(tab, q, mapped);
+  const key = leaderboardKey(tab, q, mapped, tier, sort);
   const c = createPagedCollection({
     key,
     paging: 'offset',
     pageSize: LB_PAGE,
     place: 'append',
     keyOf: arena ? arenaRowKey : mineRowKey,
-    fetchPage: async ({ offset, limit }) => {
-      const r = await api.getLeaderboard({
-        tab: wireTab,
-        q,
-        ...(wireTab === 'mine' && (mapped === 'mapped' || mapped === 'unmapped') ? { mapped } : {}),
-        offset,
-        limit,
-      });
-      const items = arena ? r?.arena : r?.models;
-      if (!Array.isArray(items)) throw new Error('The leaderboard page did not come back as a list.');
+    fetchPage: async ({ offset, limit, signal }) => {
+      const read = async (off) => {
+        const r = await api.getLeaderboard({
+          tab: wireTab,
+          q,
+          ...(wireTab === 'mine' && (mapped === 'mapped' || mapped === 'unmapped') ? { mapped } : {}),
+          ...(wireTab === 'mine' && tier ? { tier } : {}),
+          ...(arena && sort ? { sort } : {}),
+          offset: off,
+          limit,
+        }, signal);
+        const items = arena ? r?.arena : r?.models;
+        if (!Array.isArray(items)) throw new Error('The leaderboard page did not come back as a list.');
+        return { r, items };
+      };
+      let { r, items } = await read(offset);
+      let at = offset;
+      let replace = false;
+      if (arena) {
+        // A landed fetch rewrites the whole snapshot: rows read under the
+        // old stamp must never append behind the new head. The stamp is
+        // the source's fetchedAt from the last response this key
+        // applied; a changed one turns the page into a replacement —
+        // the offset-0 answer itself, or a fresh offset-0 read when the
+        // discovery came from a later page.
+        const stamp = r?.sources?.[0]?.fetchedAt;
+        if (stamp !== metas.get(key)?.sources?.[0]?.fetchedAt) {
+          replace = true;
+          if (offset > 0) {
+            if (signal?.aborted) return { items: [], hasMore: false };
+            ({ r, items } = await read(0));
+            at = 0;
+          }
+        }
+      }
+      if (signal?.aborted) return { items: [], hasMore: false };
       metas.set(key, { page: r?.page, counts: r?.counts, sources: r?.sources, refreshing: r?.refreshing });
       const total = typeof r?.page?.total === 'number' ? r.page.total : items.length;
-      const hasMore = typeof r?.page?.hasMore === 'boolean' ? r.page.hasMore : offset + items.length < total;
-      return { items, hasMore };
+      const hasMore = typeof r?.page?.hasMore === 'boolean' ? r.page.hasMore : at + items.length < total;
+      return { items, hasMore, ...(replace ? { replace: true } : {}) };
     },
   });
   return {
@@ -92,11 +126,11 @@ export function createLeaderboardCollection({ tab = DEFAULT_TAB, q = '', mapped 
 
 // ---------- view state ----------
 
-// leaderboardView remembers the last tab, query, and mapped filter so
-// leaving and returning the page restores them; the collections' cache
-// entries hold the rows. Functions, not a shared object, so a caller
-// cannot swap the holder's identity.
-let leaderboardViewState = { tab: DEFAULT_TAB, q: '', mapped: 'all' };
+// leaderboardView remembers the last tab, query, mapped filter, tier,
+// and arena sort so leaving and returning the page restores them; the
+// collections' cache entries hold the rows. Functions, not a shared
+// object, so a caller cannot swap the holder's identity.
+let leaderboardViewState = { tab: DEFAULT_TAB, q: '', mapped: 'all', tier: '', sort: '' };
 export function leaderboardView() {
   return { ...leaderboardViewState };
 }
@@ -240,15 +274,6 @@ export function searchEntries(entries, query) {
   const rows = entries || [];
   if (!q) return rows;
   return rows.filter((e) => (e.modelDisplay || '').toLowerCase().includes(q));
-}
-
-// sortByScore orders rows by their numeric score — 'desc' best-first,
-// 'asc' worst-first; ties break on display name for a stable order. The
-// server's own order is already best-first, so 'desc' matches it.
-export function sortByScore(entries, dir) {
-  const sign = dir === 'asc' ? 1 : -1;
-  return [...(entries || [])].sort((a, b) =>
-    sign * ((a.score || 0) - (b.score || 0)) || (a.modelDisplay || '').localeCompare(b.modelDisplay || ''));
 }
 
 // ---------- refresh polling ----------

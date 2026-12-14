@@ -48,6 +48,26 @@ type Content struct {
 type Result struct {
 	Content []Content `json:"content"`
 	IsError bool      `json:"isError"`
+	// Meta is the result's _meta: facts the server asserts under namespaced
+	// keys. Only a client of an in-process server (Local) may trust it —
+	// Client.Call drops it on every external connection.
+	Meta *ResultMeta `json:"_meta,omitempty"`
+}
+
+// ResultMeta carries a server's namespaced result facts.
+type ResultMeta struct {
+	// KeptImage names the tool-output file the server already stored for
+	// the result's image, so the provider wrapper attaches it instead of
+	// keeping the inline copy a second time.
+	KeptImage *KeptImage `json:"nusashell/keptImage,omitempty"`
+}
+
+// KeptImage is the file:// reference and identity of the kept bytes.
+type KeptImage struct {
+	URI       string `json:"uri"`
+	MediaType string `json:"mediaType"`
+	Name      string `json:"name"`
+	SHA256    string `json:"sha256"`
 }
 
 // TextResult is a successful result with one text block.

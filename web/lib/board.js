@@ -81,6 +81,16 @@ export function filterQuery(f) {
   return out;
 }
 
+// refQuery reports the ticket number a whole-query ref names ("#N" or "N",
+// ASCII digits, no leading zero, N ≥ 1), or 0 — display-only: it picks the
+// empty-state copy; the server owns the search rule.
+export function refQuery(q) {
+  const t = (q || '').trim().replace(/^#/, '');
+  if (!/^[1-9]\d*$/.test(t)) return 0;
+  const n = Number(t);
+  return Number.isSafeInteger(n) ? n : 0;
+}
+
 // activeFilterChips describes what narrowings are on, for the removable chip
 // row. The preset is not a chip — it has its own control. Pure for tests.
 export function activeFilterChips(f) {
@@ -113,4 +123,22 @@ export function boardChanged(payload) {
 // its board ref (#12) as the label the composer writes, its title as detail.
 export function ticketCandidate(t) {
   return { kind: 'ticket', id: t.id, name: t.ref, detail: t.title };
+}
+
+// blockedSummary is the detail header's one-line account of the effective
+// block, all of it server-computed: the manual flag/reason plus the active
+// blockers in the server's order. Null when the ticket is not blocked.
+export function blockedSummary(t) {
+  if (!t?.blocked) return null;
+  const manual = t.blockedManual ? (t.blockedReason || '') : null;
+  const blockers = (t.blockedBy || []).map((b) => ({
+    ref: b.ref || '#' + b.number,
+    title: b.title,
+    status: b.status,
+    statusLabel: STATUS[b.status]?.label || b.status,
+  }));
+  const parts = [];
+  if (manual !== null) parts.push(manual ? `Blocked: ${manual}` : 'Blocked manually');
+  if (blockers.length) parts.push('Blocked by ' + blockers.map((b) => `${b.ref} (${b.statusLabel})`).join(', '));
+  return { manual, blockers, text: parts.length ? parts.join(' · ') : 'Blocked' };
 }

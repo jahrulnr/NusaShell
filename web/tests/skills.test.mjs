@@ -1175,7 +1175,7 @@ test('the search field asks the server and Clear filters restores it', async () 
   await until(() => rowOf('release-notes') && rowOf('deploy-day'), 'Clear filters did not restore the list');
 });
 
-test('group chips ask the server once per pick and clear on a second click', async () => {
+test('the group overview asks the server once per pick and Show all groups clears it', async () => {
   skillsApi({
     'GET /api/skills': serveCatalog([
       skill(),
@@ -1186,19 +1186,27 @@ test('group chips ask the server once per pick and clear on a second click', asy
   mount();
   await until(() => rowOf('release-notes') && rowOf('built-in-one') && rowOf('own-note'), 'the list did not render');
 
-  const chip = (label) => [...doc.querySelectorAll('button[aria-pressed]')].find((el) => el.textContent.includes(label));
-  assert.ok(chip('Learned · 1'), 'the Learned chip did not carry its count');
-  assert.ok(chip('Owner · 1'), 'the Owner chip did not carry its count');
-  assert.ok(chip('Built in · 1'), 'the Built in chip did not carry its count');
+  // The overview names every populated group with its server count; the
+  // empty plugin group has no entry.
+  const entries = [...doc.querySelectorAll('.skills-groups [data-group]')];
+  assert.deepEqual(entries.map((el) => el.dataset.group), ['learned', 'owner', 'builtin']);
+  const entry = (key) => entries.find((el) => el.dataset.group === key);
+  for (const [key, label] of [['learned', 'Learned'], ['owner', 'Owner'], ['builtin', 'Built in']]) {
+    assert.ok(entry(key).textContent.includes(label), `${key} lost its label`);
+    assert.ok(entry(key).textContent.includes('1'), `${key} lost its count`);
+  }
+  const showOnly = (label) => [...doc.querySelectorAll('button[aria-label]')].find((el) => el.getAttribute('aria-label') === `Show only ${label}`);
+  const showAll = () => [...doc.querySelectorAll('button[aria-label]')].find((el) => el.getAttribute('aria-label') === 'Show all groups');
 
   const groupCalls = () => calls.filter((c) => c.method === 'GET' && c.url.startsWith('/api/skills?') && c.url.includes('group='));
-  chip('Built in · 1').click();
-  await until(() => groupCalls().length === 1, 'the chip did not ask the server');
-  assert.ok(groupCalls()[0].url.includes('group=builtin'), 'the chip sent the wrong group');
-  await until(() => !rowOf('release-notes') && !rowOf('own-note') && rowOf('built-in-one'), 'the chip did not filter');
-  chip('Built in · 1').click();
-  await until(() => rowOf('release-notes') && rowOf('own-note'), 'the chip did not clear');
-  assert.equal(groupCalls().length, 1, 'clearing the chip sent another group read');
+  showOnly('Built in').click();
+  await until(() => groupCalls().length === 1, 'the overview did not ask the server');
+  assert.ok(groupCalls()[0].url.includes('group=builtin'), 'the overview sent the wrong group');
+  await until(() => !rowOf('release-notes') && !rowOf('own-note') && rowOf('built-in-one'), 'the overview did not filter');
+  assert.ok(showAll(), 'the active group did not offer Show all groups');
+  showAll().click();
+  await until(() => rowOf('release-notes') && rowOf('own-note'), 'Show all groups did not clear');
+  assert.equal(groupCalls().length, 1, 'clearing the group sent another group read');
 });
 
 test('a row click reads the detail once and renders the tree, info block, and formatted body', async () => {

@@ -205,7 +205,10 @@ test('blocking a ticket that has no reason sends only the flag', async () => {
   const host = updMount(12);
   try {
     await sleep(90);
-    const toggle = byAria(host, 'button', 'Blocked (manual)');
+    // The manual-block switch lives in the Dependencies disclosure now.
+    [...host.querySelectorAll('button')].find((b) => b.textContent.includes('Dependencies'))?.click();
+    await sleep(10);
+    const toggle = byAria(host, 'button', 'Blocked manually');
     assert.ok(toggle, 'the manual blocked switch renders');
     toggle.click();
     await sleep(30);

@@ -216,6 +216,11 @@ func (r *Repository) ListTickets(ctx context.Context, f drepo.TicketFilter) ([]a
 	if strings.TrimSpace(f.ProjectID) == "" {
 		return nil, 0, errors.New("board list needs a project id")
 	}
+	// A query that is exactly a ticket ref resolves that one ticket,
+	// whatever the other filters say — archived included.
+	if number, ok := drepo.TicketQueryRef(f.Query); ok {
+		return r.ticketPage(ctx, "t.project_id = ? AND t.number = ?", []any{f.ProjectID, number}, nil, "t.seq ASC", f)
+	}
 	where := []string{"t.project_id = ?"}
 	args := []any{f.ProjectID}
 	if f.Archived {
@@ -286,11 +291,6 @@ func (r *Repository) ListTickets(ctx context.Context, f drepo.TicketFilter) ([]a
 	}
 	whereSQL := strings.Join(where, " AND ")
 
-	var total int
-	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM board_tickets t WHERE `+whereSQL, args...).Scan(&total); err != nil {
-		return nil, 0, err
-	}
-
 	order := ""
 	switch f.Sort {
 	case "", "updated":
@@ -304,6 +304,26 @@ func (r *Repository) ListTickets(ctx context.Context, f drepo.TicketFilter) ([]a
 	default:
 		return nil, 0, fmt.Errorf("unknown board sort %q", f.Sort)
 	}
+	// A numeric token in a word query ranks the ticket with that number
+	// first; the rest keeps the sort order.
+	var rankArgs []any
+	if nums := drepo.TicketQueryNumbers(f.Query); len(nums) > 0 {
+		order = "CASE WHEN t.number IN (" + marks(len(nums)) + ") THEN 0 ELSE 1 END, " + order
+		for _, n := range nums {
+			rankArgs = append(rankArgs, n)
+		}
+	}
+	return r.ticketPage(ctx, whereSQL, args, rankArgs, order, f)
+}
+
+// ticketPage answers one filtered page: the count over the whole match set
+// and the ordered, limited rows. rankArgs binds the ORDER BY placeholders,
+// which follow the WHERE ones in the statement.
+func (r *Repository) ticketPage(ctx context.Context, whereSQL string, args, rankArgs []any, order string, f drepo.TicketFilter) ([]aggregate.Ticket, int, error) {
+	var total int
+	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM board_tickets t WHERE `+whereSQL, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
 	limit := f.Limit
 	if limit <= 0 {
 		limit = 50
@@ -312,8 +332,11 @@ func (r *Repository) ListTickets(ctx context.Context, f drepo.TicketFilter) ([]a
 		limit = 200
 	}
 	offset := max(f.Offset, 0)
-
-	rows, err := r.db.QueryContext(ctx, `SELECT `+ticketCols+` FROM board_tickets t WHERE `+whereSQL+` ORDER BY `+order+` LIMIT ? OFFSET ?`, append(args, limit, offset)...)
+	queryArgs := make([]any, 0, len(args)+len(rankArgs)+2)
+	queryArgs = append(queryArgs, args...)
+	queryArgs = append(queryArgs, rankArgs...)
+	queryArgs = append(queryArgs, limit, offset)
+	rows, err := r.db.QueryContext(ctx, `SELECT `+ticketCols+` FROM board_tickets t WHERE `+whereSQL+` ORDER BY `+order+` LIMIT ? OFFSET ?`, queryArgs...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -420,6 +443,51 @@ func (r *Repository) Comments(ctx context.Context, ticketID string, after int64,
 	}
 	if n := len(out); n > 0 {
 		if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM board_comments WHERE ticket_id = ? AND seq > ?`, ticketID, out[n-1].Seq()).Scan(&page.Remaining); err != nil {
+			return nil, page, err
+		}
+	}
+	return out, page, nil
+}
+
+func (r *Repository) CommentsBefore(ctx context.Context, ticketID string, before int64, limit int) ([]entity.TicketComment, drepo.BoardPage, error) {
+	var page drepo.BoardPage
+	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM board_comments WHERE ticket_id = ?`, ticketID).Scan(&page.Total); err != nil {
+		return nil, page, err
+	}
+	query := `SELECT seq, id, ticket_id, author_kind, author_id, author_name, body, files, created_at
+		FROM board_comments WHERE ticket_id = ?`
+	args := []any{ticketID}
+	if before > 0 {
+		query += ` AND seq < ?`
+		args = append(args, before)
+	}
+	query += ` ORDER BY seq DESC`
+	if limit > 0 {
+		query += ` LIMIT ?`
+		args = append(args, limit)
+	}
+	rows, err := r.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, page, err
+	}
+	defer rows.Close()
+	var out []entity.TicketComment
+	for rows.Next() {
+		c, err := scanComment(rows)
+		if err != nil {
+			return nil, page, err
+		}
+		out = append(out, *c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, page, err
+	}
+	// The window asked newest-first; the page answers oldest first.
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	if n := len(out); n > 0 {
+		if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM board_comments WHERE ticket_id = ? AND seq < ?`, ticketID, out[0].Seq()).Scan(&page.Remaining); err != nil {
 			return nil, page, err
 		}
 	}

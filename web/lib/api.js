@@ -158,7 +158,7 @@ export const api = {
   // hasMore/nextCursor themselves until each list is complete.
   ticket: (pid, ref, opts = {}) => request('GET', `/api/projects/${id(pid)}/tickets/${id(ticketRef(ref))}` + q({
     seen: opts.seen ? 1 : undefined,
-    commentsAfter: opts.commentsAfter, activityBefore: opts.activityBefore, limit: opts.limit,
+    commentsAfter: opts.commentsAfter, commentsBefore: opts.commentsBefore, activityBefore: opts.activityBefore, limit: opts.limit,
   })),
   updateTicket: (pid, ref, patch) => request('PATCH', `/api/projects/${id(pid)}/tickets/${id(ticketRef(ref))}`, { body: patch }),
   watchTicket: (pid, ref, threadId) => request('POST', `/api/projects/${id(pid)}/tickets/${id(ticketRef(ref))}/watch`, { body: { threadId } }),
@@ -462,7 +462,7 @@ export const api = {
   // Leaderboard reads the cached benchmark snapshot; refresh only starts
   // the server-side fetch and answers at once — a repeat joins it, so a
   // short timeout is safe.
-  getLeaderboard: (params = {}) => request('GET', '/api/leaderboard' + q(params)),
+  getLeaderboard: (params = {}, signal) => request('GET', '/api/leaderboard' + q(params), { signal }),
   refreshLeaderboard: () => request('POST', '/api/leaderboard/refresh', { timeout: 15_000 }),
   refreshUsage: (kind, subjectId) => request('POST', `/api/usage/${id(kind)}/${id(subjectId)}/refresh`, { timeout: 60_000 }),
   update: () => request('GET', '/api/update'),

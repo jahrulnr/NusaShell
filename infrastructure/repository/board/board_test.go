@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"testing"
 	"time"
 
@@ -494,6 +495,91 @@ func TestCommentsAndActivityPageBySeqCursor(t *testing.T) {
 	}
 }
 
+// CommentsBefore pages a ticket's comments newest-first in the window and
+// answers them oldest first within the page; Remaining counts the rows
+// older than the page.
+func TestCommentsBeforePagesNewestWindow(t *testing.T) {
+	r, ctx := open(t), context.Background()
+	owner := valueobject.OwnerActor()
+	tk := ticket(t, "p_1", "paged back", "", owner)
+	create(t, r, tk)
+	seqs := make([]int64, 5)
+	for i := 0; i < 5; i++ {
+		c, err := entity.NewTicketComment("", tk.ID(), owner, "c"+string(rune('a'+i)), nil, repoNow.Add(time.Duration(i+1)*time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := r.AddComment(ctx, tk, c, tk.NoteComment(owner, repoNow.Add(time.Duration(i+1)*time.Second))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stored, _, err := r.Comments(ctx, tk.ID(), 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range stored {
+		seqs[c.Body()[1]-'a'] = c.Seq()
+	}
+	bodies := func(cs []entity.TicketComment) []string {
+		out := make([]string, len(cs))
+		for i, c := range cs {
+			out[i] = c.Body()
+		}
+		return out
+	}
+
+	// CB1: before 0 takes the newest page; rows come back ascending.
+	comments, page, err := r.CommentsBefore(ctx, tk.ID(), 0, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := bodies(comments); !reflect.DeepEqual(got, []string{"cd", "ce"}) {
+		t.Fatalf("CB1 comments = %v", got)
+	}
+	if comments[0].Seq() != seqs[3] || comments[1].Seq() != seqs[4] {
+		t.Fatalf("CB1 seqs = %d,%d want %d,%d", comments[0].Seq(), comments[1].Seq(), seqs[3], seqs[4])
+	}
+	if page.Total != 5 || page.Remaining != 3 {
+		t.Fatalf("CB1 page = %+v", page)
+	}
+
+	// CB2: before the page's first seq takes the next older window.
+	comments, page, err = r.CommentsBefore(ctx, tk.ID(), comments[0].Seq(), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := bodies(comments); !reflect.DeepEqual(got, []string{"cb", "cc"}) {
+		t.Fatalf("CB2 comments = %v", got)
+	}
+	if page.Remaining != 1 {
+		t.Fatalf("CB2 page = %+v", page)
+	}
+
+	// CB3: the last window answers what remains with nothing older.
+	comments, page, err = r.CommentsBefore(ctx, tk.ID(), comments[0].Seq(), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := bodies(comments); !reflect.DeepEqual(got, []string{"ca"}) {
+		t.Fatalf("CB3 comments = %v", got)
+	}
+	if page.Remaining != 0 {
+		t.Fatalf("CB3 page = %+v", page)
+	}
+
+	// CB4: limit <= 0 returns every match, still ascending.
+	comments, page, err = r.CommentsBefore(ctx, tk.ID(), 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := bodies(comments); !reflect.DeepEqual(got, []string{"ca", "cb", "cc", "cd", "ce"}) {
+		t.Fatalf("CB4 comments = %v", got)
+	}
+	if page.Total != 5 || page.Remaining != 0 {
+		t.Fatalf("CB4 page = %+v", page)
+	}
+}
+
 func TestTicketBlockersRoundTrip(t *testing.T) {
 	r, ctx := open(t), context.Background()
 	owner := valueobject.OwnerActor()
@@ -604,5 +690,106 @@ func TestTicketBlockersRoundTrip(t *testing.T) {
 	}
 	if len(blocking) != 0 {
 		t.Fatalf("links survived ticket delete: %+v", blocking)
+	}
+}
+
+// A query that is exactly a ticket ref resolves that ticket alone,
+// whatever the other filters say — status, archived, and the rest.
+func TestRefQueryBypassesFilters(t *testing.T) {
+	r, ctx := open(t), context.Background()
+	owner := valueobject.OwnerActor()
+
+	done := enum.TicketStatusDone
+	target := ticket(t, "p_1", "the target", "", owner)
+	create(t, r, target)
+	applyAndSave(t, r, target, aggregate.TicketPatch{Status: &done}, owner)
+
+	// R1: "#N" returns the done ticket even under an open-status filter.
+	for _, q := range []string{"#1", "1"} {
+		hits, total, err := r.ListTickets(ctx, drepo.TicketFilter{ProjectID: "p_1", Query: q, Status: []enum.TicketStatus{enum.TicketStatusTodo}})
+		if err != nil || total != 1 || len(hits) != 1 || hits[0].ID() != target.ID() {
+			t.Fatalf("ref %q under status filter total=%d hits=%v err=%v", q, total, ids(hits), err)
+		}
+	}
+
+	// R3: an archived ticket answers with archived set, filters ignored.
+	archived := ticket(t, "p_1", "the archived", "", owner)
+	create(t, r, archived)
+	act, changed := archived.Archive(owner, repoNow.Add(2*time.Minute))
+	if !changed {
+		t.Fatal("archive did not change ticket")
+	}
+	if err := r.SaveTicket(ctx, archived, []entity.TicketActivity{act}); err != nil {
+		t.Fatal(err)
+	}
+	hits, total, err := r.ListTickets(ctx, drepo.TicketFilter{ProjectID: "p_1", Query: "#2", Archived: false, Status: []enum.TicketStatus{enum.TicketStatusDone}})
+	if err != nil || total != 1 || len(hits) != 1 || hits[0].ID() != archived.ID() || hits[0].ArchivedAt().IsZero() {
+		t.Fatalf("archived ref total=%d hits=%v err=%v", total, ids(hits), err)
+	}
+
+	// R4: a missing number answers an empty list, total 0.
+	hits, total, err = r.ListTickets(ctx, drepo.TicketFilter{ProjectID: "p_1", Query: "#999"})
+	if err != nil || total != 0 || len(hits) != 0 {
+		t.Fatalf("missing ref total=%d hits=%v err=%v", total, ids(hits), err)
+	}
+
+	// R5: "#0", "00", and "#003"-style leading-zero queries are not refs —
+	// the words path keeps the filters. "#003" still finds #3 by its
+	// numeric token when unfiltered, but the done filter empties it.
+	third := ticket(t, "p_1", "the third", "", owner)
+	create(t, r, third)
+	for _, q := range []string{"#0", "00", "#003"} {
+		hits, total, err = r.ListTickets(ctx, drepo.TicketFilter{ProjectID: "p_1", Query: q, Status: []enum.TicketStatus{enum.TicketStatusDone}})
+		if err != nil || total != 0 || len(hits) != 0 {
+			t.Fatalf("non-ref %q under status filter total=%d hits=%v err=%v", q, total, ids(hits), err)
+		}
+	}
+	hits, total, err = r.ListTickets(ctx, drepo.TicketFilter{ProjectID: "p_1", Query: "#003"})
+	if err != nil || total != 1 || len(hits) != 1 || hits[0].ID() != third.ID() {
+		t.Fatalf("leading-zero word query total=%d hits=%v err=%v", total, ids(hits), err)
+	}
+}
+
+// A numeric token inside a word query ranks the ticket with that number
+// first; the rest keeps the existing order.
+func TestWordQueryRanksExactNumberFirst(t *testing.T) {
+	r, ctx := open(t), context.Background()
+	owner := valueobject.OwnerActor()
+
+	// #5 is the decoy: it matches "12 login" and is touched later, so the
+	// default order puts it first. #12 is the target the token names.
+	var five, twelve *aggregate.Ticket
+	for i := 1; i <= 12; i++ {
+		title, body := "filler "+strconv.Itoa(i), ""
+		switch i {
+		case 5:
+			title, body = "login tweak", "notes 12 here"
+		case 12:
+			title, body = "login panel", "issue 12 details"
+		}
+		tk := ticket(t, "p_1", title, body, owner)
+		create(t, r, tk)
+		if i == 5 {
+			five = tk
+		}
+		if i == 12 {
+			twelve = tk
+		}
+	}
+	pri := enum.TicketPriorityHigh
+	acts, err := five.Apply(aggregate.TicketPatch{Priority: &pri}, owner, repoNow.Add(2*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SaveTicket(ctx, five, acts); err != nil {
+		t.Fatal(err)
+	}
+
+	hits, total, err := r.ListTickets(ctx, drepo.TicketFilter{ProjectID: "p_1", Query: "12 login"})
+	if err != nil || total != 2 || len(hits) != 2 {
+		t.Fatalf("word query total=%d hits=%v err=%v", total, ids(hits), err)
+	}
+	if hits[0].ID() != twelve.ID() || hits[1].ID() != five.ID() {
+		t.Fatalf("rank order = %v, want #12 then #5", ids(hits))
 	}
 }

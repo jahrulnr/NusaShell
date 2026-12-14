@@ -4,7 +4,8 @@
 // terminal keeps its session while another tab shows.
 import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { api, errorText, placeFileURL } from '../lib/api.js';
-import { state } from '../lib/store.js';
+import { state, emit } from '../lib/store.js';
+import { nearestListable } from '../lib/pane-state.js';
 import { Icon } from './icons.js';
 import { cx, IconButton, Spinner, ErrorBlock } from './ui.js';
 import { PaneSplitter } from './splitter.js';
@@ -116,7 +117,7 @@ export function SidePane({ room: r, browser, pane, setPane }) {
     </div>
     ${pane === 'browser' && html`<${BrowserPanel} room=${r} browser=${browser} />`}
     ${(tabs.files || pane === 'files') && html`<div key=${'files' + scope} class=${cx('flex-1 min-h-0 flex-col', pane === 'files' ? 'flex' : 'hidden')}><${FilesPane} room=${r} place=${place} roots=${roots} /></div>`}
-    ${(tabs.git || pane === 'git') && html`<div key=${'git' + scope} class=${cx('flex-1 min-h-0 flex-col', pane === 'git' ? 'flex' : 'hidden')}><${GitPane} place=${place} /></div>`}
+    ${(tabs.git || pane === 'git') && html`<div key=${'git' + scope} class=${cx('flex-1 min-h-0 flex-col', pane === 'git' ? 'flex' : 'hidden')}><${GitPane} place=${place} room=${r} /></div>`}
     ${(tabs.board || pane === 'board') && html`<div key=${'board' + pid} class=${cx('flex-1 min-h-0 flex-col', pane === 'board' ? 'flex' : 'hidden')}><${BoardPane} room=${r} projectId=${pid} open=${r.boardOpen} /></div>`}
     ${(tabs.terminal || pane === 'terminal') && html`<div key=${'terminal' + scope} class=${cx('flex-1 min-h-0 flex-col', pane === 'terminal' ? 'flex' : 'hidden')}><${TerminalPane} room=${r} place=${place} roots=${roots} active=${pane === 'terminal'} /></div>`}
     ${(tabs.workers || pane === 'workers') && html`<div key=${'workers' + scope} class=${cx('flex-1 min-h-0 flex-col', pane === 'workers' ? 'flex' : 'hidden')}><${WorkersPane} room=${r} /></div>`}
@@ -133,12 +134,13 @@ const fileCandidate = (roots, kind, f) => {
   return { kind, id: f.path, name: f.name, detail: root ? f.path.slice(root.length + 1) : f.path };
 };
 
-function FilesPane({ room: r, place, roots }) {
+export function FilesPane({ room: r, place, roots }) {
   const [path, setPath] = useState('');
   const [dir, setDir] = useState({ status: 'idle' });
   const [hidden, setHidden] = useState(false);
+  const [gone, setGone] = useState(false);
+  const [decided, setDecided] = useState(false);
   const latest = useRef(0);
-  useEffect(() => { if (!path && roots.list[0]) setPath(roots.list[0]); }, [roots.list[0]]);
   const load = async (p = path) => {
     if (!p) return;
     const n = ++latest.current;
@@ -152,6 +154,48 @@ function FilesPane({ room: r, place, roots }) {
   };
   useEffect(() => { load(path); }, [path]);
   useEffect(() => () => { latest.current++; }, []);
+
+  // writeFiles keeps the folder and the dotfile toggle on the room, so the
+  // view save — sync() in views.js, fed by emit the way the composer's
+  // draft changes reach it — carries them across a room switch and a
+  // reload. There is no second save path.
+  const writeFiles = (p, h) => {
+    r.panes = { ...(r.panes || {}), files: { path: p || '', hidden: !!h } };
+    emit();
+  };
+  // show is the one place a folder lands: state, the kept slice, and the
+  // gone-note all move together. Owner navigation clears the note.
+  const show = (p, h, note = false) => {
+    setDecided(true);
+    setGone(note);
+    setHidden(h);
+    setPath(p);
+    writeFiles(p, h);
+  };
+  const go = (p) => show(p, hidden);
+
+  // The kept view decides the folder once, after the roots and the view
+  // are in: a saved path inside a root is listed — walking up to the
+  // nearest folder that still lists, with the note — anything else falls
+  // back to the first root with no note. Once decided, the owner's own
+  // navigation is never overridden.
+  useEffect(() => {
+    if (decided || roots.status !== 'ready') return;
+    if (r.view && !r.view.ready) return;
+    const saved = r.panes?.files;
+    const h = saved?.hidden === true;
+    const wanted = typeof saved?.path === 'string' ? saved.path : '';
+    if (wanted && rootOf(roots.list, wanted)) {
+      let live = true;
+      nearestListable(wanted, api.list).then(({ path: p, note }) => {
+        if (!live) return;
+        if (p) show(p, h, note);
+        else show(roots.list[0] || '', h, true);
+      });
+      return () => { live = false; };
+    }
+    show(roots.list[0] || '', h);
+  }, [decided, roots.status, roots.list, r.view?.ready]);
   const preview = (f) => openPreview(placeFileURL(r, f.path, place), f.name);
   // The Attach button asks the shared intake rule: a studio room takes the
   // file kinds its medium accepts — saved rooms included — and a chat room
@@ -161,19 +205,24 @@ function FilesPane({ room: r, place, roots }) {
   const visible = (x) => hidden || !x.name.startsWith('.');
   if (roots.status === 'loading' && !path) return html`<div class="flex items-center gap-2 p-4 text-muted text-[13px]"><${Spinner} size=${12} /> Finding the thread's folders…</div>`;
   if (roots.status === 'error') return html`<div class="p-3"><${ErrorBlock} title="Could not find the thread's folders" message=${roots.error} onRetry=${roots.reload} /></div>`;
+  const viewPending = !!(r.view && !r.view.ready);
+  if (roots.status === 'ready' && (viewPending || !decided)) {
+    return html`<div class="flex items-center gap-2 p-4 text-muted text-[13px]"><${Spinner} size=${12} /> Loading…</div>`;
+  }
   if (!path) return html`<p class="p-4 text-[13px] text-muted">This thread has no folder to show. Pick a workspace for it first.</p>`;
   return html`
     <div class="flex items-center gap-1 h-9 px-2 border-b border-line shrink-0">
-      <${IconButton} icon="chevronUp" size=${14} label="Up one folder" disabled=${!dir.parent} onClick=${() => setPath(dir.parent)} class="size-7" />
-      <div class="flex-1 min-w-0"><${RootPicker} roots=${roots} path=${dir.path || path} onPick=${setPath} /></div>
-      <${IconButton} icon="eye" size=${14} label=${hidden ? 'Hide dotfiles' : 'Show dotfiles'} active=${hidden} aria-pressed=${hidden} onClick=${() => setHidden(!hidden)} class="size-7" />
+      <${IconButton} icon="chevronUp" size=${14} label="Up one folder" disabled=${!dir.parent} onClick=${() => go(dir.parent)} class="size-7" />
+      <div class="flex-1 min-w-0"><${RootPicker} roots=${roots} path=${dir.path || path} onPick=${go} /></div>
+      <${IconButton} icon="eye" size=${14} label=${hidden ? 'Hide dotfiles' : 'Show dotfiles'} active=${hidden} aria-pressed=${hidden} onClick=${() => { const h = !hidden; setHidden(h); writeFiles(path, h); }} class="size-7" />
       <${IconButton} icon="refresh" size=${14} label="Refresh" onClick=${() => load()} class="size-7" />
     </div>
+    ${gone && html`<p class="px-3 py-2 text-[12px] text-muted border-b border-line shrink-0">That folder is gone. Showing its nearest parent.</p>`}
     <div class="flex-1 min-h-0 overflow-y-auto py-1 text-[13px]">
       ${dir.status === 'loading' && !dir.dirs && html`<div class="flex items-center gap-2 px-3 py-3 text-muted"><${Spinner} size=${12} /> Loading…</div>`}
       ${dir.status === 'error' && html`<div class="p-3"><${ErrorBlock} title="Could not open this folder" message=${dir.error} onRetry=${() => load()} /></div>`}
       ${dir.dirs && html`
-        ${dir.dirs.filter(visible).map((d) => html`<button key=${d.path} type="button" onClick=${() => setPath(d.path)} title=${d.path}
+        ${dir.dirs.filter(visible).map((d) => html`<button key=${d.path} type="button" onClick=${() => go(d.path)} title=${d.path}
           draggable=${true} onDragStart=${(e) => setDrag(e, fileCandidate(roots, 'folder', d))} data-file-row=${d.path}
           class="w-full flex items-center gap-2 px-3 h-8 hover:bg-hover text-left"><${Icon} name="folder" size=${14} class="text-muted shrink-0" /><span class="truncate">${d.name}</span></button>`)}
         ${dir.files.filter(visible).map((f) => html`<div key=${f.path} class="flex items-center min-w-0">

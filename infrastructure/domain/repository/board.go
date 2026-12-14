@@ -2,7 +2,10 @@ package repository
 
 import (
 	"context"
+	"strconv"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
@@ -13,7 +16,7 @@ import (
 // TicketFilter narrows one project's ticket list. Filters combine with AND.
 type TicketFilter struct {
 	ProjectID string // required
-	Query     string // full text over title, body and comment bodies; "#12" or "12" also matches number 12
+	Query     string // full text over title, body and comment bodies; a query that is exactly a ref ("#12" or "12") returns that one ticket alone, whatever the other filters say
 	Status    []enum.TicketStatus
 	Kind      []enum.TicketKind
 	Priority  []enum.TicketPriority
@@ -25,6 +28,46 @@ type TicketFilter struct {
 	Sort      string // "updated" (default, desc), "created" (desc), "priority" (urgent first, then updated desc), "number" (asc)
 	Limit     int    // 0 = 50, max 200
 	Offset    int
+}
+
+// TicketQueryRef reports whether q is exactly one ticket ref — "#N" or "N",
+// N a decimal integer ≥ 1 written without a leading zero — and answers N.
+// Such a query resolves that one ticket whatever the other filters say;
+// "#0", "00", and "#012" are not refs and take the words path.
+func TicketQueryRef(q string) (int, bool) {
+	q = strings.TrimPrefix(strings.TrimSpace(q), "#")
+	if q == "" || q[0] == '0' {
+		return 0, false
+	}
+	for i := 0; i < len(q); i++ {
+		if q[i] < '0' || q[i] > '9' {
+			return 0, false
+		}
+	}
+	n, err := strconv.Atoi(q)
+	return n, err == nil && n > 0
+}
+
+// TicketQueryNumbers answers the ticket numbers a word query's numeric
+// tokens name — each run of letters-and-digits-free digits is one token,
+// so "#12" inside words counts as 12 — for ranking those tickets first.
+// A query that is itself a ref never reaches the word path; callers check
+// TicketQueryRef first.
+func TicketQueryNumbers(q string) []int {
+	words := strings.FieldsFunc(q, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+	var out []int
+	seen := map[int]bool{}
+	for _, w := range words {
+		n, err := strconv.Atoi(w)
+		if err != nil || n < 1 || seen[n] {
+			continue
+		}
+		seen[n] = true
+		out = append(out, n)
+	}
+	return out
 }
 
 // TicketCounts summarizes one project's board. ByStatus and Unread count
@@ -68,6 +111,12 @@ type Board interface {
 	// seq > after, at most limit (limit <= 0 returns every match). The page
 	// carries the list's total and how many rows remain beyond it.
 	Comments(ctx context.Context, ticketID string, after int64, limit int) ([]entity.TicketComment, BoardPage, error)
+	// CommentsBefore returns one page of a ticket's comments, newest first in
+	// the window: rows with seq < before, the newest such rows when before is
+	// 0; the rows come back oldest first within the page. limit <= 0 returns
+	// every match. The page carries the ticket's total comment count and how
+	// many rows lie older than the page.
+	CommentsBefore(ctx context.Context, ticketID string, before int64, limit int) ([]entity.TicketComment, BoardPage, error)
 	// Activity returns one page of a ticket's activity, newest first: rows with
 	// seq < before (0 starts at the newest), at most limit (limit <= 0 returns
 	// every match). The page carries the list's total and how many rows remain

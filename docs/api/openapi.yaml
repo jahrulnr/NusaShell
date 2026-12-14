@@ -2006,9 +2006,9 @@ paths:
       summary: List a project's tickets
       description: |
         Filtered, searched, and paged ticket list for one project's board.
-        `counts` is the whole board's summary, independent of the filter.
+        `counts` is the whole board's summary, independent of the filter, except for a ticket-ref query (see `q`), where counts cover that one ticket.
       parameters:
-        - { name: q, in: query, schema: { type: string }, description: Full-text search over title and body. }
+        - { name: q, in: query, schema: { type: string }, description: "`q` searches titles, descriptions, and comments with every word required, and a query that is exactly a ticket ref (`#N` or `N`, N ≥ 1, no leading zero) returns that one ticket regardless of the status, kind, priority, label, assignee, unread, archived, blocked, or preset filters; the list then holds that ticket alone, or nothing when the number does not exist. A numeric token in a word query ranks the ticket with that number first." }
         - { name: status, in: query, schema: { type: string }, description: "Comma-separated statuses: backlog, todo, in_progress, review, done, canceled. Unknown value is a 400." }
         - { name: kind, in: query, schema: { type: string }, description: "Comma-separated kinds: feature, bug, task. Unknown value is a 400." }
         - { name: priority, in: query, schema: { type: string }, description: "Comma-separated priorities: low, medium, high, urgent. Unknown value is a 400." }
@@ -2090,15 +2090,20 @@ paths:
       summary: Get one ticket with comments and activity
       description: >-
         `seen=1` clears the owner-unread mark as the detail is answered.
-        Comment files never carry a host path over HTTP. Comments and
-        activity are paged by seq cursor: comments ascend from
-        `commentsAfter`, activity descends from `activityBefore` (0 starts at
-        the newest), and `limit` is rows per list (default 100, maximum 500).
-        Each list's `*Page` object says whether rows remain and which cursor
-        fetches them — follow `nextCursor` while `hasMore` is true.
+        Comment files never carry a host path over HTTP. Comments page
+        newest first: with no cursor, or `commentsBefore` 0, the newest
+        page is returned, `commentsBefore` reads older pages (oldest first
+        within the page), and `commentsAfter` reads newer ones ascending —
+        the two cursors are exclusive. Activity descends from
+        `activityBefore` (0 starts at the newest), and `limit` is rows per
+        list (default 100, maximum 500). Each list's `*Page` object says
+        whether rows remain and which cursor fetches them — follow
+        `nextCursor` while `hasMore` is true, passing it back as the cursor
+        of the same direction.
       parameters:
         - { name: seen, in: query, schema: { type: string, enum: ["1", "true"] }, description: Mark the ticket read for the owner. }
-        - { name: commentsAfter, in: query, schema: { type: integer, minimum: 0 }, description: Return comments with seq greater than this cursor. }
+        - { name: commentsAfter, in: query, schema: { type: integer, minimum: 0 }, description: "Return comments with seq greater than this cursor, ascending. Supplying both commentsAfter and commentsBefore is 400." }
+        - { name: commentsBefore, in: query, schema: { type: integer, minimum: 0 }, description: "Return the comments with seq smaller than this cursor, oldest first within the page; 0 or absent returns the newest page." }
         - { name: activityBefore, in: query, schema: { type: integer, minimum: 0 }, description: Return activity with seq smaller than this cursor, newest first; 0 starts at the newest. }
         - { name: limit, in: query, schema: { type: integer, minimum: 0, maximum: 500 }, description: Rows per list; 0 takes the default of 100, values above 500 clamp to 500. }
       responses:
@@ -4580,13 +4585,17 @@ paths:
         (default) pages every configured model row's capability tier —
         one row per model at one effort, ordered by provider, model, then
         effort — and `arena` pages the deduplicated cache entries in cache
-        order. `q` is a case-insensitive substring over the tab's name
-        fields (`modelName`, `modelId`, `providerName` on mine;
+        order by default. `q` is a case-insensitive substring over the tab's
+        name fields (`modelName`, `modelId`, `providerName` on mine;
         `modelDisplay`, `key` on arena). `mapped` narrows the mine tab to
         rows whose verdict matched an Arena entry (`mapped`) or did not
         (`unmapped`); on `tab=arena` only empty or `all` is accepted.
-        `page.total` counts the rows the tab, `q`, and `mapped` match —
-        `counts` ignores `q` and `mapped`: `mine` is every configured model
+        Arena's `sort=rating` orders all matching rows by descending score;
+        `sort=rating-asc` orders them by ascending score. Both sort before
+        paging and keep cache order for ties. Mine's repeatable
+        `tier` filter matches any supplied tier and combines with `q` and
+        `mapped`. `page.total` counts the filtered rows. `counts` ignores
+        these filters: `mine` is every configured model
         row, `mapped`/`unmapped` split it, `arena` is every cache entry.
         `models` carries the page on the mine tab and is `[]` on arena;
         `arena` carries it on the arena tab and is `[]` on mine. `sources`
@@ -4603,6 +4612,16 @@ paths:
         - { name: tab, in: query, schema: { type: string, enum: [mine, arena], default: mine } }
         - { name: q, in: query, schema: { type: string }, description: "Case-insensitive substring over the tab's name fields; empty is no filter." }
         - { name: mapped, in: query, schema: { type: string, enum: [all, mapped, unmapped], default: all }, description: "Mine tab only — `mapped`/`unmapped` split on the Arena match; `all` or empty keeps every row. On `tab=arena` only empty or `all` is accepted." }
+        - name: sort
+          in: query
+          description: "Arena only. Omit or leave empty for cache order. `rating` sorts high to low and `rating-asc` low to high before paging, with ties in cache order. Refused on Mine."
+          schema: { type: string, enum: ['', cache, rating, rating-asc], default: cache }
+        - name: tier
+          in: query
+          description: "Mine only. Repeat `tier` to match any of the supplied verdict tiers; omit to keep all tiers. Empty values are invalid. Refused on Arena."
+          style: form
+          explode: true
+          schema: { type: array, items: { type: string, enum: [frontier, mid, small, unknown] } }
         - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
       responses:
@@ -11177,8 +11196,9 @@ components:
         createdAt: { type: string, format: date-time }
     TicketActivity:
       type: object
-      required: [actor, kind, field, from, to, at]
+      required: [seq, actor, kind, field, from, to, at]
       properties:
+        seq: { type: integer, format: int64, description: The storage row's sequence. Each row's seq is the cursor an activity page resumes from (`activityBefore`). }
         actor: { $ref: "#/components/schemas/BoardActor" }
         kind: { type: string, description: created, assigned, status, priority, kind, labels, blocked, archived, restored, attached (`to` names the files), detached (`from` names the file), and the like. }
         field: { type: string }
@@ -11193,13 +11213,13 @@ components:
         returned: { type: integer, minimum: 0 }
         remaining: { type: integer, minimum: 0, description: Rows not yet returned in the paging direction after this page. }
         hasMore: { type: boolean }
-        nextCursor: { type: integer, format: int64, description: The seq to feed back as the next page's cursor; present only when hasMore is true. }
+        nextCursor: { type: integer, format: int64, description: "Feed back as the cursor of the same direction: commentsBefore for an older page, commentsAfter for a newer page, activityBefore for activity; present only when hasMore is true." }
     TicketDetail:
       type: object
       required: [ticket, comments, activity, commentsPage, activityPage, watchers]
       properties:
         ticket: { $ref: "#/components/schemas/Ticket" }
-        comments: { type: array, items: { $ref: "#/components/schemas/TicketComment" }, description: One page, ascending by seq from commentsAfter. }
+        comments: { type: array, items: { $ref: "#/components/schemas/TicketComment" }, description: "One page, oldest first within the page. The newest page by default; commentsBefore pages older, commentsAfter pages newer." }
         activity: { type: array, items: { $ref: "#/components/schemas/TicketActivity" }, description: One page, newest first from activityBefore. Comment activity is not listed; the comment cards are the record. }
         commentsPage: { $ref: "#/components/schemas/TicketPageInfo" }
         activityPage: { $ref: "#/components/schemas/TicketPageInfo" }

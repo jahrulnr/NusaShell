@@ -474,6 +474,8 @@ func TestBoardHTTPDetailPaging(t *testing.T) {
 		return d
 	}
 
+	// No cursor answers the newest page: the 100 newest of 120 comments,
+	// with the 20 older rows remaining behind the backward cursor.
 	d1 := get("")
 	if len(d1.Comments) != 100 || d1.CommentsPage.Total != 120 || d1.CommentsPage.Remaining != 20 || !d1.CommentsPage.HasMore {
 		t.Fatalf("page1 comments = %d, pageInfo %+v", len(d1.Comments), d1.CommentsPage)
@@ -485,7 +487,8 @@ func TestBoardHTTPDetailPaging(t *testing.T) {
 	if len(d1.Activity) != 100 || d1.ActivityPage.Total != 121 || d1.ActivityPage.Remaining != 21 || !d1.ActivityPage.HasMore {
 		t.Fatalf("page1 activity = %d, pageInfo %+v", len(d1.Activity), d1.ActivityPage)
 	}
-	d2 := get("?commentsAfter=" + strconv.FormatInt(d1.CommentsPage.NextCursor, 10) + "&activityBefore=" + strconv.FormatInt(d1.ActivityPage.NextCursor, 10))
+	// commentsBefore walks the older window; activityBefore the newer one.
+	d2 := get("?commentsBefore=" + strconv.FormatInt(d1.CommentsPage.NextCursor, 10) + "&activityBefore=" + strconv.FormatInt(d1.ActivityPage.NextCursor, 10))
 	if len(d2.Comments) != 20 || d2.CommentsPage.Remaining != 0 || d2.CommentsPage.HasMore {
 		t.Fatalf("page2 comments = %d, pageInfo %+v", len(d2.Comments), d2.CommentsPage)
 	}
@@ -498,11 +501,16 @@ func TestBoardHTTPDetailPaging(t *testing.T) {
 	if len(d3.Comments) != 10 || !d3.CommentsPage.HasMore {
 		t.Fatalf("limit=10 comments = %d, pageInfo %+v", len(d3.Comments), d3.CommentsPage)
 	}
-	for _, q := range []string{"?limit=-1", "?commentsAfter=-1", "?activityBefore=-1", "?commentsAfter=abc"} {
+	for _, q := range []string{"?limit=-1", "?commentsAfter=-1", "?commentsBefore=-1", "?activityBefore=-1", "?commentsAfter=abc", "?commentsBefore=abc", "?commentsAfter=1&commentsBefore=2"} {
 		rec := doBoardRequest(t, fx.handler, "GET", base+"/"+ticket.Ref+q, "", nil)
 		if rec.Code != 400 {
 			t.Fatalf("%s → %d: %s", q, rec.Code, rec.Body.String())
 		}
+	}
+	// CB9: a non-integer commentsBefore names its parameter in the problem.
+	rec = doBoardRequest(t, fx.handler, "GET", base+"/"+ticket.Ref+"?commentsBefore=abc", "", nil)
+	if rec.Code != 400 || !strings.Contains(rec.Body.String(), "commentsBefore must be an integer") {
+		t.Fatalf("commentsBefore=abc → %d: %s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -680,5 +688,24 @@ func TestBoardBlockedConsistencyAcrossSurfaces(t *testing.T) {
 	}
 	if httpRow == nil || !httpRow.Blocked {
 		t.Fatalf("http list #2 row = %+v", httpRow)
+	}
+}
+
+// A query that is exactly a ticket ref ignores the status filter: the
+// done ticket answers under status=todo, and a missing number is empty.
+func TestBoardHTTPRefQueryBypassesStatusFilter(t *testing.T) {
+	fx := setupBoardHTTP(t)
+	base := "/api/projects/" + fx.projectID + "/tickets"
+	rec := doBoardRequest(t, fx.handler, "POST", base, "application/json", bytes.NewReader([]byte(`{"title":"Done target","status":"done"}`)))
+	if rec.Code != 201 {
+		t.Fatalf("create %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = doBoardRequest(t, fx.handler, "GET", base+"?q=%231&status=todo", "", nil)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"total":1`) || !strings.Contains(rec.Body.String(), `"number":1`) {
+		t.Fatalf("ref query %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = doBoardRequest(t, fx.handler, "GET", base+"?q=%23999&status=todo", "", nil)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"total":0`) {
+		t.Fatalf("missing ref %d: %s", rec.Code, rec.Body.String())
 	}
 }

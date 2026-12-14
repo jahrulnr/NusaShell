@@ -47,12 +47,46 @@ func Register(api *gin.RouterGroup, svc Service) {
 			transport.WriteProblem(c, http.StatusBadRequest, "invalid_argument", "mapped must be all, mapped, or unmapped")
 			return
 		}
+		// sort is arena-only; absent or empty means cache order, one
+		// occurrence at most.
+		sorts, hasSort := c.GetQueryArray("sort")
+		sort := ""
+		if hasSort && (len(sorts) > 1 || sorts[0] != "") && tab != "arena" {
+			transport.WriteProblem(c, http.StatusBadRequest, "invalid_argument", "sort applies to the arena tab only")
+			return
+		}
+		if hasSort {
+			if len(sorts) != 1 || (sorts[0] != "" && sorts[0] != "cache" && sorts[0] != "rating" && sorts[0] != "rating-asc") {
+				transport.WriteProblem(c, http.StatusBadRequest, "invalid_argument", "sort must be cache, rating, or rating-asc")
+				return
+			}
+			sort = sorts[0]
+		}
+		// tier repeats on the mine tab (the default); every value parses
+		// through the domain's tier set — "unknown" included — and an
+		// empty value or a comma list is invalid.
+		var tiers []valueobject.Tier
+		if raw, hasTier := c.GetQueryArray("tier"); hasTier {
+			if tab == "arena" {
+				transport.WriteProblem(c, http.StatusBadRequest, "invalid_argument", "tier applies to the mine tab only")
+				return
+			}
+			tiers = make([]valueobject.Tier, 0, len(raw))
+			for _, v := range raw {
+				tier, ok := valueobject.ParseTier(v)
+				if !ok {
+					transport.WriteProblem(c, http.StatusBadRequest, "invalid_argument", "tier must be frontier, mid, small, or unknown")
+					return
+				}
+				tiers = append(tiers, tier)
+			}
+		}
 		offset, limit, ok := transport.ParsePageParams(c, 50, 200)
 		if !ok {
 			return
 		}
 		page, err := svc.Page(c.Request.Context(), appleaderboard.Query{
-			Tab: tab, Q: c.Query("q"), Mapped: mapped, Offset: offset, Limit: limit,
+			Tab: tab, Q: c.Query("q"), Mapped: mapped, Sort: sort, Tiers: tiers, Offset: offset, Limit: limit,
 		})
 		if err != nil {
 			transport.RespondError(c, err)

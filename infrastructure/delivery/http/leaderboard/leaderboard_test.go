@@ -6,7 +6,9 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -731,5 +733,266 @@ func TestGetPageQueryParam(t *testing.T) {
 	counts, _ := body["counts"].(map[string]any)
 	if counts["mine"] != float64(2) {
 		t.Fatalf("counts with q = %v", counts)
+	}
+}
+
+// captureService records the Query the transport routes and answers a
+// minimal page — the routed-values tests assert on it, not on rendering.
+type captureService struct {
+	mu sync.Mutex
+	q  appleaderboard.Query
+}
+
+func (c *captureService) Page(_ context.Context, q appleaderboard.Query) (appleaderboard.Page, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.q = q
+	tab := q.Tab
+	if tab == "" {
+		tab = "mine"
+	}
+	return appleaderboard.Page{
+		Tab:     tab,
+		Sources: []appleaderboard.SourceView{},
+		Models:  []appleaderboard.ModelBenchmark{},
+		Arena:   []valueobject.BenchmarkEntry{},
+	}, nil
+}
+
+func (c *captureService) Start() bool      { return false }
+func (c *captureService) Refreshing() bool { return false }
+
+func (c *captureService) last() appleaderboard.Query {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.q
+}
+
+func problemDetail(t *testing.T, body map[string]any) string {
+	t.Helper()
+	if body["code"] != "invalid_argument" {
+		t.Fatalf("problem code = %v, want invalid_argument: %v", body["code"], body)
+	}
+	detail, _ := body["detail"].(string)
+	return detail
+}
+
+func TestSortTierWireValidation(t *testing.T) {
+	svc := &captureService{}
+	r := router(t, svc)
+	for _, tc := range []struct{ path, detail string }{
+		{"/api/leaderboard?tab=mine&sort=rating", "sort applies to the arena tab only"},
+		{"/api/leaderboard?sort=cache", "sort applies to the arena tab only"},
+		{"/api/leaderboard?tab=arena&sort=bogus", "sort must be cache, rating, or rating-asc"},
+		{"/api/leaderboard?tab=arena&sort=Rating", "sort must be cache, rating, or rating-asc"},
+		{"/api/leaderboard?tab=arena&sort=cache&sort=rating", "sort must be cache, rating, or rating-asc"},
+		{"/api/leaderboard?tab=arena&sort=rating-asc&sort=rating", "sort must be cache, rating, or rating-asc"},
+		{"/api/leaderboard?tab=arena&tier=frontier", "tier applies to the mine tab only"},
+		{"/api/leaderboard?tab=arena&tier=", "tier applies to the mine tab only"},
+		{"/api/leaderboard?tier=bogus", "tier must be frontier, mid, small, or unknown"},
+		{"/api/leaderboard?tier=Frontier", "tier must be frontier, mid, small, or unknown"},
+		{"/api/leaderboard?tier=", "tier must be frontier, mid, small, or unknown"},
+		{"/api/leaderboard?tier=frontier,mid", "tier must be frontier, mid, small, or unknown"},
+	} {
+		code, body := do(t, r, http.MethodGet, tc.path)
+		if code != http.StatusBadRequest {
+			t.Fatalf("GET %s = %d %v, want 400", tc.path, code, body)
+		}
+		if got := problemDetail(t, body); got != tc.detail {
+			t.Fatalf("GET %s detail = %q, want %q", tc.path, got, tc.detail)
+		}
+	}
+}
+
+func TestSortTierRoutedToQuery(t *testing.T) {
+	svc := &captureService{}
+	r := router(t, svc)
+
+	code, _ := do(t, r, http.MethodGet, "/api/leaderboard?tab=arena&sort=rating&limit=5")
+	if code != 200 {
+		t.Fatalf("GET = %d", code)
+	}
+	q := svc.last()
+	if q.Tab != "arena" || q.Sort != "rating" || q.Limit != 5 {
+		t.Fatalf("routed query = %+v", q)
+	}
+
+	code, _ = do(t, r, http.MethodGet, "/api/leaderboard?tab=arena&sort=rating-asc")
+	if code != 200 {
+		t.Fatalf("GET rating-asc = %d", code)
+	}
+	if q := svc.last(); q.Sort != "rating-asc" {
+		t.Fatalf("rating-asc routed %q", q.Sort)
+	}
+
+	// Absent and empty sort both route as no sort on the arena tab.
+	for _, path := range []string{"/api/leaderboard?tab=arena", "/api/leaderboard?tab=arena&sort=", "/api/leaderboard?tab=arena&sort=cache"} {
+		code, _ := do(t, r, http.MethodGet, path)
+		if code != 200 {
+			t.Fatalf("GET %s = %d", path, code)
+		}
+	}
+	if q := svc.last(); q.Sort != "cache" {
+		t.Fatalf("sort=cache routed %q", q.Sort)
+	}
+
+	// Repeated tier preserves order and lands on the default (mine) tab.
+	code, _ = do(t, r, http.MethodGet, "/api/leaderboard?tier=frontier&tier=unknown")
+	if code != 200 {
+		t.Fatalf("GET = %d", code)
+	}
+	q = svc.last()
+	if q.Tab != "" || len(q.Tiers) != 2 || q.Tiers[0] != valueobject.TierFrontier || q.Tiers[1] != valueobject.TierUnknown {
+		t.Fatalf("routed tiers = %+v (tab %q)", q.Tiers, q.Tab)
+	}
+
+	code, _ = do(t, r, http.MethodGet, "/api/leaderboard?tab=mine&tier=mid")
+	if code != 200 {
+		t.Fatalf("GET = %d", code)
+	}
+	q = svc.last()
+	if q.Tab != "mine" || len(q.Tiers) != 1 || q.Tiers[0] != valueobject.TierMid {
+		t.Fatalf("routed tiers = %+v (tab %q)", q.Tiers, q.Tab)
+	}
+
+	// No filters: empty sort, no tiers.
+	code, _ = do(t, r, http.MethodGet, "/api/leaderboard")
+	if code != 200 {
+		t.Fatalf("GET = %d", code)
+	}
+	q = svc.last()
+	if q.Sort != "" || len(q.Tiers) != 0 {
+		t.Fatalf("unfiltered query = %+v", q)
+	}
+}
+
+func TestGetArenaSortRatingWire(t *testing.T) {
+	// Seed the cache file directly: a refresh would dedupe-sort the rows
+	// by score already, hiding the difference between cache and rating
+	// order. The stored order here is deliberately unsorted.
+	cachePath := filepath.Join(t.TempDir(), "cache.json")
+	snap := valueobject.SourceSnapshot{
+		Entries: []valueobject.BenchmarkEntry{
+			{Source: valueobject.SourceArena, ModelDisplay: "Low One", Key: "low one", Score: 1100},
+			{Source: valueobject.SourceArena, ModelDisplay: "Top Model", Key: "top model", Score: 1900},
+			{Source: valueobject.SourceArena, ModelDisplay: "Mid Two", Key: "mid two", Score: 1500},
+			{Source: valueobject.SourceArena, ModelDisplay: "Tie A", Key: "tie a", Score: 1500},
+		},
+		FetchedAt: time.Now(),
+	}
+	raw, err := json.Marshal(struct {
+		Arena valueobject.SourceSnapshot `json:"arena"`
+	}{Arena: snap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cachePath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cache, err := repoleaderboard.New(cachePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := appleaderboard.New(appleaderboard.Deps{Cache: cache, Lifetime: context.Background()})
+	r := router(t, svc)
+
+	keys := func(body map[string]any) []string {
+		out := []string{}
+		for _, raw := range arrayOf(t, body, "arena") {
+			row, _ := raw.(map[string]any)
+			out = append(out, row["key"].(string))
+		}
+		return out
+	}
+	_, body := do(t, r, http.MethodGet, "/api/leaderboard?tab=arena")
+	if got, want := keys(body), []string{"low one", "top model", "mid two", "tie a"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("cache order = %v, want %v", got, want)
+	}
+	_, body = do(t, r, http.MethodGet, "/api/leaderboard?tab=arena&sort=cache")
+	if got, want := keys(body), []string{"low one", "top model", "mid two", "tie a"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("sort=cache order = %v, want %v", got, want)
+	}
+	_, body = do(t, r, http.MethodGet, "/api/leaderboard?tab=arena&sort=rating")
+	// Descending score; the 1500 tie keeps cache order (mid two before tie a).
+	if got, want := keys(body), []string{"top model", "mid two", "tie a", "low one"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("sort=rating order = %v, want %v", got, want)
+	}
+	_, body = do(t, r, http.MethodGet, "/api/leaderboard?tab=arena&sort=rating-asc")
+	// Ascending score; the 1500 tie keeps cache order (mid two before tie a).
+	if got, want := keys(body), []string{"low one", "mid two", "tie a", "top model"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("sort=rating-asc order = %v, want %v", got, want)
+	}
+	page := body["page"].(map[string]any)
+	if page["total"] != float64(4) {
+		t.Fatalf("page.total = %v", page["total"])
+	}
+}
+
+func TestGetMineTierWire(t *testing.T) {
+	arena := &fakeFetcher{result: valueobject.FetchedBenchmark{
+		Entries: []valueobject.BenchmarkEntry{
+			{Source: valueobject.SourceArena, ModelDisplay: "Frontier X", Key: "frontier x", Score: 1500},
+			{Source: valueobject.SourceArena, ModelDisplay: "Lone W Arena", Key: "lone w", Score: 900},
+		},
+	}}
+	providers := fakeProviders{list: []aggregate.Provider{
+		providerWithModels(t, "prov_a", "vendor/frontier-x", "vendor/lone-w", "vendor/mid-y"),
+	}}
+	settings := appleaderboard.Settings{
+		Thresholds: arenaThresholds(),
+		Overrides:  map[string]valueobject.Tier{"prov_a:vendor/mid-y": valueobject.TierMid},
+	}
+	svc := newService(t, arena, providers, settings)
+	svc.Refresh(context.Background())
+	r := router(t, svc)
+
+	modelIDs := func(body map[string]any) []string {
+		out := []string{}
+		for _, raw := range arrayOf(t, body, "models") {
+			row, _ := raw.(map[string]any)
+			out = append(out, row["modelId"].(string))
+		}
+		return out
+	}
+	counts := func(body map[string]any) map[string]any {
+		c, _ := body["counts"].(map[string]any)
+		return c
+	}
+
+	_, body := do(t, r, http.MethodGet, "/api/leaderboard")
+	if got, want := modelIDs(body), []string{"vendor/frontier-x", "vendor/lone-w", "vendor/mid-y"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("default rows = %v, want %v", got, want)
+	}
+	baseCounts := counts(body)
+
+	_, body = do(t, r, http.MethodGet, "/api/leaderboard?tier=frontier")
+	if got, want := modelIDs(body), []string{"vendor/frontier-x"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("tier=frontier rows = %v, want %v", got, want)
+	}
+	if !reflect.DeepEqual(counts(body), baseCounts) {
+		t.Fatalf("tier counts = %v, want unfiltered %v", counts(body), baseCounts)
+	}
+	if page := body["page"].(map[string]any); page["total"] != float64(1) {
+		t.Fatalf("tier page.total = %v, want 1", page["total"])
+	}
+
+	// OR within tier: lone-w matched a 900 arena row → small; mid-y is
+	// the override's mid — mid + small returns both, in snapshot order.
+	_, body = do(t, r, http.MethodGet, "/api/leaderboard?tier=mid&tier=small")
+	if got, want := modelIDs(body), []string{"vendor/lone-w", "vendor/mid-y"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("tier=mid&small rows = %v, want %v", got, want)
+	}
+
+	// unknown parses and filters — no row carries it here.
+	_, body = do(t, r, http.MethodGet, "/api/leaderboard?tier=unknown")
+	if got := modelIDs(body); len(got) != 0 {
+		t.Fatalf("tier=unknown rows = %v, want []", got)
+	}
+
+	// tier AND q: "frontier" selects only the frontier row anyway; use
+	// q that matches two rows then tier to narrow.
+	_, body = do(t, r, http.MethodGet, "/api/leaderboard?q=vendor&tier=small")
+	if got, want := modelIDs(body), []string{"vendor/lone-w"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("q+tier rows = %v, want %v", got, want)
 	}
 }

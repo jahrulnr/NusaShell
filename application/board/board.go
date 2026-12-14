@@ -264,6 +264,7 @@ type CommentView struct {
 
 // ActivityView is one activity row as callers read it.
 type ActivityView struct {
+	Seq   int64     `json:"seq"`
 	Actor ActorView `json:"actor"`
 	Kind  string    `json:"kind"`
 	Field string    `json:"field"`
@@ -272,12 +273,15 @@ type ActivityView struct {
 	At    time.Time `json:"at"`
 }
 
-// DetailQuery pages one ticket detail read. Comments walk forward from
-// CommentsAfter (seq greater), activity walks backward from ActivityBefore
-// (seq smaller, 0 starts at the newest). Limit 0 takes the default page
-// size; values above the maximum clamp to it and negatives are refused.
+// DetailQuery pages one ticket detail read. Comments walk backward from
+// CommentsBefore (seq smaller, 0 starts at the newest page) or forward from
+// CommentsAfter (seq greater) — the two cursors are exclusive. Activity
+// walks backward from ActivityBefore (seq smaller, 0 starts at the newest).
+// Limit 0 takes the default page size; values above the maximum clamp to
+// it and negatives are refused.
 type DetailQuery struct {
 	CommentsAfter  int64 `json:"commentsAfter"`
+	CommentsBefore int64 `json:"commentsBefore"`
 	ActivityBefore int64 `json:"activityBefore"`
 	Limit          int   `json:"limit"`
 }
@@ -393,16 +397,20 @@ func fileViews(files []entity.TicketFile) []FileView {
 }
 
 func activityView(a entity.TicketActivity) ActivityView {
-	return ActivityView{Actor: actorView(a.Actor), Kind: a.Kind.String(), Field: a.Field, From: a.From, To: a.To, At: a.At}
+	return ActivityView{Seq: a.Seq, Actor: actorView(a.Actor), Kind: a.Kind.String(), Field: a.Field, From: a.From, To: a.To, At: a.At}
 }
 
 // commentPageInfo and activityPageInfo turn a repository page into the
 // PageInfo callers read. The cursor is the last row's seq — the boundary the
 // next page resumes from — and only exists while rows remain.
-func commentPageInfo(rows []entity.TicketComment, page drepo.BoardPage) PageInfo {
+func commentPageInfo(rows []entity.TicketComment, page drepo.BoardPage, forward bool) PageInfo {
 	out := PageInfo{Total: page.Total, Returned: len(rows), Remaining: page.Remaining, HasMore: page.Remaining > 0}
 	if out.HasMore && len(rows) > 0 {
-		out.NextCursor = rows[len(rows)-1].Seq()
+		if forward {
+			out.NextCursor = rows[len(rows)-1].Seq()
+		} else {
+			out.NextCursor = rows[0].Seq()
+		}
 	}
 	return out
 }
@@ -573,7 +581,12 @@ func (a *App) List(ctx context.Context, projectID string, f drepo.TicketFilter) 
 	if err != nil {
 		return ListView{}, err
 	}
-	counts, err := a.repo.Counts(ctx, projectID)
+	var counts drepo.TicketCounts
+	if number, ok := drepo.TicketQueryRef(f.Query); ok {
+		counts, err = a.refCounts(ctx, projectID, number)
+	} else {
+		counts, err = a.repo.Counts(ctx, projectID)
+	}
 	if err != nil {
 		return ListView{}, err
 	}
@@ -588,13 +601,42 @@ func (a *App) List(ctx context.Context, projectID string, f drepo.TicketFilter) 
 	return out, nil
 }
 
+// refCounts answers the counts of a query that is exactly a ticket ref:
+// the same one-row set the list returns, in the TicketCounts shape — a
+// live ticket counts under its status, an archived one under archived.
+func (a *App) refCounts(ctx context.Context, projectID string, number int) (drepo.TicketCounts, error) {
+	counts := drepo.TicketCounts{ByStatus: map[enum.TicketStatus]int{}}
+	t, err := a.repo.TicketByNumber(ctx, projectID, number)
+	if errors.Is(err, aggregate.ErrTicketNotFound) {
+		return counts, nil
+	}
+	if err != nil {
+		return counts, err
+	}
+	if t.ArchivedAt().IsZero() {
+		counts.Live = 1
+		if t.OwnerUnread() {
+			counts.Unread = 1
+		}
+		counts.ByStatus[t.Status()] = 1
+	} else {
+		counts.Archived = 1
+	}
+	return counts, nil
+}
+
 // Get answers one ticket. ownerSeen marks the owner's unread flag seen only
 // when it was set; that write is not ticket activity and does not wake anyone.
 // Comments and activity arrive one page at a time per q; a zero Limit takes
-// the default page size and the maximum clamps.
+// the default page size and the maximum clamps. With no comment cursor the
+// newest page answers; CommentsBefore walks older pages and CommentsAfter
+// walks newer ones — the two are exclusive.
 func (a *App) Get(ctx context.Context, projectID, ref string, ownerSeen bool, q DetailQuery) (TicketDetail, error) {
-	if q.Limit < 0 || q.CommentsAfter < 0 || q.ActivityBefore < 0 {
+	if q.Limit < 0 || q.CommentsAfter < 0 || q.CommentsBefore < 0 || q.ActivityBefore < 0 {
 		return TicketDetail{}, apperror.New(400, "paging cursors and limit must be non-negative", nil)
+	}
+	if q.CommentsAfter > 0 && q.CommentsBefore > 0 {
+		return TicketDetail{}, apperror.New(400, "commentsAfter and commentsBefore are exclusive", nil)
 	}
 	limit := q.Limit
 	if limit == 0 {
@@ -624,7 +666,14 @@ func (a *App) Get(ctx context.Context, projectID, ref string, ownerSeen bool, q 
 		seen = true
 		ticketID = t.ID()
 	}
-	comments, commentsPage, err := a.repo.Comments(ctx, t.ID(), q.CommentsAfter, limit)
+	var comments []entity.TicketComment
+	var commentsPage drepo.BoardPage
+	forwardComments := q.CommentsAfter > 0
+	if forwardComments {
+		comments, commentsPage, err = a.repo.Comments(ctx, t.ID(), q.CommentsAfter, limit)
+	} else {
+		comments, commentsPage, err = a.repo.CommentsBefore(ctx, t.ID(), q.CommentsBefore, limit)
+	}
 	if err != nil {
 		return TicketDetail{}, err
 	}
@@ -643,7 +692,7 @@ func (a *App) Get(ctx context.Context, projectID, ref string, ownerSeen bool, q 
 	out := TicketDetail{
 		Ticket:   view,
 		Comments: make([]CommentView, len(comments)), Activity: make([]ActivityView, len(activity)),
-		CommentsPage: commentPageInfo(comments, commentsPage), ActivityPage: activityPageInfo(activity, activityPage),
+		CommentsPage: commentPageInfo(comments, commentsPage, forwardComments), ActivityPage: activityPageInfo(activity, activityPage),
 		Watchers: watchers,
 	}
 	located := func(files []FileView) {

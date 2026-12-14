@@ -33,11 +33,28 @@ import {
 
 const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full';
 
+// WIDE is the app's phone-shell breakpoint: below it the catalog pages its
+// loaded rows in document flow instead of nesting the windowed list's own
+// scroller inside the Settings scroll. One layout mounts at a time.
+const WIDE = '(min-width: 768px)';
+function useWide() {
+  const [wide, setWide] = useState(() => matchMedia(WIDE).matches);
+  useEffect(() => {
+    const mq = matchMedia(WIDE);
+    if (typeof mq.addEventListener !== 'function') return;
+    const on = () => setWide(mq.matches);
+    mq.addEventListener('change', on);
+    return () => mq.removeEventListener('change', on);
+  }, []);
+  return wide;
+}
+
 export function Skills() {
   const s = useStore();
+  const wide = useWide();
   const [workspace, setWorkspace] = useState('');
   // The browse state the owner steers: the search text (debounced into the
-  // server query), the group chip ('' for all), the collapsed groups, and
+  // server query), the group filter ('' for all), the collapsed groups, and
   // the selected skill the detail pane reads.
   const collRef = useRef(null);
   if (!collRef.current || collRef.current.ws !== workspace) {
@@ -113,6 +130,11 @@ export function Skills() {
   // its digest is the move and delete witness, and a refreshed catalog is
   // the page's chance to see a changed file.
   const [listRev, setListRev] = useState(0);
+  // page is the narrow layout's slice of the loaded items — it lives here,
+  // not in the list, so a detail round-trip or a viewport resize keeps it.
+  // narrowBusy marks the one server read Next can still need.
+  const [page, setPage] = useState(0);
+  const [narrowBusy, setNarrowBusy] = useState(false);
   // detailDigest is the last digest the open detail read answered; the move
   // dialog compares it with the digest it opened on to spot a changed file.
   const [detailDigest, setDetailDigest] = useState(null);
@@ -130,6 +152,8 @@ export function Skills() {
   const lastErrToast = useRef('');
   const searchRef = useRef(null);
   const rootRef = useRef(null);
+  const narrowTopRef = useRef(null);
+  const narrowBusyRef = useRef(false);
 
   // The render reads the collection snapshot and the last page answer's
   // catalog numbers; settled is "the catalog has answered at least once" —
@@ -173,7 +197,7 @@ export function Skills() {
     return () => { unsub(); c.dispose(); };
   }, [workspace]);
 
-  // q and group are the server's filters: a group chip applies at once, the
+  // q and group are the server's filters: a group pick applies at once, the
   // search text waits out its debounce so a burst of keystrokes is one read.
   useEffect(() => {
     const c = collRef.current?.ctl;
@@ -181,6 +205,7 @@ export function Skills() {
     if (!c || !sent || (sent.q === query && sent.group === group)) return;
     const fire = () => {
       sentRef.current = { q: query, group };
+      setPage(0);
       void c.loadFirst({ q: query, group }).then(() => setListRev((n) => n + 1));
     };
     if (sent.group !== group) {
@@ -191,9 +216,10 @@ export function Skills() {
     return () => clearTimeout(timer);
   }, [query, group, workspace]);
 
-  // The search box takes focus when the page opens — it mounts with the
-  // first settled catalog, so the effect waits for that.
-  useEffect(() => { if (settled) searchRef.current?.focus(); }, [settled]);
+  // The search box takes focus when a wide page opens — it mounts with the
+  // first settled catalog, so the effect waits for that. Phones keep their
+  // keyboard out of the way, and the focus never scrolls the page.
+  useEffect(() => { if (settled && wide) searchRef.current?.focus({ preventScroll: true }); }, [settled, wide]);
   // A refresh that drops the selected skill — deleted, or moved under a
   // workspace the list no longer shows — falls back to the first loaded row
   // and says so; the pane is never left blank.
@@ -226,6 +252,7 @@ export function Skills() {
     setRefocus('');
     setGoneNote('');
     setDetailDigest(null);
+    setPage(0);
     setWorkspace(value);
   };
   // A catalog row activates the detail; a group header is not selectable,
@@ -328,9 +355,9 @@ export function Skills() {
   const filtered = query.trim() !== '' || group !== '';
   const live = session ? rows.find((row) => row.name === session.name && !hiddenRef.current.has(row.name)) : null;
   const selRow = sel ? rows.find((row) => row.name === sel && !hiddenRef.current.has(row.name)) : null;
-  // items is the windowed list's row set: the loaded rows in the server's
-  // group order with a header item wherever row.group changes, minus the
-  // rows of a group still folded under its header.
+  // items is the list's row set: the loaded rows in the server's group
+  // order with a header item wherever row.group changes, minus the rows
+  // of a group still folded under its header.
   const items = useMemo(() => {
     const out = [];
     let prev = null;
@@ -341,11 +368,29 @@ export function Skills() {
         if (g !== '') out.push({ header: true, group: g });
         prev = g;
       }
-      const n = counts[g] ?? 0;
-      if (!(closed[g] ?? n > GROUP_FOLD)) out.push(row);
+      if (!(closed[g] ?? groupFoldedDefault(g, counts, group))) out.push(row);
     }
     return out;
-  }, [rows, counts, closed]);
+  }, [rows, counts, closed, group]);
+  // overview is the counted group index above the rows: every group the
+  // server counted, plus the active filter even when its count is zero so
+  // its clear control stays reachable.
+  const overview = SKILL_GROUPS.filter(([key]) => group === key || (counts[key] ?? 0) > 0);
+  // tailFolded is the narrow pager's "nothing more to show" guard and the
+  // wide list's no-prefetch guard: the loaded tail ends on a folded
+  // group's header, so its rows exist but are not on screen.
+  const tailFolded = items.length > 0 && items[items.length - 1].header === true;
+  // The narrow layout shows one bounded slice of items at a time; the
+  // slice index clamps when rows or folds shrink the list.
+  const pageCount = Math.max(1, Math.ceil(items.length / NARROW_PAGE));
+  const curPage = Math.min(page, pageCount - 1);
+  const pageItems = items.slice(curPage * NARROW_PAGE, (curPage + 1) * NARROW_PAGE);
+  const nextDisabled = narrowBusy || (curPage >= pageCount - 1 && (!snap?.hasMore || tailFolded));
+  // listResetKey is the wide list's "new filter is a new target" signal:
+  // it names the params the last head read answered with, so a filter
+  // change returns the scroll to the top once while a paging append or a
+  // same-filter reload keeps it.
+  const listResetKey = snap?.params ? JSON.stringify([snap.params.q, snap.params.group]) : undefined;
   const budgetLine = catalogBudgetLine(meta.budget);
   const countText = filtered
     ? `${total} of ${catalog} ${catalog === 1 ? 'skill' : 'skills'}`
@@ -358,22 +403,65 @@ export function Skills() {
   };
 
   const toggleGroup = (key) => {
-    const effective = closed[key] ?? (counts[key] ?? 0) > GROUP_FOLD;
+    const effective = closed[key] ?? groupFoldedDefault(key, counts, group);
     setClosed((c) => ({ ...c, [key]: !effective }));
   };
 
-  const renderItem = (item) => {
-    if (item.header) {
-      const n = counts[item.group] ?? 0;
-      const isClosed = closed[item.group] ?? n > GROUP_FOLD;
-      return html`<button type="button" class="flex w-full items-center gap-1.5 px-4 py-1.5 text-left text-xs font-medium text-muted hover:text-fg"
-        aria-expanded=${!isClosed} onClick=${() => toggleGroup(item.group)}>
-        <${Icon} name=${isClosed ? 'chevronRight' : 'chevronDown'} size=${12} class="shrink-0" />
-        ${skillGroupLabel(item.group) || item.group}
-        <span class="text-faint font-normal">${n}</span>
-      </button>`;
+  // renderGroupHeader is the fold control both layouts share; the narrow
+  // pager inlines the same header inside its bounded slice.
+  const renderGroupHeader = (item) => {
+    const n = counts[item.group] ?? 0;
+    const isClosed = closed[item.group] ?? groupFoldedDefault(item.group, counts, group);
+    return html`<button type="button" class="flex w-full items-center gap-1.5 px-4 py-1.5 text-left text-xs font-medium text-muted hover:text-fg"
+      aria-expanded=${!isClosed} onClick=${() => toggleGroup(item.group)}>
+      <${Icon} name=${isClosed ? 'chevronRight' : 'chevronDown'} size=${12} class="shrink-0" />
+      ${skillGroupLabel(item.group) || item.group}
+      <span class="text-faint font-normal">${n}</span>
+    </button>`;
+  };
+
+  const renderItem = (item) => (item.header
+    ? renderGroupHeader(item)
+    : html`<${SkillRow} row=${item} selected=${sel === item.name} />`);
+
+  // renderNarrowItem is the document-flow row: SkillRow carries its own
+  // click because no windowed wrapper sits above it.
+  const renderNarrowItem = (item) => (item.header
+    ? renderGroupHeader(item)
+    : html`<${SkillRow} row=${item} selected=${sel === item.name} onClick=${() => pick(item)} />`);
+
+  // The narrow pager's moves are slice changes, never fetches: only Next
+  // on the last loaded slice can still need the next server page, and only
+  // while the loaded tail is not folded away. Previous never refetches.
+  const focusNarrowTop = () => {
+    requestAnimationFrame(() => narrowTopRef.current?.focus());
+  };
+  const narrowPrev = () => {
+    if (curPage === 0) return;
+    setPage(curPage - 1);
+    focusNarrowTop();
+  };
+  const narrowNext = async () => {
+    if (narrowBusyRef.current) return;
+    if (curPage < pageCount - 1) {
+      setPage(curPage + 1);
+      focusNarrowTop();
+      return;
     }
-    return html`<${SkillRow} row=${item} selected=${sel === item.name} />`;
+    const c = collRef.current?.ctl;
+    if (!c || !snap?.hasMore || tailFolded) return;
+    narrowBusyRef.current = true;
+    setNarrowBusy(true);
+    const before = c.getState().rows.length;
+    await c.loadNext();
+    narrowBusyRef.current = false;
+    setNarrowBusy(false);
+    // Rows that did not grow — an error, an aborted read — leave the page
+    // where it is so Next stays a retry.
+    if (c.getState().rows.length > before) {
+      setPage(curPage + 1);
+      focusNarrowTop();
+    }
   };
 
   const retryFirst = () => {
@@ -424,11 +512,20 @@ export function Skills() {
             <input ref=${searchRef} class=${cx(inputCls, 'pl-7')} placeholder=${SKILLS_SEARCH_PLACEHOLDER} aria-label=${SKILLS_SEARCH}
               value=${query} onInput=${(e) => setQuery(e.target.value)} />
           </div>
-          <div class="mt-2 flex flex-wrap gap-1.5" role="group" aria-label=${SKILL_GROUPS_LABEL}>
-            ${SKILL_GROUPS.map(([key, label]) => html`<button key=${key} type="button" aria-pressed=${group === key}
-              class=${cx('h-7 px-2.5 rounded-full border text-xs', group === key ? 'border-accent text-accent' : 'border-line text-muted hover:text-fg')}
-              onClick=${() => setGroup((cur) => (cur === key ? '' : key))}>${label} · ${counts[key] ?? 0}</button>`)}
-          </div>
+          ${overview.length > 0 && html`<div class="skills-groups mt-3" role="group" aria-label=${SKILL_GROUPS_LABEL}>
+            <h3 class="text-[13px] font-medium">Browse by group</h3>
+            <ul class="mt-1.5 flex flex-col gap-1">
+              ${overview.map(([key, label]) => {
+                const n = counts[key] ?? 0;
+                const active = group === key;
+                return html`<li key=${key} data-group=${key} class="flex items-center gap-2">
+                  <h4 class="min-w-0 flex-1 truncate text-[13px]">${label} <span class="text-faint font-normal">${n}</span></h4>
+                  <${Button} kind="ghost" class="h-7 px-2 text-xs shrink-0" aria-label=${active ? 'Show all groups' : `Show only ${label}`}
+                    onClick=${() => setGroup(active ? '' : key)}>${active ? 'Show all groups' : 'Show only'}</${Button}>
+                </li>`;
+              })}
+            </ul>
+          </div>`}
         </div>
         ${status === 'loading' && html`<div aria-busy="true" class="flex flex-col gap-2">${[0, 1, 2].map((i) => html`<div key=${i} class="skeleton h-[68px] rounded-xl"></div>`)}</div>`}
         ${status === 'error' && rows.length === 0 && html`<${ErrorBlock} title="Could not load skills" message=${snap?.error || ''} onRetry=${retryFirst} />`}
@@ -444,11 +541,22 @@ export function Skills() {
                 <p class="font-medium mt-2">${SKILLS_NO_MATCH}</p>
                 <div class="mt-3"><${Button} kind="ghost" onClick=${() => { setQuery(''); setGroup(''); }}>${SKILLS_CLEAR_FILTER}</${Button}></div>
               </div>`
-            : html`<${WindowedList}
-              key=${workspace} items=${items} keyOf=${skillItemKey} renderRow=${renderItem} height="36rem"
-              isSelectable=${skillItemSelectable} onActivate=${pick} activeKey=${sel}
-              restoreKey=${'skills:' + workspace} ariaLabel="Skills"
-              onEndReached=${() => { void collRef.current?.ctl.loadNext(); }} />`)}
+            : wide
+              ? html`<${WindowedList}
+                key=${workspace} items=${items} keyOf=${skillItemKey} renderRow=${renderItem} height="36rem"
+                isSelectable=${skillItemSelectable} onActivate=${pick} activeKey=${sel}
+                restoreKey=${'skills:' + workspace} resetKey=${listResetKey} ariaLabel="Skills"
+                onEndReached=${() => { if (!tailFolded) void collRef.current?.ctl.loadNext(); }} />`
+              : html`<div>
+                <div ref=${narrowTopRef} role="list" aria-label="Skills" tabIndex=${-1} class="skills-narrow-list outline-none">
+                  ${pageItems.map((item) => html`<div key=${skillItemKey(item)} role="listitem">${renderNarrowItem(item)}</div>`)}
+                </div>
+                <div class="mt-3 flex items-center justify-between gap-2">
+                  <${Button} kind="ghost" disabled=${curPage === 0} onClick=${narrowPrev}>Previous</${Button}>
+                  <span class="text-xs text-faint">Page ${curPage + 1}</span>
+                  <${Button} kind="ghost" busy=${narrowBusy} disabled=${nextDisabled} onClick=${narrowNext}>${narrowBusy ? 'Loading…' : 'Next'}</${Button}>
+                </div>
+              </div>`)}
         <${SkillLibraryReset} summary=${meta.reset} onDone=${resetDone} onReload=${reloadAll} />
       </div>
       <div class="skills-detail">
@@ -476,20 +584,26 @@ export function Skills() {
 // keyboard and activation path; the header button toggles itself.
 const skillItemSelectable = (item) => !item?.header;
 
-// GROUP_FOLD is the settled fold rule: a group whose server count is past
-// it starts collapsed under its header. skillRowKey is the collection's
-// row identity — the name the server guarantees unique. skillItemKey keys
-// the windowed items; a header borrows a '/'-prefixed key no skill name
-// can carry (a name is one path segment).
+// GROUP_FOLD is the fold rule's threshold and groupFoldedDefault its
+// default: a group whose server count is past it starts closed — except
+// the group the owner filtered to, which Show only opens even past the
+// fold. An explicit closed[key] still wins. NARROW_PAGE bounds the
+// document-flow slice a phone shows at once; skillRowKey is the
+// collection's row identity — the name the server guarantees unique.
+// skillItemKey keys the list items; a header borrows a '/'-prefixed key
+// no skill name can carry (a name is one path segment).
 const GROUP_FOLD = 20;
+const NARROW_PAGE = 20;
+const groupFoldedDefault = (key, counts, group) => (counts[key] ?? 0) > GROUP_FOLD && key !== group;
 const skillRowKey = (row) => row?.name || '';
 const skillItemKey = (item) => (item?.header ? '/' + item.group : skillRowKey(item));
 
 // SkillRow is one catalog line: name, level chip, a two-line description,
 // and the truncated path. The windowed row around it selects the skill for
 // the detail pane; Change and Delete live in the detail header.
-function SkillRow({ row, selected }) {
+function SkillRow({ row, selected, onClick }) {
   return html`<button type="button" aria-current=${selected ? 'true' : undefined} data-catalog-row=${row.name}
+    onClick=${onClick}
     class=${cx('min-w-0 w-full flex flex-col gap-1 text-left rounded-md px-4 py-3 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent', selected && 'bg-raised')}>
     <span class="flex flex-wrap items-center gap-2">
       <span class="text-[13px] font-medium break-words">${row.name}</span>

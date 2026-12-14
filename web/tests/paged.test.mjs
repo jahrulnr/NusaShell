@@ -297,3 +297,59 @@ test('P13 refreshHead drops held rows inside the head range missing from the pag
   assert.deepEqual(calls, [0, 3, 0]);
   c.dispose();
 });
+
+test('P14 a replace:true page on loadNext resets the collection like a first page', async () => {
+  const calls = [];
+  const fetchPage = scriptedFetch(
+    [
+      page([{ id: 'a' }, { id: 'b' }], true),
+      { items: [{ id: 'x' }, { id: 'y' }], hasMore: true, replace: true },
+      page([{ id: 'z' }], false),
+    ],
+    calls,
+  );
+  const c = createPagedCollection({ key: 'p14', paging: 'offset', pageSize: 2, keyOf, fetchPage });
+  await c.loadFirst();
+  assert.deepEqual(ids(c.getState().rows), ['a', 'b']);
+  const genBefore = c.getState().generation;
+  await c.loadNext();
+  let s = c.getState();
+  // The page declared itself a replacement: the held rows are gone, not
+  // appended behind, and paging continues from the new head's offset.
+  assert.deepEqual(ids(s.rows), ['x', 'y'], 'the replace page appended instead of resetting');
+  assert.equal(s.hasMore, true);
+  assert.equal(s.generation, genBefore + 1);
+  await c.loadNext();
+  s = c.getState();
+  assert.deepEqual(ids(s.rows), ['x', 'y', 'z'], 'paging did not continue from the replaced head');
+  c.dispose();
+});
+
+test('P15 refreshHead honors replace:true even when the page shares keys', async () => {
+  const calls = [];
+  const fetchPage = scriptedFetch(
+    [
+      page([{ id: 'a' }, { id: 'b' }, { id: 'c' }], true),
+      page([{ id: 'x' }, { id: 'y' }], false),
+      { items: [{ id: 'a', v: 9 }, { id: 'b', v: 9 }, { id: 'c', v: 9 }], hasMore: true, replace: true },
+      page([{ id: 'd' }], false),
+    ],
+    calls,
+  );
+  const c = createPagedCollection({ key: 'p15', paging: 'offset', pageSize: 3, keyOf, fetchPage });
+  await c.loadFirst();
+  await c.loadNext();
+  assert.deepEqual(ids(c.getState().rows), ['a', 'b', 'c', 'x', 'y']);
+  const genBefore = c.getState().generation;
+  await c.refreshHead();
+  const s = c.getState();
+  // Shared keys would normally merge and keep the x/y tail; replace:true
+  // says the whole collection moved, so only the new head survives.
+  assert.deepEqual(ids(s.rows), ['a', 'b', 'c'], 'the replace page merged instead of resetting');
+  assert.equal(s.rows[0].v, 9);
+  assert.equal(s.hasMore, true);
+  assert.equal(s.generation, genBefore + 1);
+  await c.loadNext();
+  assert.deepEqual(ids(c.getState().rows), ['a', 'b', 'c', 'd'], 'paging did not continue from the replaced head');
+  c.dispose();
+});

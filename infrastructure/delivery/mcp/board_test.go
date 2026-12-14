@@ -368,7 +368,7 @@ func TestBoardGetSchemaPagingParams(t *testing.T) {
 	if err := json.Unmarshal(schema, &parsed); err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range []string{"commentsAfter", "activityBefore", "limit"} {
+	for _, p := range []string{"commentsAfter", "commentsBefore", "activityBefore", "limit"} {
 		if _, ok := parsed.Properties[p]; !ok {
 			t.Fatalf("get schema missing %s: %s", p, schema)
 		}
@@ -438,5 +438,82 @@ func TestBoardBlockedByLinks(t *testing.T) {
 	}
 	if !strings.Contains(string(listSchema), `"blocked"`) {
 		t.Fatalf("list schema lacks blocked: %s", listSchema)
+	}
+}
+
+// CB10: the get tool's commentsBefore input reaches DetailQuery — the
+// newest page answers by default and the cursor walks older comments.
+func TestBoardGetCommentsBeforeCursor(t *testing.T) {
+	cat, _ := boardCatalogFixture(t)
+	if _, err := callBoard(t, cat, "c_a", "create", `{"title":"Cursor ticket"}`); err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range []string{"first", "second", "third"} {
+		if _, err := callBoard(t, cat, "c_a", "comment", `{"ref":"#1","body":"`+body+`"}`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	type detail struct {
+		Comments []struct {
+			Body string `json:"body"`
+		} `json:"comments"`
+		CommentsPage struct {
+			Remaining  int   `json:"remaining"`
+			HasMore    bool  `json:"hasMore"`
+			NextCursor int64 `json:"nextCursor"`
+		} `json:"commentsPage"`
+	}
+	get := func(args string) detail {
+		t.Helper()
+		out, err := callBoard(t, cat, "c_a", "get", args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var d detail
+		if err := json.Unmarshal([]byte(out), &d); err != nil {
+			t.Fatalf("get %s: %v\n%s", args, err, out)
+		}
+		return d
+	}
+	bodies := func(d detail) []string {
+		out := make([]string, len(d.Comments))
+		for i, c := range d.Comments {
+			out[i] = c.Body
+		}
+		return out
+	}
+	d := get(`{"ref":"#1","limit":2}`)
+	if got := bodies(d); !slices.Equal(got, []string{"second", "third"}) {
+		t.Fatalf("newest page = %v", got)
+	}
+	if !d.CommentsPage.HasMore || d.CommentsPage.NextCursor == 0 {
+		t.Fatalf("newest page pageInfo = %+v", d.CommentsPage)
+	}
+	d2 := get(`{"ref":"#1","commentsBefore":` + strconv.FormatInt(d.CommentsPage.NextCursor, 10) + `}`)
+	if got := bodies(d2); !slices.Equal(got, []string{"first"}) {
+		t.Fatalf("commentsBefore page = %v", got)
+	}
+	if d2.CommentsPage.Remaining != 0 || d2.CommentsPage.HasMore {
+		t.Fatalf("commentsBefore pageInfo = %+v", d2.CommentsPage)
+	}
+	// Both cursors is the app's 400, surfaced as a tool error.
+	if _, err := callBoard(t, cat, "c_a", "get", `{"ref":"#1","commentsAfter":1,"commentsBefore":2}`); err == nil || !strings.Contains(err.Error(), "commentsAfter and commentsBefore are exclusive") {
+		t.Fatalf("both cursors err = %v, want exclusive", err)
+	}
+}
+
+// The list tool's ref query ignores the other filters: a done ticket
+// answers under a todo status filter.
+func TestBoardListRefQueryBypassesFilters(t *testing.T) {
+	cat, _ := boardCatalogFixture(t)
+	if _, err := callBoard(t, cat, "c_a", "create", `{"title":"Done target","status":"done"}`); err != nil {
+		t.Fatal(err)
+	}
+	out, err := callBoard(t, cat, "c_a", "list", `{"query":"#1","status":["todo"]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "1 of 1 tickets") || !strings.Contains(out, "#1 [task · done · medium] Done target") {
+		t.Fatalf("ref list: %s", out)
 	}
 }
