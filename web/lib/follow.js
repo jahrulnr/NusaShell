@@ -73,6 +73,13 @@ export function followJump(f) {
   return move(f, true);
 }
 
+// followEnter is the room-change decision useFollow applies: a room whose
+// reader left a position starts away from the bottom so the transcript can
+// restore it; every other entry jumps to the bottom and follows.
+export function followEnter(f, startAway) {
+  return startAway ? followAway(f) : followJump(f);
+}
+
 // useFollow keeps the scroller in ref pinned to its bottom while its content
 // grows — on every render and on any resize (late Markdown, images) — and
 // lets the reader leave at once. Waiting for the scroll event to judge the
@@ -81,11 +88,12 @@ export function followJump(f) {
 // So upward intent releases follow synchronously, and the rules above keep
 // the pin from taking the position back.
 //
-// key resets follow (a different thread starts at its bottom); enabled
+// key resets follow (a different thread starts at its bottom, or away from
+// it when startAway says the reader left a position to restore); enabled
 // turns pinning off without losing the reader's choice. It answers
 // { away, jump }: away is true while the reader has left the bottom, jump
 // returns there and follows again.
-export function useFollow(ref, { threshold = 80, key, enabled = true } = {}) {
+export function useFollow(ref, { threshold = 80, key, enabled = true, startAway = false } = {}) {
   const model = useRef(null);
   if (!model.current) model.current = newFollow({ threshold });
   const f = model.current;
@@ -104,7 +112,7 @@ export function useFollow(ref, { threshold = 80, key, enabled = true } = {}) {
   useLayoutEffect(() => {
     if (f.key !== key) {
       f.key = key;
-      sync(followJump(f));
+      sync(followEnter(f, startAway));
     }
     pin();
   });

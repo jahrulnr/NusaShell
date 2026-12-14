@@ -133,9 +133,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A long thread keeps your place when you come back to it.** Switching to another thread and back used to drop every earlier page you had scrolled through and jump to the bottom; now the earlier pages stay, only the newest messages are refreshed, and the transcript opens where you left it. The five threads you read most recently keep their history; older ones reopen at the newest messages.
 - Browser tools now return a reusable screenshot path in ACP rooms as well as provider rooms, with one saved file per image result.
 - LMArena sorts the whole table by rating before paging, so Show more continues in the selected order.
 - Leaderboard → My models can filter matched and unmapped rows by tier.
+- **Contacts load a page at a time.** Settings → Contacts no longer downloads every contact record beside its paged list, and the Telemetry guard's contact filter searches instead of listing every contact. `GET /api/contacts` now pages (`offset`, `limit`, `q`) and answers `{ items, page }`; guard configuration-change rows carry the contact's name as `change.scopeName`; `nusashell contacts list` shows one page and takes `--q`, `--limit`, and `--all`.
+- **Leaderboard → My models is a cleaner list.** Each row shows the provider's mark, the model name with "by {provider}" under it, and the LMArena rating, tier, and basis on the right. Tiers are one row of chips under the title, and the search at the top right matches every word you type against model and provider names.
 - **Compacting a thread now writes its summary with the thread's system prompt.** The standalone compaction — the `compact` command and the new idle compaction — sent the model no system prompt, so the summary was written without the thread's persona, project instructions, and workspace context, and the request could not reuse the turn's cached prefix. A thread whose head is committed now folds with that head. A confined contact room, which never commits one, still folds without it.
 - **Retry and regenerate on a studio room send a request the server accepts.** Retry used to send the studio fields on `turn.resume`, which the server refuses as an invalid payload, so a failed generation could not be retried. It now regenerates the prompt with the room's current settings, and regenerate keeps the prompt's references and files.
 

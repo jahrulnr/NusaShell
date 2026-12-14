@@ -822,6 +822,85 @@ func TestPageMineQueryMappedAndCounts(t *testing.T) {
 	}
 }
 
+// providerNamed is providerWithModels with an explicit display name —
+// the mine search matches providerName, so the tests need real names.
+func providerNamed(t *testing.T, id, name string, models ...string) aggregate.Provider {
+	t.Helper()
+	p, err := aggregate.NewProvider(id, name, "https://example.com", enum.StyleCompletion)
+	if err != nil {
+		t.Fatalf("NewProvider: %v", err)
+	}
+	entries := make([]entity.Model, 0, len(models))
+	for _, m := range models {
+		model, err := entity.NewModel(m)
+		if err != nil {
+			t.Fatalf("NewModel: %v", err)
+		}
+		entries = append(entries, model)
+	}
+	p.SetModels(entries)
+	return p
+}
+
+// TestPageMineQueryWords is the mine tab's word rule: q splits on
+// whitespace and every word must appear in the lower-cased model name,
+// model id, or provider name — any of the three, in any order.
+func TestPageMineQueryWords(t *testing.T) {
+	now := time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)
+	cache := &fakeCache{}
+	cache.seed(valueobject.SourceSnapshot{FetchedAt: now})
+	providers := fakeProviders{list: []aggregate.Provider{
+		providerNamed(t, "growth00", "Growth Provider 00", "growth-model-00042", "growth-model-00043"),
+		providerNamed(t, "growth01", "Growth Provider 01", "growth-model-00042", "growth-model-00099"),
+	}}
+	svc := New(Deps{Cache: cache, Providers: providers,
+		Settings: Settings{Thresholds: arenaThresholds()},
+		Now:      func() time.Time { return now }})
+
+	page := func(q string) Page {
+		p, err := svc.Page(context.Background(), Query{Tab: "mine", Q: q, Limit: 200})
+		if err != nil {
+			t.Fatalf("Page q=%q: %v", q, err)
+		}
+		return p
+	}
+	ids := func(p Page) []string {
+		out := make([]string, 0, len(p.Models))
+		for _, m := range p.Models {
+			out = append(out, m.ProviderID+"/"+m.ModelID)
+		}
+		return out
+	}
+
+	// G1: one word in the provider name, one in the model id.
+	if got := ids(page("growth 00042")); !reflect.DeepEqual(got, []string{"growth00/growth-model-00042", "growth01/growth-model-00042"}) {
+		t.Fatalf("G1 growth 00042 = %v", got)
+	}
+	// G2: word order does not matter.
+	if got := ids(page("00042 growth")); !reflect.DeepEqual(got, []string{"growth00/growth-model-00042", "growth01/growth-model-00042"}) {
+		t.Fatalf("G2 00042 growth = %v", got)
+	}
+	// G3: a word nothing contains fails the row.
+	if got := page("growth zzz").Total; got != 0 {
+		t.Fatalf("G3 growth zzz total = %d", got)
+	}
+	// G4: empty and whitespace-only match every row.
+	for _, q := range []string{"", "   "} {
+		if got := page(q).Total; got != 4 {
+			t.Fatalf("G4 q=%q total = %d", q, got)
+		}
+	}
+	// G5: case and repeated whitespace fold away.
+	if got := page("GROWTH   Model 00042").Total; got != 2 {
+		t.Fatalf("G5 total = %d", got)
+	}
+	// G6: "provider 01" keeps provider 01's rows only — "provider" is in
+	// both names but "01" is not in provider 00's, and no model id has it.
+	if got := ids(page("provider 01")); !reflect.DeepEqual(got, []string{"growth01/growth-model-00042", "growth01/growth-model-00099"}) {
+		t.Fatalf("G6 provider 01 = %v", got)
+	}
+}
+
 func TestPageArenaOrderQueryAndPaging(t *testing.T) {
 	now := time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)
 	cache := &fakeCache{}

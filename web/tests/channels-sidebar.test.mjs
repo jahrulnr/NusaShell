@@ -41,6 +41,7 @@ beforeEach(() => {
   state.projects = { items: [], status: 'ready', error: null };
   state.projectThreads = {};
   state.channelRooms = { status: 'ready', items: [], error: null, total: 0 };
+  state.threadSearch = { q: '', status: 'idle', rows: [], total: 0, hasMore: false, more: false, error: null };
   state.prefs = { ...state.prefs, channelsOpen: undefined };
   state.rooms = {};
   state.boss = null;
@@ -95,7 +96,7 @@ test('Channels is collapsed until the owner opens it, and the pref keeps it open
   } finally { unmount(again); }
 });
 
-test('a search finds a room by the chat that answers it', async () => {
+test('a search asks the server and lists its flat results', async () => {
   state.prefs = { ...state.prefs, channelsOpen: false };
   state.channelRooms = {
     status: 'ready',
@@ -103,6 +104,14 @@ test('a search finds a room by the chat that answers it', async () => {
     error: null,
     total: 2,
   };
+  state.projects = { items: [{ id: 'p_1', name: 'Site', folders: [], threads: 1, pinned: false }], status: 'ready', error: null };
+  state.convs = {
+    items: [room('c_bandung', 'Standup notes', { links: [WA_GROUP] }), room('c_team', 'Plan', { links: [TG_GROUP] }), room('c_plain', 'Plain room')],
+    total: 3, hasMore: false, status: 'ready', error: null, more: false,
+  };
+  mockApi({
+    'GET /api/conversations': { data: [room('c_hit', 'Server hit', { projectId: 'p_1' })], page: { offset: 0, limit: 30, total: 1, hasMore: false } },
+  });
   const host = mount();
   try {
     byLabel(host, 'button', 'Search threads and projects').click();
@@ -110,18 +119,27 @@ test('a search finds a room by the chat that answers it', async () => {
     const input = byLabel(host, 'input', 'Search threads and projects');
     input.value = 'bandung';
     fire(input, 'input');
-    await sleep(10);
-    const section = host.querySelector('[aria-controls="channel-rooms"]');
-    // The search opens the section even though the pref says closed, and only
-    // the chat that matched is in it.
-    assert.equal(section.getAttribute('aria-expanded'), 'true');
-    assert.deepEqual(rowIds(host.querySelector('[id="channel-rooms"]')), ['c_bandung']);
-    // A needle nothing answers hides the section and says so once.
-    input.value = 'zzz-none';
+    // Nothing is asked before the debounce, then one request carries q.
+    assert.equal(calls.filter((c) => c.url.includes('q=')).length, 0, 'a request fired before the debounce');
+    await sleep(300);
+    const hit = calls.find((c) => c.url.includes('q=bandung'));
+    assert.ok(hit, 'the debounced request carried q=bandung: ' + JSON.stringify(calls.map((c) => c.url)));
+    await sleep(20);
+    // The server's rows render flat — the sectioned lists are gone while
+    // searching, and the project thread names its project.
+    assert.deepEqual(rowIds(host), ['c_hit']);
+    assert.equal(host.querySelector('[aria-controls="channel-rooms"]'), null, 'Channels stays hidden in search mode');
+    assert.match(host.textContent, /Server hit/);
+    assert.match(host.textContent, /Site/);
+    // The loaded pages are untouched by the search.
+    assert.equal(state.convs.items.length, 3);
+    // Clearing restores the sections — chat-name matching is the server's
+    // now, so 'bandung' finds only what the server answered.
+    input.value = '';
     fire(input, 'input');
     await sleep(10);
-    assert.equal(host.querySelector('[aria-controls="channel-rooms"]'), null, 'no hits hides Channels');
-    assert.match(host.textContent, /Nothing loaded matches/);
+    assert.ok(host.querySelector('[aria-controls="channel-rooms"]'), 'the sections are back once the query clears');
+    assert.equal(state.threadSearch.status, 'idle');
   } finally { unmount(host); }
 });
 

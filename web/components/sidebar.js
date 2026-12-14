@@ -10,6 +10,7 @@
 import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, setPref } from '../lib/store.js';
 import { loadConversations, loadProjects, loadProjectThreads, loadChannelRooms, PROJECT_THREADS, newThreadIn, annotateRoom, removeRoomById, watching, rowWorkTitle, rowStatus, isBossRoom } from '../lib/chat.js';
+import { searchThreads, searchThreadsSoon } from '../lib/thread-search.js';
 import { channelName, channelBadge } from '../lib/turn.js';
 import { api, errorText } from '../lib/api.js';
 import { toast } from '../lib/store.js';
@@ -104,6 +105,10 @@ export function Sidebar({ compact = false, onToggleCompact } = {}) {
   const [searching, setSearching] = useState(false);
   const [confirm, setConfirm] = useState(null); // thread pending delete
   const searchInput = useRef(null);
+  const listEl = useRef(null);
+  // savedScroll holds the list's scrollTop from the moment a search starts,
+  // restored when the query clears — the unfiltered list comes back as it was.
+  const savedScroll = useRef(null);
   // A search opened from the rail expands the sidebar first; its input takes focus once shown.
   const reveal = useRef(false);
   const threadsHeading = useRef(null);
@@ -179,9 +184,9 @@ export function Sidebar({ compact = false, onToggleCompact } = {}) {
   // An open project with threads the main list has not paged in fetches
   // its own list once; refreshes keep it current.
   useEffect(() => {
-    if (compact) return; // the lists are folded away: nothing reads them
+    if (compact || needle) return; // the lists are folded away or replaced by search results: nothing reads them
     for (const p of projects) {
-      const open = needle || !collapsed.has(p.id);
+      const open = !collapsed.has(p.id);
       if (open && !s.projectThreads[p.id] && (p.threads || 0) > c.items.filter((x) => x.projectId === p.id).length) loadProjectThreads(p.id);
     }
   });
@@ -193,6 +198,13 @@ export function Sidebar({ compact = false, onToggleCompact } = {}) {
       searchInput.current.focus();
     }
   });
+  // Clearing the query restores the scroll the search replaced.
+  useEffect(() => {
+    const el = listEl.current;
+    if (!el || needle || savedScroll.current === null) return;
+    el.scrollTop = savedScroll.current;
+    savedScroll.current = null;
+  });
   useEffect(() => {
     if (focusThreads.current && threadsHeading.current) {
       focusThreads.current = false;
@@ -202,7 +214,8 @@ export function Sidebar({ compact = false, onToggleCompact } = {}) {
 
   // chats is the room's linked chats, passed only from the Channels section:
   // the same row everywhere, with one extra line where a chat answers it.
-  const thread = (x, nested, chats) => html`<${ThreadRow} key=${x.id} thread=${x} active=${x.id === activeId} compact=${nested} chats=${chats}
+  // project is the search row's muted project name — only search passes it.
+  const thread = (x, nested, chats, project) => html`<${ThreadRow} key=${x.id} thread=${x} active=${x.id === activeId} compact=${nested} chats=${chats} project=${project}
     projects=${projects} onDelete=${() => setConfirm(x)} />`;
 
   // From the rail, search expands the sidebar and keeps any query it had; expanded,
@@ -214,6 +227,25 @@ export function Sidebar({ compact = false, onToggleCompact } = {}) {
     onToggleCompact();
     setSearching(true);
   };
+
+  // Search mode: the server owns title matching and ranking — the slice's
+  // rows render flat in its order, a project thread carrying its project's
+  // name in muted text, and they never merge into the loaded pages.
+  const ts = s.threadSearch;
+  const projectName = (x) => (x.projectId ? projects.find((p) => p.id === x.projectId)?.name : '') || '';
+  const searchResults = html`
+    ${ts.rows.length > 0 && html`<ul class="flex flex-col gap-px pt-1">
+      ${ts.rows.map((x) => html`<li key=${x.id}>${thread(x, false, null, projectName(x))}</li>`)}
+    </ul>`}
+    ${!ts.rows.length && (ts.status === 'idle' || ts.status === 'loading') && html`<div class="flex flex-col gap-2 px-2 pt-4">
+      ${[70, 85, 60, 78, 66].map((w) => html`<div key=${w} class="skeleton h-4" style=${{ width: w + '%' }}></div>`)}
+    </div>`}
+    ${!ts.rows.length && ts.status === 'error' && html`<${ErrorBlock} class="mx-1 mt-2" title="Threads unavailable" message=${ts.error} onRetry=${() => searchThreads(ts.q)} />`}
+    ${!ts.rows.length && ts.status === 'ready' && html`<p class="px-2.5 py-2 text-[13px] text-faint">Nothing loaded matches “${q}”.</p>`}
+    ${ts.hasMore && html`<button onClick=${() => searchThreads(ts.q, true)} disabled=${ts.more}
+      class="mt-1 w-full flex items-center justify-center gap-2 h-8 rounded-lg text-[13px] text-muted hover:bg-hover hover:text-fg disabled:opacity-60">
+      ${ts.more && html`<${Spinner} />`} Load more
+    </button>`}`;
 
   return html`<nav aria-label="Threads" class="flex flex-col h-full w-full bg-panel">
     <div class=${cx('flex shrink-0 items-center gap-2 px-3', compact ? 'flex-col py-2' : 'h-12', desktop && !compact && 'md:max-lg:gap-1 md:max-lg:px-2')}>
@@ -240,11 +272,18 @@ export function Sidebar({ compact = false, onToggleCompact } = {}) {
     </div>
 
     ${searching && !compact && html`<div class="px-3 pt-3">
-      <input ref=${searchInput} autofocus value=${q} onInput=${(e) => setQ(e.target.value)} placeholder="Search threads and projects…" aria-label="Search threads and projects"
+      <input ref=${searchInput} autofocus value=${q} onInput=${(e) => {
+        // The first keystroke of a search remembers the list's scroll; the
+        // unfiltered list gets it back when the query clears.
+        if (!needle && listEl.current) savedScroll.current = listEl.current.scrollTop;
+        setQ(e.target.value);
+        searchThreadsSoon(e.target.value);
+      }} placeholder="Search threads and projects…" aria-label="Search threads and projects"
         class="w-full h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent" />
     </div>`}
 
-    <div id=${desktop ? 'thread-list' : undefined} class=${cx('flex-1 min-h-0 overflow-y-auto px-2 pb-2', compact && 'hidden')}>
+    <div ref=${listEl} id=${desktop ? 'thread-list' : undefined} class=${cx('flex-1 min-h-0 overflow-y-auto px-2 pb-2', compact && 'hidden')}>
+      ${needle ? searchResults : html`
       ${(channelHits.length > 0 || (s.channelRooms.status === 'error' && !channelRows.length)) && html`<div class="pt-4 pb-1">
         ${channelHits.length > 0 ? html`<${ChannelsRow} open=${channelsOpen} rows=${channelHits} onToggle=${() => setPref('channelsOpen', !channelsOpen)} />
           ${channelsOpen && html`<ul id="channel-rooms" class="ml-3 pl-2 border-l border-line flex flex-col gap-px my-0.5">
@@ -304,6 +343,7 @@ export function Sidebar({ compact = false, onToggleCompact } = {}) {
         class="mt-1 w-full flex items-center justify-center gap-2 h-8 rounded-lg text-[13px] text-muted hover:bg-hover hover:text-fg disabled:opacity-60">
         ${c.more && html`<${Spinner} />`} Load more
       </button>`}
+      `}
     </div>
 
     ${s.update?.available && html`<a href="#/settings/about" aria-label=${compact ? `Update available · ${s.update.latest}` : undefined}
@@ -432,7 +472,7 @@ function BossEntry({ row, boss, active, compact }) {
 // onOpen turns a plain click into an in-pane open (the Workers tab) — a
 // modified click keeps the #/c/ href. actions=false drops the row menu for
 // a surface that offers none, like the Workers tab's read-only rows.
-export function ThreadRow({ thread: x, active, compact, projects, onDelete, chats, onOpen, actions = true }) {
+export function ThreadRow({ thread: x, active, compact, projects, onDelete, chats, onOpen, actions = true, project }) {
   const s = useStore();
   const [menu, setMenu] = useState(false);
   const press = usePopoverTrigger(menu, setMenu);
@@ -475,7 +515,7 @@ export function ThreadRow({ thread: x, active, compact, projects, onDelete, chat
         </span>
         ${status
           ? html`<span class=${cx('truncate text-[11px]', failed ? 'text-bad' : 'text-faint')}>${status}</span>`
-          : chatLine ? html`<span class="truncate text-[11px] text-faint">${chatLine}</span>` : null}
+          : (project || chatLine) ? html`<span class="truncate text-[11px] text-faint">${project || chatLine}</span>` : null}
       </span>
       ${bindFact && html`<span data-binding-badge role="img" aria-label=${bindFact} title=${bindFact}
         class="size-1.5 shrink-0 rounded-full bg-warn"></span>`}

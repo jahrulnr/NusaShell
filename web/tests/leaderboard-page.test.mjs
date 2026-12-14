@@ -13,7 +13,7 @@ import * as chat from '../lib/chat.js';
 
 installDOM();
 const { html, render } = await import('/vendor/preact/htm-preact.mjs');
-const { LeaderboardView, groupRowsStats } = await import('../components/leaderboard.js');
+const { LeaderboardView } = await import('../components/leaderboard.js');
 const lb = await import('../lib/leaderboard.js');
 
 const AT = '2026-12-13T12:33:13+07:00';
@@ -202,9 +202,8 @@ test('C2b a tier-filtered 5,000-row Mine collection stays bounded and keeps tier
   await mount(serveLeaderboard({ models }));
   await until(() => mountedRowCount(doc) > 0, 'the first page did not render');
 
-  const sel = [...host.querySelectorAll('select')].find((s) => s.getAttribute('aria-label') === 'Tier');
-  assert.ok(sel, 'the tier picker is missing');
-  sel._slim.events.afterChange([{ value: 'mid' }]);
+  const chip = (label) => [...host.querySelectorAll('button')].find((b) => b.textContent.trim() === label && b.getAttribute('aria-pressed') !== null);
+  chip('Mid').click();
   await until(() => lbCalls().some((c) => param(c.url, 'tier') === 'mid' && param(c.url, 'mapped') === 'mapped'),
     'the tier-filtered read never fired');
   await until(() => mountedRowCount(doc) > 0, 'the tiered page did not render');
@@ -228,7 +227,7 @@ test('C3 Unmapped is collapsed by default: no unmapped request, header shows the
   await mount(serveLeaderboard({ models }));
   await until(() => host.textContent.includes('Unmapped · 3'), 'the unmapped header never rendered');
   assert.ok(!lbCalls().some((c) => param(c.url, 'mapped') === 'unmapped'), 'an unmapped request fired before expanding');
-  assert.ok(!host.textContent.includes('model-10'), 'an unmapped row rendered while collapsed');
+  assert.ok(!host.textContent.includes('Model 10'), 'an unmapped row rendered while collapsed');
   assert.ok(button(host, 'Show unmapped'), 'the expand button is missing');
 });
 
@@ -247,7 +246,7 @@ test('C4 the first expand sends exactly one request: mapped=unmapped at offset 0
   assert.equal(param(c.url, 'offset'), '0');
   assert.equal(param(c.url, 'limit'), '100');
   assert.ok(!param(c.url, 'q'), 'the unmapped request carried a q');
-  await until(() => host.textContent.includes('model-10'), 'the unmapped rows never rendered');
+  await until(() => host.textContent.includes('Model 10'), 'the unmapped rows never rendered');
 });
 
 // ---------- C5–C6: search and the way back ----------
@@ -293,45 +292,6 @@ test('C6 switching to LMArena and back keeps q, restores the rows, and refreshes
   assert.equal(param(mineQCalls().at(-1).url, 'mapped'), 'mapped', 'the return lost the mapped filter');
   assert.equal(searchBox(host).getAttribute('value'), 'model', 'the search box lost the query');
   await until(() => host.textContent.includes('Model 1'), 'the restored rows never rendered');
-});
-
-// ---------- C7: grouping is memoized on the loaded rows ----------
-
-test('C7 grouping runs once per loaded-rows identity: opening a row and a parent error do not regroup', async () => {
-  const models = [
-    ...fixtureRows(4, (i) => model(i)),
-    ambiguous(10), unmapped(11),
-  ];
-  mockApi({
-    'GET /api/leaderboard': serveLeaderboard({ models }),
-    'POST /api/leaderboard/refresh': [500, { code: 'internal', detail: 'refresh broke' }],
-  });
-  chat.navigate('#/leaderboard');
-  await sleep(10);
-  host = doc.createElement('div');
-  doc.body.appendChild(host);
-  render(html`<${LeaderboardView} />`, host);
-
-  await until(() => host.textContent.includes('Unmapped · 2'), 'the page never rendered');
-  button(host, 'Show unmapped').click();
-  await until(() => host.textContent.includes('model-10'), 'the unmapped rows never rendered');
-
-  const callsBefore = groupRowsStats.calls;
-  assert.ok(callsBefore > 0, 'grouping never ran for the loaded rows');
-
-  // Opening one row — the candidates toggle — must not regroup.
-  button(host, '2 candidates').click();
-  await until(() => host.textContent.includes('Cand A 10'), 'the candidates never opened');
-  await sleep(50);
-  assert.equal(groupRowsStats.calls, callsBefore, 'opening a row regrouped the loaded rows');
-
-  // A parent-level state change (the refresh action error) keeps the
-  // rows' identity, so grouping must not run again either.
-  const refreshBtn = [...host.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Refresh leaderboard');
-  refreshBtn.click();
-  await until(() => host.textContent.includes('refresh broke'), 'the action error never rendered');
-  await sleep(50);
-  assert.equal(groupRowsStats.calls, callsBefore, 'an unrelated state change regrouped the loaded rows');
 });
 
 // ---------- C8–C11: paging tail and states ----------
@@ -386,7 +346,7 @@ test('C11 an ambiguous row shows its candidates', async () => {
   await mount(serveLeaderboard({ models }));
   await until(() => host.textContent.includes('Unmapped · 1'), 'the unmapped header never rendered');
   button(host, 'Show unmapped').click();
-  await until(() => host.textContent.includes('model-10'), 'the ambiguous row never rendered');
+  await until(() => host.textContent.includes('Model 10'), 'the ambiguous row never rendered');
   assert.ok(!host.textContent.includes('Cand A 10'), 'a candidate rendered before expanding');
   const toggle = button(host, '2 candidates');
   assert.ok(toggle, 'the candidates toggle is missing');
@@ -475,4 +435,116 @@ test('C13 Show more discovering a new snapshot stamp restarts at offset 0, then 
   button(host, 'Show more').click();
   await until(() => offsets().join(',') === '0,100,200,0,100',
     `paging did not continue at offset 100 of the new snapshot (saw ${offsets().join(',')})`);
+});
+
+// ---------- W1–W7: the My models rework ----------
+
+const tierChips = (h) => [...h.querySelectorAll('button')].filter((b) => b.hasAttribute('aria-pressed'));
+
+test('W1 the My models search says "Search models" and a burst sends q once after the debounce', async () => {
+  const models = fixtureRows(60, (i) => model(i));
+  await mount(serveLeaderboard({ models }));
+  await until(() => mountedRowCount(doc) > 0, 'the first page did not render');
+  const input = searchBox(host);
+  assert.equal(input.getAttribute('placeholder'), 'Search models');
+  assert.equal(input.getAttribute('aria-label'), 'Search models');
+  // A query no earlier test used: zombie components from prior mounts
+  // can hold their own q, so only this value proves the debounce fired.
+  const qReads = () => lbCalls().filter((c) => param(c.url, 'q') === 'wone');
+  for (const v of ['wo', 'won', 'wone']) {
+    await type(host, v);
+    await sleep(30);
+  }
+  await until(() => qReads().length === 1, 'the debounce did not collapse the burst');
+  await sleep(300);
+  assert.equal(qReads().length, 1, 'a second read fired after the burst settled');
+});
+
+test('W2 five tier chips; Mid filters both sections, All clears tier', async () => {
+  const models = [...fixtureRows(4, (i) => model(i)), unmapped(10), unmapped(11)];
+  await mount(serveLeaderboard({ models }));
+  await until(() => host.textContent.includes('Unmapped · 2'), 'the unmapped header never rendered');
+  button(host, 'Show unmapped').click();
+  await until(() => host.textContent.includes('Model 10'), 'the unmapped rows never rendered');
+
+  const chips = tierChips(host);
+  assert.deepEqual(chips.map((b) => b.textContent.trim()), ['All', 'Frontier', 'Mid', 'Small', 'Unknown']);
+  const pressed = () => chips.filter((b) => b.getAttribute('aria-pressed') === 'true').map((b) => b.textContent.trim());
+  assert.deepEqual(pressed(), ['All'], 'All is not pressed initially');
+
+  button(host, 'Mid').click();
+  await until(() => lbCalls().some((c) => param(c.url, 'tier') === 'mid' && param(c.url, 'mapped') === 'mapped'),
+    'the mapped tier read never fired');
+  await until(() => lbCalls().some((c) => param(c.url, 'tier') === 'mid' && param(c.url, 'mapped') === 'unmapped'),
+    'the unmapped tier read never fired');
+  assert.deepEqual(pressed(), ['Mid'], 'Mid is not the only pressed chip');
+
+  const before = lbCalls().length;
+  button(host, 'All').click();
+  await until(() => lbCalls().length > before, 'clearing the tier never re-read');
+  const fresh = lbCalls().slice(before);
+  assert.ok(fresh.some((c) => param(c.url, 'mapped') === 'mapped' && !param(c.url, 'tier')),
+    'the mapped section kept the tier after All');
+  assert.ok(fresh.some((c) => param(c.url, 'mapped') === 'unmapped' && !param(c.url, 'tier')),
+    'the unmapped section kept the tier after All');
+  assert.deepEqual(pressed(), ['All']);
+});
+
+test('W3 a row shows mark, name, provider, rating, tier, and basis — no group header, no bare rank', async () => {
+  const models = fixtureRows(6, (i) => model(i));
+  await mount(serveLeaderboard({ models }));
+  await until(() => mountedRowCount(doc) === 6, 'the rows never rendered');
+  const row = host.querySelector('[data-windowed-row]');
+  assert.ok(row.textContent.includes('Model 0'), 'the model name is missing');
+  assert.ok(row.textContent.includes('by Prov 0'), 'the provider line is missing');
+  assert.ok(row.textContent.includes(String(Math.round(1000))), 'the rating is missing');
+  assert.ok(row.textContent.includes('Mid'), 'the tier badge is missing');
+  assert.ok(row.textContent.includes('LMArena ·'), 'the basis line is missing');
+  // No group headers: nothing renders the old "provider · model" header.
+  assert.ok(!host.textContent.includes('Prov 0 · model-0'), 'a group header rendered');
+  // No element's whole text is a bare number followed by a period.
+  for (const el of host.querySelectorAll('*')) {
+    assert.ok(!/^\d+\.$/.test(el.textContent.trim()), `bare rank text in <${el.tagName.toLowerCase()}>`);
+  }
+});
+
+test('W4 an override row shows the override marker', async () => {
+  const models = [model(0, { reason: 'override', tier: 'frontier' })];
+  await mount(serveLeaderboard({ models }));
+  await until(() => host.textContent.includes('override'), 'the override marker never rendered');
+  assert.ok(host.textContent.includes('Owner override'), 'the override basis is missing');
+});
+
+test('W5 a 5,000-row Mine collection mounts at most 40 rows', async () => {
+  const models = fixtureRows(5000, (i) => model(i));
+  await mount(serveLeaderboard({ models }));
+  await until(() => mountedRowCount(doc) > 0, 'the first page did not render');
+  assert.ok(mountedRowCount(doc) <= 40, `mounted ${mountedRowCount(doc)} rows`);
+});
+
+test('W6 My models renders one row layout at wide and narrow — no dense/card pair', async () => {
+  const models = fixtureRows(6, (i) => model(i));
+  for (const wide of [true, false]) {
+    setWide(wide);
+    const h = await mount(serveLeaderboard({ models }));
+    await until(() => mountedRowCount(doc) === 6, `the rows never rendered at ${wide ? 'wide' : 'narrow'}`);
+    assert.equal(h.querySelectorAll('.lb-dense').length, 0, 'a dense container mounted on My models');
+    assert.equal(h.querySelectorAll('.lb-cards').length, 0, 'a card container mounted on My models');
+    render(null, h);
+  }
+});
+
+test('W7 the mark is the logo for a known provider and a letter tile otherwise', async () => {
+  const models = [
+    model(0, { providerId: 'openai', providerName: 'OpenAI' }),
+    model(1, { providerId: 'px', providerName: 'Prov 9' }),
+  ];
+  await mount(serveLeaderboard({ models }));
+  await until(() => mountedRowCount(doc) === 2, 'the rows never rendered');
+  const rows = [...host.querySelectorAll('[data-windowed-row]')];
+  const markOf = (row) => row.querySelector('[aria-hidden="true"]');
+  assert.ok(markOf(rows[0]).querySelector('svg'), 'the logo provider did not render its icon');
+  const letter = markOf(rows[1]);
+  assert.ok(!letter.querySelector('svg'), 'the unknown provider rendered an icon');
+  assert.equal(letter.textContent.trim(), 'P', 'the letter tile does not show the initial');
 });

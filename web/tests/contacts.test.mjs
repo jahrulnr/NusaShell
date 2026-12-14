@@ -12,7 +12,7 @@ import assert from 'node:assert/strict';
 
 installDOM();
 const { html, render } = await import('/vendor/preact/htm-preact.mjs');
-const { Contacts, effectSentence, statusOf, fallbackName, entryName, healthChips, primaryID, personBody, groupBody, resetDrafts, hostExec, inertGrant } = await import('../components/contacts.js');
+const { Contacts, effectSentence, statusOf, fallbackName, entryName, healthChips, primaryID, personBody, groupBody, resetDrafts, resetContactsSnapshot, hostExec, inertGrant } = await import('../components/contacts.js');
 const { loadAgents, loadProviders } = await import('../lib/chat.js');
 const { ACP_CONTACT_NOTICE, BROWSER_IDENTITY, GRANT_ABSENT, GRANT_EFFECT, GRANT_INERT, GRANT_MCP_RULE, GRANT_NO_PROMISE, GUARD_MATRIX_ACP, GUARD_MATRIX_PROVIDER, GUARD_OFF, GUARD_OFF_GRANTS } = await import('../lib/disclosures.js');
 
@@ -104,18 +104,25 @@ const directoryMock = (dir) => {
   };
 };
 
-// pageRoutes is the whole page's API for one directory.
-const pageRoutes = (dir, records = [], groups = []) => ({
-  ...directoryMock(dir),
-  'GET /api/contacts': { items: records },
-  'GET /api/contact-groups': { items: groups },
-  'GET /api/access-policies': policies(),
-  'GET /api/settings': { models: { guard: { provider: 'or', model: 'guard' } } },
-  'GET /api/contact-rules/whatsapp': { channel: 'whatsapp', unknownSender: 'refuse', intake: 'queue' },
-  'GET /api/contact-rules/telegram': { channel: 'telegram', unknownSender: 'refuse', intake: 'queue' },
-  'GET /api/agents': { data: [] },
-  'GET /api/providers': { data: [] },
-});
+// pageRoutes is the whole page's API for one directory. Contact records are
+// read one at a time now: each record gets its own GET /api/contacts/{id}
+// route (listed before the bare list path so the prefix match lands on it),
+// and the bare list route stays only to prove the page never asks it.
+const pageRoutes = (dir, records = [], groups = []) => {
+  const routes = {
+    ...directoryMock(dir),
+    'GET /api/contact-groups': { items: groups },
+    'GET /api/access-policies': policies(),
+    'GET /api/settings': { models: { guard: { provider: 'or', model: 'guard' } } },
+    'GET /api/contact-rules/whatsapp': { channel: 'whatsapp', unknownSender: 'refuse', intake: 'queue' },
+    'GET /api/contact-rules/telegram': { channel: 'telegram', unknownSender: 'refuse', intake: 'queue' },
+    'GET /api/agents': { data: [] },
+    'GET /api/providers': { data: [] },
+  };
+  for (const r of records) routes[`GET /api/contacts/${r.id}`] = r;
+  routes['GET /api/contacts'] = { items: records, page: { offset: 0, limit: 50, total: records.length, hasMore: false } };
+  return routes;
+};
 
 const mount = async (routes) => {
   mockApi(routes);
@@ -128,8 +135,10 @@ const mount = async (routes) => {
 const unmount = (host) => { render(null, host); host.remove(); };
 
 beforeEach(() => {
-  // Drafts live in a module map; each test starts from a fresh page load.
+  // Drafts and the page snapshot live in module maps; each test starts from
+  // a fresh page load.
   resetDrafts();
+  resetContactsSnapshot();
   calls.length = 0;
   try { globalThis.navigator = { clipboard: { writeText: async () => {} } }; } catch { /* the shim owns navigator */ }
   Object.assign(globalThis.navigator || {}, { clipboard: { writeText: async () => {} } });
@@ -301,16 +310,22 @@ test('an empty directory says why it is empty, and a failed read offers Retry', 
     assert.ok(contains(empty, 'No groups yet. Groups appear when WhatsApp is connected or a group writes to NusaShell.'));
   } finally { unmount(empty); }
 
-  const failed = await mount({ 'GET /api/contacts/directory': [500, { code: 'internal', detail: 'boom' }] });
+  const failed = await mount({ ...pageRoutes({ people: [], groups: [], coverage: coverage() }), 'GET /api/contacts/directory': [500, { code: 'internal', detail: 'boom' }] });
   try {
     assert.ok(failed.querySelector('[role="alert"]'), 'the failure is an alert');
-    assert.ok(contains(failed, 'Could not load contacts'));
+    assert.ok(contains(failed, 'Could not load the directory'));
     const retry = [...failed.querySelectorAll('button')].find((b) => /Retry/.test(b.textContent));
     assert.ok(retry, 'Retry is offered');
-    mockApi(pageRoutes({ people: [person()], groups: [], coverage: coverage() }));
+    const reads = () => calls.filter((c) => c.url.startsWith('/api/contacts/directory')).length;
+    mockApi(pageRoutes({ people: [person()], groups: [], coverage: coverage() })); // resets calls
     retry.click();
     await sleep(60);
-    assert.ok(contains(failed, 'Ana'), 'Retry reads the directory again');
+    assert.equal(reads(), 1, 'Retry reads the directory again');
+    // The restored tab is Groups (the empty mount ended there); People is
+    // stale and reads on its next showing.
+    [...failed.querySelectorAll('[role="tab"]')].find((t) => t.textContent.includes('People')).click();
+    await sleep(60);
+    assert.ok(contains(failed, 'Ana'), 'the people page lists the contact');
   } finally { unmount(failed); }
 });
 
@@ -1200,4 +1215,129 @@ test('a person create keeps an explicitly edited guard override in the body', ()
   assert.deepEqual(body.accessOverride, { guard: draft.guard }, 'the create carries the edited guard');
   const plain = personBody(person({ recorded: false, contactId: undefined, policy: undefined }), undefined, { ...draft, guardOn: false });
   assert.equal('accessOverride' in plain.body, false, 'no override edited: the key stays out');
+});
+
+// ── per-record reads and the return snapshot (#234 C2) ──────────────────
+// The page never asks for the whole contacts list: a record is read when
+// its entry opens or a row carries a draft, and leaving the page restores
+// tab, search, filter, loaded pages, and scroll on the next mount.
+
+const contactReads = (id) => calls.filter((c) => c.url === `/api/contacts/${id}` || c.url === '/api/contacts' || c.url.startsWith('/api/contacts?'));
+
+test('C1 opening the page issues no request to the bare contacts list', async () => {
+  const dir = { people: [person()], groups: [group()], coverage: coverage() };
+  const host = await mount(pageRoutes(dir, [record()], [groupRecord()]));
+  try {
+    assert.ok(contains(host, 'Ana'), 'the directory still lists');
+    assert.equal(contactReads().length, 0, `the page read the contacts list: ${contactReads().map((c) => c.url)}`);
+    assert.ok(calls.some((c) => c.url.startsWith('/api/contacts/directory?')), 'the directory was still asked');
+  } finally { unmount(host); }
+});
+
+test('C2 opening a person reads exactly its record, renders it, and retries a failed read', async () => {
+  const dir = { people: [person()], groups: [], coverage: coverage() };
+  const routes = pageRoutes(dir, [record()]);
+  const host = await mount(routes);
+  try {
+    await openPerson(host);
+    await sleep(30);
+    const reads = calls.filter((c) => c.method === 'GET' && c.url === '/api/contacts/c_ana');
+    assert.equal(reads.length, 1, `the record was read ${reads.length} times`);
+    assert.equal(fieldValue(host.querySelector('textarea[aria-label="Notes"]')), 'manager', 'the record fields rendered');
+  } finally { unmount(host); }
+
+  const failing = pageRoutes(dir, [record()]);
+  failing['GET /api/contacts/c_ana'] = [500, { code: 'internal', detail: 'boom' }];
+  const bad = await mount(failing);
+  try {
+    await openPerson(bad);
+    await sleep(30);
+    assert.ok(contains(bad, 'Could not load this contact'), 'the failed read was not named');
+    const retry = [...bad.querySelectorAll('button')].find((b) => /Retry/.test(b.textContent));
+    assert.ok(retry, 'Retry is offered');
+    mockApi(pageRoutes(dir, [record()]));
+    retry.click();
+    await sleep(60);
+    assert.equal(fieldValue(bad.querySelector('textarea[aria-label="Notes"]')), 'manager', 'Retry re-read the record');
+  } finally { unmount(bad); }
+});
+
+test('C3 a row with a draft reads its record; rows without one read none', async () => {
+  const zed = person({ key: 'contact:c_zed', contactId: 'c_zed', name: 'Zed', identities: [{ channel: 'telegram', externalId: '77' }] });
+  const dir = { people: [person(), zed], groups: [], coverage: coverage() };
+  const routes = pageRoutes(dir, [record(), record({ id: 'c_zed', name: 'Zed', identities: [{ channel: 'telegram', externalId: '77' }] })]);
+  let host = await mount(routes);
+  try {
+    await openPerson(host);
+    const name = host.querySelector('input[aria-label="Name"]');
+    name.value = 'Ana Renamed';
+    fire(name, 'input');
+    await sleep(10);
+    fire(byText(host, 'button', 'People'), 'click'); // back to the list; the draft stays
+    await sleep(10);
+  } finally { unmount(host); }
+
+  calls.length = 0;
+  host = await mount(routes);
+  try {
+    await sleep(60);
+    assert.equal(calls.filter((c) => c.url === '/api/contacts/c_ana').length, 1, 'the drafted row read its record once');
+    assert.equal(calls.filter((c) => c.url === '/api/contacts/c_zed').length, 0, 'the draftless row read nothing');
+    assert.ok(contains(host, 'Draft'), 'the row still marks the draft');
+  } finally { unmount(host); }
+});
+
+test('C4 leaving and returning restores the page and refreshes only the shown kind', async () => {
+  const people = Array.from({ length: 60 }, (_, i) => person({
+    key: `person:telegram:${100 + i}`, contactId: undefined, recorded: false, enabled: false,
+    status: 'off', statusReason: 'stranger_rule', policy: undefined, name: `Person ${String(i).padStart(2, '0')}`,
+    identities: [{ channel: 'telegram', externalId: String(100 + i) }],
+  }));
+  const dir = { people, groups: [], coverage: coverage() };
+  const routes = pageRoutes(dir);
+  const directoryCalls = () => calls.filter((c) => c.url.startsWith('/api/contacts/directory?'));
+
+  // First visit: the whole first page loads (60 rows, one page).
+  let host = await mount(routes);
+  try {
+    assert.ok(contains(host, 'Person 00'));
+    assert.ok(contains(host, 'Person 59'));
+  } finally { unmount(host); }
+
+  // Return: everything is on screen at once; the only directory read is one
+  // quiet refresh sized to the loaded count.
+  mockApi(routes);
+  const host2 = doc.createElement('div');
+  doc.body.appendChild(host2);
+  render(html`<${Contacts} />`, host2);
+  assert.ok(host2.textContent.includes('Person 00'), 'the loaded rows render on the first paint');
+  assert.ok(host2.textContent.includes('Person 59'));
+  await sleep(60);
+  let dirs = directoryCalls();
+  assert.equal(dirs.length, 1, `return issued ${dirs.length} directory reads: ${dirs.map((c) => c.url)}`);
+  assert.ok(dirs[0].url.includes('kind=person'), 'the refresh read the shown kind');
+  assert.ok(dirs[0].url.includes('limit=60'), `the refresh was not sized to the loaded count: ${dirs[0].url}`);
+  assert.ok(!dirs.some((c) => c.url.includes('kind=group')), 'the other kind was not fetched');
+
+  // A search and a filter join the snapshot.
+  const search = [...host2.querySelectorAll('input')].find((i) => i.getAttribute('aria-label') === 'Search people');
+  search.value = 'Person 1';
+  fire(search, 'input');
+  await sleep(320);
+  fire(byText(host2, 'button', 'Off'), 'click');
+  await sleep(60);
+  unmount(host2);
+
+  mockApi(routes);
+  const host3 = doc.createElement('div');
+  doc.body.appendChild(host3);
+  render(html`<${Contacts} />`, host3);
+  await sleep(60);
+  assert.equal(fieldValue([...host3.querySelectorAll('input')].find((i) => i.getAttribute('aria-label') === 'Search people')), 'Person 1', 'the search text came back');
+  assert.equal(byText(host3, 'button', 'Off')?.getAttribute('aria-pressed'), 'true', 'the filter came back');
+  assert.ok(contains(host3, 'Person 10') && !contains(host3, 'Person 00'), 'the filtered items came back');
+  dirs = directoryCalls();
+  assert.equal(dirs.length, 1, `the second return issued ${dirs.length} directory reads`);
+  assert.ok(dirs[0].url.includes('limit=50'), `the refresh was not capped at the page size: ${dirs[0].url}`);
+  unmount(host3);
 });

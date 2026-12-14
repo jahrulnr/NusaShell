@@ -2,6 +2,7 @@ package appcontact
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -818,8 +819,8 @@ func TestPassiveTrafficCreatesNoRecords(t *testing.T) {
 	if _, err := a.Directory(ctx); err != nil {
 		t.Fatal(err)
 	}
-	contacts, _ := a.List(ctx)
-	if len(contacts) != 1 {
+	contacts, _ := a.List(ctx, ListQuery{})
+	if len(contacts.Items) != 1 {
 		t.Fatalf("discovery created a contact: %+v", contacts)
 	}
 	groups, _ := a.Groups(ctx)
@@ -836,7 +837,7 @@ func TestPassiveTrafficCreatesNoRecords(t *testing.T) {
 		t.Fatalf("the refused stranger recorded no request: %+v", reqs)
 	}
 	// Still one contact: a refusal does not create one either.
-	if contacts, _ := a.List(ctx); len(contacts) != 1 {
+	if contacts, _ := a.List(ctx, ListQuery{}); len(contacts.Items) != 1 {
 		t.Fatalf("a refusal created a contact: %+v", contacts)
 	}
 }
@@ -906,5 +907,91 @@ func TestGroupEnabledNilKeepsTheStoredState(t *testing.T) {
 	}
 	if fresh.Enabled == nil || !*fresh.Enabled {
 		t.Fatalf("a new group with an omitted Enabled = %v, want on", fresh.Enabled)
+	}
+}
+
+// S1/S5: List pages the name-ordered records — offset/limit slice the
+// matched set, Total counts every match, and an out-of-range offset
+// answers an empty (never nil) page. Names tie case-insensitively and
+// break on id.
+func TestListPagesAndOrders(t *testing.T) {
+	a, _, ctx := setup(t)
+	for i := 0; i < 120; i++ {
+		if _, err := a.Create(ctx, CreateInput{Name: fmt.Sprintf("Contact %03d", i), Policy: "trusted"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	page, err := a.List(ctx, ListQuery{Offset: 50, Limit: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Total != 120 || len(page.Items) != 50 {
+		t.Fatalf("page = %d items of %d", len(page.Items), page.Total)
+	}
+	for i, v := range page.Items {
+		want := fmt.Sprintf("Contact %03d", 50+i)
+		if v.Name != want {
+			t.Fatalf("item %d = %q, want %q", i, v.Name, want)
+		}
+	}
+	tail, err := a.List(ctx, ListQuery{Offset: 100, Limit: 50})
+	if err != nil || tail.Total != 120 || len(tail.Items) != 20 {
+		t.Fatalf("tail = %d of %d %v", len(tail.Items), tail.Total, err)
+	}
+	past, err := a.List(ctx, ListQuery{Offset: 500, Limit: 50})
+	if err != nil || past.Total != 120 || past.Items == nil || len(past.Items) != 0 {
+		t.Fatalf("past end = %+v %v", past, err)
+	}
+
+	// S5: "Ada" and "ada" tie on the case-insensitive name and order by
+	// id; "Bob" sorts after both.
+	b, _, bctx := setup(t)
+	for _, name := range []string{"Ada", "ada", "Bob"} {
+		if _, err := b.Create(bctx, CreateInput{Name: name, Policy: "trusted"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all, err := b.List(bctx, ListQuery{})
+	if err != nil || all.Total != 3 {
+		t.Fatalf("tie list = %+v %v", all, err)
+	}
+	if all.Items[0].ID >= all.Items[1].ID || all.Items[2].Name != "Bob" {
+		t.Fatalf("tie order = %+v", all.Items)
+	}
+	if !strings.EqualFold(all.Items[0].Name, "ada") || !strings.EqualFold(all.Items[1].Name, "ada") {
+		t.Fatalf("tie names = %q %q", all.Items[0].Name, all.Items[1].Name)
+	}
+}
+
+// S2/S3: q is every-word matching over the name and the identities'
+// external ids — word order does not matter, a missing word empties the
+// page, and an external id is searchable like a name.
+func TestListQueryWords(t *testing.T) {
+	a, _, ctx := setup(t)
+	if _, err := a.Create(ctx, CreateInput{Name: "Growth Contact 00042", Policy: "trusted",
+		Identities: []valueobject.ContactIdentity{cid("telegram", "9000000042")}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Create(ctx, CreateInput{Name: "Other Person", Policy: "trusted"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{"growth 00042", "00042 growth", "GROWTH   Contact 00042"} {
+		page, err := a.List(ctx, ListQuery{Q: q})
+		if err != nil || page.Total != 1 || page.Items[0].Name != "Growth Contact 00042" {
+			t.Fatalf("q=%q = %+v %v", q, page, err)
+		}
+	}
+	page, err := a.List(ctx, ListQuery{Q: "growth zzz"})
+	if err != nil || page.Total != 0 || len(page.Items) != 0 {
+		t.Fatalf("growth zzz = %+v %v", page, err)
+	}
+	page, err = a.List(ctx, ListQuery{Q: "  "})
+	if err != nil || page.Total != 2 {
+		t.Fatalf("blank q = %+v %v", page, err)
+	}
+	// S3: the Telegram external id matches on its own.
+	page, err = a.List(ctx, ListQuery{Q: "9000000042"})
+	if err != nil || page.Total != 1 || page.Items[0].Name != "Growth Contact 00042" {
+		t.Fatalf("external id q = %+v %v", page, err)
 	}
 }

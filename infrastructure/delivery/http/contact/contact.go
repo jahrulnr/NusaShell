@@ -18,7 +18,7 @@ import (
 
 // Service is the contact use case. *appcontact.App satisfies it.
 type Service interface {
-	List(ctx context.Context) ([]appcontact.View, error)
+	List(ctx context.Context, q appcontact.ListQuery) (appcontact.ListPage, error)
 	Get(ctx context.Context, id string) (appcontact.View, error)
 	Create(ctx context.Context, in appcontact.CreateInput) (appcontact.View, error)
 	Update(ctx context.Context, id string, in appcontact.UpdateInput) (appcontact.View, error)
@@ -49,12 +49,23 @@ func Register(api *gin.RouterGroup, svc Service) {
 		return
 	}
 	api.GET("/contacts", func(c *gin.Context) {
-		v, err := svc.List(c.Request.Context())
+		offset, limit, ok := transport.ParsePageParams(c, 50, 200)
+		if !ok {
+			return
+		}
+		page, err := svc.List(c.Request.Context(), appcontact.ListQuery{Q: c.Query("q"), Offset: offset, Limit: limit})
 		if err != nil {
 			transport.RespondError(c, err)
 			return
 		}
-		c.JSON(200, gin.H{"items": v})
+		items := page.Items
+		if items == nil {
+			items = []appcontact.View{}
+		}
+		c.JSON(200, gin.H{"items": items, "page": transport.PageMeta{
+			Offset: offset, Limit: limit, Total: page.Total,
+			HasMore: offset+len(items) < page.Total,
+		}})
 	})
 	api.POST("/contacts", func(c *gin.Context) {
 		var in appcontact.CreateInput

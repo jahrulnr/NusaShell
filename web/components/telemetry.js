@@ -9,11 +9,14 @@ import { api, errorText } from '../lib/api.js';
 import {
   TABS, RANGES, RANGE_LABELS, PURPOSE_LABELS, RUNTIME_LABELS, filters, setFilters,
   modelValue, parseModelValue, loadUsage, loadCalls, loadGuard, loadServerLog, loadDiagnostics, loadSystem,
+  modelsPage, setModelsQuery, loadMoreModels, onModelsPage,
   fmtCount, fmtUsd, fmtBytes, fmtMs, fmtUptime, fmtRate, fmtPct, totalsMetric, delta, speed,
   seriesColor, seriesVar, modelKey, foldSeries, breakdownSeries, bucketTotals, bucketLabel, bucketTitle,
   clockTime, dayTime,
 } from '../lib/telemetry.js';
-import { cx, Spinner, ErrorBlock, Button, IconButton, Select, Toggle, Tabs, fmtTokens, relTime } from './ui.js';
+import { cx, Spinner, ErrorBlock, Button, IconButton, Select, Toggle, Tabs, fmtTokens, relTime, Popover, usePopoverTrigger } from './ui.js';
+
+const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full';
 import { Icon } from './icons.js';
 import { MenuButton } from './chat.js';
 import { StackedBars, Sparkline } from './charts.js';
@@ -186,11 +189,87 @@ export function TelemetryView() {
 
 // ---------- overview ----------
 
+const MODEL_GRID = 'grid grid-cols-[minmax(0,1fr)_3.25rem_3.5rem_3.5rem_3.75rem_4rem] items-center gap-x-2 w-full py-1.5 text-left px-1 -mx-1 text-[13px]';
+
+function ModelTableHead() {
+  return html`<div class="grid grid-cols-[minmax(0,1fr)_3.25rem_3.5rem_3.5rem_3.75rem_4rem] items-baseline gap-x-2 text-[11px] text-faint pb-1.5 whitespace-nowrap">
+    <span>Model</span><span class="text-right">Requests</span><span class="text-right">Tokens</span>
+    <span class="text-right">Cost</span><span class="text-right">Latency</span><span class="text-right">Errors</span>
+  </div>`;
+}
+
+// ModelTableRow is one model-group row of the Top models card — the
+// report's capped rows and the filter page's rows share it.
+function ModelTableRow({ m, rank, onPick }) {
+  return html`<button type="button" onClick=${() => onPick(m)} class=${cx(MODEL_GRID, 'rounded-md hover:bg-hover')}>
+    <span class="flex items-baseline gap-2 min-w-0">
+      <span class="text-faint tabular-nums shrink-0 text-[11px] w-4 text-right">${rank}</span>
+      <span class="size-2 rounded-sm shrink-0 self-center" style=${{ background: seriesColor(modelKey(m)) }}></span>
+      <span class="min-w-0">
+        <span class="block font-medium truncate">${m.model}</span>
+        <span class="block text-[11px] text-faint truncate">${m.runtimeId}</span>
+      </span>
+    </span>
+    <span class="tabular-nums text-right whitespace-nowrap">${fmtCount(m.requests)}</span>
+    <span class="tabular-nums text-right whitespace-nowrap">${fmtTokens(totalsMetric(m, 'tokens'))}</span>
+    <span class="tabular-nums text-right whitespace-nowrap">${fmtUsd(m.costUsd)}</span>
+    <span class="tabular-nums text-muted text-right whitespace-nowrap">${fmtMs(m.avgDurationMs)}</span>
+    <span class="text-right whitespace-nowrap">${m.failed > 0 && html`<span class="text-[11px] text-bad tabular-nums">${m.failed === 1 ? '1 error' : `${m.failed} errors`}</span>`}</span>
+  </button>`;
+}
+
+// ModelsOtherRow is the folded tail of the capped breakdown: the same
+// columns as a model row, its totals summed, not clickable.
+function ModelsOtherRow({ other }) {
+  return html`<div class=${cx(MODEL_GRID, 'rounded-md')}>
+    <span class="flex items-baseline gap-2 min-w-0">
+      <span class="text-faint tabular-nums shrink-0 text-[11px] w-4 text-right"></span>
+      <span class="size-2 rounded-sm shrink-0 self-center" style=${{ background: 'var(--series-other)' }}></span>
+      <span class="min-w-0">
+        <span class="block font-medium truncate">Other · ${other.count} models</span>
+      </span>
+    </span>
+    <span class="tabular-nums text-right whitespace-nowrap">${fmtCount(other.requests)}</span>
+    <span class="tabular-nums text-right whitespace-nowrap">${fmtTokens(totalsMetric(other, 'tokens'))}</span>
+    <span class="tabular-nums text-right whitespace-nowrap">${fmtUsd(other.costUsd)}</span>
+    <span class="tabular-nums text-muted text-right whitespace-nowrap">${fmtMs(other.avgDurationMs)}</span>
+    <span class="text-right whitespace-nowrap">${other.failed > 0 && html`<span class="text-[11px] text-bad tabular-nums">${other.failed === 1 ? '1 error' : `${other.failed} errors`}</span>`}</span>
+  </div>`;
+}
+
+// ModelsFilterRows renders the filter's page set in place of the
+// report's capped models: spinner while the debounced fetch is out,
+// the server's rows when ready, Load more while a page remains.
+function ModelsFilterRows({ onPick }) {
+  const mq = modelsPage;
+  return html`<div>
+    <${ModelTableHead} />
+    ${mq.state === 'loading' && mq.rows.length === 0
+      ? html`<div class="flex justify-center py-6"><${Spinner} size=${16} /></div>`
+      : mq.state === 'error'
+        ? html`<p class="text-muted text-[13px] py-6 text-center">${mq.error}</p>`
+        : mq.rows.length === 0
+          ? html`<p class="text-muted text-[13px] py-6 text-center">No models match.</p>`
+          : mq.rows.map((m, i) => html`<${ModelTableRow} key=${modelKey(m)} m=${m} rank=${i + 1} onPick=${onPick} />`)}
+    ${mq.state === 'ready' && mq.rows.length > 0 && mq.rows.length < mq.total && html`
+      <div class="pt-2 text-center">
+        <${Button} kind="ghost" busy=${mq.loadingMore} onClick=${loadMoreModels}>Load more</${Button}>
+      </div>`}
+  </div>`;
+}
+
 function OverviewTab({ onLoaded }) {
   const [, setTick] = useState(0);
   const bump = useCallback(() => setTick((t) => t + 1), []);
   const [doc, setDoc] = useState({ status: 'loading' });
   const models = useModelOptions([filters.range, filters.runtime, filters.purpose, filters.conversation]);
+  // The models filter lives in lib/telemetry.js; subscribe so loader
+  // answers re-render, and re-ask on a range change (the answer is
+  // range-scoped, so the lib drops it as stale anyway).
+  useEffect(() => onModelsPage(bump), [bump]);
+  useEffect(() => {
+    if ((filters.modelQuery || '').trim()) setModelsQuery(filters.modelQuery);
+  }, [filters.range]);
   const load = useCallback(() => {
     setDoc((d) => (d.status === 'ready' ? { ...d, refreshing: true } : { status: 'loading' }));
     loadUsage().then(
@@ -280,30 +359,18 @@ function OverviewTab({ onLoaded }) {
 
     <div class="grid lg:grid-cols-2 gap-3 mt-3">
       <${Card} title="Top models">
-        ${(u.models || []).length === 0
-          ? html`<p class="text-muted text-[13px] py-6 text-center">No models recorded in this range.</p>`
-          : html`<div>
-            <div class="grid grid-cols-[minmax(0,1fr)_3.25rem_3.5rem_3.5rem_3.75rem_4rem] items-baseline gap-x-2 text-[11px] text-faint pb-1.5 whitespace-nowrap">
-              <span>Model</span><span class="text-right">Requests</span><span class="text-right">Tokens</span>
-              <span class="text-right">Cost</span><span class="text-right">Latency</span><span class="text-right">Errors</span>
-            </div>
-            ${(u.models || []).map((m, i) => html`<button key=${modelKey(m)} type="button" onClick=${() => pickModel(m)}
-              class="grid grid-cols-[minmax(0,1fr)_3.25rem_3.5rem_3.5rem_3.75rem_4rem] items-center gap-x-2 w-full py-1.5 text-left rounded-md hover:bg-hover px-1 -mx-1 text-[13px]">
-              <span class="flex items-baseline gap-2 min-w-0">
-                <span class="text-faint tabular-nums shrink-0 text-[11px] w-4 text-right">${i + 1}</span>
-                <span class="size-2 rounded-sm shrink-0 self-center" style=${{ background: seriesColor(modelKey(m)) }}></span>
-                <span class="min-w-0">
-                  <span class="block font-medium truncate">${m.model}</span>
-                  <span class="block text-[11px] text-faint truncate">${m.runtimeId}</span>
-                </span>
-              </span>
-              <span class="tabular-nums text-right whitespace-nowrap">${fmtCount(m.requests)}</span>
-              <span class="tabular-nums text-right whitespace-nowrap">${fmtTokens(totalsMetric(m, 'tokens'))}</span>
-              <span class="tabular-nums text-right whitespace-nowrap">${fmtUsd(m.costUsd)}</span>
-              <span class="tabular-nums text-muted text-right whitespace-nowrap">${fmtMs(m.avgDurationMs)}</span>
-              <span class="text-right whitespace-nowrap">${m.failed > 0 && html`<span class="text-[11px] text-bad tabular-nums">${m.failed === 1 ? '1 error' : `${m.failed} errors`}</span>`}</span>
-            </button>`)}
-          </div>`}
+        <input class=${cx(inputCls, 'h-7 text-xs mb-2')} value=${filters.modelQuery}
+          placeholder="Filter models" aria-label="Filter models"
+          onInput=${(e) => setModelsQuery(e.target.value)} />
+        ${modelsPage.query !== ''
+          ? html`<${ModelsFilterRows} onPick=${pickModel} />`
+          : (u.models || []).length === 0
+            ? html`<p class="text-muted text-[13px] py-6 text-center">No models recorded in this range.</p>`
+            : html`<div>
+              <${ModelTableHead} />
+              ${(u.models || []).map((m, i) => html`<${ModelTableRow} key=${modelKey(m)} m=${m} rank=${i + 1} onPick=${pickModel} />`)}
+              ${u.modelsOther && html`<${ModelsOtherRow} other=${u.modelsOther} />`}
+            </div>`}
       </${Card}>
       <${Card} title="Top threads">
         ${(u.threads || []).length === 0
@@ -509,26 +576,116 @@ function RequestsTab({ onLoaded }) {
 // (503) — as opposed to a read that failed.
 const guardUnavailable = (err) => err?.status === 404 || err?.status === 503;
 
-// useContactOptions loads the contact picker's list. A failed read leaves
-// the filter empty rather than blocking the tab: the records still render
-// from their own contact name.
-function useContactOptions() {
-  const [items, setItems] = useState([]);
-  useEffect(() => {
-    let alive = true;
-    api.contacts().then((r) => { if (alive) setItems(r.items || []); }, () => {});
-    return () => { alive = false; };
-  }, []);
-  return items;
-}
+// GuardContactPicker filters the audit by contact. Its list is the paged
+// contacts read searched server-side — never the whole collection — and
+// the trigger names the pick, or "All contacts".
+function GuardContactPicker({ bump }) {
+  const [open, setOpen] = useState(false);
+  const press = usePopoverTrigger(open, setOpen);
+  const [q, setQ] = useState('');
+  const [query, setQuery] = useState('');
+  const [result, setResult] = useState({ status: 'idle', items: [] });
+  const [active, setActive] = useState(0);
+  const [retry, setRetry] = useState(0);
+  const [names, setNames] = useState({}); // id → name, from picks, pages, and the restored-id read
+  const seq = useRef(0);
+  const inputRef = useRef(null);
 
-function GuardContactSelect({ contacts, bump }) {
-  const options = useMemo(
-    () => [{ value: '', text: 'All contacts' }, ...contacts.map((c) => ({ value: c.id, text: c.name }))],
-    [contacts],
-  );
-  return html`<${Select} dense label="Contact" value=${filters.guardContact} options=${options}
-    onChange=${(v) => { setFilters({ guardContact: v }); bump(); }} />`;
+  useEffect(() => {
+    const t = setTimeout(() => setQuery(q.trim()), 250);
+    return () => clearTimeout(t);
+  }, [q]);
+
+  // Every open and every settled query reads one page of at most 20; a
+  // slower stale answer is dropped by the sequence, never shown.
+  useEffect(() => {
+    if (!open) return;
+    const my = ++seq.current;
+    setActive(0);
+    setResult((r) => ({ status: 'loading', items: r.items }));
+    api.contacts({ q: query, limit: 20 }).then((page) => {
+      if (my !== seq.current) return;
+      const items = (page.items || []).slice(0, 20);
+      setResult({ status: 'ready', items });
+      setNames((n) => {
+        const next = { ...n };
+        for (const c of items) next[c.id] = c.name;
+        return next;
+      });
+    }).catch(() => {
+      if (my === seq.current) setResult((r) => ({ status: 'error', items: r.items }));
+    });
+  }, [open, query, retry]);
+
+  // A fresh open starts from an empty search, focused.
+  useEffect(() => {
+    if (!open) return;
+    setQ('');
+    setQuery('');
+    inputRef.current?.focus?.();
+  }, [open]);
+
+  // A restored filter id has no known name: read the record once; a failed
+  // read leaves the label on the id itself.
+  useEffect(() => {
+    const cid = filters.guardContact;
+    if (!cid || names[cid]) return;
+    let alive = true;
+    api.contact(cid).then((c) => {
+      if (alive) setNames((n) => ({ ...n, [cid]: c?.name || cid }));
+    }).catch(() => {
+      if (alive) setNames((n) => ({ ...n, [cid]: cid }));
+    });
+    return () => { alive = false; };
+  }, [filters.guardContact, names]);
+
+  const options = [
+    { value: '', text: 'All contacts' },
+    ...result.items.map((c) => ({ value: c.id, text: c.name, ext: c.identities?.[0]?.externalId || '' })),
+  ];
+  const pick = (o) => {
+    setFilters({ guardContact: o.value });
+    if (o.value && o.text) setNames((n) => ({ ...n, [o.value]: o.text }));
+    bump();
+    setOpen(false);
+  };
+  const onKey = (e) => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); setActive((i) => Math.min(i + 1, options.length - 1)); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); setActive((i) => Math.max(i - 1, 0)); }
+    else if (e.key === 'Enter') { e.preventDefault(); const o = options[active]; if (o) pick(o); }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setOpen(false); }
+  };
+  const label = filters.guardContact ? (names[filters.guardContact] || filters.guardContact) : 'All contacts';
+
+  return html`<div class="relative min-w-40">
+    <button type="button" onPointerDownCapture=${press.onPointerDownCapture} onClick=${press.onClick} aria-haspopup="listbox" aria-expanded=${open}
+      class="inline-flex items-center gap-1.5 h-7 max-w-56 rounded-lg border border-line bg-raised px-2.5 text-[13px] text-muted hover:text-fg">
+      <span class="truncate">${label}</span>
+      <${Icon} name="chevronDown" size=${12} class="opacity-60 shrink-0" />
+    </button>
+    <${Popover} open=${open} onClose=${() => setOpen(false)} placement="bottom-start" label="Contact filter" class="w-72">
+      ${open && html`<div class="flex flex-col" onKeyDown=${onKey}>
+        <div class="p-2 border-b border-line">
+          <input ref=${inputRef} value=${q} onInput=${(e) => setQ(e.target.value)} placeholder="Search contacts" aria-label="Search contacts"
+            class="h-8 w-full rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent" />
+        </div>
+        <div role="listbox" aria-label="Contacts" class="flex flex-col p-1 max-h-72 overflow-y-auto">
+          ${options.map((o, i) => html`<button key=${o.value || 'all'} type="button" role="option" aria-selected=${filters.guardContact === o.value}
+            onMouseEnter=${() => setActive(i)} onClick=${() => pick(o)}
+            class=${cx('w-full text-left flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[13px] hover:bg-hover', i === active && 'bg-hover')}>
+            <span class="truncate">${o.text}</span>
+            ${o.ext && html`<span class="text-faint text-[11px] truncate">${o.ext}</span>`}
+          </button>`)}
+          ${result.status === 'loading' && !result.items.length && [0, 1, 2].map((i) => html`<div key=${i} class="px-2.5 py-1.5"><div class="skeleton h-4 rounded"></div></div>`)}
+          ${result.status === 'ready' && !result.items.length && html`<p class="px-2.5 py-3 text-[13px] text-faint">No contacts match.</p>`}
+          ${result.status === 'error' && !result.items.length && html`<div class="px-2.5 py-3 flex items-center gap-2">
+            <span class="text-[13px] text-muted">Could not load contacts.</span>
+            <button type="button" class="text-[13px] text-accent hover:underline" onClick=${() => setRetry((r) => r + 1)}>Retry</button>
+          </div>`}
+        </div>
+      </div>`}
+    </${Popover}>
+  </div>`;
 }
 
 // GuardTab is the guard's audit listing (ADR-0015 §4): what the decision
@@ -543,7 +700,6 @@ function GuardTab({ onLoaded }) {
   const [status, setStatus] = useState('loading'); // loading | ready | error | unavailable
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState(null);
-  const contacts = useContactOptions();
 
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
@@ -579,7 +735,7 @@ function GuardTab({ onLoaded }) {
 
   const head = html`<${FilterRow}>
     <${RangeControl} bump=${bump} />
-    <${GuardContactSelect} contacts=${contacts} bump=${bump} />
+    <${GuardContactPicker} bump=${bump} />
     <${Select} dense label="Checkpoint" value=${filters.guardCheckpoint} options=${CHECKPOINT_OPTIONS}
       onChange=${(checkpoint) => { setFilters({ guardCheckpoint: checkpoint }); bump(); }} />
     <${Select} dense label="Verdict" value=${filters.guardVerdict} options=${VERDICT_OPTIONS}
@@ -616,8 +772,8 @@ function GuardTab({ onLoaded }) {
   // A configuration-change row (#126) is not a decision: it carries the
   // actor, the scope, the checkpoint sets before and after, and whether a
   // guard model was assigned — never a verdict, a reason, or a cost. The
-  // contact scope's id resolves to the contact's name when the list knows it.
-  const contactName = (id) => contacts.find((c) => c.id === id)?.name;
+  // contact scope's label is the name the server resolved (scopeName),
+  // falling back to the id when the record is gone.
   const checkpointSet = (c) => {
     const on = ['input', 'tool', 'reply'].filter((k) => c[k]);
     return on.length ? on.join(' + ') : 'off';
@@ -627,7 +783,7 @@ function GuardTab({ onLoaded }) {
     // projects it as a required object, so it is read as sent.
     const ch = d.change;
     const scope = ch.scopeKind === 'contact' && ch.scopeId
-      ? `contact · ${contactName(ch.scopeId) || ch.scopeId}`
+      ? `contact · ${ch.scopeName || ch.scopeId}`
       : [ch.scopeKind, ch.scopeId].filter(Boolean).join(' · ');
     return html`<div key=${d.id} class="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 text-[13px]">
       <span class="text-faint text-xs whitespace-nowrap" title=${d.at}>${fmtLocal(d.at)}</span>

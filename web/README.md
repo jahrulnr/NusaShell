@@ -292,14 +292,14 @@ not-found view (`MissingView`).
 - **Leaderboard.** The Leaderboard page shows the cached LMArena
   snapshot (`GET /api/leaderboard`) — read-only, the tier itself is the
   server's verdict and the client never computes one. **My models**
-  groups each configured model's effort rows under one header — each
-  row's LMArena rating with its interval and votes — with tier badges,
-  basis lines, and the matched upstream name; unmapped rows sit under a
-  collapsed **Unmapped · N** header that loads on first expand, and
-  ambiguous matches expand to the server's candidates. The page pages
+  lists each configured model's effort rows flat — provider mark, model
+  name with "by {provider}", and on the right the LMArena rating with
+  its interval and votes, tier badge, and basis line; unmapped rows sit
+  under a collapsed **Unmapped · N** header that loads on first expand,
+  and ambiguous matches expand to the server's candidates. The page pages
   and filters on the server (`tab`, `q`, `mapped`, `tier`, `offset`,
-  `limit`) and windows its rows; one layout renders per width. The **Tier**
-  filter covers both matched and Unmapped rows. **LMArena** searches the
+  `limit`) and windows its rows at one layout. Tier is a chip row under
+  the title and covers both matched and Unmapped rows. **LMArena** searches the
   whole table on the server and can sort it by rating (`sort=rating`)
   before paging, with server-flagged ambiguous rows badged rather than
   hidden. A first fetch that fails warns beside the first-run CTA; a

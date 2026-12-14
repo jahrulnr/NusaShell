@@ -1505,13 +1505,13 @@ function Discussion({ ctl, projectId, t, threads, scrollRef }) {
       </div>
     </div>
     ${which === 'comments' && (crows.length
-      ? html`<div class="px-3">
+      ? html`<div class="px-3 pt-3">
           ${crows.length > win.comments && earlier('comments')}
           ${cWin.map((c) => html`<div key=${c.id} class="pb-2" data-reply-row><${CommentItem} c=${c} projectId=${projectId} t=${t} threads=${threads} /></div>`)}
         </div>`
       : ctotal === 0 && html`<div class="px-3 py-3 text-[12.5px] text-faint">No comments yet.</div>`)}
     ${which === 'history' && (hrows.length
-      ? html`<div class="px-3">
+      ? html`<div class="px-3 pt-3">
           ${hWin.map((a) => html`<div key=${String(a.seq)} class="pb-1" data-reply-row><${ActivityItem} a=${a} threads=${threads} /></div>`)}
           ${hrows.length > win.history && earlier('history')}
         </div>`

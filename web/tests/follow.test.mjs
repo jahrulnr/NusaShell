@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   BACK, newFollow, followAway, followToward, followScrolled,
-  followWrote, followResized, followHeld, followJump,
+  followWrote, followResized, followHeld, followJump, followEnter,
 } from '../lib/follow.js';
 
 test('a slow scroll up is not undone by the scroll event that follows it', () => {
@@ -94,4 +94,13 @@ test('the chip follows the reader back, and a new thread starts at its bottom', 
   assert.equal(f.stick, true);
   followAway(f);
   assert.equal(followJump(f), true);
+});
+
+test('startAway enters a room away from the bottom; without it the entry jumps', () => {
+  const f = newFollow();
+  assert.equal(followEnter(f, true), true, 'stick released for the restore');
+  assert.equal(f.stick, false);
+  const g = newFollow();
+  followEnter(g, false);
+  assert.equal(g.stick, true, 'the usual jump to the bottom');
 });

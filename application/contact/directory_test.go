@@ -366,8 +366,8 @@ func TestDirectoryNeverWritesRecords(t *testing.T) {
 	if len(dir.People) != 2 || len(dir.Groups) != 1 {
 		t.Fatalf("directory rows %v %v", keysOf(dir.People), keysOf(dir.Groups))
 	}
-	contacts, err := a.List(ctx)
-	if err != nil || len(contacts) != 0 {
+	contacts, err := a.List(ctx, ListQuery{})
+	if err != nil || len(contacts.Items) != 0 {
 		t.Fatalf("a directory read created contacts: %v %v", contacts, err)
 	}
 	groups, err := a.Groups(ctx)
@@ -690,11 +690,11 @@ func TestDirectoryPageQuery(t *testing.T) {
 
 func mustContactID(t *testing.T, a *App, ctx context.Context, name string) string {
 	t.Helper()
-	cs, err := a.List(ctx)
+	page, err := a.List(ctx, ListQuery{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range cs {
+	for _, c := range page.Items {
 		if c.Name == name {
 			return c.ID
 		}

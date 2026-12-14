@@ -465,3 +465,80 @@ func TestDecisionsListing(t *testing.T) {
 		t.Fatalf("before filter %+v %v", older, err)
 	}
 }
+
+// fakeContactNames answers canned contact names by id.
+type fakeContactNames map[string]string
+
+func (f fakeContactNames) ContactName(_ context.Context, id string) (string, bool) {
+	name, ok := f[id]
+	return name, ok
+}
+
+// S6: a contact-scoped change row carries the contact's current name as
+// scopeName when the lookup port is set and the record exists; a deleted
+// contact, a non-contact scope, and an unwired port all leave it absent.
+// The audit's stored rows are never mutated.
+func TestDecisionsScopeName(t *testing.T) {
+	ctx := context.Background()
+	repo := auditRepo(t)
+	before := valueobject.GuardCheckpoints{}
+	after := valueobject.GuardCheckpoints{Input: true}
+	record := func(id string, scope enum.GuardScope, scopeID string) {
+		rec, ok := valueobject.NewGuardChange(id, time.Now(), scope, scopeID, before, after, false)
+		if !ok {
+			t.Fatalf("%s: no change row", id)
+		}
+		if err := repo.Record(ctx, rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record("chg_contact", enum.GuardScopeContact, "contact_1")
+	record("chg_gone", enum.GuardScopeContact, "contact_gone")
+	record("chg_group", enum.GuardScopeGroup, "telegram:-1")
+	record("chg_policy", enum.GuardScopePolicy, "team")
+
+	byID := func(rows []valueobject.GuardRecord) map[string]valueobject.GuardRecord {
+		out := map[string]valueobject.GuardRecord{}
+		for _, r := range rows {
+			out[r.ID] = r
+		}
+		return out
+	}
+
+	// No port wired: no scopeName anywhere.
+	app := New(repo, nil, nil, nil, nil, nil)
+	rows, err := app.Decisions(ctx, drepo.GuardAuditQuery{})
+	if err != nil || len(rows) != 4 {
+		t.Fatalf("rows %d %v", len(rows), err)
+	}
+	for _, r := range rows {
+		if r.Change != nil && r.Change.ScopeName != "" {
+			t.Fatalf("unwired port leaked scopeName on %s", r.ID)
+		}
+	}
+
+	app.SetContactNames(fakeContactNames{"contact_1": "Ana"})
+	rows, err = app.Decisions(ctx, drepo.GuardAuditQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := byID(rows)
+	if got["chg_contact"].Change == nil || got["chg_contact"].Change.ScopeName != "Ana" {
+		t.Fatalf("contact scopeName = %+v", got["chg_contact"].Change)
+	}
+	for _, id := range []string{"chg_gone", "chg_group", "chg_policy"} {
+		if ch := got[id].Change; ch == nil || ch.ScopeName != "" {
+			t.Fatalf("%s scopeName = %+v, want empty", id, ch)
+		}
+	}
+	// The stored rows were not mutated: a fresh repository read has none.
+	stored, err := repo.List(ctx, drepo.GuardAuditQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range stored {
+		if r.Change != nil && r.Change.ScopeName != "" {
+			t.Fatalf("stored row %s carries scopeName", r.ID)
+		}
+	}
+}

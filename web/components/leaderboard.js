@@ -2,14 +2,14 @@
 // LMArena snapshot — the only benchmark source. "My models" joins the
 // server's verdicts to the provider catalog; "LMArena" searches the
 // fetched rows and lets the server order them by rating. All rules —
-// basis labels, grouping, the source state, the poll decision — live in
+// basis labels, the source state, the poll decision — live in
 // lib/leaderboard.js; this file renders them and never computes a tier
 // or a score. Rows page on the server through lib/paged.js collections
 // (one per tab, query, mapped filter, tier, and arena sort); Unmapped is
 // collapsed until asked, its rows a separate mapped=unmapped collection
-// under the same tier. One layout renders at a time — the dense grid at
-// md and up, the cards below — picked by a width hook, never both.
-import { html, useEffect, useMemo, useRef, useState } from '/vendor/preact/htm-preact.mjs';
+// under the same tier. My models is one flat row layout at every width;
+// only the Arena tab still picks dense or card by width.
+import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore } from '../lib/store.js';
 import { errorText } from '../lib/api.js';
 import {
@@ -21,8 +21,8 @@ import {
   createLeaderboardCollection, leaderboardKey, leaderboardView, setLeaderboardView,
 } from '../lib/leaderboard.js';
 import { WindowedList } from './windowed-list.js';
-import { cx, Spinner, ErrorBlock, Button, IconButton, Tabs, Select } from './ui.js';
-import { Icon } from './icons.js';
+import { cx, Spinner, ErrorBlock, Button, IconButton, Tabs } from './ui.js';
+import { Icon, hasLogo } from './icons.js';
 import { MenuButton } from './chat.js';
 
 // ---------- shared pieces ----------
@@ -43,12 +43,14 @@ const TIER_CLS = {
   unknown: 'border-line text-faint',
 };
 
-// TIER_FILTER_OPTIONS is the My models tier picker's option list — the
-// contract's five values with All tiers first; the tier names come from
-// the same tierLabel the row badges use.
-const TIER_FILTER_OPTIONS = [
-  { value: '', text: 'All tiers' },
-  ...['frontier', 'mid', 'small', 'unknown'].map((t) => ({ value: t, text: tierLabel(t) })),
+// TIER_CHIPS is the My models tier filter: All plus the contract's four
+// verdict tiers, in display order; the value is the server's `tier`.
+const TIER_CHIPS = [
+  { value: '', label: 'All' },
+  { value: 'frontier', label: tierLabel('frontier') },
+  { value: 'mid', label: tierLabel('mid') },
+  { value: 'small', label: tierLabel('small') },
+  { value: 'unknown', label: tierLabel('unknown') },
 ];
 
 // TierBadge is the tier pill plus the visible "override" marker a row
@@ -85,46 +87,8 @@ function useWide() {
 
 const EMPTY = [];
 
-// groupRowsStats is the test seam for the grouping-memo rule: it counts
-// real grouping runs, so a test can prove an unrelated re-render does
-// not regroup the loaded rows.
-export const groupRowsStats = { calls: 0 };
-
-// groupRows groups effort rows under one header per model, server order
-// kept. Unlike lib's groupModels it does not split by verdict reason —
-// the server's mapped filter already decided the section, and an
-// override row without an Arena match still belongs to Unmapped.
-function groupRows(rows) {
-  groupRowsStats.calls++;
-  const out = [];
-  const seen = new Map();
-  for (const m of rows || []) {
-    const key = `${m.providerId}${m.modelId}`;
-    let g = seen.get(key);
-    if (!g) {
-      g = { key, providerId: m.providerId, providerName: m.providerName, modelId: m.modelId, modelName: m.modelName || '', rows: [] };
-      seen.set(key, g);
-      out.push(g);
-    }
-    g.rows.push(m);
-  }
-  return out;
-}
-
-// flattenGroups interleaves one header item per model with its effort
-// rows — the shape WindowedList windows.
-function flattenGroups(rows) {
-  const out = [];
-  for (const g of groupRows(rows)) {
-    out.push({ kind: 'group', g });
-    for (const m of g.rows) out.push({ kind: 'row', m });
-  }
-  return out;
-}
-
-const isRowItem = (it) => it.kind === 'row';
 const anyItem = () => true;
-const itemKey = (it) => (it.kind === 'group' ? `g:${it.g.key}` : `m:${it.m.providerId}${it.m.modelId}${it.m.effort || ''}`);
+const rowKey = (m) => `m:${m.providerId}${m.modelId}${m.effort || ''}`;
 const arenaItemKey = (e) => `${e.key}${e.effort || ''}`;
 
 // collState reads one collection's snapshot: loaded means a fetch has
@@ -138,12 +102,6 @@ const collState = (st) => ({
   loaded: st?.params !== undefined && st?.status !== 'loading',
 });
 
-// LB_GRID is the dense layout's column template — Model, LMArena,
-// Tier, Basis — shared by the header and every row so they align. A
-// real <table> cannot host the windowed scroller (its root must be the
-// scroll element), so the dense rows are grid divs carrying the same
-// cell markup the table cells had.
-const LB_GRID = 'grid grid-cols-[minmax(0,1.7fr)_7rem_6rem_minmax(0,1.7fr)]';
 const ARENA_GRID = 'grid grid-cols-[minmax(0,1fr)_5.5rem]';
 
 // ---------- page shell ----------
@@ -329,7 +287,7 @@ export function LeaderboardView() {
   const tabView = arena
     ? html`<${ArenaTab} wide=${wide} st=${st} query=${query} sort=${sort}
         onShowMore=${loadNext} onRetryFirst=${retryFirst} restoreKey=${activeKey} />`
-    : html`<${MineTab} wide=${wide} st=${st} unmappedSt=${unmappedSt} unmappedOpen=${unmappedOpen}
+    : html`<${MineTab} st=${st} unmappedSt=${unmappedSt} unmappedOpen=${unmappedOpen}
         onToggleUnmapped=${() => setUnmappedOpen((o) => !o)} query=${query} tier=${tier}
         onShowMore=${loadNext}
         onUnmappedShowMore=${unmappedLoadNext} onUnmappedRetryFirst=${unmappedRetryFirst}
@@ -351,7 +309,7 @@ export function LeaderboardView() {
     <div class="flex-1 min-h-0 overflow-y-auto">
       <div class="mx-auto w-full max-w-6xl px-4 sm:px-6 py-6">
         ${pagePhase === 'ready' && html`<${Notices} source=${source} actionError=${actionError} />`}
-        ${!arena && !(pagePhase === 'ready' && neverFetched(source)) && html`<${MineToolbar} query=${query} onQuery=${setQuery} tier=${tier} onTier=${setTier} />`}
+        ${!arena && !(pagePhase === 'ready' && neverFetched(source)) && html`<${MineHeader} query=${query} onQuery=${setQuery} tier=${tier} onTier=${setTier} />`}
         ${arena && !(pagePhase === 'ready' && neverFetched(source)) && html`<${ArenaToolbar} query=${query} onQuery=${setQuery} sort=${sort} onSort=${cycleSort} />`}
         ${pagePhase === 'loading' && html`<div>
           <${Skeleton} class="h-9 w-64 mb-4" />
@@ -445,17 +403,24 @@ function SearchBox({ value, onQuery, placeholder, class: cls = 'mb-4 max-w-sm' }
   </div>`;
 }
 
-// MineToolbar is the My models filter row — the search box and the tier
-// picker together above every result phase, so changing a filter never
-// unmounts the control the owner is using. It wraps at narrow widths
-// rather than crushing the picker.
-function MineToolbar({ query, onQuery, tier, onTier }) {
-  return html`<div class="mb-4 flex flex-wrap items-end gap-x-3 gap-y-2">
-    <${SearchBox} value=${query} onQuery=${onQuery} placeholder="Search models or providers" class="mb-0 min-w-48 flex-1" />
-    <label class="flex flex-col gap-1">
-      <span class="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint">Tier</span>
-      <${Select} dense label="Tier" value=${tier} options=${TIER_FILTER_OPTIONS} onChange=${onTier} class="w-40" />
-    </label>
+// MineHeader is the My models header block: the title and its one-line
+// subtitle on the left, the search box on the right (wrapping to full
+// width under the title at narrow widths), then the tier chips on their
+// own scrolling row directly beneath. The debounced q and the tier are
+// the page's state — this block only renders them.
+function MineHeader({ query, onQuery, tier, onTier }) {
+  return html`<div class="mb-4">
+    <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+      <div class="min-w-0">
+        <div class="text-[17px] font-semibold">My models</div>
+        <div class="text-muted text-[13px]">LMArena ratings for the models you have configured.</div>
+      </div>
+      <${SearchBox} value=${query} onQuery=${onQuery} placeholder="Search models" class="mb-0 w-full sm:w-64" />
+    </div>
+    <div class="mt-3 flex items-center gap-1 overflow-x-auto">
+      ${TIER_CHIPS.map((c) => html`<button key=${c.value} type="button" aria-pressed=${tier === c.value} onClick=${() => onTier(c.value)}
+        class=${cx('shrink-0 rounded-full px-2.5 h-6 text-[12px] border', tier === c.value ? 'border-accent text-accent' : 'border-line text-muted hover:text-fg hover:bg-hover')}>${c.label}</button>`)}
+    </div>
   </div>`;
 }
 
@@ -477,7 +442,7 @@ function ArenaToolbar({ query, onQuery, sort, onSort }) {
   </div>`;
 }
 
-function MineTab({ wide, st, unmappedSt, unmappedOpen, onToggleUnmapped, query, tier,
+function MineTab({ st, unmappedSt, unmappedOpen, onToggleUnmapped, query, tier,
   onShowMore, onUnmappedShowMore, onUnmappedRetryFirst, restoreKey, unmappedRestoreKey }) {
   const { phase, rows, loaded } = collState(st);
   const counts = st?.counts || null;
@@ -487,13 +452,13 @@ function MineTab({ wide, st, unmappedSt, unmappedOpen, onToggleUnmapped, query, 
     ${loaded && counts?.mine === 0 && html`<p class="text-muted text-[13px] py-8 text-center">No configured models.</p>`}
     ${loaded && counts?.mine !== 0 && html`${rows.length === 0 && ((query || '').trim() || tier !== '')
       ? html`<p class="text-muted text-[13px] py-8 text-center">${tier !== '' ? 'No matched models fit these filters.' : 'No models match the search.'}</p>`
-       : rows.length > 0 && html`<${ModelRows} wide=${wide} st=${st} label="Your models" restoreKey=${restoreKey} />`}
+       : rows.length > 0 && html`<${ModelRows} st=${st} label="Your models" restoreKey=${restoreKey} />`}
       ${unmappedN > 0 && html`<div class="mt-6">
         <div class="flex items-center justify-between gap-2 pb-2">
           <span class="text-[13px] font-medium">Unmapped · ${unmappedN}</span>
           <${Button} kind="ghost" onClick=${onToggleUnmapped} aria-expanded=${unmappedOpen}>${unmappedOpen ? 'Hide unmapped' : 'Show unmapped'}</${Button}>
         </div>
-        ${unmappedOpen && html`<${UnmappedBody} wide=${wide} st=${unmappedSt} query=${query} tier=${tier} onShowMore=${onUnmappedShowMore}
+        ${unmappedOpen && html`<${UnmappedBody} st=${unmappedSt} query=${query} tier=${tier} onShowMore=${onUnmappedShowMore}
           onRetryFirst=${onUnmappedRetryFirst} restoreKey=${unmappedRestoreKey} />`}
       </div>`}`}
     <${PageFooter} st=${st} onShowMore=${onShowMore} />
@@ -503,84 +468,59 @@ function MineTab({ wide, st, unmappedSt, unmappedOpen, onToggleUnmapped, query, 
 // UnmappedBody is the collapsed section's collection: its own windowed
 // rows, its own paging tail. It mounts only while open, under the same
 // tier the mapped list is filtered by.
-function UnmappedBody({ wide, st, query, tier, onShowMore, onRetryFirst, restoreKey }) {
+function UnmappedBody({ st, query, tier, onShowMore, onRetryFirst, restoreKey }) {
   const { phase, rows, loaded } = collState(st);
   return html`<div>
     ${!loaded && rows.length === 0 && phase !== 'error' && html`<div class="skeleton h-24 rounded-xl"></div>`}
     ${phase === 'error' && rows.length === 0 && html`<${ErrorBlock} title="Could not load unmapped models" message=${st?.error || ''} onRetry=${onRetryFirst} />`}
     ${loaded && rows.length === 0 && ((query || '').trim() || tier !== '') && html`<p class="text-muted text-[13px] py-4 text-center">${tier !== '' ? 'No unmapped models fit these filters.' : 'No models match the search.'}</p>`}
-    ${loaded && rows.length > 0 && html`<${ModelRows} wide=${wide} st=${st} label="Unmapped models" restoreKey=${restoreKey} />`}
+    ${loaded && rows.length > 0 && html`<${ModelRows} st=${st} label="Unmapped models" restoreKey=${restoreKey} />`}
     <${PageFooter} st=${st} onShowMore=${onShowMore} />
   </div>`;
 }
 
-// ModelRows windows one collection's effort rows for both layouts: the
-// dense grid at md and up, the stacked cards below — never both. The
-// items are group headers interleaved with rows, memoized on the rows'
-// identity so an unrelated render does not regroup.
-function ModelRows({ wide, st, label, restoreKey }) {
+// ModelRows windows one collection's effort rows — one flat layout at
+// every width: provider mark, model text, and the rating/tier/basis
+// column on the right.
+function ModelRows({ st, label, restoreKey }) {
   const rows = st?.rows || EMPTY;
-  const items = useMemo(() => flattenGroups(rows), [rows]);
-  return wide
-    ? html`<div role="table" class="lb-dense rounded-xl border border-line bg-panel overflow-hidden">
-        <div class="overflow-x-auto" role="region" tabindex="0" aria-label=${label}>
-          <div class="${LB_GRID} border-b border-line text-xs text-faint" role="row">
-            <span role="columnheader" class="py-2 px-3 font-medium">Model</span>
-            <span role="columnheader" class="py-2 px-3 font-medium text-right">LMArena</span>
-            <span role="columnheader" class="py-2 px-3 font-medium">Tier</span>
-            <span role="columnheader" class="py-2 px-3 font-medium">Basis</span>
-          </div>
-          <${WindowedList} items=${items} keyOf=${itemKey} renderRow=${renderDenseItem} isSelectable=${isRowItem}
-            height="min(70vh, 44rem)" estimateRowHeight=${56} restoreKey=${restoreKey} ariaLabel=${label} />
-        </div>
-      </div>`
-    : html`<div class="lb-cards rounded-xl border border-line bg-panel overflow-hidden">
-        <${WindowedList} items=${items} keyOf=${itemKey} renderRow=${renderCardItem} isSelectable=${isRowItem}
-          height="min(70vh, 44rem)" estimateRowHeight=${88} restoreKey=${restoreKey} ariaLabel=${label} />
-      </div>`;
+  return html`<div class="rounded-xl border border-line bg-panel overflow-hidden">
+    <${WindowedList} items=${rows} keyOf=${rowKey} renderRow=${renderModelRow} isSelectable=${anyItem}
+      height="min(70vh, 44rem)" estimateRowHeight=${64} restoreKey=${restoreKey} ariaLabel=${label} />
+  </div>`;
 }
 
-// renderDenseItem is the grid form of a windowed item: a full-width
-// group header, or one effort row's four cells.
-const renderDenseItem = (it) => (it.kind === 'group'
-  ? html`<div role="row" class="${LB_GRID} border-b border-line bg-raised/40">
-      <div role="cell" class="col-span-4 py-1.5 px-3 min-w-0">
-        <span class="font-medium text-[12px]">${it.g.providerName} · ${it.g.modelId}</span>
-        ${it.g.modelName && html`<span class="text-[11px] text-faint ml-2">${it.g.modelName}</span>`}
-      </div>
-    </div>`
-  : html`<${EffortRowGrid} m=${it.m} />`);
+const renderModelRow = (m) => html`<${ModelRow} m=${m} />`;
 
-// renderCardItem is the card form: the group header card, then one
-// EffortCard per row.
-const renderCardItem = (it) => (it.kind === 'group'
-  ? html`<div class="px-3 pt-2.5 pb-1 flex items-baseline gap-2 min-w-0 border-b border-line">
-      <span class="text-[12px] font-medium truncate">${it.g.providerName} · ${it.g.modelId}</span>
-      ${it.g.modelName && html`<span class="text-[11px] text-faint truncate">${it.g.modelName}</span>`}
-    </div>`
-  : html`<div class="border-b border-line last:border-0"><${EffortCard} m=${it.m} /></div>`);
+// ProviderMark is the row's 28px provider tile: the provider's logo when
+// the icon set knows its id or lower-cased name, else the name's first
+// letter on a raised tile.
+function ProviderMark({ m }) {
+  const pid = m.providerId || '';
+  const pname = (m.providerName || '').toLowerCase();
+  const logo = hasLogo(pid) ? pid : hasLogo(pname) ? pname : null;
+  return html`<div aria-hidden="true" class="w-7 h-7 rounded-lg bg-raised border border-line flex items-center justify-center shrink-0 overflow-hidden">
+    ${logo
+      ? html`<${Icon} name=${logo} size=${16} />`
+      : html`<span class="text-[12px] font-semibold text-muted">${(m.providerName || '?').charAt(0).toUpperCase()}</span>`}
+  </div>`;
+}
 
-// EffortRowGrid is one effort row in the dense grid — the same cells the
-// table row carried: effort, rating with its CI/votes detail, the tier
-// badge, and the basis line with matched display and expandable
-// candidates.
-function EffortRowGrid({ m }) {
+// ModelRow is one effort row: mark and model text on the left, rating,
+// tier badge, and basis on the right. The candidates expander is the
+// ambiguous_match affordance the dense row carried.
+function ModelRow({ m }) {
   const [open, setOpen] = useState(false);
   const cands = m.candidates || [];
   const showCands = m.reason === 'ambiguous_match' && cands.length > 0;
   const detail = arenaDetail(m.arena);
   const basis = basisLabel(m);
-  return html`<div role="row" class="${LB_GRID} border-b border-line last:border-0 hover:bg-hover text-[12px]">
-    <div role="cell" class="py-2 px-3 min-w-0">
-      <div class="font-medium whitespace-nowrap">${effortLabel(m.effort)}</div>
-    </div>
-    <div role="cell" class="py-2 px-3 text-right tabular-nums whitespace-nowrap">
-      ${fmtRating(m.arena?.rating)}
-      ${detail && html`<div class="text-[11px] text-faint font-normal whitespace-normal">${detail}</div>`}
-    </div>
-    <div role="cell" class="py-2 px-3"><${TierBadge} m=${m} /></div>
-    <div role="cell" class="py-2 px-3 text-muted min-w-0">
-      <div class="truncate" title=${basis}>${basis}</div>
+  const name = m.modelName || m.modelId;
+  return html`<div class="flex items-center gap-3 px-3 py-2.5 border-b border-line last:border-0 hover:bg-hover text-[12px]">
+    <${ProviderMark} m=${m} />
+    <div class="min-w-0 flex-1">
+      <div class="font-medium truncate text-[13px]">${name}${m.effort && m.effort !== 'default' && html`<span class="text-muted font-normal"> · ${effortLabel(m.effort)}</span>`}</div>
+      <div class="text-[12px] text-muted truncate">by ${m.providerName}</div>
       ${m.matchedDisplay && html`<div class="text-[11px] text-faint truncate" title=${'Matched as: ' + m.matchedDisplay}>Matched as: ${m.matchedDisplay}</div>`}
       ${showCands && html`<button type="button" aria-expanded=${open} onClick=${() => setOpen(!open)}
         class="mt-0.5 inline-flex items-center gap-1 text-[11px] text-accent hover:underline">
@@ -594,38 +534,11 @@ function EffortRowGrid({ m }) {
         </div>`)}
       </div>`}
     </div>
-  </div>`;
-}
-
-// EffortCard is the narrow-screen form of an effort row — the same
-// content as stacked blocks.
-function EffortCard({ m }) {
-  const [open, setOpen] = useState(false);
-  const cands = m.candidates || [];
-  const showCands = m.reason === 'ambiguous_match' && cands.length > 0;
-  const detail = arenaDetail(m.arena);
-  return html`<div class="px-3 py-2.5">
-    <div class="flex items-start justify-between gap-2">
-      <div class="font-medium min-w-0">${effortLabel(m.effort)}</div>
-      <${TierBadge} m=${m} />
+    <div class="text-right shrink-0 w-[8.5rem] sm:w-56">
+      <div class="flex items-center justify-end gap-2"><${TierBadge} m=${m} /><span class="text-[13px] font-medium tabular-nums">${fmtRating(m.arena?.rating)}</span></div>
+      ${detail && html`<div class="text-[11px] text-faint">${detail}</div>`}
+      <div class="text-[11px] text-faint truncate" title=${basis}>${basis}</div>
     </div>
-    <div class="flex items-center gap-4 mt-1.5 text-[12px] tabular-nums">
-      <span class="text-muted">LMArena <span class="text-fg font-medium">${fmtRating(m.arena?.rating)}</span></span>
-    </div>
-    ${detail && html`<div class="text-[11px] text-faint mt-0.5">${detail}</div>`}
-    <div class="text-[11px] text-muted mt-1 break-words">${basisLabel(m)}</div>
-    ${m.matchedDisplay && html`<div class="text-[11px] text-faint mt-0.5 break-words">Matched as: ${m.matchedDisplay}</div>`}
-    ${showCands && html`<button type="button" aria-expanded=${open} onClick=${() => setOpen(!open)}
-      class="mt-1 inline-flex items-center gap-1 text-[11px] text-accent hover:underline">
-      <${Icon} name="chevronRight" size=${11} class=${open ? 'rotate-90' : ''} />
-      ${cands.length === 1 ? '1 candidate' : `${cands.length} candidates`}
-    </button>`}
-    ${open && showCands && html`<div class="mt-1.5 flex flex-col gap-1 text-[12px] border-l-2 border-line pl-3">
-      ${cands.map((c, i) => html`<div key=${i} class="flex items-baseline gap-2">
-        <span class="truncate">${c.modelDisplay}</span>
-        <span class="text-faint truncate">${candidateDetail(c)}</span>
-      </div>`)}
-    </div>`}
   </div>`;
 }
 

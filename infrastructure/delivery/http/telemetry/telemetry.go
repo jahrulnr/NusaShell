@@ -29,6 +29,7 @@ import (
 // satisfies it.
 type Service interface {
 	Usage(ctx context.Context, rangeName string, f drepo.ModelCallFilter) (apptelemetry.UsageView, error)
+	ModelsPage(ctx context.Context, rangeName, q string, offset, limit int) (apptelemetry.ModelsPageView, error)
 	Calls(ctx context.Context, rangeName string, before int64, limit int, f drepo.ModelCallFilter) (apptelemetry.CallsView, error)
 	ServerLog(ctx context.Context, q serverlog.Query) (apptelemetry.ServerLogView, error)
 	Diagnostics(ctx context.Context, q drepo.LogQuery) (apptelemetry.DiagnosticsView, error)
@@ -52,6 +53,18 @@ func Register(api *gin.RouterGroup, svc Service) {
 			return
 		}
 		c.JSON(http.StatusOK, usageJSON(view))
+	})
+	api.GET("/telemetry/usage/models", func(c *gin.Context) {
+		offset, limit, ok := modelsPageParams(c)
+		if !ok {
+			return
+		}
+		view, err := svc.ModelsPage(c.Request.Context(), c.Query("range"), c.Query("q"), offset, limit)
+		if err != nil {
+			transport.RespondError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, modelsPageJSON(view))
 	})
 	api.GET("/telemetry/calls", func(c *gin.Context) {
 		f, ok := filter(c, true)
@@ -407,7 +420,7 @@ func usageJSON(view apptelemetry.UsageView) map[string]any {
 	if view.Bucket == time.Hour {
 		bucketName = "hour"
 	}
-	return map[string]any{
+	out := map[string]any{
 		"range":    view.Range,
 		"from":     view.From.Format(time.RFC3339),
 		"to":       view.To.Format(time.RFC3339),
@@ -420,6 +433,53 @@ func usageJSON(view apptelemetry.UsageView) map[string]any {
 		"models":   models,
 		"purposes": purposes,
 		"threads":  threads,
+	}
+	if view.ModelsOther != nil {
+		out["modelsOther"] = withTotals(map[string]any{
+			"count": view.ModelsOther.Count,
+		}, view.ModelsOther.UsageTotals)
+	}
+	return out
+}
+
+// modelsPageParams reads the models page's paging params: offset is a
+// non-negative integer (default 0); limit defaults to the application's
+// page bound and clamps above it — only a non-integer or a value below 1
+// is a 400, unlike ParsePageParams which rejects over-max limits.
+func modelsPageParams(c *gin.Context) (offset, limit int, ok bool) {
+	if raw := c.Query("offset"); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v < 0 {
+			transport.WriteProblem(c, 400, "invalid_argument", "offset must be a non-negative integer")
+			return 0, 0, false
+		}
+		offset = v
+	}
+	if raw := c.Query("limit"); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v < 1 {
+			transport.WriteProblem(c, 400, "invalid_argument", "limit must be a positive integer")
+			return 0, 0, false
+		}
+		limit = v
+	}
+	return offset, limit, true
+}
+
+func modelsPageJSON(view apptelemetry.ModelsPageView) map[string]any {
+	models := make([]map[string]any, 0, len(view.Models))
+	for _, m := range view.Models {
+		models = append(models, withTotals(map[string]any{
+			"runtime":   string(m.Runtime),
+			"runtimeId": m.RuntimeID,
+			"model":     m.Model,
+		}, m.UsageTotals))
+	}
+	return map[string]any{
+		"data":   models,
+		"total":  view.Total,
+		"offset": view.Offset,
+		"limit":  view.Limit,
 	}
 }
 

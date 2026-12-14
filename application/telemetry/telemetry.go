@@ -43,8 +43,15 @@ type UsageView struct {
 	Previous valueobject.UsageTotals
 	Series   []valueobject.UsageBucket
 	Models   []valueobject.UsageGroup
-	Purposes []valueobject.PurposeUsage
-	Threads  []ThreadUsageView
+	// ModelsOther folds every model group past the cap into one summed
+	// row; nil when the breakdown fit. The previous window's breakdown
+	// is capped the same way and carried for parity, though only its
+	// totals render today.
+	ModelsOther         *valueobject.UsageModelsOther
+	PreviousModels      []valueobject.UsageGroup
+	PreviousModelsOther *valueobject.UsageModelsOther
+	Purposes            []valueobject.PurposeUsage
+	Threads             []ThreadUsageView
 }
 
 // CallView is one recorded call with its room's resolved title.
@@ -170,6 +177,8 @@ func (a *App) Usage(ctx context.Context, rangeName string, f drepo.ModelCallFilt
 	if err != nil {
 		return UsageView{}, err
 	}
+	models, modelsOther := capModelGroups(report.Models, modelGroupCap)
+	prevModels, prevModelsOther := capModelGroups(prev.Models, modelGroupCap)
 	view := UsageView{
 		Range:    resolvedRange(rangeName),
 		From:     from,
@@ -179,10 +188,15 @@ func (a *App) Usage(ctx context.Context, rangeName string, f drepo.ModelCallFilt
 		Buckets:  bucketStarts(from, to, bucket, offset, a.zone),
 		Totals:   report.Totals,
 		Previous: prev.Totals,
-		Series:   report.Series,
-		Models:   report.Models,
-		Purposes: report.Purposes,
-		Threads:  []ThreadUsageView{},
+		Series:   capUsageSeries(report.Series, models),
+		Models:   models,
+		// The previous window's breakdown is capped the same way and
+		// carried for parity, though only its totals render today.
+		ModelsOther:         modelsOther,
+		PreviousModels:      prevModels,
+		PreviousModelsOther: prevModelsOther,
+		Purposes:            report.Purposes,
+		Threads:             []ThreadUsageView{},
 	}
 	// Series bucket starts ride in the view's zone, same as Buckets —
 	// the repository answers in UTC, and the client aligns rows to

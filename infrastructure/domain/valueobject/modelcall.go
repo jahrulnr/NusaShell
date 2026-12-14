@@ -134,6 +134,15 @@ type UsageGroup struct {
 	UsageTotals
 }
 
+// UsageModelsOther is the folded remainder of a usage report's model
+// breakdown: the summed totals of every model group past the report's
+// cap, plus Count — how many groups folded into it. It carries the same
+// numeric fields a model group does, minus the group identity.
+type UsageModelsOther struct {
+	UsageTotals
+	Count int64
+}
+
 // PurposeUsage is the totals for one call purpose over a window.
 type PurposeUsage struct {
 	Purpose enum.CallPurpose
@@ -150,9 +159,10 @@ type ThreadUsage struct {
 // window totals, the time series, and the per-model, per-purpose and
 // per-thread breakdowns.
 type UsageReport struct {
-	Totals   UsageTotals
-	Series   []UsageBucket
-	Models   []UsageGroup
-	Purposes []PurposeUsage
-	Threads  []ThreadUsage
+	Totals      UsageTotals
+	Series      []UsageBucket
+	Models      []UsageGroup
+	ModelsOther *UsageModelsOther
+	Purposes    []PurposeUsage
+	Threads     []ThreadUsage
 }

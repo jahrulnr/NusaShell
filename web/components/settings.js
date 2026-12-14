@@ -1,7 +1,7 @@
 // Settings workspace: providers, agents, application settings, tool
 // catalog, and about/update. Global scope only — per-thread choices live in
 // the composer.
-import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
+import { html, useEffect, useMemo, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, setPref, toast, emit, state, askConfirm } from '../lib/store.js';
 import { api, errorText, setCsrf } from '../lib/api.js';
 import { loadProviders, loadUsage, navigate, deleteAllRooms, loadBoss, bossHeartbeat } from '../lib/chat.js';
@@ -30,6 +30,9 @@ import { Markdown } from './transcript.js';
 import { settleInstall } from '../lib/install.js';
 import { modelPresets, presetProvider } from '../lib/modelpresets.js';
 import { AUTO_CONTINUE_LIMIT } from '../lib/disclosures.js';
+import { normalizeSearch } from '../lib/models.js';
+import { providerDialogKept, keepProviderDialog } from '../lib/provider-dialog-state.js';
+import { WindowedList } from './windowed-list.js';
 
 // SECTIONS are the settings pages, grouped as the settings sidebar shows
 // them. The sidebar replaces the thread list while Settings is open. `also`
@@ -271,15 +274,25 @@ function stripModel(m) {
   return rest;
 }
 
+// modelKeyOf is the windowed list's row key — hoisted so the list's
+// layout memo keeps a stable keyOf dependency across renders.
+const modelKeyOf = (m) => m.id;
+
 function ProviderDialog({ provider, onClose }) {
   const open = !!provider;
   const isNew = !!provider?.isNew;
+  const providerId = provider?.id || '';
   const [f, setF] = useState(() => ({
     id: provider?.id || '', name: provider?.name || '', style: provider?.style || 'completion',
     endpoint: provider?.endpoint || '', stream: provider?.stream ?? true, aggregator: provider?.aggregator || '', apiKey: '', clearKey: false,
   }));
   const [models, setModels] = useState(provider?.models || []);
-  const [q, setQ] = useState('');
+  // The filter text and the list scroll survive a same-session reopen of
+  // this provider's dialog; the kept record flushes on close.
+  const [q, setQ] = useState(() => providerDialogKept(providerId).query);
+  const keptRef = useRef(null);
+  if (keptRef.current === null) keptRef.current = providerDialogKept(providerId);
+  const listWrap = useRef(null);
   const [freeOnly, setFreeOnly] = useState(false);
   const [busy, setBusy] = useState('');
   const [err, setErr] = useState('');
@@ -343,10 +356,48 @@ function ProviderDialog({ provider, onClose }) {
     setBusy('');
   };
 
-  const needle = q.trim().toLowerCase();
-  const freeModels = freeOnly ? models.filter((m) => m.free === true) : models;
-  const shown = freeModels.filter((m) => !needle || m.id.toLowerCase().includes(needle) || (m.name || '').toLowerCase().includes(needle));
+  // The two derived lists are memoized on their own inputs: typing in
+  // Display name, API key, or any other field re-renders the dialog but
+  // recomputes neither. The filter uses the picker's normal form — every
+  // whitespace-separated word must appear in the normalized "id name"
+  // haystack.
+  const freeModels = useMemo(
+    () => (freeOnly ? models.filter((m) => m.free === true) : models),
+    [models, freeOnly],
+  );
+  const shown = useMemo(() => {
+    const words = normalizeSearch(q).split(' ').filter(Boolean);
+    if (!words.length) return freeModels;
+    return freeModels.filter((m) => {
+      const hay = normalizeSearch(m.id + ' ' + (m.name || ''));
+      return words.every((w) => hay.includes(w));
+    });
+  }, [freeModels, q]);
   const [kl, kc] = KEY_STATE[provider?.keyState] || KEY_STATE.unset;
+
+  // Scroll the windowed list reports through capture — scroll does not
+  // bubble, but a capture listener on the wrapper still sees it — lands
+  // in the kept record, flushed when the dialog closes or unmounts.
+  useEffect(() => {
+    const el = listWrap.current;
+    if (!el || !providerId) return undefined;
+    const onScroll = (e) => { if (e.target && e.target !== el) keptRef.current.scrollTop = e.target.scrollTop || 0; };
+    el.addEventListener('scroll', onScroll, true);
+    return () => el.removeEventListener('scroll', onScroll, true);
+  });
+  useEffect(() => () => {
+    if (providerId) keepProviderDialog(providerId, keptRef.current);
+  }, [providerId]);
+
+  // The kept scroll is applied here, not through WindowedList's
+  // restoreKey: this effect runs after Dialog's showModal effect (a
+  // parent's effects run after its children's), so the list element is
+  // visible and the assignment is not clamped away on a hidden dialog.
+  useEffect(() => {
+    const kept = providerDialogKept(providerId);
+    const el = listWrap.current?.querySelector('.windowed-list');
+    if (el && kept.scrollTop > 0) el.scrollTop = kept.scrollTop;
+  }, [providerId]);
 
   return html`<${Dialog} open=${open} onClose=${() => !busy && onClose()} title=${isNew ? 'Add provider' : `Edit ${provider?.name || provider?.id || ''}`}
     footer=${html`
@@ -393,14 +444,27 @@ function ProviderDialog({ provider, onClose }) {
         ${note && html`<div class="text-xs text-muted break-words">${note}</div>`}
         ${isNew && html`<p class="text-xs text-muted">Models are imported from the provider's catalog when you save.</p>`}
         <div class="flex gap-2">
-          ${models.length > 0 && html`<input class=${inputCls} value=${q} onInput=${(e) => setQ(e.target.value)} placeholder="Filter models" />`}
-          <${AddModel} models=${models} onAdd=${(id) => { setModels([...models, { id }]); setFreeOnly(false); setQ(id); }} />
+          ${models.length > 0 && html`<input class=${inputCls} value=${q} onInput=${(e) => {
+            const v = e.target.value;
+            setQ(v);
+            keptRef.current.query = v;
+            keepProviderDialog(providerId, { query: v });
+          }} placeholder="Filter models" />`}
+          <${AddModel} models=${models} onAdd=${(id) => {
+            setModels([...models, { id }]);
+            setFreeOnly(false);
+            setQ(id);
+            keptRef.current.query = id;
+            keepProviderDialog(providerId, { query: id });
+          }} />
         </div>
         ${models.length > 0 && html`<${Checkbox} checked=${freeOnly} onChange=${setFreeOnly} class="text-xs text-muted">Free models only</${Checkbox}>`}
-        ${models.length > 0 && html`<div class="rounded-lg border border-line max-h-[26rem] overflow-y-auto divide-y divide-line has-[[data-model-toggle][aria-expanded=true]]:max-h-none has-[[data-model-toggle][aria-expanded=true]]:overflow-visible">
-          ${shown.map((m) => html`<${ModelRow} key=${m.id} model=${m} providerStyle=${f.style}
-            onChange=${(next) => setModels(models.map((x) => (x === m ? next : x)))}
-            onRemove=${() => setModels(models.filter((x) => x !== m))} />`)}
+        ${models.length > 0 && html`<div ref=${listWrap} class="rounded-lg border border-line [&_[data-windowed-row]+[data-windowed-row]]:border-t [&_[data-windowed-row]+[data-windowed-row]]:border-line">
+          <${WindowedList} items=${shown} keyOf=${modelKeyOf} height="416px" estimateRowHeight=${36}
+            ariaLabel="Models"
+            renderRow=${(m) => html`<${ModelRow} model=${m} providerStyle=${f.style}
+              onChange=${(next) => setModels(models.map((x) => (x === m ? next : x)))}
+              onRemove=${() => setModels(models.filter((x) => x !== m))} />`} />
           ${!shown.length && html`<div class="px-3 py-2 text-faint">${freeOnly && !freeModels.length ? 'This provider declares no free models.' : 'No model matches.'}</div>`}
         </div>`}
         ${models.length > 0 && html`<p class="text-xs text-faint">Model changes apply when you save the provider. A media model's options are set in Models.</p>`}

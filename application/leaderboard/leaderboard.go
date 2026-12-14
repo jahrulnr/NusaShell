@@ -323,16 +323,33 @@ func (s *Service) Page(ctx context.Context, q Query) (Page, error) {
 	return out, nil
 }
 
-// modelMatchQ is the mine tab's substring rule: modelName, modelId, or
-// providerName, case-insensitive; an empty query matches everything.
+// modelMatchQ is the mine tab's word rule: every whitespace-separated
+// word of q must appear in the lower-cased model name, model id, or
+// provider name — a word may match any of the three, and word order does
+// not matter. No words means no filter.
 func modelMatchQ(m ModelBenchmark, q string) bool {
-	if q == "" {
+	words := strings.Fields(strings.ToLower(strings.TrimSpace(q)))
+	if len(words) == 0 {
 		return true
 	}
-	q = strings.ToLower(q)
-	return strings.Contains(strings.ToLower(m.ModelName), q) ||
-		strings.Contains(strings.ToLower(m.ModelID), q) ||
-		strings.Contains(strings.ToLower(m.ProviderName), q)
+	fields := []string{
+		strings.ToLower(m.ModelName),
+		strings.ToLower(m.ModelID),
+		strings.ToLower(m.ProviderName),
+	}
+	for _, w := range words {
+		ok := false
+		for _, f := range fields {
+			if strings.Contains(f, w) {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // arenaMatchQ is the arena tab's substring rule: modelDisplay or key.

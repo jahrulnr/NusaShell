@@ -201,17 +201,89 @@ func cleanIDs(ids []valueobject.ContactIdentity) ([]valueobject.ContactIdentity,
 	return out, nil
 }
 
-// List answers contacts by name.
-func (a *App) List(ctx context.Context) ([]View, error) {
+// ListQuery narrows and pages the contact records. Q is case-insensitive:
+// every whitespace-separated word must appear in the contact's name or in
+// one of its identities' external ids. An empty Q is no filter.
+type ListQuery struct {
+	Q      string
+	Offset int
+	Limit  int
+}
+
+// ListPage is one page of contact records, ordered by name
+// (case-insensitive), then id. Total counts the records matching Q.
+type ListPage struct {
+	Items []View
+	Total int
+}
+
+// List answers one page of contacts matching q, ordered by name
+// (case-insensitive), then id. The match, order, and slice all run here
+// over the repository's records.
+func (a *App) List(ctx context.Context, q ListQuery) (ListPage, error) {
 	cs, err := a.contacts.List(ctx)
 	if err != nil {
-		return nil, err
+		return ListPage{}, err
 	}
-	out := make([]View, 0, len(cs))
+	words := strings.Fields(strings.ToLower(q.Q))
+	matched := make([]*aggregate.Contact, 0, len(cs))
 	for _, c := range cs {
-		out = append(out, view(c))
+		if contactMatches(c, words) {
+			matched = append(matched, c)
+		}
 	}
-	return out, nil
+	slices.SortFunc(matched, func(x, y *aggregate.Contact) int {
+		if d := strings.Compare(strings.ToLower(x.Name()), strings.ToLower(y.Name())); d != 0 {
+			return d
+		}
+		return strings.Compare(x.ID(), y.ID())
+	})
+	page := ListPage{Items: []View{}, Total: len(matched)}
+	start := max(q.Offset, 0)
+	if start > len(matched) {
+		start = len(matched)
+	}
+	end := len(matched)
+	if q.Limit > 0 && q.Limit < end-start {
+		end = start + q.Limit
+	}
+	for _, c := range matched[start:end] {
+		page.Items = append(page.Items, view(c))
+	}
+	return page, nil
+}
+
+// contactMatches reports whether every word of the query appears in the
+// contact's name or one of its identities' external ids.
+func contactMatches(c *aggregate.Contact, words []string) bool {
+	if len(words) == 0 {
+		return true
+	}
+	name := strings.ToLower(c.Name())
+	ids := make([]string, 0, len(c.Identities()))
+	for _, id := range c.Identities() {
+		ids = append(ids, strings.ToLower(id.ExternalID))
+	}
+	for _, w := range words {
+		if !strings.Contains(name, w) && !slices.ContainsFunc(ids, func(id string) bool { return strings.Contains(id, w) }) {
+			return false
+		}
+	}
+	return true
+}
+
+// ContactName answers a contact's current name for readers that hold only
+// its id — a guard change row's scope label. A missing record or a read
+// failure answers ok=false; the failure is logged at debug.
+func (a *App) ContactName(ctx context.Context, id string) (string, bool) {
+	c, err := a.contacts.Get(ctx, id)
+	if err != nil {
+		if apperror.As(err).StatusCode() != apperror.StatusNotFound {
+			a.log.Debug("could not read a contact name", "contact", id, "error", err)
+		}
+		return "", false
+	}
+	return c.Name(), true
 }
 
 // Get answers one contact.

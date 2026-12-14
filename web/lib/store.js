@@ -12,6 +12,9 @@ export const state = {
   set sidebarOpen(open) { setDrawerOpen(open); },
   returnTo: '#/',              // where Settings' back link goes
   convs: { items: [], total: 0, hasMore: false, status: 'loading', error: null, more: false },
+  // threadSearch is the sidebar's server-side title search — its own slice,
+  // never merged into convs' loaded pages. q is the query the rows answer.
+  threadSearch: { q: '', status: 'idle', rows: [], total: 0, hasMore: false, more: false, error: null },
   deleting: [],                // ids of threads whose delete is in flight
   writing: {},                 // thread id → metadata writes in flight (annotateRoom), a count
   providers: { items: [], status: 'loading', error: null },

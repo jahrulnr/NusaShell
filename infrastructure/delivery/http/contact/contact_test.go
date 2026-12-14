@@ -716,3 +716,64 @@ func TestDirectoryRoute(t *testing.T) {
 		t.Fatalf("turn off = %d %v", code, body)
 	}
 }
+
+// S1/S4: GET /api/contacts pages — {items, page{offset,limit,total,
+// hasMore}} — and refuses malformed paging parameters with 400.
+func TestContactListPagingRoute(t *testing.T) {
+	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "app.db"), migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	repo := repocontact.New(db)
+	app := appcontact.New(repo, repo, nil)
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	Register(r.Group("/api"), app)
+	for i := 0; i < 120; i++ {
+		if _, err := app.Create(t.Context(), appcontact.CreateInput{
+			Name: fmt.Sprintf("Contact %03d", i), Policy: "trusted",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	page := func(query string) map[string]any {
+		t.Helper()
+		code, body := do(t, r, http.MethodGet, "/api/contacts?"+query, "")
+		if code != 200 {
+			t.Fatalf("%s = %d %v", query, code, body)
+		}
+		return body
+	}
+	meta := func(body map[string]any) map[string]any { return body["page"].(map[string]any) }
+
+	body := page("offset=50&limit=50")
+	items := body["items"].([]any)
+	p := meta(body)
+	if len(items) != 50 || p["total"].(float64) != 120 || p["hasMore"] != true ||
+		p["offset"].(float64) != 50 || p["limit"].(float64) != 50 {
+		t.Fatalf("middle page = %d items %v", len(items), p)
+	}
+	if items[0].(map[string]any)["name"] != "Contact 050" || items[49].(map[string]any)["name"] != "Contact 099" {
+		t.Fatalf("middle page names = %v … %v", items[0], items[49])
+	}
+	body = page("offset=100&limit=50")
+	if len(body["items"].([]any)) != 20 || meta(body)["hasMore"] != false {
+		t.Fatalf("last page = %v", meta(body))
+	}
+	body = page("offset=500&limit=50")
+	if got := body["items"].([]any); got == nil || len(got) != 0 || meta(body)["hasMore"] != false {
+		t.Fatalf("past end = %v %v", body["items"], meta(body))
+	}
+	// Defaults: offset 0, limit 50.
+	body = page("")
+	if len(body["items"].([]any)) != 50 || meta(body)["limit"].(float64) != 50 {
+		t.Fatalf("default page = %v", meta(body))
+	}
+	for _, bad := range []string{"limit=0", "limit=201", "limit=x", "offset=-1"} {
+		if code, _ := do(t, r, http.MethodGet, "/api/contacts?"+bad, ""); code != 400 {
+			t.Fatalf("%s = %d, want 400", bad, code)
+		}
+	}
+}

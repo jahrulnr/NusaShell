@@ -5,6 +5,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/internal/transport"
@@ -67,6 +68,7 @@ func (s *server) list(c *gin.Context) {
 	if !ok {
 		return
 	}
+	q := c.Query("q")
 	var infos []drepo.ConversationInfo
 	var err error
 	if workersOf != "" {
@@ -77,6 +79,12 @@ func (s *server) list(c *gin.Context) {
 	if err != nil {
 		transport.RespondError(c, err)
 		return
+	}
+	// q narrows the list to titles carrying every word of the query and
+	// ranks exact, then prefix, then the rest; the filters below keep that
+	// order, and an empty q leaves the list as it was.
+	if words := appconversation.ThreadWords(q); len(words) > 0 {
+		infos = appconversation.RankThreads(infos, q, words)
 	}
 	// projectId narrows the list to one project's threads, so a project
 	// shows all of its threads whatever the main list has paged in.

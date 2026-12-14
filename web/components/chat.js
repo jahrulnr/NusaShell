@@ -121,7 +121,7 @@ export function ChatView({ id }) {
   const setPane = (p) => { r.pane = p; emit(); };
   const browser = useBrowser(r, pane, setPane);
   const scroller = useRef();
-  const follow = useFollow(scroller, { key: id });
+  const follow = useFollow(scroller, { key: id, startAway: !!(r.scrollAnchor && !r.scrollAnchor.bottom) });
 
   if (r.infoStatus === 'notfound') {
     return html`<div class="flex flex-col h-full">
@@ -154,7 +154,7 @@ export function ChatView({ id }) {
     ${r.infoStatus === 'error' && html`<div class="px-4 pt-3"><${ErrorBlock} title="Could not load thread details" message=${r.infoError} onRetry=${() => openRoom(r.id)} /></div>`}
     <div ref=${scroller} class="flex-1 min-h-0 overflow-y-auto">
       <div class="mx-auto w-full max-w-3xl px-4 sm:px-6">
-        <${Transcript} room=${r} scroller=${scroller} />
+        <${Transcript} room=${r} scroller=${scroller} onAnchorLost=${follow.jump} />
       </div>
     </div>
     <${SelectionBar} room=${r} scroller=${scroller} />

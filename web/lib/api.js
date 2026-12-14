@@ -108,8 +108,10 @@ export const api = {
   // conversations reads the room list: one page by default, one project's
   // threads with projectId. channelLinked asks for every room a chat answers —
   // the server answers that set whole, so it takes no offset and no limit.
-  conversations: (offset = 0, limit = 30, { projectId, channelLinked } = {}) => request('GET', '/api/conversations'
-    + q(channelLinked ? { channelLinked: true } : { offset, limit, projectId })),
+  // q is the title search: the server matches and ranks, the client sends it
+  // raw (the helper drops an empty one).
+  conversations: (offset = 0, limit = 30, { projectId, channelLinked, q: query } = {}) => request('GET', '/api/conversations'
+    + q(channelLinked ? { channelLinked: true } : { offset, limit, projectId, q: query })),
   // workers answers one parent's complete worker set — the Workers tab's
   // rows; the server pages nothing for it, so this resolves to the rows.
   workers: async (parentId) => (await request('GET', '/api/conversations' + q({ workerOf: parentId })))?.data || [],
@@ -199,7 +201,8 @@ export const api = {
     return request('GET', '/api/contacts/directory' + (q ? '?' + q : ''), { signal });
   },
   contactsDirectoryEntry: (key, signal) => request('GET', '/api/contacts/directory/entry?' + new URLSearchParams({ key }), { signal }),
-  contacts: () => request('GET', '/api/contacts'),
+  contacts: (params = {}) => request('GET', '/api/contacts' + q(params)),
+  contact: (cid) => request('GET', `/api/contacts/${id(cid)}`),
   createContact: (body) => request('POST', '/api/contacts', { body }),
   saveContact: (cid, body) => request('PATCH', `/api/contacts/${id(cid)}`, { body }),
   deleteContact: (cid) => request('DELETE', `/api/contacts/${id(cid)}`),
@@ -455,6 +458,7 @@ export const api = {
   // listing, the retained server log, the diagnostic log, and the
   // system snapshot. Params are composed in lib/telemetry.js.
   telemetryUsage: (params) => request('GET', '/api/telemetry/usage' + q(params)),
+  telemetryUsageModels: (range, query, offset, limit) => request('GET', '/api/telemetry/usage/models' + q({ range, q: query, offset, limit })),
   telemetryCalls: (params) => request('GET', '/api/telemetry/calls' + q(params)),
   telemetryServerLog: (params) => request('GET', '/api/telemetry/server-log' + q(params)),
   telemetryDiagnostics: (params) => request('GET', '/api/telemetry/diagnostics' + q(params)),

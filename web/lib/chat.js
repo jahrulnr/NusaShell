@@ -59,6 +59,12 @@ function blankRoom(key, id) {
     info: null, infoStatus: id ? 'loading' : 'ready', infoError: null,
     sidekick: null, lead: null,
     messages: [], hist: { status: id ? 'loading' : 'ready', error: null, start: 0, total: 0, more: false },
+    // scrollAnchor is where the reader left the transcript — { bottom:
+    // true } or { key, offset } naming the topmost visible history row —
+    // so a room re-entry restores the position instead of jumping to the
+    // end. The transcript writes it on scroll; the loaders clear it when
+    // the pages it points into are dropped.
+    scrollAnchor: null,
     live: null, pendingOpen: null, settling: false,
     failed: null, steers: [],
     // The durable input queue (ADR-0006) is the server's, not the tab's:
@@ -1256,9 +1262,42 @@ async function loadInputs(r) {
   try { await flight; } finally { if (r.inputFlight === flight) r.inputFlight = null; }
 }
 
-// loadHistory replaces the newest page — deduped and TTL-gated like
-// loadInfo, so a terminal frame plus the activity notice that follows
-// collapse to one fetch.
+// DEEP_ROOMS is how many rooms keep more than their newest page; the
+// least recently read beyond it is trimmed back to the newest page.
+const DEEP_ROOMS = 5;
+const deepRooms = []; // room ids, least recent first
+
+// touchDeep keeps the deep-history set bounded: a room read past its
+// newest page joins (or moves to the end of) deepRooms, a room back at one
+// page leaves, and every room past DEEP_ROOMS sheds its older pages so a
+// long session cannot hold every thread's whole history in memory.
+function touchDeep(r) {
+  const at = deepRooms.indexOf(r.id);
+  if (r.messages.length > HISTORY_PAGE) {
+    if (at >= 0) deepRooms.splice(at, 1);
+    deepRooms.push(r.id);
+  } else if (at >= 0) {
+    deepRooms.splice(at, 1);
+  }
+  while (deepRooms.length > DEEP_ROOMS) {
+    const id = deepRooms.shift();
+    const room = state.rooms[id];
+    if (!room) continue;
+    const drop = room.messages.length - HISTORY_PAGE;
+    if (drop <= 0) continue;
+    room.messages = room.messages.slice(drop);
+    room.hist.start += drop;
+    room.hist.more = room.hist.start > 0;
+    room.scrollAnchor = null;
+  }
+}
+
+export function resetDeepRoomsForTest() { deepRooms.length = 0; }
+
+// loadHistory refreshes the newest page. A room holding only that page is
+// replaced outright; a room that already paged deeper keeps its earlier
+// pages and merges the tail into them — appending across a small gap, or
+// falling back to the replace when the pages cannot be reconciled.
 export async function loadHistory(r, { force = false } = {}) {
   if (r.histFlight) {
     // A need that lands mid-flight must not be answered by the older
@@ -1274,12 +1313,44 @@ export async function loadHistory(r, { force = false } = {}) {
       emit();
       try {
         const page = await api.messages(r.id, -HISTORY_PAGE, HISTORY_PAGE);
-        r.messages = page.messages;
+        if (state.rooms[r.id] !== r) return;
+        if (!Array.isArray(page?.messages)) throw new ApiError(0, 'bad_response', 'The server sent a malformed messages page.');
         noteMessages(page.messages);
+        if (!r.messages.length) {
+          r.messages = page.messages;
+          r.hist.start = page.effectiveStart;
+        } else {
+          // The held pages run hist.start..hist.start+messages.length-1;
+          // the fresh page covers effectiveStart..total-1. Overlap splices
+          // the page over the held tail, a small gap is filled by one read,
+          // and anything else — shrink, overlap before the held range, or a
+          // gap too wide to bridge — replaces what the room holds.
+          const held = r.hist.start + r.messages.length;
+          const gap = page.effectiveStart - held;
+          const moved = page.total < held || page.effectiveStart < r.hist.start;
+          let gapPage = null;
+          if (!moved && gap > 0 && gap <= 100) {
+            try {
+              gapPage = await api.messages(r.id, held, gap);
+            } catch { /* an unreadable gap falls back to the replace below */ }
+            if (state.rooms[r.id] !== r) return;
+            if (gapPage) noteMessages(gapPage.messages);
+          }
+          if (moved || (gap > 0 && !gapPage)) {
+            r.messages = page.messages;
+            r.hist.start = page.effectiveStart;
+            r.scrollAnchor = null;
+          } else if (gapPage) {
+            r.messages = [...r.messages, ...gapPage.messages, ...page.messages];
+          } else {
+            r.messages = [...r.messages.slice(0, page.effectiveStart - r.hist.start), ...page.messages];
+          }
+        }
         releaseSteersInHistory(r);
-        Object.assign(r.hist, { status: 'ready', error: null, start: page.effectiveStart, total: page.total, more: page.effectiveStart > 0 });
+        Object.assign(r.hist, { status: 'ready', error: null, total: page.total, more: r.hist.start > 0 });
         r.histAt = Date.now();
         r.histStale = false;
+        touchDeep(r);
       } catch (err) {
         if (err.status === 404) { r.infoStatus = 'notfound'; r.hist.status = 'ready'; }
         else Object.assign(r.hist, { status: r.messages.length ? 'ready' : 'error', error: errorText(err) });
@@ -1306,6 +1377,7 @@ export async function loadEarlier(r) {
     releaseSteersInHistory(r);
     r.hist.start = page.effectiveStart;
     r.hist.more = page.effectiveStart > 0;
+    touchDeep(r);
   } catch (err) {
     r.hist.earlierError = errorText(err);
   } finally {

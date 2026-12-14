@@ -931,7 +931,7 @@ and prints JSON. The rules, and how a sender is admitted, are in
 [Channel contacts](./api/contract.md#channel-contacts).
 
 ```
-nusashell contacts list
+nusashell contacts list                         # one page (50); --q searches, --limit N resizes, --all prints every page
 nusashell contacts add --name "Me" --policy owner \
   --id whatsapp:6281234567890@s.whatsapp.net --id telegram:520213916
 nusashell contacts add --name "Bos" --policy trusted --id whatsapp:6281111111111@s.whatsapp.net
@@ -944,7 +944,12 @@ nusashell contacts requests                         # senders turned away, newes
 nusashell contacts dismiss --channel whatsapp --id 1234…@lid
 ```
 
-`set --id` replaces a contact's addresses. The owner's contact cannot be
+`set --id` replaces a contact's addresses. `contacts list` prints one page —
+`{ items, page }` — and when more pages exist it says so on stderr
+(`showing X of N contacts; pass --all for every page`); `--q TEXT` searches
+names and channel ids, `--limit N` resizes the page (1–200, default 50), and
+`--all` walks every page at 200 per request into a single `items` array. The
+owner's contact cannot be
 removed or merged away. A group record is needed for every group, yours
 included.
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -40,17 +41,11 @@ func (f *fakeConvs) Info(_ context.Context, id string) (drepo.ConversationInfo, 
 
 func router(t *testing.T) *gin.Engine {
 	t.Helper()
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "app.db"), migration.Files)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { db.Close() })
-	repo := repomodelcall.New(db)
 	now := time.Now()
 	// One priced harness call and one unpriced failed agent call, both
 	// inside the default window.
 	cost := 0.42
-	for _, c := range []valueobject.ModelCall{
+	return routerWithCalls(t, []valueobject.ModelCall{
 		{
 			At: now.Add(-time.Hour), ConversationID: "room-a",
 			Runtime: enum.RuntimeHarness, RuntimeID: "prov-1", Model: "m1", Purpose: enum.CallPurposeTurn,
@@ -64,7 +59,18 @@ func router(t *testing.T) *gin.Engine {
 			Failed: true, StatusCode: 429, ErrorKind: "too_many_requests", Error: "rate limited",
 			Input: 10, Output: 5, OutputEstimated: true, DurationMS: 500, OutputSpanMS: 250,
 		},
-	} {
+	})
+}
+
+func routerWithCalls(t *testing.T, calls []valueobject.ModelCall) *gin.Engine {
+	t.Helper()
+	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "app.db"), migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	repo := repomodelcall.New(db)
+	for _, c := range calls {
 		if err := repo.Record(t.Context(), c); err != nil {
 			t.Fatal(err)
 		}
@@ -232,6 +238,88 @@ func TestCallsHappyPathAndNext(t *testing.T) {
 	}
 }
 
+// capRouter seeds 60 model groups, token totals 1..60 — enough to fold
+// past the report's 50-group cap.
+func capRouter(t *testing.T) *gin.Engine {
+	t.Helper()
+	now := time.Now()
+	calls := make([]valueobject.ModelCall, 0, 60)
+	for i := 0; i < 60; i++ {
+		calls = append(calls, valueobject.ModelCall{
+			At: now.Add(-time.Hour), ConversationID: "room-cap",
+			Runtime: enum.RuntimeHarness, RuntimeID: "prov-cap",
+			Model: fmt.Sprintf("cap-%02d", i), Purpose: enum.CallPurposeTurn,
+			Input: i + 1,
+		})
+	}
+	return routerWithCalls(t, calls)
+}
+
+func TestUsageModelsCapJSON(t *testing.T) {
+	r := capRouter(t)
+	code, body := do(t, r, "/api/telemetry/usage?range=7d")
+	if code != 200 {
+		t.Fatalf("usage = %d %v", code, body)
+	}
+	models, _ := body["models"].([]any)
+	if len(models) != 50 {
+		t.Fatalf("models = %d, want 50", len(models))
+	}
+	if got := models[0].(map[string]any)["model"]; got != "cap-59" {
+		t.Fatalf("largest group first = %v, want cap-59", got)
+	}
+	other, ok := body["modelsOther"].(map[string]any)
+	if !ok {
+		t.Fatalf("modelsOther missing: %v", body["modelsOther"])
+	}
+	if other["count"] != float64(10) {
+		t.Fatalf("modelsOther.count = %v, want 10", other["count"])
+	}
+	// The folded ten carry input tokens 1..10.
+	if other["input"] != float64(55) {
+		t.Fatalf("modelsOther.input = %v, want 55", other["input"])
+	}
+}
+
+func TestUsageModelsPageJSON(t *testing.T) {
+	r := capRouter(t)
+	code, body := do(t, r, "/api/telemetry/usage/models?range=7d")
+	if code != 200 {
+		t.Fatalf("models page = %d %v", code, body)
+	}
+	if body["total"] != float64(60) || body["offset"] != float64(0) || body["limit"] != float64(50) {
+		t.Fatalf("page meta: %v", body)
+	}
+	data, _ := body["data"].([]any)
+	if len(data) != 50 {
+		t.Fatalf("data = %d, want the default page of 50", len(data))
+	}
+	if got := data[0].(map[string]any)["model"]; got != "cap-59" {
+		t.Fatalf("first row = %v, want cap-59", got)
+	}
+	// q filters on model id and provider name; limit above 200 clamps.
+	code, body = do(t, r, "/api/telemetry/usage/models?range=7d&q=cap-5&limit=500")
+	if code != 200 {
+		t.Fatalf("q page = %d %v", code, body)
+	}
+	if body["total"] != float64(10) || body["limit"] != float64(200) {
+		t.Fatalf("q page meta: %v", body)
+	}
+	data, _ = body["data"].([]any)
+	if len(data) != 10 {
+		t.Fatalf("q data = %d, want the ten cap-5x models", len(data))
+	}
+	// offset pages past the first page.
+	code, body = do(t, r, "/api/telemetry/usage/models?range=7d&offset=59&limit=50")
+	if code != 200 {
+		t.Fatalf("offset page = %d %v", code, body)
+	}
+	data, _ = body["data"].([]any)
+	if body["total"] != float64(60) || len(data) != 1 {
+		t.Fatalf("last page = %v rows %v", body["total"], len(data))
+	}
+}
+
 func jsonNumber(f float64) string {
 	return strconv.FormatInt(int64(f), 10)
 }
@@ -250,6 +338,12 @@ func TestBadParamsAre400(t *testing.T) {
 		"/api/telemetry/calls?limit=-2",
 		"/api/telemetry/calls?limit=1.5",
 		"/api/telemetry/calls?runtime=HARNESS",
+		"/api/telemetry/usage/models?range=1y",
+		"/api/telemetry/usage/models?offset=-1",
+		"/api/telemetry/usage/models?offset=abc",
+		"/api/telemetry/usage/models?limit=0",
+		"/api/telemetry/usage/models?limit=-2",
+		"/api/telemetry/usage/models?limit=abc",
 	} {
 		code, body := do(t, r, path)
 		if code != 400 {

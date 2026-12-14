@@ -3,7 +3,7 @@
 // the loaders over lib/api.js, and the pure helpers the charts and stat
 // cards need. Rendering lives in components/telemetry.js and
 // components/charts.js; this module owns meaning, not markup.
-import { api } from './api.js';
+import { api, errorText } from './api.js';
 
 export const TABS = [
   { id: 'overview', label: 'Overview', icon: 'pulse' },
@@ -44,6 +44,7 @@ export const filters = {
   guardContact: '',
   guardCheckpoint: '',
   guardVerdict: '',
+  modelQuery: '',
 };
 
 export function setFilters(patch) {
@@ -95,6 +96,112 @@ export function callsParams(f = filters, extra = {}) {
 // The loaders: thin compositions over api.js so components never build
 // query strings themselves.
 export const loadUsage = (f = filters) => api.telemetryUsage(usageParams(f));
+
+// ---------- usage models filter ----------
+
+// modelsPage is the Usage tab's "Filter models" result set. The text
+// itself rides on filters.modelQuery; the rows, match total, and fetch
+// state live here so a tab switch or page return redraws them without
+// a refetch. query is the q the current rows answer — '' means the
+// filter is idle and the report's capped models render instead.
+// state: idle | loading | ready | error; loadingMore marks a Load more
+// fetch in flight (rows stay).
+export const modelsPage = { query: '', rows: [], total: 0, state: 'idle', loadingMore: false, error: '' };
+
+const modelsListeners = new Set();
+export function onModelsPage(fn) {
+  modelsListeners.add(fn);
+  return () => modelsListeners.delete(fn);
+}
+const emitModels = () => { for (const fn of modelsListeners) fn(); };
+
+const MODELS_DEBOUNCE_MS = 250;
+const MODELS_PAGE = 50;
+let modelsTimer = null;
+let modelsSeq = 0;
+
+// A response is stale when a newer query started (seq), the page's
+// query moved on, or the range changed since it was sent.
+const modelsStale = (seq, query, range) =>
+  seq !== modelsSeq || modelsPage.query !== query || filters.range !== range;
+
+const modelsIdle = () => {
+  modelsPage.query = '';
+  modelsPage.rows = [];
+  modelsPage.total = 0;
+  modelsPage.state = 'idle';
+  modelsPage.loadingMore = false;
+  modelsPage.error = '';
+};
+
+// setModelsQuery takes the input's raw text: trims it, debounces the
+// fetch, and resets to idle on an empty query. Every call invalidates
+// in-flight answers through modelsSeq.
+export function setModelsQuery(text) {
+  filters.modelQuery = text ?? '';
+  if (modelsTimer) { clearTimeout(modelsTimer); modelsTimer = null; }
+  const query = filters.modelQuery.trim();
+  const seq = ++modelsSeq;
+  if (!query) {
+    modelsIdle();
+    emitModels();
+    return;
+  }
+  const range = filters.range;
+  modelsPage.query = query;
+  modelsPage.rows = [];
+  modelsPage.total = 0;
+  modelsPage.state = 'loading';
+  modelsPage.loadingMore = false;
+  modelsPage.error = '';
+  emitModels();
+  modelsTimer = setTimeout(() => {
+    modelsTimer = null;
+    api.telemetryUsageModels(range, query, 0, MODELS_PAGE).then(
+      (page) => {
+        if (modelsStale(seq, query, range)) return;
+        modelsPage.rows = page?.data || [];
+        modelsPage.total = page?.total ?? modelsPage.rows.length;
+        modelsPage.state = 'ready';
+        emitModels();
+      },
+      (e) => {
+        if (modelsStale(seq, query, range)) return;
+        modelsPage.state = 'error';
+        modelsPage.error = errorText(e);
+        emitModels();
+      },
+    );
+  }, MODELS_DEBOUNCE_MS);
+}
+
+// loadMoreModels appends the next page of the active query — offset is
+// the rows already held, q and range unchanged. It shares the query's
+// sequence, so a newer query or a clear still drops its answer.
+export function loadMoreModels() {
+  const { query } = modelsPage;
+  if (!query || modelsPage.state !== 'ready' || modelsPage.loadingMore) return;
+  if (modelsPage.rows.length >= modelsPage.total) return;
+  const range = filters.range;
+  const offset = modelsPage.rows.length;
+  const seq = modelsSeq;
+  modelsPage.loadingMore = true;
+  emitModels();
+  api.telemetryUsageModels(range, query, offset, MODELS_PAGE).then(
+    (page) => {
+      if (modelsStale(seq, query, range)) return;
+      modelsPage.rows = [...modelsPage.rows, ...(page?.data || [])];
+      modelsPage.total = page?.total ?? modelsPage.total;
+      modelsPage.loadingMore = false;
+      emitModels();
+    },
+    () => {
+      if (seq !== modelsSeq) return;
+      modelsPage.loadingMore = false;
+      emitModels();
+    },
+  );
+}
 export const loadCalls = (extra = {}, f = filters) => api.telemetryCalls(callsParams(f, extra));
 export const loadGuard = (extra = {}, f = filters) => api.guardDecisions(guardParams(f, extra));
 export const loadServerLog = (params) => api.telemetryServerLog(params);
@@ -376,9 +483,17 @@ export function foldSeries(usage, metric, top = 6) {
 
   const sums = new Map();
   const perKey = new Map(); // key → Map(bucket → value)
+  // The server's folded series row (model "other", empty runtime id) is
+  // the report's own Other bucket, not a model: its per-bucket values
+  // are kept aside and join the chart's Other series below.
+  const serverOther = new Map(); // bucket → value
   for (const row of usage?.series || []) {
-    const key = modelKey(row);
     const v = metricOf(row, metric);
+    if (row.model === 'other' && !row.runtimeId) {
+      serverOther.set(bucketKey(row.at), (serverOther.get(bucketKey(row.at)) || 0) + v);
+      continue;
+    }
+    const key = modelKey(row);
     sums.set(key, (sums.get(key) || 0) + v);
     if (!perKey.has(key)) perKey.set(key, new Map());
     const m = perKey.get(key);
@@ -416,12 +531,17 @@ export function foldSeries(usage, metric, top = 6) {
     color: seriesColor(key),
     values: buckets.map((b) => perKey.get(key)?.get(bucketKey(b)) || 0),
   }));
-  if (folded.length) {
+  // Other shows the client's folded models plus whatever the server
+  // already folded into its `other` row; it is pushed when either side
+  // has something to show.
+  const otherValues = buckets.map((b) =>
+    folded.reduce((acc, k) => acc + (perKey.get(k)?.get(bucketKey(b)) || 0), 0) + (serverOther.get(bucketKey(b)) || 0));
+  if (folded.length || otherValues.some((v) => v !== 0)) {
     series.push({
       key: '__other',
       label: 'Other',
       color: 'var(--series-other)',
-      values: buckets.map((b) => folded.reduce((acc, k) => acc + (perKey.get(k)?.get(bucketKey(b)) || 0), 0)),
+      values: otherValues,
     });
   }
   return series;

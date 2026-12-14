@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -18,7 +19,10 @@ Who may talk to the assistant on a chat channel (ADR-0015), through the
 running server. Every command takes --addr HOST:PORT (default
 $` + EnvAddr + `, else the configured port) and prints JSON.
 
-  list                          every contact
+  list [--q TEXT] [--limit N] [--all]
+                                one page of contacts (50 per page, --limit
+                                changes it); --q searches names and channel
+                                ids; --all prints every page
   show ID                       one contact
   add --name S --policy P [--notes S] [--brief S] [--model M] [--id CHANNEL:ID]...
                                 a new contact; --id repeats (a WhatsApp JID
@@ -86,6 +90,9 @@ func Contacts(args []string, stdout, stderr io.Writer) int {
 	var (
 		name, policy, notes, brief, modelSpec, channel, chat, ceiling, memberDefault, externalID string
 		ids                                                                                      repeated
+		query                                                                                    string
+		limit                                                                                    int
+		all                                                                                      bool
 	)
 	switch op {
 	case "add", "set":
@@ -108,7 +115,11 @@ func Contacts(args []string, stdout, stderr io.Writer) int {
 	case "dismiss":
 		fs.StringVar(&channel, "channel", "", "")
 		fs.StringVar(&externalID, "id", "", "")
-	case "list", "show", "remove", "merge", "suggestions", "groups", "rule", "requests":
+	case "list":
+		fs.StringVar(&query, "q", "", "")
+		fs.IntVar(&limit, "limit", 50, "")
+		fs.BoolVar(&all, "all", false, "")
+	case "show", "remove", "merge", "suggestions", "groups", "rule", "requests":
 	default:
 		fmt.Fprintf(stderr, "%s: unknown contacts command %q\n", CLIName, op)
 		fmt.Fprint(stderr, contactsUsage)
@@ -232,6 +243,9 @@ func Contacts(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	defer srv.close()
+	if op == "list" {
+		return contactsList(ctx, srv, stdout, stderr, query, limit, all)
+	}
 	var out []byte
 	if err := srv.call(ctx, method, path, q, raw, &out); err != nil {
 		printErr(stderr, err)
@@ -242,5 +256,65 @@ func Contacts(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	printJSON(stdout, out, false)
+	return 0
+}
+
+// contactsList prints the paged contacts read: one page by default — the
+// server's JSON verbatim, with a stderr note when more pages exist — or
+// every page merged into one items array under --all.
+func contactsList(ctx context.Context, srv *serverClient, stdout, stderr io.Writer, query string, limit int, all bool) int {
+	pageSize := limit
+	if all {
+		pageSize = 200
+	}
+	var items []json.RawMessage
+	var hasMore bool
+	offset := 0
+	for {
+		q := url.Values{}
+		q.Set("offset", strconv.Itoa(offset))
+		q.Set("limit", strconv.Itoa(pageSize))
+		if query != "" {
+			q.Set("q", query)
+		}
+		var out []byte
+		if err := srv.call(ctx, http.MethodGet, "/api/contacts", q, nil, &out); err != nil {
+			printErr(stderr, err)
+			return 1
+		}
+		var page struct {
+			Items []json.RawMessage `json:"items"`
+			Page  struct {
+				Total   int  `json:"total"`
+				HasMore bool `json:"hasMore"`
+			} `json:"page"`
+		}
+		if err := json.Unmarshal(out, &page); err != nil {
+			printErr(stderr, err)
+			return 1
+		}
+		if !all {
+			if page.Page.HasMore {
+				fmt.Fprintf(stderr, "showing %d of %d contacts; pass --all for every page\n", len(page.Items), page.Page.Total)
+			}
+			printJSON(stdout, out, false)
+			return 0
+		}
+		items = append(items, page.Items...)
+		hasMore = page.Page.HasMore
+		offset += len(page.Items)
+		if !hasMore || len(page.Items) == 0 {
+			break
+		}
+	}
+	if items == nil {
+		items = []json.RawMessage{}
+	}
+	raw, err := json.Marshal(map[string]any{"items": items})
+	if err != nil {
+		printErr(stderr, err)
+		return 1
+	}
+	printJSON(stdout, raw, false)
 	return 0
 }

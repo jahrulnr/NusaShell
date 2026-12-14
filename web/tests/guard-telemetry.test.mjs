@@ -1,7 +1,7 @@
 // Telemetry → Guard: the guard's audit listing rendered from the server's
 // record, its states, its filters, and the link to the guard's model calls.
 import { calls, mockApi, sleep } from './env.mjs';
-import { installDOM, doc } from './dom.mjs';
+import { installDOM, doc, Ev } from './dom.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { state } from '../lib/store.js';
@@ -28,7 +28,12 @@ let decisions = () => ({ decisions: [] });
 const routes = () => ({
   'GET /api/telemetry/usage': { range: '7d', from: '', to: '', zone: 'UTC', totals: {}, previous: {}, buckets: [], models: [] },
   'GET /api/telemetry/calls': { calls: [], next: null },
-  'GET /api/contacts': { items: [CONTACT] },
+  'GET /api/contacts': (call) => {
+    const u = new URL(call.url, 'http://localhost');
+    const q = (u.searchParams.get('q') || '').toLowerCase();
+    const items = [CONTACT].filter((c) => !q || c.name.toLowerCase().includes(q));
+    return { items, page: { offset: 0, limit: Number(u.searchParams.get('limit')) || 20, total: items.length, hasMore: false } };
+  },
   'GET /api/guard-decisions': (call) => decisions(call),
 });
 
@@ -36,8 +41,9 @@ const settle = async (ready, what) => {
   for (let i = 0; i < 100 && !ready(); i++) await sleep(10);
   assert.ok(ready(), what);
 };
-const mount = async (script = () => ({ decisions: [] })) => {
-  setFilters({ range: '7d', guardContact: '', guardCheckpoint: '', guardVerdict: '', purpose: '' });
+const fire = (el, type, props = {}) => { const e = new Ev(type, { bubbles: true }); Object.assign(e, props); el.dispatchEvent(e); return e; };
+const mount = async (script = () => ({ decisions: [] }), patch = {}) => {
+  setFilters({ range: '7d', guardContact: '', guardCheckpoint: '', guardVerdict: '', purpose: '', ...patch });
   decisions = script;
   mockApi(routes());
   chat.navigate('#/telemetry/guard');
@@ -133,11 +139,16 @@ test('the filters reach the server as query params, and the range is the shared 
   const host = await mount();
   try {
     const selectByLabel = (label) => [...host.querySelectorAll('select')].find((s) => s.getAttribute('aria-label') === label);
-    await settle(() => ['Contact', 'Checkpoint', 'Verdict'].every((l) => selectByLabel(l)?._slim), 'filters never mounted');
+    await settle(() => ['Checkpoint', 'Verdict'].every((l) => selectByLabel(l)?._slim), 'filters never mounted');
     const pick = (label, value) => selectByLabel(label)._slim.events.afterChange([{ value }]);
     const lastURL = () => calls.filter((c) => c.url.startsWith('/api/guard-decisions')).pop().url;
 
-    pick('Contact', 'contact_1');
+    // The contact filter is the searchable picker: open it, pick Ana.
+    const trigger = [...host.querySelectorAll('button')].find((b) => b.getAttribute('aria-haspopup') === 'listbox');
+    assert.ok(trigger, 'the contact picker trigger missing');
+    trigger.click();
+    await settle(() => [...host.querySelectorAll('[role="option"]')].some((o) => o.textContent.includes('Ana')), 'the picker never listed Ana');
+    [...host.querySelectorAll('[role="option"]')].find((o) => o.textContent.includes('Ana')).click();
     await settle(() => lastURL().includes('contact=contact_1'), `contact filter missing: ${lastURL()}`);
     pick('Checkpoint', 'reply');
     await settle(() => lastURL().includes('checkpoint=reply'), `checkpoint filter missing: ${lastURL()}`);
@@ -188,7 +199,7 @@ const changeRow = (n, patch = {}) => ({
   id: `guard_chg_${n}`, at: new Date(Date.UTC(2026, 11, 9, 11, 0, n)).toISOString(),
   kind: 'change',
   change: {
-    actor: 'owner', scopeKind: 'contact', scopeId: 'contact_1',
+    actor: 'owner', scopeKind: 'contact', scopeId: 'contact_1', scopeName: 'Ana',
     before: { input: true, tool: true, reply: true },
     after: { input: false, tool: false, reply: false },
     guardAssigned: true,
@@ -238,6 +249,120 @@ test('policy and group scopes render their ids, and an unassigned guard says so'
     const assigned = [...host.querySelectorAll('span')].filter((s) => s.textContent.trim() === 'guard model assigned');
     assert.equal(assigned.length, 0, 'an unassigned guard must not claim a model');
     assert.ok(text.includes('no guard model assigned'), 'the unassigned state missing');
+  } finally {
+    render(null, host);
+  }
+});
+
+// ── the searchable contact picker (#234 C2) ─────────────────────────────
+// The filter reads the paged contacts endpoint: a page of 20 per query,
+// debounced search, and a pick that becomes the guard-decisions contact
+// param. It never lists the whole collection.
+
+const pickerTrigger = (host) => [...host.querySelectorAll('button')].find((b) => b.getAttribute('aria-haspopup') === 'listbox');
+const pickerOptions = (host) => [...host.querySelectorAll('[role="option"]')];
+const contactListCalls = () => calls.filter((c) => c.url === '/api/contacts' || c.url.startsWith('/api/contacts?'));
+const guardCalls = () => calls.filter((c) => c.url.startsWith('/api/guard-decisions'));
+
+test('C5 the picker reads limit=20, debounces the search, and picks into the guard filter', async () => {
+  const host = await mount(() => ({ decisions: [] }));
+  try {
+    await settle(() => host.textContent.includes('No guard decisions in this range.'), 'guard tab never ready');
+    contactListCalls().length = 0; // calls is shared; only the picker's reads matter below
+    calls.length = 0;
+
+    pickerTrigger(host).click();
+    await settle(() => contactListCalls().some((c) => c.url.includes('limit=20')), 'the picker never read a page');
+    assert.ok(contactListCalls().every((c) => c.url.includes('limit=20')), `a picker read missed limit=20: ${contactListCalls().map((c) => c.url)}`);
+    assert.ok(!contactListCalls().some((c) => c.url.includes('q=')), 'the empty search still sent q');
+
+    // The DOM shim splits selectors on whitespace, so the aria-label's
+    // space keeps it out of a selector — match the attribute by hand.
+    const input = [...host.querySelectorAll('input')].find((i) => i.getAttribute('aria-label') === 'Search contacts');
+    assert.ok(input, 'the picker search missing');
+    input.value = 'gro';
+    fire(input, 'input');
+    await sleep(300); // past the 250 ms debounce
+    const searches = contactListCalls().filter((c) => c.url.includes('q=gro'));
+    assert.equal(searches.length, 1, `typing sent ${searches.length} q=gro reads`);
+    assert.ok(searches[0].url.includes('limit=20'), `the search read missed limit=20: ${searches[0].url}`);
+
+    // The mock honors q over the one contact: nothing matches "gro".
+    await settle(() => host.textContent.includes('No contacts match.'), 'the empty search result never rendered');
+
+    // Clearing the search lists Ana again; picking her filters the audit.
+    input.value = '';
+    fire(input, 'input');
+    await settle(() => pickerOptions(host).some((o) => o.textContent.includes('Ana')), 'Ana never relisted');
+    pickerOptions(host).find((o) => o.textContent.includes('Ana')).click();
+    await settle(() => guardCalls().some((c) => c.url.includes('contact=contact_1')), `the pick never filtered: ${guardCalls().map((c) => c.url)}`);
+    assert.ok(pickerTrigger(host).textContent.includes('Ana'), 'the trigger did not take the picked name');
+
+    // All contacts clears the filter.
+    pickerTrigger(host).click();
+    await settle(() => pickerOptions(host).some((o) => o.textContent.trim() === 'All contacts'), 'All contacts missing');
+    pickerOptions(host).find((o) => o.textContent.trim() === 'All contacts').click();
+    await settle(() => guardCalls().length > 0 && !guardCalls().at(-1).url.includes('contact='), 'All contacts kept the filter');
+  } finally {
+    render(null, host);
+  }
+});
+
+test('C6 a restored filter id resolves its name with one record read', async () => {
+  const rs = routes();
+  const ordered = {
+    'GET /api/contacts/contact_9': { id: 'contact_9', name: 'Zed Nine', notes: '', identities: [{ channel: 'telegram', externalId: '9' }] },
+    ...rs,
+  };
+  mockApi(ordered);
+  setFilters({ range: '7d', guardContact: 'contact_9', guardCheckpoint: '', guardVerdict: '', purpose: '' });
+  decisions = () => ({ decisions: [] });
+  chat.navigate('#/telemetry/guard');
+  await sleep(10);
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${TelemetryView} />`, host);
+  try {
+    await settle(() => pickerTrigger(host)?.textContent.includes('Zed Nine'), 'the restored id never resolved to a name');
+    const reads = calls.filter((c) => c.url === '/api/contacts/contact_9');
+    assert.equal(reads.length, 1, `the id was read ${reads.length} times`);
+  } finally {
+    render(null, host);
+  }
+});
+
+test('C7 a change row labels the contact scope by scopeName, else scopeId', async () => {
+  const host = await mount(() => ({ decisions: [
+    changeRow(4),
+    changeRow(3, { change: { actor: 'owner', scopeKind: 'contact', scopeId: 'contact_9', before: { input: true, tool: false, reply: false }, after: { input: false, tool: false, reply: false }, guardAssigned: false } }),
+  ] }));
+  try {
+    await settle(() => host.textContent.includes('Configuration change'), 'the change rows never rendered');
+    assert.ok(host.textContent.includes('contact · Ana'), 'scopeName did not label the scope');
+    assert.ok(host.textContent.includes('contact · contact_9'), 'a missing scopeName did not fall back to scopeId');
+  } finally {
+    render(null, host);
+  }
+});
+
+test('C8 with 5,000 contacts behind the API the open filter mounts at most 21 options', async () => {
+  const many = Array.from({ length: 5000 }, (_, i) => ({ id: `ct_${i}`, name: `Contact ${String(i).padStart(4, '0')}`, identities: [] }));
+  const rs = routes();
+  rs['GET /api/contacts'] = (call) => {
+    const u = new URL(call.url, 'http://localhost');
+    const limit = Number(u.searchParams.get('limit')) || 20;
+    const q = (u.searchParams.get('q') || '').toLowerCase();
+    const items = many.filter((c) => !q || c.name.toLowerCase().includes(q)).slice(0, limit);
+    return { items, page: { offset: 0, limit, total: items.length, hasMore: true } };
+  };
+  const host = await mount(() => ({ decisions: [] }));
+  try {
+    await settle(() => host.textContent.includes('No guard decisions in this range.'), 'guard tab never ready');
+    mockApi(rs);
+    pickerTrigger(host).click();
+    await settle(() => pickerOptions(host).length > 1, 'the picker never listed contacts');
+    assert.ok(pickerOptions(host).length <= 21, `mounted ${pickerOptions(host).length} options`);
+    assert.equal(pickerOptions(host).length, 21, 'All contacts + one page of 20');
   } finally {
     render(null, host);
   }

@@ -28,17 +28,17 @@ const arenaMatch = (rating, display, lo, hi, votes) => ({ rating, display, ratin
 
 const MODELS = [
   // Anthropic claude-opus-5.5 — three effort rows, all judged on Arena.
-  { providerId: 'p1', providerName: 'Anthropic', modelId: 'claude-opus-5.5', modelName: 'Claude Opus 5.5', effort: 'default',
+  { providerId: 'p1', providerName: 'Anthropic', modelId: 'Claude Opus 5.5', modelName: 'Claude Opus 5.5', effort: 'default',
     tier: 'frontier', reason: 'arena', source: 'arena', score: 1300, matchedDisplay: 'Claude Opus 5.5',
     arena: arenaMatch(1300, 'Claude Opus 5.5', 1290, 1310, 2311), candidates: [] },
-  { providerId: 'p1', providerName: 'Anthropic', modelId: 'claude-opus-5.5', modelName: 'Claude Opus 5.5', effort: 'high',
+  { providerId: 'p1', providerName: 'Anthropic', modelId: 'Claude Opus 5.5', modelName: 'Claude Opus 5.5', effort: 'high',
     tier: 'frontier', reason: 'arena', source: 'arena', score: 1514, matchedDisplay: 'Claude Opus 5.5 (High)',
     arena: arenaMatch(1514, 'Claude Opus 5.5 (High)', 1498, 1530, 2311), candidates: [] },
-  { providerId: 'p1', providerName: 'Anthropic', modelId: 'claude-opus-5.5', modelName: 'Claude Opus 5.5', effort: 'max',
+  { providerId: 'p1', providerName: 'Anthropic', modelId: 'Claude Opus 5.5', modelName: 'Claude Opus 5.5', effort: 'max',
     tier: 'mid', reason: 'arena', source: 'arena', score: 1600, matchedDisplay: 'Claude Opus 5.5 (Max)',
     arena: arenaMatch(1600, 'Claude Opus 5.5 (Max)', 1580, 1620, 987), candidates: [] },
   // Google gemini — an owner override that still carries its Arena match.
-  { providerId: 'p2', providerName: 'Google', modelId: 'gemini-2.5-pro', modelName: 'Gemini 2.5 Pro', effort: 'default',
+  { providerId: 'p2', providerName: 'Google', modelId: 'Gemini 2.5 Pro', modelName: 'Gemini 2.5 Pro', effort: 'default',
     tier: 'mid', reason: 'override', source: 'arena', score: 1420, matchedDisplay: 'Gemini 2.5 Pro',
     arena: arenaMatch(1420, 'Gemini 2.5 Pro', 1400, 1440, 512), candidates: [] },
   // Anthropic claude-twin — an ambiguous Arena match the owner must pin.
@@ -230,7 +230,7 @@ test('groupModels keeps effort order under one group per model per section', () 
   const { mapped, unmapped } = lb.groupModels(MODELS);
   assert.equal(mapped.length, 2);
   assert.equal(unmapped.length, 2);
-  const opus = mapped.find((g) => g.modelId === 'claude-opus-5.5');
+  const opus = mapped.find((g) => g.modelId === 'Claude Opus 5.5');
   assert.ok(opus, 'the opus model group is missing');
   assert.deepEqual(opus.rows.map((r) => r.effort), ['default', 'high', 'max'], 'server effort order not kept');
   assert.equal(unmapped.reduce((n, g) => n + g.rows.length, 0), 3);
@@ -304,25 +304,26 @@ test('a first-fetch failure warns and still shows the first-run CTA', async () =
   }
 });
 
-test('My models renders effort rows under one header with Arena provenance only', async () => {
+test('My models renders flat effort rows with provider, rating, tier, and basis', async () => {
   const host = await mount(snapshot());
   try {
-    await settle(() => texts(host).includes('claude-opus-5.5'), 'model rows never rendered');
-    // One layout only: the dense grid mounts, the cards do not.
-    const grid = dense(host);
-    assert.ok(grid, 'the dense layout did not render');
-    assert.equal(cardRows(host).length, 0, 'the card layout rendered beside the dense one');
-    assert.equal(grid.querySelectorAll('[role="columnheader"]').length, 4, 'the column count changed');
-    const text = grid.textContent;
-    assert.equal(text.split('claude-opus-5.5').length - 1, 1, 'the model header rendered more than once');
-    assert.ok(text.includes('Anthropic · claude-opus-5.5'), 'the provider · model header is missing');
-    assert.ok(text.includes('Claude Opus 5.5'), 'the catalog model name is missing');
-    // Effort rows keep the server's order: default, then high, then max.
-    const iDef = text.indexOf('Default effort');
-    const iHigh = text.indexOf('High');
-    const iMax = text.indexOf('Max');
-    assert.ok(iDef >= 0 && iHigh > iDef && iMax > iHigh, `effort rows out of order: ${iDef}, ${iHigh}, ${iMax}`);
+    await settle(() => texts(host).includes('Claude Opus 5.5'), 'model rows never rendered');
+    // One flat layout at every width: no dense/card pair, no group headers.
+    assert.equal(host.querySelectorAll('.lb-dense').length, 0, 'a dense container rendered on My models');
+    assert.equal(host.querySelectorAll('.lb-cards').length, 0, 'a card container rendered on My models');
+    assert.ok(!texts(host).includes('Anthropic · claude-opus-5.5'), 'a group header rendered');
+    const rows = [...host.querySelectorAll('[data-windowed-row]')];
+    assert.equal(rows.length, 4, 'the mapped effort rows did not all render');
+    const opus = rows.filter((r) => r.textContent.includes('Claude Opus 5.5'));
+    assert.equal(opus.length, 3, 'the opus effort rows did not all render');
+    // Server effort order: default, then high, then max — the default row
+    // carries no effort suffix, the others append it to the name line.
+    assert.ok(!opus[0].textContent.includes('· High') && !opus[0].textContent.includes('· Max'), 'the default row gained an effort suffix');
+    assert.ok(opus[1].textContent.includes('· High'), 'the high row lost its effort suffix');
+    assert.ok(opus[2].textContent.includes('· Max'), 'the max row lost its effort suffix');
+    for (const r of opus) assert.ok(r.textContent.includes('by Anthropic'), 'the provider line is missing');
     // Provenance lines the owner reads: matched display, CI and votes, basis.
+    const text = texts(host);
     assert.ok(text.includes('Matched as: Claude Opus 5.5 (High)'), 'the matchedDisplay line is missing');
     assert.ok(text.includes('1498–1530 · 2,311 votes'), 'the Arena CI/votes detail is missing');
     assert.ok(text.includes('LMArena · 1514 · High'), 'the arena basis line is missing');
@@ -474,7 +475,7 @@ test('a failed load shows the friendly error and retry recovers', async () => {
     assert.ok(retry, 'the retry action is missing');
     mockApi({ 'GET /api/leaderboard': snapshot() });
     retry.click();
-    await settle(() => texts(host).includes('claude-opus-5.5'), 'retry never recovered the page');
+    await settle(() => texts(host).includes('Claude Opus 5.5'), 'retry never recovered the page');
   } finally {
     render(null, host);
   }
@@ -483,7 +484,7 @@ test('a failed load shows the friendly error and retry recovers', async () => {
 test('a refreshing snapshot keeps its rows and blocks a duplicate refresh', async () => {
   const host = await mount(snapshot({ refreshing: true }));
   try {
-    await settle(() => texts(host).includes('claude-opus-5.5'), 'model rows never rendered');
+    await settle(() => texts(host).includes('Claude Opus 5.5'), 'model rows never rendered');
     assert.ok(texts(host).includes('Refreshing'), 'the refreshing indicator is missing');
     const refreshBtn = [...host.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Refresh leaderboard');
     assert.ok(refreshBtn, 'the refresh control is missing');
@@ -500,29 +501,26 @@ test('a refreshing snapshot keeps its rows and blocks a duplicate refresh', asyn
 
 // ---------- tier filter ----------
 
-// The DOM shim splits selectors on whitespace, so the picker's accessible
-// name is matched in JS — the same rule board.test.mjs follows.
-const tierSelect = (host) => [...host.querySelectorAll('select')].find((s) => s.getAttribute('aria-label') === 'Tier');
+// The tier filter is a chip row: each chip is a button carrying
+// aria-pressed, labelled All plus the contract's four tiers.
+const TIER_CHIP = { '': 'All', frontier: 'Frontier', mid: 'Mid', small: 'Small', unknown: 'Unknown' };
+const tierChips = (host) => [...host.querySelectorAll('button')].filter((b) => b.hasAttribute('aria-pressed'));
 const lbCalls = () => calls.filter((c) => c.method === 'GET' && c.url.startsWith('/api/leaderboard?'));
 const lbParam = (url, name) => new URL(url, 'http://x').searchParams.get(name);
 const lbHas = (url, name) => new URL(url, 'http://x').searchParams.has(name);
 const pickTier = (host, value) => {
-  const sel = tierSelect(host);
-  assert.ok(sel, 'the tier picker is missing');
-  sel._slim.events.afterChange([{ value }]);
+  const chip = tierChips(host).find((b) => b.textContent.trim() === TIER_CHIP[value]);
+  assert.ok(chip, `the ${TIER_CHIP[value]} tier chip is missing`);
+  chip.click();
 };
 
 test('the tier picker sends tier on mapped and unmapped reads and restores on re-entry', async () => {
   const host = await mount(snapshot());
   try {
-    await settle(() => texts(host).includes('claude-opus-5.5'), 'model rows never rendered');
-    const sel = tierSelect(host);
-    assert.ok(sel, 'the tier picker is missing');
-    // The picker offers the contract's five values, All tiers first.
-    assert.deepEqual(
-      sel._slim.data.map((o) => [o.value, o.text]),
-      [['', 'All tiers'], ['frontier', 'Frontier'], ['mid', 'Mid'], ['small', 'Small'], ['unknown', 'Unknown']],
-      'the tier options are not the contract values');
+    await settle(() => texts(host).includes('Claude Opus 5.5'), 'model rows never rendered');
+    // The chips offer the contract's five values, All first.
+    assert.deepEqual(tierChips(host).map((b) => b.textContent.trim()),
+      ['All', 'Frontier', 'Mid', 'Small', 'Unknown'], 'the tier chips are not the contract values');
 
     // Picking Frontier is a new collection read carrying tier=frontier;
     // only the rows the API selected render — gemini is gone, and the
@@ -531,7 +529,7 @@ test('the tier picker sends tier on mapped and unmapped reads and restores on re
     pickTier(host, 'frontier');
     await settle(() => lbCalls().some((c) => lbParam(c.url, 'tier') === 'frontier' && lbParam(c.url, 'mapped') === 'mapped'),
       'the tier-filtered mapped read never fired');
-    await settle(() => texts(host).includes('claude-opus-5.5') && !texts(host).includes('gemini-2.5-pro'),
+    await settle(() => texts(host).includes('Claude Opus 5.5') && !texts(host).includes('Gemini 2.5 Pro'),
       'the tier filter never narrowed the rows');
 
     // The same tier rides the Unmapped collection, and the header keeps
@@ -561,9 +559,9 @@ test('the tier picker sends tier on mapped and unmapped reads and restores on re
     render(null, host);
     const back = await mount(snapshot(), '/mine');
     try {
-      await settle(() => texts(back).includes('claude-opus-5.5') && !texts(back).includes('gemini-2.5-pro'),
+      await settle(() => texts(back).includes('Claude Opus 5.5') && !texts(back).includes('Gemini 2.5 Pro'),
         'the tier-filtered rows never restored');
-      assert.equal(tierSelect(back)._value, 'frontier', 'the tier selection was not restored');
+      assert.equal(tierChips(back).find((b) => b.textContent.trim() === 'Frontier')?.getAttribute('aria-pressed'), 'true', 'the tier selection was not restored');
       const mineReads = () => lbCalls().filter((c) => lbParam(c.url, 'tab') === 'mine');
       // The cached rows render at once; the head refreshes land after.
       await settle(() => mineReads().length > 0 && mineReads().some((c) => lbParam(c.url, 'mapped') === 'unmapped'),
@@ -577,7 +575,7 @@ test('the tier picker sends tier on mapped and unmapped reads and restores on re
       pickTier(back, '');
       await settle(() => lbCalls().some((c) => lbParam(c.url, 'mapped') === 'mapped' && !lbHas(c.url, 'tier') && lbParam(c.url, 'offset') === '0'),
         'the cleared-tier read never fired');
-      await settle(() => texts(back).includes('gemini-2.5-pro'), 'the unfiltered rows never returned');
+      await settle(() => texts(back).includes('Gemini 2.5 Pro'), 'the unfiltered rows never returned');
     } finally {
       render(null, back);
     }
@@ -589,14 +587,14 @@ test('the tier picker sends tier on mapped and unmapped reads and restores on re
 test('tier=unknown empties the mapped section and fills Unmapped', async () => {
   const host = await mount(snapshot());
   try {
-    await settle(() => texts(host).includes('claude-opus-5.5'), 'model rows never rendered');
+    await settle(() => texts(host).includes('Claude Opus 5.5'), 'model rows never rendered');
     pickTier(host, 'unknown');
     await settle(() => lbCalls().some((c) => lbParam(c.url, 'tier') === 'unknown' && lbParam(c.url, 'mapped') === 'mapped'),
       'the unknown-tier read never fired');
     await settle(() => texts(host).includes('No matched models fit these filters.'),
       'the mapped empty state never rendered');
-    assert.ok(!texts(host).includes('claude-opus-5.5'), 'a judged row rendered under tier=unknown');
-    assert.ok(!texts(host).includes('gemini-2.5-pro'), 'a mid row rendered under tier=unknown');
+    assert.ok(!texts(host).includes('Claude Opus 5.5'), 'a judged row rendered under tier=unknown');
+    assert.ok(!texts(host).includes('Gemini 2.5 Pro'), 'a mid row rendered under tier=unknown');
 
     button(host, 'Show unmapped').click();
     await settle(() => texts(host).includes('claude-twin'), 'the unknown unmapped rows never rendered');
@@ -626,12 +624,12 @@ test('the tier filter renders only what the API selected — no client verdict m
   };
   const host = await mount(ignoreTier);
   try {
-    await settle(() => texts(host).includes('claude-opus-5.5'), 'model rows never rendered');
+    await settle(() => texts(host).includes('Claude Opus 5.5'), 'model rows never rendered');
     pickTier(host, 'mid');
     await settle(() => lbCalls().some((c) => lbParam(c.url, 'tier') === 'mid' && lbParam(c.url, 'mapped') === 'mapped'),
       'the tier-filtered read never fired');
     await settle(() => texts(host).includes('tier-probe'), 'the tiered response never rendered');
-    assert.ok(texts(host).includes('claude-opus-5.5'), 'the client filtered rows the API returned');
+    assert.ok(texts(host).includes('Claude Opus 5.5'), 'the client filtered rows the API returned');
     assert.ok(texts(host).includes('LMArena · 1300 · Default effort'), 'a returned basis line went missing');
   } finally {
     render(null, host);
@@ -654,7 +652,7 @@ test('the rating direction restores on re-entry with its sorted rows and head re
     // a head refresh carrying the sort all return. mockApi resets the
     // call log on mount, so every recorded call is a post-remount one.
     chat.navigate('#/leaderboard/mine');
-    await settle(() => texts(host).includes('claude-opus-5.5'), 'the mine tab never rendered');
+    await settle(() => texts(host).includes('Claude Opus 5.5'), 'the mine tab never rendered');
     render(null, host);
     const back = await mount(snapshot(), '/all');
     try {

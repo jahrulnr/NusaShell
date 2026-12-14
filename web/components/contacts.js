@@ -284,19 +284,40 @@ const PAGE = 50;
 const KIND_OF_TAB = { people: 'person', groups: 'group' };
 const emptyList = () => ({ items: [], next: '', matched: 0, status: 'idle', error: '', more: 'idle', stale: false });
 
+// pageSnapshot is the one-slot memory of the last visit: unmounting writes
+// it, the next mount renders it at once and refreshes the shown kind
+// quietly. resetContactsSnapshot is a test's fresh page load.
+let pageSnapshot = null;
+export const resetContactsSnapshot = () => { pageSnapshot = null; };
+
 export function Contacts() {
-  const [data, setData] = useState({ status: 'loading', error: '' });
+  const snap = pageSnapshot;
+  pageSnapshot = null;
+  const [data, setData] = useState(snap
+    ? { status: 'ready', error: '', groups: [], policies: [], rules: {}, guardAssigned: false, chatModel: null }
+    : { status: 'loading', error: '' });
   const [, bump] = useState(0);
   // The lists' own state lives here per kind, so coming back from a detail
   // restores the search, the filter, and the loaded pages without a refetch.
-  const [search, setSearch] = useState({ person: '', group: '' });
-  const [filter, setFilter] = useState({ person: 'all', group: 'all' });
-  const [tab, setTab] = useState('people');
+  const [search, setSearch] = useState(snap?.search || { person: '', group: '' });
+  const [filter, setFilter] = useState(snap?.filter || { person: 'all', group: 'all' });
+  const [tab, setTab] = useState(snap?.tab || 'people');
   const [open, setOpen] = useState(null); // { key, entry? } — entry is the row's, until the entry page answers
-  const listsRef = useRef({ person: emptyList(), group: emptyList() });
+  const initialLists = useRef(null);
+  if (initialLists.current === null) {
+    const base = { person: emptyList(), group: emptyList() };
+    if (snap?.lists) {
+      for (const k of ['person', 'group']) {
+        const s = snap.lists[k];
+        if (s) base[k] = { ...emptyList(), items: s.items || [], next: s.next || '', matched: s.matched ?? (s.items || []).length, status: 'ready' };
+      }
+    }
+    initialLists.current = base;
+  }
+  const listsRef = useRef(initialLists.current);
   const [lists, setListsState] = useState(listsRef.current);
-  const [counts, setCounts] = useState(null);
-  const [coverage, setCoverage] = useState([]);
+  const [counts, setCounts] = useState(snap?.counts ?? null);
+  const [coverage, setCoverage] = useState(snap?.coverage || []);
   const [detailSeq, setDetailSeq] = useState(0);
   const page = useRef(null);
   const scroller = useRef(null);
@@ -305,10 +326,25 @@ export function Contacts() {
   const sentinelSeen = useRef(false);
   // What the server is asked: the applied query per kind, read by every
   // fetch so a page never mixes two searches.
-  const queryRef = useRef({ person: { q: '', filter: 'all' }, group: { q: '', filter: 'all' } });
+  const queryRef = useRef({
+    person: { q: snap?.search?.person || '', filter: snap?.filter?.person || 'all' },
+    group: { q: snap?.search?.group || '', filter: snap?.filter?.group || 'all' },
+  });
   const inflight = useRef({ person: null, group: null });
   const seq = useRef({ person: 0, group: 0 });
   const timers = useRef({});
+  // Contact records are read one at a time — never as a list: the opened
+  // entry and rows carrying a draft. recordsRef is the per-visit cache;
+  // recordState tracks each id's read so Detail can tell loading from a
+  // failure. reload() clears both.
+  const recordsRef = useRef(new Map());
+  const recordState = useRef(new Map());
+  // live mirrors the render's state for the unmount snapshot; snapScroll
+  // tracks the scroller for it alone — scrollAt stays openEntry's frozen
+  // list position, which back() restores.
+  const live = useRef({});
+  const snapScroll = useRef(0);
+  live.current = { tab, search, filter, counts, coverage };
 
   // setList is the one writer of a kind's list state; listsRef mirrors it
   // synchronously so guards (loadMore, the tab effect) never read a stale
@@ -320,13 +356,13 @@ export function Contacts() {
 
   const load = async () => {
     try {
-      const [contacts, groups, policies, settings, wa, tg] = await Promise.all([
-        api.contacts(), api.contactGroups(), api.accessPolicies(),
+      const [groups, policies, settings, wa, tg] = await Promise.all([
+        api.contactGroups(), api.accessPolicies(),
         api.settings().catch(() => null), api.contactRule('whatsapp'), api.contactRule('telegram'),
       ]);
       setData({
         status: 'ready', error: '',
-        contacts: contacts.items || [], groups: groups.items || [],
+        groups: groups.items || [],
         policies: (policies.items || []).map(({ id, builtIn, rules }) => ({ value: id, text: POLICY_LABELS.get(id) || id, builtIn: !!builtIn, rules })),
         guardAssigned: !!(settings?.models?.guard?.provider && settings?.models?.guard?.model),
         // null means the settings read failed; {} is the known automatic
@@ -341,6 +377,40 @@ export function Contacts() {
   };
   useEffect(() => { load(); }, []);
   useEffect(() => () => { for (const k in timers.current) clearTimeout(timers.current[k]); }, []);
+  // The scroller's position is the snapshot's scrollTop; snapScroll tracks
+  // it on its own so back()'s frozen list position is untouched.
+  useEffect(() => {
+    const el = page.current?.closest?.('.overflow-y-auto');
+    if (!el || typeof el.addEventListener !== 'function') return;
+    const onScroll = () => { snapScroll.current = el.scrollTop; };
+    el.addEventListener('scroll', onScroll, { passive: true });
+    return () => el.removeEventListener('scroll', onScroll);
+  }, []);
+  // Unmount writes the one-slot snapshot the next mount restores from.
+  useEffect(() => () => {
+    const pick = (s) => ({ items: s.items, next: s.next, matched: s.matched });
+    const lv = live.current;
+    pageSnapshot = {
+      tab: lv.tab, search: lv.search, filter: lv.filter,
+      lists: { person: pick(listsRef.current.person), group: pick(listsRef.current.group) },
+      counts: lv.counts, coverage: lv.coverage,
+      scrollTop: snapScroll.current,
+    };
+  }, []);
+  // A returning visit renders the snapshot at once (the state above), puts
+  // the scroller back after first paint — the same lookup openEntry uses —
+  // and quietly refreshes the shown kind deep enough to keep its rows; the
+  // other kind is stale for its next showing, as reload() marks it.
+  useEffect(() => {
+    if (!snap) return;
+    const el = page.current?.closest?.('.overflow-y-auto');
+    if (el && snap.scrollTop) requestAnimationFrame(() => { el.scrollTop = snap.scrollTop; });
+    const kind = KIND_OF_TAB[snap.tab];
+    if (!kind) return;
+    const s = listsRef.current[kind];
+    fetchFirst(kind, Math.min(200, Math.max(PAGE, s.items.length)), true);
+    setList(kind === 'person' ? 'group' : 'person', { stale: true });
+  }, []);
   // A draft is unsaved work: closing the tab asks first.
   useEffect(() => {
     const guard = (e) => { if (drafts.size) { e.preventDefault(); e.returnValue = ''; } };
@@ -477,10 +547,46 @@ export function Contacts() {
     fetchFirst(kind);
   };
 
+  // requestRecord reads one contact record. force re-reads after a failure
+  // (Detail's Retry); without it an id is read once — a landing record or an
+  // in-flight read answers every later ask.
+  const requestRecord = (cid, force = false) => {
+    if (!cid) return;
+    const st = recordState.current.get(cid);
+    if (st?.status === 'loading' || st?.status === 'ready' || (st && !force)) return;
+    recordState.current.set(cid, { status: 'loading' });
+    bump((n) => n + 1);
+    api.contact(cid).then((rec) => {
+      recordsRef.current.set(cid, rec);
+      recordState.current.set(cid, { status: 'ready' });
+      bump((n) => n + 1);
+    }).catch((e) => {
+      recordState.current.set(cid, { status: 'error', error: errorText(e) });
+      bump((n) => n + 1);
+    });
+  };
+  const recordStateOf = (entry) => (entry?.kind === 'person' && entry.contactId
+    ? recordState.current.get(entry.contactId) : undefined);
+
+  // The reads a page owes: the opened entry's record, and the record of any
+  // row carrying a draft (dirty() needs it to compare). Rows with neither
+  // trigger nothing. The scan runs every render; requestRecord dedupes.
+  useEffect(() => {
+    for (const kind of ['person', 'group']) {
+      for (const e of listsRef.current[kind].items) {
+        if (e?.kind === 'person' && e.contactId && draftOf(e.key)) requestRecord(e.contactId);
+      }
+    }
+    const oe = open?.entry;
+    if (oe?.kind === 'person' && oe.contactId) requestRecord(oe.contactId);
+  });
+
   // After any mutation the records reload, the open entry refetches, the
   // current tab's first page comes back deep enough to keep the loaded
   // rows, and the other kind is marked stale for its next showing.
   const reload = async () => {
+    recordsRef.current = new Map();
+    recordState.current = new Map();
     await load();
     setDetailSeq((n) => n + 1);
     const kind = KIND_OF_TAB[tab];
@@ -495,7 +601,7 @@ export function Contacts() {
 
   const recordOf = (entry) => (entry?.kind === 'group'
     ? data.groups?.find((g) => g.channel === entry.channels?.[0] && g.chatId === entry.chatId)
-    : data.contacts?.find((c) => c.id === entry?.contactId));
+    : recordsRef.current.get(entry?.contactId));
 
   return html`<div ref=${page} class="flex flex-col gap-5">
     ${!open && html`<div class="flex items-start gap-3">
@@ -528,7 +634,9 @@ export function Contacts() {
         q=${search.group} filter=${filter.group} onSearch=${(v) => onSearch('group', v)} onFilter=${(v) => onFilter('group', v)}
         onOpen=${openEntry} onMore=${loadMore} onRetry=${() => fetchFirst('group', PAGE, lists.group.items.length > 0)} sentinel=${sentinel} />`}
       ${!open && tab === 'policies' && html`<${Policies} policies=${data.policies} reload=${reload} />`}
-      ${open && html`<${Detail} key=${open.key} open=${open} recordOf=${recordOf} policies=${data.policies} coverage=${coverage} guardAssigned=${data.guardAssigned}
+      ${open && html`<${Detail} key=${open.key} open=${open} recordOf=${recordOf} recordStateOf=${recordStateOf}
+        onRecordRead=${(cid) => requestRecord(cid)} onRecordRetry=${(cid) => requestRecord(cid, true)}
+        policies=${data.policies} coverage=${coverage} guardAssigned=${data.guardAssigned}
         chatModel=${data.chatModel} onBack=${back} onReload=${reload} onOpenKey=${openKey} bump=${bump} detailSeq=${detailSeq} />`}
     `}
   </div>`;
@@ -673,7 +781,7 @@ const IconBtn = ({ done, label, onClick }) => html`<button type="button" aria-la
 // Detail is one entry's own page. It opens on the row's entry at once when
 // the list had it, then `GET /directory/entry` replaces it with the fresh
 // view — the entry plus its duplicates resolved — or says the entry is gone.
-function Detail({ open, recordOf, policies, coverage, guardAssigned, chatModel, onBack, onReload, onOpenKey, bump, detailSeq }) {
+function Detail({ open, recordOf, recordStateOf, onRecordRead, onRecordRetry, policies, coverage, guardAssigned, chatModel, onBack, onReload, onOpenKey, bump, detailSeq }) {
   const [view, setView] = useState({ status: 'loading', entry: null, duplicates: [], error: '' });
   const [conflict, setConflict] = useState(false);
   const [failure, setFailure] = useState('');
@@ -694,6 +802,11 @@ function Detail({ open, recordOf, policies, coverage, guardAssigned, chatModel, 
   useEffect(() => { loadEntry(); }, [open.key, detailSeq]);
 
   const entry = view.entry || open.entry;
+  // A person entry's record is read on demand; the entry page may name a
+  // contactId the row never had, so Detail asks for it too.
+  useEffect(() => {
+    if (entry?.kind === 'person' && entry.contactId) onRecordRead(entry.contactId);
+  }, [entry?.kind, entry?.contactId, detailSeq]);
   const kindLabel = open.entry?.kind === 'group' || view.entry?.kind === 'group' ? 'Groups' : 'People';
   if (view.status === 'missing') return html`<div class="flex flex-col gap-4">
     <div class="flex items-center gap-2">
@@ -712,6 +825,18 @@ function Detail({ open, recordOf, policies, coverage, guardAssigned, chatModel, 
   }
 
   const record = recordOf(entry);
+  // A recorded person's page cannot draw its fields before the record
+  // lands: loading holds the spinner, a failed read offers Retry.
+  const recState = recordStateOf(entry);
+  if (entry.kind === 'person' && entry.contactId && !record) {
+    if (recState?.status === 'error') return html`<div class="flex flex-col gap-4">
+      <div class="flex items-center gap-2">
+        <${Button} kind="ghost" onClick=${onBack}><${Icon} name="arrowLeft" size=${14} /> ${kindLabel}</${Button}>
+      </div>
+      <${ErrorBlock} title="Could not load this contact" message=${recState.error || ''} onRetry=${() => onRecordRetry(entry.contactId)} />
+    </div>`;
+    return html`<div class="flex items-center gap-2 text-muted py-8"><${Spinner} /> Loading…</div>`;
+  }
   const draft = draftOf(entry.key) || initialDraft(entry, record);
   // An entry with no record is not saved yet, so its page always offers the
   // one action that creates it; a recorded one offers Save only when the

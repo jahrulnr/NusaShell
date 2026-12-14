@@ -168,6 +168,9 @@ type GuardChange struct {
 	Before        GuardCheckpoints `json:"before"`
 	After         GuardCheckpoints `json:"after"`
 	GuardAssigned bool             `json:"guardAssigned"`
+	// ScopeName is the contact's current name for a contact scope, filled
+	// when the audit is read; it is never stored.
+	ScopeName string `json:"scopeName,omitempty"`
 }
 
 // NewGuardChange builds the audit row for an owner guard configuration

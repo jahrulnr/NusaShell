@@ -3,8 +3,11 @@ package admin
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -85,5 +88,108 @@ func TestContactsCommands(t *testing.T) {
 		if code, _, _ := runContacts(t, srv, bad...); code != 2 {
 			t.Fatalf("%v must be a usage error, got %d", bad, code)
 		}
+	}
+}
+
+// pagedContacts answers GET /api/contacts with a real page envelope over
+// total synthetic contacts and records every query it saw.
+type pagedContacts struct {
+	total   int
+	queries []string
+}
+
+func (p *pagedContacts) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/api/auth/status" {
+		w.Write([]byte(`{"required":false}`))
+		return
+	}
+	p.queries = append(p.queries, r.URL.RawQuery)
+	q := r.URL.Query()
+	offset, _ := strconv.Atoi(q.Get("offset"))
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	end := offset + limit
+	if end > p.total {
+		end = p.total
+	}
+	items := make([]map[string]string, 0, end-offset)
+	for i := offset; i < end; i++ {
+		items = append(items, map[string]string{"id": fmt.Sprintf("contact_%d", i), "name": fmt.Sprintf("Contact %03d", i)})
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"items": items,
+		"page":  map[string]any{"offset": offset, "limit": limit, "total": p.total, "hasMore": end < p.total},
+	})
+}
+
+// S7: `contacts list` prints the server's page and names the --all escape
+// on stderr; --all merges every page at limit=200; --q and --limit reach
+// the request.
+func TestContactsListPaging(t *testing.T) {
+	t.Setenv("CONFIG_PATH", filepath.Join(t.TempDir(), "config.json"))
+
+	f := &pagedContacts{total: 120}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+
+	code, out, errOut := runContacts(t, srv, "list")
+	if code != 0 {
+		t.Fatalf("list = %d %s", code, errOut)
+	}
+	var page struct {
+		Items []json.RawMessage `json:"items"`
+		Page  struct {
+			Total   int  `json:"total"`
+			HasMore bool `json:"hasMore"`
+		} `json:"page"`
+	}
+	if err := json.Unmarshal([]byte(out), &page); err != nil {
+		t.Fatalf("list stdout not JSON: %v\n%s", err, out)
+	}
+	if len(page.Items) != 50 || page.Page.Total != 120 || !page.Page.HasMore {
+		t.Fatalf("list page = %d of %d hasMore=%v", len(page.Items), page.Page.Total, page.Page.HasMore)
+	}
+	if want := "showing 50 of 120 contacts; pass --all for every page\n"; errOut != want {
+		t.Fatalf("stderr = %q, want %q", errOut, want)
+	}
+	if len(f.queries) != 1 || !strings.Contains(f.queries[0], "limit=50") || !strings.Contains(f.queries[0], "offset=0") {
+		t.Fatalf("list queries = %v", f.queries)
+	}
+
+	f = &pagedContacts{total: 250}
+	srv2 := httptest.NewServer(f)
+	defer srv2.Close()
+	code, out, errOut = runContacts(t, srv2, "list", "--all")
+	if code != 0 {
+		t.Fatalf("list --all = %d %s", code, errOut)
+	}
+	var all struct {
+		Items []json.RawMessage `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(out), &all); err != nil {
+		t.Fatalf("--all stdout not JSON: %v", err)
+	}
+	if len(all.Items) != 250 {
+		t.Fatalf("--all items = %d, want 250", len(all.Items))
+	}
+	if len(f.queries) != 2 {
+		t.Fatalf("--all requests = %v", f.queries)
+	}
+	for _, query := range f.queries {
+		if !strings.Contains(query, "limit=200") {
+			t.Fatalf("--all page size = %q", query)
+		}
+	}
+	if errOut != "" {
+		t.Fatalf("--all stderr = %q, want empty", errOut)
+	}
+
+	f = &pagedContacts{total: 120}
+	srv3 := httptest.NewServer(f)
+	defer srv3.Close()
+	if code, _, _ = runContacts(t, srv3, "list", "--q", "growth", "--limit", "10"); code != 0 {
+		t.Fatalf("list --q --limit = %d", code)
+	}
+	if len(f.queries) != 1 || !strings.Contains(f.queries[0], "q=growth") || !strings.Contains(f.queries[0], "limit=10") {
+		t.Fatalf("filtered queries = %v", f.queries)
 	}
 }

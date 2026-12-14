@@ -368,6 +368,9 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	}
 	eng.guard = appguard.New(repoguard.New(eng.db), eng.providerRepo, eng.decision, eng.calls, guardModel, slog.Default())
 	eng.conversations.UseGuard(eng.guard)
+	// Guard change rows label a contact scope with the contact's current
+	// name, read live like the guard_assigned flag.
+	eng.guard.SetContactNames(eng.contacts)
 	eng.contacts.UseGuardAssigned(func() bool {
 		p, m := guardModel()
 		return p != "" && m != ""

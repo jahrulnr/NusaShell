@@ -11,6 +11,7 @@ import { ElicitationCard } from './elicitation.js';
 import { referencesFromStored, reconcileReferences } from '../lib/references.js';
 import { intakeFor, mediaKindOf } from '../lib/studio-intake.js';
 import { newRequestId } from '../lib/socket.js';
+import { createLru } from '../lib/lru.js';
 import { StudioReferences } from './studio-references.js';
 import { mentionIndex } from '../lib/mentions.js';
 import { ticketIndex } from '../lib/tickets.js';
@@ -59,6 +60,26 @@ function observeRow(root, el, call) {
 
 const clamp = (n, min, max) => Math.max(min, Math.min(max, Math.ceil(n)));
 
+// anchorAt picks the row a restored transcript opens on: the first whose
+// bottom edge still hangs below the viewport's top edge, or the last row
+// when every row sits above it. rowAt(i) answers { key, top, bottom } for
+// row i in document order, in one coordinate space with viewTop; it is
+// called O(log count) times. The answer is { key, offset } — the row's top
+// minus viewTop — or null when count is 0.
+export function anchorAt(count, rowAt, viewTop) {
+  let lo = 0;
+  let hi = count - 1;
+  let found = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (rowAt(mid).bottom > viewTop) { found = mid; hi = mid - 1; } else { lo = mid + 1; }
+  }
+  const i = found >= 0 ? found : count - 1;
+  if (i < 0) return null;
+  const row = rowAt(i);
+  return { key: row.key, offset: row.top - viewTop };
+}
+
 function estimateRowHeight(it) {
   const text = it.text || it.msg?.content || '';
   const media = (it.attachments || it.files || []).length;
@@ -90,9 +111,19 @@ function rowProtected(el) {
   return false;
 }
 
-function RecycledRow({ scroller, estimate, initiallyMounted, children }) {
+// rowHeights keeps each row's last measured height across remounts, so a
+// room re-entry lays its held rows out at the heights they had instead of
+// the estimates — without it every return shifts the restored anchor by
+// the estimate error of the rows above it.
+const rowHeights = createLru(20000);
+
+function RecycledRow({ scroller, estimate, initiallyMounted, rowKey, children }) {
   const ref = useRef();
-  const size = useRef({ px: estimate, measured: false });
+  const size = useRef(null);
+  if (!size.current) {
+    const known = rowKey ? rowHeights.get(rowKey) : undefined;
+    size.current = known ? { px: known, measured: true } : { px: estimate, measured: false };
+  }
   const [mounted, setMounted] = useState(initiallyMounted);
   useEffect(() => { if (!size.current.measured) size.current.px = estimate; }, [estimate]);
   useEffect(() => {
@@ -100,15 +131,27 @@ function RecycledRow({ scroller, estimate, initiallyMounted, children }) {
     const root = scroller.current;
     if (!el || !root) return;
     if (typeof IntersectionObserver === 'undefined') { setMounted(true); return; }
-    return observeRow(root, el, (entry) => {
-      if (entry.isIntersecting) { setMounted(true); return; }
+    const measure = () => {
+      // A held row's height is its placeholder: only a real measurement
+      // is worth keeping.
+      if (el.hasAttribute('data-held') && !size.current.measured) return;
       const height = el.getBoundingClientRect().height;
-      if (height > 0) size.current = { px: Math.ceil(height), measured: true };
+      if (height > 0) {
+        size.current = { px: Math.ceil(height), measured: true };
+        if (rowKey) rowHeights.set(rowKey, size.current.px);
+      }
+    };
+    const stop = observeRow(root, el, (entry) => {
+      if (entry.isIntersecting) { setMounted(true); return; }
+      measure();
       if (!rowProtected(el)) setMounted(false);
     });
+    // A row leaving with the room (a switch, not a scroll) is measured on
+    // the way out, so the rows that were on screen come back at their size.
+    return () => { measure(); stop(); };
   }, [scroller]);
   const held = !mounted;
-  return html`<div ref=${ref} class="flex flex-col" data-recycled-row data-held=${held ? '' : undefined} style=${held ? `height:${size.current.px}px` : ''}>${mounted ? children : null}</div>`;
+  return html`<div ref=${ref} class="flex flex-col" data-recycled-row data-row-key=${rowKey} data-held=${held ? '' : undefined} style=${held ? `height:${size.current.px}px` : ''}>${mounted ? children : null}</div>`;
 }
 
 // HarnessResolution is the transcript's row for the one harness line the
@@ -1012,7 +1055,7 @@ export function RoomLine({ room }) {
 
 // Stick to the bottom while the reader is there; keep the reading anchor
 // when earlier messages are prepended.
-export function Transcript({ room, scroller }) {
+export function Transcript({ room, scroller, onAnchorLost }) {
   const r = room;
   let hist = liveHistory(historyItems(r.messages), r.live);
   // Tool cards name the directory the room's tools run in — the server's
@@ -1054,21 +1097,90 @@ export function Transcript({ room, scroller }) {
   // re-applied after a prepend, so the line being read stays put.
   const fromBottom = useRef(0);
   const sentinel = useRef();
+  // The scroll listener attaches once for the scroller's life, so the room
+  // it writes the anchor into is read through a ref — a room switch must
+  // not leave it pointing at the previous thread.
+  const roomRef = useRef(r);
+  roomRef.current = r;
+  // restoredFor is the room whose anchor this entry has already applied.
+  // Until it names the current room, a scroll is the content swap moving
+  // the scroller, not the reader, and must not overwrite the anchor the
+  // restore is about to read.
+  const restoredFor = useRef(null);
   const first = r.messages[0]?.id;
   useEffect(() => {
     const el = scroller.current;
     if (!el) return;
-    const track = () => { fromBottom.current = el.scrollHeight - el.scrollTop; };
+    let anchorQueued = false;
+    const writeAnchor = () => {
+      anchorQueued = false;
+      const room = roomRef.current;
+      if (!room || restoredFor.current !== room.id) return;
+      if (el.scrollHeight - el.scrollTop - el.clientHeight <= 80) {
+        room.scrollAnchor = { bottom: true };
+        return;
+      }
+      const viewTop = el.getBoundingClientRect().top;
+      const rows = el.querySelectorAll('[data-row-key^="hist:"]');
+      // Bottoms rise down the document, so the first row still hanging
+      // below the viewport's top edge is a binary search away — a scroll
+      // fires far more often than the rows number in the thousands, and
+      // rowAt reads a rect only for the rows the search visits.
+      const anchor = anchorAt(rows.length, (i) => {
+        const b = rows[i].getBoundingClientRect();
+        return { key: rows[i].dataset.rowKey, top: b.top, bottom: b.bottom };
+      }, viewTop);
+      if (anchor) room.scrollAnchor = anchor;
+    };
+    const track = () => {
+      fromBottom.current = el.scrollHeight - el.scrollTop;
+      if (!anchorQueued) { anchorQueued = true; requestAnimationFrame(writeAnchor); }
+    };
     track();
     el.addEventListener('scroll', track, { passive: true });
     return () => el.removeEventListener('scroll', track);
   }, []);
   const prevFirst = useRef(first);
+  const prevRoom = useRef(r.id);
   useLayoutEffect(() => {
     const el = scroller.current;
+    // A room switch never applies the previous room's scroll distance:
+    // the new room's own anchor (or the bottom) decides where it opens.
+    if (prevRoom.current !== r.id) {
+      prevRoom.current = r.id;
+      prevFirst.current = first;
+      fromBottom.current = 0;
+      return;
+    }
     if (el && prevFirst.current && first !== prevFirst.current) el.scrollTop = el.scrollHeight - fromBottom.current;
     prevFirst.current = first;
-  }, [first]);
+  }, [first, r.id]);
+  // A room re-entry opens where the reader left it: the anchor names the
+  // topmost history row and its offset from the scroller's top edge. It
+  // runs once per room entry — a refresh flipping hist.status must not
+  // re-apply it — and a row the room no longer holds (a trimmed deep
+  // history) hands the view to onAnchorLost. Held messages are drawn while
+  // a re-entry refreshes them, so the restore runs on the first frame that
+  // draws them, not after the refresh.
+  const histReady = r.messages.length > 0 && (r.hist.status === 'ready' || r.hist.status === 'refreshing');
+  useLayoutEffect(() => {
+    if (restoredFor.current === r.id || !histReady) return;
+    restoredFor.current = r.id;
+    const anchor = r.scrollAnchor;
+    const el = scroller.current;
+    if (!el || !anchor || anchor.bottom || !anchor.key) return;
+    const row = el.querySelector(`[data-row-key="${CSS.escape(anchor.key)}"]`);
+    if (!row) {
+      // The anchor pointed into pages the room no longer holds (a trimmed
+      // deep history): drop it and let the caller decide where the view
+      // lands instead of leaving the scroller wherever it was.
+      r.scrollAnchor = null;
+      onAnchorLost?.();
+      return;
+    }
+    const box = el.getBoundingClientRect();
+    el.scrollTop += row.getBoundingClientRect().top - box.top - anchor.offset;
+  }, [r.id, histReady]);
   const canLoad = r.hist.more && !r.hist.earlierError && r.hist.status === 'ready';
   useEffect(() => {
     const el = sentinel.current;
@@ -1218,13 +1330,13 @@ export function Transcript({ room, scroller }) {
       : html`<p class="text-center text-faint text-[13px] py-10">This thread has no messages yet.</p>`)}
     ${items.map((it, i) => {
       if (moved.has(it.id)) return null;
-      return html`<${RecycledRow} key=${'hist:' + it.id} scroller=${scroller} estimate=${estimateRowHeight(it)} initiallyMounted=${i >= items.length - START_ROWS}>
+      return html`<${RecycledRow} key=${'hist:' + it.id} rowKey=${'hist:' + it.id} scroller=${scroller} estimate=${estimateRowHeight(it)} initiallyMounted=${i >= items.length - START_ROWS}>
         ${withCopy(histEnds)(it, i, false)}
       </${RecycledRow}>`;
     })}
     ${!!(r.pendingOpen?.text || r.pendingOpen?.files?.length || r.pendingOpen?.recording) && r.pendingOpen.kind === 'send' && html`<${UserMessage} room=${r} text=${r.pendingOpen.text} refs=${r.pendingOpen.references} files=${r.pendingOpen.files} recording=${r.pendingOpen.recording} pending enter />`}
     ${!!(r.live?.userText || r.live?.userFiles?.length || r.live?.userAnnotations?.length || r.live?.userRecording) && html`<${UserMessage} room=${r} text=${r.live.userText} refs=${r.live.userRefs} files=${r.live.userFiles} annotations=${r.live.userAnnotations} recording=${r.live.userRecording} pending=${!r.live.terminal} />`}
-    ${liveGroups.map((it, i) => html`<${RecycledRow} key=${'live:' + it.id} scroller=${scroller} estimate=${estimateRowHeight(it)} initiallyMounted=${i >= liveGroups.length - START_ROWS}>
+    ${liveGroups.map((it, i) => html`<${RecycledRow} key=${'live:' + it.id} rowKey=${'live:' + it.id} scroller=${scroller} estimate=${estimateRowHeight(it)} initiallyMounted=${i >= liveGroups.length - START_ROWS}>
       ${withCopy(liveEnds)(it, i, !r.live.terminal && i === liveGroups.length - 1)}
     </${RecycledRow}>`)}
     ${(r.live && !r.live.terminal) || r.pendingOpen || r.settling ? html`<${Status} room=${r} />` : null}

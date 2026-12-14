@@ -80,6 +80,105 @@ func TestWorkerOfRefusesNarrowing(t *testing.T) {
 	}
 }
 
+// q matches every word against the title, case-insensitively, and total
+// counts the matches — the page envelope is the unfiltered one.
+func TestListQueryMatchesTitleWords(t *testing.T) {
+	room := &liveRoom{
+		info: drepo.ConversationInfo{ID: "c_growth1", Title: "Growth thread 04999"},
+		extra: []drepo.ConversationInfo{
+			{ID: "c_growth2", Title: "Growth thread 00042"},
+			{ID: "c_alpha", Title: "Alpha"},
+		},
+	}
+	rec := serveRoom(t, room, http.MethodGet, "/api/conversations?q=00042", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("q = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+		Page struct {
+			Total int `json:"total"`
+		} `json:"page"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("answer is not JSON: %v — %s", err, rec.Body.String())
+	}
+	if len(out.Data) != 1 || out.Data[0].ID != "c_growth2" || out.Page.Total != 1 {
+		t.Fatalf("q=00042 data = %+v total %d, want only c_growth2 and total 1", out.Data, out.Page.Total)
+	}
+}
+
+// Every word of q must appear in the title; a word the title lacks drops
+// the thread even when another word matches.
+func TestListQueryRequiresEveryWord(t *testing.T) {
+	room := &liveRoom{
+		info: drepo.ConversationInfo{ID: "c_growth1", Title: "Growth thread 04999"},
+		extra: []drepo.ConversationInfo{
+			{ID: "c_growth2", Title: "Growth thread 00042"},
+			{ID: "c_alpha", Title: "Alpha"},
+		},
+	}
+	rec := serveRoom(t, room, http.MethodGet, "/api/conversations?q=growth%20thread", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("q = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+		Page struct {
+			Total int `json:"total"`
+		} `json:"page"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("answer is not JSON: %v — %s", err, rec.Body.String())
+	}
+	got := map[string]bool{}
+	for _, row := range out.Data {
+		got[row.ID] = true
+	}
+	if len(out.Data) != 2 || !got["c_growth1"] || !got["c_growth2"] || out.Page.Total != 2 {
+		t.Fatalf("q='growth thread' data = %+v total %d, want the two Growth threads and total 2", out.Data, out.Page.Total)
+	}
+}
+
+// No q is the unfiltered list: every room, in the repository's order.
+func TestListWithoutQueryIsUnchanged(t *testing.T) {
+	room := &liveRoom{
+		info: drepo.ConversationInfo{ID: "c_growth1", Title: "Growth thread 04999"},
+		extra: []drepo.ConversationInfo{
+			{ID: "c_growth2", Title: "Growth thread 00042"},
+			{ID: "c_alpha", Title: "Alpha"},
+		},
+	}
+	rec := serveRoom(t, room, http.MethodGet, "/api/conversations", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+		Page struct {
+			Total int `json:"total"`
+		} `json:"page"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("answer is not JSON: %v — %s", err, rec.Body.String())
+	}
+	want := []string{"c_growth1", "c_growth2", "c_alpha"}
+	if len(out.Data) != len(want) || out.Page.Total != len(want) {
+		t.Fatalf("unfiltered list = %d rows total %d, want %d", len(out.Data), out.Page.Total, len(want))
+	}
+	for i, id := range want {
+		if out.Data[i].ID != id {
+			t.Fatalf("unfiltered order[%d] = %s, want %s", i, out.Data[i].ID, id)
+		}
+	}
+}
+
 // workerOf= empty is absent: the request is the ordinary list.
 func TestEmptyWorkerOfIsTheOrdinaryList(t *testing.T) {
 	room := &liveRoom{
