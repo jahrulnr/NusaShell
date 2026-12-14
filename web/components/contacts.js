@@ -200,6 +200,7 @@ function initialDraft(entry, record) {
       enabled: record.enabled !== false, notes: record.notes || '', brief: record.brief || '', model: record.model || {},
       identities: record.identities || [],
       override: record.accessOverride || {},
+      overrideTools: record.accessOverride?.tools ?? null,
       guardOn: !!record.accessOverride?.guard,
       guard: guardValue(record.accessOverride?.guard),
     };
@@ -208,7 +209,7 @@ function initialDraft(entry, record) {
     kind: 'person', recorded: false, name: entry.name || '', policy: 'guest', enabled: true,
     notes: '', brief: '', model: {},
     identities: entry.identities?.length ? entry.identities : entry.externalId ? [{ channel: entry.channels[0], externalId: entry.externalId }] : [],
-    override: {}, guardOn: false, guard: guardValue(null),
+    override: {}, overrideTools: null, guardOn: false, guard: guardValue(null),
   };
 }
 
@@ -230,10 +231,14 @@ export function personBody(entry, record, draft) {
     if (draft.notes) body.notes = draft.notes;
     if (draft.brief) body.brief = draft.brief;
     if (!isEmptyModel(draft.model)) body.model = draft.model;
-    // An explicitly edited guard override rides the create (#126): the
-    // endpoint accepts accessOverride, and dropping it here would lose the
-    // edit the matrix just warned about.
-    if (draft.guardOn) body.accessOverride = { guard: draft.guard };
+    // An explicitly edited guard override or tool list rides the create
+    // (#126, #209): the endpoint accepts accessOverride, and dropping it
+    // here would lose the edit the controls just made.
+    if (draft.guardOn || draft.overrideTools != null) {
+      body.accessOverride = {};
+      if (draft.guardOn) body.accessOverride.guard = draft.guard;
+      if (draft.overrideTools != null) body.accessOverride.tools = draft.overrideTools;
+    }
     if (body.policy === 'blocked') body.policy = 'blocked';
     return { create: true, body };
   }
@@ -245,12 +250,15 @@ export function personBody(entry, record, draft) {
   if (sig(draft.identities) !== sig(base.identities)) body.identities = draft.identities;
   if (draft.policy !== base.policy) body.policy = draft.policy;
   if (draft.enabled !== base.enabled) body.enabled = draft.enabled;
-  if (draft.guardOn !== base.guardOn || (draft.guardOn && sig(draft.guard) !== sig(base.guard))) {
+  const toolsMoved = sig(draft.overrideTools ?? null) !== sig(base.overrideTools ?? null);
+  if (draft.guardOn !== base.guardOn || (draft.guardOn && sig(draft.guard) !== sig(base.guard)) || toolsMoved) {
     // The override is replaced whole, so every field this page does not edit
     // rides along from the record.
     const override = { ...(record.accessOverride || {}) };
     if (draft.guardOn) override.guard = draft.guard;
     else delete override.guard;
+    if (draft.overrideTools != null) override.tools = draft.overrideTools;
+    else delete override.tools;
     body.accessOverride = override;
   }
   if (record.updatedAt) body.expectUpdatedAt = record.updatedAt;
@@ -814,9 +822,24 @@ function FormSection({ title, children, hint }) {
 function PersonForm({ entry, record, draft, edit, policies, guardAssigned, chatModel, duplicates, showAll, setShowAll, onBack, onReload }) {
   const owner = draft.policy === 'owner';
   const policyOptions = policies.filter((p) => p.value !== 'owner');
-  const runtimes = policies.find((p) => p.value === draft.policy)?.rules?.runtimes;
+  const policyRules = policies.find((p) => p.value === draft.policy)?.rules;
+  const runtimes = policyRules?.runtimes;
   const candidates = duplicates || [];
   const policyGuard = (id) => guardValue(policies.find((p) => p.value === id)?.rules?.guard);
+  // The exec box edits the contact's tool override (#209): the checked
+  // state reads the effective tools — the override when set, else the
+  // policy's — and the warn reads the effective guard the same way.
+  const policyTools = grantList(policyRules?.tools);
+  const effTools = draft.overrideTools ?? policyTools;
+  const execOn = effTools.includes('exec');
+  const effGuard = draft.guardOn ? draft.guard : policyGuard(draft.policy);
+  const setExec = (on) => {
+    // Ticking adds exec to the effective set, so an override that narrows
+    // the policy stays narrowed.
+    const next = on ? [...new Set([...effTools, 'exec'])] : effTools.filter((t) => t !== 'exec');
+    const same = next.length === policyTools.length && next.every((t) => policyTools.includes(t));
+    edit({ overrideTools: same ? null : next });
+  };
   // The guard the save would replace, for the off-matrix (#126): a recorded
   // contact's stored effective set — its own override when it has one, else
   // its stored policy's — and for a new contact the guard it would inherit
@@ -846,9 +869,10 @@ function PersonForm({ entry, record, draft, edit, policies, guardAssigned, chatM
         : html`<div class="flex flex-col gap-1.5 max-w-xs">
             <span class="text-muted text-[12px]">Policy</span>
             <${Select} label="Policy" value=${draft.policy === 'blocked' ? 'blocked' : draft.policy} disabled=${draft.enabled === false}
-              options=${policyOptions} onChange=${(v) => edit({ policy: v, enabled: v === 'blocked' ? true : draft.enabled })} />
+              options=${policyOptions} onChange=${(v) => edit({ policy: v, enabled: v === 'blocked' ? true : draft.enabled, overrideTools: null })} />
             ${draft.enabled === false && html`<span class="text-[11px] text-faint">Kept for when you turn them back on.</span>`}
           </div>`}
+      ${!owner && html`<${ExecGrant} checked=${execOn} guarded=${effGuard.input && effGuard.tool && effGuard.reply} onChange=${setExec} />`}
       ${!draft.recorded && html`<p class="text-[11px] text-faint">Not added yet — saving turns this into a contact with these settings.</p>`}
     </${FormSection}>
 
@@ -1157,6 +1181,19 @@ function GuardBlock({ value, onChange, readOnly = false, baseline }) {
   </div>`;
 }
 
+// ExecGrant is the dedicated run-commands box shared by the policy editor
+// and a contact's override (#209): exec left the grant checkbox list
+// because it works only under the full guard, so the box carries its own
+// help text and warns — from the guard the caller passes — while the
+// grant is held but inert.
+function ExecGrant({ checked, guarded, onChange }) {
+  return html`<div class="flex flex-col gap-1.5">
+    <${Checkbox} checked=${checked} onChange=${onChange}>Run commands on this computer</${Checkbox}>
+    <span class="text-[11px] text-faint">Commands run as you, with no sandbox: anything your account can read, change, or send, a command can too. Each command is judged by the guard, and the grant works only while all three guard checks are on.</span>
+    ${checked && !guarded && html`<p class="rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-[12px] text-warn">Inactive: turn on all three guard checks for commands to run.</p>`}
+  </div>`;
+}
+
 // PolicyGrants lists what a policy holds, present or absent, and what each
 // grant reaches (docs/risk-surfaces.md). Display only: PolicyForm owns the
 // write path. Every consequence sentence lives in web/lib/disclosures.js.
@@ -1172,13 +1209,24 @@ const GRANT_CATEGORIES = [
 const grantList = (v) => (Array.isArray(v) ? v : []);
 const hasGrant = (list, v) => list.includes('*') || list.includes(v);
 // hostExec mirrors valueobject.AllowsHostExec: only the owner policy's rules
-// satisfy it, which is why exec, browser, and memory are inert everywhere else.
+// satisfy it. Browser stays bound to it; exec adds its own full-guard rule
+// in inertGrant (valueobject.AllowsExec).
 export const hostExec = (rules = {}) => GRANT_CATEGORIES.every((c) => hasGrant(grantList(rules.tools), c.key))
   && hasGrant(grantList(rules.mcpServers), '*')
   && hasGrant(grantList(rules.folders), '*')
   && hasGrant(grantList(rules.projects), '*')
   && rules.memoryScope === 'owner';
-const inertGrant = (key, rules) => (key === 'memory' ? rules.memoryScope !== 'owner' : !hostExec(rules));
+// inertGrant mirrors the server's inert tests: memory needs the owner scope,
+// exec the whole host or the exec grant under every guard checkpoint, and
+// browser the whole host alone.
+export const inertGrant = (key, rules) => {
+  if (key === 'memory') return rules.memoryScope !== 'owner';
+  if (key === 'exec') {
+    const guarded = rules.guard?.input && rules.guard?.tool && rules.guard?.reply;
+    return !(hostExec(rules) || (hasGrant(grantList(rules.tools), 'exec') && guarded));
+  }
+  return !hostExec(rules);
+};
 const grantNames = (list, all) => (list.length === 0 ? 'none' : list.includes('*') ? all : list.join(', '));
 
 function PolicyGrants({ rules = {} }) {
@@ -1287,17 +1335,20 @@ function PolicyForm({ id = '', rules = {}, onSave, onCancel }) {
   const [pid, setPid] = useState(id);
   const [guard, setGuard] = useState(() => (id ? guardValue(rules.guard) : { input: true, tool: true, reply: true, prompt: '', sensitiveMcp: [] }));
   // Every other folder the policy grants rides along untouched; this form only
-  // adds or removes the chat-workspace grant.
+  // adds or removes the chat-workspace grant. The exec box edits the tools
+  // list the same way — every other category rides along untouched.
   const [folders, setFolders] = useState(() => (Array.isArray(rules.folders) ? rules.folders : []));
+  const [tools, setTools] = useState(() => (Array.isArray(rules.tools) ? rules.tools : []));
   const roomFolder = folders.includes(ROOM_FOLDER);
   const otherFolders = folders.filter((f) => f !== ROOM_FOLDER);
+  const setExec = (v) => setTools(v ? [...new Set([...tools, 'exec'])] : tools.filter((t) => t !== 'exec'));
   const [busy, setBusy] = useState(false);
   const save = async () => {
     setBusy(true);
     try {
       const base = id
-        ? { ...rules, folders, guard }
-        : { tools: [], mcpServers: [], folders, projects: [], runtimes: ['harness'], memoryScope: 'none', turnsPerDay: 0, guard };
+        ? { ...rules, tools, folders, guard }
+        : { tools, mcpServers: [], folders, projects: [], runtimes: ['harness'], memoryScope: 'none', turnsPerDay: 0, guard };
       await onSave(pid.trim(), base);
     } catch (e) { toast(errorText(e), 'error'); }
     setBusy(false);
@@ -1312,6 +1363,7 @@ function PolicyForm({ id = '', rules = {}, onSave, onCancel }) {
       <span class="text-[11px] text-faint">Each chat's room works in its own folder; this grants that folder only — combine with Read/Write files.</span>
       ${otherFolders.length > 0 && html`<span class="text-[11px] text-faint break-all">Other folders granted: ${otherFolders.join(', ')}</span>`}
     </div>
+    <${ExecGrant} checked=${tools.includes('exec')} guarded=${guard.input && guard.tool && guard.reply} onChange=${setExec} />
     <span class="text-muted">Guard</span>
     <${GuardBlock} value=${guard} baseline=${id ? guardValue(rules.guard) : GUARD_ALL_ON} onChange=${setGuard} />
     <div class="flex flex-wrap items-center gap-2">

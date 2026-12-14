@@ -12,7 +12,7 @@ import assert from 'node:assert/strict';
 
 installDOM();
 const { html, render } = await import('/vendor/preact/htm-preact.mjs');
-const { Contacts, effectSentence, statusOf, fallbackName, entryName, healthChips, primaryID, personBody, groupBody, resetDrafts, hostExec } = await import('../components/contacts.js');
+const { Contacts, effectSentence, statusOf, fallbackName, entryName, healthChips, primaryID, personBody, groupBody, resetDrafts, hostExec, inertGrant } = await import('../components/contacts.js');
 const { loadAgents, loadProviders } = await import('../lib/chat.js');
 const { ACP_CONTACT_NOTICE, BROWSER_IDENTITY, GRANT_ABSENT, GRANT_EFFECT, GRANT_INERT, GRANT_MCP_RULE, GRANT_NO_PROMISE, GUARD_MATRIX_ACP, GUARD_MATRIX_PROVIDER, GUARD_OFF, GUARD_OFF_GRANTS } = await import('../lib/disclosures.js');
 
@@ -479,6 +479,33 @@ test('the person body builder keeps untouched fields out of the save', () => {
     ceiling: 'trusted', memberDefault: 'refuse', guard: { input: true, tool: true, reply: true }, enabled: false, expectUpdatedAt: '2026-12-01T09:00:00Z' });
 });
 
+test('a contact body carries the exec override and keeps the stored guard', () => {
+  const entry = person();
+  const storedGuard = { input: true, tool: true, reply: true, prompt: 'g', sensitiveMcp: [] };
+  const rec = record({ accessOverride: { guard: storedGuard } });
+  const base = { kind: 'person', recorded: true, contactId: 'c_ana', name: 'Ana', policy: 'trusted', enabled: true,
+    notes: 'manager', brief: 'formal', model: {}, identities: [{ channel: 'telegram', externalId: '42' }],
+    override: { guard: storedGuard }, overrideTools: null, guardOn: true, guard: storedGuard };
+  // Ticking exec on trusted: the override tools are the policy's plus exec.
+  const execTools = ['read_workspace', 'write_workspace', 'network_egress', 'send_files', 'exec'];
+  const { body } = personBody(entry, rec, { ...base, overrideTools: execTools });
+  assert.deepEqual(body.accessOverride, { guard: storedGuard, tools: execTools },
+    'the tools override rides along with the stored guard untouched');
+});
+
+test('unticking exec back to the policy tools drops the override tools key', () => {
+  const entry = person();
+  const storedGuard = { input: true, tool: true, reply: false, prompt: '', sensitiveMcp: [] };
+  const rec = record({ accessOverride: { tools: ['read_workspace', 'exec'], guard: storedGuard } });
+  const draft = { kind: 'person', recorded: true, contactId: 'c_ana', name: 'Ana', policy: 'trusted', enabled: true,
+    notes: 'manager', brief: 'formal', model: {}, identities: [{ channel: 'telegram', externalId: '42' }],
+    override: rec.accessOverride, overrideTools: null, guardOn: true, guard: storedGuard };
+  const { body } = personBody(entry, rec, draft);
+  assert.ok(body.accessOverride, 'the tools change still sends the override');
+  assert.equal('tools' in body.accessOverride, false, 'inheriting again removes the tools key');
+  assert.deepEqual(body.accessOverride.guard, storedGuard, 'the stored guard rides along');
+});
+
 // ── paging and the entry page ──────────────────────────────────────────
 
 test('Load more asks for the cursor’s page and appends it; the last page has no button', async () => {
@@ -837,6 +864,14 @@ test('hostExec mirrors AllowsHostExec: the whole host plus owner memory, nothing
   // The fixture's built-in owner rules carry folders and runtimes only.
   assert.equal(hostExec(policies().items.find((p) => p.id === 'owner').rules), false);
   assert.equal(hostExec({}), false, 'empty rules grant nothing');
+});
+
+test('the exec inert rule mirrors AllowsExec: the grant plus every guard checkpoint, or the whole host', () => {
+  const allOn = { input: true, tool: true, reply: true };
+  assert.equal(inertGrant('exec', { tools: ['exec'], guard: allOn }), false, 'exec under the full guard is live');
+  assert.equal(inertGrant('exec', { tools: ['exec'], guard: { input: true, tool: true, reply: false } }), true,
+    'the reply checkpoint off leaves it inert');
+  assert.equal(inertGrant('exec', ownerRules()), false, 'the whole host runs exec unguarded');
 });
 
 test('expanding Guest lists every grant absent, with its consequence and the empty fields', async () => {

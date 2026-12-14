@@ -3,6 +3,7 @@ package appcontact
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -266,6 +267,94 @@ func TestEffectiveAccessPolicy(t *testing.T) {
 	if adm.Access.AllowsRuntime(enum.RuntimeAgent) || !adm.Access.AllowsRuntime(enum.RuntimeHarness) ||
 		adm.Access.AllowsTool(valueobject.AccessExec) || adm.Access.AllowsOwnerMemory() {
 		t.Fatalf("ceiling granted a guest too much %+v", adm.Access)
+	}
+}
+
+// A guest-ceiling group narrows even the owner: the intersection keeps
+// only the tool categories both grants hold, "@room" survives as the
+// folder grant, and the group's own guard checkpoints — not the sender's
+// — decide (ADR-0015 §2).
+func TestGroupGuestCeilingNarrowsOwnerToRoomTools(t *testing.T) {
+	a, _, ctx := setup(t)
+	if _, err := a.Create(ctx, CreateInput{Name: "Owner", Policy: "owner", Identities: []valueobject.ContactIdentity{cid("whatsapp", "me@s.whatsapp.net")}}); err != nil {
+		t.Fatal(err)
+	}
+	groupGuard := valueobject.GuardCheckpoints{Input: true, Reply: true}
+	if _, err := a.SaveGroup(ctx, GroupView{Channel: "whatsapp", ChatID: "g@g.us", Name: "Test bot", Ceiling: "guest", MemberDefault: "refuse", Enabled: groupOn(), Guard: &groupGuard}); err != nil {
+		t.Fatal(err)
+	}
+	adm, err := a.Resolve(ctx, ResolveInput{Channel: "whatsapp", Group: true, ChatID: "g@g.us", Sender: []valueobject.ContactIdentity{cid("whatsapp", "me@s.whatsapp.net")}})
+	if err != nil || !adm.Admit {
+		t.Fatalf("resolve %+v %v", adm, err)
+	}
+	rules := adm.Access
+	wantTools := []valueobject.AccessCategory{
+		valueobject.AccessReadWorkspace, valueobject.AccessWriteWorkspace, valueobject.AccessSendFiles,
+	}
+	if !slices.Equal(rules.Tools, wantTools) {
+		t.Fatalf("tools = %v, want %v", rules.Tools, wantTools)
+	}
+	if !slices.Equal(rules.Folders, []string{valueobject.AccessRoomFolder}) {
+		t.Fatalf("folders = %v, want [@room]", rules.Folders)
+	}
+	if !slices.Equal(rules.Runtimes, []enum.Runtime{enum.RuntimeHarness}) {
+		t.Fatalf("runtimes = %v, want [harness]", rules.Runtimes)
+	}
+	if rules.MemoryScope != valueobject.MemoryScopeNone {
+		t.Fatalf("memory scope = %q, want none", rules.MemoryScope)
+	}
+	if rules.Guard.GuardCheckpoints != groupGuard {
+		t.Fatalf("guard = %+v, want the group's %+v", rules.Guard.GuardCheckpoints, groupGuard)
+	}
+	// "@room" resolves to the room's own chat folder when the turn binds.
+	room := "/x/chats/whatsapp/g@g.us"
+	if got := rules.ForRoom(room).Folders; !slices.Equal(got, []string{room}) {
+		t.Fatalf("ForRoom folders = %v, want [%s]", got, room)
+	}
+}
+
+// An exec grant reaches the terminal only under the full guard, and a
+// group narrows it twice over: the ceiling must still hold exec and the
+// group's own toggles must all be on — the resolved rules' AllowsExec is
+// the verdict (ADR-0015 §2, ticket #209).
+func TestGroupExecGrantRunsOnlyUnderFullGuard(t *testing.T) {
+	a, _, ctx := setup(t)
+	if _, err := a.SavePolicy(ctx, "execbot", valueobject.AccessRules{
+		Tools: []valueobject.AccessCategory{
+			valueobject.AccessReadWorkspace, valueobject.AccessExec,
+		},
+		Runtimes: []enum.Runtime{enum.RuntimeHarness},
+		Guard:    valueobject.GuardRules{GuardCheckpoints: valueobject.AllGuardCheckpoints},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Create(ctx, CreateInput{Name: "Cmd", Policy: "execbot", Identities: []valueobject.ContactIdentity{cid("whatsapp", "cmd@s.whatsapp.net")}}); err != nil {
+		t.Fatal(err)
+	}
+	resolve := func(ceiling string, guard *valueobject.GuardCheckpoints) valueobject.AccessRules {
+		t.Helper()
+		if _, err := a.SaveGroup(ctx, GroupView{Channel: "whatsapp", ChatID: "g@g.us", Name: "G", Ceiling: ceiling, MemberDefault: "refuse", Guard: guard, Enabled: groupOn()}); err != nil {
+			t.Fatal(err)
+		}
+		adm, err := a.Resolve(ctx, ResolveInput{Channel: "whatsapp", Group: true, ChatID: "g@g.us", Sender: []valueobject.ContactIdentity{cid("whatsapp", "cmd@s.whatsapp.net")}})
+		if err != nil || !adm.Admit {
+			t.Fatalf("resolve %+v %v", adm, err)
+		}
+		return adm.Access
+	}
+
+	// The same policy as ceiling, every checkpoint on: exec is live.
+	if rules := resolve("execbot", &valueobject.AllGuardCheckpoints); !rules.AllowsExec() {
+		t.Fatalf("exec grant under the full guard = %+v", rules)
+	}
+	// The group's reply checkpoint off leaves the grant inert.
+	replyOff := valueobject.GuardCheckpoints{Input: true, Tool: true}
+	if rules := resolve("execbot", &replyOff); rules.AllowsExec() {
+		t.Fatalf("exec grant with the reply checkpoint off = %+v", rules)
+	}
+	// A ceiling without exec narrows the sender's grant away entirely.
+	if rules := resolve("trusted", &valueobject.AllGuardCheckpoints); rules.AllowsExec() {
+		t.Fatalf("exec survived a ceiling without it: %+v", rules)
 	}
 }
 

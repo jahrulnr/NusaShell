@@ -14,7 +14,7 @@ import { ROLES, rolePicker } from '../components/models.js';
 
 installDOM();
 
-const { SettingsView } = await import('../components/settings.js');
+const { SettingsView, SettingField, FIELDS } = await import('../components/settings.js');
 
 const until = async (ok, message, ms = 1000) => {
   const end = Date.now() + ms;
@@ -541,4 +541,67 @@ test('a second commit while a write is pending sends nothing', async () => {
     render(null, host);
     host.remove();
   }
+});
+
+// Settings → General → Conversation: the three idle-compaction leaves sit
+// between the prompt-cache TTL they time against and auto-continue, in the
+// order the contract lists them.
+test('the idle-compaction leaves sit after prompt_cache_ttl in contract order', () => {
+  const items = FIELDS.find((g) => g.group === 'Conversation').items;
+  const at = items.findIndex((f) => f.key === 'conversation.prompt_cache_ttl');
+  assert.deepEqual(items.slice(at, at + 4).map((f) => f.key), [
+    'conversation.prompt_cache_ttl',
+    'conversation.idle_compact',
+    'conversation.idle_compact_lead',
+    'conversation.idle_compact_min_tokens',
+  ]);
+  assert.equal(items[at + 4].key, 'conversation.auto_continue', 'auto-continue no longer follows the new leaves');
+  assert.equal(items[at + 1].type, 'onoff');
+  assert.equal(items[at + 2].type, 'duration');
+  assert.equal(items[at + 3].type, 'int');
+});
+
+// The onoff leaf is the same checkbox row a bool gets, but the wire value is
+// the token pair the server stores — "on"/"off", never a boolean. The box
+// reads "on" as checked and writes the token back on a flip.
+const onoffField = { key: 'conversation.idle_compact', label: 'Compact idle threads before the cache expires', desc: '', type: 'onoff' };
+const mountOnOff = async (value) => {
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${SettingField} field=${onoffField} value=${value} onSaved=${() => {}} />`, host);
+  await until(() => host.querySelector('input[type="checkbox"]') !== null, 'the onoff checkbox did not render');
+  return host;
+};
+const unmount = (host) => { render(null, host); host.remove(); };
+
+test('an onoff leaf reads "on" as checked and "off" as unchecked', async () => {
+  let host = await mountOnOff('on');
+  try {
+    assert.equal(host.querySelector('input[type="checkbox"]').hasAttribute('checked'), true, '"on" did not render checked');
+  } finally { unmount(host); }
+  host = await mountOnOff('off');
+  try {
+    assert.equal(host.querySelector('input[type="checkbox"]').hasAttribute('checked'), false, '"off" did not render unchecked');
+  } finally { unmount(host); }
+});
+
+test('flipping an onoff leaf writes the on/off token, not a boolean', async () => {
+  mockApi({ 'PATCH /api/settings': [200, { conversation: { idle_compact: 'off' } }] });
+  const host = await mountOnOff('on');
+  try {
+    const box = host.querySelector('input[type="checkbox"]');
+    box.checked = false;
+    box.dispatchEvent(new Ev('change', { bubbles: true }));
+    await until(() => calls.some((c) => c.method === 'PATCH'), 'the untick never reached the server');
+    assert.deepEqual(calls.find((c) => c.method === 'PATCH').body, { values: { 'conversation.idle_compact': 'off' } }, 'unticking did not write "off"');
+  } finally { unmount(host); }
+
+  const host2 = await mountOnOff('off');
+  try {
+    const box = host2.querySelector('input[type="checkbox"]');
+    box.checked = true;
+    box.dispatchEvent(new Ev('change', { bubbles: true }));
+    await until(() => calls.filter((c) => c.method === 'PATCH').length === 2, 'the tick never reached the server');
+    assert.deepEqual(calls.at(-1).body, { values: { 'conversation.idle_compact': 'on' } }, 'ticking did not write "on"');
+  } finally { unmount(host2); }
 });

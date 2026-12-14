@@ -68,6 +68,9 @@ var leaves = map[string]bool{
 	// the provider write.
 	"conversation.prompt_cache_ttl":        true,
 	"conversation.auto_continue":           true,
+	"conversation.idle_compact":            true,
+	"conversation.idle_compact_lead":       true,
+	"conversation.idle_compact_min_tokens": true,
 	"service.connect_timeout":              true,
 	"service.header_timeout":               true,
 	"service.idle_timeout":                 true,

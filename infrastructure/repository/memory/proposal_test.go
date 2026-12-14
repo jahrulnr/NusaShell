@@ -66,7 +66,7 @@ func TestProposalsRoundTripAndDecideOnce(t *testing.T) {
 	if seen, _ := props.Seen(ctx, key, "c_2", now.Add(-time.Hour)); seen {
 		t.Fatal("another thread's dismissal blocked a suggestion")
 	}
-	if list, _ := props.List(ctx, []enum.MemoryProposalStatus{enum.MemoryProposalDismissed}, 10); len(list) != 1 {
+	if list, _, _ := props.List(ctx, []enum.MemoryProposalStatus{enum.MemoryProposalDismissed}, 0, 10); len(list) != 1 {
 		t.Fatalf("dismissed = %d", len(list))
 	}
 	if n, _ := props.PurgeDecided(ctx, now.Add(time.Minute)); n != 1 {

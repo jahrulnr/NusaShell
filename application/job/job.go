@@ -114,6 +114,10 @@ type Deps struct {
 	// own, so the next turn reads in the room the same way. Nil (the CLI) has
 	// no queue behind it and drops it.
 	NextTurn func(convID string, in valueobject.UserInput, origin valueobject.TurnOrigin) error
+	// CacheWarm hears that a harness turn left a prompt cache worth folding
+	// before it expires: expiresAt is the turn's last model call's end plus
+	// the lifetime that call declared. Nil disables idle compaction.
+	CacheWarm func(convID string, expiresAt time.Time)
 	// Turns hears a room's turn begin and end. It is what answers "is a turn
 	// running here" — the worker's own "running" is a moment too long (it
 	// clears after the job returns, while the caller already has the result).

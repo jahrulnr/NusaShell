@@ -4,6 +4,32 @@
 
 import { ApiError, errorText } from './api.js';
 
+// memoryKey and suggestionKey are the paged collections' cache keys: one
+// collection per filter combination, so each keeps its own loaded pages.
+// The JSON is built in a fixed key order with empty values dropped, so
+// two spellings of the same filters share one entry. memoryView remembers
+// the last combination — and the open row — so leaving and returning the
+// page restores them; the collections' cache entries hold the rows.
+export const memoryView = { filters: null, openKey: null, openId: null, suggestStatus: null };
+
+const FILTER_ORDER = ['scope', 'type', 'status', 'q'];
+export function memoryKey(f) {
+  const o = {};
+  for (const k of FILTER_ORDER) {
+    const v = f?.[k];
+    if (v) o[k] = v;
+  }
+  return 'memory:memories:' + JSON.stringify(o);
+}
+export function suggestionKey(status) {
+  return 'memory:suggestions:' + (status || 'pending');
+}
+
+// Row identity for both collections and their windowed lists: the id the
+// server guarantees unique.
+export const memoryRowKey = (row) => row?.id || '';
+export const suggestionRowKey = (row) => row?.id || '';
+
 export const RESET_ACTION = 'Reset memories';
 export const RESET_TITLE = 'Reset memory?';
 export const RESET_ZONE = 'Reset memory';

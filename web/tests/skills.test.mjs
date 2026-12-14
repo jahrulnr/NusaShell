@@ -2,6 +2,7 @@
 // labels, a level move, and the two failures. Nothing here is a live server.
 import { calls, mockApi, sleep } from './env.mjs';
 import { Ev, doc, installDOM } from './dom.mjs';
+import { flushPagedCache } from './growth.mjs';
 import { afterEach, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { html, render } from '/vendor/preact/htm-preact.mjs';
@@ -14,36 +15,57 @@ import {
   DELETE_GONE, DELETE_UNKNOWN, MODE_NO_MODEL, MODE_READ_FAILED, MODE_UPDATED, MODE_SENTENCE, MOVE_UNKNOWN,
   RESET_ACTION, RESET_EMPTY, RESET_TITLE, RESET_UNKNOWN,
   REVERT_UNKNOWN, REVIEW_HEADING, REVIEW_NEVER, REVIEW_OPEN_THREAD, REVIEW_RUNNING, REVIEW_SINCE,
-  REVIEW_VIEW_CHANGE, SKILL_GONE, UNTRACKED_REASON,
+  REVIEW_VIEW_CHANGE, SKILL_GONE, SKILL_GROUPS, SKILL_TREE_TRUNCATED, UNTRACKED_REASON,
   buildSkillTree, catalogBudgetLine, changeTitle, defaultSkillFile, deleteConfirmBody, deleteConfirmTitle, deleteFailure, deletedNotice,
-  filterSkills, findSkillNode, frontmatterRows, modeSentence, previewKind, resetConfirmBody, resetFailure, resetNotice,
+  findSkillNode, frontmatterRows, modeSentence, previewKind, resetConfirmBody, resetFailure, resetNotice,
   resetSkillsRoute, resetStripNote, resetSummaryReady, resetUnknown, reviewLine, reviewResultText,
-  revertBody, revertFailure, revertTitle, revertedNotice, savedImprovement, skillBodyText, skillGroups, skillMatches,
+  revertBody, revertFailure, revertTitle, revertedNotice, savedImprovement, skillBodyText, skillGroupLabel,
   skillDeletable, skillLabel, skillMovable, skillMoveFailure, skillsRouteState, utilityAssigned, workspaceChoices,
 } from '../lib/skills.js';
 
 installDOM();
 
-const skill = (over = {}) => ({
-  name: 'release-notes',
-  description: 'Use when writing release notes',
-  source: 'nusashell',
-  path: '/data/skills/release-notes/SKILL.md',
-  digest: 'd1',
-  level: 'agent',
-  tracked: true,
-  changed: false,
-  changedCause: '',
-  ...over,
-});
+// The wire row: source is the root, group is the display group the server
+// derives from it, and the digest is not on the row — the detail read
+// carries it.
+const SKILL_GROUP = { nusashell: 'learned', global: 'owner', workspace: 'owner', builtin: 'builtin', plugin: 'plugin' };
+const skill = (over = {}) => {
+  const source = over.source ?? 'nusashell';
+  return {
+    name: 'release-notes',
+    description: 'Use when writing release notes',
+    source,
+    group: SKILL_GROUP[source] || source,
+    path: '/data/skills/release-notes/SKILL.md',
+    level: 'agent',
+    tracked: true,
+    changed: false,
+    changedCause: '',
+    ...over,
+  };
+};
 
-const page = (items, extra = {}) => ({
-  data: items,
-  diagnostics: extra.diagnostics ?? [],
-  ...(extra.budget !== undefined ? { budget: extra.budget } : {}),
-  ...(extra.review !== undefined ? { review: extra.review } : {}),
-  ...(extra.reset !== undefined ? { reset: extra.reset } : {}),
-});
+// page is the paged contract's answer: one window of rows plus the totals
+// and the per-group counts every page carries.
+const page = (items, extra = {}) => {
+  const counts = {};
+  for (const row of items) {
+    const g = row.group || 'learned';
+    counts[g] = (counts[g] || 0) + 1;
+  }
+  return {
+    data: items,
+    total: extra.total ?? items.length,
+    catalog: extra.catalog ?? items.length,
+    counts: extra.counts ?? counts,
+    offset: extra.offset ?? 0,
+    limit: extra.limit ?? 100,
+    diagnostics: extra.diagnostics ?? [],
+    ...(extra.budget !== undefined ? { budget: extra.budget } : {}),
+    ...(extra.review !== undefined ? { review: extra.review } : {}),
+    ...(extra.reset !== undefined ? { reset: extra.reset } : {}),
+  };
+};
 
 const resetSummary = (over = {}) => ({ learnedSkills: 2, proposals: 3, available: true, ...over });
 
@@ -59,7 +81,20 @@ const button = (root, text) => [...root.querySelectorAll('button')].find((el) =>
 const dialogButton = (text) => [...doc.querySelectorAll('dialog')].filter((d) => d.open)
   .flatMap((d) => [...d.querySelectorAll('button')]).find((el) => el.textContent.trim() === text);
 const submitMove = () => doc.querySelector('form').dispatchEvent(new Ev('submit', { bubbles: true }));
-const rowOf = (name) => [...doc.querySelectorAll('li')].find((el) => el.textContent.includes(name));
+// The windowed list mounts rows as divs keyed by the row's name; headers
+// key on their group and never match a skill name.
+const rowOf = (name) => [...doc.querySelectorAll('[data-windowed-row]')].find((el) => el.dataset.key === name);
+
+// pickSkill clicks a catalog row; the detail header then carries the row's
+// old Change and Delete actions once the detail read answers.
+const pickSkill = async (name) => {
+  await until(() => rowOf(name), `${name} did not render`);
+  rowOf(name).querySelector('button').click();
+};
+
+// dirBtn finds a disclosure folder in the file tree; it starts collapsed.
+const dirBtn = (name) => [...doc.querySelectorAll('button')]
+  .find((el) => el.hasAttribute('aria-expanded') && el.textContent.includes(name));
 
 // An absent mode leaf and no applied change keep catalog tests free of the
 // strip and of change rows.
@@ -71,7 +106,10 @@ const skillsApi = (table = {}) => mockApi({
 
 let host;
 
-beforeEach(() => {
+beforeEach(async () => {
+  // The paged controller's module-level LRU survives mounts inside this
+  // file's process; flush it so no test inherits another's catalog.
+  await flushPagedCache();
   const proto = Object.getPrototypeOf(doc.createElement('div'));
   proto.showModal = function showModal() { this.open = true; };
   proto.close = function close() { this.open = false; };
@@ -190,6 +228,7 @@ test('a changed row shows changedCause, and an empty cause adds no label', async
   const wrote = "the loop wrote this skill's file, but the change was not recorded";
   const drifted = "the skill's file changed since its row was written";
   skillsApi({
+    'GET /api/skills/noted': { data: detail({ name: 'noted' }) },
     'GET /api/skills': page([
       skill({ name: 'quiet', level: 'user', changed: false, changedCause: '' }),
       skill({ name: 'blank', level: 'agent', changed: true, changedCause: '   ' }),
@@ -209,7 +248,9 @@ test('a changed row shows changedCause, and an empty cause adds no label', async
   assert.equal(body.includes('Edited by hand'), false);
   assert.equal(body.includes('edited outside the loop'), false);
 
-  button(rowOf('noted'), 'Change').click();
+  await pickSkill('noted');
+  await until(() => button(doc.body, 'Change'), 'no change control');
+  button(doc.body, 'Change').click();
   await until(() => doc.querySelector('[id="skill-hand-back"]'), 'the cause did not open with the dialog');
   assert.equal(doc.querySelector('[id="skill-hand-back"]').textContent, wrote);
   assert.equal(doc.body.textContent.includes('Edited by hand'), false);
@@ -218,10 +259,12 @@ test('a changed row shows changedCause, and an empty cause adds no label', async
 test('a level move sends the digest the page showed', async () => {
   let level = 'agent';
   skillsApi({
+    'GET /api/skills/release-notes': { data: detail() },
     'GET /api/skills': () => page([skill({ level })]),
     'POST /api/skills/': (call) => { level = call.body.level; return [204, null]; },
   });
   mount();
+  await pickSkill('release-notes');
   await until(() => button(doc.body, 'Change'), 'no change control');
   button(doc.body, 'Change').click();
   await until(() => button(doc.body, 'Save changes'), 'the dialog did not open');
@@ -242,6 +285,7 @@ test('a level move sends the digest the page showed', async () => {
 
 test('a move uses the workspace the list was read with', async () => {
   skillsApi({
+    'GET /api/skills/release-notes': { data: detail() },
     'GET /api/skills': page([skill()]),
     'POST /api/skills/': [204, null],
   });
@@ -251,6 +295,7 @@ test('a move uses the workspace the list was read with', async () => {
   const select = doc.querySelector('select[aria-label="Workspace"]');
   select._slim.events.afterChange([{ value: '/w/proj' }]);
   await until(() => calls.some((call) => call.url.includes('workspace=%2Fw%2Fproj')), 'the list was not read for the project');
+  await pickSkill('release-notes');
   await until(() => button(doc.body, 'Change'), 'the project list did not render');
   button(doc.body, 'Change').click();
   await until(() => doc.querySelector('input[value="user"]'), 'the dialog did not open');
@@ -266,23 +311,27 @@ test('a move uses the workspace the list was read with', async () => {
 test('a 409 is the server\'s sentence, and the next decision sees the new digest', async () => {
   let digest = 'd1';
   skillsApi({
-    'GET /api/skills': () => page([skill({ digest })]),
+    // The detail read carries the digest now; it answers the file's new
+    // bytes after the refused move, which is what makes the radios stale.
+    'GET /api/skills/release-notes': () => ({ data: detail({ digest }) }),
+    'GET /api/skills': () => page([skill()]),
     'POST /api/skills/': () => {
       digest = 'd2';
       return [409, { code: 'conflict', detail: 'the skill\'s file changed since this page was opened — reload the page and try again' }];
     },
   });
   mount();
+  await pickSkill('release-notes');
   await until(() => button(doc.body, 'Change'), 'no change control');
   button(doc.body, 'Change').click();
   await until(() => doc.querySelector('input[value="user"]'), 'the dialog did not open');
   doc.querySelector('input[value="user"]').dispatchEvent(new Ev('change', { bubbles: true }));
   await until(() => !button(doc.body, 'Save changes').hasAttribute('disabled'), 'save stayed disabled');
   submitMove();
-  const detail = 'the skill\'s file changed since this page was opened — reload the page and try again';
-  await until(() => doc.body.textContent.includes(detail), 'the 409 was not shown');
+  const refusal = 'the skill\'s file changed since this page was opened — reload the page and try again';
+  await until(() => doc.body.textContent.includes(refusal), 'the 409 was not shown');
   await until(() => doc.querySelector('input[value="user"]').hasAttribute('disabled'), 'the radios stayed usable on the old digest');
-  assert.equal(state.toasts[0]?.message, detail);
+  assert.equal(state.toasts[0]?.message, refusal);
   assert.equal(calls.filter((call) => call.method === 'GET').length >= 2, true);
   assert.equal(doc.body.textContent.includes(SKILL_GONE), false);
 });
@@ -292,13 +341,16 @@ test('a 404 from either cause is the one sentence, not the server\'s two', async
     'the skill release-notes is no longer live — reload the page',
     'the skill release-notes has no ownership row — it is already the owner\'s',
   ];
+  const detailDoc = detail();
   for (const detail of details) {
     if (host) render(null, host);
     skillsApi({
+      'GET /api/skills/release-notes': { data: detailDoc },
       'GET /api/skills': page([skill()]),
       'POST /api/skills/': [404, { code: 'not_found', detail }],
     });
     mount();
+    await pickSkill('release-notes');
     await until(() => button(doc.body, 'Change'), 'no change control');
     button(doc.body, 'Change').click();
     await until(() => doc.querySelector('input[value="user"]'), 'the dialog did not open');
@@ -431,10 +483,12 @@ test('a move with no answer is the unknown outcome, not a failure', () => {
 test('a level move that gets no answer says the result is not known, and a reload shows the server\'s level', async () => {
   let level = 'agent';
   skillsApi({
+    'GET /api/skills/release-notes': { data: detail() },
     'GET /api/skills': () => page([skill({ level })]),
     'POST /api/skills/': () => { throw new TypeError('Failed to fetch'); },
   });
   mount();
+  await pickSkill('release-notes');
   await until(() => button(doc.body, 'Change'), 'no change control');
   button(doc.body, 'Change').click();
   await until(() => button(doc.body, 'Save changes'), 'the dialog did not open');
@@ -462,10 +516,12 @@ test('a level move that gets no answer says the result is not known, and a reloa
 test('a reload that gets no answer keeps the unknown outcome on the page', async () => {
   let reading = false;
   skillsApi({
+    'GET /api/skills/release-notes': { data: detail() },
     'GET /api/skills': () => { if (reading) throw new TypeError('Failed to fetch'); return page([skill()]); },
     'POST /api/skills/': () => { throw new TypeError('Failed to fetch'); },
   });
   mount();
+  await pickSkill('release-notes');
   await until(() => button(doc.body, 'Change'), 'no change control');
   button(doc.body, 'Change').click();
   await until(() => button(doc.body, 'Save changes'), 'the dialog did not open');
@@ -493,10 +549,12 @@ test('a gateway 502 or 504 on a move is the unknown outcome too, unless our own 
 
 test('a level move that a gateway answers with 504 says the result is not known, with the reload offered', async () => {
   skillsApi({
+    'GET /api/skills/release-notes': { data: detail() },
     'GET /api/skills': () => page([skill()]),
     'POST /api/skills/': [504, null],
   });
   mount();
+  await pickSkill('release-notes');
   await until(() => button(doc.body, 'Change'), 'no change control');
   button(doc.body, 'Change').click();
   await until(() => button(doc.body, 'Save changes'), 'the dialog did not open');
@@ -511,10 +569,12 @@ test('a level move that a gateway answers with 504 says the result is not known,
 
 test('a level move that our own problem document answers with 502 is a plain failure, and the list is read again', async () => {
   skillsApi({
+    'GET /api/skills/release-notes': { data: detail() },
     'GET /api/skills': () => page([skill()]),
     'POST /api/skills/': [502, { code: 'write_failed', detail: 'the change was not saved' }],
   });
   mount();
+  await pickSkill('release-notes');
   await until(() => button(doc.body, 'Change'), 'no change control');
   button(doc.body, 'Change').click();
   await until(() => button(doc.body, 'Save changes'), 'the dialog did not open');
@@ -614,12 +674,14 @@ test('Delete asks once, names both losses, and removes the row on 204', async ()
     skill({ name: 'other', digest: 'd2', path: '/data/skills/other/SKILL.md', description: 'Another learned skill' }),
   ];
   skillsApi({
+    'GET /api/skills/release-notes': { data: detail() },
     'GET /api/skills': () => page(items),
     'DELETE /api/skills/': () => { items = items.filter((r) => r.name !== 'release-notes'); return [204, null]; },
   });
   mount();
-  await until(() => rowOf('release-notes') && button(rowOf('release-notes'), 'Delete'), 'Delete missing');
-  button(rowOf('release-notes'), 'Delete').click();
+  await pickSkill('release-notes');
+  await until(() => button(doc.body, 'Delete'), 'Delete missing');
+  button(doc.body, 'Delete').click();
   await until(() => doc.body.textContent.includes(deleteConfirmTitle('release-notes')), 'confirm missing');
   assert.match(doc.body.textContent, /file and the record of who may change it/);
   assert.match(doc.body.textContent, /Other skills are untouched/);
@@ -635,12 +697,14 @@ test('Delete asks once, names both losses, and removes the row on 204', async ()
 test('a 404 delete treats the skill as already gone', async () => {
   let gone = false;
   skillsApi({
+    'GET /api/skills/release-notes': { data: detail() },
     'GET /api/skills': () => page(gone ? [] : [skill()]),
     'DELETE /api/skills/': () => { gone = true; return [404, { code: 'not_found', detail: 'unknown' }]; },
   });
   mount();
-  await until(() => rowOf('release-notes') && button(rowOf('release-notes'), 'Delete'), 'Delete missing');
-  button(rowOf('release-notes'), 'Delete').click();
+  await pickSkill('release-notes');
+  await until(() => button(doc.body, 'Delete'), 'Delete missing');
+  button(doc.body, 'Delete').click();
   await until(() => dialogButton('Keep'), 'confirm missing');
   dialogButton('Delete').click();
   await until(() => !rowOf('release-notes'), '404 did not remove the row');
@@ -649,12 +713,14 @@ test('a 404 delete treats the skill as already gone', async () => {
 
 test('a refused delete keeps the row and the server sentence', async () => {
   skillsApi({
+    'GET /api/skills/release-notes': { data: detail() },
     'GET /api/skills': page([skill()]),
     'DELETE /api/skills/': [400, { code: 'invalid_argument', detail: 'a builtin skill cannot be deleted' }],
   });
   mount();
-  await until(() => rowOf('release-notes') && button(rowOf('release-notes'), 'Delete'), 'Delete missing');
-  button(rowOf('release-notes'), 'Delete').click();
+  await pickSkill('release-notes');
+  await until(() => button(doc.body, 'Delete'), 'Delete missing');
+  button(doc.body, 'Delete').click();
   await until(() => dialogButton('Keep'), 'confirm missing');
   dialogButton('Delete').click();
   await until(() => doc.body.textContent.includes('a builtin skill cannot be deleted'), 'refusal missing');
@@ -663,12 +729,14 @@ test('a refused delete keeps the row and the server sentence', async () => {
 
 test('a delete with no answer keeps the row and says the result is unknown', async () => {
   skillsApi({
+    'GET /api/skills/release-notes': { data: detail() },
     'GET /api/skills': page([skill()]),
     'DELETE /api/skills/': () => { throw new TypeError('Failed to fetch'); },
   });
   mount();
-  await until(() => rowOf('release-notes') && button(rowOf('release-notes'), 'Delete'), 'Delete missing');
-  button(rowOf('release-notes'), 'Delete').click();
+  await pickSkill('release-notes');
+  await until(() => button(doc.body, 'Delete'), 'Delete missing');
+  button(doc.body, 'Delete').click();
   await until(() => dialogButton('Keep'), 'confirm missing');
   dialogButton('Delete').click();
   await until(() => doc.body.textContent.includes(DELETE_UNKNOWN), 'unknown outcome missing');
@@ -678,12 +746,14 @@ test('a delete with no answer keeps the row and says the result is unknown', asy
 
 test('Keep closes the confirm without sending a delete', async () => {
   skillsApi({
+    'GET /api/skills/release-notes': { data: detail() },
     'GET /api/skills': page([skill()]),
     'DELETE /api/skills/': [204, null],
   });
   mount();
-  await until(() => rowOf('release-notes') && button(rowOf('release-notes'), 'Delete'), 'Delete missing');
-  button(rowOf('release-notes'), 'Delete').click();
+  await pickSkill('release-notes');
+  await until(() => button(doc.body, 'Delete'), 'Delete missing');
+  button(doc.body, 'Delete').click();
   await until(() => dialogButton('Keep'), 'confirm missing');
   dialogButton('Keep').click();
   await until(() => !doc.body.textContent.includes(deleteConfirmTitle('release-notes')), 'confirm stayed');
@@ -695,11 +765,11 @@ test('Keep closes the confirm without sending a delete', async () => {
 test('the list shows each state, the path, and no queue action', async () => {
   skillsApi({
     'GET /api/skills': page([
-      skill(),
       skill({ name: 'hand-edit', description: 'Edited locally', path: '/data/skills/hand-edit/SKILL.md', level: 'user', changed: true, changedCause: "the loop wrote this skill's file, but the change was not recorded" }),
-      skill({ name: 'coding-workflow', description: 'Shipped with the app', source: 'builtin', path: '/data/builtin-skills/coding-workflow/SKILL.md', level: 'user', tracked: false }),
+      skill({ name: 'loose-note', description: 'Written by hand', path: '/data/skills/loose-note/SKILL.md', level: 'user', tracked: false }),
+      skill(),
       skill({ name: 'ws-skill', description: 'For this project', source: 'workspace', path: '/w/proj/.agents/skills/ws-skill/SKILL.md', level: 'agent', tracked: true }),
-      skill({ name: 'loose-note', description: 'Written by hand', source: 'nusashell', path: '/data/skills/loose-note/SKILL.md', level: 'user', tracked: false }),
+      skill({ name: 'coding-workflow', description: 'Shipped with the app', source: 'builtin', path: '/data/builtin-skills/coding-workflow/SKILL.md', level: 'user', tracked: false }),
     ], { diagnostics: ['the name "gone" is still owned by the loop, but its file is gone'] }),
   });
   mount();
@@ -710,11 +780,54 @@ test('the list shows each state, the path, and no queue action', async () => {
   assert.match(body, /Locked/);
   assert.equal(rowOf('loose-note').textContent.includes(UNTRACKED_REASON), true);
   assert.equal(button(rowOf('coding-workflow'), 'Delete'), undefined);
-  assert.ok(button(rowOf('hand-edit'), 'Change'));
+  // The row is the pick alone: Change and Delete live in the detail header.
+  assert.equal(rowOf('hand-edit').querySelectorAll('button').length, 1);
+  assert.equal(button(rowOf('hand-edit'), 'Change'), undefined);
+  assert.equal(button(rowOf('hand-edit'), 'Delete'), undefined);
   assert.match(body, /the name "gone" is still owned by the loop/);
   assert.match(body, new RegExp(CHANGES_EMPTY.slice(0, 30)));
   const controls = [...doc.querySelectorAll('button, a')].map((el) => (el.textContent || '') + (el.getAttribute('href') || ''));
   assert.equal(controls.some((text) => /accept|dismiss|proposal/i.test(text)), false);
+});
+
+test('the catalog row is condensed, and the pane tracks the narrow view', async () => {
+  skillsApi({
+    'GET /api/skills/release-notes': { data: detail() },
+    'GET /api/skills': page([skill()]),
+  });
+  mount();
+  await until(() => rowOf('release-notes'), 'the list did not render');
+
+  const row = rowOf('release-notes');
+  const pick = row.querySelector('button');
+  assert.equal(pick.getAttribute('data-catalog-row'), 'release-notes');
+  assert.ok(row.querySelector('.skills-row-desc'), 'the description lost its two-line clamp');
+  assert.ok(row.querySelector('.truncate'), 'the path lost its ellipsis');
+  assert.equal(row.querySelectorAll('button').length, 1, 'the row grew an action');
+
+  const pane = () => doc.querySelector('.skills-pane');
+  assert.ok(pane(), 'the work area lost its container class');
+  assert.equal(pane().getAttribute('data-view'), 'list');
+  assert.ok(doc.querySelector('.skills-back'), 'the Back control is missing');
+
+  await pickSkill('release-notes');
+  await until(() => pane()?.getAttribute('data-view') === 'detail', 'the pick did not open the detail view');
+  assert.equal(rowOf('release-notes').querySelector('button').getAttribute('aria-current'), 'true');
+
+  doc.querySelector('.skills-back').click();
+  await until(() => pane()?.getAttribute('data-view') === 'list', 'Back did not return to the list view');
+  assert.equal(rowOf('release-notes').querySelector('button').getAttribute('aria-current'), 'true', 'the selection did not survive Back');
+});
+
+test('Reset skills is its own block below the catalog list', async () => {
+  skillsApi({ 'GET /api/skills': page([skill()], { reset: resetSummary() }) });
+  mount();
+  await until(() => button(doc.body, RESET_ACTION), 'the reset action did not render');
+  const catalog = doc.querySelector('.skills-catalog');
+  assert.ok(catalog, 'the catalog column is missing');
+  const last = catalog.children[catalog.children.length - 1];
+  assert.equal(last.textContent.includes('Learned library'), true, 'Reset skills is not below the catalog');
+  assert.equal(doc.querySelector('.skills-detail')?.contains(last), false, 'Reset skills is inside the detail');
 });
 
 test('learning without a utility model says the loop learns nothing', async () => {
@@ -944,6 +1057,8 @@ const detail = (over = {}) => ({
   name: 'release-notes',
   description: 'Use when writing release notes',
   source: 'nusashell',
+  group: 'learned',
+  digest: 'd1',
   level: 'agent',
   command: false,
   body: '---\nname: release-notes\ndescription: Use when writing release notes\nlicense: MIT\n---\n\n# Steps\n\nDo the thing.\n',
@@ -968,28 +1083,18 @@ const skillsBrowseApi = (table = {}) => mockApi({
   'GET /api/skills': page(table.__items || [skill()]),
 });
 
-test('groups, search, and the tree are pure functions of the rows', () => {
-  const rows = [
-    skill({ name: 'learned-a', source: 'nusashell' }),
-    skill({ name: 'learned-b', source: 'nusashell' }),
-    skill({ name: 'own-a', source: 'global' }),
-    skill({ name: 'own-b', source: 'workspace' }),
-    skill({ name: 'built', source: 'builtin' }),
-    skill({ name: 'plug', source: 'plugin' }),
-    skill({ name: 'odd', source: 'future-root' }),
-  ];
-  const groups = skillGroups(rows);
-  assert.deepEqual(groups.map((g) => g.key), ['learned', 'owner', 'builtin', 'plugin', 'future-root']);
-  assert.deepEqual(groups.map((g) => g.rows.length), [2, 2, 1, 1, 1]);
-  assert.equal(groups[1].label, 'Owner');
-
-  assert.equal(skillMatches(rows[0], 'LEARNED'), true);
-  assert.equal(skillMatches(rows[0], 'release'), true, 'the description matches');
-  assert.equal(skillMatches(rows[0], '/data/skills'), true, 'the path matches');
-  assert.equal(skillMatches(rows[0], 'nothing'), false);
-  assert.equal(filterSkills(rows, { query: 'learned' }).length, 2);
-  assert.equal(filterSkills(rows, { group: 'owner' }).length, 2);
-  assert.equal(filterSkills(rows, { query: 'a', group: 'learned' }).length, 2);
+test('the group table and the tree are pure functions of the rows', () => {
+  // Grouping, searching, and ordering are the server's now; the page keeps
+  // only the words for the four group keys.
+  assert.deepEqual(SKILL_GROUPS.map(([key, label]) => [key, label]), [
+    ['learned', 'Learned'],
+    ['owner', 'Owner'],
+    ['builtin', 'Built in'],
+    ['plugin', 'Plugin'],
+  ]);
+  assert.equal(skillGroupLabel('learned'), 'Learned');
+  assert.equal(skillGroupLabel('plugin'), 'Plugin');
+  assert.equal(skillGroupLabel('odd-key'), 'odd-key');
 
   const tree = buildSkillTree(detail().tree);
   assert.equal(tree.length, 3);
@@ -1027,9 +1132,29 @@ test('groups, search, and the tree are pure functions of the rows', () => {
   assert.equal(skillBodyText('---\nunterminated'), '---\nunterminated');
 });
 
-test('the search field narrows the list and Clear filters restores it', async () => {
+// serveCatalog answers GET /api/skills the way the server does: q is a
+// case-insensitive substring over name, description, and path; group is a
+// comma-separated display-group filter; the page is group-rank then name
+// order; total counts the q+group matches, catalog the unfiltered rows,
+// and counts the per-group breakdown over the q matches ignoring group.
+const GROUP_RANK = { learned: 0, owner: 1, builtin: 2, plugin: 3 };
+const serveCatalog = (rows) => (call) => {
+  const url = new URL(call.url, 'http://local');
+  const q = (url.searchParams.get('q') || '').trim().toLowerCase();
+  const groups = (url.searchParams.get('group') || '').split(',').map((g) => g.trim()).filter(Boolean);
+  const offset = +(url.searchParams.get('offset') || 0);
+  const limit = +(url.searchParams.get('limit') || 100);
+  const matched = rows.filter((r) => !q || [r.name, r.description, r.path].some((v) => String(v ?? '').toLowerCase().includes(q)));
+  const counts = {};
+  for (const r of matched) counts[r.group] = (counts[r.group] || 0) + 1;
+  const sorted = [...matched].sort((a, b) => (GROUP_RANK[a.group] ?? 9) - (GROUP_RANK[b.group] ?? 9) || String(a.name).localeCompare(String(b.name)));
+  const filtered = groups.length ? sorted.filter((r) => groups.includes(r.group)) : sorted;
+  return page(filtered.slice(offset, offset + limit), { total: filtered.length, catalog: rows.length, counts, offset, limit });
+};
+
+test('the search field asks the server and Clear filters restores it', async () => {
   skillsApi({
-    'GET /api/skills': page([
+    'GET /api/skills': serveCatalog([
       skill(),
       skill({ name: 'deploy-day', description: 'Ship the thing', source: 'builtin', path: '/data/builtin/deploy-day/SKILL.md', level: 'user', tracked: false }),
     ]),
@@ -1040,6 +1165,7 @@ test('the search field narrows the list and Clear filters restores it', async ()
   const search = [...doc.querySelectorAll('input')].find((el) => el.getAttribute('aria-label') === 'Search skills');
   search.value = 'deploy';
   search.dispatchEvent(new Ev('input', { bubbles: true }));
+  await until(() => calls.some((c) => c.method === 'GET' && c.url.includes('q=deploy')), 'the search did not reach the server');
   await until(() => !rowOf('release-notes') && rowOf('deploy-day'), 'the search did not narrow');
 
   search.value = 'zzz-nothing';
@@ -1049,9 +1175,9 @@ test('the search field narrows the list and Clear filters restores it', async ()
   await until(() => rowOf('release-notes') && rowOf('deploy-day'), 'Clear filters did not restore the list');
 });
 
-test('source chips filter the groups and counts show on the headers', async () => {
+test('group chips ask the server once per pick and clear on a second click', async () => {
   skillsApi({
-    'GET /api/skills': page([
+    'GET /api/skills': serveCatalog([
       skill(),
       skill({ name: 'built-in-one', description: 'Shipped', source: 'builtin', path: '/b/built-in-one/SKILL.md', level: 'user', tracked: false }),
       skill({ name: 'own-note', description: 'Mine', source: 'global', path: '/g/own-note/SKILL.md', level: 'user', tracked: false }),
@@ -1060,15 +1186,19 @@ test('source chips filter the groups and counts show on the headers', async () =
   mount();
   await until(() => rowOf('release-notes') && rowOf('built-in-one') && rowOf('own-note'), 'the list did not render');
 
-  const chip = (label) => [...doc.querySelectorAll('button')].find((el) => el.textContent.trim().startsWith(label));
+  const chip = (label) => [...doc.querySelectorAll('button[aria-pressed]')].find((el) => el.textContent.includes(label));
   assert.ok(chip('Learned · 1'), 'the Learned chip did not carry its count');
   assert.ok(chip('Owner · 1'), 'the Owner chip did not carry its count');
   assert.ok(chip('Built in · 1'), 'the Built in chip did not carry its count');
 
+  const groupCalls = () => calls.filter((c) => c.method === 'GET' && c.url.startsWith('/api/skills?') && c.url.includes('group='));
   chip('Built in · 1').click();
+  await until(() => groupCalls().length === 1, 'the chip did not ask the server');
+  assert.ok(groupCalls()[0].url.includes('group=builtin'), 'the chip sent the wrong group');
   await until(() => !rowOf('release-notes') && !rowOf('own-note') && rowOf('built-in-one'), 'the chip did not filter');
   chip('Built in · 1').click();
   await until(() => rowOf('release-notes') && rowOf('own-note'), 'the chip did not clear');
+  assert.equal(groupCalls().length, 1, 'clearing the chip sent another group read');
 });
 
 test('a row click reads the detail once and renders the tree, info block, and formatted body', async () => {
@@ -1089,7 +1219,10 @@ test('a row click reads the detail once and renders the tree, info block, and fo
   assert.equal(doc.body.textContent.includes('MIT'), true);
   assert.equal(doc.body.textContent.includes('name: release-notes'), false, 'the fence stayed in the formatted view');
   assert.ok(doc.body.textContent.includes('references'), 'the folder did not render');
-  assert.ok(doc.body.textContent.includes('guide.md'), 'the file did not render');
+  // Folders start collapsed: the file inside is not mounted until opened.
+  assert.equal(doc.body.textContent.includes('guide.md'), false, 'a collapsed folder leaked its file');
+  dirBtn('references').click();
+  await until(() => doc.body.textContent.includes('guide.md'), 'the folder did not open');
 
   // Raw source shows the untouched body, fence and all.
   button(doc.body, 'Raw source').click();
@@ -1114,6 +1247,8 @@ test('a binary file shows its metadata and is never fetched', async () => {
   rowOf('release-notes').querySelector('button').click();
   await until(() => doc.body.textContent.includes('Do the thing.'), 'the detail did not render');
 
+  dirBtn('scripts').click();
+  await until(() => doc.body.textContent.includes('blob.bin'), 'the folder did not open');
   const binBtn = [...doc.querySelectorAll('button')].find((el) => el.textContent.includes('blob.bin'));
   binBtn.click();
   await until(() => doc.body.textContent.includes('Binary file — not previewable'), 'the binary note did not render');
@@ -1163,6 +1298,88 @@ test('a detail read that fails for another reason offers Retry in the pane', asy
   rowOf('release-notes').querySelector('button').click();
   await until(() => doc.body.textContent.includes('Could not read this skill.') && doc.body.textContent.includes('the catalog could not be read'), 'the detail error did not render');
   assert.ok(button(doc.body, 'Retry'), 'the detail error offered no retry');
+});
+
+test('the detail header carries the skill once, with its path and actions', async () => {
+  skillsBrowseApi({
+    __items: [skill()],
+    'GET /api/skills/release-notes': { data: detail() },
+  });
+  mount();
+  await pickSkill('release-notes');
+  const pane = () => doc.querySelector('.skills-detail');
+  await until(() => pane()?.textContent.includes('Do the thing.'), 'the detail did not render');
+
+  const text = pane().textContent;
+  assert.equal((text.match(/Use when writing release notes/g) || []).length, 1, 'the description rendered twice');
+  assert.ok(text.includes('/data/skills/release-notes/SKILL.md'), 'the path is missing from the header');
+  assert.ok(text.includes('Loop may change'), 'the level chip is missing');
+  assert.ok(button(pane(), 'Change'), 'Change is not in the header');
+  assert.ok(button(pane(), 'Delete'), 'Delete is not in the header');
+});
+
+test('the header action slot lives in the wrapping title row', async () => {
+  skillsBrowseApi({
+    __items: [skill()],
+    'GET /api/skills/release-notes': { data: detail() },
+  });
+  mount();
+  await pickSkill('release-notes');
+  const pane = () => doc.querySelector('.skills-detail');
+  await until(() => pane()?.textContent.includes('Do the thing.'), 'the detail did not render');
+
+  const slot = button(pane(), 'Delete').closest('.ms-auto');
+  assert.ok(slot, 'the action slot is missing');
+  const row = slot.parentElement;
+  assert.ok(row.classList.contains('flex'), 'the title row is not a flex container');
+  assert.ok(row.classList.contains('flex-wrap'), 'the title row does not wrap, so narrow panes clip the actions');
+});
+
+test('the file tree starts collapsed and opens one folder at a time', async () => {
+  skillsBrowseApi({
+    __items: [skill()],
+    'GET /api/skills/release-notes': { data: detail() },
+  });
+  mount();
+  await pickSkill('release-notes');
+  await until(() => doc.body.textContent.includes('Do the thing.'), 'the detail did not render');
+
+  assert.ok(doc.body.textContent.includes('SKILL.md'), 'the root file is not listed');
+  assert.equal(doc.body.textContent.includes('guide.md'), false);
+  assert.equal(dirBtn('references').getAttribute('aria-expanded'), 'false');
+  dirBtn('references').click();
+  await until(() => doc.body.textContent.includes('guide.md'), 'the folder did not open');
+  assert.equal(dirBtn('references').getAttribute('aria-expanded'), 'true');
+  dirBtn('references').click();
+  await until(() => !doc.body.textContent.includes('guide.md'), 'the folder did not close');
+});
+
+test('the preview has one raw toggle, stacked metadata, and no definition list', async () => {
+  skillsBrowseApi({
+    __items: [skill()],
+    'GET /api/skills/release-notes': { data: detail() },
+  });
+  mount();
+  await pickSkill('release-notes');
+  const pane = () => doc.querySelector('.skills-detail');
+  await until(() => pane()?.textContent.includes('Do the thing.'), 'the detail did not render');
+
+  const toggles = [...pane().querySelectorAll('button')].filter((el) => el.textContent.trim() === 'Raw source' || el.textContent.trim() === 'Formatted');
+  assert.equal(toggles.length, 1, 'the raw toggle is not single');
+  assert.equal(pane().querySelector('dl'), null, 'a definition list survived');
+  assert.equal(pane().querySelector('dt'), null);
+  assert.ok(pane().textContent.includes('license:'), 'the frontmatter key lost its stacked line');
+  assert.ok(pane().textContent.includes('MIT'), 'the frontmatter value did not render');
+});
+
+test('a truncated tree keeps its note above the preview', async () => {
+  skillsBrowseApi({
+    __items: [skill()],
+    'GET /api/skills/release-notes': { data: detail({ truncated: true }) },
+  });
+  mount();
+  await pickSkill('release-notes');
+  await until(() => doc.body.textContent.includes(SKILL_TREE_TRUNCATED), 'the truncation note did not render');
 });
 
 // ---- the learned-library reset ----
@@ -1286,13 +1503,15 @@ test('a refused reset keeps the dialog with the server sentence', async () => {
 test('a per-row delete re-reads the list so the reset summary stays true', async () => {
   let deleted = false;
   skillsApi({
+    'GET /api/skills/release-notes': { data: detail() },
     'GET /api/skills': () => page(deleted ? [] : [skill()], { reset: deleted ? resetSummary({ available: false, learnedSkills: 0, proposals: 0 }) : resetSummary({ learnedSkills: 1, proposals: 0 }) }),
     'DELETE /api/skills/': () => { deleted = true; return [204, null]; },
   });
   mount();
-  await until(() => rowOf('release-notes') && button(rowOf('release-notes'), 'Delete'), 'Delete missing');
+  await pickSkill('release-notes');
+  await until(() => button(doc.body, 'Delete'), 'Delete missing');
   await until(() => !button(doc.body, RESET_ACTION).hasAttribute('disabled'), 'the reset stayed disabled with a live library');
-  button(rowOf('release-notes'), 'Delete').click();
+  button(doc.body, 'Delete').click();
   await until(() => dialogButton('Delete'), 'the delete confirm did not open');
   dialogButton('Delete').click();
   await until(() => deleted && !rowOf('release-notes'), 'the row did not leave');

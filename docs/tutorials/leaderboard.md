@@ -6,7 +6,7 @@ The **Leaderboard** page — the sidebar item above Telemetry — shows how the 
 
 **My models** lists each configured model's effort rows under one header. When the provider catalog declares supported efforts for a model, the page shows one row per effort — the effort-unset row first — because LMArena scores each effort separately. Each row carries its LMArena rating with the confidence interval and vote count as display text, a tier badge, a basis line saying why, and the upstream name the verdict matched when there is one. Rows no benchmark entry resolves — no match, an ambiguous candidate set, or a pinned name missing from the fetch — group under **Unmapped** with a count; an ambiguous row expands to list its candidates, which are never picked for you. A model you overrode in config carries an override badge.
 
-**LMArena** shows the full fetched table — every upstream row, searchable by model name and sortable by rating. Rows whose upstream name collides with another are marked **Ambiguous**; they are shown, never hidden, and the server — not the page — decides which rows may match your models.
+**LMArena** lists every upstream row, a page at a time as you scroll. Search by model name or key runs on the whole table, not only the rows on screen. Sorting by rating orders the rows loaded so far. Rows whose upstream name collides with another are marked **Ambiguous**; they are shown, never hidden, and the server — not the page — decides which rows may match your models.
 
 ## What the tiers mean
 

@@ -186,8 +186,10 @@ func TestListJoinsLevelsInOnePass(t *testing.T) {
 	if len(page.Rows) != 3 {
 		t.Fatalf("rows = %d, want the 3 live skills", len(page.Rows))
 	}
-	if page.Rows[0].Name != "coding-workflow" || page.Rows[1].Name != "deploy-day" || page.Rows[2].Name != "release-notes" {
-		t.Errorf("the page is not sorted by name: %s, %s, %s", page.Rows[0].Name, page.Rows[1].Name, page.Rows[2].Name)
+	// The page orders by display group — learned before builtin — and by
+	// name inside each group.
+	if page.Rows[0].Name != "deploy-day" || page.Rows[1].Name != "release-notes" || page.Rows[2].Name != "coding-workflow" {
+		t.Errorf("the page is not sorted by group then name: %s, %s, %s", page.Rows[0].Name, page.Rows[1].Name, page.Rows[2].Name)
 	}
 	byName := map[string]SkillRow{}
 	for _, r := range page.Rows {

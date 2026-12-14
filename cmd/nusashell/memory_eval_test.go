@@ -227,11 +227,11 @@ func runEvalCase(t *testing.T, generate appmemory.Generator, c evalCase) ([]appm
 		t.Errorf("%s: %v", c.Name, err)
 		return nil, rawOps
 	}
-	got, _, err := app.Proposals(ctx, "pending", 0)
+	pl, err := app.Proposals(ctx, "pending", 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return got, rawOps
+	return pl.Items, rawOps
 }
 
 func ratio(a, b int) string {

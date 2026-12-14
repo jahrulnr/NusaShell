@@ -1,9 +1,11 @@
 package entity
 
 import (
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
@@ -171,19 +173,80 @@ func (m *Model) SetOptionalContent(key, value string) {
 func (m Model) MediaOptions() valueobject.MediaOptions      { return m.mediaOptions }
 func (m *Model) SetMediaOptions(v valueobject.MediaOptions) { m.mediaOptions = v }
 
-func (m Model) Name() string                         { return m.name }
-func (m *Model) SetName(v string)                    { m.name = v }
-func (m Model) Canonical() string                    { return m.canonical }
-func (m *Model) SetCanonical(v string)               { m.canonical = v }
-func (m Model) AliasOf() string                      { return m.aliasOf }
-func (m *Model) SetAliasOf(v string)                 { m.aliasOf = v }
-func (m Model) OutputLimit() int                     { return m.outputLimit }
-func (m *Model) SetOutputLimit(v int)                { m.outputLimit = v }
-func (m Model) SupportedEfforts() []enum.Effort      { return m.supportedEfforts }
-func (m Model) PromptCacheDeclared() []string        { return m.promptCacheDeclared }
-func (m *Model) SetPromptCacheDeclared(v []string)   { m.promptCacheDeclared = v }
-func (m Model) PromptCacheTTL() string               { return m.promptCacheTTL }
-func (m *Model) SetPromptCacheTTL(v string)          { m.promptCacheTTL = v }
+func (m Model) Name() string                       { return m.name }
+func (m *Model) SetName(v string)                  { m.name = v }
+func (m Model) Canonical() string                  { return m.canonical }
+func (m *Model) SetCanonical(v string)             { m.canonical = v }
+func (m Model) AliasOf() string                    { return m.aliasOf }
+func (m *Model) SetAliasOf(v string)               { m.aliasOf = v }
+func (m Model) OutputLimit() int                   { return m.outputLimit }
+func (m *Model) SetOutputLimit(v int)              { m.outputLimit = v }
+func (m Model) SupportedEfforts() []enum.Effort    { return m.supportedEfforts }
+func (m Model) PromptCacheDeclared() []string      { return m.promptCacheDeclared }
+func (m *Model) SetPromptCacheDeclared(v []string) { m.promptCacheDeclared = v }
+func (m Model) PromptCacheTTL() string             { return m.promptCacheTTL }
+func (m *Model) SetPromptCacheTTL(v string)        { m.promptCacheTTL = v }
+
+// DefaultPromptCacheLifetime is the lifetime assumed for a call that
+// declared none — the shortest TTL providers publish (Anthropic's
+// ephemeral cache, OpenAI's in-memory retention).
+const DefaultPromptCacheLifetime = 5 * time.Minute
+
+// SentPromptCacheTTL is the completion prompt_cache_options ttl a
+// chat-completions call sends: the token the turn asked for, when it is one
+// the contract admits ("5m", "1h"), the model's catalog declares it, and the
+// room's provider has not refused the option (rejected). ok is false when
+// nothing is sent. Only the completion surface carries this option.
+func (m Model) SentPromptCacheTTL(rejected bool) (ttl string, ok bool) {
+	ttl = m.PromptCacheTTL()
+	if ttl != "5m" && ttl != "1h" {
+		return "", false
+	}
+	if rejected || !slices.Contains(m.PromptCacheDeclared(), ttl) {
+		return "", false
+	}
+	return ttl, true
+}
+
+// PromptCacheLifetime is how long the provider keeps warm the prefix a
+// call on wire style cached, as the call itself declared it: a completion
+// call the ttl SentPromptCacheTTL sends; a messages call the "ttl" inside
+// its messages.cache_control option, or 5m when cache_control carries none.
+// A ttl other than "5m" or "1h", and every other call, answers
+// DefaultPromptCacheLifetime. style is the surface the call speaks —
+// WireStyle of the serving provider — not the catalog override alone.
+func (m Model) PromptCacheLifetime(style enum.Style, rejected bool) time.Duration {
+	var ttl string
+	switch style {
+	case enum.StyleCompletion:
+		sent, ok := m.SentPromptCacheTTL(rejected)
+		if !ok {
+			return DefaultPromptCacheLifetime
+		}
+		ttl = sent
+	case enum.StyleMessages:
+		raw, ok := m.OptionalContent()["messages.cache_control"]
+		if !ok {
+			return DefaultPromptCacheLifetime
+		}
+		var control map[string]any
+		if err := json.Unmarshal([]byte(raw), &control); err != nil {
+			return DefaultPromptCacheLifetime
+		}
+		ttl, _ = control["ttl"].(string)
+	default:
+		return DefaultPromptCacheLifetime
+	}
+	switch ttl {
+	case "5m":
+		return 5 * time.Minute
+	case "1h":
+		return time.Hour
+	default:
+		return DefaultPromptCacheLifetime
+	}
+}
+
 func (m *Model) SetSupportedEfforts(v []enum.Effort) { m.supportedEfforts = v }
 func (m Model) ModelType() enum.ModelType            { return m.mtype }
 func (m *Model) SetModelType(v enum.ModelType)       { m.mtype = v }

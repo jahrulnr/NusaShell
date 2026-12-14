@@ -5,14 +5,17 @@
 // dismisses suggestions — and turns memory or suggestions off. A memory is
 // one fact: a name, a one-line description the index shows, and a body
 // read on demand.
-import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
+import { html, useEffect, useMemo, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, toast, askConfirm } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
+import { createPagedCollection } from '../lib/paged.js';
 import {
   RESET_ACTION, RESET_CANCEL, RESET_CONFIRM, RESET_EMPTY, RESET_LOADING, RESET_NO_PROJECTS, RESET_PROJECT_GONE,
   RESET_RELOAD, RESET_TITLE, RESET_ZONE, RESET_ZONE_DESC,
+  memoryKey, memoryRowKey, memoryView, suggestionKey, suggestionRowKey,
   resetBody, resetCountsLine, resetFailure, resetNotice,
 } from '../lib/memory.js';
+import { WindowedList } from './windowed-list.js';
 import { Icon } from './icons.js';
 import { cx, Button, Dialog, ErrorBlock, Select, Spinner, Toggle, relTime } from './ui.js';
 
@@ -25,7 +28,7 @@ const TYPES = [
   { value: 'project', text: 'Project', hint: 'Decisions, constraints, and deadlines the code does not record. Ages after 30 days.' },
   { value: 'reference', text: 'Reference', hint: 'Where something lives outside the workspace. Ages after 90 days.' },
 ];
-const STATUSES = [['', 'In use'], ['stale', 'Stale'], ['archived', 'Forgotten']];
+const STATUSES = [['active', 'In use'], ['stale', 'Stale'], ['archived', 'Forgotten']];
 const SOURCES = { owner: 'Written by you', agent: 'Saved by a thread', consolidation: 'Suggested from a thread, accepted by you' };
 
 // Segmented is a small radio group of text buttons.
@@ -52,25 +55,76 @@ function scopeLabel(s, scope) {
 
 function Freshness({ m }) {
   if (m.status === 'archived') return html`<span class="text-xs text-faint">Forgotten ${relTime(m.archivedAt)}</span>`;
-  if (m.freshness === 'stale') return html`<span class="text-xs text-warn" title=${m.reason || 'Not verified for a long time'}>Stale</span>`;
+  if (m.freshness === 'stale') return html`<span class="text-xs text-warn" title=${m.reason || 'Not verified for a long time'}>Not verified</span>`;
   if (m.freshness === 'aging') return html`<span class="text-xs text-muted" title="Not verified for a while">Aging</span>`;
   return null;
 }
+
+const EMPTY = [];
 
 export function Memory() {
   const s = useStore();
   const [enabled, setEnabled] = useState({ status: 'loading' });
   const [view, setView] = useState('memories');
   const [pending, setPending] = useState(0);
-  const [f, setF] = useState({ q: '', type: '', status: '', scope: '' });
-  const [query, setQuery] = useState('');
-  const [list, setList] = useState({ status: 'loading', items: [], total: 0, hasMore: false, error: '' });
-  const [limit, setLimit] = useState(PAGE);
-  const [open, setOpen] = useState(null);
+  // The filters seed from the last visit (memoryView): each combination
+  // has its own paged collection and cache entry, so returning restores
+  // the same view the owner left.
+  const [f, setF] = useState(() => {
+    const x = { q: '', type: '', status: 'active', scope: '', ...(memoryView.filters || {}) };
+    if (!x.status) x.status = 'active';
+    return x;
+  });
+  const [query, setQuery] = useState(() => memoryView.filters?.q || '');
+  const activeKey = memoryKey(f);
+  // The open row is the windowed list's controlled active key: one row
+  // expanded at a time, restored with the filters on a revisit.
+  const [open, setOpen] = useState(() => (memoryView.openKey === activeKey ? memoryView.openId : null));
   const [editing, setEditing] = useState(null);
   const [suggestionsKey, setSuggestionsKey] = useState(0);
   const [resetKey, setResetKey] = useState(0);
-  const seq = useRef(0);
+
+  // One paged collection per filter combination. The module-level cache
+  // keeps each combination's loaded pages and paging position, so
+  // switching filters — or leaving and returning — restores rows at once
+  // while refreshHead catches the head up quietly. statesRef remembers
+  // each combination's last snapshot so a revisit renders before the
+  // effect subscribes; metaRef holds the last page.total each answered —
+  // the count line reads it, never a client-side sum. patchedRef and
+  // hiddenRef are the row actions' stand-in until the next head read: a
+  // verify or stale patches the row's fields in place, while an archive,
+  // restore, or delete hides a row the current filters no longer match.
+  const collsRef = useRef(null);
+  if (!collsRef.current) collsRef.current = new Map();
+  const statesRef = useRef(new Map());
+  const metaRef = useRef(new Map());
+  const patchedRef = useRef(new Map());
+  const hiddenRef = useRef(new Set());
+  const fRef = useRef(f);
+  fRef.current = f;
+  const getCollection = (key) => {
+    let c = collsRef.current.get(key);
+    if (!c) {
+      c = createPagedCollection({
+        key,
+        paging: 'offset',
+        pageSize: PAGE,
+        keyOf: memoryRowKey,
+        fetchPage: async ({ offset, limit, params }) => {
+          const p = params || {};
+          const r = await api.memories({ q: p.q || '', type: p.type || '', status: p.status || '', scope: p.scope || '', offset, limit });
+          const items = Array.isArray(r?.data) ? r.data : null;
+          if (items === null) throw new Error('The memories list did not come back as a list.');
+          const total = typeof r?.page?.total === 'number' ? r.page.total : items.length;
+          metaRef.current.set(key, { answered: true, total });
+          return { items, hasMore: offset + items.length < total };
+        },
+      });
+      collsRef.current.set(key, c);
+    }
+    return c;
+  };
+  const [, setSnap] = useState(null);
 
   const settled = (d) => ({ status: 'ready', on: d?.memory?.enabled !== 'off', suggest: d?.memory?.consolidation !== 'off', utility: !!d?.models?.utility?.model,
     rerank: d?.memory?.rerank === true, rerankModel: !!(d?.models?.rerank?.provider && d?.models?.rerank?.model) });
@@ -80,30 +134,62 @@ export function Memory() {
   }, []);
   // Typing narrows the list after a short pause, not on every key.
   useEffect(() => { const t = setTimeout(() => setF((x) => ({ ...x, q: query.trim() })), 250); return () => clearTimeout(t); }, [query]);
-  const load = async (quiet) => {
-    const mine = ++seq.current;
-    if (!quiet) setList((l) => ({ ...l, status: l.status === 'ready' ? 'refreshing' : 'loading' }));
-    try {
-      const r = await api.memories({ ...f, limit });
-      if (mine !== seq.current) return;
-      setList({ status: 'ready', items: r.data, total: r.page.total, hasMore: r.page.hasMore, error: '' });
-    } catch (e) {
-      if (mine !== seq.current) return;
-      if (quiet) toast(errorText(e), 'error');
-      else setList((l) => ({ ...l, status: 'error', error: errorText(e) }));
-    }
-  };
-  useEffect(() => { load(); }, [f.q, f.type, f.status, f.scope, limit]);
-  useEffect(() => { setLimit(PAGE); }, [f.q, f.type, f.status, f.scope]);
+
+  // Subscribe to the active combination's collection: a never-visited one
+  // loads its first page, a cached one refreshes its head quietly.
+  useEffect(() => {
+    const c = getCollection(activeKey);
+    const push = () => {
+      const st = c.getState();
+      statesRef.current.set(activeKey, st);
+      setSnap(st);
+    };
+    push();
+    const unsub = c.subscribe(push);
+    const st = c.getState();
+    if (st.params === undefined) void c.loadFirst({ ...fRef.current });
+    else void c.refreshHead();
+    return unsub;
+  }, [activeKey]);
+
+  useEffect(() => () => {
+    for (const c of collsRef.current.values()) c.dispose();
+    collsRef.current.clear();
+  }, []);
+
+  // Remember the filters and the open row for the next visit.
+  useEffect(() => {
+    memoryView.filters = { ...f };
+    memoryView.openKey = activeKey;
+    memoryView.openId = open;
+  }, [f, activeKey, open]);
 
   // One refresh for every in-page change — a save, an archive, a delete,
   // a decision, a reset — so the lists, the pending badge, and the reset
-  // summary's readiness all re-read together.
+  // summary's readiness all re-read together. The memories list merges
+  // its head quietly; rows past it keep their patched or hidden state.
   const refresh = () => {
-    load(true);
+    void collsRef.current.get(memoryKey(fRef.current))?.refreshHead();
     setSuggestionsKey((k) => k + 1);
     setResetKey((k) => k + 1);
     api.memorySuggestions({ limit: 1 }).then((r) => setPending(r.pending), () => {});
+  };
+
+  // A row action changes what the server would return for it: verify and
+  // stale keep the row listed under the live filters with new fields,
+  // while archive, restore, and delete take it out of the filtered view.
+  const rowChanged = (action, m, why) => {
+    const next = { verify: 'active', stale: 'stale', archive: 'archived', restore: 'active' }[action] || '';
+    const fits = next !== '' && next === f.status;
+    if (!fits) {
+      hiddenRef.current.add(m.id);
+      patchedRef.current.delete(m.id);
+    } else if (action === 'verify') {
+      patchedRef.current.set(m.id, { status: 'active', freshness: 'fresh', verifiedAt: new Date().toISOString(), reason: '' });
+    } else if (action === 'stale') {
+      patchedRef.current.set(m.id, { status: 'stale', freshness: 'stale', reason: why || '' });
+    }
+    refresh();
   };
 
   const toggle = async (on) => {
@@ -136,10 +222,36 @@ export function Memory() {
   // Without a rerank model the box can only be cleared: it can never be turned on.
   const rerankLocked = !!enabled.busy || (!enabled.rerankModel && !enabled.rerank);
 
-  const filtered = f.q || f.type || f.scope || f.status;
+  const filtered = f.q || f.type || f.scope || (f.status === 'active' ? '' : f.status);
   const scopeOptions = [{ value: '', text: 'Anywhere' }, { value: 'global', text: 'Everywhere (global)' },
     ...s.projects.items.map((p) => ({ value: 'project:' + p.id, text: p.name }))];
   if (f.scope && !scopeOptions.some((o) => o.value === f.scope)) scopeOptions.push({ value: f.scope, text: scopeLabel(s, f.scope).text });
+
+  // The active combination's last snapshot: rows are the collection's,
+  // with the row actions' patches and hides applied for display.
+  const st = statesRef.current.get(activeKey) || null;
+  const phase = st?.status || 'loading';
+  const rows = st?.rows || EMPTY;
+  const meta = metaRef.current.get(activeKey);
+  const answered = !!meta?.answered;
+  const total = meta?.total || 0;
+  const hasMore = !!st?.hasMore;
+  const items = useMemo(() => {
+    const out = [];
+    for (const r of rows) {
+      if (hiddenRef.current.has(r.id)) continue;
+      const p = patchedRef.current.get(r.id);
+      out.push(p ? { ...r, ...p } : r);
+    }
+    return out;
+  }, [rows]);
+  const toggleOpen = (item) => setOpen((cur) => (cur === item?.id ? null : item?.id || null));
+  const retryFirst = () => {
+    const c = collsRef.current.get(activeKey);
+    if (c) void c.loadFirst(c.getState().params || { ...fRef.current });
+  };
+  const retryNext = () => { void collsRef.current.get(activeKey)?.loadNext(); };
+  const renderMemoryRow = (m) => html`<${MemoryRow} m=${m} open=${open === m.id} onEdit=${() => setEditing(m)} onChanged=${rowChanged} />`;
 
   return html`<div>
     <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-3 sm:gap-4 mb-4">
@@ -201,18 +313,18 @@ export function Memory() {
     <div class="flex items-center justify-between gap-3 mb-3">
       <${Segmented} label="Status" value=${f.status} options=${STATUSES} onChange=${(v) => setF((x) => ({ ...x, status: v }))} />
       <span class="text-xs text-faint flex items-center gap-1.5">
-        ${list.status === 'refreshing' && html`<${Spinner} size=${11} />`}
-        ${list.status !== 'loading' && list.status !== 'error' && `${list.total} ${list.total === 1 ? 'memory' : 'memories'}`}
+        ${(phase === 'loading' || phase === 'more') && html`<${Spinner} size=${11} />`}
+        ${answered && `${total} ${total === 1 ? 'memory' : 'memories'}`}
       </span>
     </div>
 
-    ${list.status === 'loading' && html`<div class="flex flex-col gap-2">${[1, 2, 3].map((i) => html`<div key=${i} class="skeleton h-[68px] rounded-xl"></div>`)}</div>`}
-    ${list.status === 'error' && html`<${ErrorBlock} title="Could not load memories" message=${list.error} onRetry=${() => load()} />`}
-    ${list.status !== 'loading' && list.status !== 'error' && !list.items.length && (filtered
+    ${phase === 'loading' && rows.length === 0 && html`<div class="flex flex-col gap-2">${[1, 2, 3].map((i) => html`<div key=${i} class="skeleton h-[68px] rounded-xl"></div>`)}</div>`}
+    ${phase === 'error' && rows.length === 0 && html`<${ErrorBlock} title="Could not load memories" message=${st?.error || ''} onRetry=${retryFirst} />`}
+    ${phase === 'idle' && answered && total === 0 && (filtered
       ? html`<div class="rounded-xl border border-dashed border-line p-6 text-center text-[13px]">
           <p class="font-medium">Nothing matches</p>
           <p class="text-muted mt-1">${f.status === 'archived' ? 'Forgotten memories are kept for 30 days, then deleted.' : 'Try other words, or clear the filters.'}</p>
-          <${Button} kind="ghost" class="mt-3" onClick=${() => { setQuery(''); setF({ q: '', type: '', status: '', scope: '' }); }}>Clear filters</${Button}>
+          <${Button} kind="ghost" class="mt-3" onClick=${() => { setQuery(''); setF({ q: '', type: '', status: 'active', scope: '' }); }}>Clear filters</${Button}>
         </div>`
       : html`<div class="rounded-xl border border-dashed border-line p-8 text-center">
           <${Icon} name="layers" size=${22} class="text-faint mx-auto" />
@@ -221,12 +333,14 @@ export function Memory() {
           <${Button} class="mt-4" onClick=${() => setEditing({ isNew: true })}>Write one yourself</${Button}>
         </div>`)}
 
-    <div class=${cx('flex flex-col gap-2', list.status === 'refreshing' && 'opacity-70')}>
-      ${list.items.map((m) => html`<${MemoryRow} key=${m.id} m=${m} open=${open === m.id}
-        onToggle=${() => setOpen(open === m.id ? null : m.id)} onEdit=${() => setEditing(m)} onChanged=${refresh} />`)}
-    </div>
-    ${list.hasMore && list.status !== 'loading' && html`<div class="flex justify-center mt-4">
-      <${Button} busy=${list.status === 'refreshing'} onClick=${() => setLimit(limit + PAGE)}>Show more</${Button}>
+    ${!(phase === 'loading' && rows.length === 0) && !(phase === 'error' && rows.length === 0) && !(phase === 'idle' && answered && total === 0) && html`<${WindowedList}
+      key=${activeKey} items=${items} keyOf=${memoryRowKey} renderRow=${renderMemoryRow} height="min(70vh, 44rem)"
+      estimateRowHeight=${72} activeKey=${open} onActivate=${toggleOpen}
+      restoreKey=${activeKey} ariaLabel="Memories"
+      onEndReached=${() => { void collsRef.current.get(activeKey)?.loadNext(); }} />`}
+    ${phase === 'error' && rows.length > 0 && html`<div class="mt-3"><${ErrorBlock} title="Could not load more memories" message=${st?.error || ''} onRetry=${retryNext} /></div>`}
+    ${hasMore && phase !== 'loading' && html`<div class="flex justify-center mt-4">
+      <${Button} busy=${phase === 'more'} onClick=${retryNext}>Show more</${Button}>
     </div>`}
     </div>`}
     <${MemoryReset} onChanged=${refresh} refreshKey=${resetKey} />
@@ -234,7 +348,7 @@ export function Memory() {
   </div>`;
 }
 
-function MemoryRow({ m, open, onToggle, onEdit, onChanged }) {
+function MemoryRow({ m, open, onEdit, onChanged }) {
   const s = useStore();
   const [busy, setBusy] = useState('');
   const [staling, setStaling] = useState(false);
@@ -243,7 +357,7 @@ function MemoryRow({ m, open, onToggle, onEdit, onChanged }) {
   const type = TYPES.find((t) => t.value === m.type);
   const act = async (action, done, why = '') => {
     setBusy(action);
-    try { await api.memoryAction(m.id, action, why); toast(done); setStaling(false); setReason(''); onChanged(); }
+    try { await api.memoryAction(m.id, action, why); toast(done); setStaling(false); setReason(''); onChanged(action, m, why); }
     catch (e) { toast(errorText(e), 'error'); }
     setBusy('');
   };
@@ -251,13 +365,13 @@ function MemoryRow({ m, open, onToggle, onEdit, onChanged }) {
     const yes = await askConfirm({ title: `Delete ${m.name} for good?`, body: 'It cannot be restored. Forget it instead to keep it restorable for 30 days.', confirm: 'Delete', danger: true });
     if (!yes) return;
     setBusy('delete');
-    try { await api.deleteMemory(m.id); toast(`Deleted ${m.name}.`); onChanged(); } catch (e) { toast(errorText(e), 'error'); }
+    try { await api.deleteMemory(m.id); toast(`Deleted ${m.name}.`); onChanged('delete', m); } catch (e) { toast(errorText(e), 'error'); }
     setBusy('');
   };
   const live = m.status !== 'archived';
 
   return html`<div class=${cx('rounded-xl border bg-panel', m.freshness === 'stale' && live ? 'border-warn/40' : 'border-line')}>
-    <button type="button" class="w-full text-left px-4 py-3 flex items-start gap-3" aria-expanded=${open} onClick=${onToggle}>
+    <button type="button" class="w-full text-left px-4 py-3 flex items-start gap-3" aria-expanded=${open}>
       <div class="flex-1 min-w-0">
         <div class="flex items-center gap-2 min-w-0">
           <span class=${cx('font-mono text-[13px] truncate', !live && 'text-muted line-through decoration-faint')}>${m.name}</span>
@@ -271,7 +385,7 @@ function MemoryRow({ m, open, onToggle, onEdit, onChanged }) {
       </span>
       <${Icon} name="chevronRight" size=${14} class=${cx("text-muted mt-0.5 transition-transform", open && "rotate-90")} />
     </button>
-    ${open && html`<div class="border-t border-line px-4 py-3 flex flex-col gap-3">
+    ${open && html`<div class="border-t border-line px-4 py-3 flex flex-col gap-3" onClick=${(e) => e.stopPropagation()}>
       <div class="text-[13px] whitespace-pre-wrap break-words leading-relaxed">${m.body}</div>
       ${m.reason && html`<div class=${cx('text-xs rounded-lg px-3 py-2', live ? 'bg-warn/10 text-warn' : 'bg-raised text-muted')}>
         ${live ? 'Marked stale: ' : 'Why it was forgotten: '}${m.reason}</div>`}
@@ -356,46 +470,135 @@ const OPS = {
 };
 
 // Suggestions lists what compacted threads suggested remembering, for the
-// owner to accept, edit and accept, or dismiss. reloadKey re-reads the list
-// after a reset emptied it; onChanged lets the page refresh what a decision
-// changed.
+// owner to accept, edit and accept, or dismiss. One paged collection per
+// status — the status is the collection key — so Waiting and Decided each
+// keep their own pages; reloadKey re-reads the head after a reset emptied
+// it, and onChanged lets the page refresh what a decision changed.
 function Suggestions({ onPending, reloadKey, onChanged }) {
-  const [status, setStatus] = useState('pending');
-  const [list, setList] = useState({ status: 'loading', items: [], error: '' });
-  const seq = useRef(0);
-  const load = async (quiet) => {
-    const mine = ++seq.current;
-    if (!quiet) setList((l) => ({ ...l, status: 'loading' }));
-    try {
-      const r = await api.memorySuggestions({ status, limit: 100 });
-      if (mine !== seq.current) return;
-      setList({ status: 'ready', items: r.data, error: '' });
-      onPending(r.pending);
-    } catch (e) {
-      if (mine !== seq.current) return;
-      if (quiet) toast(errorText(e), 'error');
-      else setList({ status: 'error', items: [], error: errorText(e) });
+  const [status, setStatus] = useState(() => memoryView.suggestStatus || 'pending');
+  const collsRef = useRef(null);
+  if (!collsRef.current) collsRef.current = new Map();
+  const statesRef = useRef(new Map());
+  const metaRef = useRef(new Map());
+  const patchedRef = useRef(new Map());
+  const hiddenRef = useRef(new Set());
+  const onPendingRef = useRef(onPending);
+  onPendingRef.current = onPending;
+  const statusRef = useRef(status);
+  statusRef.current = status;
+
+  const getColl = (st) => {
+    const key = suggestionKey(st);
+    let c = collsRef.current.get(key);
+    if (!c) {
+      c = createPagedCollection({
+        key,
+        paging: 'offset',
+        pageSize: PAGE,
+        keyOf: suggestionRowKey,
+        fetchPage: async ({ offset, limit }) => {
+          const r = await api.memorySuggestions({ status: st, offset, limit });
+          const items = Array.isArray(r?.data) ? r.data : null;
+          if (items === null) throw new Error('The suggestions list did not come back as a list.');
+          const total = typeof r?.page?.total === 'number' ? r.page.total : items.length;
+          metaRef.current.set(key, { answered: true, total });
+          if (typeof r?.pending === 'number') onPendingRef.current?.(r.pending);
+          return { items, hasMore: offset + items.length < total };
+        },
+      });
+      collsRef.current.set(key, c);
     }
+    return c;
   };
-  useEffect(() => { load(); }, [status, reloadKey]);
+  const [, setSnap] = useState(null);
+  const activeKey = suggestionKey(status);
+
+  useEffect(() => {
+    const c = getColl(status);
+    const push = () => {
+      const st = c.getState();
+      statesRef.current.set(activeKey, st);
+      setSnap(st);
+    };
+    push();
+    const unsub = c.subscribe(push);
+    const st = c.getState();
+    if (st.params === undefined) void c.loadFirst({ status });
+    else void c.refreshHead();
+    return unsub;
+  }, [activeKey]);
+
+  useEffect(() => () => {
+    for (const c of collsRef.current.values()) c.dispose();
+    collsRef.current.clear();
+  }, []);
+
+  useEffect(() => { memoryView.suggestStatus = status; }, [status]);
+
+  // A decision moves the row out of Waiting — or flips it to its decided
+  // line under Decided — until the next head read replaces it.
+  const decided = (action, p) => {
+    if (status === 'pending') {
+      hiddenRef.current.add(p.id);
+      patchedRef.current.delete(p.id);
+    } else {
+      patchedRef.current.set(p.id, { status: action === 'accept' ? 'accepted' : 'dismissed', decidedAt: new Date().toISOString() });
+    }
+    void collsRef.current.get(suggestionKey(statusRef.current))?.refreshHead();
+    onChanged?.();
+  };
+  const prevReload = useRef(reloadKey);
+  useEffect(() => {
+    if (reloadKey === prevReload.current) return;
+    prevReload.current = reloadKey;
+    void collsRef.current.get(suggestionKey(statusRef.current))?.refreshHead();
+  }, [reloadKey]);
+
+  const st = statesRef.current.get(activeKey) || null;
+  const phase = st?.status || 'loading';
+  const rows = st?.rows || EMPTY;
+  const meta = metaRef.current.get(activeKey);
+  const answered = !!meta?.answered;
+  const total = meta?.total || 0;
+  const hasMore = !!st?.hasMore;
+  const items = useMemo(() => {
+    const out = [];
+    for (const r of rows) {
+      if (hiddenRef.current.has(r.id)) continue;
+      const p = patchedRef.current.get(r.id);
+      out.push(p ? { ...r, ...p } : r);
+    }
+    return out;
+  }, [rows]);
+  const retryFirst = () => {
+    const c = collsRef.current.get(activeKey);
+    if (c) void c.loadFirst(c.getState().params || { status });
+  };
+  const retryNext = () => { void collsRef.current.get(activeKey)?.loadNext(); };
+  const renderCard = (p) => html`<${SuggestionCard} p=${p} onDecided=${(action) => decided(action, p)} />`;
 
   return html`<div>
     <div class="flex items-center justify-between gap-3 mb-3">
       <${Segmented} label="Suggestions" value=${status} options=${[['pending', 'Waiting'], ['decided', 'Decided']]} onChange=${setStatus} />
-      <span class="text-xs text-faint">${list.status === 'ready' && (status === 'pending' ? `${list.items.length} waiting` : 'Kept 30 days')}</span>
+      <span class="text-xs text-faint">${answered && (status === 'pending' ? `${total} waiting` : 'Kept 30 days')}</span>
     </div>
-    ${list.status === 'loading' && html`<div class="flex flex-col gap-2">${[1, 2].map((i) => html`<div key=${i} class="skeleton h-[120px] rounded-xl"></div>`)}</div>`}
-    ${list.status === 'error' && html`<${ErrorBlock} title="Could not load suggestions" message=${list.error} onRetry=${() => load()} />`}
-    ${list.status === 'ready' && !list.items.length && html`<div class="rounded-xl border border-dashed border-line p-8 text-center">
+    ${phase === 'loading' && rows.length === 0 && html`<div class="flex flex-col gap-2">${[1, 2].map((i) => html`<div key=${i} class="skeleton h-[120px] rounded-xl"></div>`)}</div>`}
+    ${phase === 'error' && rows.length === 0 && html`<${ErrorBlock} title="Could not load suggestions" message=${st?.error || ''} onRetry=${retryFirst} />`}
+    ${phase === 'idle' && answered && total === 0 && html`<div class="rounded-xl border border-dashed border-line p-8 text-center">
       <${Icon} name="spark" size=${22} class="text-faint mx-auto" />
       <p class="font-medium mt-2">${status === 'pending' ? 'Nothing to review' : 'Nothing decided yet'}</p>
       <p class="text-muted text-[13px] mt-1 max-w-md mx-auto">${status === 'pending'
         ? 'When a thread compacts, what you said in the part that leaves its context is read for things worth remembering. They wait here until you decide.'
         : 'Suggestions you accept or dismiss are kept here for 30 days.'}</p>
     </div>`}
-    <div class="flex flex-col gap-2">
-      ${list.items.map((p) => html`<${SuggestionCard} key=${p.id} p=${p} onDecided=${() => { load(true); onChanged?.(); }} />`)}
-    </div>
+    ${!(phase === 'loading' && rows.length === 0) && !(phase === 'error' && rows.length === 0) && !(phase === 'idle' && answered && total === 0) && html`<${WindowedList}
+      key=${activeKey} items=${items} keyOf=${suggestionRowKey} renderRow=${renderCard} height="min(70vh, 44rem)"
+      estimateRowHeight=${150} restoreKey=${activeKey} ariaLabel="Suggestions"
+      onEndReached=${() => { void collsRef.current.get(activeKey)?.loadNext(); }} />`}
+    ${phase === 'error' && rows.length > 0 && html`<div class="mt-3"><${ErrorBlock} title="Could not load more suggestions" message=${st?.error || ''} onRetry=${retryNext} /></div>`}
+    ${hasMore && phase !== 'loading' && html`<div class="flex justify-center mt-4">
+      <${Button} busy=${phase === 'more'} onClick=${retryNext}>Show more</${Button}>
+    </div>`}
   </div>`;
 }
 
@@ -416,7 +619,7 @@ function SuggestionCard({ p, onDecided }) {
         : undefined;
       await api.decideMemorySuggestion(p.id, action, edit);
       toast(action === 'accept' ? `Saved ${p.name}.` : `Dismissed ${p.name}.`);
-      onDecided();
+      onDecided(action);
     } catch (e) { toast(errorText(e), 'error'); setBusy(''); }
   };
   const count = (v, max) => html`<span class=${cx('tabular-nums', v.length > max && 'text-bad')}>${v.length}/${max}</span>`;

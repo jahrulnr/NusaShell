@@ -12,12 +12,14 @@ import (
 // MemoryFilter narrows Memories.List. Empty Scopes means every scope;
 // empty Statuses means the live ones (active and stale). A Query ranks
 // the result by full-text relevance (best first) and drops what does not
-// match; without one the newest change comes first.
+// match; without one the newest change comes first. Offset and Limit
+// pick one page of the matches; Limit is the page size, 1–200.
 type MemoryFilter struct {
 	Scopes   []valueobject.MemoryScope
 	Types    []enum.MemoryType
 	Statuses []enum.MemoryStatus
 	Query    string
+	Offset   int
 	Limit    int
 }
 
@@ -39,12 +41,14 @@ type Memories interface {
 	Update(ctx context.Context, m *aggregate.Memory) error
 	Get(ctx context.Context, id string) (*aggregate.Memory, error)
 	// ListAll returns every memory the store holds — live, stale, and
-	// archived — with no listing cap. List's maxList bound is a read
-	// budget; an export that must not silently drop rows uses this.
+	// archived — with no listing cap. An export that must not silently
+	// drop rows uses this.
 	ListAll(ctx context.Context) ([]*aggregate.Memory, error)
 	// FindByName answers the live memory of that name in the scope.
 	FindByName(ctx context.Context, scope valueobject.MemoryScope, name string) (*aggregate.Memory, error)
-	List(ctx context.Context, f MemoryFilter) ([]MemoryHit, error)
+	// List answers one page of the memories the filter matches and the
+	// total number of matches, so a caller can page to the end.
+	List(ctx context.Context, f MemoryFilter) ([]MemoryHit, int, error)
 	Delete(ctx context.Context, id string) error
 	// DeleteScope removes every memory of a scope — its project or thread
 	// is gone.
@@ -92,8 +96,9 @@ type MemoryProposals interface {
 	// Add stores a new pending suggestion.
 	Add(ctx context.Context, p *aggregate.MemoryProposal) error
 	Get(ctx context.Context, id string) (*aggregate.MemoryProposal, error)
-	// List answers suggestions with any of the statuses, newest first.
-	List(ctx context.Context, statuses []enum.MemoryProposalStatus, limit int) ([]*aggregate.MemoryProposal, error)
+	// List answers one page of suggestions with any of the statuses, newest
+	// first, and how many match in all.
+	List(ctx context.Context, statuses []enum.MemoryProposalStatus, offset, limit int) ([]*aggregate.MemoryProposal, int, error)
 	CountPending(ctx context.Context) (int, error)
 	// Decide stores the decision on a suggestion that is still pending;
 	// one decided meanwhile is a conflict, so a decision is made once.

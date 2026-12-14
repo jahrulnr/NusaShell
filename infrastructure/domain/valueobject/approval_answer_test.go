@@ -77,6 +77,8 @@ func TestApprovalAnswerGrantDenyTable(t *testing.T) {
 		{"fetch network", rules, enum.ToolActionFetch, nil, approvalOptions(), "allow-once"},
 		{"execute unknown", rules, enum.ToolActionExecute, []string{"/work/a"}, approvalOptions(), "reject-once"},
 		{"execute exec-only grant", AccessRules{Tools: []AccessCategory{AccessExec}, Folders: []string{"/work"}}, enum.ToolActionExecute, nil, approvalOptions(), "reject-once"},
+		{"execute exec grant under full guard", AccessRules{Tools: []AccessCategory{AccessExec}, Guard: GuardRules{GuardCheckpoints: AllGuardCheckpoints}}, enum.ToolActionExecute, nil, approvalOptions(), "allow-once"},
+		{"execute exec grant tool checkpoint off", AccessRules{Tools: []AccessCategory{AccessExec}, Guard: GuardRules{GuardCheckpoints: GuardCheckpoints{Input: true, Reply: true}}}, enum.ToolActionExecute, nil, approvalOptions(), "reject-once"},
 		{"execute full host grant", hostRules(t), enum.ToolActionExecute, nil, approvalOptions(), "allow-once"},
 		{"execute quota-narrowed host", withQuota(hostRules(t), 3), enum.ToolActionExecute, nil, approvalOptions(), "allow-once"},
 		{"execute runtimes-narrowed host", withoutRuntimes(hostRules(t)), enum.ToolActionExecute, nil, approvalOptions(), "allow-once"},

@@ -20,7 +20,7 @@ import (
 // Service is the leaderboard use case the transport calls.
 // *appleaderboard.Service satisfies it.
 type Service interface {
-	Snapshot(ctx context.Context) (appleaderboard.Snapshot, error)
+	Page(ctx context.Context, q appleaderboard.Query) (appleaderboard.Page, error)
 	Start() bool
 	Refreshing() bool
 }
@@ -32,12 +32,33 @@ func Register(api *gin.RouterGroup, svc Service) {
 		return
 	}
 	api.GET("/leaderboard", func(c *gin.Context) {
-		snap, err := svc.Snapshot(c.Request.Context())
+		tab := c.Query("tab")
+		if tab != "" && tab != "mine" && tab != "arena" {
+			transport.WriteProblem(c, http.StatusBadRequest, "invalid_argument", "tab must be mine or arena")
+			return
+		}
+		mapped := c.Query("mapped")
+		if tab == "arena" {
+			if mapped != "" && mapped != "all" {
+				transport.WriteProblem(c, http.StatusBadRequest, "invalid_argument", "mapped applies to the mine tab only")
+				return
+			}
+		} else if mapped != "" && mapped != "all" && mapped != "mapped" && mapped != "unmapped" {
+			transport.WriteProblem(c, http.StatusBadRequest, "invalid_argument", "mapped must be all, mapped, or unmapped")
+			return
+		}
+		offset, limit, ok := transport.ParsePageParams(c, 50, 200)
+		if !ok {
+			return
+		}
+		page, err := svc.Page(c.Request.Context(), appleaderboard.Query{
+			Tab: tab, Q: c.Query("q"), Mapped: mapped, Offset: offset, Limit: limit,
+		})
 		if err != nil {
 			transport.RespondError(c, err)
 			return
 		}
-		c.JSON(http.StatusOK, snapshotJSON(snap, svc.Refreshing()))
+		c.JSON(http.StatusOK, pageJSON(page, offset, limit, svc.Refreshing()))
 	})
 	api.POST("/leaderboard/refresh", func(c *gin.Context) {
 		joined := svc.Start()
@@ -48,13 +69,31 @@ func Register(api *gin.RouterGroup, svc Service) {
 	})
 }
 
-// snapshotDTO is the GET wire shape. sources, arena, and models are
-// always arrays — empty is [], never null.
-type snapshotDTO struct {
+// pageDTO is the GET wire shape: the cache status and counts beside one
+// tab's page. models and arena are always arrays — the active tab's page
+// rows, [] on the other.
+type pageDTO struct {
 	Refreshing bool                         `json:"refreshing"`
 	Sources    []sourceDTO                  `json:"sources"`
-	Arena      []valueobject.BenchmarkEntry `json:"arena"`
+	Tab        string                       `json:"tab"`
+	Page       pageMetaDTO                  `json:"page"`
+	Counts     countsDTO                    `json:"counts"`
 	Models     []modelDTO                   `json:"models"`
+	Arena      []valueobject.BenchmarkEntry `json:"arena"`
+}
+
+type pageMetaDTO struct {
+	Offset  int  `json:"offset"`
+	Limit   int  `json:"limit"`
+	Total   int  `json:"total"`
+	HasMore bool `json:"hasMore"`
+}
+
+type countsDTO struct {
+	Mine     int `json:"mine"`
+	Mapped   int `json:"mapped"`
+	Unmapped int `json:"unmapped"`
+	Arena    int `json:"arena"`
 }
 
 type sourceDTO struct {
@@ -97,9 +136,9 @@ type arenaMatchDTO struct {
 	VoteCount   *int     `json:"voteCount"`
 }
 
-func snapshotJSON(snap appleaderboard.Snapshot, refreshing bool) snapshotDTO {
-	sources := make([]sourceDTO, 0, len(snap.Sources))
-	for _, s := range snap.Sources {
+func pageJSON(page appleaderboard.Page, offset, limit int, refreshing bool) pageDTO {
+	sources := make([]sourceDTO, 0, len(page.Sources))
+	for _, s := range page.Sources {
 		sources = append(sources, sourceDTO{
 			ID:           s.ID.String(),
 			Name:         s.Name,
@@ -110,8 +149,40 @@ func snapshotJSON(snap appleaderboard.Snapshot, refreshing bool) snapshotDTO {
 			LastErrorAt:  rfc3339(s.LastErrorAt),
 		})
 	}
-	models := make([]modelDTO, 0, len(snap.Models))
-	for _, m := range snap.Models {
+	arena := []valueobject.BenchmarkEntry{}
+	models := []modelDTO{}
+	rows := 0
+	if page.Tab == "arena" {
+		arena = nonNilEntries(page.Arena)
+		rows = len(page.Arena)
+	} else {
+		models = modelsJSON(page.Models)
+		rows = len(page.Models)
+	}
+	return pageDTO{
+		Refreshing: refreshing,
+		Sources:    sources,
+		Tab:        page.Tab,
+		Page: pageMetaDTO{
+			Offset:  offset,
+			Limit:   limit,
+			Total:   page.Total,
+			HasMore: offset+rows < page.Total,
+		},
+		Counts: countsDTO{
+			Mine:     page.Counts.Mine,
+			Mapped:   page.Counts.Mapped,
+			Unmapped: page.Counts.Unmapped,
+			Arena:    page.Counts.Arena,
+		},
+		Models: models,
+		Arena:  arena,
+	}
+}
+
+func modelsJSON(in []appleaderboard.ModelBenchmark) []modelDTO {
+	models := make([]modelDTO, 0, len(in))
+	for _, m := range in {
 		effort := "default"
 		if m.Effort != "" {
 			effort = m.Effort.String()
@@ -131,12 +202,7 @@ func snapshotJSON(snap appleaderboard.Snapshot, refreshing bool) snapshotDTO {
 			Candidates:     nonNilEntries(m.Verdict.Candidates),
 		})
 	}
-	return snapshotDTO{
-		Refreshing: refreshing,
-		Sources:    sources,
-		Arena:      nonNilEntries(snap.Arena),
-		Models:     models,
-	}
+	return models
 }
 
 // matchedDisplay is the upstream display the deciding match used;

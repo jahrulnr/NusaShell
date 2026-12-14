@@ -108,7 +108,7 @@ func TestResetValidatesScopeAndClears(t *testing.T) {
 	if err != nil || res.Scope != "project:p_1" || res.MemoriesRemoved != 1 || res.SuggestionsCleared != 2 {
 		t.Fatalf("project reset = %+v, %v", res, err)
 	}
-	if got, err := app.List(ctx, Filter{}); err != nil {
+	if got, _, err := app.List(ctx, Filter{}); err != nil {
 		t.Fatal(err)
 	} else {
 		for _, v := range got {

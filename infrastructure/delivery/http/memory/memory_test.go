@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -87,6 +88,162 @@ func TestOwnerLifecycle(t *testing.T) {
 	}
 	if w := do(r, http.MethodDelete, "/api/memories/"+v.ID, ""); w.Code != 404 {
 		t.Fatalf("delete again %d", w.Code)
+	}
+}
+
+// The list pages in the database: data is one page, total counts every
+// match, hasMore says whether more follow, and an offset past the end
+// answers an empty page — no read ceiling.
+func TestListPagesJSON(t *testing.T) {
+	r, db := routerWithDB(t)
+	repo := repomemory.New(db)
+	ctx := context.Background()
+	for i := 0; i < 120; i++ {
+		desc := "desc"
+		if i >= 110 {
+			desc = "special desc"
+		}
+		m, err := aggregate.NewMemory("", valueobject.GlobalMemoryScope(), enum.MemoryTypeUser,
+			fmt.Sprintf("json-%03d", i), desc, "body", enum.MemorySourceOwner, "c_1", time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.Save(ctx, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	type page struct {
+		Data []struct {
+			Name string `json:"name"`
+		} `json:"data"`
+		Page struct {
+			Offset  int  `json:"offset"`
+			Limit   int  `json:"limit"`
+			Total   int  `json:"total"`
+			HasMore bool `json:"hasMore"`
+		} `json:"page"`
+	}
+	get := func(query string) page {
+		w := do(r, http.MethodGet, "/api/memories?"+query, "")
+		if w.Code != 200 {
+			t.Fatalf("GET %s = %d %s", query, w.Code, w.Body)
+		}
+		var p page
+		if err := json.Unmarshal(w.Body.Bytes(), &p); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	p := get("limit=50&offset=0")
+	if len(p.Data) != 50 || p.Page.Total != 120 || !p.Page.HasMore || p.Page.Offset != 0 || p.Page.Limit != 50 {
+		t.Fatalf("first page %+v", p.Page)
+	}
+	p = get("limit=50&offset=50")
+	if len(p.Data) != 50 || p.Page.Total != 120 || !p.Page.HasMore {
+		t.Fatalf("second page %+v", p.Page)
+	}
+	p = get("limit=50&offset=100")
+	if len(p.Data) != 20 || p.Page.Total != 120 || p.Page.HasMore {
+		t.Fatalf("last page: %d rows %+v", len(p.Data), p.Page)
+	}
+	p = get("limit=50&offset=500")
+	if len(p.Data) != 0 || p.Page.Total != 120 || p.Page.HasMore {
+		t.Fatalf("past the end: %d rows %+v", len(p.Data), p.Page)
+	}
+	p = get("q=special")
+	if p.Page.Total != 10 || len(p.Data) != 10 {
+		t.Fatalf("q total %d rows %d, want 10", p.Page.Total, len(p.Data))
+	}
+}
+
+// Suggestions page in the database like memories do: data is one page,
+// total counts every suggestion with the status, hasMore says whether
+// more follow, and an offset past the end answers an empty page.
+func TestSuggestionsPageJSON(t *testing.T) {
+	r, db := routerWithDB(t)
+	props := repomemory.NewProposals(db)
+	ctx := context.Background()
+	add := func(conv, name string) {
+		p, err := aggregate.NewMemoryProposal("", aggregate.MemoryProposalInput{
+			ConversationID: conv, MessageID: "m_1", Op: enum.MemoryProposalAdd, Scope: valueobject.GlobalMemoryScope(),
+			Type: enum.MemoryTypeUser, Name: name, Description: "d", Body: "b", Evidence: "e",
+		}, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := props.Add(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 1150; i++ {
+		add("c_new", fmt.Sprintf("fresh-%04d", i))
+	}
+	for i := 0; i < 50; i++ {
+		add("c_old", fmt.Sprintf("stale-%04d", i))
+	}
+	if n, err := props.DismissFrom(ctx, "c_old", time.Now()); err != nil || n != 50 {
+		t.Fatalf("dismiss %d, %v", n, err)
+	}
+	type page struct {
+		Data []json.RawMessage `json:"data"`
+		Page struct {
+			Offset  int  `json:"offset"`
+			Limit   int  `json:"limit"`
+			Total   int  `json:"total"`
+			HasMore bool `json:"hasMore"`
+		} `json:"page"`
+		Pending int `json:"pending"`
+	}
+	get := func(query string) page {
+		w := do(r, http.MethodGet, "/api/memory-suggestions?"+query, "")
+		if w.Code != 200 {
+			t.Fatalf("GET %s = %d %s", query, w.Code, w.Body)
+		}
+		var p page
+		if err := json.Unmarshal(w.Body.Bytes(), &p); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	// S1: a page past the old ceiling still returns rows.
+	p := get("limit=100&offset=1000")
+	if len(p.Data) != 100 || p.Page.Total != 1150 || !p.Page.HasMore || p.Pending != 1150 {
+		t.Fatalf("offset 1000: %d rows %+v pending %d", len(p.Data), p.Page, p.Pending)
+	}
+	p = get("limit=100&offset=1100")
+	if len(p.Data) != 50 || p.Page.Total != 1150 || p.Page.HasMore {
+		t.Fatalf("last page: %d rows %+v", len(p.Data), p.Page)
+	}
+	// S2: an offset past the end answers an empty page.
+	p = get("limit=100&offset=5000")
+	if len(p.Data) != 0 || p.Page.Total != 1150 || p.Page.HasMore {
+		t.Fatalf("past the end: %d rows %+v", len(p.Data), p.Page)
+	}
+	// S3: page params outside the contract's range are a 400.
+	for _, q := range []string{"limit=0", "limit=201", "offset=-1"} {
+		if w := do(r, http.MethodGet, "/api/memory-suggestions?"+q, ""); w.Code != http.StatusBadRequest {
+			t.Fatalf("GET ?%s = %d, want 400", q, w.Code)
+		}
+	}
+	// S4: the status filter counts its own set; pending still reports
+	// what waits.
+	p = get("status=decided&limit=100&offset=0")
+	if len(p.Data) != 50 || p.Page.Total != 50 || p.Page.HasMore || p.Pending != 1150 {
+		t.Fatalf("decided: %d rows %+v pending %d", len(p.Data), p.Page, p.Pending)
+	}
+	p = get("status=pending&limit=100&offset=0")
+	if p.Page.Total != 1150 || p.Pending != 1150 {
+		t.Fatalf("pending: %+v pending %d", p.Page, p.Pending)
+	}
+}
+
+// Page params outside the contract's range are a 400, as before.
+func TestListRejectsBadPageParams(t *testing.T) {
+	r := router(t)
+	for _, q := range []string{"limit=0", "limit=201", "limit=abc", "offset=-1", "offset=abc"} {
+		if w := do(r, http.MethodGet, "/api/memories?"+q, ""); w.Code != http.StatusBadRequest {
+			t.Fatalf("GET ?%s = %d, want 400", q, w.Code)
+		}
 	}
 }
 

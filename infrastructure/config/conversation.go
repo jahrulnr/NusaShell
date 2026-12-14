@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"strings"
+	"time"
 )
 
 type ConversationConfig struct {
@@ -22,6 +23,18 @@ type ConversationConfig struct {
 	// contract admits. The option is still absent unless the model's catalog
 	// declares that token under capabilities.prompt_cache.ttl.
 	PromptCacheTTL string `json:"prompt_cache_ttl"`
+	// IdleCompact folds a harness room shortly before the prompt cache its
+	// last turn left warm expires, so the next turn caches a checkpoint
+	// instead of the whole history again. "on" or "off" — a token, because
+	// ApplyDefaults refills a false bool.
+	IdleCompact string `json:"idle_compact" default:"on"`
+	// IdleCompactLead is how long before that cache expires the fold
+	// starts. A lead under 30s is raised to 30s.
+	IdleCompactLead Duration `json:"idle_compact_lead" default:"60s"`
+	// IdleCompactMinTokens is the smallest estimated context an idle fold
+	// is worth: below it, caching the history again costs less than the
+	// summary does.
+	IdleCompactMinTokens int `json:"idle_compact_min_tokens" default:"32000"`
 	// AutoContinue is the server default for resuming a turn the harness
 	// cut: a room on inherit follows it, on/off override it per room.
 	AutoContinue bool `json:"auto_continue"`
@@ -56,16 +69,29 @@ func (c *ConversationConfig) Normalize() {
 		c.WorkersMaxPerTurn = 0
 	}
 	c.PromptCacheTTL = strings.TrimSpace(c.PromptCacheTTL)
+	c.IdleCompact = strings.TrimSpace(c.IdleCompact)
+	if c.IdleCompactMinTokens < 0 {
+		c.IdleCompactMinTokens = 0
+	}
 	ApplyDefaults(c)
+	if c.IdleCompactLead < Duration(30*time.Second) {
+		c.IdleCompactLead = Duration(30 * time.Second)
+	}
 }
 
-// validate rejects a prompt-cache token outside the contract's vocabulary.
-// The zero value is off and always legal.
+// validate rejects a prompt-cache token outside the contract's vocabulary
+// and an idle-compaction switch that is neither on nor off. The zero values
+// are always legal.
 func (c ConversationConfig) validate() error {
 	switch c.PromptCacheTTL {
 	case "", "5m", "1h":
+	default:
+		return fmt.Errorf(`conversation.prompt_cache_ttl %q is not a value — the admitted tokens are "", "5m", "1h"`,
+			c.PromptCacheTTL)
+	}
+	switch c.IdleCompact {
+	case "", "on", "off":
 		return nil
 	}
-	return fmt.Errorf(`conversation.prompt_cache_ttl %q is not a value — the admitted tokens are "", "5m", "1h"`,
-		c.PromptCacheTTL)
+	return fmt.Errorf(`conversation.idle_compact %q is not a value — the admitted tokens are "on", "off"`, c.IdleCompact)
 }

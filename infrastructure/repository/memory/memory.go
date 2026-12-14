@@ -20,9 +20,6 @@ import (
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
-// maxList bounds one listing.
-const maxList = 1000
-
 type Repository struct{ db *sql.DB }
 
 func New(db *sql.DB) *Repository { return &Repository{db: db} }
@@ -99,8 +96,7 @@ func (r *Repository) Get(ctx context.Context, id string) (*aggregate.Memory, err
 }
 
 // ListAll returns every memory — live, stale, and archived — with no
-// listing cap. List's maxList bound is a read budget for interactive
-// callers; an export that must not silently drop rows uses this.
+// listing cap. An export that must not silently drop rows uses this.
 func (r *Repository) ListAll(ctx context.Context) ([]*aggregate.Memory, error) {
 	rows, err := r.db.QueryContext(ctx, `SELECT `+cols+` FROM memories m ORDER BY m.updated_at DESC, m.seq DESC`)
 	if err != nil {
@@ -128,10 +124,19 @@ func (r *Repository) FindByName(ctx context.Context, scope valueobject.MemorySco
 	return m, err
 }
 
-func (r *Repository) List(ctx context.Context, f drepo.MemoryFilter) ([]drepo.MemoryHit, error) {
+// List answers one page of the memories the filter matches and how many
+// match in all. The page and the count read the same WHERE, so total is
+// exact and there is no read ceiling: an offset past the matches answers
+// an empty page. Limit is the page size; a value outside 1–200 reads as
+// 200, and a caller that wants more pages with Offset.
+func (r *Repository) List(ctx context.Context, f drepo.MemoryFilter) ([]drepo.MemoryHit, int, error) {
 	limit := f.Limit
-	if limit <= 0 || limit > maxList {
-		limit = maxList
+	if limit < 1 || limit > 200 {
+		limit = 200
+	}
+	offset := f.Offset
+	if offset < 0 {
+		offset = 0
 	}
 	var where []string
 	var args []any
@@ -156,23 +161,32 @@ func (r *Repository) List(ctx context.Context, f drepo.MemoryFilter) ([]drepo.Me
 		where = append(where, "m.status <> 'archived'")
 	}
 	match := ftsQuery(f.Query)
-	query := `SELECT ` + cols + `, 0 FROM memories m`
+	from := `memories m`
+	if match != "" {
+		from = `memories_fts JOIN memories m ON m.seq = memories_fts.rowid`
+		where = append([]string{"memories_fts MATCH ?"}, where...)
+		args = append([]any{match}, args...)
+	}
+	clause := ""
+	if len(where) > 0 {
+		clause = " WHERE " + strings.Join(where, " AND ")
+	}
+	var total int
+	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+from+clause, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	query := `SELECT ` + cols + `, 0 FROM ` + from
 	order := ` ORDER BY m.updated_at DESC, m.seq DESC`
 	if match != "" {
 		// bm25 is lower-is-better and negative; name and description
 		// weigh more than the body, since they say what a memory is.
-		query = `SELECT ` + cols + `, bm25(memories_fts, 4.0, 2.0, 1.0) FROM memories_fts JOIN memories m ON m.seq = memories_fts.rowid`
-		where = append([]string{"memories_fts MATCH ?"}, where...)
-		args = append([]any{match}, args...)
-		order = ` ORDER BY 17`
+		// Equal scores fall to seq, so pages never repeat or skip a row.
+		query = `SELECT ` + cols + `, bm25(memories_fts, 4.0, 2.0, 1.0) FROM ` + from
+		order = ` ORDER BY 17, m.seq DESC`
 	}
-	if len(where) > 0 {
-		query += " WHERE " + strings.Join(where, " AND ")
-	}
-	args = append(args, limit)
-	rows, err := r.db.QueryContext(ctx, query+order+` LIMIT ?`, args...)
+	rows, err := r.db.QueryContext(ctx, query+clause+order+` LIMIT ? OFFSET ?`, append(args, limit, offset)...)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer rows.Close()
 	var hits []drepo.MemoryHit
@@ -180,7 +194,7 @@ func (r *Repository) List(ctx context.Context, f drepo.MemoryFilter) ([]drepo.Me
 		var rank float64
 		m, err := scanRow(rows, &rank)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		score := 0.0
 		if match != "" {
@@ -192,7 +206,10 @@ func (r *Repository) List(ctx context.Context, f drepo.MemoryFilter) ([]drepo.Me
 		}
 		hits = append(hits, drepo.MemoryHit{Memory: m, Score: score})
 	}
-	return hits, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	return hits, total, nil
 }
 
 func (r *Repository) Delete(ctx context.Context, id string) error {

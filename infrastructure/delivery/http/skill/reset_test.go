@@ -235,7 +235,7 @@ func TestSkillWritesRefuseWhileAResetIsUnsettled(t *testing.T) {
 	if err := reposkill.NewOwnership(db).Save(ctx, row, ""); err != nil {
 		t.Fatal(err)
 	}
-	digest := rowByName(t, rowsOf(t, get(t, r, "/api/skills")), "alpha")["digest"].(string)
+	digest := readSkillDoc(t, get(t, r, "/api/skills/alpha"))["digest"].(string)
 	rec = post(t, r, "/api/skills/alpha/level", `{"level":"user","digest":"`+digest+`"}`)
 	if rec.Code != 204 {
 		t.Fatalf("a level move after settlement answered %d: %s", rec.Code, rec.Body)

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -30,7 +31,7 @@ Learned and authored skills, through the running server. Every command takes
   change show <id>                      one change with the file it wrote
   change revert <id> [--reason TEXT]    undo an applied change
 
-A digest is the one list/show returned. A 409 means the file moved since that
+A digest is the one show returned. A 409 means the file moved since that
 read, or the change can no longer be reverted; read it again before retrying.
 `
 
@@ -157,27 +158,59 @@ func Skill(args []string, stdout, stderr io.Writer) int {
 		}
 		return 0
 	case "show":
-		var list struct {
-			Data []skillRowWire `json:"data"`
+		// The list row no longer carries the digest: the detail read owns
+		// it. The row's own fields still come from the list — queried by
+		// name so a catalog past one page still finds it, paging until the
+		// exact name turns up or the matching rows run out.
+		lq := url.Values{}
+		for k, vs := range q {
+			lq[k] = vs
 		}
-		if err := srv.call(ctx, http.MethodGet, "/api/skills", q, nil, &list); err != nil {
-			printErr(stderr, err)
-			return 1
-		}
-		for _, row := range list.Data {
-			if row.Name != pos[0] {
-				continue
+		lq.Set("q", pos[0])
+		lq.Set("limit", "200")
+		var row *skillRowWire
+		for read := 0; ; {
+			lq.Set("offset", strconv.Itoa(read))
+			var page struct {
+				Data  []skillRowWire `json:"data"`
+				Total int            `json:"total"`
 			}
-			raw, err := json.MarshalIndent(row, "", "  ")
-			if err != nil {
+			if err := srv.call(ctx, http.MethodGet, "/api/skills", lq, nil, &page); err != nil {
 				printErr(stderr, err)
 				return 1
 			}
-			fmt.Fprintln(stdout, string(raw))
-			return 0
+			for i := range page.Data {
+				if page.Data[i].Name == pos[0] {
+					row = &page.Data[i]
+					break
+				}
+			}
+			read += len(page.Data)
+			if row != nil || len(page.Data) == 0 || read >= page.Total {
+				break
+			}
 		}
-		fmt.Fprintf(stderr, "%s: no such skill %q\n", CLIName, pos[0])
-		return 1
+		if row == nil {
+			fmt.Fprintf(stderr, "%s: no such skill %q\n", CLIName, pos[0])
+			return 1
+		}
+		var detail struct {
+			Data struct {
+				Digest string `json:"digest"`
+			} `json:"data"`
+		}
+		if err := srv.call(ctx, http.MethodGet, "/api/skills/"+url.PathEscape(pos[0]), q, nil, &detail); err != nil {
+			printErr(stderr, err)
+			return 1
+		}
+		row.Digest = detail.Data.Digest
+		raw, err := json.MarshalIndent(row, "", "  ")
+		if err != nil {
+			printErr(stderr, err)
+			return 1
+		}
+		fmt.Fprintln(stdout, string(raw))
+		return 0
 	case "read":
 		var out struct {
 			Data struct {

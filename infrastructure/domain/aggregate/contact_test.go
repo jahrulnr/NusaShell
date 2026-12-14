@@ -1,6 +1,7 @@
 package aggregate
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -250,6 +251,75 @@ func TestBuiltinGuardDefaultsAndGroupDefault(t *testing.T) {
 	g.SetGuard(valueobject.GuardCheckpoints{Reply: true})
 	if g.Guard() != (valueobject.GuardCheckpoints{Reply: true}) {
 		t.Fatalf("group guard after set %+v", g.Guard())
+	}
+}
+
+// The built-in trusted and guest grants (ADR-0015 §2): each works inside
+// the chat's own folder ("@room") under the guard, and each keeps exec,
+// owner memory, and the browser closed — none delegates the whole host.
+func TestBuiltinTrustedAndGuestGrants(t *testing.T) {
+	cases := []struct {
+		id       valueobject.PolicyID
+		tools    []valueobject.AccessCategory
+		folders  []string
+		runtimes []enum.Runtime
+	}{
+		{valueobject.ContactPolicyTrusted,
+			[]valueobject.AccessCategory{
+				valueobject.AccessReadWorkspace, valueobject.AccessWriteWorkspace,
+				valueobject.AccessNetwork, valueobject.AccessSendFiles,
+			},
+			[]string{valueobject.AccessRoomFolder},
+			[]enum.Runtime{enum.RuntimeHarness, enum.RuntimeAgent}},
+		{valueobject.ContactPolicyGuest,
+			[]valueobject.AccessCategory{
+				valueobject.AccessReadWorkspace, valueobject.AccessWriteWorkspace,
+				valueobject.AccessSendFiles,
+			},
+			[]string{valueobject.AccessRoomFolder},
+			[]enum.Runtime{enum.RuntimeHarness}},
+	}
+	for _, tc := range cases {
+		p, ok := BuiltinAccessPolicy(tc.id)
+		if !ok {
+			t.Fatalf("%s is not built in", tc.id)
+		}
+		rules := p.Rules()
+		if !slices.Equal(rules.Tools, tc.tools) {
+			t.Fatalf("%s tools = %v, want %v", tc.id, rules.Tools, tc.tools)
+		}
+		if !slices.Equal(rules.Folders, tc.folders) {
+			t.Fatalf("%s folders = %v, want %v", tc.id, rules.Folders, tc.folders)
+		}
+		if !slices.Equal(rules.Runtimes, tc.runtimes) {
+			t.Fatalf("%s runtimes = %v, want %v", tc.id, rules.Runtimes, tc.runtimes)
+		}
+		if rules.MemoryScope != valueobject.MemoryScopeNone {
+			t.Fatalf("%s memory scope = %q, want none", tc.id, rules.MemoryScope)
+		}
+		if len(rules.MCPServers) != 0 || len(rules.Projects) != 0 || rules.TurnsPerDay != 0 {
+			t.Fatalf("%s grants more than its lists: %+v", tc.id, rules)
+		}
+		if rules.Guard.GuardCheckpoints != valueobject.AllGuardCheckpoints {
+			t.Fatalf("%s guard %+v, want all on", tc.id, rules.Guard.GuardCheckpoints)
+		}
+		// The closed half of the contract: no whole-host delegation, no
+		// owner memory, no ambient bundled server — the guard judges the
+		// sensitive calls the grants do reach.
+		if rules.AllowsHostExec() {
+			t.Fatalf("%s AllowsHostExec", tc.id)
+		}
+		if rules.AllowsOwnerMemory() {
+			t.Fatalf("%s AllowsOwnerMemory", tc.id)
+		}
+		if rules.Unrestricted() {
+			t.Fatalf("%s Unrestricted", tc.id)
+		}
+		for _, server := range []string{"browser", "memory"} {
+			if rules.AllowsMCPServer(server, true, "") {
+				t.Fatalf("%s reached bundled server %q", tc.id, server)
+			}
+		}
 	}
 }
 

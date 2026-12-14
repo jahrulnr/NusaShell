@@ -38,14 +38,19 @@ func builtinRules(t *testing.T, id valueobject.PolicyID) valueobject.AccessRules
 }
 
 // A trusted contact in a room that works in the chat's own folder is
-// admitted — the folder hosts the turn without a grant — but the trusted
-// policy's tool gates still close read and write.
-func TestTrustedContactInItsChatWorkspaceIsAdmittedWithoutFolderTools(t *testing.T) {
+// admitted, its built-in "@room" grant resolves to that folder, and the
+// folder-bound tools are offered inside it — while exec, owner memory,
+// and the browser stay closed.
+func TestTrustedContactInItsChatWorkspaceIsAdmittedWithRoomTools(t *testing.T) {
 	root := t.TempDir()
 	ran := false
 	svc := &scriptedTurn{tool: "read_file"}
 	contacts := &fakeContactAccess{adm: admittedContact(builtinRules(t, valueobject.ContactPolicyTrusted))}
 	d, conv := chatRoomDeps(t, svc, contacts, root)
+	// The built-in grants run every guard checkpoint: the turn's guard
+	// must answer or the fail-closed default denies the input itself.
+	guard := &fakeGuard{}
+	d.Guard = guard
 	bundle := d.Environments[enum.EnvironmentLocal].(EnvironmentBundle)
 	bundle.Tools["read_file"] = spyTool{name: "read_file", ran: &ran}
 	d.Environments[enum.EnvironmentLocal] = bundle
@@ -56,39 +61,58 @@ func TestTrustedContactInItsChatWorkspaceIsAdmittedWithoutFolderTools(t *testing
 	if err != nil {
 		t.Fatalf("a room in its own chat workspace was refused: %v", err)
 	}
-	if adm.Access.AllowsFolder(conv.Workspace()) {
-		t.Fatal("the trusted grant must not carry a folder it never named")
+	// The built-in grant names "@room": resolved for this room it is the
+	// room's own folder, never the literal token.
+	if !adm.Access.AllowsFolder(conv.Workspace()) {
+		t.Fatalf("the trusted grant did not resolve @room to %q: %v", conv.Workspace(), adm.Access.Folders)
 	}
-	// The gate classifies the workspace by the turn's rules: no folder
-	// grant means no folder-bound tool, whatever the room's own folder is.
-	turnCtx := dservice.WithWorkspaceDir(bound, conv.Workspace())
-	for _, name := range []string{"read_file", "write_file", "apply_patch", "search"} {
-		if restrictedToolAllowed(turnCtx, testSchema(t, name)) {
-			t.Errorf("%s offered to a trusted contact with no folder grant", name)
+	for _, folder := range adm.Access.Folders {
+		if folder == valueobject.AccessRoomFolder {
+			t.Fatal("the admission kept the literal @room grant")
 		}
 	}
+	// The gate classifies the workspace by the turn's rules: the room's
+	// own folder hosts read and write; the categories the policy
+	// withholds — exec, owner memory, the browser — stay closed.
+	turnCtx := dservice.WithWorkspaceDir(bound, conv.Workspace())
+	for _, name := range []string{"read_file", "write_file", "apply_patch", "search"} {
+		if !restrictedToolAllowed(turnCtx, testSchema(t, name)) {
+			t.Errorf("%s refused inside the trusted contact's own chat workspace", name)
+		}
+	}
+	for _, name := range []string{"exec", "exec_session", "memory", "update_plan"} {
+		if restrictedToolAllowed(turnCtx, testSchema(t, name)) {
+			t.Errorf("%s offered to a trusted contact", name)
+		}
+	}
+	if restrictedToolAllowed(turnCtx, testSchema(t, "browser_navigate").WithMCPServer("browser")) {
+		t.Error("the browser server was offered to a trusted contact")
+	}
 
-	// The whole send path agrees: the call is refused and recorded.
+	// The whole send path agrees: the granted call reaches its executor.
 	if err := send(t, d, nil, channelOpts()); err != nil {
 		t.Fatal(err)
 	}
-	if ran {
-		t.Fatal("a folder-bound tool reached its executor for a trusted contact")
+	if !ran {
+		t.Fatal("the granted read_file never reached its executor")
 	}
 	loaded, err := d.Convs.Load(t.Context(), "room")
 	if err != nil {
 		t.Fatal(err)
 	}
-	refused := false
+	ranTool := false
 	for _, m := range loaded.Messages() {
 		for _, tc := range m.ToolCalls() {
-			if tc.Name() == "read_file" && strings.Contains(tc.Output(), "tool not permitted") {
-				refused = true
+			if tc.Name() == "read_file" && strings.Contains(tc.Output(), "spy-ok") {
+				ranTool = true
 			}
 		}
 	}
-	if !refused {
-		t.Fatal("the denied read_file did not record its refusal")
+	if !ranTool {
+		t.Fatal("the admitted read_file did not record its result")
+	}
+	if qs := guard.called(enum.GuardInput); len(qs) != 1 {
+		t.Fatalf("guard input queries = %d, want the built-in's checkpoint to judge the turn", len(qs))
 	}
 }
 

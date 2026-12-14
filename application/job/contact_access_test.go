@@ -3,6 +3,7 @@ package job
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -177,6 +178,102 @@ func TestRestrictedToolAllowedGateTable(t *testing.T) {
 		contactRules("/nonexistent-grant"))
 	if restrictedToolAllowed(foreign, testSchema(t, "read_file")) {
 		t.Fatal("read_file outside the granted folders must fail")
+	}
+}
+
+// The built-in grants drive the same gate once "@room" resolves to the
+// room's dir: guest reaches the folder tools inside it — never exec,
+// owner memory, the network, or the browser; trusted adds the network
+// tools and still closes exec. The same rules bound to a turn working in
+// another folder reach nothing folder-bound.
+func TestRestrictedToolAllowedBuiltinGrants(t *testing.T) {
+	room := t.TempDir()
+	guest := builtinRules(t, valueobject.ContactPolicyGuest).ForRoom(room)
+	guestCtx := dservice.WithContactAccess(dservice.WithWorkspaceDir(context.Background(), room), guest)
+	for name, want := range map[string]bool{
+		"read_file":       true, // read_workspace inside @room
+		"search":          true,
+		"read_media":      true,
+		"project_context": true,
+		"write_file":      true, // write_workspace inside @room
+		"apply_patch":     true,
+		"web_search":      false, // no network_egress
+		"web_fetch":       false,
+		"web_answer":      false,
+		"exec":            false, // no whole-host grant
+		"exec_session":    false,
+		"memory":          false, // no owner memory scope
+		"update_plan":     false,
+	} {
+		if got := restrictedToolAllowed(guestCtx, testSchema(t, name)); got != want {
+			t.Errorf("guest restrictedToolAllowed(%q) = %v, want %v", name, got, want)
+		}
+	}
+	if restrictedToolAllowed(guestCtx, testSchema(t, "browser_navigate").WithMCPServer("browser")) {
+		t.Error("guest reached the browser server")
+	}
+
+	trusted := builtinRules(t, valueobject.ContactPolicyTrusted).ForRoom(room)
+	trustedCtx := dservice.WithContactAccess(dservice.WithWorkspaceDir(context.Background(), room), trusted)
+	for name, want := range map[string]bool{
+		"read_file":    true,
+		"write_file":   true,
+		"web_search":   true, // network_egress
+		"web_fetch":    true,
+		"web_answer":   true,
+		"exec":         false, // still no whole-host grant
+		"exec_session": false,
+		"memory":       false,
+		"update_plan":  false,
+	} {
+		if got := restrictedToolAllowed(trustedCtx, testSchema(t, name)); got != want {
+			t.Errorf("trusted restrictedToolAllowed(%q) = %v, want %v", name, got, want)
+		}
+	}
+	if restrictedToolAllowed(trustedCtx, testSchema(t, "browser_navigate").WithMCPServer("browser")) {
+		t.Error("trusted reached the browser server")
+	}
+
+	// The same guest rules bound to a turn working in a different folder
+	// reach nothing folder-bound.
+	foreign := dservice.WithContactAccess(
+		dservice.WithWorkspaceDir(context.Background(), t.TempDir()),
+		guest)
+	for _, name := range []string{"read_file", "write_file", "apply_patch", "search"} {
+		if restrictedToolAllowed(foreign, testSchema(t, name)) {
+			t.Errorf("guest %s allowed outside its room folder", name)
+		}
+	}
+}
+
+// An explicit exec grant runs the local terminal only while every guard
+// checkpoint is on (AccessRules.AllowsExec): trusted plus exec admits
+// exec, exec_session, and write_stdin under the full guard and refuses
+// all three the moment the tool checkpoint drops. The built-ins
+// themselves still hold no exec — the table above keeps them closed.
+func TestRestrictedToolAllowedExecGrant(t *testing.T) {
+	room := t.TempDir()
+	execRules := builtinRules(t, valueobject.ContactPolicyTrusted)
+	execRules.Tools = append(slices.Clone(execRules.Tools), valueobject.AccessExec)
+
+	full := dservice.WithContactAccess(
+		dservice.WithWorkspaceDir(context.Background(), room),
+		execRules.ForRoom(room))
+	for _, name := range []string{"exec", "exec_session", "write_stdin"} {
+		if !restrictedToolAllowed(full, testSchema(t, name)) {
+			t.Errorf("exec grant under the full guard refused %s", name)
+		}
+	}
+
+	unguarded := execRules
+	unguarded.Guard.Tool = false
+	partial := dservice.WithContactAccess(
+		dservice.WithWorkspaceDir(context.Background(), room),
+		unguarded.ForRoom(room))
+	for _, name := range []string{"exec", "exec_session", "write_stdin"} {
+		if restrictedToolAllowed(partial, testSchema(t, name)) {
+			t.Errorf("exec grant with the tool checkpoint off allowed %s", name)
+		}
 	}
 }
 

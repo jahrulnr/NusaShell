@@ -173,8 +173,11 @@ func TestSkillsPageJoinsTheCatalogEndToEnd(t *testing.T) {
 	if releaseRow["level"] != "agent" {
 		t.Errorf("the join missed the row: %v", releaseRow)
 	}
-	if releaseRow["digest"] != valueobject.SkillDigest(release) {
-		t.Errorf("the digest is not the whole file's: %v", releaseRow["digest"])
+	if _, present := releaseRow["digest"]; present {
+		t.Errorf("the list row still carries the digest; the detail read owns it: %v", releaseRow)
+	}
+	if readSkillDoc(t, get(t, r, "/api/skills/release-notes"))["digest"] != valueobject.SkillDigest(release) {
+		t.Errorf("the detail's digest is not the whole file's")
 	}
 	if releaseRow["source"] != "nusashell" || releaseRow["path"] != filepath.Join(nusashell, "release-notes", "SKILL.md") {
 		t.Errorf("the catalog fields did not pass through: %v", releaseRow)
@@ -209,8 +212,8 @@ func TestMoveLevelTakeBackAndRegrantEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Take the skill back: the digest comes from the page's own response.
-	digest := rowByName(t, rowsOf(t, get(t, r, "/api/skills")), "release-notes")["digest"].(string)
+	// Take the skill back: the digest comes from the detail read's response.
+	digest := readSkillDoc(t, get(t, r, "/api/skills/release-notes"))["digest"].(string)
 	rec := post(t, r, "/api/skills/release-notes/level", `{"level":"user","digest":"`+digest+`"}`)
 	if rec.Code != 204 {
 		t.Fatalf("the take-back answered %d: %s", rec.Code, rec.Body)
@@ -232,9 +235,9 @@ func TestMoveLevelTakeBackAndRegrantEndToEnd(t *testing.T) {
 	if valueobject.SkillDigest(hand) == valueobject.SkillDigest(release) {
 		t.Fatal("the hand edit did not change the file")
 	}
-	digest = rowByName(t, rowsOf(t, get(t, r, "/api/skills")), "release-notes")["digest"].(string)
+	digest = readSkillDoc(t, get(t, r, "/api/skills/release-notes"))["digest"].(string)
 	if digest != valueobject.SkillDigest(hand) {
-		t.Fatalf("the page shows a digest the disk does not have: %q", digest)
+		t.Fatalf("the detail shows a digest the disk does not have: %q", digest)
 	}
 	rec = post(t, r, "/api/skills/release-notes/level", `{"level":"agent","digest":"`+digest+`"}`)
 	if rec.Code != 204 {

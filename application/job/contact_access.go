@@ -122,9 +122,10 @@ func restrictedToolAllowed(ctx context.Context, schema valueobject.ToolSchema) b
 	case "memory", "owner":
 		return rules.AllowsOwnerMemory()
 	case "exec", "exec_session", "write_stdin":
-		// The local terminal has no confinement: only a grant covering
-		// the whole host delegates it — an exec-only grant does not.
-		return rules.AllowsHostExec()
+		// The local terminal has no confinement: it runs for the whole
+		// host, or for an explicit exec grant held under every guard
+		// checkpoint (AccessRules.AllowsExec).
+		return rules.AllowsExec()
 	case "update_plan":
 		return false
 	case dservice.ToolMCPSearch, dservice.ToolMCPCall:

@@ -334,11 +334,19 @@ func (a *App) proposalView(ctx context.Context, p *aggregate.MemoryProposal) Pro
 	return v
 }
 
-// Proposals answers the suggestions waiting for the owner ("pending") or
-// those decided ("decided"), newest first, and how many wait.
-func (a *App) Proposals(ctx context.Context, status string, limit int) ([]ProposalView, int, error) {
+// ProposalList is one page of suggestions and the pending badge count.
+type ProposalList struct {
+	Items   []ProposalView
+	Total   int
+	Pending int
+}
+
+// Proposals answers one page of the suggestions waiting for the owner
+// ("pending") or those decided ("decided"), newest first, how many match
+// the status, and how many wait.
+func (a *App) Proposals(ctx context.Context, status string, offset, limit int) (ProposalList, error) {
 	if a.proposals == nil {
-		return nil, 0, nil
+		return ProposalList{}, nil
 	}
 	statuses := []enum.MemoryProposalStatus{enum.MemoryProposalPending}
 	switch status {
@@ -346,21 +354,21 @@ func (a *App) Proposals(ctx context.Context, status string, limit int) ([]Propos
 	case "decided":
 		statuses = []enum.MemoryProposalStatus{enum.MemoryProposalAccepted, enum.MemoryProposalDismissed}
 	default:
-		return nil, 0, apperror.New(400, `status must be "pending" or "decided"`, nil)
+		return ProposalList{}, apperror.New(400, `status must be "pending" or "decided"`, nil)
 	}
-	list, err := a.proposals.List(ctx, statuses, limit)
+	list, total, err := a.proposals.List(ctx, statuses, offset, limit)
 	if err != nil {
-		return nil, 0, err
+		return ProposalList{}, err
 	}
 	pending, err := a.proposals.CountPending(ctx)
 	if err != nil {
-		return nil, 0, err
+		return ProposalList{}, err
 	}
 	out := make([]ProposalView, len(list))
 	for i, p := range list {
 		out[i] = a.proposalView(ctx, p)
 	}
-	return out, pending, nil
+	return ProposalList{Items: out, Total: total, Pending: pending}, nil
 }
 
 // ProposalEdit is the owner's change to a suggestion as they accept it.

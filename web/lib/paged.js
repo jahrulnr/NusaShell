@@ -1,0 +1,202 @@
+// Paged collection controller: one API for offset- and cursor-paged
+// lists. loadFirst starts a new generation — it resets the rows and
+// aborts every in-flight request — and loadNext fetches one more page on
+// the `place` side: 'append' adds it at the end (newest-first lists),
+// 'prepend' at the front (oldest-first timelines). refreshHead quietly
+// refetches only the first page and merges it by keyOf: held rows inside
+// the head range that the page no longer carries are dropped, held rows
+// the page carries are replaced in place, and page rows not held are
+// inserted on the head side. A page sharing no key with the held rows is
+// treated as a new first page. Successful states are cached per key in a
+// bounded LRU, so a controller created later restores rows, params, and
+// paging position without fetching; the caller then calls refreshHead()
+// to catch up. Responses from an older generation are dropped silently.
+import { createLru } from './lru.js';
+
+const cache = createLru(50);
+
+export function createPagedCollection({ key, paging, pageSize, place = 'append', keyOf, fetchPage }) {
+  const mode = paging === 'cursor' ? 'cursor' : 'offset';
+  const side = place === 'prepend' ? 'prepend' : 'append';
+  const listeners = new Set();
+  const pending = new Set();
+  let disposed = false;
+  let generation = 0;
+
+  const hit = cache.get(key);
+  let rows = hit ? hit.rows.slice() : [];
+  let hasMore = hit ? hit.hasMore : false;
+  let status = 'idle';
+  let error = null;
+  let params = hit ? hit.params : undefined;
+  let nextCursor = hit ? hit.nextCursor : undefined;
+  let offset = hit ? hit.offset : 0;
+
+  const notify = () => {
+    for (const fn of [...listeners]) fn();
+  };
+  const writeCache = () => {
+    cache.set(key, { rows: rows.slice(), params, hasMore, nextCursor, offset });
+  };
+  const abortPending = () => {
+    for (const ac of pending) ac.abort();
+    pending.clear();
+  };
+  const fail = (err) => {
+    status = 'error';
+    error = err && err.message ? String(err.message) : String(err);
+  };
+
+  // One fetchPage round-trip. Resolves { page }, { error }, or null when
+  // the answer is stale — an older generation, an aborted signal, or a
+  // disposed controller — which is dropped silently.
+  const run = async (offsetArg, cursorArg) => {
+    const ac = new AbortController();
+    const gen = generation;
+    pending.add(ac);
+    try {
+      const page = await fetchPage({
+        offset: mode === 'offset' ? offsetArg : undefined,
+        cursor: mode === 'cursor' ? cursorArg : undefined,
+        limit: pageSize,
+        params,
+        signal: ac.signal,
+      });
+      return disposed || gen !== generation || ac.signal.aborted ? null : { page };
+    } catch (err) {
+      return disposed || gen !== generation || ac.signal.aborted ? null : { error: err };
+    } finally {
+      pending.delete(ac);
+    }
+  };
+
+  const applyFirst = (page) => {
+    const items = page.items || [];
+    rows = items.slice();
+    hasMore = !!page.hasMore;
+    nextCursor = page.nextCursor;
+    offset = items.length;
+    status = 'idle';
+    error = null;
+  };
+
+  const loadFirst = async (nextParams) => {
+    if (disposed) return;
+    generation += 1;
+    abortPending();
+    params = nextParams;
+    rows = [];
+    hasMore = false;
+    nextCursor = undefined;
+    offset = 0;
+    error = null;
+    status = 'loading';
+    notify();
+    const res = await run(0, undefined);
+    if (!res) return;
+    if ('error' in res) {
+      fail(res.error);
+    } else {
+      applyFirst(res.page);
+    }
+    notify();
+    if (!('error' in res)) writeCache();
+  };
+
+  const loadNext = async () => {
+    if (disposed || !hasMore || pending.size > 0) return;
+    status = 'more';
+    error = null;
+    notify();
+    const res = await run(offset, nextCursor);
+    if (!res) return;
+    if ('error' in res) {
+      fail(res.error);
+      notify();
+      return;
+    }
+    const items = res.page.items || [];
+    rows = side === 'append' ? rows.concat(items) : items.concat(rows);
+    hasMore = !!res.page.hasMore;
+    nextCursor = res.page.nextCursor;
+    offset += items.length;
+    status = 'idle';
+    error = null;
+    notify();
+    writeCache();
+  };
+
+  const refreshHead = async () => {
+    if (disposed) return;
+    const res = await run(0, undefined);
+    if (!res) return;
+    if ('error' in res) {
+      fail(res.error);
+      notify();
+      return;
+    }
+    const page = res.page;
+    const items = page.items || [];
+    const heldKeys = new Set(rows.map(keyOf));
+    if (rows.length > 0 && !items.some((item) => heldKeys.has(keyOf(item)))) {
+      // The refreshed first page shares no key with the held rows: the
+      // collection moved, so restart from this page like loadFirst.
+      generation += 1;
+      abortPending();
+      applyFirst(page);
+      notify();
+      writeCache();
+      return;
+    }
+    const pageByKey = new Map(items.map((item) => [keyOf(item), item]));
+    // The head range reaches from the head side to the last held row the
+    // page still carries: index 0..boundary for 'append', boundary..tail
+    // for 'prepend'. Held rows inside it missing from the page are
+    // dropped; rows beyond it are kept.
+    let boundary = side === 'append' ? -1 : rows.length;
+    for (let n = 0; n < rows.length; n++) {
+      const i = side === 'append' ? rows.length - 1 - n : n;
+      if (pageByKey.has(keyOf(rows[i]))) {
+        boundary = i;
+        break;
+      }
+    }
+    const hadRows = rows.length > 0;
+    const merged = [];
+    for (let i = 0; i < rows.length; i++) {
+      const inHead = side === 'append' ? i <= boundary : i >= boundary;
+      if (!inHead) {
+        merged.push(rows[i]);
+        continue;
+      }
+      const fresh = pageByKey.get(keyOf(rows[i]));
+      if (fresh !== undefined) merged.push(fresh);
+    }
+    const unseen = items.filter((item) => !heldKeys.has(keyOf(item)));
+    rows = side === 'append' ? unseen.concat(merged) : merged.concat(unseen);
+    if (!hadRows) {
+      hasMore = !!page.hasMore;
+      nextCursor = page.nextCursor;
+      offset = items.length;
+    }
+    status = 'idle';
+    error = null;
+    notify();
+    writeCache();
+  };
+
+  const getState = () => ({ rows, hasMore, status, error, params, generation });
+  const subscribe = (listener) => {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  };
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    generation += 1;
+    abortPending();
+    listeners.clear();
+  };
+
+  return { getState, subscribe, loadFirst, loadNext, refreshHead, dispose };
+}

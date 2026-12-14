@@ -151,6 +151,10 @@ immediately and one instance serves all providers (`completion.go`).
   object is not `prompt_cache_retention`, and it is not messages
   `cache_control`. `stream_options.include_usage` always rides with
   `stream: true` because providers omit the final usage chunk otherwise.
+- The ttl this request sends is also the cache lifetime idle compaction
+  times its fold against (`entity.Model.PromptCacheLifetime`); a request
+  that sends none assumes `5m`. See
+  [Idle compaction](api/contract.md#idle-compaction).
 - A `422` that names the TTL does not end the turn. It names the TTL when
   that request included `prompt_cache_options` and the upstream detail
   contains `prompt_cache_options`, or `ttl`, or both `5m` and `1h`. The

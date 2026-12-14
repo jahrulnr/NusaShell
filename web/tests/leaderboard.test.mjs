@@ -5,7 +5,8 @@
 // ambiguous badges. LMArena is the only benchmark source.
 import { mockApi, calls, sleep } from './env.mjs';
 import { installDOM, doc, Ev } from './dom.mjs';
-import { test } from 'node:test';
+import { flushPagedCache } from './growth.mjs';
+import { beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as chat from '../lib/chat.js';
 
@@ -63,7 +64,53 @@ const ARENA = [
   { source: 'arena', modelDisplay: 'Gemini 2.5 Pro', key: '2 5 gemini pro', score: 1420, effort: '', submitted: '2026-11-21' },
 ];
 
-const snapshot = (patch = {}) => ({ refreshing: false, sources: SOURCES, arena: ARENA, models: MODELS, ...patch });
+// countsFor is the contract's counts block: it ignores q and mapped —
+// mine is every configured row, split on the Arena match; arena is every
+// cache entry.
+const countsFor = (models = MODELS, arena = ARENA) => ({
+  mine: models.length,
+  mapped: models.filter((m) => m.arena != null).length,
+  unmapped: models.filter((m) => m.arena == null).length,
+  arena: arena.length,
+});
+
+const modelHit = (m, q) => !q || [m.modelName, m.modelId, m.providerName].some((f) => String(f || '').toLowerCase().includes(q));
+const arenaHit = (e, q) => !q || (e.modelDisplay || '').toLowerCase().includes(q) || (e.key || '').toLowerCase().includes(q);
+
+// leaderboardMock answers GET /api/leaderboard the way the server does:
+// tab picks the row set, q narrows it on the contract's fields, mapped
+// splits mine on the Arena match, offset/limit page it, and the inactive
+// tab's array is empty. patch.models / patch.arena replace the fixture
+// sets; every other patch key lands on the response verbatim.
+const leaderboardMock = (patch = {}) => {
+  const { models: allModels = MODELS, arena: allArena = ARENA, ...rest } = patch;
+  return (call) => {
+    const url = new URL(call.url, 'http://local');
+    const tab = url.searchParams.get('tab') || 'mine';
+    const q = (url.searchParams.get('q') || '').toLowerCase();
+    const mapped = url.searchParams.get('mapped') || 'all';
+    const offset = +(url.searchParams.get('offset') || 0);
+    const limit = +(url.searchParams.get('limit') || 100);
+    let models = allModels.filter((m) => modelHit(m, q));
+    if (mapped === 'mapped') models = models.filter((m) => m.arena != null);
+    if (mapped === 'unmapped') models = models.filter((m) => m.arena == null);
+    const arena = allArena.filter((e) => arenaHit(e, q));
+    const rows = tab === 'arena' ? arena : models;
+    const items = rows.slice(offset, offset + limit);
+    return {
+      refreshing: false,
+      sources: SOURCES,
+      tab,
+      page: { offset, limit, total: rows.length, hasMore: offset + items.length < rows.length },
+      counts: countsFor(allModels, allArena),
+      models: tab === 'mine' ? items : [],
+      arena: tab === 'arena' ? items : [],
+      ...rest,
+    };
+  };
+};
+
+const snapshot = (patch = {}) => leaderboardMock(patch);
 
 const settle = async (ready, what) => {
   for (let i = 0; i < 100 && !ready(); i++) await sleep(10);
@@ -83,10 +130,21 @@ const mount = async (snap, tab = '') => {
 };
 const texts = (host) => host.textContent;
 const button = (host, label) => [...host.querySelectorAll('button')].find((b) => b.textContent.trim() === label);
-// The shim renders both layouts; the dense table is the desktop one.
-const tables = (host) => [...host.querySelectorAll('table')];
+// One layout mounts at a time: the dense grid at md and up (the shim's
+// matchMedia is wide), the cards below it — never both.
+const dense = (host) => host.querySelector('.lb-dense');
+const denseRows = (host) => [...host.querySelectorAll('.lb-dense [data-windowed-row]')];
+const cardRows = (host) => [...host.querySelectorAll('.lb-cards [data-windowed-row]')];
 
 chat.start();
+
+beforeEach(async () => {
+  // The paged LRU, the collection metas, and the view holder are
+  // module-level: each test starts from an empty cache and the default
+  // view, or a mount restores the previous test's rows and filters.
+  await flushPagedCache();
+  lb.setLeaderboardView({ tab: 'mine', q: '', mapped: 'all' });
+});
 
 // ---------- helpers ----------
 
@@ -246,11 +304,12 @@ test('My models renders effort rows under one header with Arena provenance only'
   const host = await mount(snapshot());
   try {
     await settle(() => texts(host).includes('claude-opus-5.5'), 'model rows never rendered');
-    // One table per section: the judged models, then the Unmapped rows.
-    assert.equal(tables(host).length, 2, 'the mapped and unmapped tables are not the only ones');
-    const table = tables(host)[0];
-    assert.equal(table.querySelectorAll('thead th').length, 4, 'the column count changed');
-    const text = table.textContent;
+    // One layout only: the dense grid mounts, the cards do not.
+    const grid = dense(host);
+    assert.ok(grid, 'the dense layout did not render');
+    assert.equal(cardRows(host).length, 0, 'the card layout rendered beside the dense one');
+    assert.equal(grid.querySelectorAll('[role="columnheader"]').length, 4, 'the column count changed');
+    const text = grid.textContent;
     assert.equal(text.split('claude-opus-5.5').length - 1, 1, 'the model header rendered more than once');
     assert.ok(text.includes('Anthropic · claude-opus-5.5'), 'the provider · model header is missing');
     assert.ok(text.includes('Claude Opus 5.5'), 'the catalog model name is missing');
@@ -267,10 +326,12 @@ test('My models renders effort rows under one header with Arena provenance only'
     assert.ok(text.includes('1420'), 'the override row lost its Arena rating');
     // No benchmark but LMArena survives anywhere on the page.
     assert.ok(!texts(host).includes('SWE'), 'a SWE reference survived');
-    // The unmapped section counts effort rows, not models.
+    // The Unmapped section is collapsed by default and counts effort rows.
     const page = texts(host);
-    assert.ok(page.includes('Unmapped'), 'the unmapped section header is missing');
-    assert.ok(page.includes('3 rows'), 'the unmapped row count is missing');
+    assert.ok(page.includes('Unmapped · 3'), 'the unmapped count header is missing');
+    assert.ok(!texts(host).includes('claude-twin'), 'an unmapped row rendered before expanding');
+    button(host, 'Show unmapped').click();
+    await settle(() => texts(host).includes('claude-twin'), 'the unmapped rows never loaded');
     // The footer names the one source and its upstream date.
     assert.ok(page.includes('Data:'), 'the footer attribution is missing');
     assert.ok(page.includes('(2026-11-22)'), 'the upstream date is missing');
@@ -283,6 +344,8 @@ test('My models renders effort rows under one header with Arena provenance only'
 test('unmapped rows carry their reason and ambiguous candidates expand', async () => {
   const host = await mount(snapshot());
   try {
+    await settle(() => texts(host).includes('Unmapped · 3'), 'the unmapped section never rendered');
+    button(host, 'Show unmapped').click();
     await settle(() => texts(host).includes('claude-twin'), 'the unmapped rows never rendered');
     const text = texts(host);
     assert.ok(text.includes('Ambiguous: 2 candidates. Check leaderboard.aliases.'), 'the ambiguous basis is missing');
@@ -304,47 +367,56 @@ test('LMArena lists every upstream row, searchable and sortable by rating', asyn
   const host = await mount(snapshot(), '/all');
   try {
     await settle(() => texts(host).includes('Twin Model'), 'leaderboard rows never rendered');
-    assert.equal(tables(host).length, 1, 'the LMArena tab rendered more than one table');
-    const table = () => tables(host)[0];
-    assert.equal(table().querySelectorAll('thead th').length, 2, 'the column count changed');
-    const head = table().querySelector('thead').textContent;
+    // One layout only: the dense grid mounts, the cards do not. The grid
+    // element is re-queried after every collection change — a new query
+    // remounts it, so a held reference goes stale.
+    const grid = () => dense(host);
+    assert.ok(grid(), 'the dense layout did not render');
+    assert.equal(cardRows(host).length, 0, 'the card layout rendered beside the dense one');
+    assert.equal(grid().querySelectorAll('[role="columnheader"]').length, 2, 'the column count changed');
+    const head = grid().querySelector('[role="row"]').textContent;
     assert.ok(head.includes('Rating'), 'the rating column label is missing');
     assert.ok(!head.includes('Score'), 'a generic score label survived');
     // Every upstream row renders; ambiguous rows keep their server badge.
-    assert.equal(table().querySelectorAll('tr').length, 7, 'not every upstream row rendered');
+    assert.equal(denseRows(host).length, 6, 'not every upstream row rendered');
     assert.ok(texts(host).includes('Ambiguous'), 'the ambiguous badge is missing');
-    assert.ok(table().textContent.includes('Twin Model (High)'), 'an ambiguous row vanished');
-    assert.ok(table().textContent.includes('Twin Model Plus (High)'), 'its rival row vanished');
-    assert.ok(table().textContent.includes('Default effort · 1290–1310 · 2,311 votes'), 'the detail line is missing');
+    assert.ok(grid().textContent.includes('Twin Model (High)'), 'an ambiguous row vanished');
+    assert.ok(grid().textContent.includes('Twin Model Plus (High)'), 'its rival row vanished');
+    assert.ok(grid().textContent.includes('Default effort · 1290–1310 · 2,311 votes'), 'the detail line is missing');
     // The speculative variant/rival expansion is retired on this tab.
     assert.ok(![...host.querySelectorAll('button')].some((b) => /candidates for|variants for/.test(b.getAttribute('aria-label') || '')), 'a speculative toggle rendered');
-    // Rating sort: the dense table header and the compact cards control
-    // drive the one order; descending puts 1600 first, a click flips it.
+    // Rating sort: the one mounted layout's control drives the order —
+    // descending puts 1600 first, a click flips it.
     const ratingBtns = () => [...host.querySelectorAll('button')].filter((b) => (b.getAttribute('aria-label') || '').includes('Sort by rating'));
-    assert.equal(ratingBtns().length, 2, 'the desktop and mobile rating sorts are not both rendered');
-    const ratingTh = () => table().querySelectorAll('thead th')[1];
+    assert.equal(ratingBtns().length, 1, 'the rating sort is not rendered exactly once');
+    const ratingTh = () => grid().querySelector('[role="columnheader"][aria-sort]');
     assert.equal(ratingTh().getAttribute('aria-sort'), 'descending', 'the rating column lacks aria-sort');
-    const firstScore = () => table().querySelectorAll('tr')[1].textContent;
+    const firstScore = () => denseRows(host)[0].textContent;
     assert.ok(firstScore().includes('1600'), 'the default order is not best-first');
     ratingBtns()[0].click();
-    await settle(() => firstScore().includes('1300'), 'the desktop sort did not reorder');
+    await settle(() => firstScore().includes('1300'), 'the rating sort did not reorder');
     assert.equal(ratingTh().getAttribute('aria-sort'), 'ascending', 'aria-sort did not follow the direction');
-    ratingBtns()[1].click();
-    await settle(() => firstScore().includes('1600'), 'the mobile sort did not reorder');
-    assert.equal(ratingTh().getAttribute('aria-sort'), 'descending', 'aria-sort did not flip back');
-    // Sorting keeps the active query.
+    ratingBtns()[0].click();
+    await settle(() => firstScore().includes('1600'), 'the rating sort did not flip back');
+    // The search box is the server's q: each settled value is a new
+    // collection read, and sorting keeps working on the loaded rows.
+    const arenaCalls = () => calls.filter((c) => c.method === 'GET' && c.url.startsWith('/api/leaderboard?') && c.url.includes('tab=arena'));
+    const qReads = () => arenaCalls().filter((c) => new URL(c.url, 'http://x').searchParams.get('q'));
     const input = host.querySelector('input');
     input.value = 'claude';
     input.dispatchEvent(new Ev('input', { bubbles: true }));
-    await settle(() => table().querySelectorAll('tr').length === 4, 'search did not narrow the rows');
+    await settle(() => denseRows(host).length === 3, 'the query did not narrow the rows');
+    assert.equal(qReads().length, 1, 'the debounced query was not one read');
+    assert.equal(new URL(qReads()[0].url, 'http://x').searchParams.get('q'), 'claude', 'the read carried the wrong q');
     ratingBtns()[0].click();
-    await settle(() => firstScore().includes('1300'), 'sorting dropped the query');
-    assert.ok(!texts(host).includes('Gemini 2.5 Pro'), 'a filtered-out row returned after sorting');
-    // One search narrows the single table; no match shows the empty state.
+    await sleep(30);
+    assert.equal(denseRows(host).length, 3, 'sorting dropped the query');
+    assert.ok(!grid().textContent.includes('Gemini 2.5 Pro'), 'a filtered-out row returned after sorting');
     input.value = 'gemini';
     input.dispatchEvent(new Ev('input', { bubbles: true }));
-    await settle(() => !texts(host).includes('Twin Model'), 'search did not narrow the rows');
-    assert.ok(texts(host).includes('Gemini 2.5 Pro'), 'the matching row vanished');
+    await settle(() => denseRows(host).length === 1, 'the second query did not narrow the rows');
+    assert.ok(grid().textContent.includes('Gemini 2.5 Pro'), 'the matching row vanished');
+    assert.ok(!texts(host).includes('Twin Model'), 'a filtered-out row stayed');
     input.value = 'zzz';
     input.dispatchEvent(new Ev('input', { bubbles: true }));
     await settle(() => texts(host).includes('No models match the search.'), 'the empty state never rendered');

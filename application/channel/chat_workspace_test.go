@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
@@ -195,6 +196,48 @@ func TestReplyFileFromTheChatWorkspaceReachesTheContact(t *testing.T) {
 		Projects: []string{"*"},
 		Runtimes: []enum.Runtime{enum.RuntimeHarness},
 	}
+	app.UseContacts(&fakeContacts{access: &access})
+
+	ws := filepath.Join(root, "telegram", "42")
+	rooms.roots = []string{ws}
+	// The turn's answer carries the rules the job resolved: @room is the
+	// room's own folder by then.
+	resolved := access.ForRoom(ws)
+	runner.runAccess = &resolved
+	runner.during = func() {
+		if err := os.WriteFile(filepath.Join(ws, "report.txt"), []byte("numbers"), 0o600); err != nil {
+			t.Error(err)
+		}
+	}
+	runner.shape = func(reply *entity.Message) {
+		reply.SetContent("here [the report](" + filepath.Join(ws, "report.txt") + ")")
+	}
+	app.process(context.Background(), msg("42", "42:1", "report please"))
+
+	got := ch.take()
+	if len(got) != 2 {
+		t.Fatalf("sent = %q, want the reply text and its file", got)
+	}
+	if got[0] != "42: here the report" {
+		t.Fatalf("text = %q", got[0])
+	}
+	if !strings.HasPrefix(got[1], "42: file report.txt text/plain") || !strings.HasSuffix(got[1], " numbers") {
+		t.Fatalf("file = %q", got[1])
+	}
+}
+
+// The guest built-in carries send_files: a guest-scoped contact receives
+// a reply's file from the room's own chat folder like any other grant —
+// the outbound gate's AllowsTool(send_files) check passes for it.
+func TestGuestReplyFileFromTheChatWorkspaceReachesTheContact(t *testing.T) {
+	app, ch, runner, rooms, _ := setup(t)
+	root := t.TempDir()
+	app.UseChatWorkspace(chatsRoot(root))
+	guest, ok := aggregate.BuiltinAccessPolicy(valueobject.ContactPolicyGuest)
+	if !ok {
+		t.Fatal("guest is not built in")
+	}
+	access := guest.Rules()
 	app.UseContacts(&fakeContacts{access: &access})
 
 	ws := filepath.Join(root, "telegram", "42")

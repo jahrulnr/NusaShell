@@ -4572,18 +4572,26 @@ paths:
     get:
       operationId: getLeaderboard
       tags: [leaderboard]
-      summary: The benchmark leaderboard snapshot
+      summary: One page of the benchmark leaderboard
       description: >
-        The cached LMArena leaderboard plus every configured model row's
-        capability tier — one row per model at one effort. This reads the
+        One tab's page of the cached LMArena leaderboard. This reads the
         local cache only — it never fetches upstream; `refreshing` reports
-        whether a refresh is in flight. `sources` is the cache status of
-        the one benchmark source (always exactly one `arena` record);
-        `arena` is the deduplicated rows (one per key and effort —
-        `ambiguous` rows never match silently); `models` is every provider
-        row's verdict — tier decided by the owner override first, then
-        LMArena (key+effort, or the owner's alias pin on the exact
-        upstream display). `tier`, `reason`, `source`, `score`, and
+        whether a refresh is in flight. `tab` picks the rows: `mine`
+        (default) pages every configured model row's capability tier —
+        one row per model at one effort, ordered by provider, model, then
+        effort — and `arena` pages the deduplicated cache entries in cache
+        order. `q` is a case-insensitive substring over the tab's name
+        fields (`modelName`, `modelId`, `providerName` on mine;
+        `modelDisplay`, `key` on arena). `mapped` narrows the mine tab to
+        rows whose verdict matched an Arena entry (`mapped`) or did not
+        (`unmapped`); on `tab=arena` only empty or `all` is accepted.
+        `page.total` counts the rows the tab, `q`, and `mapped` match —
+        `counts` ignores `q` and `mapped`: `mine` is every configured model
+        row, `mapped`/`unmapped` split it, `arena` is every cache entry.
+        `models` carries the page on the mine tab and is `[]` on arena;
+        `arena` carries it on the arena tab and is `[]` on mine. `sources`
+        is the cache status of the one benchmark source (always exactly
+        one `arena` record). `tier`, `reason`, `source`, `score`, and
         `matchedDisplay` describe the deciding match: an `override` still
         shows the benchmark match's fields when exactly one unambiguous
         match exists, `ambiguous_match` names the candidates' source with
@@ -4591,12 +4599,19 @@ paths:
         ambiguous match could have meant. `arena` on a model row is the
         verdict's own matched entry — `ratingLower`, `ratingUpper`, and
         `voteCount` are display-only and never feed `tier`.
+      parameters:
+        - { name: tab, in: query, schema: { type: string, enum: [mine, arena], default: mine } }
+        - { name: q, in: query, schema: { type: string }, description: "Case-insensitive substring over the tab's name fields; empty is no filter." }
+        - { name: mapped, in: query, schema: { type: string, enum: [all, mapped, unmapped], default: all }, description: "Mine tab only — `mapped`/`unmapped` split on the Arena match; `all` or empty keeps every row. On `tab=arena` only empty or `all` is accepted." }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
       responses:
         "200":
-          description: The snapshot.
+          description: The page.
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/LeaderboardSnapshot" }
+              schema: { $ref: "#/components/schemas/LeaderboardPage" }
+        "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "500": { $ref: "#/components/responses/Internal" }
 
@@ -6999,32 +7014,59 @@ paths:
       tags: [skills]
       summary: The Skills page
       description: |
-        Every live catalog row, joined with who may change it. `level` is the
-        row's level while the row describes the file on disk, and `user`
-        otherwise. `changed` is true exactly when `changedCause` is not
-        empty. `changedCause` is that cause: empty when the row describes the
-        file, `the loop wrote this skill's file, but the change was not
-        recorded` when those bytes are a loop write whose change was not
-        recorded, and `the skill's file changed since its row was written`
-        for any other mismatch. It does not say who edited the file.
-        `digest` is the whole file on disk: a level move or a delete sends it
-        back unchanged. Reading writes nothing. The page is not paged, because
-        the catalog is bounded by the byte budget the loop enforces.
-        Skills admin routes are always mounted when the skill ports are wired
-        (D-37); `skills.improvement` does not hide them. A build without those
-        ports answers `404` with code `route_not_mounted`. A client matches
-        that code. Matching the detail text `no such route` is wrong.
+        One page of the live catalog, joined with who may change it. `level`
+        is the row's level while the row describes the file on disk, and
+        `user` otherwise. `changed` is true exactly when `changedCause` is
+        not empty. `changedCause` is that cause: empty when the row
+        describes the file, `the loop wrote this skill's file, but the
+        change was not recorded` when those bytes are a loop write whose
+        change was not recorded, and `the skill's file changed since its
+        row was written` for any other mismatch. It does not say who
+        edited the file. `data` is one page in group order — `learned`,
+        then `owner`, then `builtin`, then `plugin`, name ascending
+        inside each group; `total` counts the rows matching `q` and
+        `group`, `catalog` the rows with no filter, and `counts` the
+        per-`group` totals over the rows matching `q` — the chips'
+        numbers, which do not shrink under the `group` filter. Each row
+        carries `source`, the root the skill was found under, and `group`,
+        the display group it maps to (`nusashell` is `learned`; `global`
+        and `workspace` are `owner`). The file digest is not on the row:
+        the detail read carries it, and a level move or a delete sends it
+        back unchanged. `budget.used` counts the whole catalog, never the
+        page.
+        Reading writes nothing. Skills admin routes are always mounted when
+        the skill ports are wired (D-37); `skills.improvement` does not hide
+        them. A build without those ports answers `404` with code
+        `route_not_mounted`. A client matches that code. Matching the
+        detail text `no such route` is wrong.
       parameters:
         - name: workspace
           in: query
           schema: { type: string }
           description: The workspace folder whose skill root the page joins. Empty means no workspace root.
+        - name: q
+          in: query
+          schema: { type: string }
+          description: Case-insensitive substring over name, description, and path — the whole trimmed query as one substring. Empty matches every row.
+        - name: group
+          in: query
+          schema: { type: string }
+          description: Comma-separated display groups — learned, owner, builtin, plugin; empty is every group. Any other value answers 400.
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
+          description: Rows to skip before the page; default 0.
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 100 }
+          description: Page size; default 100, at most 200 — outside the range answers 400.
       responses:
         "200":
           description: The page.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/SkillPage" }
+        "400": { $ref: "#/components/responses/BadRequest" }
         "404":
           description: |
             These routes are not mounted. `code` is `route_not_mounted`.
@@ -7135,7 +7177,9 @@ paths:
         declared key other than `name` and `description`, sorted by key, as
         `{key, value}` — a scalar as plain text, null as `""`, a nested map or
         list as compact JSON. `source` and `level` are the values the list
-        row reports. `tree` lists the resolved skill directory's entries in
+        row reports; `digest` is the whole file on disk — the value a level
+        move or a delete sends back. `tree` lists the resolved skill
+        directory's entries in
         walk order — `{path, kind, size, preview}` with `kind` `file` or
         `dir`, `preview` `text`, `markdown`, `binary`, or `oversize` (empty
         on a directory), paths relative to the skill directory and `SKILL.md`
@@ -7366,7 +7410,11 @@ paths:
       summary: List memories
       description: |
         One page of memories, newest first, or most relevant first when `q`
-        is set. An empty `status` is the live ones (active and stale).
+        is set. The page is cut in the database: `page.total` counts every
+        memory the filters match and `page.hasMore` is true while rows
+        follow the page, so an `offset` past the end answers an empty
+        `data` — there is no read ceiling. An empty `status` is the live
+        ones (active and stale).
       parameters:
         - { name: scope, in: query, schema: { type: string }, description: "`global`, `project:<id>`, or `room:<id>`. Empty is every scope." }
         - { name: type, in: query, schema: { type: string, enum: [user, feedback, project, reference] } }
@@ -7467,6 +7515,38 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/memory-suggestions:
+    get:
+      operationId: listMemorySuggestions
+      tags: [memory]
+      summary: List memory suggestions
+      description: |
+        One page of memory suggestions, newest first. `status` is `pending`
+        (the default — what waits for the owner) or `decided` (accepted and
+        dismissed). The page is cut in the database: `page.total` counts
+        every suggestion with the status and `page.hasMore` is true while
+        rows follow the page, so an `offset` past the end answers an empty
+        `data` — there is no read ceiling. `pending` is how many wait,
+        whatever the status filter.
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [pending, decided] }, description: Empty is pending. }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+      responses:
+        "200":
+          description: The page.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, page, pending]
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/MemorySuggestion" } }
+                  page: { $ref: "#/components/schemas/Page" }
+                  pending: { type: integer, description: Suggestions still waiting for the owner, whatever the status filter. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
 
   /api/websearch:
     get:
@@ -7842,7 +7922,7 @@ components:
         updatedAt: { type: string, format: date-time }
     SkillRow:
       type: object
-      required: [name, description, source, path, digest, level, tracked, changed, changedCause]
+      required: [name, description, source, group, path, level, tracked, changed, changedCause]
       properties:
         name:
           type: string
@@ -7855,11 +7935,12 @@ components:
           type: string
           enum: [builtin, plugin, nusashell, global, workspace]
           description: The root that holds the skill.
+        group:
+          type: string
+          enum: [learned, owner, builtin, plugin]
+          description: The display group the source maps to — nusashell is learned; global and workspace are owner; builtin and plugin keep their names. The page's chips filter on this.
         path:
           type: string
-        digest:
-          type: string
-          description: The whole file on disk. A level move sends it back unchanged.
         level:
           type: string
           enum: [user, agent]
@@ -7879,11 +7960,28 @@ components:
             is this sentence. It does not say who edited the file.
     SkillPage:
       type: object
-      required: [data, diagnostics, budget, reset, review]
+      required: [data, total, catalog, counts, offset, limit, diagnostics, budget, reset, review]
       properties:
         data:
           type: array
           items: { $ref: "#/components/schemas/SkillRow" }
+          description: One page of the filtered rows, in group order — learned, owner, builtin, plugin, name ascending inside each group.
+        total:
+          type: integer
+          description: The rows matching q and group.
+        catalog:
+          type: integer
+          description: The rows in the catalog with no filter.
+        counts:
+          type: object
+          additionalProperties: { type: integer }
+          description: Per-group totals over the rows matching q, ignoring the group filter — the chips' numbers.
+        offset:
+          type: integer
+          description: The offset the page answered for.
+        limit:
+          type: integer
+          description: The limit the page answered for.
         diagnostics:
           type: array
           items: { type: string }
@@ -7899,7 +7997,7 @@ components:
               description: The owner's skills.catalog_max_bytes. 0 means none is set.
             used:
               type: integer
-              description: The sum of len(name)+len(description) over every row shown.
+              description: The sum of len(name)+len(description) over the whole catalog — unchanged by q, group, or the page.
             remaining:
               type: integer
               description: What is left of the budget; never negative.
@@ -7989,7 +8087,7 @@ components:
           description: The file's preview class; empty on a directory.
     SkillRead:
       type: object
-      required: [name, description, source, level, body, frontmatter, tree, truncated]
+      required: [name, description, source, digest, level, body, frontmatter, tree, truncated]
       properties:
         name:
           type: string
@@ -8002,6 +8100,9 @@ components:
           type: string
           enum: [builtin, nusashell, plugin, global, workspace]
           description: The root that holds the skill, as the list row reports it.
+        digest:
+          type: string
+          description: The whole file on disk — the CAS value a level move or a delete sends back.
         level:
           type: string
           enum: [user, agent]
@@ -8876,14 +8977,26 @@ components:
         matchedDisplay: { type: string, nullable: true, description: "Upstream display the deciding match used; null when no single match." }
         arena: { anyOf: [{ $ref: "#/components/schemas/LeaderboardArenaMatch" }, { type: "null" }] }
         candidates: { type: array, items: { $ref: "#/components/schemas/LeaderboardEntry" }, description: "Every entry an ambiguous_match could have meant; [] otherwise." }
-    LeaderboardSnapshot:
+    LeaderboardPage:
       type: object
-      required: [refreshing, sources, arena, models]
+      required: [refreshing, sources, tab, page, counts, models, arena]
       properties:
         refreshing: { type: boolean, description: "Whether a refresh is in flight." }
         sources: { type: array, minItems: 1, maxItems: 1, items: { $ref: "#/components/schemas/LeaderboardSource" } }
-        arena: { type: array, items: { $ref: "#/components/schemas/LeaderboardEntry" } }
-        models: { type: array, items: { $ref: "#/components/schemas/LeaderboardModel" } }
+        tab: { type: string, enum: [mine, arena] }
+        page: { $ref: "#/components/schemas/Page" }
+        counts:
+          type: object
+          required: [mine, mapped, unmapped, arena]
+          additionalProperties: false
+          description: "Totals behind the page header — they ignore `q` and `mapped`. `mine` is every configured model row, `mapped`/`unmapped` split it on whether the verdict matched an Arena entry, `arena` is every cache entry."
+          properties:
+            mine: { type: integer, minimum: 0 }
+            mapped: { type: integer, minimum: 0 }
+            unmapped: { type: integer, minimum: 0 }
+            arena: { type: integer, minimum: 0 }
+        models: { type: array, items: { $ref: "#/components/schemas/LeaderboardModel" }, description: "The page when `tab` is `mine`; `[]` on the arena tab." }
+        arena: { type: array, items: { $ref: "#/components/schemas/LeaderboardEntry" }, description: "The page when `tab` is `arena`; `[]` on the mine tab." }
     LeaderboardRefresh:
       type: object
       required: [joined, refreshing]
@@ -10415,6 +10528,18 @@ components:
               type: integer
               minimum: 1
               description: Recent messages that survive compaction alongside the checkpoint.
+            idle_compact:
+              type: string
+              enum: ["on", "off"]
+              description: Compact a provider room shortly before the prompt cache its last turn warmed expires (default `on`). See the contract's Idle compaction section.
+            idle_compact_lead:
+              type: string
+              description: How long before the cache expires the idle compaction starts; a value under 30s is raised to 30s.
+              example: "60s"
+            idle_compact_min_tokens:
+              type: integer
+              minimum: 0
+              description: Smallest estimated context, in tokens, an idle compaction runs for (default 32000).
             workers_max_concurrent:
               type: integer
               minimum: 0
@@ -12012,6 +12137,32 @@ components:
               name: { type: string }
               memories: { type: integer }
               suggestions: { type: integer }
+    MemorySuggestion:
+      type: object
+      required: [id, conversationId, op, scope, name, evidence, status, createdAt]
+      properties:
+        id: { type: string }
+        conversationId: { type: string }
+        messageId: { type: string }
+        op: { type: string, enum: [add, update, stale] }
+        scope: { type: string, description: "`global`, `project:<id>`, or `room:<id>`." }
+        type: { type: string, enum: [user, feedback, project, reference] }
+        name: { type: string }
+        description: { type: string }
+        body: { type: string }
+        reason: { type: string }
+        evidence: { type: string }
+        status: { type: string, enum: [pending, accepted, dismissed] }
+        acceptedId: { type: string }
+        createdAt: { type: string, format: date-time }
+        decidedAt: { type: string, format: date-time }
+        target: { $ref: "#/components/schemas/Memory" }
+        changed:
+          type: boolean
+          description: The target was forgotten or changed since the suggestion was read; accepting it is refused.
+        similar:
+          type: array
+          items: { $ref: "#/components/schemas/Memory" }
     WebSearchAgentOption:
       type: object
       required: [id, name]

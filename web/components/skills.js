@@ -2,12 +2,14 @@
 // made. A level move records the owner's decision against the digest the page
 // showed; it does not rewrite the file. The loop applies what it learns at
 // once, and the Changes section is where the owner reads and reverts it.
-import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
+import { html, useEffect, useLayoutEffect, useMemo, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, toast } from '../lib/store.js';
 import { api, ApiError, errorText } from '../lib/api.js';
 import { renderInto, disposeTree, handleCopyClick } from '../lib/markdown.js';
 import { openFileLink } from './preview.js';
 import { bytesText } from '../lib/browserprofiles.js';
+import { createPagedCollection } from '../lib/paged.js';
+import { WindowedList } from './windowed-list.js';
 import { Icon } from './icons.js';
 import { Button, Dialog, ErrorBlock, Select, Spinner, cx, relTime } from './ui.js';
 import {
@@ -18,14 +20,14 @@ import {
   REVERT_ACTION, REVERT_KEEP, REVERT_REASON, REVERT_REASON_HINT, REVIEW_HEADING, REVIEW_OPEN_THREAD,
   REVIEW_SUB, REVIEW_SINCE, REVIEW_VIEW_CHANGE, SKILL_GONE, UNTRACKED_REASON,
   SKILL_COMMAND, SKILL_DETAIL_FAILED, SKILL_DETAIL_GONE, SKILL_FILE_FAILED, SKILL_FILE_TRUNCATED, SKILL_FILES,
-  SKILL_FORMATTED, SKILL_GROUPS_LABEL, SKILL_NOT_PREVIEWABLE_BINARY, SKILL_NOT_PREVIEWABLE_OVERSIZE,
+  SKILL_FORMATTED, SKILL_GROUPS, SKILL_GROUPS_LABEL, SKILL_NOT_PREVIEWABLE_BINARY, SKILL_NOT_PREVIEWABLE_OVERSIZE,
   SKILL_RAW, SKILL_SELECT_HINT, SKILL_TREE_EMPTY, SKILL_TREE_TRUNCATED,
   SKILLS_CLEAR_FILTER, SKILLS_NO_MATCH, SKILLS_SEARCH, SKILLS_SEARCH_PLACEHOLDER,
   buildSkillTree, changeTitle, defaultSkillFile, deleteConfirmBody, deleteConfirmTitle, deleteFailure, deleteWaitNote, deletedNotice,
-  catalogBudgetLine, filterSkills, findSkillNode, frontmatterRows, modeSaveNote, modeSentence, noteSkillsRoute, previewKind, resetConfirmBody,
-  resetFailure, resetNotice, resetStripNote, resetSummaryReady, resetWaitNote, reviewLine,
+  catalogBudgetLine, findSkillNode, frontmatterRows, modeSaveNote, modeSentence, noteSkillsRoute, previewKind, resetConfirmBody,
+  resetFailure, resetNotice, resetStripNote, resetSummaryReady, resetWaitNote, reviewLine, skillGroupLabel,
   revertBody, revertFailure, revertTitle, revertedNotice, savedImprovement, skillBodyText,
-  skillDeletable, skillGroups, skillLabel, skillMovable, skillMoveFailure, skillMoveUnknown, skillRouteMissing, sourceLabel, utilityAssigned, workspaceChoices,
+  skillDeletable, skillLabel, skillMovable, skillMoveFailure, skillMoveUnknown, skillRouteMissing, sourceLabel, utilityAssigned, workspaceChoices,
   RESET_ACTION, RESET_BUSY, RESET_KEEP, RESET_RELOAD, RESET_TITLE,
 } from '../lib/skills.js';
 
@@ -34,14 +36,65 @@ const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px]
 export function Skills() {
   const s = useStore();
   const [workspace, setWorkspace] = useState('');
-  const [list, setList] = useState({ status: 'loading', items: [], diagnostics: [], budget: null, review: [], reset: null, error: '' });
-  // The browse state is client-side only: the search text, the source chip
-  // (a group key, '' for all), the collapsed groups, and the selected skill
-  // the detail pane reads.
-  const [query, setQuery] = useState('');
-  const [group, setGroup] = useState('');
+  // The browse state the owner steers: the search text (debounced into the
+  // server query), the group chip ('' for all), the collapsed groups, and
+  // the selected skill the detail pane reads.
+  const collRef = useRef(null);
+  if (!collRef.current || collRef.current.ws !== workspace) {
+    const entry = { ws: workspace, ctl: null };
+    entry.ctl = createPagedCollection({
+      key: 'skills:' + workspace,
+      paging: 'offset',
+      pageSize: 100,
+      keyOf: skillRowKey,
+      fetchPage: async ({ offset, limit, params, signal }) => {
+        const ctl = entry.ctl;
+        const gen = ctl.getState().generation;
+        let r;
+        try {
+          r = await api.skills({ workspace, q: params?.q || '', group: params?.group || '', offset, limit, signal });
+        } catch (err) {
+          if (skillRouteMissing(err)) {
+            noteSkillsRoute(err);
+            setAbsent(true);
+          }
+          throw err;
+        }
+        noteSkillsRoute();
+        // A page from an older generation — a filter changed mid-flight —
+        // must not overwrite the catalog numbers the newest answer carries.
+        if (ctl.getState().generation !== gen || ctl.getState().params !== params) {
+          return { items: [], hasMore: false };
+        }
+        const items = Array.isArray(r?.data) ? r.data : null;
+        if (items === null) throw new Error('The skills list did not come back as a list.');
+        metaRef.current = {
+          answered: true,
+          counts: r?.counts && typeof r.counts === 'object' ? r.counts : {},
+          catalog: typeof r?.catalog === 'number' ? r.catalog : 0,
+          total: typeof r?.total === 'number' ? r.total : 0,
+          diagnostics: Array.isArray(r?.diagnostics) ? r.diagnostics : [],
+          budget: r?.budget ?? null,
+          review: Array.isArray(r?.review) ? r.review : [],
+          reset: r?.reset ?? null,
+        };
+        return { items, hasMore: offset + items.length < metaRef.current.total };
+      },
+    });
+    collRef.current = entry;
+  }
+  const ctl = collRef.current.ctl;
+  // query and group seed from a cache-restored collection's params, so a
+  // revisit shows the same filter the owner left.
+  const [query, setQuery] = useState(() => ctl.getState().params?.q || '');
+  const [group, setGroup] = useState(() => ctl.getState().params?.group || '');
   const [closed, setClosed] = useState({});
   const [sel, setSel] = useState('');
+  // view is the narrow-pane pick: 'list' shows the catalog, 'detail' the
+  // open skill. The pane's container query ignores it where catalog and
+  // detail sit side by side, so it only matters below 880px of pane width.
+  const [view, setView] = useState('list');
+  const [refocus, setRefocus] = useState('');
   const [goneNote, setGoneNote] = useState('');
   // focusChange is the change id a review row asked the Changes section to
   // open; it clears once the section has answered so a second click on the
@@ -56,61 +109,110 @@ export function Skills() {
   // changesRev bumps after a level move or a delete, so the Changes section
   // re-reads whether each change can still be reverted.
   const [changesRev, setChangesRev] = useState(0);
-  const seq = useRef(0);
-  const had = useRef(false);
+  // listRev bumps after every catalog reload so the open detail re-reads —
+  // its digest is the move and delete witness, and a refreshed catalog is
+  // the page's chance to see a changed file.
+  const [listRev, setListRev] = useState(0);
+  // detailDigest is the last digest the open detail read answered; the move
+  // dialog compares it with the digest it opened on to spot a changed file.
+  const [detailDigest, setDetailDigest] = useState(null);
+  const [absent, setAbsent] = useState(false);
+  const [snap, setSnap] = useState(null);
+  // metaRef holds the catalog-level fields every page answer carries —
+  // counts, catalog, total, diagnostics, budget, review, reset — written by
+  // the fetch above and read at render. sentRef is the last params the
+  // collection was asked for, so a filter change can tell a real change
+  // from a re-render. hiddenRef hides rows a delete or a 404 already
+  // retired until the next head read drops them for good.
+  const metaRef = useRef({ answered: false, counts: {}, catalog: 0, total: 0, diagnostics: [], budget: null, review: [], reset: null });
+  const sentRef = useRef(null);
+  const hiddenRef = useRef(new Set());
+  const lastErrToast = useRef('');
+  const searchRef = useRef(null);
+  const rootRef = useRef(null);
 
-  // load resolves true only when a read answered with the list.
-  const load = async (quiet) => {
-    const mine = ++seq.current;
-    const ws = workspace;
-    if (!quiet) setList((l) => ({ ...l, status: l.status === 'ready' || l.status === 'refreshing' ? 'refreshing' : 'loading' }));
-    try {
-      const r = await api.skills(ws);
-      if (mine !== seq.current) return false;
-      noteSkillsRoute();
-      if (!Array.isArray(r?.data)) {
-        setList((l) => ({ ...l, status: 'error', error: 'The skills list did not come back as a list.' }));
-        return false;
-      }
-      had.current = r.data.length > 0;
-      setList({
-        status: 'ready',
-        items: r.data,
-        diagnostics: Array.isArray(r.diagnostics) ? r.diagnostics : [],
-        budget: r?.budget ?? null,
-        review: Array.isArray(r.review) ? r.review : [],
-        reset: r?.reset ?? null,
-        error: '',
-      });
-      return true;
-    } catch (e) {
-      if (mine !== seq.current) return false;
-      if (skillRouteMissing(e)) {
-        noteSkillsRoute(e);
-        setList((l) => ({ ...l, status: 'absent', error: '' }));
-        return false;
-      }
-      noteSkillsRoute(e);
-      const message = errorText(e);
-      if (quiet && had.current) {
-        setList((l) => ({ ...l, status: 'ready' }));
-        toast(message, 'error');
-        return false;
-      }
-      setList((l) => ({ ...l, status: 'error', error: message }));
-      return false;
-    }
-  };
-  useEffect(() => { load(); }, [workspace]);
-  // A refresh that drops the selected skill — deleted, or moved under a
-  // workspace the list no longer shows — falls back to the first visible
-  // row and says so; the pane is never left blank.
+  // The render reads the collection snapshot and the last page answer's
+  // catalog numbers; settled is "the catalog has answered at least once" —
+  // by this mount or a cache restore — so the pane replaces the first-load
+  // skeleton and stays mounted through filter reloads.
+  const meta = metaRef.current;
+  const status = snap?.status || 'loading';
+  const rows = snap?.rows || [];
+  const counts = meta.counts;
+  const catalog = meta.catalog;
+  const total = meta.total;
+  const settled = meta.answered || rows.length > 0 || status === 'error';
+
+  // One subscription and one first read per workspace. A cache-restored
+  // collection refreshes its head quietly and adopts the cached params
+  // into the filter fields; a fresh one loads the unfiltered first page.
+  // A failed refresh over held rows keeps them on screen and toasts once.
   useEffect(() => {
-    if (!sel || list.status !== 'ready') return;
-    if (list.items.some((row) => row.name === sel)) return;
+    hiddenRef.current = new Set();
+    const c = collRef.current.ctl;
+    setSnap(c.getState());
+    const unsub = c.subscribe(() => {
+      const st = c.getState();
+      setSnap(st);
+      if (st.status === 'error' && st.rows.length > 0 && st.error !== lastErrToast.current) {
+        lastErrToast.current = st.error;
+        toast(st.error || 'Could not refresh the skills list.', 'error');
+      }
+    });
+    const st = c.getState();
+    if (st.params === undefined) {
+      sentRef.current = { q: '', group: '' };
+      void c.loadFirst({ q: '', group: '' }).then(() => setListRev((n) => n + 1));
+    } else {
+      const p = { q: st.params.q || '', group: st.params.group || '' };
+      sentRef.current = p;
+      setQuery(p.q);
+      setGroup(p.group);
+      void c.refreshHead().then(() => setListRev((n) => n + 1));
+    }
+    return () => { unsub(); c.dispose(); };
+  }, [workspace]);
+
+  // q and group are the server's filters: a group chip applies at once, the
+  // search text waits out its debounce so a burst of keystrokes is one read.
+  useEffect(() => {
+    const c = collRef.current?.ctl;
+    const sent = sentRef.current;
+    if (!c || !sent || (sent.q === query && sent.group === group)) return;
+    const fire = () => {
+      sentRef.current = { q: query, group };
+      void c.loadFirst({ q: query, group }).then(() => setListRev((n) => n + 1));
+    };
+    if (sent.group !== group) {
+      fire();
+      return;
+    }
+    const timer = setTimeout(fire, 200);
+    return () => clearTimeout(timer);
+  }, [query, group, workspace]);
+
+  // The search box takes focus when the page opens — it mounts with the
+  // first settled catalog, so the effect waits for that.
+  useEffect(() => { if (settled) searchRef.current?.focus(); }, [settled]);
+  // A refresh that drops the selected skill — deleted, or moved under a
+  // workspace the list no longer shows — falls back to the first loaded row
+  // and says so; the pane is never left blank.
+  useEffect(() => {
+    const rows = snap?.rows;
+    if (!sel || !rows || (snap.status !== 'idle' && snap.status !== 'more')) return;
+    if (rows.some((row) => row.name === sel && !hiddenRef.current.has(row.name))) return;
     setGoneNote(SKILL_DETAIL_GONE);
-    setSel(filterSkills(list.items, { query, group })[0]?.name || '');
-  }, [list.items, list.status, sel, query, group]);
+    setSel(rows.find((row) => !hiddenRef.current.has(row.name))?.name || '');
+  }, [snap, sel]);
+  // Back returns keyboard focus to the selected catalog row once the
+  // catalog is back on screen.
+  useEffect(() => {
+    if (view !== 'list' || !refocus) return;
+    const rows = rootRef.current?.querySelectorAll('[data-catalog-row]');
+    const el = rows && [...rows].find((n) => n.getAttribute('data-catalog-row') === refocus);
+    el?.focus?.();
+    setRefocus('');
+  }, [view, refocus]);
 
   const pickWorkspace = (value) => {
     setSession(null);
@@ -120,28 +222,62 @@ export function Skills() {
     setGroup('');
     setClosed({});
     setSel('');
+    setView('list');
+    setRefocus('');
     setGoneNote('');
+    setDetailDigest(null);
     setWorkspace(value);
   };
+  // A catalog row activates the detail; a group header is not selectable,
+  // so onActivate only ever sees rows.
   const pick = (row) => {
+    if (!row || row.header || !row.name) return;
     setGoneNote('');
     setSel(row.name);
+    setView('detail');
+  };
+  // Back leaves the narrow detail for the catalog with the same filter,
+  // the same selection, and the focus on its row.
+  const back = () => {
+    setView('list');
+    setRefocus(sel);
+  };
+  // reloadCatalog re-reads from the first page under the sent filters:
+  // rows past the head may have moved groups or levels, and only a fresh
+  // head guarantees what the owner sees next is the server's answer.
+  const reloadCatalog = async () => {
+    const c = collRef.current?.ctl;
+    if (!c) return false;
+    const p = sentRef.current || { q: '', group: '' };
+    await c.loadFirst(p);
+    setListRev((n) => n + 1);
+    return c.getState().status === 'idle';
+  };
+  // forgetRow is the catalog's answer to a delete, shared with the detail
+  // header's Delete: the row leaves the list, the changes re-read, and the
+  // reset summary refreshes with the next head.
+  const forgetRow = (name) => {
+    hiddenRef.current.add(name);
+    setChangesRev((n) => n + 1);
+    void reloadCatalog();
   };
   // The detail read answered 404: the skill left the catalog since the list
-  // was read. Fall back to the first visible row that is not it.
+  // was read. Fall back to the first loaded row that is not it.
   const detailGone = (name) => {
+    hiddenRef.current.add(name);
     setGoneNote(SKILL_DETAIL_GONE);
-    setSel(filterSkills(list.items, { query, group }).find((row) => row.name !== name)?.name || '');
+    const rows = collRef.current?.ctl.getState().rows || [];
+    setSel(rows.find((row) => row.name !== name && !hiddenRef.current.has(row.name))?.name || '');
   };
-  const open = (row) => {
+  const open = (row, digest) => {
     setFault('');
     setUnknown(false);
-    setSession({ name: row.name, digest: row.digest, workspace });
+    setSession({ name: row.name, digest: digest || '', workspace });
   };
   const save = async (level) => {
     if (!session || busy) return;
-    const live = list.items.find((row) => row.name === session.name);
-    if (!live || live.digest !== session.digest || level === live.level) return;
+    const live = (snap?.rows || []).find((row) => row.name === session.name && !hiddenRef.current.has(row.name));
+    if (!live || level === live.level) return;
     setBusy(true);
     setFault('');
     setUnknown(false);
@@ -150,7 +286,7 @@ export function Skills() {
       const name = session.name;
       setSession(null);
       toast(level === 'agent' ? `The loop may change ${name}.` : `Only you can change ${name}.`);
-      await load(true);
+      await reloadCatalog();
       setChangesRev((n) => n + 1);
     } catch (err) {
       const message = skillMoveFailure(err);
@@ -162,7 +298,7 @@ export function Skills() {
         return;
       }
       toast(message, 'error');
-      await load(true);
+      await reloadCatalog();
     } finally {
       setBusy(false);
     }
@@ -170,17 +306,17 @@ export function Skills() {
   // After an unknown outcome the fault stays until a read answers: a
   // failed reload must not look like the move was settled.
   const reloadAfterUnknown = async () => {
-    if (await load()) {
+    if (await reloadCatalog()) {
       setFault('');
       setUnknown(false);
     }
   };
   // A finished reset or a reload offer reads the list and the changes
-  // again: the summary the reset action gates on is part of the list
+  // again: the summary the reset action gates on is part of the page
   // answer, and the wipe retired every proposal the Changes section lists.
   const reloadAll = async () => {
     setChangesRev((n) => n + 1);
-    await load(true);
+    await reloadCatalog();
   };
   const resetDone = async (result) => {
     toast(resetNotice(result));
@@ -189,22 +325,66 @@ export function Skills() {
 
   const choices = workspaceChoices(s.projects.items);
   if (workspace && !choices.some((opt) => opt.value === workspace)) choices.push({ value: workspace, text: workspace });
-  const live = session ? list.items.find((row) => row.name === session.name) : null;
-  const selRow = sel ? list.items.find((row) => row.name === sel) : null;
-  const shown = list.status === 'ready' || list.status === 'refreshing';
-  const budgetLine = catalogBudgetLine(list.budget);
-  const searched = filterSkills(list.items, { query });
-  const chipGroups = skillGroups(searched);
-  const visible = filterSkills(list.items, { query, group });
-  const groups = skillGroups(visible);
-  if (list.status === 'absent') return null;
+  const filtered = query.trim() !== '' || group !== '';
+  const live = session ? rows.find((row) => row.name === session.name && !hiddenRef.current.has(row.name)) : null;
+  const selRow = sel ? rows.find((row) => row.name === sel && !hiddenRef.current.has(row.name)) : null;
+  // items is the windowed list's row set: the loaded rows in the server's
+  // group order with a header item wherever row.group changes, minus the
+  // rows of a group still folded under its header.
+  const items = useMemo(() => {
+    const out = [];
+    let prev = null;
+    for (const row of rows) {
+      if (hiddenRef.current.has(row.name)) continue;
+      const g = typeof row.group === 'string' ? row.group : '';
+      if (g !== prev) {
+        if (g !== '') out.push({ header: true, group: g });
+        prev = g;
+      }
+      const n = counts[g] ?? 0;
+      if (!(closed[g] ?? n > GROUP_FOLD)) out.push(row);
+    }
+    return out;
+  }, [rows, counts, closed]);
+  const budgetLine = catalogBudgetLine(meta.budget);
+  const countText = filtered
+    ? `${total} of ${catalog} ${catalog === 1 ? 'skill' : 'skills'}`
+    : `${catalog} ${catalog === 1 ? 'skill' : 'skills'}`;
+  if (absent) return null;
 
   const hidePage = (err) => {
     noteSkillsRoute(err);
-    setList((l) => ({ ...l, status: 'absent', error: '' }));
+    setAbsent(true);
   };
 
-  return html`<div>
+  const toggleGroup = (key) => {
+    const effective = closed[key] ?? (counts[key] ?? 0) > GROUP_FOLD;
+    setClosed((c) => ({ ...c, [key]: !effective }));
+  };
+
+  const renderItem = (item) => {
+    if (item.header) {
+      const n = counts[item.group] ?? 0;
+      const isClosed = closed[item.group] ?? n > GROUP_FOLD;
+      return html`<button type="button" class="flex w-full items-center gap-1.5 px-4 py-1.5 text-left text-xs font-medium text-muted hover:text-fg"
+        aria-expanded=${!isClosed} onClick=${() => toggleGroup(item.group)}>
+        <${Icon} name=${isClosed ? 'chevronRight' : 'chevronDown'} size=${12} class="shrink-0" />
+        ${skillGroupLabel(item.group) || item.group}
+        <span class="text-faint font-normal">${n}</span>
+      </button>`;
+    }
+    return html`<${SkillRow} row=${item} selected=${sel === item.name} />`;
+  };
+
+  const retryFirst = () => {
+    const c = collRef.current?.ctl;
+    if (!c) return;
+    const p = { q: query, group };
+    sentRef.current = p;
+    void c.loadFirst(p).then(() => setListRev((n) => n + 1));
+  };
+
+  return html`<div ref=${rootRef}>
     <div class="mb-4">
       <h2 class="text-[17px] font-semibold">Skills</h2>
       <p class="text-muted text-[13px] mt-0.5">The skills every thread can use, and what the loop learned. Take a skill back to stop the loop from changing it.</p>
@@ -218,123 +398,115 @@ export function Skills() {
       <p class="text-xs text-faint mt-1">A project adds the skills in its folder. The other roots stay in the list.</p>
     </search>
 
-    ${list.diagnostics.length > 0 && html`<div role="status" class="mb-4 rounded-xl border border-line bg-panel px-4 py-3 text-[13px]">
+    ${meta.diagnostics.length > 0 && html`<div role="status" class="mb-4 rounded-xl border border-line bg-panel px-4 py-3 text-[13px]">
       <p class="font-medium">Some skills could not be read</p>
-      <ul class="mt-1 text-muted list-disc ps-4">${list.diagnostics.map((line, i) => html`<li key=${i} class="break-words">${line}</li>`)}</ul>
+      <ul class="mt-1 text-muted list-disc ps-4">${meta.diagnostics.map((line, i) => html`<li key=${i} class="break-words">${line}</li>`)}</ul>
     </div>`}
 
-    ${list.review.length > 0 && html`<${ReviewSection} rows=${list.review} onViewChange=${setFocusChange} />`}
+    ${meta.review.length > 0 && html`<${ReviewSection} rows=${meta.review} onViewChange=${setFocusChange} />`}
 
     <${ChangesSection} workspace=${workspace} revision=${changesRev} focus=${focusChange}
-      onFocusHandled=${() => setFocusChange('')} onReverted=${() => load(true)} onRouteMissing=${hidePage} />
+      onFocusHandled=${() => setFocusChange('')} onReverted=${() => void reloadCatalog()} onRouteMissing=${hidePage} />
 
-    ${list.status === 'loading' && html`<div aria-busy="true" class="flex flex-col gap-2">${[0, 1, 2].map((i) => html`<div key=${i} class="skeleton h-[68px] rounded-xl"></div>`)}</div>`}
-    ${list.status === 'error' && html`<${ErrorBlock} title="Could not load skills" message=${list.error} onRetry=${() => load()} />`}
+    ${!settled && html`<div aria-busy="true" class="flex flex-col gap-2">${[0, 1, 2].map((i) => html`<div key=${i} class="skeleton h-[68px] rounded-xl"></div>`)}</div>`}
 
-    ${shown && html`<div class="flex flex-col gap-4 xl:flex-row xl:items-start">
-      <div class="min-w-0 w-full xl:w-[22rem] shrink-0">
+    ${settled && html`<div class="skills-pane" data-view=${sel && view === 'detail' ? 'detail' : 'list'}>
+      <div class="skills-split">
+      <div class="skills-catalog">
         <div class="mb-3">
           <p class="text-xs text-faint flex items-center gap-1.5 mb-2">
-            ${list.status === 'refreshing' && html`<${Spinner} size=${11} />`}
-            ${list.items.length} ${list.items.length === 1 ? 'skill' : 'skills'}
+            ${(status === 'loading' || status === 'more') && html`<${Spinner} size=${11} />`}
+            ${countText}
           </p>
           ${budgetLine && html`<p class="text-xs text-faint mb-2">${budgetLine}</p>`}
           <div class="relative">
             <${Icon} name="search" size=${13} class="absolute left-2.5 top-1/2 -translate-y-1/2 text-faint pointer-events-none" />
-            <input class=${cx(inputCls, 'pl-7')} placeholder=${SKILLS_SEARCH_PLACEHOLDER} aria-label=${SKILLS_SEARCH}
+            <input ref=${searchRef} class=${cx(inputCls, 'pl-7')} placeholder=${SKILLS_SEARCH_PLACEHOLDER} aria-label=${SKILLS_SEARCH}
               value=${query} onInput=${(e) => setQuery(e.target.value)} />
           </div>
-          ${chipGroups.length > 1 && html`<div class="mt-2 flex flex-wrap gap-1.5" role="group" aria-label=${SKILL_GROUPS_LABEL}>
-            ${chipGroups.map((g) => html`<button key=${g.key} type="button" aria-pressed=${group === g.key}
-              class=${cx('h-7 px-2.5 rounded-full border text-xs', group === g.key ? 'border-accent text-accent' : 'border-line text-muted hover:text-fg')}
-              onClick=${() => setGroup((cur) => (cur === g.key ? '' : g.key))}>${g.label} · ${g.rows.length}</button>`)}
-          </div>`}
+          <div class="mt-2 flex flex-wrap gap-1.5" role="group" aria-label=${SKILL_GROUPS_LABEL}>
+            ${SKILL_GROUPS.map(([key, label]) => html`<button key=${key} type="button" aria-pressed=${group === key}
+              class=${cx('h-7 px-2.5 rounded-full border text-xs', group === key ? 'border-accent text-accent' : 'border-line text-muted hover:text-fg')}
+              onClick=${() => setGroup((cur) => (cur === key ? '' : key))}>${label} · ${counts[key] ?? 0}</button>`)}
+          </div>
         </div>
-        ${list.items.length === 0
+        ${status === 'loading' && html`<div aria-busy="true" class="flex flex-col gap-2">${[0, 1, 2].map((i) => html`<div key=${i} class="skeleton h-[68px] rounded-xl"></div>`)}</div>`}
+        ${status === 'error' && rows.length === 0 && html`<${ErrorBlock} title="Could not load skills" message=${snap?.error || ''} onRetry=${retryFirst} />`}
+        ${status !== 'loading' && !(status === 'error' && rows.length === 0) && (catalog === 0
           ? html`<div class="rounded-xl border border-dashed border-line p-8 text-center">
               <${Icon} name="file" size=${22} class="text-faint mx-auto" />
               <p class="font-medium mt-2">No skills in this list</p>
               <p class="text-muted text-[13px] mt-1">Nothing is installed in the roots this list reads.</p>
             </div>`
-          : visible.length === 0
+          : filtered && total === 0
             ? html`<div class="rounded-xl border border-dashed border-line p-8 text-center">
                 <${Icon} name="search" size=${22} class="text-faint mx-auto" />
                 <p class="font-medium mt-2">${SKILLS_NO_MATCH}</p>
                 <div class="mt-3"><${Button} kind="ghost" onClick=${() => { setQuery(''); setGroup(''); }}>${SKILLS_CLEAR_FILTER}</${Button}></div>
               </div>`
-            : html`<div class="flex flex-col gap-3">${groups.map((g) => {
-                const isClosed = closed[g.key] === true;
-                return html`<section key=${g.key} aria-label=${g.label}>
-                  <button type="button" class="flex w-full items-center gap-1.5 px-1 py-1 text-left text-xs font-medium text-muted hover:text-fg"
-                    aria-expanded=${!isClosed} onClick=${() => setClosed((c) => ({ ...c, [g.key]: !isClosed }))}>
-                    <${Icon} name=${isClosed ? 'chevronRight' : 'chevronDown'} size=${12} class="shrink-0" />
-                    ${g.label}
-                    <span class="text-faint font-normal">${g.rows.length}</span>
-                  </button>
-                  ${!isClosed && html`<ul class="rounded-xl border border-line bg-panel divide-y divide-line">
-                    ${g.rows.map((row) => html`<${SkillRow} key=${row.name} row=${row} selected=${sel === row.name}
-                      workspace=${workspace} onPick=${pick} onMove=${open}
-                      onGone=${(name) => {
-                        setList((l) => ({ ...l, items: l.items.filter((r) => r.name !== name) }));
-                        setChangesRev((n) => n + 1);
-                        // The quiet read refreshes the reset summary the
-                        // library action gates on — the deleted skill and
-                        // its retired proposals are part of that count.
-                        load(true);
-                      }}
-                      onReload=${() => load(true)} />`)}
-                  </ul>`}
-                </section>`;
-              })}</div>`}
+            : html`<${WindowedList}
+              key=${workspace} items=${items} keyOf=${skillItemKey} renderRow=${renderItem} height="36rem"
+              isSelectable=${skillItemSelectable} onActivate=${pick} activeKey=${sel}
+              restoreKey=${'skills:' + workspace} ariaLabel="Skills"
+              onEndReached=${() => { void collRef.current?.ctl.loadNext(); }} />`)}
+        <${SkillLibraryReset} summary=${meta.reset} onDone=${resetDone} onReload=${reloadAll} />
       </div>
-      <div class="min-w-0 flex-1">
+      <div class="skills-detail">
+        <${Button} kind="ghost" class="skills-back mb-3 -ms-2" onClick=${back}><${Icon} name="chevronLeft" size=${14} />Back</${Button}>
         ${goneNote && html`<p role="status" class="mb-3 text-[13px] text-muted">${goneNote}</p>`}
         ${sel
-          ? html`<${SkillDetail} key=${`${sel}|${workspace}`} name=${sel} workspace=${workspace} digest=${selRow?.digest} row=${selRow} onGone=${detailGone} />`
+          ? html`<${SkillDetail} key=${`${sel}|${workspace}`} name=${sel} workspace=${workspace} rev=${listRev} row=${selRow}
+            onGone=${detailGone} onMove=${open} onDeleted=${forgetRow} onReload=${reloadCatalog} onDigest=${setDetailDigest} />`
           : html`<div class="rounded-xl border border-dashed border-line p-8 text-center">
               <${Icon} name="eye" size=${22} class="text-faint mx-auto" />
               <p class="mt-2 text-[13px] text-muted">${SKILL_SELECT_HINT}</p>
             </div>`}
       </div>
+      </div>
     </div>`}
 
-    <${SkillLibraryReset} summary=${list.reset} onDone=${resetDone} onReload=${reloadAll} />
-
-    ${session && html`<${MoveDialog} key=${session.name} session=${session} live=${live} fault=${fault} unknown=${unknown} busy=${busy}
+    ${session && html`<${MoveDialog} key=${session.name} session=${session} live=${live}
+      freshDigest=${detailDigest?.name === session.name ? detailDigest.digest : undefined}
+      fault=${fault} unknown=${unknown} busy=${busy}
       onClose=${() => !busy && setSession(null)} onSave=${save} onReload=${reloadAfterUnknown} />`}
   </div>`;
 }
 
-// SkillRow is one catalog line: the whole text block selects the skill for
-// the preview pane; Change and Delete stay their own buttons.
-function SkillRow({ row, selected, workspace, onPick, onMove, onGone, onReload }) {
-  const canMove = skillMovable(row);
-  const canDelete = skillDeletable(row);
-  return html`<li class=${cx('flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-start', selected && 'bg-raised')}>
-    <button type="button" aria-current=${selected ? 'true' : undefined}
-      class="min-w-0 flex-1 flex flex-col gap-1 text-left rounded-md focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
-      onClick=${() => onPick(row)}>
-      <span class="flex flex-wrap items-center gap-2">
-        <span class="text-[13px] font-medium break-words">${row.name}</span>
-        <span class="inline-flex items-center gap-1 text-xs rounded-md border border-line px-1.5 py-0.5">${skillLabel(row)}</span>
-        <span class="text-xs text-faint">${sourceLabel(row.source)}</span>
-      </span>
-      ${row.description && html`<span class="block text-[13px] text-muted break-words">${row.description}</span>`}
-      ${row.path && html`<span class="block text-xs text-faint break-all">${row.path}</span>`}
-      ${row.tracked === false && html`<span class="block text-xs text-muted">${UNTRACKED_REASON}</span>`}
-    </button>
-    ${(canMove || canDelete) && html`<div class="flex w-full sm:w-auto flex-col sm:flex-row gap-2 shrink-0">
-      ${canMove && html`<${Button} class="w-full sm:w-auto" onClick=${() => onMove(row)}>Change</${Button}>`}
-      ${canDelete && html`<${DeleteSkill} row=${row} workspace=${workspace} onGone=${onGone} onReload=${onReload} />`}
-    </div>`}
-  </li>`;
+// skillItemSelectable keeps group headers out of the windowed list's
+// keyboard and activation path; the header button toggles itself.
+const skillItemSelectable = (item) => !item?.header;
+
+// GROUP_FOLD is the settled fold rule: a group whose server count is past
+// it starts collapsed under its header. skillRowKey is the collection's
+// row identity — the name the server guarantees unique. skillItemKey keys
+// the windowed items; a header borrows a '/'-prefixed key no skill name
+// can carry (a name is one path segment).
+const GROUP_FOLD = 20;
+const skillRowKey = (row) => row?.name || '';
+const skillItemKey = (item) => (item?.header ? '/' + item.group : skillRowKey(item));
+
+// SkillRow is one catalog line: name, level chip, a two-line description,
+// and the truncated path. The windowed row around it selects the skill for
+// the detail pane; Change and Delete live in the detail header.
+function SkillRow({ row, selected }) {
+  return html`<button type="button" aria-current=${selected ? 'true' : undefined} data-catalog-row=${row.name}
+    class=${cx('min-w-0 w-full flex flex-col gap-1 text-left rounded-md px-4 py-3 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent', selected && 'bg-raised')}>
+    <span class="flex flex-wrap items-center gap-2">
+      <span class="text-[13px] font-medium break-words">${row.name}</span>
+      <span class="inline-flex items-center gap-1 text-xs rounded-md border border-line px-1.5 py-0.5">${skillLabel(row)}</span>
+    </span>
+    ${row.description && html`<span class="skills-row-desc text-[13px] text-muted">${row.description}</span>`}
+    ${row.path && html`<span class="block text-xs text-faint truncate">${row.path}</span>`}
+    ${row.tracked === false && html`<span class="block text-xs text-muted">${UNTRACKED_REASON}</span>`}
+  </button>`;
 }
 
-// SkillDetail reads one skill once per selection — and again only when the
-// row's digest moves, which means the file changed since. The tree lists
+// SkillDetail reads one skill once per selection — and again when the
+// catalog reloads (rev) or the selection changes, since the detail answer
+// carries the digest the move and delete witness against. The tree lists
 // what the server walked; a supporting file's text is read on selection,
 // never for the whole tree at once.
-function SkillDetail({ name, workspace, digest, row, onGone }) {
+function SkillDetail({ name, workspace, rev, row, onGone, onMove, onDeleted, onReload, onDigest }) {
   const [st, setSt] = useState({ status: 'loading', doc: null, error: '' });
   const seq = useRef(0);
 
@@ -349,6 +521,7 @@ function SkillDetail({ name, workspace, digest, row, onGone }) {
         setSt({ status: 'error', doc: null, error: 'The skill did not come back as a document.' });
         return;
       }
+      onDigest?.({ name: doc.name, digest: typeof doc.digest === 'string' ? doc.digest : '' });
       setSt({ status: 'ready', doc, error: '' });
     } catch (err) {
       if (mine !== seq.current) return;
@@ -360,7 +533,7 @@ function SkillDetail({ name, workspace, digest, row, onGone }) {
       setSt({ status: 'error', doc: null, error: errorText(err) });
     }
   };
-  useEffect(() => { load(); }, [name, workspace, digest]);
+  useEffect(() => { load(); }, [name, workspace, rev]);
 
   if (st.status === 'loading') {
     return html`<div aria-busy="true" class="rounded-xl border border-line bg-panel">
@@ -379,12 +552,15 @@ function SkillDetail({ name, workspace, digest, row, onGone }) {
   }
   // key= digest remounts the body when the file changed, so cached file
   // text and the open file never describe bytes the server replaced.
-  return html`<${SkillDetailBody} key=${digest || name} doc=${st.doc} name=${name} workspace=${workspace} row=${row} />`;
+  return html`<${SkillDetailBody} key=${st.doc.digest || name} doc=${st.doc} name=${name} workspace=${workspace} row=${row}
+    onMove=${onMove} onDeleted=${onDeleted} onReload=${onReload} />`;
 }
 
 // SkillDetailBody is the ready detail: header, file tree, and the preview.
-// It mounts once per skill read, so its hooks never change order.
-function SkillDetailBody({ doc, name, workspace, row }) {
+// It mounts once per skill read, so its hooks never change order. The
+// header's action slot carries the catalog's old row actions — Change and
+// Delete — for the selected skill until the detail layout places them.
+function SkillDetailBody({ doc, name, workspace, row, onMove, onDeleted, onReload }) {
   const [file, setFile] = useState('');
   const [raw, setRaw] = useState(false);
   const [files, setFiles] = useState({});
@@ -440,25 +616,33 @@ function SkillDetailBody({ doc, name, workspace, row }) {
     return html`<${FileBody} kind=${kind} text=${fstate.content} truncated=${fstate.truncated} />`;
   })();
 
+  const canMove = row ? skillMovable(row) : false;
+  const canDelete = row ? skillDeletable(row) : false;
+
   return html`<div class="overflow-hidden rounded-xl border border-line bg-panel">
     <div class="border-b border-line px-4 py-3">
       <div class="flex flex-wrap items-center gap-2">
-        <span class="text-[14px] font-semibold break-words">${doc.name}</span>
+        <span class="min-w-0 text-[14px] font-semibold break-words">${doc.name}</span>
         ${doc.command && html`<span class="text-xs rounded-md border border-line px-1.5 py-0.5">${SKILL_COMMAND}</span>`}
         ${row && html`<span class="inline-flex items-center gap-1 text-xs rounded-md border border-line px-1.5 py-0.5">${skillLabel(row)}</span>`}
         <span class="text-xs text-faint">${sourceLabel(doc.source)}</span>
+        ${(canMove || canDelete) && html`<div class="ms-auto flex items-center gap-2">
+          ${canMove && html`<${Button} onClick=${() => onMove?.(row, doc.digest)}>Change</${Button}>`}
+          ${canDelete && html`<${DeleteSkill} row=${row} digest=${doc.digest} workspace=${workspace} onGone=${onDeleted} onReload=${onReload} />`}
+        </div>`}
       </div>
       ${doc.description && html`<p class="mt-1 text-[13px] text-muted break-words">${doc.description}</p>`}
+      ${row?.path && html`<p class="mt-1 text-xs text-faint break-all">${row.path}</p>`}
     </div>
-    <div class="flex flex-col md:flex-row md:items-start">
-      <div class="md:w-60 shrink-0 border-b md:border-b-0 md:border-e border-line p-2 md:max-h-[36rem] md:overflow-auto">
+    <div class="flex flex-col">
+      <div class="border-b border-line p-2 max-h-96 overflow-auto">
         <p class="px-2 pb-1 text-xs font-medium text-faint">${SKILL_FILES}</p>
         ${tree.length === 0
           ? html`<p class="px-2 text-xs text-faint">${SKILL_TREE_EMPTY}</p>`
           : html`<${SkillTree} nodes=${tree} selected=${node?.kind === 'file' ? node.path : ''} onOpen=${(n) => n.kind === 'file' && setFile(n.path)} />`}
         ${doc.truncated && html`<p class="px-2 pt-2 text-xs text-faint">${SKILL_TREE_TRUNCATED}</p>`}
       </div>
-      <div class="min-w-0 flex-1 p-4">${preview}</div>
+      <div class="min-w-0 p-4">${preview}</div>
     </div>
   </div>`;
 }
@@ -472,7 +656,7 @@ function SkillTree({ nodes, selected, onOpen }) {
 const treeBtn = 'flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-[13px] text-muted hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent';
 
 function TreeNode({ node, selected, onOpen }) {
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(false);
   if (node.kind === 'dir') {
     return html`<li>
       <button type="button" class=${treeBtn} aria-expanded=${open} onClick=${() => setOpen(!open)}>
@@ -498,19 +682,17 @@ function TreeNode({ node, selected, onOpen }) {
 }
 
 // ServedPreview is the skill's own file — SKILL.md, or a plugin command
-// row's one file: the info block (name, description, and each declared
-// frontmatter key as a readable row), a raw/formatted toggle, and the body
-// through the shared Markdown profile.
+// row's one file: the declared frontmatter keys as stacked lines (name and
+// description already sit in the header, so they are not repeated), a
+// raw/formatted toggle, and the body through the shared Markdown profile.
 function ServedPreview({ doc, kind, raw, onRaw }) {
   const fm = frontmatterRows(doc);
   return html`<div class="flex flex-col gap-3">
-    <div class="rounded-lg border border-line bg-raised/60 px-3 py-2.5">
-      <dl class="flex flex-col gap-1">
-        <div class="flex gap-2 text-[13px]"><dt class="w-24 shrink-0 text-faint">Name</dt><dd class="min-w-0 break-words">${doc.name}</dd></div>
-        ${doc.description && html`<div class="flex gap-2 text-[13px]"><dt class="w-24 shrink-0 text-faint">Description</dt><dd class="min-w-0 break-words text-muted">${doc.description}</dd></div>`}
-        ${fm.map((r) => html`<div key=${r.key} class="flex gap-2 text-[13px]"><dt class="w-24 shrink-0 break-words text-faint">${r.key}</dt><dd class="min-w-0 break-words font-mono text-xs self-center">${r.value}</dd></div>`)}
-      </dl>
-    </div>
+    ${fm.length > 0 && html`<div class="rounded-lg border border-line bg-raised/60 px-3 py-2.5">
+      <div class="flex flex-col gap-1">
+        ${fm.map((r) => html`<p key=${r.key} class="text-[13px]"><span class="text-faint">${r.key}:</span> <span class="break-words">${r.value}</span></p>`)}
+      </div>
+    </div>`}
     <div><${Button} kind="ghost" class="h-7 px-2 text-xs" onClick=${() => onRaw(!raw)}>${raw ? SKILL_FORMATTED : SKILL_RAW}</${Button}></div>
     ${raw
       ? html`<pre class="max-h-[36rem] overflow-auto whitespace-pre-wrap break-words rounded-lg border border-line bg-raised p-3 font-mono text-xs">${typeof doc.body === 'string' ? doc.body : ''}</pre>`
@@ -622,8 +804,9 @@ function ModeStrip() {
 }
 
 // DeleteSkill is the Learned-row action. Confirmation names the file and the
-// ownership record; the row leaves only after 2xx or 404.
-function DeleteSkill({ row, workspace, onGone, onReload }) {
+// ownership record; the row leaves only after 2xx or 404. The digest the
+// server compares is the detail read's, never a list row's.
+function DeleteSkill({ row, digest, workspace, onGone, onReload }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [waited, setWaited] = useState(0);
@@ -643,7 +826,7 @@ function DeleteSkill({ row, workspace, onGone, onReload }) {
     setFault('');
     setUnknown(false);
     try {
-      await api.deleteSkill(row.name, { workspace, digest: row.digest });
+      await api.deleteSkill(row.name, { workspace, digest });
       setOpen(false);
       onGone(row.name);
       toast(deletedNotice(row.name));
@@ -665,7 +848,7 @@ function DeleteSkill({ row, workspace, onGone, onReload }) {
   const label = busy ? DELETE_BUSY : DELETE_ACTION;
   const still = deleteWaitNote(busy ? waited : 0);
   return html`<div class="contents">
-    <${Button} kind="danger" class="w-full sm:w-auto" disabled=${busy} onClick=${() => { setFault(''); setUnknown(false); setOpen(true); }}>${DELETE_ACTION}</${Button}>
+    <${Button} kind="danger" disabled=${busy} onClick=${() => { setFault(''); setUnknown(false); setOpen(true); }}>${DELETE_ACTION}</${Button}>
     ${open && html`<${Dialog} open=${true} onClose=${() => !busy && setOpen(false)} title=${deleteConfirmTitle(row.name)}
       footer=${html`<${Button} kind="ghost" disabled=${busy} onClick=${() => setOpen(false)}>${DELETE_KEEP}</${Button}>
         <${Button} kind="danger" busy=${busy} disabled=${busy} onClick=${confirm}>${label}</${Button}>`}>
@@ -680,10 +863,13 @@ function DeleteSkill({ row, workspace, onGone, onReload }) {
 // DecidedSection is read-only history under the catalog. A missing route
 // removes the section entirely — never the empty sentence, and never the page.
 // revision bumps after Accept/Dismiss so the list refreshes without a remount.
-function MoveDialog({ session, live, fault, unknown, busy, onClose, onSave, onReload }) {
+function MoveDialog({ session, live, freshDigest, fault, unknown, busy, onClose, onSave, onReload }) {
   const [choice, setChoice] = useState(live?.level === 'agent' ? 'agent' : 'user');
   const faultRef = useRef(null);
-  const stale = !live || live.digest !== session.digest;
+  // Stale is a row that left the loaded pages, or a file whose digest moved
+  // since the dialog opened — the detail read's freshest answer wins over
+  // the digest the dialog opened on.
+  const stale = !live || (freshDigest != null && session.digest !== '' && freshDigest !== session.digest);
   const unchanged = !!live && choice === live.level;
   const cause = typeof live?.changedCause === 'string' ? live.changedCause : '';
   const causeShown = !stale && cause.trim() !== '';

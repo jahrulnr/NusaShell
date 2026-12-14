@@ -134,7 +134,7 @@ export function SettingsView() {
       ${!hidden && html`<span class="text-faint mx-1">/</span><span class="font-medium">${page.label}</span>`}
     </header>
     <div class="flex-1 min-h-0 overflow-y-auto">
-      <div class="mx-auto w-full max-w-3xl px-4 sm:px-6 py-6 sm:py-8">
+      <div class=${cx('mx-auto w-full px-4 sm:px-6 py-6 sm:py-8', section === 'skills' ? 'max-w-[76rem]' : 'max-w-3xl')}>
         ${(section === 'providers' || section === 'agents') && html`<${ProvidersPage} tab=${section} arg=${s.route.arg} />`}
         ${section === 'models' && html`<${Models} arg=${s.route.arg} />`}
         ${section === 'fusions' && html`<${Fusions} arg=${s.route.arg} />`}
@@ -530,6 +530,9 @@ export const FIELDS = [
     { key: 'conversation.compact_keep_tail', label: 'Messages kept on compaction', desc: 'Most recent messages left verbatim.', type: 'int' },
     { key: 'conversation.mailbox_cap', label: 'Room queue size', desc: 'Pending jobs a thread may hold.', type: 'int' },
     { key: 'conversation.prompt_cache_ttl', label: 'Prompt cache TTL', desc: 'Empty is off. 5m or 1h is kept. Anything else is refused.', type: 'text' },
+    { key: 'conversation.idle_compact', label: 'Compact idle threads before the cache expires', desc: 'On by default. A provider thread with a large context that goes quiet is compacted shortly before its prompt cache expires, so your next message does not pay to cache the whole history again. A thread you never return to still pays for that one compaction.', type: 'onoff' },
+    { key: 'conversation.idle_compact_lead', label: 'Idle compaction lead', desc: 'How long before the cache expires the compaction starts, e.g. 60s. At least 30s.', type: 'duration' },
+    { key: 'conversation.idle_compact_min_tokens', label: 'Idle compaction minimum', desc: 'Smallest context, in tokens, worth compacting when idle.', type: 'int' },
     { key: 'conversation.auto_continue', label: 'Auto continue interrupted turns', desc: `${AUTO_CONTINUE_LIMIT} Off by default. Each room can override it from its interruption card.`, type: 'bool' },
   ] },
   { group: 'Agents', note: 'Checked every minute.', items: [
@@ -601,14 +604,14 @@ export function SettingField({ field, value, onSaved }) {
     } else if (field.type === 'list') v = v.split(',').map((x) => x.trim()).filter(Boolean);
     await write(v);
   };
-  const flip = async (on) => { await write(on === true); };
+  const flip = async (on) => { await write(field.type === 'onoff' ? (on ? 'on' : 'off') : on === true); };
   const pwDialog = pwAsk && html`<${PasswordDialog} hasPassword=${state.auth.hasPassword} reason=${pwAsk.reason}
     onClose=${() => setPwAsk(null)}
     onSet=${() => { const pending = pwAsk; setPwAsk(null); write(pending.v); }} />`;
-  if (field.type === 'bool') {
+  if (field.type === 'bool' || field.type === 'onoff') {
     return html`<${Row} title=${field.label} desc=${field.desc}>
       <div class="flex items-center gap-2">
-        <input type="checkbox" class="size-4 accent-accent" aria-label=${field.label} checked=${value === true} disabled=${st.s === 'saving'} onChange=${(e) => flip(e.target.checked)} />
+        <input type="checkbox" class="size-4 accent-accent" aria-label=${field.label} checked=${field.type === 'onoff' ? value === 'on' : value === true} disabled=${st.s === 'saving'} onChange=${(e) => flip(e.target.checked)} />
         <span class="w-4 flex justify-center">
           ${st.s === 'saving' && html`<${Spinner} size=${13} />`}
           ${st.s === 'saved' && html`<${Icon} name="check" size=${14} class="text-ok" />`}

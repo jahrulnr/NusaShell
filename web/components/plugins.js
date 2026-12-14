@@ -58,7 +58,7 @@ export function Plugins() {
   };
   const loadAll = () => { loadPlugins(); loadMarkets(); };
   useEffect(loadAll, []);
-  useEffect(() => { api.skills().then((d) => setCatalog(arr(d.data)), () => setCatalog([])); }, []);
+  useEffect(() => { api.skills({ group: 'plugin', limit: 200 }).then((d) => setCatalog(arr(d.data)), () => setCatalog([])); }, []);
 
   const plist = plugins.data || [];
   const enabledCount = plist.filter((p) => p.enabled).length;

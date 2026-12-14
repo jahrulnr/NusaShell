@@ -93,6 +93,11 @@ type ConversationApp struct {
 	// releases it. A pick parked after the consumption has another acceptedAt
 	// and stays visible.
 	consumed map[string]time.Time
+	// idleFolds holds each room's armed idle-compaction timer — the fold a
+	// warm prompt cache earns before it expires. Any admitted job but a
+	// Fork disarms it; only a settled turn re-arms. Lazy-init so literal
+	// test apps work.
+	idleFolds map[string]*time.Timer
 	// steering maps a live turn id to the mailbox its send bound: the app owns
 	// the mailbox, and a transport that names a turn reaches it here instead of
 	// keeping one of its own. Cleared when the send returns.
@@ -217,6 +222,9 @@ func New(
 	// Waiting text its turn never reached becomes the next turn through the
 	// same accept path — one waiting room, and the caller decides nothing.
 	app.deps.NextTurn = app.NextTurn
+	// A harness turn that leaves a warm prompt cache arms the idle fold
+	// through this hook; nil deps (tests) simply never call it.
+	app.deps.CacheWarm = app.armIdleFold
 	for _, opt := range opts {
 		opt(app)
 	}
@@ -498,10 +506,82 @@ func (app *ConversationApp) postIdle(convID string, j queuedJob) (int, error) {
 	})
 }
 
+// armIdleFold is the job layer's CacheWarm hook: a harness turn ended with
+// a warm prompt cache, so the room's fold is armed for just before that
+// cache expires. The lead is the same live config submit refreshes, and a
+// deadline already past — or a shutdown in progress — arms nothing. A new
+// arm replaces the room's pending one: the latest turn's cache is the one
+// worth folding for.
+func (app *ConversationApp) armIdleFold(convID string, expiresAt time.Time) {
+	app.refreshConfig()
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	if t := app.idleFolds[convID]; t != nil {
+		t.Stop()
+		delete(app.idleFolds, convID)
+	}
+	if app.shuttingDown {
+		return
+	}
+	fireAt := expiresAt.Add(-time.Duration(app.cfg.IdleCompactLead))
+	if !fireAt.After(time.Now()) {
+		return
+	}
+	var timer *time.Timer
+	timer = time.AfterFunc(time.Until(fireAt), func() {
+		app.mu.Lock()
+		if app.idleFolds[convID] != timer {
+			app.mu.Unlock()
+			return
+		}
+		delete(app.idleFolds, convID)
+		app.mu.Unlock()
+
+		res := make(chan error, 1)
+		j := &appjob.Compact{Ctx: context.Background(), Idle: true}
+		j.Result = res
+		if _, err := app.postIdle(convID, j); err != nil {
+			log := app.depsSnapshot().Log
+			if log == nil {
+				log = slog.Default()
+			}
+			log.Debug("idle compaction not posted", "conversation", convID, "err", err)
+			return
+		}
+		go func() {
+			err := <-res
+			log := app.depsSnapshot().Log
+			if log == nil {
+				log = slog.Default()
+			}
+			if err != nil {
+				log.Info("idle compaction skipped", "conversation", convID, "err", err)
+				return
+			}
+			app.notifyChanged(convID)
+			log.Info("idle compaction", "conversation", convID)
+		}()
+	})
+	if app.idleFolds == nil {
+		app.idleFolds = map[string]*time.Timer{}
+	}
+	app.idleFolds[convID] = timer
+}
+
 func (app *ConversationApp) submit(convID string, j queuedJob, detached bool, refuseIf func(*worker.Worker) bool) (int, error) {
 	app.refreshConfig()
 	for {
 		app.mu.Lock()
+		// Any admitted job but a Fork retires the room's armed idle fold:
+		// the room is about to move, so the cache the timer was armed for
+		// is no longer the one the next turn reads. A Fork only copies
+		// history — the room's own cache stays warm.
+		if _, fork := j.(*appjob.Fork); !fork {
+			if t := app.idleFolds[convID]; t != nil {
+				t.Stop()
+				delete(app.idleFolds, convID)
+			}
+		}
 		deps := app.deps
 		cfg := app.cfg
 		switch x := j.(type) {

@@ -703,3 +703,187 @@ func TestSnapshotAliasReachesOnlyItsRow(t *testing.T) {
 		}
 	}
 }
+
+func TestPageMineOrdering(t *testing.T) {
+	providers := fakeProviders{list: []aggregate.Provider{
+		providerWithSpecs(t, "prov_b",
+			effortModelSpec{id: "m/one", efforts: []enum.Effort{enum.EffortHigh, enum.EffortLow}}),
+		providerWithSpecs(t, "prov_a",
+			effortModelSpec{id: "m/two"}, effortModelSpec{id: "m/one"}),
+	}}
+	svc := New(Deps{Cache: &fakeCache{}, Providers: providers})
+
+	page, err := svc.Page(context.Background(), Query{Tab: "mine", Limit: 200})
+	if err != nil {
+		t.Fatalf("Page: %v", err)
+	}
+	if page.Tab != "mine" {
+		t.Fatalf("tab = %q", page.Tab)
+	}
+	if page.Total != 5 || len(page.Models) != 5 {
+		t.Fatalf("total = %d rows = %d, want 5", page.Total, len(page.Models))
+	}
+	want := []struct{ provider, model, effort string }{
+		{"prov_a", "m/one", ""},
+		{"prov_a", "m/two", ""},
+		{"prov_b", "m/one", ""},
+		{"prov_b", "m/one", "high"},
+		{"prov_b", "m/one", "low"},
+	}
+	for i, w := range want {
+		m := page.Models[i]
+		gotEffort := ""
+		if m.Effort != "" {
+			gotEffort = m.Effort.String()
+		}
+		if m.ProviderID != w.provider || m.ModelID != w.model || gotEffort != w.effort {
+			t.Fatalf("row %d = %s/%s/%q, want %s/%s/%q", i, m.ProviderID, m.ModelID, gotEffort, w.provider, w.model, w.effort)
+		}
+	}
+	if page.Counts.Mine != 5 || page.Counts.Arena != 0 {
+		t.Fatalf("counts = %+v", page.Counts)
+	}
+}
+
+func TestPageMineQueryMappedAndCounts(t *testing.T) {
+	now := time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)
+	cache := &fakeCache{}
+	cache.seed(valueobject.SourceSnapshot{
+		Entries: []valueobject.BenchmarkEntry{
+			arenaBench("Claude Sonnet 4.5", "4 5 claude sonnet", 1500),
+			arenaBench("Llama 3.3 70B", "3 3 70b llama", 1300),
+		},
+		FetchedAt: now,
+	})
+	providers := fakeProviders{list: []aggregate.Provider{
+		providerWithModels(t, "prov_a",
+			"anthropic/claude-sonnet-4.5", "meta/llama-3.3-70b", "other/unknown"),
+	}}
+	svc := New(Deps{Cache: cache, Providers: providers,
+		Settings: Settings{Thresholds: arenaThresholds()},
+		Now:      func() time.Time { return now }})
+
+	page, err := svc.Page(context.Background(), Query{Tab: "mine", Limit: 200})
+	if err != nil {
+		t.Fatalf("Page: %v", err)
+	}
+	// sonnet and llama match an arena row; unknown does not.
+	if page.Counts != (Counts{Mine: 3, Mapped: 2, Unmapped: 1, Arena: 2}) {
+		t.Fatalf("counts = %+v", page.Counts)
+	}
+	if page.Total != 3 {
+		t.Fatalf("total = %d", page.Total)
+	}
+
+	mapped, err := svc.Page(context.Background(), Query{Tab: "mine", Mapped: "mapped", Limit: 200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mapped.Total != 2 || len(mapped.Models) != 2 {
+		t.Fatalf("mapped page = total %d rows %d", mapped.Total, len(mapped.Models))
+	}
+	for _, m := range mapped.Models {
+		if m.Arena == nil {
+			t.Fatalf("mapped row %s has no arena match", m.ModelID)
+		}
+	}
+	// Counts ignore the mapped filter.
+	if mapped.Counts != page.Counts {
+		t.Fatalf("mapped counts = %+v, want %+v", mapped.Counts, page.Counts)
+	}
+
+	unmapped, err := svc.Page(context.Background(), Query{Tab: "mine", Mapped: "unmapped", Limit: 200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unmapped.Total != 1 || unmapped.Models[0].ModelID != "other/unknown" {
+		t.Fatalf("unmapped page = %+v", unmapped.Models)
+	}
+
+	// q matches modelId and providerName case-insensitively.
+	byProv, err := svc.Page(context.Background(), Query{Tab: "mine", Q: "PROV_A", Limit: 200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if byProv.Total != 3 {
+		t.Fatalf("provider q total = %d", byProv.Total)
+	}
+	byModel, err := svc.Page(context.Background(), Query{Tab: "mine", Q: "SONNET", Limit: 200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if byModel.Total != 1 || byModel.Models[0].ModelID != "anthropic/claude-sonnet-4.5" {
+		t.Fatalf("model q page = %+v", byModel.Models)
+	}
+	// q does not move the counts either.
+	if byModel.Counts != page.Counts {
+		t.Fatalf("q counts = %+v, want %+v", byModel.Counts, page.Counts)
+	}
+}
+
+func TestPageArenaOrderQueryAndPaging(t *testing.T) {
+	now := time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)
+	cache := &fakeCache{}
+	cache.seed(valueobject.SourceSnapshot{
+		Entries: []valueobject.BenchmarkEntry{
+			arenaBench("Zeta Model", "zeta", 1400),
+			arenaBench("Alpha Model", "alpha", 1500),
+			{Source: valueobject.SourceArena, ModelDisplay: "Beta Entry", Key: "shared key", Score: 1200},
+		},
+		FetchedAt: now,
+	})
+	svc := New(Deps{Cache: cache, Now: func() time.Time { return now }})
+
+	page, err := svc.Page(context.Background(), Query{Tab: "arena", Limit: 200})
+	if err != nil {
+		t.Fatalf("Page: %v", err)
+	}
+	if page.Tab != "arena" || page.Total != 3 || len(page.Arena) != 3 {
+		t.Fatalf("arena page = tab %q total %d rows %d", page.Tab, page.Total, len(page.Arena))
+	}
+	// Cache order is the contract — the seed order must survive.
+	for i, want := range []string{"zeta", "alpha", "shared key"} {
+		if page.Arena[i].Key != want {
+			t.Fatalf("arena row %d key = %q, want %q", i, page.Arena[i].Key, want)
+		}
+	}
+	if len(page.Models) != 0 {
+		t.Fatalf("models on arena tab = %d", len(page.Models))
+	}
+	if page.Counts.Arena != 3 || page.Counts.Mine != 0 {
+		t.Fatalf("counts = %+v", page.Counts)
+	}
+
+	// q matches modelDisplay and key, case-insensitive.
+	byDisplay, err := svc.Page(context.Background(), Query{Tab: "arena", Q: "alpha MODEL", Limit: 200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if byDisplay.Total != 1 || byDisplay.Arena[0].ModelDisplay != "Alpha Model" {
+		t.Fatalf("display q = %+v", byDisplay.Arena)
+	}
+	byKey, err := svc.Page(context.Background(), Query{Tab: "arena", Q: "SHARED", Limit: 200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if byKey.Total != 1 || byKey.Arena[0].Key != "shared key" {
+		t.Fatalf("key q = %+v", byKey.Arena)
+	}
+
+	// Paging: a window slices the filtered rows; an offset past the end
+	// answers an empty page, never an error.
+	window, err := svc.Page(context.Background(), Query{Tab: "arena", Offset: 1, Limit: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if window.Total != 3 || len(window.Arena) != 1 || window.Arena[0].Key != "alpha" {
+		t.Fatalf("window = total %d rows %+v", window.Total, window.Arena)
+	}
+	past, err := svc.Page(context.Background(), Query{Tab: "arena", Offset: 9, Limit: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if past.Total != 3 || len(past.Arena) != 0 {
+		t.Fatalf("past-end page = total %d rows %d", past.Total, len(past.Arena))
+	}
+}

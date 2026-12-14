@@ -6,6 +6,7 @@
 // — both come from the server's verdict. LMArena is the only benchmark
 // source.
 import { api } from './api.js';
+import { createPagedCollection } from './paged.js';
 
 export const TABS = [
   { id: 'mine', label: 'My models', icon: 'bot' },
@@ -20,8 +21,88 @@ export const DEFAULT_TAB = 'mine';
 export const POLL_INTERVAL_MS = 2000;
 export const POLL_LIMIT_MS = 5 * 60 * 1000;
 
-export const loadLeaderboard = () => api.getLeaderboard();
 export const startLeaderboardRefresh = () => api.refreshLeaderboard();
+
+// ---------- paged collections ----------
+
+// LB_PAGE is the contract page the tab collections ask for.
+export const LB_PAGE = 100;
+
+// leaderboardKey is a collection's cache key: one collection per tab,
+// query, and mapped filter, so each keeps its own loaded pages. The tab
+// id 'all' is the page's name for the arena tab; empty mapped reads as
+// 'all'.
+export function leaderboardKey(tab, q, mapped) {
+  if (tab === 'all' || tab === 'arena') return `leaderboard:arena:${q || ''}`;
+  const m = mapped === 'mapped' || mapped === 'unmapped' ? mapped : 'all';
+  return `leaderboard:mine:${m}:${q || ''}`;
+}
+
+// Row identity for refreshHead's merge: a mine row is one model at one
+// effort, an arena row one (key, effort) — the server's dedup unit.
+const mineRowKey = (m) => `${m?.providerId || ''}${m?.modelId || ''}${m?.effort || ''}`;
+const arenaRowKey = (e) => `${e?.key || ''}${e?.effort || ''}`;
+
+// metas carries each collection's last response envelope — page,
+// counts, sources, refreshing — under the collection's key, so a
+// controller rebuilt from the LRU still exposes them before its head
+// refresh lands.
+const metas = new Map();
+
+// createLeaderboardCollection builds the paged controller for one tab
+// and filter combination. tab is 'mine' or the arena tab ('arena', or
+// the page's 'all' id); q is taken as given; mapped applies to the mine
+// tab only and is never sent on arena. The caller owns the instance —
+// loadFirst on a fresh combination, refreshHead on a cached one.
+export function createLeaderboardCollection({ tab = DEFAULT_TAB, q = '', mapped = 'all' } = {}) {
+  const arena = tab === 'all' || tab === 'arena';
+  const wireTab = arena ? 'arena' : 'mine';
+  const key = leaderboardKey(tab, q, mapped);
+  const c = createPagedCollection({
+    key,
+    paging: 'offset',
+    pageSize: LB_PAGE,
+    place: 'append',
+    keyOf: arena ? arenaRowKey : mineRowKey,
+    fetchPage: async ({ offset, limit }) => {
+      const r = await api.getLeaderboard({
+        tab: wireTab,
+        q,
+        ...(wireTab === 'mine' && (mapped === 'mapped' || mapped === 'unmapped') ? { mapped } : {}),
+        offset,
+        limit,
+      });
+      const items = arena ? r?.arena : r?.models;
+      if (!Array.isArray(items)) throw new Error('The leaderboard page did not come back as a list.');
+      metas.set(key, { page: r?.page, counts: r?.counts, sources: r?.sources, refreshing: r?.refreshing });
+      const total = typeof r?.page?.total === 'number' ? r.page.total : items.length;
+      const hasMore = typeof r?.page?.hasMore === 'boolean' ? r.page.hasMore : offset + items.length < total;
+      return { items, hasMore };
+    },
+  });
+  return {
+    ...c,
+    getState: () => {
+      const st = c.getState();
+      const m = metas.get(key);
+      return { ...st, page: m?.page, counts: m?.counts, sources: m?.sources, refreshing: m?.refreshing };
+    },
+  };
+}
+
+// ---------- view state ----------
+
+// leaderboardView remembers the last tab, query, and mapped filter so
+// leaving and returning the page restores them; the collections' cache
+// entries hold the rows. Functions, not a shared object, so a caller
+// cannot swap the holder's identity.
+let leaderboardViewState = { tab: DEFAULT_TAB, q: '', mapped: 'all' };
+export function leaderboardView() {
+  return { ...leaderboardViewState };
+}
+export function setLeaderboardView(patch) {
+  leaderboardViewState = { ...leaderboardViewState, ...(patch || {}) };
+}
 
 // ---------- source state ----------
 

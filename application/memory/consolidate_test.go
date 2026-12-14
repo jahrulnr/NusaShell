@@ -70,9 +70,9 @@ func TestConsolidateStoresTheOwnersWordsOnly(t *testing.T) {
 	if err != nil || n != 1 {
 		t.Fatalf("stored %d, %v", n, err)
 	}
-	list, pending, err := app.Proposals(context.Background(), "pending", 10)
-	if err != nil || pending != 1 || list[0].Name != "deploy-day" || list[0].MessageID != "m_1" || list[0].Evidence != "I always deploy on Fridays" {
-		t.Fatalf("proposals %+v %d %v", list, pending, err)
+	pl, err := app.Proposals(context.Background(), "pending", 0, 10)
+	if err != nil || pl.Pending != 1 || pl.Items[0].Name != "deploy-day" || pl.Items[0].MessageID != "m_1" || pl.Items[0].Evidence != "I always deploy on Fridays" {
+		t.Fatalf("proposals %+v %d %v", pl.Items, pl.Pending, err)
 	}
 	// What the model read: the owner's words marked as theirs, context
 	// marked as context, the harness note left out.
@@ -107,8 +107,8 @@ func TestConsolidateTargetsByScope(t *testing.T) {
 	if err != nil || n != 1 {
 		t.Fatalf("stored %d, %v", n, err)
 	}
-	list, _, _ := app.Proposals(ctx, "pending", 10)
-	if p := list[0]; p.Op != "update" || p.Type != "project" || p.Target == nil || p.Target.Description != "Deploys on Mondays" {
+	pl, _ := app.Proposals(ctx, "pending", 0, 10)
+	if p := pl.Items[0]; p.Op != "update" || p.Type != "project" || p.Target == nil || p.Target.Description != "Deploys on Mondays" {
 		t.Fatalf("proposal %+v", p)
 	}
 }
@@ -189,16 +189,16 @@ func TestAcceptWritesOnceAndChecksTheTarget(t *testing.T) {
 	if _, err := app.Consolidate(ctx, "c_web", sealed(t)); err != nil {
 		t.Fatal(err)
 	}
-	list, _, _ := app.Proposals(ctx, "pending", 10)
-	v, err := app.DecideProposal(ctx, list[0].ID, "accept", &ProposalEdit{Body: "Fridays only."})
+	pl, _ := app.Proposals(ctx, "pending", 0, 10)
+	v, err := app.DecideProposal(ctx, pl.Items[0].ID, "accept", &ProposalEdit{Body: "Fridays only."})
 	if err != nil || v.Status != "accepted" || v.AcceptedID == "" {
 		t.Fatalf("accept %+v %v", v, err)
 	}
-	mems, _ := app.List(ctx, Filter{})
+	mems, _, _ := app.List(ctx, Filter{})
 	if len(mems) != 1 || mems[0].Source != "consolidation" || mems[0].Origin != "c_web" || mems[0].Body != "Fridays only." {
 		t.Fatalf("memory %+v", mems)
 	}
-	if _, err := app.DecideProposal(ctx, list[0].ID, "dismiss", nil); code(err) != 409 {
+	if _, err := app.DecideProposal(ctx, pl.Items[0].ID, "dismiss", nil); code(err) != 409 {
 		t.Fatalf("decided twice: %v", err)
 	}
 
@@ -208,18 +208,18 @@ func TestAcceptWritesOnceAndChecksTheTarget(t *testing.T) {
 	if n, err := app.Consolidate(ctx, "c_web", sealed(t)); err != nil || n != 1 {
 		t.Fatalf("stored %d, %v", n, err)
 	}
-	list, _, _ = app.Proposals(ctx, "pending", 10)
+	pl, _ = app.Proposals(ctx, "pending", 0, 10)
 	*now = now.Add(3600e9)
 	if _, err := app.Update(ctx, mems[0].ID, OwnerInput{Type: "user", Description: "Owner edited", Body: "Edited."}); err != nil {
 		t.Fatal(err)
 	}
-	if got, _, _ := app.Proposals(ctx, "pending", 10); !got[0].Changed {
+	if got, _ := app.Proposals(ctx, "pending", 0, 10); !got.Items[0].Changed {
 		t.Fatal("a changed target is not flagged")
 	}
-	if _, err := app.DecideProposal(ctx, list[0].ID, "accept", nil); code(err) != 409 {
+	if _, err := app.DecideProposal(ctx, pl.Items[0].ID, "accept", nil); code(err) != 409 {
 		t.Fatalf("accepted over a changed target: %v", err)
 	}
-	if _, err := app.DecideProposal(ctx, list[0].ID, "dismiss", nil); err != nil {
+	if _, err := app.DecideProposal(ctx, pl.Items[0].ID, "dismiss", nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -234,8 +234,8 @@ func TestDeletedThreadDismissesItsSuggestions(t *testing.T) {
 	if err := app.ForgetThread(ctx, "c_web"); err != nil {
 		t.Fatal(err)
 	}
-	if _, pending, _ := app.Proposals(ctx, "pending", 10); pending != 0 {
-		t.Fatalf("pending %d", pending)
+	if pl, _ := app.Proposals(ctx, "pending", 0, 10); pl.Pending != 0 {
+		t.Fatalf("pending %d", pl.Pending)
 	}
 }
 

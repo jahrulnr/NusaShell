@@ -261,6 +261,18 @@ func (r AccessRules) AllowsHostExec() bool {
 	return r.AllowsOwnerMemory()
 }
 
+// AllowsExec reports whether a scoped grant may run the local terminal: a
+// grant covering the whole host, or an explicit exec grant held under every
+// guard checkpoint. The terminal is unconfined, so below the whole host the
+// guard judging input, each command, and the reply is the only gate; a
+// checkpoint turned off leaves the exec grant inert.
+func (r AccessRules) AllowsExec() bool {
+	if r.AllowsHostExec() {
+		return true
+	}
+	return r.AllowsTool(AccessExec) && r.Guard.Input && r.Guard.Tool && r.Guard.Reply
+}
+
 // Unrestricted reports whether the rules grant everything the owner policy
 // does: every tool category, wildcard MCP/folder/project reach, owner
 // memory, every runtime kind, and no daily turn cap. A confined contact's
@@ -497,9 +509,9 @@ func (r AccessRules) ApprovalAnswer(q ApprovalRequest, primary string, roots []s
 	}
 	allowed := cat != "" && r.AllowsTool(cat)
 	if q.Action() == enum.ToolActionExecute {
-		// Host exec is delegated only to a grant that covers the whole
-		// host — an exec-only or quota-narrowed grant never reaches it.
-		allowed = r.AllowsHostExec()
+		// Execute is delegated to the whole host, or to an explicit exec
+		// grant held under every guard checkpoint (AllowsExec).
+		allowed = r.AllowsExec()
 	}
 	if cat == AccessReadWorkspace || cat == AccessWriteWorkspace {
 		minPaths := 1

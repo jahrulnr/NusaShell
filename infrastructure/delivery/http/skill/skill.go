@@ -15,6 +15,7 @@ import (
 
 	appskill "github.com/jahrulnr/nusashell/application/skill"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/internal/transport"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 )
 
@@ -136,16 +137,18 @@ func (s *server) catalogBudget() int {
 }
 
 // row is the wire shape of one Skills-page line: the catalog entry the
-// owner reads, joined with who may change it. The
-// digest is the whole file on disk — the value a level move must send
-// back unchanged for the move to count.
+// owner reads, joined with who may change it. The digest is not on the
+// list — it is the whole file on disk, and the detail read carries it as
+// the value a level move or a delete must send back unchanged.
 type row struct {
 	Name        string `json:"name"`
 	Command     bool   `json:"command,omitempty"`
 	Description string `json:"description"`
 	Source      string `json:"source"`
-	Path        string `json:"path"`
-	Digest      string `json:"digest"`
+	// Group is the display group the source root belongs to — learned,
+	// owner, builtin, or plugin — the value the page's chips filter on.
+	Group string `json:"group"`
+	Path  string `json:"path"`
 	// Level is who may change the skill now: the row's level while the row
 	// describes the file on disk, user otherwise.
 	Level string `json:"level"`
@@ -169,11 +172,19 @@ type pageBudget struct {
 	Remaining int `json:"remaining"`
 }
 
-// skillsPage is the GET /api/skills answer: every row, the diagnostics, the
-// catalog's byte budget as the rows shown leave it, what a learned-library
-// reset would remove, and each review scope's last pass.
+// skillsPage is the GET /api/skills answer: one page of rows, the counts
+// the page's filter chrome reads, the diagnostics, the catalog's byte
+// budget as the whole catalog leaves it, what a learned-library reset
+// would remove, and each review scope's last pass.
 type skillsPage struct {
-	Data        []row                   `json:"data"`
+	Data  []row `json:"data"`
+	Total int   `json:"total"`
+	// Catalog is the row count with no filter; Counts is the per-source
+	// breakdown over the text-matched rows, before the source filter.
+	Catalog     int                     `json:"catalog"`
+	Counts      map[string]int          `json:"counts"`
+	Offset      int                     `json:"offset"`
+	Limit       int                     `json:"limit"`
 	Diagnostics []string                `json:"diagnostics"`
 	Budget      pageBudget              `json:"budget"`
 	Reset       drepo.SkillResetSummary `json:"reset"`
@@ -212,37 +223,53 @@ type reviewRoomProgress struct {
 	Iterations int    `json:"iterations"`
 }
 
-// list answers the page: every live catalog row joined with its effective
-// level, the catalog's own diagnostics, and one for each ownership row whose
-// file no longer reads as a skill. The join is one pass whatever the tree
-// holds; the transport does not page it, because the catalog is bounded by
-// the byte budget the loop enforces. Reading the page writes nothing.
+// list answers one page of the catalog: the rows matching q and source in
+// the server's name order, the filtered and unfiltered counts, the
+// diagnostics, the byte budget over the whole catalog, the reset summary,
+// and each review scope's last pass. Reading the page writes nothing.
 func (s *server) list(c *gin.Context) {
+	offset, limit, ok := transport.ParsePageParams(c, 100, 200)
+	if !ok {
+		return
+	}
+	groups, ok := skillGroupParams(c)
+	if !ok {
+		return
+	}
 	deps := s.listDeps
 	deps.Budget = s.catalogBudget()
-	page, err := appskill.List(c.Request.Context(), deps, c.Query("workspace"))
+	listing, err := appskill.ListPage(c.Request.Context(), deps, c.Query("workspace"), appskill.SkillQuery{
+		Q:      c.Query("q"),
+		Groups: groups,
+		Offset: offset,
+		Limit:  limit,
+	})
 	if err != nil {
 		transport.RespondError(c, err)
 		return
 	}
-	rows := make([]row, len(page.Rows))
-	for i, r := range page.Rows {
+	rows := make([]row, len(listing.Rows))
+	for i, r := range listing.Rows {
 		rows[i] = row{
 			Name:         r.Name,
 			Command:      r.Command,
 			Description:  r.Description,
 			Source:       r.Source,
+			Group:        r.Group,
 			Path:         r.Path,
-			Digest:       r.Digest,
 			Level:        r.Level,
 			Tracked:      r.Tracked,
 			Changed:      r.Changed,
 			ChangedCause: r.ChangedCause,
 		}
 	}
-	diagnostics := page.Diagnostics
+	diagnostics := listing.Diagnostics
 	if diagnostics == nil {
 		diagnostics = []string{}
+	}
+	counts := listing.Counts
+	if counts == nil {
+		counts = map[string]int{}
 	}
 	review := s.reviewRows(c)
 	reset, err := s.resets.ResetSummary(c.Request.Context())
@@ -252,15 +279,47 @@ func (s *server) list(c *gin.Context) {
 	}
 	c.JSON(200, skillsPage{
 		Data:        rows,
+		Total:       listing.Total,
+		Catalog:     listing.CatalogRows,
+		Counts:      counts,
+		Offset:      listing.Offset,
+		Limit:       listing.Limit,
 		Diagnostics: diagnostics,
 		Budget: pageBudget{
-			Limit:     page.Catalog.Limit,
-			Used:      page.Catalog.Used,
-			Remaining: page.Catalog.Remaining,
+			Limit:     listing.Budget.Limit,
+			Used:      listing.Budget.Used,
+			Remaining: listing.Budget.Remaining,
 		},
 		Reset:  reset,
 		Review: review,
 	})
+}
+
+// skillGroupParams parses ?group — a comma-separated list of the four
+// display groups. Empty is every group; a value outside them is a 400.
+func skillGroupParams(c *gin.Context) ([]enum.SkillGroup, bool) {
+	raw := c.Query("group")
+	if raw == "" {
+		return nil, true
+	}
+	var groups []enum.SkillGroup
+	seen := map[enum.SkillGroup]bool{}
+	for _, v := range strings.Split(raw, ",") {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			continue
+		}
+		g, valid := enum.ParseSkillGroup(v)
+		if !valid {
+			transport.WriteProblem(c, 400, "invalid_argument", "group must be one of learned, owner, builtin, plugin")
+			return nil, false
+		}
+		if !seen[g] {
+			seen[g] = true
+			groups = append(groups, g)
+		}
+	}
+	return groups, true
 }
 
 // reset wipes the whole learned library: every discoverable skill directory
@@ -360,14 +419,16 @@ func (s *server) roomName(ctx context.Context, roomID string) string {
 }
 
 // skillRead is the GET /api/skills/{name} answer: the row's identity fields
-// the list endpoint reports, the expanded source body, the declared
-// frontmatter keys beyond name and description, and the resolved
-// directory's tree — one file for a plugin command row, which sets command.
+// the list endpoint reports, the file's digest — the value a level move or
+// a delete sends back — the expanded source body, the declared frontmatter
+// keys beyond name and description, and the resolved directory's tree —
+// one file for a plugin command row, which sets command.
 type skillRead struct {
 	Name        string                `json:"name"`
 	Command     bool                  `json:"command,omitempty"`
 	Description string                `json:"description"`
 	Source      string                `json:"source"`
+	Digest      string                `json:"digest"`
 	Level       string                `json:"level"`
 	Body        string                `json:"body"`
 	Frontmatter []drepo.SkillField    `json:"frontmatter"`
@@ -398,6 +459,7 @@ func (s *server) readSkill(c *gin.Context) {
 		Command:     detail.Row.Command,
 		Description: detail.Row.Description,
 		Source:      detail.Row.Source,
+		Digest:      detail.Row.Digest,
 		Level:       detail.Row.Level,
 		Body:        detail.Body,
 		Frontmatter: frontmatter,

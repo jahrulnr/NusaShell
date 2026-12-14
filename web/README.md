@@ -85,6 +85,9 @@ lib/
   providers.js        provider API styles, named once for every form
   settings.js         the settings document a page edits, and dotted reads
   tooltip.js          the app's own tooltips, taking over `title`
+  lru.js              bounded least-recently-used key store
+  paged.js            keyed collection controller: offset/cursor paging, prepend place, refreshHead
+  search.js           word-match search, pinned/recency ranking, per-item text cache
 components/
   sidebar.js          thread list (paged), new thread, settings
   chat.js             thread header/actions, ChatView, HomeView
@@ -105,6 +108,7 @@ components/
   browser.js          thread's browser: live view, address bar with history, console, agent pointer, marks, recording
   fields.js           NumberField, DateTimeField, TimeField
   player.js           video/audio player for the preview overlay
+  windowed-list.js    the shared windowed list: bounded mounted rows, own scroll box, scroll/active restore
   ui.js, icons.js     primitives
 ```
 
@@ -290,15 +294,57 @@ not-found view (`MissingView`).
   server's verdict and the client never computes one. **My models**
   groups each configured model's effort rows under one header — each
   row's LMArena rating with its interval and votes — with tier badges,
-  basis lines, and the matched upstream name; unmapped rows group under
-  their own counted header, ambiguous matches expanding to the
-  server's candidates. **LMArena** searches and sorts the fetched rows
-  by rating, with server-flagged ambiguous rows badged rather than
-  hidden. A first fetch that fails warns beside the first-run CTA; a
+  basis lines, and the matched upstream name; unmapped rows sit under a
+  collapsed **Unmapped · N** header that loads on first expand, and
+  ambiguous matches expand to the server's candidates. The page pages
+  and filters on the server (`tab`, `q`, `mapped`, `offset`, `limit`) and
+  windows its rows; one layout renders per width. **LMArena** searches the
+  whole table on the server and sorts only the rows loaded so far by
+  rating, with server-flagged ambiguous rows badged rather than hidden. A first fetch that fails warns beside the first-run CTA; a
   failed refresh keeps the old rows under one warning naming the error
   and the snapshot's date, and a refresh in flight polls the snapshot
   until the server's flag clears. `POST /api/leaderboard/refresh` only
   starts the fetch; results arrive through the next read.
+
+## Lists
+
+A collection that can grow uses one shape, proven at 5,000 items by
+`tests/growth.mjs` (fixture factory, mounted-row counter, spy) and the
+reference demo `tests/growth-demo.test.mjs`:
+
+- **Paging** — `createPagedCollection` (`lib/paged.js`) owns the keyed
+  collection: `loadFirst`/`loadNext` page through the contract's
+  `offset`/`cursor` paging, `place: 'prepend'` puts new pages at the
+  front, and `refreshHead()` refetches the first page and merges by
+  `keyOf` — held rows inside the head range that the page no longer
+  carries drop, page rows not held insert on the head side, and a page
+  sharing no key with the held rows resets the list. Controller state
+  restores from a bounded LRU (`lib/lru.js`, 50 keys).
+- **Windowing** — `WindowedList` (`components/windowed-list.js`) owns
+  its scroll element: a focusable root with `role="list"` that mounts
+  only the rows around the viewport plus overscan and pads the rest
+  with spacers, so the DOM stays bounded and the scroll extent stays
+  correct. `height` is required — a px length like `'600px'` for a
+  fixed box, or `'100%'` for a flex child with a definite height and
+  `min-h-0`. The list scrolls inside itself; never drop it into a pane
+  that also scrolls as a scroll trap. ↑/↓/Enter and click drive the
+  active row (`activeKey` controlled, or the uncontrolled key that
+  `restoreKey` brings back with the scroll position);
+  `isSelectable` keeps group headers out of it, and the component
+  knows nothing about paging — `onEndReached`/`onStartReached` only
+  report the window's edges. The `keyOf` given to `WindowedList` and
+  `createPagedCollection` must be a module-level function or memoized —
+  an inline arrow defeats the memo on every render, the same trap as
+  `text` in `searchItems`.
+- **Search** — `searchItems` (`lib/search.js`) matches every word of
+  the query and ranks pinned and recent hits first. Its per-item text
+  cache is keyed on the identity of the `text` function, so `text`
+  must be a module-level function or memoized — an inline arrow
+  defeats the cache and rescans every item on each search.
+- **Scale** — the yardstick is 5,000 items (web/AGENTS.md → *Data
+  growth*): the server's paging, a bounded DOM, search, memoized
+  derived data, and state that survives navigation. A change that
+  renders or fetches a collection proves it at that size.
 
 ## Development
 
@@ -311,6 +357,20 @@ edits show on reload. `make test-web` syntax-checks the sources.
 `make lint-web` (Biome unused imports/vars + Knip module graph) uses
 devDependencies under `web/node_modules` only — still no runtime npm or
 build step; `vendor/` remains what the browser loads.
+
+`go run ./scripts/seed-growth -data-dir <dir> -n 5000` fills an empty data
+dir with deterministic rows — provider models, skills, memories, tickets
+with comments and activity, threads, and leaderboard rows — through the
+same repository seams the server uses, with no API path and no raw SQL.
+Guards run before any write: `-data-dir` is required and must not equal,
+sit inside, or contain the owner's configured storage dir (exit 2); the
+storage lease must be free, so a running serve makes it exit 1; and an
+existing non-empty dir is refused so a seed stays deterministic. Point it
+at a scratch dir on a durable filesystem — the lease refuses tmpfs, so
+`/tmp` does not qualify and `/var/tmp/nusashell-growth-<name>` is the
+pattern the growth evidence uses — then serve it with
+`CONFIG_PATH=<dir>/config.json` and count the collections through the
+list APIs.
 
 ## Tests
 

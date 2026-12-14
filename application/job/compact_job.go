@@ -22,6 +22,10 @@ type Compact struct {
 	Base
 	Deps Deps
 	Ctx  context.Context
+	// Idle marks the fold the server starts before a warm prompt cache
+	// expires. It runs exactly like the owner's; the starter logs its
+	// outcome.
+	Idle bool
 }
 
 // Execute runs the checkpoint dialogue on the worker's goroutine.
@@ -76,6 +80,17 @@ func (j *Compact) Execute(execCtx context.Context) (err error) {
 		}
 		if conv.WorkerEnvelope() == enum.WorkerEnvelopeRead {
 			ctx = dservice.WithReadEnvelope(ctx)
+		}
+		// The system prompt is never persisted, so a loaded room carries
+		// none. A room whose head is committed sends exactly that head on
+		// every unconfined turn; the fold sends it too, so the summary is
+		// written with the room's standing context and the request shares
+		// the turn's cached prefix. A room with no committed head — a
+		// confined contact room renders its head per turn and never
+		// commits one — folds without a system prompt, as before: the fold
+		// has no turn origin or contact brief to rebuild that head from.
+		if conv.HeadCommitted() {
+			conv.SetSystemPrompt(conv.Head())
 		}
 		return d.compact(ctx, convID, conv, driver, prov, model.ApplyUnknownContextDefaults(), svc, keepTail, nil)
 	}()

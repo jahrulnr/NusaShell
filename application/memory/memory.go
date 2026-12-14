@@ -502,7 +502,7 @@ type hit struct {
 // relevance always, blended with cosine similarity when an embedding
 // model is set, nudged by recent use.
 func (a *App) search(ctx context.Context, scopes []valueobject.MemoryScope, query string, limit int) ([]hit, error) {
-	text, err := a.repo.List(ctx, drepo.MemoryFilter{Scopes: scopes, Query: query, Limit: 50})
+	text, _, err := a.repo.List(ctx, drepo.MemoryFilter{Scopes: scopes, Query: query, Limit: 50})
 	if err != nil {
 		return nil, err
 	}
@@ -580,10 +580,22 @@ func (a *App) semantic(ctx context.Context, scopes []valueobject.MemoryScope, qu
 // backfillBatch bounds how many missing vectors one search makes.
 const backfillBatch = 32
 
+// backfillScan bounds how many live memories one search reads looking
+// for missing vectors — the horizon the old listing cap gave it.
+const backfillScan = 1000
+
 func (a *App) backfill(ctx context.Context, model string, scopes []valueobject.MemoryScope, have map[string][]float32) {
-	live, err := a.repo.List(ctx, drepo.MemoryFilter{Scopes: scopes})
-	if err != nil {
-		return
+	var live []drepo.MemoryHit
+	for offset := 0; offset < backfillScan; {
+		page, total, err := a.repo.List(ctx, drepo.MemoryFilter{Scopes: scopes, Offset: offset, Limit: 200})
+		if err != nil {
+			return
+		}
+		live = append(live, page...)
+		offset += len(page)
+		if len(page) == 0 || offset >= total {
+			break
+		}
 	}
 	var missing []*aggregate.Memory
 	for _, h := range live {
@@ -697,7 +709,7 @@ func (a *App) Index(ctx context.Context, convID string) (string, error) {
 }
 
 func (a *App) render(ctx context.Context, p place) (string, error) {
-	hits, err := a.repo.List(ctx, drepo.MemoryFilter{Scopes: p.scopes})
+	hits, err := a.listAll(ctx, drepo.MemoryFilter{Scopes: p.scopes})
 	if err != nil {
 		return "", err
 	}
@@ -765,6 +777,25 @@ func (a *App) render(ctx context.Context, p place) (string, error) {
 	return b.String(), nil
 }
 
+// listAll reads every memory the filter matches, a page at a time, for
+// callers that must see the whole set — the index render and the project
+// forget/restore sweeps — not one page of it.
+func (a *App) listAll(ctx context.Context, f drepo.MemoryFilter) ([]drepo.MemoryHit, error) {
+	f.Limit = 200
+	var out []drepo.MemoryHit
+	for {
+		page, total, err := a.repo.List(ctx, f)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, page...)
+		f.Offset += len(page)
+		if len(page) == 0 || f.Offset >= total {
+			return out, nil
+		}
+	}
+}
+
 // ---- Owner-facing ----
 
 // Filter narrows the owner's list.
@@ -773,42 +804,44 @@ type Filter struct {
 	Type   string
 	Status string // "active", "stale", "archived"; "" = live
 	Query  string
+	Offset int
 	Limit  int
 }
 
-// List answers memories for Settings.
-func (a *App) List(ctx context.Context, f Filter) ([]View, error) {
-	rf := drepo.MemoryFilter{Query: f.Query, Limit: f.Limit}
+// List answers one page of memories for Settings and how many match in
+// all, so the page can say whether more follow.
+func (a *App) List(ctx context.Context, f Filter) ([]View, int, error) {
+	rf := drepo.MemoryFilter{Query: f.Query, Offset: f.Offset, Limit: f.Limit}
 	if f.Scope != "" {
 		s, err := valueobject.ParseMemoryScope(f.Scope)
 		if err != nil {
-			return nil, apperror.New(400, err.Error(), nil)
+			return nil, 0, apperror.New(400, err.Error(), nil)
 		}
 		rf.Scopes = []valueobject.MemoryScope{s}
 	}
 	if f.Type != "" {
 		t, ok := enum.ParseMemoryType(f.Type)
 		if !ok {
-			return nil, apperror.New(400, "unknown memory type", nil)
+			return nil, 0, apperror.New(400, "unknown memory type", nil)
 		}
 		rf.Types = []enum.MemoryType{t}
 	}
 	if f.Status != "" {
 		s, ok := enum.ParseMemoryStatus(f.Status)
 		if !ok {
-			return nil, apperror.New(400, "unknown memory status", nil)
+			return nil, 0, apperror.New(400, "unknown memory status", nil)
 		}
 		rf.Statuses = []enum.MemoryStatus{s}
 	}
-	hits, err := a.repo.List(ctx, rf)
+	hits, total, err := a.repo.List(ctx, rf)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	out := make([]View, len(hits))
 	for i, h := range hits {
 		out[i] = a.view(h.Memory)
 	}
-	return out, nil
+	return out, total, nil
 }
 
 // OwnerInput is a memory as the owner writes it.
@@ -937,7 +970,7 @@ func (a *App) ForgetProject(ctx context.Context, projectID string) error {
 	if err != nil {
 		return err
 	}
-	hits, err := a.repo.List(ctx, drepo.MemoryFilter{Scopes: []valueobject.MemoryScope{s}})
+	hits, err := a.listAll(ctx, drepo.MemoryFilter{Scopes: []valueobject.MemoryScope{s}})
 	if err != nil {
 		return err
 	}
@@ -963,7 +996,7 @@ func (a *App) RestoreProject(ctx context.Context, projectID string) error {
 	if err != nil {
 		return err
 	}
-	hits, err := a.repo.List(ctx, drepo.MemoryFilter{Scopes: []valueobject.MemoryScope{s}, Statuses: []enum.MemoryStatus{enum.MemoryStatusArchived}})
+	hits, err := a.listAll(ctx, drepo.MemoryFilter{Scopes: []valueobject.MemoryScope{s}, Statuses: []enum.MemoryStatus{enum.MemoryStatusArchived}})
 	if err != nil {
 		return err
 	}

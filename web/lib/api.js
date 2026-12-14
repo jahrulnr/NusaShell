@@ -229,9 +229,12 @@ export const api = {
   memoryResetSummary: () => request('GET', '/api/memories/reset-summary'),
   memorySuggestions: (f) => request('GET', '/api/memory-suggestions' + q(f || {})),
   decideMemorySuggestion: (sid, action, edit) => request('POST', `/api/memory-suggestions/${id(sid)}/actions`, { body: { action, edit } }),
-  // skills reads the Skills page for one workspace root (none: the owner's
-  // roots only). Not paged: the server bounds the catalog by its byte budget.
-  skills: (workspace = '') => request('GET', '/api/skills' + q({ workspace })),
+  // skills reads one page of the Skills catalog for a workspace root (none:
+  // the owner's roots only): q is the server-side search, group the
+  // display-group filter, offset/limit the window. The answer carries the
+  // page's rows plus total, catalog, and per-group counts.
+  skills: ({ workspace = '', q: query = '', group = '', offset, limit, signal } = {}) =>
+    request('GET', '/api/skills' + q({ workspace, q: query, group, offset, limit }), { signal }),
   // skill is the Skills page's preview read: the row's identity fields, the
   // expanded body, the declared frontmatter pairs, and the resolved
   // directory's tree. skillFile reads one tree-listed text or markdown file;
@@ -459,7 +462,7 @@ export const api = {
   // Leaderboard reads the cached benchmark snapshot; refresh only starts
   // the server-side fetch and answers at once — a repeat joins it, so a
   // short timeout is safe.
-  getLeaderboard: () => request('GET', '/api/leaderboard'),
+  getLeaderboard: (params = {}) => request('GET', '/api/leaderboard' + q(params)),
   refreshLeaderboard: () => request('POST', '/api/leaderboard/refresh', { timeout: 15_000 }),
   refreshUsage: (kind, subjectId) => request('POST', `/api/usage/${id(kind)}/${id(subjectId)}/refresh`, { timeout: 60_000 }),
   update: () => request('GET', '/api/update'),

@@ -37,7 +37,10 @@ type SkillRow struct {
 	Command     bool
 	Description string
 	Source      string
-	Path        string
+	// Group is the catalog display group the source root belongs to —
+	// learned, owner, builtin, or plugin — derived by enum.SkillRoot.Group.
+	Group string
+	Path  string
 	// Digest is the digest of the whole file on disk — the bytes the page is
 	// showing the owner, and the ones MoveLevel compares a move against.
 	Digest string
@@ -71,9 +74,9 @@ type SkillCatalogBudget struct {
 }
 
 // SkillPage is the whole page: every live catalog row joined with its level,
-// sorted by name, plus the catalog's own diagnostics, one for each ownership
-// row whose file no longer reads as a skill, and the catalog's byte budget as
-// the rows shown leave it.
+// sorted by group rank then name, plus the catalog's own diagnostics, one
+// for each ownership row whose file no longer reads as a skill, and the
+// catalog's byte budget as the rows shown leave it.
 type SkillPage struct {
 	Rows        []SkillRow
 	Diagnostics []string
@@ -117,6 +120,7 @@ func List(ctx context.Context, deps ListDeps, workspace string) (SkillPage, erro
 			Command:      s.Command,
 			Description:  s.Description,
 			Source:       s.Source,
+			Group:        string(enum.SkillRoot(s.Source).Group()),
 			Path:         s.Path,
 			Digest:       s.Digest,
 			Level:        string(standing.Level),
@@ -141,8 +145,15 @@ func List(ctx context.Context, deps ListDeps, workspace string) (SkillPage, erro
 		page.Diagnostics = append(page.Diagnostics, fmt.Sprintf("the name %q is still owned by the loop, but its file no longer reads as a skill", name))
 	}
 	// The catalog port does not promise an order; the page and its tests get
-	// one anyway.
-	sort.Slice(page.Rows, func(i, j int) bool { return page.Rows[i].Name < page.Rows[j].Name })
+	// one anyway: group rank, then name, so a page is never a mix of groups
+	// out of order.
+	sort.Slice(page.Rows, func(i, j int) bool {
+		a, b := page.Rows[i], page.Rows[j]
+		if ra, rb := enum.SkillGroup(a.Group).Rank(), enum.SkillGroup(b.Group).Rank(); ra != rb {
+			return ra < rb
+		}
+		return a.Name < b.Name
+	})
 	// Every row counts toward the budget — a plugin command included, because
 	// that is what the validator counts — so the remainder the page shows is
 	// the one the next draft is judged against.

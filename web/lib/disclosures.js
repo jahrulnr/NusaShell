@@ -37,12 +37,13 @@ export const WORKER_NEEDS_PROVIDER = 'Need a provider runtime (conversation_spaw
 // What an access policy's grants reach, keyed by tool category
 // (server: infrastructure/domain/valueobject/accesspolicy.go AccessCategory).
 // The policy detail renders one row per grant, present or absent. GRANT_INERT
-// is a grant only the owner policy can exercise: AllowsHostExec and owner
-// memory scope are its alone (Validate refuses owner scope on any other id).
+// is a grant held but not yet usable: exec runs under the whole host or every
+// guard checkpoint, browser under the whole host, and owner memory under its
+// scope (Validate refuses owner scope on any other id).
 export const GRANT_EFFECT = {
   read_workspace: 'read_file, read_media, search, workspace, and project_context work only inside the granted folders.',
   write_workspace: 'write_file and apply_patch may change files inside the granted folders.',
-  exec: 'A shell — only when the policy also covers the whole host: every tool category, "*" MCP servers, "*" folders, "*" projects, and owner memory.',
+  exec: 'exec, exec_session, and write_stdin run in the room\'s folder as you, with no sandbox, while all three guard checks are on — each command is judged by the guard. The owner policy runs them unguarded.',
   network_egress: 'web_search, web_fetch, and web_answer reach the internet, and an external MCP server may attach over a remote transport.',
   send_files: 'A reply on a chat channel may carry a file.',
   browser: 'The browser MCP server — only when the policy also covers the whole host.',
@@ -60,7 +61,7 @@ export const GRANT_ABSENT = {
 };
 
 export const GRANT_INERT = {
-  exec: 'Granted, and inert: only the owner policy covers the whole host, so no shell is delegated.',
+  exec: 'Granted, and inert: commands run only while all three guard checks are on.',
   browser: 'Granted, and inert: only the owner policy covers the whole host, so the browser server never attaches.',
   memory: 'Granted, and inert: only the owner policy holds the owner memory scope, so no owner memory is read.',
 };

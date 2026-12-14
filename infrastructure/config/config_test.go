@@ -506,3 +506,48 @@ func TestPromptCacheTTLIsAClosedVocabulary(t *testing.T) {
 		}
 	}
 }
+
+// conversation.idle_compact* defaults the idle fold on with a one-minute
+// lead and a 32k-token floor; the lead has a 30s floor, the switch is a
+// closed "on"/"off" vocabulary, and a negative token floor falls back to
+// the default rather than disabling the fold.
+func TestIdleCompactDefaultsAndValidation(t *testing.T) {
+	cfg, err := Validate([]byte(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := cfg.Conversation
+	if c.IdleCompact != "on" || c.IdleCompactLead != Duration(60*time.Second) || c.IdleCompactMinTokens != 32000 {
+		t.Fatalf("zero config must default to on/60s/32000, got %+v", c)
+	}
+
+	cfg, err = Validate([]byte(`{"conversation":{"idle_compact_lead":"10s"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Conversation.IdleCompactLead; got != Duration(30*time.Second) {
+		t.Fatalf("a 10s lead must rise to the 30s floor, got %v", got)
+	}
+
+	cfg, err = Validate([]byte(`{"conversation":{"idle_compact":"off"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Conversation.IdleCompact; got != "off" {
+		t.Fatalf("off must stay off, got %q", got)
+	}
+
+	if _, err := Validate([]byte(`{"conversation":{"idle_compact":"maybe"}}`)); err == nil {
+		t.Fatal("idle_compact must reject a value outside on/off")
+	} else if cause := apperror.As(err).Caused(); !strings.Contains(cause, `conversation.idle_compact "maybe" is not a value — the admitted tokens are "on", "off"`) {
+		t.Fatalf("unexpected validation error: %q", cause)
+	}
+
+	cfg, err = Validate([]byte(`{"conversation":{"idle_compact_min_tokens":-5}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Conversation.IdleCompactMinTokens; got != 32000 {
+		t.Fatalf("a negative floor must take the default, got %d", got)
+	}
+}

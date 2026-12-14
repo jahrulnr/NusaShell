@@ -230,10 +230,20 @@ func TestGetAfterRefresh(t *testing.T) {
 	if body["refreshing"] != false {
 		t.Fatalf("refreshing = %v", body["refreshing"])
 	}
-
-	arenaRows := arrayOf(t, body, "arena")
+	if body["tab"] != "mine" {
+		t.Fatalf("tab = %v", body["tab"])
+	}
+	// The mine tab pages models; the arena entries ride the arena tab.
+	if got := arrayOf(t, body, "arena"); len(got) != 0 {
+		t.Fatalf("arena on the mine tab = %v, want []", got)
+	}
+	_, arenaBody := do(t, r, http.MethodGet, "/api/leaderboard?tab=arena")
+	arenaRows := arrayOf(t, arenaBody, "arena")
 	if len(arenaRows) != 1 {
 		t.Fatalf("arena rows = %v", arenaRows)
+	}
+	if got := arrayOf(t, arenaBody, "models"); len(got) != 0 {
+		t.Fatalf("models on the arena tab = %v, want []", got)
 	}
 	arenaRow, _ := arenaRows[0].(map[string]any)
 	if arenaRow["modelDisplay"] != "GPT-5" || arenaRow["score"] != float64(1500) ||
@@ -358,7 +368,8 @@ func TestGetFailOpenKeepsEntriesAndReportsError(t *testing.T) {
 	if arenaSrc["fetchedAt"] == nil {
 		t.Fatal("fail-open must keep the previous fetchedAt")
 	}
-	arenaRows := arrayOf(t, body, "arena")
+	_, arenaBody := do(t, router(t, svc), http.MethodGet, "/api/leaderboard?tab=arena")
+	arenaRows := arrayOf(t, arenaBody, "arena")
 	if len(arenaRows) != 1 {
 		t.Fatalf("arena rows after fail-open = %v", arenaRows)
 	}
@@ -374,7 +385,7 @@ func TestGetFailOpenKeepsEntriesAndReportsError(t *testing.T) {
 	// A later good fetch replaces the snapshot and clears the error.
 	arena.set(arenaV2, nil)
 	svc.Refresh(context.Background())
-	_, body = do(t, router(t, svc), http.MethodGet, "/api/leaderboard")
+	_, body = do(t, router(t, svc), http.MethodGet, "/api/leaderboard?tab=arena")
 	arenaRows = arrayOf(t, body, "arena")
 	arenaRow, _ = arenaRows[0].(map[string]any)
 	if arenaRow["score"] != float64(1510) {
@@ -561,5 +572,164 @@ func TestGetModelRowWireShape(t *testing.T) {
 		if c["modelDisplay"] != "Twin A" || c["ambiguous"] != true || c["effort"] != "high" {
 			t.Fatalf("candidate = %v", c)
 		}
+	}
+}
+
+func TestGetPageDefaultShape(t *testing.T) {
+	providers := fakeProviders{list: []aggregate.Provider{
+		providerWithModels(t, "prov_a", "openai/gpt-5", "other/unknown"),
+	}}
+	svc := newService(t, &fakeFetcher{}, providers, appleaderboard.Settings{})
+	r := router(t, svc)
+
+	code, body := do(t, r, http.MethodGet, "/api/leaderboard")
+	if code != 200 {
+		t.Fatalf("GET = %d %v", code, body)
+	}
+	if body["tab"] != "mine" {
+		t.Fatalf("tab = %v", body["tab"])
+	}
+	page, _ := body["page"].(map[string]any)
+	if page == nil {
+		t.Fatalf("page missing: %v", body)
+	}
+	if page["offset"] != float64(0) || page["limit"] != float64(50) ||
+		page["total"] != float64(2) || page["hasMore"] != false {
+		t.Fatalf("page = %v", page)
+	}
+	counts, _ := body["counts"].(map[string]any)
+	if counts == nil || counts["mine"] != float64(2) || counts["arena"] != float64(0) {
+		t.Fatalf("counts = %v", counts)
+	}
+	if got := arrayOf(t, body, "models"); len(got) != 2 {
+		t.Fatalf("models = %v", got)
+	}
+	if got := arrayOf(t, body, "arena"); len(got) != 0 {
+		t.Fatalf("arena on mine tab = %v", got)
+	}
+}
+
+func TestGetPageArenaTab(t *testing.T) {
+	arena := &fakeFetcher{result: valueobject.FetchedBenchmark{
+		Entries: []valueobject.BenchmarkEntry{arenaEntry},
+	}}
+	svc := newService(t, arena, fakeProviders{}, appleaderboard.Settings{})
+	svc.Refresh(context.Background())
+	r := router(t, svc)
+
+	code, body := do(t, r, http.MethodGet, "/api/leaderboard?tab=arena")
+	if code != 200 {
+		t.Fatalf("GET = %d %v", code, body)
+	}
+	if body["tab"] != "arena" {
+		t.Fatalf("tab = %v", body["tab"])
+	}
+	if got := arrayOf(t, body, "arena"); len(got) != 1 {
+		t.Fatalf("arena = %v", got)
+	}
+	if got := arrayOf(t, body, "models"); len(got) != 0 {
+		t.Fatalf("models on arena tab = %v", got)
+	}
+	page, _ := body["page"].(map[string]any)
+	if page["total"] != float64(1) || page["hasMore"] != false {
+		t.Fatalf("page = %v", page)
+	}
+}
+
+func TestGetPageBadParams(t *testing.T) {
+	svc := newService(t, &fakeFetcher{}, fakeProviders{}, appleaderboard.Settings{})
+	r := router(t, svc)
+	for _, path := range []string{
+		"/api/leaderboard?tab=bogus",
+		"/api/leaderboard?mapped=bogus",
+		"/api/leaderboard?mapped=half",
+		"/api/leaderboard?tab=arena&mapped=mapped",
+		"/api/leaderboard?tab=arena&mapped=unmapped",
+		"/api/leaderboard?limit=0",
+		"/api/leaderboard?limit=201",
+		"/api/leaderboard?limit=abc",
+		"/api/leaderboard?offset=-1",
+		"/api/leaderboard?offset=abc",
+	} {
+		code, body := do(t, r, http.MethodGet, path)
+		if code != 400 {
+			t.Fatalf("GET %s = %d %v, want 400", path, code, body)
+		}
+	}
+	// mapped=all and empty mapped are legal on both tabs.
+	for _, path := range []string{
+		"/api/leaderboard?mapped=all",
+		"/api/leaderboard?tab=arena&mapped=all",
+		"/api/leaderboard?tab=arena",
+	} {
+		code, _ := do(t, r, http.MethodGet, path)
+		if code != 200 {
+			t.Fatalf("GET %s = %d, want 200", path, code)
+		}
+	}
+}
+
+func TestGetPagePagingAndHasMore(t *testing.T) {
+	ids := make([]string, 0, 60)
+	for i := 0; i < 60; i++ {
+		ids = append(ids, "prov_a/m"+string(rune('a'+i%26))+string(rune('a'+i/26)))
+	}
+	providers := fakeProviders{list: []aggregate.Provider{
+		providerWithModels(t, "prov_a", ids...),
+	}}
+	svc := newService(t, &fakeFetcher{}, providers, appleaderboard.Settings{})
+	r := router(t, svc)
+
+	// Default limit 50 pages the 60 rows; hasMore while rows follow.
+	_, body := do(t, r, http.MethodGet, "/api/leaderboard")
+	page, _ := body["page"].(map[string]any)
+	if got := arrayOf(t, body, "models"); len(got) != 50 {
+		t.Fatalf("default page rows = %d", len(got))
+	}
+	if page["total"] != float64(60) || page["hasMore"] != true {
+		t.Fatalf("page = %v", page)
+	}
+
+	// The tail page has fewer rows and hasMore false.
+	_, body = do(t, r, http.MethodGet, "/api/leaderboard?offset=50&limit=50")
+	page, _ = body["page"].(map[string]any)
+	if got := arrayOf(t, body, "models"); len(got) != 10 {
+		t.Fatalf("tail rows = %d", len(got))
+	}
+	if page["hasMore"] != false {
+		t.Fatalf("tail page = %v", page)
+	}
+
+	// An offset past the end answers an empty page, hasMore false.
+	_, body = do(t, r, http.MethodGet, "/api/leaderboard?offset=60")
+	page, _ = body["page"].(map[string]any)
+	if got := arrayOf(t, body, "models"); len(got) != 0 {
+		t.Fatalf("past-end rows = %v", got)
+	}
+	if page["total"] != float64(60) || page["hasMore"] != false {
+		t.Fatalf("past-end page = %v", page)
+	}
+}
+
+func TestGetPageQueryParam(t *testing.T) {
+	providers := fakeProviders{list: []aggregate.Provider{
+		providerWithModels(t, "prov_a", "openai/gpt-5", "other/unknown"),
+	}}
+	svc := newService(t, &fakeFetcher{}, providers, appleaderboard.Settings{})
+	r := router(t, svc)
+
+	_, body := do(t, r, http.MethodGet, "/api/leaderboard?q=gpt")
+	page, _ := body["page"].(map[string]any)
+	if page["total"] != float64(1) {
+		t.Fatalf("q total = %v", page["total"])
+	}
+	m := modelRow(t, body, "openai/gpt-5")
+	if m == nil {
+		t.Fatalf("q page missing gpt-5: %v", body["models"])
+	}
+	// counts ignore q.
+	counts, _ := body["counts"].(map[string]any)
+	if counts["mine"] != float64(2) {
+		t.Fatalf("counts with q = %v", counts)
 	}
 }

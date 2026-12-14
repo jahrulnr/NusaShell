@@ -381,19 +381,12 @@ export function reviewLine(row) {
   return parts.join(' — ');
 }
 
-// ---- browsing: search, groups, the file tree, and the preview ----
+// ---- browsing: groups, the file tree, and the preview ----
 
-// skillGroupKey files a row under the list's collapsible roots: the loop's
-// learned skills, the owner's own files (the global and workspace roots),
-// the shipped builtins, and plugin contributions. An unknown source groups
-// under itself so a newer server's root still lists.
-export function skillGroupKey(source) {
-  if (source === 'nusashell') return 'learned';
-  if (source === 'global' || source === 'workspace') return 'owner';
-  return source || 'other';
-}
-
-const SKILL_GROUPS = [
+// The display groups the server computes (row.group): learned, owner,
+// builtin, plugin. The list order is the server's; this table is only the
+// page's words for a group key — chips and group headers.
+export const SKILL_GROUPS = [
   ['learned', 'Learned'],
   ['owner', 'Owner'],
   ['builtin', 'Built in'],
@@ -403,34 +396,6 @@ const SKILL_GROUPS = [
 export function skillGroupLabel(key) {
   const hit = SKILL_GROUPS.find(([k]) => k === key);
   return hit ? hit[1] : sourceLabel(key);
-}
-
-// skillGroups sections rows into the ordered groups; a group with no rows
-// does not render. Rows keep the server's order inside their group.
-export function skillGroups(items) {
-  const map = new Map();
-  for (const row of items || []) {
-    const key = skillGroupKey(row?.source);
-    if (!map.has(key)) map.set(key, []);
-    map.get(key).push(row);
-  }
-  const keys = SKILL_GROUPS.map(([key]) => key).filter((key) => map.has(key));
-  for (const key of map.keys()) if (!keys.includes(key)) keys.push(key);
-  return keys.map((key) => ({ key, label: skillGroupLabel(key), rows: map.get(key) }));
-}
-
-// skillMatches is the search field's one rule: a case-insensitive substring
-// over the name, the description, and the path the server sent.
-export function skillMatches(row, query) {
-  const q = (query || '').trim().toLowerCase();
-  if (!q) return true;
-  return [row?.name, row?.description, row?.path].some((v) => typeof v === 'string' && v.toLowerCase().includes(q));
-}
-
-// filterSkills is the whole client-side filter: the search text and the
-// source chip (a group key, '' for all). It reads only the loaded list.
-export function filterSkills(items, { query = '', group = '' } = {}) {
-  return (items || []).filter((row) => (!group || skillGroupKey(row?.source) === group) && skillMatches(row, query));
 }
 
 // buildSkillTree turns the server's flat path-sorted rows into the nested

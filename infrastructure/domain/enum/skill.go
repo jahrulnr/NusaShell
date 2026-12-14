@@ -153,3 +153,61 @@ func ParseSkillRoot(v string) (SkillRoot, bool) {
 	}
 	return "", false
 }
+
+// Group is the catalog display group a root belongs to: learned is the
+// loop's own nusashell root; owner is the owner's folders — global and
+// workspace — whose files the loop may not write; builtin and plugin are
+// the read-only sources. The learned/owner split is the same rule the
+// level move and the delete enforce, so the group is a fact of what the
+// skill is, not a presentation label.
+func (r SkillRoot) Group() SkillGroup {
+	switch r {
+	case SkillRootNusashell:
+		return SkillGroupLearned
+	case SkillRootGlobal, SkillRootWorkspace:
+		return SkillGroupOwner
+	case SkillRootBuiltin:
+		return SkillGroupBuiltin
+	case SkillRootPlugin:
+		return SkillGroupPlugin
+	}
+	return ""
+}
+
+// SkillGroup is the closed set of catalog display groups, in the order
+// the page lists them: Rank is that order, so a page sorts by group then
+// name and never mixes groups.
+type SkillGroup string
+
+const (
+	SkillGroupLearned SkillGroup = "learned"
+	SkillGroupOwner   SkillGroup = "owner"
+	SkillGroupBuiltin SkillGroup = "builtin"
+	SkillGroupPlugin  SkillGroup = "plugin"
+)
+
+func (g SkillGroup) String() string { return string(g) }
+
+func ParseSkillGroup(v string) (SkillGroup, bool) {
+	switch g := SkillGroup(v); g {
+	case SkillGroupLearned, SkillGroupOwner, SkillGroupBuiltin, SkillGroupPlugin:
+		return g, true
+	}
+	return "", false
+}
+
+// Rank is the group's place in the catalog order; an unknown group sorts
+// last rather than fail, though the catalog only ever produces the four.
+func (g SkillGroup) Rank() int {
+	switch g {
+	case SkillGroupLearned:
+		return 0
+	case SkillGroupOwner:
+		return 1
+	case SkillGroupBuiltin:
+		return 2
+	case SkillGroupPlugin:
+		return 3
+	}
+	return 4
+}

@@ -18,13 +18,6 @@ type RequestPromptCacheOption struct {
 	TTL string `json:"ttl,omitempty"`
 }
 
-// admittedPromptCacheTTL reports whether a TTL token is one the contract
-// admits. The vocabulary is closed: 5m and 1h, the pair a chat-completions
-// provider named when it rejected 30m with a 422.
-func admittedPromptCacheTTL(ttl string) bool {
-	return ttl == "5m" || ttl == "1h"
-}
-
 // RequestBody is POST /chat/completions. Params are omitempty throughout —
 // unset means "provider default", never send a zero.
 type RequestBody struct {

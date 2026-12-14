@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	"github.com/jahrulnr/nusashell/infrastructure/config"
@@ -199,10 +200,20 @@ func compactApp(t *testing.T, svc dservice.TextModelService, contextWindow int) 
 	convs := repoconversation.NewConversationRepository(t.TempDir())
 	cfg := config.NewConfig()
 	cfg.Conversation.CompactKeepTail = 2 // small tail keeps the test history tiny
-	return New(convs, providers,
+	app := New(convs, providers,
 		map[enum.Environment]appjob.EnvironmentDriver{enum.EnvironmentLocal: appjob.EnvironmentBundle{
 			Services: map[enum.Style]dservice.TextModelService{enum.StyleCompletion: svc},
-		}}, cfg, nil, "", nil, mustSummaryTool(t)), convs
+		}}, cfg, nil, "", nil, mustSummaryTool(t))
+	// Every worker stops — its last job and its OnIdle chain included —
+	// before the data directory goes: t.TempDir registered its removal
+	// earlier, so it runs after this. Without it an idle fold still in
+	// its storage phase writes meta.json.tmp-* into a deleted tree.
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = app.Shutdown(ctx)
+	})
+	return app, convs
 }
 
 // mustSummaryTool builds the injected compaction contract for test Deps.

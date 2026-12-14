@@ -9,6 +9,7 @@ package leaderboard
 import (
 	"context"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -234,6 +235,135 @@ func effortRows(m entity.Model) []enum.Effort {
 		rows = append(rows, e)
 	}
 	return rows
+}
+
+// Query narrows and pages one leaderboard tab for the owner's page.
+type Query struct {
+	Tab    string // "mine" or "arena"; anything else reads as mine
+	Q      string // case-insensitive substring over the tab's name fields
+	Mapped string // mine only: "mapped"/"unmapped" split on the Arena match; anything else keeps every row
+	Offset int
+	Limit  int
+}
+
+// Counts are the totals the page header shows. They ignore Q and Mapped:
+// Mine is every configured model row, Mapped and Unmapped split it on
+// whether the verdict matched an Arena entry, and Arena is every cache
+// entry.
+type Counts struct {
+	Mine     int
+	Mapped   int
+	Unmapped int
+	Arena    int
+}
+
+// Page is one tab's slice of the snapshot plus the totals behind it.
+// Models carries the page when Tab is "mine" and is nil otherwise; Arena
+// carries it when Tab is "arena". Sources comes through unchanged so the
+// response keeps the cache status beside the page.
+type Page struct {
+	Tab     string
+	Sources []SourceView
+	Models  []ModelBenchmark
+	Arena   []valueobject.BenchmarkEntry
+	Total   int
+	Counts  Counts
+}
+
+// Page answers one filtered, paged slice of the snapshot. The snapshot's
+// own order is the contract's: mine rows are already provider, model,
+// then effort order, and arena rows stay in cache order, so filtering
+// preserves both. Counts come from the whole snapshot, before Q and
+// Mapped narrow the page.
+func (s *Service) Page(ctx context.Context, q Query) (Page, error) {
+	snap, err := s.Snapshot(ctx)
+	if err != nil {
+		return Page{}, err
+	}
+	out := Page{
+		Tab:     "mine",
+		Sources: snap.Sources,
+		Counts:  Counts{Mine: len(snap.Models), Arena: len(snap.Arena)},
+	}
+	for _, m := range snap.Models {
+		if m.Arena != nil {
+			out.Counts.Mapped++
+		} else {
+			out.Counts.Unmapped++
+		}
+	}
+	if q.Tab == "arena" {
+		out.Tab = "arena"
+		rows := make([]valueobject.BenchmarkEntry, 0, len(snap.Arena))
+		for _, e := range snap.Arena {
+			if arenaMatchQ(e, q.Q) {
+				rows = append(rows, e)
+			}
+		}
+		out.Total = len(rows)
+		out.Arena = pageSlice(rows, q.Offset, q.Limit)
+		return out, nil
+	}
+	rows := make([]ModelBenchmark, 0, len(snap.Models))
+	for _, m := range snap.Models {
+		if modelMatchQ(m, q.Q) && mappedMatch(m, q.Mapped) {
+			rows = append(rows, m)
+		}
+	}
+	out.Total = len(rows)
+	out.Models = pageSlice(rows, q.Offset, q.Limit)
+	return out, nil
+}
+
+// modelMatchQ is the mine tab's substring rule: modelName, modelId, or
+// providerName, case-insensitive; an empty query matches everything.
+func modelMatchQ(m ModelBenchmark, q string) bool {
+	if q == "" {
+		return true
+	}
+	q = strings.ToLower(q)
+	return strings.Contains(strings.ToLower(m.ModelName), q) ||
+		strings.Contains(strings.ToLower(m.ModelID), q) ||
+		strings.Contains(strings.ToLower(m.ProviderName), q)
+}
+
+// arenaMatchQ is the arena tab's substring rule: modelDisplay or key.
+func arenaMatchQ(e valueobject.BenchmarkEntry, q string) bool {
+	if q == "" {
+		return true
+	}
+	q = strings.ToLower(q)
+	return strings.Contains(strings.ToLower(e.ModelDisplay), q) ||
+		strings.Contains(strings.ToLower(e.Key), q)
+}
+
+// mappedMatch applies the mine tab's mapped filter: a row is mapped when
+// its verdict matched an Arena entry.
+func mappedMatch(m ModelBenchmark, mapped string) bool {
+	switch mapped {
+	case "mapped":
+		return m.Arena != nil
+	case "unmapped":
+		return m.Arena == nil
+	default:
+		return true
+	}
+}
+
+// pageSlice cuts rows to the requested window; an offset past the end
+// answers an empty slice, never an error.
+func pageSlice[T any](rows []T, offset, limit int) []T {
+	if offset < 0 {
+		offset = 0
+	}
+	if offset >= len(rows) {
+		return []T{}
+	}
+	end := len(rows)
+	if limit > 0 && offset+limit < end {
+		end = offset + limit
+	}
+	return rows[offset:end]
 }
 
 // Start begins a refresh on the Lifetime context unless one is running;

@@ -58,33 +58,50 @@ func (r *Proposals) Get(ctx context.Context, id string) (*aggregate.MemoryPropos
 	return p, err
 }
 
-func (r *Proposals) List(ctx context.Context, statuses []enum.MemoryProposalStatus, limit int) ([]*aggregate.MemoryProposal, error) {
+// List answers one page of the suggestions with any of the statuses,
+// newest first, and how many match in all. The page and the count read
+// the same WHERE, so total is exact and there is no read ceiling: an
+// offset past the matches answers an empty page. Limit is the page size;
+// a value outside 1–200 reads as 200, and a caller that wants more pages
+// with Offset.
+func (r *Proposals) List(ctx context.Context, statuses []enum.MemoryProposalStatus, offset, limit int) ([]*aggregate.MemoryProposal, int, error) {
 	if len(statuses) == 0 {
 		statuses = []enum.MemoryProposalStatus{enum.MemoryProposalPending}
 	}
-	if limit <= 0 || limit > maxList {
-		limit = maxList
+	if limit < 1 || limit > 200 {
+		limit = 200
 	}
-	args := make([]any, 0, len(statuses)+1)
+	if offset < 0 {
+		offset = 0
+	}
+	in := `status IN (` + marks(len(statuses)) + `)`
+	args := make([]any, 0, len(statuses))
 	for _, s := range statuses {
 		args = append(args, string(s))
 	}
-	args = append(args, limit)
+	var total int
+	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM memory_proposals WHERE `+in, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
 	rows, err := r.db.QueryContext(ctx, `SELECT `+proposalCols+` FROM memory_proposals
-		WHERE status IN (`+marks(len(statuses))+`) ORDER BY created_at DESC, id LIMIT ?`, args...)
+		WHERE `+in+` ORDER BY created_at DESC, id LIMIT ? OFFSET ?`,
+		append(args, limit, offset)...)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer rows.Close()
 	var out []*aggregate.MemoryProposal
 	for rows.Next() {
 		p, err := scanProposal(rows)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		out = append(out, p)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	return out, total, nil
 }
 
 func (r *Proposals) CountPending(ctx context.Context) (int, error) {

@@ -33,6 +33,7 @@ func (app *ConversationApp) Shutdown(ctx context.Context) error {
 			rooms = append(rooms, room{id: id, w: w})
 		}
 		app.workers = make(map[string]*worker.Worker)
+		app.stopIdleFoldsLocked()
 		grace := app.stopGrace
 		go func() {
 			defer close(done)
@@ -97,7 +98,18 @@ func (app *ConversationApp) Shutdown(ctx context.Context) error {
 func (app *ConversationApp) CloseAdmission() {
 	app.mu.Lock()
 	app.shuttingDown = true
+	app.stopIdleFoldsLocked()
 	app.mu.Unlock()
+}
+
+// stopIdleFoldsLocked retires every armed idle-compaction timer; app.mu
+// must be held. A timer already firing sees its map entry gone and
+// returns without posting.
+func (app *ConversationApp) stopIdleFoldsLocked() {
+	for convID, t := range app.idleFolds {
+		t.Stop()
+		delete(app.idleFolds, convID)
+	}
 }
 
 // TerminateChildren kills every child process the conversations own — shell

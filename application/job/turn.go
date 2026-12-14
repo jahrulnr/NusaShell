@@ -113,6 +113,12 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 		}
 	}
 	wireModel := model.ApplyUnknownContextDefaults()
+	// The cache lifetime depends on the surface this turn's calls speak —
+	// the provider's style unless the model overrides it.
+	wireStyle := wireModel.Style()
+	if prov != nil {
+		wireStyle = wireModel.WireStyle(prov.Style())
+	}
 	// The call surface is live config: a stored conversation can predate
 	// the catalog, so apply the current set every turn — never trust what
 	// the record hydrated. Without this the wire carries no tools and the
@@ -221,6 +227,26 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 	if d.Elicitations != nil {
 		defer d.Elicitations.endTurn(convID)
 	}
+	// usageBefore snapshots the room's counters before the turn's first
+	// model call; cacheExpiresAt tracks the last call's end plus the
+	// cache lifetime it declared. The deferred block reports a warm
+	// prompt cache on every outcome — success, failure, or cancel.
+	usageBefore := conv.Usage()
+	var cacheExpiresAt time.Time
+	defer func() {
+		if d.CacheWarm == nil || cacheExpiresAt.IsZero() || ccfg.IdleCompact != "on" ||
+			conv.WorkerOf() != "" {
+			return
+		}
+		after := conv.Usage()
+		delta := (after.CacheReadTokens() - usageBefore.CacheReadTokens()) +
+			(after.CacheWriteTokens() - usageBefore.CacheWriteTokens())
+		if delta <= 0 || conv.EstimatedTokens() < ccfg.IdleCompactMinTokens ||
+			!conv.CanManualCompact(ccfg.CompactKeepTail) {
+			return
+		}
+		d.CacheWarm(convID, cacheExpiresAt)
+	}()
 	for step := 0; step < ccfg.MaxTurnStep; step++ {
 		if err := ctx.Err(); err != nil {
 			return apperror.New(408, "turn canceled", err)
@@ -434,6 +460,9 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 			// showed can splice into the answer this one commits.
 			parts = nil
 			err = svc.Send(valueobject.WithCallPurpose(ctx, enum.CallPurposeTurn), conv, prov, wireModel, captureEvent)
+			// Every attempt re-arms the idle fold's clock: the last call's
+			// end plus the cache lifetime it declared is what stays warm.
+			cacheExpiresAt = time.Now().Add(wireModel.PromptCacheLifetime(wireStyle, conv.PromptCacheRejected()))
 			added = conv.Messages()[before:]
 			callError := apperror.As(err)
 			canceled = err != nil && (ctx.Err() != nil || (callError.StatusCode() == 408 && !callError.IsUpstream()))

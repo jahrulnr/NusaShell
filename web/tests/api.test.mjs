@@ -68,10 +68,16 @@ test('starting a thread\'s browser posts the address to that thread', async () =
 
 test('the skills page reads one workspace root; none asks for the owner\'s roots only', async () => {
   mockApi({ 'GET /api/skills': { data: [], diagnostics: [] } });
-  await api.skills('/w/a');
+  await api.skills({ workspace: '/w/a' });
   await api.skills();
   assert.equal(calls[0].url, '/api/skills?workspace=%2Fw%2Fa');
   assert.equal(calls[1].url, '/api/skills');
+});
+
+test('the skills list sends the search, group, and window the page asked for', async () => {
+  mockApi({ 'GET /api/skills': { data: [], diagnostics: [] } });
+  await api.skills({ q: 'deploy', group: 'learned,owner', offset: 100, limit: 50 });
+  assert.equal(calls[0].url, '/api/skills?q=deploy&group=learned%2Cowner&offset=100&limit=50');
 });
 
 test('a level move names the skill, the level, the digest the page read, and the workspace', async () => {

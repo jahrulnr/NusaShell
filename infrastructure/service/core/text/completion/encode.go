@@ -3,7 +3,6 @@ package textcompletion
 import (
 	"encoding/json"
 	"path"
-	"slices"
 	"strings"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
@@ -25,8 +24,7 @@ func encodeRequest(conv *aggregate.Conversation, model entity.Model, stream bool
 	// name, the endpoint host, and the model id are not evidence. A turn whose
 	// provider already refused the object never sends it again, and a declared
 	// token outside the contract's vocabulary is ignored rather than forwarded.
-	if ttl := model.PromptCacheTTL(); admittedPromptCacheTTL(ttl) &&
-		!conv.PromptCacheRejected() && slices.Contains(model.PromptCacheDeclared(), ttl) {
+	if ttl, ok := model.SentPromptCacheTTL(conv.PromptCacheRejected()); ok {
 		body.PromptCacheOption = &RequestPromptCacheOption{TTL: ttl}
 	}
 	if stream {

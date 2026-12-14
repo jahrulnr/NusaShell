@@ -26,6 +26,17 @@ and the owner never configured.
 `allow` or `deny` stands as the model answered it, at any confidence or
 none; the score stays in the audit as information (§4).
 
+**Amended — 2026-12-14 (#208):** built-in `trusted` and `guest` work in the
+chat's own folder. Both grant `read_workspace`, `write_workspace`, and
+`send_files` on `@room`, and `trusted` adds `network_egress`. The guard judges
+what those grants reach. Exec, owner memory, and the browser stay closed,
+because each one delegates only with the whole host (§8).
+
+**Amended — 2026-12-14 (#209):** a contact may run commands without the
+whole host. An explicit `exec` grant works only while all three guard
+checkpoints are on (§2), and the owner grants it by ticking it. No built-in
+below `owner` holds it.
+
 ## Context
 
 A linked chat (WhatsApp, Telegram) knows only two kinds of sender: the owner
@@ -155,6 +166,12 @@ override single fields of its policy. A policy states:
 
 - **Tool categories:** read workspace, write workspace, exec, network egress,
   send files, browser, memory, and each MCP server by name. Default deny.
+  `exec` runs the local terminal, which has no sandbox: it acts as the owner's
+  account whatever folder it starts in. So below the whole host, an `exec`
+  grant works only while the input, tool, and reply checkpoints (§4) are all
+  on. The guard then judges the request, each command, and the reply that
+  carries its output. Turning any one of them off leaves the grant inert
+  (#209).
 - **Folders and projects** a contact's rooms may bind to.
 - **Memory scope:** whether `recall` may see the owner's memories. Never, for
   anything below `owner`.
@@ -472,15 +489,21 @@ The rules:
   runtime, project, and every other reachable folder must still sit inside the
   contact's grant, but the room's own chat folder needs nothing: the tool gates
   decide what the contact may do *in* it. `read_workspace` /`write_workspace`
-  are still required, so the narrow built-ins — which grant no tools — still
-  withhold file tools there. A room bound to any other folder (an owner rebind,
+  are still required. A room bound to any other folder (an owner rebind,
   the resident room, a project) is judged exactly as before.
 - **`@room` names that folder.** `folders: ["@room"]` is resolved per turn to
   the room's own chat workspace, and dropped when the room has no such folder.
   It is a policy name, not a path: it is validated beside `*`, it intersects
   like any other named folder (a group ceiling keeps it only by naming it), and
   it means the same folder for the tool gates and for reply file delivery.
-  Built-in policies keep their shapes — none of them names `@room`.
+  The built-in `trusted` and `guest` policies name `@room` and nothing else
+  (#208). They grant `read_workspace`, `write_workspace`, and `send_files`
+  there, and `trusted` adds `network_egress`. A group whose ceiling is one of
+  them therefore confines every member, the owner included, to that folder
+  and that set. Owner memory and the browser are not in either one: they
+  delegate only with the whole host (`AllowsHostExec`), and a guard verdict
+  never stands in for that. Exec is not in either one either: it is granted
+  only by the owner, and works under the full guard (§2).
 - **The binding is made once, and never unmade.** A fresh room gets its folder
   before it is linked; a folder that cannot be created answers the chat with
   the reason and opens no room — never a fallback to the owner's home. An

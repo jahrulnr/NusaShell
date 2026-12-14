@@ -15,12 +15,12 @@ import (
 
 // Service is the memory use case. *appmemory.App satisfies it.
 type Service interface {
-	List(ctx context.Context, f appmemory.Filter) ([]appmemory.View, error)
+	List(ctx context.Context, f appmemory.Filter) ([]appmemory.View, int, error)
 	Create(ctx context.Context, in appmemory.OwnerInput) (appmemory.View, error)
 	Update(ctx context.Context, id string, in appmemory.OwnerInput) (appmemory.View, error)
 	Act(ctx context.Context, id, action, reason string) (appmemory.View, error)
 	Delete(ctx context.Context, id string) error
-	Proposals(ctx context.Context, status string, limit int) ([]appmemory.ProposalView, int, error)
+	Proposals(ctx context.Context, status string, offset, limit int) (appmemory.ProposalList, error)
 	DecideProposal(ctx context.Context, id, action string, edit *appmemory.ProposalEdit) (appmemory.ProposalView, error)
 	Reset(ctx context.Context, scope, project string) (appmemory.ResetResult, error)
 	ResetSummary(ctx context.Context) (appmemory.ResetSummary, error)
@@ -52,16 +52,17 @@ func (s *server) list(c *gin.Context) {
 	if !ok {
 		return
 	}
-	all, err := s.svc.List(c.Request.Context(), appmemory.Filter{
+	items, total, err := s.svc.List(c.Request.Context(), appmemory.Filter{
 		Scope: c.Query("scope"), Type: c.Query("type"), Status: c.Query("status"), Query: c.Query("q"),
+		Offset: offset, Limit: limit,
 	})
 	if err != nil {
 		transport.RespondError(c, err)
 		return
 	}
 	c.JSON(200, gin.H{
-		"data": transport.SlicePage(all, offset, limit),
-		"page": transport.PageMeta{Offset: offset, Limit: limit, Total: len(all), HasMore: offset+limit < len(all)},
+		"data": items,
+		"page": transport.PageMeta{Offset: offset, Limit: limit, Total: total, HasMore: offset+len(items) < total},
 	})
 }
 
@@ -175,21 +176,21 @@ func (s *server) resetSummary(c *gin.Context) {
 }
 
 // proposals answers one page of suggestions — "pending" (the default) or
-// "decided" — and how many wait for the owner.
+// "decided" — how many match the status, and how many wait for the owner.
 func (s *server) proposals(c *gin.Context) {
 	offset, limit, ok := transport.ParsePageParams(c, 50, 200)
 	if !ok {
 		return
 	}
-	all, pending, err := s.svc.Proposals(c.Request.Context(), c.Query("status"), 0)
+	list, err := s.svc.Proposals(c.Request.Context(), c.Query("status"), offset, limit)
 	if err != nil {
 		transport.RespondError(c, err)
 		return
 	}
 	c.JSON(200, gin.H{
-		"data":    transport.SlicePage(all, offset, limit),
-		"page":    transport.PageMeta{Offset: offset, Limit: limit, Total: len(all), HasMore: offset+limit < len(all)},
-		"pending": pending,
+		"data":    list.Items,
+		"page":    transport.PageMeta{Offset: offset, Limit: limit, Total: list.Total, HasMore: offset+len(list.Items) < list.Total},
+		"pending": list.Pending,
 	})
 }
 

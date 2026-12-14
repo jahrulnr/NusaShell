@@ -145,10 +145,10 @@ func TestResetCountsAndClearsScope(t *testing.T) {
 		t.Fatalf("project scope survived its reset: %+v", counts)
 	}
 	// The full-text index follows the delete.
-	if hits, err := r.List(ctx, drepo.MemoryFilter{Query: "runbook"}); err != nil || len(hits) != 0 {
+	if hits, _, err := r.List(ctx, drepo.MemoryFilter{Query: "runbook"}); err != nil || len(hits) != 0 {
 		t.Fatalf("fts kept a deleted memory: %v %v", hits, err)
 	}
-	if hits, err := r.List(ctx, drepo.MemoryFilter{Query: "runbook", Scopes: []valueobject.MemoryScope{global}}); err != nil || len(hits) != 0 {
+	if hits, _, err := r.List(ctx, drepo.MemoryFilter{Query: "runbook", Scopes: []valueobject.MemoryScope{global}}); err != nil || len(hits) != 0 {
 		t.Fatalf("fts kept a deleted memory: %v %v", hits, err)
 	}
 

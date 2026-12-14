@@ -147,7 +147,7 @@ A pre-correction command watcher is retained as `unsupported` and disabled. Neve
 
 The data directory (`storage.dir`, default `./data`; installed default `~/.local/share/nusashell`) holds providers, agents, `conversations/`, logs, `secrets.db`, and `secrets.key`. `secrets.db` is useless without `secrets.key`; back them up together and never expose either. Do not edit the database or JSONL history directly when a CLI or web action exists.
 
-Common sections: `conversation.mailbox_cap`, `conversation.max_turn_steps`, `conversation.compact_budget_pct`, `conversation.compact_keep_tail`, `service.header_timeout`, `service.idle_timeout`, `agents.idle_timeout`, `storage.dir`, `log.max_lines`, `log.max_files`, `websearch.*`. `conversation` and `websearch` are reread per turn; `service`, `storage`, and `log` apply on restart.
+Common sections: `conversation.mailbox_cap`, `conversation.max_turn_steps`, `conversation.compact_budget_pct`, `conversation.compact_keep_tail`, `conversation.idle_compact` (`on` by default: a provider thread is compacted shortly before its prompt cache expires), `service.header_timeout`, `service.idle_timeout`, `agents.idle_timeout`, `storage.dir`, `log.max_lines`, `log.max_files`, `websearch.*`. `conversation` and `websearch` are reread per turn; `service`, `storage`, and `log` apply on restart.
 
 ## Backup
 
