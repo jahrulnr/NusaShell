@@ -1,7 +1,7 @@
 // Ticket detail layout: blockedSummary's one-line account (pure), and the
 // header/section structure — the manual-block switch lives only inside the
 // Dependencies disclosure, the header indicator opens it, and a long
-// description clamps behind Show more/Show less.
+// description renders in full inside the pane's one scroll.
 import { installDOM, doc } from './dom.mjs';
 installDOM();
 import { test } from 'node:test';
@@ -124,17 +124,17 @@ test('L8 the header indicator opens the Dependencies disclosure', async () => {
   unmount(host);
 });
 
-test('L9 a long description clamps behind Show more / Show less', async () => {
+test('L9 a long description renders in full — no clamp and no Show more', async () => {
   const body = Array.from({ length: 12 }, (_, i) => 'x'.repeat(i === 0 ? 50 : 49)).join('\n'); // 600 chars, 12 lines
   assert.equal(body.length, 600);
   const host = mountTicket(ticket({ body, labels: [] }));
-  await until('the description', () => host.textContent.includes('Show more'));
-  const more = buttonText(host, 'Show more');
-  assert.ok(more, 'Show more renders for an overflowing description');
-  more.click();
-  await until('Show less', () => buttonText(host, 'Show less'));
-  assert.equal(buttonText(host, 'Show more'), undefined);
-  buttonText(host, 'Show less').click();
-  await until('Show more again', () => buttonText(host, 'Show more'));
+  await until('the description', () => host.textContent.includes('Description'));
+  assert.ok(host.textContent.includes(body.split('\n').at(-1)), 'the last line of the body renders');
+  assert.equal(buttonText(host, 'Show more'), undefined, 'no Show more toggle');
+  assert.equal(buttonText(host, 'Show less'), undefined, 'no Show less toggle');
+  const descLabel = [...host.querySelectorAll('span')].find((s) => s.textContent === 'Description');
+  const descRoot = descLabel?.parentElement?.parentElement;
+  assert.ok(descRoot, 'the description block exists');
+  assert.equal([...descRoot.querySelectorAll('div')].some((d) => (d.className || '').includes('max-h')), false, 'no height clamp class');
   unmount(host);
 });

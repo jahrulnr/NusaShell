@@ -118,7 +118,8 @@ export function SidePane({ room: r, browser, pane, setPane }) {
     ${pane === 'browser' && html`<${BrowserPanel} room=${r} browser=${browser} />`}
     ${(tabs.files || pane === 'files') && html`<div key=${'files' + scope} class=${cx('flex-1 min-h-0 flex-col', pane === 'files' ? 'flex' : 'hidden')}><${FilesPane} room=${r} place=${place} roots=${roots} /></div>`}
     ${(tabs.git || pane === 'git') && html`<div key=${'git' + scope} class=${cx('flex-1 min-h-0 flex-col', pane === 'git' ? 'flex' : 'hidden')}><${GitPane} place=${place} room=${r} /></div>`}
-    ${(tabs.board || pane === 'board') && html`<div key=${'board' + pid} class=${cx('flex-1 min-h-0 flex-col', pane === 'board' ? 'flex' : 'hidden')}><${BoardPane} room=${r} projectId=${pid} open=${r.boardOpen} /></div>`}
+    ${(tabs.board || pane === 'board') && html`<div key=${'board' + pid} class=${cx('flex-1 min-h-0 flex-col', pane === 'board' ? 'flex' : 'hidden')}><${BoardPane} room=${r} projectId=${pid} open=${r.boardOpen}
+      onReferenced=${() => { if (!matchMedia('(min-width: 1024px)').matches) setPane(null); }} /></div>`}
     ${(tabs.terminal || pane === 'terminal') && html`<div key=${'terminal' + scope} class=${cx('flex-1 min-h-0 flex-col', pane === 'terminal' ? 'flex' : 'hidden')}><${TerminalPane} room=${r} place=${place} roots=${roots} active=${pane === 'terminal'} /></div>`}
     ${(tabs.workers || pane === 'workers') && html`<div key=${'workers' + scope} class=${cx('flex-1 min-h-0 flex-col', pane === 'workers' ? 'flex' : 'hidden')}><${WorkersPane} room=${r} /></div>`}
   </aside>`;

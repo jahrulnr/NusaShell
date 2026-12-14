@@ -34,6 +34,15 @@ export function Button({ children, onClick, kind = 'default', class: cls = '', d
   </button>`;
 }
 
+// ShowMoreBar is the full-width toggle under a clamped block: a top border,
+// a centred label, and a chevron that flips with the state.
+export function ShowMoreBar({ expanded, onToggle }) {
+  return html`<button type="button" aria-expanded=${expanded ? 'true' : 'false'} onClick=${onToggle}
+    class="h-8 w-full border-t border-line flex items-center justify-center gap-1.5 text-[12.5px] text-muted hover:text-fg">
+    ${expanded ? 'Show less' : 'Show more'} <${Icon} name=${expanded ? 'chevronUp' : 'chevronDown'} size=${14} />
+  </button>`;
+}
+
 // Popover anchored to its wrapper; a bottom sheet on narrow screens.
 // layer "top" (the composer's pickers, the sidebar's row menus) uses the
 // Popover API above 640px so the panel escapes a scrolling ancestor's

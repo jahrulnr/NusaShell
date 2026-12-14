@@ -1,8 +1,8 @@
-// The discussion region: comments and history as separate windowed,
-// server-paged lists off the ticket-detail controller — the toolbar's
-// ‹ Earlier, the Comments | History switch, the history visible-row
-// guard, and the removed merged timeline.
-import { installDOM, doc, Ev } from './dom.mjs';
+// The discussion region: comments and history as separate server-paged
+// lists off the ticket-detail controller — the toolbar's ‹ Earlier, the
+// Comments | History switch, the bounded reply window with "Show earlier",
+// the history visible-row guard, and the one-scroll post layout.
+import { installDOM, doc } from './dom.mjs';
 installDOM();
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -71,24 +71,16 @@ async function until(what, ok) {
 
 const unmount = (host) => { render(null, host); host.remove(); };
 const detailCalls = () => calls.filter((c) => c.method === 'GET' && c.url.startsWith('/api/projects/p1/tickets/1'));
-const rows = (host) => [...host.querySelectorAll('[data-windowed-row]')];
+const rows = (host) => [...host.querySelectorAll('[data-reply-row]')];
 const tab = (host, label) => [...host.querySelectorAll('button')].find((b) => b.textContent.trim() === label);
 const earlierBtn = (host) => [...host.querySelectorAll('button')].find((b) => b.textContent.includes('Earlier') || b.textContent === 'Loading…');
+const showEarlierBtn = (host) => [...host.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Show earlier');
 
-// The DOM shim has no layout: the windowed list measures a zero viewport
-// and mounts only the overscan around scrollTop 0. Tests move the scroll
-// position by hand — the same onScroll path a real scroll takes.
-const listEl = (host) => host.querySelector('.windowed-list');
-const scrollList = async (host, top) => {
-  const el = listEl(host);
-  el.scrollTop = top;
-  el.dispatchEvent(new Ev('scroll', { bubbles: true }));
-  await sleep(10);
-};
-const scrollEnd = (host) => scrollList(host, 1e9);
-const scrollStart = (host) => scrollList(host, 0);
+// The replies section root: the Comments|History switch button sits in the
+// header, which is the section's first child — three hops up from it.
+const discussionRoot = (host) => tab(host, 'Comments')?.parentElement?.parentElement?.parentElement || null;
 
-test('D1 the toolbar counts the loaded page and ‹ Earlier pages backward', async () => {
+test('D1 the toolbar counts the loaded page and every loaded reply renders', async () => {
   mockApi({
     'GET /api/projects/p1/tickets/1': detailDoc({ ...commentPage(113, 132, 132, true, 113), activity: [act(200, 'created')], apage: pg(1, false) }),
     'GET /api/projects/p1/tickets': LIST_EMPTY,
@@ -97,10 +89,10 @@ test('D1 the toolbar counts the loaded page and ‹ Earlier pages backward', asy
   const host = mountTicket();
   await until('the toolbar count', () => host.textContent.includes('Showing 20 of 132'));
   assert.ok(earlierBtn(host), '‹ Earlier is offered while comments have more');
-  // The window mounts the oldest rows first; scrolling to the end mounts
-  // the newest — the last mounted row is the newest comment.
-  await scrollEnd(host);
-  await until('the newest row mounted', () => rows(host).at(-1)?.textContent.includes('comment-132'));
+  const rs = rows(host);
+  assert.equal(rs.length, 20, 'the whole first page is in the DOM — no windowing yet');
+  assert.ok(rs[0].textContent.includes('comment-113'), 'oldest loaded reply first');
+  assert.ok(rs.at(-1).textContent.includes('comment-132'), 'newest reply last');
   assert.equal(detailCalls().length, 1, 'open is one read');
   unmount(host);
 });
@@ -123,12 +115,10 @@ test('D2 ‹ Earlier fetches one older page above the held rows', async () => {
   await until('the toolbar count', () => host.textContent.includes('Showing 20 of 132'));
   earlierBtn(host).click();
   await until('the older page count', () => host.textContent.includes('Showing 40 of 132'));
-  // At the top the window mounts the oldest loaded rows — the older page
-  // sits above the first page's rows.
-  await scrollStart(host);
-  await until('the oldest row', () => rows(host)[0]?.textContent.includes('comment-93'));
-  await scrollEnd(host);
-  await until('the newest row', () => rows(host).at(-1)?.textContent.includes('comment-132'));
+  const rs = rows(host);
+  assert.equal(rs.length, 40, 'both pages render — 40 is under the window');
+  assert.ok(rs[0].textContent.includes('comment-93'), 'the older page sits at the top');
+  assert.ok(rs.at(-1).textContent.includes('comment-132'), 'the newest stays last');
   assert.equal(detailCalls().length, 2, 'one read per page');
   unmount(host);
 });
@@ -151,18 +141,19 @@ test('D3 a failed Earlier keeps the rows and Retry issues one more call', async 
   await until('the toolbar count', () => host.textContent.includes('Showing 20 of 132'));
   earlierBtn(host).click();
   await until('the error text', () => host.textContent.includes('Could not load earlier comments'));
-  // The held rows stay: both ends of the first page still mount.
-  await scrollStart(host);
-  await until('the oldest held row', () => rows(host)[0]?.textContent.includes('comment-113'));
-  await scrollEnd(host);
-  await until('the newest held row', () => rows(host).at(-1)?.textContent.includes('comment-132'));
+  // The held rows stay: the whole first page still renders.
+  let rs = rows(host);
+  assert.equal(rs.length, 20, 'a failed page keeps the held rows');
+  assert.ok(rs[0].textContent.includes('comment-113'));
+  assert.ok(rs.at(-1).textContent.includes('comment-132'));
   const retry = [...host.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Retry');
   assert.ok(retry, 'Retry is offered');
   fail = false;
   retry.click();
   await until('the retried page count', () => host.textContent.includes('Showing 40 of 132'));
-  await scrollStart(host);
-  await until('the retried oldest row', () => rows(host)[0]?.textContent.includes('comment-93'));
+  rs = rows(host);
+  assert.equal(rs.length, 40);
+  assert.ok(rs[0].textContent.includes('comment-93'));
   assert.equal(detailCalls().length, 3, 'open + failed page + retry');
   unmount(host);
 });
@@ -213,12 +204,12 @@ test('D5 a quiet reload refreshes once and merges the new head', async () => {
   refreshed = true;
   boardChanged({ projectId: 'p1', ticketId: 'tk_1' });
   await until('the refreshed count', () => host.textContent.includes('Showing 21 of 133'));
-  // Both ends of the merged list mount at their scroll positions: the
-  // oldest held row at the top, the new comment last at the bottom.
-  await scrollStart(host);
-  await until('the oldest held row', () => rows(host)[0]?.textContent.includes('comment-113'));
-  await scrollEnd(host);
-  await until('the new comment', () => rows(host).at(-1)?.textContent.includes('comment-133'));
+  // The merged list renders whole — 21 is under the window: the oldest
+  // held row at the top, the new comment last at the bottom.
+  const rs = rows(host);
+  assert.equal(rs.length, 21, 'every merged row renders');
+  assert.ok(rs[0].textContent.includes('comment-113'), 'the oldest held row is first');
+  assert.ok(rs.at(-1).textContent.includes('comment-133'), 'the new comment is last');
   const refresh = detailCalls().at(-1);
   assert.ok(refresh.url.includes('limit=20'), 'the refresh reads one page');
   assert.equal(refresh.url.includes('seen='), false, 'a quiet reload does not re-mark seen');
@@ -304,7 +295,7 @@ test('D9 the merged timeline and its pref are gone from web/', () => {
   }
 });
 
-test('D10 the header block caps at 45% and the discussion keeps its floor', async () => {
+test('D10 the pane body is one scroll with no nested caps or floors', async () => {
   mockApi({
     'GET /api/projects/p1/tickets/1': detailDoc({ ...commentPage(1, 3, 3, false), activity: [], apage: pg(0, false) }),
     'GET /api/projects/p1/tickets': LIST_EMPTY,
@@ -313,14 +304,11 @@ test('D10 the header block caps at 45% and the discussion keeps its floor', asyn
   const host = mountTicket();
   await until('the ticket', () => host.textContent.includes('comment-3'));
   const divs = [...host.querySelectorAll('div')];
-  const header = divs.find((d) => {
-    const c = d.className || '';
-    return c.includes('max-h-[45%]') && c.includes('overflow-y-auto') && c.includes('shrink-0');
-  });
-  assert.ok(header, 'the header-and-sections block caps at 45% and scrolls itself');
-  const region = divs.find((d) => (d.className || '').includes('min-h-[40vh]'));
-  assert.ok(region, 'the discussion region exists');
-  assert.ok((region.className || '').includes('flex-1'), 'the discussion fills the remaining height');
+  const scrollers = divs.filter((d) => (d.className || '').includes('overflow-y-auto'));
+  assert.equal(scrollers.length, 1, 'the ticket view has exactly one scroll container');
+  assert.ok((scrollers[0].className || '').includes('flex-1'), 'the scroll container fills the pane body');
+  assert.equal(divs.some((d) => (d.className || '').includes('max-h-[45%]')), false, 'the 45% cap is gone');
+  assert.equal(divs.some((d) => (d.className || '').includes('min-h-[40vh]')), false, 'the 40vh floor is gone');
   unmount(host);
 });
 
@@ -336,14 +324,124 @@ test('D11 no stray brace renders after a comment or activity row', async () => {
   });
   const host = mountTicket();
   await until('the comments', () => host.textContent.includes('comment-2'));
-  let region = [...host.querySelectorAll('div')].find((d) => (d.className || '').includes('min-h-[40vh]'));
-  assert.ok(region, 'the discussion region exists');
+  let region = discussionRoot(host);
+  assert.ok(region, 'the replies section exists');
   assert.equal(region.textContent.includes('}'), false, 'comments view has no stray brace');
   for (const r of rows(host)) assert.equal(r.textContent.includes('}'), false, 'a comment row carries no stray brace');
   tab(host, 'History').click();
   await until('the history rows', () => host.textContent.includes('changed status'));
-  region = [...host.querySelectorAll('div')].find((d) => (d.className || '').includes('min-h-[40vh]'));
+  region = discussionRoot(host);
+  assert.ok(region, 'the history replies section exists');
   assert.equal(region.textContent.includes('}'), false, 'history view has no stray brace');
   for (const r of rows(host)) assert.equal(r.textContent.includes('}'), false, 'an activity row carries no stray brace');
+  unmount(host);
+});
+
+test('D12 the replies list is inset and each row wrapper carries its spacing', async () => {
+  mockApi({
+    'GET /api/projects/p1/tickets/1': detailDoc({
+      ...commentPage(1, 3, 3, false),
+      activity: [act(30, 'status', 'done'), act(20, 'status', 'in_progress'), act(10, 'status', 'todo')],
+      apage: pg(3, false),
+    }),
+    'GET /api/projects/p1/tickets': LIST_EMPTY,
+    'GET /api/projects/p1/conversations': [],
+  });
+  const host = mountTicket();
+  await until('the comments', () => host.textContent.includes('comment-3'));
+  const list = rows(host)[0]?.parentElement;
+  assert.ok(list && (list.className || '').includes('px-3'), 'the replies list container is inset');
+  const mounted = rows(host);
+  assert.equal(mounted.length, 3, 'three comment rows mounted');
+  for (const r of mounted) assert.equal(r.className, 'pb-2', 'a comment reply wrapper spaces 8px below');
+  tab(host, 'History').click();
+  await until('the history rows', () => host.textContent.includes('changed status'));
+  const hlist = rows(host)[0]?.parentElement;
+  assert.ok(hlist && (hlist.className || '').includes('px-3'), 'the history list container keeps the inset');
+  for (const r of rows(host)) assert.equal(r.className, 'pb-1', 'an activity reply wrapper spaces 4px below');
+  unmount(host);
+});
+
+test('D13 the reply window renders 60 and Show earlier widens it by 20', async () => {
+  mockApi({
+    'GET /api/projects/p1/tickets/1': detailDoc({ ...commentPage(1, 100, 100, false), activity: [], apage: pg(0, false) }),
+    'GET /api/projects/p1/tickets': LIST_EMPTY,
+    'GET /api/projects/p1/conversations': [],
+  });
+  const host = mountTicket();
+  await until('the bounded replies', () => rows(host).length === 60);
+  assert.ok(host.textContent.includes('Showing 60 of 100'), 'the toolbar counts rendered rows, not loaded');
+  assert.ok(rows(host)[0].textContent.includes('comment-41'), 'the window keeps the newest 60');
+  assert.ok(rows(host).at(-1).textContent.includes('comment-100'));
+  const more = showEarlierBtn(host);
+  assert.ok(more, 'Show earlier renders while loaded rows exceed the window');
+  more.click();
+  await until('eighty rows', () => rows(host).length === 80);
+  assert.ok(host.textContent.includes('Showing 80 of 100'));
+  assert.ok(rows(host)[0].textContent.includes('comment-21'), 'the widened window reveals older replies');
+  assert.ok(rows(host).at(-1).textContent.includes('comment-100'));
+  unmount(host);
+});
+
+test('D14 a long description renders in full — no clamp and no Show more', async () => {
+  const body = 'x'.repeat(3000);
+  mockApi({
+    'GET /api/projects/p1/tickets/1': detailDoc({ ticket: ticket({ body }), comments: [], commentsPage: pg(0, false), activity: [], activityPage: pg(0, false) }),
+    'GET /api/projects/p1/tickets': LIST_EMPTY,
+    'GET /api/projects/p1/conversations': [],
+  });
+  const host = mountTicket();
+  await until('the description', () => host.textContent.includes('Description'));
+  assert.ok(host.textContent.includes(body.slice(1000, 1100)), 'the middle of the body renders');
+  const descLabel = [...host.querySelectorAll('span')].find((s) => s.textContent === 'Description');
+  const descRoot = descLabel?.parentElement?.parentElement;
+  assert.ok(descRoot, 'the description block exists');
+  assert.equal([...descRoot.querySelectorAll('div')].some((d) => (d.className || '').includes('max-h')), false, 'no height clamp class');
+  assert.equal([...descRoot.querySelectorAll('button')].some((b) => b.textContent.includes('Show more')), false, 'no Show more toggle');
+  unmount(host);
+});
+
+test('D15 the empty ticket shows one-line empty states with no min-height block', async () => {
+  mockApi({
+    'GET /api/projects/p1/tickets/1': detailDoc({}),
+    'GET /api/projects/p1/tickets': LIST_EMPTY,
+    'GET /api/projects/p1/conversations': [],
+  });
+  const host = mountTicket();
+  await until('the empty comments', () => host.textContent.includes('No comments yet.'));
+  let region = discussionRoot(host);
+  assert.ok(region, 'the replies section exists');
+  assert.equal([...region.querySelectorAll('div')].some((d) => (d.className || '').includes('min-h')), false, 'no min-height block in the replies section');
+  tab(host, 'History').click();
+  await until('the empty history', () => host.textContent.includes('No updates yet.'));
+  region = discussionRoot(host);
+  assert.ok(region, 'the history replies section exists');
+  assert.equal([...region.querySelectorAll('div')].some((d) => (d.className || '').includes('min-h')), false, 'no min-height block in the history section');
+  unmount(host);
+});
+
+test('D16 a long comment clamps behind a fade with a full-width Show more bar', async () => {
+  const body = 'y'.repeat(1500);
+  mockApi({
+    'GET /api/projects/p1/tickets/1': detailDoc({ comments: [{ ...cmt(1), body }], commentsPage: pg(1, false), activity: [], activityPage: pg(0, false) }),
+    'GET /api/projects/p1/tickets': LIST_EMPTY,
+    'GET /api/projects/p1/conversations': [],
+  });
+  const host = mountTicket();
+  await until('the reply row', () => rows(host).length === 1);
+  const row = rows(host)[0];
+  const wrap = [...row.querySelectorAll('div')].find((d) => (d.className || '').includes('max-h-[11rem]'));
+  assert.ok(wrap, 'the clamped text wrapper exists');
+  assert.ok([...row.querySelectorAll('div')].some((d) => (d.className || '').includes('from-raised')), 'the fade overlay exists');
+  const findBar = (label) => [...row.querySelectorAll('button')].find((b) => b.textContent.includes(label));
+  const bar = findBar('Show more');
+  assert.ok(bar, 'the Show more bar exists');
+  assert.ok((bar.className || '').includes('w-full'), 'the bar is full width');
+  assert.equal(bar.getAttribute('aria-expanded'), 'false');
+  bar.click();
+  await until('the expanded bar', () => findBar('Show less'));
+  const open = findBar('Show less');
+  assert.equal(open.getAttribute('aria-expanded'), 'true');
+  assert.equal((wrap.className || '').includes('max-h-[11rem]'), false, 'the clamp is removed');
   unmount(host);
 });
