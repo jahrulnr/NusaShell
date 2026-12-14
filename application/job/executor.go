@@ -48,6 +48,11 @@ type turnExecutor interface {
 	snapshot(conv *aggregate.Conversation, askedProvider, askedModel string) ActiveBinding
 	edit(ctx context.Context, d Deps, j *Edit, conv *aggregate.Conversation, driver EnvironmentDriver, sealed bool, prevAgent, prevSession string, onEvent event.TurnEventHandler) error
 	resume(ctx context.Context, d Deps, j *Resume, conv *aggregate.Conversation, driver EnvironmentDriver, onEvent event.TurnEventHandler) error
+	// replace runs the reply guard's replacement round — one more turn
+	// prompted by the feedback line a withheld channel reply left in the
+	// room. It resolves what the job's own turn would have resolved; it
+	// does not save.
+	replace(ctx context.Context, d Deps, convID string, conv *aggregate.Conversation, driver EnvironmentDriver, line entity.Message, opts *SendOptions, onEvent event.TurnEventHandler, origin valueobject.TurnOrigin, askedModel string) error
 }
 
 func executorFor(kind enum.Runtime) (turnExecutor, error) {
@@ -204,6 +209,20 @@ func (harnessExec) resume(ctx context.Context, d Deps, j *Resume, conv *aggregat
 	return d.Convs.Save(ctx, conv)
 }
 
+func (harnessExec) replace(ctx context.Context, d Deps, convID string, conv *aggregate.Conversation, driver EnvironmentDriver, _ entity.Message, opts *SendOptions, onEvent event.TurnEventHandler, origin valueobject.TurnOrigin, _ string) error {
+	prov, model, svc, _, err := d.resolveHarnessWithFallback(ctx, convID, conv, driver, "", "", opts)
+	if err != nil {
+		return err
+	}
+	if opts == nil {
+		opts = &SendOptions{}
+	}
+	if err := d.applySelection(ctx, &model, conv, *opts); err != nil {
+		return err
+	}
+	return d.runTurn(ctx, convID, conv, driver, prov, model, svc, onEvent, nil, origin)
+}
+
 type agentExec struct{}
 
 func (agentExec) refuse(effort *enum.Effort, upstream *string) error {
@@ -278,4 +297,8 @@ func (agentExec) resume(ctx context.Context, d Deps, j *Resume, conv *aggregate.
 		return err
 	}
 	return d.Convs.Save(ctx, conv)
+}
+
+func (agentExec) replace(ctx context.Context, d Deps, convID string, conv *aggregate.Conversation, driver EnvironmentDriver, line entity.Message, _ *SendOptions, onEvent event.TurnEventHandler, origin valueobject.TurnOrigin, askedModel string) error {
+	return d.runAgentTurn(releasePause(ctx), convID, conv, driver, line, onEvent, nil, origin, askedModel)
 }

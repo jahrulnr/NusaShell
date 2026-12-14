@@ -141,6 +141,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Routine NusaBoss heartbeats no longer fill the resident transcript.** Consecutive all-clear checks fold into one muted status line; findings appear as short replies with a link to the full Markdown report.
+- Web retry of a failed WhatsApp, Telegram, or markup turn now delivers the final answer to the originating chat as well as the web transcript.
 - **A long thread keeps your place when you come back to it.** Switching to another thread and back used to drop every earlier page you had scrolled through and jump to the bottom; now the earlier pages stay, only the newest messages are refreshed, and the transcript opens where you left it. The five threads you read most recently keep their history; older ones reopen at the newest messages.
 - Browser tools now return a reusable screenshot path in ACP rooms as well as provider rooms, with one saved file per image result.
 - LMArena sorts the whole table by rating before paging, so Show more continues in the selected order.

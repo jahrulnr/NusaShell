@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -897,77 +896,11 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 		if !ex.retireUnconditionally() {
 			ex.retire(d, convID, prevAgent, prevSession, conv)
 		}
-		// The fact carries this turn's own reply — the last assistant line
-		// with text or media after the input — so the channel delivers the
-		// answer that ran, never a later room tail. The scan stops at the
-		// input and at any guard line, so a replacement round reads its own
-		// answer, never the withheld one.
 		if f := fact.fact.Channel; f != nil {
-			// The guard's reply checkpoint (ADR-0015 §4) judges the exact
-			// reply before the channel sends it — the exfiltration stop. A
-			// denial withholds the reply and leaves the feedback in the room
-			// as history; the model gets one replacement round, and what it
-			// writes is checked the same way. Past that the fact stays
-			// declined and the channel sends its fixed refusal.
-			const replyRevisions = 1 // ADR-0015 §4: one replacement after a withheld reply
-			for attempt := 0; ; attempt++ {
-				f.ReplyID, f.ReplyText, f.ReplyMedia = "", "", nil
-				for _, m := range slices.Backward(conv.Messages()) {
-					if m.Role() == enum.RoleUser {
-						if m.UserType().OwnerInput() {
-							break
-						}
-						if _, guarded := m.GuardFeedback(); guarded {
-							break
-						}
-						continue
-					}
-					if m.Role() == enum.RoleAssistant && (strings.TrimSpace(m.Content()) != "" || len(m.Media()) > 0) {
-						f.ReplyID = m.ID()
-						f.ReplyText = m.Content()
-						f.ReplyMedia = slices.Clone(m.Media())
-						break
-					}
-				}
-				if f.ReplyID == "" {
-					break
-				}
-				scope := guardScopeFrom(ctx)
-				if scope == nil || !scope.on(enum.GuardReply) {
-					f.Declined = false
-					break
-				}
-				subject := f.ReplyText
-				if len(f.ReplyMedia) > 0 {
-					var b strings.Builder
-					b.WriteString(subject)
-					b.WriteString("\n\nfiles:")
-					for _, att := range f.ReplyMedia {
-						b.WriteString("\n- " + att.Name() + " (" + att.MediaType() + ")")
-					}
-					subject = b.String()
-				}
-				fb := d.guardDecide(ctx, scope, scope.query(enum.GuardReply, subject, scope.sensitive()))
-				if fb == nil {
-					f.Declined = false
-					break
-				}
-				// Nothing withheld is ever delivered, whatever follows.
-				f.Declined = true
-				fb.MessageID = f.ReplyID
-				line, lerr := d.appendGuardFeedback(ctx, convID, conv, *fb)
-				if lerr != nil {
-					return lerr
-				}
-				if attempt == replyRevisions {
-					break // exhausted: the channel sends its fixed refusal
-				}
-				if rerr := ex.run(ctx, d, convID, conv, driver, line, rt, onEvent, nil, j.Opts.Origin, j.ModelID); rerr != nil {
-					return rerr
-				}
-				if serr := d.Convs.Save(ctx, conv); serr != nil {
-					return serr
-				}
+			if err := d.captureChannelReply(ctx, convID, conv, f, func(line entity.Message) error {
+				return ex.run(ctx, d, convID, conv, driver, line, rt, onEvent, nil, j.Opts.Origin, j.ModelID)
+			}); err != nil {
+				return err
 			}
 		}
 		j.ChannelReply = fact.fact.Channel

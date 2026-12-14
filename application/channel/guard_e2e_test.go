@@ -219,6 +219,7 @@ type guardE2E struct {
 	svc       *scriptSvc
 	stub      *decisionsStub
 	runner    *jobRunner
+	contacts  *fakeContacts
 }
 
 func newGuardE2E(t *testing.T, decide func(checkpoint, subject string) stubAnswer, replies ...string) *guardE2E {
@@ -303,10 +304,11 @@ func newGuardE2E(t *testing.T, decide func(checkpoint, subject string) stubAnswe
 	}
 	app := New(channelRepo, channelRepo, uploads, repoproject.New(db), rooms, runner,
 		fakeCatalog{runtime: Runtime{Kind: enum.RuntimeHarness, ProviderID: "gw1", ModelID: "m1"}}, nil)
-	app.UseContacts(&fakeContacts{})
+	contacts := &fakeContacts{}
+	app.UseContacts(contacts)
 	ch := &fakeChannel{}
 	app.Register(ch)
-	return &guardE2E{app: app, ch: ch, rooms: rooms, guard: guardApp, convs: convs, providers: providers, svc: svc, stub: stub, runner: runner}
+	return &guardE2E{app: app, ch: ch, rooms: rooms, guard: guardApp, convs: convs, providers: providers, svc: svc, stub: stub, runner: runner, contacts: contacts}
 }
 
 func confE2E(f float64) *float64 { return &f }

@@ -205,6 +205,20 @@ func (j *Resume) Execute(execCtx context.Context) (err error) {
 					break
 				}
 			}
+			// The retried line's chat is this turn's reply destination —
+			// the same source authorization just re-resolved. The live
+			// turn's origin stays the surface that asked; only the fact
+			// carries where the answer goes.
+			if source.Actor != nil {
+				j.fact.fact.Channel = &valueobject.ChannelTurnFact{
+					Source:  source,
+					Access:  adm.Access,
+					Routing: valueobject.DefaultRouting(),
+				}
+				if routing := conv.Routing(); routing != nil {
+					j.fact.fact.Channel.Routing = *routing
+				}
+			}
 		}
 		ex, err := executorFor(conv.Runtime())
 		if err != nil {
@@ -214,7 +228,18 @@ func (j *Resume) Execute(execCtx context.Context) (err error) {
 		if err := ex.refuse(&j.Opts.Effort, &j.Opts.Upstream); err != nil {
 			return err
 		}
-		return ex.resume(ctx, d, j, conv, driver, onEvent)
+		if err := ex.resume(ctx, d, j, conv, driver, onEvent); err != nil {
+			return err
+		}
+		// A retried channel turn answers its chat too: the fact carries
+		// the destination the retry re-authorized, and the shared reply
+		// capture picks this turn's answer the way Send's does.
+		if f := j.fact.fact.Channel; f != nil {
+			return d.captureChannelReply(ctx, convID, conv, f, func(line entity.Message) error {
+				return ex.replace(ctx, d, convID, conv, driver, line, &j.Opts, onEvent, j.Opts.Origin, j.ModelID)
+			})
+		}
+		return nil
 	}()
 	return err
 }

@@ -12,29 +12,44 @@ const sentLimit = 2048
 
 // sentReply ties a message a chat holds to the reply it carried.
 type sentReply struct {
+	chat          valueobject.ChatRef
 	convID, msgID string
 	receipt       valueobject.Receipt
 }
 
 // rememberSent keeps the chat's ids of a reply so receipts find it. They
 // live in memory: a receipt after a restart is dropped.
-func (a *App) rememberSent(channel string, ids []string, convID, msgID string) {
+func (a *App) rememberSent(chat valueobject.ChatRef, ids []string, convID, msgID string) {
 	if len(ids) == 0 {
 		return
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for _, id := range ids {
-		key := pollKey(channel, id)
+		key := pollKey(chat.Channel(), id)
 		if _, ok := a.sent[key]; !ok {
 			a.sentOrder = append(a.sentOrder, key)
 		}
-		a.sent[key] = &sentReply{convID: convID, msgID: msgID}
+		a.sent[key] = &sentReply{chat: chat, convID: convID, msgID: msgID}
 	}
 	for len(a.sentOrder) > sentLimit {
 		delete(a.sent, a.sentOrder[0])
 		a.sentOrder = a.sentOrder[1:]
 	}
+}
+
+// replySent reports whether this reply already reached the chat: the sent
+// map's entries name the chat each id belongs to, so a hit means an
+// earlier delivery of the same room reply to that chat landed.
+func (a *App) replySent(chat valueobject.ChatRef, convID, msgID string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, r := range a.sent {
+		if r.chat.Key() == chat.Key() && r.convID == convID && r.msgID == msgID {
+			return true
+		}
+	}
+	return false
 }
 
 // HandleReceipt notes how far replies got in a chat: delivered or read.

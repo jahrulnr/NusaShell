@@ -376,3 +376,7 @@ func (e studioExec) edit(ctx context.Context, d Deps, j *Edit, conv *aggregate.C
 func (studioExec) resume(context.Context, Deps, *Resume, *aggregate.Conversation, EnvironmentDriver, event.TurnEventHandler) error {
 	return apperror.New(409, "a studio room has nothing to resume; send the prompt again", nil)
 }
+
+func (studioExec) replace(context.Context, Deps, string, *aggregate.Conversation, EnvironmentDriver, entity.Message, *SendOptions, event.TurnEventHandler, valueobject.TurnOrigin, string) error {
+	return apperror.New(409, "a studio room has nothing to resume; send the prompt again", nil)
+}

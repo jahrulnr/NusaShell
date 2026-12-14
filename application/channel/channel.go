@@ -912,12 +912,20 @@ func (a *App) replyTurnError(ctx context.Context, chat valueobject.ChatRef, err 
 
 // deliverAnswer sends one exact reply — the one a queued turn produced —
 // through the room's routing, under the access scope the caller resolved.
+// A chat that already holds this reply is skipped: receipts outlive the
+// turn, so a retried finish of the same answer never sends it twice.
 func (a *App) deliverAnswer(ctx context.Context, convID string, origin valueobject.ChatRef, routing valueobject.Routing, replyID, text string, media []valueobject.Attachment) {
 	chats := a.replyChats(ctx, convID, origin, routing)
-	if len(chats) == 0 {
+	var fresh []valueobject.ChatRef
+	for _, chat := range chats {
+		if !a.replySent(chat, convID, replyID) {
+			fresh = append(fresh, chat)
+		}
+	}
+	if len(fresh) == 0 {
 		return
 	}
-	if err := a.sendAnswer(ctx, convID, replyID, text, media, chats); err != nil {
+	if err := a.sendAnswer(ctx, convID, replyID, text, media, fresh); err != nil {
 		a.log.Warn("could not deliver a channel reply", "conversation", convID, "error", err)
 	}
 }
@@ -991,7 +999,7 @@ func (a *App) sendAnswer(ctx context.Context, convID, replyID, text string, medi
 			errs = append(errs, err)
 			failures = append(failures, valueobject.DeliveryFailure{Channel: chat.Channel(), Chat: chat.ChatID(), Reason: deliveryReason(err)})
 		}
-		a.rememberSent(chat.Channel(), ids, convID, replyID)
+		a.rememberSent(chat, ids, convID, replyID)
 		for _, f := range files {
 			sent[f.Name] = f
 		}
@@ -1098,19 +1106,19 @@ func (a *App) Unlink(ctx context.Context, convID, key string) error {
 	return apperror.NewNotFoundError("chat link "+key, nil)
 }
 
-// TurnFinished mirrors the final reply of a send turn that did not come
-// from a chat (the web) to the room's linked chats, when the room mirrors.
-// A queued channel acceptance instead delivers the exact reply its own
-// turn produced — the room tail may already hold a newer answer. Edit and
-// resume turns regenerate replies, not new answers — they are not
-// mirrored.
+// TurnFinished delivers a finished turn's reply where it belongs: a turn
+// whose fact carries a channel gets that exact reply back to the origin
+// chat — whoever asked for the turn, a socket retry of a failed channel
+// request included — while a send turn without one mirrors the room's
+// final reply to its linked chats when the room mirrors. Edit, resume,
+// and other regeneration kinds are not new answers and do not mirror.
 func (a *App) TurnFinished(convID, kind string, origin valueobject.TurnOrigin, external bool, err error, fact valueobject.TurnFact) {
 	if external {
 		return
 	}
 	ctx := context.Background()
 	if origin.Kind == enum.TurnOriginChannel || fact.Channel != nil {
-		if kind != "send" || fact.Channel == nil || fact.FactsLost {
+		if fact.Channel == nil || fact.FactsLost {
 			return
 		}
 		result := fact.Channel
