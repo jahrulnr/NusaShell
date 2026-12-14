@@ -412,13 +412,14 @@ func TestFoldedRelaySteerNamesItsLine(t *testing.T) {
 	p := newProbeTurn(t, 1)
 	app, _ := fixture(t, p.handler)
 	var mu sync.Mutex
-	var ids []string
+	var ids, inputIDs []string
 	done := make(chan error, 1)
 	go func() {
 		_, err := app.Send(t.Context(), "c_pair", "gw1", "m1", "go", nil, appjob.SendOptions{}, func(ev event.TurnEvent) {
 			if ev.Kind() == enum.TurnEventSteer {
 				mu.Lock()
 				ids = append(ids, ev.SteerRecordID())
+				inputIDs = append(inputIDs, ev.SteerInputID())
 				mu.Unlock()
 			}
 		})
@@ -441,9 +442,13 @@ func TestFoldedRelaySteerNamesItsLine(t *testing.T) {
 	}
 	mu.Lock()
 	got := append([]string(nil), ids...)
+	gotInputs := append([]string(nil), inputIDs...)
 	mu.Unlock()
 	if len(got) != 1 || got[0] != rows[0].ID() {
 		t.Fatalf("steer events named %v, want the row id %s", got, rows[0].ID())
+	}
+	if len(gotInputs) != 1 || gotInputs[0] != rows[0].InputID() {
+		t.Fatalf("steer events submitted under %v, want the row's inputId %s", gotInputs, rows[0].InputID())
 	}
 	if rows[0].InputID() != rows[0].ID() {
 		t.Fatalf("the line carries inputId %q, want its own id %q", rows[0].InputID(), rows[0].ID())

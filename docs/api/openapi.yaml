@@ -9847,7 +9847,7 @@ components:
           $ref: "#/components/schemas/ChatSource"
         inputId:
           type: string
-          description: 'Present on a user message a running turn folded mid-turn — a steer: the `turn.steer` requestId that submitted it, or, for a line written at acceptance (a relay, a lead''s update, an urgent system event), the line''s own id, which the live `turn.steer` frame names. A reloaded history matches the line against the live steering bubble the turn journal replays, so one submission renders once, and a client draws the line as steered. Absent on every other message — an ordinary send, an edit, and a line accepted into the queue (the prompt of its own turn) carry none.'
+          description: 'Present on a user message a client request submitted: the `turn.steer` requestId, or the durable acceptance id an ordinary send carries. It is the submission identity — the id an ack, a recall, and the receipt snapshot correlate by — and never a history join key; a folded steer joins history through the assistant message''s `steer` part (`steerInput`) and the live `turn.steer` frame (`recordId`). Absent on a line no client request submitted: an edit, and a line accepted into the queue (the prompt of its own turn).'
         finishReason:
           type: string
           enum: [stop, tool_calls, length, content_filter, interrupted]
@@ -9951,6 +9951,9 @@ components:
           type: array
           items: { $ref: "#/components/schemas/AttachmentRef" }
           description: Attachments carried by a native steer part.
+        steerInput:
+          type: string
+          description: '`steer` parts only: the message id of the user line this part folded — the key a transcript joins the fold position to that stored line by, so one submission renders once, live and reloaded. Absent on a part written before the key existed; such a part draws as its own steering bubble unless the history already draws a steered line of identical text.'
       additionalProperties: false
 
     ToolCallRef:

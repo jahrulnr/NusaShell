@@ -32,6 +32,7 @@ type livePart struct {
 	Output      string `json:"output,omitempty"`
 	Status      string `json:"status,omitempty"`
 	InputID     string `json:"inputId,omitempty"`
+	RecordID    string `json:"recordId,omitempty"`
 	Final       bool   `json:"final,omitempty"`
 	// steerOrigin is a steer part's provenance; empty on every other kind.
 	steerOrigin
@@ -165,8 +166,8 @@ func (d *liveDoc) clearPhase() {
 
 // steer records one user input as a sealed part. The event carries the
 // whole text, so the document never merges pieces of one input itself.
-func (d *liveDoc) steer(inputID, text string, atts []attachmentPayload, origin steerOrigin) {
-	d.push(&livePart{Kind: "steer", InputID: inputID, Text: text, Attachments: atts, Final: true, steerOrigin: origin})
+func (d *liveDoc) steer(inputID, recordID, text string, atts []attachmentPayload, origin steerOrigin) {
+	d.push(&livePart{Kind: "steer", InputID: inputID, RecordID: recordID, Text: text, Attachments: atts, Final: true, steerOrigin: origin})
 	d.trim()
 }
 
@@ -224,7 +225,7 @@ func (d *liveDoc) truncateTail() {
 // plan entries hold memory inside the same bound as text does.
 func partBytes(p *livePart) int {
 	n := len(p.Text) + len(p.Input) + len(p.Output) + len(p.Entries) + len(p.Content) +
-		len(p.CallID) + len(p.Name) + len(p.Description) + len(p.InputID) + len(p.OptionID) + len(p.Action) + len(p.UserType)
+		len(p.CallID) + len(p.Name) + len(p.Description) + len(p.InputID) + len(p.RecordID) + len(p.OptionID) + len(p.Action) + len(p.UserType)
 	if p.Relay != nil {
 		n += len(p.Relay.ID) + len(p.Relay.Label) + len(p.Relay.Title)
 	}

@@ -452,6 +452,9 @@ func TestSteerFrameWithoutConsumedReceipt(t *testing.T) {
 	if _, present := p["inputId"]; present {
 		t.Fatalf("unconsumed receipt adopted by same-text fold: %s", f.Payload)
 	}
+	if _, present := p["recordId"]; present {
+		t.Fatalf("receipt-free fold invented a join key: %s", f.Payload)
+	}
 	if p["text"] != "same text" || p["final"] != true {
 		t.Fatalf("steer chunk %+v — want text + final:true", p)
 	}
@@ -529,6 +532,21 @@ func TestSteerExactTurnLifecycle(t *testing.T) {
 	if sp["inputId"] != "st-1" || sp["text"] != "hold on" || sp["final"] != true {
 		t.Fatalf("folded steer frame %s — want inputId/text/final", f.Payload)
 	}
+	// recordId is the persisted line's message id — the transcript join
+	// key — never the request id.
+	history, err := app.History(context.Background(), convID, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lineID := ""
+	for _, m := range history {
+		if m.Content() == "hold on" && m.Steer() {
+			lineID = m.ID()
+		}
+	}
+	if lineID == "" || sp["recordId"] != lineID {
+		t.Fatalf("recordId = %v, want the persisted line %q", sp["recordId"], lineID)
+	}
 	<-gate2.entered
 	if svc.prev[2] != "need gate1" || svc.seen[2] != "hold on" {
 		t.Fatalf("provider call 2 saw prev=%q last=%q, want the tool turn then the folded steer", svc.prev[2], svc.seen[2])
@@ -566,6 +584,60 @@ func TestSteerExactTurnLifecycle(t *testing.T) {
 		if last == "scratch that" || svc.prev[n] == "scratch that" {
 			t.Fatalf("provider call %d saw the recalled input fold", n)
 		}
+	}
+}
+
+// An agent room's accepted steer folds record-less — the runtime announces
+// the submission id and no stored line — and the receipt snapshot still
+// settles persisted: the receipt is keyed by the submission id, never by a
+// record id the fold does not have.
+func TestAgentRoomSteerReceiptSettlesPersisted(t *testing.T) {
+	fold := make(chan struct{})
+	release := make(chan struct{})
+	h := newHub(t, stubSender{
+		fn: func(ctx context.Context, convID, _, _, _ string,
+			onEvent event.TurnEventHandler) (appconversation.SendResult, error) {
+			<-fold
+			// The event an agent room's fold emits for an accepted owner
+			// steer: the submission id, no stored line.
+			onEvent(event.NewInputSteerEvent(valueobject.UserInput{Text: "also X", InputID: "st-1"}))
+			<-release
+			return appconversation.SendResult{ConversationID: convID, UserMessagePersisted: true}, nil
+		},
+	})
+	steerBox(h)
+	ws := dial(t, h)
+
+	sendCommand(t, ws, `{"type":"turn.send","requestId":"s1","conversationId":"room","payload":{"content":"run it"}}`)
+	f := readUntil(t, ws, "turn.opened")
+	convID, turnID := f.ConversationID, f.TurnID
+
+	sendCommand(t, ws, fmt.Sprintf(`{"type":"turn.steer","requestId":"st-1","conversationId":%q,"turnId":%q,"payload":{"content":"also X"}}`, convID, turnID))
+	if f = readFrame(t, ws); f.Type != "turn.steer_ack" {
+		t.Fatalf("steer ack %+v", f)
+	}
+	close(fold)
+	f = readUntil(t, ws, "turn.steer")
+	var sp map[string]any
+	if err := json.Unmarshal(f.Payload, &sp); err != nil {
+		t.Fatal(err)
+	}
+	if sp["inputId"] != "st-1" || sp["text"] != "also X" || sp["final"] != true {
+		t.Fatalf("record-less steer frame %s — want inputId/text/final", f.Payload)
+	}
+	if _, present := sp["recordId"]; present {
+		t.Fatalf("record-less fold invented a join key: %s", f.Payload)
+	}
+	close(release)
+
+	f = readUntil(t, ws, "turn.completed")
+	var term terminalPayload
+	if err := json.Unmarshal(f.Payload, &term); err != nil {
+		t.Fatal(err)
+	}
+	want := []steerStatePayload{{InputID: "st-1", State: "persisted"}}
+	if fmt.Sprint(term.Steering) != fmt.Sprint(want) {
+		t.Fatalf("terminal snapshot %+v, want %+v", term.Steering, want)
 	}
 }
 

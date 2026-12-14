@@ -242,10 +242,10 @@ A `message` line's `data` is a `messageRecord`:
 | `relay`, `event`, `handoff`, `chat` | provenance records, each its own object and never text inside `content`: who relayed the prompt `{id, label, title}` (`worker` marks the parent's task prompt to its worker, omitted when false); the system event `{key, source, severity, title}`; a fusion lead's brief `{kind}` (`first`/`next`/`update`); the linked chat that delivered the line `{channel, sender, owner, quote, lost}`. The head or frame a model reads is rendered from them at request time |
 | `bindingFallback` | a fallback turn's routing provenance `{reason, role, from, to}` on its own system line — the notice clients draw from the record, never by parsing `content` |
 | `guard` | a guard denial (ADR-0015 §4) on its own system line: `{decisionId?, checkpoint, verdict, reason, confidence?, withheld, misconfigured?, messageId?}`. `content` is the feedback a model reads; a client draws the line from this record. `messageId` names the message judged — the contact's input line (`input`) or the withheld reply (`reply`) — and `verdict` is always `deny`; a record with any other checkpoint or verdict fails the load. `misconfigured` marks a deny that is a configuration gap, not a judgment: no guard model is assigned, so every checkpoint denies (fail-closed) |
-| `inputId` | on a line a running turn folded mid-turn (a steer): the submitting request id, or the line's own id when it was written at acceptance. Absent on a queued line |
+| `inputId` | on a line a client request submitted: the submitting request id (`turn.steer`'s requestId, or the durable acceptance id), or the line's own id when it was written at acceptance. It names the submission — never a join key, and never a claim the line was steered. Absent on a queued line |
 | `author` | on an assistant reply: `agentId` or `providerId`, plus `modelId` — the runtime that wrote it; absent = not recorded |
 | `finishReason` | `stop`/`tool_calls`/`length`/`content_filter` |
-| `parts` | Ordered assistant text, reasoning, and tool-call positions, and an agent's records: `plan` (its JSON entries, the latest only — ACP v2's `plan_update` item variant replaces it too), `approval` (`{id, callId, title, action, input, options, optionId}`), `elicitation` (`{id, mode, message, url, action, resolvedBy, content?, answerType?, options?, allowCustom?, blocking?}` — the request and its outcome; an `accept` keeps the canonical answer content, and the part's own `toolCallId` ties an `ask_owner` question to its call), and `steer` (input the owner sent into the running agent turn, where the agent took it) |
+| `parts` | Ordered assistant text, reasoning, and tool-call positions, and an agent's records: `plan` (its JSON entries, the latest only — ACP v2's `plan_update` item variant replaces it too), `approval` (`{id, callId, title, action, input, options, optionId}`), `elicitation` (`{id, mode, message, url, action, resolvedBy, content?, answerType?, options?, allowCustom?, blocking?}` — the request and its outcome; an `accept` keeps the canonical answer content, and the part's own `toolCallId` ties an `ask_owner` question to its call), and `steer` (input the owner sent into the running agent turn, where the agent took it; its `steerInput` is the message id of the user line that input folded, so a transcript draws that line once at the fold position — absent on a part written before the key existed or folded with no stored line) |
 | `toolCalls` | each with `id`, `name`, an optional `title` (the label an external agent gave a delegated call) and `kind` (the ACP kind it reported — both additive; display only, absent on every older line), `input`, raw `output`, `outputSet`, `outputLatency`, `outputBudget`, `outputAttachments`, `type` (`origin`/`delegated`), `callAt`, `optionalContent`. The activity description is not stored: it is projected on read |
 | `attachments` | `uri` + `mediaType`, optional `name` and `sha256` pin — stored references (`file://`, `https://`), materialized by adapters at send time. Owner uploads point into `uploads/` |
 | `references` | the owner's selections in `content`: `{kind, id, label, start, end}`, byte offsets; `kind` is `file`, `folder`, `skill`, `mcp`, `command`, `conversation`, or `project`. Checked against `content` on load; an edit of the text drops them |
@@ -268,6 +268,18 @@ carries the same announcement today — same message id and position, one
 `<system-reminder>` envelope per message, `tool_output`/`message_part`
 patches of removed calls dropped with them. No `injection` type remains
 in the enum, the decoders, or the encoders.
+
+A steer part named no line until the `steer_part_identity` file step
+(numbered 2) backfilled it: every assistant message's keyless `steer`
+part is paired with the one unclaimed `steer: true` user record of
+exact same `content` inside its stream — the numbered segments and the
+live tail counted as one stream, each rewrite payload and parked segment
+on its own — and that record's message id is written into the part's
+`steerInput`. Only a unique one-to-one pair joins; an ambiguous or
+unpaired part stays keyless and the transcript draws its text rather
+than dropping it. Parts that already carry `steerInput` are never
+overwritten, other fields round-trip untouched, and a rerun changes no
+file.
 
 ### Write mechanics
 

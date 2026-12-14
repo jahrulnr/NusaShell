@@ -351,15 +351,18 @@ type attachmentPayload struct {
 
 // steerPayload is one bounded chunk of a user steering line folded into
 // the running turn — the text landed in history as an ordinary user
-// message; the frame carries no message id because ids persist later.
-// InputId correlates the fold back to the turn.steer requestId that
-// submitted it (absent for receipt-free input, e.g. the CLI); Final
-// marks the last chunk of one input so identical consecutive inputs
-// never concatenate into one render segment.
+// message. InputId is the submission — the turn.steer requestId, or the
+// durable acceptance id a relayed input was recorded under; absent for
+// receipt-free input such as the CLI's. RecordId is the stored user
+// line's message id — the transcript's join key — absent when the fold
+// has no stored line. Final marks the last chunk of one input so
+// identical consecutive inputs never concatenate into one render
+// segment.
 type steerPayload struct {
-	Text    string `json:"text"`
-	InputID string `json:"inputId,omitempty"`
-	Final   bool   `json:"final"`
+	Text     string `json:"text"`
+	InputID  string `json:"inputId,omitempty"`
+	RecordID string `json:"recordId,omitempty"`
+	Final    bool   `json:"final"`
 	// steerOrigin is the line's provenance — sent on the first chunk only.
 	steerOrigin
 	// Attachments are the uploads the steered input carried — sent on

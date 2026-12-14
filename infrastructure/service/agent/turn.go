@@ -213,10 +213,9 @@ func (t *turnSink) release(input valueobject.UserInput, record *entity.Message, 
 		}
 		// The part names the folded input by its message id — the
 		// accepted record's — so a reloaded transcript can place it
-		// where the turn took it. With no record (an owner or chat
-		// steer writes no provenance line) the acceptance/request id
-		// is the only identity the fold has.
-		steerInput := input.InputID
+		// where the turn took it; a fold with no stored line leaves
+		// the join key empty.
+		steerInput := ""
 		if record != nil {
 			steerInput = record.ID()
 		}

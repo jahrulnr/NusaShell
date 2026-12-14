@@ -52,20 +52,28 @@ func watchSteerFrame(t *testing.T, h *Hub, convID string, ev event.TurnEvent) st
 	return watchSteerFrames(t, h, convID, ev)[0]
 }
 
-// A relayed steer carries the id of the line accept already wrote, so the
-// watcher pairs the fold with that row instead of rendering it twice.
+// A recorded steer carries both identities: recordId is the stored line's
+// message id — the transcript join key — and inputId is the submission id
+// the line was accepted under.
 func TestRecordedSteerFrameCarriesTheRecordID(t *testing.T) {
+	record, err := entity.NewUserMessage(valueobject.UserInput{Text: "relay text", InputID: "acc-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	h := newHub(t, stubSender{})
-	p := watchSteerFrame(t, h, "c_rec", event.NewRecordedSteerEvent("relay text", "m_record42"))
-	if p.InputID != "m_record42" {
-		t.Fatalf("inputId = %q, want the record id", p.InputID)
+	p := watchSteerFrame(t, h, "c_rec", event.NewSteerRecordEvent(record))
+	if p.RecordID != record.ID() {
+		t.Fatalf("recordId = %q, want the line id %q", p.RecordID, record.ID())
+	}
+	if p.InputID != "acc-1" {
+		t.Fatalf("inputId = %q, want the acceptance id acc-1", p.InputID)
 	}
 }
 
 // The first live frame for a steer acceptance carries the committed line's
 // provenance: the same userType and relay record history renders after reload.
 func TestRecordedRelaySteerFrameCarriesProvenance(t *testing.T) {
-	record, err := entity.NewUserMessage(valueobject.UserInput{Text: "relay text"})
+	record, err := entity.NewUserMessage(valueobject.UserInput{Text: "relay text", InputID: "acc-7"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,8 +82,11 @@ func TestRecordedRelaySteerFrameCarriesProvenance(t *testing.T) {
 
 	h := newHub(t, stubSender{})
 	p := watchSteerFrame(t, h, "c_relay", event.NewSteerRecordEvent(record))
-	if p.InputID != record.ID() {
-		t.Fatalf("inputId = %q, want the record id %q", p.InputID, record.ID())
+	if p.RecordID != record.ID() {
+		t.Fatalf("recordId = %q, want the line id %q", p.RecordID, record.ID())
+	}
+	if p.InputID != "acc-7" {
+		t.Fatalf("inputId = %q, want the acceptance id acc-7", p.InputID)
 	}
 	if p.UserType != "relay" {
 		t.Fatalf("userType = %q, want relay", p.UserType)
@@ -85,14 +96,16 @@ func TestRecordedRelaySteerFrameCarriesProvenance(t *testing.T) {
 	}
 }
 
-// An owner steer has no record: inputId stays empty exactly as before —
-// the receipt correlation is the only source, and nothing may change for
-// the non-relay path.
+// A steer with no identities at all — the receipt-free fold — carries
+// neither id: nothing may correlate it to a submission or a stored line.
 func TestUnrecordedSteerFrameKeepsInputIDEmpty(t *testing.T) {
 	h := newHub(t, stubSender{})
 	p := watchSteerFrame(t, h, "c_own", event.NewSteerEvent("owner text"))
 	if p.InputID != "" {
 		t.Fatalf("inputId = %q, want empty for an unrecorded steer", p.InputID)
+	}
+	if p.RecordID != "" {
+		t.Fatalf("recordId = %q, want empty for a record-less steer", p.RecordID)
 	}
 	if p.UserType != "" || p.Relay != nil {
 		t.Fatalf("owner steer provenance = %q/%+v, want absent", p.UserType, p.Relay)
@@ -117,7 +130,7 @@ func TestRecordedRelaySteerMultiChunkCarriesProvenanceOnlyFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := strings.Repeat("a", outboundChunkBytes) + "tail"
-	record, err := entity.NewUserMessage(valueobject.UserInput{Text: text, Attachments: []valueobject.Attachment{att}})
+	record, err := entity.NewUserMessage(valueobject.UserInput{Text: text, InputID: "acc-big", Attachments: []valueobject.Attachment{att}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,8 +149,8 @@ func TestRecordedRelaySteerMultiChunkCarriesProvenanceOnlyFirst(t *testing.T) {
 	var joined strings.Builder
 	for i, p := range frames {
 		joined.WriteString(p.Text)
-		if p.InputID != record.ID() {
-			t.Fatalf("chunk %d inputId = %q, want the record id", i, p.InputID)
+		if p.RecordID != record.ID() || p.InputID != "acc-big" {
+			t.Fatalf("chunk %d ids = %q/%q, want the line and acceptance ids", i, p.RecordID, p.InputID)
 		}
 		if i > 0 && (p.UserType != "" || p.Relay != nil || len(p.Attachments) != 0) {
 			t.Fatalf("chunk %d repeats metadata: %+v", i, p)
@@ -152,7 +165,7 @@ func TestRecordedRelaySteerMultiChunkCarriesProvenanceOnlyFirst(t *testing.T) {
 // snapshot that the first frame carried — the reattached tab does not render
 // a lesser bubble than the one that stayed attached.
 func TestRelaySteerResyncSnapshotCarriesProvenance(t *testing.T) {
-	record, err := entity.NewUserMessage(valueobject.UserInput{Text: "relay text"})
+	record, err := entity.NewUserMessage(valueobject.UserInput{Text: "relay text", InputID: "acc-9"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,8 +209,8 @@ func TestRelaySteerResyncSnapshotCarriesProvenance(t *testing.T) {
 		if part.Kind != "steer" {
 			continue
 		}
-		if part.InputID != record.ID() || part.UserType != "relay" || part.Relay == nil || part.Relay.ID != "c_sender" {
-			t.Fatalf("resync steer part = %+v, want committed relay provenance", part)
+		if part.RecordID != record.ID() || part.InputID != "acc-9" || part.UserType != "relay" || part.Relay == nil || part.Relay.ID != "c_sender" {
+			t.Fatalf("resync steer part = %+v, want committed relay provenance and both ids", part)
 		}
 		return
 	}
@@ -214,18 +227,21 @@ func TestHandoffSteerFrameCarriesTheHandoff(t *testing.T) {
 	record.SetUserType(enum.LLMUserTypeRelay)
 	h := newHub(t, stubSender{})
 	p := watchSteerFrame(t, h, "c_side", event.NewSteerRecordEvent(record))
-	if p.Text != "stop at the API" || p.Handoff == nil || p.Handoff.Kind != enum.HandoffUpdate || p.UserType != "relay" {
-		t.Fatalf("frame = %q handoff %+v userType %q", p.Text, p.Handoff, p.UserType)
+	if p.Text != "stop at the API" || p.Handoff == nil || p.Handoff.Kind != enum.HandoffUpdate || p.UserType != "relay" || p.RecordID != record.ID() {
+		t.Fatalf("frame = %q handoff %+v userType %q recordId %q", p.Text, p.Handoff, p.UserType, p.RecordID)
 	}
 }
 
-// A chat message steered in has no line of its own yet; the live frame still
-// carries the chat that delivered it, so the bubble names its sender at once.
+// A record-less fold — the shape an agent room's accepted steer takes —
+// carries the submission id only: there is no stored line to join.
 func TestChatSteerFrameCarriesTheChat(t *testing.T) {
 	chat := valueobject.NewChatSource("telegram", "Ana", false, "shall we?", 0)
 	h := newHub(t, stubSender{})
-	p := watchSteerFrame(t, h, "c_chat", event.NewInputSteerEvent(valueobject.UserInput{Text: "yes", Chat: &chat}))
+	p := watchSteerFrame(t, h, "c_chat", event.NewInputSteerEvent(valueobject.UserInput{Text: "yes", InputID: "req-chat", Chat: &chat}))
 	if p.Text != "yes" || p.Chat == nil || *p.Chat != chat {
 		t.Fatalf("frame = %q chat %+v, want %+v", p.Text, p.Chat, chat)
+	}
+	if p.InputID != "req-chat" || p.RecordID != "" {
+		t.Fatalf("record-less steer ids = %q/%q, want req-chat and empty", p.InputID, p.RecordID)
 	}
 }

@@ -637,7 +637,7 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 				emit(event.NewSteerRecordEvent(*in.record))
 				continue
 			}
-			emit(steerEvent(in))
+			emit(event.NewInputSteerEvent(in.input))
 		}
 		// The prompt carries every text: the relayed ones live in their own
 		// records, and a join of plain inputs is the line written above. With

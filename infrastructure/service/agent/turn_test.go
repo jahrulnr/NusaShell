@@ -209,8 +209,9 @@ func TestSteerReleaseDoesNotGuessRelayFromText(t *testing.T) {
 
 // The steer part names the folded input by its message id: the accepted
 // record's id when the room wrote a provenance line — a different value
-// from the submitting request id by design — else the request id itself.
-// A refused steer records no part.
+// from the submitting request id by design — and empty when the fold has
+// no stored line, since a request id is never a join key. A refused steer
+// records no part.
 func TestSteerReleaseStampsTheFoldedInputID(t *testing.T) {
 	var got []event.TurnEvent
 	sink := newTurnSink(context.Background(), func(ev event.TurnEvent) { got = append(got, ev) }, nil)
@@ -237,7 +238,7 @@ func TestSteerReleaseStampsTheFoldedInputID(t *testing.T) {
 	}
 
 	// No record — an owner or chat steer writes no provenance line — the
-	// submitting request/acceptance id is the only identity the fold has.
+	// part carries no join key; the submission id rides the event only.
 	recordless := valueobject.UserInput{Text: "plain", InputID: "req-2"}
 	if !sink.gate() {
 		t.Fatal("gate refused")
@@ -245,8 +246,12 @@ func TestSteerReleaseStampsTheFoldedInputID(t *testing.T) {
 	if !sink.release(recordless, nil, true, nil) {
 		t.Fatal("release refused a live turn")
 	}
-	if len(sink.parts) != 2 || sink.parts[1].SteerInput != "req-2" {
-		t.Fatalf("recordless steer part = %+v, want steerInput req-2", sink.parts)
+	if len(sink.parts) != 2 || sink.parts[1].SteerInput != "" {
+		t.Fatalf("recordless steer part = %+v, want empty steerInput", sink.parts)
+	}
+	if len(got) != 2 || got[0].SteerInputID() != "req-1" || got[0].SteerRecordID() != record.ID() ||
+		got[1].SteerInputID() != "req-2" || got[1].SteerRecordID() != "" {
+		t.Fatalf("steer events = %+v, want record ids req-1's line and input-only req-2", got)
 	}
 
 	if !sink.gate() {

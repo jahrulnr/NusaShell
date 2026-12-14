@@ -1011,18 +1011,25 @@ A call that produced an image:
 `turn.steer` — a user steering line folded into the running turn at an
 inference safe point (after a tool result persisted, before the next
 provider call). The text lands in history as an ordinary user message
-**before** this frame emits — the fold persists first — so the frame
-deliberately carries no message id: a `resyncRequired` history re-read
-supplies persisted ids, and correlating by `inputId` is enough to tell
-the client's own inputs apart. Reassemble
+**before** this frame emits — the fold persists first — so `recordId`
+carries that line's own message id: the key a transcript joins the live
+bubble to the stored row by, so one submission renders once, at the fold
+position, live and after a reload. `recordId` is absent when the fold
+wrote no line of its own (the CLI's `/steer` push, or a room that folds
+the prompt without recording it); the live bubble is then the only copy.
+Reassemble
 by concatenating `text` fields in `seq` order like any chunked
 content — an attachment-only input has empty text and still emits one
 frame. `attachments` on the **first chunk** lists the uploads the
 input carried, in the same shape `turn.tool_result` uses; later chunks
-omit it. `inputId` correlates the fold to the `turn.steer` command
-that submitted it — absent for receipt-free input (the CLI's
-`/steer`). `final` marks the last chunk of one input, so identical
-consecutive inputs render as separate segments, never concatenated.
+omit it. `inputId` is the **submission** — the `turn.steer` command's
+`requestId`, which the stored line carries as its own `inputId`, or the
+durable acceptance id a relayed input was recorded under — and it
+correlates this fold with its ack, its recall, and the receipt snapshot;
+it names no message and is never the transcript's join key. It is
+absent for receipt-free input (the CLI's `/steer`). `final` marks the
+last chunk of one input, so identical consecutive inputs render as
+separate segments, never concatenated.
 
 **Provenance on the fold frame.** The **first chunk** of a folded input
 carries the same provenance records the persisted user message keeps and
@@ -1055,12 +1062,17 @@ disagree, and it is forbidden.
   "payload": {
     "text": "also check the migration path",
     "inputId": "req-06",
+    "recordId": "m_HTF7GBYCBGRP4YUORZHC3HXZII",
     "final": true,
     "userType": "relay",
     "relay": { "id": "c_otherthread0000000000000001", "label": "hawk", "title": "Lead" }
   }
 }
 ```
+
+The same two ids travel on a live-document steer part (`turn.watch`'s
+snapshot and a resync carry it), so a reattached tab joins exactly as a
+freshly loaded one does.
 
 `turn.step_finished` — one provider call ended. This maps the domain's
 `TurnEventFinished`, which is **per provider call, not per turn** — a

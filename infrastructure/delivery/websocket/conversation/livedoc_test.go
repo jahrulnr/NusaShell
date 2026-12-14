@@ -46,7 +46,7 @@ func TestLiveDocTruncateTailKeepsPersistedSteer(t *testing.T) {
 	d := newLiveDoc()
 	d.text("text", "step one")
 	d.markCommitted()
-	d.steer("req-1", "steer me", nil, steerOrigin{})
+	d.steer("req-1", "m_rec1", "steer me", nil, steerOrigin{})
 	d.markCommitted()
 	d.text("text", "failed attempt")
 
@@ -55,7 +55,7 @@ func TestLiveDocTruncateTailKeepsPersistedSteer(t *testing.T) {
 	if len(d.parts) != 2 {
 		t.Fatalf("parts after truncate = %+v, want the step and the steer", d.parts)
 	}
-	if p := d.parts[1]; p.Kind != "steer" || p.Text != "steer me" || p.InputID != "req-1" {
+	if p := d.parts[1]; p.Kind != "steer" || p.Text != "steer me" || p.InputID != "req-1" || p.RecordID != "m_rec1" {
 		t.Fatalf("steer part = %+v, want it kept", p)
 	}
 }

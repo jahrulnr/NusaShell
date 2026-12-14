@@ -393,16 +393,17 @@ test('a keyed steer part with no loaded record still projects its uploads, even 
     parts: [
       { kind: 'steer', text: '', steerInput: 'm_gone', attachments: [{ uri: 'file:///a.png', mediaType: 'image/png', modality: 'image', name: 'a.png' }] },
       { kind: 'steer', text: 'go left', steerInput: 'm_gone2', attachments: [] },
-      // A part written before the join key existed draws nothing — its
-      // record, when there is one, stays in its own history place.
+      // A part written before the join key existed draws its own bubble —
+      // no steered line of the same text is on screen to suppress it.
       { kind: 'steer', text: 'keyless', attachments: [] },
     ],
   }]);
   const steers = items.filter((i) => i.kind === 'steer');
-  assert.equal(steers.length, 2, 'keyless part produced a row');
+  assert.equal(steers.length, 3, 'keyless part produced a row');
   assert.equal(steers[0].text, '');
   assert.deepEqual(steers[0].attachments.map((a) => a.name), ['a.png']);
   assert.equal(steers[1].text, 'go left');
+  assert.equal(steers[2].text, 'keyless');
 });
 
 test('turn.opened adopts the server clock; a turn without one has no start, and none is invented', () => {
@@ -508,10 +509,10 @@ test('liveHistory trims history only where the live turn replaces it', () => {
 });
 
 test('a steer already in history is not painted twice', () => {
-  // A recorded steer is written to history as a user message whose id the
-  // turn.steer frame already carried, and the journal replays the same
-  // steer. A tab that reloads mid-turn holds both. The message's own
-  // inputId is the request/acceptance id — the join is the message id.
+  // A recorded steer is written to history as a user message, and the fold
+  // names it by recordId — the message's own id — while inputId stays the
+  // request/acceptance id. A tab that reloads mid-turn holds both the row
+  // and the journaled bubble. The join is the recordId, never the request id.
   const messages = [
     { id: 'm1', role: 'user', content: 'start' },
     { id: 'm2', role: 'user', content: 'tambahan', inputId: 'req-1', steer: true, annotations: [{ marker: 1, comment: 'catatan' }] },
@@ -527,9 +528,9 @@ test('a steer already in history is not painted twice', () => {
   const live = {
     segments: [
       { id: 't:1', kind: 'text', text: 'jalan' },
-      // The frame names the folded record's message id — m2, not its
-      // request id req-1.
-      { id: 't:2', kind: 'steer', inputId: 'm2', text: 'tambahan' },
+      // The frame's recordId names the folded record's message id — m2,
+      // not its request id req-1, which travels as inputId.
+      { id: 't:2', kind: 'steer', inputId: 'req-1', recordId: 'm2', text: 'tambahan' },
       { id: 't:3', kind: 'steer', inputId: 'req-2', text: 'belum ditulis' },
       { id: 't:4', kind: 'steer', text: 'dari CLI, tanpa inputId' },
       { id: 't:5', kind: 'tool', name: 'exec' },
@@ -551,14 +552,14 @@ test('a steer the record holds is drawn where its live segment sits', () => {
   const messages = [
     { id: 'm1', role: 'user', content: 'mulai' },
     // inputId is the request/acceptance id — deliberately different from
-    // the message id the replayed frame names.
+    // the message id the replayed frame's recordId names.
     { id: 'm2', role: 'user', content: 'tambahan', inputId: 'req-x', steer: true, annotations: [{ marker: 1, comment: 'catatan' }] },
   ];
   const items = historyItems(messages);
   const live = {
     segments: [
       { id: 't:1', kind: 'text', text: 'sebelum' },
-      { id: 't:2', kind: 'steer', inputId: 'm2', text: 'tambahan', final: true },
+      { id: 't:2', kind: 'steer', inputId: 'req-x', recordId: 'm2', text: 'tambahan', final: true },
       { id: 't:3', kind: 'text', text: 'sesudah' },
     ],
   };

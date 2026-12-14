@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
-	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
@@ -400,19 +399,6 @@ func (d Deps) rescueSteers(convID string, box *SteeringInput, origin valueobject
 			d.Log.Error("recorded steer has no acceptance record", "conversation", convID)
 		}
 	}
-}
-
-// steerEvent is the fold frame for one claimed input: the line acceptance
-// already wrote names it, else the id the input was submitted under (a web
-// turn.steer's requestId, which its user message carries as inputId). A CLI
-// push has neither, and the frame keeps its empty id. The mailbox owns the
-// input, so it is the one place that can name the fold — nothing downstream
-// has to guess it back from the text.
-func steerEvent(e steeringEntry) event.TurnEvent {
-	if e.record != nil {
-		return event.NewSteerRecordEvent(*e.record)
-	}
-	return event.NewInputSteerEvent(e.input)
 }
 
 // claim detaches every pending entry oldest-first, flipping each receipt

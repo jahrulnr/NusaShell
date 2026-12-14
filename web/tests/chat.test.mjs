@@ -1579,7 +1579,7 @@ test('a replayed steer is drawn once, from the history row that carries its inpu
   // another tab (or a reload) watches the running turn from its first frame
   ws.serve({ type: 'conversation.activity', conversationId: 'c_1', turnId: 't9', payload: { state: 'opened', kind: 'send', requestId: 'req-other' } });
   ws.serve({ type: 'turn.opened', conversationId: 'c_1', turnId: 't9', seq: 0, payload: { startedAt: Date.now() } });
-  ws.serve({ type: 'turn.steer', conversationId: 'c_1', turnId: 't9', seq: 1, payload: { inputId: 'm2', text: 'tambahan', final: true } });
+  ws.serve({ type: 'turn.steer', conversationId: 'c_1', turnId: 't9', seq: 1, payload: { inputId: 'req-1', recordId: 'm2', text: 'tambahan', final: true } });
   ws.serve({ type: 'turn.delta', conversationId: 'c_1', turnId: 't9', seq: 2, payload: { text: 'lanjut' } });
   await sleep(30);
   const hist = liveHistory(historyItems(r.messages), r.live);
@@ -1591,8 +1591,9 @@ test('a replayed steer is drawn once, from the history row that carries its inpu
   assert.equal(row.msg.annotations.length, 1, 'its annotation is there');
   assert.equal(liveSegments(r.live, hist)[0].id, row.id, 'drawn from the record, in the live position');
 
-  // the owner withdraws it: the live bubble goes, the record stays
-  ws.serve({ type: 'turn.steer_recalled', conversationId: 'c_1', turnId: 't9', seq: 3, payload: { inputId: 'm2' } });
+  // the owner withdraws it: the live bubble goes, the record stays — the
+  // recall names the submission id, never the record id
+  ws.serve({ type: 'turn.steer_recalled', conversationId: 'c_1', turnId: 't9', seq: 3, payload: { inputId: 'req-1' } });
   await sleep(20);
   assert.deepEqual(r.live.segments.filter((s) => s.kind === 'steer'), []);
   assert.ok(historyItems(r.messages).some((x) => x.msg?.id === 'm2'));
@@ -1655,12 +1656,13 @@ test('a steer from another tab is drawn once when its record lands before the fr
   await sleep(60);
   assert.ok(r.messages.some((m) => m.id === 'm3'), 'the row landed mid-turn');
   // the journal replay of that same steer arrives after it — the frame
-  // names the record's message id, not the request id it was sent under
-  ws.serve({ type: 'turn.steer', conversationId: 'c_1', turnId: 't5', seq: 2, payload: { inputId: 'm3', text: 'tahan', final: true } });
+  // names the record's message id as recordId, and the request id it was
+  // sent under as inputId
+  ws.serve({ type: 'turn.steer', conversationId: 'c_1', turnId: 't5', seq: 2, payload: { inputId: 'req-s', recordId: 'm3', text: 'tahan', final: true } });
   await sleep(30);
   assert.deepEqual(r.steers, [], 'the watching tab queues nothing');
   const during = liveSegments(r.live, liveHistory(historyItems(r.messages), r.live));
-  assert.ok(r.live.segments.some((s) => s.kind === 'steer' && s.inputId === 'm3'), 'the replay is in the turn');
+  assert.ok(r.live.segments.some((s) => s.kind === 'steer' && s.recordId === 'm3'), 'the replay is in the turn');
   assert.deepEqual(during.filter((s) => s.kind === 'steer'), [], 'but its record is what the transcript draws');
 
   // the turn ends: the row is all that is left

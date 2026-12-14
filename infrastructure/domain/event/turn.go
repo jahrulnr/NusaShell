@@ -39,10 +39,15 @@ type TurnEvent struct {
 	steerEvent        valueobject.SystemEvent
 	steerHandoff      valueobject.Handoff
 	steerChat         valueobject.ChatSource
-	// steerRecordID names the history line an accepted prompt already has, when
-	// one exists: the identity that lets a frontend draw the live steer and the
-	// row as one.
+	// steerRecordID is the stored user line's message id — the key a
+	// transcript joins the fold to history; empty when the input has no
+	// stored line.
 	steerRecordID string
+	// steerInputID names the submission the room accepted, not a stored line:
+	// the turn.steer requestId the client sent, or the durable acceptance id a
+	// relayed input was recorded under. Acks, recalls, and the receipt
+	// snapshot correlate by it; it is never a history join key.
+	steerInputID string
 	// clock is an agent turn's clock word. promptedAt and lastUpdateAt are
 	// unix milliseconds; zero means the stamp has not been written.
 	clock        string
@@ -105,20 +110,13 @@ func NewSteerEvent(text string, attachments ...valueobject.Attachment) TurnEvent
 	return TurnEvent{kind: enum.TurnEventSteer, delta: text, steerAttachments: attachments}
 }
 
-// NewRecordedSteerEvent is NewSteerEvent for a prompt the room already wrote a
-// line for: the line's id rides along, so a frontend can pair the live bubble
-// with the row it belongs to and draw one, not two. An input with no such line
-// (an owner's own steer) keeps NewSteerEvent and its empty id.
-func NewRecordedSteerEvent(text, recordID string, attachments ...valueobject.Attachment) TurnEvent {
-	return TurnEvent{kind: enum.TurnEventSteer, delta: text, steerAttachments: attachments, steerRecordID: recordID}
-}
-
 // NewInputSteerEvent reports an input folded into the turn that has no line
-// of its own yet: it names the submitting request when there is one and
-// carries the chat that delivered the input, so the live bubble is drawn from
-// the same provenance history will hold.
+// of its own in history — the CLI's out-of-band push, or a room that folds
+// the prompt without recording it. The submission id is the only identity
+// such a fold has: there is nothing to join, so a client draws the live
+// bubble as the only copy.
 func NewInputSteerEvent(in valueobject.UserInput) TurnEvent {
-	ev := NewRecordedSteerEvent(in.Text, in.InputID, in.Attachments...)
+	ev := TurnEvent{kind: enum.TurnEventSteer, delta: in.Text, steerAttachments: in.Attachments, steerInputID: in.InputID}
 	if in.Chat != nil {
 		ev.steerChat = *in.Chat
 	}
@@ -126,17 +124,16 @@ func NewInputSteerEvent(in valueobject.UserInput) TurnEvent {
 }
 
 // NewSteerRecordEvent reports a steering prompt from the user line the room
-// already committed. The record is the source of the text, attachments, and
-// provenance — never a parse of the text — so the live frame is the same
-// shape history renders after a reload.
+// already wrote for it. The line supplies both identities: its own id, which
+// a transcript joins the fold position to, and the request/acceptance id it
+// was submitted under.
 func NewSteerRecordEvent(record entity.Message) TurnEvent {
-	ev := NewRecordedSteerEvent(record.Content(), record.ID(), record.Attachments()...)
-	ev.steerUserType = record.UserType()
-	ev.steerRelay = record.Relay()
-	ev.steerEvent = record.Event()
-	ev.steerHandoff = record.Handoff()
-	ev.steerChat = record.Chat()
-	return ev
+	return TurnEvent{
+		kind: enum.TurnEventSteer, delta: record.Content(), steerAttachments: record.Attachments(),
+		steerInputID: record.InputID(), steerRecordID: record.ID(),
+		steerUserType: record.UserType(), steerRelay: record.Relay(), steerEvent: record.Event(),
+		steerHandoff: record.Handoff(), steerChat: record.Chat(),
+	}
 }
 
 func NewFinishedEvent(reason enum.FinishReason, usage valueobject.Usage) TurnEvent {
@@ -239,9 +236,14 @@ func (e TurnEvent) SteerAttachments() []valueobject.Attachment {
 	return e.steerAttachments
 }
 
-// SteerRecordID names the line a folded prompt already had in history; empty for
-// a steer whose only trace is this event.
-func (e TurnEvent) SteerRecordID() string               { return e.steerRecordID }
+// SteerRecordID names the stored user line a folded prompt joined history
+// as; empty when the fold has no stored line.
+func (e TurnEvent) SteerRecordID() string { return e.steerRecordID }
+
+// SteerInputID names the submission the room accepted for a folded steer —
+// the turn.steer requestId or the durable acceptance id; empty for
+// receipt-free input such as the CLI's.
+func (e TurnEvent) SteerInputID() string                { return e.steerInputID }
 func (e TurnEvent) SteerUserType() enum.LLMUserType     { return e.steerUserType }
 func (e TurnEvent) SteerRelay() valueobject.Relay       { return e.steerRelay }
 func (e TurnEvent) SteerEvent() valueobject.SystemEvent { return e.steerEvent }

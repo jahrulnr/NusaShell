@@ -9,8 +9,8 @@
 // durable acceptance id an ordinary send carries. It is the request/acceptance
 // id — NOT a join key. The transcript joins a folded steer by the stored
 // message's own id: a steer part's steerInput names it, and a live steer
-// frame's inputId carries it for a recorded input. STEER is the server's own
-// word on whether the line arrived as mid-turn steering.
+// frame's recordId carries it. STEER is the server's own word on whether the
+// line arrived as mid-turn steering.
 export const STEER_INPUT = 'inputId';
 export const STEER = 'steer';
 
@@ -194,7 +194,7 @@ export function applyFrame(t, f) {
         settleTools(t, 'Model activity resumed');
         // The same provenance records the history row carries — never read
         // out of the text: a frame without them draws a bubble with no head.
-        t.segments.push({ id: `${t.turnId}:${++t.n}`, kind: 'steer', inputId: p.inputId, text: p.text || '', attachments: p.attachments || [], ...provenance(p) });
+        t.segments.push({ id: `${t.turnId}:${++t.n}`, kind: 'steer', inputId: p.inputId, recordId: p.recordId || '', text: p.text || '', attachments: p.attachments || [], ...provenance(p) });
       }
       if (p.final) last(t).final = true;
       break;
@@ -300,7 +300,7 @@ export function snapshotSegments(t, parts) {
         });
         break;
       case 'steer':
-        t.segments.push({ id, kind: 'steer', inputId: p.inputId, text: p.text || '', final: !!p.final, attachments: p.attachments || [], ...provenance(p) });
+        t.segments.push({ id, kind: 'steer', inputId: p.inputId, recordId: p.recordId || '', text: p.text || '', final: !!p.final, attachments: p.attachments || [], ...provenance(p) });
         break;
       case 'plan':
         t.segments.push({ id: `${t.turnId}:plan`, kind: 'plan', entries: p.entries || [] });
@@ -628,15 +628,16 @@ export function liveHistory(items, live) {
 //
 // Two things the record has are replayed to a tab that did not watch the turn
 // from its first frame (a reload, another tab, a resync). A steer is written to
-// history as a user line whose id the turn.steer frame already named — the
-// record's own message id for a recorded input — so its line is in history AND
-// its bubble comes back from the journal. The record wins — it is the full
-// copy, with the annotations and uploads the frame never carried — but it is
-// drawn where the live segment sits, not where history parked it: text that
-// streamed before the steer must stay above it. The caller hides the row in
-// its history place instead. An input with no line of its own (an owner's own
-// steer) carries its request id instead, which names no message — its live
-// bubble is all there is.
+// history as a user line, and the fold names it twice over: recordId is that
+// line's message id — the transcript's join key — while inputId is the
+// submission (the turn.steer requestId, or the durable acceptance id a relayed
+// input was recorded under) that acks, recalls, and the receipt snapshot
+// correlate by. So the line is in history AND its bubble comes back from the
+// journal. The record wins — it is the full copy, with the annotations and
+// uploads the frame never carried — but it is drawn where the live segment
+// sits, not where history parked it: text that streamed before the steer must
+// stay above it. The caller hides the row in its history place instead. A fold
+// with no recordId has no line to join — the live bubble is the only copy.
 //
 // And a turn that has already finished a step has that step's text and tool
 // calls in history, while the journal replays them from the beginning: drawn
@@ -655,7 +656,7 @@ export function liveSegments(live, items) {
   const byCall = new Map();
   for (const x of items || []) {
     if (x.kind === 'tool' && x.callId) { calls.add(x.callId); byCall.set(x.callId, x); }
-    // The frame's inputId names the folded record's message id — never the
+    // The frame's recordId names the folded record's message id — never the
     // message's own inputId field, which is the request/acceptance id.
     if ((x.kind === 'user' || x.kind === 'event') && x.msg?.id) rows.set(x.msg.id, x);
   }
@@ -684,10 +685,13 @@ export function liveSegments(live, items) {
   const rest = cut >= 0 ? segments.slice(cut + 1) : segments;
   const kept = [];
   for (const s of rest) {
-    if (s.kind !== 'steer' || !s.inputId) { kept.push(s); continue; }
-    // The record's copy when it has one, the live bubble otherwise: an input
-    // the room has not written yet is only ever the live one.
-    kept.push(rows.get(s.inputId) || s);
+    if (s.kind !== 'steer') { kept.push(s); continue; }
+    // The stored line the fold named, when history holds it: the record wins —
+    // it is the full copy, with the annotations and uploads the frame never
+    // carried — and it is drawn here, at the fold position. The submission id
+    // (inputId) is the request that submitted the input and names no message;
+    // a fold with no recordId has no line to join and keeps its own bubble.
+    kept.push((s.recordId && rows.get(s.recordId)) || s);
   }
   return [...dropped.filter((s) => s.kind === 'resync'), ...kept];
 }
@@ -768,8 +772,10 @@ const userRow = (m, id) => ({
 // loaded pages keeps a fallback bubble of the part's own text and uploads —
 // content is never silently dropped, and an earlier page that brings the
 // record upgrades the fallback into the joined row under the same item id.
-// A keyless part (written before the key existed) produces no row: its
-// record, when there is one, stays in its own history place.
+// A keyless part — written before the key existed, or folded with no stored
+// line — is the fold's only copy of those words, so it draws its own steering
+// bubble; it stays hidden only when a steered line of identical text is
+// already on screen, so the same words are never drawn twice.
 export function historyItems(messages) {
   const out = [];
   const withheld = withheldReplies(messages);
@@ -787,6 +793,15 @@ export function historyItems(messages) {
     }
   }
   const claimed = new Set();
+  // A keyless steer part — written before the key existed, or folded with no
+  // stored line — is the fold's only copy of those words, so it draws its own
+  // steering bubble. It stays hidden only when the history already draws a
+  // steered line of the identical text: the same words twice is the defect
+  // this ticket is about. Textless parts (uploads only) always draw.
+  const steeredTexts = new Set();
+  for (const m of messages) {
+    if (m.role === 'user' && m[STEER] === true && (m.content || '').trim()) steeredTexts.add(m.content.trim());
+  }
   for (const m of messages) {
     if (m.role === 'user') {
       if (joined.has(m.id)) continue;
@@ -837,8 +852,9 @@ export function historyItems(messages) {
           // earlier page that brings the record joins it under this same id.
           claimed.add(part.steerInput);
           out.push({ id, kind: 'steer', text: part.text || '', attachments: part.attachments || [] });
+        } else if (!part.steerInput && !steeredTexts.has((part.text || '').trim())) {
+          out.push({ id, kind: 'steer', text: part.text || '', attachments: part.attachments || [] });
         }
-        // A keyless part says nothing the record's own row does not — no row.
       } else if (part.kind === 'elicitation') {
         try {
           const e = JSON.parse(part.text);

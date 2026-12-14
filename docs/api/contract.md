@@ -171,18 +171,26 @@ following never leave the server on any endpoint or frame:
   `parts`: answer text, raw or summarized reasoning text, and tool-call
   positions. Live reasoning crosses in order as `turn.reasoning` chunks.
   Provider replay artifacts in `optionalContent` remain internal.
-- **A steer's submitting request id, and whether a line was a steer.** A user
-  message a client request submitted carries `inputId` — a `turn.steer`'s
-  requestId, or the durable acceptance id an ordinary send carries (ADR-0006) —
-  at the message's top level. It is the join key between a reloaded history
-  line and the live steering bubble the turn journal replays, so one submission
-  renders once; it is **not** a claim that the line was steered. `steer: true`
-  is that claim, written only on a line a running turn folded from its steering
-  mailbox, so a client never infers it from `inputId`. Both are owner-side
-  bookkeeping only: provider replay and agent prompts see the message content
-  alone. A relay steer also carries `userType`/`relay` on the journaled
-  `turn.steer` frame — same fields as the stored line; normative in
-  [`websocket.md`](./websocket.md) (`turn.steer` fold frame).
+- **A steer's two identities, and whether a line was a steer.** A user message a
+  client request submitted carries `inputId` — a `turn.steer`'s requestId, or
+  the durable acceptance id an ordinary send carries (ADR-0006) — at the
+  message's top level. That is the **submission**: the id every ack, recall, and
+  receipt snapshot correlates by. It is **not** a join key and **not** a claim
+  that the line was steered. `steer: true` is that claim, written only on a line
+  a running turn folded from its steering mailbox, so a client never infers it
+  from `inputId`.
+  The join between a folded input and history is the stored line's **message
+  id**: the assistant message's `steer` part carries it as `steerInput`, and the
+  journaled `turn.steer` frame carries it as `recordId`, so one submission
+  renders once — the stored line, at the fold position — live and after a
+  reload. A `steer` part with no `steerInput` names no line (it was written
+  before the key existed, or its fold persisted none): a client draws it as its
+  own steering bubble unless the history it holds already draws a steered line
+  of identical text, so those words are never lost and never drawn twice.
+  Both ids are owner-side bookkeeping only: provider replay and agent prompts
+  see the message content alone. A relay steer also carries `userType`/`relay`
+  on the journaled `turn.steer` frame — same fields as the stored line;
+  normative in [`websocket.md`](./websocket.md) (`turn.steer` fold frame).
 - **Whether a live turn takes steering.** `turn.opened` and the active
   resync snapshot carry `steerable` as `true` or `false`, and `false` is
   written, never omitted. Absent means unknown: the client queues the

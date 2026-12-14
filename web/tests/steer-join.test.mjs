@@ -1,9 +1,13 @@
-// #239: a steer part joins the user record it folded by the record's message
-// id — the part's steerInput — never by request ids or position. The joined
-// record draws once, at the part's position, with its whole provenance; a
-// keyed part whose record is not loaded keeps a fallback bubble; a keyless
-// part draws nothing. Live, the turn.steer frame's inputId names that same
-// message id, so the replayed segment lands on the record row.
+// #239: a folded steer carries two ids — recordId names the stored user
+// line (the transcript's join key) and inputId names the submission (the
+// turn.steer requestId or a durable acceptance id). A steer part joins its
+// record by steerInput — that same message id — never by request ids or
+// position; the joined record draws once, at the part's position, with its
+// whole provenance. A keyed part whose record is not loaded keeps a fallback
+// bubble; a keyless part draws its own bubble unless a steered line of the
+// same text is already on screen. Live, the turn.steer frame's recordId
+// names that same message id, so the replayed segment lands on the record
+// row — the request id never does.
 import './env.mjs';
 import { doc, installDOM } from './dom.mjs';
 import { beforeEach, test } from 'node:test';
@@ -40,7 +44,7 @@ globalThis.CSS = { highlights: undefined };
 const { state } = await import('../lib/store.js');
 const chat = await import('../lib/chat.js');
 const { Transcript } = await import('../components/transcript.js');
-const { historyItems, liveSegments } = await import('../lib/turn.js');
+const { historyItems, liveSegments, newTurn, applyFrame, snapshotSegments } = await import('../lib/turn.js');
 
 const tick = () => new Promise((res) => setTimeout(res, 10));
 const mount = (node) => {
@@ -148,7 +152,7 @@ test('a keyed steer part joins an ordinary steered record even when inputId diff
   assert.equal(items.filter((x) => x.msg?.id === 'm_ty').length, 1);
 });
 
-test('a keyless steer part draws no row; its record stays in its own history place', () => {
+test('a keyless steer part stays hidden when a steered record of the same text is already drawn', () => {
   const old = { id: 'm_old', role: 'user', steer: true, content: 'old steer words', inputId: 'in_old' };
   const items = historyItems([
     old,
@@ -158,9 +162,71 @@ test('a keyless steer part draws no row; its record stays in its own history pla
     ] },
   ]);
   assert.deepEqual(items.map((x) => x.id), ['m_old', 'm_a:0']);
-  assert.equal(items.filter((x) => x.kind === 'steer').length, 0, 'keyless part produced a row');
+  assert.equal(items.filter((x) => x.kind === 'steer').length, 0, 'the same words are not drawn twice');
   assert.equal(items[0].msg, old);
   assert.equal(items[0].steer, true);
+});
+
+test('a keyless steer part with no steered record of its text draws its own bubble at the part position', () => {
+  const items = historyItems([
+    { id: 'u0', role: 'user', content: 'start' },
+    assistantWithSteer({
+      kind: 'steer', text: 'keyless words',
+      attachments: [{ uri: 'file:///a.png', mediaType: 'image/png', modality: 'image', name: 'a.png' }],
+    }),
+  ]);
+  assert.deepEqual(items.map((x) => x.id), ['u0', 'm_a:0', 'm_a:1', 'm_a:2'], 'the bubble sits where the part does');
+  const row = items[2];
+  assert.equal(row.id, 'm_a:1');
+  assert.equal(row.kind, 'steer');
+  assert.equal(row.text, 'keyless words');
+  assert.deepEqual(row.attachments.map((a) => a.name), ['a.png']);
+});
+
+test('a keyless steer part draws even when an ordinary user line holds the same text', () => {
+  const items = historyItems([
+    { id: 'u_same', role: 'user', content: 'same words' }, // sent, not steered
+    assistantWithSteer({ kind: 'steer', text: 'same words' }),
+  ]);
+  const steers = items.filter((x) => x.kind === 'steer');
+  assert.equal(steers.length, 1, 'only a steered line suppresses the bubble');
+  assert.equal(steers[0].text, 'same words');
+  assert.ok(items.some((x) => x.id === 'u_same'), 'the ordinary line still draws');
+});
+
+test('a keyless attachment-only steer part always draws, even beside an empty steered record', () => {
+  const empty = { id: 'm_empty', role: 'user', steer: true, content: '', inputId: 'in_e' };
+  const items = historyItems([
+    empty,
+    { id: 'm_a', role: 'assistant', content: '', parts: [
+      { kind: 'text', text: 'reply' },
+      { kind: 'steer', text: '', attachments: [{ uri: 'file:///b.png', mediaType: 'image/png', modality: 'image', name: 'b.png' }] },
+    ] },
+  ]);
+  const steers = items.filter((x) => x.kind === 'steer');
+  assert.equal(steers.length, 1, 'a textless part has no text to match — it always draws');
+  assert.equal(steers[0].text, '');
+  assert.deepEqual(steers[0].attachments.map((a) => a.name), ['b.png']);
+});
+
+test('historyItems at 5,000 messages draws every keyless steer bubble once and drops no row', () => {
+  const messages = [];
+  for (let i = 0; i < 2500; i++) {
+    messages.push({ id: `u${i}`, role: 'user', content: `prompt ${i}`, ...(i < 500 ? { steer: true } : {}) });
+    messages.push({
+      id: `a${i}`, role: 'assistant', content: '',
+      parts: [
+        { kind: 'text', text: `reply ${i}` },
+        { kind: 'steer', text: `steer words ${i}` },
+      ],
+    });
+  }
+  const items = historyItems(messages);
+  assert.equal(items.length, 7500, 'every user row, reply text, and steer bubble drew');
+  assert.equal(items.filter((x) => x.kind === 'user').length, 2500, 'no user row dropped');
+  const steers = items.filter((x) => x.kind === 'steer');
+  assert.equal(steers.length, 2500, 'each keyless part drew exactly once');
+  assert.equal(new Set(steers.map((x) => x.text)).size, 2500, 'no steer bubble was doubled');
 });
 
 test('a keyed part whose record is not loaded keeps a fallback bubble of its own text and uploads', () => {
@@ -200,7 +266,7 @@ test('two parts naming the same record draw it once', () => {
   assert.equal(items.filter((x) => x.kind === 'steer').length, 0);
 });
 
-test('liveSegments joins the replayed frame to the record row by message id', () => {
+test('liveSegments joins the replayed steer to the record row by recordId', () => {
   const relay = {
     id: 'm_rl', role: 'user', userType: 'relay', steer: true,
     relay: { id: 'c_S', label: 'bob' }, content: 'relay words', inputId: 'req-9',
@@ -211,19 +277,63 @@ test('liveSegments joins the replayed frame to the record row by message id', ()
   ]);
   const live = { segments: [
     { id: 't:1', kind: 'text', text: 'before' },
-    // The frame names the folded record's message id — m_rl, not the
-    // request id req-9 the record carries as its own inputId.
-    { id: 't:2', kind: 'steer', inputId: 'm_rl', text: 'relay words', final: true },
+    // recordId names the folded line's message id; inputId is the
+    // submission — here the request id the record carries as its own inputId.
+    { id: 't:2', kind: 'steer', inputId: 'req-9', recordId: 'm_rl', text: 'relay words', final: true },
     { id: 't:3', kind: 'text', text: 'after' },
   ] };
   const segs = liveSegments(live, items);
   assert.deepEqual(segs.map((s) => s.id), ['t:1', 'm_a:1', 't:3'], 'the record row takes the live segment’s place');
   assert.equal(segs[1].kind, 'user');
   assert.equal(segs[1].msg, relay);
+  assert.ok(!segs.some((s) => s.kind === 'steer' && s.text === 'relay words'), 'the live bubble is gone');
   // A steer frame naming no loaded record keeps its live bubble.
-  const stray = liveSegments({ segments: [{ id: 't:9', kind: 'steer', inputId: 'in_none', text: 'x' }] }, items);
+  const stray = liveSegments({ segments: [{ id: 't:9', kind: 'steer', inputId: 'req-x', recordId: 'm_none', text: 'x' }] }, items);
   assert.equal(stray[0].kind, 'steer');
   assert.equal(stray[0].id, 't:9');
+});
+
+test('liveSegments never joins by the request id — only recordId names a row', () => {
+  // The row's own inputId is the submission id req-1; the live segment's
+  // recordId names a line history does not hold, so the bubble stays.
+  const row = { id: 'm_other', role: 'user', steer: true, content: 'other words', inputId: 'req-1' };
+  const items = historyItems([row]);
+  const seg = { id: 't:1', kind: 'steer', inputId: 'req-1', recordId: 'm_x', text: 'live words', final: true };
+  const out = liveSegments({ segments: [seg] }, items);
+  assert.equal(out.length, 1);
+  assert.equal(out[0], seg, 'the live segment itself — the request id joined nothing');
+  assert.equal(out[0].kind, 'steer');
+  assert.equal(out[0].text, 'live words');
+});
+
+test('a live steer with no recordId keeps its own bubble — the CLI push has no line to join', () => {
+  const items = historyItems([{ id: 'u0', role: 'user', content: 'hi' }]);
+  for (const seg of [
+    { id: 't:1', kind: 'steer', inputId: '', text: 'cli push' },
+    { id: 't:2', kind: 'steer', inputId: '', recordId: '', text: 'cli push 2' },
+  ]) {
+    const out = liveSegments({ segments: [seg] }, items);
+    assert.equal(out.length, 1);
+    assert.equal(out[0], seg, 'the live bubble is the only copy');
+    assert.equal(out[0].kind, 'steer');
+  }
+});
+
+test('turn.steer frames carry recordId beside inputId; chunks merge under the submission id', () => {
+  const t = newTurn({ turnId: 't1', requestId: 'r1', conversationId: 'c1' });
+  applyFrame(t, { type: 'turn.steer', seq: 0, payload: { inputId: 'req-1', recordId: 'm_x', text: 'a', final: false } });
+  applyFrame(t, { type: 'turn.steer', seq: 1, payload: { inputId: 'req-1', text: 'b', final: true } });
+  assert.equal(t.segments.length, 1, 'the second chunk continued the first');
+  const s = t.segments[0];
+  assert.equal(s.text, 'ab');
+  assert.equal(s.inputId, 'req-1');
+  assert.equal(s.recordId, 'm_x');
+  assert.equal(s.final, true);
+
+  const snap = newTurn({ turnId: 't2', requestId: 'r2', conversationId: 'c1' });
+  snapshotSegments(snap, [{ kind: 'steer', inputId: 'req-1', recordId: 'm_x', text: 'snap', final: true }]);
+  assert.equal(snap.segments[0].inputId, 'req-1');
+  assert.equal(snap.segments[0].recordId, 'm_x', 'the snapshot part copies recordId');
 });
 
 // --- Transcript: what the owner actually sees ----------------------------
@@ -298,7 +408,7 @@ test('an ordinary typed steer joins once even when the record’s inputId differ
   } finally { unmount(host); }
 });
 
-test('a keyless part is omitted and its user record remains in its own place', async () => {
+test('a keyless part matching a steered record’s text draws nothing extra; the record remains in its own place', async () => {
   const old = { id: 'm_old', role: 'user', steer: true, content: 'old steer words', inputId: 'in_old' };
   const r = roomWith('c_old', [
     old,
@@ -312,8 +422,28 @@ test('a keyless part is omitted and its user record remains in its own place', a
     await tick();
     const keys = [...host.querySelectorAll('[data-row-key]')].map((el) => el.dataset.rowKey);
     assert.deepEqual(keys.filter((k) => k.startsWith('hist:')), ['hist:m_old', 'hist:m_a:0'],
-      'the record row and the reply text — nothing for the keyless part');
+      'the record row and the reply text — nothing extra for the keyless part');
     assert.equal(host.textContent.split('old steer words').length - 1, 1, 'the record’s words draw once');
+  } finally { unmount(host); }
+});
+
+test('a keyless part with no matching steered line renders its own steered bubble', async () => {
+  const r = roomWith('c_kl', [
+    { id: 'u0', role: 'user', content: 'start' },
+    { id: 'm_a', role: 'assistant', content: '', parts: [
+      { kind: 'text', text: 'reply' },
+      { kind: 'steer', text: 'keyless words' },
+    ] },
+  ]);
+  const host = mount(html`<${Transcript} room=${r} scroller=${{ current: doc.createElement('div') }} />`);
+  try {
+    await tick();
+    const metas = host.querySelectorAll('[data-user-meta]');
+    assert.equal(metas.length, 1, 'one steered bubble — the keyless part’s own copy');
+    assert.match(metas[0].textContent, /steered/);
+    assert.match(host.textContent, /keyless words/);
+    const keys = [...host.querySelectorAll('[data-row-key]')].map((el) => el.dataset.rowKey);
+    assert.ok(keys.includes('hist:m_a:1'), 'the bubble sits at the part’s position');
   } finally { unmount(host); }
 });
 
@@ -358,7 +488,9 @@ test('a replayed live steer frame lands on the joined record row — one card, i
   ], {
     segments: [
       { id: 't:1', kind: 'text', text: 'checking the board' },
-      { id: 't:2', kind: 'steer', inputId: 'm_ev', text: 'Ticket #9 moved to review', final: true },
+      // recordId names the folded line's message id — m_ev; inputId is the
+      // submission the fold was accepted under.
+      { id: 't:2', kind: 'steer', inputId: 'req-ev', recordId: 'm_ev', text: 'Ticket #9 moved to review', final: true },
       { id: 't:3', kind: 'text', text: 'done' },
     ],
     terminal: null,
@@ -375,5 +507,41 @@ test('a replayed live steer frame lands on the joined record row — one card, i
     assert.deepEqual(keys.filter((k) => k.startsWith('live:')), ['live:t:1', 'live:m_a:0', 'live:t:3']);
     assert.ok(!keys.includes('hist:m_a:0'), 'no second copy in the history rows');
     assert.ok(!keys.includes('hist:m_ev'));
+  } finally { unmount(host); }
+});
+
+// A live provider steer end to end: the real applyFrame builds the turn's
+// segments from turn.steer frames, and the mounted transcript is the proof —
+// the persisted line and the journaled fold draw the words exactly once.
+test('a live steer frame carrying recordId joins its persisted line — the words draw once', async () => {
+  const live = newTurn({ turnId: 't_live', requestId: 'r_live', conversationId: 'c_livejoin', kind: 'send' });
+  applyFrame(live, { type: 'turn.steer', payload: { inputId: 'req-1', recordId: 'm_line', text: 'steer me mid-turn', final: true } });
+  const r = roomWith('c_livejoin', [
+    { id: 'm_line', role: 'user', steer: true, content: 'steer me mid-turn', inputId: 'req-1' },
+    { id: 'm_a', role: 'assistant', content: 'working on it' },
+  ], live);
+  const host = mount(html`<${Transcript} room=${r} scroller=${{ current: doc.createElement('div') }} />`);
+  try {
+    await tick();
+    assert.equal(host.textContent.split('steer me mid-turn').length - 1, 1, 'the folded words draw exactly once');
+    const metas = host.querySelectorAll('[data-user-meta]');
+    assert.equal(metas.length, 1, 'exactly one steered user bubble');
+    assert.match(metas[0].textContent, /steered/);
+  } finally { unmount(host); }
+});
+
+test('a live steer frame with no recordId and no stored line still draws its words once', async () => {
+  const live = newTurn({ turnId: 't_live2', requestId: 'r_live2', conversationId: 'c_livekeyless', kind: 'send' });
+  applyFrame(live, { type: 'turn.steer', payload: { inputId: '', text: 'steer me mid-turn', final: true } });
+  const r = roomWith('c_livekeyless', [
+    { id: 'm_a', role: 'assistant', content: 'working on it' },
+  ], live);
+  const host = mount(html`<${Transcript} room=${r} scroller=${{ current: doc.createElement('div') }} />`);
+  try {
+    await tick();
+    assert.equal(host.textContent.split('steer me mid-turn').length - 1, 1, 'the live bubble is the only copy');
+    const metas = host.querySelectorAll('[data-user-meta]');
+    assert.equal(metas.length, 1, 'exactly one steered user bubble');
+    assert.match(metas[0].textContent, /steered/);
   } finally { unmount(host); }
 });

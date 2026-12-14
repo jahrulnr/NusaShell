@@ -145,12 +145,13 @@ func (h *Hub) onEvent(t *turn, ev event.TurnEvent) {
 	case enum.TurnEventSteer:
 		// A folded steering line is user input landing mid-turn —
 		// subscribers see it in position rather than on a history
-		// re-read after the terminal. The mailbox that folded it names the
-		// submission, so the frame carries the id the client already knows:
-		// the relay line's own id, or the turn.steer requestId the message
-		// was written under.
+		// re-read after the terminal. The fold persists the line before
+		// it announces it, so the frame names both the line (recordId)
+		// and the submission (inputId): a client never has to correlate
+		// the transcript by the request id.
 		t.inReasoning = false
-		inputID := ev.SteerRecordID()
+		inputID := ev.SteerInputID()
+		recordID := ev.SteerRecordID()
 		if inputID != "" {
 			t.live.steerState(inputID, string(appjob.SteeringPersisted))
 		}
@@ -167,16 +168,17 @@ func (h *Hub) onEvent(t *turn, ev event.TurnEvent) {
 			})
 		}
 		origin := steerOriginOf(ev)
-		t.live.steer(inputID, ev.Delta(), atts, origin)
+		t.live.steer(inputID, recordID, ev.Delta(), atts, origin)
 		// The job persisted this line before announcing it: a retry later in
 		// the turn must keep it in the live document.
 		t.live.markCommitted()
 		t.live.phase = nil
 		for i, chunk := range chunks {
 			p := steerPayload{
-				Text:    chunk,
-				InputID: inputID,
-				Final:   i == len(chunks)-1,
+				Text:     chunk,
+				InputID:  inputID,
+				RecordID: recordID,
+				Final:    i == len(chunks)-1,
 			}
 			if i == 0 {
 				p.Attachments = atts

@@ -371,7 +371,7 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 					return err
 				}
 				if onEvent != nil {
-					onEvent(steerEvent(input))
+					onEvent(event.NewSteerRecordEvent(user))
 				}
 			}
 		}
