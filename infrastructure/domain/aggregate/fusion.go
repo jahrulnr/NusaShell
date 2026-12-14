@@ -15,6 +15,13 @@ const (
 	FusionDescriptionMax = 160
 )
 
+// Fusion wait defaults: the sidekick-wait target in whole minutes, and
+// whether a progress-capable client may keep waiting past that window.
+const (
+	FusionWaitTargetDefaultMinutes         = 5
+	FusionWaitUnlimitedWithProgressDefault = true
+)
+
 // ErrFusionChanged rejects a write based on an out-of-date read.
 var ErrFusionChanged = errors.New("fusion was changed elsewhere")
 
@@ -25,13 +32,15 @@ var ErrFusionChanged = errors.New("fusion was changed elsewhere")
 // an edit reaches every room that runs it on its next turn, and the room's
 // own runtime binding is the lead's.
 type Fusion struct {
-	id          string
-	name        string
-	description string
-	lead        valueobject.FusionSide
-	sidekick    valueobject.FusionSide
-	createdAt   time.Time
-	updatedAt   time.Time
+	id                        string
+	name                      string
+	description               string
+	lead                      valueobject.FusionSide
+	sidekick                  valueobject.FusionSide
+	waitTargetMinutes         int
+	waitUnlimitedWithProgress bool
+	createdAt                 time.Time
+	updatedAt                 time.Time
 }
 
 // NewFusion builds a fusion; an empty id mints one.
@@ -40,7 +49,9 @@ func NewFusion(id, name string, now time.Time) (*Fusion, error) {
 	if err != nil {
 		return nil, err
 	}
-	f := &Fusion{id: vo.String(), createdAt: now, updatedAt: now}
+	f := &Fusion{id: vo.String(), createdAt: now, updatedAt: now,
+		waitTargetMinutes:         FusionWaitTargetDefaultMinutes,
+		waitUnlimitedWithProgress: FusionWaitUnlimitedWithProgressDefault}
 	if err := f.Rename(name); err != nil {
 		return nil, err
 	}
@@ -85,6 +96,18 @@ func (f *Fusion) SetPair(lead, sidekick valueobject.FusionSide) error {
 	return nil
 }
 
+// SetWaitSettings sets the sidekick-wait target in whole minutes — 1
+// through 1440 — and whether a progress-capable client may keep waiting
+// past that window. An out-of-range target refuses the whole call: neither
+// field moves.
+func (f *Fusion) SetWaitSettings(targetMinutes int, unlimitedWithProgress bool) error {
+	if targetMinutes < 1 || targetMinutes > 1440 {
+		return errors.New("wait target must be between 1 and 1440 minutes")
+	}
+	f.waitTargetMinutes, f.waitUnlimitedWithProgress = targetMinutes, unlimitedWithProgress
+	return nil
+}
+
 // Touch records a save at now.
 func (f *Fusion) Touch(now time.Time) { f.updatedAt = now }
 
@@ -96,5 +119,7 @@ func (f Fusion) Name() string                     { return f.name }
 func (f Fusion) Description() string              { return f.description }
 func (f Fusion) Lead() valueobject.FusionSide     { return f.lead }
 func (f Fusion) Sidekick() valueobject.FusionSide { return f.sidekick }
+func (f Fusion) WaitTargetMinutes() int           { return f.waitTargetMinutes }
+func (f Fusion) WaitUnlimitedWithProgress() bool  { return f.waitUnlimitedWithProgress }
 func (f Fusion) CreatedAt() time.Time             { return f.createdAt }
 func (f Fusion) UpdatedAt() time.Time             { return f.updatedAt }

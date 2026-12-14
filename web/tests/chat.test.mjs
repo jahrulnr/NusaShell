@@ -1568,7 +1568,9 @@ test('a pull that answers with what is already shown writes nothing', async () =
 test('a replayed steer is drawn once, from the history row that carries its inputId', async () => {
   const messages = [
     { id: 'm1', role: 'user', content: 'mulai' },
-    { id: 'm2', role: 'user', content: 'tambahan', inputId: 'req-1', annotations: [{ marker: 1, comment: 'catatan' }] },
+    // The folded record: its own id is the join key; inputId stays the
+    // request/acceptance id and is never what the frame names.
+    { id: 'm2', role: 'user', content: 'tambahan', inputId: 'req-1', steer: true, annotations: [{ marker: 1, comment: 'catatan' }] },
   ];
   serveThread('c_1', { messages });
   chat.navigate('#/c/c_1');
@@ -1577,23 +1579,23 @@ test('a replayed steer is drawn once, from the history row that carries its inpu
   // another tab (or a reload) watches the running turn from its first frame
   ws.serve({ type: 'conversation.activity', conversationId: 'c_1', turnId: 't9', payload: { state: 'opened', kind: 'send', requestId: 'req-other' } });
   ws.serve({ type: 'turn.opened', conversationId: 'c_1', turnId: 't9', seq: 0, payload: { startedAt: Date.now() } });
-  ws.serve({ type: 'turn.steer', conversationId: 'c_1', turnId: 't9', seq: 1, payload: { inputId: 'req-1', text: 'tambahan', final: true } });
+  ws.serve({ type: 'turn.steer', conversationId: 'c_1', turnId: 't9', seq: 1, payload: { inputId: 'm2', text: 'tambahan', final: true } });
   ws.serve({ type: 'turn.delta', conversationId: 'c_1', turnId: 't9', seq: 2, payload: { text: 'lanjut' } });
   await sleep(30);
   const hist = liveHistory(historyItems(r.messages), r.live);
   // the live bubble is gone, and the record row takes its place in the tail —
   // the text that follows the steer stays after the row, not before it
   assert.deepEqual(liveSegments(r.live, hist).map((s) => s.id), ['m2', 't9:2'], 'no second bubble for the same steer');
-  const row = hist.find((x) => x.kind === 'user' && x.steerInput === 'req-1');
+  const row = hist.find((x) => x.kind === 'user' && x.msg?.id === 'm2');
   assert.ok(row, 'the history row is the steer');
   assert.equal(row.msg.annotations.length, 1, 'its annotation is there');
   assert.equal(liveSegments(r.live, hist)[0].id, row.id, 'drawn from the record, in the live position');
 
   // the owner withdraws it: the live bubble goes, the record stays
-  ws.serve({ type: 'turn.steer_recalled', conversationId: 'c_1', turnId: 't9', seq: 3, payload: { inputId: 'req-1' } });
+  ws.serve({ type: 'turn.steer_recalled', conversationId: 'c_1', turnId: 't9', seq: 3, payload: { inputId: 'm2' } });
   await sleep(20);
   assert.deepEqual(r.live.segments.filter((s) => s.kind === 'steer'), []);
-  assert.ok(historyItems(r.messages).some((x) => x.steerInput === 'req-1'));
+  assert.ok(historyItems(r.messages).some((x) => x.msg?.id === 'm2'));
 });
 
 // The other direction: this tab watches a turn another tab steered. The store
@@ -1647,17 +1649,18 @@ test('a steer from another tab is drawn once when its record lands before the fr
   ws.serve({ type: 'conversation.activity', conversationId: 'c_1', turnId: 't5', payload: { state: 'opened', kind: 'send', requestId: 'req-other' } });
   ws.serve({ type: 'turn.opened', conversationId: 'c_1', turnId: 't5', seq: 0, payload: { startedAt: Date.now() } });
   // the other tab's steer is in the store by the time this one reads the page
-  messages.push({ id: 'm3', role: 'user', content: 'tahan', inputId: 'req-s', annotations: [{ marker: 1, comment: 'catatan' }] });
+  messages.push({ id: 'm3', role: 'user', content: 'tahan', inputId: 'req-s', steer: true, annotations: [{ marker: 1, comment: 'catatan' }] });
   messages.push({ id: 'm4', role: 'assistant', content: 'sebentar' });
   ws.serve({ type: 'turn.delta', conversationId: 'c_1', turnId: 't5', seq: 1, payload: { text: 'sebentar' } });
   await sleep(60);
   assert.ok(r.messages.some((m) => m.id === 'm3'), 'the row landed mid-turn');
-  // the journal replay of that same steer arrives after it
-  ws.serve({ type: 'turn.steer', conversationId: 'c_1', turnId: 't5', seq: 2, payload: { inputId: 'req-s', text: 'tahan', final: true } });
+  // the journal replay of that same steer arrives after it — the frame
+  // names the record's message id, not the request id it was sent under
+  ws.serve({ type: 'turn.steer', conversationId: 'c_1', turnId: 't5', seq: 2, payload: { inputId: 'm3', text: 'tahan', final: true } });
   await sleep(30);
   assert.deepEqual(r.steers, [], 'the watching tab queues nothing');
   const during = liveSegments(r.live, liveHistory(historyItems(r.messages), r.live));
-  assert.ok(r.live.segments.some((s) => s.kind === 'steer' && s.inputId === 'req-s'), 'the replay is in the turn');
+  assert.ok(r.live.segments.some((s) => s.kind === 'steer' && s.inputId === 'm3'), 'the replay is in the turn');
   assert.deepEqual(during.filter((s) => s.kind === 'steer'), [], 'but its record is what the transcript draws');
 
   // the turn ends: the row is all that is left
@@ -1665,7 +1668,7 @@ test('a steer from another tab is drawn once when its record lands before the fr
   await sleep(80);
   assert.equal(r.live, null, 'the turn is over');
   const after = liveHistory(historyItems(r.messages), r.live);
-  const steers = after.filter((x) => x.steerInput === 'req-s');
+  const steers = after.filter((x) => x.msg?.id === 'm3');
   assert.equal(steers.length, 1, 'one row, not two');
   assert.equal(steers[0].msg.annotations.length, 1, 'the record keeps its annotation');
 });

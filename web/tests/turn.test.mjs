@@ -387,16 +387,19 @@ test('a file the agent puts in its reply shows where it came, live and from hist
   assert.deepEqual(items[1].attachments, [chart]);
 });
 
-test('a stored steer part projects its uploads, even without text', () => {
+test('a keyed steer part with no loaded record still projects its uploads, even without text', () => {
   const items = historyItems([{
     id: 'm1', role: 'assistant', content: 'done',
     parts: [
-      { kind: 'steer', text: '', attachments: [{ uri: 'file:///a.png', mediaType: 'image/png', modality: 'image', name: 'a.png' }] },
-      { kind: 'steer', text: 'go left', attachments: [] },
+      { kind: 'steer', text: '', steerInput: 'm_gone', attachments: [{ uri: 'file:///a.png', mediaType: 'image/png', modality: 'image', name: 'a.png' }] },
+      { kind: 'steer', text: 'go left', steerInput: 'm_gone2', attachments: [] },
+      // A part written before the join key existed draws nothing — its
+      // record, when there is one, stays in its own history place.
+      { kind: 'steer', text: 'keyless', attachments: [] },
     ],
   }]);
   const steers = items.filter((i) => i.kind === 'steer');
-  assert.equal(steers.length, 2);
+  assert.equal(steers.length, 2, 'keyless part produced a row');
   assert.equal(steers[0].text, '');
   assert.deepEqual(steers[0].attachments.map((a) => a.name), ['a.png']);
   assert.equal(steers[1].text, 'go left');
@@ -505,35 +508,34 @@ test('liveHistory trims history only where the live turn replaces it', () => {
 });
 
 test('a steer already in history is not painted twice', () => {
-  // The server writes a steered input as an ordinary user message that
-  // carries the inputId of the turn.steer command (STEER_INPUT) and the
-  // server's own steer flag, and the journal replays the same steer. A tab
-  // that reloads mid-turn holds both.
+  // A recorded steer is written to history as a user message whose id the
+  // turn.steer frame already carried, and the journal replays the same
+  // steer. A tab that reloads mid-turn holds both. The message's own
+  // inputId is the request/acceptance id — the join is the message id.
   const messages = [
     { id: 'm1', role: 'user', content: 'start' },
     { id: 'm2', role: 'user', content: 'tambahan', inputId: 'req-1', steer: true, annotations: [{ marker: 1, comment: 'catatan' }] },
   ];
   const items = historyItems(messages);
   assert.deepEqual(items.map((x) => x.kind), ['user', 'user']);
-  assert.equal(items[1].steerInput, 'req-1');
-  assert.equal(items[0].steerInput, '');
   // The id is a join key, not a claim: only the server's flag says steered.
   assert.equal(items[1].steer, true);
   assert.equal(items[0].steer, false);
   // An ordinary send carries a durable acceptance id too — and is no steer.
   const queued = historyItems([{ id: 'm3', role: 'user', content: 'kirim', inputId: 'in_abc' }]);
-  assert.equal(queued[0].steerInput, 'in_abc');
   assert.equal(queued[0].steer, false, 'an inputId alone must never render as steered');
   const live = {
     segments: [
       { id: 't:1', kind: 'text', text: 'jalan' },
-      { id: 't:2', kind: 'steer', inputId: 'req-1', text: 'tambahan' },
+      // The frame names the folded record's message id — m2, not its
+      // request id req-1.
+      { id: 't:2', kind: 'steer', inputId: 'm2', text: 'tambahan' },
       { id: 't:3', kind: 'steer', inputId: 'req-2', text: 'belum ditulis' },
       { id: 't:4', kind: 'steer', text: 'dari CLI, tanpa inputId' },
       { id: 't:5', kind: 'tool', name: 'exec' },
     ],
   };
-  // the row for req-1 is in history, so its live bubble is replaced by the
+  // the row for m2 is in history, so its live bubble is replaced by the
   // record row in the live segment's place; the others stay
   assert.deepEqual(liveSegments(live, items).map((s) => s.id), ['t:1', 'm2', 't:3', 't:4', 't:5']);
   assert.equal(liveSegments(live, items)[1].msg.annotations.length, 1, 'drawn from the record, annotations and all');
@@ -548,13 +550,15 @@ test('a steer already in history is not painted twice', () => {
 test('a steer the record holds is drawn where its live segment sits', () => {
   const messages = [
     { id: 'm1', role: 'user', content: 'mulai' },
-    { id: 'm2', role: 'user', content: 'tambahan', inputId: 'req-x', annotations: [{ marker: 1, comment: 'catatan' }] },
+    // inputId is the request/acceptance id — deliberately different from
+    // the message id the replayed frame names.
+    { id: 'm2', role: 'user', content: 'tambahan', inputId: 'req-x', steer: true, annotations: [{ marker: 1, comment: 'catatan' }] },
   ];
   const items = historyItems(messages);
   const live = {
     segments: [
       { id: 't:1', kind: 'text', text: 'sebelum' },
-      { id: 't:2', kind: 'steer', inputId: 'req-x', text: 'tambahan', final: true },
+      { id: 't:2', kind: 'steer', inputId: 'm2', text: 'tambahan', final: true },
       { id: 't:3', kind: 'text', text: 'sesudah' },
     ],
   };

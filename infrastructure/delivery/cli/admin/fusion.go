@@ -265,10 +265,15 @@ func Fusion(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		// The stored view is the base: an omitted flag never clears a
 		// field, and UpdatedAt carries the version this edit read so a
-		// fusion moved elsewhere answers 409.
+		// fusion moved elsewhere answers 409. The wait settings have no
+		// flags yet; they ride the stored values so an edit never resets
+		// them to the defaults.
+		waitTarget, waitUnlimited := v.WaitTargetMinutes, v.WaitUnlimitedWithProgress
 		in := appfusion.Input{
 			Name: v.Name, Description: v.Description,
 			Lead: v.Lead, Sidekick: v.Sidekick, UpdatedAt: v.UpdatedAt,
+			WaitTargetMinutes:         &waitTarget,
+			WaitUnlimitedWithProgress: &waitUnlimited,
 		}
 		for f := range visited {
 			switch f {

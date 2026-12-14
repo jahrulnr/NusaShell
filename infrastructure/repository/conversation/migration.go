@@ -25,11 +25,18 @@ const storedInjectionType = "injection"
 // version order — wire.go hands them to filemigration.Run at serve
 // startup, after the storage lease and before any repository exists.
 func FileMigrationSteps() []filemigration.Step {
-	return []filemigration.Step{{
-		Version: 1,
-		Name:    "injection_to_reminder",
-		Apply:   migrateInjectionToReminder,
-	}}
+	return []filemigration.Step{
+		{
+			Version: 1,
+			Name:    "injection_to_reminder",
+			Apply:   migrateInjectionToReminder,
+		},
+		{
+			Version: 2,
+			Name:    "steer_part_identity",
+			Apply:   migrateSteerPartIdentity,
+		},
+	}
 }
 
 // migrateInjectionToReminder carries stored injection records into the
@@ -435,4 +442,431 @@ func backupMigrationFile(backupDir, convID, path string) error {
 		return err
 	}
 	return writeFileAtomic(dst, raw, 0o600)
+}
+
+// --- step 2: steer part identity -----------------------------------------
+
+// migrateSteerPartIdentity backfills the join key released versions never
+// wrote: a keyless `steer` part on an assistant message pairs with the one
+// unclaimed `steer:true` user record of identical content — the folded
+// input's own message id — and only when both sides are unique inside the
+// stream. Anything ambiguous stays keyless; the client then draws the
+// record in its own history place instead of inventing a join.
+//
+// Streams match independently. The numbered segments and the live tail
+// are one logical stream — a message_part patch may target a message an
+// earlier segment sealed — while each rewrite payload and parked segment
+// is an alternate copy of some era: repair publishes the payload or
+// deletes the parked files, so their records never count beside the
+// canonical stream, and each is migrated on its own so whichever copy
+// survives is already keyed.
+//
+// Writes touch only the steerInput key of qualifying parts; every other
+// field, known or unknown, round-trips untouched, and files with no
+// match are not rewritten or backed up — a rerun is a no-op.
+func migrateSteerPartIdentity(ctx context.Context, storageDir, backupDir string) error {
+	root := filepath.Join(storageDir, "conversations")
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil // fresh install — no rooms yet
+		}
+		return err
+	}
+	for _, e := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !e.IsDir() {
+			continue
+		}
+		if err := migrateConversationSteerParts(ctx, filepath.Join(root, e.Name()), backupDir, e.Name()); err != nil {
+			return fmt.Errorf("conversation %s: %w", e.Name(), err)
+		}
+	}
+	return nil
+}
+
+// steerMigFile is one JSONL family's lines in stream order.
+type steerMigFile struct {
+	path  string
+	lines [][]byte
+}
+
+// steerPartRef locates one kind="steer" part for the write phase: an
+// index inside a message line's data.parts, or a whole message_part
+// patch line's part object.
+type steerPartRef struct {
+	file  int
+	line  int
+	part  int // inline part index; -1 on a patch line
+	patch bool
+}
+
+// steerSeenPart is one steer-kind part found in assistant context.
+type steerSeenPart struct {
+	ref   steerPartRef
+	text  string
+	keyed string // nonempty steerInput already claimed
+	skip  bool   // steerInput present but not a plain string — never touch
+}
+
+// steerEdit is one matched part write: the part's location plus the
+// message id it joins to.
+type steerEdit struct {
+	part  int
+	patch bool
+	id    string
+}
+
+// pendingSteerPatch is a message_part line collected before roles are
+// known; its target's role decides whether it counts as a steer part.
+type pendingSteerPatch struct {
+	ref       steerPartRef
+	messageID string
+	part      json.RawMessage
+}
+
+// steerScan is everything one logical stream contributes to matching.
+type steerScan struct {
+	roles    map[string]string // message id → role; "" marks conflicting copies
+	userRuns map[string]int    // user message id → record count
+	reserved map[string]bool   // message ids keyed parts already claim
+	cands    map[string]string // candidate id → content (steer:true user records)
+	parts    []steerSeenPart
+	pending  []pendingSteerPatch
+}
+
+// migrateConversationSteerParts migrates one room directory: the
+// canonical stream as a unit, then each rewrite-family file alone.
+func migrateConversationSteerParts(ctx context.Context, dir, backupDir, convID string) error {
+	files, err := historyFiles(dir)
+	if err != nil {
+		return err
+	}
+	var canonical, alternates []string
+	for _, f := range files {
+		base := filepath.Base(f)
+		if base == rewritePayload || strings.HasSuffix(base, rewriteParkSuffix) {
+			alternates = append(alternates, f)
+		} else {
+			canonical = append(canonical, f)
+		}
+	}
+	groups := make([][]string, 0, len(alternates)+1)
+	if len(canonical) > 0 {
+		groups = append(groups, canonical)
+	}
+	for _, f := range alternates {
+		groups = append(groups, []string{f})
+	}
+	written := 0
+	for _, group := range groups {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		stream, err := readSteerStream(group)
+		if err != nil {
+			return err
+		}
+		sc, err := scanSteerStream(stream)
+		if err != nil {
+			return err
+		}
+		n, err := writeSteerAssignments(stream, sc, backupDir, convID)
+		if err != nil {
+			return err
+		}
+		written += n
+	}
+	if written > 0 {
+		slog.Info("file migration steer_part_identity",
+			"conversation", convID, "parts", written)
+	}
+	return nil
+}
+
+// readSteerStream slurps a group's files in stream order.
+func readSteerStream(paths []string) ([]steerMigFile, error) {
+	files := make([]steerMigFile, 0, len(paths))
+	for _, path := range paths {
+		lines, err := readLines(path)
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, steerMigFile{path: path, lines: lines})
+	}
+	return files, nil
+}
+
+// scanSteerStream collects candidates, claimed ids, and steer parts from
+// one logical stream. Message lines resolve roles, user-id duplicates,
+// and inline parts in a single pass; patch lines wait for the complete
+// role map so a part counts only when its target is an assistant
+// message in this stream.
+func scanSteerStream(files []steerMigFile) (*steerScan, error) {
+	sc := &steerScan{
+		roles:    map[string]string{},
+		userRuns: map[string]int{},
+		reserved: map[string]bool{},
+		cands:    map[string]string{},
+	}
+	for fi := range files {
+		for li, raw := range files[fi].lines {
+			env, err := steerLineObject(raw)
+			if err != nil {
+				return nil, fmt.Errorf("%s:%d: %w", filepath.Base(files[fi].path), li+1, err)
+			}
+			switch steerRawString(env["type"]) {
+			case lineMessage:
+				if err := sc.scanSteerMessage(env, steerPartRef{file: fi, line: li}); err != nil {
+					return nil, fmt.Errorf("%s:%d: %w", filepath.Base(files[fi].path), li+1, err)
+				}
+			case lineMessagePart:
+				sc.pending = append(sc.pending, pendingSteerPatch{
+					ref:       steerPartRef{file: fi, line: li, part: -1, patch: true},
+					messageID: steerRawString(env["messageId"]),
+					part:      env["part"],
+				})
+			}
+		}
+	}
+	for _, p := range sc.pending {
+		pm, ok := steerRawObject(p.part)
+		if !ok || steerRawString(pm["kind"]) != entity.MessagePartSteer {
+			continue
+		}
+		text, keyed, skip := classifySteerPart(pm)
+		if keyed != "" {
+			sc.reserved[keyed] = true
+		}
+		if sc.roles[p.messageID] != enum.RoleAssistant.String() {
+			continue // target missing, conflicted, or not an assistant message
+		}
+		sc.parts = append(sc.parts, steerSeenPart{ref: p.ref, text: text, keyed: keyed, skip: skip})
+	}
+	return sc, nil
+}
+
+// scanSteerMessage reads one message line: the id→role index every patch
+// resolves against, the user-id run count that makes duplicates
+// ambiguous, the steer:true candidates, and every inline steer part —
+// keyed parts reserve their ids wherever they sit, while only
+// assistant-context parts can pair.
+func (sc *steerScan) scanSteerMessage(env map[string]json.RawMessage, ref steerPartRef) error {
+	data, ok := steerRawObject(env["data"])
+	if !ok {
+		return nil // not a message-shaped record — nothing to match here
+	}
+	id := steerRawString(data["id"])
+	role := steerRawString(data["role"])
+	if id != "" {
+		switch prev, seen := sc.roles[id]; {
+		case !seen:
+			sc.roles[id] = role
+		case prev != role:
+			sc.roles[id] = "" // conflicting copies — a patch can't trust the role
+		}
+	}
+	if role == enum.RoleUser.String() && id != "" {
+		sc.userRuns[id]++
+		if steerRawBool(data["steer"]) {
+			sc.cands[id] = steerRawString(data["content"])
+		}
+	}
+	var parts []json.RawMessage
+	if raw, ok := data["parts"]; !ok || json.Unmarshal(raw, &parts) != nil {
+		return nil
+	}
+	for i, praw := range parts {
+		pm, ok := steerRawObject(praw)
+		if !ok || steerRawString(pm["kind"]) != entity.MessagePartSteer {
+			continue
+		}
+		text, keyed, skip := classifySteerPart(pm)
+		if keyed != "" {
+			sc.reserved[keyed] = true
+		}
+		if role != enum.RoleAssistant.String() {
+			continue
+		}
+		pref := ref
+		pref.part = i
+		sc.parts = append(sc.parts, steerSeenPart{ref: pref, text: text, keyed: keyed, skip: skip})
+	}
+	return nil
+}
+
+// classifySteerPart reads one steer part's text and steerInput state:
+// keyed (its id joins the reserved set), keyless, or untouchable.
+func classifySteerPart(pm map[string]json.RawMessage) (text, keyed string, skip bool) {
+	text = steerRawString(pm["text"])
+	raw, ok := pm["steerInput"]
+	if !ok {
+		return text, "", false
+	}
+	if err := json.Unmarshal(raw, &keyed); err != nil {
+		return text, "", true // present but not a plain string — never overwrite
+	}
+	return text, keyed, false
+}
+
+// assign pairs each keyless part with a candidate only when the text has
+// exactly one unclaimed candidate record and exactly one keyless part —
+// the one-to-one exact-text rule the migration decision fixed. Reserved
+// ids (already keyed), duplicated user ids, and repeated texts on either
+// side all leave the part keyless.
+func (sc *steerScan) assign() map[steerPartRef]string {
+	candByText := map[string][]string{}
+	for id, content := range sc.cands {
+		if sc.userRuns[id] != 1 || sc.reserved[id] {
+			continue
+		}
+		candByText[content] = append(candByText[content], id)
+	}
+	keylessByText := map[string][]steerPartRef{}
+	for _, p := range sc.parts {
+		if p.keyed != "" || p.skip {
+			continue
+		}
+		keylessByText[p.text] = append(keylessByText[p.text], p.ref)
+	}
+	out := map[steerPartRef]string{}
+	for text, refs := range keylessByText {
+		cands := candByText[text]
+		if len(cands) == 1 && len(refs) == 1 {
+			out[refs[0]] = cands[0]
+		}
+	}
+	return out
+}
+
+// writeSteerAssignments applies the stream's matches file by file:
+// backup, surgical rewrite of only the matched lines, atomic publish.
+func writeSteerAssignments(files []steerMigFile, sc *steerScan, backupDir, convID string) (int, error) {
+	assigns := sc.assign()
+	if len(assigns) == 0 {
+		return 0, nil
+	}
+	byFile := map[int]map[int][]steerEdit{}
+	for ref, id := range assigns {
+		if byFile[ref.file] == nil {
+			byFile[ref.file] = map[int][]steerEdit{}
+		}
+		byFile[ref.file][ref.line] = append(byFile[ref.file][ref.line], steerEdit{part: ref.part, patch: ref.patch, id: id})
+	}
+	written := 0
+	for fi, f := range files {
+		lineEdits := byFile[fi]
+		if len(lineEdits) == 0 {
+			continue
+		}
+		out := make([][]byte, 0, len(f.lines))
+		for li, raw := range f.lines {
+			if es, ok := lineEdits[li]; ok {
+				next, err := applySteerEdits(raw, es)
+				if err != nil {
+					return 0, fmt.Errorf("%s:%d: %w", filepath.Base(f.path), li+1, err)
+				}
+				out = append(out, next)
+				written += len(es)
+			} else {
+				out = append(out, raw)
+			}
+		}
+		if err := backupMigrationFile(backupDir, convID, f.path); err != nil {
+			return 0, err
+		}
+		if err := writeFileAtomic(f.path, joinLines(out), 0o600); err != nil {
+			return 0, err
+		}
+	}
+	return written, nil
+}
+
+// applySteerEdits rewrites one line adding steerInput to each matched
+// part. The line decodes into raw-message maps, so unknown fields at
+// every level — envelope, data, part — survive verbatim.
+func applySteerEdits(raw []byte, edits []steerEdit) ([]byte, error) {
+	env, err := steerLineObject(raw)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range edits {
+		key, _ := json.Marshal(e.id)
+		if e.patch {
+			part, ok := steerRawObject(env["part"])
+			if !ok {
+				return nil, fmt.Errorf("message_part line has no part object")
+			}
+			part["steerInput"] = key
+			if env["part"], err = json.Marshal(part); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		data, ok := steerRawObject(env["data"])
+		if !ok {
+			return nil, fmt.Errorf("message line has no data object")
+		}
+		var parts []json.RawMessage
+		if err := json.Unmarshal(data["parts"], &parts); err != nil || e.part >= len(parts) {
+			return nil, fmt.Errorf("message line has no parts[%d]", e.part)
+		}
+		part, ok := steerRawObject(parts[e.part])
+		if !ok {
+			return nil, fmt.Errorf("parts[%d] is not an object", e.part)
+		}
+		part["steerInput"] = key
+		if parts[e.part], err = json.Marshal(part); err != nil {
+			return nil, err
+		}
+		if data["parts"], err = json.Marshal(parts); err != nil {
+			return nil, err
+		}
+		if env["data"], err = json.Marshal(data); err != nil {
+			return nil, err
+		}
+	}
+	return json.Marshal(env)
+}
+
+// steerLineObject decodes one JSONL line into its top-level object.
+func steerLineObject(raw []byte) (map[string]json.RawMessage, error) {
+	var env map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, err
+	}
+	return env, nil
+}
+
+// steerRawObject decodes a raw value into an object, reporting absence
+// and non-object shapes alike as not-ok so callers skip them.
+func steerRawObject(raw json.RawMessage) (map[string]json.RawMessage, bool) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, false
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return nil, false
+	}
+	return m, true
+}
+
+func steerRawString(raw json.RawMessage) string {
+	var s string
+	if len(raw) == 0 {
+		return ""
+	}
+	_ = json.Unmarshal(raw, &s)
+	return s
+}
+
+func steerRawBool(raw json.RawMessage) bool {
+	var b bool
+	if len(raw) == 0 {
+		return false
+	}
+	_ = json.Unmarshal(raw, &b)
+	return b
 }

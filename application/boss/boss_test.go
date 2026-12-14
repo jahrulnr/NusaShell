@@ -1085,8 +1085,8 @@ func TestHeartbeatReportCopiedIntoNusaBossWithMarker(t *testing.T) {
 	if copied == nil {
 		t.Fatal("no heartbeat-marked report in the NusaBoss thread")
 	}
-	if copied.Heartbeat().Room != watch || copied.Heartbeat().Run != a.ID() {
-		t.Fatalf("marker = %+v, want room %q run %q", copied.Heartbeat(), watch, a.ID())
+	if copied.Heartbeat().Room != watch || copied.Heartbeat().Run != a.ID() || copied.Heartbeat().Routine {
+		t.Fatalf("marker = %+v, want room %q run %q finding", copied.Heartbeat(), watch, a.ID())
 	}
 	if copied.Content() != "the disk is almost full" {
 		t.Fatalf("copied text = %q", copied.Content())
@@ -1121,14 +1121,19 @@ func TestHeartbeatReportCopiesOnlyTheClosingText(t *testing.T) {
 	if copied == nil {
 		t.Fatal("no heartbeat-marked report in the NusaBoss thread")
 	}
+	if copied.Heartbeat().Routine {
+		t.Fatal("a finding copy was flagged routine")
+	}
 	if copied.Content() != "the disk is almost full" {
 		t.Fatalf("copied text = %q; want only the closing text", copied.Content())
 	}
 }
 
-// A run that narrated and then closed with HEARTBEAT_OK is still quiet:
-// the quiet test reads the closing text, so nothing reaches the thread.
-func TestNarratedQuietHeartbeatWritesNothing(t *testing.T) {
+// A run that narrated mid-turn and closed with HEARTBEAT_OK is routine:
+// exactly one flagged copy reaches the thread for the fold — the closing
+// text only — nothing alerts, and the copy stays out of replay and the
+// token estimate.
+func TestNarratedQuietHeartbeatWritesOneRoutineCopy(t *testing.T) {
 	r := newRig(t)
 	watch := r.app.WatchRoomID()
 	boss := r.app.ConversationID()
@@ -1145,17 +1150,36 @@ func TestNarratedQuietHeartbeatWritesNothing(t *testing.T) {
 	})
 	wconv.Append(a)
 	origin := valueobject.TurnOrigin{Kind: enum.TurnOriginEvent, Name: valueobject.EventSourceHeartbeat}
+	before := r.rooms.convs[boss].EstimatedTokens()
 	r.app.TurnFinished(watch, "send", origin, false, nil, eventFact(u, &a))
 	r.deliver()
-	if heartbeatCopy(t, r.rooms.convs[boss]) != nil {
-		t.Fatal("a narrated HEARTBEAT_OK was copied into the NusaBoss thread")
+	bconv := r.rooms.convs[boss]
+	copied := heartbeatCopy(t, bconv)
+	if copied == nil {
+		t.Fatal("no heartbeat-marked copy in the NusaBoss thread")
+	}
+	if !copied.Heartbeat().IsRoutine() {
+		t.Fatalf("copy heartbeat = %+v, want routine", copied.Heartbeat())
+	}
+	if copied.Content() != valueobject.QuietReply {
+		t.Fatalf("copied text = %q; want only the closing ack", copied.Content())
 	}
 	if len(r.alerts.reports) != 0 {
-		t.Fatal("a narrated HEARTBEAT_OK raised an alert")
+		t.Fatal("a routine heartbeat raised an alert")
+	}
+	for _, m := range bconv.ModelReplay() {
+		if m.Heartbeat().IsRoutine() {
+			t.Fatal("the routine copy reached model replay")
+		}
+	}
+	if got := bconv.EstimatedTokens(); got != before {
+		t.Fatalf("EstimatedTokens = %d, want unchanged %d", got, before)
 	}
 }
 
-func TestQuietHeartbeatWritesNothingToNusaBoss(t *testing.T) {
+// The bare quiet token is the same routine copy: one flagged line for the
+// fold, no alert, nothing else in the thread.
+func TestQuietHeartbeatWritesOneRoutineCopy(t *testing.T) {
 	r := newRig(t)
 	watch := r.app.WatchRoomID()
 	boss := r.app.ConversationID()
@@ -1169,11 +1193,120 @@ func TestQuietHeartbeatWritesNothingToNusaBoss(t *testing.T) {
 	origin := valueobject.TurnOrigin{Kind: enum.TurnOriginEvent, Name: valueobject.EventSourceHeartbeat}
 	r.app.TurnFinished(watch, "send", origin, false, nil, eventFact(u, &a))
 	r.deliver()
-	if n := len(r.rooms.convs[boss].Messages()); n != 0 {
-		t.Fatalf("NusaBoss thread = %d messages after a quiet heartbeat, want none", n)
+	msgs := r.rooms.convs[boss].Messages()
+	if len(msgs) != 1 {
+		t.Fatalf("NusaBoss thread = %d messages after a quiet heartbeat, want the one routine copy", len(msgs))
+	}
+	if hb := msgs[0].Heartbeat(); !hb.IsRoutine() || hb.Room != watch || hb.Run != a.ID() {
+		t.Fatalf("copy heartbeat = %+v, want the routine ref to run %q", hb, a.ID())
 	}
 	if len(r.alerts.reports) != 0 {
 		t.Fatal("a quiet heartbeat raised an alert")
+	}
+}
+
+// A finding closes with its report link: the copy keeps the closing text
+// verbatim — the shared-workspace Markdown link included — flagged as a
+// finding, and it alerts once.
+func TestHeartbeatFindingCopyKeepsClosingLink(t *testing.T) {
+	r := newRig(t)
+	watch := r.app.WatchRoomID()
+	boss := r.app.ConversationID()
+	wconv := r.rooms.convs[watch]
+	ev := valueobject.NewSystemEvent("heartbeat", valueobject.EventSourceHeartbeat, enum.EventRoutine, "Scheduled heartbeat check")
+	u, _ := entity.NewUserMessage(valueobject.UserInput{Text: "body"})
+	u.SetEvent(ev)
+	wconv.Append(u)
+	closing := "Disk /data is at 91%.\n\nFull check: [heartbeat report](reports/2026-11-29.md)"
+	a, _ := entity.NewMessage(enum.RoleAssistant, "narration"+closing)
+	a.SetParts([]entity.MessagePart{
+		{Kind: entity.MessagePartText, Text: "narration"},
+		{Kind: entity.MessagePartToolCall, ToolCallID: "c1"},
+		{Kind: entity.MessagePartText, Text: closing},
+	})
+	wconv.Append(a)
+	origin := valueobject.TurnOrigin{Kind: enum.TurnOriginEvent, Name: valueobject.EventSourceHeartbeat}
+	r.app.TurnFinished(watch, "send", origin, false, nil, eventFact(u, &a))
+	r.deliver()
+	copied := heartbeatCopy(t, r.rooms.convs[boss])
+	if copied == nil {
+		t.Fatal("no heartbeat-marked copy in the NusaBoss thread")
+	}
+	if copied.Heartbeat().Routine || !copied.Heartbeat().Set() {
+		t.Fatalf("copy heartbeat = %+v, want a set finding ref", copied.Heartbeat())
+	}
+	if copied.Content() != closing {
+		t.Fatalf("copied text = %q; want the closing text with its link", copied.Content())
+	}
+	if len(r.alerts.reports) != 1 {
+		t.Fatalf("alerts = %d, want the one finding report", len(r.alerts.reports))
+	}
+}
+
+// A heartbeat run that never answered copies nothing and alerts nothing;
+// a failed one takes the unchanged failure path.
+func TestHeartbeatBlankAndFailedWritesNothing(t *testing.T) {
+	r := newRig(t)
+	watch := r.app.WatchRoomID()
+	boss := r.app.ConversationID()
+	wconv := r.rooms.convs[watch]
+	ev := valueobject.NewSystemEvent("heartbeat", valueobject.EventSourceHeartbeat, enum.EventRoutine, "Scheduled heartbeat check")
+	u, _ := entity.NewUserMessage(valueobject.UserInput{Text: "body"})
+	u.SetEvent(ev)
+	wconv.Append(u)
+	origin := valueobject.TurnOrigin{Kind: enum.TurnOriginEvent, Name: valueobject.EventSourceHeartbeat}
+	r.app.TurnFinished(watch, "send", origin, false, nil, eventFact(u, nil))
+	r.deliver()
+	if n := len(r.rooms.convs[boss].Messages()); n != 0 {
+		t.Fatalf("NusaBoss thread = %d messages after a silent run, want none", n)
+	}
+	if len(r.alerts.reports) != 0 {
+		t.Fatal("a silent run raised an alert")
+	}
+	// A failed run takes the unchanged harness path: counted as an incident,
+	// no copy, no alert below the routine threshold.
+	r.app.TurnFinished(watch, "send", origin, false, errors.New("429 rate limited"), eventFact(u, nil))
+	r.deliver()
+	if n := len(r.rooms.convs[boss].Messages()); n != 0 {
+		t.Fatalf("NusaBoss thread = %d messages after a failed run, want none", n)
+	}
+	if incident(r, failingKey) == nil {
+		t.Fatal("a failed run opened no failing incident")
+	}
+	if len(r.alerts.reports) != 0 {
+		t.Fatal("one routine failure raised an alert")
+	}
+}
+
+// After a routine copy lands, the next heartbeat's snapshot still names
+// the last finding — the acknowledgement is not a report and never enters
+// the tail the model reads.
+func TestHeartbeatSnapshotNamesFindingNotRoutineAck(t *testing.T) {
+	r := newRig(t)
+	boss := r.app.ConversationID()
+	conv := r.rooms.convs[boss]
+	report := "Deploy finished; the site is live.\n\nDetails: [check](reports/deploy.md)"
+	// The shape the resident room holds: an event line answered by a
+	// finding copy, then a routine acknowledgement copy.
+	line, _ := entity.NewUserMessage(valueobject.UserInput{Text: "body"})
+	line.SetUserType(enum.LLMUserTypeEvent)
+	line.SetEvent(valueobject.NewSystemEvent("disk.data", "disk", enum.EventRoutine, "Disk low"))
+	conv.Append(line)
+	finding, _ := entity.NewMessage(enum.RoleAssistant, report)
+	finding.SetHeartbeat(valueobject.HeartbeatRef{Room: "c_watch", Run: "run_finding"})
+	conv.Append(finding)
+	routine, _ := entity.NewMessage(enum.RoleAssistant, valueobject.QuietReply)
+	routine.SetHeartbeat(valueobject.HeartbeatRef{Room: "c_watch", Run: "run_routine", Routine: true})
+	conv.Append(routine)
+
+	body := r.app.heartbeatBody()
+	if !strings.Contains(body, "Your last event report") || !strings.Contains(body, report) {
+		t.Fatalf("snapshot lost the finding report:\n%s", body)
+	}
+	// The token appears once — in the run instruction itself; the routine
+	// copy's line never reaches the snapshot.
+	if n := strings.Count(body, valueobject.QuietReply); n != 1 {
+		t.Fatalf("snapshot carries the routine acknowledgement %d times:\n%s", n, body)
 	}
 }
 

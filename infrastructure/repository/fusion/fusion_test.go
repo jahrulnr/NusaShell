@@ -3,10 +3,12 @@ package repofusion
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
@@ -64,5 +66,92 @@ func TestFusionRoundTripsAndRefusesAStaleWrite(t *testing.T) {
 	}
 	if _, err := r.Get(t.Context(), f.ID()); apperror.As(err).StatusCode() != apperror.StatusNotFound {
 		t.Fatalf("after delete err = %v", err)
+	}
+}
+
+func storedFusion(t *testing.T, name string) *aggregate.Fusion {
+	t.Helper()
+	f, err := aggregate.NewFusion("", name, time.Unix(1_700_000_000, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, _ := valueobject.NewAgentBinding("claude", "opus")
+	model, _ := valueobject.NewHarnessBinding("gw", "m1")
+	side := func(b valueobject.RuntimeBinding, effort string) valueobject.FusionSide {
+		s, err := valueobject.NewFusionSide(b, enum.Effort(effort), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	if err := f.SetPair(side(agent, ""), side(model, "high")); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// The wait settings persist with the fusion: a pair that never set them
+// reads back the defaults, an explicit pair — including false — survives
+// save, update, and reload.
+func TestFusionWaitSettingsRoundTrip(t *testing.T) {
+	r := open(t)
+	ctx := t.Context()
+
+	plain := storedFusion(t, "Defaults")
+	if err := r.Save(ctx, plain, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.Get(ctx, plain.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.WaitTargetMinutes() != 5 || !got.WaitUnlimitedWithProgress() {
+		t.Fatalf("defaults round-trip = %d/%v", got.WaitTargetMinutes(), got.WaitUnlimitedWithProgress())
+	}
+
+	custom := storedFusion(t, "Custom")
+	if err := custom.SetWaitSettings(30, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Save(ctx, custom, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := r.Get(ctx, custom.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	custom.Touch(stored.UpdatedAt().Add(time.Second))
+	if err := r.Save(ctx, custom, stored.UpdatedAt()); err != nil {
+		t.Fatalf("update save: %v", err)
+	}
+	got, err = r.Get(ctx, custom.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.WaitTargetMinutes() != 30 || got.WaitUnlimitedWithProgress() {
+		t.Fatalf("custom round-trip = %d/%v, want 30/false", got.WaitTargetMinutes(), got.WaitUnlimitedWithProgress())
+	}
+}
+
+// A stored wait target outside the domain's range reads as corruption, not
+// as a silently clamped value.
+func TestFusionWaitSettingsHydrationRejectsOutOfRange(t *testing.T) {
+	db, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "app.db"), migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	r := New(db)
+	ctx := t.Context()
+
+	f := storedFusion(t, "Corrupt")
+	if err := r.Save(ctx, f, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE fusions SET wait_target_minutes = 0 WHERE id = ?`, f.ID()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Get(ctx, f.ID()); err == nil || !strings.Contains(err.Error(), "corrupt") {
+		t.Fatalf("out-of-range stored target err = %v, want a corrupt record", err)
 	}
 }

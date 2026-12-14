@@ -51,11 +51,11 @@ type Message struct {
 	// deliveryFailures are the chats that refused this reply; empty = none.
 	deliveryFailures []valueobject.DeliveryFailure
 	// inputID is the client request that submitted this message, when the
-	// transport issued one — a steer input's id, or the durable acceptance
-	// id an ordinary send carries (ADR-0006). It lets a reloaded history
-	// line be matched against the live steering bubble the journal replays,
-	// so one submission renders once. It is a join key, never a claim about
-	// how the line arrived: steer says that.
+	// transport issued one — a steer input's requestId, or the durable
+	// acceptance id an ordinary send carries (ADR-0006). It is the
+	// request/acceptance id, not a join key: a folded input's message id
+	// lives on the steer part's SteerInput. It says nothing about how the
+	// line arrived: steer says that.
 	inputID string
 	// steer marks a line a running turn folded from its steering mailbox —
 	// a prompt sent mid-turn. It is the server's own record of how the line
@@ -82,6 +82,13 @@ type MessagePart struct {
 	// and annotation notes — replayed to a model with the steer text but
 	// never shown as message text.
 	SteerContext string
+	// SteerInput identifies the folded user message by its message id —
+	// the record the room accepted before the fold, so a reloaded
+	// transcript can place this part where the turn took the input and
+	// draw it once, with its provenance. Empty when no record id is
+	// known: parts written before the key existed, and folds that had
+	// no accepted line to name.
+	SteerInput string
 }
 
 const (
@@ -226,8 +233,8 @@ func NewUserMessage(in valueobject.UserInput) (Message, error) {
 	if in.Chat != nil {
 		m.SetChat(*in.Chat)
 	}
-	// Only a steer carries a submitting request id; the message keeps it so a
-	// reloaded history line can be matched against the journal's live bubble.
+	// The request/acceptance id rides into the stored line, "" when the
+	// transport issued none. It is provenance, not a join key.
 	m.SetInputID(in.InputID)
 	return m, nil
 }
@@ -497,10 +504,11 @@ func (m *Message) SetID(id string) { m.id = id }
 
 // SetInputID records the id of the client request that submitted this
 // message — a steer's requestId, or the durable acceptance id an ordinary send
-// carries. It is the join key between a reloaded history line and the live
-// steering bubble the journal replays; it says nothing about how the line
-// arrived. The id travels no further than the stored record and the
-// owner-facing history projection; a model replay never sees it.
+// carries. It is the request/acceptance id, not a join key — a folded
+// input's message id lives on the steer part's SteerInput — and it says
+// nothing about how the line arrived. The id travels no further than the
+// stored record and the owner-facing history projection; a model replay
+// never sees it.
 func (m *Message) SetInputID(id string) { m.inputID = id }
 
 // SetSteer records that a running turn folded this line from its steering
@@ -519,7 +527,8 @@ func (m *Message) SetAuthor(a valueobject.Author) { m.author = a }
 // Author is who wrote this reply, zero when not recorded.
 func (m Message) Author() valueobject.Author { return m.author }
 
-// InputID is the submitting request's id, "" when no steer wrote this message.
+// InputID is the submitting request's or acceptance id, "" when the
+// message carries none.
 func (m Message) InputID() string { return m.inputID }
 
 // AddToolCall records a call on the message. The provider-issued id is

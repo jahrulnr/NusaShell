@@ -41,7 +41,7 @@ func TestSidekickReportsCarryToolActivity(t *testing.T) {
 	turns.gate = gate
 	turns.mu.Unlock()
 	wait := false
-	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "run the tests", Wait: &wait}); err != nil {
+	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "run the tests", Wait: &wait}, false); err != nil {
 		t.Fatal(err)
 	}
 	<-turns.runs
@@ -90,7 +90,7 @@ func TestSidekickReportsCarryToolActivity(t *testing.T) {
 	})
 	waitCtx, stopWait := context.WithTimeout(t.Context(), 5*time.Second)
 	defer stopWait()
-	running, err := app.SidekickWait(waitCtx, "c_self")
+	running, err := app.SidekickWait(waitCtx, "c_self", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +114,7 @@ func TestSidekickReportsCarryToolActivity(t *testing.T) {
 	close(gate)
 	doneCtx, stopDone := context.WithTimeout(t.Context(), 10*time.Second)
 	defer stopDone()
-	done, err := app.SidekickWait(doneCtx, "c_self")
+	done, err := app.SidekickWait(doneCtx, "c_self", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +198,7 @@ func TestSidekickWaitMergesLiveToolActivity(t *testing.T) {
 	turns.gate = gate
 	turns.mu.Unlock()
 	wait := false
-	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "run the suite", Wait: &wait}); err != nil {
+	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "run the suite", Wait: &wait}, false); err != nil {
 		t.Fatal(err)
 	}
 	<-turns.runs
@@ -223,7 +223,7 @@ func TestSidekickWaitMergesLiveToolActivity(t *testing.T) {
 	})
 	waitCtx, stopWait := context.WithTimeout(t.Context(), 5*time.Second)
 	defer stopWait()
-	out, err := app.SidekickWait(waitCtx, "c_self")
+	out, err := app.SidekickWait(waitCtx, "c_self", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,18 +245,17 @@ func TestSidekickWaitMergesLiveToolActivity(t *testing.T) {
 
 // A wait_window release over a turn that has not called a tool yet says so:
 // empty recentToolCalls means nothing was observed, not a stall.
-func TestSidekickWaitWindowNotesNoToolCallsYet(t *testing.T) {
-	withWaitWindow(t, 1200*time.Millisecond)
+func TestAwaitReportWindowNotesNoToolCallsYet(t *testing.T) {
 	app, _, turns, _ := setupFusionRooms(t, &fakeSteers{})
 	wait := false
-	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one", Wait: &wait}); err != nil {
+	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one", Wait: &wait}, false); err != nil {
 		t.Fatal(err)
 	}
 	first := <-turns.runs
 	turns.setBusy(first.conv)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	out, err := app.SidekickWait(ctx, "c_self")
+	out, err := app.awaitReport(ctx, "c_self", first.conv, 0, 1200*time.Millisecond, false)
 	if err != nil {
 		t.Fatal(err)
 	}

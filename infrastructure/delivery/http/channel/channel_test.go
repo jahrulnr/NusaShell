@@ -7,12 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
 	appchannel "github.com/jahrulnr/nusashell/application/channel"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
@@ -104,8 +107,10 @@ type testService struct{ ch dservice.Channel }
 func (s testService) Statuses() []dservice.ChannelStatus                           { return nil }
 func (s testService) Channel(string) (dservice.Channel, bool)                      { return s.ch, s.ch != nil }
 func (s testService) Links(context.Context, string) ([]appchannel.LinkView, error) { return nil, nil }
-func (s testService) Chats(context.Context) ([]appchannel.LinkView, error)         { return nil, nil }
-func (s testService) Unlink(context.Context, string, string) error                 { return nil }
+func (s testService) ChatsPage(context.Context, appchannel.ChatsQuery) (appchannel.ChatPage, error) {
+	return appchannel.ChatPage{}, nil
+}
+func (s testService) Unlink(context.Context, string, string) error { return nil }
 func (s testService) Search(context.Context, drepo.ChatSearch) (drepo.ChatSearchPage, error) {
 	return drepo.ChatSearchPage{}, nil
 }
@@ -409,4 +414,182 @@ func TestUpdateSettingsEndpointGoesThroughTheService(t *testing.T) {
 	if len(svc.settings) != 1 {
 		t.Fatalf("an invalid body reached the service: %q", svc.settings)
 	}
+}
+
+// fakeChannelLinks is the links port the /api/chats cases page through —
+// the real use case filters and slices, so the cases exercise the whole
+// read, not a stub of it.
+type fakeChannelLinks struct{ list []aggregate.ChannelLink }
+
+func (f *fakeChannelLinks) Find(context.Context, valueobject.ChatRef) (*aggregate.ChannelLink, error) {
+	return nil, errors.New("not found")
+}
+func (f *fakeChannelLinks) Save(context.Context, aggregate.ChannelLink) error { return nil }
+func (f *fakeChannelLinks) List(context.Context) ([]aggregate.ChannelLink, error) {
+	return f.list, nil
+}
+func (f *fakeChannelLinks) ListByConversation(context.Context, string) ([]aggregate.ChannelLink, error) {
+	return nil, nil
+}
+func (f *fakeChannelLinks) Delete(context.Context, valueobject.ChatRef) error  { return nil }
+func (f *fakeChannelLinks) DeleteByConversation(context.Context, string) error { return nil }
+
+// chatsService answers /api/chats through the real use case over the fake
+// links port.
+type chatsService struct {
+	testService
+	app *appchannel.App
+}
+
+func (s chatsService) ChatsPage(ctx context.Context, q appchannel.ChatsQuery) (appchannel.ChatPage, error) {
+	return s.app.ChatsPage(ctx, q)
+}
+
+func chatsRouter(links []aggregate.ChannelLink) *gin.Engine {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	app := appchannel.New(&fakeChannelLinks{list: links}, nil, nil, nil, nil, nil, nil, nil)
+	Register(r.Group("/api"), chatsService{app: app})
+	return r
+}
+
+// seedChatLinks builds n telegram links — display "Chat %05d", chat id
+// "tg-%05d" — in repository order.
+func seedChatLinks(n int) []aggregate.ChannelLink {
+	out := make([]aggregate.ChannelLink, 0, n)
+	for i := 1; i <= n; i++ {
+		chat, err := valueobject.NewChatRef("telegram", fmt.Sprintf("tg-%05d", i), "")
+		if err != nil {
+			panic(err)
+		}
+		l, err := aggregate.NewChannelLink(chat, "c_room", fmt.Sprintf("Chat %05d", i), false, time.Now())
+		if err != nil {
+			panic(err)
+		}
+		out = append(out, l)
+	}
+	return out
+}
+
+type chatsTestPage struct {
+	Data []appchannel.LinkView `json:"data"`
+	Page struct {
+		Offset  int  `json:"offset"`
+		Limit   int  `json:"limit"`
+		Total   int  `json:"total"`
+		HasMore bool `json:"hasMore"`
+	} `json:"page"`
+}
+
+func getChats(t *testing.T, r *gin.Engine, query string) (int, chatsTestPage, string) {
+	t.Helper()
+	rec := testGet(r, "/api/chats"+query)
+	var page chatsTestPage
+	if rec.Code == 200 {
+		if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
+			t.Fatalf("decode: %v body %s", err, rec.Body.String())
+		}
+	}
+	return rec.Code, page, rec.Body.String()
+}
+
+func TestChatsEndpoint(t *testing.T) {
+	r := chatsRouter(seedChatLinks(5000))
+
+	// G1: no params — first page of the whole list, repository order.
+	t.Run("G1 first page", func(t *testing.T) {
+		code, page, _ := getChats(t, r, "")
+		if code != 200 {
+			t.Fatalf("status = %d", code)
+		}
+		if page.Page.Offset != 0 || page.Page.Limit != 30 || page.Page.Total != 5000 || !page.Page.HasMore {
+			t.Fatalf("page = %+v", page.Page)
+		}
+		if len(page.Data) != 30 {
+			t.Fatalf("rows = %d, want 30", len(page.Data))
+		}
+		if page.Data[0].ChatID != "tg-00001" || page.Data[29].ChatID != "tg-00030" {
+			t.Fatalf("order = %q … %q", page.Data[0].ChatID, page.Data[29].ChatID)
+		}
+	})
+
+	// G2: bad paging params are each a 400 invalid_argument.
+	t.Run("G2 bad params", func(t *testing.T) {
+		for _, q := range []string{"?limit=101", "?limit=0", "?offset=-1", "?limit=abc"} {
+			code, _, body := getChats(t, r, q)
+			if code != 400 || !strings.Contains(body, "invalid_argument") {
+				t.Fatalf("%s: status %d body %s", q, code, body)
+			}
+		}
+	})
+
+	// G3: every word must match; one word finds the chat by id.
+	t.Run("G3 query words", func(t *testing.T) {
+		for _, q := range []string{"?q=" + url.QueryEscape("chat 00042"), "?q=00042"} {
+			code, page, _ := getChats(t, r, q)
+			if code != 200 || page.Page.Total != 1 || len(page.Data) != 1 || page.Data[0].ChatID != "tg-00042" {
+				t.Fatalf("%s: status %d total %d data %+v", q, code, page.Page.Total, page.Data)
+			}
+		}
+	})
+
+	// G4: the match is case-insensitive — TELEGRAM matches every telegram link.
+	t.Run("G4 case-insensitive", func(t *testing.T) {
+		code, page, _ := getChats(t, r, "?q=TELEGRAM")
+		if code != 200 || page.Page.Total != 5000 || len(page.Data) != 30 {
+			t.Fatalf("status %d total %d rows %d", code, page.Page.Total, len(page.Data))
+		}
+	})
+
+	// G5: ?key= answers the one chat; an unknown key is 200 with data [].
+	t.Run("G5 key lookup", func(t *testing.T) {
+		key := url.QueryEscape("telegram:tg-00007:")
+		code, page, _ := getChats(t, r, "?key="+key)
+		if code != 200 || page.Page.Total != 1 || len(page.Data) != 1 || page.Data[0].ChatID != "tg-00007" {
+			t.Fatalf("hit: status %d total %d data %+v", code, page.Page.Total, page.Data)
+		}
+		if page.Page.Offset != 0 || page.Page.Limit != 1 || page.Page.HasMore {
+			t.Fatalf("hit page = %+v", page.Page)
+		}
+		code, page, body := getChats(t, r, "?key="+url.QueryEscape("telegram:nope:"))
+		if code != 200 || page.Page.Total != 0 || len(page.Data) != 0 || page.Page.HasMore {
+			t.Fatalf("miss: status %d page %+v", code, page.Page)
+		}
+		if !strings.Contains(body, `"data":[]`) {
+			t.Fatalf("miss data is not an empty array: %s", body)
+		}
+	})
+
+	// G6: key does not combine with q, offset, or limit.
+	t.Run("G6 key conflicts", func(t *testing.T) {
+		key := url.QueryEscape("telegram:tg-00007:")
+		for _, q := range []string{"&q=x", "&offset=0", "&limit=5"} {
+			code, _, body := getChats(t, r, "?key="+key+q)
+			if code != 400 || !strings.Contains(body, "key answers one chat; q, offset and limit do not apply") {
+				t.Fatalf("key%s: status %d body %s", q, code, body)
+			}
+		}
+	})
+
+	// G7: the last page clamps to the remaining rows.
+	t.Run("G7 last page", func(t *testing.T) {
+		code, page, _ := getChats(t, r, "?offset=4990&limit=100")
+		if code != 200 || page.Page.Total != 5000 || page.Page.HasMore {
+			t.Fatalf("status %d page %+v", code, page.Page)
+		}
+		if len(page.Data) != 10 || page.Data[0].ChatID != "tg-04991" || page.Data[9].ChatID != "tg-05000" {
+			t.Fatalf("rows = %d first %q last %q", len(page.Data), page.Data[0].ChatID, page.Data[len(page.Data)-1].ChatID)
+		}
+	})
+
+	// G8: a query matching nothing is an empty page, not an error.
+	t.Run("G8 no match", func(t *testing.T) {
+		code, page, body := getChats(t, r, "?q=no-such-chat-word")
+		if code != 200 || page.Page.Total != 0 || len(page.Data) != 0 || page.Page.HasMore {
+			t.Fatalf("status %d page %+v", code, page.Page)
+		}
+		if !strings.Contains(body, `"data":[]`) {
+			t.Fatalf("data is not an empty array: %s", body)
+		}
+	})
 }

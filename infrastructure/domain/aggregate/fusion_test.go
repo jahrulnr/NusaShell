@@ -58,6 +58,46 @@ func TestFusionSidesKeepTheirOwnSettings(t *testing.T) {
 	}
 }
 
+// A new fusion waits on the default target and lets progress-capable
+// clients wait past the window. SetWaitSettings takes whole minutes
+// 1–1440, keeps an explicit false, and refuses an out-of-range target
+// without moving either field.
+func TestFusionWaitSettings(t *testing.T) {
+	f, err := NewFusion("", "Pair", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.WaitTargetMinutes() != 5 || !f.WaitUnlimitedWithProgress() {
+		t.Fatalf("defaults = %d/%v, want 5/true", f.WaitTargetMinutes(), f.WaitUnlimitedWithProgress())
+	}
+	for _, tc := range []struct {
+		target    int
+		unlimited bool
+	}{
+		{1, false},
+		{30, false},
+		{1440, true},
+	} {
+		if err := f.SetWaitSettings(tc.target, tc.unlimited); err != nil {
+			t.Fatalf("SetWaitSettings(%d, %v): %v", tc.target, tc.unlimited, err)
+		}
+		if f.WaitTargetMinutes() != tc.target || f.WaitUnlimitedWithProgress() != tc.unlimited {
+			t.Fatalf("after (%d, %v) got %d/%v", tc.target, tc.unlimited,
+				f.WaitTargetMinutes(), f.WaitUnlimitedWithProgress())
+		}
+	}
+	for _, target := range []int{0, 1441, -5} {
+		err := f.SetWaitSettings(target, false)
+		if err == nil || err.Error() != "wait target must be between 1 and 1440 minutes" {
+			t.Fatalf("SetWaitSettings(%d) err = %v", target, err)
+		}
+		if f.WaitTargetMinutes() != 1440 || !f.WaitUnlimitedWithProgress() {
+			t.Fatalf("refused target %d moved the settings: %d/%v",
+				target, f.WaitTargetMinutes(), f.WaitUnlimitedWithProgress())
+		}
+	}
+}
+
 func TestSidekickRoomNeverLeadsAFusion(t *testing.T) {
 	c, _ := NewConversation("")
 	if err := c.SetSidekickOf("c_lead"); err != nil {

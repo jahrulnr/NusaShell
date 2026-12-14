@@ -6,10 +6,11 @@
 
 // STEER_INPUT is the DTO field a user message carries when a client request
 // submitted it: the inputId of the turn.steer command that wrote it, or the
-// durable acceptance id an ordinary send carries. It is the join key between a
-// reloaded history line and the live steering bubble the journal replays — it
-// is NOT a claim that the line was steered. STEER is that claim, and only the
-// server writes it.
+// durable acceptance id an ordinary send carries. It is the request/acceptance
+// id — NOT a join key. The transcript joins a folded steer by the stored
+// message's own id: a steer part's steerInput names it, and a live steer
+// frame's inputId carries it for a recorded input. STEER is the server's own
+// word on whether the line arrived as mid-turn steering.
 export const STEER_INPUT = 'inputId';
 export const STEER = 'steer';
 
@@ -627,12 +628,15 @@ export function liveHistory(items, live) {
 //
 // Two things the record has are replayed to a tab that did not watch the turn
 // from its first frame (a reload, another tab, a resync). A steer is written to
-// history as an ordinary user message carrying the inputId of the turn.steer
-// command, so its line is in history AND its bubble comes back from the
-// journal. The record wins — it is the full copy, with the annotations and
-// uploads the frame never carried — but it is drawn where the live segment
-// sits, not where history parked it: text that streamed before the steer must
-// stay above it. The caller hides the row in its history place instead.
+// history as a user line whose id the turn.steer frame already named — the
+// record's own message id for a recorded input — so its line is in history AND
+// its bubble comes back from the journal. The record wins — it is the full
+// copy, with the annotations and uploads the frame never carried — but it is
+// drawn where the live segment sits, not where history parked it: text that
+// streamed before the steer must stay above it. The caller hides the row in
+// its history place instead. An input with no line of its own (an owner's own
+// steer) carries its request id instead, which names no message — its live
+// bubble is all there is.
 //
 // And a turn that has already finished a step has that step's text and tool
 // calls in history, while the journal replays them from the beginning: drawn
@@ -651,7 +655,9 @@ export function liveSegments(live, items) {
   const byCall = new Map();
   for (const x of items || []) {
     if (x.kind === 'tool' && x.callId) { calls.add(x.callId); byCall.set(x.callId, x); }
-    if ((x.kind === 'user' || x.kind === 'event') && x.steerInput) rows.set(x.steerInput, x);
+    // The frame's inputId names the folded record's message id — never the
+    // message's own inputId field, which is the request/acceptance id.
+    if ((x.kind === 'user' || x.kind === 'event') && x.msg?.id) rows.set(x.msg.id, x);
   }
   // The history row is the one on screen once this prefix is dropped, so a
   // later key frame has to land on it or the card would keep the old keys.
@@ -726,35 +732,65 @@ export function withheldReplies(messages) {
   return ids;
 }
 
+// userRow is the one shape a stored user line takes as a transcript item —
+// at its own history place, or lifted to the position of the steer part that
+// folded it (same content, the part's item id keeps the DOM key stable).
+const userRow = (m, id) => ({
+  id,
+  // A compaction checkpoint is a boundary in the history, not the
+  // owner's word — its own row, so it never renders as a message.
+  // A fallback notice and a guard denial are typed records, not
+  // notes: each gets its own calm row and is never read from the
+  // message text.
+  kind: m.guard ? 'guard' : m.bindingFallback ? 'fallback' : isPrompt(m) ? 'user' : m.userType === 'compaction' ? 'compaction' : m.userType === 'event' && m.event ? 'event' : 'note',
+  msg: m,
+  fallback: m.bindingFallback,
+  guard: m.guard,
+  // The server's own word on whether this line arrived as mid-turn
+  // steering — the flag decides the steered rendering, never an id.
+  steer: m[STEER] === true,
+  // Who the line came from is the server's to say — another thread, a
+  // system event, the lead's brief, a linked chat — never something the
+  // transcript guesses from the text: the header reads these records,
+  // the body stays the sender's words.
+  ...provenance(m),
+});
+
 // historyItems flattens persisted messages into transcript items:
 // { kind: 'user', msg } | { kind: 'note', msg } | { kind: 'guard', guard }
 // | segment-like items. A guarded line and a withheld reply are drawn from
 // the server's records, never inferred from prose or position.
+//
+// A steer part joins to the user record it folded by that record's message
+// id — the part's steerInput — never by request ids or position. The joined
+// record renders once, at the part's position, with its whole provenance;
+// its own history row is suppressed. A keyed part whose record is not in the
+// loaded pages keeps a fallback bubble of the part's own text and uploads —
+// content is never silently dropped, and an earlier page that brings the
+// record upgrades the fallback into the joined row under the same item id.
+// A keyless part (written before the key existed) produces no row: its
+// record, when there is one, stays in its own history place.
 export function historyItems(messages) {
   const out = [];
   const withheld = withheldReplies(messages);
+  const records = new Map();
+  for (const m of messages) {
+    if (m.role === 'user' && m.id) records.set(m.id, m);
+  }
+  const joined = new Set();
+  for (const m of messages) {
+    if (m.role !== 'assistant') continue;
+    for (const part of m.parts || []) {
+      if (part?.kind === 'steer' && part.steerInput && records.has(part.steerInput)) {
+        joined.add(part.steerInput);
+      }
+    }
+  }
+  const claimed = new Set();
   for (const m of messages) {
     if (m.role === 'user') {
-      out.push({
-        // A compaction checkpoint is a boundary in the history, not the
-        // owner's word — its own row, so it never renders as a message.
-        // A fallback notice and a guard denial are typed records, not
-        // notes: each gets its own calm row and is never read from the
-        // message text.
-        id: m.id, kind: m.guard ? 'guard' : m.bindingFallback ? 'fallback' : isPrompt(m) ? 'user' : m.userType === 'compaction' ? 'compaction' : m.userType === 'event' && m.event ? 'event' : 'note', msg: m,
-        fallback: m.bindingFallback,
-        guard: m.guard,
-        // The join key to the live bubble, and the server's own word on
-        // whether this line arrived as mid-turn steering. Every durable
-        // acceptance carries an inputId, so the id alone says nothing.
-        steerInput: m[STEER_INPUT] || '',
-        steer: m[STEER] === true,
-        // Who the line came from is the server's to say — another thread, a
-        // system event, the lead's brief, a linked chat — never something the
-        // transcript guesses from the text: the header reads these records,
-        // the body stays the sender's words.
-        ...provenance(m),
-      });
+      if (joined.has(m.id)) continue;
+      out.push(userRow(m, m.id));
       continue;
     }
     if (m.role !== 'assistant') continue;
@@ -787,7 +823,22 @@ export function historyItems(messages) {
       } else if (part.kind === 'media') {
         try { out.push({ id, kind: 'media', attachments: [JSON.parse(part.text)] }); } catch { /* unreadable record */ }
       } else if (part.kind === 'steer') {
-        out.push({ id, kind: 'steer', text: part.text || '', attachments: part.attachments || [] });
+        const rec = part.steerInput ? records.get(part.steerInput) : null;
+        if (rec && !claimed.has(rec.id)) {
+          // The folded record renders here, whole — its provenance,
+          // annotations, and uploads — under the part's own item id. Its
+          // history-position row was suppressed above; a second part naming
+          // the same record claims nothing twice.
+          claimed.add(rec.id);
+          out.push(userRow(rec, id));
+        } else if (part.steerInput && !claimed.has(part.steerInput)) {
+          // Keyed but the record is not in the loaded pages: the part's own
+          // text and uploads still draw, as the steer bubble they are. An
+          // earlier page that brings the record joins it under this same id.
+          claimed.add(part.steerInput);
+          out.push({ id, kind: 'steer', text: part.text || '', attachments: part.attachments || [] });
+        }
+        // A keyless part says nothing the record's own row does not — no row.
       } else if (part.kind === 'elicitation') {
         try {
           const e = JSON.parse(part.text);
@@ -922,7 +973,10 @@ export function group(items) {
 // the server restarted mid-run or the turn ended without a word — and it is
 // drawn once as a heartbeatCut row holding the work it did, never folded into
 // an all-clear run. running says a turn is still live, so a heartbeat at the
-// very end is only cut once the run is over.
+// very end is only cut once the run is over. A routine heartbeat copy the
+// resident thread carries is already classified by the server: consecutive
+// ones become one routineHeartbeats row that counts them and keeps no
+// payload — the flag decides, so an unmarked copy is never guessed quiet.
 export function foldHeartbeats(items, { running = false } = {}) {
   // The kinds that open the next exchange after a heartbeat: another system
   // event, or the owner's own prompt. (historyItems emits 'event' for event
@@ -938,8 +992,21 @@ export function foldHeartbeats(items, { running = false } = {}) {
   };
   const out = [];
   let fold = null;
+  // routine is the open run of routine heartbeat copies in the resident
+  // thread — the server's own quiet classification, never read from text.
+  let routine = null;
   for (let i = 0; i < items.length; i++) {
     const it = items[i];
+    if (it.kind === 'text' && it.heartbeat?.routine === true) {
+      if (!routine) {
+        routine = { id: 'routine-heartbeats:' + it.id, kind: 'routineHeartbeats', count: 0 };
+        out.push(routine);
+      }
+      routine.count += 1;
+      fold = null;
+      continue;
+    }
+    routine = null;
     if (it.kind === 'event' && it.event?.source === 'heartbeat') {
       let j = i + 1;
       while (j < items.length && (items[j].kind === 'activity' || items[j].kind === 'ghosts')) j++;
@@ -1189,10 +1256,12 @@ export function turnEnds(items) {
     last = -1;
   };
   items.forEach((it, i) => {
-    if (it.kind === 'user' || it.kind === 'event' || it.kind === 'heartbeats') { close(); return; }
+    if (it.kind === 'user' || it.kind === 'event' || it.kind === 'heartbeats' || it.kind === 'routineHeartbeats') { close(); return; }
     if (it.kind === 'text' && it.heartbeat) {
       close();
-      if (it.text?.trim() && !isQuietReply(it.text)) {
+      // A heartbeat copy is its own response by ref: a routine one says
+      // nothing worth copying, a finding keeps its text whatever it reads.
+      if (it.text?.trim() && it.heartbeat.routine !== true) {
         texts.push(it.text.trim());
         last = i;
         close();

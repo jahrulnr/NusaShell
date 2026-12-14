@@ -220,7 +220,7 @@ export const api = {
   guardDecisions: (params) => request('GET', '/api/guard-decisions' + q(params || {})),
   contactRequests: () => request('GET', '/api/contact-requests'),
   dismissContactRequest: (channel, externalId) => request('DELETE', `/api/contact-requests?${new URLSearchParams({ channel, externalId })}`),
-  chats: () => request('GET', '/api/chats'),
+  chats: (query = {}) => request('GET', '/api/chats' + q(query)),
   memories: (f) => request('GET', '/api/memories' + q(f || {})),
   createMemory: (doc) => request('POST', '/api/memories', { body: doc }),
   updateMemory: (mid, doc) => request('PUT', `/api/memories/${id(mid)}`, { body: doc }),

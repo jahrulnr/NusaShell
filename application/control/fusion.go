@@ -40,16 +40,22 @@ const (
 	// landingWait bounds how long a handoff with wait false returns while its
 	// brief is still on the way into the sidekick's room.
 	landingWait = 30 * time.Second
+	// waitMargin is subtracted from the target. It does not guarantee that
+	// the client's deadline or the prompt cache outlasts the wait.
+	waitMargin = 30 * time.Second
 )
 
-// waitWindow bounds one fusion wait call. The lead's own MCP client has an
-// idle timeout of its own — Claude Code aborts a silent tool call at 1800s,
-// and Devin's harness TTLs every model at 5m — and the prompt-cache TTL
-// (29m30s for Claude Code, 5m for Devin) makes a single very long wait pay
-// for its own input again anyway. One call waits at most this long, then
-// releases "wait_window" so the lead calls again while the sidekick keeps
-// working. A var, not a const, so a test can shorten it.
-var waitWindow = 270 * time.Second
+// waitWindow is the wait window and unlimited flag one call runs with,
+// snapshotted from the fusion's settings as the call resolves them: the
+// target minutes less waitMargin, and unlimited only when the caller's
+// client keeps the call alive itself and the fusion allows it. Unlimited
+// lifts this call's window only — progress does not guarantee an external
+// deadline or cache retention on the client, so it says nothing about how
+// long the client's own harness lets the call run.
+func waitWindow(f *aggregate.Fusion, keepAlive bool) (time.Duration, bool) {
+	return time.Duration(f.WaitTargetMinutes())*time.Minute - waitMargin,
+		keepAlive && f.WaitUnlimitedWithProgress()
+}
 
 // UseFusions lets a fusion's lead hand work to its sidekick. Without it the
 // fusion tools answer that fusions are unavailable.
@@ -110,8 +116,10 @@ func (a *App) lead(ctx context.Context, self string) (drepo.ConversationInfo, *a
 // handoff opens the sidekick room on the fusion's sidekick runtime, in the
 // lead's folders; later ones continue the same context; a brief sent while
 // the sidekick still works joins that work as an update — there is never a
-// second sidekick. It then waits for the report (see awaitReport).
-func (a *App) Sidekick(ctx context.Context, self string, in HandoffInput) (result map[string]any, err error) {
+// second sidekick. It then waits for the report (see awaitReport); keepAlive
+// says the caller's client keeps the call alive itself, which lifts the
+// window when the fusion allows it.
+func (a *App) Sidekick(ctx context.Context, self string, in HandoffInput, keepAlive bool) (result map[string]any, err error) {
 	target := ""
 	defer func(start time.Time) { a.note(self, "sidekick", target, start, err) }(time.Now())
 	brief := strings.TrimSpace(in.Message)
@@ -173,7 +181,8 @@ func (a *App) Sidekick(ctx context.Context, self string, in HandoffInput) (resul
 			"next": "The sidekick works on it. Do your independent work, then call sidekick_wait for the report — before you report to the owner.",
 		}, nil
 	}
-	out, err := a.awaitReport(ctx, self, side.ID, before)
+	window, unlimited := waitWindow(f, keepAlive)
+	out, err := a.awaitReport(ctx, self, side.ID, before, window, unlimited)
 	if out != nil {
 		out["delivery"] = delivery
 		out["runtime"] = runtime
@@ -298,8 +307,8 @@ func (a *App) queueHandoff(ctx context.Context, side drepo.ConversationInfo, bri
 
 // SidekickWait waits again for the report of the handoff the sidekick is
 // working on — after new input released an earlier wait — or returns the
-// last one when it is idle.
-func (a *App) SidekickWait(ctx context.Context, self string) (result map[string]any, err error) {
+// last one when it is idle. keepAlive as for Sidekick.
+func (a *App) SidekickWait(ctx context.Context, self string, keepAlive bool) (result map[string]any, err error) {
 	target := ""
 	defer func(start time.Time) { a.note(self, "sidekick_wait", target, start, err) }(time.Now())
 	_, f, err := a.lead(ctx, self)
@@ -315,7 +324,8 @@ func (a *App) SidekickWait(ctx context.Context, self string) (result map[string]
 	}
 	target = side.ID
 	a.handedOff(self)
-	out, err := a.awaitReport(ctx, self, side.ID, 0)
+	window, unlimited := waitWindow(f, keepAlive)
+	out, err := a.awaitReport(ctx, self, side.ID, 0, window, unlimited)
 	if out != nil {
 		out["runtime"] = sidekickRuntime(f)
 	}
@@ -386,10 +396,12 @@ func (a *App) SidekickStop(ctx context.Context, self string) (result map[string]
 // report: the final reply after the latest handoff. A brief handed to the
 // queue lands a moment later than the call returns, and the room is idle in
 // between, so settling counts only once the room holds more than before
-// messages. The lead spends nothing while it waits, and it cannot poll —
-// but one call waits at most waitWindow, then releases "wait_window" so a
-// client with its own idle timeout never hangs the call; the sidekick keeps
-// working and the lead calls again. The wait also ends early, with
+// messages. window bounds one call unless unlimited lifts it: a windowed
+// call releases "wait_window" when the window ends; the client may still
+// end a call sooner, and the sidekick keeps working while
+// the lead calls again. Both arrive as snapshots of the fusion's settings
+// taken when the call started, so a settings edit while the wait runs moves
+// only the next call. The wait also ends early, with
 // status "running", for the things the lead must act on itself — new input
 // reached the lead (the owner, a chat, another thread), the sidekick asks
 // the owner for a permission it did not ask before, or the sidekick asks a
@@ -399,7 +411,7 @@ func (a *App) SidekickStop(ctx context.Context, self string) (result map[string]
 // can tell a steer it already saw from a queued prompt it has not. A wait the
 // caller abandons returns without touching the sidekick: TurnEnded decides
 // whether the owner stopped it.
-func (a *App) awaitReport(ctx context.Context, self, sideID string, before int) (map[string]any, error) {
+func (a *App) awaitReport(ctx context.Context, self, sideID string, before int, window time.Duration, unlimited bool) (map[string]any, error) {
 	start := a.sidekicks.LastArrival(self).Seq
 	windowStart := time.Now()
 	asked := map[string]bool{}
@@ -492,14 +504,14 @@ func (a *App) awaitReport(ctx context.Context, self, sideID string, before int) 
 		}
 		// The window is checked last so a release that lands on the same
 		// tick still wins: the lead acts on it, not on the clock.
-		if elapsed := time.Since(windowStart); elapsed >= waitWindow {
+		if elapsed := time.Since(windowStart); !unlimited && elapsed >= window {
 			out, err := a.report(ctx, self, sideID, false)
 			if out != nil {
 				waited := int(elapsed.Seconds())
 				out["released"] = "wait_window"
 				out["status"] = "running"
 				out["waitedSeconds"] = waited
-				out["windowSeconds"] = int(waitWindow.Seconds())
+				out["windowSeconds"] = int(window.Seconds())
 				if out["activity"] == "no_tool_calls_yet" {
 					out["next"] = fmt.Sprintf("The sidekick is still working (waited %ds of this call). No tool calls have been observed yet; empty recentToolCalls means no observed tool activity, not a stall. Call sidekick_wait again to keep waiting — the work continues; do not restart the handoff, do not redo its work.", waited)
 				} else {

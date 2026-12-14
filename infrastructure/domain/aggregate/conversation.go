@@ -1215,6 +1215,11 @@ func (c Conversation) ReplayWindow() []entity.Message {
 			continue
 		}
 		m := c.messages[i]
+		// A routine heartbeat copy is the owner's UI fold, not dialogue:
+		// the model never replays it.
+		if m.Heartbeat().IsRoutine() {
+			continue
+		}
 		if c.messageReplayFilter != nil && !c.messageReplayFilter(m) {
 			continue
 		}
@@ -1381,6 +1386,11 @@ func (c *Conversation) EstimatedTokens() int {
 			continue
 		}
 		m := c.messages[i]
+		// A routine heartbeat copy costs the model nothing: it is not
+		// replayed, so it never forces a fold.
+		if m.Heartbeat().IsRoutine() {
+			continue
+		}
 		chars += len(m.Content())
 		flat += len(m.Attachments()) * attachmentTokenEstimate
 		for _, v := range m.OptionalContent() {

@@ -103,14 +103,17 @@ Anything a heartbeat must remember beyond that tail belongs in
 
 When a heartbeat ends:
 
-- `HEARTBEAT_OK` writes nothing to NusaBoss.
-- A report is appended to the NusaBoss thread as a NusaBoss message, marked as
-  coming from a heartbeat and linked to its run in the watch room. It is
-  delivered to the owner's chats exactly as today (`alerts.Report`,
-  `notify_owner`).
+- An exact `HEARTBEAT_OK` closes a quiet run. Its copy in NusaBoss is marked
+  routine, never alerts the owner, and is excluded from model replay and
+  budgeting. The transcript folds consecutive routine copies into a muted
+  status line. No report file is written for quiet runs.
+- A finding is appended to NusaBoss as a NusaBoss message, marked as coming
+  from a heartbeat and linked to its run in the watch room. It carries a short
+  summary and a link to the full Markdown report in the shared workspace.
+  Alerts still use the existing paths (`alerts.Report`, `notify_owner`).
 
-The owner sees the report where they talk to NusaBoss, and can reply to it. A
-later owner turn replays the report text but not its tool runs.
+The owner sees the finding where they talk to NusaBoss, and can reply to it.
+A later owner turn replays the finding text but not its tool runs.
 
 ### 5. A heartbeat no longer waits on the owner
 

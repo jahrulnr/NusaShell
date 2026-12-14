@@ -338,7 +338,7 @@ export function usePopoverOpen(show) {
 // it on a click outside the panel, for the dialogs that only show something
 // (a preview), never the ones that hold a form. size "wide" is for content
 // that needs two columns (a diff's before and after).
-export function Dialog({ open, onClose, title, children, footer, backdrop = false, size = 'default', class: cls = '' }) {
+export function Dialog({ open, onClose, title, children, footer, backdrop = false, size = 'default', class: cls = '', contentClass = '', bodyClass = '' }) {
   const ref = useRef();
   useEffect(() => {
     const d = ref.current;
@@ -352,12 +352,12 @@ export function Dialog({ open, onClose, title, children, footer, backdrop = fals
   const width = size === 'wide' ? 'w-[min(1100px,calc(100vw-24px))]' : 'w-[min(640px,calc(100vw-24px))]';
   return html`<dialog ref=${ref} onClose=${onClose} onCancel=${(e) => { e.preventDefault(); onClose(); }} onClick=${outside}
     class=${cx('bg-panel text-fg border border-line rounded-2xl shadow-pop p-0 backdrop:bg-black/50 max-h-[min(85dvh,900px)] m-auto', width, cls)}>
-    ${open && html`<div class="flex flex-col max-h-[min(85dvh,900px)]">
+    ${open && html`<div class=${cx('flex flex-col max-h-[min(85dvh,900px)]', contentClass)}>
       <header class="flex items-center justify-between gap-3 px-5 py-3.5 border-b border-line">
         <h2 class="text-[15px] font-semibold">${title}</h2>
         <${IconButton} icon="x" label="Close" onClick=${onClose} />
       </header>
-      <div class="flex-1 min-h-0 overflow-y-auto px-5 py-4">${children}</div>
+      <div class=${cx('flex-1 min-h-0 overflow-y-auto px-5 py-4', bodyClass)}>${children}</div>
       ${footer && html`<footer class="flex items-center justify-end gap-2 px-5 py-3 border-t border-line">${footer}</footer>`}
     </div>`}
   </dialog>`;

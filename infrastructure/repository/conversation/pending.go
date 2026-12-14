@@ -254,8 +254,9 @@ func eventOf(e valueobject.SystemEvent) *eventRecord {
 
 // heartbeatRecord is the stored provenance of a heartbeat report line.
 type heartbeatRecord struct {
-	Room string `json:"room"`
-	Run  string `json:"run"`
+	Room    string `json:"room"`
+	Run     string `json:"run"`
+	Routine bool   `json:"routine,omitempty"`
 }
 
 // heartbeatOf answers the record for a message's heartbeat reference, nil
@@ -264,7 +265,7 @@ func heartbeatOf(h valueobject.HeartbeatRef) *heartbeatRecord {
 	if !h.Set() {
 		return nil
 	}
-	return &heartbeatRecord{Room: h.Room, Run: h.Run}
+	return &heartbeatRecord{Room: h.Room, Run: h.Run, Routine: h.Routine}
 }
 
 // handoffRecord is the stored provenance of a fusion lead's brief.

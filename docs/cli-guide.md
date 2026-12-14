@@ -392,13 +392,15 @@ A *provider* is a configured API endpoint — OpenRouter, OpenAI,
 Anthropic, Gemini, a local server: endpoint, wire style, credential, and a
 catalog of model ids. An aggregator provider such as OpenRouter can also
 pin the *upstream* that serves a model (DeepInfra, Together, …); the WebUI
-picks it per turn. Five subcommands manage them:
+picks it per turn. These commands manage them:
 
 ```text
 nusashell provider list                sanitized table of all providers
 nusashell provider show <id>           detail plus the model catalog
 nusashell provider add <id> [flags]    register a new provider
 nusashell provider set <id> [flags]    edit fields; key flags rotate the credential
+nusashell provider model set <provider-id> <model-id> [flags]
+                                      set or clear one model's usable context window
 nusashell provider delete <id>         remove the provider and its vaulted key
 ```
 
@@ -475,6 +477,22 @@ An `env:` reference is resolved on every send, so rotating the variable
 needs no CLI action — but a provider pointing at an unset variable is
 marked `broken` in `list` and cannot be selected in the WebUI until the
 variable exists.
+
+### Set one model's usable context window
+
+```sh
+nusashell provider model set openrouter anthropic/claude-sonnet-4 --usable-window 128000
+nusashell provider model set openrouter anthropic/claude-sonnet-4 --clear-usable-window
+```
+
+Pass exactly one of the two flags. The model must already be in the provider's
+catalog. The override must be positive and cannot exceed the model's maximum
+context window, when known. It limits compaction budgeting without changing
+that maximum. The command prints the updated model row; `provider show`
+displays the same `usable=` value, and Settings → Providers shows it as
+**Usable window (tokens)**. Clearing the override returns to budgeting from
+the advertised maximum. Catalog refreshes preserve the override for models
+that remain in the catalog.
 
 ### Styles, honestly
 
@@ -632,6 +650,8 @@ Log in with each agent's own CLI before first use. A running server picks
 up changes on the agent's next turn.
 
 ## Managing fusions: `nusashell fusion`
+
+Configure the per-Fusion sidekick wait in **Settings → Fusions**; the CLI shows these values and preserves them on edits but has no wait-setting flags. The target defaults to 5 minutes (270 seconds after the 30-second margin). Progress-capable clients may wait without periodic releases by default; the setting can be disabled. External timeouts and cache retention are not guaranteed. See [Pair two runtimes in a fusion](tutorials/fusions.md#configure-the-wait).
 
 A *fusion* pairs a lead and one sidekick in a thread — the lead the owner
 talks to, and a persistent sidekick the lead hands work to. Each side is

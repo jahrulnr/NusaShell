@@ -2,7 +2,7 @@
 // an outside service calls its webhook. Each run
 // is a turn in a thread — a new one per run, or one the automation keeps —
 // and its reply can also go to a WhatsApp or Telegram chat.
-import { html, useEffect, useState } from '/vendor/preact/htm-preact.mjs';
+import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, toast, askConfirm, same } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
 import { navigate, loadFusions } from '../lib/chat.js';
@@ -10,6 +10,7 @@ import { Icon } from './icons.js';
 import { cx, Button, Dialog, ErrorBlock, Select, Spinner, Toggle, relTime } from './ui.js';
 import { DateTimeField, NumberField, TimeField } from './fields.js';
 import { ModelPicker } from './pickers.js';
+import { OptionSearch } from './option-search.js';
 
 const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full';
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -122,6 +123,7 @@ function runtimeName(s, a) {
 }
 
 const chatKey = (c) => (c ? `${c.channel}:${c.chatId}:${c.thread || ''}` : '');
+const chatRowText = (c) => `${c.display || c.chatId} · ${c.channel === 'whatsapp' ? 'WhatsApp' : c.channel === 'telegram' ? 'Telegram' : c.channel}${c.group ? ' group' : ''}`;
 
 function state(a) {
   if (!a.enabled) return ['Paused', 'text-faint'];
@@ -301,21 +303,87 @@ function AutomationDialog({ auto: a, automations = [], zone: serverZone, onClose
     expires: a?.expiresAt ? zoned(Date.parse(a.expiresAt), tz) : '', enabled: a ? a.enabled !== false : true,
   }));
   const set = (k) => (v) => setF((x) => ({ ...x, [k]: v }));
-  const [chats, setChats] = useState({ status: 'idle', items: [] });
+  const [chatQuery, setChatQuery] = useState('');
+  const [chatList, setChatList] = useState({ status: 'idle', items: [], total: 0, hasMore: false });
+  const [pickedChat, setPickedChat] = useState(null);
+  const [chatKeyStatus, setChatKeyStatus] = useState(f.notify ? 'loading' : 'idle');
+  const [chatsEmpty, setChatsEmpty] = useState(null);
+  const chatSeq = useRef(0);
+  const chatTimer = useRef(0);
+  const notifyRef = useRef(f.notify);
+  notifyRef.current = f.notify;
   const [busy, setBusy] = useState('');
   const [err, setErr] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
+  // The dialog opens with no list request: a saved notify key resolves
+  // once through ?key= so the trigger can name the chat. The list itself
+  // waits for the picker to open.
   useEffect(() => {
     if (!open) return;
-    setChats({ status: 'loading', items: [] });
-    api.chats().then((r) => setChats({ status: 'ready', items: r.data }), () => setChats({ status: 'error', items: [] }));
+    setChatQuery('');
+    setChatList({ status: 'idle', items: [], total: 0, hasMore: false });
+    setPickedChat(null);
+    setChatsEmpty(null);
+    setChatKeyStatus('idle');
+    if (!f.notify) return;
+    const key = f.notify;
+    setChatKeyStatus('loading');
+    let alive = true;
+    api.chats({ key }).then((r) => {
+      if (!alive || notifyRef.current !== key) return;
+      const row = r.data?.[0] || null;
+      setPickedChat(row);
+      setChatKeyStatus(row ? 'ready' : 'missing');
+    }).catch(() => {
+      if (alive && notifyRef.current === key) setChatKeyStatus('missing');
+    });
+    return () => { alive = false; clearTimeout(chatTimer.current); };
   }, [open]);
   const cron = buildCron(f);
 
-  const chatOptions = [{ value: '', text: 'Only the thread' }, ...chats.items.map((c) => ({
-    value: c.key, text: `${c.display || c.chatId} · ${c.channel === 'whatsapp' ? 'WhatsApp' : c.channel === 'telegram' ? 'Telegram' : c.channel}${c.group ? ' group' : ''}`,
-  }))];
-  if (f.notify && !chats.items.some((c) => c.key === f.notify)) chatOptions.push({ value: f.notify, text: f.notify.split(':')[1] + ' (no longer linked)' });
+  // One page of chats for the picker's current query; a slower answer to
+  // a superseded query is dropped by the sequence. Appends never repeat a
+  // key already listed.
+  const loadChats = (q, { append = false } = {}) => {
+    const seq = ++chatSeq.current;
+    const offset = append ? chatList.items.length : 0;
+    setChatList((cur) => ({ ...cur, status: 'loading' }));
+    api.chats(append ? { q, offset, limit: 30 } : { q, limit: 30 }).then((r) => {
+      if (seq !== chatSeq.current) return;
+      const rows = r.data || [];
+      const pg = r.page || {};
+      setChatList((cur) => {
+        if (!append) return { status: 'ready', items: rows, total: pg.total ?? rows.length, hasMore: !!pg.hasMore };
+        const have = new Set(cur.items.map((x) => x.key));
+        return { status: 'ready', items: [...cur.items, ...rows.filter((c) => !have.has(c.key))], total: pg.total ?? cur.total, hasMore: !!pg.hasMore };
+      });
+      if (!q) setChatsEmpty((cur) => (cur === null ? (pg.total ?? rows.length) === 0 : cur));
+    }).catch(() => {
+      if (seq === chatSeq.current) setChatList((cur) => ({ ...cur, status: 'error' }));
+    });
+  };
+  const onChatQuery = (q) => {
+    setChatQuery(q);
+    clearTimeout(chatTimer.current);
+    chatTimer.current = setTimeout(() => loadChats(q), 250);
+  };
+  const onChatOpen = () => {
+    if (chatList.status === 'idle' || chatList.status === 'error') loadChats(chatQuery);
+  };
+  const onChatMore = () => {
+    if (chatList.hasMore && chatList.status !== 'loading') loadChats(chatQuery, { append: true });
+  };
+  const onChatRetry = () => loadChats(chatQuery);
+  const pickChat = (v) => {
+    set('notify')(v);
+    if (!v) { setPickedChat(null); return; }
+    setPickedChat(chatList.items.find((c) => c.key === v) || null);
+  };
+  const chatTriggerText = !f.notify ? 'Only the thread'
+    : pickedChat && pickedChat.key === f.notify ? chatRowText(pickedChat)
+    : chatKeyStatus === 'loading' ? 'Loading…'
+    : `${f.notify.split(':')[1] || f.notify} (no longer linked)`;
+  const chatItems = chatList.items.map((c) => ({ value: c.key, text: chatRowText(c) }));
 
   const save = async () => {
     setErr('');
@@ -326,8 +394,9 @@ function AutomationDialog({ auto: a, automations = [], zone: serverZone, onClose
       const providerId = !agent && !fusion ? f.runtime?.providerId || '' : '';
       const modelId = fusion ? '' : f.runtime?.modelId || '';
       const notify = f.notify ? (() => {
-        const c = chats.items.find((x) => x.key === f.notify);
-        if (c) return { channel: c.channel, chatId: c.chatId, thread: c.thread || '' };
+        if (pickedChat && pickedChat.key === f.notify) {
+          return { channel: pickedChat.channel, chatId: pickedChat.chatId, thread: pickedChat.thread || '' };
+        }
         const [channel, chatId, thread] = f.notify.split(':');
         return { channel, chatId, thread };
       })() : null;
@@ -429,8 +498,11 @@ function AutomationDialog({ auto: a, automations = [], zone: serverZone, onClose
           { value: 'new', text: 'A new thread each run' }, { value: 'same', text: 'One thread for every run' }]} />`,
           f.thread === 'same' ? 'Each run sees the earlier ones.' : 'Runs start fresh.')}
         ${field('Project', html`<${Select} label="Project" value=${f.projectId} onChange=${set('projectId')} options=${projectOptions} />`, 'New threads work in its folders.')}
-        ${field('Also send the reply to', html`<${Select} label="Result chat" value=${f.notify} onChange=${set('notify')} options=${chatOptions} />`,
-          chats.status === 'ready' && !chats.items.length ? 'Chats appear here after they message NusaShell once.' : 'The final reply only; tool work stays on the web.')}
+        ${field('Also send the reply to', html`<${OptionSearch} label="Result chat" value=${f.notify} text=${chatTriggerText}
+          none=${{ value: '', text: 'Only the thread' }} items=${chatItems} query=${chatQuery} onQuery=${onChatQuery}
+          status=${chatList.status} hasMore=${chatList.hasMore} onMore=${onChatMore} onRetry=${onChatRetry}
+          onOpen=${onChatOpen} onPick=${pickChat} placeholder="Search chats" emptyText="No chats match." />`,
+          chatsEmpty === true ? 'Chats appear here after they message NusaShell once.' : 'The final reply only; tool work stays on the web.')}
         ${field('Stop after', html`<${DateTimeField} clearable label="Expires at" value=${f.expires} onChange=${set('expires')} />`, 'Optional. No run starts after this.')}
         ${field('Then run', html`<${Select} label="Next automation" value=${f.next} onChange=${set('next')} options=${nextOptions} />`,
           'On success, this run’s final reply becomes the next automation’s input.')}

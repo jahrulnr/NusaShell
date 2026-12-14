@@ -211,11 +211,21 @@ func (t *turnSink) release(input valueobject.UserInput, record *entity.Message, 
 		if delivered != nil {
 			delivered()
 		}
+		// The part names the folded input by its message id — the
+		// accepted record's — so a reloaded transcript can place it
+		// where the turn took it. With no record (an owner or chat
+		// steer writes no provenance line) the acceptance/request id
+		// is the only identity the fold has.
+		steerInput := input.InputID
+		if record != nil {
+			steerInput = record.ID()
+		}
 		t.parts = append(t.parts, entity.MessagePart{
 			Kind:             entity.MessagePartSteer,
 			Text:             input.Text,
 			SteerAttachments: input.Attachments,
 			SteerContext:     strings.TrimSpace(valueobject.ReferenceNote(input.References) + "\n\n" + valueobject.AnnotationNote(input.Annotations)),
+			SteerInput:       steerInput,
 		})
 		if record != nil {
 			t.emit(event.NewSteerRecordEvent(*record))

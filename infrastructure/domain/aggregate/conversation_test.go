@@ -523,6 +523,43 @@ func TestModelReplaySkipsQuietHeartbeats(t *testing.T) {
 	}
 }
 
+// A routine heartbeat copy is the transcript's fold, not dialogue: it stays
+// stored for the UI but never reaches model replay or the token estimate —
+// the flag decides, not the text, so even non-token content is excluded.
+func TestRoutineHeartbeatCopyStaysOutOfReplayAndEstimate(t *testing.T) {
+	c := mustConv(t)
+	add := func(role enum.Role, text string, hb valueobject.HeartbeatRef) {
+		m, _ := entity.NewMessage(role, text)
+		m.SetHeartbeat(hb)
+		c.Append(m)
+	}
+	add(enum.RoleUser, "hi", valueobject.HeartbeatRef{})
+	add(enum.RoleAssistant, "hello", valueobject.HeartbeatRef{})
+	// The routine copy's text is deliberately not the quiet token: the
+	// flag, not the prose, is what replay and the estimate read.
+	add(enum.RoleAssistant, "the full check report the fold hides", valueobject.HeartbeatRef{Room: "c_watch", Run: "run_1", Routine: true})
+	// A finding copy is an ordinary assistant line: replayed and counted.
+	add(enum.RoleAssistant, "Disk is at 95%.", valueobject.HeartbeatRef{Room: "c_watch", Run: "run_2"})
+
+	var got []string
+	for _, m := range c.ModelReplay() {
+		got = append(got, m.Content())
+	}
+	want := []string{"hi", "hello", "Disk is at 95%."}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("replay = %q, want %q", got, want)
+	}
+	if len(c.Messages()) != 4 {
+		t.Fatalf("stored history changed: %d messages", len(c.Messages()))
+	}
+	// The estimate counts what is replayed: system prompt plus the three
+	// kept lines, the routine copy's runes nowhere.
+	chars := len(c.SystemPrompt()) + len("hi") + len("hello") + len("Disk is at 95%.")
+	if est := c.EstimatedTokens(); est != chars/4 {
+		t.Fatalf("EstimatedTokens = %d, want %d", est, chars/4)
+	}
+}
+
 // Session options start from the agent's defaults in their stored order: a
 // pick of the same id replaces that default in place, and a new pick appends.
 func TestAgentSessionOptionsMergePicksInApplyOrder(t *testing.T) {

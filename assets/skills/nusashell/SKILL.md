@@ -38,6 +38,7 @@ nusashell provider list
 nusashell provider show <id>
 nusashell provider add <id> --style completion --endpoint <url> --models a,b --key-stdin
 nusashell provider set <id> --key-env OPENROUTER_API_KEY
+nusashell provider model set <provider-id> <model-id> --usable-window 256000  # or --clear-usable-window
 nusashell provider delete <id>
 ```
 
@@ -64,6 +65,8 @@ nusashell agent remove <id>
 The agent CLI must be installed and signed in for the same user that runs NusaShell. Approval policies are `ask`, `auto_safe`, and `auto_all`. `--env NAME=VALUE` vaults a value, `env:VAR` reads the server's environment, and `--auto-start` keeps the process resident. Changes apply on the agent's next turn.
 
 ## Fusions
+
+Configure a fusion's sidekick wait in Settings → Fusions. The 5-minute default target gives a 270-second window after the 30-second margin. A progress-capable client can bypass periodic releases when the default checkbox is enabled; turn it off to enforce the window. Without progress the window applies. The external client can end a call sooner and cache retention is not guaranteed. CLI edits preserve these settings; the CLI has no wait-setting flags.
 
 ```sh
 nusashell fusion list

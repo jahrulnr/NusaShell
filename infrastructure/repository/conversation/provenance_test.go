@@ -152,3 +152,61 @@ func TestRelayWorkerFlagRoundTrips(t *testing.T) {
 		t.Fatalf("ordinary relay record carries the flag: %s", raw)
 	}
 }
+
+// The routine flag on a heartbeat copy is part of the stored provenance: a
+// fresh repository over the same directory reads it back, a finding copy
+// stores no flag at all, and a record written before the field existed
+// decodes to false — absent means finding, never routine.
+func TestHeartbeatRoutineRoundTrips(t *testing.T) {
+	dir := t.TempDir()
+	repo := NewConversationRepository(dir)
+	room := newConv(t, "c_heartbeat")
+	if err := repo.Save(t.Context(), room); err != nil {
+		t.Fatal(err)
+	}
+	routine, err := entity.NewMessage(enum.RoleAssistant, valueobject.QuietReply)
+	if err != nil {
+		t.Fatal(err)
+	}
+	routine.SetHeartbeat(valueobject.HeartbeatRef{Room: "c_watch", Run: "run_1", Routine: true})
+	finding, err := entity.NewMessage(enum.RoleAssistant, "Disk is at 95%")
+	if err != nil {
+		t.Fatal(err)
+	}
+	finding.SetHeartbeat(valueobject.HeartbeatRef{Room: "c_watch", Run: "run_2"})
+	for _, m := range []entity.Message{routine, finding} {
+		if _, err := repo.AppendMessage(t.Context(), room.ID(), m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	loaded, err := NewConversationRepository(dir).Load(t.Context(), room.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs := loaded.Messages()
+	if len(msgs) != 2 {
+		t.Fatalf("history = %d messages, want 2", len(msgs))
+	}
+	if hb := msgs[0].Heartbeat(); !hb.IsRoutine() || hb.Room != "c_watch" || hb.Run != "run_1" {
+		t.Fatalf("routine copy = %+v", hb)
+	}
+	if hb := msgs[1].Heartbeat(); hb.Routine || !hb.Set() {
+		t.Fatalf("finding copy = %+v, want the flag clear", hb)
+	}
+	// False is omitted on disk: an old record's heartbeat object carries
+	// only room and run, and it hydrates as a finding copy.
+	raw, err := json.Marshal(heartbeatOf(valueobject.HeartbeatRef{Room: "c_watch", Run: "run_2"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "routine") {
+		t.Fatalf("finding record carries the flag: %s", raw)
+	}
+	old, err := decodeMessage(messageRecord{ID: "m_old", Role: enum.RoleAssistant.String(), Content: "Disk is at 95%", Heartbeat: &heartbeatRecord{Room: "c_watch", Run: "run_2"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hb := old.Heartbeat(); !hb.Set() || hb.Routine {
+		t.Fatalf("legacy record = %+v, want a set ref with routine clear", hb)
+	}
+}

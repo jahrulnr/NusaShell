@@ -8,10 +8,10 @@ import { useStore, toast, askConfirm } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
 import { loadFusions, navigate } from '../lib/chat.js';
 import { Icon } from './icons.js';
-import { cx, Button, Select, ErrorBlock, Spinner } from './ui.js';
+import { cx, Button, Select, Checkbox, ErrorBlock, Spinner } from './ui.js';
 import { ModelPicker, sideLabel } from './pickers.js';
 import { DefaultOptions } from './agent-options.js';
-import { sideBody, sideFromPick } from '../lib/fusions.js';
+import { sideBody, sideFromPick, parseWaitTarget, waitEffectiveSeconds, WAIT_TARGET_DEFAULT_MINUTES, WAIT_UNLIMITED_DEFAULT } from '../lib/fusions.js';
 
 const EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 const cap = (s) => s[0].toUpperCase() + s.slice(1);
@@ -161,23 +161,35 @@ function FusionEditor({ fusion }) {
     description: fusion?.description || '',
     lead: { agentId: '', providerId: '', modelId: '', ...(fusion?.lead || {}) },
     sidekick: { agentId: '', providerId: '', modelId: '', ...(fusion?.sidekick || {}) },
+    waitTarget: String(fusion?.waitTargetMinutes ?? WAIT_TARGET_DEFAULT_MINUTES),
+    waitUnlimited: fusion?.waitUnlimitedWithProgress ?? WAIT_UNLIMITED_DEFAULT,
   }));
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
+  const [waitError, setWaitError] = useState(false);
   const set = (patch) => setF((x) => ({ ...x, ...patch }));
   const complete = (side) => !!(side.agentId || (side.providerId && side.modelId));
-  const body = { name: f.name, description: f.description, lead: sideBody(f.lead), sidekick: sideBody(f.sidekick) };
+  const waitMinutes = parseWaitTarget(f.waitTarget);
+  const waitOk = waitMinutes !== null;
+  const effectiveWait = waitOk ? waitEffectiveSeconds(waitMinutes) : null;
+  const body = { name: f.name, description: f.description, lead: sideBody(f.lead), sidekick: sideBody(f.sidekick),
+    waitTargetMinutes: waitMinutes, waitUnlimitedWithProgress: f.waitUnlimited };
   const saved = fusion && { name: fusion.name, description: fusion.description, lead: sideBody({ agentId: '', providerId: '', modelId: '', ...fusion.lead }),
-    sidekick: sideBody({ agentId: '', providerId: '', modelId: '', ...fusion.sidekick }) };
+    sidekick: sideBody({ agentId: '', providerId: '', modelId: '', ...fusion.sidekick }),
+    waitTargetMinutes: fusion.waitTargetMinutes ?? WAIT_TARGET_DEFAULT_MINUTES,
+    waitUnlimitedWithProgress: fusion.waitUnlimitedWithProgress ?? WAIT_UNLIMITED_DEFAULT };
   const dirty = isNew || JSON.stringify(saved) !== JSON.stringify(body);
   const pairing = complete(f.lead) && complete(f.sidekick) ? `${kindOf(f.lead)} lead · ${kindOf(f.sidekick)} sidekick` : '';
 
   const save = async (e) => {
     e?.preventDefault();
+    if (busy) return;
     if (!f.name.trim()) { setError('Give the fusion a name.'); return; }
     if (!complete(f.lead) || !complete(f.sidekick)) { setError('Pick both a lead and a sidekick.'); return; }
+    if (!waitOk) { setWaitError(true); return; }
     setBusy('save');
     setError('');
+    setWaitError(false);
     try {
       const payload = { ...body, ...(fusion ? { updatedAt: fusion.updatedAt } : {}) };
       const v = isNew ? await api.createFusion(payload) : await api.saveFusion(fusion.id, payload);
@@ -196,6 +208,12 @@ function FusionEditor({ fusion }) {
       toast(`${fusion.name} deleted.`);
       navigate('#/settings/fusions');
     } catch (err) { setError(errorText(err)); setBusy(''); }
+  };
+  // resetWait restores only the two wait drafts to the defaults — it is a
+  // draft change like any other, never a save.
+  const resetWait = () => {
+    set({ waitTarget: String(WAIT_TARGET_DEFAULT_MINUTES), waitUnlimited: WAIT_UNLIMITED_DEFAULT });
+    setWaitError(false);
   };
 
   return html`<form noValidate onSubmit=${save} class="pb-24 sm:pb-0">
@@ -233,12 +251,42 @@ function FusionEditor({ fusion }) {
       <${SideCard} title="Sidekick" side=${f.sidekick} efforts=${effortsOf(s, f.sidekick)} onPick=${(v) => set({ sidekick: v })} onRuns=${(p) => set({ sidekick: { ...f.sidekick, ...p } })}
         desc="Does the hands-on work the lead hands it: implementation, builds, tests, verification. It keeps its context across handoffs, works in the same folders, and never talks to you. A cheaper, fast model fits." />
 
-      <div class="rounded-xl bg-raised px-4 py-3 text-xs text-muted flex flex-col gap-1">
-        <span class="font-medium text-fg text-[12px]">How a fusion thread runs</span>
-        <span>The lead gets the <code class="font-mono">sidekick</code>, <code class="font-mono">sidekick_wait</code>, <code class="font-mono">sidekick_answer</code>, and <code class="font-mono">sidekick_stop</code> tools — an agent lead through NusaShell's <code class="font-mono">fusion</code> MCP server, attached only while the thread runs this fusion.</span>
-        <span>The first handoff opens the sidekick thread; later ones continue it. It stays out of the thread list — open it from the Sidekick row above the lead's composer, which also says whether it is working.</span>
-        <span>A permission the sidekick asks for waits in the sidekick thread — the lead tells you when one does. A question the sidekick asks goes to the lead: it answers what is within its brief and brings you what needs your decision. You can also answer in the sidekick thread.</span>
-        <span>Each side runs with the options set here; the thread's model picker shows them but does not change them.</span>
+      <details class="rounded-xl bg-raised px-4 py-3 text-xs text-muted">
+        <summary class="cursor-pointer select-none text-[12px] font-medium text-fg">How a fusion works</summary>
+        <div class="flex flex-col gap-1 mt-2">
+          <span>The lead gets the <code class="font-mono">sidekick</code>, <code class="font-mono">sidekick_wait</code>, <code class="font-mono">sidekick_answer</code>, and <code class="font-mono">sidekick_stop</code> tools — an agent lead through NusaShell's <code class="font-mono">fusion</code> MCP server, attached only while the thread runs this fusion.</span>
+          <span>The first handoff opens the sidekick thread; later ones continue it. It stays out of the thread list — open it from the Sidekick row above the lead's composer, which also says whether it is working.</span>
+          <span>A permission the sidekick asks for waits in the sidekick thread — the lead tells you when one does. A question the sidekick asks goes to the lead: it answers what is within its brief and brings you what needs your decision. You can also answer in the sidekick thread.</span>
+          <span>Each side runs with the options set here; the thread's model picker shows them but does not change them.</span>
+        </div>
+      </details>
+
+      <div class="rounded-xl border border-line bg-panel px-4 py-3.5 flex flex-col gap-3">
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-[13px] font-medium">Sidekick wait</span>
+          <${Button} onClick=${resetWait}>Reset wait settings</${Button}>
+        </div>
+        <div class="flex flex-col gap-1 sm:max-w-56">
+          <label for="fusion-wait-target" class="text-[13px] font-medium">Target duration (minutes)</label>
+          <input id="fusion-wait-target" class=${inputCls} inputmode="numeric" value=${f.waitTarget}
+            aria-invalid=${waitError ? 'true' : undefined} aria-describedby="fusion-wait-hint${waitError ? ' fusion-wait-error' : ''}"
+            onInput=${(e) => { const v = e.target.value; set({ waitTarget: v }); if (parseWaitTarget(v) !== null) setWaitError(false); }} />
+          <span id="fusion-wait-hint" class="text-xs text-faint">1–1440 minutes; the wait ends 30 seconds before the target.</span>
+          ${effectiveWait !== null && html`<span class="text-xs text-muted">Effective wait: ${effectiveWait} seconds</span>`}
+          ${waitError && html`<span id="fusion-wait-error" role="alert" class="text-xs text-bad">Enter a whole number between 1 and 1440 minutes.</span>`}
+        </div>
+        <div class="flex flex-col gap-1">
+          <${Checkbox} checked=${f.waitUnlimited} onChange=${(v) => set({ waitUnlimited: v })}>Wait without a window when progress is supported</${Checkbox}>
+          <p class="text-xs text-faint">Clients may time out sooner; cache hits aren't guaranteed.</p>
+        </div>
+        <details class="text-xs text-muted">
+          <summary class="cursor-pointer select-none text-muted">About this setting</summary>
+          <div class="flex flex-col gap-1 mt-1.5">
+            <p>Applies to every thread using this fusion, starting with its next wait. It does not limit sidekick work.</p>
+            <p>With progress and the checkbox enabled, NusaShell does not release the wait periodically. Otherwise, it uses the effective wait. Inference time and provider behavior affect caching; shorter waits can cause more full-context reads.</p>
+            <p>For example, Claude API's default cache lifetime is 5 minutes; OpenAI's GPT-5.6 and later API models use 30 minutes by default. GLM's cache lifetime is not specified in its documentation. Harness settings and actual cache behavior may differ.</p>
+          </div>
+        </details>
       </div>
 
       ${error && html`<p role="alert" class="text-[13px] text-bad">${error}</p>`}

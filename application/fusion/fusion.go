@@ -42,12 +42,14 @@ type Side struct {
 
 // View is the fusion projection.
 type View struct {
-	ID          string    `json:"id"`
-	Name        string    `json:"name"`
-	Description string    `json:"description"`
-	Lead        Side      `json:"lead"`
-	Sidekick    Side      `json:"sidekick"`
-	UpdatedAt   time.Time `json:"updatedAt"`
+	ID                        string    `json:"id"`
+	Name                      string    `json:"name"`
+	Description               string    `json:"description"`
+	Lead                      Side      `json:"lead"`
+	Sidekick                  Side      `json:"sidekick"`
+	WaitTargetMinutes         int       `json:"waitTargetMinutes"`
+	WaitUnlimitedWithProgress bool      `json:"waitUnlimitedWithProgress"`
+	UpdatedAt                 time.Time `json:"updatedAt"`
 }
 
 func side(s valueobject.FusionSide) Side {
@@ -63,6 +65,7 @@ func side(s valueobject.FusionSide) Side {
 
 func view(f *aggregate.Fusion) View {
 	return View{ID: f.ID(), Name: f.Name(), Description: f.Description(), Lead: side(f.Lead()), Sidekick: side(f.Sidekick()),
+		WaitTargetMinutes: f.WaitTargetMinutes(), WaitUnlimitedWithProgress: f.WaitUnlimitedWithProgress(),
 		UpdatedAt: f.UpdatedAt()}
 }
 
@@ -72,6 +75,12 @@ type Input struct {
 	Description string `json:"description"`
 	Lead        Side   `json:"lead"`
 	Sidekick    Side   `json:"sidekick"`
+	// WaitTargetMinutes is the sidekick-wait target in whole minutes and
+	// WaitUnlimitedWithProgress whether a progress-capable client may wait
+	// past it; a nil field takes the fusion default — an explicit false is
+	// false.
+	WaitTargetMinutes         *int  `json:"waitTargetMinutes"`
+	WaitUnlimitedWithProgress *bool `json:"waitUnlimitedWithProgress"`
 	// UpdatedAt is the version the edit was based on; a stored fusion that
 	// moved since is refused with 409. Zero skips the check.
 	UpdatedAt time.Time `json:"updatedAt"`
@@ -120,6 +129,16 @@ func apply(f *aggregate.Fusion, in Input) error {
 		return apperror.New(400, err.Error(), err)
 	}
 	if err := errors.Join(f.Rename(in.Name), f.SetDescription(in.Description), f.SetPair(lead, sidekick)); err != nil {
+		return apperror.New(400, err.Error(), err)
+	}
+	target, unlimited := aggregate.FusionWaitTargetDefaultMinutes, aggregate.FusionWaitUnlimitedWithProgressDefault
+	if in.WaitTargetMinutes != nil {
+		target = *in.WaitTargetMinutes
+	}
+	if in.WaitUnlimitedWithProgress != nil {
+		unlimited = *in.WaitUnlimitedWithProgress
+	}
+	if err := f.SetWaitSettings(target, unlimited); err != nil {
 		return apperror.New(400, err.Error(), err)
 	}
 	return nil

@@ -99,10 +99,18 @@ type Options struct {
 // lines in arrival order and counts the rest in one line.
 const wakeLineCap = 20
 
+// wakeEntry is one queued change-set for one ticket: the immutable ticket
+// id unwatch matches on (refs are project-local, so "#1" alone cannot name
+// it), the ref the wake text shows, and that call's lines in order.
+type wakeEntry struct {
+	ticketID string
+	ref      string
+	lines    []string
+}
+
 type wakeBatch struct {
-	lines []string
-	refs  []string
-	timer *time.Timer
+	entries []wakeEntry
+	timer   *time.Timer
 }
 
 // App is the board use case.
@@ -1635,6 +1643,11 @@ func (a *App) watch(ctx context.Context, projectID, convID, ref string, watch bo
 	}
 	committed = true
 	ticketID = t.ID()
+	if !watch {
+		// The watch is gone: its ticket's queued wake lines must not reach
+		// the thread. Other tickets' entries in the same batch stay.
+		a.dropWakeEntries(convID, t.ID())
+	}
 	return nil
 }
 
@@ -1804,11 +1817,11 @@ func (a *App) queueWakeTargets(t *aggregate.Ticket, by valueobject.BoardActor, l
 		return
 	}
 	for _, target := range t.WakeTargets(watchers, by) {
-		a.addWakeLines(target, t.Ref(), lines)
+		a.addWakeEntry(target, t.ID(), t.Ref(), lines)
 	}
 }
 
-func (a *App) addWakeLines(convID, ref string, lines []string) {
+func (a *App) addWakeEntry(convID, ticketID, ref string, lines []string) {
 	a.wakeMu.Lock()
 	defer a.wakeMu.Unlock()
 	if a.closed {
@@ -1819,28 +1832,69 @@ func (a *App) addWakeLines(convID, ref string, lines []string) {
 		batch = &wakeBatch{}
 		a.pending[convID] = batch
 	}
-	if !slices.Contains(batch.refs, ref) {
-		batch.refs = append(batch.refs, ref)
-	}
-	batch.lines = append(batch.lines, lines...)
+	batch.entries = append(batch.entries, wakeEntry{ticketID: ticketID, ref: ref, lines: slices.Clone(lines)})
 	if batch.timer == nil {
-		batch.timer = time.AfterFunc(a.wakeDelay, func() { a.flushWake(convID) })
+		// The callback is bound to this batch: Timer.Stop cannot recall a
+		// callback that already started, so a stale fire must not detach a
+		// fresh batch queued after this one was dropped.
+		batch.timer = time.AfterFunc(a.wakeDelay, func() { a.flushWake(convID, batch) })
 	}
 }
 
-func (a *App) flushWake(convID string) {
+// dropWakeEntries removes convID's queued entries for ticketID after its
+// unwatch commits. Entries for other tickets — including another project's
+// ticket wearing the same ref — keep their place and order. A batch emptied
+// this way stops its timer and leaves pending. A batch flushWake already
+// detached is in delivery and cannot be retracted.
+func (a *App) dropWakeEntries(convID, ticketID string) {
 	a.wakeMu.Lock()
+	defer a.wakeMu.Unlock()
 	batch := a.pending[convID]
-	if batch != nil {
+	if batch == nil {
+		return
+	}
+	entries := batch.entries[:0]
+	for _, e := range batch.entries {
+		if e.ticketID != ticketID {
+			entries = append(entries, e)
+		}
+	}
+	batch.entries = entries
+	if len(batch.entries) == 0 {
+		batch.timer.Stop()
 		delete(a.pending, convID)
 	}
+}
+
+// flushWake delivers convID's pending batch, but only the batch the caller
+// names: a timer callback bound to a batch that unwatch already dropped must
+// not detach the fresh batch a later watch queued under the same thread.
+func (a *App) flushWake(convID string, expected *wakeBatch) {
+	a.wakeMu.Lock()
+	batch := a.pending[convID]
+	if batch != expected {
+		a.wakeMu.Unlock()
+		return
+	}
+	delete(a.pending, convID)
 	a.wakeMu.Unlock()
-	if batch == nil || len(batch.lines) == 0 || a.waker == nil {
+	if batch == nil || len(batch.entries) == 0 || a.waker == nil {
 		return
 	}
 	// A burst is capped: the first lines in arrival order, one count of what
-	// did not fit, and the pointer to the board stays last.
-	lines := batch.lines
+	// did not fit, and the pointer to the board stays last. Entries keep
+	// their queue order, so flattening them reproduces the arrival order the
+	// cap reads.
+	var lines []string
+	var refs []string
+	seen := map[string]bool{}
+	for _, e := range batch.entries {
+		lines = append(lines, e.lines...)
+		if !seen[e.ref] {
+			seen[e.ref] = true
+			refs = append(refs, e.ref)
+		}
+	}
 	more := 0
 	if len(lines) > wakeLineCap {
 		more = len(lines) - wakeLineCap
@@ -1864,7 +1918,7 @@ func (a *App) flushWake(convID string) {
 		a.log.Warn("board: could not wake a thread", "thread", convID, "err", err)
 		return
 	}
-	a.log.Info("board: wake delivered", "thread", convID, "delivery", outcome.Delivery, "reason", outcome.Reason, "tickets", batch.refs)
+	a.log.Info("board: wake delivered", "thread", convID, "delivery", outcome.Delivery, "reason", outcome.Reason, "tickets", refs)
 }
 
 func activityLines(t *aggregate.Ticket, acts []entity.TicketActivity, comment *entity.TicketComment) []string {

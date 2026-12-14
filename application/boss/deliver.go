@@ -263,17 +263,22 @@ func (a *App) eventOutcome(ctx context.Context, o outcomeWork) {
 		}
 	}
 	text := strings.TrimSpace(replyText)
-	if text == "" || valueobject.IsQuietReply(text) {
+	if text == "" {
 		return
 	}
+	routine := valueobject.IsQuietReply(text)
 	if o.watch {
 		// A heartbeat's report reaches the owner as a copy in the resident
 		// thread, marked with the run it came from; the watch room keeps
-		// the original. A later owner turn in NusaBoss replays this text.
+		// the original. A routine acknowledgement is copied too — flagged
+		// so the transcript folds it and the model never replays it — but
+		// only a finding alerts. A later owner turn in NusaBoss replays
+		// this text.
+		hb := valueobject.HeartbeatRef{Room: o.convID, Run: replyID, Routine: routine}
 		bossID := a.ConversationID()
-		if bossID != "" {
+		if hb.Set() && bossID != "" {
 			if m, merr := entity.NewMessage(enum.RoleAssistant, text); merr == nil {
-				m.SetHeartbeat(valueobject.HeartbeatRef{Room: o.convID, Run: replyID})
+				m.SetHeartbeat(hb)
 				if _, err := a.rooms.AppendMessage(ctx, bossID, m); err != nil {
 					a.log.Warn("a heartbeat report could not be copied into the NusaBoss thread", "error", err)
 				} else {
@@ -281,9 +286,15 @@ func (a *App) eventOutcome(ctx context.Context, o outcomeWork) {
 				}
 			}
 		}
+		if routine {
+			return
+		}
 		if a.alerts != nil {
 			a.alerts.Report(bossID, firstLine(text), urgent)
 		}
+		return
+	}
+	if routine {
 		return
 	}
 	if a.alerts != nil {

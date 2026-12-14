@@ -21,13 +21,13 @@ func TestSidekickWaitReleasesAfterTerminalFailure(t *testing.T) {
 	turns.endErr = errors.New("provider unavailable")
 	turns.mu.Unlock()
 	wait := false
-	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "recover", Wait: &wait}); err != nil {
+	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "recover", Wait: &wait}, false); err != nil {
 		t.Fatal(err)
 	}
 	<-turns.runs
 	done := make(chan map[string]any, 1)
 	go func() {
-		out, err := app.SidekickWait(t.Context(), "c_self")
+		out, err := app.SidekickWait(t.Context(), "c_self", false)
 		if err != nil {
 			t.Errorf("sidekick_wait: %v", err)
 		}
@@ -81,7 +81,7 @@ func injectReply(rooms *fakeRooms, convID, content string, parts ...entity.Messa
 // progress narration alone is longer than the report limit.
 func TestHandoffReportIsTheClosingTextOfAnACPReply(t *testing.T) {
 	app, rooms, turns, _ := setupFusionRooms(t, &fakeSteers{})
-	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}); err != nil {
+	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}, false); err != nil {
 		t.Fatal(err)
 	}
 	<-turns.runs
@@ -97,7 +97,7 @@ func TestHandoffReportIsTheClosingTextOfAnACPReply(t *testing.T) {
 	if total := len(progress) * 20; total <= maxHandoffReport {
 		t.Fatalf("fixture too short: %d", total)
 	}
-	out, err := app.SidekickWait(t.Context(), "c_self")
+	out, err := app.SidekickWait(t.Context(), "c_self", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,14 +113,14 @@ func TestHandoffReportIsTheClosingTextOfAnACPReply(t *testing.T) {
 // is the last reply that has text.
 func TestHandoffReportIsTheLastAPIReply(t *testing.T) {
 	app, rooms, turns, _ := setupFusionRooms(t, &fakeSteers{})
-	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}); err != nil {
+	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}, false); err != nil {
 		t.Fatal(err)
 	}
 	<-turns.runs
 	side := sidekickRoom(t, rooms)
 	injectReply(rooms, side, "Let me check the file.")
 	injectReply(rooms, side, "Checked: all tests pass.")
-	out, err := app.SidekickWait(t.Context(), "c_self")
+	out, err := app.SidekickWait(t.Context(), "c_self", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,14 +133,14 @@ func TestHandoffReportIsTheLastAPIReply(t *testing.T) {
 // whole.
 func TestLongHandoffReportIsCutAndNamesItsSeq(t *testing.T) {
 	app, rooms, turns, _ := setupFusionRooms(t, &fakeSteers{})
-	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}); err != nil {
+	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}, false); err != nil {
 		t.Fatal(err)
 	}
 	<-turns.runs
 	side := sidekickRoom(t, rooms)
 	long := strings.Repeat("x", maxHandoffReport+500)
 	injectReply(rooms, side, long, entity.MessagePart{Kind: entity.MessagePartText, Text: long})
-	out, err := app.SidekickWait(t.Context(), "c_self")
+	out, err := app.SidekickWait(t.Context(), "c_self", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +158,7 @@ func TestLongHandoffReportIsCutAndNamesItsSeq(t *testing.T) {
 // report there, with the seq pointer kept as the alternative.
 func TestLongHandoffReportSpillsItsFullText(t *testing.T) {
 	app, rooms, turns, _ := setupFusionRooms(t, &fakeSteers{})
-	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}); err != nil {
+	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}, false); err != nil {
 		t.Fatal(err)
 	}
 	<-turns.runs
@@ -174,7 +174,7 @@ func TestLongHandoffReportSpillsItsFullText(t *testing.T) {
 	}
 	long := strings.Repeat("r", maxHandoffReport+500)
 	injectReply(rooms, side, long, entity.MessagePart{Kind: entity.MessagePartText, Text: long})
-	out, err := app.SidekickWait(t.Context(), "c_self")
+	out, err := app.SidekickWait(t.Context(), "c_self", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +209,7 @@ func TestLongHandoffReportSpillsItsFullText(t *testing.T) {
 func TestAsyncHandoffReturnsRunningThenWaitReturnsTheReport(t *testing.T) {
 	app, _, turns := setupFusion(t, &fakeSteers{})
 	wait := false
-	out, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "add the endpoint", Wait: &wait})
+	out, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "add the endpoint", Wait: &wait}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +223,7 @@ func TestAsyncHandoffReturnsRunningThenWaitReturnsTheReport(t *testing.T) {
 	if !strings.Contains(out["next"].(string), "sidekick_wait") {
 		t.Fatalf("next = %v", out["next"])
 	}
-	waited, err := app.SidekickWait(t.Context(), "c_self")
+	waited, err := app.SidekickWait(t.Context(), "c_self", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -240,13 +240,13 @@ func TestSidekickWaitBlocksUntilTheSidekickFinishes(t *testing.T) {
 	turns.gate = gate
 	turns.mu.Unlock()
 	wait := false
-	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "slow brief", Wait: &wait}); err != nil {
+	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "slow brief", Wait: &wait}, false); err != nil {
 		t.Fatal(err)
 	}
 	<-turns.runs
 	done := make(chan map[string]any, 1)
 	go func() {
-		out, err := app.SidekickWait(t.Context(), "c_self")
+		out, err := app.SidekickWait(t.Context(), "c_self", false)
 		if err != nil {
 			t.Error(err)
 		}
@@ -271,7 +271,7 @@ func TestSidekickWaitBlocksUntilTheSidekickFinishes(t *testing.T) {
 // Every sidekick answer names the runtime the fusion launched the sidekick with.
 func TestSidekickResultsNameTheRuntime(t *testing.T) {
 	app, _, turns := setupFusion(t, &fakeSteers{})
-	out, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"})
+	out, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}

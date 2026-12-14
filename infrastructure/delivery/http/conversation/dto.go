@@ -481,10 +481,9 @@ type messageDTO struct {
 	// reaches a contact.
 	Guard *valueobject.GuardFeedback `json:"guard,omitempty"`
 	// InputID is the client request that submitted the message — a steer's
-	// requestId, or the durable acceptance id an ordinary send carries — so a
-	// reloaded history line can be matched against the live steering bubble
-	// the turn journal replays. It is a join key, never a claim about how the
-	// line arrived: Steer says that.
+	// requestId, or the durable acceptance id an ordinary send carries. It is
+	// the request/acceptance id, not a join key: a folded input's message id
+	// rides a steer part's steerInput. Steer says how the line arrived.
 	InputID string `json:"inputId,omitempty"`
 	// Steer marks a line a running turn folded from its steering mailbox — a
 	// prompt sent mid-turn. The server's own record, so a client never infers
@@ -535,6 +534,10 @@ type messagePartDTO struct {
 	// Attachments are the uploads an in-flight steer carried — only on
 	// steer parts.
 	Attachments []attachmentDTO `json:"attachments,omitempty"`
+	// SteerInput is the folded user message's id on a steer part — the
+	// join key a reloaded transcript pairs the part with. Empty on
+	// parts written before the key existed.
+	SteerInput string `json:"steerInput,omitempty"`
 }
 
 func toMessage(m entity.Message) messageDTO {
@@ -563,9 +566,6 @@ func toMessage(m entity.Message) messageDTO {
 		if h := m.Handoff(); h.Set() {
 			out.Handoff = &handoffDTO{Kind: h.Kind.String()}
 		}
-		if hb := m.Heartbeat(); hb.Set() {
-			out.Heartbeat = &heartbeatDTO{Room: hb.Room, Run: hb.Run}
-		}
 		if c := m.Chat(); c.Set() {
 			out.Chat = &chatDTO{Channel: c.Channel, Sender: c.Sender, Owner: c.Owner, Quote: c.Quote, Lost: c.Lost}
 		}
@@ -575,6 +575,11 @@ func toMessage(m entity.Message) messageDTO {
 		if g, ok := m.GuardFeedback(); ok {
 			out.Guard = &g
 		}
+	}
+	// A heartbeat copy is an assistant line in the resident room; the ref
+	// crosses for it and for a user line alike, routine flag included.
+	if hb := m.Heartbeat(); hb.Set() {
+		out.Heartbeat = &heartbeatDTO{Room: hb.Room, Run: hb.Run, Routine: hb.Routine}
 	}
 	for _, t := range m.ToolCalls() {
 		out.ToolCalls = append(out.ToolCalls, toToolCall(t))
@@ -595,6 +600,7 @@ func toMessage(m entity.Message) messageDTO {
 			Kind:       part.Kind,
 			Text:       text,
 			ToolCallID: part.ToolCallID,
+			SteerInput: part.SteerInput,
 		}
 		for _, a := range part.SteerAttachments {
 			partDTO.Attachments = append(partDTO.Attachments, toAttachment(a))
@@ -646,12 +652,17 @@ type relayDTO struct {
 	Title string `json:"title"`
 }
 
-// handoffDTO is a fusion lead's brief's provenance.
+// heartbeatDTO is a heartbeat run's provenance on a copied line: the watch
+// room, the run's message id there, and whether the copy is the routine
+// acknowledgement — routine is always present once the ref is set, false
+// for copies stored before the flag existed.
 type heartbeatDTO struct {
-	Room string `json:"room"`
-	Run  string `json:"run"`
+	Room    string `json:"room"`
+	Run     string `json:"run"`
+	Routine bool   `json:"routine"`
 }
 
+// handoffDTO is a fusion lead's brief's provenance.
 type handoffDTO struct {
 	Kind string `json:"kind"`
 }

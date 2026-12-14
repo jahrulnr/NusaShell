@@ -1055,16 +1055,6 @@ func (a *App) Links(ctx context.Context, convID string) ([]LinkView, error) {
 	return linkViews(links), nil
 }
 
-// Chats lists every chat linked to any room — the chats NusaShell can
-// write to.
-func (a *App) Chats(ctx context.Context) ([]LinkView, error) {
-	links, err := a.links.List(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return linkViews(links), nil
-}
-
 func linkViews(links []aggregate.ChannelLink) []LinkView {
 	out := []LinkView{}
 	for _, l := range links {

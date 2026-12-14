@@ -81,6 +81,13 @@ func setupFusion(t *testing.T, steers Steers) (*App, *fakeRooms, *fakeTurns) {
 }
 
 func setupFusionRooms(t *testing.T, steers Steers) (*App, *fakeRooms, *fakeTurns, roomSidekicks) {
+	app, rooms, turns, sidekicks, _ := setupFusionAggregate(t, steers)
+	return app, rooms, turns, sidekicks
+}
+
+// setupFusionAggregate is setupFusionRooms plus the fusion aggregate the
+// fake store serves, so a test can edit its wait settings mid-scenario.
+func setupFusionAggregate(t *testing.T, steers Steers) (*App, *fakeRooms, *fakeTurns, roomSidekicks, *aggregate.Fusion) {
 	t.Helper()
 	app, rooms, turns := setupSteer(t, nil, nil, steers)
 	f, err := aggregate.NewFusion("fusion_pair", "Pair", time.Now())
@@ -100,12 +107,12 @@ func setupFusionRooms(t *testing.T, steers Steers) (*App, *fakeRooms, *fakeTurns
 	rooms.mu.Unlock()
 	sidekicks := roomSidekicks{rooms: rooms, arrivals: &arrivalCount{n: map[string]valueobject.InputArrival{}}}
 	app.UseFusions(fakeFusions{f: f}, sidekicks)
-	return app, rooms, turns, sidekicks
+	return app, rooms, turns, sidekicks, f
 }
 
 func TestFirstHandoffOpensTheSidekickAndReturnsItsReport(t *testing.T) {
 	app, _, turns := setupFusion(t, &fakeSteers{})
-	out, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "add the endpoint"})
+	out, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "add the endpoint"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,11 +134,11 @@ func TestFirstHandoffOpensTheSidekickAndReturnsItsReport(t *testing.T) {
 
 func TestLaterHandoffContinuesTheSameSidekick(t *testing.T) {
 	app, rooms, turns := setupFusion(t, &fakeSteers{})
-	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}); err != nil {
+	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}, false); err != nil {
 		t.Fatal(err)
 	}
 	first := <-turns.runs
-	out, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "two"})
+	out, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "two"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +171,7 @@ func TestLaterHandoffContinuesTheSameSidekick(t *testing.T) {
 func TestHandoffToABusySidekickIsAnUpdate(t *testing.T) {
 	steers := &fakeSteers{taken: true}
 	app, _, turns, side := setupFusionRooms(t, steers)
-	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}); err != nil {
+	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}, false); err != nil {
 		t.Fatal(err)
 	}
 	first := <-turns.runs
@@ -172,7 +179,7 @@ func TestHandoffToABusySidekickIsAnUpdate(t *testing.T) {
 	time.AfterFunc(700*time.Millisecond, func() { side.arrive("c_self") })
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	out, err := app.Sidekick(ctx, "c_self", HandoffInput{Message: "stop at the API"})
+	out, err := app.Sidekick(ctx, "c_self", HandoffInput{Message: "stop at the API"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +199,7 @@ func TestHandoffToABusySidekickIsAnUpdate(t *testing.T) {
 // lead does not treat it as unseen queued work.
 func TestHandoffWaitReleaseNamesASteeredInput(t *testing.T) {
 	app, _, turns, side := setupFusionRooms(t, &fakeSteers{})
-	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}); err != nil {
+	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}, false); err != nil {
 		t.Fatal(err)
 	}
 	first := <-turns.runs
@@ -202,7 +209,7 @@ func TestHandoffWaitReleaseNamesASteeredInput(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	out, err := app.SidekickWait(ctx, "c_self")
+	out, err := app.SidekickWait(ctx, "c_self", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +234,7 @@ func TestHandoffWaitReleaseNamesASteeredInput(t *testing.T) {
 // count, and queued input is instructions the lead has not already seen.
 func TestHandoffWaitReleaseNamesLatestQueuedInputAndCount(t *testing.T) {
 	app, _, turns, side := setupFusionRooms(t, &fakeSteers{})
-	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}); err != nil {
+	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}, false); err != nil {
 		t.Fatal(err)
 	}
 	first := <-turns.runs
@@ -238,7 +245,7 @@ func TestHandoffWaitReleaseNamesLatestQueuedInputAndCount(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	out, err := app.SidekickWait(ctx, "c_self")
+	out, err := app.SidekickWait(ctx, "c_self", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -259,7 +266,7 @@ func TestHandoffWaitReleaseNamesLatestQueuedInputAndCount(t *testing.T) {
 func TestOnlyAFusionLeadHandsOff(t *testing.T) {
 	app, _, _ := setup(t)
 	app.UseFusions(fakeFusions{}, roomSidekicks{})
-	_, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "x"})
+	_, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "x"}, false)
 	if apperror.As(err).StatusCode() != 400 {
 		t.Fatalf("err = %v, want 400", err)
 	}
@@ -270,7 +277,7 @@ func TestOnlyAFusionLeadHandsOff(t *testing.T) {
 // before it.
 func TestHandoffReportWaitsForTheBriefToLand(t *testing.T) {
 	app, _, turns := setupFusion(t, &fakeSteers{})
-	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}); err != nil {
+	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}, false); err != nil {
 		t.Fatal(err)
 	}
 	<-turns.runs
@@ -282,7 +289,7 @@ func TestHandoffReportWaitsForTheBriefToLand(t *testing.T) {
 		start(convID, text, attachments, opts)
 	}
 	q.mu.Unlock()
-	out, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "two"})
+	out, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "two"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -301,7 +308,7 @@ func TestHandoffWaitIgnoresInputFromBeforeIt(t *testing.T) {
 	side.arrive("c_self")
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	out, err := app.Sidekick(ctx, "c_self", HandoffInput{Message: "add the endpoint"})
+	out, err := app.Sidekick(ctx, "c_self", HandoffInput{Message: "add the endpoint"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -316,7 +323,7 @@ func TestHandoffWaitIgnoresInputFromBeforeIt(t *testing.T) {
 // started does not end it again.
 func TestHandoffWaitEndsForANewPermissionOnly(t *testing.T) {
 	app, rooms, turns := setupFusion(t, &fakeSteers{})
-	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}); err != nil {
+	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}, false); err != nil {
 		t.Fatal(err)
 	}
 	first := <-turns.runs
@@ -333,7 +340,7 @@ func TestHandoffWaitEndsForANewPermissionOnly(t *testing.T) {
 	})
 	waitCtx, stopWait := context.WithTimeout(t.Context(), 5*time.Second)
 	defer stopWait()
-	out, err := app.SidekickWait(waitCtx, "c_self")
+	out, err := app.SidekickWait(waitCtx, "c_self", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -342,7 +349,7 @@ func TestHandoffWaitEndsForANewPermissionOnly(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
 	defer cancel()
-	if _, err := app.SidekickWait(ctx, "c_self"); err != context.DeadlineExceeded {
+	if _, err := app.SidekickWait(ctx, "c_self", false); err != context.DeadlineExceeded {
 		t.Fatalf("a permission already open ended the wait again: %v", err)
 	}
 }
@@ -363,7 +370,7 @@ func sidekickQuestion(t *testing.T, id string) valueobject.Elicitation {
 // question parked the lead forever (#28).
 func TestHandoffWaitEndsForAQuestionAndTheLeadAnswersIt(t *testing.T) {
 	app, rooms, turns := setupFusion(t, &fakeSteers{})
-	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}); err != nil {
+	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}, false); err != nil {
 		t.Fatal(err)
 	}
 	first := <-turns.runs
@@ -376,7 +383,7 @@ func TestHandoffWaitEndsForAQuestionAndTheLeadAnswersIt(t *testing.T) {
 	})
 	waitCtx, stopWait := context.WithTimeout(t.Context(), 5*time.Second)
 	defer stopWait()
-	out, err := app.SidekickWait(waitCtx, "c_self")
+	out, err := app.SidekickWait(waitCtx, "c_self", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -387,7 +394,7 @@ func TestHandoffWaitEndsForAQuestionAndTheLeadAnswersIt(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
 	defer cancel()
-	if _, err := app.SidekickWait(ctx, "c_self"); err != context.DeadlineExceeded {
+	if _, err := app.SidekickWait(ctx, "c_self", false); err != context.DeadlineExceeded {
 		t.Fatalf("a question already told ended the wait again: %v", err)
 	}
 	res, err := app.SidekickAnswer(t.Context(), "c_self", AnswerInput{ID: "eli_1", Action: "accept", Content: []byte(`{"store":"sqlite"}`)})
@@ -415,7 +422,7 @@ func TestHandoffWaitEndsForAQuestionAndTheLeadAnswersIt(t *testing.T) {
 // run the question into its deadline.
 func TestNewQuestionAndHandoffReleaseTheWait(t *testing.T) {
 	app, rooms, turns := setupFusion(t, &fakeSteers{taken: true})
-	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}); err != nil {
+	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}, false); err != nil {
 		t.Fatal(err)
 	}
 	first := <-turns.runs
@@ -425,17 +432,17 @@ func TestNewQuestionAndHandoffReleaseTheWait(t *testing.T) {
 	rooms.mu.Unlock()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	if out, err := app.SidekickWait(ctx, "c_self"); err != nil || out["released"] != "waiting_on_question" {
+	if out, err := app.SidekickWait(ctx, "c_self", false); err != nil || out["released"] != "waiting_on_question" {
 		t.Fatalf("first question: %v %v", out, err)
 	}
 	rooms.mu.Lock()
 	rooms.questions[first.conv] = append(rooms.questions[first.conv], sidekickQuestion(t, "eli_2"))
 	rooms.mu.Unlock()
-	out, err := app.SidekickWait(ctx, "c_self")
+	out, err := app.SidekickWait(ctx, "c_self", false)
 	if view, _ := out["question"].(map[string]any); err != nil || view["id"] != "eli_2" {
 		t.Fatalf("second question: %v %v", out, err)
 	}
-	out, err = app.Sidekick(ctx, "c_self", HandoffInput{Message: "use sqlite"})
+	out, err = app.Sidekick(ctx, "c_self", HandoffInput{Message: "use sqlite"}, false)
 	if view, _ := out["question"].(map[string]any); err != nil || out["delivery"] != "update" || out["released"] != "waiting_on_question" || view["id"] != "eli_1" {
 		t.Fatalf("handoff over an open question: %v %v", out, err)
 	}
@@ -445,7 +452,7 @@ func TestNewQuestionAndHandoffReleaseTheWait(t *testing.T) {
 // — a permission's, say — is refused, and nothing is recorded.
 func TestSidekickAnswerRefusesWhatIsNotAnOpenQuestion(t *testing.T) {
 	app, rooms, turns := setupFusion(t, &fakeSteers{})
-	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}); err != nil {
+	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}, false); err != nil {
 		t.Fatal(err)
 	}
 	<-turns.runs
@@ -468,14 +475,14 @@ func TestSidekickAnswerRefusesWhatIsNotAnOpenQuestion(t *testing.T) {
 // it, and only a turn that handed work off.
 func TestOnlyTheOwnersStopOfAHandoffTurnStopsTheSidekick(t *testing.T) {
 	app, _, turns := setupFusion(t, &fakeSteers{})
-	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}); err != nil {
+	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}, false); err != nil {
 		t.Fatal(err)
 	}
 	first := <-turns.runs
 	turns.setBusy(first.conv)
 	ctx, cancel := context.WithCancel(t.Context())
 	time.AfterFunc(300*time.Millisecond, cancel)
-	if _, err := app.SidekickWait(ctx, "c_self"); err != context.Canceled {
+	if _, err := app.SidekickWait(ctx, "c_self", false); err != context.Canceled {
 		t.Fatalf("err = %v", err)
 	}
 	if got := turns.cancels(); len(got) != 0 {
@@ -486,14 +493,14 @@ func TestOnlyTheOwnersStopOfAHandoffTurnStopsTheSidekick(t *testing.T) {
 	if got := turns.cancels(); len(got) != 0 {
 		t.Fatalf("a turn already settled stopped %v", got)
 	}
-	if _, err := app.SidekickWait(ctx, "c_self"); err != context.Canceled {
+	if _, err := app.SidekickWait(ctx, "c_self", false); err != context.Canceled {
 		t.Fatalf("err = %v", err)
 	}
 	app.TurnEnded("c_self", apperror.New(408, "turn canceled", dservice.ErrServerRestarted))
 	if got := turns.cancels(); len(got) != 0 {
 		t.Fatalf("a restart stopped %v", got)
 	}
-	if _, err := app.SidekickWait(ctx, "c_self"); err != context.Canceled {
+	if _, err := app.SidekickWait(ctx, "c_self", false); err != context.Canceled {
 		t.Fatalf("err = %v", err)
 	}
 	app.TurnEnded("c_self", apperror.New(408, "turn canceled", dservice.ErrInterruptedByUser))
@@ -510,7 +517,7 @@ func TestProvider408DoesNotStopSidekickOnLeadTurnEnd(t *testing.T) {
 	turns.gate = gate
 	turns.mu.Unlock()
 	wait := false
-	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "continue independently", Wait: &wait}); err != nil {
+	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "continue independently", Wait: &wait}, false); err != nil {
 		t.Fatal(err)
 	}
 	<-turns.runs
@@ -520,31 +527,23 @@ func TestProvider408DoesNotStopSidekickOnLeadTurnEnd(t *testing.T) {
 	}
 }
 
-// withWaitWindow shortens the fusion wait window for one test — it is a
-// var precisely so a test need not wait out the real 4m30s.
-func withWaitWindow(t *testing.T, d time.Duration) {
-	t.Helper()
-	prev := waitWindow
-	waitWindow = d
-	t.Cleanup(func() { waitWindow = prev })
-}
-
-// One wait call is bounded: when the window ends with the sidekick still
+// One wait call is bounded: when its window ends with the sidekick still
 // working the call releases "wait_window" — status stays "running", the
 // counts say how long it waited, and next sends the lead back to
-// sidekick_wait. The sidekick keeps working; nothing is stopped.
-func TestSidekickWaitReleasesOnWaitWindow(t *testing.T) {
-	withWaitWindow(t, 1200*time.Millisecond)
+// sidekick_wait. The sidekick keeps working; nothing is stopped. The window
+// arrives as a parameter so a test need not wait out a real one.
+func TestAwaitReportReleasesOnItsWindow(t *testing.T) {
 	app, _, turns, _ := setupFusionRooms(t, &fakeSteers{})
 	wait := false
-	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one", Wait: &wait}); err != nil {
+	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one", Wait: &wait}, false); err != nil {
 		t.Fatal(err)
 	}
 	first := <-turns.runs
 	turns.setBusy(first.conv)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	out, err := app.SidekickWait(ctx, "c_self")
+	window := 1200 * time.Millisecond
+	out, err := app.awaitReport(ctx, "c_self", first.conv, 0, window, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -553,33 +552,158 @@ func TestSidekickWaitReleasesOnWaitWindow(t *testing.T) {
 		t.Fatalf("out = %v", out)
 	}
 	waited, _ := out["waitedSeconds"].(int)
-	window, _ := out["windowSeconds"].(int)
-	if want := int(waitWindow.Seconds()); window != want || waited < window {
-		t.Fatalf("waitedSeconds = %d windowSeconds = %d, want window = %d and waited >= window", waited, window, want)
+	seconds, _ := out["windowSeconds"].(int)
+	if want := int(window.Seconds()); seconds != want || waited < seconds {
+		t.Fatalf("waitedSeconds = %d windowSeconds = %d, want window = %d and waited >= window", waited, seconds, want)
 	}
 	next, _ := out["next"].(string)
 	if !strings.Contains(next, "sidekick_wait") || !strings.Contains(next, "continues") {
 		t.Fatalf("next = %q", next)
 	}
+	if got := turns.cancels(); len(got) != 0 {
+		t.Fatalf("a window release cancelled the sidekick %v", got)
+	}
 }
 
-// A release that lands inside the window still wins over it — new input
-// arrives while the shortened window is still open, and even when it lands
-// on the same poll tick the window would expire, the release is checked
-// first.
-func TestWaitWindowDoesNotPreemptEarlyRelease(t *testing.T) {
-	withWaitWindow(t, 1200*time.Millisecond)
+// A windowed wait releases on its window while the sidekick keeps working:
+// the next wait on the same handoff still returns the report.
+func TestAwaitReportWindowReleaseLeavesWorkRunning(t *testing.T) {
+	app, rooms, turns, _ := setupFusionRooms(t, &fakeSteers{})
+	gate := make(chan struct{})
+	var gateOnce sync.Once
+	unblock := func() { gateOnce.Do(func() { close(gate) }) }
+	defer unblock()
+	turns.mu.Lock()
+	turns.gate = gate
+	turns.mu.Unlock()
+	wait := false
+	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "slow brief", Wait: &wait}, false); err != nil {
+		t.Fatal(err)
+	}
+	<-turns.runs
+	side := sidekickRoom(t, rooms)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	out, err := app.awaitReport(ctx, "c_self", side, 0, 50*time.Millisecond, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out["released"] != "wait_window" || out["status"] != "running" {
+		t.Fatalf("out = %v, want a wait_window release", out)
+	}
+	unblock()
+	done, err := app.awaitReport(ctx, "c_self", side, 0, 10*time.Second, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, _ := done["report"].(string)
+	if done["released"] != nil || done["status"] != "completed" || !strings.Contains(report, "slow brief") {
+		t.Fatalf("wait after the release = %v, want the report", done)
+	}
+}
+
+// unlimited lifts the window entirely: even a tiny injected window cannot
+// release the wait while the sidekick works; the report still arrives.
+func TestAwaitReportUnlimitedHasNoWindow(t *testing.T) {
+	app, rooms, turns, _ := setupFusionRooms(t, &fakeSteers{})
+	gate := make(chan struct{})
+	var gateOnce sync.Once
+	unblock := func() { gateOnce.Do(func() { close(gate) }) }
+	defer unblock()
+	turns.mu.Lock()
+	turns.gate = gate
+	turns.mu.Unlock()
+	wait := false
+	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "slow brief", Wait: &wait}, false); err != nil {
+		t.Fatal(err)
+	}
+	<-turns.runs
+	side := sidekickRoom(t, rooms)
+	done := make(chan map[string]any, 1)
+	go func() {
+		out, err := app.awaitReport(t.Context(), "c_self", side, 0, 50*time.Millisecond, true)
+		if err != nil {
+			t.Error(err)
+		}
+		done <- out
+	}()
+	// Well past the injected window: an unlimited wait must still be blocked
+	// on the sidekick.
+	time.Sleep(400 * time.Millisecond)
+	select {
+	case out := <-done:
+		t.Fatalf("an unlimited wait released on its window: %v", out)
+	default:
+	}
+	unblock()
+	select {
+	case out := <-done:
+		report, _ := out["report"].(string)
+		if out["released"] != nil || out["status"] != "completed" || !strings.Contains(report, "slow brief") {
+			t.Fatalf("unlimited wait = %v, want the report", out)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the unlimited wait never returned after the sidekick finished")
+	}
+}
+
+// A wait whose client keeps the call alive with progress has no window when
+// the fusion allows it: the sidekick working past any window still answers
+// its report, never a wait_window release.
+func TestKeepAliveWaitHasNoWindow(t *testing.T) {
+	app, _, turns, _ := setupFusionRooms(t, &fakeSteers{})
+	gate := make(chan struct{})
+	turns.mu.Lock()
+	turns.gate = gate
+	turns.mu.Unlock()
+	wait := false
+	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "slow brief", Wait: &wait}, false); err != nil {
+		t.Fatal(err)
+	}
+	<-turns.runs
+	done := make(chan map[string]any, 1)
+	go func() {
+		out, err := app.SidekickWait(t.Context(), "c_self", true)
+		if err != nil {
+			t.Error(err)
+		}
+		done <- out
+	}()
+	// Well past any window a default fusion computes: the wait must still be
+	// blocked on the sidekick.
+	time.Sleep(900 * time.Millisecond)
+	select {
+	case out := <-done:
+		t.Fatalf("a keepAlive wait released while the sidekick worked: %v", out)
+	default:
+	}
+	close(gate)
+	select {
+	case out := <-done:
+		report, _ := out["report"].(string)
+		if out["released"] != nil || out["status"] != "completed" || !strings.Contains(report, "slow brief") {
+			t.Fatalf("keepAlive wait = %v, want the report", out)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the keepAlive wait never returned after the sidekick finished")
+	}
+}
+
+// A release that lands as the window expires still wins: new input steered
+// to the lead is first seen on the tick the window would end, and the
+// release checks run before the window does.
+func TestAwaitReportEarlyReleaseBeatsTheWindow(t *testing.T) {
 	app, _, turns, side := setupFusionRooms(t, &fakeSteers{})
 	wait := false
-	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one", Wait: &wait}); err != nil {
+	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one", Wait: &wait}, false); err != nil {
 		t.Fatal(err)
 	}
 	first := <-turns.runs
 	turns.setBusy(first.conv)
-	time.AfterFunc(900*time.Millisecond, func() { side.arrive("c_self") })
+	time.AfterFunc(1100*time.Millisecond, func() { side.arrive("c_self") })
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	out, err := app.SidekickWait(ctx, "c_self")
+	out, err := app.awaitReport(ctx, "c_self", first.conv, 0, 1200*time.Millisecond, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -588,12 +712,154 @@ func TestWaitWindowDoesNotPreemptEarlyRelease(t *testing.T) {
 	}
 }
 
+// A permission the sidekick newly raises on the window's last tick still
+// releases waiting_on_owner, not wait_window.
+func TestAwaitReportPermissionBeatsTheWindow(t *testing.T) {
+	app, rooms, turns, _ := setupFusionRooms(t, &fakeSteers{})
+	wait := false
+	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one", Wait: &wait}, false); err != nil {
+		t.Fatal(err)
+	}
+	first := <-turns.runs
+	turns.setBusy(first.conv)
+	side := sidekickRoom(t, rooms)
+	req, err := valueobject.NewApprovalRequest("apr_1", "call-1", "Run tests", "", enum.ToolActionExecute,
+		[]valueobject.ApprovalOption{{ID: "allow", Name: "Allow", Choice: enum.ApprovalAllowOnce}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(1100*time.Millisecond, func() {
+		rooms.mu.Lock()
+		rooms.approvals = map[string][]valueobject.ApprovalRequest{side: {req}}
+		rooms.mu.Unlock()
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	out, err := app.awaitReport(ctx, "c_self", first.conv, 0, 1200*time.Millisecond, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out["released"] != "waiting_on_owner" || out["status"] != "running" {
+		t.Fatalf("out = %v, want waiting_on_owner not wait_window", out)
+	}
+}
+
+// A question the sidekick asks on the window's last tick still releases
+// waiting_on_question, not wait_window.
+func TestAwaitReportQuestionBeatsTheWindow(t *testing.T) {
+	app, rooms, turns, _ := setupFusionRooms(t, &fakeSteers{})
+	wait := false
+	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one", Wait: &wait}, false); err != nil {
+		t.Fatal(err)
+	}
+	first := <-turns.runs
+	turns.setBusy(first.conv)
+	side := sidekickRoom(t, rooms)
+	q := sidekickQuestion(t, "eli_w")
+	time.AfterFunc(1100*time.Millisecond, func() {
+		rooms.mu.Lock()
+		rooms.questions = map[string][]valueobject.Elicitation{side: {q}}
+		rooms.mu.Unlock()
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	out, err := app.awaitReport(ctx, "c_self", first.conv, 0, 1200*time.Millisecond, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out["released"] != "waiting_on_question" || out["status"] != "running" {
+		t.Fatalf("out = %v, want waiting_on_question not wait_window", out)
+	}
+}
+
+// The window a wait runs with is the fusion's target minutes less the fixed
+// margin; unlimited needs both the fusion's setting and the caller's
+// keep-alive.
+func TestWaitWindowFromFusionSettings(t *testing.T) {
+	f, err := aggregate.NewFusion("fusion_pair", "Pair", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name          string
+		target        int
+		unlimitedWith bool
+		keepAlive     bool
+		wantWindow    time.Duration
+		wantUnlimited bool
+	}{
+		{"5m default with progress", 5, true, true, 270 * time.Second, true},
+		{"5m without progress", 5, true, false, 270 * time.Second, false},
+		{"30m with progress allowed", 30, true, true, 1770 * time.Second, true},
+		{"30m with progress disallowed", 30, false, true, 1770 * time.Second, false},
+		{"30m without progress, allowed", 30, true, false, 1770 * time.Second, false},
+		{"30m without progress, disallowed", 30, false, false, 1770 * time.Second, false},
+		{"1m floor with progress", 1, true, true, 30 * time.Second, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := f.SetWaitSettings(tc.target, tc.unlimitedWith); err != nil {
+				t.Fatal(err)
+			}
+			window, unlimited := waitWindow(f, tc.keepAlive)
+			if window != tc.wantWindow || unlimited != tc.wantUnlimited {
+				t.Fatalf("waitWindow = %v/%v, want %v/%v", window, unlimited, tc.wantWindow, tc.wantUnlimited)
+			}
+		})
+	}
+}
+
+// The window and unlimited flag a wait runs with are snapshots of the
+// fusion's settings taken when the call starts: an edit while the wait runs
+// cannot reach it — the call keeps the window it was given — and the next
+// call computes from the new values.
+func TestWaitSettingsAreSnapshotPerCall(t *testing.T) {
+	app, _, turns, _, f := setupFusionAggregate(t, &fakeSteers{})
+	wait := false
+	if _, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one", Wait: &wait}, false); err != nil {
+		t.Fatal(err)
+	}
+	first := <-turns.runs
+	turns.setBusy(first.conv)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	// The in-flight wait carries the window it was called with.
+	done := make(chan map[string]any, 1)
+	go func() {
+		out, err := app.awaitReport(ctx, "c_self", first.conv, 0, 1200*time.Millisecond, false)
+		if err != nil {
+			t.Error(err)
+		}
+		done <- out
+	}()
+	// A later setting edit lands while the wait runs: were the wait to read
+	// the fusion again it would go unlimited and never release — it still
+	// releases on the window it started with.
+	if err := f.SetWaitSettings(30, true); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case out := <-done:
+		if out["released"] != "wait_window" || out["windowSeconds"] != 1 {
+			t.Fatalf("in-flight wait = %v, want the snapshot's wait_window release", out)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the in-flight wait did not release on the window it was called with")
+	}
+	// The next call reads the edited settings: 30 minutes → a 1770s window,
+	// and progress-unlimited on.
+	window, unlimited := waitWindow(f, true)
+	if window != 1770*time.Second || !unlimited {
+		t.Fatalf("next call's snapshot = %v/%v, want 1770s/true", window, unlimited)
+	}
+}
+
 // The window bounds only the busy wait: a sidekick that finishes inside it
 // still answers its full report with no release code.
 func TestSidekickWaitFinishesInsideTheWindow(t *testing.T) {
-	withWaitWindow(t, 10*time.Second)
 	app, _, turns := setupFusion(t, &fakeSteers{})
-	out, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"})
+	out, err := app.Sidekick(t.Context(), "c_self", HandoffInput{Message: "one"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -601,7 +867,7 @@ func TestSidekickWaitFinishesInsideTheWindow(t *testing.T) {
 	if out["released"] != nil || out["status"] != "completed" {
 		t.Fatalf("first wait = %v", out)
 	}
-	out, err = app.SidekickWait(t.Context(), "c_self")
+	out, err = app.SidekickWait(t.Context(), "c_self", false)
 	if err != nil {
 		t.Fatal(err)
 	}

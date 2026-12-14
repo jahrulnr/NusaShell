@@ -1,10 +1,14 @@
 // #228 chapter 1: the provider dialog's model list is windowed, its filter
 // and derived lists are memoized, and the filter text plus scroll survive
-// a same-session reopen of the same provider's dialog. The DOM shim has
+// a same-session reopen of the same provider's dialog. #241 splits the
+// dialog into Provider and Models sections: the list fills the dialog's
+// remaining height as the only scroll owner, both sections stay mounted,
+// and an existing provider opens on Models while a new one opens on
+// Provider. The DOM shim has
 // no layout: WindowedList mounts its overscan plus the px-height window
 // estimate, and scroll restore is asserted through the kept state —
 // ProviderDialog writes the saved scrollTop onto the list root on mount.
-import { mockApi, sleep, sockets } from './env.mjs';
+import { mockApi, sleep, sockets, calls } from './env.mjs';
 import { installDOM, doc, Ev } from './dom.mjs';
 
 installDOM();
@@ -48,14 +52,26 @@ beforeEach(() => {
   chat.navigate('#/settings/providers');
 });
 
-const mountDialog = async (provider, routeId = provider.id) => {
+const mountDialog = async (provider, routeId = provider.id, waitFor = filterInput) => {
   state.providers = { items: [provider], status: 'ready', error: null };
   chat.navigate('#/settings/providers/' + routeId);
   await until(() => state.route?.view === 'settings' && state.route?.arg === routeId, 'the route did not apply');
   const host = doc.createElement('div');
   doc.body.appendChild(host);
   render(html`<${SettingsView} />`, host);
-  await until(() => filterInput(), 'the provider dialog did not open');
+  await until(() => waitFor(), 'the provider dialog did not open');
+  return host;
+};
+// A provider with no models renders no filter box, so callers that need
+// one pass their own wait — the section buttons mark the open dialog.
+const mountNewDialog = async () => {
+  state.providers = { items: [], status: 'ready', error: null };
+  chat.navigate('#/settings/providers/new');
+  await until(() => state.route?.view === 'settings' && state.route?.arg === 'new', 'the route did not apply');
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${SettingsView} />`, host);
+  await until(() => sectionButton('Provider'), 'the provider dialog did not open');
   return host;
 };
 const unmount = (host) => { render(null, host); host.remove(); };
@@ -80,6 +96,9 @@ const typeInto = async (el, value) => {
   await sleep(30);
 };
 const windowedRows = () => [...dialog().querySelectorAll('[data-windowed-row]')];
+const sectionButton = (name) => dialog() && [...dialog().querySelectorAll('button')].find((b) => b.textContent.trim() === name);
+const sectionEl = (name) => dialog()?.querySelector(`[data-section="${name}"]`);
+const displayNameInput = () => [...dialog().querySelectorAll('label')].find((l) => l.textContent.includes('Display name'))?.querySelector('input');
 
 test('M1 a provider with 5,000 models mounts a bounded window of rows', async () => {
   const big = prov('big', Array.from({ length: 5000 }, (_, i) => model('big-model-' + String(i).padStart(5, '0'), 'Model ' + i)));
@@ -87,10 +106,22 @@ test('M1 a provider with 5,000 models mounts a bounded window of rows', async ()
   try {
     await until(() => windowedRows().length > 0, 'no windowed rows mounted');
     const n = mountedRowCount(dialog());
-    // The shim has no layout: the window is the overscan (8) plus the rows
-    // the 416px height estimate covers at 36px each — never the catalog.
+    // The shim has no layout: the window is the overscan around the
+    // scroll position — never the catalog.
     assert.ok(n <= 40, `mounted ${n} windowed rows for 5,000 models`);
     assert.ok(n > 0);
+    // #241: the list fills the dialog's remaining height — 100% inside a
+    // definite-height grid row — instead of a fixed 416px box sitting in
+    // the dialog's own scroll.
+    const list = dialog().querySelector('.windowed-list');
+    assert.equal(list.style.height, '100%', 'the list lost its bounded height');
+    const wrap = list.parentElement;
+    for (const c of ['flex-1', 'min-h-[108px]', 'grid', 'grid-rows-1']) {
+      assert.ok(wrap.classList.contains(c), `the list wrapper lost ${c}`);
+    }
+    const panel = dialog().firstElementChild;
+    assert.ok(panel.classList.contains('h-[min(85dvh,900px)]'), 'the dialog does not take the available viewport height');
+    assert.ok(panel.classList.contains('max-h-[min(85dvh,900px)]'), 'the dialog lost its maximum');
   } finally { unmount(host); }
 });
 
@@ -209,5 +240,145 @@ test('M8 the empty states keep their copy', async () => {
     freeToggle.click();
     await sleep(30);
     await until(() => dialog().textContent.includes('This provider declares no free models.'), 'the no-free-models copy did not render');
+  } finally { unmount(host); }
+});
+
+// #241: the dialog splits into Provider and Models sections. Both stay
+// mounted so switching keeps drafts, the filter, and the list scroll.
+
+test('M10 the sections toggle; an existing provider opens on Models', async () => {
+  const host = await mountDialog(prov('sec1', [model('a-model', 'A')]));
+  try {
+    assert.ok(sectionEl('provider') && sectionEl('models'), 'the two sections did not render');
+    assert.ok(!sectionEl('models').classList.contains('hidden'), 'Models should be the open section for an existing provider');
+    assert.ok(sectionEl('provider').classList.contains('hidden'), 'Provider should start hidden');
+    const modelsBtn = sectionButton('Models');
+    const providerBtn = sectionButton('Provider');
+    assert.equal(modelsBtn.getAttribute('aria-pressed'), 'true');
+    assert.equal(providerBtn.getAttribute('aria-pressed'), 'false');
+    assert.equal(providerBtn.getAttribute('type'), 'button');
+    assert.equal(modelsBtn.getAttribute('type'), 'button');
+    providerBtn.click();
+    await sleep(30);
+    assert.ok(!sectionEl('provider').classList.contains('hidden'), 'Provider did not activate');
+    assert.ok(sectionEl('models').classList.contains('hidden'), 'Models did not hide');
+    assert.equal(providerBtn.getAttribute('aria-pressed'), 'true');
+    assert.equal(modelsBtn.getAttribute('aria-pressed'), 'false');
+    // The hidden section keeps its fields mounted — the filter box is
+    // still in the DOM while Models is display:none.
+    assert.ok(filterInput(), 'the hidden Models section unmounted');
+    modelsBtn.click();
+    await sleep(30);
+    assert.ok(!sectionEl('models').classList.contains('hidden'), 'Models did not come back');
+  } finally { unmount(host); }
+});
+
+test('M11 a new provider opens on the Provider section', async () => {
+  const host = await mountNewDialog();
+  try {
+    assert.ok(!sectionEl('provider').classList.contains('hidden'), 'Provider should open for a new provider');
+    assert.ok(sectionEl('models').classList.contains('hidden'), 'Models should start hidden');
+    assert.equal(sectionButton('Provider').getAttribute('aria-pressed'), 'true');
+    assert.equal(sectionButton('Models').getAttribute('aria-pressed'), 'false');
+    const idInput = [...sectionEl('provider').querySelectorAll('input')]
+      .find((i) => i.getAttribute('placeholder') === 'openrouter');
+    assert.ok(idInput, 'the ID field is missing');
+  } finally { unmount(host); }
+});
+
+test('M12 switching sections preserves the typed field, the filter text, and the list scroll', async () => {
+  const many = prov('keep3', Array.from({ length: 200 }, (_, i) => model('m' + i, 'Model ' + i)));
+  const host = await mountDialog(many);
+  try {
+    await typeInto(filterInput(), 'model');
+    const list = dialog().querySelector('.windowed-list');
+    list.scrollTop = 321;
+    list.dispatchEvent(new Ev('scroll'));
+    await sleep(30);
+    sectionButton('Provider').click();
+    await sleep(30);
+    const nameInput = displayNameInput();
+    assert.ok(nameInput, 'the Display name input is missing');
+    await typeInto(nameInput, 'Kept name');
+    // The shim has no layout, so hiding the section cannot drop the
+    // offset the way a browser does; zero it by hand to stand in for
+    // that, then the switch back must restore the kept value. Field text
+    // is read off .value: once typeInto assigns it, the shim element
+    // takes Preact's property path and the attribute goes stale.
+    dialog().querySelector('.windowed-list').scrollTop = 0;
+    sectionButton('Models').click();
+    await sleep(30);
+    assert.equal(providerDialogKept('keep3').query, 'model', 'the filter text did not survive the switch');
+    assert.equal(filterInput()?.value, 'model', 'the filter field did not keep its text');
+    assert.equal(dialog().querySelector('.windowed-list')?.scrollTop, 321, 'the list scroll did not survive the switch');
+    sectionButton('Provider').click();
+    await sleep(30);
+    assert.equal(displayNameInput()?.value, 'Kept name', 'the typed field did not survive the switch');
+  } finally { unmount(host); }
+});
+
+test('M13 the filtered-empty copy, the save error, and a successful save stay reachable', async () => {
+  mockApi({
+    'GET /api/providers': () => ({ data: state.providers.items }),
+    'PUT /api/providers/act1': [500, { code: 'boom', detail: 'the save exploded' }],
+  });
+  const host = await mountDialog(prov('act1', [model('a-model', 'A'), model('b-model', 'B')]));
+  try {
+    // The filtered-empty copy lives inside the Models section.
+    await typeInto(filterInput(), 'zzz-nothing');
+    await until(() => sectionEl('models')?.textContent.includes('No model matches.'), 'the no-match copy did not render in the Models section');
+    // A refused save reports above the sections, on either one.
+    sectionButton('Provider').click();
+    await sleep(30);
+    const saveBtn = () => [...dialog().querySelectorAll('button')].find((b) => b.textContent.trim() === 'Save');
+    assert.ok(saveBtn(), 'the save button is missing');
+    saveBtn().click();
+    await until(() => dialog().textContent.includes('the save exploded'), 'the error did not render');
+    assert.ok(!sectionEl('provider').classList.contains('hidden'));
+    sectionButton('Models').click();
+    await sleep(30);
+    assert.ok(dialog().textContent.includes('the save exploded'), 'the error hid with the Provider section');
+    // The same form still saves once the route answers.
+    mockApi({
+      'GET /api/providers': () => ({ data: state.providers.items }),
+      'PUT /api/providers/act1': { id: 'act1', name: 'Prov act1' },
+    });
+    saveBtn().click();
+    await until(() => !dialog(), 'the dialog did not close after a successful save', 4000);
+    const put = calls.find((c) => c.method === 'PUT' && c.url.includes('/api/providers/act1'));
+    assert.ok(put, 'the provider was not saved');
+    assert.equal(put.body.models.length, 2, 'the save dropped the model list');
+    assert.equal(put.body.endpoint, 'https://x.example/v1');
+  } finally { unmount(host); }
+});
+
+test('M14 a provider with no models still reaches its sections, and delete is unchanged', async () => {
+  mockApi({
+    'GET /api/providers': () => ({ data: state.providers.items }),
+    'DELETE /api/providers/empty1': { id: 'empty1' },
+  });
+  const host = await mountDialog(prov('empty1', []), 'empty1', () => sectionButton('Models'));
+  try {
+    const modelsSec = sectionEl('models');
+    assert.ok(!modelsSec.classList.contains('hidden'), 'Models should open for an existing provider');
+    assert.ok(modelsSec.textContent.includes('(0)'), 'the model count did not render');
+    assert.ok(!dialog().querySelector('.windowed-list'), 'an empty catalog mounted a list');
+    assert.ok([...modelsSec.querySelectorAll('button')].some((b) => b.textContent.includes('Add model')), 'the Add model control is missing');
+    // The provider fields are one switch away and back.
+    sectionButton('Provider').click();
+    await sleep(30);
+    assert.ok(displayNameInput(), 'the provider fields did not come back');
+    sectionButton('Models').click();
+    await sleep(30);
+    // Delete still asks, then deletes.
+    const delBtn = () => [...dialog().querySelectorAll('button')].find((b) => b.textContent.trim() === 'Delete');
+    assert.ok(delBtn(), 'the delete button is missing');
+    delBtn().click();
+    await until(() => [...doc.querySelectorAll('dialog')].filter((d) => d.open).length === 2, 'the confirm dialog did not open');
+    const confirm = [...doc.querySelectorAll('dialog')].find((d) => d.open && d.textContent.includes('Delete provider?'));
+    const yes = [...confirm.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Delete');
+    yes.click();
+    await until(() => calls.some((c) => c.method === 'DELETE' && c.url.includes('/api/providers/empty1')), 'the provider was not deleted');
+    await until(() => !dialog(), 'the dialog did not close after delete', 4000);
   } finally { unmount(host); }
 });

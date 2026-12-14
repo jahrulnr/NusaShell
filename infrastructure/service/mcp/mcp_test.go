@@ -192,6 +192,97 @@ func TestResultMetaOnlySurvivesLocal(t *testing.T) {
 	}
 }
 
+// A tools/call that carries _meta.progressToken gets a reporter: each report
+// becomes one notifications/progress line, numbered from 1, before the
+// reply. A call with no token gets no reporter at all.
+func TestToolsCallProgressNotifications(t *testing.T) {
+	a, b := net.Pipe()
+	defer a.Close()
+	reported := make(chan bool, 2)
+	go func() {
+		_ = Serve(context.Background(), b, b, Server{
+			Name: "probe", Version: "1",
+			Call: func(ctx context.Context, name string, args json.RawMessage) (Result, error) {
+				report, ok := ProgressFrom(ctx)
+				reported <- ok
+				if ok {
+					report("a")
+					report("b")
+				}
+				return TextResult("ok"), nil
+			},
+		})
+		b.Close()
+	}()
+	if err := a.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Write([]byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"report","arguments":{},"_meta":{"progressToken":"tok"}}}` + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	r := bufio.NewReader(a)
+	for i, want := range []struct {
+		progress int
+		message  string
+	}{{1, "a"}, {2, "b"}} {
+		line, err := r.ReadString('\n')
+		if err != nil {
+			t.Fatalf("notification %d: %v", i+1, err)
+		}
+		var got struct {
+			Method string `json:"method"`
+			Params struct {
+				ProgressToken json.RawMessage `json:"progressToken"`
+				Progress      int             `json:"progress"`
+				Message       string          `json:"message"`
+			} `json:"params"`
+		}
+		if err := json.Unmarshal([]byte(line), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Method != "notifications/progress" || string(got.Params.ProgressToken) != `"tok"` ||
+			got.Params.Progress != want.progress || got.Params.Message != want.message {
+			t.Fatalf("notification %d = %s", i+1, line)
+		}
+	}
+	reply, err := r.ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(reply, `"id":1`) || !strings.Contains(reply, `"text":"ok"`) {
+		t.Fatalf("reply = %s", reply)
+	}
+	if ok := <-reported; !ok {
+		t.Fatal("ProgressFrom reported no reporter for a call that sent a progress token")
+	}
+
+	// A call without a token: no reporter, and only the reply comes back.
+	if _, err := a.Write([]byte(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"plain","arguments":{}}}` + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	reply, err = r.ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(reply, `"id":2`) {
+		t.Fatalf("reply = %s", reply)
+	}
+	if ok := <-reported; ok {
+		t.Fatal("ProgressFrom reported a reporter for a call with no progress token")
+	}
+}
+
+// A call whose caller keeps it alive is marked on its context; a plain one
+// is not.
+func TestKeepAliveContext(t *testing.T) {
+	if KeepsAlive(context.Background()) {
+		t.Fatal("a plain context reported a kept-alive call")
+	}
+	if !KeepsAlive(WithKeepAlive(context.Background())) {
+		t.Fatal("WithKeepAlive did not mark the call")
+	}
+}
+
 // A fusion lead's wait for its sidekick is the one call the seam does not
 // bound: it outlives the ceiling and answers its own result. Mutation
 // target: dropping the dservice.Unbounded check makes it time out.

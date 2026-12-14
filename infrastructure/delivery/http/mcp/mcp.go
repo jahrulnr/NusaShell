@@ -93,10 +93,14 @@ func (s *server) call(c *gin.Context) {
 	var body struct {
 		Tool      string          `json:"tool"`
 		Arguments json.RawMessage `json:"arguments"`
+		KeepAlive bool            `json:"keepAlive"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil || body.Tool == "" {
 		transport.WriteProblem(c, http.StatusBadRequest, "invalid_request", "body needs tool and arguments")
 		return
+	}
+	if body.KeepAlive {
+		ctx = mcp.WithKeepAlive(ctx)
 	}
 	res, err := cat.Call(ctx, grant.ConversationID, body.Tool, body.Arguments)
 	if err != nil {

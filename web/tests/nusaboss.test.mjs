@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import { html, render } from '/vendor/preact/htm-preact.mjs';
 import { historyItems, isPrompt, isQuietReply, newTurn, applyFrame, turnEnds, group, foldHeartbeats } from '../lib/turn.js';
 import { state } from '../lib/store.js';
-import { loadBoss } from '../lib/chat.js';
+import { loadBoss, room as chatRoom } from '../lib/chat.js';
 import { bossLine } from '../components/sidebar.js';
 import { BossStrip, intervalLabel } from '../components/boss.js';
 import { SettingsView } from '../components/settings.js';
@@ -403,4 +403,140 @@ test('a heartbeat report text item carries its run reference', () => {
 test('an ordinary assistant text carries no heartbeat reference', () => {
   const items = historyItems([{ id: 'm1', role: 'assistant', content: 'hello' }]);
   assert.equal(items[0].heartbeat, undefined);
+});
+
+// --- routine heartbeat copies: the resident thread's quiet acks ----------
+
+const routineCopy = (n, text = 'HEARTBEAT_OK') => ({
+  id: `r${n}`, role: 'assistant', content: text,
+  heartbeat: { room: 'c_watch', run: `run${n}`, routine: true },
+});
+const findingCopy = (id, text, run = 'runf') => ({
+  id, role: 'assistant', content: text, heartbeat: { room: 'c_watch', run },
+});
+
+test('consecutive routine copies fold into one counted row and keep no prose', () => {
+  const items = foldHeartbeats(group(historyItems([
+    routineCopy(1), routineCopy(2, 'the run closed with its own words'),
+  ])));
+  assert.deepEqual(items.map((x) => x.kind), ['routineHeartbeats']);
+  assert.equal(items[0].count, 2);
+  assert.equal(items[0].id, 'routine-heartbeats:r1:0');
+  // The fold is a count, not a container: no run list, no text, no refs.
+  assert.deepEqual(Object.keys(items[0]).sort(), ['count', 'id', 'kind']);
+});
+
+test('the routine flag decides the fold — never the text, never a guess', () => {
+  // Missing and explicit-false flags stay ordinary heartbeat texts even
+  // when the words are exactly the quiet token.
+  const items = foldHeartbeats(group(historyItems([
+    { id: 'u1', role: 'assistant', content: 'HEARTBEAT_OK', heartbeat: { room: 'c_watch', run: 'x1' } },
+    { id: 'u2', role: 'assistant', content: 'HEARTBEAT_OK', heartbeat: { room: 'c_watch', run: 'x2', routine: false } },
+  ])));
+  assert.deepEqual(items.map((x) => x.kind), ['text', 'text']);
+  assert.equal(items[0].heartbeat.routine, undefined);
+  assert.equal(items[1].heartbeat.routine, false);
+});
+
+test('routine, routine, finding, routine, owner, routine fold 2/1/1 in order', () => {
+  const report = 'Disk /data is at 91%.\n\nFull check: [heartbeat report](reports/2026-11-29.md)';
+  const items = foldHeartbeats(group(historyItems([
+    routineCopy(1), routineCopy(2),
+    findingCopy('f1', report),
+    routineCopy(3),
+    { id: 'u1', role: 'user', content: 'hi' },
+    routineCopy(4),
+  ])));
+  assert.deepEqual(items.map((x) => x.kind), ['routineHeartbeats', 'text', 'routineHeartbeats', 'user', 'routineHeartbeats']);
+  assert.deepEqual(items.map((x) => (x.kind === 'routineHeartbeats' ? x.count : '-')), [2, '-', 1, '-', 1]);
+  // The finding is one ordinary heartbeat text, link and all.
+  const findings = items.filter((x) => x.kind === 'text' && x.heartbeat);
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].text, report);
+  assert.equal(findings[0].heartbeat.routine, undefined);
+});
+
+test('turnEnds: a routine copy has no copy payload; a finding keeps its own', () => {
+  const items = foldHeartbeats(group(historyItems([
+    { id: 'u1', role: 'user', content: 'go' },
+    { id: 'm1', role: 'assistant', content: 'the reply' },
+    routineCopy(1), routineCopy(2),
+    findingCopy('f1', 'Disk at 91%.'),
+    routineCopy(3),
+    { id: 'm2', role: 'assistant', content: 'later words' },
+  ])));
+  const ends = [...turnEnds(items)];
+  assert.deepEqual(ends.map(([, text]) => text), ['the reply', 'Disk at 91%.', 'later words']);
+  // Each payload lands on its own text item — never on the routine row.
+  assert.deepEqual(ends.map(([i]) => items[i].kind), ['text', 'text', 'text']);
+
+  // The same verdict holds before the fold: a routine-flagged text is not
+  // an answer, and an unmarked ref is a finding whatever its words say.
+  const raw = [...turnEnds([
+    { kind: 'text', text: 'answer' },
+    { kind: 'text', text: 'HEARTBEAT_OK', heartbeat: { room: 'w', run: 'r', routine: true } },
+    { kind: 'text', text: 'HEARTBEAT_OK', heartbeat: { room: 'w', run: 'f' } },
+  ]).values()];
+  assert.deepEqual(raw, ['answer', 'HEARTBEAT_OK']);
+});
+
+test('five thousand routine copies fold to one row in linear time', () => {
+  const messages = Array.from({ length: 5000 }, (_, i) => routineCopy(i));
+  const started = performance.now();
+  const items = foldHeartbeats(group(historyItems(messages)));
+  const elapsed = performance.now() - started;
+  assert.deepEqual(items.map((x) => x.kind), ['routineHeartbeats']);
+  assert.equal(items[0].count, 5000);
+  assert.equal(items[0].runs, undefined);
+  assert.ok(elapsed < 2000, `fold took ${elapsed.toFixed(0)}ms`);
+});
+
+test('the routine row renders one muted status line; a finding keeps prose and link', async () => {
+  // transcript.js pulls the Markdown renderer, which wants a DOM-aware
+  // sanitizer — same shim agent-gone.test.mjs installs.
+  const purify = (await import('/vendor/dompurify/purify.es.mjs')).default;
+  if (!purify.addHook) purify.addHook = () => {};
+  if (typeof purify.sanitize !== 'function') purify.sanitize = (h) => String(h);
+  const { Transcript } = await import('../components/transcript.js');
+
+  const r = chatRoom('c_render');
+  r.id = 'c_render';
+  r.info = {}; r.infoStatus = 'ready';
+  r.hist = { status: 'ready', error: null, start: 0, total: 5, more: false };
+  r.messages = [
+    { id: 'u1', role: 'user', content: 'hello' },
+    routineCopy(1), routineCopy(2),
+    findingCopy('f1', 'Disk /data is at 91%.\n\nFull check: [heartbeat report](reports/2026-11-29.md)'),
+    routineCopy(3),
+  ];
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${Transcript} room=${r} scroller=${{ current: doc.createElement('div') }} />`, host);
+  await sleep(10);
+  try {
+    const rows = [...host.querySelectorAll('[data-heartbeat-routine]')];
+    assert.equal(rows.length, 2, 'the pair folds to one row, the lone ack to another');
+    assert.equal(rows[0].textContent.trim(), 'Heartbeat checked 2×, nothing needed.');
+    assert.equal(rows[1].textContent.trim(), 'Heartbeat checked, nothing needed.');
+    for (const line of rows) {
+      assert.equal(line.querySelector('a,button,input,[tabindex]'), null, 'the status line carries no action');
+      assert.equal(line.getAttribute('title'), null, 'no tooltip');
+      assert.equal(line.closest('[data-recycled-row]').querySelector('button'), null, 'no copy or fold control on a routine row');
+    }
+
+    // The finding is an ordinary heartbeat report: provenance link, prose,
+    // Markdown link — and its own copy button.
+    const mark = host.querySelector('a[data-heartbeat-report]');
+    assert.ok(mark, 'the finding lost its heartbeat provenance link');
+    assert.equal(mark.getAttribute('href'), '#/c/c_watch');
+    assert.match(host.textContent, /Disk \/data is at 91%/);
+    assert.match(host.textContent, /heartbeat report/);
+    // Exactly one copy control — the finding's; the routine row has none.
+    const copies = [...host.querySelectorAll('button')].filter((b) => b.getAttribute('aria-label') === 'Copy response');
+    assert.equal(copies.length, 1, 'only the finding offers a copy');
+  } finally {
+    render(null, host);
+    host.remove();
+    delete state.rooms.c_render;
+  }
 });

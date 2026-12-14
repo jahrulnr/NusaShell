@@ -32,9 +32,10 @@ type UserInput struct {
 	// wherever the input runs.
 	Chat *ChatSource
 	// InputID is the submitting request's id when the transport issued one —
-	// a steer's requestId. An ordinary send submits as itself, so it carries
-	// none. The id rides into the user message a steer writes, where a
-	// reloaded history can match it against the live steering bubble.
+	// a steer's requestId, or the durable acceptance id an accepted input
+	// carries. It rides into the stored line as provenance; the join key a
+	// folded steer is found by is the steer part's SteerInput, the folded
+	// record's message id.
 	InputID string
 }
 

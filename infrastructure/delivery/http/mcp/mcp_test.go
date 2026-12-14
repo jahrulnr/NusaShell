@@ -667,6 +667,44 @@ func TestDeleteProjectThroughRelay(t *testing.T) {
 	}
 }
 
+// keepAlive true on the call body marks the catalog's context; a call
+// without the field is not marked.
+func TestCallKeepAliveReachesCatalog(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	grants := deliverymcp.NewGrants()
+	seen := make(chan bool, 2)
+	cat := deliverymcp.Catalog{
+		Name:  "fusion",
+		Tools: []mcp.Tool{{Name: "sidekick", InputSchema: json.RawMessage(`{"type":"object"}`)}},
+		Call: func(ctx context.Context, convID, tool string, args json.RawMessage) (mcp.Result, error) {
+			seen <- mcp.KeepsAlive(ctx)
+			return mcp.TextResult(convID + " " + tool), nil
+		},
+	}
+	r := gin.New()
+	Register(r.Group("/api"), Deps{Grants: grants, Catalogs: []deliverymcp.Catalog{cat}})
+	post := func(body string) {
+		t.Helper()
+		req := httptest.NewRequest("POST", "/api/mcp/fusion", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+grants.Token("c_1"))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != 200 {
+			t.Fatalf("post %s = %d: %s", body, w.Code, w.Body.String())
+		}
+	}
+
+	post(`{"tool":"sidekick","arguments":{},"keepAlive":true}`)
+	if !<-seen {
+		t.Fatal("keepAlive true did not reach the catalog")
+	}
+	post(`{"tool":"sidekick","arguments":{}}`)
+	if <-seen {
+		t.Fatal("a call without keepAlive reached the catalog as kept alive")
+	}
+}
+
 func mustTools(t *testing.T, c *mcp.Client) []mcp.Tool {
 	t.Helper()
 	tools, err := c.Tools(context.Background())

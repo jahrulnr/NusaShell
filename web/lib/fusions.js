@@ -51,3 +51,25 @@ export function sideFromPick(prev, pick) {
   if (prev.options?.length) out.options = prev.options;
   return out;
 }
+
+// The sidekick wait settings the fusion editor drafts. The server owns the
+// rules — a whole number of minutes from 1 to 1440, a fixed 30-second margin
+// under the target, and unlimited waits only for progress-capable clients —
+// and rejects what these helpers refuse to coerce.
+export const WAIT_TARGET_DEFAULT_MINUTES = 5;
+export const WAIT_UNLIMITED_DEFAULT = true;
+
+// parseWaitTarget reads the editor's draft: ASCII digits forming a whole
+// number from 1 to 1440, or null for anything else. Empty, fractional,
+// signed, and out-of-range drafts stay drafts — never coerced values.
+export function parseWaitTarget(draft) {
+  if (typeof draft !== 'string' || !/^[0-9]+$/.test(draft)) return null;
+  const minutes = Number(draft);
+  return minutes >= 1 && minutes <= 1440 ? minutes : null;
+}
+
+// waitEffectiveSeconds is the window a valid target produces: the target
+// less the fixed margin the server subtracts.
+export function waitEffectiveSeconds(minutes) {
+  return minutes * 60 - 30;
+}

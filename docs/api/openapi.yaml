@@ -2370,7 +2370,7 @@ paths:
       operationId: unwatchTicket
       tags: [board]
       summary: Remove a ticket watcher
-      description: The thread need not still exist or belong to the project. An absent watch is a no-op and returns 200 with the refreshed detail. The operation does not mark the ticket seen, record activity, or wake threads.
+      description: The thread need not still exist or belong to the project. An absent watch is a no-op and returns 200 with the refreshed detail. The operation does not mark the ticket seen, record activity, or wake threads. Queued board notifications for this ticket not yet dispatched to the thread are dropped; already dispatched notifications cannot be recalled. Direct messages are unaffected.
       parameters:
         - { name: thread, in: query, required: true, schema: { type: string, minLength: 1 } }
       responses:
@@ -3514,18 +3514,44 @@ paths:
     get:
       operationId: listChats
       tags: [channels]
-      summary: Every chat linked to a thread
-      description: The chats an automation can send its result to.
+      summary: One page of the chats linked to threads
+      description: |
+        The chats an automation can send its result to, in the links
+        shape, paged like the conversations list. `key` answers the single
+        chat a saved selection names instead of a page.
+      parameters:
+        - name: q
+          in: query
+          schema: { type: string }
+          description: >
+            Every whitespace-separated word must appear in the chat's
+            name, chat id, or channel, case-insensitively.
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
+          description: Zero-based index into the matched list.
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 30 }
+        - name: key
+          in: query
+          schema: { type: string }
+          description: >
+            The link's `key`. Answers the one chat it names (`data` has 0
+            or 1 items) and does not combine with `q`, `offset`, or
+            `limit` — a combination is `400` `invalid_argument`.
       responses:
         "200":
-          description: Linked chats.
+          description: One page of linked chats, or the single chat `key` names.
           content:
             application/json:
               schema:
                 type: object
-                required: [data]
+                required: [data, page]
                 properties:
                   data: { type: array, items: { $ref: "#/components/schemas/ChatLink" } }
+                  page: { $ref: "#/components/schemas/Page" }
+        "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "500": { $ref: "#/components/responses/Internal" }
 
@@ -4003,6 +4029,7 @@ paths:
               properties:
                 tool: { type: string }
                 arguments: { type: object, additionalProperties: true }
+                keepAlive: { type: boolean, description: "`keepAlive: true` tells the server the caller keeps the call alive with MCP progress, so a fusion wait is not windowed." }
               additionalProperties: false
       responses:
         "200":
@@ -9184,13 +9211,15 @@ components:
       additionalProperties: false
     Fusion:
       type: object
-      required: [id, name, description, lead, sidekick, updatedAt]
+      required: [id, name, description, lead, sidekick, waitTargetMinutes, waitUnlimitedWithProgress, updatedAt]
       properties:
         id: { type: string }
         name: { type: string, maxLength: 40 }
         description: { type: string, maxLength: 160 }
         lead: { $ref: "#/components/schemas/FusionSide" }
         sidekick: { $ref: "#/components/schemas/FusionSide" }
+        waitTargetMinutes: { type: integer, minimum: 1, maximum: 1440, default: 5, description: Target duration for one wait; NusaShell subtracts 30 seconds. }
+        waitUnlimitedWithProgress: { type: boolean, default: true, description: Allow a progress-capable client to wait without a periodic NusaShell release. }
         updatedAt: { type: string, format: date-time, description: The version a rewrite is based on. }
       additionalProperties: false
     FusionInput:
@@ -9201,6 +9230,8 @@ components:
         description: { type: string, maxLength: 160 }
         lead: { $ref: "#/components/schemas/FusionSide" }
         sidekick: { $ref: "#/components/schemas/FusionSide" }
+        waitTargetMinutes: { type: integer, minimum: 1, maximum: 1440, default: 5, description: Whole minutes; omitted or null resets to 5. }
+        waitUnlimitedWithProgress: { type: boolean, default: true, description: Omitted or null resets to true; false enforces the window even with progress. }
         updatedAt: { type: string, format: date-time, description: The version the edit was based on; a fusion that moved since is `409`. Omit to skip the check. }
       additionalProperties: false
     OwnerProfile:
@@ -9806,10 +9837,12 @@ components:
           $ref: "#/components/schemas/Handoff"
         heartbeat:
           type: object
-          description: 'Present on an assistant message that is a heartbeat report copied into the NusaBoss thread: the watch room the run happened in and the report''s own message id there, so a client can link the line to its run.'
+          description: 'Heartbeat provenance, including on assistant messages copied into NusaBoss. `room` is the watch room and `run` is the original reply''s message id there. Only `routine: true` identifies an all-clear copy for folding; a finding or a stored ref without a routine flag reads as `false`.'
+          required: [room, run, routine]
           properties:
             room: { type: string }
             run: { type: string }
+            routine: { type: boolean }
         chat:
           $ref: "#/components/schemas/ChatSource"
         inputId:

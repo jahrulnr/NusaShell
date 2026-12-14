@@ -19,6 +19,35 @@ import (
 // fusion lead's wait for its sidekick, which ends with the work.
 const listWait = 30 * time.Second
 
+// beatEvery is how often a blocked relayed call tells a progress-capable
+// client it is still working. A var so a test can shorten it.
+var beatEvery = 30 * time.Second
+
+// beat reports progress on every beatEvery tick until stop is called. stop
+// cancels the ticker and waits for the goroutine to exit, so no report
+// happens after stop returns.
+func beat(ctx context.Context, report mcp.ProgressFunc) (stop func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		tick := time.NewTicker(beatEvery)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				report("NusaShell is still working")
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
+}
+
 // Relay serves one built-in server on in/out by forwarding every call to
 // the NusaShell server at baseURL. It is what an agent runs as
 // `nusashell mcp run <server>`: the tools live in the server process, the
@@ -46,7 +75,13 @@ func Relay(ctx context.Context, in io.Reader, out io.Writer, baseURL, token, ser
 	return mcp.Serve(ctx, in, out, mcp.Server{Name: info.Name, Version: "1", Tools: info.Tools,
 		Call: func(ctx context.Context, name string, args json.RawMessage) (mcp.Result, error) {
 			var res mcp.Result
-			err := r.do(ctx, http.MethodPost, map[string]any{"tool": name, "arguments": args}, &res)
+			body := map[string]any{"tool": name, "arguments": args}
+			if report, ok := mcp.ProgressFrom(ctx); ok {
+				stop := beat(ctx, report)
+				defer stop()
+				body["keepAlive"] = true
+			}
+			err := r.do(ctx, http.MethodPost, body, &res)
 			return res, err
 		}})
 }

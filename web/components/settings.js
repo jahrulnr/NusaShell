@@ -1,7 +1,7 @@
 // Settings workspace: providers, agents, application settings, tool
 // catalog, and about/update. Global scope only — per-thread choices live in
 // the composer.
-import { html, useEffect, useMemo, useRef, useState } from '/vendor/preact/htm-preact.mjs';
+import { html, useEffect, useLayoutEffect, useMemo, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, setPref, toast, emit, state, askConfirm } from '../lib/store.js';
 import { api, errorText, setCsrf } from '../lib/api.js';
 import { loadProviders, loadUsage, navigate, deleteAllRooms, loadBoss, bossHeartbeat } from '../lib/chat.js';
@@ -298,6 +298,13 @@ function ProviderDialog({ provider, onClose }) {
   const [err, setErr] = useState('');
   const [note, setNote] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
+  // The dialog splits into a Provider section (the fields) and a Models
+  // section (the catalog list). Both stay mounted so switching keeps every
+  // draft, the filter, and the list's scroll; an existing provider opens on
+  // Models, a new one on Provider. `picked` stays empty until the owner
+  // chooses, so a provider that resolves after mount still lands right.
+  const [picked, setPicked] = useState('');
+  const section = picked || (isNew ? 'provider' : 'models');
   const set = (k) => (v) => setF((x) => ({ ...x, [k]: v }));
 
   const idOk = /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(f.id);
@@ -399,44 +406,76 @@ function ProviderDialog({ provider, onClose }) {
     if (el && kept.scrollTop > 0) el.scrollTop = kept.scrollTop;
   }, [providerId]);
 
+  // A remounted or clamped list emits no scroll event — an empty filter
+  // result unmounts it — so the record is synced from the element after
+  // every render, keeping the section switch below truthful. While the
+  // section is hidden the element has no scroll box and reads 0, so the
+  // sync waits for Models to be the visible section again.
+  useEffect(() => {
+    if (!providerId || section !== 'models') return;
+    const el = listWrap.current?.querySelector('.windowed-list');
+    if (el) keptRef.current.scrollTop = el.scrollTop || 0;
+  });
+
+  // Hiding the Models section can drop the list's scroll offset; coming
+  // back re-applies the kept one before paint. keptRef holds the live
+  // value — the LRU record only flushes on close.
+  useLayoutEffect(() => {
+    if (section !== 'models') return;
+    const top = keptRef.current?.scrollTop || 0;
+    const el = listWrap.current?.querySelector('.windowed-list');
+    if (el && top > 0) el.scrollTop = top;
+  }, [section]);
+
+  // The list wrapper keeps a 108px floor: at ordinary heights flex-1
+  // fills the section, and on a very short viewport the Models section
+  // scrolls to reach the bounded list rather than collapsing it away.
   return html`<${Dialog} open=${open} onClose=${() => !busy && onClose()} title=${isNew ? 'Add provider' : `Edit ${provider?.name || provider?.id || ''}`}
+    contentClass="h-[min(85dvh,900px)]" bodyClass="flex flex-col"
     footer=${html`
       ${!isNew && html`<${Button} kind="danger" class="mr-auto" disabled=${!!busy} onClick=${() => setConfirmDelete(true)}>Delete</${Button}>`}
       <${Button} kind="ghost" disabled=${!!busy} onClick=${onClose}>Cancel</${Button}>
       <${Button} kind="primary" busy=${busy === 'save'} disabled=${!valid || !!busy} onClick=${save}>${isNew ? 'Add provider' : 'Save'}</${Button}>`}>
-    <form noValidate class="flex flex-col gap-4" onSubmit=${(e) => { e.preventDefault(); if (valid) save(); }}>
+    <form noValidate class="flex flex-col flex-1 min-h-0 gap-4" onSubmit=${(e) => { e.preventDefault(); if (valid) save(); }}>
+      <div class="flex gap-1 p-0.5 w-fit rounded-lg bg-raised border border-line text-[13px] shrink-0" role="group" aria-label="Provider dialog section">
+        ${[['provider', 'Provider'], ['models', 'Models']].map(([v, t]) => html`<button key=${v} type="button" aria-pressed=${section === v}
+          onClick=${() => setPicked(v)}
+          class=${cx('px-3 h-7 rounded-md', section === v ? 'bg-panel text-fg shadow-sm' : 'text-muted hover:text-fg')}>${t}</button>`)}
+      </div>
       ${err && html`<${ErrorBlock} title="Could not save" message=${err} />`}
-      <div class="grid sm:grid-cols-2 gap-3">
-        <label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">ID</span>
-          <input class=${inputCls} value=${f.id} disabled=${!isNew} onInput=${(e) => set('id')(e.target.value)} placeholder="openrouter" autofocus=${isNew} />
-          ${isNew && f.id && !idOk && html`<span class="text-xs text-bad">Letters, digits, dot, dash, underscore.</span>`}
+      <div data-section="provider" class=${section === 'provider' ? 'flex-1 min-h-0 flex flex-col gap-4 overflow-y-auto' : 'hidden'}>
+        <div class="grid sm:grid-cols-2 gap-3">
+          <label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">ID</span>
+            <input class=${inputCls} value=${f.id} disabled=${!isNew} onInput=${(e) => set('id')(e.target.value)} placeholder="openrouter" autofocus=${isNew} />
+            ${isNew && f.id && !idOk && html`<span class="text-xs text-bad">Letters, digits, dot, dash, underscore.</span>`}
+          </label>
+          <label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">Display name</span>
+            <input class=${inputCls} value=${f.name} onInput=${(e) => set('name')(e.target.value)} placeholder="Optional" />
+          </label>
+        </div>
+        <label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">API style</span>
+          <${Select} label="API style" value=${f.style} options=${API_STYLES} onChange=${set('style')} />
         </label>
-        <label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">Display name</span>
-          <input class=${inputCls} value=${f.name} onInput=${(e) => set('name')(e.target.value)} placeholder="Optional" />
+        <label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">Endpoint</span>
+          <input class=${inputCls} value=${f.endpoint} onInput=${(e) => set('endpoint')(e.target.value)} placeholder="https://api.example.com/v1" inputmode="url" />
         </label>
-      </div>
-      <label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">API style</span>
-        <${Select} label="API style" value=${f.style} options=${API_STYLES} onChange=${set('style')} />
-      </label>
-      <label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">Endpoint</span>
-        <input class=${inputCls} value=${f.endpoint} onInput=${(e) => set('endpoint')(e.target.value)} placeholder="https://api.example.com/v1" inputmode="url" />
-      </label>
-      <label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">Aggregator</span>
-        <${Select} label="Aggregator" value=${f.aggregator} options=${AGGREGATORS} onChange=${set('aggregator')} />
-        <span class="text-xs text-faint">Choose the program when this endpoint is your own OmniRoute or 9router. Its image, video, and web search work differently from a direct provider.</span>
-      </label>
-      <div class="flex flex-col gap-1.5 text-[13px]">
-        <div class="flex items-center justify-between"><span class="text-muted">API key</span>${!isNew && html`<span class=${cx('text-xs', kc)}>${kl}</span>`}</div>
-        <input class=${inputCls} type="password" autocomplete="off" value=${f.apiKey} disabled=${f.clearKey}
-          onInput=${(e) => set('apiKey')(e.target.value)} placeholder=${isNew ? 'Paste a key, or env:VAR_NAME' : 'Leave blank to keep the stored key'} />
-        ${!isNew && provider?.keySet && html`<${Checkbox} checked=${f.clearKey} onChange=${set('clearKey')} class="text-xs text-muted">Remove the stored key on save</${Checkbox}>`}
-      </div>
-      <div class="flex items-center justify-between text-[13px]">
-        <div><div>Stream responses</div><div class="text-xs text-muted">Turn off only for providers that reject streaming.</div></div>
-        <${Toggle} label="Stream responses" checked=${f.stream} onChange=${set('stream')} />
+        <label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">Aggregator</span>
+          <${Select} label="Aggregator" value=${f.aggregator} options=${AGGREGATORS} onChange=${set('aggregator')} />
+          <span class="text-xs text-faint">Choose the program when this endpoint is your own OmniRoute or 9router. Its image, video, and web search work differently from a direct provider.</span>
+        </label>
+        <div class="flex flex-col gap-1.5 text-[13px]">
+          <div class="flex items-center justify-between"><span class="text-muted">API key</span>${!isNew && html`<span class=${cx('text-xs', kc)}>${kl}</span>`}</div>
+          <input class=${inputCls} type="password" autocomplete="off" value=${f.apiKey} disabled=${f.clearKey}
+            onInput=${(e) => set('apiKey')(e.target.value)} placeholder=${isNew ? 'Paste a key, or env:VAR_NAME' : 'Leave blank to keep the stored key'} />
+          ${!isNew && provider?.keySet && html`<${Checkbox} checked=${f.clearKey} onChange=${set('clearKey')} class="text-xs text-muted">Remove the stored key on save</${Checkbox}>`}
+        </div>
+        <div class="flex items-center justify-between text-[13px]">
+          <div><div>Stream responses</div><div class="text-xs text-muted">Turn off only for providers that reject streaming.</div></div>
+          <${Toggle} label="Stream responses" checked=${f.stream} onChange=${set('stream')} />
+        </div>
       </div>
 
-      <div class="flex flex-col gap-2 text-[13px]">
+      <div data-section="models" class=${section === 'models' ? 'flex-1 min-h-0 flex flex-col gap-2 text-[13px] overflow-y-auto' : 'hidden'}>
         <div class="flex items-center justify-between gap-2">
           <span class="text-muted">Models <span class="text-faint">(${models.length})</span></span>
           ${!isNew && html`<${Button} kind="ghost" busy=${busy === 'import'} disabled=${!!busy} onClick=${refresh}><${Icon} name="refresh" size=${14} /> Refresh from provider</${Button}>`}
@@ -459,13 +498,15 @@ function ProviderDialog({ provider, onClose }) {
           }} />
         </div>
         ${models.length > 0 && html`<${Checkbox} checked=${freeOnly} onChange=${setFreeOnly} class="text-xs text-muted">Free models only</${Checkbox}>`}
-        ${models.length > 0 && html`<div ref=${listWrap} class="rounded-lg border border-line [&_[data-windowed-row]+[data-windowed-row]]:border-t [&_[data-windowed-row]+[data-windowed-row]]:border-line">
-          <${WindowedList} items=${shown} keyOf=${modelKeyOf} height="416px" estimateRowHeight=${36}
-            ariaLabel="Models"
-            renderRow=${(m) => html`<${ModelRow} model=${m} providerStyle=${f.style}
-              onChange=${(next) => setModels(models.map((x) => (x === m ? next : x)))}
-              onRemove=${() => setModels(models.filter((x) => x !== m))} />`} />
-          ${!shown.length && html`<div class="px-3 py-2 text-faint">${freeOnly && !freeModels.length ? 'This provider declares no free models.' : 'No model matches.'}</div>`}
+        ${models.length > 0 && html`<div ref=${listWrap} class=${cx('rounded-lg border border-line [&_[data-windowed-row]+[data-windowed-row]]:border-t [&_[data-windowed-row]+[data-windowed-row]]:border-line',
+            shown.length ? 'flex-1 min-h-[108px] grid grid-rows-1' : 'shrink-0')}>
+          ${shown.length
+            ? html`<${WindowedList} items=${shown} keyOf=${modelKeyOf} height="100%" estimateRowHeight=${36}
+                ariaLabel="Models"
+                renderRow=${(m) => html`<${ModelRow} model=${m} providerStyle=${f.style}
+                  onChange=${(next) => setModels(models.map((x) => (x === m ? next : x)))}
+                  onRemove=${() => setModels(models.filter((x) => x !== m))} />`} />`
+            : html`<div class="px-3 py-2 text-faint">${freeOnly && !freeModels.length ? 'This provider declares no free models.' : 'No model matches.'}</div>`}
         </div>`}
         ${models.length > 0 && html`<p class="text-xs text-faint">Model changes apply when you save the provider. A media model's options are set in Models.</p>`}
       </div>

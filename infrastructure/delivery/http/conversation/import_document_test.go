@@ -108,7 +108,7 @@ func importMessages(t *testing.T) []messageDTO {
 	user.SetSteer(true)
 	user.SetRelay(valueobject.NewRelay("r_1", "label", "title"))
 	user.SetEvent(valueobject.NewSystemEvent("ev_1", "watcher", enum.EventRoutine, "event title"))
-	user.SetHeartbeat(valueobject.HeartbeatRef{Room: "c_watch", Run: "run_1"})
+	user.SetHeartbeat(valueobject.HeartbeatRef{Room: "c_watch", Run: "run_1", Routine: true})
 	user.SetHandoff(valueobject.Handoff{Kind: enum.HandoffFirst})
 	user.SetChat(valueobject.NewChatSource("telegram", "sender", true, "quoted", 2))
 	user.SetBindingFallback(valueobject.BindingFallbackNotice{
@@ -162,7 +162,7 @@ func importMessages(t *testing.T) []messageDTO {
 		{Kind: entity.MessagePartReasoning, Text: "thinking"},
 		{Kind: entity.MessagePartToolCall, ToolCallID: "tc_1"},
 		entity.NewMediaPart(media),
-		{Kind: entity.MessagePartSteer, Text: "steer text", SteerAttachments: []valueobject.Attachment{upload}},
+		{Kind: entity.MessagePartSteer, Text: "steer text", SteerAttachments: []valueobject.Attachment{upload}, SteerInput: "m_u1"},
 	})
 
 	calledAt := importTestTime.Add(30 * time.Second)
@@ -199,6 +199,7 @@ func importMessages(t *testing.T) []messageDTO {
 	}
 	assistant.SetFinishReason(enum.FinishReasonToolCalls)
 	assistant.SetInterruptCause(enum.InterruptCauseUser)
+	assistant.SetHeartbeat(valueobject.HeartbeatRef{Room: "c_watch", Run: "run_2"})
 	sent, err := valueobject.NewAttachment("file:///data/out/report.txt", "text/plain")
 	if err != nil {
 		t.Fatal(err)
@@ -260,7 +261,7 @@ func TestDecodeImportDocumentCurrentShape(t *testing.T) {
 	if e := u.Event(); !e.Set() || e.Key != "ev_1" || e.Severity != enum.EventRoutine {
 		t.Fatalf("event = %+v", e)
 	}
-	if hb := u.Heartbeat(); !hb.Set() || hb.Room != "c_watch" || hb.Run != "run_1" {
+	if hb := u.Heartbeat(); !hb.IsRoutine() || hb.Room != "c_watch" || hb.Run != "run_1" {
 		t.Fatalf("heartbeat = %+v", hb)
 	}
 	if h := u.Handoff(); !h.Set() || h.Kind != enum.HandoffFirst {
@@ -296,6 +297,9 @@ func TestDecodeImportDocumentCurrentShape(t *testing.T) {
 	if a.FinishReason() != enum.FinishReasonToolCalls || a.InterruptCause() != enum.InterruptCauseUser {
 		t.Fatalf("finish = %q cause = %q", a.FinishReason(), a.InterruptCause())
 	}
+	if hb := a.Heartbeat(); !hb.Set() || hb.Routine || hb.Room != "c_watch" || hb.Run != "run_2" {
+		t.Fatalf("assistant heartbeat = %+v, want the finding ref with routine clear", hb)
+	}
 	parts := a.Parts()
 	if len(parts) != 5 {
 		t.Fatalf("parts = %d, want 5", len(parts))
@@ -315,6 +319,9 @@ func TestDecodeImportDocumentCurrentShape(t *testing.T) {
 	}
 	if len(parts[4].SteerAttachments) != 1 || parts[4].SteerAttachments[0].URI() != "file:///data/uploads/a.png" {
 		t.Fatalf("steer attachments = %+v", parts[4].SteerAttachments)
+	}
+	if parts[4].SteerInput != "m_u1" {
+		t.Fatalf("steerInput = %q, want the folded record's id m_u1", parts[4].SteerInput)
 	}
 
 	calls := a.ToolCalls()

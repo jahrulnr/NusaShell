@@ -9,6 +9,7 @@ import (
 	"testing/fstest"
 
 	repoautomation "github.com/jahrulnr/nusashell/infrastructure/repository/automation"
+	repofusion "github.com/jahrulnr/nusashell/infrastructure/repository/fusion"
 	reposkill "github.com/jahrulnr/nusashell/infrastructure/repository/skill"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
 	"github.com/jahrulnr/nusashell/migration"
@@ -946,6 +947,78 @@ func TestMigration0052AddsTicketBlockers(t *testing.T) {
 	var n int
 	if err := db2.QueryRowContext(ctx, `SELECT COUNT(*) FROM board_ticket_blockers`).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("links = %d err=%v, want 1", n, err)
+	}
+	var version int
+	if err := db2.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if want := newestVersion(t); version != want {
+		t.Fatalf("user_version = %d, want %d", version, want)
+	}
+}
+
+// Migration 0056 applies on a database at 0055 (#243): fusions gain the
+// wait settings — a five-minute target and progress-unlimited waits — and
+// a row written before it keeps every field it had.
+func TestMigration0056AddsFusionWaitSettings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.db")
+	ctx := context.Background()
+	db, err := store.Open(ctx, path, fsUpTo(t, 55))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The shape a released build wrote: an agent lead with session options
+	// and a provider sidekick with an effort.
+	if _, err := db.ExecContext(ctx, `INSERT INTO fusions
+		(id, name, description, lead_agent_id, lead_agent_model, lead_provider_id, lead_model_id,
+		 lead_effort, lead_options, sidekick_agent_id, sidekick_agent_model, sidekick_provider_id,
+		 sidekick_model_id, sidekick_effort, sidekick_options, created_at, updated_at)
+		VALUES ('fusion_old', 'Old Pair', 'kept summary', 'claude', 'opus', '', '',
+		 '', '[{"id":"mode","value":"plan"}]', '', '', 'gw', 'm1', 'high', '', 100, 200)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db2, err := store.Open(ctx, path, migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	var target int
+	var unlimited int
+	if err := db2.QueryRowContext(ctx, `SELECT wait_target_minutes, wait_unlimited_with_progress FROM fusions WHERE id = 'fusion_old'`).
+		Scan(&target, &unlimited); err != nil {
+		t.Fatalf("wait columns missing after 0056: %v", err)
+	}
+	if target != 5 || unlimited != 1 {
+		t.Fatalf("migrated wait settings = %d/%d, want 5/1", target, unlimited)
+	}
+	var name, desc, leadAgent, leadModel, leadOptions, sideProvider, sideModel, sideEffort string
+	var created, updated int64
+	if err := db2.QueryRowContext(ctx, `SELECT name, description, lead_agent_id, lead_agent_model, lead_options,
+		sidekick_provider_id, sidekick_model_id, sidekick_effort, created_at, updated_at
+		FROM fusions WHERE id = 'fusion_old'`).
+		Scan(&name, &desc, &leadAgent, &leadModel, &leadOptions, &sideProvider, &sideModel, &sideEffort, &created, &updated); err != nil {
+		t.Fatal(err)
+	}
+	if name != "Old Pair" || desc != "kept summary" || leadAgent != "claude" || leadModel != "opus" ||
+		leadOptions != `[{"id":"mode","value":"plan"}]` || sideProvider != "gw" || sideModel != "m1" ||
+		sideEffort != "high" || created != 100 || updated != 200 {
+		t.Fatalf("migrated row drifted: %q %q %q %q %q %q %q %q %d %d",
+			name, desc, leadAgent, leadModel, leadOptions, sideProvider, sideModel, sideEffort, created, updated)
+	}
+	// The repository hydrates the migrated row with the defaults.
+	f, err := repofusion.New(db2).Get(ctx, "fusion_old")
+	if err != nil {
+		t.Fatalf("repository cannot read the migrated fusion: %v", err)
+	}
+	if f.WaitTargetMinutes() != 5 || !f.WaitUnlimitedWithProgress() {
+		t.Fatalf("hydrated wait settings = %d/%v, want 5/true", f.WaitTargetMinutes(), f.WaitUnlimitedWithProgress())
+	}
+	if f.Name() != "Old Pair" || len(f.Lead().Options()) != 1 || f.Sidekick().Effort() != "high" {
+		t.Fatalf("hydrated fusion drifted: %+v", f)
 	}
 	var version int
 	if err := db2.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {

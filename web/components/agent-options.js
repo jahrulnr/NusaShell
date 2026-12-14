@@ -1,11 +1,12 @@
 // DefaultOptions: the editor for a pick list of an agent's session options,
 // shared by an agent's defaults (Settings → Agents) and a persona's model
 // (Settings → Personas). It reads the options from the agent itself.
-import { html, useState } from '/vendor/preact/htm-preact.mjs';
+import { html, useMemo, useState } from '/vendor/preact/htm-preact.mjs';
 import { api, errorText } from '../lib/api.js';
 import { agentOptionMap, agentOptionList, agentCatalog } from '../lib/chat.js';
 import { Button, Select, ErrorBlock, Spinner } from './ui.js';
-import { groupCatalogModels } from '../lib/models.js';
+import { groupCatalogModels, rankModels } from '../lib/models.js';
+import { OptionSearch } from './option-search.js';
 import { rememberOptionCatalog } from '../lib/fusions.js';
 
 // DefaultOptions picks what a thread of this agent starts with, for the
@@ -18,7 +19,12 @@ import { rememberOptionCatalog } from '../lib/fusions.js';
 // through the model picker); a pick it does not show is kept.
 export function DefaultOptions({ id, value, onChange, model = true, action = 'Choose defaults' }) {
   const [doc, setDoc] = useState({ status: 'idle' });
+  const [modelQuery, setModelQuery] = useState('');
   const picks = agentOptionMap(value);
+  const modelItems = useMemo(
+    () => rankModels(doc.models, modelQuery).map((m) => ({ value: m.id, text: m.name || m.id })),
+    [doc.models, modelQuery],
+  );
   const load = async () => {
     setDoc({ status: 'loading' });
     try {
@@ -48,12 +54,15 @@ export function DefaultOptions({ id, value, onChange, model = true, action = 'Ch
     if (v) next[id] = v; else delete next[id];
     onChange(agentOptionList(next, order));
   };
+  const modelText = !picks.model ? 'Agent’s default'
+    : (doc.models || []).find((m) => m.id === picks.model)?.name || picks.model;
   return html`<div class="flex flex-col gap-2">
     ${model && doc.models?.length > 0 && html`<div class="flex items-center gap-3">
       <span class="flex-1 min-w-0 truncate" title="Model">Model</span>
-      <${Select} dense label="Model" class="w-44" value=${picks.model || ''}
-        options=${[{ value: '', text: 'Agent’s default' }, ...doc.models.map((m) => ({ value: m.id, text: m.name || m.id }))]}
-        onChange=${(v) => change('model', v)} />
+      <div class="w-44"><${OptionSearch} label="Model" value=${picks.model || ''} text=${modelText}
+        none=${{ value: '', text: 'Agent’s default' }} items=${modelItems} query=${modelQuery}
+        onQuery=${setModelQuery} status="ready" hasMore=${false} onPick=${(v) => change('model', v)}
+        placeholder="Search models" emptyText="No models match." /></div>
     </div>`}
     ${doc.options.map((o) => {
     const choices = o.type === 'boolean' ? [{ value: 'true', text: 'On' }, { value: 'false', text: 'Off' }] : (o.choices || []).map((c) => ({ value: c.value, text: c.name || c.value }));

@@ -267,9 +267,8 @@ type messageRecord struct {
 	Guard *valueobject.GuardFeedback `json:"guard,omitempty"`
 	// InputID names the client request that submitted the message — a steer's
 	// requestId, or the durable acceptance id an ordinary send carries. It is
-	// the join key to the live steering bubble, never a claim about how the
-	// line arrived; Steer says that. Absent on records written before the
-	// field existed.
+	// the request/acceptance id, not a join key; Steer says how the line
+	// arrived. Absent on records written before the field existed.
 	InputID string `json:"inputId,omitempty"`
 	// Steer marks a line a running turn folded from its steering mailbox.
 	// Absent on every other message, and on records written before the field
@@ -332,6 +331,10 @@ type messagePartRecord struct {
 	ToolCallID       string             `json:"toolCallId,omitempty"`
 	SteerAttachments []attachmentRecord `json:"steerAttachments,omitempty"`
 	SteerContext     string             `json:"steerContext,omitempty"`
+	// SteerInput is the folded user message's id — the join key a
+	// reloaded transcript pairs this part with. Absent on parts written
+	// before the field existed.
+	SteerInput string `json:"steerInput,omitempty"`
 }
 
 // encodeMessagePart is the one record shape a message part takes — inside
@@ -343,6 +346,7 @@ func encodeMessagePart(part entity.MessagePart) messagePartRecord {
 		ToolCallID:       part.ToolCallID,
 		SteerAttachments: encodeAttachments(part.SteerAttachments),
 		SteerContext:     part.SteerContext,
+		SteerInput:       part.SteerInput,
 	}
 }
 
@@ -359,6 +363,7 @@ func decodeMessagePart(rec messagePartRecord) (entity.MessagePart, error) {
 		ToolCallID:       rec.ToolCallID,
 		SteerAttachments: atts,
 		SteerContext:     rec.SteerContext,
+		SteerInput:       rec.SteerInput,
 	}, nil
 }
 
@@ -552,7 +557,7 @@ func decodeMessage(r messageRecord) (entity.Message, error) {
 		m.SetEvent(valueobject.NewSystemEvent(r.Event.Key, r.Event.Source, enum.EventSeverity(r.Event.Severity), r.Event.Title))
 	}
 	if r.Heartbeat != nil {
-		m.SetHeartbeat(valueobject.HeartbeatRef{Room: r.Heartbeat.Room, Run: r.Heartbeat.Run})
+		m.SetHeartbeat(valueobject.HeartbeatRef{Room: r.Heartbeat.Room, Run: r.Heartbeat.Run, Routine: r.Heartbeat.Routine})
 	}
 	if r.Handoff != nil {
 		kind, ok := enum.ParseHandoffKind(r.Handoff.Kind)

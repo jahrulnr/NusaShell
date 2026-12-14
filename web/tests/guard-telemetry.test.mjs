@@ -361,8 +361,222 @@ test('C8 with 5,000 contacts behind the API the open filter mounts at most 21 op
     mockApi(rs);
     pickerTrigger(host).click();
     await settle(() => pickerOptions(host).length > 1, 'the picker never listed contacts');
+    assert.ok(host.querySelector('.windowed-list'), 'the shared WindowedList missing');
+    assert.ok(host.querySelectorAll('[data-windowed-row]').length <= 20, 'the windowed rows are not bounded');
     assert.ok(pickerOptions(host).length <= 21, `mounted ${pickerOptions(host).length} options`);
-    assert.equal(pickerOptions(host).length, 21, 'All contacts + one page of 20');
+  } finally {
+    render(null, host);
+  }
+});
+
+// ── the shared OptionSearch migration (#242) ────────────────────────────
+// The picker renders through OptionSearch: the windowed list, the pinned
+// All contacts row, the shared Searching…/error states, and one page read
+// per open or settled query — never a stale answer over a newer page.
+
+const searchInput = (host) => [...host.querySelectorAll('input')].find((i) => i.getAttribute('aria-label') === 'Search contacts');
+
+test('N1 the picker is the shared OptionSearch and reads nothing before it opens', async () => {
+  const host = await mount(() => ({ decisions: [] }));
+  try {
+    await settle(() => host.textContent.includes('No guard decisions in this range.'), 'guard tab never ready');
+    calls.length = 0;
+    assert.equal(contactListCalls().length, 0, 'a contacts read fired before the picker opened');
+
+    pickerTrigger(host).click();
+    await settle(() => contactListCalls().length === 1, 'the open did not read exactly once');
+    assert.ok(!contactListCalls()[0].url.includes('q='), `the open read was filtered: ${contactListCalls()[0].url}`);
+
+    assert.ok(host.querySelector('.windowed-list'), 'the shared WindowedList missing');
+    assert.ok(host.querySelector('[role="listbox"]'), 'the listbox root missing');
+    assert.ok(host.querySelectorAll('[data-windowed-row]').length > 0, 'no windowed rows mounted');
+    const rows = pickerOptions(host);
+    assert.equal(rows[0].textContent.trim(), 'All contacts', 'All contacts is not the first option');
+    assert.equal(rows[0].closest('[data-windowed-row]'), null, 'the pinned row must sit outside the windowed list');
+    assert.ok(searchInput(host), 'the search input missing');
+    assert.equal(pickerTrigger(host).getAttribute('aria-label'), 'Search contacts', 'the trigger label');
+  } finally {
+    render(null, host);
+  }
+});
+
+test('N2 each open reads once, unfiltered — a reopen never sends the stale query', async () => {
+  const host = await mount(() => ({ decisions: [] }));
+  try {
+    await settle(() => host.textContent.includes('No guard decisions in this range.'), 'guard tab never ready');
+    calls.length = 0;
+    pickerTrigger(host).click();
+    await settle(() => contactListCalls().length === 1, 'first open did not read once');
+
+    searchInput(host).value = 'ana';
+    fire(searchInput(host), 'input');
+    await sleep(300); // past the 250 ms debounce
+    assert.equal(contactListCalls().filter((c) => c.url.includes('q=ana')).length, 1, 'the settled search did not read once');
+
+    pickerTrigger(host).click(); // close
+    await sleep(20);
+    pickerTrigger(host).click(); // reopen from a nonempty query
+    await sleep(300); // past any stray debounce or second fetch
+    const reads = contactListCalls();
+    assert.equal(reads.length, 3, `open+search+reopen should be three reads, got ${reads.map((c) => c.url)}`);
+    assert.ok(!reads[2].url.includes('q='), `the reopen sent a stale query: ${reads[2].url}`);
+  } finally {
+    render(null, host);
+  }
+});
+
+test('N3 a stale contacts answer never replaces a newer page', async () => {
+  let release;
+  const rs = routes();
+  rs['GET /api/contacts'] = (call) => {
+    const u = new URL(call.url, 'http://localhost');
+    const q = u.searchParams.get('q') || '';
+    if (q === 'slow') {
+      return new Promise((res) => {
+        release = () => res({ items: [{ id: 'ct_slow', name: 'Slow One', identities: [] }], page: { offset: 0, limit: 20, total: 1, hasMore: false } });
+      });
+    }
+    const items = q ? [] : [CONTACT];
+    return { items, page: { offset: 0, limit: 20, total: items.length, hasMore: false } };
+  };
+  const host = await mount(() => ({ decisions: [] }));
+  try {
+    await settle(() => host.textContent.includes('No guard decisions in this range.'), 'guard tab never ready');
+    mockApi(rs);
+    calls.length = 0;
+    pickerTrigger(host).click();
+    await settle(() => pickerOptions(host).some((o) => o.textContent.includes('Ana')), 'the unfiltered page never listed Ana');
+
+    searchInput(host).value = 'slow';
+    fire(searchInput(host), 'input');
+    await sleep(300); // the q=slow read is issued and held by the mock
+    searchInput(host).value = 'fast';
+    fire(searchInput(host), 'input');
+    await sleep(300);
+    await settle(() => host.textContent.includes('No contacts match.'), 'the newer page never rendered');
+
+    release();
+    await sleep(50);
+    assert.ok(!host.textContent.includes('Slow One'), 'the stale page painted over the newer one');
+    assert.ok(host.textContent.includes('No contacts match.'), 'the newer page was replaced by the stale one');
+  } finally {
+    render(null, host);
+  }
+});
+
+test('N4 All contacts stays pickable when the page is empty', async () => {
+  const host = await mount(() => ({ decisions: [] }));
+  try {
+    await settle(() => host.textContent.includes('No guard decisions in this range.'), 'guard tab never ready');
+    calls.length = 0;
+    pickerTrigger(host).click();
+    await settle(() => pickerOptions(host).length > 0, 'the picker never opened its list');
+
+    searchInput(host).value = 'zzz';
+    fire(searchInput(host), 'input');
+    await sleep(300);
+    await settle(() => host.textContent.includes('No contacts match.'), 'the empty page never rendered');
+
+    const all = pickerOptions(host).find((o) => o.textContent.trim() === 'All contacts');
+    assert.ok(all, 'All contacts missing on an empty page');
+    all.click();
+    await sleep(30);
+    assert.equal(pickerOptions(host).length, 0, 'the pick did not close the popover');
+    assert.ok(pickerTrigger(host).textContent.includes('All contacts'), 'the trigger lost All contacts');
+  } finally {
+    render(null, host);
+  }
+});
+
+test('N5 a failed read shows the picker error copy and Retry reads once', async () => {
+  let fail = true;
+  const rs = routes();
+  rs['GET /api/contacts'] = () => {
+    if (fail) { fail = false; return [500, { code: 'internal', detail: 'boom' }]; }
+    return { items: [CONTACT], page: { offset: 0, limit: 20, total: 1, hasMore: false } };
+  };
+  const host = await mount(() => ({ decisions: [] }));
+  try {
+    await settle(() => host.textContent.includes('No guard decisions in this range.'), 'guard tab never ready');
+    mockApi(rs);
+    calls.length = 0;
+    pickerTrigger(host).click();
+    await settle(() => host.textContent.includes('Could not load contacts.'), 'the picker error never rendered');
+    const spans = [...host.querySelectorAll('span')];
+    assert.ok(spans.some((s) => s.textContent.trim() === 'Could not load contacts.'), 'the exact error copy missing');
+    assert.ok(!spans.some((s) => s.textContent.trim() === 'Could not load.'), 'the generic error copy leaked');
+
+    const retry = [...host.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Retry');
+    assert.ok(retry, 'Retry missing on the picker error');
+    retry.click();
+    await settle(() => pickerOptions(host).some((o) => o.textContent.includes('Ana')), 'the retry never loaded contacts');
+    assert.equal(contactListCalls().length, 2, `open+retry should be two reads, got ${contactListCalls().map((c) => c.url)}`);
+  } finally {
+    render(null, host);
+  }
+});
+
+test('N6 clearing the box before the open read lands still reaches a ready page', async () => {
+  let releaseOpen;
+  let openCalls = 0;
+  const rs = routes();
+  rs['GET /api/contacts'] = (call) => {
+    const u = new URL(call.url, 'http://localhost');
+    if (!u.searchParams.get('q')) {
+      openCalls++;
+      if (openCalls === 1) {
+        return new Promise((res) => {
+          releaseOpen = () => res({ items: [CONTACT], page: { offset: 0, limit: 20, total: 1, hasMore: false } });
+        });
+      }
+    }
+    const q = (u.searchParams.get('q') || '').toLowerCase();
+    const items = [CONTACT].filter((c) => !q || c.name.toLowerCase().includes(q));
+    return { items, page: { offset: 0, limit: 20, total: items.length, hasMore: false } };
+  };
+  const host = await mount(() => ({ decisions: [] }));
+  try {
+    await settle(() => host.textContent.includes('No guard decisions in this range.'), 'guard tab never ready');
+    mockApi(rs);
+    calls.length = 0;
+    pickerTrigger(host).click();
+    await settle(() => contactListCalls().length === 1, 'the open read never fired');
+    assert.ok(host.textContent.includes('Searching…'), 'the held open read did not show Searching…');
+
+    // Type and erase before the held open answer lands: the settled query
+    // is empty again, but the open request was already invalidated.
+    searchInput(host).value = 'x';
+    fire(searchInput(host), 'input');
+    searchInput(host).value = '';
+    fire(searchInput(host), 'input');
+    await sleep(300); // past the 250 ms debounce
+    await settle(() => contactListCalls().length === 2, 'the cleared query never re-read');
+    assert.ok(!contactListCalls()[1].url.includes('q='), `the replacement was filtered: ${contactListCalls()[1].url}`);
+
+    releaseOpen(); // the stale open answer lands late — it must not paint
+    await sleep(50);
+    await settle(() => pickerOptions(host).some((o) => o.textContent.includes('Ana')), 'the ready page never rendered');
+    assert.ok(!host.textContent.includes('Searching…'), 'Searching… hung after the stale answer');
+    assert.equal(contactListCalls().length, 2, `expected one invalidated + one valid read, got ${contactListCalls().map((c) => c.url)}`);
+  } finally {
+    render(null, host);
+  }
+});
+
+test('N7 closing mid-debounce cancels the pending read', async () => {
+  const host = await mount(() => ({ decisions: [] }));
+  try {
+    await settle(() => host.textContent.includes('No guard decisions in this range.'), 'guard tab never ready');
+    calls.length = 0;
+    pickerTrigger(host).click();
+    await settle(() => contactListCalls().length === 1, 'the open read never fired');
+    await settle(() => pickerOptions(host).length > 0, 'the open page never listed');
+
+    searchInput(host).value = 'ana';
+    fire(searchInput(host), 'input');
+    pickerTrigger(host).click(); // close before the 250 ms debounce settles
+    await sleep(300);
+    assert.equal(contactListCalls().length, 1, `a read fired after close: ${contactListCalls().map((c) => c.url)}`);
   } finally {
     render(null, host);
   }

@@ -1,9 +1,16 @@
 // The fusion side rules: what a side saves, what it keeps on a runtime change,
-// and how its settings read in words.
-import './env.mjs';
-import { test } from 'node:test';
+// how its settings read in words — and the editor's sidekick wait section:
+// drafts, validation, and the payload a save sends.
+import { calls, mockApi, sleep } from './env.mjs';
+import { Ev, doc, installDOM } from './dom.mjs';
+import { beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { rememberOptionCatalog, sideEffort, sideBody, sideFromPick } from '../lib/fusions.js';
+import { html, render } from '/vendor/preact/htm-preact.mjs';
+import { state } from '../lib/store.js';
+import { Fusions } from '../components/fusions.js';
+import { rememberOptionCatalog, sideEffort, sideBody, sideFromPick, parseWaitTarget, waitEffectiveSeconds } from '../lib/fusions.js';
+
+installDOM();
 
 test('a provider side says its effort; a side with none uses the default effort', () => {
   assert.equal(sideEffort({ providerId: 'p', modelId: 'm', effort: 'high' }), 'High');
@@ -38,4 +45,275 @@ test('a runtime change clears the side settings; a model change on the same runt
   const agent = { agentId: 'claude', modelId: 'opus', options: [{ id: 'mode', value: 'plan' }] };
   assert.deepEqual(sideFromPick(agent, { agentId: 'claude', modelId: 'sonnet' }), { agentId: 'claude', modelId: 'sonnet', options: [{ id: 'mode', value: 'plan' }] });
   assert.deepEqual(sideFromPick(agent, { providerId: 'p', modelId: 'm' }), { providerId: 'p', modelId: 'm' });
+});
+
+// ---- the editor's sidekick wait section ----
+
+const provider = (id, name, models) => ({ id, name, models });
+const model = (id, name) => ({ id, name });
+
+// The stored fusion the editor loads: a non-default wait (30 minutes, no
+// unlimited) so a save that dropped the fields cannot pass for a carry.
+const WAIT_FUSION = {
+  id: 'fus_wait', name: 'Wait pair', description: '',
+  lead: { providerId: 'prov', modelId: 'lead-m', effort: 'high' },
+  sidekick: { providerId: 'prov', modelId: 'side-m' },
+  waitTargetMinutes: 30, waitUnlimitedWithProgress: false,
+  updatedAt: '2026-11-29T00:00:00Z',
+};
+
+beforeEach(() => {
+  // The shim's Element lacks the onsubmit IDL attribute a browser form has;
+  // without it Preact keys onSubmit 'Submit' and a dispatched submit finds
+  // nothing (same patch settings/skills tests carry).
+  Object.getPrototypeOf(doc.createElement('div')).onsubmit = null;
+  doc.body.innerHTML = '';
+  calls.length = 0;
+  state.fusions = { items: [], status: 'ready', error: null };
+  state.providers = { items: [provider('prov', 'Prov', [model('lead-m', 'Lead Model'), model('side-m', 'Side Model')])], status: 'ready', error: null };
+  state.agents = { items: [], status: 'ready', error: null };
+  state.agentModels = {};
+  state.prefs = {};
+  state.toasts = [];
+  mockApi({
+    'GET /api/fusions': { items: [] },
+    'POST /api/fusions': (call) => ({ id: 'fus_new', ...call.body, updatedAt: '2026-11-30T00:00:00Z' }),
+    'PUT /api/fusions/fus_wait': (call) => ({ ...WAIT_FUSION, ...call.body, updatedAt: '2026-11-30T00:00:00Z' }),
+  });
+});
+
+const mountEditor = async (arg) => {
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${Fusions} arg=${arg} />`, host);
+  await sleep(40);
+  return host;
+};
+const unmount = (host) => { render(null, host); host.remove(); };
+
+const waitInput = (host) => host.querySelector('input[id="fusion-wait-target"]');
+const waitError = (host) => host.querySelector('[id="fusion-wait-error"]');
+const waitBox = (host) => host.querySelector('button[role="checkbox"]');
+const disclosure = (host, label) => [...host.querySelectorAll('details')]
+  .find((d) => d.querySelector('summary')?.textContent.trim() === label);
+const button = (root, text) => [...root.querySelectorAll('button')].find((el) => el.textContent.trim() === text);
+const submitForm = (host) => host.querySelector('form').dispatchEvent(new Ev('submit', { bubbles: true }));
+// The shim has no value property until a test sets one; preact then writes
+// the draft to the property instead of the attribute. Read whichever holds it.
+const draft = (input) => input.value ?? input.getAttribute('value');
+const setDraft = async (input, value) => {
+  input.value = value;
+  input.dispatchEvent(new Ev('input', { bubbles: true }));
+  await sleep(20);
+};
+const puts = () => calls.filter((c) => c.method === 'PUT' && c.url === '/api/fusions/fus_wait');
+const posts = () => calls.filter((c) => c.method === 'POST' && c.url === '/api/fusions');
+
+// seedWaitFusion loads the stored fusion and routes its reads and writes.
+const seedWaitFusion = (put) => {
+  state.fusions = { items: [WAIT_FUSION], status: 'ready', error: null };
+  mockApi({
+    'GET /api/fusions': { items: [WAIT_FUSION] },
+    'PUT /api/fusions/fus_wait': put || ((call) => ({ ...WAIT_FUSION, ...call.body, updatedAt: '2026-11-30T00:00:00Z' })),
+  });
+};
+
+// pickSide drives one side's model picker: open it, click the catalog row.
+const pickSide = async (host, index, name) => {
+  const triggers = host.querySelectorAll('button[aria-haspopup="dialog"]');
+  assert.ok(triggers.length >= index + 1, 'the side pickers rendered');
+  triggers[index].click();
+  await sleep(40);
+  const dialog = doc.querySelector('[role="dialog"]');
+  assert.ok(dialog, 'the picker opened');
+  const row = [...dialog.querySelectorAll('[data-model-row]')].find((el) => el.textContent.includes(name));
+  assert.ok(row, `no model row named ${name}`);
+  row.click();
+  await sleep(40);
+};
+
+test('wait drafts parse only whole minutes from 1 to 1440, and the effective wait subtracts the margin', () => {
+  assert.equal(parseWaitTarget('5'), 5);
+  assert.equal(parseWaitTarget('1'), 1);
+  assert.equal(parseWaitTarget('1440'), 1440);
+  for (const bad of ['', '0', '00', '1441', '1.5', '-3', '+4', ' 5', '5 ', '5.0', 'abc', '٥']) {
+    assert.equal(parseWaitTarget(bad), null, JSON.stringify(bad));
+  }
+  assert.equal(parseWaitTarget(5), null, 'a number is not a string draft');
+  assert.equal(parseWaitTarget(null), null);
+  assert.equal(waitEffectiveSeconds(5), 270);
+  assert.equal(waitEffectiveSeconds(30), 1770);
+  assert.equal(waitEffectiveSeconds(1), 30);
+  assert.equal(waitEffectiveSeconds(1440), 86370);
+});
+
+test('a new fusion drafts the default wait: 5 minutes, unlimited on, 270 seconds', async () => {
+  const host = await mountEditor('new');
+  try {
+    const input = waitInput(host);
+    assert.equal(draft(input), '5');
+    assert.equal(input.getAttribute('aria-invalid'), null);
+    assert.ok(host.textContent.includes('Effective wait: 270 seconds'));
+    assert.equal(waitBox(host).getAttribute('aria-checked'), 'true');
+    for (const text of [
+      'Sidekick wait',
+      'Target duration (minutes)',
+      '1–1440 minutes; the wait ends 30 seconds before the target.',
+      'Wait without a window when progress is supported',
+      "Clients may time out sooner; cache hits aren't guaranteed.",
+      'Reset wait settings',
+      'About this setting',
+      'How a fusion works',
+    ]) assert.ok(host.textContent.includes(text), text);
+    assert.ok(!host.textContent.includes('These settings apply to every thread'), 'the long scope paragraph is gone from the open page');
+    assert.equal(input.getAttribute('aria-describedby'), 'fusion-wait-hint', 'the hint is linked before any error');
+    for (const [label, content] of [
+      ['How a fusion works', 'attached only while the thread runs this fusion'],
+      ['About this setting', 'Applies to every thread using this fusion, starting with its next wait. It does not limit sidekick work.'],
+    ]) {
+      const d = disclosure(host, label);
+      assert.ok(d, `${label} disclosure rendered`);
+      assert.equal(d.getAttribute('open'), null, `${label} starts closed`);
+      assert.ok(d.textContent.includes(content), `${label} keeps its content on demand`);
+    }
+    const about = disclosure(host, 'About this setting');
+    assert.ok(about.textContent.includes('With progress and the checkbox enabled, NusaShell does not release the wait periodically. Otherwise, it uses the effective wait. Inference time and provider behavior affect caching; shorter waits can cause more full-context reads.'));
+    assert.equal(about.getAttribute('open'), null, 'the examples stay inside the initially closed disclosure');
+    assert.ok(about.textContent.includes("For example, Claude API's default cache lifetime is 5 minutes; OpenAI's GPT-5.6 and later API models use 30 minutes by default. GLM's cache lifetime is not specified in its documentation. Harness settings and actual cache behavior may differ."), 'the qualified provider examples are inside the disclosure');
+  } finally { unmount(host); }
+});
+
+test('creating a fusion sends the wait settings with the record', async () => {
+  const host = await mountEditor('new');
+  try {
+    const name = host.querySelector('input[maxLength="40"]');
+    name.value = 'Created pair';
+    name.dispatchEvent(new Ev('input', { bubbles: true }));
+    await sleep(20);
+    await pickSide(host, 0, 'Lead Model');
+    await pickSide(host, 1, 'Side Model');
+    await setDraft(waitInput(host), '30');
+    submitForm(host);
+    await sleep(60);
+    assert.equal(posts().length, 1, 'one create request');
+    const body = posts()[0].body;
+    assert.equal(body.name, 'Created pair');
+    assert.equal(body.waitTargetMinutes, 30);
+    assert.equal(body.waitUnlimitedWithProgress, true, 'the default unlimited survives untouched');
+    assert.deepEqual(body.lead, { providerId: 'prov', modelId: 'lead-m', effort: '' });
+    assert.deepEqual(body.sidekick, { providerId: 'prov', modelId: 'side-m', effort: '' });
+  } finally { unmount(host); }
+});
+
+test('an existing fusion loads its wait settings and an untouched form is not dirty', async () => {
+  seedWaitFusion();
+  const host = await mountEditor('fus_wait');
+  try {
+    const input = waitInput(host);
+    assert.equal(draft(input), '30');
+    assert.equal(waitBox(host).getAttribute('aria-checked'), 'false', 'stored false is preserved, not defaulted');
+    assert.ok(host.textContent.includes('Effective wait: 1770 seconds'));
+    const save = button(host, 'Save');
+    assert.notEqual(save.getAttribute('disabled'), null, 'nothing changed: Save stays off');
+    await setDraft(input, '45');
+    await sleep(20);
+    assert.equal(save.getAttribute('disabled'), null, 'a wait edit makes the form dirty');
+    submitForm(host);
+    await sleep(60);
+    assert.equal(puts().length, 1, 'one update request');
+    assert.equal(puts()[0].body.waitTargetMinutes, 45);
+    assert.equal(puts()[0].body.waitUnlimitedWithProgress, false, 'explicit false is sent, not dropped');
+    assert.equal(puts()[0].body.updatedAt, WAIT_FUSION.updatedAt, 'the guard token rides along');
+  } finally { unmount(host); }
+});
+
+test('invalid wait drafts block the save, keep their exact text, and clear the error once corrected', async () => {
+  seedWaitFusion();
+  const host = await mountEditor('fus_wait');
+  try {
+    const input = waitInput(host);
+    for (const bad of ['0', '1441', '1.5', '']) {
+      await setDraft(input, bad);
+      submitForm(host);
+      await sleep(30);
+      assert.equal(draft(input), bad, `draft ${JSON.stringify(bad)} preserved`);
+      const err = waitError(host);
+      assert.ok(err, `error shown for ${JSON.stringify(bad)}`);
+      assert.equal(err.textContent, 'Enter a whole number between 1 and 1440 minutes.');
+      assert.equal(err.getAttribute('role'), 'alert');
+      assert.equal(input.getAttribute('aria-invalid'), 'true');
+      assert.ok(input.getAttribute('aria-describedby').includes('fusion-wait-error'), 'the error is linked to the field');
+      assert.ok(!host.textContent.includes('Effective wait:'), 'no computed value for an invalid draft');
+      assert.equal(puts().length, 0, 'no request left the page');
+      await setDraft(input, '20');
+      await sleep(20);
+      assert.equal(waitError(host), null, 'the error clears as soon as the draft is valid');
+      assert.equal(input.getAttribute('aria-invalid'), null);
+      assert.equal(input.getAttribute('aria-describedby'), 'fusion-wait-hint');
+      assert.ok(host.textContent.includes('Effective wait: 1170 seconds'));
+    }
+    assert.equal(puts().length, 0);
+  } finally { unmount(host); }
+});
+
+test('a failed save keeps every wait draft', async () => {
+  seedWaitFusion([500, { code: 'internal', detail: 'disk full' }]);
+  const host = await mountEditor('fus_wait');
+  try {
+    const input = waitInput(host);
+    await setDraft(input, '45');
+    waitBox(host).click();
+    await sleep(20);
+    submitForm(host);
+    await sleep(60);
+    assert.equal(puts().length, 1);
+    assert.ok(host.querySelector('p[role="alert"]'), 'the save error is on the page');
+    assert.ok(host.textContent.includes('disk full'));
+    assert.equal(draft(input), '45', 'the target draft survived');
+    assert.equal(waitBox(host).getAttribute('aria-checked'), 'true', 'the checkbox draft survived');
+    assert.equal(button(host, 'Save').getAttribute('disabled'), null, 'the form is usable again');
+  } finally { unmount(host); }
+});
+
+test('a second submit while the save is in flight sends nothing', async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  seedWaitFusion(async (call) => { await gate; return { ...WAIT_FUSION, ...call.body, updatedAt: '2026-11-30T00:00:00Z' }; });
+  const host = await mountEditor('fus_wait');
+  try {
+    await setDraft(waitInput(host), '45');
+    submitForm(host);
+    await sleep(40);
+    assert.equal(puts().length, 1, 'the first save is in flight');
+    assert.notEqual(button(host, 'Save').getAttribute('disabled'), null, 'Save is disabled while busy');
+    submitForm(host);
+    await sleep(30);
+    assert.equal(puts().length, 1, 'the duplicate submit was suppressed');
+    release();
+    await sleep(60);
+    assert.equal(puts().length, 1);
+  } finally { unmount(host); }
+});
+
+test('reset restores 5/true without saving, and the toggle keeps the target draft', async () => {
+  seedWaitFusion();
+  const host = await mountEditor('fus_wait');
+  try {
+    const input = waitInput(host);
+    assert.equal(draft(input), '30');
+    assert.equal(waitBox(host).getAttribute('aria-checked'), 'false');
+    button(host, 'Reset wait settings').click();
+    await sleep(20);
+    assert.equal(draft(input), '5', 'reset restores the target default');
+    assert.equal(waitBox(host).getAttribute('aria-checked'), 'true', 'reset restores the unlimited default');
+    assert.ok(host.textContent.includes('Effective wait: 270 seconds'));
+    assert.equal(puts().length, 0, 'reset is a draft change, not a save');
+    assert.equal(button(host, 'Save').getAttribute('disabled'), null, 'the reset made the form dirty again');
+    await setDraft(input, '12');
+    waitBox(host).click();
+    await sleep(20);
+    assert.equal(waitBox(host).getAttribute('aria-checked'), 'false');
+    assert.equal(draft(input), '12', 'toggling does not erase the target');
+    assert.ok(host.textContent.includes('Effective wait: 690 seconds'));
+  } finally { unmount(host); }
 });

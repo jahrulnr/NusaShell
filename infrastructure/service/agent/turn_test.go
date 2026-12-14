@@ -207,6 +207,59 @@ func TestSteerReleaseDoesNotGuessRelayFromText(t *testing.T) {
 	}
 }
 
+// The steer part names the folded input by its message id: the accepted
+// record's id when the room wrote a provenance line — a different value
+// from the submitting request id by design — else the request id itself.
+// A refused steer records no part.
+func TestSteerReleaseStampsTheFoldedInputID(t *testing.T) {
+	var got []event.TurnEvent
+	sink := newTurnSink(context.Background(), func(ev event.TurnEvent) { got = append(got, ev) }, nil)
+
+	input := valueobject.UserInput{Text: "fold me", InputID: "req-1"}
+	record, err := entity.NewUserMessage(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sink.gate() {
+		t.Fatal("gate refused")
+	}
+	if !sink.release(input, &record, true, nil) {
+		t.Fatal("release refused a live turn")
+	}
+	if len(sink.parts) != 1 || sink.parts[0].Kind != entity.MessagePartSteer {
+		t.Fatalf("parts = %+v, want one steer part", sink.parts)
+	}
+	if sink.parts[0].SteerInput != record.ID() {
+		t.Fatalf("steerInput = %q, want the record's message id %q", sink.parts[0].SteerInput, record.ID())
+	}
+	if sink.parts[0].SteerInput == input.InputID {
+		t.Fatal("the request id must not stand in for the record's message id")
+	}
+
+	// No record — an owner or chat steer writes no provenance line — the
+	// submitting request/acceptance id is the only identity the fold has.
+	recordless := valueobject.UserInput{Text: "plain", InputID: "req-2"}
+	if !sink.gate() {
+		t.Fatal("gate refused")
+	}
+	if !sink.release(recordless, nil, true, nil) {
+		t.Fatal("release refused a live turn")
+	}
+	if len(sink.parts) != 2 || sink.parts[1].SteerInput != "req-2" {
+		t.Fatalf("recordless steer part = %+v, want steerInput req-2", sink.parts)
+	}
+
+	if !sink.gate() {
+		t.Fatal("gate refused")
+	}
+	if sink.release(valueobject.UserInput{Text: "no"}, nil, false, nil) {
+		t.Fatal("unaccepted release reported taken")
+	}
+	if len(sink.parts) != 2 {
+		t.Fatalf("unaccepted release wrote a part: %+v", sink.parts)
+	}
+}
+
 func TestUsageUpdateWaitsOutASteer(t *testing.T) {
 	var got []event.TurnEvent
 	sink := newTurnSink(context.Background(), func(ev event.TurnEvent) { got = append(got, ev) }, nil)

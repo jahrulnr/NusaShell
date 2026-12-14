@@ -29,6 +29,18 @@ func Provider(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case "-h", "--help", "help":
 		fmt.Fprint(stdout, providerUsage)
 		return 0
+	case "model":
+		// `provider model` help is I/O-free — a help request must not
+		// take the storage lease.
+		rest := args[1:]
+		if len(rest) > 0 && (rest[0] == "-h" || rest[0] == "--help" || rest[0] == "help") {
+			fmt.Fprint(stdout, providerModelUsage)
+			return 0
+		}
+		if len(rest) > 1 && rest[0] == "set" && (rest[1] == "-h" || rest[1] == "--help") {
+			fmt.Fprint(stdout, providerModelSetUsage)
+			return 0
+		}
 	}
 	b, err := LoadBoot(false)
 	if err != nil {
@@ -75,6 +87,8 @@ func Provider(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 				}
 			}
 		}
+	case "model":
+		return providerModel(b, args[1:], stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "nusashell: unknown provider subcommand %q\n", args[0])
 		fmt.Fprint(stderr, providerUsage)
@@ -90,6 +104,9 @@ const providerUsage = `Usage: nusashell provider <subcommand> [flags]
   add <id> --style <s> [flags]  register a provider providerID
   set <id> [flags]              edit fields; key flags rotate the credential
   delete <id>                   remove the provider and its vaulted key
+  model set <provider-id> <model-id> [flags]
+      --usable-window <tokens>   set the model's usable context window
+      --clear-usable-window      clear the override
 
 add/set flags:
   --style <s>         completion | responses | messages | generatecontent
@@ -364,6 +381,15 @@ func providerWrite(b *Boot, edit bool, args []string, stdout, stderr io.Writer, 
 		verb = "updated"
 	}
 	fmt.Fprintf(stdout, "%s provider %s\n", verb, id)
+	printCatalogOutcome(stdout, stderr, out)
+	return 0
+}
+
+// printCatalogOutcome renders the save-time catalog merge's diagnostics —
+// the same lines every provider write reports: ids the import merged in,
+// api-provenance ids it pruned, and a fetch/merge failure that stayed a
+// warning because the record itself committed.
+func printCatalogOutcome(stdout, stderr io.Writer, out appprovider.UpsertOutcome) {
 	if len(out.Added) > 0 {
 		fmt.Fprintf(stdout, "imported %d model(s) from the provider catalog\n", len(out.Added))
 	}
@@ -376,7 +402,146 @@ func providerWrite(b *Boot, edit bool, args []string, stdout, stderr io.Writer, 
 		// failure of the command itself.
 		fmt.Fprintf(stderr, "nusashell: warning: model catalog import failed — %s\n", out.CatalogError)
 	}
-	return 0
+}
+
+const providerModelUsage = `Usage: nusashell provider model <subcommand> [flags]
+
+  set <provider-id> <model-id> [flags]   set or clear the model's usable context window
+
+set flags:
+  --usable-window <tokens>    set the model's usable context window
+  --clear-usable-window       clear the override
+`
+
+const providerModelSetUsage = `Usage: nusashell provider model set <provider-id> <model-id> [flags]
+
+  --usable-window <tokens>    set the model's usable context window — the
+                              total compaction may budget, below contextWindow
+  --clear-usable-window       clear the override
+
+Exactly one of the two flags is required. The window must be positive and
+no larger than the model's declared context window.
+`
+
+// providerModel is the `provider model <sub>` handler — per-model edits
+// the provider-level flags cannot express.
+func providerModel(b *Boot, args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprint(stderr, providerModelUsage)
+		return 2
+	}
+	switch args[0] {
+	case "set":
+		return providerModelSet(b, args[1:], stdout, stderr)
+	default:
+		fmt.Fprintf(stderr, "nusashell: unknown provider model subcommand %q\n", args[0])
+		fmt.Fprint(stderr, providerModelUsage)
+		return 2
+	}
+}
+
+// providerModelSet implements `provider model set` — the per-model edit:
+// read the provider, change one model's usable window, and save through
+// the same Upsert the HTTP PUT uses, so validation and the save-time
+// catalog merge are shared. args excludes "model set":
+// <provider-id> <model-id> [flags], positionals before flags like
+// providerWrite.
+func providerModelSet(b *Boot, args []string, stdout, stderr io.Writer) int {
+	if len(args) < 2 {
+		fmt.Fprint(stderr, providerModelSetUsage)
+		return 2
+	}
+	id := args[0]
+	// The same argv-boundary rule as providerWrite: a leading "-" means a
+	// flag landed in the id slot; whitespace leaves it unaddressable.
+	if strings.HasPrefix(id, "-") || strings.ContainsAny(id, " \t\n") {
+		fmt.Fprintf(stderr, "nusashell: invalid provider id %q — no flags or whitespace\n", id)
+		return 2
+	}
+	if err := valueobject.ValidID(id); err != nil {
+		fmt.Fprintf(stderr, "nusashell: invalid provider id %q — %s\n", id, err)
+		return 2
+	}
+	modelID := args[1]
+	if strings.HasPrefix(modelID, "-") || strings.ContainsAny(modelID, " \t\n") {
+		fmt.Fprintf(stderr, "nusashell: invalid model id %q — no flags or whitespace\n", modelID)
+		return 2
+	}
+	fs := flag.NewFlagSet("provider model set", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() { fmt.Fprint(stderr, providerModelSetUsage) }
+	window := fs.Int("usable-window", 0, "set the model's usable context window")
+	clearWindow := fs.Bool("clear-usable-window", false, "clear the override")
+	if err := fs.Parse(args[2:]); err != nil {
+		return 2
+	}
+	if fs.NArg() != 0 {
+		fmt.Fprint(stderr, providerModelSetUsage)
+		return 2
+	}
+	// Exactly one effective request: --clear-usable-window=false declares
+	// no clear, so it counts as passing neither flag.
+	windowSet := false
+	fs.Visit(func(f *flag.Flag) {
+		windowSet = windowSet || f.Name == "usable-window"
+	})
+	if windowSet == *clearWindow {
+		fmt.Fprintln(stderr, "nusashell: pass exactly one of --usable-window and --clear-usable-window")
+		return 2
+	}
+	info, err := b.providers.Get(context.Background(), id)
+	if err != nil {
+		printErr(stderr, err)
+		return 1
+	}
+	if info.Broken {
+		fmt.Fprintf(stderr, "nusashell: provider %s is corrupt — repair it with a full `provider add %s ...` or delete it\n", id, id)
+		return 1
+	}
+	found := false
+	for _, m := range info.Models {
+		if m.ID() == modelID {
+			found = true
+			break
+		}
+	}
+	if !found {
+		fmt.Fprintf(stderr, "nusashell: provider %q has no model %q\n", id, modelID)
+		return 1
+	}
+	in := appprovider.InputFromInfo(info)
+	for i := range in.Models {
+		if in.Models[i].ID == modelID {
+			if *clearWindow {
+				in.Models[i].UsableContextWindow = nil
+			} else {
+				in.Models[i].UsableContextWindow = window
+			}
+			break
+		}
+	}
+	out, err := b.providers.Upsert(context.Background(), in)
+	if err != nil {
+		printErr(stderr, err)
+		return 1
+	}
+	printCatalogOutcome(stdout, stderr, out)
+	// The merge can fill context metadata the pre-write snapshot lacked —
+	// and can prune an api-provenance target the catalog stopped listing.
+	// Print the saved row, never the obsolete one.
+	after, err := b.providers.Get(context.Background(), id)
+	if err != nil {
+		printErr(stderr, err)
+		return 1
+	}
+	for _, m := range after.Models {
+		if m.ID() == modelID {
+			printModelRow(stdout, m)
+			return 0
+		}
+	}
+	fmt.Fprintf(stderr, "nusashell: provider %q has no model %q\n", id, modelID)
+	return 1
 }
 
 func providerList(b *Boot, stdout, stderr io.Writer) int {

@@ -14,12 +14,13 @@ import {
   seriesColor, seriesVar, modelKey, foldSeries, breakdownSeries, bucketTotals, bucketLabel, bucketTitle,
   clockTime, dayTime,
 } from '../lib/telemetry.js';
-import { cx, Spinner, ErrorBlock, Button, IconButton, Select, Toggle, Tabs, fmtTokens, relTime, Popover, usePopoverTrigger } from './ui.js';
+import { cx, Spinner, ErrorBlock, Button, IconButton, Select, Toggle, Tabs, fmtTokens, relTime } from './ui.js';
 
 const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full';
 import { Icon } from './icons.js';
 import { MenuButton } from './chat.js';
 import { StackedBars, Sparkline } from './charts.js';
+import { OptionSearch } from './option-search.js';
 
 // ---------- shared pieces ----------
 
@@ -576,115 +577,138 @@ function RequestsTab({ onLoaded }) {
 // (503) — as opposed to a read that failed.
 const guardUnavailable = (err) => err?.status === 404 || err?.status === 503;
 
-// GuardContactPicker filters the audit by contact. Its list is the paged
-// contacts read searched server-side — never the whole collection — and
-// the trigger names the pick, or "All contacts".
+// ALL_CONTACTS is the picker's pinned first row — picking it clears the
+// contact filter.
+const ALL_CONTACTS = { value: '', text: 'All contacts' };
+const NO_ITEMS = [];
+
+// GuardContactPicker filters the audit by contact. OptionSearch owns the
+// popover, the search box, and the windowed rows; this component owns
+// every read — one unfiltered page on each open, one page per settled
+// (250 ms debounced, trimmed) query. inflight tracks the one request
+// still allowed to paint, shown the last settled page; a slower stale
+// answer is dropped by the sequence, never painted over a newer page.
 function GuardContactPicker({ bump }) {
-  const [open, setOpen] = useState(false);
-  const press = usePopoverTrigger(open, setOpen);
-  const [q, setQ] = useState('');
   const [query, setQuery] = useState('');
   const [result, setResult] = useState({ status: 'idle', items: [] });
-  const [active, setActive] = useState(0);
-  const [retry, setRetry] = useState(0);
-  const [names, setNames] = useState({}); // id → name, from picks, pages, and the restored-id read
+  const [known, setKnown] = useState(null); // { id, name } — the last pick or restored-id resolution
+  const knownRef = useRef(null);
   const seq = useRef(0);
-  const inputRef = useRef(null);
+  const timer = useRef(0);
+  const inflight = useRef(null); // { q } — the authorized request still able to paint
+  const shown = useRef({ status: 'idle', q: null, items: NO_ITEMS }); // the last settled page
 
-  useEffect(() => {
-    const t = setTimeout(() => setQuery(q.trim()), 250);
-    return () => clearTimeout(t);
-  }, [q]);
+  const invalidate = () => { seq.current++; inflight.current = null; };
+  const note = (id, name) => {
+    const entry = { id, name };
+    knownRef.current = entry;
+    setKnown(entry);
+  };
 
-  // Every open and every settled query reads one page of at most 20; a
-  // slower stale answer is dropped by the sequence, never shown.
-  useEffect(() => {
-    if (!open) return;
+  const load = (q) => {
     const my = ++seq.current;
-    setActive(0);
+    inflight.current = { q };
     setResult((r) => ({ status: 'loading', items: r.items }));
-    api.contacts({ q: query, limit: 20 }).then((page) => {
+    api.contacts({ q, limit: 20 }).then((page) => {
       if (my !== seq.current) return;
+      inflight.current = null;
       const items = (page.items || []).slice(0, 20);
       setResult({ status: 'ready', items });
-      setNames((n) => {
-        const next = { ...n };
-        for (const c of items) next[c.id] = c.name;
-        return next;
-      });
+      shown.current = { status: 'ready', q, items };
     }).catch(() => {
-      if (my === seq.current) setResult((r) => ({ status: 'error', items: r.items }));
+      if (my !== seq.current) return;
+      inflight.current = null;
+      setResult((r) => ({ status: 'error', items: r.items }));
+      shown.current = { status: 'error', q, items: NO_ITEMS };
     });
-  }, [open, query, retry]);
+  };
 
-  // A fresh open starts from an empty search, focused.
-  useEffect(() => {
-    if (!open) return;
-    setQ('');
+  // settleQuery runs when the debounce fires: a still-valid in-flight
+  // request already covers the query; a shown page that already belongs
+  // to it is restored exactly, never flashed back to loading; anything
+  // else reads one page.
+  const settleQuery = (q) => {
+    if (inflight.current) return;
+    const s = shown.current;
+    if ((s.status === 'ready' || s.status === 'error') && s.q === q) {
+      setResult({ status: s.status, items: s.items });
+      return;
+    }
+    load(q);
+  };
+
+  // onOpen always reads one unfiltered page; onClose kills the pending
+  // debounce and any in-flight read, so nothing lands after close.
+  const onOpen = () => {
+    clearTimeout(timer.current);
     setQuery('');
-    inputRef.current?.focus?.();
-  }, [open]);
+    load('');
+  };
+  const onClose = () => {
+    clearTimeout(timer.current);
+    setQuery('');
+    invalidate();
+  };
+
+  const onQuery = (raw) => {
+    const settled = raw.trim();
+    setQuery(raw);
+    // Only a normalized query that moves off the in-flight target
+    // invalidates it — a whitespace-only edit keeps it alive.
+    if (inflight.current && settled !== inflight.current.q) invalidate();
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => settleQuery(settled), 250);
+  };
+
+  const onRetry = () => {
+    clearTimeout(timer.current);
+    load(query.trim());
+  };
+
+  const onPick = (v) => {
+    clearTimeout(timer.current);
+    invalidate();
+    setFilters({ guardContact: v });
+    if (v) {
+      const name = result.items.find((c) => c.id === v)?.name;
+      if (name) note(v, name);
+    }
+    bump();
+  };
+
+  useEffect(() => () => {
+    clearTimeout(timer.current);
+    invalidate();
+  }, []);
 
   // A restored filter id has no known name: read the record once; a failed
-  // read leaves the label on the id itself.
+  // read leaves the label on the id itself. knownRef holds only the last
+  // resolved id, so page results never restart this.
   useEffect(() => {
     const cid = filters.guardContact;
-    if (!cid || names[cid]) return;
+    if (!cid || knownRef.current?.id === cid) return;
     let alive = true;
     api.contact(cid).then((c) => {
-      if (alive) setNames((n) => ({ ...n, [cid]: c?.name || cid }));
+      if (alive) note(cid, c?.name || cid);
     }).catch(() => {
-      if (alive) setNames((n) => ({ ...n, [cid]: cid }));
+      if (alive) note(cid, cid);
     });
     return () => { alive = false; };
-  }, [filters.guardContact, names]);
+  }, [filters.guardContact]);
 
-  const options = [
-    { value: '', text: 'All contacts' },
-    ...result.items.map((c) => ({ value: c.id, text: c.name, ext: c.identities?.[0]?.externalId || '' })),
-  ];
-  const pick = (o) => {
-    setFilters({ guardContact: o.value });
-    if (o.value && o.text) setNames((n) => ({ ...n, [o.value]: o.text }));
-    bump();
-    setOpen(false);
-  };
-  const onKey = (e) => {
-    if (e.key === 'ArrowDown') { e.preventDefault(); setActive((i) => Math.min(i + 1, options.length - 1)); }
-    else if (e.key === 'ArrowUp') { e.preventDefault(); setActive((i) => Math.max(i - 1, 0)); }
-    else if (e.key === 'Enter') { e.preventDefault(); const o = options[active]; if (o) pick(o); }
-    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setOpen(false); }
-  };
-  const label = filters.guardContact ? (names[filters.guardContact] || filters.guardContact) : 'All contacts';
+  const items = useMemo(
+    () => (result.status === 'error' ? NO_ITEMS : result.items.map((c) => ({ value: c.id, text: c.name }))),
+    [result.items, result.status],
+  );
+  const label = filters.guardContact
+    ? (known?.id === filters.guardContact ? known.name : filters.guardContact)
+    : 'All contacts';
 
-  return html`<div class="relative min-w-40">
-    <button type="button" onPointerDownCapture=${press.onPointerDownCapture} onClick=${press.onClick} aria-haspopup="listbox" aria-expanded=${open}
-      class="inline-flex items-center gap-1.5 h-7 max-w-56 rounded-lg border border-line bg-raised px-2.5 text-[13px] text-muted hover:text-fg">
-      <span class="truncate">${label}</span>
-      <${Icon} name="chevronDown" size=${12} class="opacity-60 shrink-0" />
-    </button>
-    <${Popover} open=${open} onClose=${() => setOpen(false)} placement="bottom-start" label="Contact filter" class="w-72">
-      ${open && html`<div class="flex flex-col" onKeyDown=${onKey}>
-        <div class="p-2 border-b border-line">
-          <input ref=${inputRef} value=${q} onInput=${(e) => setQ(e.target.value)} placeholder="Search contacts" aria-label="Search contacts"
-            class="h-8 w-full rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent" />
-        </div>
-        <div role="listbox" aria-label="Contacts" class="flex flex-col p-1 max-h-72 overflow-y-auto">
-          ${options.map((o, i) => html`<button key=${o.value || 'all'} type="button" role="option" aria-selected=${filters.guardContact === o.value}
-            onMouseEnter=${() => setActive(i)} onClick=${() => pick(o)}
-            class=${cx('w-full text-left flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[13px] hover:bg-hover', i === active && 'bg-hover')}>
-            <span class="truncate">${o.text}</span>
-            ${o.ext && html`<span class="text-faint text-[11px] truncate">${o.ext}</span>`}
-          </button>`)}
-          ${result.status === 'loading' && !result.items.length && [0, 1, 2].map((i) => html`<div key=${i} class="px-2.5 py-1.5"><div class="skeleton h-4 rounded"></div></div>`)}
-          ${result.status === 'ready' && !result.items.length && html`<p class="px-2.5 py-3 text-[13px] text-faint">No contacts match.</p>`}
-          ${result.status === 'error' && !result.items.length && html`<div class="px-2.5 py-3 flex items-center gap-2">
-            <span class="text-[13px] text-muted">Could not load contacts.</span>
-            <button type="button" class="text-[13px] text-accent hover:underline" onClick=${() => setRetry((r) => r + 1)}>Retry</button>
-          </div>`}
-        </div>
-      </div>`}
-    </${Popover}>
+  return html`<div class="min-w-40 max-w-56">
+    <${OptionSearch} label="Search contacts" value=${filters.guardContact} text=${label}
+      none=${ALL_CONTACTS} items=${items} query=${query} onQuery=${onQuery}
+      status=${result.status} onOpen=${onOpen} onClose=${onClose} onPick=${onPick} onRetry=${onRetry}
+      placeholder="Search contacts" emptyText="No contacts match." errorText="Could not load contacts." />
   </div>`;
 }
 

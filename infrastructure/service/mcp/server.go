@@ -17,6 +17,65 @@ import (
 // domain ceiling; nothing else may set it.
 var toolCallDeadline = dservice.ToolCallDeadline
 
+// ProgressFunc reports progress to the client that sent a progress token —
+// the activity a client's idle timer watches while a long call blocks.
+type ProgressFunc func(message string)
+
+// progressKey carries one call's reporter in its context.
+type progressKey struct{}
+
+// progressReporter sends notifications/progress for one tools/call. The
+// server's write lock serializes it with the reply and with the counter, so
+// every notification lands before the reply and is numbered from 1.
+type progressReporter struct {
+	token  json.RawMessage
+	framed bool
+	wmu    *sync.Mutex
+	w      *bufio.Writer
+	n      int
+}
+
+func (p *progressReporter) report(message string) {
+	p.wmu.Lock()
+	defer p.wmu.Unlock()
+	p.n++
+	_ = writeMessage(p.w, map[string]any{
+		"jsonrpc": "2.0",
+		"method":  "notifications/progress",
+		"params": map[string]any{
+			"progressToken": p.token,
+			"progress":      p.n,
+			"message":       message,
+		},
+	}, p.framed)
+}
+
+// ProgressFrom returns the reporter for the progress token this request
+// carried; ok is false when it carried none, and ok also means the caller
+// can keep the call alive with progress. The reporter must not be called
+// after the handler returns, because the reply follows it.
+func ProgressFrom(ctx context.Context) (ProgressFunc, bool) {
+	p, ok := ctx.Value(progressKey{}).(*progressReporter)
+	if !ok {
+		return nil, false
+	}
+	return p.report, true
+}
+
+// keepAliveKey marks a call whose caller keeps it alive with progress.
+type keepAliveKey struct{}
+
+// WithKeepAlive marks ctx as a call the caller keeps alive with progress, so the call may wait without a window.
+func WithKeepAlive(ctx context.Context) context.Context {
+	return context.WithValue(ctx, keepAliveKey{}, true)
+}
+
+// KeepsAlive reports whether the caller keeps this call alive.
+func KeepsAlive(ctx context.Context) bool {
+	keep, _ := ctx.Value(keepAliveKey{}).(bool)
+	return keep
+}
+
 // Server is one tool server: its identity, its tools, and the handler that
 // runs a call. Call errors become isError results so the caller can read
 // them; ctx ends when the client cancels the request or the stream closes.
@@ -104,9 +163,21 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, s Server) error {
 			var p struct {
 				Name      string          `json:"name"`
 				Arguments json.RawMessage `json:"arguments"`
+				Meta      *struct {
+					ProgressToken json.RawMessage `json:"progressToken"`
+				} `json:"_meta"`
 			}
 			_ = json.Unmarshal(req.Params, &p)
 			callCtx, stop := context.WithCancel(ctx)
+			// A client that names a progress token gets a reporter: the
+			// call's own progress reaches it while the handler blocks.
+			if p.Meta != nil {
+				if token := strings.TrimSpace(string(p.Meta.ProgressToken)); token != "" && token != "null" {
+					callCtx = context.WithValue(callCtx, progressKey{}, &progressReporter{
+						token: p.Meta.ProgressToken, framed: framed, wmu: &wmu, w: w,
+					})
+				}
+			}
 			key := string(id)
 			mu.Lock()
 			running[key] = stop

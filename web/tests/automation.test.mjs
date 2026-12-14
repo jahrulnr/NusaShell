@@ -9,6 +9,7 @@ import { beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { html, render } from '/vendor/preact/htm-preact.mjs';
 import { state } from '../lib/store.js';
+import { api } from '../lib/api.js';
 import { Automations } from '../components/automations.js';
 
 const MODELS = [
@@ -252,5 +253,288 @@ test('the editor sends quiet and the default gate with the save body', async () 
   } finally {
     render(null, host);
     host.remove();
+  }
+});
+
+// ---- result-chat picker (paged, searchable GET /api/chats) ----
+
+const CHAT = (key, display, over = {}) => ({
+  channel: 'telegram', chatId: '1', thread: '', key, display, group: false,
+  since: '2026-11-01T00:00:00Z', ...over,
+});
+const chatPage = (items, { offset = 0, limit = 30, total, hasMore } = {}) => ({
+  data: items, page: { offset, limit, total: total ?? items.length, hasMore: hasMore ?? false },
+});
+const AUTO_NOTIFY = {
+  id: 'au_n', name: 'Notify me', prompt: 'Go.', agentId: 'devin', providerId: '', modelId: 'swe-2-high',
+  schedule: 'cron', cron: '0 9 * * *', timezone: 'UTC', thread: 'new',
+  notify: { channel: 'telegram', chatId: '123', thread: '' },
+  next: '', gate: { when: 'always' }, quiet: false, enabled: true, expired: false,
+  createdAt: '2026-11-29T00:00:00Z', updatedAt: '2026-11-29T00:00:00Z',
+};
+const chatTrigger = (host) => host.querySelector('button[aria-haspopup="listbox"]');
+const chatInput = () => [...doc.querySelectorAll('input')].find((i) => i.getAttribute('aria-label') === 'Result chat');
+const chatOptions = () => [...doc.querySelectorAll('[role="option"]')].map((el) => el.textContent);
+const chatCalls = () => calls.filter((c) => c.url.startsWith('/api/chats'));
+const pickModel = async (host) => {
+  const trigger = host.querySelector('button[aria-haspopup="dialog"]');
+  fire(trigger, 'click', { detail: 0 });
+  await sleep(40);
+  const row = [...doc.querySelectorAll('[role="dialog"] button')].find((el) => el.textContent.trim() === 'SWE-2');
+  fire(row, 'click', { detail: 0 });
+  await sleep(30);
+};
+
+test('C1 api.chats builds the query strings for list, search, and key', async () => {
+  mockApi({ 'GET /api/chats': chatPage([]) });
+  await api.chats({ q: 'a b', limit: 30 });
+  await api.chats({ key: 'telegram:1:' });
+  await api.chats();
+  assert.equal(calls[0].url, '/api/chats?q=a+b&limit=30');
+  assert.equal(calls[1].url, '/api/chats?key=telegram%3A1%3A');
+  assert.equal(calls[2].url, '/api/chats');
+});
+
+test('C2 five quick keystrokes produce one debounced list request', async () => {
+  mockApi({
+    'GET /api/automations': { data: [], timezone: 'UTC' },
+    'GET /api/chats': () => chatPage([]),
+  });
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${Automations} arg="new" />`, host);
+  try {
+    await sleep(40);
+    await pickModel(host);
+    fire(chatTrigger(host), 'click', { detail: 0 });
+    await sleep(60);
+    assert.equal(chatCalls().length, 1, 'opening the picker made the first list request');
+    const input = chatInput();
+    assert.ok(input, 'the search input is in the picker');
+    let q = '';
+    for (const ch of 'abcde') { q += ch; input.value = q; fire(input, 'input'); await sleep(30); }
+    await sleep(320);
+    const searchCalls = chatCalls().filter((c) => c.url.includes('q='));
+    assert.equal(searchCalls.length, 1, 'the keystrokes debounced into one request');
+    assert.ok(searchCalls[0].url.includes('q=abcde'), 'it carries the final query');
+    assert.equal(chatCalls().length, 2, 'no request per keystroke');
+  } finally {
+    render(null, host);
+    host.remove();
+  }
+});
+
+test('C3 a slow answer to a superseded query is dropped', async () => {
+  const fast = CHAT('telegram:1:', 'Fast chat', { chatId: '1' });
+  const slow = CHAT('telegram:2:', 'Slow chat', { chatId: '2' });
+  let resolveSlow;
+  const slowP = new Promise((r) => { resolveSlow = r; });
+  mockApi({
+    'GET /api/automations': { data: [], timezone: 'UTC' },
+    'GET /api/chats': (call) => {
+      if (call.url.includes('q=slow')) return slowP.then(() => chatPage([slow]));
+      if (call.url.includes('q=fast')) return chatPage([fast]);
+      return chatPage([]);
+    },
+  });
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${Automations} arg="new" />`, host);
+  try {
+    await sleep(40);
+    await pickModel(host);
+    fire(chatTrigger(host), 'click', { detail: 0 });
+    await sleep(60);
+    const input = chatInput();
+    input.value = 'slow';
+    fire(input, 'input');
+    await sleep(320);
+    input.value = 'fast';
+    fire(input, 'input');
+    await sleep(320);
+    assert.ok(chatOptions().some((t) => t.includes('Fast chat')), 'the newer query results are shown');
+    resolveSlow(chatPage([slow]));
+    await sleep(40);
+    const texts = chatOptions();
+    assert.ok(texts.some((t) => t.includes('Fast chat')), 'the fast answer stayed');
+    assert.ok(!texts.some((t) => t.includes('Slow chat')), 'the stale slow answer was dropped');
+  } finally {
+    render(null, host);
+    host.remove();
+  }
+});
+
+test('C4 a saved notify key resolves once; the list waits for the picker', async () => {
+  mockApi({
+    'GET /api/automations': { data: [AUTO_NOTIFY], timezone: 'UTC' },
+    'GET /api/chats': (call) => call.url.includes('key=')
+      ? chatPage([CHAT('telegram:123:', 'Family', { chatId: '123', display: 'Family' })], { limit: 1, total: 1 })
+      : chatPage([]),
+    'PUT /api/automations/au_n': (call) => ({ ...AUTO_NOTIFY, ...call.body }),
+  });
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${Automations} arg="au_n" />`, host);
+  try {
+    await sleep(60);
+    assert.equal(chatCalls().length, 1, 'the dialog open made exactly one chats request');
+    assert.equal(chatCalls()[0].url, '/api/chats?key=telegram%3A123%3A', 'it is the key lookup');
+    const trigger = chatTrigger(host);
+    assert.ok(trigger.textContent.includes('Family · Telegram'), `the trigger names the resolved chat: ${trigger.textContent}`);
+    fire(trigger, 'click', { detail: 0 });
+    await sleep(60);
+    const listCalls = chatCalls().filter((c) => !c.url.includes('key='));
+    assert.equal(listCalls.length, 1, 'the picker open made the first list request');
+    assert.ok(listCalls[0].url.includes('limit=30'), 'it is a paged list read');
+  } finally {
+    render(null, host);
+    host.remove();
+  }
+});
+
+test('C5 an unresolved saved key names the id and save keeps the key split', async () => {
+  mockApi({
+    'GET /api/automations': { data: [AUTO_NOTIFY], timezone: 'UTC' },
+    'GET /api/chats': () => chatPage([], { limit: 1, total: 0 }),
+    'PUT /api/automations/au_n': (call) => call.body,
+  });
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${Automations} arg="au_n" />`, host);
+  try {
+    await sleep(60);
+    const trigger = chatTrigger(host);
+    assert.ok(trigger.textContent.includes('123 (no longer linked)'), `the trigger marks the gone chat: ${trigger.textContent}`);
+    fire(byText(host, 'button', 'Save'), 'click', { detail: 0 });
+    await sleep(50);
+    const write = calls.find((c) => c.method === 'PUT' && c.url === '/api/automations/au_n');
+    assert.ok(write, 'the dialog saved');
+    assert.deepEqual(write.body.notify, { channel: 'telegram', chatId: '123', thread: '' }, 'the unresolved key splits as before');
+  } finally {
+    render(null, host);
+    host.remove();
+  }
+});
+
+test('C6 a picked row saves its notify fields with no list request', async () => {
+  const row = CHAT('telegram:777:thr9', 'Ops chat', { chatId: '777', thread: 'thr9' });
+  mockApi({
+    'GET /api/automations': { data: [], timezone: 'UTC' },
+    'GET /api/chats': () => chatPage([row]),
+    'POST /api/automations': (call) => ({
+      id: 'au_1', ...call.body, updatedAt: '2026-11-29T00:00:00Z', createdAt: '2026-11-29T00:00:00Z',
+      nextRunAt: '2026-11-30T09:00:00Z', enabled: true,
+    }),
+  });
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${Automations} arg="new" />`, host);
+  try {
+    await sleep(40);
+    await pickModel(host);
+    fire(chatTrigger(host), 'click', { detail: 0 });
+    await sleep(60);
+    const rowEl = [...doc.querySelectorAll('[role="option"]')].find((el) => el.textContent.includes('Ops chat'));
+    assert.ok(rowEl, 'the chat row is listed');
+    fire(rowEl, 'click', { detail: 0 });
+    await sleep(40);
+    assert.ok(chatTrigger(host).textContent.includes('Ops chat · Telegram'), 'the trigger names the pick');
+    const before = chatCalls().length;
+    fire(byText(host, 'button', 'Create'), 'click', { detail: 0 });
+    await sleep(50);
+    const write = calls.find((c) => c.method === 'POST' && c.url === '/api/automations');
+    assert.ok(write, 'the dialog saved');
+    assert.deepEqual(write.body.notify, { channel: 'telegram', chatId: '777', thread: 'thr9' }, 'notify comes from the picked row');
+    assert.equal(chatCalls().length, before, 'the save made no chats request');
+  } finally {
+    render(null, host);
+    host.remove();
+  }
+});
+
+test('C7 onMore appends the next page at offset=items.length without duplicate keys', async () => {
+  const ALL = Array.from({ length: 60 }, (_, i) => CHAT(`telegram:${2000 + i}:`, `Chat ${2000 + i}`, { chatId: String(2000 + i) }));
+  const dup = { ...ALL[0] };
+  mockApi({
+    'GET /api/automations': { data: [], timezone: 'UTC' },
+    'GET /api/chats': (call) => {
+      const url = new URL(call.url, 'http://test');
+      const offset = +(url.searchParams.get('offset') || 0);
+      const limit = +(url.searchParams.get('limit') || 30);
+      const data = offset === 0 ? ALL.slice(0, 30) : [dup, ...ALL.slice(30, 60)];
+      return { data, page: { offset, limit, total: 60, hasMore: offset + data.length < 60 } };
+    },
+    'POST /api/automations': (call) => ({
+      id: 'au_1', ...call.body, updatedAt: '2026-11-29T00:00:00Z', createdAt: '2026-11-29T00:00:00Z',
+      nextRunAt: '2026-11-30T09:00:00Z', enabled: true,
+    }),
+  });
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${Automations} arg="new" />`, host);
+  try {
+    await sleep(40);
+    await pickModel(host);
+    fire(chatTrigger(host), 'click', { detail: 0 });
+    await sleep(60);
+    const scroller = doc.querySelector('.windowed-list');
+    assert.ok(scroller, 'the picker list is windowed');
+    scroller.scrollTop = 1e9;
+    fire(scroller, 'scroll');
+    await sleep(80);
+    const moreCall = chatCalls().find((c) => c.url.includes('offset=30'));
+    assert.ok(moreCall, 'reaching the end requested the next page');
+    assert.ok(moreCall.url.includes('limit=30'), 'the page keeps the limit');
+    scroller.scrollTop = 1100;
+    fire(scroller, 'scroll');
+    await sleep(40);
+    const texts = chatOptions();
+    assert.ok(!texts.some((t) => t.includes('Chat 2000')), 'a key already listed was not appended again');
+    assert.ok(texts.some((t) => t.includes('Chat 2030')), 'the appended page rows are listed');
+  } finally {
+    render(null, host);
+    host.remove();
+  }
+});
+
+test('C8 the empty-chats hint waits for the first unfiltered page', async () => {
+  mockApi({
+    'GET /api/automations': { data: [], timezone: 'UTC' },
+    'GET /api/chats': () => chatPage([], { total: 0 }),
+  });
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${Automations} arg="new" />`, host);
+  try {
+    await sleep(40);
+    await pickModel(host);
+    assert.equal(chatCalls().length, 0, 'the dialog open made no chats request');
+    assert.ok(host.textContent.includes('The final reply only'), 'the default hint shows before any page');
+    assert.ok(!host.textContent.includes('Chats appear here'), 'the empty hint waits for the first page');
+    fire(chatTrigger(host), 'click', { detail: 0 });
+    await sleep(80);
+    assert.ok(host.textContent.includes('Chats appear here after they message NusaShell once.'), 'total 0 flips the hint');
+  } finally {
+    render(null, host);
+    host.remove();
+  }
+
+  mockApi({
+    'GET /api/automations': { data: [], timezone: 'UTC' },
+    'GET /api/chats': () => chatPage([CHAT('telegram:9:', 'Nine', { chatId: '9' })], { total: 1 }),
+  });
+  const host2 = doc.createElement('div');
+  doc.body.appendChild(host2);
+  render(html`<${Automations} arg="new" />`, host2);
+  try {
+    await sleep(40);
+    await pickModel(host2);
+    fire(chatTrigger(host2), 'click', { detail: 0 });
+    await sleep(80);
+    assert.ok(host2.textContent.includes('The final reply only'), 'a non-empty first page keeps the default hint');
+    assert.ok(!host2.textContent.includes('Chats appear here'), 'the empty hint stays off');
+  } finally {
+    render(null, host2);
+    host2.remove();
   }
 });

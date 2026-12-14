@@ -298,6 +298,59 @@ func TestAppendMessagePartValidation(t *testing.T) {
 	}
 }
 
+// A steer part's SteerInput — the folded input's message id — rides the
+// one record shape inside a message envelope and inside a message_part
+// patch alike, survives a reload, and is omitted from the JSON when unset.
+func TestSteerInputRoundTrips(t *testing.T) {
+	dir := t.TempDir()
+	repo := NewConversationRepository(dir)
+	ctx := t.Context()
+	if err := repo.Save(ctx, newConv(t, "c1")); err != nil {
+		t.Fatal(err)
+	}
+	m := assistantWithPart(t, "working")
+	m.SetParts([]entity.MessagePart{
+		{Kind: entity.MessagePartText, Text: "working"},
+		{Kind: entity.MessagePartSteer, Text: "folded", SteerInput: "m_folded_1"},
+		{Kind: entity.MessagePartSteer, Text: "older fold"}, // written before the key existed
+	})
+	if _, err := repo.AppendMessage(ctx, "c1", m); err != nil {
+		t.Fatal(err)
+	}
+	patch := entity.MessagePart{Kind: entity.MessagePartSteer, Text: "patched", SteerInput: "m_folded_2"}
+	if err := repo.AppendMessagePart(ctx, "c1", m.ID(), patch); err != nil {
+		t.Fatal(err)
+	}
+
+	raw, err := os.ReadFile(filepath.Join(dir, "c1", activeFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(raw), `"steerInput"`); n != 2 {
+		t.Fatalf("stored lines carry %d steerInput fields, want 2:\n%s", n, raw)
+	}
+	for _, want := range []string{`"steerInput":"m_folded_1"`, `"steerInput":"m_folded_2"`} {
+		if !strings.Contains(string(raw), want) {
+			t.Fatalf("stored lines lack %s:\n%s", want, raw)
+		}
+	}
+
+	loaded, err := repo.Load(ctx, "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts := findMessage(t, loaded.Messages(), m.ID()).Parts()
+	if len(parts) != 4 {
+		t.Fatalf("parts = %+v, want envelope parts plus the patch", parts)
+	}
+	if parts[1].SteerInput != "m_folded_1" || parts[3].SteerInput != "m_folded_2" {
+		t.Fatalf("steerInput = %q/%q, want m_folded_1/m_folded_2", parts[1].SteerInput, parts[3].SteerInput)
+	}
+	if parts[2].SteerInput != "" {
+		t.Fatalf("unkeyed part gained steerInput %q", parts[2].SteerInput)
+	}
+}
+
 // The same malformed patch aimed at a message that is present is a
 // corrupt history error — the reader never silently accepts it.
 func TestMessagePartPatchMalformedIsCorrupt(t *testing.T) {

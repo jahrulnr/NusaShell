@@ -583,3 +583,85 @@ test('a pick that lands on a different agent still resets the options', async ()
   assert.equal(r.agentOptions.status !== 'ready' || r.agentOptions.list.length === 0, true,
     'another agent offers another list: nothing of this one may show');
 });
+
+// ---- session-default model picker (OptionSearch over rankModels) ----
+
+import { installDOM, doc, Ev } from './dom.mjs';
+
+const fire = (el, type, props = {}) => {
+  const e = new Ev(type, { bubbles: true });
+  Object.assign(e, props);
+  el.dispatchEvent(e);
+  return e;
+};
+const optionTexts = () => [...doc.querySelectorAll('[role="option"]')].map((el) => el.textContent.trim());
+// The shim's selector engine splits on whitespace, so an attribute value
+// with a space cannot be selected — match it by hand.
+const modelInput = () => [...doc.querySelectorAll('input')].find((i) => i.getAttribute('aria-label') === 'Model');
+
+async function mountDefaults(models) {
+  const restore = installDOM();
+  const { html, render } = await import('/vendor/preact/htm-preact.mjs');
+  const { DefaultOptions } = await import('../components/agent-options.js');
+  mockApi({
+    'GET /api/agents/agent1/options': { data: [] },
+    'GET /api/agents/agent1/models': { status: 'known', data: models },
+  });
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${DefaultOptions} id="agent1" value=${[]} onChange=${() => {}} />`, host);
+  await sleep(40);
+  const load = [...host.querySelectorAll('button')].find((el) => el.textContent.includes('Choose defaults'));
+  assert.ok(load, 'the defaults editor offers its load action');
+  fire(load, 'click', { detail: 0 });
+  await sleep(80);
+  const trigger = host.querySelector('button[aria-haspopup="listbox"]');
+  assert.ok(trigger, 'the model row is the searchable picker');
+  fire(trigger, 'click', { detail: 0 });
+  await sleep(60);
+  return { restore, host, render, html, DefaultOptions };
+}
+
+test('A1 the model query ranks rows by rankModels tiers and matches every word', async () => {
+  const mounted = await mountDefaults([
+    { id: 'm-exact', name: 'GPT 4' },
+    { id: 'm-prefix', name: 'GPT 4o' },
+    { id: 'm-contains', name: 'Run GPT 4 Fast' },
+    { id: 'm-gpt', name: 'GPT' },
+    { id: 'm-other', name: 'Claude' },
+  ]);
+  try {
+    const input = modelInput();
+    assert.ok(input, 'the model search input is in the picker');
+    input.value = 'gpt 4';
+    fire(input, 'input');
+    await sleep(40);
+    assert.deepEqual(optionTexts(), [
+      'Agent’s default',
+      'GPT 4',
+      'GPT 4o',
+      'Run GPT 4 Fast',
+    ], 'exact, then prefix, then contains; non-matches drop out');
+  } finally {
+    mounted.render(null, mounted.host);
+    mounted.host.remove();
+    mounted.restore();
+  }
+});
+
+test('A2 an empty model query lists every model in input order, bounded at 5,000', async () => {
+  const models = Array.from({ length: 5000 }, (_, i) => ({ id: `mod-${i}`, name: `Model ${i}` }));
+  const mounted = await mountDefaults(models);
+  try {
+    const texts = optionTexts();
+    assert.ok(texts.length <= 40, `mounted ${texts.length} options`);
+    assert.equal(texts[0], 'Agent’s default', 'the none row leads');
+    assert.equal(texts[1], 'Model 0', 'the first catalog row is first');
+    assert.equal(texts[2], 'Model 1', 'input order is kept');
+    assert.ok(texts.includes('Model 16') || texts.length > 15, 'the window reaches into the list');
+  } finally {
+    mounted.render(null, mounted.host);
+    mounted.host.remove();
+    mounted.restore();
+  }
+});

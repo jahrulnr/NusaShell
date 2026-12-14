@@ -62,6 +62,42 @@ func TestMediaPartIsServedWithoutItsPin(t *testing.T) {
 	}
 }
 
+// A steer part's steerInput crosses the wire on a keyed part and is
+// omitted when empty — it is the join key a reloaded client pairs the
+// part with the folded input's record.
+func TestSteerPartCarriesItsInputID(t *testing.T) {
+	m, err := entity.NewMessage(enum.RoleAssistant, "reply")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.SetParts([]entity.MessagePart{
+		{Kind: entity.MessagePartText, Text: "reply"},
+		{Kind: entity.MessagePartSteer, Text: "folded", SteerInput: "m_folded_1"},
+		{Kind: entity.MessagePartSteer, Text: "older fold"},
+	})
+	dto := toMessage(m)
+	if len(dto.Parts) != 3 || dto.Parts[1].SteerInput != "m_folded_1" || dto.Parts[2].SteerInput != "" {
+		t.Fatalf("part steerInput = %+v", dto.Parts)
+	}
+	raw, err := json.Marshal(dto)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body struct {
+		Parts []map[string]json.RawMessage `json:"parts"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		t.Fatal(err)
+	}
+	var id string
+	if err := json.Unmarshal(body.Parts[1]["steerInput"], &id); err != nil || id != "m_folded_1" {
+		t.Fatalf("keyed part steerInput = %s (%v)", body.Parts[1]["steerInput"], err)
+	}
+	if _, ok := body.Parts[2]["steerInput"]; ok {
+		t.Fatalf("unkeyed part wrote steerInput: %s", raw)
+	}
+}
+
 // History toolCalls carry the acp.subagent family and nothing else.
 // success false is omitted. An ordinary call omits keys.
 func TestHistoryToolCallsCarryOnlyTheSubagentFamily(t *testing.T) {
@@ -173,6 +209,51 @@ func TestBindingHealthAndFallbackWireShape(t *testing.T) {
 
 func drepoConversationInfoForBindingTest(preview *valueobject.BindingFallbackPreview) drepo.ConversationInfo {
 	return drepo.ConversationInfo{ID: "c_room", ProviderID: "gw-old", ModelID: "m-old", BindingStatus: enum.BindingMissingProvider, BindingFallback: preview}
+}
+
+// A heartbeat copy is an assistant line in the resident room: the ref —
+// watch room, run id, and the routine flag — crosses on the wire for
+// assistant and user lines alike, routine always present once set.
+func TestHeartbeatWireShape(t *testing.T) {
+	assistant, err := entity.NewMessage(enum.RoleAssistant, valueobject.QuietReply)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assistant.SetHeartbeat(valueobject.HeartbeatRef{Room: "c_watch", Run: "run_1", Routine: true})
+	user, err := entity.NewMessage(enum.RoleUser, "event line")
+	if err != nil {
+		t.Fatal(err)
+	}
+	user.SetHeartbeat(valueobject.HeartbeatRef{Room: "c_watch", Run: "run_2"})
+
+	for _, m := range []entity.Message{assistant, user} {
+		dto := toMessage(m)
+		if dto.Heartbeat == nil {
+			t.Fatalf("%s message lost its heartbeat ref", m.Role())
+		}
+	}
+	raw, err := json.Marshal(toMessage(assistant))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"heartbeat":{"room":"c_watch","run":"run_1","routine":true}`) {
+		t.Fatalf("routine heartbeat wire = %s", raw)
+	}
+	raw, err = json.Marshal(toMessage(user))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"heartbeat":{"room":"c_watch","run":"run_2","routine":false}`) {
+		t.Fatalf("finding heartbeat wire = %s", raw)
+	}
+	// A message with no ref emits no heartbeat object at all.
+	plain, err := entity.NewMessage(enum.RoleAssistant, "done")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if toMessage(plain).Heartbeat != nil {
+		t.Fatal("a plain assistant line gained a heartbeat ref")
+	}
 }
 
 // The cause the harness cut a reply with rides the message on the wire —

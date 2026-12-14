@@ -256,7 +256,7 @@ func importMessage(dto messageDTO) (entity.Message, error) {
 		m.SetEvent(valueobject.NewSystemEvent(dto.Event.Key, dto.Event.Source, enum.EventSeverity(dto.Event.Severity), dto.Event.Title))
 	}
 	if dto.Heartbeat != nil {
-		m.SetHeartbeat(valueobject.HeartbeatRef{Room: dto.Heartbeat.Room, Run: dto.Heartbeat.Run})
+		m.SetHeartbeat(valueobject.HeartbeatRef{Room: dto.Heartbeat.Room, Run: dto.Heartbeat.Run, Routine: dto.Heartbeat.Routine})
 	}
 	if dto.Handoff != nil {
 		kind, ok := enum.ParseHandoffKind(dto.Handoff.Kind)
@@ -422,6 +422,7 @@ func importParts(dtos []messagePartDTO) ([]entity.MessagePart, error) {
 			Text:             dto.Text,
 			ToolCallID:       dto.ToolCallID,
 			SteerAttachments: atts,
+			SteerInput:       dto.SteerInput,
 		})
 	}
 	return parts, nil

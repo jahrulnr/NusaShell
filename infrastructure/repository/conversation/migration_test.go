@@ -1,13 +1,16 @@
 package repoconversation
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 )
 
@@ -350,5 +353,444 @@ func TestInjectionToReminderLoad(t *testing.T) {
 	want := "<system-reminder>\nContext record \"memory\":\n\nmemory catalog text\n</system-reminder>"
 	if rem.Content() != want {
 		t.Fatalf("content = %q", rem.Content())
+	}
+}
+
+// --- steer_part_identity --------------------------------------------------
+
+// migSteerUserLine writes the released shape: a folded steer record whose
+// inputId deliberately differs from its message id — the migration keys
+// on the id, never the request id.
+func migSteerUserLine(t *testing.T, id, content, inputID string) []byte {
+	t.Helper()
+	rec := &messageRecord{
+		ID: id, Role: enum.RoleUser.String(), Content: content,
+		Steer: true, InputID: inputID,
+		CreatedAt: time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC),
+	}
+	raw, err := json.Marshal(lineRecord{Type: lineMessage, Data: rec})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+// migAssistantLine writes an assistant message carrying inline parts.
+func migAssistantLine(t *testing.T, id string, parts ...messagePartRecord) []byte {
+	t.Helper()
+	rec := &messageRecord{
+		ID: id, Role: enum.RoleAssistant.String(), Parts: parts,
+		CreatedAt: time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC),
+	}
+	raw, err := json.Marshal(lineRecord{Type: lineMessage, Data: rec})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+// migSteerPatchLine writes a message_part patch appending one part to a
+// message — the shape AppendMessagePart stores.
+func migSteerPatchLine(t *testing.T, messageID string, part messagePartRecord) []byte {
+	t.Helper()
+	raw, err := json.Marshal(lineRecord{
+		Type: lineMessagePart, MessageID: messageID, Part: &part,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+// migPartSteerInput digs steerInput out of a parsed line: the part at
+// parts[idx] of a message line, or the part of a message_part patch.
+func migPartSteerInput(t *testing.T, line map[string]any, idx int) (string, bool) {
+	t.Helper()
+	var part map[string]any
+	if line["type"] == lineMessagePart {
+		part, _ = line["part"].(map[string]any)
+	} else {
+		parts, _ := migData(t, line)["parts"].([]any)
+		if idx >= len(parts) {
+			t.Fatalf("parts has %d entries, want index %d", len(parts), idx)
+		}
+		part, _ = parts[idx].(map[string]any)
+	}
+	if part == nil {
+		t.Fatal("part is not an object")
+	}
+	v, ok := part["steerInput"].(string)
+	return v, ok
+}
+
+func TestSteerPartIdentityUniqueMatch(t *testing.T) {
+	storageDir, convDir := migStorage(t, "s1")
+	backupDir := filepath.Join(t.TempDir(), "backups")
+
+	// The folded records live in the sealed segment; the parts live in
+	// the live tail — one logical stream across both files. inputIds
+	// differ from the message ids on purpose.
+	writeMigFile(t, filepath.Join(convDir, "0.jsonl"),
+		migSteerUserLine(t, "m_u1", "alpha task", "req-1"),
+		migSteerUserLine(t, "m_u2", "beta task", "req-2"),
+	)
+	writeMigFile(t, filepath.Join(convDir, activeFile),
+		migAssistantLine(t, "m_a1",
+			messagePartRecord{Kind: "text", Text: "working on it"},
+			messagePartRecord{Kind: entity.MessagePartSteer, Text: "alpha task"},
+		),
+		migSteerPatchLine(t, "m_a1", messagePartRecord{Kind: entity.MessagePartSteer, Text: "beta task"}),
+	)
+	meta := metaRecord{
+		ID: "s1", Environment: string(enum.EnvironmentLocal),
+		MessageCount: 3, ActiveCount: 1, SealedSegments: 1,
+		CreatedAt: time.Now(), UpdatedAt: time.Now(),
+	}
+	raw, err := json.Marshal(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(convDir, metaFile), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := migrateSteerPartIdentity(t.Context(), storageDir, backupDir); err != nil {
+		t.Fatal(err)
+	}
+
+	active := migLines(t, filepath.Join(convDir, activeFile))
+	if v, ok := migPartSteerInput(t, active[0], 1); !ok || v != "m_u1" {
+		t.Fatalf("inline steerInput = %q,%v want m_u1", v, ok)
+	}
+	if v, ok := migPartSteerInput(t, active[1], 0); !ok || v != "m_u2" {
+		t.Fatalf("patch steerInput = %q,%v want m_u2", v, ok)
+	}
+	// The sealed segment held only candidates — untouched, unbacked-up.
+	if _, err := os.Stat(filepath.Join(backupDir, "s1", "0.jsonl")); !os.IsNotExist(err) {
+		t.Fatal("candidate-only file was backed up")
+	}
+	if _, err := os.Stat(filepath.Join(backupDir, "s1", activeFile)); err != nil {
+		t.Fatal("changed file not backed up")
+	}
+
+	// The read path hydrates the same key onto the entity part.
+	repo := NewConversationRepository(filepath.Join(storageDir, "conversations"))
+	conv, err := repo.Load(t.Context(), "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keys []string
+	for _, m := range conv.Messages() {
+		for _, p := range m.Parts() {
+			if p.Kind == entity.MessagePartSteer {
+				keys = append(keys, p.SteerInput)
+			}
+		}
+	}
+	if len(keys) != 2 || keys[0] != "m_u1" || keys[1] != "m_u2" {
+		t.Fatalf("hydrated steer keys = %v", keys)
+	}
+}
+
+func TestSteerPartIdentityAmbiguityStaysKeyless(t *testing.T) {
+	storageDir, convDir := migStorage(t, "s2")
+	backupDir := filepath.Join(t.TempDir(), "backups")
+
+	steerPart := func(text string) messagePartRecord {
+		return messagePartRecord{Kind: entity.MessagePartSteer, Text: text}
+	}
+	lines := [][]byte{
+		// Two candidate records share one text — no unique pair.
+		migSteerUserLine(t, "m_d1", "dup text", "req-d1"),
+		migSteerUserLine(t, "m_d2", "dup text", "req-d2"),
+		migAssistantLine(t, "m_a1", steerPart("dup text")),
+		// One candidate, two keyless parts — still ambiguous.
+		migSteerUserLine(t, "m_s1", "solo text", "req-s1"),
+		migAssistantLine(t, "m_a2", steerPart("solo text")),
+		migAssistantLine(t, "m_a3", steerPart("solo text")),
+		// The same user id stored twice — the id itself is ambiguous.
+		migSteerUserLine(t, "m_x1", "twice id", "req-x1"),
+		migSteerUserLine(t, "m_x1", "twice id", "req-x1"),
+		migAssistantLine(t, "m_a4", steerPart("twice id")),
+		// An already-keyed part reserves its id; a second keyless part
+		// with the same text must not steal it.
+		migSteerUserLine(t, "m_k1", "keyed text", "req-k1"),
+		migAssistantLine(t, "m_a5",
+			messagePartRecord{Kind: entity.MessagePartSteer, Text: "keyed text", SteerInput: "m_k1"},
+			steerPart("keyed text"),
+		),
+		// A user record without the steer flag is not a candidate.
+		migUserLine(t, "m_p1", "plain text"),
+		migAssistantLine(t, "m_a6", steerPart("plain text")),
+		// A steer part inside a user message is not assistant context —
+		// hand-written because the typed record path would not produce it.
+		[]byte(`{"type":"message","data":{"id":"m_u8","role":"user","content":"carrier2","createdAt":"2025-01-02T03:04:05Z","parts":[{"kind":"steer","text":"hidden text"}]}}`),
+		migSteerUserLine(t, "m_h1", "hidden text", "req-h1"),
+		// A patch targeting a user message does not count.
+		migSteerUserLine(t, "m_w1", "patch wrong target", "req-w1"),
+		migSteerPatchLine(t, "m_u8", steerPart("patch wrong target")),
+	}
+	writeMigFile(t, filepath.Join(convDir, activeFile), lines...)
+
+	if err := migrateSteerPartIdentity(t.Context(), storageDir, backupDir); err != nil {
+		t.Fatal(err)
+	}
+
+	got := migLines(t, filepath.Join(convDir, activeFile))
+	// Every steer part must still be keyless — except the one part that
+	// was already keyed before the run, which keeps exactly its key.
+	keyedSeen := 0
+	for i, line := range got {
+		if line["type"] != lineMessage && line["type"] != lineMessagePart {
+			continue
+		}
+		check := func(part map[string]any, where string) {
+			if part["kind"] != entity.MessagePartSteer {
+				return
+			}
+			v, ok := part["steerInput"].(string)
+			switch {
+			case !ok || v == "":
+			case v == "m_k1" && part["text"] == "keyed text":
+				keyedSeen++
+			default:
+				t.Fatalf("line %d %s: unexpected steerInput %q", i, where, v)
+			}
+		}
+		if line["type"] == lineMessagePart {
+			part, _ := line["part"].(map[string]any)
+			check(part, "patch")
+			continue
+		}
+		parts, _ := migData(t, line)["parts"].([]any)
+		for _, p := range parts {
+			part, _ := p.(map[string]any)
+			check(part, "parts")
+		}
+	}
+	if keyedSeen != 1 {
+		t.Fatalf("pre-keyed parts seen = %d, want 1", keyedSeen)
+	}
+	// Nothing changed → no backup.
+	if _, err := os.Stat(filepath.Join(backupDir, "s2")); !os.IsNotExist(err) {
+		t.Fatal("ambiguous room was backed up")
+	}
+}
+
+func TestSteerPartIdentityRewriteFamilyIndependent(t *testing.T) {
+	storageDir, convDir := migStorage(t, "s3")
+	backupDir := filepath.Join(t.TempDir(), "backups")
+
+	// Canonical stream: record in the sealed segment, part in the tail.
+	writeMigFile(t, filepath.Join(convDir, "0.jsonl"),
+		migSteerUserLine(t, "m_c1", "canon task", "req-c1"),
+	)
+	writeMigFile(t, filepath.Join(convDir, activeFile),
+		migAssistantLine(t, "m_ca", messagePartRecord{Kind: entity.MessagePartSteer, Text: "canon task"}),
+	)
+	// The payload is a crashed rewrite's complete alternate stream — it
+	// carries its own pair AND verbatim copies of the canonical records.
+	// If alternates leaked into canonical matching, m_c1 would count
+	// twice and the canonical part would stay keyless.
+	writeMigFile(t, filepath.Join(convDir, activeFile+".rewrite"),
+		migSteerUserLine(t, "m_c1", "canon task", "req-c1"),
+		migSteerUserLine(t, "m_p1", "payload task", "req-p1"),
+		migAssistantLine(t, "m_pa", messagePartRecord{Kind: entity.MessagePartSteer, Text: "canon task"}),
+		migAssistantLine(t, "m_pb", messagePartRecord{Kind: entity.MessagePartSteer, Text: "payload task"}),
+	)
+	// A parked segment is an independent fragment: its own pair migrates
+	// inside itself.
+	writeMigFile(t, filepath.Join(convDir, "0.jsonl"+rewriteParkSuffix),
+		migSteerUserLine(t, "m_k1", "parked task", "req-k1"),
+		migAssistantLine(t, "m_ka", messagePartRecord{Kind: entity.MessagePartSteer, Text: "parked task"}),
+	)
+
+	if err := migrateSteerPartIdentity(t.Context(), storageDir, backupDir); err != nil {
+		t.Fatal(err)
+	}
+
+	// Canonical paired despite the payload's duplicate records.
+	active := migLines(t, filepath.Join(convDir, activeFile))
+	if v, ok := migPartSteerInput(t, active[0], 0); !ok || v != "m_c1" {
+		t.Fatalf("canonical steerInput = %q,%v want m_c1", v, ok)
+	}
+	// Payload migrated on its own stream: both its parts keyed.
+	payload := migLines(t, filepath.Join(convDir, activeFile+".rewrite"))
+	if v, ok := migPartSteerInput(t, payload[2], 0); !ok || v != "m_c1" {
+		t.Fatalf("payload canon-copy steerInput = %q,%v want m_c1", v, ok)
+	}
+	if v, ok := migPartSteerInput(t, payload[3], 0); !ok || v != "m_p1" {
+		t.Fatalf("payload own steerInput = %q,%v want m_p1", v, ok)
+	}
+	// Parked fragment paired inside itself.
+	parked := migLines(t, filepath.Join(convDir, "0.jsonl"+rewriteParkSuffix))
+	if v, ok := migPartSteerInput(t, parked[1], 0); !ok || v != "m_k1" {
+		t.Fatalf("parked steerInput = %q,%v want m_k1", v, ok)
+	}
+	// All three files backed up under their own names.
+	for _, name := range []string{activeFile, activeFile + ".rewrite", "0.jsonl" + rewriteParkSuffix} {
+		if _, err := os.Stat(filepath.Join(backupDir, "s3", name)); err != nil {
+			t.Fatalf("%s not backed up", name)
+		}
+	}
+}
+
+func TestSteerPartIdentityIdempotent(t *testing.T) {
+	storageDir, convDir := migStorage(t, "s4")
+	backupDir := filepath.Join(t.TempDir(), "backups")
+
+	// Two independent pairs across the segment boundary.
+	writeMigFile(t, filepath.Join(convDir, "0.jsonl"),
+		migSteerUserLine(t, "m_s1", "sealed task", "req-s1"),
+		migAssistantLine(t, "m_sa", messagePartRecord{Kind: entity.MessagePartSteer, Text: "sealed task"}),
+	)
+	writeMigFile(t, filepath.Join(convDir, activeFile),
+		migSteerUserLine(t, "m_l1", "live task", "req-l1"),
+		migAssistantLine(t, "m_la", messagePartRecord{Kind: entity.MessagePartSteer, Text: "live task"}),
+	)
+
+	if err := migrateSteerPartIdentity(t.Context(), storageDir, backupDir); err != nil {
+		t.Fatal(err)
+	}
+	seg := migLines(t, filepath.Join(convDir, "0.jsonl"))
+	if v, _ := migPartSteerInput(t, seg[1], 0); v != "m_s1" {
+		t.Fatalf("sealed steerInput = %q want m_s1", v)
+	}
+	tail := migLines(t, filepath.Join(convDir, activeFile))
+	if v, _ := migPartSteerInput(t, tail[1], 0); v != "m_l1" {
+		t.Fatalf("tail steerInput = %q want m_l1", v)
+	}
+
+	// Backup bytes are the pre-migration originals.
+	for name, wantID := range map[string]string{"0.jsonl": "m_s1", activeFile: "m_l1"} {
+		bak, err := os.ReadFile(filepath.Join(backupDir, "s4", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(bak), `"steerInput"`) {
+			t.Fatalf("%s backup already holds the migrated key", name)
+		}
+		_ = wantID
+	}
+
+	// Second run: byte-identical files, no new backups.
+	before := map[string][]byte{}
+	for _, name := range []string{"0.jsonl", activeFile} {
+		raw, err := os.ReadFile(filepath.Join(convDir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		before[name] = raw
+	}
+	if err := migrateSteerPartIdentity(t.Context(), storageDir, backupDir); err != nil {
+		t.Fatal(err)
+	}
+	for name, raw := range before {
+		after, err := os.ReadFile(filepath.Join(convDir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(after) != string(raw) {
+			t.Fatalf("%s rewritten on rerun", name)
+		}
+	}
+	entries, err := os.ReadDir(filepath.Join(backupDir, "s4"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("backup entries = %d, want 2", len(entries))
+	}
+}
+
+func TestSteerPartIdentityPartialRerun(t *testing.T) {
+	storageDir, convDir := migStorage(t, "s5")
+	backupDir := filepath.Join(t.TempDir(), "backups")
+
+	// The state a crash mid-run leaves: one file already keyed, the
+	// other still holding its keyless pair.
+	writeMigFile(t, filepath.Join(convDir, "0.jsonl"),
+		migSteerUserLine(t, "m_d1", "done task", "req-d1"),
+		migAssistantLine(t, "m_da",
+			messagePartRecord{Kind: entity.MessagePartSteer, Text: "done task", SteerInput: "m_d1"},
+		),
+	)
+	writeMigFile(t, filepath.Join(convDir, activeFile),
+		migSteerUserLine(t, "m_t1", "todo task", "req-t1"),
+		migAssistantLine(t, "m_ta", messagePartRecord{Kind: entity.MessagePartSteer, Text: "todo task"}),
+	)
+
+	if err := migrateSteerPartIdentity(t.Context(), storageDir, backupDir); err != nil {
+		t.Fatal(err)
+	}
+	tail := migLines(t, filepath.Join(convDir, activeFile))
+	if v, _ := migPartSteerInput(t, tail[1], 0); v != "m_t1" {
+		t.Fatalf("tail steerInput = %q want m_t1", v)
+	}
+	// The already-migrated file was not rewritten or re-backed-up.
+	if _, err := os.Stat(filepath.Join(backupDir, "s5", "0.jsonl")); !os.IsNotExist(err) {
+		t.Fatal("already-migrated file was backed up")
+	}
+	seg := migLines(t, filepath.Join(convDir, "0.jsonl"))
+	if v, _ := migPartSteerInput(t, seg[1], 0); v != "m_d1" {
+		t.Fatalf("pre-keyed steerInput = %q want m_d1", v)
+	}
+}
+
+func TestSteerPartIdentityPreservesUnknownFields(t *testing.T) {
+	storageDir, convDir := migStorage(t, "s6")
+	backupDir := filepath.Join(t.TempDir(), "backups")
+
+	writeMigFile(t, filepath.Join(convDir, activeFile),
+		migSteerUserLine(t, "m_u1", "odd task", "req-u1"),
+		// Hand-written: unknown keys at envelope, data, and part level —
+		// plus a non-string scalar a future field might use.
+		[]byte(`{"type":"message","x-top":42,"data":{"id":"m_a1","role":"assistant","content":"","createdAt":"2025-01-02T03:04:05Z","future":{"a":[1,2]},"parts":[{"kind":"steer","text":"odd task","extra":"keep","n":7}]}}`),
+	)
+
+	if err := migrateSteerPartIdentity(t.Context(), storageDir, backupDir); err != nil {
+		t.Fatal(err)
+	}
+	got := migLines(t, filepath.Join(convDir, activeFile))
+	line := got[1]
+	if line["x-top"] != float64(42) {
+		t.Fatalf("envelope unknown field lost: %v", line)
+	}
+	data := migData(t, line)
+	future, _ := data["future"].(map[string]any)
+	if future == nil {
+		t.Fatalf("data unknown field lost: %v", data)
+	}
+	parts, _ := data["parts"].([]any)
+	part, _ := parts[0].(map[string]any)
+	if part["extra"] != "keep" || part["n"] != float64(7) {
+		t.Fatalf("part unknown fields lost: %v", part)
+	}
+	if part["steerInput"] != "m_u1" {
+		t.Fatalf("steerInput = %v want m_u1", part["steerInput"])
+	}
+}
+
+func TestSteerPartIdentityErrors(t *testing.T) {
+	storageDir, convDir := migStorage(t, "s7")
+	backupDir := filepath.Join(t.TempDir(), "backups")
+
+	// A corrupt interior line propagates — readLines only forgives a
+	// torn tail.
+	writeMigFile(t, filepath.Join(convDir, activeFile),
+		[]byte(`{not json`),
+		migUserLine(t, "m1", "hi"),
+	)
+	if err := migrateSteerPartIdentity(t.Context(), storageDir, backupDir); err == nil {
+		t.Fatal("corrupt line did not surface an error")
+	}
+
+	// Cancellation propagates before any file is touched.
+	storageDir2, convDir2 := migStorage(t, "s8")
+	writeMigFile(t, filepath.Join(convDir2, activeFile), migUserLine(t, "m1", "hi"))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := migrateSteerPartIdentity(ctx, storageDir2, backupDir); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancel err = %v", err)
 	}
 }

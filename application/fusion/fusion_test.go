@@ -36,6 +36,8 @@ func pairInput() Input {
 	}
 }
 
+func ptr[T any](v T) *T { return &v }
+
 // A created fusion round-trips through the store with each side's
 // runtime-specific settings intact: the agent side keeps its session
 // options, the provider side keeps its effort.
@@ -118,6 +120,90 @@ func TestUpdateGuardsOnReadVersion(t *testing.T) {
 	unchecked.Description = "no version carried"
 	if _, err := app.Update(ctx, v.ID, unchecked); err != nil {
 		t.Fatalf("zero UpdatedAt must skip the check: %v", err)
+	}
+}
+
+// The wait settings are whole-record fields: absent ones take the fusion
+// defaults on create and update alike, an explicit pair — including false —
+// persists, and a fresh use case over the same store reads it back.
+func TestWaitSettingsDefaultExplicitAndReset(t *testing.T) {
+	app, repo := newApp(t)
+	ctx := t.Context()
+
+	v, err := app.Create(ctx, pairInput())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.WaitTargetMinutes != 5 || !v.WaitUnlimitedWithProgress {
+		t.Fatalf("created defaults = %d/%v, want 5/true", v.WaitTargetMinutes, v.WaitUnlimitedWithProgress)
+	}
+
+	in := pairInput()
+	in.WaitTargetMinutes = ptr(30)
+	in.WaitUnlimitedWithProgress = ptr(false)
+	updated, err := app.Update(ctx, v.ID, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.WaitTargetMinutes != 30 || updated.WaitUnlimitedWithProgress {
+		t.Fatalf("updated = %d/%v, want 30/false", updated.WaitTargetMinutes, updated.WaitUnlimitedWithProgress)
+	}
+
+	// A new use case over the same store — the restart path — reads the
+	// stored values back.
+	reopened := New(repo)
+	views, err := reopened.List(ctx)
+	if err != nil || len(views) != 1 {
+		t.Fatalf("reopened list = %+v, %v", views, err)
+	}
+	if views[0].WaitTargetMinutes != 30 || views[0].WaitUnlimitedWithProgress {
+		t.Fatalf("persisted = %d/%v, want 30/false", views[0].WaitTargetMinutes, views[0].WaitUnlimitedWithProgress)
+	}
+
+	// A whole-record update that omits the fields resets them to the
+	// defaults, not to the stored values.
+	reset, err := app.Update(ctx, v.ID, pairInput())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reset.WaitTargetMinutes != 5 || !reset.WaitUnlimitedWithProgress {
+		t.Fatalf("reset = %d/%v, want 5/true", reset.WaitTargetMinutes, reset.WaitUnlimitedWithProgress)
+	}
+}
+
+// An out-of-range wait target is a 400 that stores nothing on create and
+// moves nothing on update.
+func TestWaitSettingsRejectOutOfRange(t *testing.T) {
+	app, _ := newApp(t)
+	ctx := t.Context()
+
+	for _, target := range []int{0, 1441} {
+		in := pairInput()
+		in.WaitTargetMinutes = ptr(target)
+		if _, err := app.Create(ctx, in); apperror.As(err).StatusCode() != 400 {
+			t.Fatalf("create target %d err = %v, want 400", target, err)
+		}
+	}
+	if views, err := app.List(ctx); err != nil || len(views) != 0 {
+		t.Fatalf("rejected creates stored fusions: %+v, %v", views, err)
+	}
+
+	v, err := app.Create(ctx, pairInput())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad := pairInput()
+	bad.Name = "Renamed"
+	bad.WaitTargetMinutes = ptr(1441)
+	if _, err := app.Update(ctx, v.ID, bad); apperror.As(err).StatusCode() != 400 {
+		t.Fatalf("update target 1441 err = %v, want 400", err)
+	}
+	views, err := app.List(ctx)
+	if err != nil || len(views) != 1 {
+		t.Fatalf("list = %+v, %v", views, err)
+	}
+	if views[0].Name != "Opus leads, gateway sides" || views[0].WaitTargetMinutes != 5 {
+		t.Fatalf("rejected update moved the fusion: %+v", views[0])
 	}
 }
 

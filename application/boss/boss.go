@@ -970,7 +970,7 @@ func (a *App) heartbeatBody() string {
 			if owner.IsZero() && m.Role() == enum.RoleUser && m.UserType() == enum.LLMUserTypeOrigin {
 				owner = m.CreatedAt()
 			}
-			if m.Role() != enum.RoleAssistant || strings.TrimSpace(m.Content()) == "" || valueobject.IsQuietReply(m.Content()) {
+			if m.Role() != enum.RoleAssistant || strings.TrimSpace(m.Content()) == "" || valueobject.IsQuietReply(m.Content()) || m.Heartbeat().IsRoutine() {
 				continue
 			}
 			if spoke.IsZero() {
@@ -1028,7 +1028,7 @@ func (a *App) heartbeatBody() string {
 				who = "Owner"
 			case m.Role() == enum.RoleUser && m.UserType() == enum.LLMUserTypeEvent && m.Event().Source != valueobject.EventSourceHeartbeat:
 				who = "Event"
-			case m.Role() == enum.RoleAssistant && strings.TrimSpace(m.Content()) != "" && !valueobject.IsQuietReply(m.Content()):
+			case m.Role() == enum.RoleAssistant && strings.TrimSpace(m.Content()) != "" && !valueobject.IsQuietReply(m.Content()) && !m.Heartbeat().IsRoutine():
 				who = "You"
 			default:
 				continue

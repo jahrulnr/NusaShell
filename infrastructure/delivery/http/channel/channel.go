@@ -31,7 +31,7 @@ type Service interface {
 	Statuses() []dservice.ChannelStatus
 	Channel(name string) (dservice.Channel, bool)
 	Links(ctx context.Context, convID string) ([]appchannel.LinkView, error)
-	Chats(ctx context.Context) ([]appchannel.LinkView, error)
+	ChatsPage(ctx context.Context, q appchannel.ChatsQuery) (appchannel.ChatPage, error)
 	Unlink(ctx context.Context, convID, key string) error
 	Search(ctx context.Context, f drepo.ChatSearch) (drepo.ChatSearchPage, error)
 	Logout(ctx context.Context, name string) error
@@ -453,14 +453,43 @@ func (s *server) messages(c *gin.Context) {
 	c.JSON(200, gin.H{"data": out, "nextCursor": page.NextCursor})
 }
 
-// chats lists every linked chat — where an automation can send results.
+// chatPage is the /api/chats envelope: one page of linked chats, or the
+// single chat ?key= names. Data never marshals null.
+type chatPage struct {
+	Data []appchannel.LinkView `json:"data"`
+	Page transport.PageMeta    `json:"page"`
+}
+
+// chats lists the chats a room may send a result to: one page of the
+// searchable read, or the single chat ?key= names.
 func (s *server) chats(c *gin.Context) {
-	out, err := s.svc.Chats(c.Request.Context())
+	key := c.Query("key")
+	if key != "" && (c.Query("q") != "" || c.Query("offset") != "" || c.Query("limit") != "") {
+		transport.WriteProblem(c, 400, "invalid_argument", "key answers one chat; q, offset and limit do not apply")
+		return
+	}
+	query := appchannel.ChatsQuery{Key: key}
+	page := transport.PageMeta{Offset: 0, Limit: 1}
+	if key == "" {
+		offset, limit, ok := transport.ParsePageParams(c, 30, 100)
+		if !ok {
+			return
+		}
+		query.Q, query.Offset, query.Limit = c.Query("q"), offset, limit
+		page.Offset, page.Limit = offset, limit
+	}
+	out, err := s.svc.ChatsPage(c.Request.Context(), query)
 	if err != nil {
 		transport.RespondError(c, err)
 		return
 	}
-	c.JSON(200, gin.H{"data": out})
+	items := out.Items
+	if items == nil {
+		items = []appchannel.LinkView{}
+	}
+	page.Total = out.Total
+	page.HasMore = page.Offset+len(items) < page.Total
+	c.JSON(200, chatPage{Data: items, Page: page})
 }
 
 func (s *server) links(c *gin.Context) {

@@ -88,7 +88,7 @@ function estimateRowHeight(it) {
     case 'user': case 'steer': return clamp(40 + text.length / 5 + media * 112, 40, 1800);
     case 'event': case 'note': case 'guard': return clamp(64 + text.length / 4, 56, 2400);
     case 'activity': return 48;
-    case 'heartbeats': return 40;
+    case 'heartbeats': case 'routineHeartbeats': return 40;
     case 'heartbeatCut': return 96;
     case 'subagent': return 132;
     case 'approval': case 'elicitation': return 148;
@@ -1061,9 +1061,9 @@ export function Transcript({ room, scroller, onAnchorLost }) {
   // Tool cards name the directory the room's tools run in — the server's
   // resolved cwd, with the owner's pending workspace pick ahead of it.
   const cwd = r.sel.workspace || r.info?.cwd || '';
-  // A steer already in history is drawn once, from the record — and where its
-  // live segment sits, so the text that streamed before it stays above it. The
-  // row is then not drawn again in its history place.
+  // A steer the live journal replayed is drawn once, from the record — and
+  // where its live segment sits, so the text that streamed before it stays
+  // above it. The row is then not drawn again in its history place.
   const liveItems = liveSegments(r.live, hist);
   const moved = new Set(liveItems.filter((x) => x.kind === 'user' || x.kind === 'event').map((x) => x.id));
   // Neighbouring text is one block: a part boundary is where the store seals a
@@ -1208,17 +1208,16 @@ export function Transcript({ room, scroller, onAnchorLost }) {
 
   const renderItem = (it, live) => {
     switch (it.kind) {
-      // The record of a steer carries the inputId of the command that wrote
-      // it, so the row that wins over the journal replay is drawn as what it
-      // is — steered, dashed, no edit — with its annotations and uploads. The
-      // server's steer flag decides that, never the inputId: every durable
-      // acceptance carries one.
+      // The record of a steer carries the server's steer flag, so the row
+      // that wins over the journal replay is drawn as what it is — steered,
+      // dashed, no edit — with its annotations and uploads. The flag decides
+      // that, never an id: every durable acceptance carries an inputId.
       case 'user': return html`<${UserMessage} key=${it.id} room=${r} msg=${it.msg} text=${it.msg.content} steer=${!!it.steer} origin=${provenance(it)} />`;
       // A steered input is a prompt sent mid-turn, so it renders as the same
       // bubble a sent message does, marked steered. Its provenance comes only
       // from the frame — the same records the history row carries — never
       // from parsing the body; without any the bubble is the owner's own.
-      case 'event': return html`<${EventCard} key=${it.id} room=${r} event=${it.event} text=${it.msg.content} at=${it.msg.createdAt} />`;
+      case 'event': return html`<${EventCard} key=${it.id} room=${r} event=${it.event} text=${it.msg.content} at=${it.msg.createdAt} steer=${!!it.steer} />`;
       case 'steer': {
         // The injected resolution line lands here live — it is harness
         // provenance, not the owner's voice, so it gets the compact
@@ -1252,7 +1251,10 @@ export function Transcript({ room, scroller, onAnchorLost }) {
         <pre class="rawtext mt-1">${it.msg.content}</pre>
       </details>`;
       case 'text': {
-        if (isQuietReply(it.text)) return html`<${QuietLine} key=${it.id} />`;
+        // The quiet all-clear is a bare acknowledgement only when no
+        // heartbeat ref marks the line — a copied report keeps its mark
+        // and its link even when its words read like the token.
+        if (isQuietReply(it.text) && !it.heartbeat) return html`<${QuietLine} key=${it.id} />`;
         const body = html`<${Markdown} key=${it.id} text=${it.text} room=${r} quote />`;
         // A reply the guard withheld keeps its record in the room: the owner
         // reads what was stopped, marked from the server's withheld set —
@@ -1272,6 +1274,9 @@ export function Transcript({ room, scroller, onAnchorLost }) {
       case 'activity': return html`<${Activity} key=${it.id} room=${r} item=${it} live=${live} cwd=${cwd} />`;
       case 'heartbeats': return html`<${HeartbeatFold} key=${it.id} room=${r} item=${it} renderItem=${renderItem} />`;
       case 'heartbeatCut': return html`<${HeartbeatCut} key=${it.id} room=${r} item=${it} renderItem=${renderItem} />`;
+      // A run of routine heartbeat acknowledgements is one muted status
+      // line — no fold to open, no action, nothing the owner must read.
+      case 'routineHeartbeats': return html`<p key=${it.id} data-heartbeat-routine class="py-1 text-[13px] text-muted">${it.count === 1 ? 'Heartbeat checked, nothing needed.' : `Heartbeat checked ${it.count}×, nothing needed.`}</p>`;
       case 'subagent': return html`<${SubagentCard} key=${it.id} item=${it} />`;
       case 'delegated': return html`<${DelegatedRow} key=${it.id} item=${it} />`;
       // A turn that ran on a fallback says so once, in its own row above the

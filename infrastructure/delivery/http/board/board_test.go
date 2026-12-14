@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -53,6 +54,11 @@ type boardHTTPFixture struct {
 
 func setupBoardHTTP(t *testing.T) boardHTTPFixture {
 	t.Helper()
+	return setupBoardHTTPWith(t, nil, 0)
+}
+
+func setupBoardHTTPWith(t *testing.T, waker appboard.Waker, wakeDelay time.Duration) boardHTTPFixture {
+	t.Helper()
 	dir := t.TempDir()
 	db, err := store.Open(context.Background(), filepath.Join(dir, "n.db"), migration.Files)
 	if err != nil {
@@ -75,8 +81,9 @@ func setupBoardHTTP(t *testing.T) boardHTTPFixture {
 	app := appboard.New(repoboard.New(db), httpBoardRooms{
 		"c_here":  {ID: "c_here", ProjectID: project.ID()},
 		"c_other": {ID: "c_other", ProjectID: "p_elsewhere"},
-	}, files, nil, appboard.Options{
-		Spawner: spawner,
+	}, files, waker, appboard.Options{
+		WakeDelay: wakeDelay,
+		Spawner:   spawner,
 		ThreadRoute: func() (appboard.ThreadRoute, error) {
 			return appboard.ThreadRoute{Provider: "prov", Model: "m1"}, nil
 		},
@@ -424,6 +431,74 @@ func TestBoardHTTPWatchers(t *testing.T) {
 	}
 	if !plain.Ticket.OwnerUnread {
 		t.Fatal("watch writes cleared owner-unread")
+	}
+}
+
+type boardHTTPWaker struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+func (w *boardHTTPWaker) Wake(_ context.Context, _, text string) (appboard.WakeOutcome, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.calls = append(w.calls, text)
+	return appboard.WakeOutcome{Delivery: "queued"}, nil
+}
+
+func (w *boardHTTPWaker) snapshot() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return append([]string(nil), w.calls...)
+}
+
+// The owner unwatch route drops that ticket's queued wake too: the entry
+// queued before DELETE /watch never reaches the thread, while a re-watch
+// queues the next change normally.
+func TestBoardHTTPUnwatchDropsQueuedWake(t *testing.T) {
+	waker := &boardHTTPWaker{}
+	fx := setupBoardHTTPWith(t, waker, 80*time.Millisecond)
+	ctx := context.Background()
+	created, err := fx.app.Create(ctx, fx.projectID, valueobject.ThreadActor("c_a", "fox", "Fox room"), appboard.CreateInput{Title: "Queued wake"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := "/api/projects/" + fx.projectID + "/tickets/" + strings.TrimPrefix(created.Ref, "#")
+	watch := base + "/watch"
+	rec := doBoardRequest(t, fx.handler, "POST", watch, "application/json", bytes.NewReader([]byte(`{"threadId":"c_here"}`)))
+	if rec.Code != 200 {
+		t.Fatalf("watch %d: %s", rec.Code, rec.Body.String())
+	}
+	if _, err := fx.app.Comment(ctx, fx.projectID, valueobject.OwnerActor(), created.Ref, appboard.CommentInput{Body: "queued note"}); err != nil {
+		t.Fatal(err)
+	}
+	rec = doBoardRequest(t, fx.handler, "DELETE", watch+"?thread=c_here", "", nil)
+	if rec.Code != 200 {
+		t.Fatalf("unwatch %d: %s", rec.Code, rec.Body.String())
+	}
+	// Past the wake delay the dropped entry must never arrive.
+	time.Sleep(300 * time.Millisecond)
+	if calls := waker.snapshot(); len(calls) != 0 {
+		t.Fatalf("unwatched thread woke: %v", calls)
+	}
+	// Re-watch and change again: the fresh event queues and delivers.
+	rec = doBoardRequest(t, fx.handler, "POST", watch, "application/json", bytes.NewReader([]byte(`{"threadId":"c_here"}`)))
+	if rec.Code != 200 {
+		t.Fatalf("re-watch %d: %s", rec.Code, rec.Body.String())
+	}
+	if _, err := fx.app.Comment(ctx, fx.projectID, valueobject.OwnerActor(), created.Ref, appboard.CommentInput{Body: "fresh note"}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for len(waker.snapshot()) == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	calls := waker.snapshot()
+	if len(calls) != 1 {
+		t.Fatalf("wake calls = %d, want 1", len(calls))
+	}
+	if !strings.Contains(calls[0], "fresh note") || strings.Contains(calls[0], "queued note") {
+		t.Fatalf("wake text =\n%s", calls[0])
 	}
 }
 

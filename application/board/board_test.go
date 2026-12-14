@@ -51,6 +51,7 @@ type fakeWaker struct {
 	calls   []wakeCall
 	errs    map[string]error
 	outcome WakeOutcome
+	gate    chan struct{} // when non-nil, Wake records the call then blocks until it closes
 }
 
 func (w *fakeWaker) Wake(_ context.Context, convID, text string) (WakeOutcome, error) {
@@ -59,6 +60,9 @@ func (w *fakeWaker) Wake(_ context.Context, convID, text string) (WakeOutcome, e
 	err := w.errs[convID]
 	out := w.outcome
 	w.mu.Unlock()
+	if w.gate != nil {
+		<-w.gate
+	}
 	return out, err
 }
 
@@ -95,6 +99,25 @@ func (s *fakeSpawner) snapshot() []ThreadSpawn {
 	return append([]ThreadSpawn(nil), s.calls...)
 }
 
+// syncBuffer is the log sink for tests whose wake flush runs on a timer
+// goroutine: slog writes and the test's String read need a happens-before edge.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 type boardFixture struct {
 	app   *App
 	repo  *repoboard.Repository
@@ -104,6 +127,15 @@ type boardFixture struct {
 	// uploadDir is where the upload store keeps bytes, for tests that prove
 	// nothing was left behind.
 	uploadDir string
+}
+
+// flushPending runs the flush convID's queued batch's own timer would run:
+// bound to the batch currently pending, like the AfterFunc callback.
+func (fx boardFixture) flushPending(convID string) {
+	fx.app.wakeMu.Lock()
+	batch := fx.app.pending[convID]
+	fx.app.wakeMu.Unlock()
+	fx.app.flushWake(convID, batch)
 }
 
 func setupBoard(t *testing.T) boardFixture {
@@ -346,8 +378,8 @@ func TestMissingWakeTargetIsForgotten(t *testing.T) {
 // batched text and the ladder's delivery outcome is logged for the acceptance
 // read.
 func TestWakeBurstDeliversOneBatchedEvent(t *testing.T) {
-	var logs bytes.Buffer
-	fx := setupBoardOptions(t, Options{Log: slog.New(slog.NewTextHandler(&logs, nil))})
+	logs := &syncBuffer{}
+	fx := setupBoardOptions(t, Options{Log: slog.New(slog.NewTextHandler(logs, nil))})
 	ctx := context.Background()
 	refs := make([]string, 0, 5)
 	for i := 0; i < 5; i++ {
@@ -386,8 +418,8 @@ func TestWakeBurstCapsTheText(t *testing.T) {
 	for i := 1; i <= 25; i++ {
 		lines = append(lines, "- ticket changed")
 	}
-	fx.app.addWakeLines("c_a", "#1", lines)
-	fx.app.flushWake("c_a")
+	fx.app.addWakeEntry("c_a", "tk_cap", "#1", lines)
+	fx.flushPending("c_a")
 	calls := fx.waker.snapshot()
 	if len(calls) != 1 {
 		t.Fatalf("wake calls = %d, want 1", len(calls))
@@ -410,8 +442,8 @@ func TestWakeBurstCapsTheText(t *testing.T) {
 // A skipped delivery is an answer, not a failure: the watch stays and nothing
 // is logged as an error — the change remains on the board for the next wake.
 func TestWakeSkippedKeepsTheWatch(t *testing.T) {
-	var logs bytes.Buffer
-	fx := setupBoardOptions(t, Options{Log: slog.New(slog.NewTextHandler(&logs, nil))})
+	logs := &syncBuffer{}
+	fx := setupBoardOptions(t, Options{Log: slog.New(slog.NewTextHandler(logs, nil))})
 	ctx := context.Background()
 	v := createFixtureTicket(t, fx.app, "Skipped wake")
 	if err := fx.app.Watch(ctx, "p_1", "c_a", v.Ref); err != nil {
@@ -1375,9 +1407,10 @@ func TestStaleWatchCanBeRemoved(t *testing.T) {
 	}
 }
 
-// Removing a watcher never cancels a wake already batched for an earlier
-// edit, and the edits after the removal reach nobody.
-func TestRemovingWatcherKeepsAlreadyBatchedWake(t *testing.T) {
+// Removing a watcher drops that ticket's queued wake entries: a batch
+// holding only the removed ticket's lines never delivers, and the edits
+// after the removal reach nobody because the watch itself is gone.
+func TestUnwatchDropsTheQueuedWake(t *testing.T) {
 	fx := setupBoard(t)
 	fx.app.wakeDelay = time.Hour
 	ctx := context.Background()
@@ -1392,28 +1425,304 @@ func TestRemovingWatcherKeepsAlreadyBatchedWake(t *testing.T) {
 	if err := fx.app.Unwatch(ctx, "p_1", "c_a", v.Ref); err != nil {
 		t.Fatal(err)
 	}
+	fx.app.wakeMu.Lock()
+	_, pending := fx.app.pending["c_a"]
+	fx.app.wakeMu.Unlock()
+	if pending {
+		t.Fatal("unwatch left the emptied wake batch pending")
+	}
 	after := "After removal"
 	if _, err := fx.app.Update(ctx, "p_1", valueobject.OwnerActor(), v.Ref, UpdateInput{Title: &after}); err != nil {
 		t.Fatal(err)
 	}
-	fx.app.wakeMu.Lock()
-	batch := fx.app.pending["c_a"]
-	if batch == nil || batch.timer == nil {
-		fx.app.wakeMu.Unlock()
-		t.Fatal("the earlier edit left no batched wake for c_a")
+	fx.flushPending("c_a")
+	if calls := fx.waker.snapshot(); len(calls) != 0 {
+		t.Fatalf("unwatched thread woke: %+v", calls)
 	}
-	stopped := batch.timer.Stop()
-	fx.app.wakeMu.Unlock()
-	if !stopped {
-		t.Fatal("the batched wake's timer already fired")
+}
+
+// A queued batch keeps one entry per ticket change: unwatching one ticket
+// drops only its lines, and the surviving ticket's wake still delivers.
+func TestUnwatchDropsOnlyThatTicketsQueuedLines(t *testing.T) {
+	fx := setupBoard(t)
+	fx.app.wakeDelay = time.Hour
+	ctx := context.Background()
+	a := createFixtureTicket(t, fx.app, "Ticket A")
+	b := createFixtureTicket(t, fx.app, "Ticket B")
+	for _, ref := range []string{a.Ref, b.Ref} {
+		if err := fx.app.Watch(ctx, "p_1", "c_a", ref); err != nil {
+			t.Fatal(err)
+		}
 	}
-	fx.app.flushWake("c_a")
+	if _, err := fx.app.Comment(ctx, "p_1", valueobject.OwnerActor(), a.Ref, CommentInput{Body: "alpha change"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fx.app.Comment(ctx, "p_1", valueobject.OwnerActor(), b.Ref, CommentInput{Body: "bravo change"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := fx.app.Unwatch(ctx, "p_1", "c_a", a.Ref); err != nil {
+		t.Fatal(err)
+	}
+	fx.flushPending("c_a")
 	calls := fx.waker.snapshot()
-	if len(calls) != 1 || calls[0].convID != "c_a" {
-		t.Fatalf("wake calls = %+v, want one delivery to c_a", calls)
+	if len(calls) != 1 {
+		t.Fatalf("wake calls = %d, want 1: %+v", len(calls), calls)
 	}
-	if !strings.Contains(calls[0].text, "Before removal") || strings.Contains(calls[0].text, "After removal") {
+	text := calls[0].text
+	if strings.Contains(text, "alpha change") || strings.Contains(text, a.Ref+" ") {
+		t.Fatalf("wake carries the unwatched ticket:\n%s", text)
+	}
+	if !strings.Contains(text, "bravo change") || !strings.Contains(text, b.Ref+" ") {
+		t.Fatalf("wake lost the surviving ticket's line:\n%s", text)
+	}
+}
+
+// Entries flush in queue order across tickets and repeat visits of one
+// ticket: flattening preserves the arrival order the line cap reads.
+func TestWakeEntriesKeepQueueOrder(t *testing.T) {
+	fx := setupBoard(t)
+	fx.app.addWakeEntry("c_a", "tk_1", "#1", []string{"- first"})
+	fx.app.addWakeEntry("c_a", "tk_2", "#2", []string{"- second", "- third"})
+	fx.app.addWakeEntry("c_a", "tk_1", "#1", []string{"- fourth"})
+	fx.flushPending("c_a")
+	calls := fx.waker.snapshot()
+	if len(calls) != 1 {
+		t.Fatalf("wake calls = %d, want 1", len(calls))
+	}
+	text := calls[0].text
+	pos := -1
+	for _, want := range []string{"- first", "- second", "- third", "- fourth"} {
+		i := strings.Index(text, want)
+		if i < 0 {
+			t.Fatalf("wake lacks %q:\n%s", want, text)
+		}
+		if i <= pos {
+			t.Fatalf("wake out of order at %q:\n%s", want, text)
+		}
+		pos = i
+	}
+}
+
+// Unwatch then rewatch does not resurrect the dropped entries: the old
+// event never delivers, and the next change queues and delivers normally.
+func TestRewatchDoesNotResurrectDroppedWake(t *testing.T) {
+	fx := setupBoard(t)
+	fx.app.wakeDelay = time.Hour
+	ctx := context.Background()
+	v := createFixtureTicket(t, fx.app, "Rewatch me")
+	if err := fx.app.Watch(ctx, "p_1", "c_a", v.Ref); err != nil {
+		t.Fatal(err)
+	}
+	old := "Old queued edit"
+	if _, err := fx.app.Update(ctx, "p_1", valueobject.OwnerActor(), v.Ref, UpdateInput{Title: &old}); err != nil {
+		t.Fatal(err)
+	}
+	if err := fx.app.Unwatch(ctx, "p_1", "c_a", v.Ref); err != nil {
+		t.Fatal(err)
+	}
+	if err := fx.app.Watch(ctx, "p_1", "c_a", v.Ref); err != nil {
+		t.Fatal(err)
+	}
+	fresh := "Fresh edit after rewatch"
+	if _, err := fx.app.Update(ctx, "p_1", valueobject.OwnerActor(), v.Ref, UpdateInput{Title: &fresh}); err != nil {
+		t.Fatal(err)
+	}
+	fx.flushPending("c_a")
+	calls := fx.waker.snapshot()
+	if len(calls) != 1 {
+		t.Fatalf("wake calls = %d, want 1: %+v", len(calls), calls)
+	}
+	text := calls[0].text
+	if strings.Contains(text, "Old queued edit") || !strings.Contains(text, "Fresh edit after rewatch") {
+		t.Fatalf("wake text =\n%s", text)
+	}
+}
+
+// Refs are project-local: "#1" in p_1 and "#1" in p_2 are different tickets.
+// Unwatch matches the immutable ticket id, so the same-ref ticket in the
+// other project keeps its queued lines in the shared batch.
+func TestUnwatchMatchesTicketIDNotRef(t *testing.T) {
+	fx := setupBoard(t)
+	fx.app.wakeDelay = time.Hour
+	ctx := context.Background()
+	a := createFixtureTicket(t, fx.app, "First project ticket")
+	b, err := fx.app.Create(ctx, "p_2", valueobject.OwnerActor(), CreateInput{Title: "Second project ticket"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Ref != "#1" || b.Ref != "#1" {
+		t.Fatalf("refs = %q and %q, want both #1", a.Ref, b.Ref)
+	}
+	// repo.Watch bypasses the project-membership check on purpose: it sets
+	// up the ref collision the ticket-id match exists for.
+	now := time.Now()
+	if err := fx.repo.Watch(ctx, a.ID, "c_a", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := fx.repo.Watch(ctx, b.ID, "c_a", now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fx.app.Comment(ctx, "p_1", valueobject.OwnerActor(), a.Ref, CommentInput{Body: "first project note"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fx.app.Comment(ctx, "p_2", valueobject.OwnerActor(), b.Ref, CommentInput{Body: "second project note"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := fx.app.Unwatch(ctx, "p_1", "c_a", a.Ref); err != nil {
+		t.Fatal(err)
+	}
+	fx.flushPending("c_a")
+	calls := fx.waker.snapshot()
+	if len(calls) != 1 {
+		t.Fatalf("wake calls = %d, want 1: %+v", len(calls), calls)
+	}
+	text := calls[0].text
+	if strings.Contains(text, "first project note") {
+		t.Fatalf("wake carries the unwatched ticket:\n%s", text)
+	}
+	if !strings.Contains(text, "second project note") {
+		t.Fatalf("wake lost the other project's same-ref ticket:\n%s", text)
+	}
+}
+
+// A wake flushWake already detached is in delivery: the unwatch has no
+// pending entry left to remove, and the delivery proceeds regardless. The
+// gate holds Wake open so the unwatch lands mid-flight.
+func TestDetachedWakeIsNotRetracted(t *testing.T) {
+	fx := setupBoard(t)
+	fx.app.wakeDelay = time.Hour
+	ctx := context.Background()
+	v := createFixtureTicket(t, fx.app, "In flight")
+	if err := fx.app.Watch(ctx, "p_1", "c_a", v.Ref); err != nil {
+		t.Fatal(err)
+	}
+	fx.waker.gate = make(chan struct{})
+	if _, err := fx.app.Comment(ctx, "p_1", valueobject.OwnerActor(), v.Ref, CommentInput{Body: "already delivering"}); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { fx.flushPending("c_a"); close(done) }()
+	waitFor(t, "the wake to reach the waker", 2*time.Second, func() bool { return len(fx.waker.snapshot()) == 1 })
+	if err := fx.app.Unwatch(ctx, "p_1", "c_a", v.Ref); err != nil {
+		t.Fatal(err)
+	}
+	close(fx.waker.gate)
+	<-done
+	calls := fx.waker.snapshot()
+	if len(calls) != 1 || !strings.Contains(calls[0].text, "already delivering") {
+		t.Fatalf("detached wake calls = %+v", calls)
+	}
+}
+
+// Deletion wakes reach the watchers the ticket had before it was deleted.
+func TestDeleteStillWakesPreDeletionWatchers(t *testing.T) {
+	fx := setupBoard(t)
+	fx.app.wakeDelay = time.Hour
+	ctx := context.Background()
+	v := createFixtureTicket(t, fx.app, "Doomed ticket")
+	if err := fx.app.Watch(ctx, "p_1", "c_a", v.Ref); err != nil {
+		t.Fatal(err)
+	}
+	if err := fx.app.Delete(ctx, "p_1", valueobject.OwnerActor(), v.Ref); err != nil {
+		t.Fatal(err)
+	}
+	fx.flushPending("c_a")
+	calls := fx.waker.snapshot()
+	if len(calls) != 1 {
+		t.Fatalf("wake calls = %d, want 1: %+v", len(calls), calls)
+	}
+	if !strings.Contains(calls[0].text, "deleted it") {
 		t.Fatalf("wake text =\n%s", calls[0].text)
+	}
+}
+
+// failUnwatch makes repo.Unwatch fail so the test can prove a refused
+// unwatch leaves the queued entries alone.
+type failUnwatch struct{ drepo.Board }
+
+func (failUnwatch) Unwatch(context.Context, string, string) error {
+	return errors.New("unwatch failed")
+}
+
+func TestFailedUnwatchKeepsQueuedWake(t *testing.T) {
+	fx := setupBoard(t)
+	fx.app.wakeDelay = time.Hour
+	ctx := context.Background()
+	v := createFixtureTicket(t, fx.app, "Keep me queued")
+	if err := fx.app.Watch(ctx, "p_1", "c_a", v.Ref); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fx.app.Comment(ctx, "p_1", valueobject.OwnerActor(), v.Ref, CommentInput{Body: "still queued"}); err != nil {
+		t.Fatal(err)
+	}
+	fx.app.repo = failUnwatch{fx.repo}
+	if err := fx.app.Unwatch(ctx, "p_1", "c_a", v.Ref); err == nil {
+		t.Fatal("unwatch succeeded against a failing repo")
+	}
+	fx.flushPending("c_a")
+	calls := fx.waker.snapshot()
+	if len(calls) != 1 || !strings.Contains(calls[0].text, "still queued") {
+		t.Fatalf("wake calls = %+v, want the queued line delivered", calls)
+	}
+}
+
+// Timer.Stop cannot recall a callback that already started: a stale flush
+// bound to a dropped batch must leave the fresh batch a rewatch queued
+// pending and untouched, and only that batch's own flush may deliver it.
+func TestStaleWakeCallbackLeavesNewBatchPending(t *testing.T) {
+	fx := setupBoard(t)
+	fx.app.wakeDelay = time.Hour
+	ctx := context.Background()
+	v := createFixtureTicket(t, fx.app, "Stale timer")
+	if err := fx.app.Watch(ctx, "p_1", "c_a", v.Ref); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fx.app.Comment(ctx, "p_1", valueobject.OwnerActor(), v.Ref, CommentInput{Body: "old batch"}); err != nil {
+		t.Fatal(err)
+	}
+	fx.app.wakeMu.Lock()
+	batchA := fx.app.pending["c_a"]
+	fx.app.wakeMu.Unlock()
+	if batchA == nil {
+		t.Fatal("comment queued no wake batch")
+	}
+	if err := fx.app.Unwatch(ctx, "p_1", "c_a", v.Ref); err != nil {
+		t.Fatal(err)
+	}
+	if err := fx.app.Watch(ctx, "p_1", "c_a", v.Ref); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fx.app.Comment(ctx, "p_1", valueobject.OwnerActor(), v.Ref, CommentInput{Body: "new batch"}); err != nil {
+		t.Fatal(err)
+	}
+	fx.app.wakeMu.Lock()
+	batchB := fx.app.pending["c_a"]
+	fx.app.wakeMu.Unlock()
+	if batchB == nil || batchB == batchA {
+		t.Fatal("rewatch did not queue a fresh wake batch")
+	}
+	// A's timer fired late and its callback reaches flushWake after B queued.
+	fx.app.flushWake("c_a", batchA)
+	fx.app.wakeMu.Lock()
+	still := fx.app.pending["c_a"]
+	fx.app.wakeMu.Unlock()
+	if still != batchB {
+		t.Fatalf("stale callback disturbed the pending batch")
+	}
+	if calls := fx.waker.snapshot(); len(calls) != 0 {
+		t.Fatalf("stale callback woke the thread: %+v", calls)
+	}
+	// B's own flush delivers exactly once and clears pending.
+	fx.app.flushWake("c_a", batchB)
+	calls := fx.waker.snapshot()
+	if len(calls) != 1 || !strings.Contains(calls[0].text, "new batch") {
+		t.Fatalf("wake calls = %+v, want the new batch delivered once", calls)
+	}
+	fx.app.wakeMu.Lock()
+	_, left := fx.app.pending["c_a"]
+	fx.app.wakeMu.Unlock()
+	if left {
+		t.Fatal("delivered batch still pending")
 	}
 }
 
