@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
 // ProviderSnapshot is the management-plane read of one record: the
@@ -13,12 +14,15 @@ import (
 // "env:"/"secret:" ref, or "" — and KeyResolved reports whether that
 // value dereferences to usable key material: refs answer for the
 // environment/SecretStore they point at, literals and "" resolve by
-// construction.
+// construction. Credential is the vault value decoded to its kind —
+// api key or account sign-in — and stays none when the ref cannot
+// resolve or the stored value cannot be read.
 type ProviderSnapshot struct {
 	ID          string
 	Provider    *aggregate.Provider
 	ApiKeyRef   string
 	KeyResolved bool
+	Credential  valueobject.Credential
 }
 
 // Provider is a separate aggregate root persisted on its own — credentials,
@@ -32,6 +36,10 @@ type ProviderSnapshot struct {
 type Provider interface {
 	// Save upserts the provider record: style, endpoint, credential, catalog.
 	Save(ctx context.Context, prov *aggregate.Provider) error
+
+	// SaveCredential writes a provider's credential to the secret store under
+	// ProviderSecretKey(providerID), using the vault encoding of the repository.
+	SaveCredential(ctx context.Context, providerID string, c valueobject.Credential) error
 
 	// Load rebuilds one provider — the resume path resolves Conversation.ProviderID
 	// through it. apiKey arrives resolved: "env:"/"secret:" refs dereference

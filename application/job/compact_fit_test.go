@@ -94,7 +94,7 @@ type longTurnSvc struct {
 	failHandoff    int32 // handoff number to refuse with a 413; 0 = never
 }
 
-func (s *longTurnSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *longTurnSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	if isFoldRequest(conv) {
 		if s.handoffs.Add(1) == s.failHandoff {
 			return apperror.New(413, "context overflow", nil)
@@ -123,7 +123,7 @@ func (s *longTurnSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *a
 
 func longTurn(t *testing.T, svc *longTurnSvc) *aggregate.Conversation {
 	t.Helper()
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 64, CompactBudgetPct: 100, CompactKeepTail: 2},
@@ -171,7 +171,7 @@ type compactSpySvc struct {
 	ordinary   bool
 }
 
-func (s *compactSpySvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *compactSpySvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	for _, m := range conv.ModelReplay() {
 		if strings.Contains(m.Content(), "ORDINARY-TEXT-SENTINEL") {
 			s.ordinary = true
@@ -193,7 +193,7 @@ func (s *compactSpySvc) Send(_ context.Context, conv *aggregate.Conversation, _ 
 // like the turn's own replay, while ordinary text still reaches it — and
 // the sealed history keeps the memory result for the owner.
 func TestContactCompactionOmitsOwnerMemoryToolOutput(t *testing.T) {
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{CompactKeepTail: 2},

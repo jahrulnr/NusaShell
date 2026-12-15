@@ -22,19 +22,31 @@ type Reader interface {
 }
 
 // Writer is the mutation surface — full-document upsert, catalog
-// re-import, removal, and one model's generation defaults. *appprovider.ProviderApp satisfies it.
+// re-import, credential sign-out, removal, and one model's generation
+// defaults. *appprovider.ProviderApp satisfies it.
 type Writer interface {
 	Upsert(ctx context.Context, in appprovider.ProviderInput) (appprovider.UpsertOutcome, error)
 	ImportModels(ctx context.Context, id string) (appprovider.UpsertOutcome, error)
+	ClearCredential(ctx context.Context, id string) error
 	Delete(ctx context.Context, id string) error
 	SetMediaOptions(ctx context.Context, providerID, modelID string, opts valueobject.MediaOptions) error
 }
 
-// Deps wires the use cases; Reads and Writes are optional — nil leaves
-// the corresponding routes unregistered.
+// SignIn is the device-code sign-in surface — start a session for one
+// provider, then poll its status. *appprovider.ProviderApp satisfies it.
+type SignIn interface {
+	StartSignIn(ctx context.Context, providerID string) (appprovider.SignInStart, error)
+	PollSignIn(ctx context.Context, providerID, sessionID string) (appprovider.SignInStatusResult, error)
+}
+
+// Deps wires the use cases; Reads, Writes, and SignIn are optional — nil
+// leaves the corresponding routes unregistered.
 type Deps struct {
 	Reads  Reader
 	Writes Writer
+	// SignIn is the device-code sign-in session surface; nil leaves the
+	// sign-in routes unregistered.
+	SignIn SignIn
 	// Media reports media models' generation options; nil leaves the
 	// route unregistered.
 	Media MediaOptions
@@ -50,7 +62,7 @@ func Register(api *gin.RouterGroup, d Deps) {
 	if jobs == nil {
 		jobs = context.Background()
 	}
-	s := &server{reads: d.Reads, writes: d.Writes, media: d.Media, jobs: jobs}
+	s := &server{reads: d.Reads, writes: d.Writes, signIn: d.SignIn, media: d.Media, jobs: jobs}
 	// The model presets are app knowledge, not owner state: the route is
 	// static and mounts whatever the read/write surfaces are.
 	api.GET("/model-presets", s.presets)
@@ -72,13 +84,19 @@ func Register(api *gin.RouterGroup, d Deps) {
 			api.PUT("/providers/:id", s.put)
 			api.PUT("/providers/:id/media-options", s.putMediaOptions)
 			api.POST("/providers/:id/import-models", s.importModels)
+			api.DELETE("/providers/:id/credential", s.signOut)
 		}
+	}
+	if d.SignIn != nil {
+		api.POST("/providers/:id/sign-in", s.startSignIn)
+		api.GET("/providers/:id/sign-in/:signInId", s.pollSignIn)
 	}
 }
 
 type server struct {
 	reads  Reader
 	writes Writer
+	signIn SignIn
 	media  MediaOptions
 	jobs   context.Context
 }

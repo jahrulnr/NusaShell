@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"sync"
 	"testing"
+	"time"
 
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
@@ -53,6 +54,13 @@ func TestResumeKeepsPriorToolResults(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := len(seed.Messages())
+	// The rebuilt tail is a failed turn's: record the outcome a real
+	// failure leaves, or resume reads the room's earlier completed turn
+	// and refuses before reaching the history it means to keep.
+	seed.Fail(valueobject.TurnFailure{Message: "provider dropped mid-tool", At: time.Now()})
+	if err := app.deps.Convs.SaveOutcome(t.Context(), seed); err != nil {
+		t.Fatal(err)
+	}
 
 	if err := app.Resume(t.Context(), "room", "", "", appjob.SendOptions{}, nil); err != nil {
 		t.Fatalf("resume: %v", err)

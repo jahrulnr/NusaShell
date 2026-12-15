@@ -186,7 +186,7 @@ func TestCandidatePromptCarriesTheClippedCatalog(t *testing.T) {
 	if !strings.Contains(gen.user, "live-skill (nusashell)") {
 		t.Error("the catalog line does not name the skill and its root")
 	}
-	if !strings.Contains(gen.user, "catalog bytes ") {
+	if !strings.Contains(gen.user, "learned skill bytes ") {
 		t.Error("the prompt does not show the catalog's byte accounting — the model cannot see the headroom")
 	}
 	// the turn carries owner lines with their ids — the only thing a citation may rest on
@@ -376,6 +376,37 @@ func TestCandidateZeroBudgetSkipsBeforeGeneration(t *testing.T) {
 	}
 	if len(w.proposals) != 0 {
 		t.Errorf("proposals = %d, want none", len(w.proposals))
+	}
+}
+
+// A learned library full to its budget with nothing the loop owns cannot take
+// a create or a patch, so the pass skips before the model call. The same
+// library with a loop-owned skill still asks: that skill may be patched down.
+func TestCandidateSkipsAFrozenLibraryBeforeGeneration(t *testing.T) {
+	const name, desc = "release-notes", "Use when writing release notes"
+	newWorld := func() *decideWorld {
+		return &decideWorld{proposals: map[string]*aggregate.SkillProposal{}, rows: map[string]*aggregate.SkillOwnership{}, files: map[string]string{}, support: map[string]map[string]string{}}
+	}
+
+	w, gen := newWorld(), &candidateGen{reply: candidateCreateReply()}
+	w.files["nusashell/"+name] = decideRender(repository.SkillDocument{Name: name, Description: desc, Body: "## Steps\n1. read the log"})
+	w.support["nusashell/"+name] = map[string]string{}
+	deps := candidateDeps(w, gen)
+	deps.Budget = len(name) + len(desc)
+	if outcome := Candidate(context.Background(), deps, candidateInput(candidateRoom(t, candidateOwnerLine))); outcome != CandidateSkipped {
+		t.Errorf("a frozen library: outcome %s, want skipped", outcome)
+	}
+	if gen.calls != 0 {
+		t.Errorf("a frozen library called the model %d times", gen.calls)
+	}
+
+	w, gen = newWorld(), &candidateGen{reply: candidateCreateReply()}
+	decideLearnedSkill(w, name, desc, "## Steps\n1. read the log", map[string]string{})
+	deps = candidateDeps(w, gen)
+	deps.Budget = len(name) + len(desc)
+	Candidate(context.Background(), deps, candidateInput(candidateRoom(t, candidateOwnerLine)))
+	if gen.calls == 0 {
+		t.Error("a library the loop owns was skipped: its skill could be patched down")
 	}
 }
 

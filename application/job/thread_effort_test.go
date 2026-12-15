@@ -301,6 +301,13 @@ func TestAnEffortPickOnAnAgentResumeIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The retry needs a resumable outcome: record the failure a real
+	// retryable turn leaves, or the answered turn's own refusal answers
+	// first.
+	before.Fail(valueobject.TurnFailure{Message: "turn died", At: time.Now()})
+	if err := d.Convs.SaveOutcome(t.Context(), before); err != nil {
+		t.Fatal(err)
+	}
 	effort := enum.EffortHigh
 	j := &Resume{Deps: d, Ctx: t.Context(), Opts: SendOptions{Effort: effort}}
 	j.Result = make(chan error, 1)

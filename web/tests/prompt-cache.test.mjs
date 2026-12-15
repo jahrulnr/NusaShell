@@ -27,7 +27,8 @@ const cacheSelect = () => [...doc.querySelectorAll('select')].find((el) => el.ge
 const ttlInput = () => [...doc.querySelectorAll('input')].find((el) => el.getAttribute('aria-label') === 'Prompt cache TTL');
 
 const provider = (ttl) => ({
-  id: 'or', name: 'OpenRouter', style: 'completion', endpoint: 'https://openrouter.ai/api/v1', stream: true, keyState: 'unset',
+  id: 'or', name: 'OpenRouter', style: 'completion', endpoint: 'https://openrouter.ai/api/v1', stream: true,
+  credential: { kind: 'none', state: 'unset' }, signInSupported: false,
   models: [{ id: 'm1', name: 'M1', promptCacheTtl: ttl }],
 });
 

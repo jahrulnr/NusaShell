@@ -71,7 +71,7 @@ func guaranteeFixture(t *testing.T, roomHits, utilHits *atomic.Int32) (*Conversa
 	if err != nil {
 		t.Fatal(err)
 	}
-	provRoom.SetApiKey("sk-test")
+	provRoom.SetCredential(valueobject.NewAPIKeyCredential("sk-test"))
 	provRoom.DisableStream()
 	m1, _ := entity.NewModel("m1")
 	provRoom.SetModels([]entity.Model{m1})
@@ -80,7 +80,7 @@ func guaranteeFixture(t *testing.T, roomHits, utilHits *atomic.Int32) (*Conversa
 	if err != nil {
 		t.Fatal(err)
 	}
-	provUtil.SetApiKey("sk-test")
+	provUtil.SetCredential(valueobject.NewAPIKeyCredential("sk-test"))
 	provUtil.DisableStream()
 	m2, _ := entity.NewModel("m2")
 	provUtil.SetModels([]entity.Model{m2})
@@ -108,6 +108,7 @@ func guaranteeFixture(t *testing.T, roomHits, utilHits *atomic.Int32) (*Conversa
 		"",
 		nil,
 		nil,
+		WithCredentials(testCredentials{}),
 	)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

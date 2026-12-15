@@ -15,6 +15,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	coremedia "github.com/jahrulnr/nusashell/infrastructure/service/core/media"
 )
 
@@ -24,7 +25,7 @@ func provider(t *testing.T, endpoint string, style enum.Style) *aggregate.Provid
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.SetApiKey("k")
+	p.SetCredential(valueobject.NewAPIKeyCredential("k"))
 	return &p
 }
 
@@ -49,7 +50,7 @@ func TestAudioSpeechAsksForMP3(t *testing.T) {
 	}))
 	defer srv.Close()
 	speed := 1.5
-	got, err := New(coremedia.New(coremedia.Options{})).Speak(context.Background(), provider(t, srv.URL+"/v1", enum.StyleResponses),
+	got, err := New(coremedia.New(coremedia.Options{})).Speak(context.Background(), provider(t, srv.URL+"/v1", enum.StyleResponses), "k",
 		model("fish-audio/s2"), dservice.SpeechRequest{Text: "halo", Speed: &speed})
 	if err != nil {
 		t.Fatal(err)
@@ -70,7 +71,7 @@ func TestGeminiSpeechWrapsPCM(t *testing.T) {
 		_, _ = io.WriteString(w, `{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"audio/L16;codec=pcm;rate=24000","data":"`+base64.StdEncoding.EncodeToString(pcm)+`"}}]}}]}`)
 	}))
 	defer srv.Close()
-	got, err := New(coremedia.New(coremedia.Options{})).Speak(context.Background(), provider(t, srv.URL+"/v1beta", enum.StyleGenerateContent),
+	got, err := New(coremedia.New(coremedia.Options{})).Speak(context.Background(), provider(t, srv.URL+"/v1beta", enum.StyleGenerateContent), "k",
 		model("gemini-2.5-flash-preview-tts"), dservice.SpeechRequest{Text: "hi"})
 	if err != nil {
 		t.Fatal(err)

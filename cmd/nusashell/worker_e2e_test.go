@@ -262,7 +262,7 @@ func newWorkerE2E(t *testing.T, caps appcontrol.WorkerCaps, script func(marker, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	prov.SetApiKey("e2e-key")
+	prov.SetCredential(valueobject.NewAPIKeyCredential("e2e-key"))
 	prov.DisableStream()
 	model, err := entity.NewModel("m1")
 	if err != nil {
@@ -291,7 +291,7 @@ func newWorkerE2E(t *testing.T, caps appcontrol.WorkerCaps, script func(marker, 
 	app := appconversation.New(convs, providers,
 		map[enum.Environment]appjob.EnvironmentDriver{enum.EnvironmentLocal: driver},
 		cfg, repoconfig.NewLocal(), filepath.Join(base, "config.json"), nil, nil,
-		appconversation.WithInputs(repoinputqueue.New(db)))
+		appconversation.WithInputs(repoinputqueue.New(db)), appconversation.WithCredentials(testCredentials{}))
 	t.Cleanup(func() { _ = app.Shutdown(context.Background()) })
 
 	hub := wsconv.NewHub(context.Background(), app)
@@ -848,7 +848,7 @@ func TestWorkerRestartSettlesOnce(t *testing.T) {
 	app2 := appconversation.New(convs, providers,
 		map[enum.Environment]appjob.EnvironmentDriver{enum.EnvironmentLocal: driver},
 		cfg, repoconfig.NewLocal(), filepath.Join(base, "config.json"), nil, nil,
-		appconversation.WithInputs(repoinputqueue.New(db)))
+		appconversation.WithInputs(repoinputqueue.New(db)), appconversation.WithCredentials(testCredentials{}))
 	t.Cleanup(func() { _ = app2.Shutdown(context.Background()) })
 	hub2 := wsconv.NewHub(context.Background(), app2)
 	control2 := appcontrol.New(context.Background(), app2, hub2, app2, app2, app2, uploads,

@@ -68,27 +68,27 @@ type VideoProgress func(status string)
 
 // ImageModelService, SpeechModelService, TranscriptionModelService, and
 // VideoModelService are one-attempt translators for generation surfaces,
-// the media siblings of TextModelService: endpoint and credentials come
-// from prov per call, and which provider and model to use is the
-// application's decision. Failures report a stable error identity, with a
-// message safe to show.
+// the media siblings of TextModelService: endpoint comes from prov per
+// call and key carries the resolved credential; which provider and model
+// to use is the application's decision. Failures report a stable error
+// identity, with a message safe to show.
 type ImageModelService interface {
-	GenerateImage(ctx context.Context, prov *aggregate.Provider, model entity.Model, req ImageRequest) ([]Media, error)
+	GenerateImage(ctx context.Context, prov *aggregate.Provider, key string, model entity.Model, req ImageRequest) ([]Media, error)
 }
 
 type SpeechModelService interface {
-	Speak(ctx context.Context, prov *aggregate.Provider, model entity.Model, req SpeechRequest) (Media, error)
+	Speak(ctx context.Context, prov *aggregate.Provider, key string, model entity.Model, req SpeechRequest) (Media, error)
 }
 
 type TranscriptionModelService interface {
-	Transcribe(ctx context.Context, prov *aggregate.Provider, model entity.Model, req TranscriptionRequest) (string, error)
+	Transcribe(ctx context.Context, prov *aggregate.Provider, key string, model entity.Model, req TranscriptionRequest) (string, error)
 }
 
 // VideoModelService.GenerateVideo submits a job and waits for it: video
 // surfaces are asynchronous, and the wait ends with the finished bytes,
 // a failure, or ctx. progress may be nil.
 type VideoModelService interface {
-	GenerateVideo(ctx context.Context, prov *aggregate.Provider, model entity.Model, req VideoRequest, progress VideoProgress) (Media, error)
+	GenerateVideo(ctx context.Context, prov *aggregate.Provider, key string, model entity.Model, req VideoRequest, progress VideoProgress) (Media, error)
 }
 
 // MediaCapabilityService reports which options a provider's media model
@@ -98,7 +98,7 @@ type VideoModelService interface {
 // capabilities with no endpoint and a reason, not an error; an error is a
 // failed read. refresh skips any cached answer.
 type MediaCapabilityService interface {
-	MediaCapabilities(ctx context.Context, prov *aggregate.Provider, model entity.Model, media enum.ModelType, refresh bool) (valueobject.MediaCapabilities, error)
+	MediaCapabilities(ctx context.Context, prov *aggregate.Provider, key string, model entity.Model, media enum.ModelType, refresh bool) (valueobject.MediaCapabilities, error)
 }
 
 // MediaModels runs media requests on the models the owner assigned to
@@ -147,5 +147,5 @@ const (
 
 // EmbeddingModelService turns texts into vectors, one per text in order.
 type EmbeddingModelService interface {
-	Embed(ctx context.Context, prov *aggregate.Provider, model entity.Model, texts []string, purpose EmbedPurpose) ([][]float32, error)
+	Embed(ctx context.Context, prov *aggregate.Provider, key string, model entity.Model, texts []string, purpose EmbedPurpose) ([][]float32, error)
 }

@@ -22,7 +22,7 @@ Learned and authored skills, through the running server. Every command takes
 --addr HOST:PORT (default $` + EnvAddr + `, else the configured port) and
 --workspace PATH to select the workspace skill root.
 
-  list                                  every catalog skill: name, level, and the catalog's byte budget
+  list                                  every catalog skill: name, level, the learned-skill byte budget, and the owner's skill count
   show <name>                           one skill's detail and digest (JSON)
   read <name>                           the expanded skill or plugin command body
   level <name> <user|agent> --digest D  move who may change the skill
@@ -134,8 +134,9 @@ func Skill(args []string, stdout, stderr io.Writer) int {
 	switch op {
 	case "list":
 		var list struct {
-			Data   []skillRowWire  `json:"data"`
-			Budget skillBudgetWire `json:"budget"`
+			Data       []skillRowWire  `json:"data"`
+			Budget     skillBudgetWire `json:"budget"`
+			UserSkills int             `json:"userSkills"`
 		}
 		if err := srv.call(ctx, http.MethodGet, "/api/skills", q, nil, &list); err != nil {
 			printErr(stderr, err)
@@ -152,10 +153,11 @@ func Skill(args []string, stdout, stderr io.Writer) int {
 		}
 		_ = tw.Flush()
 		if list.Budget.Limit <= 0 {
-			fmt.Fprintln(stdout, "catalog budget: none set (skills.catalog_max_bytes), so the loop cannot learn a skill")
+			fmt.Fprintln(stdout, "learned-skill budget: none set (skills.catalog_max_bytes), so the loop cannot learn a skill")
 		} else {
-			fmt.Fprintf(stdout, "catalog: %d of %d bytes used, %d left\n", list.Budget.Used, list.Budget.Limit, list.Budget.Remaining)
+			fmt.Fprintf(stdout, "learned skills: %d of %d bytes used, %d left\n", list.Budget.Used, list.Budget.Limit, list.Budget.Remaining)
 		}
+		fmt.Fprintf(stdout, "your skills: %d, not counted against the budget\n", list.UserSkills)
 		return 0
 	case "show":
 		// The list row no longer carries the digest: the detail read owns

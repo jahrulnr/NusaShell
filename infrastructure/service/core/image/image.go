@@ -39,7 +39,7 @@ type Service struct{ c *coremedia.Client }
 
 func New(c *coremedia.Client) *Service { return &Service{c: c} }
 
-func (s *Service) GenerateImage(ctx context.Context, prov *aggregate.Provider, model entity.Model, req dservice.ImageRequest) ([]dservice.Media, error) {
+func (s *Service) GenerateImage(ctx context.Context, prov *aggregate.Provider, key string, model entity.Model, req dservice.ImageRequest) ([]dservice.Media, error) {
 	if strings.TrimSpace(req.Prompt) == "" {
 		return nil, apperror.New(400, "an image needs a prompt", nil)
 	}
@@ -56,7 +56,7 @@ func (s *Service) GenerateImage(ctx context.Context, prov *aggregate.Provider, m
 	}
 	switch {
 	case family == enum.APIGemini:
-		return s.generateContent(ctx, prov, model, req, count)
+		return s.generateContent(ctx, prov, key, model, req, count)
 	case family == enum.APIAnthropic:
 		return nil, apperror.New(400, "this provider's API has no image surface", nil)
 	}
@@ -147,7 +147,7 @@ func (s *Service) GenerateImage(ctx context.Context, prov *aggregate.Provider, m
 		form.Field("model", model.ID())
 		form.Field("prompt", req.Prompt)
 		form.Field("n", strconv.Itoa(count))
-		form.Field("size", openAISize(prov, model, req))
+		form.Field("size", openAISize(prov, key, model, req))
 		field := "image"
 		if len(req.References) > 1 {
 			field = "image[]"
@@ -162,10 +162,10 @@ func (s *Service) GenerateImage(ctx context.Context, prov *aggregate.Provider, m
 		path = "images/edits"
 	default:
 		fields := map[string]any{"model": model.ID(), "prompt": req.Prompt, "n": count}
-		if size := openAISize(prov, model, req); size != "" {
+		if size := openAISize(prov, key, model, req); size != "" {
 			fields["size"] = size
 		}
-		if aspect := openAIAspect(prov, req); aspect != "" {
+		if aspect := openAIAspect(prov, key, req); aspect != "" {
 			fields["aspect_ratio"] = aspect
 		}
 		body, err = coremedia.JSON(coremedia.WithOptions(fields, req.Options, false))
@@ -174,7 +174,7 @@ func (s *Service) GenerateImage(ctx context.Context, prov *aggregate.Provider, m
 	if err != nil {
 		return nil, err
 	}
-	resp, err := s.c.Do(ctx, prov, coremedia.Request{
+	resp, err := s.c.Do(ctx, prov, key, coremedia.Request{
 		Method: http.MethodPost, Path: path, Body: body, ContentType: contentType,
 		Family: family, Limit: bodyLimit, Log: "image",
 	})
@@ -213,7 +213,7 @@ func (s *Service) GenerateImage(ctx context.Context, prov *aggregate.Provider, m
 				return nil, apperror.New(502, "provider answered undecodable image data", err)
 			}
 		case d.URL != "":
-			got, err := s.c.Download(ctx, prov, family, d.URL, wire.MaxAttachmentBytes(enum.ModalityImage))
+			got, err := s.c.Download(ctx, prov, key, family, d.URL, wire.MaxAttachmentBytes(enum.ModalityImage))
 			if err != nil {
 				return nil, err
 			}
@@ -238,7 +238,7 @@ func (s *Service) GenerateImage(ctx context.Context, prov *aggregate.Provider, m
 // generateContent asks a Gemini model for image output: the prompt and
 // references form one user turn, and every inline image part of the
 // answer is a result. The surface makes one image per call.
-func (s *Service) generateContent(ctx context.Context, prov *aggregate.Provider, model entity.Model, req dservice.ImageRequest, count int) ([]dservice.Media, error) {
+func (s *Service) generateContent(ctx context.Context, prov *aggregate.Provider, key string, model entity.Model, req dservice.ImageRequest, count int) ([]dservice.Media, error) {
 	parts := []coremedia.GeminiPart{{Text: req.Prompt}}
 	for _, r := range req.References {
 		parts = append(parts, coremedia.GeminiPart{InlineData: &coremedia.GeminiBlob{
@@ -263,7 +263,7 @@ func (s *Service) generateContent(ctx context.Context, prov *aggregate.Provider,
 	var media []dservice.Media
 	var said string
 	for range count {
-		resp, err := s.c.Do(ctx, prov, coremedia.Request{
+		resp, err := s.c.Do(ctx, prov, key, coremedia.Request{
 			Method: http.MethodPost, Path: coremedia.GeminiURL(prov, model.ID(), "generateContent"),
 			Body: body, ContentType: "application/json", Family: enum.APIGemini,
 			Limit: bodyLimit, Log: "image",
@@ -301,7 +301,7 @@ func (s *Service) generateContent(ctx context.Context, prov *aggregate.Provider,
 
 // openAISize turns an aspect ratio into the pixel size OpenAI's own image
 // models take when no size was given; other hosts receive the ratio as is.
-func openAISize(prov *aggregate.Provider, model entity.Model, req dservice.ImageRequest) string {
+func openAISize(prov *aggregate.Provider, key string, model entity.Model, req dservice.ImageRequest) string {
 	if req.Size != "" || req.AspectRatio == "" || !enum.OpenAI.MatchesEndpoint(prov.Endpoint()) {
 		return req.Size
 	}
@@ -324,7 +324,7 @@ func openAISize(prov *aggregate.Provider, model entity.Model, req dservice.Image
 
 // openAIAspect forwards the ratio to compatible hosts that take one;
 // OpenAI itself rejects the field, so the ratio went into the size.
-func openAIAspect(prov *aggregate.Provider, req dservice.ImageRequest) string {
+func openAIAspect(prov *aggregate.Provider, key string, req dservice.ImageRequest) string {
 	if enum.OpenAI.MatchesEndpoint(prov.Endpoint()) {
 		return ""
 	}

@@ -255,7 +255,7 @@ func toolLoadCall(t *testing.T, input string) entity.ToolCall {
 // unknown family — alone or mixed with valid ones — is refused through
 // the invalid-input path and activates nothing.
 func TestToolLoadRefusesUnknownAndEmpty(t *testing.T) {
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		SummaryTool: mustSummaryTool(t),
 	}
@@ -286,7 +286,7 @@ func TestToolLoadRefusesUnknownAndEmpty(t *testing.T) {
 // A valid call activates the family, persists it, and reports the members
 // now riding tools[]; a repeat reports activated=[] with tools filled.
 func TestToolLoadActivatesAndPersists(t *testing.T) {
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
 		SummaryTool: mustSummaryTool(t),
@@ -357,7 +357,7 @@ func TestToolLoadActivatesAndPersists(t *testing.T) {
 // The resident room's chat family is never deferred: asking for it
 // activates nothing and reports no members — chat_* was always loaded.
 func TestToolLoadResidentChatIsAlreadyLoaded(t *testing.T) {
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		SummaryTool: mustSummaryTool(t),
 	}
@@ -387,7 +387,7 @@ type turnWireProbe struct {
 	wires [][]string
 }
 
-func (p *turnWireProbe) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
+func (p *turnWireProbe) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	p.seq++
 	p.wires = append(p.wires, wireNames(conv.Tools()))
 	if p.seq > 1 {
@@ -416,7 +416,7 @@ func (p *turnWireProbe) Send(_ context.Context, conv *aggregate.Conversation, _ 
 // after the loader in the same pending batch — is permitted and runs.
 // This is requirement 2's "next request", not the next turn's.
 func TestRunTurnToolLoadDispatch(t *testing.T) {
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 6},
 		SummaryTool: mustSummaryTool(t),
@@ -494,7 +494,7 @@ func inventoryFamily(text, name string) []string {
 // lands one change block per activation, and closes with the empty-state
 // line when the last family activates.
 func TestBuiltinInventorySectionLifecycle(t *testing.T) {
-	d := Deps{Convs: repoconversation.NewConversationRepository(t.TempDir())}
+	d := Deps{Credentials: testCredentials{}, Convs: repoconversation.NewConversationRepository(t.TempDir())}
 	conv := seedRoom(t, d.Convs, "room", "hi")
 	if err := conv.SetProject("p_1"); err != nil {
 		t.Fatal(err)
@@ -585,7 +585,7 @@ func TestBuiltinInventoryPolicyFilter(t *testing.T) {
 		Runtimes:    []enum.Runtime{enum.RuntimeHarness},
 	}
 	ctx := dservice.WithContactAccess(t.Context(), rules)
-	d := Deps{Convs: repoconversation.NewConversationRepository(t.TempDir())}
+	d := Deps{Credentials: testCredentials{}, Convs: repoconversation.NewConversationRepository(t.TempDir())}
 	conv := seedRoom(t, d.Convs, "room", "hi")
 
 	text := builtinInventoryText(ctx, conv, driver)
@@ -606,7 +606,7 @@ func TestBuiltinInventoryPolicyFilter(t *testing.T) {
 // The resident room's exempt chat family is never deferred, so the
 // inventory never lists it.
 func TestBuiltinInventoryResidentHasNoChat(t *testing.T) {
-	d := Deps{Convs: repoconversation.NewConversationRepository(t.TempDir())}
+	d := Deps{Credentials: testCredentials{}, Convs: repoconversation.NewConversationRepository(t.TempDir())}
 	conv := seedRoom(t, d.Convs, "resident", "hi")
 	conv.SetResident(true)
 	driver := familyDriver(t)
@@ -646,7 +646,7 @@ func (c countingConvs) Save(ctx context.Context, conv *aggregate.Conversation) e
 // tool set rebuilds, and the executor runs — all inside one turn, so
 // the next provider request already carries the family's declarations.
 func TestDirectCallActivatesInactiveFamily(t *testing.T) {
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 6},
 		SummaryTool: mustSummaryTool(t),
@@ -714,7 +714,7 @@ func TestDirectCallInvalidArgs(t *testing.T) {
 	driver := familyDriver(t)
 	driver.Tools["browser_navigate"] = countingTool{schema: navSchema, calls: &navCalls, text: "ran"}
 
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 6},
 		SummaryTool: mustSummaryTool(t),
@@ -756,7 +756,7 @@ func TestDirectCallInvalidArgs(t *testing.T) {
 // the catalog does not declare it — takes the ordinary refusal path and
 // activates nothing.
 func TestDirectCallUndeclaredName(t *testing.T) {
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 6},
 		SummaryTool: mustSummaryTool(t),
@@ -793,7 +793,7 @@ func TestDirectCallResidentChatNeedsNoActivation(t *testing.T) {
 	driver := familyDriver(t)
 	driver.Tools["chat_list"] = countingTool{schema: allowlistSchema(t, "chat_list"), calls: &navCalls, text: "chats"}
 
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 6},
 		SummaryTool: mustSummaryTool(t),
@@ -826,7 +826,7 @@ func TestDirectCallActiveFamilySkipsActivationWrite(t *testing.T) {
 		probe := &turnWireProbe{t: t, calls: []scriptedCall{
 			{name: "browser_navigate", input: `{"url":"https://example.com"}`},
 		}}
-		d := Deps{
+		d := Deps{Credentials: testCredentials{},
 			Convs:       countingConvs{Conversation: repoconversation.NewConversationRepository(t.TempDir()), saves: saves},
 			Config:      config.ConversationConfig{MaxTurnStep: 6},
 			SummaryTool: mustSummaryTool(t),
@@ -876,7 +876,7 @@ func TestDirectCallBoardOutsideProjectRefused(t *testing.T) {
 	driver := familyDriver(t)
 	driver.Tools["board_create"] = countingTool{schema: allowlistSchema(t, "board_create"), calls: &boardCalls, text: "created"}
 
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 6},
 		SummaryTool: mustSummaryTool(t),
@@ -911,7 +911,7 @@ func TestDirectCallBoardOutsideProjectRefused(t *testing.T) {
 // The inventory obeys the same structural gate: a project-less room sees
 // no board members, while a project room lists all six deferred ones.
 func TestBuiltinInventoryBoardFollowsProject(t *testing.T) {
-	d := Deps{Convs: repoconversation.NewConversationRepository(t.TempDir())}
+	d := Deps{Credentials: testCredentials{}, Convs: repoconversation.NewConversationRepository(t.TempDir())}
 	driver := familyDriver(t)
 
 	boardMembers := func(conv *aggregate.Conversation) []string {
@@ -949,7 +949,7 @@ func TestDirectCallBoardInsideProject(t *testing.T) {
 	driver := familyDriver(t)
 	driver.Tools["board_create"] = countingTool{schema: allowlistSchema(t, "board_create"), calls: &boardCalls, text: "created"}
 
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 6},
 		SummaryTool: mustSummaryTool(t),
@@ -1027,7 +1027,7 @@ func TestBuiltinInventoryReplayFilter(t *testing.T) {
 // boundary as ONE harness message carrying ONE builtin_inventory block —
 // the family that just activated leaves the deferred list.
 func TestRunTurnToolLoadAnnouncesOneInventoryBlock(t *testing.T) {
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 6},
 		SummaryTool: mustSummaryTool(t),

@@ -113,11 +113,54 @@ func CheckSkillFileFrontmatter(keys []string) []SkillRuleViolation {
 	}}
 }
 
-// SkillCatalogBytes is what one skill adds to the catalog's byte budget: its
-// name and its description, the two fields every catalog entry carries.
-// Validation, apply, and the Skills page count with it, so the remaining bytes
-// the page shows are the ones the validator enforces.
-func SkillCatalogBytes(name, description string) int { return len(name) + len(description) }
+// LearnedCatalogBytes is what one catalog row adds to the learned-skill byte
+// budget: its name and its description when the row is a learned skill (the
+// nusashell root), and nothing otherwise. The owner's own, global, workspace,
+// builtin, and plugin skills are shown on the Skills page but are not budgeted.
+// Validation, apply, the Skills page, and the review prompt all count with it,
+// so the remaining bytes the page shows are the ones the validator enforces. A
+// draft counts as a learned skill: pass enum.SkillRootNusashell for it.
+func LearnedCatalogBytes(root enum.SkillRoot, name, description string) int {
+	if root != enum.SkillRootNusashell {
+		return 0
+	}
+	return len(name) + len(description)
+}
+
+// BudgetChange names the learned skills a change takes out of the learned
+// budget with it: the target a patch, merge, or delete rewrites or removes, the
+// sources a merge removes, and a create's own leftover — the file an interrupted
+// create left under the name it now writes, counted once as the incoming
+// skill's bytes. Validation and apply both decide what leaves through this one
+// value, so the bytes a change adds are the same whichever side counts them.
+type BudgetChange struct {
+	Op       enum.SkillProposalOp
+	Target   string
+	Sources  []string
+	Leftover string
+}
+
+// Leaves reports whether the learned skill named name leaves the budget with
+// the change. The caller passes only learned (nusashell) rows.
+func (c BudgetChange) Leaves(name string) bool {
+	switch c.Op {
+	case enum.SkillProposalPatch, enum.SkillProposalDelete:
+		return c.Target != "" && name == c.Target
+	case enum.SkillProposalMerge:
+		if c.Target != "" && name == c.Target {
+			return true
+		}
+		for _, s := range c.Sources {
+			if s != "" && s == name {
+				return true
+			}
+		}
+		return false
+	case enum.SkillProposalCreate:
+		return c.Leftover != "" && name == c.Leftover
+	}
+	return false
+}
 
 var (
 	todoLine           = regexp.MustCompile(`^[ ]{0,3}\[TODO:[^\n]*\][ \t]*$`)

@@ -38,7 +38,7 @@ func uploadRoute(t *testing.T) (*gin.Engine, *repoupload.Store) {
 	}
 	app := appconversation.New(repoconversation.NewConversationRepository(t.TempDir()),
 		repoprovider.NewProviderRepository(t.TempDir(), nil), envs, config.NewConfig(), nil, "", nil, nil,
-		appconversation.WithUploads(uploads, nil))
+		appconversation.WithUploads(uploads, nil), appconversation.WithCredentials(testCredentials{}))
 	r := gin.New()
 	r.POST("/api/uploads", upload(app))
 	return r, uploads

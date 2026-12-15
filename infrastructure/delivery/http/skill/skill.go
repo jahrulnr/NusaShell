@@ -163,8 +163,8 @@ type row struct {
 	ChangedCause string `json:"changedCause"`
 }
 
-// pageBudget is the wire shape of the catalog's byte budget: the owner's
-// limit, what the rows on the page count toward it, and what is left. A zero
+// pageBudget is the wire shape of the learned-skill byte budget: the owner's
+// limit, what the learned rows count toward it, and what is left. A zero
 // limit means the owner set none.
 type pageBudget struct {
 	Limit     int `json:"limit"`
@@ -181,7 +181,10 @@ type skillsPage struct {
 	Total int   `json:"total"`
 	// Catalog is the row count with no filter; Counts is the per-source
 	// breakdown over the text-matched rows, before the source filter.
-	Catalog     int                     `json:"catalog"`
+	Catalog int `json:"catalog"`
+	// UserSkills counts the rows that are the owner's own — every root but the
+	// learned one. They are listed and never counted toward the budget.
+	UserSkills  int                     `json:"userSkills"`
 	Counts      map[string]int          `json:"counts"`
 	Offset      int                     `json:"offset"`
 	Limit       int                     `json:"limit"`
@@ -281,6 +284,7 @@ func (s *server) list(c *gin.Context) {
 		Data:        rows,
 		Total:       listing.Total,
 		Catalog:     listing.CatalogRows,
+		UserSkills:  listing.UserSkills,
 		Counts:      counts,
 		Offset:      listing.Offset,
 		Limit:       listing.Limit,

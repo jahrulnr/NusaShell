@@ -70,7 +70,7 @@ func New(opts coretext.Options) *Service {
 // Send performs one completion attempt — request marshal, POST, decode,
 // then append the assistant message and usage onto conv. Stream mode is
 // selected by prov; events reach onEvent uniformly either way.
-func (s *Service) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, model entity.Model, onEvent event.TurnEventHandler) (retErr error) {
+func (s *Service) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, key string, model entity.Model, onEvent event.TurnEventHandler) (retErr error) {
 	stream := prov.StreamMode()
 	body, err := encodeRequest(conv, model, stream, wire.MediaRoot{Dir: coretext.FileRoot(conv, s.fileRoot), Store: s.fileStore, Readers: s.readers}, prov.Endpoint())
 	if err != nil {
@@ -88,7 +88,7 @@ func (s *Service) Send(ctx context.Context, conv *aggregate.Conversation, prov *
 	// prov.Endpoint() is the provider's base URL (e.g. https://api.openai.com/v1);
 	// this wire lives at /chat/completions under it.
 	url := strings.TrimRight(prov.Endpoint(), "/") + "/chat/completions"
-	resp, err := s.post(ctx, url, prov, conv, raw)
+	resp, err := s.post(ctx, url, prov, key, conv, raw)
 	if err != nil {
 		return err
 	}
@@ -114,7 +114,7 @@ func (s *Service) Send(ctx context.Context, conv *aggregate.Conversation, prov *
 				return err
 			}
 			s.logAppend(ctx, "provider.request", json.RawMessage(raw))
-			if resp, err = s.post(ctx, url, prov, conv, raw); err != nil {
+			if resp, err = s.post(ctx, url, prov, key, conv, raw); err != nil {
 				return err
 			}
 			if resp.StatusCode != http.StatusOK {
@@ -140,12 +140,12 @@ func (s *Service) Send(ctx context.Context, conv *aggregate.Conversation, prov *
 // post sends one prepared body to the completion endpoint. A retry is the same
 // request with a different body, so the headers are rebuilt per attempt rather
 // than carried across it.
-func (s *Service) post(ctx context.Context, url string, prov *aggregate.Provider, conv *aggregate.Conversation, raw []byte) (*http.Response, error) {
+func (s *Service) post(ctx context.Context, url string, prov *aggregate.Provider, key string, conv *aggregate.Conversation, raw []byte) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(raw))
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+prov.ApiKey())
+	req.Header.Set("Authorization", "Bearer "+key)
 	req.Header.Set("Content-Type", "application/json")
 	if enum.OpenCode.MatchesEndpoint(prov.Endpoint()) {
 		req.Header.Set("x-opencode-session", conv.ID())

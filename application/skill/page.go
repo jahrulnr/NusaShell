@@ -29,6 +29,7 @@ type SkillListing struct {
 	Rows        []SkillRow
 	Diagnostics []string
 	Budget      SkillCatalogBudget
+	UserSkills  int
 	Total       int
 	CatalogRows int
 	Counts      map[string]int
@@ -69,6 +70,7 @@ func ListPage(ctx context.Context, deps ListDeps, workspace string, query SkillQ
 	listing := SkillListing{
 		Diagnostics: page.Diagnostics,
 		Budget:      page.Catalog,
+		UserSkills:  page.UserSkills,
 		Total:       len(matched),
 		CatalogRows: len(page.Rows),
 		Counts:      counts,

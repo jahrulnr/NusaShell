@@ -17,6 +17,40 @@ export const AGGREGATORS = [
   { value: '9router', text: '9router' },
 ];
 
+// credentialBadge is the provider credential's one-line state, rendered
+// from the server's credential object — kind, state, source, and the
+// oauth account — never derived from the key field, a reason, or timing.
+// Returns { text, cls }: the copy is the contract's, the class reuses the
+// state label's existing tones.
+export function credentialBadge(c) {
+  const cred = c || {};
+  switch (cred.state) {
+    case 'api_key_set':
+      return { text: cred.source === 'env' ? 'API key from environment' : 'API key saved', cls: 'text-ok' };
+    case 'broken':
+      return { text: "The stored key can't be read", cls: 'text-bad' };
+    case 'signed_in': {
+      const who = cred.account?.email || cred.account?.name;
+      return { text: who ? `Signed in as ${who}` : 'Signed in', cls: 'text-ok' };
+    }
+    case 'needs_sign_in':
+      return { text: 'Sign in again to use this provider', cls: 'text-bad' };
+    default:
+      // unset — and any state this build does not know yet.
+      return { text: 'No credential', cls: 'text-faint' };
+  }
+}
+
+// signInLabel is the sign-in button's label, or null when the server says
+// the provider has no sign-in authorizer — support comes from
+// signInSupported alone, never guessed from the kind or endpoint.
+// "Sign in again" is for an oauth credential that needs renewing; every
+// other supported provider offers a plain "Sign in".
+export function signInLabel(provider) {
+  if (provider?.signInSupported !== true) return null;
+  return provider.credential?.state === 'needs_sign_in' ? 'Sign in again' : 'Sign in';
+}
+
 // STYLE_SHORT names a style where the long label does not fit (a badge).
 export const STYLE_SHORT = Object.fromEntries(API_STYLES.map((s) => [s.value, s.text.replace(/ \(.*\)$/, '')]));
 

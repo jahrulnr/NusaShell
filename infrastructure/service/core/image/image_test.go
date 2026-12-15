@@ -45,7 +45,7 @@ func provider(t *testing.T, endpoint string, style enum.Style) *aggregate.Provid
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.SetApiKey("k")
+	p.SetCredential(valueobject.NewAPIKeyCredential("k"))
 	return &p
 }
 
@@ -83,7 +83,7 @@ func TestOpenRouterImages(t *testing.T) {
 		_, _ = io.WriteString(w, `{"created":1,"data":[{"b64_json":"`+b64+`","media_type":"image/png"},{"b64_json":"`+b64+`"}]}`)
 	}))
 	defer srv.Close()
-	got, err := service(srv).GenerateImage(context.Background(), provider(t, "https://openrouter.ai/api/v1", enum.StyleResponses), model("recraft/x"),
+	got, err := service(srv).GenerateImage(context.Background(), provider(t, "https://openrouter.ai/api/v1", enum.StyleResponses), "k", model("recraft/x"),
 		dservice.ImageRequest{Prompt: "a fox", AspectRatio: "16:9", Count: 2, References: []dservice.Media{{MediaType: "image/png", Data: png}}})
 	if err != nil {
 		t.Fatal(err)
@@ -107,7 +107,7 @@ func TestMessagesStyleKeepsTheOpenAIImageSurface(t *testing.T) {
 		_, _ = io.WriteString(w, `{"data":[{"b64_json":"`+b64+`","media_type":"image/png"}]}`)
 	}))
 	defer srv.Close()
-	got, err := service(srv).GenerateImage(context.Background(), provider(t, "https://openrouter.ai/api/v1", enum.StyleMessages), model("recraft/x"),
+	got, err := service(srv).GenerateImage(context.Background(), provider(t, "https://openrouter.ai/api/v1", enum.StyleMessages), "k", model("recraft/x"),
 		dservice.ImageRequest{Prompt: "a fox"})
 	if err != nil {
 		t.Fatal(err)
@@ -141,7 +141,7 @@ func TestCompatibleGenerationsDownloadsURL(t *testing.T) {
 	}))
 	defer srv.Close()
 	s := New(coremedia.New(coremedia.Options{}))
-	got, err := s.GenerateImage(context.Background(), provider(t, srv.URL+"/v1", enum.StyleCompletion), model("flux"),
+	got, err := s.GenerateImage(context.Background(), provider(t, srv.URL+"/v1", enum.StyleCompletion), "k", model("flux"),
 		dservice.ImageRequest{Prompt: "p", AspectRatio: "1:1"})
 	if err != nil {
 		t.Fatal(err)
@@ -166,7 +166,7 @@ func TestOpenAIEditsSendFilesAndMapAspect(t *testing.T) {
 	}))
 	defer srv.Close()
 	ref := dservice.Media{MediaType: "image/png", Data: png}
-	_, err := service(srv).GenerateImage(context.Background(), provider(t, "https://api.openai.com/v1", enum.StyleResponses), model("gpt-image-1"),
+	_, err := service(srv).GenerateImage(context.Background(), provider(t, "https://api.openai.com/v1", enum.StyleResponses), "k", model("gpt-image-1"),
 		dservice.ImageRequest{Prompt: "p", AspectRatio: "9:16", References: []dservice.Media{ref, ref}})
 	if err != nil {
 		t.Fatal(err)
@@ -186,7 +186,7 @@ func TestGeminiImage(t *testing.T) {
 	}))
 	defer srv.Close()
 	got, err := New(coremedia.New(coremedia.Options{})).GenerateImage(context.Background(),
-		provider(t, srv.URL+"/v1beta", enum.StyleGenerateContent), model("google/gemini-3.1-flash-image"),
+		provider(t, srv.URL+"/v1beta", enum.StyleGenerateContent), "k", model("google/gemini-3.1-flash-image"),
 		dservice.ImageRequest{Prompt: "p", AspectRatio: "4:3"})
 	if err != nil {
 		t.Fatal(err)
@@ -203,13 +203,13 @@ func TestImageRejectionKeepsProviderMessage(t *testing.T) {
 		_, _ = io.WriteString(w, `{"error":{"message":"slow down","code":429}}`)
 	}))
 	defer srv.Close()
-	_, err := service(srv).GenerateImage(context.Background(), provider(t, "https://openrouter.ai/api/v1", enum.StyleResponses), model("m"),
+	_, err := service(srv).GenerateImage(context.Background(), provider(t, "https://openrouter.ai/api/v1", enum.StyleResponses), "k", model("m"),
 		dservice.ImageRequest{Prompt: "p"})
 	var ae *apperror.AppError
 	if !errors.As(err, &ae) || ae.StatusCode() != 429 || ae.Message != "slow down" || ae.RetryAfter() == 0 {
 		t.Fatalf("err = %#v", err)
 	}
-	if _, err := service(srv).GenerateImage(context.Background(), provider(t, "https://api.anthropic.com/v1", enum.StyleMessages), model("m"),
+	if _, err := service(srv).GenerateImage(context.Background(), provider(t, "https://api.anthropic.com/v1", enum.StyleMessages), "k", model("m"),
 		dservice.ImageRequest{Prompt: "p"}); err == nil {
 		t.Fatal("messages surface accepted an image request")
 	}
@@ -231,13 +231,13 @@ func TestOpenRouterImageOptions(t *testing.T) {
 	defer srv.Close()
 	s := service(srv)
 	or := provider(t, "https://openrouter.ai/api/v1", enum.StyleCompletion)
-	if _, err := s.GenerateImage(context.Background(), or, model("openai/gpt-image-2"), dservice.ImageRequest{Prompt: "cat"}); err != nil {
+	if _, err := s.GenerateImage(context.Background(), or, "k", model("openai/gpt-image-2"), dservice.ImageRequest{Prompt: "cat"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := bodies[0]["provider"]; ok {
 		t.Errorf("no options sent a provider object: %v", bodies[0])
 	}
-	_, err := s.GenerateImage(context.Background(), or, model("openai/gpt-image-2"), dservice.ImageRequest{Prompt: "cat", Size: "1024x1024",
+	_, err := s.GenerateImage(context.Background(), or, "k", model("openai/gpt-image-2"), dservice.ImageRequest{Prompt: "cat", Size: "1024x1024",
 		Options: valueobject.MediaRequestOptions{Pin: "openai", Slug: "openai",
 			Values: map[string]any{"quality": "high", "size": "9x9"}, ProviderOptions: map[string]any{"moderation": "low"}}})
 	if err != nil {
@@ -250,7 +250,7 @@ func TestOpenRouterImageOptions(t *testing.T) {
 	}
 
 	direct := provider(t, "https://api.openai.com/v1", enum.StyleCompletion)
-	_, err = s.GenerateImage(context.Background(), direct, model("gpt-image-2"), dservice.ImageRequest{Prompt: "cat", AspectRatio: "16:9",
+	_, err = s.GenerateImage(context.Background(), direct, "k", model("gpt-image-2"), dservice.ImageRequest{Prompt: "cat", AspectRatio: "16:9",
 		Options: valueobject.MediaRequestOptions{Values: map[string]any{"moderation": "low", "output_compression": 80.0, "size": "9x9"}}})
 	if err != nil {
 		t.Fatal(err)
@@ -262,7 +262,7 @@ func TestOpenRouterImageOptions(t *testing.T) {
 	}
 
 	gemini := provider(t, "https://generativelanguage.googleapis.com/v1beta", enum.StyleGenerateContent)
-	_, err = s.GenerateImage(context.Background(), gemini, model("gemini-3.1-flash-image"), dservice.ImageRequest{Prompt: "cat",
+	_, err = s.GenerateImage(context.Background(), gemini, "k", model("gemini-3.1-flash-image"), dservice.ImageRequest{Prompt: "cat",
 		Options: valueobject.MediaRequestOptions{Values: map[string]any{"quality": "high"}}})
 	if err == nil || len(bodies) != 3 {
 		t.Errorf("a surface without options took them: err %v, requests %d", err, len(bodies))
@@ -280,7 +280,7 @@ func TestOpenAIEditsCarryOptions(t *testing.T) {
 		_, _ = io.WriteString(w, `{"data":[{"b64_json":"`+base64.StdEncoding.EncodeToString(png)+`"}]}`)
 	}))
 	defer srv.Close()
-	_, err := service(srv).GenerateImage(context.Background(), provider(t, "https://api.openai.com/v1", enum.StyleResponses), model("gpt-image-2"),
+	_, err := service(srv).GenerateImage(context.Background(), provider(t, "https://api.openai.com/v1", enum.StyleResponses), "k", model("gpt-image-2"),
 		dservice.ImageRequest{Prompt: "p", References: []dservice.Media{{MediaType: "image/png", Data: png}},
 			Options: valueobject.MediaRequestOptions{Values: map[string]any{"quality": "high", "output_compression": 80.0}}})
 	if err != nil {
@@ -308,7 +308,7 @@ func TestXAIImagesAreJSON(t *testing.T) {
 	xai := provider(t, "https://api.x.ai/v1", enum.StyleCompletion)
 	ref := dservice.Media{MediaType: "image/png", Data: png}
 
-	got, err := s.GenerateImage(context.Background(), xai, model("grok-imagine-image-2.0"), dservice.ImageRequest{Prompt: "cat", AspectRatio: "16:9", Size: "2K",
+	got, err := s.GenerateImage(context.Background(), xai, "k", model("grok-imagine-image-2.0"), dservice.ImageRequest{Prompt: "cat", AspectRatio: "16:9", Size: "2K",
 		Options: valueobject.MediaRequestOptions{Values: map[string]any{"quality": "medium"}}})
 	if err != nil || len(got) != 1 || got[0].MediaType != "image/png" {
 		t.Fatalf("got %+v %v", got, err)
@@ -318,10 +318,10 @@ func TestXAIImagesAreJSON(t *testing.T) {
 		t.Errorf("body\n got %s\nwant %s — a size tier becomes xAI's resolution, no size field", b, want)
 	}
 
-	if _, err := s.GenerateImage(context.Background(), xai, model("grok-imagine-image"), dservice.ImageRequest{Prompt: "p", References: []dservice.Media{ref}}); err != nil {
+	if _, err := s.GenerateImage(context.Background(), xai, "k", model("grok-imagine-image"), dservice.ImageRequest{Prompt: "p", References: []dservice.Media{ref}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.GenerateImage(context.Background(), xai, model("grok-imagine-image"), dservice.ImageRequest{Prompt: "p", References: []dservice.Media{ref, ref}}); err != nil {
+	if _, err := s.GenerateImage(context.Background(), xai, "k", model("grok-imagine-image"), dservice.ImageRequest{Prompt: "p", References: []dservice.Media{ref, ref}}); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(paths, []string{"/v1/images/generations", "/v1/images/edits", "/v1/images/edits"}) {
@@ -334,10 +334,10 @@ func TestXAIImagesAreJSON(t *testing.T) {
 	}
 
 	n := len(paths)
-	if _, err := s.GenerateImage(context.Background(), xai, model("grok-imagine-image"), dservice.ImageRequest{Prompt: "p", Size: "1024x1024"}); err == nil {
+	if _, err := s.GenerateImage(context.Background(), xai, "k", model("grok-imagine-image"), dservice.ImageRequest{Prompt: "p", Size: "1024x1024"}); err == nil {
 		t.Error("a pixel size reached xAI, which takes a tier")
 	}
-	if _, err := s.GenerateImage(context.Background(), xai, model("grok-imagine-image"), dservice.ImageRequest{Prompt: "p", References: make([]dservice.Media, 6)}); err == nil {
+	if _, err := s.GenerateImage(context.Background(), xai, "k", model("grok-imagine-image"), dservice.ImageRequest{Prompt: "p", References: make([]dservice.Media, 6)}); err == nil {
 		t.Error("more references than xAI takes were sent")
 	}
 	if len(paths) != n {
@@ -352,7 +352,7 @@ func TestImageCountCeiling(t *testing.T) {
 		_, _ = io.WriteString(w, `{}`)
 	}))
 	defer srv.Close()
-	_, err := service(srv).GenerateImage(context.Background(), provider(t, "https://api.openai.com/v1", enum.StyleResponses), model("gpt-image-2"),
+	_, err := service(srv).GenerateImage(context.Background(), provider(t, "https://api.openai.com/v1", enum.StyleResponses), "k", model("gpt-image-2"),
 		dservice.ImageRequest{Prompt: "p", Count: maxCount + 1})
 	if err == nil || !strings.Contains(err.Error(), "count must be at most") {
 		t.Fatalf("err %v: an over-ceiling count must stop before the wire", err)
@@ -372,7 +372,7 @@ func TestImageAnswerAboveCeilingFails(t *testing.T) {
 		_, _ = io.WriteString(w, `{"created":1,"data":[`+strings.Join(rows, ",")+`]}`)
 	}))
 	defer srv.Close()
-	_, err := service(srv).GenerateImage(context.Background(), provider(t, "https://openrouter.ai/api/v1", enum.StyleResponses), model("recraft/x"),
+	_, err := service(srv).GenerateImage(context.Background(), provider(t, "https://openrouter.ai/api/v1", enum.StyleResponses), "k", model("recraft/x"),
 		dservice.ImageRequest{Prompt: "p"})
 	if err == nil || !strings.Contains(err.Error(), "above the") {
 		t.Fatalf("err %v: excess upstream images must fail, not silently pass through", err)
@@ -401,7 +401,7 @@ func TestNineRouterImageReferences(t *testing.T) {
 	}
 	ref := dservice.Media{MediaType: "image/png", Data: png}
 	for _, refs := range [][]dservice.Media{{ref}, {ref, ref}, nil} {
-		if _, err := s.GenerateImage(context.Background(), nine, model("gemini/gemini-3.1-flash-image"), dservice.ImageRequest{Prompt: "p", References: refs}); err != nil {
+		if _, err := s.GenerateImage(context.Background(), nine, "k", model("gemini/gemini-3.1-flash-image"), dservice.ImageRequest{Prompt: "p", References: refs}); err != nil {
 			t.Fatal(err)
 		}
 	}

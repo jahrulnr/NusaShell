@@ -21,7 +21,7 @@ type toolThenAnswerSvc struct {
 	seen  []string
 }
 
-func (s *toolThenAnswerSvc) Send(ctx context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *toolThenAnswerSvc) Send(ctx context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	info, err := s.convs.Info(ctx, conv.ID())
 	if err != nil {
 		return err
@@ -79,7 +79,7 @@ func outcomeRoom(t *testing.T, d Deps, prior string) *aggregate.Conversation {
 // or this step's tool request — reading as a finished turn.
 func TestATurnStoresRunningUntilItsOutcome(t *testing.T) {
 	convs := repoconversation.NewConversationRepository(t.TempDir())
-	d := Deps{SummaryTool: mustSummaryTool(t), Convs: convs, Config: config.ConversationConfig{MaxTurnStep: 4}}
+	d := Deps{Credentials: testCredentials{}, SummaryTool: mustSummaryTool(t), Convs: convs, Config: config.ConversationConfig{MaxTurnStep: 4}}
 	conv := outcomeRoom(t, d, "completed")
 	svc := &toolThenAnswerSvc{convs: convs}
 	if err := d.runTurn(t.Context(), conv.ID(), conv, EnvironmentBundle{}, nil, entity.Model{}, svc, nil, nil, valueobject.TurnOrigin{}); err != nil {
@@ -100,7 +100,7 @@ func TestATurnStoresRunningUntilItsOutcome(t *testing.T) {
 // brokenSvc fails before writing anything.
 type brokenSvc struct{ err error }
 
-func (b brokenSvc) Send(context.Context, *aggregate.Conversation, *aggregate.Provider, entity.Model, event.TurnEventHandler) error {
+func (b brokenSvc) Send(_ context.Context, _ *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	return b.err
 }
 
@@ -108,7 +108,7 @@ func (b brokenSvc) Send(context.Context, *aggregate.Conversation, *aggregate.Pro
 // the top of a step — never leaves running behind.
 func TestACanceledTurnSettlesRunning(t *testing.T) {
 	convs := repoconversation.NewConversationRepository(t.TempDir())
-	d := Deps{SummaryTool: mustSummaryTool(t), Convs: convs, Config: config.ConversationConfig{MaxTurnStep: 2}}
+	d := Deps{Credentials: testCredentials{}, SummaryTool: mustSummaryTool(t), Convs: convs, Config: config.ConversationConfig{MaxTurnStep: 2}}
 	conv := outcomeRoom(t, d, "completed")
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()

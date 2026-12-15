@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -9,11 +10,29 @@ import (
 	"testing"
 
 	appprofile "github.com/jahrulnr/nusashell/application/profile"
+	appprovider "github.com/jahrulnr/nusashell/application/provider"
 	"github.com/jahrulnr/nusashell/infrastructure/config"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/redact"
 	repolog "github.com/jahrulnr/nusashell/infrastructure/repository/log"
 )
+
+// testCredentials resolves bearer material the way the production seam
+// does for these fixtures — the stored api key or oauth access token,
+// never a refresh.
+type testCredentials struct{}
+
+func (testCredentials) CredentialFor(_ context.Context, p *aggregate.Provider, _ string) (appprovider.Bearer, error) {
+	c := p.Credential()
+	if c.Kind() == enum.CredentialAPIKey {
+		return appprovider.Bearer{Token: c.APIKey()}, nil
+	}
+	if t, ok := c.OAuth(); ok {
+		return appprovider.Bearer{Token: t.AccessToken, AccountID: t.Account.ID}, nil
+	}
+	return appprovider.Bearer{}, nil
+}
 
 // The local driver's fallback root is the delivery's workspace root —
 // never the process cwd, which a "" value would silently resolve to
@@ -29,7 +48,7 @@ func TestLocalEnvironmentBindsDeliveryWorkspaceRoot(t *testing.T) {
 }
 
 func TestComposeRejectsEmptyWorkspaceRoot(t *testing.T) {
-	if _, err := compose(config.Config{}, nil, "", ""); err == nil {
+	if _, err := compose(config.Config{}, nil, "", "", testCredentials{}); err == nil {
 		t.Fatal("compose with an empty workspace root must fail")
 	}
 }
@@ -63,7 +82,7 @@ func TestComposeInstallsAndRegistersSkills(t *testing.T) {
 	cfg := config.NewConfig()
 	cfg.Storage.Dir = t.TempDir()
 	cfg.Skills.Improvement = "off"
-	eng, err := compose(cfg, nil, "", t.TempDir())
+	eng, err := compose(cfg, nil, "", t.TempDir(), testCredentials{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +155,7 @@ func TestExplicitZeroBudgetReachesTheSurface(t *testing.T) {
 	}
 	cfg.Storage.Dir = t.TempDir()
 	configPath := writeConfigForTest(t, cfg)
-	eng, err := compose(cfg, nil, configPath, t.TempDir())
+	eng, err := compose(cfg, nil, configPath, t.TempDir(), testCredentials{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +190,7 @@ func TestComposeWiresTheOwnerProfileBesideTheConfig(t *testing.T) {
 	cfg.Storage.Dir = t.TempDir()
 	cfg.Skills.Improvement = "off"
 	confDir := t.TempDir()
-	eng, err := compose(cfg, nil, filepath.Join(confDir, "config.json"), t.TempDir())
+	eng, err := compose(cfg, nil, filepath.Join(confDir, "config.json"), t.TempDir(), testCredentials{})
 	if err != nil {
 		t.Fatal(err)
 	}

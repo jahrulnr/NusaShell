@@ -38,7 +38,7 @@ func TestBusyThreads(t *testing.T) {
 	}
 	providers := repoprovider.NewProviderRepository(t.TempDir(), secrets)
 	convs := repoconversation.NewConversationRepository(t.TempDir())
-	app := New(convs, providers, map[enum.Environment]appjob.EnvironmentDriver{}, config.NewConfig(), nil, "", nil, nil)
+	app := New(convs, providers, map[enum.Environment]appjob.EnvironmentDriver{}, config.NewConfig(), nil, "", nil, nil, WithCredentials(testCredentials{}))
 
 	save := func(id, title string) {
 		conv, err := aggregate.NewConversation(id)

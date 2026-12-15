@@ -17,6 +17,7 @@ import (
 	"time"
 
 	appagent "github.com/jahrulnr/nusashell/application/agent"
+	appprovider "github.com/jahrulnr/nusashell/application/provider"
 	"github.com/jahrulnr/nusashell/infrastructure/config"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
@@ -61,6 +62,9 @@ type Deps struct {
 	Secrets  drepo.SecretStore
 	// Providers resolves the provider the "provider" backend names.
 	Providers drepo.Provider
+	// Credentials resolves the bearer material the provider backend's web
+	// calls send.
+	Credentials appprovider.CredentialResolver
 	// Native reports whether a provider can serve web search itself, and
 	// whether only through a chosen model.
 	Native   func(prov *aggregate.Provider) (native, needsModel bool)
@@ -275,7 +279,14 @@ func (a *App) WebSearchSettings(ctx context.Context) (dservice.WebSearchSettings
 			// The tools fall back to the metasearch; the status shows why.
 			a.d.Log.Warn("websearch: the chosen provider cannot be used", "provider", c.Provider, "err", err)
 		} else {
-			st.Provider = dservice.WebProviderOf(p, c.Model)
+			bearer, err := a.d.Credentials.CredentialFor(ctx, p, "")
+			if err != nil {
+				// Like an unloadable provider: the tools fall back to
+				// the metasearch; the status shows why.
+				a.d.Log.Warn("websearch: the chosen provider's credential cannot be used", "provider", c.Provider, "err", err)
+			} else {
+				st.Provider = dservice.WebProviderOf(p, c.Model, bearer.Token)
+			}
 		}
 	}
 	a.mu.Lock()

@@ -38,7 +38,7 @@ func provider(t *testing.T, endpoint string, style enum.Style) *aggregate.Provid
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.SetApiKey("k")
+	p.SetCredential(valueobject.NewAPIKeyCredential("k"))
 	return &p
 }
 
@@ -94,7 +94,7 @@ func TestChoosePostsTheDecisionsShape(t *testing.T) {
 	}))
 	defer srv.Close()
 	ans, err := service(srv).Choose(context.Background(),
-		provider(t, "https://openrouter.ai/api/v1", enum.StyleResponses), model("decide-1"), choiceQuestion())
+		provider(t, "https://openrouter.ai/api/v1", enum.StyleResponses), "k", model("decide-1"), choiceQuestion())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +130,7 @@ func TestChooseConfidenceFallbackAndUsage(t *testing.T) {
 			}))
 			defer srv.Close()
 			ans, err := service(srv).Choose(context.Background(),
-				provider(t, "https://openrouter.ai/api/v1", enum.StyleCompletion), model("m"), choiceQuestion())
+				provider(t, "https://openrouter.ai/api/v1", enum.StyleCompletion), "k", model("m"), choiceQuestion())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -158,7 +158,7 @@ func TestChooseRefusal(t *testing.T) {
 	}))
 	defer srv.Close()
 	ans, err := service(srv).Choose(context.Background(),
-		provider(t, "https://openrouter.ai/api/v1", enum.StyleResponses), model("m"), choiceQuestion())
+		provider(t, "https://openrouter.ai/api/v1", enum.StyleResponses), "k", model("m"), choiceQuestion())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +188,7 @@ func TestChooseRejectsUnusableAnswers(t *testing.T) {
 			}))
 			defer srv.Close()
 			_, err := service(srv).Choose(context.Background(),
-				provider(t, "https://openrouter.ai/api/v1", enum.StyleResponses), model("m"), choiceQuestion())
+				provider(t, "https://openrouter.ai/api/v1", enum.StyleResponses), "k", model("m"), choiceQuestion())
 			if err == nil {
 				t.Fatalf("accepted %s", body)
 			}
@@ -215,7 +215,7 @@ func TestChooseSpeaksSystemOneOnAnyHost(t *testing.T) {
 	defer srv.Close()
 	svc := service(srv)
 
-	ans, err := svc.Choose(context.Background(), provider(t, srv.URL+"/v1", enum.StyleResponses), model("m"), choiceQuestion())
+	ans, err := svc.Choose(context.Background(), provider(t, srv.URL+"/v1", enum.StyleResponses), "k", model("m"), choiceQuestion())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,7 +242,7 @@ func TestChooseSpeaksSystemOneOnAnyHost(t *testing.T) {
 	// the surface — the pin chose only the text wire.
 	pinned := model("m")
 	pinned.SetStyle(enum.StyleMessages)
-	if _, err := svc.Choose(context.Background(), provider(t, "https://openrouter.ai/api/v1", enum.StyleResponses), pinned, choiceQuestion()); err != nil {
+	if _, err := svc.Choose(context.Background(), provider(t, "https://openrouter.ai/api/v1", enum.StyleResponses), "k", pinned, choiceQuestion()); err != nil {
 		t.Fatalf("pinned to messages on OpenRouter: %v", err)
 	}
 	if requests != 2 {
@@ -251,7 +251,7 @@ func TestChooseSpeaksSystemOneOnAnyHost(t *testing.T) {
 
 	// Anthropic's own API has no decisions surface; it refuses before any
 	// request is built.
-	if _, err := svc.Choose(context.Background(), provider(t, "https://api.anthropic.com/v1", enum.StyleMessages), model("m"), choiceQuestion()); apperror.As(err).StatusCode() != 400 {
+	if _, err := svc.Choose(context.Background(), provider(t, "https://api.anthropic.com/v1", enum.StyleMessages), "k", model("m"), choiceQuestion()); apperror.As(err).StatusCode() != 400 {
 		t.Fatalf("anthropic family: %v", err)
 	}
 	if requests != 2 {
@@ -267,7 +267,7 @@ func TestChooseReportsARejectedKey(t *testing.T) {
 	}))
 	defer srv.Close()
 	_, err := service(srv).Choose(context.Background(),
-		provider(t, "https://openrouter.ai/api/v1", enum.StyleResponses), model("m"), choiceQuestion())
+		provider(t, "https://openrouter.ai/api/v1", enum.StyleResponses), "k", model("m"), choiceQuestion())
 	if apperror.As(err).StatusCode() != 401 {
 		t.Fatalf("status = %d, %v", apperror.As(err).StatusCode(), err)
 	}

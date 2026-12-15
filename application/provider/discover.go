@@ -18,5 +18,9 @@ func (app *ProviderApp) DiscoverUpstreams(ctx context.Context, id, modelID strin
 	if err != nil {
 		return nil, err
 	}
-	return app.catalog.ListUpstreams(ctx, prov, modelID)
+	bearer, err := app.CredentialFor(ctx, prov, "")
+	if err != nil {
+		return nil, err
+	}
+	return app.catalog.ListUpstreams(ctx, prov, bearer.Token, modelID)
 }

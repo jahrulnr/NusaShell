@@ -94,6 +94,10 @@ func (f *fakeGwWrites) Delete(_ context.Context, id string) error {
 	return f.err
 }
 
+func (f *fakeGwWrites) ClearCredential(context.Context, string) error {
+	return f.err
+}
+
 func (f *fakeGwWrites) SetMediaOptions(context.Context, string, string, valueobject.MediaOptions) error {
 	return f.err
 }
@@ -429,7 +433,8 @@ func TestPutProviderBodyRules(t *testing.T) {
 		t.Fatal("optionalContent must never arrive from the wire")
 	}
 	doc := decodeBody(t, rec)
-	if doc["id"] != "openrouter" || doc["keyState"] != "unset" {
+	cred, _ := doc["credential"].(map[string]any)
+	if doc["id"] != "openrouter" || cred["kind"] != "none" || cred["state"] != "unset" {
 		t.Fatalf("want sanitized provider, got %v", doc)
 	}
 }

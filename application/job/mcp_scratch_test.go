@@ -66,7 +66,7 @@ func TestScratchMCPServerEndToEnd(t *testing.T) {
 		t.Fatalf("deferred = %v, want only [scratch_deploy_probe]", names)
 	}
 
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 16},
 		SummaryTool: mustSummaryTool(t),
@@ -152,7 +152,7 @@ func TestScratchMCPServerContactScopeDenied(t *testing.T) {
 		Tools:       map[string]dservice.Tool{"read_file": fatTool{schema: allowlistSchema(t, "read_file")}},
 		Extra:       reg,
 	}
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 8},
 		SummaryTool: mustSummaryTool(t),

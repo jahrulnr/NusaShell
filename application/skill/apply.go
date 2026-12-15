@@ -14,8 +14,8 @@ import (
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
-// ApplyDeps are the ports one apply or revert needs. Budget is the catalog's
-// byte budget, the same one validation enforces; the catalog may have grown
+// ApplyDeps are the ports one apply or revert needs. Budget is the learned-skill
+// byte budget, the same one validation enforces; the library may have grown
 // since the draft was admitted, so it is checked again here.
 type ApplyDeps struct {
 	Proposals repository.SkillProposals
@@ -39,7 +39,7 @@ type ApplyDeps struct {
 // file and its manifest second, and the decision plus the skill's ownership
 // row last. A patch keeps the exact bytes it replaces, so the owner can
 // revert it. A change that no longer matches the world — its target gone or
-// changed, its name taken, the catalog full — is refused with a 409 naming
+// changed, its name taken, the learned skills over budget — is refused with a 409 naming
 // the state it found, and nothing is written. The commit cannot be undone by
 // the write: when it fails the file stays, the row remains applying, startup
 // recovery finishes or rolls it back, and the 500 says the change was not
@@ -111,41 +111,35 @@ func Apply(ctx context.Context, deps ApplyDeps, p *aggregate.SkillProposal, work
 		}
 	}
 
-	// The catalog byte accounting is validation's, re-checked because the
-	// catalog may have grown since: every live name and description, plus the
-	// incoming skill's — a delete adds none. A patch's or a merge's survivor
-	// leaves with its old bytes, a merge's removed sources and a delete's
-	// target leave whole, and the loop's own leftover is counted once, as the
-	// incoming skill's.
+	// The learned-skill byte accounting is validation's, re-checked because the
+	// library may have grown since: every live learned name and description,
+	// plus the incoming skill's — a delete adds none. A patch's or a merge's
+	// survivor leaves with its old bytes, a merge's removed sources and a
+	// delete's target leave whole, and the loop's own leftover is counted once,
+	// as the incoming skill's. The owner's own skills are not budgeted.
+	change := aggregate.BudgetChange{Op: p.Op(), Target: targetName}
+	for _, s := range p.Sources() {
+		change.Sources = append(change.Sources, s.Name)
+	}
+	if p.Op() == enum.SkillProposalCreate && st.own[p.ID()] {
+		change.Leftover = p.Name()
+	}
 	total := 0
 	if p.Op() != enum.SkillProposalDelete {
-		total = aggregate.SkillCatalogBytes(p.Name(), p.Description())
-	}
-	mergeSources := map[string]bool{}
-	for _, s := range p.Sources() {
-		mergeSources[s.Name] = true
+		total = aggregate.LearnedCatalogBytes(enum.SkillRootNusashell, p.Name(), p.Description())
 	}
 	for _, s := range catalog.Skills {
-		if s.Source != string(enum.SkillRootNusashell) {
-			total += aggregate.SkillCatalogBytes(s.Name, s.Description)
+		if enum.SkillRoot(s.Source) != enum.SkillRootNusashell || change.Leaves(s.Name) {
 			continue
 		}
-		switch {
-		case s.Name == rowName && (p.Op() == enum.SkillProposalPatch || p.Op() == enum.SkillProposalMerge || st.own[p.ID()]):
-			continue
-		case p.Op() == enum.SkillProposalMerge && mergeSources[s.Name]:
-			continue
-		case p.Op() == enum.SkillProposalDelete && s.Name == targetName:
-			continue
-		}
-		total += aggregate.SkillCatalogBytes(s.Name, s.Description)
+		total += aggregate.LearnedCatalogBytes(enum.SkillRootNusashell, s.Name, s.Description)
 	}
 	switch {
 	case deps.Budget <= 0:
-		return apperror.New(409, "no catalog budget is set; the owner sets it", nil)
+		return apperror.New(409, "no learned-skill budget is set; the owner sets it", nil)
 	case total > deps.Budget:
 		over := total - deps.Budget
-		return apperror.New(409, fmt.Sprintf("the catalog would be over its byte budget by %s bytes", withCommas(over)), nil)
+		return apperror.New(409, fmt.Sprintf("the learned skills would be over their byte budget by %s bytes", withCommas(over)), nil)
 	}
 
 	expectDigest := ""

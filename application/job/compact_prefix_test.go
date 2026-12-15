@@ -107,7 +107,7 @@ func TestCompactionRequestKeepsTheTurnPrefix(t *testing.T) {
 	defer srv.Close()
 
 	convs := repoconversation.NewConversationRepository(t.TempDir())
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		SummaryTool: mustSummaryTool(t),
 		Convs:       convs,
 		Config:      config.ConversationConfig{MaxTurnStep: 64, CompactBudgetPct: 100, CompactKeepTail: 2},
@@ -166,7 +166,7 @@ func TestCompactionRequestKeepsTheTurnPrefix(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prov.SetApiKey("prefix-test-key")
+	prov.SetCredential(valueobject.NewAPIKeyCredential("prefix-test-key"))
 	prov.DisableStream()
 	svc := textcompletion.New(coretext.Options{Client: srv.Client()})
 	model, err := entity.NewModel("m1")

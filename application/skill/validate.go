@@ -132,7 +132,7 @@ type LiveSkill struct {
 }
 
 // Check is one draft read against its turn and the live library. Budget is the
-// catalog's byte budget, set by the owner; a zero budget is reported. Files is
+// learned-skill byte budget, set by the owner; a zero budget is reported. Files is
 // the manifest the draft writes and PreviousFiles the pre-image a patch-shaped
 // draft rewrites — together they decide which supporting files owe evidence.
 type Check struct {
@@ -244,37 +244,30 @@ func Validate(c Check) Result {
 			report(RuleOrphanRow, "the name %q is still owned by the loop, but its file no longer reads as a skill; accept refuses a create over a row that is still there", d.Name)
 		}
 	}
-	// The catalog accounting exempts exactly the skills the change removes:
-	// a patch's or a merge's survivor, every merge source, a delete's target.
+	// The budget counts learned skills only (aggregate.LearnedCatalogBytes). The
+	// accounting exempts exactly the learned skills the change removes: a
+	// patch's or a merge's survivor, every merge source, a delete's target.
 	// Their old bytes leave with the change, so they count neither toward the
 	// overlap judgment nor the budget — and nothing else is exempt. A delete
 	// adds no bytes at all; every other op adds its own name and description.
+	// What leaves is decided once, by aggregate.BudgetChange; apply asks the same
+	// question of the same value. An unset op leaves nothing.
+	change := aggregate.BudgetChange{Target: d.Target}
+	if opOK {
+		change.Op = op
+		for _, src := range d.Sources {
+			change.Sources = append(change.Sources, src.Name)
+		}
+	}
 	exempt := map[int]bool{}
 	for i := range c.Live {
-		s := c.Live[i]
-		if s.Root != enum.SkillRootNusashell {
-			continue
-		}
-		switch {
-		case isPatch && target != nil && &c.Live[i] == target:
-			exempt[i] = true
-		case opOK && op == enum.SkillProposalMerge:
-			if target != nil && &c.Live[i] == target {
-				exempt[i] = true
-				continue
-			}
-			for _, src := range d.Sources {
-				if s.Name == src.Name {
-					exempt[i] = true
-				}
-			}
-		case opOK && op == enum.SkillProposalDelete && target != nil && s.Name == target.Name:
+		if c.Live[i].Root == enum.SkillRootNusashell && change.Leaves(c.Live[i].Name) {
 			exempt[i] = true
 		}
 	}
 	total := 0
 	if !triage || op == enum.SkillProposalMerge {
-		total = aggregate.SkillCatalogBytes(d.Name, d.Description)
+		total = aggregate.LearnedCatalogBytes(enum.SkillRootNusashell, d.Name, d.Description)
 	}
 	mine := contentWords(d.Description)
 	closest, best := "", 0.0
@@ -284,7 +277,7 @@ func Validate(c Check) Result {
 			continue
 		}
 		s := c.Live[i]
-		total += aggregate.SkillCatalogBytes(s.Name, s.Description)
+		total += aggregate.LearnedCatalogBytes(s.Root, s.Name, s.Description)
 		if sim := jaccard(mine, contentWords(s.Description)); sim >= overlapNote && sim > best {
 			closest, best, closestRoot = s.Name, sim, s.Root
 		}
@@ -301,9 +294,9 @@ func Validate(c Check) Result {
 	}
 	switch {
 	case c.Budget <= 0:
-		report(RuleBudget, "no catalog budget is set; the owner sets it")
+		report(RuleBudget, "no learned-skill budget is set; the owner sets it")
 	case total > c.Budget:
-		report(RuleBudget, "the catalog would hold %d bytes; the budget is %d", total, c.Budget)
+		report(RuleBudget, "the learned skills would hold %d bytes; the budget is %d", total, c.Budget)
 	}
 	// The declared genre picks the body contract; an unparsed value is
 	// reported by the draft rules and checked against the stricter default.

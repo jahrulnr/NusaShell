@@ -72,7 +72,7 @@ func v2LiveDeps(t *testing.T, tracePath string) (Deps, *aggregate.Conversation, 
 	if _, err := convs.AppendMessage(t.Context(), conv.ID(), user); err != nil {
 		t.Fatal(err)
 	}
-	return Deps{Agents: agents, AgentRuntime: rt, Convs: convs, Calls: calls}, conv, user, calls
+	return Deps{Credentials: testCredentials{}, Agents: agents, AgentRuntime: rt, Convs: convs, Calls: calls}, conv, user, calls
 }
 
 // One real v2 turn: the stored reply holds only the latest whole-message

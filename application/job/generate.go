@@ -41,7 +41,11 @@ func (d Deps) GenerateUsage(ctx context.Context, convID, providerID, modelID, sy
 		return "", valueobject.Usage{}, err
 	}
 	scratch.Append(msg)
-	if err := svc.Send(ctx, scratch, prov, model.ApplyUnknownContextDefaults(), nil); err != nil {
+	key, err := d.credential(ctx, prov)
+	if err != nil {
+		return "", scratch.Usage(), err
+	}
+	if err := svc.Send(ctx, scratch, prov, key, model.ApplyUnknownContextDefaults(), nil); err != nil {
 		return "", scratch.Usage(), err
 	}
 	msgs := scratch.Messages()

@@ -36,7 +36,8 @@ const edit = (el, value) => {
 };
 
 const provider = (usable) => ({
-  id: 'or', name: 'OpenRouter', style: 'completion', endpoint: 'https://openrouter.ai/api/v1', stream: true, keyState: 'unset',
+  id: 'or', name: 'OpenRouter', style: 'completion', endpoint: 'https://openrouter.ai/api/v1', stream: true,
+  credential: { kind: 'none', state: 'unset' }, signInSupported: false,
   models: [{ id: 'm1', name: 'M1', contextWindow: 1_000_000, ...(usable === undefined ? {} : { usableContextWindow: usable }) }],
 });
 

@@ -23,7 +23,7 @@ func New(c *coremedia.Client) *Service { return &Service{c: c} }
 // The answer must score every document exactly once: a missing, repeated, or
 // out-of-range index, or a score that is not a number, is refused rather than
 // guessed at.
-func (s *Service) Rerank(ctx context.Context, prov *aggregate.Provider, model entity.Model, query string, documents []string) ([]float64, error) {
+func (s *Service) Rerank(ctx context.Context, prov *aggregate.Provider, key string, model entity.Model, query string, documents []string) ([]float64, error) {
 	family := prov.APIFamily()
 	if family != enum.APIOpenAI {
 		return nil, apperror.New(400, "this provider's API has no rerank surface — the rerank role needs an OpenAI-compatible provider", nil)
@@ -37,7 +37,7 @@ func (s *Service) Rerank(ctx context.Context, prov *aggregate.Provider, model en
 	if err != nil {
 		return nil, err
 	}
-	resp, err := s.c.Do(ctx, prov, coremedia.Request{
+	resp, err := s.c.Do(ctx, prov, key, coremedia.Request{
 		Method: http.MethodPost, Path: "rerank", Body: body, ContentType: "application/json",
 		Family: family, Log: "rerank",
 	})

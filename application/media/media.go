@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 
+	appprovider "github.com/jahrulnr/nusashell/application/provider"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
@@ -51,15 +52,27 @@ type Adapters struct {
 }
 
 type App struct {
-	providers drepo.Provider
-	roles     func() (Roles, error)
-	adapters  Adapters
+	providers   drepo.Provider
+	roles       func() (Roles, error)
+	adapters    Adapters
+	credentials appprovider.CredentialResolver
 }
 
 // New builds the use case. roles is read on every request, so a change
-// in Settings applies at once.
-func New(providers drepo.Provider, roles func() (Roles, error), adapters Adapters) *App {
-	return &App{providers: providers, roles: roles, adapters: adapters}
+// in Settings applies at once. credentials resolves the bearer material
+// each provider call sends.
+func New(providers drepo.Provider, roles func() (Roles, error), adapters Adapters, credentials appprovider.CredentialResolver) *App {
+	return &App{providers: providers, roles: roles, adapters: adapters, credentials: credentials}
+}
+
+// key resolves the bearer material one provider call sends — the api key,
+// or a refreshed account sign-in through the credential seam.
+func (a *App) key(ctx context.Context, prov *aggregate.Provider) (string, error) {
+	bearer, err := a.credentials.CredentialFor(ctx, prov, "")
+	if err != nil {
+		return "", err
+	}
+	return bearer.Token, nil
 }
 
 var _ dservice.MediaModels = (*App)(nil)
@@ -105,11 +118,14 @@ func (a *App) generateImage(ctx context.Context, prov *aggregate.Provider, model
 	if a.adapters.Image == nil {
 		return nil, apperror.New(501, "image generation is not available in this build", nil)
 	}
+	key, err := a.key(ctx, prov)
+	if err != nil {
+		return nil, err
+	}
 	if len(req.References) > 0 && !model.AcceptsInput(enum.ModalityImage) {
 		return nil, apperror.New(400, fmt.Sprintf("the image model %s makes images from text only; it takes no reference images", model.ID()), nil)
 	}
-	var err error
-	if req.Options, err = a.options(ctx, prov, model, enum.ModelTypeImage, saved); err != nil {
+	if req.Options, err = a.options(ctx, prov, key, model, enum.ModelTypeImage, saved); err != nil {
 		return nil, err
 	}
 	if req.Size != "" {
@@ -117,7 +133,7 @@ func (a *App) generateImage(ctx context.Context, prov *aggregate.Provider, model
 		// some size and resolution pairs.
 		delete(req.Options.Values, "resolution")
 	}
-	return a.adapters.Image.GenerateImage(ctx, prov, model, req)
+	return a.adapters.Image.GenerateImage(ctx, prov, key, model, req)
 }
 
 func (a *App) Speak(ctx context.Context, req dservice.SpeechRequest) (dservice.Media, error) {
@@ -144,9 +160,13 @@ func (a *App) speak(ctx context.Context, prov *aggregate.Provider, model entity.
 	if a.adapters.Speech == nil {
 		return dservice.Media{}, apperror.New(501, "speech is not available in this build", nil)
 	}
+	key, err := a.key(ctx, prov)
+	if err != nil {
+		return dservice.Media{}, err
+	}
 	// The owner's saved defaults fill what the caller left empty; a
 	// caller's own voice, delivery, or speed wins.
-	o, err := a.options(ctx, prov, model, enum.ModelTypeSpeech, saved)
+	o, err := a.options(ctx, prov, key, model, enum.ModelTypeSpeech, saved)
 	if err != nil {
 		return dservice.Media{}, err
 	}
@@ -159,7 +179,7 @@ func (a *App) speak(ctx context.Context, prov *aggregate.Provider, model entity.
 	if v, ok := o.Values["speed"].(float64); ok && req.Speed == nil {
 		req.Speed = &v
 	}
-	return a.adapters.Speech.Speak(ctx, prov, model, req)
+	return a.adapters.Speech.Speak(ctx, prov, key, model, req)
 }
 
 func (a *App) Transcribe(ctx context.Context, req dservice.TranscriptionRequest) (string, error) {
@@ -170,8 +190,12 @@ func (a *App) Transcribe(ctx context.Context, req dservice.TranscriptionRequest)
 	if err != nil {
 		return "", err
 	}
+	key, err := a.key(ctx, prov)
+	if err != nil {
+		return "", err
+	}
 	// As for speech: a saved default fills only what the caller left empty.
-	o, err := a.options(ctx, prov, model, enum.ModelTypeTranscription, model.MediaOptions())
+	o, err := a.options(ctx, prov, key, model, enum.ModelTypeTranscription, model.MediaOptions())
 	if err != nil {
 		return "", err
 	}
@@ -181,7 +205,7 @@ func (a *App) Transcribe(ctx context.Context, req dservice.TranscriptionRequest)
 	if v, ok := o.Values["prompt"].(string); ok && req.Prompt == "" {
 		req.Prompt = v
 	}
-	return a.adapters.Transcription.Transcribe(ctx, prov, model, req)
+	return a.adapters.Transcription.Transcribe(ctx, prov, key, model, req)
 }
 
 func (a *App) GenerateVideo(ctx context.Context, req dservice.VideoRequest, progress dservice.VideoProgress) (dservice.Media, error) {
@@ -220,11 +244,14 @@ func (a *App) generateVideo(ctx context.Context, prov *aggregate.Provider, model
 			return dservice.Media{}, apperror.New(400, fmt.Sprintf("the video model %s takes no %s input", model.ID(), mod), nil)
 		}
 	}
-	var err error
-	if req.Options, err = a.options(ctx, prov, model, enum.ModelTypeVideo, saved); err != nil {
+	key, err := a.key(ctx, prov)
+	if err != nil {
 		return dservice.Media{}, err
 	}
-	return a.adapters.Video.GenerateVideo(ctx, prov, model, req, progress)
+	if req.Options, err = a.options(ctx, prov, key, model, enum.ModelTypeVideo, saved); err != nil {
+		return dservice.Media{}, err
+	}
+	return a.adapters.Video.GenerateVideo(ctx, prov, key, model, req, progress)
 }
 
 // Roster answers each media role as a request would find it now: the
@@ -264,7 +291,9 @@ func (a *App) Roster(ctx context.Context) ([]dservice.MediaRole, error) {
 		r.Name, r.Inputs, r.Defaults = model.Name(), model.InputModalities(), model.MediaOptions()
 		if a.adapters.Options == nil {
 			r.CapabilitiesProblem = "generation options cannot be read in this build"
-		} else if caps, err := a.adapters.Options.MediaCapabilities(ctx, prov, model, s.kind, false); err != nil {
+		} else if key, err := a.key(ctx, prov); err != nil {
+			r.CapabilitiesProblem = apperror.As(err).Error()
+		} else if caps, err := a.adapters.Options.MediaCapabilities(ctx, prov, key, model, s.kind, false); err != nil {
 			r.CapabilitiesProblem = apperror.As(err).Error()
 		} else {
 			r.Capabilities = &caps
@@ -279,14 +308,14 @@ func (a *App) Roster(ctx context.Context) ([]dservice.MediaRole, error) {
 // before any paid call and fails closed: an option that cannot be
 // checked, or that the endpoint no longer takes, stops the request
 // rather than being dropped. A model with no options reads nothing.
-func (a *App) options(ctx context.Context, prov *aggregate.Provider, model entity.Model, media enum.ModelType, saved valueobject.MediaOptions) (valueobject.MediaRequestOptions, error) {
+func (a *App) options(ctx context.Context, prov *aggregate.Provider, key string, model entity.Model, media enum.ModelType, saved valueobject.MediaOptions) (valueobject.MediaRequestOptions, error) {
 	if saved.IsZero() {
 		return valueobject.MediaRequestOptions{}, nil
 	}
 	if a.adapters.Options == nil {
 		return valueobject.MediaRequestOptions{}, apperror.New(501, "generation options cannot be checked in this build, so the request was not sent", nil)
 	}
-	caps, err := a.adapters.Options.MediaCapabilities(ctx, prov, model, media, false)
+	caps, err := a.adapters.Options.MediaCapabilities(ctx, prov, key, model, media, false)
 	if err != nil {
 		return valueobject.MediaRequestOptions{}, apperror.New(apperror.As(err).StatusCode(),
 			fmt.Sprintf("the %s model %s has generation options set, and they could not be checked, so nothing was sent: %s", media, model.ID(), apperror.As(err).Error()), err)
@@ -340,7 +369,11 @@ func (a *App) Capabilities(ctx context.Context, providerID, modelID string, refr
 	default:
 		return "", valueobject.MediaCapabilities{}, apperror.New(400, fmt.Sprintf("%s is not an image, video, speech, or speech-to-text model; only those take saved options", modelID), nil)
 	}
-	caps, err := a.adapters.Options.MediaCapabilities(ctx, prov, model, media, refresh)
+	key, err := a.key(ctx, prov)
+	if err != nil {
+		return "", valueobject.MediaCapabilities{}, err
+	}
+	caps, err := a.adapters.Options.MediaCapabilities(ctx, prov, key, model, media, refresh)
 	return media, caps, err
 }
 
@@ -360,7 +393,11 @@ func (a *App) Embed(ctx context.Context, texts []string, purpose dservice.EmbedP
 	if err != nil {
 		return nil, "", err
 	}
-	vectors, err = a.adapters.Embedding.Embed(ctx, prov, m, texts, purpose)
+	key, err := a.key(ctx, prov)
+	if err != nil {
+		return nil, "", err
+	}
+	vectors, err = a.adapters.Embedding.Embed(ctx, prov, key, m, texts, purpose)
 	if err != nil {
 		return nil, "", err
 	}
@@ -385,7 +422,11 @@ func (a *App) Rerank(ctx context.Context, query string, documents []string) ([]f
 	if err != nil {
 		return nil, err
 	}
-	return a.adapters.Rerank.Rerank(ctx, prov, m, query, documents)
+	key, err := a.key(ctx, prov)
+	if err != nil {
+		return nil, err
+	}
+	return a.adapters.Rerank.Rerank(ctx, prov, key, m, query, documents)
 }
 
 // resolve reads the role's assignment and loads what it names: the

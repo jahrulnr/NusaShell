@@ -34,14 +34,32 @@ type ProviderApp struct {
 	secrets   drepo.SecretStore
 	catalog   dservice.ModelCatalog
 	mu        sync.Mutex
+	// oauth refreshes account sign-ins; nil means refresh is unavailable.
+	oauth OAuthRefresher
+	// signIn resolves the vendor device-code authorizer for a provider;
+	// nil, or a false answer, means the provider has no sign-in.
+	signIn DeviceAuthorizerFor
+	// signInSessions holds pending device-code sign-ins in memory — a
+	// restart drops them and the owner starts a new sign-in.
+	signInMu       sync.Mutex
+	signInSessions map[string]*signInSession
+	// refreshLocks serializes CredentialFor refreshes per provider id.
+	refreshLocks sync.Map
 	// onChange hears about every committed change to a provider record — a
 	// save, a catalog merge, a removal. It is set once at composition; nil is
 	// allowed.
 	onChange func(providerID string)
 }
 
-func New(providers drepo.Provider, secrets drepo.SecretStore, catalog dservice.ModelCatalog) *ProviderApp {
-	return &ProviderApp{providers: providers, secrets: secrets, catalog: catalog}
+func New(providers drepo.Provider, secrets drepo.SecretStore, catalog dservice.ModelCatalog, oauth OAuthRefresher, signIn DeviceAuthorizerFor) *ProviderApp {
+	return &ProviderApp{
+		providers:      providers,
+		secrets:        secrets,
+		catalog:        catalog,
+		oauth:          oauth,
+		signIn:         signIn,
+		signInSessions: map[string]*signInSession{},
+	}
 }
 
 // OnChange sets the socket broadcast hook. It is called after every committed

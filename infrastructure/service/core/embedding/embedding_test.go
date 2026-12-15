@@ -14,6 +14,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	coremedia "github.com/jahrulnr/nusashell/infrastructure/service/core/media"
 )
 
@@ -23,7 +24,7 @@ func provider(t *testing.T, endpoint string, style enum.Style) *aggregate.Provid
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.SetApiKey("k")
+	p.SetCredential(valueobject.NewAPIKeyCredential("k"))
 	return &p
 }
 
@@ -60,7 +61,7 @@ func TestRESTBatchesAndOrdersByIndex(t *testing.T) {
 	for i := range texts {
 		texts[i] = fmt.Sprintf("t%d", i)
 	}
-	got, err := New(coremedia.New(coremedia.Options{})).Embed(context.Background(), provider(t, srv.URL+"/v1", enum.StyleResponses),
+	got, err := New(coremedia.New(coremedia.Options{})).Embed(context.Background(), provider(t, srv.URL+"/v1", enum.StyleResponses), "k",
 		model("text-embedding-3-small"), texts, dservice.EmbedDocument)
 	if err != nil {
 		t.Fatal(err)
@@ -80,7 +81,7 @@ func TestRESTRejectsShortAnswer(t *testing.T) {
 		fmt.Fprint(w, `{"data":[{"index":0,"embedding":[1]}]}`)
 	}))
 	defer srv.Close()
-	_, err := New(coremedia.New(coremedia.Options{})).Embed(context.Background(), provider(t, srv.URL+"/v1", enum.StyleResponses),
+	_, err := New(coremedia.New(coremedia.Options{})).Embed(context.Background(), provider(t, srv.URL+"/v1", enum.StyleResponses), "k",
 		model("e"), []string{"a", "b"}, dservice.EmbedQuery)
 	if err == nil {
 		t.Fatal("a short answer was accepted")
@@ -103,7 +104,7 @@ func TestGeminiAsksForTheTask(t *testing.T) {
 		fmt.Fprint(w, `{"embeddings":[{"values":[0.5,0.25]}]}`)
 	}))
 	defer srv.Close()
-	got, err := New(coremedia.New(coremedia.Options{})).Embed(context.Background(), provider(t, srv.URL+"/v1beta", enum.StyleGenerateContent),
+	got, err := New(coremedia.New(coremedia.Options{})).Embed(context.Background(), provider(t, srv.URL+"/v1beta", enum.StyleGenerateContent), "k",
 		model("gemini-embedding-001"), []string{"q"}, dservice.EmbedQuery)
 	if err != nil || len(got) != 1 || got[0][1] != 0.25 {
 		t.Fatalf("%v %v", got, err)

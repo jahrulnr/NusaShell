@@ -77,7 +77,7 @@ func TestLiveActivityFollowsAnAgentTurn(t *testing.T) {
 // answers final text once the question carries its result.
 type askOwnerSvc struct{ calls int32 }
 
-func (s *askOwnerSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, onEvent event.TurnEventHandler) error {
+func (s *askOwnerSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, onEvent event.TurnEventHandler) error {
 	if atomic.AddInt32(&s.calls, 1) == 1 {
 		m, err := entity.NewMessage(enum.RoleAssistant, "asking the owner")
 		if err != nil {
@@ -122,6 +122,7 @@ func TestLiveActivityIsNotAnAnswerSurface(t *testing.T) {
 		}},
 		config.NewConfig(),
 		nil, "", nil, nil,
+		WithCredentials(testCredentials{}),
 	)
 	t.Cleanup(func() { _ = app.Shutdown(context.Background()) })
 

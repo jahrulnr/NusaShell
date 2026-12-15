@@ -167,7 +167,7 @@ func TestSkillMCPFakeACPEndToEnd(t *testing.T) {
 	fallback := filepath.Join(base, "fallback")
 	app := appconversation.New(convs, nil, map[enum.Environment]appjob.EnvironmentDriver{
 		enum.EnvironmentLocal: appjob.EnvironmentBundle{WorkspaceStore: repoworkspace.NewLocal(), DefaultRoot: fallback},
-	}, config.Config{}, repoconfig.NewLocal(), filepath.Join(base, "config.json"), nil, nil)
+	}, config.Config{}, repoconfig.NewLocal(), filepath.Join(base, "config.json"), nil, nil, appconversation.WithCredentials(testCredentials{}))
 	t.Cleanup(func() { app.Shutdown(context.Background()) })
 	runtimeUse, err := appskill.NewRuntime(appskill.RuntimeDeps{Workspace: app, Catalog: store, Resources: store})
 	if err != nil {

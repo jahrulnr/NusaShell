@@ -45,7 +45,7 @@ func skillsDriver(t *testing.T) (EnvironmentBundle, *skillDiscovery) {
 // announced baseline.
 func TestRunTurnCarriesSkillsCatalogInTheHead(t *testing.T) {
 	store := &scriptedSkillsStore{catalog: deltaCatalog("fixture")}
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -90,7 +90,7 @@ func TestRunTurnCarriesSkillsCatalogInTheHead(t *testing.T) {
 }
 
 func TestAgentCanCallSkillsCatalogAfterHydration(t *testing.T) {
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		Convs:  repoconversation.NewConversationRepository(t.TempDir()),
 		Config: config.ConversationConfig{MaxTurnStep: 4},
 	}
@@ -122,7 +122,7 @@ type skillsCallingService struct {
 	calls int
 }
 
-func (s *skillsCallingService) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *skillsCallingService) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	s.calls++
 	if s.calls == 1 {
 		agentCallable := false
@@ -153,7 +153,7 @@ func (s *skillsCallingService) Send(_ context.Context, conv *aggregate.Conversat
 
 type skillsSeeingService struct{ t *testing.T }
 
-func (s *skillsSeeingService) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *skillsSeeingService) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	s.t.Helper()
 	if !conv.HeadCommitted() {
 		s.t.Fatal("provider called before the head committed")
@@ -177,7 +177,7 @@ func TestSkillsHeadSurvivesCompaction(t *testing.T) {
 	for _, reactive := range []bool{false, true} {
 		t.Run(map[bool]string{false: "budget", true: "413"}[reactive], func(t *testing.T) {
 			store := &scriptedSkillsStore{catalog: deltaCatalog("fixture")}
-			d := Deps{
+			d := Deps{Credentials: testCredentials{},
 				SummaryTool: mustSummaryTool(t),
 				Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 				Config:      config.ConversationConfig{MaxTurnStep: 4, CompactBudgetPct: 100, CompactKeepTail: 1},
@@ -223,12 +223,12 @@ type skillsFoldService struct {
 	inner *foldWatchSvc
 }
 
-func (s *skillsFoldService) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, model entity.Model, emit event.TurnEventHandler) error {
+func (s *skillsFoldService) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, _ string, model entity.Model, emit event.TurnEventHandler) error {
 	if isFoldRequest(conv) {
-		return s.inner.Send(ctx, conv, prov, model, emit)
+		return s.inner.Send(ctx, conv, prov, "", model, emit)
 	}
 	if !strings.Contains(conv.SystemPrompt(), "- fixture [builtin]") {
 		s.t.Fatal("provider cannot see catalog after compaction")
 	}
-	return s.inner.Send(ctx, conv, prov, model, emit)
+	return s.inner.Send(ctx, conv, prov, "", model, emit)
 }

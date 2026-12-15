@@ -71,7 +71,7 @@ func newStudioWS(t *testing.T) (*httptestServerShim, *wsconversation.Hub, *appco
 			WorkspaceStore: repoworkspace.NewLocal(), DefaultRoot: t.TempDir(),
 		}},
 		config.NewConfig(), nil, "", nil, nil,
-		appconversation.WithMedia(studioMediaFake{}, func() (string, error) { return root, nil }))
+		appconversation.WithMedia(studioMediaFake{}, func() (string, error) { return root, nil }), appconversation.WithCredentials(testCredentials{}))
 	hub := wsconversation.NewHub(t.Context(), app)
 	srv, authority := wsServer(t, hub, httpdelivery.Deps{Conversations: app})
 	return &httptestServerShim{close: srv.Close}, hub, app, "http://" + authority

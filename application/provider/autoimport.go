@@ -148,7 +148,12 @@ func (app *ProviderApp) importModels(ctx context.Context, id string) (added, rem
 		return nil, nil, false, err
 	}
 	listCtx, cancel := context.WithTimeout(ctx, catalogListTimeout)
-	catalog, err := app.catalog.ListModels(listCtx, loaded)
+	bearer, err := app.CredentialFor(ctx, loaded, "")
+	if err != nil {
+		cancel()
+		return nil, nil, false, err
+	}
+	catalog, err := app.catalog.ListModels(listCtx, loaded, bearer.Token)
 	cancel()
 	if err != nil {
 		return nil, nil, false, err
@@ -183,7 +188,7 @@ func (app *ProviderApp) importModels(ctx context.Context, id string) (added, rem
 	// a different provider surface, and its models would land on a
 	// provider they cannot serve.
 	if snap.Provider.Endpoint() != loaded.Endpoint() || snap.Provider.Style() != loaded.Style() ||
-		snap.ApiKeyRef != before.ApiKeyRef || now.ApiKey() != loaded.ApiKey() {
+		snap.ApiKeyRef != before.ApiKeyRef || now.Credential() != loaded.Credential() {
 		return nil, nil, false, nil
 	}
 	models := snap.Provider.Models()
@@ -233,11 +238,12 @@ func (app *ProviderApp) importModels(ctx context.Context, id string) (added, rem
 		return nil, nil, false, nil
 	}
 	snap.Provider.SetModels(models)
-	// Inspect hydrates with an empty apiKey — the record's credential field
-	// only survives in ApiKeyRef. Reattach the raw ref verbatim before Save
-	// or the refresh would wipe the "secret:"/"env:" indirection — and never
-	// Load's resolved material, which Save would persist as plaintext.
-	snap.Provider.SetApiKey(snap.ApiKeyRef)
+	// Inspect hydrates with an empty credential — the record's credential
+	// reference only survives in ApiKeyRef. Reattach the raw ref verbatim
+	// before Save or the refresh would wipe the "secret:"/"env:" indirection
+	// — and never Load's resolved material, which Save would persist as
+	// plaintext.
+	snap.Provider.SetCredential(valueobject.NewAPIKeyCredential(snap.ApiKeyRef))
 	if err := app.providers.Save(ctx, snap.Provider); err != nil {
 		return nil, nil, false, err
 	}

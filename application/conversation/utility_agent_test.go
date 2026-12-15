@@ -134,6 +134,7 @@ func utilityAgentFixture(t *testing.T, rt *utilityAgentRuntime) (*ConversationAp
 		WithAgents(agents, agents, rt),
 		WithModelCalls(calls),
 		WithUtilityWorkspace(t.TempDir()),
+		WithCredentials(testCredentials{}),
 	)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

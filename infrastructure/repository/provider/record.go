@@ -92,7 +92,6 @@ func encodeProvider(g *aggregate.Provider) providerRecord {
 		Name:       g.Name(),
 		Style:      g.Style().String(),
 		Endpoint:   g.Endpoint(),
-		ApiKey:     g.ApiKey(),
 		Stream:     g.StreamMode(),
 		Aggregator: g.Aggregator().String(),
 	}
@@ -154,9 +153,11 @@ func encodeProvider(g *aggregate.Provider) providerRecord {
 	return rec
 }
 
-// decodeProvider hydrates the record; apiKey arrives already resolved —
-// dereferencing env/secret refs is the repository's job, not mapping's.
-func decodeProvider(rec providerRecord, apiKey string) (*aggregate.Provider, error) {
+// decodeProvider hydrates the record; resolved arrives already
+// dereferenced — env/secret refs are the repository's job, not mapping's —
+// and decodes through the vault credential encoding: a raw string is an
+// api key, a "{"-leading JSON object is an account sign-in.
+func decodeProvider(rec providerRecord, resolved string) (*aggregate.Provider, error) {
 	style, ok := enum.ParseStyle(rec.Style)
 	if !ok {
 		return nil, fmt.Errorf("provider %q: unknown style %q", rec.ID, rec.Style)
@@ -165,7 +166,11 @@ func decodeProvider(rec providerRecord, apiKey string) (*aggregate.Provider, err
 	if err != nil {
 		return nil, err
 	}
-	g.SetApiKey(apiKey)
+	cred, err := decodeCredential(rec.ID, resolved)
+	if err != nil {
+		return nil, err
+	}
+	g.SetCredential(cred)
 	if err := g.SetAggregator(enum.Aggregator(rec.Aggregator)); err != nil {
 		return nil, fmt.Errorf("provider %q: %w", rec.ID, err)
 	}

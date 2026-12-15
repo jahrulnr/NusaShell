@@ -11,10 +11,10 @@ import (
 type TextModelService interface {
 	// Send performs one completion attempt against prov, appending the
 	// resulting assistant message and usage onto conv. Implementations are
-	// stateless translators — endpoint and credentials are read from prov per
-	// call, so a re-Loaded provider (rotated key, moved endpoint) takes
-	// effect immediately. Model and provider selection — including fallback
-	// — belong to the application layer.
+	// stateless translators — endpoint is read from prov per call and key
+	// carries the resolved credential, so a re-Loaded provider (rotated
+	// key, moved endpoint) takes effect immediately. Model and provider
+	// selection — including fallback — belong to the application layer.
 	//
 	// In stream mode onEvent receives domain events as they arrive (deltas,
 	// completed tool calls, finished/error). In non-stream mode the
@@ -26,7 +26,7 @@ type TextModelService interface {
 	// that identity: rate-limited tries another provider, a dead credential
 	// marks a provider dead, context overflow compacts rather than falls
 	// back. The message is safe to show; upstream detail stays internal.
-	Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, model entity.Model, onEvent event.TurnEventHandler) error
+	Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, key string, model entity.Model, onEvent event.TurnEventHandler) error
 }
 
 // CompactionSanitizer is the optional provider capability that owns

@@ -540,9 +540,11 @@ makes that true.
 single point of dereference. Literal keys are vaulted under the canonical
 name `provider/<id>/api_key` by `ProviderApp.Upsert`, which sequences vault
 write → record save → stale-ref cleanup so a dangling ref can't brick a
-provider. Reads answer `ProviderInfo` — `KeyRef`, `KeySet`, `Broken`, never
-material — which is why `toInfo` reads through `Inspect`, the
-hydration path that deliberately skips resolving the key. An unset env
+provider. Reads answer `ProviderInfo` — `KeyRef`, `KeySet`, `Broken`, and
+`Credential`, the decoded sign-in kind/state/account — which is why
+`toInfo` reads through `Inspect`, the management-plane hydration that
+resolves the stored value only far enough to classify the credential and
+never attaches material to the provider aggregate. An unset env
 var fails the load rather than resolving to `""`, because a silent empty
 key becomes a misleading upstream 401.
 

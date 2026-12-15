@@ -165,9 +165,10 @@ func newACPFixture(t *testing.T, mutate func(*config.WebSearchConfig)) acpFixtur
 			}
 			return live.WebSearch, nil
 		},
-		Settings: counted,
-		Secrets:  secrets,
-		Defaults: Defaults{Limit: 10, Timeout: 10 * time.Second},
+		Settings:    counted,
+		Secrets:     secrets,
+		Credentials: testCredentials{},
+		Defaults:    Defaults{Limit: 10, Timeout: 10 * time.Second},
 	})
 	repo := repoagent.New(t.TempDir(), secrets)
 	agent, err := aggregate.NewAgent("searcher", "Search Agent", "/bin/true", nil, enum.ApprovalPolicyAutoAll)

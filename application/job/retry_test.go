@@ -32,7 +32,7 @@ type flakySvc struct {
 	upstream bool
 }
 
-func (s *flakySvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *flakySvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	if atomic.AddInt32(&s.calls, 1) <= s.fails {
 		if s.upstream {
 			return apperror.FromStatus(s.status, "provider request timed out", errors.New("provider HTTP response"))
@@ -48,7 +48,7 @@ func (s *flakySvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggr
 // A transient 5xx clears on its own: the turn retries inside the same
 // call and completes — the user never sees the blip.
 func TestRunTurnRetriesTransientUpstreamFailure(t *testing.T) {
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -69,7 +69,7 @@ func TestRunTurnRetriesTransientUpstreamFailure(t *testing.T) {
 // Each retry pause is announced on the turn's stream before it starts — a
 // provider asking for quiet reads as a pause, not as a stalled reply.
 func TestRunTurnAnnouncesRetryWait(t *testing.T) {
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -97,7 +97,7 @@ func TestRunTurnAnnouncesRetryWait(t *testing.T) {
 
 // Client statuses never clear on their own — one call and out.
 func TestRunTurnNoRetryOnClientError(t *testing.T) {
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -115,7 +115,7 @@ func TestRunTurnNoRetryOnClientError(t *testing.T) {
 // A provider that stays down exhausts the bounded retries and the turn
 // fails — the backlog never stalls on it.
 func TestRunTurnRetryExhaustion(t *testing.T) {
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -201,7 +201,7 @@ func shrinkOffline(t *testing.T, poll, cap time.Duration) {
 // then takes the same provider attempt again when connectivity returns.
 func TestRunTurnWaitsOfflineThenRetries(t *testing.T) {
 	shrinkOffline(t, time.Millisecond, 20*time.Millisecond)
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -239,7 +239,7 @@ func TestRunTurnWaitsOfflineThenRetries(t *testing.T) {
 // consuming either bounded provider retry; it then immediately resumes.
 func TestRunTurnWaitsForDNSRecoveryThenRetries(t *testing.T) {
 	shrinkOffline(t, time.Millisecond, 20*time.Millisecond)
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -272,7 +272,7 @@ func TestRunTurnWaitsForDNSRecoveryThenRetries(t *testing.T) {
 func TestRunTurnDoesNotWaitForMissingProviderDNSName(t *testing.T) {
 	shrinkOffline(t, time.Millisecond, 20*time.Millisecond)
 	probe := &scriptProbe{online: []bool{false}, resolves: []bool{false}}
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -312,7 +312,7 @@ func TestRunTurnUpstream408RetriesAndCanExhaustAsFailure(t *testing.T) {
 		{name: "exhausts", fails: 9, want: int32(1 + len(sendRetryBackoff))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			d := Deps{
+			d := Deps{Credentials: testCredentials{},
 				SummaryTool: mustSummaryTool(t),
 				Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 				Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -348,7 +348,7 @@ type scriptedFailureSvc struct {
 	first error
 }
 
-func (s *scriptedFailureSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *scriptedFailureSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	s.calls++
 	if s.calls == 1 {
 		return s.first
@@ -363,7 +363,7 @@ func (s *scriptedFailureSvc) Send(_ context.Context, conv *aggregate.Conversatio
 // the record a reloaded client reads.
 func TestRunTurnOfflineCapFailsWithOfflineCode(t *testing.T) {
 	shrinkOffline(t, time.Millisecond, 2*time.Millisecond)
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -392,7 +392,7 @@ func TestRunTurnOfflineCapFailsWithOfflineCode(t *testing.T) {
 // turn immediately instead of sitting out the cap.
 func TestRunTurnCancelDuringOfflineWait(t *testing.T) {
 	shrinkOffline(t, 20*time.Millisecond, time.Minute)
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -418,7 +418,7 @@ type emitThenFailSvc struct {
 	status int
 }
 
-func (s *emitThenFailSvc) Send(_ context.Context, _ *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, emit event.TurnEventHandler) error {
+func (s *emitThenFailSvc) Send(_ context.Context, _ *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, emit event.TurnEventHandler) error {
 	atomic.AddInt32(&s.calls, 1)
 	emit(event.NewDeltaEvent("partial"))
 	return apperror.New(s.status, "upstream stream broken", errors.New("mid-read failure"))
@@ -430,7 +430,7 @@ type streamThenRecoverSvc struct {
 	calls int32
 }
 
-func (s *streamThenRecoverSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, emit event.TurnEventHandler) error {
+func (s *streamThenRecoverSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, emit event.TurnEventHandler) error {
 	if atomic.AddInt32(&s.calls, 1) == 1 {
 		emit(event.NewDeltaEvent("failed segment"))
 		return apperror.New(502, "upstream stream broken", errors.New("mid-read failure"))
@@ -446,7 +446,7 @@ func (s *streamThenRecoverSvc) Send(_ context.Context, conv *aggregate.Conversat
 // attempt persisted nothing, and the client drops its segment when it sees
 // retry_wait. History carries only the attempt that succeeded.
 func TestRunTurnRetriesAfterStreamedDeltas(t *testing.T) {
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -500,7 +500,7 @@ type commitThenFailSvc struct {
 	status int
 }
 
-func (s *commitThenFailSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *commitThenFailSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	atomic.AddInt32(&s.calls, 1)
 	m, _ := entity.NewMessage(enum.RoleAssistant, "committed")
 	conv.Append(m)
@@ -511,7 +511,7 @@ func (s *commitThenFailSvc) Send(_ context.Context, conv *aggregate.Conversation
 // the failure: that message is the turn's outcome, and the error surfaces
 // instead of a second attempt.
 func TestRunTurnNoRetryAfterAppendedMessage(t *testing.T) {
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -539,7 +539,7 @@ func TestRunTurnNoRetryAfterAppendedMessage(t *testing.T) {
 // a Retry regenerates the answer and the partial the reader watched
 // vanishes.
 func TestRunTurnKeepsStreamedTextOnFailure(t *testing.T) {
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -596,7 +596,7 @@ func TestInterruptedReplyKeepsAnswerTextOnly(t *testing.T) {
 // A 413 after emitted output can't compact-and-retry either — the
 // delta already crossed the wire, so the overflow error propagates.
 func TestRunTurn413AfterEmittedDeltaPropagates(t *testing.T) {
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -650,13 +650,13 @@ func (e retryAfterError) Error() string             { return e.err.Error() }
 func (e retryAfterError) Unwrap() error             { return e.err }
 func (e retryAfterError) RetryAfter() time.Duration { return e.delay }
 
-func (s *retryAfterSvc) Send(_ context.Context, _ *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *retryAfterSvc) Send(_ context.Context, _ *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	atomic.AddInt32(&s.calls, 1)
 	return retryAfterError{err: apperror.New(429, "rate limited", errors.New("too many requests")), delay: 5 * time.Second}
 }
 
 func TestRunTurnHonorsRetryAfter(t *testing.T) {
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},

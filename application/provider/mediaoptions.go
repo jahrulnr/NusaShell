@@ -39,8 +39,8 @@ func (app *ProviderApp) SetMediaOptions(ctx context.Context, providerID, modelID
 	}
 	models[i].SetMediaOptions(opts)
 	snap.Provider.SetModels(models)
-	// Inspect hydrates with an empty apiKey; the stored reference rides
+	// Inspect hydrates with an empty credential; the stored reference rides
 	// back verbatim, never resolved material (see importModels).
-	snap.Provider.SetApiKey(snap.ApiKeyRef)
+	snap.Provider.SetCredential(valueobject.NewAPIKeyCredential(snap.ApiKeyRef))
 	return app.providers.Save(ctx, snap.Provider)
 }

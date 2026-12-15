@@ -35,7 +35,7 @@ func TestRescueDropsAWithdrawnSteer(t *testing.T) {
 	run := func(t *testing.T, recallErr error) ([]valueobject.UserInput, *SteeringReceipt) {
 		t.Helper()
 		var calls []valueobject.UserInput
-		d := Deps{
+		d := Deps{Credentials: testCredentials{},
 			Inputs: recallErrQueue{err: recallErr},
 			NextTurn: func(_ string, in valueobject.UserInput, _ valueobject.TurnOrigin) error {
 				calls = append(calls, in)

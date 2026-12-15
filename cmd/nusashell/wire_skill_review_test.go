@@ -23,6 +23,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	repoconfig "github.com/jahrulnr/nusashell/infrastructure/repository/config"
 	reposecret "github.com/jahrulnr/nusashell/infrastructure/repository/secret"
 )
@@ -175,7 +176,7 @@ func TestReviewRoomStepCapFollowsSharedConfig(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(workspaceRoot, "notes.txt"), []byte("deploy is green\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	eng, err := compose(cfg, secrets, configPath, workspaceRoot)
+	eng, err := compose(cfg, secrets, configPath, workspaceRoot, testCredentials{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +189,7 @@ func TestReviewRoomStepCapFollowsSharedConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prov.SetApiKey("e2e-key")
+	prov.SetCredential(valueobject.NewAPIKeyCredential("e2e-key"))
 	prov.DisableStream()
 	model, err := entity.NewModel("m1")
 	if err != nil {

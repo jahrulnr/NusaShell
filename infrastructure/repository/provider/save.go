@@ -7,6 +7,7 @@ import (
 	"os"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
@@ -26,15 +27,33 @@ func (r *ProviderRepository) Save(ctx context.Context, prov *aggregate.Provider)
 	defer r.mu.Unlock()
 
 	rec := encodeProvider(prov)
-	switch v := prov.ApiKey(); {
-	case v == "" || valueobject.IsKeyRef(v):
-		rec.ApiKey = v
-	case r.secrets == nil:
-		return apperror.NewInternalError("provider key storage unconfigured",
-			fmt.Errorf("literal apiKey for %q requires a secret store", prov.ID()))
-	default:
+	switch cred := prov.Credential(); cred.Kind() {
+	case enum.CredentialNone:
+		rec.ApiKey = ""
+	case enum.CredentialAPIKey:
+		v := cred.APIKey()
+		switch {
+		case v == "" || valueobject.IsKeyRef(v):
+			rec.ApiKey = v
+		case r.secrets == nil:
+			return apperror.NewInternalError("provider key storage unconfigured",
+				fmt.Errorf("literal apiKey for %q requires a secret store", prov.ID()))
+		default:
+			key := drepo.ProviderSecretKey(prov.ID())
+			if err := r.secrets.Set(ctx, key, v); err != nil {
+				return err
+			}
+			rec.ApiKey = valueobject.SecretRef(key)
+		}
+	case enum.CredentialOAuth:
+		// The sign-in's tokens vault under the same slot an api key
+		// would — the record keeps naming it by reference either way.
+		if r.secrets == nil {
+			return apperror.NewInternalError("provider key storage unconfigured",
+				fmt.Errorf("oauth credential for %q requires a secret store", prov.ID()))
+		}
 		key := drepo.ProviderSecretKey(prov.ID())
-		if err := r.secrets.Set(ctx, key, v); err != nil {
+		if err := r.secrets.Set(ctx, key, encodeCredential(cred)); err != nil {
 			return err
 		}
 		rec.ApiKey = valueobject.SecretRef(key)

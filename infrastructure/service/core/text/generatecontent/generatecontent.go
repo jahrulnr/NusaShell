@@ -70,7 +70,7 @@ func New(opts coretext.Options) *Service {
 // decode, then append the assistant message and usage onto conv. Stream
 // mode selects :streamGenerateContent?alt=sse; events reach onEvent
 // uniformly either way.
-func (s *Service) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, model entity.Model, onEvent event.TurnEventHandler) (retErr error) {
+func (s *Service) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, key string, model entity.Model, onEvent event.TurnEventHandler) (retErr error) {
 	stream := prov.StreamMode()
 	body, err := encodeRequest(conv, model, wire.MediaRoot{Dir: coretext.FileRoot(conv, s.fileRoot), Store: s.fileStore, Readers: s.readers})
 	if err != nil {
@@ -109,7 +109,7 @@ func (s *Service) Send(ctx context.Context, conv *aggregate.Conversation, prov *
 		return err
 	}
 	// x-goog-api-key is canonical on this surface — Bearer often fails.
-	req.Header.Set("x-goog-api-key", prov.ApiKey())
+	req.Header.Set("x-goog-api-key", key)
 	req.Header.Set("Content-Type", "application/json")
 	if s.referer != "" {
 		req.Header.Set("HTTP-Referer", s.referer)

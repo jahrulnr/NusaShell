@@ -987,23 +987,61 @@ func TestApplyOverBudget(t *testing.T) {
 	}
 }
 
-// The refusal names how far over the budget the catalog would be, with the
-// thousands separator the owner reads in a sentence.
+// The refusal names how far over the budget the learned skills would be, with
+// the thousands separator the owner reads in a sentence.
 func TestApplyOverBudgetNamesTheOverage(t *testing.T) {
 	w, deps := decideSetup()
 	const otherDesc = 1500
-	w.catalog = append(w.catalog, repository.Skill{Name: "other", Description: strings.Repeat("d", otherDesc), Source: "builtin"})
+	w.catalog = append(w.catalog, repository.Skill{Name: "other", Description: strings.Repeat("d", otherDesc), Source: "nusashell"})
 	p := decideProposal(t, enum.SkillProposalCreate)
 	w.proposals[p.ID()] = p
 	total := len(p.Name()) + len(p.Description()) + len("other") + otherDesc
 	deps.Budget = total - 1234
 	err := applyStored(context.Background(), deps, p.ID())
-	const want = "the catalog would be over its byte budget by 1,234 bytes"
+	const want = "the learned skills would be over their byte budget by 1,234 bytes"
 	if apperror.As(err).StatusCode() != 409 || err.Error() != want {
 		t.Errorf("over budget: %v; want a 409 saying %q", err, want)
 	}
 	if len(w.files) != 0 {
 		t.Error("an over-budget accept wrote a file")
+	}
+}
+
+// The owner's own skills are not budgeted: a builtin row of any size leaves the
+// learned budget alone.
+func TestApplyDoesNotBudgetTheOwnersSkills(t *testing.T) {
+	w, deps := decideSetup()
+	w.catalog = append(w.catalog, repository.Skill{Name: "other", Description: strings.Repeat("d", 1500), Source: "builtin"})
+	p := decideProposal(t, enum.SkillProposalCreate)
+	w.proposals[p.ID()] = p
+	deps.Budget = len(p.Name()) + len(p.Description())
+	if err := applyStored(context.Background(), deps, p.ID()); err != nil {
+		t.Fatalf("a builtin skill counted against the learned-skill budget: %v", err)
+	}
+}
+
+// A patch rewrites its target in place, so the target's old bytes leave the
+// learned budget with it: a patch exactly at budget is admitted, and one byte
+// over is refused. The other learned skill still counts in full.
+func TestApplyPatchBudgetLeavesTheTargetOut(t *testing.T) {
+	const otherName, otherDesc = "other-skill", "Use when doing other things"
+	patchBytes := len("release-notes") + len("Use when writing release notes")
+	total := patchBytes + len(otherName) + len(otherDesc)
+	for _, c := range []struct {
+		budget   int
+		admitted bool
+	}{{total, true}, {total - 1, false}} {
+		w, deps := decideSetup()
+		decidePatchWorld(t, w)
+		decideLearnedSkill(w, otherName, otherDesc, "## Steps\n1. sort the queue", map[string]string{})
+		deps.Budget = c.budget
+		err := applyStored(context.Background(), deps, w.proposals["sprop_test"].ID())
+		switch {
+		case c.admitted && err != nil:
+			t.Errorf("a patch at budget %d was refused: %v", c.budget, err)
+		case !c.admitted && (apperror.As(err).StatusCode() != 409 || !strings.Contains(err.Error(), "over their byte budget")):
+			t.Errorf("a patch one byte over budget: %v; want a 409 naming the budget", err)
+		}
 	}
 }
 
@@ -1013,7 +1051,7 @@ func TestApplyRefusesAnUnsetBudget(t *testing.T) {
 	p := decideProposal(t, enum.SkillProposalCreate)
 	w.proposals[p.ID()] = p
 	err := applyStored(context.Background(), deps, p.ID())
-	if apperror.As(err).StatusCode() != 409 || !strings.Contains(err.Error(), "no catalog budget") {
+	if apperror.As(err).StatusCode() != 409 || !strings.Contains(err.Error(), "no learned-skill budget") {
 		t.Fatalf("unset budget: %v; want a 409 that says none is set", err)
 	}
 }

@@ -25,7 +25,7 @@ func liveToolCall(t *testing.T, id, name, input string) entity.ToolCall {
 // must exist anyway and the room's calls must read back while the turn runs.
 func TestLiveActivityRecordsTheTurnsCalls(t *testing.T) {
 	activity := NewLiveActivity()
-	d := Deps{LiveActivity: activity}
+	d := Deps{Credentials: testCredentials{}, LiveActivity: activity}
 
 	handler, seal, turnID := liveTurn(d, "c_1", "send", valueobject.TurnOrigin{}, nil)
 	if handler == nil {
@@ -77,7 +77,7 @@ func TestLiveActivityStillForwardsEveryEvent(t *testing.T) {
 	var got []enum.TurnEventKind
 	downstream := func(ev event.TurnEvent) { got = append(got, ev.Kind()) }
 
-	handler, seal, _ := liveTurn(Deps{LiveActivity: activity}, "c_1", "send", valueobject.TurnOrigin{}, downstream)
+	handler, seal, _ := liveTurn(Deps{Credentials: testCredentials{}, LiveActivity: activity}, "c_1", "send", valueobject.TurnOrigin{}, downstream)
 	tc := liveToolCall(t, "call-1", "exec", `{"command":"pwd"}`)
 	handler(event.NewToolCallEvent(tc))
 	handler(event.NewDeltaEvent("hi"))
@@ -150,7 +150,7 @@ func TestLiveActivityKeepsTheLastTwelveCalls(t *testing.T) {
 // can neither write into nor clear the new one's.
 func TestLiveActivityIsolatesAnOlderTurn(t *testing.T) {
 	activity := NewLiveActivity()
-	d := Deps{LiveActivity: activity}
+	d := Deps{Credentials: testCredentials{}, LiveActivity: activity}
 
 	oldHandler, oldSeal, _ := liveTurn(d, "c_1", "send", valueobject.TurnOrigin{}, nil)
 	newHandler, newSeal, _ := liveTurn(d, "c_1", "send", valueobject.TurnOrigin{}, nil)

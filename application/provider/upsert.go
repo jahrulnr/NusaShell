@@ -174,7 +174,7 @@ func (app *ProviderApp) write(ctx context.Context, in ProviderInput) error {
 		}
 		ref = valueobject.SecretRef(key)
 	}
-	prov.SetApiKey(ref)
+	prov.SetCredential(valueobject.NewAPIKeyCredential(ref))
 
 	if err := app.providers.Save(ctx, &prov); err != nil {
 		return err

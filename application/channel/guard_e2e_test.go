@@ -22,6 +22,7 @@ import (
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	appguard "github.com/jahrulnr/nusashell/application/guard"
 	appjob "github.com/jahrulnr/nusashell/application/job"
+	appprovider "github.com/jahrulnr/nusashell/application/provider"
 	"github.com/jahrulnr/nusashell/infrastructure/config"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
@@ -122,7 +123,7 @@ type scriptSvc struct {
 
 var _ dservice.TextModelService = (*scriptSvc)(nil)
 
-func (s *scriptSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *scriptSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.calls++
@@ -147,6 +148,22 @@ func (s *scriptSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *agg
 // jobRunner is the channel.Runner the WebSocket hub plays in production,
 // reduced to what this fixture needs: it runs the real appjob.Send
 // synchronously and hands the channel the turn's ChannelReply fact.
+// testCredentials resolves bearer material the way the production seam
+// does for these fixtures — the stored api key or oauth access token,
+// never a refresh.
+type testCredentials struct{}
+
+func (testCredentials) CredentialFor(_ context.Context, p *aggregate.Provider, _ string) (appprovider.Bearer, error) {
+	c := p.Credential()
+	if c.Kind() == enum.CredentialAPIKey {
+		return appprovider.Bearer{Token: c.APIKey()}, nil
+	}
+	if t, ok := c.OAuth(); ok {
+		return appprovider.Bearer{Token: t.AccessToken, AccountID: t.Account.ID}, nil
+	}
+	return appprovider.Bearer{}, nil
+}
+
 type jobRunner struct {
 	deps appjob.Deps
 	mu   sync.Mutex
@@ -265,7 +282,7 @@ func newGuardE2E(t *testing.T, decide func(checkpoint, subject string) stubAnswe
 
 	guardAudit := repoguard.New(db)
 	guardApp := appguard.New(guardAudit, providers,
-		coredecision.New(coremedia.New(coremedia.Options{})), nil,
+		coredecision.New(coremedia.New(coremedia.Options{})), nil, testCredentials{},
 		func() (string, string) { return "gw1", "decide-1" }, nil)
 
 	contact, err := aggregate.NewContact("ct_ana", "Ana", valueobject.ContactPolicyTrusted,
@@ -291,10 +308,11 @@ func newGuardE2E(t *testing.T, decide func(checkpoint, subject string) stubAnswe
 				Tools:       map[string]dservice.Tool{},
 			},
 		},
-		Config:    config.ConversationConfig{MaxTurnStep: 4},
-		Contacts:  &e2eContacts{adm: adm},
-		Guard:     guardApp,
-		Approvals: appjob.NewApprovals(),
+		Config:      config.ConversationConfig{MaxTurnStep: 4},
+		Contacts:    &e2eContacts{adm: adm},
+		Guard:       guardApp,
+		Approvals:   appjob.NewApprovals(),
+		Credentials: testCredentials{},
 	}}
 
 	rooms := &fakeRooms{infos: map[string]drepo.ConversationInfo{}, history: map[string][]entity.Message{}, pending: map[string][]valueobject.ApprovalRequest{}}

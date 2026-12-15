@@ -39,7 +39,7 @@ func providerFixture(t *testing.T, id, model, answer string) (*aggregate.Provide
 	if err != nil {
 		t.Fatal(err)
 	}
-	prov.SetApiKey("sk-test")
+	prov.SetCredential(valueobject.NewAPIKeyCredential("sk-test"))
 	prov.DisableStream()
 	m, _ := entity.NewModel(model)
 	prov.SetModels([]entity.Model{m})
@@ -74,7 +74,7 @@ func fallbackFixtureRoles(t *testing.T, threadsRole, chatRole config.ModelRole, 
 		map[enum.Environment]appjob.EnvironmentDriver{enum.EnvironmentLocal: appjob.EnvironmentBundle{
 			Services: map[enum.Style]dservice.TextModelService{enum.StyleCompletion: textcompletion.New(coretext.Options{})},
 		}},
-		cfg, nil, "", nil, nil, opts...,
+		cfg, nil, "", nil, nil, append([]Option{WithCredentials(testCredentials{})}, opts...)...,
 	)
 	t.Cleanup(func() { _ = app.Shutdown(context.Background()) })
 	return app, providers, oldProv, fallbackProv
@@ -387,7 +387,7 @@ func agentFixtureWithRepo(t *testing.T, cfg config.Config) (*ConversationApp, *s
 	app := New(
 		repoconversation.NewConversationRepository(t.TempDir()), providers,
 		map[enum.Environment]appjob.EnvironmentDriver{enum.EnvironmentLocal: appjob.EnvironmentBundle{DefaultRoot: t.TempDir()}},
-		cfg, nil, "", nil, nil, WithAgents(agents, agents, rt),
+		cfg, nil, "", nil, nil, WithAgents(agents, agents, rt), WithCredentials(testCredentials{}),
 	)
 	t.Cleanup(func() { _ = app.Shutdown(context.Background()) })
 	return app, rt, agents

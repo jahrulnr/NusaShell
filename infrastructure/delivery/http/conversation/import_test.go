@@ -16,6 +16,7 @@ import (
 
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	appjob "github.com/jahrulnr/nusashell/application/job"
+	appprovider "github.com/jahrulnr/nusashell/application/provider"
 	"github.com/jahrulnr/nusashell/infrastructure/config"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/internal/transport"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
@@ -30,6 +31,23 @@ import (
 // fakeImportSurface records what the transport forwards and answers
 // canned results; it proves the routes parse, gate, and project without
 // needing a room store.
+
+// testCredentials resolves bearer material the way the production seam
+// does for these fixtures — the stored api key or oauth access token,
+// never a refresh.
+type testCredentials struct{}
+
+func (testCredentials) CredentialFor(_ context.Context, p *aggregate.Provider, _ string) (appprovider.Bearer, error) {
+	c := p.Credential()
+	if c.Kind() == enum.CredentialAPIKey {
+		return appprovider.Bearer{Token: c.APIKey()}, nil
+	}
+	if t, ok := c.OAuth(); ok {
+		return appprovider.Bearer{Token: t.AccessToken, AccountID: t.Account.ID}, nil
+	}
+	return appprovider.Bearer{}, nil
+}
+
 type fakeImportSurface struct {
 	preview     appconversation.ImportPreview
 	result      appconversation.ImportResult
@@ -371,7 +389,7 @@ func importAppRoute(t *testing.T) (*gin.Engine, *repoconversation.ConversationRe
 		WorkspaceStore: repoworkspace.NewLocal(), DefaultRoot: t.TempDir(),
 	}}
 	app := appconversation.New(repo, repoprovider.NewProviderRepository(t.TempDir(), nil),
-		envs, config.NewConfig(), nil, "", nil, nil)
+		envs, config.NewConfig(), nil, "", nil, nil, appconversation.WithCredentials(testCredentials{}))
 	r := gin.New()
 	registerImport(r.Group("/api"), app)
 	return r, repo

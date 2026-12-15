@@ -43,7 +43,7 @@ func (h *hangingTool) Execute(ctx context.Context, _ entity.ToolCall, _ dservice
 // proof the turn continued past the timed-out tool.
 type hangThenAnswerSvc struct{ calls int }
 
-func (s *hangThenAnswerSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *hangThenAnswerSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	s.calls++
 	m, err := entity.NewMessage(enum.RoleAssistant, "done after the timeout")
 	if err != nil {
@@ -79,7 +79,7 @@ func shrinkDeadline(t *testing.T, d time.Duration) {
 // stopper, so the turn dies canceled instead of completing — red.
 func TestToolDeadlineIsATimedOutResultNotACancel(t *testing.T) {
 	shrinkDeadline(t, 150*time.Millisecond)
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -150,7 +150,7 @@ func (x *internalTimeoutTool) Execute(context.Context, entity.ToolCall, dservice
 // A tool's own typed timeout is the readable outcome even though the turn's
 // four-minute ceiling never fired; failed stays true either way.
 func TestToolInternalTimeoutUsesReadableFailureText(t *testing.T) {
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -261,7 +261,7 @@ func (s slowSummary) Execute(ctx context.Context, call entity.ToolCall, emit dse
 func TestCompactionIsNotCapped(t *testing.T) {
 	shrinkDeadline(t, 50*time.Millisecond)
 	slow := slowSummary{inner: mustSummaryTool(t), delay: 200 * time.Millisecond}
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		SummaryTool: slow,
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 64, CompactBudgetPct: 100, CompactKeepTail: 2},
@@ -303,7 +303,7 @@ type callThenAnswerSvc struct {
 	calls int
 }
 
-func (s *callThenAnswerSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *callThenAnswerSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	s.calls++
 	m, err := entity.NewMessage(enum.RoleAssistant, "reviewed")
 	if err != nil {
@@ -330,7 +330,7 @@ func (s *callThenAnswerSvc) Send(_ context.Context, conv *aggregate.Conversation
 // dropping the dservice.Unbounded check records the timed-out text instead.
 func TestSidekickWaitOutlivesTheTurnSeam(t *testing.T) {
 	shrinkDeadline(t, 100*time.Millisecond)
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},

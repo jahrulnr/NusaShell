@@ -46,7 +46,7 @@ type snapSvc struct {
 	folded bool
 }
 
-func (s *snapSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *snapSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	if s.live != nil && conv != s.live {
 		s.folded = true
 		m, _ := entity.NewMessage(enum.RoleAssistant, "handoff: earlier screenshots summarized")
@@ -100,7 +100,7 @@ func snapRoom(t *testing.T, d Deps, userImages, extra int) *aggregate.Conversati
 
 func mediaDeps(t *testing.T, keepTail int) Deps {
 	t.Helper()
-	return Deps{
+	return Deps{Credentials: testCredentials{},
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 8, CompactKeepTail: keepTail},
@@ -238,7 +238,7 @@ type mediaCountSvc struct {
 	seen int
 }
 
-func (s *mediaCountSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *mediaCountSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	s.seen = conv.MediaCount(enum.ModalityImage)
 	m, _ := entity.NewMessage(enum.RoleAssistant, "done")
 	conv.Append(m)

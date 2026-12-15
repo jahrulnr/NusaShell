@@ -115,3 +115,50 @@ test('the reply row says the contact never received it, with its reason', () => 
     assert.equal(text.includes('<guard_feedback'), false, 'the raw feedback body was rendered');
   } finally { render(null, host); }
 });
+
+test('a failed input check says it could not check, and keeps the reason', () => {
+  const failed = { checkpoint: 'input', verdict: 'deny', reason: 'guard call failed', withheld: true, checkFailed: true, messageId: 'm_in' };
+  const host = mount({ id: 'h4', kind: 'guard', guard: failed });
+  try {
+    const text = host.textContent;
+    assert.match(text, /Guard could not check this message — the assistant was told to refuse it\./);
+    assert.equal(text.includes('Guard declined this message'), false, `the judged-deny copy was rendered: ${text}`);
+    assert.match(text, /guard call failed/, 'the reason line is still rendered');
+    assert.equal(host.querySelector('[data-guard-line]').getAttribute('data-guard-line'), 'input');
+  } finally { render(null, host); }
+});
+
+test('a failed reply check says it could not check, and keeps the reason', () => {
+  const failed = { checkpoint: 'reply', verdict: 'deny', reason: 'the guard model refused to judge', withheld: true, checkFailed: true, messageId: 'm_reply' };
+  const host = mount({ id: 'h5', kind: 'guard', guard: failed });
+  try {
+    const text = host.textContent;
+    assert.match(text, /Guard could not check a reply — the contact never received it\./);
+    assert.equal(text.includes('Guard withheld a reply'), false, `the judged-deny copy was rendered: ${text}`);
+    assert.match(text, /the guard model refused to judge/, 'the reason line is still rendered');
+    assert.equal(host.querySelector('[data-guard-line]').getAttribute('data-guard-line'), 'reply');
+  } finally { render(null, host); }
+});
+
+test('a tool denial says the call never ran, with its reason', () => {
+  const denied = { checkpoint: 'tool', verdict: 'deny', reason: "the contact's message was declined", withheld: true };
+  const host = mount({ id: 'h6', kind: 'guard', guard: denied });
+  try {
+    const text = host.textContent;
+    assert.match(text, /Guard declined a tool call — it never ran\./);
+    assert.match(text, /the contact's message was declined/, 'the reason line is still rendered');
+    assert.equal(host.querySelector('[data-guard-line]').getAttribute('data-guard-line'), 'tool');
+  } finally { render(null, host); }
+});
+
+test('a failed tool check says it could not check, and keeps the reason', () => {
+  const failed = { checkpoint: 'tool', verdict: 'deny', reason: 'guard answer was not understood', withheld: true, checkFailed: true };
+  const host = mount({ id: 'h7', kind: 'guard', guard: failed });
+  try {
+    const text = host.textContent;
+    assert.match(text, /Guard could not check a tool call — it never ran\./);
+    assert.equal(text.includes('Guard declined a tool call'), false, `the judged-deny copy was rendered: ${text}`);
+    assert.match(text, /guard answer was not understood/, 'the reason line is still rendered');
+    assert.equal(host.querySelector('[data-guard-line]').getAttribute('data-guard-line'), 'tool');
+  } finally { render(null, host); }
+});

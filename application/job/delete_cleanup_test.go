@@ -145,7 +145,7 @@ func TestDeleteCleanupRunsAfterSuccessfulDelete(t *testing.T) {
 	agent := &recordingAgentRuntime{}
 	var deleted atomic.Int32
 	var notified atomic.Int32
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		Convs: convs, Inputs: inputs, Terminals: terms, AgentRuntime: agent,
 		OnDeleted:         func(string) { deleted.Add(1) },
 		InputQueueChanged: func(string) { notified.Add(1) },
@@ -190,7 +190,7 @@ func TestDeleteFailureRunsNoPostRemovalCleanup(t *testing.T) {
 	terms := &recordingTerminals{}
 	agent := &recordingAgentRuntime{}
 	var deleted atomic.Int32
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		Convs: convs, Inputs: inputs, Terminals: terms, AgentRuntime: agent,
 		OnDeleted: func(string) { deleted.Add(1) },
 	}
@@ -221,7 +221,7 @@ func TestDeleteEmptyGenerationSkipsPurge(t *testing.T) {
 	convs := &stubDeleteConversations{generation: "", genErr: errors.New("no generation")}
 	inputs := &stubInputQueue{}
 	terms := &recordingTerminals{}
-	d := Deps{Convs: convs, Inputs: inputs, Terminals: terms}
+	d := Deps{Credentials: testCredentials{}, Convs: convs, Inputs: inputs, Terminals: terms}
 	runDelete(t, d)
 
 	if got := inputs.calls(); len(got) != 0 {
@@ -238,7 +238,7 @@ func TestCleanupRemovedRoomIgnoresCanceledContext(t *testing.T) {
 	inputs := &stubInputQueue{honorCtx: true}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	Deps{Inputs: inputs}.CleanupRemovedRoom(ctx, "room", "g1", "", "", false)
+	Deps{Credentials: testCredentials{}, Inputs: inputs}.CleanupRemovedRoom(ctx, "room", "g1", "", "", false)
 
 	if got := inputs.calls(); len(got) != 1 || got[0] != "room@g1" {
 		t.Fatalf("purge under canceled ctx = %v", got)
@@ -250,7 +250,7 @@ func TestCleanupRemovedRoomIgnoresCanceledContext(t *testing.T) {
 // new session early.
 func TestCleanupRemovedRoomWaitAgentIsSynchronous(t *testing.T) {
 	agent := &recordingAgentRuntime{releaseGate: make(chan struct{})}
-	d := Deps{AgentRuntime: agent}
+	d := Deps{Credentials: testCredentials{}, AgentRuntime: agent}
 
 	done := make(chan struct{})
 	go func() {
@@ -285,7 +285,7 @@ func TestCleanupRemovedRoomDetachedByDefault(t *testing.T) {
 		releaseGate: make(chan struct{}),
 		gateEntered: make(chan struct{}),
 	}
-	d := Deps{AgentRuntime: agent}
+	d := Deps{Credentials: testCredentials{}, AgentRuntime: agent}
 
 	d.CleanupRemovedRoom(context.Background(), "room", "", "", "", false)
 	// The detached goroutine parks inside the gated Release; once it has

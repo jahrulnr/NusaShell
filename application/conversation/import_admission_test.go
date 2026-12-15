@@ -26,7 +26,7 @@ func importTestApp(t *testing.T) *ConversationApp {
 	}
 	providers := repoprovider.NewProviderRepository(t.TempDir(), secrets)
 	convs := repoconversation.NewConversationRepository(t.TempDir())
-	return New(convs, providers, map[enum.Environment]appjob.EnvironmentDriver{}, config.NewConfig(), nil, "", nil, nil)
+	return New(convs, providers, map[enum.Environment]appjob.EnvironmentDriver{}, config.NewConfig(), nil, "", nil, nil, WithCredentials(testCredentials{}))
 }
 
 // importFakeJob is a queuedJob that records what the broker did to it:

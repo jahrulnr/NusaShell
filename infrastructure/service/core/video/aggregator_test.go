@@ -61,7 +61,7 @@ func TestNineRouterVideoJob(t *testing.T) {
 	nine := aggregatorProvider(t, srv.URL+"/v1", enum.AggregatorNineRouter)
 	frame := &dservice.Media{MediaType: "image/png", Data: []byte("png")}
 
-	got, err := s.GenerateVideo(context.Background(), nine, model("xai/grok-imagine-video"),
+	got, err := s.GenerateVideo(context.Background(), nine, "k", model("xai/grok-imagine-video"),
 		dservice.VideoRequest{Prompt: "cat", Duration: 6, FirstFrame: frame}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -73,7 +73,7 @@ func TestNineRouterVideoJob(t *testing.T) {
 		t.Errorf("body %v — the xAI dialect, model id as 9router names it", submitted)
 	}
 
-	if _, err := s.GenerateVideo(context.Background(), nine, model("grok-imagine-video"),
+	if _, err := s.GenerateVideo(context.Background(), nine, "k", model("grok-imagine-video"),
 		dservice.VideoRequest{Prompt: "cat", References: []dservice.Media{{MediaType: "audio/mpeg", Data: []byte("a")}}}, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -108,14 +108,14 @@ func TestNineRouterVideoInline(t *testing.T) {
 	s := New(coremedia.New(coremedia.Options{}), time.Millisecond)
 	nine := aggregatorProvider(t, srv.URL+"/v1", enum.AggregatorNineRouter)
 
-	got, err := s.GenerateVideo(context.Background(), nine, model("muse-web/video"), dservice.VideoRequest{Prompt: "cat"}, nil)
+	got, err := s.GenerateVideo(context.Background(), nine, "k", model("muse-web/video"), dservice.VideoRequest{Prompt: "cat"}, nil)
 	if err != nil || string(got.Data) != string(mp4) || polls.Load() != 0 {
 		t.Fatalf("executor: %v %q, polls %d — a finished job is not polled", err, got.Data, polls.Load())
 	}
 
 	on := true
 	frame := &dservice.Media{MediaType: "image/png", Data: []byte("png")}
-	got, err = s.GenerateVideo(context.Background(), nine, model("vertex/veo-3.1"),
+	got, err = s.GenerateVideo(context.Background(), nine, "k", model("vertex/veo-3.1"),
 		dservice.VideoRequest{Prompt: "cat", FirstFrame: frame, GenerateAudio: &on}, nil)
 	if err != nil || string(got.Data) != string(mp4) || got.MediaType != "video/mp4" {
 		t.Fatalf("vertex: %v %s %q", err, got.MediaType, got.Data)
@@ -133,7 +133,7 @@ func TestNineRouterVideoInline(t *testing.T) {
 		"vertex last frame":   {"vertex/veo-3.1", dservice.VideoRequest{Prompt: "p", FirstFrame: frame, LastFrame: frame}},
 		"unread upstream ref": {"kie/video", dservice.VideoRequest{Prompt: "p", FirstFrame: frame}},
 	} {
-		if _, err := s.GenerateVideo(context.Background(), nine, model(tc.model), tc.req, nil); err == nil {
+		if _, err := s.GenerateVideo(context.Background(), nine, "k", model(tc.model), tc.req, nil); err == nil {
 			t.Errorf("%s: sent", name)
 		}
 	}
@@ -171,13 +171,13 @@ func TestOmniRouteVideo(t *testing.T) {
 	frame := &dservice.Media{MediaType: "image/png", Data: []byte("png")}
 
 	var seen []string
-	got, err := s.GenerateVideo(context.Background(), omni, model("xai/grok-imagine-video"), dservice.VideoRequest{Prompt: "cat"},
+	got, err := s.GenerateVideo(context.Background(), omni, "k", model("xai/grok-imagine-video"), dservice.VideoRequest{Prompt: "cat"},
 		func(s string) { seen = append(seen, s) })
 	if err != nil || string(got.Data) != string(mp4) || got.MediaType != "video/mp4" || len(seen) != 1 {
 		t.Fatalf("inline: %v %s %q, progress %v", err, got.MediaType, got.Data, seen)
 	}
 
-	got, err = s.GenerateVideo(context.Background(), omni, model("openrouter/google/veo-3.1"),
+	got, err = s.GenerateVideo(context.Background(), omni, "k", model("openrouter/google/veo-3.1"),
 		dservice.VideoRequest{Prompt: "cat", FirstFrame: frame}, nil)
 	if err != nil || string(got.Data) != string(mp4) {
 		t.Fatalf("url: %v %q", err, got.Data)
@@ -186,10 +186,10 @@ func TestOmniRouteVideo(t *testing.T) {
 		t.Errorf("openrouter upstream body %v — OmniRoute passes OpenRouter's fields on", submitted)
 	}
 
-	if _, err := s.GenerateVideo(context.Background(), omni, model("vertex/veo-3.1"), dservice.VideoRequest{Prompt: "p", FirstFrame: frame}, nil); err == nil {
+	if _, err := s.GenerateVideo(context.Background(), omni, "k", model("vertex/veo-3.1"), dservice.VideoRequest{Prompt: "p", FirstFrame: frame}, nil); err == nil {
 		t.Error("a frame went to an upstream whose field is unread")
 	}
-	if _, err := s.GenerateVideo(context.Background(), omni, model("vertex/veo-3.1"), dservice.VideoRequest{Prompt: "p", Duration: 8}, nil); err != nil {
+	if _, err := s.GenerateVideo(context.Background(), omni, "k", model("vertex/veo-3.1"), dservice.VideoRequest{Prompt: "p", Duration: 8}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if submitted["prompt"] != "p" || submitted["duration"] != 8.0 || len(submitted) != 3 {

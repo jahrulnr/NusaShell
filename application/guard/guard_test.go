@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	appprovider "github.com/jahrulnr/nusashell/application/provider"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
@@ -27,6 +28,22 @@ func auditRepo(t *testing.T) *repoguard.Repository {
 	}
 	t.Cleanup(func() { db.Close() })
 	return repoguard.New(db)
+}
+
+// testCredentials resolves bearer material the way the production seam
+// does for these fixtures — the stored api key or oauth access token,
+// never a refresh.
+type testCredentials struct{}
+
+func (testCredentials) CredentialFor(_ context.Context, p *aggregate.Provider, _ string) (appprovider.Bearer, error) {
+	c := p.Credential()
+	if c.Kind() == enum.CredentialAPIKey {
+		return appprovider.Bearer{Token: c.APIKey()}, nil
+	}
+	if t, ok := c.OAuth(); ok {
+		return appprovider.Bearer{Token: t.AccessToken, AccountID: t.Account.ID}, nil
+	}
+	return appprovider.Bearer{}, nil
 }
 
 // providersFake serves one provider whose catalog holds a decision model
@@ -72,7 +89,7 @@ type fakeDecide struct {
 	block    bool
 }
 
-func (f *fakeDecide) Choose(ctx context.Context, prov *aggregate.Provider, model entity.Model, q valueobject.ChoiceQuestion) (valueobject.ChoiceAnswer, error) {
+func (f *fakeDecide) Choose(ctx context.Context, prov *aggregate.Provider, _ string, model entity.Model, q valueobject.ChoiceQuestion) (valueobject.ChoiceAnswer, error) {
 	f.calls++
 	f.question = q
 	f.provID, f.modelID = prov.ID(), model.ID()
@@ -159,7 +176,7 @@ func TestCheckDecisionMapping(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			decide := &fakeDecide{answer: tc.answer, err: tc.decideErr}
-			app := New(repo, providers, decide, nil, modelFn("or", "decide-1"), nil)
+			app := New(repo, providers, decide, nil, testCredentials{}, modelFn("or", "decide-1"), nil)
 			d := app.Check(ctx, baseQuery())
 			if d.Verdict != tc.wantVerdict || d.Failed != tc.wantFailed || d.Reason != tc.wantReason {
 				t.Fatalf("decision %+v, want %s failed=%v %q", d, tc.wantVerdict, tc.wantFailed, tc.wantReason)
@@ -203,7 +220,7 @@ func TestCheckFailClosedPaths(t *testing.T) {
 	// no telemetry row (no call was made).
 	decide := &fakeDecide{}
 	calls := &fakeCalls{}
-	app := New(repo, providers, decide, calls, modelFn("", ""), nil)
+	app := New(repo, providers, decide, calls, testCredentials{}, modelFn("", ""), nil)
 	d := app.Check(ctx, baseQuery())
 	if d.Verdict != enum.GuardDeny || !d.Failed || d.LatencyMS != 0 || d.Model != "" {
 		t.Fatalf("no-model decision %+v", d)
@@ -220,7 +237,7 @@ func TestCheckFailClosedPaths(t *testing.T) {
 	}
 
 	// decide nil → deny + Failed.
-	app = New(repo, providers, nil, calls, modelFn("or", "decide-1"), nil)
+	app = New(repo, providers, nil, calls, testCredentials{}, modelFn("or", "decide-1"), nil)
 	d = app.Check(ctx, baseQuery())
 	if d.Verdict != enum.GuardDeny || !d.Failed || d.Reason != "guard call failed" {
 		t.Fatalf("nil decide decision %+v", d)
@@ -228,7 +245,7 @@ func TestCheckFailClosedPaths(t *testing.T) {
 
 	// Timeout → deny + Failed, promptly, with a failed telemetry row.
 	decide3 := &fakeDecide{block: true}
-	app3 := New(repo, providers, decide3, calls, modelFn("or", "decide-1"), nil)
+	app3 := New(repo, providers, decide3, calls, testCredentials{}, modelFn("or", "decide-1"), nil)
 	app3.timeout = 50 * time.Millisecond
 	before := len(calls.rows)
 	start := time.Now()
@@ -246,7 +263,7 @@ func TestCheckFailClosedPaths(t *testing.T) {
 	// Over-long subject: deny without a call, Failed false.
 	decideLong := &fakeDecide{answer: choiceAnswer("allow", conf(0.9))}
 	callsLong := &fakeCalls{}
-	appLong := New(repo, providers, decideLong, callsLong, modelFn("or", "decide-1"), nil)
+	appLong := New(repo, providers, decideLong, callsLong, testCredentials{}, modelFn("or", "decide-1"), nil)
 	q := baseQuery()
 	q.Subject = strings.Repeat("x", 12001)
 	d = appLong.Check(ctx, q)
@@ -282,7 +299,7 @@ func TestCheckModelResolutionFailsClosed(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			decide := &fakeDecide{answer: choiceAnswer("allow", conf(0.9))}
 			calls := &fakeCalls{}
-			app := New(repo, tc.providers, decide, calls, modelFn("or", tc.model), nil)
+			app := New(repo, tc.providers, decide, calls, testCredentials{}, modelFn("or", tc.model), nil)
 			d := app.Check(ctx, baseQuery())
 			if d.Verdict != enum.GuardDeny || !d.Failed || d.Reason != "guard call failed" {
 				t.Fatalf("decision %+v", d)
@@ -307,7 +324,7 @@ func TestCheckQuestionAssembly(t *testing.T) {
 	providers := providersFake{prov: guardProvider(t)}
 
 	decide := &fakeDecide{answer: choiceAnswer("allow", conf(0.9))}
-	app := New(repo, providers, decide, nil, modelFn("or", "decide-1"), nil)
+	app := New(repo, providers, decide, nil, testCredentials{}, modelFn("or", "decide-1"), nil)
 
 	q := baseQuery()
 	q.GroupName = "Team"
@@ -357,7 +374,7 @@ func TestCheckQuestionAssembly(t *testing.T) {
 	// prompt reads "None beyond the above.", an empty brief "none", and
 	// an empty contact name "an unknown sender".
 	decide2 := &fakeDecide{answer: choiceAnswer("deny", conf(0.5))}
-	app2 := New(repo, providers, decide2, nil, modelFn("or", "decide-1"), nil)
+	app2 := New(repo, providers, decide2, nil, testCredentials{}, modelFn("or", "decide-1"), nil)
 	q2 := baseQuery()
 	q2.Checkpoint = enum.GuardReply
 	q2.Sensitive = "yes"
@@ -387,7 +404,7 @@ func TestCheckTelemetry(t *testing.T) {
 
 	calls := &fakeCalls{}
 	decide := &fakeDecide{answer: choiceAnswer("allow", conf(0.93))}
-	app := New(repo, providers, decide, calls, modelFn("or", "decide-1"), nil)
+	app := New(repo, providers, decide, calls, testCredentials{}, modelFn("or", "decide-1"), nil)
 	_ = app.Check(ctx, baseQuery())
 	if len(calls.rows) != 1 {
 		t.Fatalf("telemetry rows = %d, want 1", len(calls.rows))
@@ -402,7 +419,7 @@ func TestCheckTelemetry(t *testing.T) {
 
 	callsErr := &fakeCalls{}
 	decideErr := &fakeDecide{err: errors.New("provider down")}
-	appErr := New(repo, providers, decideErr, callsErr, modelFn("or", "decide-1"), nil)
+	appErr := New(repo, providers, decideErr, callsErr, testCredentials{}, modelFn("or", "decide-1"), nil)
 	_ = appErr.Check(ctx, baseQuery())
 	if len(callsErr.rows) != 1 {
 		t.Fatalf("error telemetry rows = %d, want 1", len(callsErr.rows))
@@ -420,7 +437,7 @@ func TestCheckAuditPersistsConfidence(t *testing.T) {
 	providers := providersFake{prov: guardProvider(t)}
 
 	decide := &fakeDecide{answer: choiceAnswer("deny", conf(0.87))}
-	app := New(repo, providers, decide, nil, modelFn("or", "decide-1"), nil)
+	app := New(repo, providers, decide, nil, testCredentials{}, modelFn("or", "decide-1"), nil)
 	d := app.Check(ctx, baseQuery())
 	rows, err := app.Decisions(ctx, drepo.GuardAuditQuery{ContactID: "contact_1"})
 	if err != nil || len(rows) != 1 {
@@ -436,7 +453,7 @@ func TestDecisionsListing(t *testing.T) {
 	repo := auditRepo(t)
 	providers := providersFake{prov: guardProvider(t)}
 	gen := &fakeDecide{answer: choiceAnswer("deny", conf(0.5))}
-	app := New(repo, providers, gen, nil, modelFn("or", "decide-1"), nil)
+	app := New(repo, providers, gen, nil, testCredentials{}, modelFn("or", "decide-1"), nil)
 
 	first := app.Check(ctx, baseQuery())
 	q2 := baseQuery()
@@ -506,7 +523,7 @@ func TestDecisionsScopeName(t *testing.T) {
 	}
 
 	// No port wired: no scopeName anywhere.
-	app := New(repo, nil, nil, nil, nil, nil)
+	app := New(repo, nil, nil, nil, testCredentials{}, nil, nil)
 	rows, err := app.Decisions(ctx, drepo.GuardAuditQuery{})
 	if err != nil || len(rows) != 4 {
 		t.Fatalf("rows %d %v", len(rows), err)

@@ -9,7 +9,8 @@ import "fmt"
 // so a setting change applies to the next finished turn. Skills admin routes
 // are independent of it and stay mounted in every mode.
 //
-// CatalogMaxBytes is the catalog's byte budget. The owner sets it, and an
+// CatalogMaxBytes is the learned-skill byte budget: the owner's own skills are
+// not counted. The owner sets it, and an
 // explicit 0 is a real choice — "no budget", so the loop cannot learn a
 // skill — while an absent leaf takes defaultCatalogMaxBytes. A pointer is
 // what tells those two apart: the defaults pass fills every zero int leaf,

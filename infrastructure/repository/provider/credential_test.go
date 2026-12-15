@@ -1,0 +1,174 @@
+package repoprovider
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+	reposecret "github.com/jahrulnr/nusashell/infrastructure/repository/secret"
+)
+
+func oauthToken() valueobject.OAuthToken {
+	return valueobject.OAuthToken{
+		AccessToken:  "at-secret",
+		RefreshToken: "rt-secret",
+		ExpiresAt:    time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC),
+		Account:      valueobject.OAuthAccount{ID: "acct-1", Email: "dev@example.com", Name: "Dev"},
+		Revoked:      true,
+	}
+}
+
+// R1: an api key encodes byte for byte — no JSON wrapping.
+func TestCredentialEncodeAPIKeyByteEqual(t *testing.T) {
+	c := valueobject.NewAPIKeyCredential("sk-raw-key")
+	if got := encodeCredential(c); got != "sk-raw-key" {
+		t.Fatalf("encodeCredential = %q, want the raw key", got)
+	}
+}
+
+// R2: an oauth credential round-trips tokens, account, expiry, and the
+// revoked flag through encode → decode.
+func TestCredentialEncodeDecodeOAuthRoundtrip(t *testing.T) {
+	in := valueobject.NewOAuthCredential(oauthToken())
+	decoded, err := decodeCredential("p", encodeCredential(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := decoded.OAuth()
+	if !ok || decoded.Kind() != enum.CredentialOAuth {
+		t.Fatalf("decoded kind = %v ok=%v", decoded.Kind(), ok)
+	}
+	want := oauthToken()
+	if got.AccessToken != want.AccessToken || got.RefreshToken != want.RefreshToken ||
+		!got.ExpiresAt.Equal(want.ExpiresAt) || got.Revoked != want.Revoked ||
+		got.Account != want.Account {
+		t.Fatalf("decoded token = %+v, want %+v", got, want)
+	}
+}
+
+// R3: the stored oauth JSON names its kind.
+func TestOAuthVaultRecordHasKind(t *testing.T) {
+	raw := encodeCredential(valueobject.NewOAuthCredential(oauthToken()))
+	var rec map[string]any
+	if err := json.Unmarshal([]byte(raw), &rec); err != nil {
+		t.Fatal(err)
+	}
+	if rec["kind"] != "oauth" {
+		t.Fatalf("stored credential kind = %v, want \"oauth\"", rec["kind"])
+	}
+}
+
+// R4: a stored value that is not JSON and does not start with "{" is an
+// api key — even when it happens to be valid JSON of another shape.
+func TestDecodeNonBraceIsAPIKey(t *testing.T) {
+	for _, stored := range []string{"sk-live", "plain json [1,2]", "  padded-key  "} {
+		c, err := decodeCredential("p", stored)
+		if err != nil {
+			t.Fatalf("decodeCredential(%q) = %v", stored, err)
+		}
+		if c.Kind() != enum.CredentialAPIKey || c.APIKey() != stored {
+			t.Fatalf("decodeCredential(%q) = %v key %q", stored, c.Kind(), c.APIKey())
+		}
+	}
+}
+
+// R5: a "{"-leading value that is not valid JSON is a malformed stored
+// credential — the error names the provider and says so.
+func TestDecodeMalformedBraceIsError(t *testing.T) {
+	for _, stored := range []string{"{not json", `{"kind":"oauth","expires_at":`, "  {  "} {
+		_, err := decodeCredential("prov-x", stored)
+		if err == nil || !strings.Contains(err.Error(), "prov-x") ||
+			!strings.Contains(err.Error(), "stored credential is malformed") {
+			t.Fatalf("decodeCredential(%q) = %v, want malformed-credential error naming prov-x", stored, err)
+		}
+	}
+}
+
+// R6: a "{"-leading value whose kind is not "oauth" — including a
+// well-formed record of another kind and an expires_at that does not
+// parse — is the same malformed error, never an api key.
+func TestDecodeNonOAuthKindIsError(t *testing.T) {
+	for _, stored := range []string{
+		`{"kind":"api_key","access_token":"x"}`,
+		`{"kind":"oauth","expires_at":"not-a-time"}`,
+		`{}`,
+	} {
+		_, err := decodeCredential("prov-y", stored)
+		if err == nil || !strings.Contains(err.Error(), "prov-y") ||
+			!strings.Contains(err.Error(), "stored credential is malformed") {
+			t.Fatalf("decodeCredential(%q) = %v, want malformed-credential error naming prov-y", stored, err)
+		}
+	}
+}
+
+// R7: SaveCredential with a none credential deletes the vault entry, and
+// deleting an already-missing entry is not an error.
+func TestSaveCredentialNoneDeletes(t *testing.T) {
+	secrets, err := reposecret.New(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer secrets.Close()
+	repo := NewProviderRepository(t.TempDir(), secrets).(*ProviderRepository)
+	ctx := context.Background()
+	key := "provider/g/api_key"
+
+	if err := secrets.Set(ctx, key, "material"); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SaveCredential(ctx, "g", valueobject.Credential{}); err != nil {
+		t.Fatalf("SaveCredential none = %v", err)
+	}
+	if _, err := secrets.Get(ctx, key); apperror.As(err).StatusCode() != apperror.StatusNotFound {
+		t.Fatalf("vault entry survived none credential: %v", err)
+	}
+	// Missing entry is already clean — the second delete must not fail.
+	if err := repo.SaveCredential(ctx, "g", valueobject.Credential{}); err != nil {
+		t.Fatalf("SaveCredential none on missing entry = %v", err)
+	}
+}
+
+// The vault write and the Load read agree end to end: a provider saved
+// with an api key references the vault slot, and SaveCredential rotating
+// that slot to an oauth sign-in hydrates back through the same reference.
+func TestSaveCredentialLoadRoundtrip(t *testing.T) {
+	secrets, err := reposecret.New(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer secrets.Close()
+	repo := NewProviderRepository(t.TempDir(), secrets)
+	ctx := context.Background()
+
+	g, err := aggregate.NewProvider("g", "n", "https://x", enum.StyleCompletion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.SetCredential(valueobject.NewAPIKeyCredential("sk-first"))
+	if err := repo.Save(ctx, &g); err != nil {
+		t.Fatal(err)
+	}
+	want := valueobject.NewOAuthCredential(oauthToken())
+	if err := repo.SaveCredential(ctx, "g", want); err != nil {
+		t.Fatal(err)
+	}
+	got, err := repo.Load(ctx, "g")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gt, ok := got.Credential().OAuth()
+	if !ok {
+		t.Fatalf("loaded credential kind = %v, want oauth", got.Credential().Kind())
+	}
+	wt := oauthToken()
+	if gt.AccessToken != wt.AccessToken || gt.RefreshToken != wt.RefreshToken ||
+		!gt.ExpiresAt.Equal(wt.ExpiresAt) || gt.Account != wt.Account || gt.Revoked != wt.Revoked {
+		t.Fatalf("loaded token = %+v, want %+v", gt, wt)
+	}
+}

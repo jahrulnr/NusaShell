@@ -15,6 +15,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	reposecret "github.com/jahrulnr/nusashell/infrastructure/repository/secret"
 )
@@ -47,7 +48,7 @@ func TestSkillImprovementGenerateCannotReachTheRoomModel(t *testing.T) {
 	t.Cleanup(func() { secrets.Close() })
 	cfg := config.NewConfig()
 	cfg.Storage.Dir = t.TempDir()
-	eng, err := compose(cfg, secrets, "", t.TempDir())
+	eng, err := compose(cfg, secrets, "", t.TempDir(), testCredentials{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +61,7 @@ func TestSkillImprovementGenerateCannotReachTheRoomModel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prov.SetApiKey("sk-test")
+	prov.SetCredential(valueobject.NewAPIKeyCredential("sk-test"))
 	prov.DisableStream()
 	m, _ := entity.NewModel("m1")
 	prov.SetModels([]entity.Model{m})

@@ -202,3 +202,30 @@ func TestGuardFeedbackForTool(t *testing.T) {
 		t.Fatalf("the judged message leaked into the rendered feedback:\n%s", input.Text())
 	}
 }
+
+// CheckFailed marks a deny where the guard could not judge — a failed
+// call, an unreadable answer, a refusal — and never a configuration gap:
+// the two flags are mutually exclusive by construction.
+func TestGuardFeedbackCheckFailed(t *testing.T) {
+	// a. A failed check that is not a configuration gap.
+	fb := GuardDecision{Verdict: enum.GuardDeny, Reason: "guard call failed", Failed: true}.Feedback(enum.GuardInput)
+	if !fb.CheckFailed || fb.Misconfigured {
+		t.Fatalf("failed-check feedback = %+v, want CheckFailed only", fb)
+	}
+	// b. A misconfigured deny is never a failed check.
+	fb = GuardDecision{Verdict: enum.GuardDeny, Reason: "no guard model is assigned", Failed: true, Misconfigured: true}.Feedback(enum.GuardInput)
+	if fb.CheckFailed || !fb.Misconfigured {
+		t.Fatalf("misconfigured feedback = %+v, want Misconfigured only", fb)
+	}
+	// c. An ordinary judged deny carries neither flag.
+	fb = GuardDecision{Verdict: enum.GuardDeny, Reason: "deny at 0.90 confidence", Confidence: 0.9}.Feedback(enum.GuardReply)
+	if fb.CheckFailed || fb.Misconfigured {
+		t.Fatalf("judged feedback = %+v, want neither flag", fb)
+	}
+	// d. A subject too long to read whole is a deny without a call — the
+	// check was never attempted, so it is not a failed check.
+	fb = GuardDecision{Verdict: enum.GuardDeny, Reason: "too long for the guard to read whole"}.Feedback(enum.GuardTool)
+	if fb.CheckFailed || fb.Misconfigured {
+		t.Fatalf("too-long feedback = %+v, want neither flag", fb)
+	}
+}

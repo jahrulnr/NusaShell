@@ -276,3 +276,35 @@ func TestInterruptedReplyCarriesItsCause(t *testing.T) {
 		t.Fatalf("unstamped reply cause = %q, want empty", got)
 	}
 }
+
+// A guard denial whose check failed says so on the wire: checkFailed
+// crosses beside the other flags, and misconfigured stays absent — the
+// two are never both true.
+func TestGuardFeedbackCheckFailedOnTheWire(t *testing.T) {
+	m, err := entity.NewMessage(enum.RoleUser, "<guard_feedback checkpoint=\"reply\" verdict=\"deny\" withheld=\"true\">\nbody\n</guard_feedback>")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.SetUserType(enum.LLMUserTypeSystem)
+	m.SetGuardFeedback(valueobject.GuardFeedback{
+		DecisionID: "guard_2", Checkpoint: enum.GuardReply, Verdict: enum.GuardDeny,
+		Reason: "the guard model refused to judge", Withheld: true, CheckFailed: true,
+	})
+	raw, err := json.Marshal(toMessage(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body struct {
+		Guard map[string]json.RawMessage `json:"guard"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		t.Fatal(err)
+	}
+	var failed bool
+	if err := json.Unmarshal(body.Guard["checkFailed"], &failed); err != nil || !failed {
+		t.Fatalf("checkFailed = %s (%v)", body.Guard["checkFailed"], err)
+	}
+	if _, ok := body.Guard["misconfigured"]; ok {
+		t.Fatalf("misconfigured key present on a checkFailed record: %s", raw)
+	}
+}

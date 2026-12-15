@@ -12,5 +12,5 @@ import (
 // higher score ranks first. The scores are the provider's relevance values,
 // not probabilities.
 type RerankModelService interface {
-	Rerank(ctx context.Context, prov *aggregate.Provider, model entity.Model, query string, documents []string) ([]float64, error)
+	Rerank(ctx context.Context, prov *aggregate.Provider, key string, model entity.Model, query string, documents []string) ([]float64, error)
 }

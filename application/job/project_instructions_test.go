@@ -31,7 +31,7 @@ func projectDeps(t *testing.T) (Deps, drepo.Project) {
 	}
 	t.Cleanup(func() { db.Close() })
 	projects := repoproject.New(db)
-	return Deps{
+	return Deps{Credentials: testCredentials{},
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},

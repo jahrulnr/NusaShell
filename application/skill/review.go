@@ -64,9 +64,11 @@ type ReviewLaunch struct {
 type ReviewLauncher func(ctx context.Context, req ReviewLaunch) (roomID string, err error)
 
 // ReviewDeps are the ports the review pass sequences through. Launch,
-// Resolve, State, Convs, Projects, and Mode are required; Calls,
-// Instructions, Cadence, and Log degrade to zero values — a nil Cadence or
-// Mode disables the pass.
+// Resolve, State, Convs, Projects, Mode, Catalog, Ownership, and Budget are
+// required; Calls, Instructions, Cadence, and Log degrade to zero values — a
+// nil Cadence or Mode disables the pass. Catalog, Ownership, and Budget read
+// the learned library a pass would change: a library that can take no change
+// starts no room.
 // Mode is read live on every trigger: only "suggest" lets a finished turn
 // count toward a pass, and a nil or unreadable mode fails closed.
 type ReviewDeps struct {
@@ -87,6 +89,11 @@ type ReviewDeps struct {
 	// Passes is the registry skill_manage reads for the pass's bound
 	// source-window facts; nil leaves a pass's manage calls uncitable.
 	Passes *ReviewPasses
+	// Catalog and Ownership are the reads the learned library is judged by,
+	// and Budget the learned-skill byte budget, read live like Cadence.
+	Catalog   drepo.Skills
+	Ownership drepo.SkillOwnership
+	Budget    func() int
 	// Resolve answers the provider and model the review room binds: the
 	// configured review model, or the utility model when unset. An error —
 	// an agent role the tool surface cannot serve — ends the pass as
@@ -316,6 +323,18 @@ func (deps ReviewDeps) reviewPass(st drepo.SkillReviewState, src *aggregate.Conv
 		deps.log().Info("skill_review", "conv", roomID, "calls", calls, "in", in, "out", out, "result", result)
 	}
 
+	workspace := reviewWorkspace(ctx, st, src, deps.Projects, deps.Fallback)
+	frozen, err := deps.learnedFrozen(ctx, workspace)
+	if err != nil {
+		finish(st.RoomID, reviewResultUnavailable, err.Error()+" (no turn ran)", "", 0, 0, 0)
+		return
+	}
+	if frozen != "" {
+		// Every change the pass could make is refused by the budget, so no
+		// room is opened and no turn is spent.
+		finish(st.RoomID, reviewResultUnavailable, frozen+" (no turn ran)", "", 0, 0, 0)
+		return
+	}
 	prov, model, err := deps.Resolve(ctx)
 	if err != nil {
 		finish(st.RoomID, reviewResultUnavailable, err.Error()+" (no turn ran)", "", 0, 0, 0)
@@ -349,7 +368,7 @@ func (deps ReviewDeps) reviewPass(st drepo.SkillReviewState, src *aggregate.Conv
 		ModelID:    model,
 		Message:    deps.brief(st, since),
 		Title:      "Skill review — " + st.Label + " · " + triggerAt.Format("2 Jan 15:04"),
-		Workspace:  reviewWorkspace(ctx, st, src, deps.Projects, deps.Fallback),
+		Workspace:  workspace,
 	}
 	if st.Scope != "" && !strings.HasPrefix(st.Scope, "conv:") {
 		req.Project = st.Scope

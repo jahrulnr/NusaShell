@@ -12,6 +12,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	coremedia "github.com/jahrulnr/nusashell/infrastructure/service/core/media"
 )
@@ -22,7 +23,7 @@ func provider(t *testing.T, endpoint string, style enum.Style) *aggregate.Provid
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.SetApiKey("k")
+	p.SetCredential(valueobject.NewAPIKeyCredential("k"))
 	return &p
 }
 
@@ -47,7 +48,7 @@ func TestRerankPostsTheOpenRouterShape(t *testing.T) {
 	}))
 	defer srv.Close()
 	scores, err := New(coremedia.New(coremedia.Options{})).Rerank(context.Background(),
-		provider(t, srv.URL+"/api/v1", enum.StyleResponses), model("cohere/rerank-4"), "q", []string{"alpha", "beta"})
+		provider(t, srv.URL+"/api/v1", enum.StyleResponses), "k", model("cohere/rerank-4"), "q", []string{"alpha", "beta"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +68,7 @@ func TestRerankFollowsCompatibleHosts(t *testing.T) {
 	}))
 	defer srv.Close()
 	scores, err := New(coremedia.New(coremedia.Options{})).Rerank(context.Background(),
-		provider(t, srv.URL+"/v1", enum.StyleCompletion), model("m"), "q", []string{"alpha"})
+		provider(t, srv.URL+"/v1", enum.StyleCompletion), "k", model("m"), "q", []string{"alpha"})
 	if err != nil || !reflect.DeepEqual(scores, []float64{-1.5}) {
 		t.Fatalf("%v %v", scores, err)
 	}
@@ -101,7 +102,7 @@ func TestRerankRejectsAnswersThatDoNotScoreEveryDocument(t *testing.T) {
 			}))
 			defer srv.Close()
 			scores, err := New(coremedia.New(coremedia.Options{})).Rerank(context.Background(),
-				provider(t, srv.URL+"/v1", enum.StyleResponses), model("m"), "q", []string{"alpha", "beta"})
+				provider(t, srv.URL+"/v1", enum.StyleResponses), "k", model("m"), "q", []string{"alpha", "beta"})
 			if err == nil {
 				t.Fatalf("accepted %s as scores %v", body, scores)
 			}
@@ -125,19 +126,19 @@ func TestRerankRefusesSurfacesWithoutARerankEndpoint(t *testing.T) {
 		provider(t, "https://api.anthropic.com/v1", enum.StyleMessages),
 		provider(t, srv.URL+"/v1", enum.StyleGenerateContent),
 	} {
-		if _, err := svc.Rerank(context.Background(), p, model("m"), "q", []string{"a"}); apperror.As(err).StatusCode() != 400 {
+		if _, err := svc.Rerank(context.Background(), p, "k", model("m"), "q", []string{"a"}); apperror.As(err).StatusCode() != 400 {
 			t.Fatalf("%s %s: %v", p.Endpoint(), p.Style(), err)
 		}
 	}
 	if requests != 0 {
 		t.Fatalf("refused surfaces still sent %d requests", requests)
 	}
-	if _, err := svc.Rerank(context.Background(), provider(t, srv.URL+"/v1", enum.StyleMessages), model("m"), "q", []string{"a"}); err != nil || requests != 1 {
+	if _, err := svc.Rerank(context.Background(), provider(t, srv.URL+"/v1", enum.StyleMessages), "k", model("m"), "q", []string{"a"}); err != nil || requests != 1 {
 		t.Fatalf("messages on an OpenAI-compatible host: %v, requests %d", err, requests)
 	}
 	pinned := model("m")
 	pinned.SetStyle(enum.StyleMessages)
-	if _, err := svc.Rerank(context.Background(), provider(t, srv.URL+"/v1", enum.StyleResponses), pinned, "q", []string{"a"}); err != nil || requests != 2 {
+	if _, err := svc.Rerank(context.Background(), provider(t, srv.URL+"/v1", enum.StyleResponses), "k", pinned, "q", []string{"a"}); err != nil || requests != 2 {
 		t.Fatalf("pinned to messages: %v, requests %d", err, requests)
 	}
 }
@@ -150,7 +151,7 @@ func TestRerankReportsARejectedKey(t *testing.T) {
 	}))
 	defer srv.Close()
 	_, err := New(coremedia.New(coremedia.Options{})).Rerank(context.Background(),
-		provider(t, srv.URL+"/v1", enum.StyleResponses), model("m"), "q", []string{"a", "b"})
+		provider(t, srv.URL+"/v1", enum.StyleResponses), "k", model("m"), "q", []string{"a", "b"})
 	if apperror.As(err).StatusCode() != 401 {
 		t.Fatalf("status = %d, %v", apperror.As(err).StatusCode(), err)
 	}

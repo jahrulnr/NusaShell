@@ -29,7 +29,7 @@ type headCall struct {
 // prompt and the replayed history each call saw.
 type headRecordingSvc struct{ calls []headCall }
 
-func (s *headRecordingSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *headRecordingSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	call := headCall{prompt: conv.SystemPrompt()}
 	for _, m := range conv.ModelReplay() {
 		call.msgs = append(call.msgs, m.Role().String()+"|"+m.UserType().String()+"|"+m.Content())
@@ -46,7 +46,7 @@ func (s *headRecordingSvc) Send(_ context.Context, conv *aggregate.Conversation,
 // catalog's audience gate resolves the way production does.
 func headDeps(t *testing.T, store *scriptedSkillsStore) (Deps, EnvironmentBundle) {
 	t.Helper()
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},

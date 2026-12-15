@@ -32,7 +32,7 @@ func TestUpsertClearKeyDoesNotReportFailureAfterCommit(t *testing.T) {
 	t.Cleanup(func() { _ = base.Close() })
 	secrets := deleteFailingSecrets{SecretStore: base}
 	repo := repoprovider.NewProviderRepository(t.TempDir(), secrets)
-	app := New(repo, secrets, nil)
+	app := New(repo, secrets, nil, nil, nil)
 
 	key := "sk-live"
 	in := ProviderInput{
@@ -51,6 +51,6 @@ func TestUpsertClearKeyDoesNotReportFailureAfterCommit(t *testing.T) {
 	}
 	info, getErr := app.Get(t.Context(), "g")
 	if getErr != nil || !info.KeySet {
-		t.Fatalf("Upsert reported failure after committing the key clear: err=%v keySet=%v", err, info.KeySet)
+		t.Fatalf("Upsert reported failure after committing the key clear: err=%v key set=%v", err, info.KeySet)
 	}
 }

@@ -41,7 +41,7 @@ type summaryCraftedService struct {
 	failed  bool
 }
 
-func (s *summaryCraftedService) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *summaryCraftedService) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	s.calls++
 	if s.calls == 1 {
 		s.offered = map[string]bool{}
@@ -77,7 +77,7 @@ func (s *summaryCraftedService) Send(_ context.Context, conv *aggregate.Conversa
 // failed result, and the fold's executor never runs.
 func TestRunTurnRefusesSummaryCallOutsideCompaction(t *testing.T) {
 	summary := &countingSummary{Tool: mustSummaryTool(t)}
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
 		SummaryTool: summary,
@@ -110,7 +110,7 @@ func TestRunTurnRefusesSummaryCallOutsideCompaction(t *testing.T) {
 func TestFoldScratchEstimateCountsTheRoomCatalog(t *testing.T) {
 	ctx := context.Background()
 	convs := repoconversation.NewConversationRepository(t.TempDir())
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		SummaryTool: mustSummaryTool(t),
 		Convs:       convs,
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -181,7 +181,7 @@ func TestFoldScratchEstimateCountsTheRoomCatalog(t *testing.T) {
 // other unpermitted tool.
 func TestRunTurnContactScopeKeepsSummaryOffTheWire(t *testing.T) {
 	dir := t.TempDir()
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
 		SummaryTool: mustSummaryTool(t),

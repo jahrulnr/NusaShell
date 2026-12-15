@@ -43,7 +43,7 @@ var _ dservice.DecisionModelService = (*Service)(nil)
 // carry the call. The answer is a choice key with its
 // confidence — a refusal, a missing answer, or a pick the question never
 // offered is an error, never a guess.
-func (s *Service) Choose(ctx context.Context, prov *aggregate.Provider, model entity.Model, q valueobject.ChoiceQuestion) (valueobject.ChoiceAnswer, error) {
+func (s *Service) Choose(ctx context.Context, prov *aggregate.Provider, key string, model entity.Model, q valueobject.ChoiceQuestion) (valueobject.ChoiceAnswer, error) {
 	family := prov.APIFamily()
 	if family != enum.APIOpenAI {
 		return valueobject.ChoiceAnswer{}, apperror.New(400, "this provider's API has no decisions surface", nil)
@@ -65,7 +65,7 @@ func (s *Service) Choose(ctx context.Context, prov *aggregate.Provider, model en
 	if err != nil {
 		return valueobject.ChoiceAnswer{}, err
 	}
-	resp, err := s.c.Do(ctx, prov, coremedia.Request{
+	resp, err := s.c.Do(ctx, prov, key, coremedia.Request{
 		Method: http.MethodPost, Path: path, Body: body, ContentType: "application/json",
 		Family: family, Log: "decision",
 	})

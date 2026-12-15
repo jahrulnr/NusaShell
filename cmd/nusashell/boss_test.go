@@ -106,7 +106,7 @@ func TestStartBossHearsFinishedTurnsInOrder(t *testing.T) {
 	cfg := config.NewConfig()
 	cfg.Storage.Dir = t.TempDir()
 	cfg.Skills.Improvement = "off"
-	eng, err := compose(cfg, nil, filepath.Join(t.TempDir(), "config.json"), t.TempDir())
+	eng, err := compose(cfg, nil, filepath.Join(t.TempDir(), "config.json"), t.TempDir(), testCredentials{})
 	if err != nil {
 		t.Fatal(err)
 	}

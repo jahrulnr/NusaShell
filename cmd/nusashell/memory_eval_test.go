@@ -98,7 +98,7 @@ func TestMemoryConsolidationEval(t *testing.T) {
 	if !cfg.Models.Utility.Assigned() {
 		t.Skip("no utility model is assigned in " + boot.ConfigPath() + " — Settings → Models")
 	}
-	eng, err := compose(cfg, boot.Secrets(), boot.ConfigPath(), t.TempDir())
+	eng, err := compose(cfg, boot.Secrets(), boot.ConfigPath(), t.TempDir(), testCredentials{})
 	if err != nil {
 		t.Fatal(err)
 	}

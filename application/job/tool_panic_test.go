@@ -45,7 +45,7 @@ func (p *panicTool) Execute(context.Context, entity.ToolCall, dservice.ToolEmitt
 // red.
 func TestToolPanicIsAFailedResultNotAKilledTurn(t *testing.T) {
 	var logBuf bytes.Buffer
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},

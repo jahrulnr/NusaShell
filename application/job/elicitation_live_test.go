@@ -92,7 +92,7 @@ func liveElicitDeps(t *testing.T, timeout time.Duration) (Deps, *aggregate.Conve
 	rt := appserviceagent.New(appserviceagent.Options{ClientName: "nusashell-live", ClientVersion: "0"})
 	t.Cleanup(func() { _ = rt.Shutdown(context.Background()) })
 	broker := NewElicitations(timeout)
-	return Deps{Agents: agents, AgentRuntime: rt, Convs: convs, Elicitations: broker}, conv, broker
+	return Deps{Credentials: testCredentials{}, Agents: agents, AgentRuntime: rt, Convs: convs, Elicitations: broker}, conv, broker
 }
 
 // elicitPart digs the recorded elicitation part out of the agent's reply —

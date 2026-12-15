@@ -20,7 +20,7 @@ type rerankers struct {
 	docs  []string
 }
 
-func (r *rerankers) Rerank(_ context.Context, _ *aggregate.Provider, m entity.Model, query string, docs []string) ([]float64, error) {
+func (r *rerankers) Rerank(_ context.Context, _ *aggregate.Provider, _ string, m entity.Model, query string, docs []string) ([]float64, error) {
 	r.calls, r.model, r.query, r.docs = r.calls+1, m.ID(), query, docs
 	out := make([]float64, len(docs))
 	for i := range docs {
@@ -60,7 +60,7 @@ func httpStatus(err error) int {
 func TestRerankRunsOnlyWithTheSwitchAndATypedRole(t *testing.T) {
 	var roles Roles
 	rr := &rerankers{}
-	app := New(providers{prov: rerankCatalog(t)}, func() (Roles, error) { return roles, nil }, Adapters{Rerank: rr})
+	app := New(providers{prov: rerankCatalog(t)}, func() (Roles, error) { return roles, nil }, Adapters{Rerank: rr}, testCredentials{})
 	ctx := context.Background()
 	docs := []string{"alpha", "beta"}
 	valid := Assignment{ProviderID: "or", ModelID: "cohere/rerank-4"}
@@ -103,7 +103,7 @@ func TestRerankReadsSettingsOnEachCall(t *testing.T) {
 	reads := 0
 	roles.Rerank = Assignment{ProviderID: "or", ModelID: "cohere/rerank-4"}
 	rr := &rerankers{}
-	app := New(providers{prov: rerankCatalog(t)}, func() (Roles, error) { reads++; return roles, nil }, Adapters{Rerank: rr})
+	app := New(providers{prov: rerankCatalog(t)}, func() (Roles, error) { reads++; return roles, nil }, Adapters{Rerank: rr}, testCredentials{})
 	ctx := context.Background()
 	docs := []string{"alpha", "beta"}
 
@@ -128,7 +128,7 @@ func TestRerankReadsSettingsOnEachCall(t *testing.T) {
 // A build with no rerank adapter sends nothing, whatever the settings say.
 func TestRerankWithoutAnAdapterSendsNothing(t *testing.T) {
 	roles := Roles{RerankEnabled: true, Rerank: Assignment{ProviderID: "or", ModelID: "cohere/rerank-4"}}
-	app := New(providers{prov: rerankCatalog(t)}, func() (Roles, error) { return roles, nil }, Adapters{})
+	app := New(providers{prov: rerankCatalog(t)}, func() (Roles, error) { return roles, nil }, Adapters{}, testCredentials{})
 	if scores, err := app.Rerank(context.Background(), "q", []string{"a", "b"}); scores != nil || err != nil {
 		t.Fatalf("no adapter: %v %v", scores, err)
 	}

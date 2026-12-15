@@ -79,7 +79,7 @@ func provider(t *testing.T, endpoint string) *aggregate.Provider {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.SetApiKey("k")
+	p.SetCredential(valueobject.NewAPIKeyCredential("k"))
 	return &p
 }
 
@@ -99,7 +99,7 @@ func keys(ds []valueobject.MediaOptionDescriptor) []string {
 func TestImageCapabilities(t *testing.T) {
 	s, hits := fixture(t)
 	or := provider(t, "https://openrouter.ai/api/v1")
-	caps, err := s.MediaCapabilities(context.Background(), or, model("openai/gpt-image-2"), enum.ModelTypeImage, false)
+	caps, err := s.MediaCapabilities(context.Background(), or, "k", model("openai/gpt-image-2"), enum.ModelTypeImage, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,20 +129,20 @@ func TestImageCapabilities(t *testing.T) {
 	}
 
 	before := len(*hits)
-	if _, err := s.MediaCapabilities(context.Background(), or, model("openai/gpt-image-2"), enum.ModelTypeImage, false); err != nil {
+	if _, err := s.MediaCapabilities(context.Background(), or, "k", model("openai/gpt-image-2"), enum.ModelTypeImage, false); err != nil {
 		t.Fatal(err)
 	}
 	if len(*hits) != before {
 		t.Error("a second read within the TTL went to the provider")
 	}
 	s.now = func() time.Time { return time.Now().Add(TTL + time.Second) }
-	if _, err := s.MediaCapabilities(context.Background(), or, model("openai/gpt-image-2"), enum.ModelTypeImage, false); err != nil {
+	if _, err := s.MediaCapabilities(context.Background(), or, "k", model("openai/gpt-image-2"), enum.ModelTypeImage, false); err != nil {
 		t.Fatal(err)
 	}
 	if len(*hits) != before+1 {
 		t.Error("an expired read was not refreshed")
 	}
-	if _, err := s.MediaCapabilities(context.Background(), or, model("openai/gpt-image-2"), enum.ModelTypeImage, true); err != nil {
+	if _, err := s.MediaCapabilities(context.Background(), or, "k", model("openai/gpt-image-2"), enum.ModelTypeImage, true); err != nil {
 		t.Fatal(err)
 	}
 	if len(*hits) != before+2 {
@@ -153,7 +153,7 @@ func TestImageCapabilities(t *testing.T) {
 func TestImageCapabilitiesSlugsAndUnsupported(t *testing.T) {
 	s, hits := fixture(t)
 	or := provider(t, "https://openrouter.ai/api/v1")
-	caps, err := s.MediaCapabilities(context.Background(), or, model("google/gemini-3.1-flash-image"), enum.ModelTypeImage, false)
+	caps, err := s.MediaCapabilities(context.Background(), or, "k", model("google/gemini-3.1-flash-image"), enum.ModelTypeImage, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,14 +169,14 @@ func TestImageCapabilitiesSlugsAndUnsupported(t *testing.T) {
 		t.Errorf("studio %#v — a null tag cannot be pinned", studio)
 	}
 
-	caps, err = s.MediaCapabilities(context.Background(), or, model("recraft/recraft-v4.1-flash-v2:free"), enum.ModelTypeImage, false)
+	caps, err = s.MediaCapabilities(context.Background(), or, "k", model("recraft/recraft-v4.1-flash-v2:free"), enum.ModelTypeImage, false)
 	if err != nil || len(caps.Endpoints) != 0 || caps.Reason == "" {
 		t.Errorf("unpublished id: %#v %v — a 404 is an answer, not a failure", caps, err)
 	}
 	if last := (*hits)[len(*hits)-1]; last != "/api/v1/images/models/recraft/recraft-v4.1-flash-v2:free/endpoints" {
 		t.Errorf("path %q", last)
 	}
-	if _, err := s.MediaCapabilities(context.Background(), or, model("a/../b"), enum.ModelTypeImage, false); err == nil {
+	if _, err := s.MediaCapabilities(context.Background(), or, "k", model("a/../b"), enum.ModelTypeImage, false); err == nil {
 		t.Error("a .. segment reached the provider")
 	}
 
@@ -184,14 +184,14 @@ func TestImageCapabilitiesSlugsAndUnsupported(t *testing.T) {
 	// documentation — never from a live read.
 	direct := provider(t, "https://api.openai.com/v1")
 	n := len(*hits)
-	caps, err = s.MediaCapabilities(context.Background(), direct, model("gpt-image-2"), enum.ModelTypeImage, false)
+	caps, err = s.MediaCapabilities(context.Background(), direct, "k", model("gpt-image-2"), enum.ModelTypeImage, false)
 	if err != nil || caps.Aggregated || len(caps.Endpoints) != 1 || len(*hits) != n {
 		t.Fatalf("direct provider: %#v %v — the registry answers, no read", caps, err)
 	}
 	if got := keys(caps.Endpoints[0].Options); !slices.Equal(got, []string{"quality", "background", "moderation", "output_format", "output_compression"}) {
 		t.Errorf("direct options %v", got)
 	}
-	caps, err = s.MediaCapabilities(context.Background(), direct, model("text-embedding-3"), enum.ModelTypeImage, false)
+	caps, err = s.MediaCapabilities(context.Background(), direct, "k", model("text-embedding-3"), enum.ModelTypeImage, false)
 	if err != nil || len(caps.Endpoints) != 0 || caps.Reason == "" || len(*hits) != n {
 		t.Errorf("undocumented direct model: %#v %v — a reason, not a read", caps, err)
 	}
@@ -201,7 +201,7 @@ func TestVideoCapabilities(t *testing.T) {
 	s, _ := fixture(t)
 	or := provider(t, "https://openrouter.ai/api/v1")
 
-	caps, err := s.MediaCapabilities(context.Background(), or, model("google/veo-3.1"), enum.ModelTypeVideo, false)
+	caps, err := s.MediaCapabilities(context.Background(), or, "k", model("google/veo-3.1"), enum.ModelTypeVideo, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +219,7 @@ func TestVideoCapabilities(t *testing.T) {
 		t.Errorf("veo unavailable %#v", veo.Unavailable)
 	}
 
-	caps, err = s.MediaCapabilities(context.Background(), or, model("bytedance/seedance-2.0"), enum.ModelTypeVideo, false)
+	caps, err = s.MediaCapabilities(context.Background(), or, "k", model("bytedance/seedance-2.0"), enum.ModelTypeVideo, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,11 +228,11 @@ func TestVideoCapabilities(t *testing.T) {
 		t.Errorf("seedance %#v", seed)
 	}
 
-	caps, err = s.MediaCapabilities(context.Background(), or, model("minimax/hailuo-2.3"), enum.ModelTypeVideo, false)
+	caps, err = s.MediaCapabilities(context.Background(), or, "k", model("minimax/hailuo-2.3"), enum.ModelTypeVideo, false)
 	if err != nil || len(caps.Endpoints) != 0 || !strings.Contains(caps.Reason, "pinned") {
 		t.Errorf("hailuo %#v %v — no published upstream, nothing can be sent", caps, err)
 	}
-	caps, err = s.MediaCapabilities(context.Background(), or, model("google/veo-9"), enum.ModelTypeVideo, false)
+	caps, err = s.MediaCapabilities(context.Background(), or, "k", model("google/veo-9"), enum.ModelTypeVideo, false)
 	if err != nil || len(caps.Endpoints) != 0 {
 		t.Errorf("unlisted %#v %v", caps, err)
 	}
@@ -242,7 +242,7 @@ func TestDirectCatalog(t *testing.T) {
 	s, hits := fixture(t)
 	values := func(endpoint, id, key string) []string {
 		t.Helper()
-		caps, err := s.MediaCapabilities(context.Background(), provider(t, endpoint), model(id), enum.ModelTypeImage, false)
+		caps, err := s.MediaCapabilities(context.Background(), provider(t, endpoint), "k", model(id), enum.ModelTypeImage, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -271,11 +271,11 @@ func TestDirectCatalog(t *testing.T) {
 	if got := values("https://api.x.ai/v1", "grok-imagine-image", "resolution"); !slices.Equal(got, []string{"1k", "2k"}) {
 		t.Errorf("grok resolution %v", got)
 	}
-	caps, err := s.MediaCapabilities(context.Background(), provider(t, "http://localhost:20128/v1"), model("openai/gpt-image-2"), enum.ModelTypeImage, false)
+	caps, err := s.MediaCapabilities(context.Background(), provider(t, "http://localhost:20128/v1"), "k", model("openai/gpt-image-2"), enum.ModelTypeImage, false)
 	if err != nil || len(caps.Endpoints) != 0 || caps.Reason == "" {
 		t.Errorf("aggregator %#v %v — no metadata, no options", caps, err)
 	}
-	caps, err = s.MediaCapabilities(context.Background(), provider(t, "https://api.x.ai/v1"), model("grok-imagine-video"), enum.ModelTypeVideo, false)
+	caps, err = s.MediaCapabilities(context.Background(), provider(t, "https://api.x.ai/v1"), "k", model("grok-imagine-video"), enum.ModelTypeVideo, false)
 	if err != nil || len(caps.Endpoints) != 0 {
 		t.Errorf("xAI video %#v %v — the request's own fields cover what xAI documents", caps, err)
 	}
@@ -298,7 +298,7 @@ func TestAudioDefaultsFollowTheAPIFamily(t *testing.T) {
 		}
 		m, _ := entity.NewModel("m")
 		m.SetModelType(media)
-		caps, err := s.MediaCapabilities(t.Context(), &prov, m, media, false)
+		caps, err := s.MediaCapabilities(t.Context(), &prov, "", m, media, false)
 		if err != nil {
 			t.Fatal(err)
 		}

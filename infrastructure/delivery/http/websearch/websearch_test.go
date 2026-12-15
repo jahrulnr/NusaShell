@@ -12,12 +12,31 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	appprovider "github.com/jahrulnr/nusashell/application/provider"
 	"github.com/jahrulnr/nusashell/application/setting"
 	appwebsearch "github.com/jahrulnr/nusashell/application/websearch"
 	"github.com/jahrulnr/nusashell/infrastructure/config"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	repoconfig "github.com/jahrulnr/nusashell/infrastructure/repository/config"
 )
+
+// testCredentials resolves bearer material the way the production seam
+// does for these fixtures — the stored api key or oauth access token,
+// never a refresh.
+type testCredentials struct{}
+
+func (testCredentials) CredentialFor(_ context.Context, p *aggregate.Provider, _ string) (appprovider.Bearer, error) {
+	c := p.Credential()
+	if c.Kind() == enum.CredentialAPIKey {
+		return appprovider.Bearer{Token: c.APIKey()}, nil
+	}
+	if t, ok := c.OAuth(); ok {
+		return appprovider.Bearer{Token: t.AccessToken, AccountID: t.Account.ID}, nil
+	}
+	return appprovider.Bearer{}, nil
+}
 
 type vault map[string]string
 
@@ -44,8 +63,9 @@ func router(t *testing.T) *gin.Engine {
 			err := c.Load(repoconfig.NewLocal(), path)
 			return c.WebSearch, err
 		},
-		Settings: setting.New(repoconfig.NewLocal(), path),
-		Secrets:  vault{},
+		Settings:    setting.New(repoconfig.NewLocal(), path),
+		Secrets:     vault{},
+		Credentials: testCredentials{},
 	})
 	gin.SetMode(gin.TestMode)
 	r := gin.New()

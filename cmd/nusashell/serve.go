@@ -177,7 +177,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	if err != nil {
 		return err
 	}
-	eng, err := compose(b.Config(), b.Secrets(), b.ConfigPath(), home)
+	eng, err := compose(b.Config(), b.Secrets(), b.ConfigPath(), home, b.Providers())
 	if err != nil {
 		return err
 	}
@@ -259,7 +259,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	hub.UseAgentRoom(eng.conversations.AgentRoom)
 	eng.conversations.OnQueueChanged(hub.QueueChanged)
 	hub.UsePlanEvents(eng.planEvents)
-	planUsage := newPlanUsage(ctx, eng.agentRepo, eng.providerRepo, hub.PlanUsage)
+	planUsage := newPlanUsage(ctx, eng.agentRepo, eng.providerRepo, b.Providers(), hub.PlanUsage)
 	go planUsage.RefreshAll(ctx)
 	hub.OnFinished(func(convID, _ string, _ valueobject.TurnOrigin, _ bool, _ error, _ valueobject.TurnFact) {
 		info, err := eng.conversations.Info(ctx, convID)
@@ -366,7 +366,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		}
 		return c.Models.Guard.Provider, c.Models.Guard.Model
 	}
-	eng.guard = appguard.New(repoguard.New(eng.db), eng.providerRepo, eng.decision, eng.calls, guardModel, slog.Default())
+	eng.guard = appguard.New(repoguard.New(eng.db), eng.providerRepo, eng.decision, eng.calls, b.Providers(), guardModel, slog.Default())
 	eng.conversations.UseGuard(eng.guard)
 	// Guard change rows label a contact scope with the contact's current
 	// name, read live like the guard_assigned flag.
@@ -959,6 +959,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		Imports:            eng.conversations,
 		Providers:          b.Providers(),
 		ProviderWrites:     b.Providers(),
+		ProviderSignIn:     b.Providers(),
 		MediaOptions:       eng.media,
 		Settings:           settings,
 		SettingsWriter:     settings,

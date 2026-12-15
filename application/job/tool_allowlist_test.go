@@ -80,7 +80,7 @@ type allowlistService struct {
 	offered map[string]bool
 }
 
-func (s *allowlistService) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *allowlistService) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	s.calls++
 	if s.calls == 1 {
 		s.offered = map[string]bool{}
@@ -127,7 +127,7 @@ func (s *allowlistService) Send(_ context.Context, conv *aggregate.Conversation,
 // comes back as a recorded refusal and its executor never runs, while an
 // allowlisted call executes normally.
 func TestRunTurnAllowlistRefusesCraftedCall(t *testing.T) {
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		Convs:         repoconversation.NewConversationRepository(t.TempDir()),
 		Config:        config.ConversationConfig{MaxTurnStep: 4},
 		ToolAllowlist: func(*aggregate.Conversation) ([]string, bool) { return reviewAllowlist, true },
@@ -159,7 +159,7 @@ func TestRunTurnAllowlistRefusesCraftedCall(t *testing.T) {
 // offered list, and a crafted call to it is refused at admission before
 // the executor can run — the allowlist-only gate needs no room config.
 func TestRunTurnSkillManageUnreachableWithoutAllowlist(t *testing.T) {
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		Convs:  repoconversation.NewConversationRepository(t.TempDir()),
 		Config: config.ConversationConfig{MaxTurnStep: 4},
 	}
@@ -183,7 +183,7 @@ func TestRunTurnSkillManageUnreachableWithoutAllowlist(t *testing.T) {
 // the turn ends only at the step cap.
 type loopService struct{ calls int }
 
-func (s *loopService) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *loopService) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	s.calls++
 	msg, _ := entity.NewMessage(enum.RoleAssistant, "")
 	call, err := entity.NewToolCall("call_"+string(rune('a'+s.calls)), "skills", `{}`, enum.TooltypeOrigin)
@@ -201,7 +201,7 @@ func (s *loopService) Send(_ context.Context, conv *aggregate.Conversation, _ *a
 // and an unbound room keeps the configured cap.
 func TestRunTurnTurnLimitsCapsTheLoop(t *testing.T) {
 	newDeps := func(limits func(*aggregate.Conversation) (dservice.TurnLimits, bool)) Deps {
-		return Deps{
+		return Deps{Credentials: testCredentials{},
 			Convs:      repoconversation.NewConversationRepository(t.TempDir()),
 			Config:     config.ConversationConfig{MaxTurnStep: 8},
 			TurnLimits: limits,
@@ -247,7 +247,7 @@ type manageCraftedService struct {
 	offered map[string]bool
 }
 
-func (s *manageCraftedService) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *manageCraftedService) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	s.calls++
 	if s.calls == 1 {
 		s.offered = map[string]bool{}

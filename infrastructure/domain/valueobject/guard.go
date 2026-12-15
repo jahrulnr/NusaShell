@@ -115,11 +115,15 @@ type GuardFeedback struct {
 	// Misconfigured is true when the deny is a configuration gap, not a
 	// judgment: no guard model is assigned.
 	Misconfigured bool `json:"misconfigured,omitempty"`
+	// CheckFailed is true when the guard could not return a judgment: its
+	// model call failed, its answer was unreadable, or it refused to judge.
+	// The verdict is still deny; the feedback says the check did not happen.
+	CheckFailed bool `json:"checkFailed,omitempty"`
 }
 
 // Feedback is this decision as feedback for the agent at checkpoint c.
 func (d GuardDecision) Feedback(c enum.GuardCheckpoint) GuardFeedback {
-	f := GuardFeedback{DecisionID: d.ID, Checkpoint: c, Verdict: enum.GuardDeny, Reason: d.Reason, Withheld: true, Misconfigured: d.Misconfigured}
+	f := GuardFeedback{DecisionID: d.ID, Checkpoint: c, Verdict: enum.GuardDeny, Reason: d.Reason, Withheld: true, Misconfigured: d.Misconfigured, CheckFailed: d.Failed && !d.Misconfigured}
 	if d.Confidence > 0 {
 		conf := d.Confidence
 		f.Confidence = &conf

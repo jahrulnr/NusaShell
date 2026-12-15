@@ -24,7 +24,7 @@ func (s *countingSurface) PublishTurnFact(string, valueobject.TurnFact) bool { r
 // opens a second journal for a turn a socket already admitted.
 func TestLiveTurnNeverOpensASecondJournal(t *testing.T) {
 	surface := &countingSurface{}
-	d := Deps{TurnSurface: surface}
+	d := Deps{Credentials: testCredentials{}, TurnSurface: surface}
 
 	mine := func(event.TurnEvent) {}
 	got, seal, _ := liveTurn(d, "c_1", "send", valueobject.TurnOrigin{}, mine)
@@ -54,7 +54,7 @@ func TestLiveTurnNeverOpensASecondJournal(t *testing.T) {
 // A composition without the surface (the CLI) runs blind, and the seal is a
 // no-op — nothing to close.
 func TestLiveTurnWithoutASurface(t *testing.T) {
-	got, seal, _ := liveTurn(Deps{}, "c_1", "send", valueobject.TurnOrigin{}, nil)
+	got, seal, _ := liveTurn(Deps{Credentials: testCredentials{}}, "c_1", "send", valueobject.TurnOrigin{}, nil)
 	if got != nil {
 		t.Fatal("a job without a surface got a handler from nowhere")
 	}
@@ -63,7 +63,7 @@ func TestLiveTurnWithoutASurface(t *testing.T) {
 
 // A surface that refuses (a full pool) leaves the turn blind, never failed.
 func TestLiveTurnKeepsARefusalBlind(t *testing.T) {
-	d := Deps{TurnSurface: refusingSurface{}}
+	d := Deps{Credentials: testCredentials{}, TurnSurface: refusingSurface{}}
 	got, seal, _ := liveTurn(d, "c_1", "send", valueobject.TurnOrigin{}, nil)
 	if got != nil {
 		t.Fatal("a refused open still produced a handler")

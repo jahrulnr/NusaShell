@@ -37,7 +37,7 @@ before(() => {
 
 const prov = (id, models, extra = {}) => ({
   id, name: 'Prov ' + id, style: 'completion', endpoint: 'https://x.example/v1',
-  stream: true, keyState: 'unset', models, ...extra,
+  stream: true, credential: { kind: 'none', state: 'unset' }, signInSupported: false, models, ...extra,
 });
 const model = (id, name, extra = {}) => ({ id, name, ...extra });
 

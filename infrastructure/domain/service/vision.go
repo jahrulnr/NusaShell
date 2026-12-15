@@ -18,11 +18,14 @@ type VisionReading struct {
 }
 
 // VisionTarget is that reading resolved: the provider with its credentials,
-// the catalog entry, and the text adapter for the model's wire style.
+// the catalog entry, and the text adapter for the model's wire style. Key
+// is the bearer material the call sends — resolved through the credential
+// seam when the target was built, never re-derived by the tool.
 type VisionTarget struct {
 	Provider *aggregate.Provider
 	Model    entity.Model
 	Service  TextModelService
+	Key      string
 }
 
 // Vision is the bridge a tool asks before it sends a file to a model that can

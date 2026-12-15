@@ -19,6 +19,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	repoconversation "github.com/jahrulnr/nusashell/infrastructure/repository/conversation"
 	repoprovider "github.com/jahrulnr/nusashell/infrastructure/repository/provider"
@@ -49,7 +50,7 @@ func styleFixture(t *testing.T, style enum.Style, svc dservice.TextModelService,
 	if err != nil {
 		t.Fatal(err)
 	}
-	prov.SetApiKey("sk-test")
+	prov.SetCredential(valueobject.NewAPIKeyCredential("sk-test"))
 	if stream {
 		prov.EnableStream()
 	} else {
@@ -79,6 +80,7 @@ func styleFixture(t *testing.T, style enum.Style, svc dservice.TextModelService,
 		"",
 		nil,
 		mustSummaryTool(t),
+		WithCredentials(testCredentials{}),
 	)
 	return app, &prov
 }

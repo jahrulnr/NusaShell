@@ -476,7 +476,7 @@ func (s *Source) readCodex(ctx context.Context, env map[string]string) (valueobj
 // ReadProvider reads usage for an API provider whose endpoint is OpenCode Go.
 // Other recognizable endpoints still carry their brand on the unsupported
 // result; recognition and usage support are separate decisions.
-func (s *Source) ReadProvider(ctx context.Context, provider *aggregate.Provider) (valueobject.PlanUsage, error) {
+func (s *Source) ReadProvider(ctx context.Context, provider *aggregate.Provider, key string) (valueobject.PlanUsage, error) {
 	if provider == nil {
 		return valueobject.PlanUsage{}, dservice.ErrPlanUsageUnsupported
 	}
@@ -486,7 +486,7 @@ func (s *Source) ReadProvider(ctx context.Context, provider *aggregate.Provider)
 		(!strings.HasPrefix(endpoint.Path, "/zen/go") && !strings.HasPrefix(endpoint.Path, "/inference/go")) {
 		return valueobject.PlanUsage{Provider: brand}, dservice.ErrPlanUsageUnsupported
 	}
-	key := strings.TrimSpace(provider.ApiKey())
+	key = strings.TrimSpace(key)
 	if key == "" {
 		return valueobject.PlanUsage{Provider: "opencode"}, dservice.ErrPlanUsageSignedOut
 	}

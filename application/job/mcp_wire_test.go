@@ -180,14 +180,14 @@ func TestMCPWireToolsAreByteStableAcrossExtraChanges(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				prov.SetApiKey("wire-test-key")
+				prov.SetCredential(valueobject.NewAPIKeyCredential("wire-test-key"))
 				prov.DisableStream()
 				model, err := entity.NewModel("m1")
 				if err != nil {
 					t.Fatal(err)
 				}
 				handler := func(event.TurnEvent) {}
-				if err := ad.svc().Send(t.Context(), conv, &prov, model, handler); err != nil {
+				if err := ad.svc().Send(t.Context(), conv, &prov, "", model, handler); err != nil {
 					t.Fatalf("%s send: %v", sc.name, err)
 				}
 				if len(capture.bodies) != 1 {

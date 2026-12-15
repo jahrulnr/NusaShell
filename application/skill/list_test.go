@@ -2,6 +2,7 @@ package skill
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -280,15 +281,16 @@ func TestANameLiveInAnotherWorkspaceIsNotAnOrphan(t *testing.T) {
 	}
 }
 
-// The page counts every row toward the catalog budget — a plugin command
-// included, because that is what the validator counts — and reports what the
-// owner's limit leaves. An unset budget reports a zero limit and a zero
+// The page counts only the learned rows toward the learned-skill budget and
+// reports what the owner's limit leaves; the owner's own rows are listed apart
+// and counted by number only. An unset budget reports a zero limit and a zero
 // remainder, never a negative one.
 func TestListReportsTheCatalogBudget(t *testing.T) {
 	_, catalog, _, _, deps := listSetup()
 	catalog.skills = []repository.Skill{
 		{Name: "release-notes", Description: "Use when writing release notes", Source: "nusashell"},
 		{Name: "deploy-day", Description: "Use when deploying", Source: "nusashell"},
+		{Name: "coding-workflow", Description: strings.Repeat("c", 3000), Source: "builtin"},
 	}
 	used := len("release-notes") + len("Use when writing release notes") +
 		len("deploy-day") + len("Use when deploying")
@@ -299,6 +301,9 @@ func TestListReportsTheCatalogBudget(t *testing.T) {
 	}
 	if page.Catalog.Limit != used+100 || page.Catalog.Used != used || page.Catalog.Remaining != 100 {
 		t.Errorf("catalog = %+v, want limit %d, used %d, remaining 100", page.Catalog, used+100, used)
+	}
+	if page.UserSkills != 1 {
+		t.Errorf("user skills = %d, want the one builtin row counted apart", page.UserSkills)
 	}
 	deps.Budget = 0
 	page, err = List(context.Background(), deps, "/ws")

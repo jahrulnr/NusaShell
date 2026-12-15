@@ -298,7 +298,7 @@ test('the provider dialog badges provenance and reports prune counts, not ids', 
   state.route = { view: 'settings', section: 'providers', arg: 'or' };
   const prov = {
     id: 'or', name: 'OpenRouter', style: 'completion', endpoint: 'https://openrouter.ai/api/v1',
-    stream: true, keyState: 'unset',
+    stream: true, credential: { kind: 'none', state: 'unset' }, signInSupported: false,
     models: [
       { id: 'mine', name: 'Mine', addedBy: 'owner' },
       { id: 'cat', name: 'Cat', addedBy: 'api' },
@@ -316,7 +316,7 @@ test('the provider dialog badges provenance and reports prune counts, not ids', 
         const removed = n === 1 ? ['old-m', 'older-m'] : ['old-m'];
         return {
           id: 'or', name: 'OpenRouter', style: 'completion', endpoint: 'https://openrouter.ai/api/v1',
-          stream: true, keySet: false, keyState: 'unset', broken: false, aggregator: '',
+          stream: true, credential: { kind: 'none', state: 'unset' }, signInSupported: false, broken: false, aggregator: '',
           models: [
             { id: 'cat', name: 'Cat', addedBy: 'api' },
             { id: 'new-m', name: 'New', addedBy: 'api' },

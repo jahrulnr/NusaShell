@@ -26,7 +26,7 @@ type fakeCatalog struct {
 	nilList bool
 }
 
-func (f fakeCatalog) ListModels(_ context.Context, _ *aggregate.Provider) ([]dservice.CatalogModel, error) {
+func (f fakeCatalog) ListModels(_ context.Context, _ *aggregate.Provider, _ string) ([]dservice.CatalogModel, error) {
 	if f.nilList {
 		return nil, f.err
 	}
@@ -40,7 +40,7 @@ func (f fakeCatalog) ListModels(_ context.Context, _ *aggregate.Provider) ([]dse
 	return out, f.err
 }
 
-func (f fakeCatalog) ListUpstreams(_ context.Context, _ *aggregate.Provider, _ string) ([]dservice.Upstream, error) {
+func (f fakeCatalog) ListUpstreams(_ context.Context, _ *aggregate.Provider, _ string, _ string) ([]dservice.Upstream, error) {
 	return nil, nil
 }
 
@@ -440,7 +440,7 @@ type gatedCatalog struct {
 	start   sync.Once
 }
 
-func (g *gatedCatalog) ListModels(context.Context, *aggregate.Provider) ([]dservice.CatalogModel, error) {
+func (g *gatedCatalog) ListModels(_ context.Context, _ *aggregate.Provider, _ string) ([]dservice.CatalogModel, error) {
 	first := false
 	g.calls.Do(func() {
 		first = true
@@ -453,7 +453,7 @@ func (g *gatedCatalog) ListModels(context.Context, *aggregate.Provider) ([]dserv
 	return nil, nil
 }
 
-func (g *gatedCatalog) ListUpstreams(context.Context, *aggregate.Provider, string) ([]dservice.Upstream, error) {
+func (g *gatedCatalog) ListUpstreams(_ context.Context, _ *aggregate.Provider, _ string, _ string) ([]dservice.Upstream, error) {
 	return nil, nil
 }
 

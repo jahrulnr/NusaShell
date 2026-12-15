@@ -24,11 +24,11 @@ type Service struct{ c *coremedia.Client }
 
 func New(c *coremedia.Client) *Service { return &Service{c: c} }
 
-func (s *Service) Embed(ctx context.Context, prov *aggregate.Provider, model entity.Model, texts []string, purpose dservice.EmbedPurpose) ([][]float32, error) {
+func (s *Service) Embed(ctx context.Context, prov *aggregate.Provider, key string, model entity.Model, texts []string, purpose dservice.EmbedPurpose) ([][]float32, error) {
 	out := make([][]float32, 0, len(texts))
 	for start := 0; start < len(texts); start += maxBatch {
 		batch := texts[start:min(start+maxBatch, len(texts))]
-		vecs, err := s.embed(ctx, prov, model, batch, purpose)
+		vecs, err := s.embed(ctx, prov, key, model, batch, purpose)
 		if err != nil {
 			return nil, err
 		}
@@ -37,7 +37,7 @@ func (s *Service) Embed(ctx context.Context, prov *aggregate.Provider, model ent
 	return out, nil
 }
 
-func (s *Service) embed(ctx context.Context, prov *aggregate.Provider, model entity.Model, texts []string, purpose dservice.EmbedPurpose) ([][]float32, error) {
+func (s *Service) embed(ctx context.Context, prov *aggregate.Provider, key string, model entity.Model, texts []string, purpose dservice.EmbedPurpose) ([][]float32, error) {
 	family := prov.APIFamily()
 	switch family {
 	case enum.APIAnthropic:
@@ -63,7 +63,7 @@ func (s *Service) embed(ctx context.Context, prov *aggregate.Provider, model ent
 		if err != nil {
 			return nil, err
 		}
-		resp, err := s.c.Do(ctx, prov, coremedia.Request{
+		resp, err := s.c.Do(ctx, prov, key, coremedia.Request{
 			Method: http.MethodPost, Path: coremedia.GeminiURL(prov, model.ID(), "batchEmbedContents"),
 			Body: body, ContentType: "application/json", Family: enum.APIGemini, Log: "embedding",
 		})
@@ -109,7 +109,7 @@ func (s *Service) embed(ctx context.Context, prov *aggregate.Provider, model ent
 	if err != nil {
 		return nil, err
 	}
-	resp, err := s.c.Do(ctx, prov, coremedia.Request{
+	resp, err := s.c.Do(ctx, prov, key, coremedia.Request{
 		Method: http.MethodPost, Path: "embeddings", Body: body, ContentType: "application/json",
 		Family: family, Log: "embedding",
 	})

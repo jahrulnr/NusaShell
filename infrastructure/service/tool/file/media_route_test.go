@@ -45,7 +45,7 @@ type visionText struct {
 	reply string
 }
 
-func (v *visionText) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
+func (v *visionText) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	v.calls++
 	v.seen = append([]entity.Message(nil), conv.Messages()...)
 	answer, err := entity.NewMessage(enum.RoleAssistant, v.reply)

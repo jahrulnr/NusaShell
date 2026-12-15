@@ -69,19 +69,20 @@ func (r *ProviderRepository) resolveKey(ctx context.Context, id, stored string) 
 	return key, nil
 }
 
-// keyResolves probes the stored value through resolveKey — Inspect's
-// resolution flag, the same decision Load enforces. A record-level
-// failure (a dangling ref: unset env, missing secret) reports
-// unresolved; an operational store failure carries errUnreadable and
-// propagates, so a vault outage never looks like every provider is
-// broken data.
-func (r *ProviderRepository) keyResolves(ctx context.Context, id, stored string) (bool, error) {
-	_, err := r.resolveKey(ctx, id, stored)
+// resolveStored probes the stored value through resolveKey and keeps
+// what it dereferences to — Inspect's non-fatal read of the same
+// decision Load enforces, plus the material the credential decode needs.
+// A record-level failure (a dangling ref: unset env, missing secret)
+// reports unresolved with no value; an operational store failure carries
+// errUnreadable and propagates, so a vault outage never looks like
+// every provider is broken data.
+func (r *ProviderRepository) resolveStored(ctx context.Context, id, stored string) (string, bool, error) {
+	v, err := r.resolveKey(ctx, id, stored)
 	if err == nil {
-		return true, nil
+		return v, true, nil
 	}
 	if errors.Is(err, errUnreadable) {
-		return false, err
+		return "", false, err
 	}
-	return false, nil
+	return "", false, nil
 }

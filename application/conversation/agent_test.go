@@ -319,7 +319,7 @@ func agentFixture(t *testing.T, policy enum.ApprovalPolicy, opts ...Option) (*Co
 	}))
 	t.Cleanup(srv.Close)
 	prov, _ := aggregate.NewProvider("gw1", "stub", srv.URL, enum.StyleCompletion)
-	prov.SetApiKey("sk-test")
+	prov.SetCredential(valueobject.NewAPIKeyCredential("sk-test"))
 	prov.DisableStream()
 	m, _ := entity.NewModel("m1")
 	prov.SetModels([]entity.Model{m})
@@ -346,7 +346,7 @@ func agentFixture(t *testing.T, policy enum.ApprovalPolicy, opts ...Option) (*Co
 			Services:    map[enum.Style]dservice.TextModelService{enum.StyleCompletion: textcompletion.New(coretext.Options{})},
 		}},
 		config.NewConfig(), nil, "", nil, nil,
-		append([]Option{WithAgents(agents, agents, rt)}, opts...)...,
+		append([]Option{WithAgents(agents, agents, rt), WithCredentials(testCredentials{})}, opts...)...,
 	)
 	t.Cleanup(func() { _ = app.Shutdown(context.Background()) })
 	return app, rt, &bodies

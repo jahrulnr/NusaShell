@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	appprovider "github.com/jahrulnr/nusashell/application/provider"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
@@ -47,6 +48,7 @@ type App struct {
 	providers    drepo.Provider
 	decide       dservice.DecisionModelService
 	calls        drepo.ModelCalls
+	credentials  appprovider.CredentialResolver
 	model        func() (providerID, modelID string)
 	contactNames ContactNames
 	timeout      time.Duration
@@ -57,14 +59,14 @@ type App struct {
 
 // New wires the use case. model is read on every check, so a Settings
 // change applies at once; an empty answer means no guard model and every
-// check is a deny. calls nil records no telemetry. The call timeout is
-// 20s.
-func New(audit drepo.GuardAudit, providers drepo.Provider, decide dservice.DecisionModelService, calls drepo.ModelCalls, model func() (providerID, modelID string), log *slog.Logger) *App {
+// check is a deny. calls nil records no telemetry. credentials resolves
+// the bearer material the decision call sends. The call timeout is 20s.
+func New(audit drepo.GuardAudit, providers drepo.Provider, decide dservice.DecisionModelService, calls drepo.ModelCalls, credentials appprovider.CredentialResolver, model func() (providerID, modelID string), log *slog.Logger) *App {
 	if log == nil {
 		log = slog.Default()
 	}
 	return &App{
-		audit: audit, providers: providers, decide: decide, calls: calls, model: model,
+		audit: audit, providers: providers, decide: decide, calls: calls, credentials: credentials, model: model,
 		timeout: 20 * time.Second, now: time.Now,
 		newID: func() string {
 			id, err := valueobject.NewID("guard", "")
@@ -153,9 +155,17 @@ func (a *App) Check(ctx context.Context, q valueobject.GuardQuery) valueobject.G
 			Instructions: prompt.SystemPrompt("guard") + ownerPrompt,
 			Criteria:     guardCriteria,
 		}
+		key, err := a.credential(ctx, prov)
+		if err != nil {
+			decision.Verdict = enum.GuardDeny
+			decision.Reason = "guard call failed"
+			decision.Failed = true
+			a.log.Warn("guard credential could not be resolved", "model", modelName, "error", err)
+			break
+		}
 		callCtx, cancel := context.WithTimeout(valueobject.WithCallPurpose(ctx, enum.CallPurposeGuard), a.timeout)
 		start := time.Now()
-		ans, err := a.decide.Choose(callCtx, prov, model, question)
+		ans, err := a.decide.Choose(callCtx, prov, key, model, question)
 		decision.LatencyMS = time.Since(start).Milliseconds()
 		cancel()
 		decision.InputTokens = ans.Usage.InputTokens()
@@ -248,6 +258,16 @@ func (a *App) resolve(ctx context.Context, providerID, modelID string) (*aggrega
 		return nil, entity.Model{}, apperror.New(400, fmt.Sprintf("the guard model %s is not a decision model", modelID), nil)
 	}
 	return prov, model, nil
+}
+
+// credential resolves the bearer material the decision call sends — the
+// api key, or a refreshed account sign-in through the credential seam.
+func (a *App) credential(ctx context.Context, prov *aggregate.Provider) (string, error) {
+	bearer, err := a.credentials.CredentialFor(ctx, prov, "")
+	if err != nil {
+		return "", err
+	}
+	return bearer.Token, nil
 }
 
 // record writes the decision's audit row under a context that survives

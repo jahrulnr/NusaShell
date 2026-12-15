@@ -127,7 +127,7 @@ type scriptSvc struct {
 	prev    map[int32]string
 }
 
-func (s *scriptSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *scriptSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	n := s.calls.Add(1)
 	if s.seen != nil {
 		msgs := conv.Messages()
@@ -178,7 +178,7 @@ func gatedApp(t *testing.T, svc *scriptSvc, tools map[string]*gatedTool) *appcon
 			Services: map[enum.Style]dservice.TextModelService{enum.StyleCompletion: svc},
 			Tools:    envTools,
 		}},
-		config.NewConfig(), nil, "", nil, nil)
+		config.NewConfig(), nil, "", nil, nil, appconversation.WithCredentials(testCredentials{}))
 	seed, _ := aggregate.NewConversation("room")
 	seed.SetTools(schemas)
 	seed.SetProviderID("gw1")

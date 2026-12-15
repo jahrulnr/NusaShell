@@ -20,13 +20,13 @@ import (
 // provider chosen. The declared style is the catalog's default; a Model may
 // pin its own style for mixed-protocol endpoints (see Model.WireStyle).
 type Provider struct {
-	id       string
-	name     string // optional
-	style    enum.Style
-	endpoint string
-	apiKey   string // optional secret material
-	models   []entity.Model
-	stream   bool
+	id         string
+	name       string // optional
+	style      enum.Style
+	endpoint   string
+	credential valueobject.Credential // optional sign-in material
+	models     []entity.Model
+	stream     bool
 	// aggregator is the self-hosted software the provider runs when it
 	// serves many upstreams; AggregatorNone for every other provider.
 	aggregator enum.Aggregator
@@ -54,7 +54,7 @@ func (g Provider) validate() error {
 	}
 	// Userinfo is secret material sitting in the base URL. The endpoint
 	// is stored and projected to the browser and to logs; credentials
-	// belong in ApiKey, which is the field that stays out of that path.
+	// belong in Credential, which is the field that stays out of that path.
 	if u.User != nil {
 		return fmt.Errorf("endpoint %q must not carry user info", g.endpoint)
 	}
@@ -103,9 +103,7 @@ func endpointPort(host string) (string, bool) {
 	return host[i+1:], true
 }
 
-func (g *Provider) SetApiKey(key string) {
-	g.apiKey = key
-}
+func (g *Provider) SetCredential(c valueobject.Credential) { g.credential = c }
 
 // SetModels replaces the catalog of models this provider can serve.
 func (g *Provider) SetModels(models []entity.Model) {
@@ -125,12 +123,12 @@ func (g *Provider) SetAggregator(a enum.Aggregator) error {
 func (g *Provider) EnableStream()  { g.stream = true }
 func (g *Provider) DisableStream() { g.stream = false }
 
-func (g Provider) ID() string             { return g.id }
-func (g Provider) Name() string           { return g.name }
-func (g Provider) Style() enum.Style      { return g.style }
-func (g Provider) Endpoint() string       { return g.endpoint }
-func (g Provider) ApiKey() string         { return g.apiKey }
-func (g Provider) Models() []entity.Model { return g.models }
+func (g Provider) ID() string                         { return g.id }
+func (g Provider) Name() string                       { return g.name }
+func (g Provider) Style() enum.Style                  { return g.style }
+func (g Provider) Endpoint() string                   { return g.endpoint }
+func (g Provider) Credential() valueobject.Credential { return g.credential }
+func (g Provider) Models() []entity.Model             { return g.models }
 
 // Model returns the catalog entry matching id — the resume path resolves
 // Conversation.ModelID() through it.

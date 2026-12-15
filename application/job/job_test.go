@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	appprovider "github.com/jahrulnr/nusashell/application/provider"
 	"github.com/jahrulnr/nusashell/infrastructure/config"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
@@ -24,6 +25,22 @@ import (
 	repoprovider "github.com/jahrulnr/nusashell/infrastructure/repository/provider"
 )
 
+// testCredentials resolves bearer material the way the production seam
+// does for these fixtures — the stored api key or oauth access token,
+// never a refresh.
+type testCredentials struct{}
+
+func (testCredentials) CredentialFor(_ context.Context, p *aggregate.Provider, _ string) (appprovider.Bearer, error) {
+	c := p.Credential()
+	if c.Kind() == enum.CredentialAPIKey {
+		return appprovider.Bearer{Token: c.APIKey()}, nil
+	}
+	if t, ok := c.OAuth(); ok {
+		return appprovider.Bearer{Token: t.AccessToken, AccountID: t.Account.ID}, nil
+	}
+	return appprovider.Bearer{}, nil
+}
+
 // loopSvc asks for a tool on every provider call — the model that never
 // stops requesting, which the step cap exists to catch.
 type loopSvc struct {
@@ -31,7 +48,7 @@ type loopSvc struct {
 	seenConversationID string
 }
 
-func (s *loopSvc) Send(ctx context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *loopSvc) Send(ctx context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	s.calls++
 	s.seenConversationID = dservice.ConversationID(ctx)
 	m, _ := entity.NewMessage(enum.RoleAssistant, "one more tool")
@@ -46,7 +63,7 @@ func (s *loopSvc) Send(ctx context.Context, conv *aggregate.Conversation, _ *agg
 }
 
 func TestRunTurnStepCap(t *testing.T) {
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 2},
@@ -75,7 +92,7 @@ func TestRunTurnStepCap(t *testing.T) {
 // in-memory entry was never persisted.
 type partial413Svc struct{ calls int }
 
-func (s *partial413Svc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *partial413Svc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	s.calls++
 	m, _ := entity.NewMessage(enum.RoleAssistant, "partial")
 	conv.Append(m)
@@ -83,7 +100,7 @@ func (s *partial413Svc) Send(_ context.Context, conv *aggregate.Conversation, _ 
 }
 
 func TestRunTurn413WithAppendedMessagePropagates(t *testing.T) {
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 2},
@@ -124,7 +141,7 @@ func TestRunTurn413WithAppendedMessagePropagates(t *testing.T) {
 // the right adapter, which this compares by identity.
 type markerSvc struct{ name string }
 
-func (s *markerSvc) Send(context.Context, *aggregate.Conversation, *aggregate.Provider, entity.Model, event.TurnEventHandler) error {
+func (s *markerSvc) Send(_ context.Context, _ *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	return nil
 }
 
@@ -145,7 +162,7 @@ func TestResolveRouteModelStyleOverride(t *testing.T) {
 	if err := providers.Save(t.Context(), &prov); err != nil {
 		t.Fatal(err)
 	}
-	d := Deps{Providers: providers}
+	d := Deps{Credentials: testCredentials{}, Providers: providers}
 	completionSvc := &markerSvc{name: "completion"}
 	messagesSvc := &markerSvc{name: "messages"}
 	driver := EnvironmentBundle{Services: map[enum.Style]dservice.TextModelService{
@@ -226,7 +243,7 @@ func (chattyTool) Execute(_ context.Context, _ entity.ToolCall, emit dservice.To
 // first live Send, then answers finally on the second.
 type twoToolSvc struct{ calls int }
 
-func (s *twoToolSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *twoToolSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	s.calls++
 	m, _ := entity.NewMessage(enum.RoleAssistant, "working")
 	if s.calls == 1 {
@@ -244,7 +261,7 @@ func (s *twoToolSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *ag
 }
 
 func TestToolOutputExposedLive(t *testing.T) {
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -414,7 +431,7 @@ func (t cancelingTool) Execute(ctx context.Context, _ entity.ToolCall, _ dservic
 // first executes (and cancels), the second never runs.
 type twoPendingSvc struct{ calls int }
 
-func (s *twoPendingSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *twoPendingSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	s.calls++
 	m, _ := entity.NewMessage(enum.RoleAssistant, "dispatching")
 	if s.calls == 1 {
@@ -439,7 +456,7 @@ func (s *twoPendingSvc) Send(_ context.Context, conv *aggregate.Conversation, _ 
 // expects for a canceled turn.
 func TestRunTurnCancelCleanupUsesDeadCtx(t *testing.T) {
 	repo := repoconversation.NewConversationRepository(t.TempDir())
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		SummaryTool: mustSummaryTool(t),
 		Convs:       honoringConvs{repo},
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -499,7 +516,7 @@ func (t successCancelingTool) Execute(ctx context.Context, _ entity.ToolCall, _ 
 // next turn replays an unanswered call the model may re-execute.
 func TestRunTurnOutputPatchSurvivesLateCancel(t *testing.T) {
 	repo := repoconversation.NewConversationRepository(t.TempDir())
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		SummaryTool: mustSummaryTool(t),
 		Convs:       honoringConvs{repo},
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -561,12 +578,12 @@ func TestEnvironmentRejectsNilAndUnregisteredDrivers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		SummaryTool: mustSummaryTool(t), Environments: map[enum.Environment]EnvironmentDriver{enum.EnvironmentLocal: nil}}
 	if _, err := d.environment(conv); apperror.As(err).StatusCode() != 400 {
 		t.Fatalf("nil driver => %v, want 400", err)
 	}
-	d = Deps{Environments: map[enum.Environment]EnvironmentDriver{}}
+	d = Deps{Credentials: testCredentials{}, Environments: map[enum.Environment]EnvironmentDriver{}}
 	if _, err := d.environment(conv); apperror.As(err).StatusCode() != 400 {
 		t.Fatalf("unregistered driver => %v, want 400", err)
 	}

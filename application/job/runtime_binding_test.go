@@ -41,7 +41,7 @@ func bindDeps(t *testing.T) (Deps, *aggregate.Conversation) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return Deps{Providers: providers, Agents: agents}, conv
+	return Deps{Credentials: testCredentials{}, Providers: providers, Agents: agents}, conv
 }
 
 func mustAgent(t *testing.T, id, model string) RuntimeBinding {

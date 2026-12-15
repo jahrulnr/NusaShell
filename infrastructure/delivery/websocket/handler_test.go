@@ -16,6 +16,7 @@ import (
 
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	appjob "github.com/jahrulnr/nusashell/application/job"
+	appprovider "github.com/jahrulnr/nusashell/application/provider"
 	"github.com/jahrulnr/nusashell/infrastructure/config"
 	httpdelivery "github.com/jahrulnr/nusashell/infrastructure/delivery/http"
 	wsdelivery "github.com/jahrulnr/nusashell/infrastructure/delivery/websocket"
@@ -32,6 +33,22 @@ import (
 	coretext "github.com/jahrulnr/nusashell/infrastructure/service/core/text"
 	textcompletion "github.com/jahrulnr/nusashell/infrastructure/service/core/text/completion"
 )
+
+// testCredentials resolves bearer material the way the production seam
+// does for these fixtures — the stored api key or oauth access token,
+// never a refresh.
+type testCredentials struct{}
+
+func (testCredentials) CredentialFor(_ context.Context, p *aggregate.Provider, _ string) (appprovider.Bearer, error) {
+	c := p.Credential()
+	if c.Kind() == enum.CredentialAPIKey {
+		return appprovider.Bearer{Token: c.APIKey()}, nil
+	}
+	if t, ok := c.OAuth(); ok {
+		return appprovider.Bearer{Token: t.AccessToken, AccountID: t.Account.ID}, nil
+	}
+	return appprovider.Bearer{}, nil
+}
 
 func TestMain(m *testing.M) {
 	gin.SetMode(gin.TestMode)
@@ -211,8 +228,7 @@ func TestTurnSendEndToEnd(t *testing.T) {
 		nil,
 		"",
 		nil,
-		nil,
-	)
+		nil, appconversation.WithCredentials(testCredentials{}))
 	defer func() { _ = app.Shutdown(context.Background()) }()
 
 	hub := wsconversation.NewHub(t.Context(), app)

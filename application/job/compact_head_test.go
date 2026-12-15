@@ -34,7 +34,7 @@ func compactHeadDeps(t *testing.T, svc dservice.TextModelService, convRoot strin
 	if err := providers.Save(t.Context(), &prov); err != nil {
 		t.Fatal(err)
 	}
-	return Deps{
+	return Deps{Credentials: testCredentials{},
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(convRoot),
 		Providers:   providers,

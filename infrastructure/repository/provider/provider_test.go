@@ -35,7 +35,7 @@ func TestSaveLoadRoundtrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g.SetApiKey("sk-or-literal")
+	g.SetCredential(valueobject.NewAPIKeyCredential("sk-or-literal"))
 
 	m, _ := entity.NewModel("claude-opus-4")
 	m.SetTemperature(new(0.7))
@@ -64,7 +64,7 @@ func TestSaveLoadRoundtrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got.Endpoint() != "https://openrouter.ai/api" || got.Style() != enum.StyleCompletion ||
-		got.ApiKey() != "sk-or-literal" || !got.StreamMode() {
+		got.Credential().APIKey() != "sk-or-literal" || !got.StreamMode() {
 		t.Fatalf("provider fields mismatch: %+v", got)
 	}
 	gm, ok := got.Model("claude-opus-4")
@@ -129,7 +129,7 @@ func TestApiKeyEnvRef(t *testing.T) {
 	repo := newRepo(t)
 	t.Setenv("TEST_GW_KEY", "secret-from-env")
 	g, _ := aggregate.NewProvider("g", "n", "https://x", enum.StyleMessages)
-	g.SetApiKey("env:TEST_GW_KEY")
+	g.SetCredential(valueobject.NewAPIKeyCredential("env:TEST_GW_KEY"))
 	if err := repo.Save(t.Context(), &g); err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +143,7 @@ func TestApiKeyEnvRef(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.ApiKey() != "secret-from-env" {
+	if got.Credential().APIKey() != "secret-from-env" {
 		t.Fatal("env ref not resolved")
 	}
 }
@@ -153,7 +153,7 @@ func TestApiKeyEnvRef(t *testing.T) {
 func TestApiKeyLiteralNeedsStore(t *testing.T) {
 	repo := NewProviderRepository(t.TempDir(), nil)
 	g, _ := aggregate.NewProvider("g", "n", "https://x", enum.StyleMessages)
-	g.SetApiKey("sk-literal")
+	g.SetCredential(valueobject.NewAPIKeyCredential("sk-literal"))
 	if err := repo.Save(t.Context(), &g); apperror.As(err).StatusCode() != 500 {
 		t.Fatalf("literal key without secret store must fail: %v", err)
 	}
@@ -170,7 +170,7 @@ func TestApiKeySecretRef(t *testing.T) {
 	repo := NewProviderRepository(dir, secrets)
 
 	g, _ := aggregate.NewProvider("g", "n", "https://x", enum.StyleMessages)
-	g.SetApiKey("sk-real-key")
+	g.SetCredential(valueobject.NewAPIKeyCredential("sk-real-key"))
 	if err := repo.Save(t.Context(), &g); err != nil {
 		t.Fatal(err)
 	}
@@ -187,18 +187,18 @@ func TestApiKeySecretRef(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.ApiKey() != "sk-real-key" {
+	if got.Credential().APIKey() != "sk-real-key" {
 		t.Fatal("secret ref not resolved")
 	}
 
 	// Rotation: re-save a new literal → same ref, new stored value.
 	g2, _ := aggregate.NewProvider("g", "n", "https://x", enum.StyleMessages)
-	g2.SetApiKey("sk-rotated")
+	g2.SetCredential(valueobject.NewAPIKeyCredential("sk-rotated"))
 	if err := repo.Save(t.Context(), &g2); err != nil {
 		t.Fatal(err)
 	}
 	got, _ = repo.Load(t.Context(), "g")
-	if got.ApiKey() != "sk-rotated" {
+	if got.Credential().APIKey() != "sk-rotated" {
 		t.Fatal("rotated key not resolved")
 	}
 
@@ -251,7 +251,7 @@ func TestNotFound(t *testing.T) {
 func TestInspect(t *testing.T) {
 	repo := newRepo(t)
 	g, _ := aggregate.NewProvider("g", "n", "https://x", enum.StyleMessages)
-	g.SetApiKey("env:DEFINITELY_UNSET_INSPECT")
+	g.SetCredential(valueobject.NewAPIKeyCredential("env:DEFINITELY_UNSET_INSPECT"))
 	if err := repo.Save(t.Context(), &g); err != nil {
 		t.Fatal(err)
 	}
@@ -295,7 +295,7 @@ func TestInspect(t *testing.T) {
 func TestApiKeyEnvUnset(t *testing.T) {
 	repo := newRepo(t)
 	g, _ := aggregate.NewProvider("g", "n", "https://x", enum.StyleMessages)
-	g.SetApiKey("env:DEFINITELY_UNSET_VAR_XYZ")
+	g.SetCredential(valueobject.NewAPIKeyCredential("env:DEFINITELY_UNSET_VAR_XYZ"))
 	if err := repo.Save(t.Context(), &g); err != nil {
 		t.Fatal(err)
 	}
@@ -572,7 +572,7 @@ func TestDeleteKeepsRecordWhenSecretCleanupFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g.SetApiKey("secret:provider/g/api_key")
+	g.SetCredential(valueobject.NewAPIKeyCredential("secret:provider/g/api_key"))
 	if err := repo.Save(t.Context(), &g); err != nil {
 		t.Fatal(err)
 	}
@@ -602,7 +602,7 @@ func TestDeleteKeepsRecordUsableWhenFileRemovalFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g.SetApiKey("sk-live")
+	g.SetCredential(valueobject.NewAPIKeyCredential("sk-live"))
 	if err := repo.Save(t.Context(), &g); err != nil {
 		t.Fatal(err)
 	}
@@ -634,7 +634,7 @@ func TestInspectPropagatesSecretStoreOutage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g.SetApiKey("secret:provider/g/api_key")
+	g.SetCredential(valueobject.NewAPIKeyCredential("secret:provider/g/api_key"))
 	if err := repo.Save(t.Context(), &g); err != nil {
 		t.Fatal(err)
 	}

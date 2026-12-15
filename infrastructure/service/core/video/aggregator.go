@@ -70,7 +70,7 @@ func upstreamBody(agg enum.Aggregator, modelID string, req dservice.VideoRequest
 // generateOmniRoute makes a video through OmniRoute, which holds the call
 // until the upstream is done and answers the file itself — inline, or at
 // a URL on the OmniRoute host read with the same key.
-func (s *Service) generateOmniRoute(ctx context.Context, prov *aggregate.Provider, model entity.Model, req dservice.VideoRequest, progress dservice.VideoProgress) (dservice.Media, error) {
+func (s *Service) generateOmniRoute(ctx context.Context, prov *aggregate.Provider, key string, model entity.Model, req dservice.VideoRequest, progress dservice.VideoProgress) (dservice.Media, error) {
 	fields, err := upstreamBody(enum.AggregatorOmniRoute, model.ID(), req)
 	if err != nil {
 		return dservice.Media{}, err
@@ -83,7 +83,7 @@ func (s *Service) generateOmniRoute(ctx context.Context, prov *aggregate.Provide
 	if progress != nil {
 		progress("rendering")
 	}
-	resp, err := s.c.Do(ctx, prov, coremedia.Request{
+	resp, err := s.c.Do(ctx, prov, key, coremedia.Request{
 		Method: http.MethodPost, Path: "videos/generations", Body: body, ContentType: "application/json",
 		Family: family, Limit: wire.MaxAttachmentBytes(enum.ModalityVideo) * 4 / 3, Log: "video.submit",
 	})
@@ -111,13 +111,13 @@ func (s *Service) generateOmniRoute(ctx context.Context, prov *aggregate.Provide
 	if d.Format != "" {
 		declared = "video/" + d.Format
 	}
-	return s.videoFile(ctx, prov, family, d.URL, d.B64JSON, declared)
+	return s.videoFile(ctx, prov, key, family, d.URL, d.B64JSON, declared)
 }
 
 // submitNineRouter posts the job and answers its id and the connection
 // 9router made it on. A job an executor finished at once comes back as
 // done; the poll then answers it without asking 9router again.
-func (s *Service) submitNineRouter(ctx context.Context, prov *aggregate.Provider, model entity.Model, req dservice.VideoRequest) (id, conn string, done *job, err error) {
+func (s *Service) submitNineRouter(ctx context.Context, prov *aggregate.Provider, key string, model entity.Model, req dservice.VideoRequest) (id, conn string, done *job, err error) {
 	fields, err := upstreamBody(enum.AggregatorNineRouter, model.ID(), req)
 	if err != nil {
 		return "", "", nil, err
@@ -126,7 +126,7 @@ func (s *Service) submitNineRouter(ctx context.Context, prov *aggregate.Provider
 	if err != nil {
 		return "", "", nil, err
 	}
-	resp, err := s.c.Do(ctx, prov, coremedia.Request{
+	resp, err := s.c.Do(ctx, prov, key, coremedia.Request{
 		Method: http.MethodPost, Path: "videos/generations", Body: body, ContentType: "application/json",
 		Family: prov.APIFamily(), Limit: wire.MaxAttachmentBytes(enum.ModalityVideo) * 4 / 3, Log: "video.submit",
 	})
@@ -150,12 +150,12 @@ func (s *Service) submitNineRouter(ctx context.Context, prov *aggregate.Provider
 }
 
 // checkNineRouter polls videos/{id} on the job's connection.
-func (s *Service) checkNineRouter(ctx context.Context, prov *aggregate.Provider, family enum.APIFamily, id, conn string) (job, error) {
+func (s *Service) checkNineRouter(ctx context.Context, prov *aggregate.Provider, key string, family enum.APIFamily, id, conn string) (job, error) {
 	var header http.Header
 	if conn != "" {
 		header = http.Header{connectionHeader: []string{conn}}
 	}
-	resp, err := s.c.Do(ctx, prov, coremedia.Request{
+	resp, err := s.c.Do(ctx, prov, key, coremedia.Request{
 		Method: http.MethodGet, Path: "videos/" + url.PathEscape(id), Family: family, Header: header,
 		Limit: wire.MaxAttachmentBytes(enum.ModalityVideo) * 4 / 3, Log: "video.poll",
 	})
@@ -218,7 +218,7 @@ func nineRouterJob(body []byte) (string, job, error) {
 
 // videoFile settles a finished video from a URL or inline base64 (raw,
 // or a data: URL).
-func (s *Service) videoFile(ctx context.Context, prov *aggregate.Provider, family enum.APIFamily, link, inline, declared string) (dservice.Media, error) {
+func (s *Service) videoFile(ctx context.Context, prov *aggregate.Provider, key string, family enum.APIFamily, link, inline, declared string) (dservice.Media, error) {
 	var data []byte
 	switch {
 	case inline != "" || strings.HasPrefix(link, "data:"):
@@ -240,7 +240,7 @@ func (s *Service) videoFile(ctx context.Context, prov *aggregate.Provider, famil
 		}
 		data = raw
 	case link != "":
-		resp, err := s.c.Download(ctx, prov, family, link, wire.MaxAttachmentBytes(enum.ModalityVideo))
+		resp, err := s.c.Download(ctx, prov, key, family, link, wire.MaxAttachmentBytes(enum.ModalityVideo))
 		if err != nil {
 			return dservice.Media{}, err
 		}

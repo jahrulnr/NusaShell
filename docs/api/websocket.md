@@ -349,6 +349,8 @@ Common envelope fields:
   is what lets a retry escape the model that just failed. `environment`
   is not accepted — a resume never re-homes the room. An empty room is
   `turn.failed` `400`; a missing room is `404`.
+- A turn that already has an answer cannot be resumed; the request is
+  refused with a conflict error.
 - **Preempts:** like `turn.edit`, resume interrupts the room's running
   job and cuts ahead of queued sends. The preempted turn ends
   `turn.failed` `408`.

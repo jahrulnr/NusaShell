@@ -50,7 +50,7 @@ func TestWorkspaceUsesProjectPrimary(t *testing.T) {
 	}
 	app := New(convs, nil, map[enum.Environment]appjob.EnvironmentDriver{
 		enum.EnvironmentLocal: appjob.EnvironmentBundle{WorkspaceStore: repoworkspace.NewLocal(), DefaultRoot: fallback},
-	}, config.Config{}, repoconfig.NewLocal(), filepath.Join(t.TempDir(), "config.json"), nil, nil, WithProjects(targetProjects{project: project}))
+	}, config.Config{}, repoconfig.NewLocal(), filepath.Join(t.TempDir(), "config.json"), nil, nil, WithProjects(targetProjects{project: project}), WithCredentials(testCredentials{}))
 	t.Cleanup(func() { app.Shutdown(context.Background()) })
 	got, err := app.Workspace(t.Context(), conv.ID())
 	if err != nil || got != primary {

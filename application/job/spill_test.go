@@ -26,7 +26,7 @@ type spillSvc struct {
 	tool  string
 }
 
-func (s *spillSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *spillSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	s.calls++
 	m, _ := entity.NewMessage(enum.RoleAssistant, "working")
 	if s.calls == 1 {
@@ -123,7 +123,7 @@ func (c *countingOutputs) Reserve(ctx context.Context, convID, callID string) (d
 func spillFixture(t *testing.T, root string, outputs drepo.ToolOutput) (Deps, *aggregate.Conversation, drepo.Conversation) {
 	t.Helper()
 	repo := repoconversation.NewConversationRepository(root)
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		SummaryTool: mustSummaryTool(t),
 		Convs:       honoringConvs{repo},
 		ToolOutputs: outputs,

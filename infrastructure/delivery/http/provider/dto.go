@@ -2,10 +2,12 @@ package provider
 
 import (
 	"strings"
+	"time"
 
 	appprovider "github.com/jahrulnr/nusashell/application/provider"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/mediacodec"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
@@ -153,45 +155,96 @@ func promptCacheDeclarationOf(m entity.Model) string {
 	return ""
 }
 
-type providerDTO struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Style    string `json:"style"`
-	Endpoint string `json:"endpoint"`
-	KeySet   bool   `json:"keySet"`
-	KeyState string `json:"keyState"`
-	Broken   bool   `json:"broken"`
-	Stream   bool   `json:"stream"`
-	// Aggregator is the self-hosted aggregator software: "" (none),
-	// omniroute, or 9router.
-	Aggregator string     `json:"aggregator"`
-	Models     []modelDTO `json:"models"`
+// credentialDTO is the provider's credential as the owner may see it. It never
+// carries key material, a raw reference, or a token.
+type credentialDTO struct {
+	Kind    string      `json:"kind"`              // none | api_key | oauth
+	State   string      `json:"state"`             // unset | api_key_set | signed_in | needs_sign_in | broken
+	Source  string      `json:"source,omitempty"`  // env | vaulted; api_key only
+	Account *accountDTO `json:"account,omitempty"` // oauth only
 }
 
-// keyState flattens the credential projection: the raw KeyRef string
-// ("env:NAME"/"secret:<key>") never crosses the wire, only its class.
-// Broken dominates — a record that can't decode may be hiding anything.
-func toProvider(i appprovider.ProviderInfo) providerDTO {
-	state := "unset"
-	switch {
-	case i.Broken:
-		state = "broken"
-	case strings.HasPrefix(i.KeyRef, valueobject.KeyRefEnv):
-		state = "env"
-	case i.KeySet:
-		state = "vaulted"
+type accountDTO struct {
+	Email string `json:"email"`
+	Name  string `json:"name"`
+}
+
+type providerDTO struct {
+	ID         string        `json:"id"`
+	Name       string        `json:"name"`
+	Style      string        `json:"style"`
+	Endpoint   string        `json:"endpoint"`
+	Credential credentialDTO `json:"credential"`
+	Broken     bool          `json:"broken"`
+	Stream     bool          `json:"stream"`
+	// Aggregator is the self-hosted aggregator software: "" (none),
+	// omniroute, or 9router.
+	Aggregator string `json:"aggregator"`
+	// SignInSupported is true when the server can sign this provider in
+	// with an account — a device-code authorizer is wired for it.
+	SignInSupported bool       `json:"signInSupported"`
+	Models          []modelDTO `json:"models"`
+}
+
+// toCredential flattens the credential projection: the stored value's
+// kind, its live state, and — for api keys — where the reference
+// resolves from. The raw KeyRef string ("env:NAME"/"secret:<key>") and
+// any token never cross the wire. A stored reference that will not
+// resolve reports broken; the record's own decode failure stays on the
+// separate Broken flag.
+func toCredential(i appprovider.ProviderInfo) credentialDTO {
+	cred := i.Credential
+	switch cred.Kind() {
+	case enum.CredentialOAuth:
+		d := credentialDTO{
+			Kind:  cred.Kind().String(),
+			State: cred.State(time.Now()).String(),
+		}
+		if t, ok := cred.OAuth(); ok {
+			d.Account = &accountDTO{Email: t.Account.Email, Name: t.Account.Name}
+		}
+		return d
+	case enum.CredentialAPIKey:
+		return credentialDTO{
+			Kind:   cred.Kind().String(),
+			State:  cred.State(time.Now()).String(),
+			Source: keySource(i.KeyRef),
+		}
 	}
+	if i.KeySet && !i.KeyResolved {
+		return credentialDTO{
+			Kind:   enum.CredentialAPIKey.String(),
+			State:  "broken",
+			Source: keySource(i.KeyRef),
+		}
+	}
+	return credentialDTO{
+		Kind:  enum.CredentialNone.String(),
+		State: enum.CredentialUnset.String(),
+	}
+}
+
+// keySource names where an api-key reference resolves from — env or
+// the vault — without exposing the reference itself.
+func keySource(keyRef string) string {
+	if strings.HasPrefix(keyRef, valueobject.KeyRefEnv) {
+		return "env"
+	}
+	return "vaulted"
+}
+
+func toProvider(i appprovider.ProviderInfo) providerDTO {
 	out := providerDTO{
-		ID:         i.ID,
-		Name:       i.Name,
-		Style:      i.Style.String(),
-		Endpoint:   i.Endpoint,
-		KeySet:     i.KeySet,
-		KeyState:   state,
-		Broken:     i.Broken,
-		Stream:     i.Stream,
-		Aggregator: i.Aggregator.String(),
-		Models:     make([]modelDTO, 0, len(i.Models)),
+		ID:              i.ID,
+		Name:            i.Name,
+		Style:           i.Style.String(),
+		Endpoint:        i.Endpoint,
+		Credential:      toCredential(i),
+		Broken:          i.Broken,
+		Stream:          i.Stream,
+		Aggregator:      i.Aggregator.String(),
+		SignInSupported: i.SignInSupported,
+		Models:          make([]modelDTO, 0, len(i.Models)),
 	}
 	for _, m := range i.Models {
 		out.Models = append(out.Models, toModel(m))

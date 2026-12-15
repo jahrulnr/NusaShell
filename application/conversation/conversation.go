@@ -28,6 +28,7 @@ import (
 	"sync"
 
 	appjob "github.com/jahrulnr/nusashell/application/job"
+	appprovider "github.com/jahrulnr/nusashell/application/provider"
 	"github.com/jahrulnr/nusashell/infrastructure/config"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
@@ -310,6 +311,12 @@ func WithInputs(q drepo.InputQueue) Option {
 // and quota against at execution time.
 func WithContacts(contacts appjob.ContactAccess) Option {
 	return func(app *ConversationApp) { app.deps.Contacts = contacts }
+}
+
+// WithCredentials wires the provider credential seam turns resolve bearer
+// material through — api key or refreshed account sign-in.
+func WithCredentials(credentials appprovider.CredentialResolver) Option {
+	return func(app *ConversationApp) { app.deps.Credentials = credentials }
 }
 
 // UseGuard sets the guard use case the jobs judge contacts' turns with

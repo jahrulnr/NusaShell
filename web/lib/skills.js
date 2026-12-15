@@ -248,17 +248,24 @@ export function resetFailure(err) {
   return { kind: 'refused', message: errorText(err) || 'The reset did not go through.' };
 }
 
-// The catalog budget line. Every number is the server's: used is what the rows
-// on this page count, remaining what is left. A page whose server sends no
-// budget renders no line — the client never invents catalog policy.
-export const CATALOG_NO_BUDGET = 'No catalog budget is set, so the loop cannot learn a skill.';
-export const CATALOG_FULL = 'The catalog is full: no bytes are left for the loop to learn with. Patch or delete a learned skill to free room.';
+// The learned-skill budget line. Every number is the server's: used is what the
+// learned rows on this page count, remaining what is left. A page whose server
+// sends no budget renders no line — the client never invents catalog policy.
+export const CATALOG_NO_BUDGET = 'No learned-skill budget is set, so the loop cannot learn a skill.';
+export const CATALOG_FULL = 'The learned skills are full: no bytes are left for the loop to learn with. Patch or delete a learned skill to free room.';
 
 export function catalogBudgetLine(budget) {
   if (!budget || typeof budget.limit !== 'number' || typeof budget.used !== 'number' || typeof budget.remaining !== 'number') return '';
   if (budget.limit <= 0) return CATALOG_NO_BUDGET;
   if (budget.remaining <= 0) return CATALOG_FULL;
-  return `Catalog: ${budget.used} of ${budget.limit} bytes used, ${budget.remaining} left for the loop to learn with.`;
+  return `Learned skills: ${budget.used} of ${budget.limit} bytes used, ${budget.remaining} left for the loop to learn with.`;
+}
+
+// The owner's own skills are listed on the page and never counted against the
+// budget; the server sends only how many there are.
+export function userSkillsLine(count) {
+  if (typeof count !== 'number' || count <= 0) return '';
+  return count === 1 ? 'Your 1 skill is not counted against the budget.' : `Your ${count} skills are not counted against the budget.`;
 }
 
 // Decided history under the catalog. Read-only; reading writes nothing.

@@ -241,7 +241,7 @@ A `message` line's `data` is a `messageRecord`:
 | `userType` | `origin` (real user input), `system` (harness-injected), `compaction`, `relay` (another thread's words), `event` (a system event), or `harness` (machine context the harness writes itself — an auto-continue nudge, the typed `owner_question_resolution` record a settled non-blocking `ask_owner` question injects, or a `<system-reminder>` context note announcing a change to standing context) |
 | `relay`, `event`, `handoff`, `chat` | provenance records, each its own object and never text inside `content`: who relayed the prompt `{id, label, title}` (`worker` marks the parent's task prompt to its worker, omitted when false); the system event `{key, source, severity, title}`; a fusion lead's brief `{kind}` (`first`/`next`/`update`); the linked chat that delivered the line `{channel, sender, owner, quote, lost}`. The head or frame a model reads is rendered from them at request time |
 | `bindingFallback` | a fallback turn's routing provenance `{reason, role, from, to}` on its own system line — the notice clients draw from the record, never by parsing `content` |
-| `guard` | a guard denial (ADR-0015 §4) on its own system line: `{decisionId?, checkpoint, verdict, reason, confidence?, withheld, misconfigured?, messageId?}`. `content` is the feedback a model reads; a client draws the line from this record. `messageId` names the message judged — the contact's input line (`input`) or the withheld reply (`reply`) — and `verdict` is always `deny`; a record with any other checkpoint or verdict fails the load. `misconfigured` marks a deny that is a configuration gap, not a judgment: no guard model is assigned, so every checkpoint denies (fail-closed) |
+| `guard` | a guard denial (ADR-0015 §4) on its own system line: `{decisionId?, checkpoint, verdict, reason, confidence?, withheld, misconfigured?, checkFailed?, messageId?}`. `content` is the feedback a model reads; a client draws the line from this record. `messageId` names the message judged — the contact's input line (`input`) or the withheld reply (`reply`) — and `verdict` is always `deny`; a record with any other checkpoint or verdict fails the load. `misconfigured` marks a deny that is a configuration gap, not a judgment: no guard model is assigned, so every checkpoint denies (fail-closed). `checkFailed` marks a deny where the guard could not return a judgment — its model call failed, its answer was unreadable, or it refused to judge; the verdict stays `deny` and it is never true together with `misconfigured` |
 | `inputId` | on a line a client request submitted: the submitting request id (`turn.steer`'s requestId, or the durable acceptance id), or the line's own id when it was written at acceptance. It names the submission — never a join key, and never a claim the line was steered. Absent on a queued line |
 | `author` | on an assistant reply: `agentId` or `providerId`, plus `modelId` — the runtime that wrote it; absent = not recorded |
 | `finishReason` | `stop`/`tool_calls`/`length`/`content_filter` |
@@ -576,6 +576,23 @@ keyref.go`) is two prefixes:
   canonical key a provider's credential vaults under is
   `provider/<id>/api_key` (`drepo.ProviderSecretKey`), shared by the
   repository and the management plane so both write the same vault entry.
+
+The vault entry's value has two shapes. `provider/<id>/api_key` holds an
+api key string, or for an account sign-in one JSON object with
+`"kind":"oauth"` and the token fields. A value that starts with `{` must
+parse as that object; anything else is an api key.
+
+The account sign-in object is:
+
+```json
+{"kind":"oauth","access_token":"...","refresh_token":"...","expires_at":"<RFC 3339>","account_id":"...","email":"...","name":"...","revoked":true}
+```
+
+`revoked` is absent when false; `expires_at` is absent when the vendor
+never said. On read, a stored value that starts with `{` must parse as
+this object — a malformed `{` value fails the load as a stored
+credential error, naming the provider — and any other non-empty value is
+an api key.
 
 When a literal key is supplied — `nusashell provider add … --key-stdin`, or a
 direct `Save` — the application vaults it under the canonical name and the

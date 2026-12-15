@@ -19,6 +19,7 @@ import (
 	"github.com/jahrulnr/nusashell/application/setup"
 	"github.com/jahrulnr/nusashell/infrastructure/config"
 	cliterm "github.com/jahrulnr/nusashell/infrastructure/delivery/cli/term"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	repoconfig "github.com/jahrulnr/nusashell/infrastructure/repository/config"
@@ -215,7 +216,10 @@ func OpenBootAfterLease(cfg config.Config, configPath string) (*Boot, error) {
 		secrets:    secrets,
 		providers: appprovider.New(
 			repoprovider.NewProviderRepository(filepath.Join(cfg.Storage.Dir, "providers"), secrets),
-			secrets, catalog.New(nil)),
+			secrets, catalog.New(nil), nil,
+			// No vendor authorizer is wired yet — every provider reports
+			// sign-in unsupported until #221/#222 land one.
+			func(*aggregate.Provider) (appprovider.DeviceAuthorizer, bool) { return nil, false }),
 		settings: setting.New(repoconfig.NewLocal(), configPath),
 	}, nil
 }

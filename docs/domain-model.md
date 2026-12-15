@@ -117,7 +117,7 @@ budgeting concern, never a hard gate.
 | `name` | Optional display name |
 | `style` | `enum.Style` — which wire paradigm this endpoint speaks |
 | `endpoint` | Base URL |
-| `apiKey` | Secret material, or a `"env:"`/`"secret:"` reference (see below) |
+| `credential` | `valueobject.Credential` — sign-in material: an api key or an account sign-in (oauth tokens), or none (see below) |
 | `models` | Catalog of `entity.Model` entries the provider can serve |
 | `stream` | Whether streaming mode is enabled; `NewProvider` defaults it to `true` |
 | `aggregator` | `enum.Aggregator` — the self-hosted aggregator software the endpoint runs (`omniroute`, `9router`), or `""`; `SetAggregator` refuses a value outside the set. Its host is the owner's, so the provider declares it; a hosted provider is known by `enum.ProviderHost` instead |
@@ -151,10 +151,21 @@ text style's wire renames every stored model. `APIFamily` is derived, never
 persisted.
 
 `Provider.Model(id)` resolves a catalog entry — the resume path resolves
-`Conversation.ModelID()` through it. `ApiKey()` returns whatever is stored:
-the persisted form is a reference (`"env:NAME"` or `"secret:<key>"`), which
-the repository resolves via `SecretStore` when `Load` hydrates the
-aggregate — the provider file itself stays credential-free.
+`Conversation.ModelID()` through it. `Credential()` returns the opaque
+`valueobject.Credential`: kind `none`, `api_key`, or `oauth` (an account
+sign-in carrying access/refresh tokens, expiry, account identity, and a
+revoked flag). `provider/<id>/api_key` holds an api key string, or for an
+account sign-in one JSON object with `"kind":"oauth"` and the token
+fields. A value that starts with `{` must parse as that object; anything
+else is an api key. `State(now)` answers what the credential can do —
+`unset`, `api_key_set`, `signed_in`, or `needs_sign_in` — so callers
+render state without inferring it. The persisted form is a reference
+(`"env:NAME"` or `"secret:<key>"`), which the repository resolves via
+`SecretStore` when `Load` hydrates the aggregate — the provider file
+itself stays credential-free. `application/provider.CredentialFor` is
+the one seam that turns a credential into the bearer material a provider
+call sends, refreshing an expiring sign-in first; every use case resolves
+through it rather than reading key material off the aggregate.
 
 Conversation list labels and prefix filtering belong to
 `infrastructure/service/command/internal/list_title.go`. That command view

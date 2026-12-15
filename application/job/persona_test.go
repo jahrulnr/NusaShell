@@ -23,7 +23,7 @@ func personaDeps(t *testing.T) Deps {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	return Deps{
+	return Deps{Credentials: testCredentials{},
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Personas:    repopersona.New(db),

@@ -9,6 +9,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	repoconversation "github.com/jahrulnr/nusashell/infrastructure/repository/conversation"
 	repoprovider "github.com/jahrulnr/nusashell/infrastructure/repository/provider"
 	reposecret "github.com/jahrulnr/nusashell/infrastructure/repository/secret"
@@ -19,7 +20,7 @@ func TestContextFooterStats(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prov.SetApiKey("sk")
+	prov.SetCredential(valueobject.NewAPIKeyCredential("sk"))
 	m, _ := entity.NewModel("m1")
 	m.SetContextWindow(1_000_000)
 	prov.SetModels([]entity.Model{m})
@@ -49,7 +50,7 @@ func TestContextFooterStats(t *testing.T) {
 
 	app := New(convs, providers, map[enum.Environment]appjob.EnvironmentDriver{
 		enum.EnvironmentLocal: appjob.EnvironmentBundle{},
-	}, config.NewConfig(), nil, "", nil, nil)
+	}, config.NewConfig(), nil, "", nil, nil, WithCredentials(testCredentials{}))
 	stats, err := app.ContextFooterStats(t.Context(), "room", "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -94,7 +95,7 @@ func TestContextFooterStatsUnknownWindow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prov.SetApiKey("sk")
+	prov.SetCredential(valueobject.NewAPIKeyCredential("sk"))
 	m, _ := entity.NewModel("m1")
 	prov.SetModels([]entity.Model{m})
 	secrets, err := reposecret.New(":memory:")
@@ -119,7 +120,7 @@ func TestContextFooterStatsUnknownWindow(t *testing.T) {
 
 	app := New(convs, providers, map[enum.Environment]appjob.EnvironmentDriver{
 		enum.EnvironmentLocal: appjob.EnvironmentBundle{},
-	}, config.NewConfig(), nil, "", nil, nil)
+	}, config.NewConfig(), nil, "", nil, nil, WithCredentials(testCredentials{}))
 	stats, err := app.ContextFooterStats(t.Context(), "room", "", "")
 	if err != nil {
 		t.Fatal(err)

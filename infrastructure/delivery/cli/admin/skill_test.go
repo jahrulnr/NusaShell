@@ -85,7 +85,7 @@ func (f *skillFakeServer) serve(w http.ResponseWriter, r *http.Request) {
 		if budget == "" {
 			budget = `{"limit":4096,"used":120,"remaining":3976}`
 		}
-		writeJSON(200, `{"data":[{"name":"release-notes","description":"Use when writing release notes","source":"nusashell","path":"/x/SKILL.md","level":"agent","tracked":true},{"name":"coding-workflow","source":"builtin","level":""}],"total":2,"catalog":2,"counts":{"nusashell":1,"builtin":1},"offset":0,"limit":200,"diagnostics":[],"budget":`+budget+`}`)
+		writeJSON(200, `{"data":[{"name":"release-notes","description":"Use when writing release notes","source":"nusashell","path":"/x/SKILL.md","level":"agent","tracked":true},{"name":"coding-workflow","source":"builtin","level":""}],"total":2,"catalog":2,"counts":{"nusashell":1,"builtin":1},"offset":0,"limit":200,"diagnostics":[],"userSkills":1,"budget":`+budget+`}`)
 	case r.Method == http.MethodGet && r.URL.Path == "/api/skills/release-notes":
 		writeJSON(200, `{"data":{"name":"release-notes","description":"Use when writing release notes","source":"nusashell","digest":"digest-1","level":"agent","body":"## Steps","frontmatter":[],"tree":[],"truncated":false}}`)
 	case r.Method == http.MethodGet && r.URL.Path == "/api/skills/a":
@@ -207,12 +207,12 @@ func TestSkillListPrintsTheCatalogBudget(t *testing.T) {
 	defer srv.Close()
 
 	code, out, errOut := runSkill(t, srv, "list")
-	if code != 0 || !strings.Contains(out, "catalog: 120 of 4096 bytes used, 3976 left\n") || errOut != "" {
-		t.Fatalf("list = %d out %q err %q, want the catalog budget line", code, out, errOut)
+	if code != 0 || !strings.Contains(out, "learned skills: 120 of 4096 bytes used, 3976 left\n") || !strings.Contains(out, "your skills: 1, not counted against the budget\n") || errOut != "" {
+		t.Fatalf("list = %d out %q err %q, want the learned-skill budget line and the owner's count", code, out, errOut)
 	}
 	f.budget = `{"limit":0,"used":0,"remaining":0}`
 	code, out, errOut = runSkill(t, srv, "list")
-	if code != 0 || !strings.Contains(out, "catalog budget: none set (skills.catalog_max_bytes), so the loop cannot learn a skill\n") || errOut != "" {
+	if code != 0 || !strings.Contains(out, "learned-skill budget: none set (skills.catalog_max_bytes), so the loop cannot learn a skill\n") || errOut != "" {
 		t.Fatalf("list = %d out %q err %q, want the none-set sentence", code, out, errOut)
 	}
 }

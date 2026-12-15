@@ -17,6 +17,7 @@ import (
 
 	appcontact "github.com/jahrulnr/nusashell/application/contact"
 	appguard "github.com/jahrulnr/nusashell/application/guard"
+	appprovider "github.com/jahrulnr/nusashell/application/provider"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
@@ -290,6 +291,22 @@ func TestContactBriefAndModelRoutes(t *testing.T) {
 
 // guardProviders serves one OpenRouter provider whose catalog holds the
 // decision model the guard slot names.
+// testCredentials resolves bearer material the way the production seam
+// does for these fixtures — the stored api key or oauth access token,
+// never a refresh.
+type testCredentials struct{}
+
+func (testCredentials) CredentialFor(_ context.Context, p *aggregate.Provider, _ string) (appprovider.Bearer, error) {
+	c := p.Credential()
+	if c.Kind() == enum.CredentialAPIKey {
+		return appprovider.Bearer{Token: c.APIKey()}, nil
+	}
+	if t, ok := c.OAuth(); ok {
+		return appprovider.Bearer{Token: t.AccessToken, AccountID: t.Account.ID}, nil
+	}
+	return appprovider.Bearer{}, nil
+}
+
 type guardProviders struct {
 	drepo.Provider
 }
@@ -308,7 +325,7 @@ func (guardProviders) Load(context.Context, string) (*aggregate.Provider, error)
 // guardDecide answers every guard question with choice (deny by default).
 type guardDecide struct{ choice string }
 
-func (g guardDecide) Choose(context.Context, *aggregate.Provider, entity.Model, valueobject.ChoiceQuestion) (valueobject.ChoiceAnswer, error) {
+func (g guardDecide) Choose(_ context.Context, _ *aggregate.Provider, _ string, _ entity.Model, _ valueobject.ChoiceQuestion) (valueobject.ChoiceAnswer, error) {
 	if g.choice == "" {
 		return valueobject.ChoiceAnswer{Choice: "deny"}, nil
 	}
@@ -327,7 +344,7 @@ func TestGuardDecisionsRoute(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	Register(r.Group("/api"), appcontact.New(repo, repo, nil))
-	guard := appguard.New(repoguard.New(db), guardProviders{}, guardDecide{}, nil, func() (string, string) { return "or", "fast" }, nil)
+	guard := appguard.New(repoguard.New(db), guardProviders{}, guardDecide{}, nil, testCredentials{}, func() (string, string) { return "or", "fast" }, nil)
 	RegisterGuard(r.Group("/api"), guard)
 
 	d := guard.Check(t.Context(), valueobject.GuardQuery{
@@ -373,7 +390,7 @@ func TestGuardDecisionsFilters(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	repo := repoguard.New(db)
-	guard := appguard.New(repo, guardProviders{}, guardDecide{}, nil, func() (string, string) { return "or", "fast" }, nil)
+	guard := appguard.New(repo, guardProviders{}, guardDecide{}, nil, testCredentials{}, func() (string, string) { return "or", "fast" }, nil)
 	RegisterGuard(r.Group("/api"), guard)
 
 	// One fresh deny at each checkpoint, one fresh allow, and one row from
@@ -387,7 +404,7 @@ func TestGuardDecisionsFilters(t *testing.T) {
 			t.Fatalf("deny check %s = %+v", checkpoint, d)
 		}
 	}
-	allow := appguard.New(repo, guardProviders{}, guardDecide{choice: "allow"}, nil, func() (string, string) { return "or", "fast" }, nil)
+	allow := appguard.New(repo, guardProviders{}, guardDecide{choice: "allow"}, nil, testCredentials{}, func() (string, string) { return "or", "fast" }, nil)
 	if d := allow.Check(t.Context(), valueobject.GuardQuery{
 		Checkpoint: enum.GuardReply, ConversationID: "c_2", Channel: "telegram",
 		ContactID: "contact_1", ContactName: "Ana", Policy: "trusted", Subject: "fine",
@@ -475,7 +492,7 @@ func TestGuardDecisionsChangeRows(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	repo := repoguard.New(db)
-	guard := appguard.New(repo, guardProviders{}, guardDecide{}, nil, func() (string, string) { return "", "" }, nil)
+	guard := appguard.New(repo, guardProviders{}, guardDecide{}, nil, testCredentials{}, func() (string, string) { return "", "" }, nil)
 	RegisterGuard(r.Group("/api"), guard)
 
 	chg, ok := valueobject.NewGuardChange("guard_chg", time.Now(), enum.GuardScopeContact, "contact_1",

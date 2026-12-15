@@ -15,6 +15,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
@@ -320,7 +321,7 @@ func testProvider(t *testing.T, endpoint, key string) *aggregate.Provider {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.SetApiKey(key)
+	p.SetCredential(valueobject.NewAPIKeyCredential(key))
 	return &p
 }
 
@@ -399,7 +400,7 @@ func TestOpenCodeProviderReadsAPIKey(t *testing.T) {
 		fmt.Fprint(w, openCodeUsageBody)
 	}))
 	defer srv.Close()
-	usage, err := openCodeSource(srv, fakeFiles{}).ReadProvider(context.Background(), testProvider(t, "https://opencode.ai/inference/go/v1", "api-key"))
+	usage, err := openCodeSource(srv, fakeFiles{}).ReadProvider(context.Background(), testProvider(t, "https://opencode.ai/inference/go/v1", "api-key"), "api-key")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -412,11 +413,11 @@ func TestOpenCodeProviderEmptyKeyIsSignedOutAndOthersUnsupported(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	defer srv.Close()
 	src := openCodeSource(srv, fakeFiles{})
-	usage, err := src.ReadProvider(context.Background(), testProvider(t, "https://opencode.ai/inference/go/v1", ""))
+	usage, err := src.ReadProvider(context.Background(), testProvider(t, "https://opencode.ai/inference/go/v1", ""), "")
 	if !errors.Is(err, dservice.ErrPlanUsageSignedOut) || usage.Provider != "opencode" {
 		t.Fatalf("empty key usage=%+v err=%v", usage, err)
 	}
-	usage, err = src.ReadProvider(context.Background(), testProvider(t, "https://example.com/v1", "api-key"))
+	usage, err = src.ReadProvider(context.Background(), testProvider(t, "https://example.com/v1", "api-key"), "api-key")
 	if !errors.Is(err, dservice.ErrPlanUsageUnsupported) || usage.Provider != "" {
 		t.Fatalf("unsupported usage=%+v err=%v", usage, err)
 	}
@@ -527,7 +528,7 @@ func TestUnsupportedRecognizedSubjectsCarryTheirBrand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	usage, err = s.ReadProvider(context.Background(), &prov)
+	usage, err = s.ReadProvider(context.Background(), &prov, "")
 	if !errors.Is(err, dservice.ErrPlanUsageUnsupported) || usage.Provider != "openai" {
 		t.Fatalf("provider unsupported usage=%+v err=%v", usage, err)
 	}

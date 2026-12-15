@@ -284,7 +284,7 @@ type scriptedTurn struct {
 	tool  string
 }
 
-func (s *scriptedTurn) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *scriptedTurn) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	s.calls++
 	if s.calls == 1 && s.tool != "" {
 		m, err := entity.NewMessage(enum.RoleAssistant, "calling "+s.tool)

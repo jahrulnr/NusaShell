@@ -56,7 +56,7 @@ type gatedScriptSvc struct {
 	prevSeen string
 }
 
-func (s *gatedScriptSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *gatedScriptSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	var m entity.Message
 	if s.calls.Add(1) == 1 {
 		m, _ = entity.NewMessage(enum.RoleAssistant, "need a tool")
@@ -100,7 +100,7 @@ func gatedStack(t *testing.T) (*ConversationApp, *repoconversation.ConversationR
 			Services: map[enum.Style]dservice.TextModelService{enum.StyleCompletion: svc},
 			Tools:    map[string]dservice.Tool{"gated": tool},
 		}},
-		config.NewConfig(), nil, "", nil, nil)
+		config.NewConfig(), nil, "", nil, nil, WithCredentials(testCredentials{}))
 	seed, _ := aggregate.NewConversation("room")
 	seed.SetTools([]valueobject.ToolSchema{tool.Schema()})
 	seed.SetProviderID("gw1")
@@ -211,7 +211,7 @@ type parkedSvc struct {
 	lastSeen string
 }
 
-func (s *parkedSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *parkedSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	if s.calls.Add(1) == 1 {
 		select {
 		case s.entered <- struct{}{}:
@@ -249,7 +249,7 @@ func parkedStack(t *testing.T) (*ConversationApp, *repoconversation.Conversation
 		map[enum.Environment]appjob.EnvironmentDriver{enum.EnvironmentLocal: appjob.EnvironmentBundle{
 			Services: map[enum.Style]dservice.TextModelService{enum.StyleCompletion: svc},
 		}},
-		config.NewConfig(), nil, "", nil, nil)
+		config.NewConfig(), nil, "", nil, nil, WithCredentials(testCredentials{}))
 	seed, _ := aggregate.NewConversation("room")
 	seed.SetProviderID("gw1")
 	seed.SetModelID("m1")

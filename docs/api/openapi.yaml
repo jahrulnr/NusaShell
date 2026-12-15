@@ -888,8 +888,7 @@ paths:
                     name: "OpenRouter"
                     style: "completion"
                     endpoint: "https://openrouter.ai/api/v1"
-                    keySet: true
-                    keyState: "vaulted"
+                    credential: { kind: "api_key", state: "api_key_set", source: "vaulted" }
                     broken: false
                     stream: true
                     aggregator: ""
@@ -905,8 +904,7 @@ paths:
                     name: ""
                     style: "messages"
                     endpoint: "https://llm.internal.example/v1"
-                    keySet: true
-                    keyState: "broken"
+                    credential: { kind: "api_key", state: "broken", source: "vaulted" }
                     broken: true
                     stream: true
                     aggregator: ""
@@ -1187,6 +1185,86 @@ paths:
         Requires a same-origin `Origin` header.
       responses:
         "204": { description: Deleted. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+
+  /api/providers/{providerId}/credential:
+    parameters:
+      - $ref: "#/components/parameters/ProviderId"
+    delete:
+      operationId: signOutProvider
+      tags: [providers]
+      summary: Sign out of a provider credential
+      description: |
+        Signs out, or clears, the provider's credential: the vault entry
+        and the apiKey reference are removed and the provider reports
+        `credential.kind` `none`. Idempotent: a second call returns `200`.
+        Unknown id is `404`. The body is ignored. Returns the provider as
+        `GET` does. Requires a same-origin `Origin` header.
+      responses:
+        "200":
+          description: The provider projection after the credential was cleared.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Provider" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+
+  /api/providers/{providerId}/sign-in:
+    parameters:
+      - $ref: "#/components/parameters/ProviderId"
+    post:
+      operationId: startProviderSignIn
+      tags: [providers]
+      summary: Start a device-code sign-in
+      description: |
+        Starts a device-code sign-in for the provider and answers `202`
+        with `signInId`, `userCode`, `verificationUrl`,
+        `intervalSeconds`, and `expiresAt`. The owner enters `userCode`
+        at `verificationUrl`, then polls the session. A provider without
+        a sign-in authorizer returns `409` `this provider does not
+        support sign-in`. The body is ignored. Sessions live in memory —
+        a restart drops them and the owner starts a new sign-in.
+        Requires a same-origin `Origin` header.
+      responses:
+        "202":
+          description: The started session.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SignInStart" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+
+  /api/providers/{providerId}/sign-in/{signInId}:
+    parameters:
+      - $ref: "#/components/parameters/ProviderId"
+      - $ref: "#/components/parameters/SignInId"
+    get:
+      operationId: pollProviderSignIn
+      tags: [providers]
+      summary: Poll a device-code sign-in session
+      description: |
+        Reports `pending`, `signed_in`, `expired`, or `failed`. Poll no
+        faster than `intervalSeconds`; a faster poll returns `pending`
+        without a vendor call. `signed_in` includes the provider with its
+        `credential`. Tokens never appear in the response. An unknown
+        session id, or one belonging to another provider, is `404`.
+      responses:
+        "200":
+          description: The session status.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SignInStatus" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
@@ -7845,6 +7923,12 @@ components:
       required: true
       schema: { type: string, minLength: 1 }
       description: Configured provider id (path-safe, e.g. `openrouter`).
+    SignInId:
+      name: signInId
+      in: path
+      required: true
+      schema: { type: string, minLength: 1 }
+      description: Opaque device-code session id returned by `POST /api/providers/{providerId}/sign-in`.
 
     Channel:
       name: channel
@@ -8086,6 +8170,7 @@ components:
           $ref: "#/components/schemas/SkillResetSummary"
         budget:
           type: object
+          description: The learned-skill byte budget.
           required: [limit, used, remaining]
           properties:
             limit:
@@ -8093,10 +8178,13 @@ components:
               description: The owner's skills.catalog_max_bytes. 0 means none is set.
             used:
               type: integer
-              description: The sum of len(name)+len(description) over the whole catalog — unchanged by q, group, or the page.
+              description: The sum of len(name)+len(description) over the learned (nusashell) rows only — unchanged by q, group, or the page.
             remaining:
               type: integer
               description: What is left of the budget; never negative.
+        userSkills:
+          type: integer
+          description: How many rows are the owner's own (every root but nusashell) over the whole catalog. Listed, never counted toward the budget.
         review:
           type: array
           items: { $ref: "#/components/schemas/SkillReviewPass" }
@@ -8497,6 +8585,9 @@ components:
         misconfigured:
           type: boolean
           description: True when the deny is a configuration gap, not a judgment — no guard model is assigned, so every checkpoint denies. Clients render the remedy line from this flag, not by matching `reason`.
+        checkFailed:
+          type: boolean
+          description: True when the guard could not return a judgment (its model call failed, its answer was unreadable, or it refused to judge). The verdict is still `deny`; the record says the check did not happen. Never true together with `misconfigured`.
         messageId:
           type: string
           description: The message judged — the contact's input line (`input`) or the withheld assistant reply (`reply`). Omitted for a tool denial.
@@ -10127,9 +10218,43 @@ components:
           description: "Makes the room lead this fusion and binds it to the fusion's lead runtime (an unknown id is `400`); `\"\"` takes it out of its fusion. A runtime pick (`agentId`/`providerId`) without `fusionId` also takes the room out. While a turn runs the switch parks for the next turn (`202`)."
       additionalProperties: false
 
+    ProviderCredential:
+      type: object
+      required: [kind, state]
+      description: |
+        The provider's sign-in material as the owner may see it. It never
+        carries key material, a raw `env:`/`secret:` reference, or a token.
+      properties:
+        kind:
+          type: string
+          enum: [none, api_key, oauth]
+        state:
+          type: string
+          enum: [unset, api_key_set, signed_in, needs_sign_in, broken]
+          description: |
+            - `unset` — no credential stored.
+            - `api_key_set` — a static key that resolves.
+            - `signed_in` — an account sign-in whose access token is usable.
+            - `needs_sign_in` — an account sign-in that must be renewed before calls run.
+            - `broken` — a stored reference that does not resolve (missing
+              env var, absent vault entry).
+        source:
+          type: string
+          enum: [env, vaulted]
+          description: Where an api key's reference resolves from — api keys only, absent otherwise.
+        account:
+          type: object
+          description: The signed-in account — oauth credentials only; email and name may be empty.
+          required: [email, name]
+          properties:
+            email: { type: string }
+            name: { type: string }
+          additionalProperties: false
+      additionalProperties: false
+
     Provider:
       type: object
-      required: [id, name, style, endpoint, keySet, keyState, broken, stream, aggregator, models]
+      required: [id, name, style, endpoint, credential, broken, stream, aggregator, signInSupported, models]
       properties:
         id: { type: string, example: "openrouter" }
         name: { type: string, description: "Display name; may be empty." }
@@ -10138,23 +10263,8 @@ components:
           enum: [completion, responses, messages, generatecontent]
           description: Wire paradigm the provider speaks.
         endpoint: { type: string, format: uri, example: "https://openrouter.ai/api/v1" }
-        keySet:
-          type: boolean
-          description: A credential is configured in some form (ref or server-held material).
-        keyState:
-          type: string
-          enum: [unset, env, vaulted, broken]
-          description: |
-            Credential projection, derived from the stored reference:
-
-            - `unset` — nothing stored.
-            - `env` — an `env:NAME` indirection that currently resolves.
-            - `vaulted` — key material held server-side: a resolvable
-              `secret:<key>` vault ref or inline material in the record.
-            - `broken` — a credential is configured but cannot resolve
-              (missing env var, absent vault entry).
-
-            The raw reference string is never exposed.
+        credential:
+          $ref: "#/components/schemas/ProviderCredential"
         broken:
           type: boolean
           description: The record can't be decoded, or its credential ref can't resolve — the management view surfaces it instead of hiding it.
@@ -10163,6 +10273,9 @@ components:
           description: Whether the provider streams (SSE upstream — internal only; never leaks to this API's clients).
         aggregator:
           $ref: "#/components/schemas/Aggregator"
+        signInSupported:
+          type: boolean
+          description: True when the server can sign this provider in with an account.
         models:
           type: array
           items: { $ref: "#/components/schemas/Model" }
@@ -10170,7 +10283,7 @@ components:
 
     ProviderWriteResult:
       type: object
-      required: [id, name, style, endpoint, keySet, keyState, broken, stream, aggregator, models, added, removed]
+      required: [id, name, style, endpoint, credential, broken, stream, aggregator, signInSupported, models, added, removed]
       description: |
         The provider projection plus the import outcome of the write that
         produced it — the response shape of `PUT /api/providers/{id}` and
@@ -10183,23 +10296,8 @@ components:
           enum: [completion, responses, messages, generatecontent]
           description: Wire paradigm the provider speaks.
         endpoint: { type: string, format: uri, example: "https://openrouter.ai/api/v1" }
-        keySet:
-          type: boolean
-          description: A credential is configured in some form (ref or server-held material).
-        keyState:
-          type: string
-          enum: [unset, env, vaulted, broken]
-          description: |
-            Credential projection, derived from the stored reference:
-
-            - `unset` — nothing stored.
-            - `env` — an `env:NAME` indirection that currently resolves.
-            - `vaulted` — key material held server-side: a resolvable
-              `secret:<key>` vault ref or inline material in the record.
-            - `broken` — a credential is configured but cannot resolve
-              (missing env var, absent vault entry).
-
-            The raw reference string is never exposed.
+        credential:
+          $ref: "#/components/schemas/ProviderCredential"
         broken:
           type: boolean
           description: The record can't be decoded, or its credential ref can't resolve — the management view surfaces it instead of hiding it.
@@ -10208,6 +10306,9 @@ components:
           description: Whether the provider streams (SSE upstream — internal only; never leaks to this API's clients).
         aggregator:
           $ref: "#/components/schemas/Aggregator"
+        signInSupported:
+          type: boolean
+          description: True when the server can sign this provider in with an account.
         models:
           type: array
           items: { $ref: "#/components/schemas/Model" }
@@ -10227,6 +10328,55 @@ components:
         catalogError:
           type: string
           description: Present only when the post-write provider-catalog import failed — the record itself saved.
+      additionalProperties: false
+
+    SignInStart:
+      type: object
+      required: [signInId, userCode, verificationUrl, intervalSeconds, expiresAt]
+      description: |
+        A started device-code sign-in session — the `202` answer of
+        `POST /api/providers/{providerId}/sign-in`. The owner enters
+        `userCode` at `verificationUrl`, then polls
+        `GET /api/providers/{providerId}/sign-in/{signInId}` no faster
+        than `intervalSeconds`. The vendor's device handle never leaves
+        the server.
+      properties:
+        signInId:
+          type: string
+          description: Opaque session handle the poll route addresses.
+        userCode:
+          type: string
+          example: "WDJB-MJHT"
+        verificationUrl:
+          type: string
+          format: uri
+          example: "https://vendor.example/device"
+        intervalSeconds:
+          type: integer
+          description: Minimum whole seconds between polls.
+        expiresAt:
+          type: string
+          format: date-time
+          description: The vendor's deadline for the session.
+      additionalProperties: false
+
+    SignInStatus:
+      type: object
+      required: [status]
+      description: |
+        One device-code session poll. `failure` is present only when
+        `status` is `failed`; `provider` is present only when `status` is
+        `signed_in` and is the same projection `GET
+        /api/providers/{providerId}` returns. No token ever appears.
+      properties:
+        status:
+          type: string
+          enum: [pending, signed_in, expired, failed]
+        failure:
+          type: string
+          description: The owner-safe failure message — present only when status is `failed`.
+        provider:
+          $ref: "#/components/schemas/Provider"
       additionalProperties: false
 
     Model:

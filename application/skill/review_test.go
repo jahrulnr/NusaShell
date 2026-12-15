@@ -259,7 +259,10 @@ func (f reviewCalls) List(_ context.Context, q drepo.ModelCallQuery) ([]valueobj
 // reviewDeps wires a pass over the fakes; cadence is the trigger knob and
 // mode answers "suggest" unless a test swaps it. The state port is the
 // interface so a test can swap in the real store.
+// reviewDeps wires a pass over an empty library with room to spare; a test
+// that needs a fuller library replaces Catalog, Ownership, or Budget.
 func reviewDeps(convs *reviewConvs, states drepo.SkillReviewStates, launch ReviewLauncher, cadence func() int) ReviewDeps {
+	w := &decideWorld{}
 	return ReviewDeps{
 		Convs:        convs,
 		Projects:     reviewProjects{},
@@ -272,6 +275,36 @@ func reviewDeps(convs *reviewConvs, states drepo.SkillReviewStates, launch Revie
 		Cadence:      cadence,
 		Mode:         modeFunc("suggest"),
 		Now:          func() time.Time { return time.Now() },
+		Catalog:      decideCatalog{w},
+		Ownership:    decideOwnership{w},
+		Budget:       func() int { return 1 << 20 },
+	}
+}
+
+// TestReviewPassSkipsALibraryThatCanTakeNoChange: the learned library is full,
+// and the loop owns none of it, so every change the pass could make is refused.
+// The pass records why and opens no room.
+func TestReviewPassSkipsALibraryThatCanTakeNoChange(t *testing.T) {
+	convs, states := newReviewConvs(), newReviewStates()
+	launch := &reviewLaunch{convs: convs, states: states}
+	conv := workRoom(t, "", "", 15, time.Now())
+	convs.add(conv)
+	w := &decideWorld{files: map[string]string{}, support: map[string]map[string]string{}}
+	content := decideRender(decideDoc())
+	w.files["nusashell/release-notes"] = content
+	w.support["nusashell/release-notes"] = map[string]string{}
+	deps := reviewDeps(convs, states, launch.launch, cadence15)
+	deps.Catalog, deps.Ownership = decideCatalog{w}, decideOwnership{w}
+	deps.Budget = func() int { return len("release-notes") + len(decideDescription(content)) }
+
+	ReviewTrigger(context.Background(), deps, conv.ID(), webTurn)
+	st := waitPass(t, states, "conv:"+conv.ID())
+
+	if len(launch.reqs) != 0 {
+		t.Fatalf("a frozen library started %d review room(s)", len(launch.reqs))
+	}
+	if st.LastResult != reviewResultUnavailable || !strings.Contains(st.LastReason, "no room") || !strings.Contains(st.LastReason, "no turn ran") {
+		t.Fatalf("result %q reason %q, want unavailable naming the full library and no turn", st.LastResult, st.LastReason)
 	}
 }
 

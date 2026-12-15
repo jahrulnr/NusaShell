@@ -295,7 +295,7 @@ func TestAgentTurnSessionLostKeepsRoomAndFrame(t *testing.T) {
 	}
 	rt := appserviceagent.New(appserviceagent.Options{ClientName: "nusashell-lost", ClientVersion: "0"})
 	t.Cleanup(func() { _ = rt.Shutdown(context.Background()) })
-	d := Deps{Agents: agents, AgentRuntime: rt, Convs: convs}
+	d := Deps{Credentials: testCredentials{}, Agents: agents, AgentRuntime: rt, Convs: convs}
 	err = d.runAgentTurn(t.Context(), conv.ID(), conv, nil, user, nil, nil, valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, "")
 	if err == nil {
 		t.Fatal("a lost session returned nil")
@@ -415,7 +415,7 @@ func TestAgentTurnReportsNeverRaceTheRoom(t *testing.T) {
 	}
 	rt := appserviceagent.New(appserviceagent.Options{ClientName: "nusashell-race", ClientVersion: "0"})
 	t.Cleanup(func() { _ = rt.Shutdown(context.Background()) })
-	d := Deps{Agents: agents, AgentRuntime: rt, Convs: convs}
+	d := Deps{Credentials: testCredentials{}, Agents: agents, AgentRuntime: rt, Convs: convs}
 	if err := d.runAgentTurn(t.Context(), conv.ID(), conv, nil, input, nil, nil, valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, ""); err != nil {
 		t.Fatal(err)
 	}

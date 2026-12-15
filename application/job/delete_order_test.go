@@ -30,7 +30,7 @@ func (t *recordingTerminals) TerminateConversation(string) { t.terminated.Store(
 // live processes disappeared.
 func TestDeleteKeepsTerminalsWhenRepositoryDeleteFails(t *testing.T) {
 	terms := &recordingTerminals{}
-	j := &Delete{Deps: Deps{
+	j := &Delete{Deps: Deps{Credentials: testCredentials{},
 		Convs:     failingDeleteConversations{err: errors.New("disk full")},
 		Terminals: terms,
 	}}

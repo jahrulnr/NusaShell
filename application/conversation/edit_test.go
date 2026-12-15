@@ -262,7 +262,7 @@ func TestEditPreemptsRunningTool(t *testing.T) {
 			Services: map[enum.Style]dservice.TextModelService{enum.StyleCompletion: svc},
 			Tools:    map[string]dservice.Tool{"blocking": tool},
 		}},
-		config.NewConfig(), nil, "", nil, nil)
+		config.NewConfig(), nil, "", nil, nil, WithCredentials(testCredentials{}))
 	seed, _ := aggregate.NewConversation("room")
 	seed.SetTools([]valueobject.ToolSchema{tool.Schema()})
 	seed.SetProviderID("gw1")
@@ -381,7 +381,7 @@ func TestEditSealedTargetBindsOverrideWorkspace(t *testing.T) {
 			Services:       map[enum.Style]dservice.TextModelService{enum.StyleCompletion: environmentService{label: "local"}},
 			Tools:          map[string]dservice.Tool{"echo": environmentTool{label: "local"}},
 		}},
-		config.NewConfig(), nil, "", nil, nil)
+		config.NewConfig(), nil, "", nil, nil, WithCredentials(testCredentials{}))
 	t.Cleanup(func() { _ = app.Shutdown(context.Background()) })
 
 	if _, err := app.Send(t.Context(), "room", "gw1", "m1", "old question", nil, appjob.SendOptions{}, nil); err != nil {
@@ -472,7 +472,7 @@ func (b *blockingTool) Execute(ctx context.Context, _ entity.ToolCall, _ dservic
 // "blocking" tool, any later call (the post-edit resend) answers "done".
 type blockingScriptSvc struct{ calls atomic.Int32 }
 
-func (s *blockingScriptSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *blockingScriptSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	var m entity.Message
 	if s.calls.Add(1) == 1 {
 		m, _ = entity.NewMessage(enum.RoleAssistant, "need a tool")
@@ -519,7 +519,7 @@ func TestEditResolvesEnvironmentBeforeRewrite(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	app := New(convs, providers, map[enum.Environment]appjob.EnvironmentDriver{}, config.NewConfig(), nil, "", nil, nil)
+	app := New(convs, providers, map[enum.Environment]appjob.EnvironmentDriver{}, config.NewConfig(), nil, "", nil, nil, WithCredentials(testCredentials{}))
 	t.Cleanup(func() { _ = app.Shutdown(context.Background()) })
 
 	if err := app.Edit(t.Context(), "room", "", "", user.ID(), valueobject.UserInput{Text: "edited"}, nil, appjob.SendOptions{}, nil); apperror.As(err).StatusCode() != 400 {

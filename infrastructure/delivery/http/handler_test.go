@@ -669,19 +669,23 @@ func TestMessagesForwardPaging(t *testing.T) {
 
 // --- providers ---
 
-func TestProviderListKeyStates(t *testing.T) {
+func TestProviderListCredentialStates(t *testing.T) {
 	model, err := entity.NewModel("openai/gpt-5")
 	if err != nil {
 		t.Fatal(err)
 	}
 	model.SetOptionalContent("gemini.thought_signature", "HIDDEN")
+	keyed := valueobject.NewAPIKeyCredential("RESOLVED-KEY-MATERIAL")
 	fg := &fakeProviders{infos: []appprovider.ProviderInfo{
 		{ID: "openrouter", Name: "OpenRouter", Style: enum.StyleCompletion,
 			Endpoint: "https://openrouter.ai/api/v1", KeyRef: "env:OPENROUTER_API_KEY",
-			KeySet: true, Stream: true, Models: []entity.Model{model}},
+			KeySet: true, KeyResolved: true, Credential: keyed,
+			Stream: true, Models: []entity.Model{model}},
 		{ID: "localvault", Style: enum.StyleMessages, Endpoint: "https://x",
-			KeyRef: "secret:provider/localvault/api_key", KeySet: true},
-		{ID: "inline", Style: enum.StyleResponses, Endpoint: "https://y", KeySet: true},
+			KeyRef: "secret:provider/localvault/api_key", KeySet: true,
+			KeyResolved: true, Credential: keyed},
+		{ID: "inline", Style: enum.StyleResponses, Endpoint: "https://y",
+			KeySet: true, KeyResolved: true, Credential: keyed},
 		{ID: "plain", Style: enum.StyleGenerateContent, Endpoint: "https://z"},
 		{ID: "busted", Broken: true},
 	}}
@@ -692,26 +696,38 @@ func TestProviderListKeyStates(t *testing.T) {
 		t.Fatalf("want 200, got %d", rec.Code)
 	}
 	body := rec.Body.String()
-	for _, leak := range []string{"env:OPENROUTER_API_KEY", "secret:provider", "HIDDEN", "apiKey", "keyRef"} {
+	for _, leak := range []string{"env:OPENROUTER_API_KEY", "secret:provider", "HIDDEN",
+		"apiKey", "keyRef", "RESOLVED-KEY-MATERIAL"} {
 		if strings.Contains(body, leak) {
 			t.Fatalf("provider response leaks %q: %s", leak, body)
 		}
 	}
 	doc := decodeBody(t, rec)
 	data := doc["data"].([]any)
-	want := map[string]string{
-		"openrouter": "env", "localvault": "vaulted", "inline": "vaulted",
-		"plain": "unset", "busted": "broken",
+	want := map[string][3]string{
+		"openrouter": {"api_key", "api_key_set", "env"},
+		"localvault": {"api_key", "api_key_set", "vaulted"},
+		"inline":     {"api_key", "api_key_set", "vaulted"},
+		"plain":      {"none", "unset", ""},
+		"busted":     {"none", "unset", ""},
 	}
 	for _, raw := range data {
 		g := raw.(map[string]any)
-		if want[g["id"].(string)] != g["keyState"] {
-			t.Fatalf("keyState for %v: want %q got %v", g["id"], want[g["id"].(string)], g["keyState"])
+		w := want[g["id"].(string)]
+		cred := g["credential"].(map[string]any)
+		source, _ := cred["source"].(string)
+		if cred["kind"] != w[0] || cred["state"] != w[1] || source != w[2] {
+			t.Fatalf("credential for %v: want %v got %v", g["id"], w, cred)
 		}
 	}
 	g0 := data[0].(map[string]any)
-	if g0["style"] != "completion" || g0["keySet"] != true || g0["stream"] != true {
+	if g0["style"] != "completion" || g0["stream"] != true {
 		t.Fatalf("provider projection wrong: %v", g0)
+	}
+	for k := range g0 {
+		if strings.HasPrefix(strings.ToLower(k), "key") {
+			t.Fatalf("provider projection carries a key field %q: %v", k, g0)
+		}
 	}
 	m := g0["models"].([]any)[0].(map[string]any)
 	if m["id"] != "openai/gpt-5" {

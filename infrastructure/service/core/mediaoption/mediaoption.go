@@ -68,7 +68,7 @@ func New(c *coremedia.Client) *Service {
 
 var _ dservice.MediaCapabilityService = (*Service)(nil)
 
-func (s *Service) MediaCapabilities(ctx context.Context, prov *aggregate.Provider, model entity.Model, media enum.ModelType, refresh bool) (valueobject.MediaCapabilities, error) {
+func (s *Service) MediaCapabilities(ctx context.Context, prov *aggregate.Provider, key string, model entity.Model, media enum.ModelType, refresh bool) (valueobject.MediaCapabilities, error) {
 	switch media {
 	case enum.ModelTypeSpeech, enum.ModelTypeTranscription:
 		caps := audio(prov, media)
@@ -92,9 +92,9 @@ func (s *Service) MediaCapabilities(ctx context.Context, prov *aggregate.Provide
 			Reason: "This provider publishes no generation options, so its defaults apply.", FetchedAt: s.now(),
 		}, nil
 	}
-	key := strings.Join([]string{prov.ID(), prov.Endpoint(), media.String(), model.ID()}, "\x00")
+	cacheKey := strings.Join([]string{prov.ID(), prov.Endpoint(), media.String(), model.ID()}, "\x00")
 	s.mu.Lock()
-	hit, ok := s.caps[key]
+	hit, ok := s.caps[cacheKey]
 	s.mu.Unlock()
 	if ok && !refresh && s.now().Sub(hit.at) < TTL {
 		return hit.caps, nil
@@ -102,9 +102,9 @@ func (s *Service) MediaCapabilities(ctx context.Context, prov *aggregate.Provide
 	var caps valueobject.MediaCapabilities
 	var err error
 	if media == enum.ModelTypeImage {
-		caps, err = s.image(ctx, prov, model.ID())
+		caps, err = s.image(ctx, prov, key, model.ID())
 	} else {
-		caps, err = s.video(ctx, prov, model.ID(), refresh)
+		caps, err = s.video(ctx, prov, key, model.ID(), refresh)
 	}
 	if err != nil {
 		return valueobject.MediaCapabilities{}, err
@@ -112,7 +112,7 @@ func (s *Service) MediaCapabilities(ctx context.Context, prov *aggregate.Provide
 	caps.Aggregated = true
 	caps.FetchedAt = s.now()
 	s.mu.Lock()
-	s.caps[key] = cached{caps: caps, at: caps.FetchedAt}
+	s.caps[cacheKey] = cached{caps: caps, at: caps.FetchedAt}
 	s.mu.Unlock()
 	return caps, nil
 }
@@ -125,7 +125,7 @@ type parameter struct {
 	Max    *float64          `json:"max"`
 }
 
-func (s *Service) image(ctx context.Context, prov *aggregate.Provider, id string) (valueobject.MediaCapabilities, error) {
+func (s *Service) image(ctx context.Context, prov *aggregate.Provider, key string, id string) (valueobject.MediaCapabilities, error) {
 	path, err := modelPath(id)
 	if err != nil {
 		return valueobject.MediaCapabilities{}, err
@@ -139,7 +139,7 @@ func (s *Service) image(ctx context.Context, prov *aggregate.Provider, id string
 			Passthrough []string             `json:"allowed_passthrough_parameters"`
 		} `json:"endpoints"`
 	}
-	found, err := s.get(ctx, prov, "images/models/"+path+"/endpoints", &body)
+	found, err := s.get(ctx, prov, key, "images/models/"+path+"/endpoints", &body)
 	if err != nil || !found {
 		return valueobject.MediaCapabilities{Reason: "OpenRouter publishes no image options for this exact model id."}, err
 	}
@@ -178,12 +178,12 @@ type videoModel struct {
 	Passthrough []string `json:"allowed_passthrough_parameters"`
 }
 
-func (s *Service) video(ctx context.Context, prov *aggregate.Provider, id string, refresh bool) (valueobject.MediaCapabilities, error) {
+func (s *Service) video(ctx context.Context, prov *aggregate.Provider, key string, id string, refresh bool) (valueobject.MediaCapabilities, error) {
 	path, err := modelPath(id)
 	if err != nil {
 		return valueobject.MediaCapabilities{}, err
 	}
-	list, err := s.videoModels(ctx, prov, refresh)
+	list, err := s.videoModels(ctx, prov, key, refresh)
 	if err != nil {
 		return valueobject.MediaCapabilities{}, err
 	}
@@ -201,7 +201,7 @@ func (s *Service) video(ctx context.Context, prov *aggregate.Provider, id string
 			} `json:"endpoints"`
 		} `json:"data"`
 	}
-	if _, err := s.get(ctx, prov, "models/"+path+"/endpoints", &body); err != nil {
+	if _, err := s.get(ctx, prov, key, "models/"+path+"/endpoints", &body); err != nil {
 		return valueobject.MediaCapabilities{}, err
 	}
 	var std []valueobject.MediaOptionDescriptor
@@ -223,10 +223,10 @@ func (s *Service) video(ctx context.Context, prov *aggregate.Provider, id string
 	return caps, nil
 }
 
-func (s *Service) videoModels(ctx context.Context, prov *aggregate.Provider, refresh bool) (map[string]videoModel, error) {
-	key := prov.ID() + "\x00" + prov.Endpoint()
+func (s *Service) videoModels(ctx context.Context, prov *aggregate.Provider, key string, refresh bool) (map[string]videoModel, error) {
+	cacheKey := prov.ID() + "\x00" + prov.Endpoint()
 	s.mu.Lock()
-	hit, ok := s.videos[key]
+	hit, ok := s.videos[cacheKey]
 	s.mu.Unlock()
 	if ok && !refresh && s.now().Sub(hit.at) < TTL {
 		return hit.models, nil
@@ -234,7 +234,7 @@ func (s *Service) videoModels(ctx context.Context, prov *aggregate.Provider, ref
 	var body struct {
 		Data []videoModel `json:"data"`
 	}
-	if _, err := s.get(ctx, prov, "videos/models", &body); err != nil {
+	if _, err := s.get(ctx, prov, key, "videos/models", &body); err != nil {
 		return nil, err
 	}
 	models := make(map[string]videoModel, len(body.Data))
@@ -242,15 +242,15 @@ func (s *Service) videoModels(ctx context.Context, prov *aggregate.Provider, ref
 		models[m.ID] = m
 	}
 	s.mu.Lock()
-	s.videos[key] = videoList{models: models, at: s.now()}
+	s.videos[cacheKey] = videoList{models: models, at: s.now()}
 	s.mu.Unlock()
 	return models, nil
 }
 
 // get decodes one metadata read into out; found is false on a 404, which
 // means the exact id is not published — an answer, not a failure.
-func (s *Service) get(ctx context.Context, prov *aggregate.Provider, path string, out any) (found bool, err error) {
-	resp, err := s.c.Do(ctx, prov, coremedia.Request{
+func (s *Service) get(ctx context.Context, prov *aggregate.Provider, key string, path string, out any) (found bool, err error) {
+	resp, err := s.c.Do(ctx, prov, key, coremedia.Request{
 		Method: http.MethodGet, Path: path, Family: prov.APIFamily(), Limit: bodyLimit, Log: "media.options",
 	})
 	if err != nil {

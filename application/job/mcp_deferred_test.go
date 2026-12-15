@@ -195,7 +195,7 @@ func TestMCPDiscoverySearchAndSelect(t *testing.T) {
 		Extra: stubExtra{tools: []dservice.Tool{ping, write, other}},
 	}, nil))
 
-	d := Deps{}
+	d := Deps{Credentials: testCredentials{}}
 	call := func(input string) entity.ToolCall {
 		tc, err := entity.NewToolCall("c1", dservice.ToolMCPSearch, input, enum.TooltypeOrigin)
 		if err != nil {
@@ -266,7 +266,7 @@ func TestRunTurnMCPCallRoutesThroughProxy(t *testing.T) {
 		Tools: map[string]dservice.Tool{"read_file": fatTool{schema: allowlistSchema(t, "read_file")}},
 		Extra: stubExtra{tools: []dservice.Tool{ping}},
 	}
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
 		SummaryTool: mustSummaryTool(t),
@@ -331,7 +331,7 @@ type mcpScriptedService struct {
 	}
 }
 
-func (s *mcpScriptedService) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *mcpScriptedService) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	s.seq++
 	if s.seq == 1 {
 		s.outs = map[string]struct {
@@ -386,7 +386,7 @@ func TestRunTurnContactScopeFiltersDeferredMCP(t *testing.T) {
 		Tools:       map[string]dservice.Tool{"read_file": fatTool{schema: allowlistSchema(t, "read_file")}},
 		Extra:       stubExtra{tools: []dservice.Tool{allowed, denied}},
 	}
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
 		SummaryTool: mustSummaryTool(t),
@@ -484,7 +484,7 @@ func TestRunTurnContactScopeFiltersDeferredMCP(t *testing.T) {
 // nothing for a room that never had external tools.
 func TestMCPInventorySnapshots(t *testing.T) {
 	convs := repoconversation.NewConversationRepository(t.TempDir())
-	d := Deps{Convs: convs}
+	d := Deps{Credentials: testCredentials{}, Convs: convs}
 	conv := seedRoom(t, convs, "room", "hi")
 
 	ping := extToolFor(t, "srv", "srv_ping", `{"type":"object"}`, "pong", enum.MCPHTTP)

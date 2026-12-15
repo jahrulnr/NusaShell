@@ -19,10 +19,11 @@ var (
 )
 
 // PlanUsageSource reads plan usage from an agent's own CLI sign-in or from a
-// configured API provider. Aggregates arrive with their secret material resolved.
+// configured API provider. Aggregates arrive with their secret material resolved;
+// key carries the provider's resolved credential for the call.
 type PlanUsageSource interface {
 	ReadAgent(ctx context.Context, agent *aggregate.Agent) (valueobject.PlanUsage, error)
-	ReadProvider(ctx context.Context, provider *aggregate.Provider) (valueobject.PlanUsage, error)
+	ReadProvider(ctx context.Context, provider *aggregate.Provider, key string) (valueobject.PlanUsage, error)
 }
 
 // FaviconSource fetches the site icon for a provider endpoint. The endpoint

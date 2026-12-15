@@ -383,7 +383,7 @@ func catalogPricing(rates map[string]json.RawMessage) *valueobject.Pricing {
 // takes: the two are different facts, and asking an OpenAI-compatible
 // aggregator for its Anthropic-compatible view answers ids its own
 // endpoints reject.
-func (c *Catalog) ListModels(ctx context.Context, provider *aggregate.Provider) ([]dservice.CatalogModel, error) {
+func (c *Catalog) ListModels(ctx context.Context, provider *aggregate.Provider, key string) ([]dservice.CatalogModel, error) {
 	family := provider.APIFamily()
 	base := strings.TrimRight(provider.Endpoint(), "/") + "/models"
 	models := make([]dservice.CatalogModel, 0)
@@ -420,7 +420,7 @@ func (c *Catalog) ListModels(ctx context.Context, provider *aggregate.Provider) 
 		if err != nil {
 			return nil, apperror.New(400, "invalid provider endpoint", err)
 		}
-		if key := provider.ApiKey(); key != "" {
+		if key := key; key != "" {
 			switch family {
 			case enum.APIAnthropic:
 				req.Header.Set("x-api-key", key)
@@ -513,7 +513,7 @@ func (c *Catalog) ListModels(ctx context.Context, provider *aggregate.Provider) 
 // ListUpstreams reads OpenRouter's per-model endpoints and returns the
 // routable upstream backends — the names a provider.order pin accepts.
 // Non-aggregator surfaces have no upstream layer and return empty.
-func (c *Catalog) ListUpstreams(ctx context.Context, provider *aggregate.Provider, modelID string) ([]dservice.Upstream, error) {
+func (c *Catalog) ListUpstreams(ctx context.Context, provider *aggregate.Provider, key string, modelID string) ([]dservice.Upstream, error) {
 	if !enum.OpenRouter.MatchesEndpoint(provider.Endpoint()) || !strings.Contains(modelID, "/") {
 		return nil, nil
 	}
@@ -536,7 +536,7 @@ func (c *Catalog) ListUpstreams(ctx context.Context, provider *aggregate.Provide
 	if err != nil {
 		return nil, apperror.New(400, "invalid provider endpoint", err)
 	}
-	if key := provider.ApiKey(); key != "" {
+	if key := key; key != "" {
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
 	resp, err := c.client.Do(req)

@@ -36,7 +36,7 @@ func provider(t *testing.T, endpoint string, style enum.Style) *aggregate.Provid
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.SetApiKey("k")
+	p.SetCredential(valueobject.NewAPIKeyCredential("k"))
 	return &p
 }
 
@@ -94,7 +94,7 @@ func TestOpenRouterVideoJob(t *testing.T) {
 	defer srv.Close()
 	s := New(coremedia.New(coremedia.Options{Client: &http.Client{Transport: redirect{srv}}}), time.Millisecond)
 	var seen []string
-	got, err := s.GenerateVideo(context.Background(), provider(t, "https://openrouter.ai/api/v1", enum.StyleResponses), model("google/veo-3.1"),
+	got, err := s.GenerateVideo(context.Background(), provider(t, "https://openrouter.ai/api/v1", enum.StyleResponses), "k", model("google/veo-3.1"),
 		dservice.VideoRequest{
 			Prompt: "waves", Duration: 8,
 			FirstFrame: &dservice.Media{MediaType: "image/png", Data: []byte("png")},
@@ -124,7 +124,7 @@ func TestVideoFailureAndWait(t *testing.T) {
 	}))
 	defer srv.Close()
 	s := New(coremedia.New(coremedia.Options{}), time.Millisecond)
-	_, err := s.GenerateVideo(context.Background(), provider(t, srv.URL+"/v1", enum.StyleCompletion), model("m"), dservice.VideoRequest{Prompt: "p"}, nil)
+	_, err := s.GenerateVideo(context.Background(), provider(t, srv.URL+"/v1", enum.StyleCompletion), "k", model("m"), dservice.VideoRequest{Prompt: "p"}, nil)
 	if err == nil || !strings.Contains(err.Error(), "content policy") {
 		t.Fatalf("err = %v", err)
 	}
@@ -139,7 +139,7 @@ func TestVideoFailureAndWait(t *testing.T) {
 	defer slow.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()
-	_, err = s.GenerateVideo(ctx, provider(t, slow.URL+"/v1", enum.StyleCompletion), model("m"), dservice.VideoRequest{Prompt: "p"}, nil)
+	_, err = s.GenerateVideo(ctx, provider(t, slow.URL+"/v1", enum.StyleCompletion), "k", model("m"), dservice.VideoRequest{Prompt: "p"}, nil)
 	if err == nil || !strings.Contains(err.Error(), "still rendering") || !strings.Contains(err.Error(), "slow") {
 		t.Fatalf("err = %v", err)
 	}
@@ -176,7 +176,7 @@ func TestGeminiOmniVideo(t *testing.T) {
 	s := New(coremedia.New(coremedia.Options{Client: &http.Client{Transport: redirect{srv}}}), time.Millisecond)
 	gemini := provider(t, "https://generativelanguage.googleapis.com/v1beta", enum.StyleGenerateContent)
 	frame := &dservice.Media{MediaType: "image/png", Data: []byte("png")}
-	got, err := s.GenerateVideo(context.Background(), gemini, model("models/gemini-omni-1.2-flash"),
+	got, err := s.GenerateVideo(context.Background(), gemini, "k", model("models/gemini-omni-1.2-flash"),
 		dservice.VideoRequest{Prompt: "bloom", Duration: 8, AspectRatio: "9:16", Resolution: "1080p", FirstFrame: frame, LastFrame: frame}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -191,7 +191,7 @@ func TestGeminiOmniVideo(t *testing.T) {
 	}
 
 	submitted = nil
-	if _, err := s.GenerateVideo(context.Background(), gemini, model("gemini-omni-1.2-flash"), dservice.VideoRequest{Prompt: "p"}, nil); err != nil {
+	if _, err := s.GenerateVideo(context.Background(), gemini, "k", model("gemini-omni-1.2-flash"), dservice.VideoRequest{Prompt: "p"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if submitted["input"] != "p" || submitted["generation_config"] != nil {
@@ -208,7 +208,7 @@ func TestGeminiOmniVideo(t *testing.T) {
 		"too many refs":   {Prompt: "p", References: make([]dservice.Media, 7)},
 	} {
 		submitted = nil
-		if _, err := s.GenerateVideo(context.Background(), gemini, model("gemini-omni-1.2-flash"), req, nil); err == nil || submitted != nil {
+		if _, err := s.GenerateVideo(context.Background(), gemini, "k", model("gemini-omni-1.2-flash"), req, nil); err == nil || submitted != nil {
 			t.Errorf("%s: err %v, submitted %v — refused before any request", name, err, submitted)
 		}
 	}
@@ -249,7 +249,7 @@ func TestXAIVideo(t *testing.T) {
 	s := New(coremedia.New(coremedia.Options{Client: &http.Client{Transport: redirect{srv}}}), time.Millisecond)
 	on := true
 	var seen []string
-	got, err := s.GenerateVideo(context.Background(), provider(t, "https://api.x.ai/v1", enum.StyleCompletion), model("grok-imagine-video"),
+	got, err := s.GenerateVideo(context.Background(), provider(t, "https://api.x.ai/v1", enum.StyleCompletion), "k", model("grok-imagine-video"),
 		dservice.VideoRequest{
 			Prompt: "cat", Duration: 6, Resolution: "720p", AspectRatio: "16:9", GenerateAudio: &on,
 			FirstFrame: &dservice.Media{MediaType: "image/png", Data: []byte("png")},
@@ -273,7 +273,7 @@ func TestXAIVideo(t *testing.T) {
 	}
 
 	before := posts.Load()
-	_, err = s.GenerateVideo(context.Background(), provider(t, "https://api.x.ai/v1", enum.StyleCompletion), model("grok-imagine-video"),
+	_, err = s.GenerateVideo(context.Background(), provider(t, "https://api.x.ai/v1", enum.StyleCompletion), "k", model("grok-imagine-video"),
 		dservice.VideoRequest{Prompt: "cat", FirstFrame: &dservice.Media{MediaType: "image/png", Data: []byte("png")},
 			LastFrame: &dservice.Media{MediaType: "image/png", Data: []byte("png")}}, nil)
 	if err == nil || !strings.Contains(err.Error(), "not a last frame") || posts.Load() != before {
@@ -302,7 +302,7 @@ func TestOpenRouterVideoOptions(t *testing.T) {
 	defer srv.Close()
 	s := New(coremedia.New(coremedia.Options{Client: &http.Client{Transport: redirect{srv}}}), time.Millisecond)
 	off := false
-	_, err := s.GenerateVideo(context.Background(), provider(t, "https://openrouter.ai/api/v1", enum.StyleCompletion), model("google/veo-3.1"),
+	_, err := s.GenerateVideo(context.Background(), provider(t, "https://openrouter.ai/api/v1", enum.StyleCompletion), "k", model("google/veo-3.1"),
 		dservice.VideoRequest{Prompt: "bloom", Duration: 8, GenerateAudio: &off, Options: valueobject.MediaRequestOptions{
 			Pin: "google-vertex", Slug: "google-vertex", Values: map[string]any{"seed": 7.0},
 			ProviderOptions: map[string]any{"parameters": map[string]any{"negativePrompt": "blur"}},
@@ -315,7 +315,7 @@ func TestOpenRouterVideoOptions(t *testing.T) {
 		t.Errorf("body\n got %s\nwant %s", submitted, want)
 	}
 
-	_, err = s.GenerateVideo(context.Background(), provider(t, "https://api.openai.com/v1", enum.StyleCompletion), model("sora-2"),
+	_, err = s.GenerateVideo(context.Background(), provider(t, "https://api.openai.com/v1", enum.StyleCompletion), "k", model("sora-2"),
 		dservice.VideoRequest{Prompt: "bloom", Options: valueobject.MediaRequestOptions{Values: map[string]any{"seed": 7.0}}}, nil)
 	if err == nil || !strings.Contains(err.Error(), "takes no generation options") {
 		t.Errorf("OpenAI video took options: %v", err)

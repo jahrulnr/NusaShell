@@ -23,7 +23,7 @@ func newApp(t *testing.T) (*ProviderApp, drepo.SecretStore, string) {
 	t.Cleanup(func() { secrets.Close() })
 	dir := t.TempDir()
 	repo := repoprovider.NewProviderRepository(dir, secrets)
-	return New(repo, secrets, nil), secrets, dir
+	return New(repo, secrets, nil, nil, nil), secrets, dir
 }
 
 func TestUpsertGetRoundtrip(t *testing.T) {

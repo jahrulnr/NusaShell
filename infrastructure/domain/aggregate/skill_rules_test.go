@@ -449,9 +449,41 @@ func TestSkillRuleBodyFrontmatterRefusesABlockOfItsOwn(t *testing.T) {
 	}
 }
 
-func TestSkillCatalogBytesCountsNameAndDescription(t *testing.T) {
-	if got := SkillCatalogBytes("ab", "cde"); got != 5 {
-		t.Errorf("SkillCatalogBytes = %d, want 5", got)
+// The change decides which learned rows leave the budget with it: a patch or a
+// delete its target, a merge its target and sources, a create only its own
+// leftover. Nothing else leaves, so no other row's bytes go uncounted.
+func TestBudgetChangeLeavesOnlyWhatTheChangeReplaces(t *testing.T) {
+	cases := []struct {
+		name   string
+		change BudgetChange
+		leaves map[string]bool
+	}{
+		{"patch", BudgetChange{Op: enum.SkillProposalPatch, Target: "a"}, map[string]bool{"a": true, "b": false}},
+		{"delete", BudgetChange{Op: enum.SkillProposalDelete, Target: "a"}, map[string]bool{"a": true, "b": false}},
+		{"merge", BudgetChange{Op: enum.SkillProposalMerge, Target: "a", Sources: []string{"b"}}, map[string]bool{"a": true, "b": true, "c": false}},
+		{"create", BudgetChange{Op: enum.SkillProposalCreate}, map[string]bool{"a": false, "b": false}},
+		{"create over its leftover", BudgetChange{Op: enum.SkillProposalCreate, Leftover: "a"}, map[string]bool{"a": true, "b": false}},
+		{"unset op", BudgetChange{Target: "a"}, map[string]bool{"a": false}},
+	}
+	for _, c := range cases {
+		for name, want := range c.leaves {
+			if got := c.change.Leaves(name); got != want {
+				t.Errorf("%s: Leaves(%q) = %v, want %v", c.name, name, got, want)
+			}
+		}
+	}
+}
+
+// Only a learned skill counts toward the learned-skill budget; the owner's own
+// skills are shown on the page and never budgeted.
+func TestLearnedCatalogBytesCountsOnlyLearnedSkills(t *testing.T) {
+	if got := LearnedCatalogBytes(enum.SkillRootNusashell, "ab", "cde"); got != 5 {
+		t.Errorf("a learned skill = %d bytes, want 5", got)
+	}
+	for _, root := range []enum.SkillRoot{enum.SkillRootGlobal, enum.SkillRootWorkspace, enum.SkillRootBuiltin, enum.SkillRootPlugin} {
+		if got := LearnedCatalogBytes(root, "ab", "cde"); got != 0 {
+			t.Errorf("a %s skill = %d bytes, want 0: it is not budgeted", root, got)
+		}
 	}
 }
 

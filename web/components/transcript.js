@@ -745,13 +745,16 @@ function Activity({ room, item, live, cwd }) {
 // the checkpoint says what was stopped and the record's mechanical reason
 // says why. The line's stored body is the feedback a model reads — a
 // control-plane record, never the owner's words — so it is not rendered.
+// Each checkpoint's denial has a "could not check" variant for a
+// checkFailed record; the flag is the server's, never read off the reason.
+const GUARD_DENIAL_COPY = {
+  reply: ['Guard withheld a reply — the contact never received it.', 'Guard could not check a reply — the contact never received it.'],
+  input: ['Guard declined this message — the assistant was told to refuse it.', 'Guard could not check this message — the assistant was told to refuse it.'],
+  tool: ['Guard declined a tool call — it never ran.', 'Guard could not check a tool call — it never ran.'],
+};
 export function GuardLine({ item }) {
   const g = item?.guard || {};
-  const what = g.checkpoint === 'reply'
-    ? 'Guard withheld a reply — the contact never received it.'
-    : g.checkpoint === 'input'
-      ? 'Guard declined this message — the assistant was told to refuse it.'
-      : 'Guard declined a tool call — it never ran.';
+  const what = (GUARD_DENIAL_COPY[g.checkpoint] || GUARD_DENIAL_COPY.tool)[g.checkFailed ? 1 : 0];
   // The mechanical reason already ends with the pick's confidence
   // ("deny at 0.90 confidence"), so the record's `confidence` is not
   // repeated here.

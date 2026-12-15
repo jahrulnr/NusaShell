@@ -21,7 +21,7 @@ type cacheSvc struct {
 	cacheWrite int
 }
 
-func (s *cacheSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *cacheSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	m, _ := entity.NewMessage(enum.RoleAssistant, "done")
 	m.SetFinishReason(enum.FinishReasonStop)
 	conv.Append(m)
@@ -38,7 +38,7 @@ func (s *cacheSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggr
 // checks the defer runs.
 func cacheWarmRoom(t *testing.T, cfg config.ConversationConfig, seeds int) (Deps, *aggregate.Conversation) {
 	t.Helper()
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      cfg,

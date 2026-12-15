@@ -12,6 +12,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	coremedia "github.com/jahrulnr/nusashell/infrastructure/service/core/media"
 )
 
@@ -21,7 +22,7 @@ func provider(t *testing.T, endpoint string, style enum.Style) *aggregate.Provid
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.SetApiKey("k")
+	p.SetCredential(valueobject.NewAPIKeyCredential("k"))
 	return &p
 }
 
@@ -45,7 +46,7 @@ func TestTranscriptionsMultipart(t *testing.T) {
 		_, _ = io.WriteString(w, `{"text":"  halo dunia "}`)
 	}))
 	defer srv.Close()
-	got, err := New(coremedia.New(coremedia.Options{})).Transcribe(context.Background(), provider(t, srv.URL+"/v1", enum.StyleResponses),
+	got, err := New(coremedia.New(coremedia.Options{})).Transcribe(context.Background(), provider(t, srv.URL+"/v1", enum.StyleResponses), "k",
 		model("openai/whisper-large-v3"), dservice.TranscriptionRequest{Audio: dservice.Media{MediaType: "audio/ogg; codecs=opus", Data: []byte("OggS")}, Language: "id"})
 	if err != nil || got != "halo dunia" {
 		t.Fatalf("got %q, %v", got, err)
@@ -61,7 +62,7 @@ func TestGeminiTranscription(t *testing.T) {
 		_, _ = io.WriteString(w, `{"candidates":[{"content":{"parts":[{"text":"hello there"}]}}]}`)
 	}))
 	defer srv.Close()
-	got, err := New(coremedia.New(coremedia.Options{})).Transcribe(context.Background(), provider(t, srv.URL+"/v1beta", enum.StyleGenerateContent),
+	got, err := New(coremedia.New(coremedia.Options{})).Transcribe(context.Background(), provider(t, srv.URL+"/v1beta", enum.StyleGenerateContent), "k",
 		model("gemini-2.5-flash"), dservice.TranscriptionRequest{Audio: dservice.Media{MediaType: "audio/mpeg", Data: []byte("ID3")}})
 	if err != nil || got != "hello there" {
 		t.Fatalf("got %q, %v", got, err)

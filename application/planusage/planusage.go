@@ -13,6 +13,8 @@ import (
 	"sync"
 	"time"
 
+	appprovider "github.com/jahrulnr/nusashell/application/provider"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
@@ -52,6 +54,9 @@ type Deps struct {
 	Providers drepo.Provider
 	Source    dservice.PlanUsageSource
 	Favicons  dservice.FaviconSource
+	// Credentials resolves the bearer material a provider usage read
+	// sends.
+	Credentials appprovider.CredentialResolver
 	// Notify is called after an attempt whose resulting Reading differs from
 	// the cached one. It runs synchronously after the cache update.
 	Notify func(Reading)
@@ -241,7 +246,11 @@ func (a *App) Refresh(ctx context.Context, kind Kind, id string) (Reading, error
 			name = provider.ID()
 		}
 		return a.refreshSubject(ctx, kind, id, name, func(readCtx context.Context) (valueobject.PlanUsage, error) {
-			return a.deps.Source.ReadProvider(readCtx, provider)
+			key, err := a.credential(readCtx, provider)
+			if err != nil {
+				return valueobject.PlanUsage{}, err
+			}
+			return a.deps.Source.ReadProvider(readCtx, provider, key)
 		})
 	default:
 		return Reading{}, apperror.New(400, `usage kind must be "agent" or "provider"`, nil)
@@ -292,6 +301,16 @@ func (a *App) AfterTurn(kind Kind, id string) {
 	go func() {
 		_, _ = a.Refresh(a.deps.Lifetime, kind, id)
 	}()
+}
+
+// credential resolves the bearer material a provider usage read sends —
+// the api key, or a refreshed account sign-in through the credential seam.
+func (a *App) credential(ctx context.Context, prov *aggregate.Provider) (string, error) {
+	bearer, err := a.deps.Credentials.CredentialFor(ctx, prov, "")
+	if err != nil {
+		return "", err
+	}
+	return bearer.Token, nil
 }
 
 func (a *App) refreshSubject(ctx context.Context, kind Kind, id, name string, read func(context.Context) (valueobject.PlanUsage, error)) (Reading, error) {

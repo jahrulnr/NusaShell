@@ -118,6 +118,18 @@ func (j *Resume) Execute(execCtx context.Context) (err error) {
 		if err != nil {
 			return err // 404 — nothing to resume
 		}
+		// A turn whose last attempt completed already has its answer — a
+		// repeated resume would run a new turn and deliver a second reply.
+		// The recorded outcome decides, never the presence of assistant
+		// text: a failed attempt's partial reply stays resumable, and a
+		// completed turn only refuses when its input was actually answered
+		// — input accepted after it (a queued send, a line whose turn never
+		// ran) still has no reply and resume is how it gets one. The
+		// refusal precedes the fact's load so the finished-turn hooks see
+		// a turn that never started, not a runtime failure.
+		if conv.Terminal() == "completed" && conv.AnsweredSinceInput() {
+			return apperror.New(409, "this turn already has an answer; only a failed turn can be retried", nil)
+		}
 		j.fact.loaded(conv)
 		if len(conv.Messages()) == 0 {
 			return apperror.New(400, "nothing to resume", nil)

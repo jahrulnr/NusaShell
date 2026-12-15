@@ -189,7 +189,7 @@ func Candidate(ctx context.Context, deps CandidateDeps, in CandidateInput) Candi
 	if deps.Budget <= 0 {
 		// Validation reports an unset budget for every draft, so the model
 		// call could never produce a row — and the call is the owner's money.
-		return outcome(CandidateSkipped, "why", "no catalog budget is set")
+		return outcome(CandidateSkipped, "why", "no learned-skill budget is set")
 	}
 
 	earlier := earlierOwners(in.Messages, w)
@@ -201,6 +201,11 @@ func Candidate(ctx context.Context, deps CandidateDeps, in CandidateInput) Candi
 	liveRows, err := candidateLive(ctx, deps.Ownership, catalog.Skills)
 	if err != nil {
 		return outcome(CandidateUnavailable, "err", err.Error())
+	}
+	// No create fits and no patch can be admitted: the model call would be
+	// spent on a draft the budget refuses for certain.
+	if reason := learnedFrozenReason(deps.Budget, liveRows); reason != "" {
+		return outcome(CandidateSkipped, "why", reason)
 	}
 	texts, read, err := skillTexts(ctx, deps.Catalog, in.Workspace, liveRows, w)
 	if err != nil {
@@ -627,10 +632,13 @@ func candidatePrompt(prior, turn string, shown []entity.Message, texts string, d
 	b.WriteString("<turn>\n" + turn + "</turn>\n\n<skill_index>\n")
 	used := 0
 	for _, s := range catalog {
-		used += len(s.Name) + len(s.Description)
+		used += aggregate.LearnedCatalogBytes(enum.SkillRoot(s.Source), s.Name, s.Description)
 		fmt.Fprintf(&b, "%s (%s) — %s\n", s.Name, s.Source, clip(s.Description, catalogDescClip))
 	}
-	fmt.Fprintf(&b, "catalog bytes %d of budget %d\n", used, budget)
+	fmt.Fprintf(&b, "learned skill bytes %d of budget %d; the owner's own skills above are not counted\n", used, budget)
+	if used >= budget {
+		b.WriteString("no room is left for a new learned skill: a create is refused, and only a patch that does not grow a learned skill can pass\n")
+	}
 	b.WriteString("</skill_index>\n\n")
 	if texts != "" {
 		b.WriteString("<skill_texts>\n" + texts + "</skill_texts>\n\n")

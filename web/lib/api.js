@@ -145,6 +145,14 @@ export const api = {
   saveProvider: (pid, doc) => request('PUT', `/api/providers/${id(pid)}`, { body: doc, timeout: LONG_TIMEOUT_MS }),
   importModels: (pid) => request('POST', `/api/providers/${id(pid)}/import-models`, { timeout: LONG_TIMEOUT_MS }),
   deleteProvider: (pid) => request('DELETE', `/api/providers/${id(pid)}`),
+  // signOutProvider clears the stored credential — api key or account
+  // sign-in — and answers the provider projection after the change.
+  signOutProvider: (pid) => request('DELETE', `/api/providers/${id(pid)}/credential`),
+  // startSignIn begins a device-code session (202: signInId, userCode,
+  // verificationUrl, intervalSeconds, expiresAt); pollSignIn reads it.
+  // Neither route takes a body, and sessions live in memory server-side.
+  startSignIn: (pid) => request('POST', `/api/providers/${id(pid)}/sign-in`),
+  pollSignIn: (pid, sessionId) => request('GET', `/api/providers/${id(pid)}/sign-in/${id(sessionId)}`),
   upstreams: (pid, model) => request('GET', `/api/providers/${id(pid)}/upstreams` + q({ model })),
   mediaCapabilities: (pid, model, endpoint, refresh) => request('GET', `/api/providers/${id(pid)}/media-capabilities` + q({ model, endpoint, refresh: refresh ? 'true' : '' })),
   saveMediaOptions: (pid, model, options) => request('PUT', `/api/providers/${id(pid)}/media-options` + q({ model }), { body: options }),

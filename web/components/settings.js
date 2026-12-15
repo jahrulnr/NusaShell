@@ -7,7 +7,8 @@ import { api, errorText, setCsrf } from '../lib/api.js';
 import { loadProviders, loadUsage, navigate, deleteAllRooms, loadBoss, bossHeartbeat } from '../lib/chat.js';
 import { useSettingsDoc, getPath } from '../lib/settings.js';
 import { ensureSkillsRoute, skillsRouteState, watchSkillsRoute } from '../lib/skills.js';
-import { API_STYLES, AGGREGATORS, STYLE_SHORT, MODEL_TYPES, UNUSED_MODEL_TYPES, PROMPT_CACHE_TTLS, promptCacheTtlValue } from '../lib/providers.js';
+import { API_STYLES, AGGREGATORS, STYLE_SHORT, MODEL_TYPES, UNUSED_MODEL_TYPES, PROMPT_CACHE_TTLS, promptCacheTtlValue, credentialBadge, signInLabel } from '../lib/providers.js';
+import { useProviderSignIn } from '../lib/signin.js';
 import { Icon } from './icons.js';
 import { cx, Button, Checkbox, Dialog, Select, TabIntro, Tabs, Toggle, ErrorBlock, Spinner, fmtTokens } from './ui.js';
 import { MenuButton } from './chat.js';
@@ -181,13 +182,6 @@ const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px]
 
 // ---------------- Providers ----------------
 
-const KEY_STATE = {
-  unset: ['No key', 'text-faint'],
-  env: ['Env variable', 'text-ok'],
-  vaulted: ['Key stored', 'text-ok'],
-  broken: ['Key unresolved', 'text-bad'],
-};
-
 // The Providers page holds both ways a thread reaches a model: an API
 // provider, or an ACP agent CLI. Each tab keeps its own route, so an editor
 // opened at #/settings/agents/<id> opens over the ACP tab.
@@ -245,7 +239,7 @@ function Providers({ arg }) {
     </div>`}
     <div class="flex flex-col gap-2">
       ${g.items.map((x) => {
-        const [kl, kc] = KEY_STATE[x.keyState] || ['', ''];
+        const badge = credentialBadge(x.credential);
         const listed = x.models.filter((m) => m.listed !== false).length;
         return html`<button key=${x.id} type="button" onClick=${() => navigate('#/settings/providers/' + encodeURIComponent(x.id))}
           class="text-left rounded-xl border border-line bg-panel hover:bg-hover px-4 py-3 flex items-center gap-4">
@@ -256,7 +250,7 @@ function Providers({ arg }) {
             <div class="text-xs text-muted truncate mt-0.5">${x.style} · ${x.endpoint}</div>
           </div>
           <div class="hidden sm:flex flex-col items-end text-xs gap-0.5">
-            <span class=${kc}>${kl}</span><span class="text-faint">${listed} models</span>
+            <span class=${badge.cls}>${badge.text}</span><span class="text-faint">${listed} models</span>
           </div>
           <${Icon} name="chevronRight" class="text-faint" />
         </button>`;
@@ -282,6 +276,7 @@ function ProviderDialog({ provider, onClose }) {
   const open = !!provider;
   const isNew = !!provider?.isNew;
   const providerId = provider?.id || '';
+  const signIn = useProviderSignIn(providerId);
   const [f, setF] = useState(() => ({
     id: provider?.id || '', name: provider?.name || '', style: provider?.style || 'completion',
     endpoint: provider?.endpoint || '', stream: provider?.stream ?? true, aggregator: provider?.aggregator || '', apiKey: '', clearKey: false,
@@ -363,6 +358,19 @@ function ProviderDialog({ provider, onClose }) {
     setBusy('');
   };
 
+  // Sign out clears the stored credential server-side; the list reload
+  // replaces the provider with what the server now reports — the dialog
+  // never patches the credential by hand.
+  const signOut = async () => {
+    setBusy('signout'); setErr('');
+    try {
+      await api.signOutProvider(f.id);
+      await loadProviders();
+      toast(`Signed out of ${f.name || f.id}.`);
+    } catch (e) { setErr(errorText(e)); }
+    setBusy('');
+  };
+
   // The two derived lists are memoized on their own inputs: typing in
   // Display name, API key, or any other field re-renders the dialog but
   // recomputes neither. The filter uses the picker's normal form — every
@@ -380,7 +388,37 @@ function ProviderDialog({ provider, onClose }) {
       return words.every((w) => hay.includes(w));
     });
   }, [freeModels, q]);
-  const [kl, kc] = KEY_STATE[provider?.keyState] || KEY_STATE.unset;
+  const badge = credentialBadge(provider?.credential);
+  // An account sign-in owns the credential block: the api-key field and
+  // its clear checkbox stay for none/api_key, and an oauth provider gets
+  // Sign out instead — never a second clear path.
+  const isOAuth = provider?.credential?.kind === 'oauth';
+  const hasStoredKey = provider?.credential?.kind === 'api_key';
+  // The sign-in button renders only when the server says this provider has
+  // an authorizer — signInSupported is the whole rule.
+  const signInBtn = signInLabel(provider);
+  // The session's one block: pending instructions, the expired notice, or
+  // the server's failure text. Server strings render as text; the
+  // verification URL becomes a link only for http(s).
+  const signInView = (() => {
+    const v = signIn.view;
+    if (!v) return null;
+    if (v.kind === 'pending') {
+      const url = v.verificationUrl || '';
+      const safe = url.startsWith('https://') || url.startsWith('http://');
+      const link = safe
+        ? html`<a href=${url} target="_blank" rel="noopener noreferrer" class="text-accent hover:underline break-all">${url}</a>`
+        : url;
+      return html`<div class="flex flex-col gap-1 text-xs text-muted">
+        <p>Open ${link} and enter the code ${v.userCode}.</p>
+        <p>Keep this page open until it finishes.</p>
+      </div>`;
+    }
+    if (v.kind === 'expired') {
+      return html`<p class="text-xs text-muted">The code expired. Start sign-in again.</p>`;
+    }
+    return html`<${ErrorBlock} title="Sign-in failed" message=${v.text} />`;
+  })();
 
   // Scroll the windowed list reports through capture — scroll does not
   // bubble, but a capture listener on the wrapper still sees it — lands
@@ -463,12 +501,25 @@ function ProviderDialog({ provider, onClose }) {
           <${Select} label="Aggregator" value=${f.aggregator} options=${AGGREGATORS} onChange=${set('aggregator')} />
           <span class="text-xs text-faint">Choose the program when this endpoint is your own OmniRoute or 9router. Its image, video, and web search work differently from a direct provider.</span>
         </label>
-        <div class="flex flex-col gap-1.5 text-[13px]">
-          <div class="flex items-center justify-between"><span class="text-muted">API key</span>${!isNew && html`<span class=${cx('text-xs', kc)}>${kl}</span>`}</div>
-          <input class=${inputCls} type="password" autocomplete="off" value=${f.apiKey} disabled=${f.clearKey}
-            onInput=${(e) => set('apiKey')(e.target.value)} placeholder=${isNew ? 'Paste a key, or env:VAR_NAME' : 'Leave blank to keep the stored key'} />
-          ${!isNew && provider?.keySet && html`<${Checkbox} checked=${f.clearKey} onChange=${set('clearKey')} class="text-xs text-muted">Remove the stored key on save</${Checkbox}>`}
-        </div>
+        ${isOAuth ? html`
+          <div class="flex flex-col gap-1.5 text-[13px]">
+            <div class="flex items-center justify-between"><span class="text-muted">Credential</span><span class=${cx('text-xs', badge.cls)}>${badge.text}</span></div>
+            <div class="flex gap-2">
+              <${Button} kind="ghost" disabled=${!!busy} onClick=${signOut}>Sign out</${Button}>
+              ${signInBtn && html`<${Button} kind="ghost" disabled=${signIn.busy || !!busy} onClick=${signIn.start}>${signInBtn}</${Button}>`}
+            </div>
+            ${signInView}
+          </div>
+        ` : html`
+          <div class="flex flex-col gap-1.5 text-[13px]">
+            <div class="flex items-center justify-between"><span class="text-muted">API key</span>${!isNew && html`<span class=${cx('text-xs', badge.cls)}>${badge.text}</span>`}</div>
+            <input class=${inputCls} type="password" autocomplete="off" value=${f.apiKey} disabled=${f.clearKey}
+              onInput=${(e) => set('apiKey')(e.target.value)} placeholder=${isNew ? 'Paste a key, or env:VAR_NAME' : 'Leave blank to keep the stored key'} />
+            ${!isNew && hasStoredKey && html`<${Checkbox} checked=${f.clearKey} onChange=${set('clearKey')} class="text-xs text-muted">Remove the stored key on save</${Checkbox}>`}
+            ${signInBtn && html`<div><${Button} kind="ghost" disabled=${signIn.busy || !!busy} onClick=${signIn.start}>${signInBtn}</${Button}></div>`}
+            ${signInView}
+          </div>
+        `}
         <div class="flex items-center justify-between text-[13px]">
           <div><div>Stream responses</div><div class="text-xs text-muted">Turn off only for providers that reject streaming.</div></div>
           <${Toggle} label="Stream responses" checked=${f.stream} onChange=${set('stream')} />

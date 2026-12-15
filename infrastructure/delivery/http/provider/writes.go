@@ -224,6 +224,29 @@ func (s *server) importModels(c *gin.Context) {
 	c.JSON(200, toProviderWrite(info, outcome))
 }
 
+// signOut clears the provider's credential — the same clearing path a
+// PUT with apiKey "" takes — and answers the post-change projection,
+// the same body GET /api/providers/:id renders. The request body is
+// ignored and the call is idempotent.
+func (s *server) signOut(c *gin.Context) {
+	id, ok := transport.PathID(c)
+	if !ok {
+		return
+	}
+	// Clearing is destructive like a delete: a dropped connection must
+	// not cancel the vault removal halfway.
+	if err := s.writes.ClearCredential(s.jobs, id); err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	info, err := s.reads.Get(c.Request.Context(), id)
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(200, toProvider(info))
+}
+
 func (s *server) delete(c *gin.Context) {
 	id, ok := transport.PathID(c)
 	if !ok {

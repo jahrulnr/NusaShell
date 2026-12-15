@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
@@ -41,22 +42,41 @@ func (r *ProviderRepository) Inspect(ctx context.Context, id string) (drepo.Prov
 			ApiKey string `json:"apiKey"`
 		}
 		_ = json.Unmarshal(raw, &stub)
-		resolved, err := r.keyResolves(ctx, id, stub.ApiKey)
-		if err != nil {
-			return drepo.ProviderSnapshot{}, err
-		}
-		return drepo.ProviderSnapshot{ID: id, ApiKeyRef: stub.ApiKey,
-			KeyResolved: resolved}, nil
+		return r.snapshot(ctx, id, stub.ApiKey, nil)
 	}
-	resolved, err := r.keyResolves(ctx, id, rec.ApiKey)
+	return r.snapshot(ctx, id, rec.ApiKey, func() (*aggregate.Provider, error) {
+		return decodeProvider(rec, "")
+	})
+}
+
+// snapshot resolves the stored apiKey value once — the same dispatch
+// Load enforces, read non-fatally — decodes it into the credential
+// kind the management projection reports, and hydrates the record
+// without material. A ref that won't resolve, or vault content this
+// build cannot decode, reports KeyResolved=false with a none credential:
+// the entry is unusable either way. Only an operational store failure
+// propagates.
+func (r *ProviderRepository) snapshot(ctx context.Context, id, stored string, decode func() (*aggregate.Provider, error)) (drepo.ProviderSnapshot, error) {
+	resolved, ok, err := r.resolveStored(ctx, id, stored)
 	if err != nil {
 		return drepo.ProviderSnapshot{}, err
 	}
-	g, err := decodeProvider(rec, "")
+	cred, err := decodeCredential(id, resolved)
 	if err != nil {
-		return drepo.ProviderSnapshot{ID: id, ApiKeyRef: rec.ApiKey, KeyResolved: resolved}, nil
+		// Load fails on the same value — vault content this build
+		// cannot read is unusable material, not an api key.
+		ok = false
 	}
-	return drepo.ProviderSnapshot{ID: id, Provider: g, ApiKeyRef: rec.ApiKey, KeyResolved: resolved}, nil
+	snap := drepo.ProviderSnapshot{ID: id, ApiKeyRef: stored, KeyResolved: ok, Credential: cred}
+	if decode == nil {
+		return snap, nil
+	}
+	g, err := decode()
+	if err != nil {
+		return snap, nil
+	}
+	snap.Provider = g
+	return snap, nil
 }
 
 // InspectList snapshots every <id>.json in the directory — including

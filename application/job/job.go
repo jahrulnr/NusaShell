@@ -10,22 +10,37 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
-	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	"log/slog"
 	"runtime/debug"
 	"sync/atomic"
 	"time"
 
+	appprovider "github.com/jahrulnr/nusashell/application/provider"
 	"github.com/jahrulnr/nusashell/infrastructure/config"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	"github.com/jahrulnr/nusashell/infrastructure/worker"
 )
+
+// credential resolves the bearer material one provider call sends. The
+// resolver seam owns refresh and sign-in state; a nil provider carries no
+// credential to resolve.
+func (d Deps) credential(ctx context.Context, prov *aggregate.Provider) (string, error) {
+	if prov == nil {
+		return "", nil
+	}
+	bearer, err := d.Credentials.CredentialFor(ctx, prov, "")
+	if err != nil {
+		return "", err
+	}
+	return bearer.Token, nil
+}
 
 // Deps is everything a job may reach — the domain ports plus the
 // conversation config, injected at construction. Jobs never see the app
@@ -121,9 +136,12 @@ type Deps struct {
 	// Turns hears a room's turn begin and end. It is what answers "is a turn
 	// running here" — the worker's own "running" is a moment too long (it
 	// clears after the job returns, while the caller already has the result).
-	Turns        TurnGate
-	Convs        drepo.Conversation
-	Providers    drepo.Provider
+	Turns     TurnGate
+	Convs     drepo.Conversation
+	Providers drepo.Provider
+	// Credentials resolves the bearer material a provider call sends —
+	// api key or refreshed account sign-in.
+	Credentials  appprovider.CredentialResolver
 	Environments map[enum.Environment]EnvironmentDriver
 	// Media is the explicit-model generation surface studio rooms use; nil
 	// means studio rooms are unavailable in this build.

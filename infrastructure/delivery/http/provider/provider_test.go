@@ -75,6 +75,10 @@ func (f *fakeWriter) Delete(_ context.Context, id string) error {
 	return nil
 }
 
+func (f *fakeWriter) ClearCredential(context.Context, string) error {
+	return f.err
+}
+
 func router(d Deps) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
@@ -134,7 +138,8 @@ func TestListProviders(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(page.Data) != 1 || page.Data[0].ID != "openrouter" ||
-		page.Data[0].Style != "completion" || page.Data[0].KeyState != "unset" {
+		page.Data[0].Style != "completion" ||
+		page.Data[0].Credential.Kind != "none" || page.Data[0].Credential.State != "unset" {
 		t.Fatalf("unexpected list projection: %+v", page.Data)
 	}
 }
@@ -256,7 +261,7 @@ func TestModelStyleRoundTrip(t *testing.T) {
 // a value above the known maximum is not coerced to unset — it reaches the
 // application's validation and answers the 400 it already raises.
 func TestUsableContextWindowRoundTrip(t *testing.T) {
-	app := appprovider.New(repoprovider.NewProviderRepository(t.TempDir(), nil), nil, nil)
+	app := appprovider.New(repoprovider.NewProviderRepository(t.TempDir(), nil), nil, nil, nil, nil)
 	r := router(Deps{Reads: app, Writes: app})
 
 	put := func(models string) *httptest.ResponseRecorder {
@@ -500,7 +505,7 @@ func TestProviderCatalogPricingSurvivesSaveAndRead(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	app := appprovider.New(repoprovider.NewProviderRepository(t.TempDir(), nil), nil, catalog.New(nil))
+	app := appprovider.New(repoprovider.NewProviderRepository(t.TempDir(), nil), nil, catalog.New(nil), nil, nil)
 	r := router(Deps{Reads: app, Writes: app})
 
 	rec := doJSON(r, "PUT", "/api/providers/fx",

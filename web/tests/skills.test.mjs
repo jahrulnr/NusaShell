@@ -16,7 +16,7 @@ import {
   RESET_ACTION, RESET_EMPTY, RESET_TITLE, RESET_UNKNOWN,
   REVERT_UNKNOWN, REVIEW_HEADING, REVIEW_NEVER, REVIEW_OPEN_THREAD, REVIEW_RUNNING, REVIEW_SINCE,
   REVIEW_VIEW_CHANGE, SKILL_GONE, SKILL_GROUPS, SKILL_TREE_TRUNCATED, UNTRACKED_REASON,
-  buildSkillTree, catalogBudgetLine, changeTitle, defaultSkillFile, deleteConfirmBody, deleteConfirmTitle, deleteFailure, deletedNotice,
+  buildSkillTree, catalogBudgetLine, userSkillsLine, changeTitle, defaultSkillFile, deleteConfirmBody, deleteConfirmTitle, deleteFailure, deletedNotice,
   findSkillNode, frontmatterRows, modeSentence, previewKind, resetConfirmBody, resetFailure, resetNotice,
   resetSkillsRoute, resetStripNote, resetSummaryReady, resetUnknown, reviewLine, reviewResultText,
   revertBody, revertFailure, revertTitle, revertedNotice, savedImprovement, skillBodyText, skillGroupLabel,
@@ -387,7 +387,10 @@ test('the catalog budget line is the server\'s numbers, and absent without a bud
   assert.equal(catalogBudgetLine({ limit: 'x', used: 1, remaining: 1 }), '');
   assert.equal(catalogBudgetLine({ limit: 0, used: 0, remaining: 0 }), CATALOG_NO_BUDGET);
   assert.equal(catalogBudgetLine({ limit: 10, used: 10, remaining: 0 }), CATALOG_FULL);
-  assert.equal(catalogBudgetLine({ limit: 10, used: 4, remaining: 6 }), 'Catalog: 4 of 10 bytes used, 6 left for the loop to learn with.');
+  assert.equal(catalogBudgetLine({ limit: 10, used: 4, remaining: 6 }), 'Learned skills: 4 of 10 bytes used, 6 left for the loop to learn with.');
+  assert.equal(userSkillsLine(0), '');
+  assert.equal(userSkillsLine(1), 'Your 1 skill is not counted against the budget.');
+  assert.equal(userSkillsLine(3), 'Your 3 skills are not counted against the budget.');
 
   const show = async (extra, want) => {
     if (host) render(null, host);
@@ -403,7 +406,7 @@ test('the catalog budget line is the server\'s numbers, and absent without a bud
       assert.equal(doc.body.textContent.includes(CATALOG_FULL), false);
     }
   };
-  await show({ budget: { limit: 4096, used: 120, remaining: 3976 } }, 'Catalog: 120 of 4096 bytes used, 3976 left for the loop to learn with.');
+  await show({ budget: { limit: 4096, used: 120, remaining: 3976 } }, 'Learned skills: 120 of 4096 bytes used, 3976 left for the loop to learn with.');
   await show({ budget: { limit: 4096, used: 4096, remaining: 0 } }, CATALOG_FULL);
   await show({ budget: { limit: 0, used: 0, remaining: 0 } }, CATALOG_NO_BUDGET);
   await show({}, null);

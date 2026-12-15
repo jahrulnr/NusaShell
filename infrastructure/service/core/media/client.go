@@ -113,9 +113,10 @@ func URL(prov *aggregate.Provider, path string) string {
 	return strings.TrimRight(prov.Endpoint(), "/") + "/" + path
 }
 
-// Do sends r with prov's credentials. A non-2xx status, an error envelope,
-// or a failed transport returns an apperror the caller can surface.
-func (c *Client) Do(ctx context.Context, prov *aggregate.Provider, r Request) (Response, error) {
+// Do sends r with key as the provider credential. A non-2xx status, an
+// error envelope, or a failed transport returns an apperror the caller
+// can surface.
+func (c *Client) Do(ctx context.Context, prov *aggregate.Provider, key string, r Request) (Response, error) {
 	u := URL(prov, r.Path)
 	var body io.Reader
 	if r.Body != nil {
@@ -127,9 +128,9 @@ func (c *Client) Do(ctx context.Context, prov *aggregate.Provider, r Request) (R
 	}
 	if r.Family == enum.APIGemini {
 		// x-goog-api-key is canonical on this surface — Bearer often fails.
-		req.Header.Set("x-goog-api-key", prov.ApiKey())
+		req.Header.Set("x-goog-api-key", key)
 	} else {
-		req.Header.Set("Authorization", "Bearer "+prov.ApiKey())
+		req.Header.Set("Authorization", "Bearer "+key)
 	}
 	if r.ContentType != "" {
 		req.Header.Set("Content-Type", r.ContentType)
@@ -301,7 +302,7 @@ func (c *Client) logAppend(ctx context.Context, kind string, v any) {
 // (a stored image, a finished video). Credentials ride only to the
 // provider's own host — a pre-signed storage URL elsewhere needs none,
 // and must not receive the key.
-func (c *Client) Download(ctx context.Context, prov *aggregate.Provider, family enum.APIFamily, rawURL string, limit int64) (Response, error) {
+func (c *Client) Download(ctx context.Context, prov *aggregate.Provider, key string, family enum.APIFamily, rawURL string, limit int64) (Response, error) {
 	if given, err := url.Parse(rawURL); err != nil || (given.Scheme != "" && given.Scheme != "https" && given.Scheme != "http") {
 		return Response{}, apperror.New(502, "provider answered an unusable media URL", err)
 	}
@@ -311,7 +312,7 @@ func (c *Client) Download(ctx context.Context, prov *aggregate.Provider, family 
 	}
 	base, err := url.Parse(prov.Endpoint())
 	if err == nil && strings.EqualFold(base.Hostname(), target.Hostname()) {
-		return c.Do(ctx, prov, Request{Method: http.MethodGet, Path: target.String(), Family: family, Limit: limit, Log: "download"})
+		return c.Do(ctx, prov, key, Request{Method: http.MethodGet, Path: target.String(), Family: family, Limit: limit, Log: "download"})
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 	if err != nil {

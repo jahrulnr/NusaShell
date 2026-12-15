@@ -11,5 +11,5 @@ import (
 // DecisionModelService asks a decision model one choice question about a
 // state. It picks one of the caller's options; it never answers prose.
 type DecisionModelService interface {
-	Choose(ctx context.Context, prov *aggregate.Provider, model entity.Model, q valueobject.ChoiceQuestion) (valueobject.ChoiceAnswer, error)
+	Choose(ctx context.Context, prov *aggregate.Provider, key string, model entity.Model, q valueobject.ChoiceQuestion) (valueobject.ChoiceAnswer, error)
 }

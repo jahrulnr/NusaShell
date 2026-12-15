@@ -17,12 +17,12 @@ import (
 // refuseSvc is an upstream that rejects the turn and writes no assistant line.
 type refuseSvc struct{}
 
-func (refuseSvc) Send(context.Context, *aggregate.Conversation, *aggregate.Provider, entity.Model, event.TurnEventHandler) error {
+func (refuseSvc) Send(_ context.Context, _ *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	return apperror.New(500, "qa upstream refused the turn", nil)
 }
 
 func TestProviderRefusalIsAStoredTurnFailure(t *testing.T) {
-	d := Deps{
+	d := Deps{Credentials: testCredentials{},
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 2},

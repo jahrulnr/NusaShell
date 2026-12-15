@@ -30,7 +30,7 @@ func TestFinishedHooksReadSkillModeLiveThroughOneHub(t *testing.T) {
 	cfg.Skills.Review.Cadence = intPtr(1)
 	cfg.Skills.Review.Model.Agent = "fixture"
 	configPath := writeConfigForTest(t, cfg)
-	eng, err := compose(cfg, nil, configPath, t.TempDir())
+	eng, err := compose(cfg, nil, configPath, t.TempDir(), testCredentials{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +170,7 @@ func TestSkillManageReadsCatalogBudgetAfterSettingsChange(t *testing.T) {
 	cfg.Storage.Dir = t.TempDir()
 	cfg.Skills.CatalogMaxBytes = intPtr(4096)
 	configPath := writeConfigForTest(t, cfg)
-	eng, err := compose(cfg, nil, configPath, t.TempDir())
+	eng, err := compose(cfg, nil, configPath, t.TempDir(), testCredentials{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +190,10 @@ func TestSkillManageReadsCatalogBudgetAfterSettingsChange(t *testing.T) {
 	appendLiveSkillReviewTurn(t, eng.convs, room.ID(), "please add a deploy checklist skill", "source-call")
 
 	settings := appsetting.New(repoconfig.NewLocal(), configPath)
-	if _, err := settings.Set("skills.catalog_max_bytes", "0"); err != nil {
+	// A budget of 1 byte, not 0: a zero budget starts no review pass at all, so
+	// the live read would never reach skill_manage. The boot budget is 4096, so
+	// a refusal naming 1 can only come from the live setting.
+	if _, err := settings.Set("skills.catalog_max_bytes", "1"); err != nil {
 		t.Fatal(err)
 	}
 	tool := eng.tools["skill_manage"]
@@ -242,7 +245,7 @@ func TestSkillManageReadsCatalogBudgetAfterSettingsChange(t *testing.T) {
 	appskill.ReviewTrigger(context.Background(), deps, room.ID(), valueobject.TurnOrigin{Kind: enum.TurnOriginWeb})
 	select {
 	case text := <-done:
-		if !strings.Contains(text, "no catalog budget") {
+		if !strings.Contains(text, "the budget is 1") {
 			t.Fatalf("skill_manage used its boot-time budget after settings changed: %q", text)
 		}
 	case <-time.After(2 * time.Second):

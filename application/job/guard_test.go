@@ -121,7 +121,7 @@ type guardTurn struct {
 }
 
 // send is the step function a provider call runs.
-func (s *guardTurn) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *guardTurn) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.calls++
@@ -486,7 +486,7 @@ func TestGuardDecideAnswersFeedback(t *testing.T) {
 	q.ConversationID = conv.ID()
 
 	// A nil Guard fails closed into a deny with no row to point at.
-	d := Deps{}
+	d := Deps{Credentials: testCredentials{}}
 	fb := d.guardDecide(t.Context(), scope, q)
 	if fb == nil || fb.DecisionID != "" || fb.Checkpoint != enum.GuardTool || fb.Verdict != enum.GuardDeny || !fb.Withheld {
 		t.Fatalf("nil-guard feedback %+v", fb)

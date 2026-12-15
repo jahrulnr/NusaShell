@@ -189,9 +189,10 @@ type WebProvider struct {
 	Model      string
 }
 
-// WebProviderOf is a provider's web identity with model as the wire model.
-func WebProviderOf(prov *aggregate.Provider, model string) WebProvider {
-	return WebProvider{Aggregator: prov.Aggregator(), Endpoint: prov.Endpoint(), APIKey: prov.ApiKey(), Model: model}
+// WebProviderOf is a provider's web identity with model as the wire model
+// and key the resolved credential the caller obtained for the call.
+func WebProviderOf(prov *aggregate.Provider, model, key string) WebProvider {
+	return WebProvider{Aggregator: prov.Aggregator(), Endpoint: prov.Endpoint(), APIKey: key, Model: model}
 }
 
 // WithWebProvider binds the turn's provider identity for web tools.

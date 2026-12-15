@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	appprovider "github.com/jahrulnr/nusashell/application/provider"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
@@ -14,6 +15,22 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
+
+// testCredentials resolves bearer material the way the production seam
+// does for these fixtures — the stored api key or oauth access token,
+// never a refresh.
+type testCredentials struct{}
+
+func (testCredentials) CredentialFor(_ context.Context, p *aggregate.Provider, _ string) (appprovider.Bearer, error) {
+	c := p.Credential()
+	if c.Kind() == enum.CredentialAPIKey {
+		return appprovider.Bearer{Token: c.APIKey()}, nil
+	}
+	if t, ok := c.OAuth(); ok {
+		return appprovider.Bearer{Token: t.AccessToken, AccountID: t.Account.ID}, nil
+	}
+	return appprovider.Bearer{}, nil
+}
 
 type fakeAgents struct {
 	mu    sync.Mutex
@@ -78,6 +95,9 @@ func newFakeProviders(ids ...string) *fakeProviders {
 }
 
 func (f *fakeProviders) Save(context.Context, *aggregate.Provider) error { return nil }
+func (f *fakeProviders) SaveCredential(context.Context, string, valueobject.Credential) error {
+	return nil
+}
 func (f *fakeProviders) Inspect(_ context.Context, id string) (drepo.ProviderSnapshot, error) {
 	p, err := f.Load(context.Background(), id)
 	if err != nil {
@@ -136,7 +156,7 @@ func (f *fakeSource) ReadAgent(context.Context, *aggregate.Agent) (valueobject.P
 	return f.read()
 }
 
-func (f *fakeSource) ReadProvider(context.Context, *aggregate.Provider) (valueobject.PlanUsage, error) {
+func (f *fakeSource) ReadProvider(_ context.Context, _ *aggregate.Provider, _ string) (valueobject.PlanUsage, error) {
 	f.mu.Lock()
 	f.provs++
 	f.mu.Unlock()
@@ -197,7 +217,7 @@ func goodUsage() valueobject.PlanUsage {
 func TestConcurrentRefreshCoalesces(t *testing.T) {
 	agents := newFakeAgents("claude")
 	src := &fakeSource{usage: goodUsage(), started: make(chan struct{}, 1), gate: make(chan struct{})}
-	app := New(Deps{Agents: agents, Providers: newFakeProviders(), Source: src})
+	app := New(Deps{Credentials: testCredentials{}, Agents: agents, Providers: newFakeProviders(), Source: src})
 	var wg sync.WaitGroup
 	results := make(chan error, 2)
 	for range 2 {
@@ -229,7 +249,7 @@ func TestAfterTurnThrottlesByAttemptStart(t *testing.T) {
 	agents := newFakeAgents("claude")
 	src := &fakeSource{usage: goodUsage()}
 	now := time.Date(2026, 12, 7, 1, 0, 0, 0, time.UTC)
-	app := New(Deps{Agents: agents, Source: src, Now: func() time.Time { return now }})
+	app := New(Deps{Credentials: testCredentials{}, Agents: agents, Source: src, Now: func() time.Time { return now }})
 	app.AfterTurn(KindAgent, "claude")
 	waitCount(t, src, 1)
 	app.AfterTurn(KindAgent, "claude")
@@ -247,7 +267,7 @@ func TestFailureKeepsPreviousUsageAndSetsError(t *testing.T) {
 	initial := goodUsage()
 	initial.Provider = ""
 	src := &fakeSource{usage: initial}
-	app := New(Deps{Agents: agents, Providers: newFakeProviders(), Source: src})
+	app := New(Deps{Credentials: testCredentials{}, Agents: agents, Providers: newFakeProviders(), Source: src})
 	first, err := app.Refresh(context.Background(), KindAgent, "claude")
 	if err != nil {
 		t.Fatal(err)
@@ -265,7 +285,7 @@ func TestFailureKeepsPreviousUsageAndSetsError(t *testing.T) {
 func TestUnsupportedAgentIsListedUnderItsBrand(t *testing.T) {
 	agents := newFakeAgents("other")
 	src := &fakeSource{usage: valueobject.PlanUsage{Provider: "claude"}, err: dservice.ErrPlanUsageUnsupported}
-	app := New(Deps{Agents: agents, Providers: newFakeProviders(), Source: src})
+	app := New(Deps{Credentials: testCredentials{}, Agents: agents, Providers: newFakeProviders(), Source: src})
 	reading, err := app.Refresh(context.Background(), KindAgent, "other")
 	if !errors.Is(err, dservice.ErrPlanUsageUnsupported) {
 		t.Fatalf("refresh err = %v", err)
@@ -287,7 +307,7 @@ func TestUnsupportedAgentIsListedUnderItsBrand(t *testing.T) {
 func TestDeletedAgentIsDroppedFromReadings(t *testing.T) {
 	agents := newFakeAgents("claude")
 	src := &fakeSource{usage: goodUsage()}
-	app := New(Deps{Agents: agents, Providers: newFakeProviders(), Source: src})
+	app := New(Deps{Credentials: testCredentials{}, Agents: agents, Providers: newFakeProviders(), Source: src})
 	if _, err := app.Refresh(context.Background(), KindAgent, "claude"); err != nil {
 		t.Fatal(err)
 	}
@@ -308,7 +328,7 @@ func TestNotifyFiresOnlyWhenReadingChanges(t *testing.T) {
 	src := &fakeSource{usage: goodUsage()}
 	var mu sync.Mutex
 	var got []Reading
-	app := New(Deps{Agents: agents, Source: src, Notify: func(r Reading) {
+	app := New(Deps{Credentials: testCredentials{}, Agents: agents, Source: src, Notify: func(r Reading) {
 		mu.Lock()
 		got = append(got, r)
 		mu.Unlock()
@@ -333,7 +353,7 @@ func TestReadingsOrderAgentsThenProviders(t *testing.T) {
 	agents := newFakeAgents("claude")
 	providers := newFakeProviders("opencodego")
 	src := &fakeSource{usage: goodUsage()}
-	app := New(Deps{Agents: agents, Providers: providers, Source: src})
+	app := New(Deps{Credentials: testCredentials{}, Agents: agents, Providers: providers, Source: src})
 	if _, err := app.Refresh(context.Background(), KindProvider, "opencodego"); err != nil {
 		t.Fatal(err)
 	}
@@ -356,7 +376,7 @@ func TestAgentAndProviderWithSameIDStaySeparate(t *testing.T) {
 	agents := newFakeAgents("opencode")
 	providers := newFakeProviders("opencode")
 	src := &fakeSource{usage: goodUsage()}
-	app := New(Deps{Agents: agents, Providers: providers, Source: src})
+	app := New(Deps{Credentials: testCredentials{}, Agents: agents, Providers: providers, Source: src})
 	agentReading, err := app.Refresh(context.Background(), KindAgent, "opencode")
 	if err != nil {
 		t.Fatal(err)
@@ -388,7 +408,7 @@ func TestProviderNameFallsBackToIDAndUnknownKindIsBadInput(t *testing.T) {
 	providers.rows["opencodego"] = p
 	providers.mu.Unlock()
 	src := &fakeSource{usage: goodUsage()}
-	app := New(Deps{Agents: newFakeAgents(), Providers: providers, Source: src})
+	app := New(Deps{Credentials: testCredentials{}, Agents: newFakeAgents(), Providers: providers, Source: src})
 	reading, err := app.Refresh(context.Background(), KindProvider, "opencodego")
 	if err != nil {
 		t.Fatal(err)
@@ -405,7 +425,7 @@ func TestProviderNameFallsBackToIDAndUnknownKindIsBadInput(t *testing.T) {
 func TestDeletedProviderIsDroppedFromReadings(t *testing.T) {
 	providers := newFakeProviders("opencodego")
 	src := &fakeSource{usage: goodUsage()}
-	app := New(Deps{Agents: newFakeAgents(), Providers: providers, Source: src})
+	app := New(Deps{Credentials: testCredentials{}, Agents: newFakeAgents(), Providers: providers, Source: src})
 	if _, err := app.Refresh(context.Background(), KindProvider, "opencodego"); err != nil {
 		t.Fatal(err)
 	}
@@ -424,7 +444,7 @@ func TestDeletedProviderIsDroppedFromReadings(t *testing.T) {
 func TestUnsupportedProviderIsListed(t *testing.T) {
 	providers := newFakeProviders("otherapi")
 	src := &fakeSource{err: dservice.ErrPlanUsageUnsupported}
-	app := New(Deps{Agents: newFakeAgents(), Providers: providers, Source: src})
+	app := New(Deps{Credentials: testCredentials{}, Agents: newFakeAgents(), Providers: providers, Source: src})
 	if _, err := app.Refresh(context.Background(), KindProvider, "otherapi"); !errors.Is(err, dservice.ErrPlanUsageUnsupported) {
 		t.Fatalf("refresh err = %v", err)
 	}
@@ -441,7 +461,7 @@ func TestRefreshAllSkipsProvidersWhoseLoadFails(t *testing.T) {
 	providers := newFakeProviders("broken", "opencodego")
 	providers.broken["broken"] = true
 	src := &fakeSource{usage: goodUsage()}
-	app := New(Deps{Agents: newFakeAgents(), Providers: providers, Source: src})
+	app := New(Deps{Credentials: testCredentials{}, Agents: newFakeAgents(), Providers: providers, Source: src})
 	app.RefreshAll(context.Background())
 	if gotAgents, gotProviders := src.kindCounts(); gotAgents != 0 || gotProviders != 1 {
 		t.Fatalf("source kind calls = %d agents, %d providers; want one valid provider", gotAgents, gotProviders)
@@ -486,7 +506,7 @@ func TestProviderIconSuccessCachesForADay(t *testing.T) {
 	providers := newFakeProviders("openai")
 	favicons := &fakeFavicons{icon: valueobject.Icon{Bytes: []byte{1, 2}, MIME: "image/png"}}
 	now := time.Date(2026, 12, 7, 1, 0, 0, 0, time.UTC)
-	app := New(Deps{Providers: providers, Favicons: favicons, Now: func() time.Time { return now }})
+	app := New(Deps{Credentials: testCredentials{}, Providers: providers, Favicons: favicons, Now: func() time.Time { return now }})
 	first, err := app.ProviderIcon(context.Background(), "openai")
 	if err != nil {
 		t.Fatal(err)
@@ -514,7 +534,7 @@ func TestProviderIconFailureNegativeCachesForAnHour(t *testing.T) {
 	providers := newFakeProviders("unknownapi")
 	favicons := &fakeFavicons{err: errors.New("no icon")}
 	now := time.Date(2026, 12, 7, 1, 0, 0, 0, time.UTC)
-	app := New(Deps{Providers: providers, Favicons: favicons, Now: func() time.Time { return now }})
+	app := New(Deps{Credentials: testCredentials{}, Providers: providers, Favicons: favicons, Now: func() time.Time { return now }})
 	for range 2 {
 		_, err := app.ProviderIcon(context.Background(), "unknownapi")
 		if apperror.As(err).StatusCode() != 404 {
@@ -542,7 +562,7 @@ func TestProviderIconCoalescesConcurrentFetches(t *testing.T) {
 		icon:    valueobject.Icon{Bytes: []byte{1}, MIME: "image/png"},
 		started: make(chan struct{}, 1), gate: make(chan struct{}),
 	}
-	app := New(Deps{Providers: providers, Favicons: favicons})
+	app := New(Deps{Credentials: testCredentials{}, Providers: providers, Favicons: favicons})
 	var wg sync.WaitGroup
 	errs := make(chan error, 2)
 	for _, id := range []string{"one", "two"} {
@@ -570,7 +590,7 @@ func TestProviderIconCoalescesConcurrentFetches(t *testing.T) {
 
 func TestProviderIconMissingProviderIs404(t *testing.T) {
 	favicons := &fakeFavicons{icon: valueobject.Icon{Bytes: []byte{1}, MIME: "image/png"}}
-	app := New(Deps{Providers: newFakeProviders(), Favicons: favicons})
+	app := New(Deps{Credentials: testCredentials{}, Providers: newFakeProviders(), Favicons: favicons})
 	_, err := app.ProviderIcon(context.Background(), "missing")
 	if apperror.As(err).StatusCode() != 404 {
 		t.Fatalf("err = %v, want 404", err)

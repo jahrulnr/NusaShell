@@ -204,7 +204,7 @@ func TestSkillCandidateEval(t *testing.T) {
 	}
 	cfg.Storage.Dir = storage
 	t.Cleanup(func() { _ = evalSecrets.Close() })
-	eng, err := compose(cfg, evalSecrets, configPath, t.TempDir())
+	eng, err := compose(cfg, evalSecrets, configPath, t.TempDir(), testCredentials{})
 	if err != nil {
 		t.Fatal(err)
 	}

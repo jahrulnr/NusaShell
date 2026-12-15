@@ -71,6 +71,9 @@ type Deps struct {
 	Imports        conversation.ImportSurface
 	Providers      provider.Reader
 	ProviderWrites provider.Writer
+	// ProviderSignIn is the device-code sign-in session surface; nil
+	// leaves the routes unregistered.
+	ProviderSignIn provider.SignIn
 	// MediaOptions reports media models' generation options for the
 	// provider editor; nil leaves the route unregistered.
 	MediaOptions   provider.MediaOptions
@@ -268,7 +271,7 @@ func NewHandler(d Deps) *gin.Engine {
 	if d.Profile != nil {
 		httpprofile.Register(api, d.Profile)
 	}
-	provider.Register(api, provider.Deps{Reads: d.Providers, Writes: d.ProviderWrites, Media: d.MediaOptions, Jobs: d.Jobs})
+	provider.Register(api, provider.Deps{Reads: d.Providers, Writes: d.ProviderWrites, SignIn: d.ProviderSignIn, Media: d.MediaOptions, Jobs: d.Jobs})
 	setting.Register(api, setting.Deps{Reads: d.Settings, Writes: d.SettingsWriter})
 	tool.Register(api, tool.Deps{Tools: d.Tools})
 	update.Register(api, update.Deps{Checks: d.Updates})

@@ -30,7 +30,7 @@ type Service struct{ c *coremedia.Client }
 
 func New(c *coremedia.Client) *Service { return &Service{c: c} }
 
-func (s *Service) Speak(ctx context.Context, prov *aggregate.Provider, model entity.Model, req dservice.SpeechRequest) (dservice.Media, error) {
+func (s *Service) Speak(ctx context.Context, prov *aggregate.Provider, key string, model entity.Model, req dservice.SpeechRequest) (dservice.Media, error) {
 	if strings.TrimSpace(req.Text) == "" {
 		return dservice.Media{}, apperror.New(400, "speech needs text to read", nil)
 	}
@@ -61,7 +61,7 @@ func (s *Service) Speak(ctx context.Context, prov *aggregate.Provider, model ent
 		if err != nil {
 			return dservice.Media{}, err
 		}
-		resp, err := s.c.Do(ctx, prov, coremedia.Request{
+		resp, err := s.c.Do(ctx, prov, key, coremedia.Request{
 			Method: http.MethodPost, Path: coremedia.GeminiURL(prov, model.ID(), "generateContent"),
 			Body: body, ContentType: "application/json", Family: enum.APIGemini, Limit: limit * 4 / 3, Log: "speech",
 		})
@@ -106,7 +106,7 @@ func (s *Service) Speak(ctx context.Context, prov *aggregate.Provider, model ent
 	if err != nil {
 		return dservice.Media{}, err
 	}
-	resp, err := s.c.Do(ctx, prov, coremedia.Request{
+	resp, err := s.c.Do(ctx, prov, key, coremedia.Request{
 		Method: http.MethodPost, Path: "audio/speech", Body: body, ContentType: "application/json",
 		Family: family, Limit: limit, Log: "speech",
 	})

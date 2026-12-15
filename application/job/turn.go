@@ -96,8 +96,16 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 	// Provider-capable tools resolve their backend per turn from the bound
 	// provider — the provider id is the provider identity users name. A nil
 	// provider (hand-built deps) binds nothing and tools run provider-free.
+	// The bearer token resolves once per turn: an account sign-in refreshes
+	// here, before the first call, and every leg of the turn shares it.
+	var bearerToken string
 	if prov != nil {
-		ctx = dservice.WithWebProvider(ctx, dservice.WebProviderOf(prov, model.ID()))
+		key, err := d.credential(ctx, prov)
+		if err != nil {
+			return err
+		}
+		bearerToken = key
+		ctx = dservice.WithWebProvider(ctx, dservice.WebProviderOf(prov, model.ID(), key))
 	}
 	ccfg.Normalize()
 	// A room-bound limit set — the review room's step and compaction
@@ -459,7 +467,7 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 			// parts from its own stream, so nothing the failed attempt
 			// showed can splice into the answer this one commits.
 			parts = nil
-			err = svc.Send(valueobject.WithCallPurpose(ctx, enum.CallPurposeTurn), conv, prov, wireModel, captureEvent)
+			err = svc.Send(valueobject.WithCallPurpose(ctx, enum.CallPurposeTurn), conv, prov, bearerToken, wireModel, captureEvent)
 			// Every attempt re-arms the idle fold's clock: the last call's
 			// end plus the cache lifetime it declared is what stays warm.
 			cacheExpiresAt = time.Now().Add(wireModel.PromptCacheLifetime(wireStyle, conv.PromptCacheRejected()))

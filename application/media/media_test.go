@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	appprovider "github.com/jahrulnr/nusashell/application/provider"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
@@ -28,20 +29,36 @@ func (p providers) Load(_ context.Context, id string) (*aggregate.Provider, erro
 	return p.prov, nil
 }
 
+// testCredentials resolves bearer material the way the production seam
+// does for these fixtures — the stored api key or oauth access token,
+// never a refresh.
+type testCredentials struct{}
+
+func (testCredentials) CredentialFor(_ context.Context, p *aggregate.Provider, _ string) (appprovider.Bearer, error) {
+	c := p.Credential()
+	if c.Kind() == enum.CredentialAPIKey {
+		return appprovider.Bearer{Token: c.APIKey()}, nil
+	}
+	if t, ok := c.OAuth(); ok {
+		return appprovider.Bearer{Token: t.AccessToken, AccountID: t.Account.ID}, nil
+	}
+	return appprovider.Bearer{}, nil
+}
+
 type images struct {
 	got   entity.Model
 	req   dservice.ImageRequest
 	calls int
 }
 
-func (i *images) GenerateImage(_ context.Context, _ *aggregate.Provider, m entity.Model, req dservice.ImageRequest) ([]dservice.Media, error) {
+func (i *images) GenerateImage(_ context.Context, _ *aggregate.Provider, _ string, m entity.Model, req dservice.ImageRequest) ([]dservice.Media, error) {
 	i.got, i.req, i.calls = m, req, i.calls+1
 	return []dservice.Media{{MediaType: "image/png", Data: []byte("png")}}, nil
 }
 
 type videos struct{ calls int }
 
-func (v *videos) GenerateVideo(context.Context, *aggregate.Provider, entity.Model, dservice.VideoRequest, dservice.VideoProgress) (dservice.Media, error) {
+func (v *videos) GenerateVideo(_ context.Context, _ *aggregate.Provider, _ string, _ entity.Model, _ dservice.VideoRequest, _ dservice.VideoProgress) (dservice.Media, error) {
 	v.calls++
 	return dservice.Media{MediaType: "video/mp4"}, nil
 }
@@ -69,7 +86,7 @@ func catalog(t *testing.T) *aggregate.Provider {
 func TestImageRoleResolution(t *testing.T) {
 	var roles Roles
 	img := &images{}
-	app := New(providers{prov: catalog(t)}, func() (Roles, error) { return roles, nil }, Adapters{Image: img})
+	app := New(providers{prov: catalog(t)}, func() (Roles, error) { return roles, nil }, Adapters{Image: img}, testCredentials{})
 	ctx := context.Background()
 	ref := dservice.Media{MediaType: "image/png", Data: []byte("x")}
 	status := func(err error) int {
@@ -114,7 +131,7 @@ func TestVideoChecksInputKinds(t *testing.T) {
 	vid := &videos{}
 	app := New(providers{prov: catalog(t)}, func() (Roles, error) {
 		return Roles{Video: Assignment{ProviderID: "or", ModelID: "veo"}}, nil
-	}, Adapters{Video: vid})
+	}, Adapters{Video: vid}, testCredentials{})
 	frame := &dservice.Media{MediaType: "image/png"}
 	if _, err := app.GenerateVideo(context.Background(), dservice.VideoRequest{Prompt: "p", FirstFrame: frame}, nil); err != nil {
 		t.Fatal(err)
@@ -131,7 +148,7 @@ type capabilities struct {
 	reads int
 }
 
-func (c *capabilities) MediaCapabilities(_ context.Context, _ *aggregate.Provider, _ entity.Model, media enum.ModelType, _ bool) (valueobject.MediaCapabilities, error) {
+func (c *capabilities) MediaCapabilities(_ context.Context, _ *aggregate.Provider, _ string, _ entity.Model, media enum.ModelType, _ bool) (valueobject.MediaCapabilities, error) {
 	c.reads++
 	return c.caps, c.err
 }
@@ -168,7 +185,7 @@ func TestImageOptionsAreCheckedBeforeSpend(t *testing.T) {
 	model := "plain"
 	app := New(providers{prov: prov}, func() (Roles, error) {
 		return Roles{Image: Assignment{ProviderID: "or", ModelID: model}}, nil
-	}, Adapters{Image: img, Options: caps})
+	}, Adapters{Image: img, Options: caps}, testCredentials{})
 	ctx := context.Background()
 
 	if _, err := app.GenerateImage(ctx, dservice.ImageRequest{Prompt: "p"}); err != nil || caps.reads != 0 || !img.req.Options.IsZero() {
@@ -201,7 +218,7 @@ func TestImageOptionsAreCheckedBeforeSpend(t *testing.T) {
 
 	noCheck := New(providers{prov: prov}, func() (Roles, error) {
 		return Roles{Image: Assignment{ProviderID: "or", ModelID: model}}, nil
-	}, Adapters{Image: img})
+	}, Adapters{Image: img}, testCredentials{})
 	if _, err := noCheck.GenerateImage(ctx, dservice.ImageRequest{Prompt: "p"}); err == nil || img.calls != calls {
 		t.Errorf("options sent with no way to check them: %v", err)
 	}
@@ -209,7 +226,7 @@ func TestImageOptionsAreCheckedBeforeSpend(t *testing.T) {
 
 func TestCapabilitiesNamesTheMedia(t *testing.T) {
 	caps := &capabilities{}
-	app := New(providers{prov: catalog(t)}, func() (Roles, error) { return Roles{}, nil }, Adapters{Options: caps})
+	app := New(providers{prov: catalog(t)}, func() (Roles, error) { return Roles{}, nil }, Adapters{Options: caps}, testCredentials{})
 	ctx := context.Background()
 	if media, _, err := app.Capabilities(ctx, "or", "veo", false); err != nil || media != enum.ModelTypeVideo {
 		t.Errorf("veo: %q %v", media, err)
@@ -229,7 +246,7 @@ func TestRosterAnswersEachRole(t *testing.T) {
 	caps := &capabilities{caps: valueobject.MediaCapabilities{Endpoints: []valueobject.MediaEndpoint{{Options: []valueobject.MediaOptionDescriptor{{Key: "aspect_ratio", Kind: valueobject.MediaOptionEnum, Values: []string{"1:1"}}}}}}}
 	app := New(providers{prov: catalog(t)}, func() (Roles, error) {
 		return Roles{Image: Assignment{ProviderID: "or", ModelID: "nano"}, Video: Assignment{ProviderID: "or", ModelID: "gone"}}, nil
-	}, Adapters{Image: &images{}, Video: &videos{}, Options: caps})
+	}, Adapters{Image: &images{}, Video: &videos{}, Options: caps}, testCredentials{})
 	roster, err := app.Roster(context.Background())
 	if err != nil || len(roster) != 4 {
 		t.Fatalf("roster = %+v, %v", roster, err)
@@ -257,14 +274,14 @@ func TestRosterAnswersEachRole(t *testing.T) {
 
 type speaker struct{ req dservice.SpeechRequest }
 
-func (s *speaker) Speak(_ context.Context, _ *aggregate.Provider, _ entity.Model, req dservice.SpeechRequest) (dservice.Media, error) {
+func (s *speaker) Speak(_ context.Context, _ *aggregate.Provider, _ string, _ entity.Model, req dservice.SpeechRequest) (dservice.Media, error) {
 	s.req = req
 	return dservice.Media{MediaType: "audio/mpeg"}, nil
 }
 
 type transcriber struct{ req dservice.TranscriptionRequest }
 
-func (s *transcriber) Transcribe(_ context.Context, _ *aggregate.Provider, _ entity.Model, req dservice.TranscriptionRequest) (string, error) {
+func (s *transcriber) Transcribe(_ context.Context, _ *aggregate.Provider, _ string, _ entity.Model, req dservice.TranscriptionRequest) (string, error) {
 	s.req = req
 	return "words", nil
 }
@@ -298,7 +315,7 @@ func TestAudioDefaultsFillWhatTheCallLeftEmpty(t *testing.T) {
 	sp, tr := &speaker{}, &transcriber{}
 	app := New(providers{prov: prov}, func() (Roles, error) {
 		return Roles{Speech: Assignment{ProviderID: "or", ModelID: "tts"}, Transcription: Assignment{ProviderID: "or", ModelID: "stt"}}, nil
-	}, Adapters{Speech: sp, Transcription: tr, Options: caps})
+	}, Adapters{Speech: sp, Transcription: tr, Options: caps}, testCredentials{})
 	ctx := context.Background()
 
 	if _, err := app.Speak(ctx, dservice.SpeechRequest{Text: "hi"}); err != nil {

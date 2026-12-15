@@ -23,6 +23,7 @@ import (
 	appplugin "github.com/jahrulnr/nusashell/application/plugin"
 	appprofile "github.com/jahrulnr/nusashell/application/profile"
 	appproject "github.com/jahrulnr/nusashell/application/project"
+	appprovider "github.com/jahrulnr/nusashell/application/provider"
 	"github.com/jahrulnr/nusashell/application/setting"
 	appskill "github.com/jahrulnr/nusashell/application/skill"
 	apptelemetry "github.com/jahrulnr/nusashell/application/telemetry"
@@ -207,7 +208,7 @@ type engine struct {
 // closes it (and the database) before returning, so an error return
 // never leaks either. Caller owns
 // Shutdown on the broker and Close on the logger.
-func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspaceRoot string) (*engine, error) {
+func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspaceRoot string, credentials appprovider.CredentialResolver) (*engine, error) {
 	// An empty root would silently resolve to the process cwd inside
 	// CheckRoot — exactly the accidental-coupling this param removes.
 	if workspaceRoot == "" {
@@ -218,6 +219,8 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		return nil, err
 	}
 	providers := repoprovider.NewProviderRepository(filepath.Join(dir, "providers"), secrets)
+	// The credential seam every provider call resolves bearer material
+	// through — serve passes the management app so refresh state is shared.
 	convs := repoconversation.NewConversationRepository(filepath.Join(dir, "conversations"))
 	tools := map[string]dservice.Tool{}
 	workspaceStore := repoworkspace.NewLocal()
@@ -314,10 +317,11 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 			}
 			return live.WebSearch, nil
 		},
-		Settings:  setting.New(repoconfig.NewLocal(), configPath),
-		Secrets:   secrets,
-		Providers: providers,
-		Native:    toolweb.NativeSearch,
+		Settings:    setting.New(repoconfig.NewLocal(), configPath),
+		Secrets:     secrets,
+		Providers:   providers,
+		Credentials: credentials,
+		Native:      toolweb.NativeSearch,
 		Defaults: appwebsearch.Defaults{
 			Limit: libDefaults.Limit, Timeout: libDefaults.Timeout, MaxResponseBytes: libDefaults.MaxResponseBytes,
 			MaxRawBytes: libDefaults.MaxRawBytes, UserAgent: libDefaults.UserAgent,
@@ -491,7 +495,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		Transcription: coretranscription.New(mediaClient),
 		Video:         corevideo.New(mediaClient, 0),
 		Options:       coremediaoption.New(mediaClient),
-	})
+	}, credentials)
 	mediaTools, err := toolmedia.Tools(toolmedia.Deps{
 		Models: mediaModels, Outputs: toolOutputs, Workspace: workspaceStore, Root: workspaceRoot,
 	})
@@ -536,7 +540,11 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 			if !ok {
 				return dservice.VisionTarget{}, fmt.Errorf("no adapter for the vision model's wire style %s", style)
 			}
-			return dservice.VisionTarget{Provider: prov, Model: model, Service: svc}, nil
+			bearer, err := credentials.CredentialFor(ctx, prov, "")
+			if err != nil {
+				return dservice.VisionTarget{}, err
+			}
+			return dservice.VisionTarget{Provider: prov, Model: model, Service: svc, Key: bearer.Token}, nil
 		},
 	}
 	// Descriptions live behind a repository, so a deleted room's text leaves
@@ -658,6 +666,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		appconversation.WithFusions(fusionRepo),
 		appconversation.WithSkills(skillStore),
 		appconversation.WithMedia(mediaModels, cfg.Boss.WorkspaceDir),
+		appconversation.WithCredentials(credentials),
 		// Every linked chat's room works in its own folder under this root;
 		// the settings file is read on use, so a change reaches the next turn.
 		appconversation.WithChatWorkspaceRoot(func() (string, error) {
@@ -740,7 +749,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	// the review room's resolver above is what names it, so no other room's
 	// turns offer or run it. Every call it takes becomes a validated
 	// proposal applied through the same lifecycle an accepted suggestion
-	// uses; the tool itself never writes a file. The catalog budget is read
+	// uses; the tool itself never writes a file. The learned-skill budget is read
 	// live on every call, so a Settings change reaches the next manage call
 	// without a restart.
 	skillProposals := reposkill.NewProposals(db)

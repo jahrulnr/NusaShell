@@ -17,6 +17,7 @@ import (
 	"time"
 
 	appjob "github.com/jahrulnr/nusashell/application/job"
+	appprovider "github.com/jahrulnr/nusashell/application/provider"
 	"github.com/jahrulnr/nusashell/infrastructure/config"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
@@ -33,6 +34,22 @@ import (
 	textcompletion "github.com/jahrulnr/nusashell/infrastructure/service/core/text/completion"
 	toolsummary "github.com/jahrulnr/nusashell/infrastructure/service/tool/summary"
 )
+
+// testCredentials resolves bearer material the way the production seam
+// does for these fixtures — the stored api key or oauth access token,
+// never a refresh.
+type testCredentials struct{}
+
+func (testCredentials) CredentialFor(_ context.Context, p *aggregate.Provider, _ string) (appprovider.Bearer, error) {
+	c := p.Credential()
+	if c.Kind() == enum.CredentialAPIKey {
+		return appprovider.Bearer{Token: c.APIKey()}, nil
+	}
+	if t, ok := c.OAuth(); ok {
+		return appprovider.Bearer{Token: t.AccessToken, AccountID: t.Account.ID}, nil
+	}
+	return appprovider.Bearer{}, nil
+}
 
 type sendOutcome struct {
 	result SendResult
@@ -89,7 +106,7 @@ func fixtureAt(t *testing.T, dir string, handler http.HandlerFunc, wrap func(dre
 	if err != nil {
 		t.Fatal(err)
 	}
-	prov.SetApiKey("sk-test")
+	prov.SetCredential(valueobject.NewAPIKeyCredential("sk-test"))
 	prov.DisableStream() // stub serves unary responses
 	m, _ := entity.NewModel("m1")
 	prov.SetModels([]entity.Model{m})
@@ -119,6 +136,7 @@ func fixtureAt(t *testing.T, dir string, handler http.HandlerFunc, wrap func(dre
 		nil,
 
 		nil,
+		WithCredentials(testCredentials{}),
 	)
 	// Every worker stops — its last job and its OnIdle chain included —
 	// before the data directory goes: t.TempDir registered its removal
@@ -988,6 +1006,7 @@ func TestAdapterNoAppendIsInternalError(t *testing.T) {
 		"",
 		nil,
 		nil,
+		WithCredentials(testCredentials{}),
 	)
 	result, err := app.Send(t.Context(), "badsvc", "gw1", "m1", "ping", nil, appjob.SendOptions{}, nil)
 	if apperror.As(err).StatusCode() != 500 {
@@ -1004,7 +1023,7 @@ func TestAdapterNoAppendIsInternalError(t *testing.T) {
 
 type noAppendSvc struct{}
 
-func (noAppendSvc) Send(context.Context, *aggregate.Conversation, *aggregate.Provider, entity.Model, event.TurnEventHandler) error {
+func (noAppendSvc) Send(_ context.Context, _ *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	return nil
 }
 
@@ -1035,6 +1054,7 @@ func TestSendToolLoop(t *testing.T) {
 		"",
 		nil,
 		nil,
+		WithCredentials(testCredentials{}),
 	)
 	var evs []event.TurnEvent
 	onEvent := func(e event.TurnEvent) { evs = append(evs, e) }
@@ -1092,7 +1112,7 @@ func TestSendToolLoop(t *testing.T) {
 // answers with finish=stop. It satisfies the TextModelService port.
 type scriptSvc struct{ calls int32 }
 
-func (s *scriptSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *scriptSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	n := atomic.AddInt32(&s.calls, 1)
 	var m entity.Message
 	if n == 1 {
@@ -1115,7 +1135,7 @@ type echoTool struct{}
 
 type environmentService struct{ label string }
 
-func (s environmentService) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ entity.Model, _ event.TurnEventHandler) error {
+func (s environmentService) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	last := conv.Last()
 	calls := last.ToolCalls()
 	settled := last.Role() == enum.RoleAssistant && len(calls) > 0 &&
@@ -1186,7 +1206,7 @@ func TestSendSelectsEnvironmentPerConversationAndResume(t *testing.T) {
 			Services:       map[enum.Style]dservice.TextModelService{enum.StyleCompletion: environmentService{label: "docker"}},
 			Tools:          map[string]dservice.Tool{"echo": environmentTool{label: "docker"}, toolsummary.ToolName: mustSummaryTool(t)},
 		},
-	}, config.NewConfig(), nil, "", nil, nil)
+	}, config.NewConfig(), nil, "", nil, nil, WithCredentials(testCredentials{}))
 	t.Cleanup(func() { _ = app.Shutdown(context.Background()) })
 
 	for _, tc := range []struct {

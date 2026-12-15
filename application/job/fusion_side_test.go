@@ -242,7 +242,7 @@ func TestPendingFusionChangeResetsOnlyAChangedFusionSidekick(t *testing.T) {
 			}
 			reset := &sidekickResetSpy{}
 			next := tc.next
-			err := ApplyPendingSelection(t.Context(), Deps{Sidekicks: reset}, conv, drepo.PendingSelection{Fusion: &next}, nil)
+			err := ApplyPendingSelection(t.Context(), Deps{Credentials: testCredentials{}, Sidekicks: reset}, conv, drepo.PendingSelection{Fusion: &next}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -264,7 +264,7 @@ func TestPendingFusionChangeRequiresSidekickLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	next := "fusion_new"
-	err := ApplyPendingSelection(t.Context(), Deps{}, conv, drepo.PendingSelection{Fusion: &next}, nil)
+	err := ApplyPendingSelection(t.Context(), Deps{Credentials: testCredentials{}}, conv, drepo.PendingSelection{Fusion: &next}, nil)
 	if err == nil || !strings.Contains(err.Error(), "old sidekick") {
 		t.Fatalf("err = %v, want the reset failure", err)
 	}

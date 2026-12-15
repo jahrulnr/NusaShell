@@ -24,28 +24,28 @@ import (
 
 type studioImageAdapter struct{ reqs []dservice.ImageRequest }
 
-func (a *studioImageAdapter) GenerateImage(_ context.Context, _ *aggregate.Provider, _ entity.Model, req dservice.ImageRequest) ([]dservice.Media, error) {
+func (a *studioImageAdapter) GenerateImage(_ context.Context, _ *aggregate.Provider, _ string, _ entity.Model, req dservice.ImageRequest) ([]dservice.Media, error) {
 	a.reqs = append(a.reqs, req)
 	return []dservice.Media{{MediaType: "image/png", Data: []byte("png")}}, nil
 }
 
 type studioVideoAdapter struct{ reqs []dservice.VideoRequest }
 
-func (a *studioVideoAdapter) GenerateVideo(_ context.Context, _ *aggregate.Provider, _ entity.Model, req dservice.VideoRequest, _ dservice.VideoProgress) (dservice.Media, error) {
+func (a *studioVideoAdapter) GenerateVideo(_ context.Context, _ *aggregate.Provider, _ string, _ entity.Model, req dservice.VideoRequest, _ dservice.VideoProgress) (dservice.Media, error) {
 	a.reqs = append(a.reqs, req)
 	return dservice.Media{MediaType: "video/mp4", Data: []byte("mp4")}, nil
 }
 
 type studioSpeechAdapter struct{ reqs []dservice.SpeechRequest }
 
-func (a *studioSpeechAdapter) Speak(_ context.Context, _ *aggregate.Provider, _ entity.Model, req dservice.SpeechRequest) (dservice.Media, error) {
+func (a *studioSpeechAdapter) Speak(_ context.Context, _ *aggregate.Provider, _ string, _ entity.Model, req dservice.SpeechRequest) (dservice.Media, error) {
 	a.reqs = append(a.reqs, req)
 	return dservice.Media{MediaType: "audio/mpeg", Data: []byte("mp3")}, nil
 }
 
 type studioCaps struct{}
 
-func (studioCaps) MediaCapabilities(context.Context, *aggregate.Provider, entity.Model, enum.ModelType, bool) (valueobject.MediaCapabilities, error) {
+func (studioCaps) MediaCapabilities(_ context.Context, _ *aggregate.Provider, _ string, _ entity.Model, _ enum.ModelType, _ bool) (valueobject.MediaCapabilities, error) {
 	return valueobject.MediaCapabilities{Aggregated: true, Endpoints: []valueobject.MediaEndpoint{{
 		Slug: "openai", Tag: "openai",
 		Options: []valueobject.MediaOptionDescriptor{{Key: "quality", Kind: valueobject.MediaOptionEnum, Values: []string{"auto", "high", "low"}}},
@@ -112,7 +112,7 @@ func newStudioFixture(t *testing.T) studioFixture {
 	speechAdapter := &studioSpeechAdapter{}
 	d.Media = appmedia.New(d.Providers, func() (appmedia.Roles, error) { return appmedia.Roles{}, nil }, appmedia.Adapters{
 		Image: images, Video: videos, Speech: speechAdapter, Options: studioCaps{},
-	})
+	}, testCredentials{})
 	root := t.TempDir()
 	d.StudioRoot = func() (string, error) { return root, nil }
 	return studioFixture{deps: d, images: images, videos: videos, speech: speechAdapter, root: root}

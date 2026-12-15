@@ -100,7 +100,16 @@ type ProviderInfo struct {
 	KeyRef   string // "env:NAME" | "secret:<key>" | ""
 	KeySet   bool   // a credential is stored in any form — ref or literal
 	Broken   bool   // record can't decode, or its key ref won't resolve
-	Stream   bool
+	// Credential is the stored sign-in material decoded to its kind —
+	// api key or account sign-in — and stays none when the ref cannot
+	// resolve or the vault value cannot be read. KeyResolved reports
+	// whether the stored apiKey value dereferences to usable material.
+	Credential  valueobject.Credential
+	KeyResolved bool
+	// SignInSupported reports whether a device-code authorizer is wired
+	// for this provider — transports render it, they never guess.
+	SignInSupported bool
+	Stream          bool
 	// Aggregator is the self-hosted aggregator software; "" = none.
 	Aggregator enum.Aggregator
 	Models     []entity.Model
@@ -143,6 +152,18 @@ func InputFromInfo(info ProviderInfo) ProviderInput {
 		if v, ok := m.UsableContextWindow(); ok {
 			usable = &v
 		}
+		// The wire carries one prompt-cache token: the read side picks
+		// the first admitted token the model declares, so an unadmitted
+		// stored value projects as unset rather than riding a
+		// read-modify-write back into a 400.
+		var cacheTTL *string
+		for _, ttl := range m.PromptCacheDeclared() {
+			if ttl == "5m" || ttl == "1h" {
+				v := ttl
+				cacheTTL = &v
+				break
+			}
+		}
 		in.Models = append(in.Models, ModelInput{
 			ID:                  m.ID(),
 			Temperature:         m.Temperature(),
@@ -169,6 +190,7 @@ func InputFromInfo(info ProviderInfo) ProviderInput {
 			OutputLimit:         m.OutputLimit(),
 			MaxImages:           m.MaxImages(),
 			SupportedEfforts:    m.SupportedEfforts(),
+			PromptCacheTtl:      cacheTTL,
 		})
 	}
 	return in
@@ -376,8 +398,15 @@ func (app *ProviderApp) derefInt(v *int) int {
 // ProviderSnapshot.KeyResolved.
 func (app *ProviderApp) toInfo(snap drepo.ProviderSnapshot) ProviderInfo {
 	info := ProviderInfo{
-		ID:     snap.ID,
-		KeySet: snap.ApiKeyRef != "",
+		ID:          snap.ID,
+		KeySet:      snap.ApiKeyRef != "",
+		Credential:  snap.Credential,
+		KeyResolved: snap.KeyResolved,
+	}
+	if snap.Provider != nil {
+		if _, ok := app.deviceAuthorizer(snap.Provider); ok {
+			info.SignInSupported = true
+		}
 	}
 	if valueobject.IsKeyRef(snap.ApiKeyRef) {
 		info.KeyRef = snap.ApiKeyRef

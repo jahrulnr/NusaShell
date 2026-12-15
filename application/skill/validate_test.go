@@ -308,10 +308,22 @@ func TestCatalogBudgetAPatchDoesNotCountItsTarget(t *testing.T) {
 	}
 }
 
+// The budget is the learned skills' alone: the owner's own skills, however
+// large, neither count nor refuse a draft.
+func TestCatalogBudgetIgnoresTheOwnersSkills(t *testing.T) {
+	d := validateDraft()
+	owned := LiveSkill{Root: enum.SkillRootGlobal, Name: "team-style", Description: strings.Repeat("s", 5000)}
+	c := validateCheck(d, validateFacts(validateQuote), owned)
+	c.Budget = len(d.Name) + len(d.Description)
+	if validateReported(Validate(c))[RuleBudget] {
+		t.Error("an owner's skill counted against the learned-skill budget")
+	}
+}
+
 func TestCatalogBudgetMustBeSet(t *testing.T) {
 	c := validateCheck(validateDraft(), validateFacts(validateQuote))
 	c.Budget = 0
-	if m := validateMessage(Validate(c), RuleBudget); !strings.Contains(m, "no catalog budget") {
+	if m := validateMessage(Validate(c), RuleBudget); !strings.Contains(m, "no learned-skill budget") {
 		t.Errorf("zero budget: %q; want the unset-budget message", m)
 	}
 }
