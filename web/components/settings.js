@@ -9,6 +9,7 @@ import { useSettingsDoc, getPath } from '../lib/settings.js';
 import { ensureSkillsRoute, skillsRouteState, watchSkillsRoute } from '../lib/skills.js';
 import { API_STYLES, AGGREGATORS, STYLE_SHORT, MODEL_TYPES, UNUSED_MODEL_TYPES, PROMPT_CACHE_TTLS, promptCacheTtlValue, credentialBadge, signInLabel } from '../lib/providers.js';
 import { useProviderSignIn } from '../lib/signin.js';
+import { keySignInLabel, KEY_SIGN_IN_HINT } from '../lib/keysignin.js';
 import { Icon } from './icons.js';
 import { cx, Button, Checkbox, Dialog, Select, TabIntro, Tabs, Toggle, ErrorBlock, Spinner, fmtTokens } from './ui.js';
 import { MenuButton } from './chat.js';
@@ -291,6 +292,8 @@ function ProviderDialog({ provider, onClose }) {
   const [freeOnly, setFreeOnly] = useState(false);
   const [busy, setBusy] = useState('');
   const [err, setErr] = useState('');
+  const [keyErr, setKeyErr] = useState('');
+  const [keyBusy, setKeyBusy] = useState(false);
   const [note, setNote] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
   // The dialog splits into a Provider section (the fields) and a Models
@@ -356,6 +359,22 @@ function ProviderDialog({ provider, onClose }) {
       onClose();
     } catch (e) { setErr(errorText(e)); setConfirmDelete(false); }
     setBusy('');
+  };
+
+  // The key sign-in button renders only when the server says this provider
+  // has a key authorizer — keySignInSupported is the whole rule. A click
+  // leaves for the vendor's consent page; the callback is a fresh page
+  // load, so nothing here waits for it.
+  const keyBtn = keySignInLabel(provider);
+  const startKeySignIn = async () => {
+    if (!provider?.id || keyBusy) return;
+    setKeyErr('');
+    setKeyBusy(true);
+    try {
+      const res = await api.startKeySignIn(provider.id);
+      window.location.assign(res.authorizeUrl);
+    } catch (e) { setKeyErr(errorText(e)); }
+    setKeyBusy(false);
   };
 
   // Sign out clears the stored credential server-side; the list reload
@@ -516,6 +535,11 @@ function ProviderDialog({ provider, onClose }) {
             <input class=${inputCls} type="password" autocomplete="off" value=${f.apiKey} disabled=${f.clearKey}
               onInput=${(e) => set('apiKey')(e.target.value)} placeholder=${isNew ? 'Paste a key, or env:VAR_NAME' : 'Leave blank to keep the stored key'} />
             ${!isNew && hasStoredKey && html`<${Checkbox} checked=${f.clearKey} onChange=${set('clearKey')} class="text-xs text-muted">Remove the stored key on save</${Checkbox}>`}
+            ${keyBtn && html`<div class="flex flex-col gap-1">
+              <div><${Button} kind="ghost" disabled=${keyBusy || !!busy} onClick=${startKeySignIn}>${keyBtn}</${Button}></div>
+              ${keyErr && html`<${ErrorBlock} title="Sign-in failed" message=${keyErr} />`}
+              <span class="text-xs text-faint">${KEY_SIGN_IN_HINT}</span>
+            </div>`}
             ${signInBtn && html`<div><${Button} kind="ghost" disabled=${signIn.busy || !!busy} onClick=${signIn.start}>${signInBtn}</${Button}></div>`}
             ${signInView}
           </div>

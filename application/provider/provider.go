@@ -39,10 +39,15 @@ type ProviderApp struct {
 	// signIn resolves the vendor device-code authorizer for a provider;
 	// nil, or a false answer, means the provider has no sign-in.
 	signIn DeviceAuthorizerFor
+	// keySignIn resolves the vendor browser key-sign-in authorizer for a
+	// provider; nil, or a false answer, means the provider has none.
+	keySignIn KeyAuthorizerFor
 	// signInSessions holds pending device-code sign-ins in memory — a
 	// restart drops them and the owner starts a new sign-in.
+	// keySignIns holds pending browser key sign-ins the same way.
 	signInMu       sync.Mutex
 	signInSessions map[string]*signInSession
+	keySignIns     map[string]*keySignInSession
 	// refreshLocks serializes CredentialFor refreshes per provider id.
 	refreshLocks sync.Map
 	// onChange hears about every committed change to a provider record — a
@@ -51,14 +56,16 @@ type ProviderApp struct {
 	onChange func(providerID string)
 }
 
-func New(providers drepo.Provider, secrets drepo.SecretStore, catalog dservice.ModelCatalog, oauth OAuthRefresher, signIn DeviceAuthorizerFor) *ProviderApp {
+func New(providers drepo.Provider, secrets drepo.SecretStore, catalog dservice.ModelCatalog, oauth OAuthRefresher, signIn DeviceAuthorizerFor, keySignIn KeyAuthorizerFor) *ProviderApp {
 	return &ProviderApp{
 		providers:      providers,
 		secrets:        secrets,
 		catalog:        catalog,
 		oauth:          oauth,
 		signIn:         signIn,
+		keySignIn:      keySignIn,
 		signInSessions: map[string]*signInSession{},
+		keySignIns:     map[string]*keySignInSession{},
 	}
 }
 

@@ -75,6 +75,28 @@ func Register(r *gin.Engine, assets fs.FS) {
 		r.GET(p, serve)
 		r.HEAD(p, serve)
 	}
+	// The provider key sign-in callback is an application route, not a
+	// missing asset: the vendor redirects the browser to
+	// /key-sign-in/<id>/<sid>?code=…, and the shell must boot with 200 so
+	// it can post the code to the complete route. Registered explicitly
+	// so the path never falls into Shell's 404 for unknown paths.
+	page := func(c *gin.Context) {
+		headers(c)
+		body, err := fs.ReadFile(assets, "index.html")
+		if err != nil {
+			transport.WriteProblem(c, http.StatusNotFound, "not_found", "no such asset")
+			return
+		}
+		c.Header("Content-Type", "text/html; charset=utf-8")
+		if c.Request.Method == http.MethodHead {
+			c.Header("Content-Length", strconv.Itoa(len(body)))
+			c.Writer.WriteHeaderNow()
+			return
+		}
+		_, _ = c.Writer.Write(body)
+	}
+	r.GET("/key-sign-in/:id/:sid", page)
+	r.HEAD("/key-sign-in/:id/:sid", page)
 }
 
 // iconMaxAge is how long a browser may keep the app icon without asking: a

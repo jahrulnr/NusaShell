@@ -109,7 +109,10 @@ type ProviderInfo struct {
 	// SignInSupported reports whether a device-code authorizer is wired
 	// for this provider — transports render it, they never guess.
 	SignInSupported bool
-	Stream          bool
+	// KeySignInSupported reports whether a browser key-sign-in authorizer
+	// (PKCE) is wired for this provider — same rule, other seam.
+	KeySignInSupported bool
+	Stream             bool
 	// Aggregator is the self-hosted aggregator software; "" = none.
 	Aggregator enum.Aggregator
 	Models     []entity.Model
@@ -406,6 +409,9 @@ func (app *ProviderApp) toInfo(snap drepo.ProviderSnapshot) ProviderInfo {
 	if snap.Provider != nil {
 		if _, ok := app.deviceAuthorizer(snap.Provider); ok {
 			info.SignInSupported = true
+		}
+		if _, ok := app.keyAuthorizer(snap.Provider); ok {
+			info.KeySignInSupported = true
 		}
 	}
 	if valueobject.IsKeyRef(snap.ApiKeyRef) {

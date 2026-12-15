@@ -28,7 +28,7 @@ func declaredProvider(t *testing.T) (*appprovider.ProviderApp, drepo.Provider) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = secrets.Close() })
-	return appprovider.New(providers, secrets, nil, nil, nil), providers
+	return appprovider.New(providers, secrets, nil, nil, nil, nil), providers
 }
 
 // readModels is the read projection's model list, as a client receives it.

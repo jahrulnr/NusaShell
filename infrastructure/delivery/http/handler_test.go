@@ -725,7 +725,8 @@ func TestProviderListCredentialStates(t *testing.T) {
 		t.Fatalf("provider projection wrong: %v", g0)
 	}
 	for k := range g0 {
-		if strings.HasPrefix(strings.ToLower(k), "key") {
+		// keySignInSupported is a capability flag, not key material.
+		if k != "keySignInSupported" && strings.HasPrefix(strings.ToLower(k), "key") {
 			t.Fatalf("provider projection carries a key field %q: %v", k, g0)
 		}
 	}

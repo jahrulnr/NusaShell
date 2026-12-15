@@ -151,3 +151,7 @@ For streaming / tools: [stream.md](stream.md), [tools.md](tools.md),
 - [OAuth PKCE guide](https://openrouter.ai/docs/guides/overview/auth/oauth)
 - [Authentication](https://openrouter.ai/docs/api/reference/authentication)
 - [Live demo](https://openrouterteam.github.io/sign-in-with-openrouter/)
+
+## NusaShell
+
+NusaShell runs this flow on the server. It sends the browser to openrouter.ai with a callback URL that is the NusaShell origin plus /key-sign-in/<provider>/<session>. The server holds the code verifier and performs the exchange; the key is stored as the provider's API key and never reaches the browser URL or the browser's storage. The S256 verifier is single-use and expires with the 10-minute authorization code. Plain http origins are accepted by OpenRouter (the docs warn only).

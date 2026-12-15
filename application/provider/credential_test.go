@@ -154,7 +154,7 @@ func TestCredentialForAPIKey(t *testing.T) {
 		t.Fatal("refresher called for an api key")
 		return valueobject.OAuthToken{}, nil
 	}}
-	app := New(repo, nil, nil, ref, nil)
+	app := New(repo, nil, nil, ref, nil, nil)
 
 	b, err := app.CredentialFor(t.Context(), credProvider(t, valueobject.NewAPIKeyCredential("sk-live")), "")
 	if err != nil {
@@ -176,7 +176,7 @@ func TestCredentialForOAuthOutsideMargin(t *testing.T) {
 		t.Fatal("refresher called outside the margin")
 		return valueobject.OAuthToken{}, nil
 	}}
-	app := New(repo, nil, nil, ref, nil)
+	app := New(repo, nil, nil, ref, nil, nil)
 	tok := credToken(time.Now().Add(time.Hour))
 
 	b, err := app.CredentialFor(t.Context(), credProvider(t, valueobject.NewOAuthCredential(tok)), "")
@@ -205,7 +205,7 @@ func TestCredentialForRefreshesExpiringToken(t *testing.T) {
 		}
 		return fresh, nil
 	}}
-	app := New(repo, nil, nil, ref, nil)
+	app := New(repo, nil, nil, ref, nil, nil)
 
 	b, err := app.CredentialFor(t.Context(), credProvider(t, valueobject.NewOAuthCredential(tok)), "")
 	if err != nil {
@@ -236,7 +236,7 @@ func TestCredentialForConcurrentRefresh(t *testing.T) {
 	ref := &fakeRefresher{fn: func(context.Context, *aggregate.Provider, valueobject.OAuthToken) (valueobject.OAuthToken, error) {
 		return freshToken(), nil
 	}}
-	app := New(repo, nil, nil, ref, nil)
+	app := New(repo, nil, nil, ref, nil, nil)
 	p := credProvider(t, valueobject.NewOAuthCredential(tok))
 
 	var wg sync.WaitGroup
@@ -274,7 +274,7 @@ func TestCredentialForRevokedRefresh(t *testing.T) {
 	ref := &fakeRefresher{fn: func(context.Context, *aggregate.Provider, valueobject.OAuthToken) (valueobject.OAuthToken, error) {
 		return valueobject.OAuthToken{}, valueobject.ErrRefreshRevoked
 	}}
-	app := New(repo, nil, nil, ref, nil)
+	app := New(repo, nil, nil, ref, nil, nil)
 	p := credProvider(t, valueobject.NewOAuthCredential(tok))
 
 	_, err := app.CredentialFor(t.Context(), p, "")
@@ -317,7 +317,7 @@ func TestCredentialForRefreshFailure(t *testing.T) {
 		}
 		return freshToken(), nil
 	}}
-	app := New(repo, nil, nil, ref, nil)
+	app := New(repo, nil, nil, ref, nil, nil)
 	p := credProvider(t, valueobject.NewOAuthCredential(tok))
 
 	_, err := app.CredentialFor(t.Context(), p, "")
@@ -349,7 +349,7 @@ func TestCredentialForAccountIDRefused(t *testing.T) {
 		t.Fatal("refresher called for a refused account")
 		return valueobject.OAuthToken{}, nil
 	}}
-	app := New(repo, nil, nil, ref, nil)
+	app := New(repo, nil, nil, ref, nil, nil)
 	tok := credToken(time.Now().Add(2 * time.Minute))
 
 	_, err := app.CredentialFor(t.Context(), credProvider(t, valueobject.NewOAuthCredential(tok)), "acct-2")
@@ -369,7 +369,7 @@ func TestCredentialForRefreshUnavailable(t *testing.T) {
 	repo := newCredRepo()
 	tok := credToken(time.Now().Add(2 * time.Minute))
 	repo.creds["g"] = valueobject.NewOAuthCredential(tok)
-	app := New(repo, nil, nil, nil, nil)
+	app := New(repo, nil, nil, nil, nil, nil)
 
 	_, err := app.CredentialFor(t.Context(), credProvider(t, valueobject.NewOAuthCredential(tok)), "")
 	ae := credAppError(t, err)
@@ -394,7 +394,7 @@ func TestCredentialForRefreshKeepsAccount(t *testing.T) {
 			ExpiresAt:    time.Now().Add(time.Hour),
 		}, nil
 	}}
-	app := New(repo, nil, nil, ref, nil)
+	app := New(repo, nil, nil, ref, nil, nil)
 
 	if _, err := app.CredentialFor(t.Context(), credProvider(t, valueobject.NewOAuthCredential(tok)), ""); err != nil {
 		t.Fatal(err)
@@ -422,7 +422,7 @@ func TestCredentialForSaveFailure(t *testing.T) {
 	ref := &fakeRefresher{fn: func(context.Context, *aggregate.Provider, valueobject.OAuthToken) (valueobject.OAuthToken, error) {
 		return freshToken(), nil
 	}}
-	app := New(repo, nil, nil, ref, nil)
+	app := New(repo, nil, nil, ref, nil, nil)
 
 	b, err := app.CredentialFor(t.Context(), credProvider(t, valueobject.NewOAuthCredential(tok)), "")
 	if err == nil {
@@ -441,7 +441,7 @@ func TestCredentialForNone(t *testing.T) {
 		t.Fatal("refresher called for an unset credential")
 		return valueobject.OAuthToken{}, nil
 	}}
-	app := New(repo, nil, nil, ref, nil)
+	app := New(repo, nil, nil, ref, nil, nil)
 
 	b, err := app.CredentialFor(t.Context(), credProvider(t, valueobject.Credential{}), "")
 	if err != nil {
@@ -465,7 +465,7 @@ func TestCredentialForNeedsSignIn(t *testing.T) {
 		t.Fatal("refresher called for a dead credential")
 		return valueobject.OAuthToken{}, nil
 	}}
-	app := New(repo, nil, nil, ref, nil)
+	app := New(repo, nil, nil, ref, nil, nil)
 
 	_, err := app.CredentialFor(t.Context(), credProvider(t, valueobject.NewOAuthCredential(tok)), "")
 	ae := credAppError(t, err)

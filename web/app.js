@@ -1,8 +1,9 @@
 // NusaShell WebUI entry: theme, layout shell, and boot.
 import { html, render, useEffect, useRef } from '/vendor/preact/htm-preact.mjs';
-import { useStore, state, emit, setPref } from './lib/store.js';
+import { useStore, state, emit, setPref, toast } from './lib/store.js';
 import { start } from './lib/chat.js';
 import { api, setCsrf, onUnauthenticated, errorText } from './lib/api.js';
+import { keySignInCallbackPath, finishKeySignIn } from './lib/keysignin.js';
 import { LoginView } from './components/login.js';
 import { Spinner, ErrorBlock } from './components/ui.js';
 import { Sidebar } from './components/sidebar.js';
@@ -84,6 +85,11 @@ function App() {
 // boot asks whether a login is needed before anything else talks to the
 // server; the socket and data loads start only with a usable session.
 let started = false;
+// A key sign-in callback is a fresh page load on /key-sign-in/…: the
+// vendor's code is exchanged once, before the router reads the hash that
+// finishKeySignIn rewrites. The flag keeps a retried boot from completing
+// a second time — the session is single-use server-side.
+let keySignInDone = false;
 async function boot() {
   state.auth = { ...state.auth, phase: 'checking', error: null };
   emit();
@@ -94,6 +100,18 @@ async function boot() {
     if (st.required && !st.authenticated) { state.auth.phase = 'login'; emit(); return; }
     setCsrf(st.csrfToken);
     state.auth.phase = 'ready';
+    if (!keySignInDone) {
+      keySignInDone = true;
+      if (keySignInCallbackPath(location.pathname)) {
+        await finishKeySignIn({
+          pathname: location.pathname,
+          search: location.search,
+          api,
+          replaceState: (h) => history.replaceState(null, '', h),
+          toast,
+        });
+      }
+    }
     if (!started) { started = true; start(); }
   } catch (err) {
     state.auth.phase = 'error';

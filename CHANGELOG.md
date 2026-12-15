@@ -92,6 +92,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Web: shared list primitives for collections that can grow — a paged-collection controller, a windowed list, and a search helper — plus a 5,000-item growth seeder (`go run ./scripts/seed-growth`) and a growth test harness.
 - **A contact can run commands under the full guard.** **Run commands on this computer** is now its own checkbox in a policy and in a contact's override, and it is off unless you tick it. The owner policy keeps the terminal as before. For anyone else, `exec`, `exec_session`, `write_stdin`, and an ACP agent's Execute request work only while the input, tool, and reply guard checks are all on. The guard judges each command, and turning any check off makes the grant inert. Commands run as your account with no sandbox, so the room's folder does not confine them (ADR-0015, #209).
 - **A provider can hold an account sign-in, not only an API key.** Each provider reports its credential as `none`, an API key, or an account sign-in, and says whether that sign-in still works or needs to be repeated. The Providers page shows the state and signs out of an account credential. It starts a device-code sign-in only for a provider that supports one, and no built-in provider does yet.
+- Providers: **Sign in with OpenRouter** creates the provider's API key from the Providers page without copy-paste. The code is exchanged on the server, so the key never reaches the browser URL.
 
 ### Changed
 

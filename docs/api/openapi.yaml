@@ -1271,6 +1271,83 @@ paths:
         "500": { $ref: "#/components/responses/Internal" }
         "503": { $ref: "#/components/responses/Unavailable" }
 
+  /api/providers/{providerId}/key-sign-in:
+    parameters:
+      - $ref: "#/components/parameters/ProviderId"
+    post:
+      operationId: startProviderKeySignIn
+      tags: [providers]
+      summary: Start a browser key sign-in
+      description: |
+        Starts a PKCE browser consent for the provider and answers `200`
+        with `authorizeUrl` and `expiresAt`. The browser navigates to
+        `authorizeUrl` — the vendor's consent page — which returns it to
+        `/key-sign-in/{id}/{signInId}?code=…`, a web page outside `/api/`.
+        A provider without a key authorizer returns `409` `this provider
+        does not support key sign-in`. Requires a same-origin `Origin`
+        header; the callback URL is built from it. Sessions live in
+        memory — a restart drops them and the owner starts a new sign-in.
+      responses:
+        "200":
+          description: The consent URL and its deadline.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/KeySignInStart" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+
+  /api/providers/{providerId}/key-sign-in/{signInId}/complete:
+    parameters:
+      - $ref: "#/components/parameters/ProviderId"
+      - name: signInId
+        in: path
+        required: true
+        schema: { type: string, minLength: 1 }
+        description: The session id embedded in the `/key-sign-in/{id}/{signInId}` callback path.
+    post:
+      operationId: completeProviderKeySignIn
+      tags: [providers]
+      summary: Complete a browser key sign-in
+      description: |
+        Trades the callback's `code` for the provider's API key and
+        answers `200` `{result}` — `signed_in`, `cancelled`, `expired`,
+        or `failed`. An outcome is never an HTTP error. The session is
+        single-use and lives 10 minutes; an unknown, spent, or
+        mismatched session answers `expired`. The route requires the
+        session cookie and CSRF header — it is called by the
+        `/key-sign-in/…` page after the vendor redirect, never by the
+        vendor itself.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/KeySignInComplete" }
+      responses:
+        "200":
+          description: The sign-in outcome.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/KeySignInResult" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401":
+          description: No live session — the login gate is up; the owner starts sign-in again after logging in.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+              example:
+                type: "urn:nusashell:problem:unauthenticated"
+                title: "Unauthorized"
+                status: 401
+                code: "unauthenticated"
+                detail: "authentication required"
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+
   /api/settings:
     get:
       operationId: getSettings
@@ -10254,7 +10331,7 @@ components:
 
     Provider:
       type: object
-      required: [id, name, style, endpoint, credential, broken, stream, aggregator, signInSupported, models]
+      required: [id, name, style, endpoint, credential, broken, stream, aggregator, signInSupported, keySignInSupported, models]
       properties:
         id: { type: string, example: "openrouter" }
         name: { type: string, description: "Display name; may be empty." }
@@ -10276,6 +10353,9 @@ components:
         signInSupported:
           type: boolean
           description: True when the server can sign this provider in with an account.
+        keySignInSupported:
+          type: boolean
+          description: True when the server can sign this provider in through a browser key consent (OpenRouter).
         models:
           type: array
           items: { $ref: "#/components/schemas/Model" }
@@ -10283,7 +10363,7 @@ components:
 
     ProviderWriteResult:
       type: object
-      required: [id, name, style, endpoint, credential, broken, stream, aggregator, signInSupported, models, added, removed]
+      required: [id, name, style, endpoint, credential, broken, stream, aggregator, signInSupported, keySignInSupported, models, added, removed]
       description: |
         The provider projection plus the import outcome of the write that
         produced it — the response shape of `PUT /api/providers/{id}` and
@@ -10309,6 +10389,9 @@ components:
         signInSupported:
           type: boolean
           description: True when the server can sign this provider in with an account.
+        keySignInSupported:
+          type: boolean
+          description: True when the server can sign this provider in through a browser key consent (OpenRouter).
         models:
           type: array
           items: { $ref: "#/components/schemas/Model" }
@@ -10377,6 +10460,49 @@ components:
           description: The owner-safe failure message — present only when status is `failed`.
         provider:
           $ref: "#/components/schemas/Provider"
+      additionalProperties: false
+
+    KeySignInStart:
+      type: object
+      required: [authorizeUrl, expiresAt]
+      description: |
+        A started browser key sign-in — the `200` answer of
+        `POST /api/providers/{providerId}/key-sign-in`. The browser
+        navigates to `authorizeUrl`; the vendor returns it to the
+        `/key-sign-in/{id}/{signInId}` page with `?code=…`. The PKCE
+        verifier stays server-side and never appears in any response.
+      properties:
+        authorizeUrl:
+          type: string
+          format: uri
+          description: The vendor consent URL carrying the callback URL and code challenge.
+        expiresAt:
+          type: string
+          format: date-time
+          description: The consent code's deadline — 10 minutes from start.
+      additionalProperties: false
+
+    KeySignInComplete:
+      type: object
+      description: |
+        The complete call's body — the `code` the vendor returned to the
+        callback page. An absent `code` reads as a cancelled consent.
+      properties:
+        code:
+          type: string
+      additionalProperties: false
+
+    KeySignInResult:
+      type: object
+      required: [result]
+      description: |
+        The outcome of `POST /api/providers/{providerId}/key-sign-in/{signInId}/complete`.
+        An outcome word, never an HTTP error; `expired` covers an unknown,
+        spent, or mismatched session.
+      properties:
+        result:
+          type: string
+          enum: [signed_in, cancelled, expired, failed]
       additionalProperties: false
 
     Model:

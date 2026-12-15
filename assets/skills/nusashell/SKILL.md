@@ -50,7 +50,7 @@ A thread binds a provider/model; `nusashell model <thread> <provider>/<model>` r
 
 The provider's `/models` catalog is the source of truth for what it serves: saving a provider and the hourly refresh merge it into the record (the WebUI's "Refresh from provider" runs the same merge on demand). Imported entries are `api`-provenance; entries added by hand are `owner`. A successful, non-empty catalog fetch prunes stale `api` entries and reports them; `owner` entries always stay, and a failed or empty catalog changes nothing.
 
-On a fresh install, Settings → Models → Utility offers an OpenRouter connection preset. One key reaches many models, and the free tier is rate-limited. In the provider model list or a Settings → Models role picker, use **Free models only** to find entries with a declared zero rate card. An undeclared price is not free. Connecting the provider does not assign a model to a role.
+On a fresh install, Settings → Models → Utility offers an OpenRouter connection preset. One key reaches many models, and the free tier is rate-limited. In the provider model list or a Settings → Models role picker, use **Free models only** to find entries with a declared zero rate card. An undeclared price is not free. Connecting the provider does not assign a model to a role. On the Providers page, OpenRouter can also be connected with **Sign in with OpenRouter**, which saves the key without copy-paste.
 
 ## ACP agents
 

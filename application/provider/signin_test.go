@@ -168,7 +168,7 @@ func (s *stubAuthorizer) pollCount() int {
 
 // signInApp wires an app whose DeviceAuthorizerFor delegates to forFn.
 func signInApp(repo drepo.Provider, forFn DeviceAuthorizerFor) *ProviderApp {
-	return New(repo, nil, nil, nil, forFn)
+	return New(repo, nil, nil, nil, forFn, nil)
 }
 
 func signInError(t *testing.T, err error) apperror.IAppError {

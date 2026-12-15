@@ -153,6 +153,11 @@ export const api = {
   // Neither route takes a body, and sessions live in memory server-side.
   startSignIn: (pid) => request('POST', `/api/providers/${id(pid)}/sign-in`),
   pollSignIn: (pid, sessionId) => request('GET', `/api/providers/${id(pid)}/sign-in/${id(sessionId)}`),
+  // startKeySignIn begins a browser key consent (200: authorizeUrl,
+  // expiresAt); completeKeySignIn trades the callback's code for one
+  // result word — an outcome, never an HTTP error.
+  startKeySignIn: (pid) => request('POST', `/api/providers/${id(pid)}/key-sign-in`),
+  completeKeySignIn: (pid, sessionId, code) => request('POST', `/api/providers/${id(pid)}/key-sign-in/${id(sessionId)}/complete`, { body: { code } }),
   upstreams: (pid, model) => request('GET', `/api/providers/${id(pid)}/upstreams` + q({ model })),
   mediaCapabilities: (pid, model, endpoint, refresh) => request('GET', `/api/providers/${id(pid)}/media-capabilities` + q({ model, endpoint, refresh: refresh ? 'true' : '' })),
   saveMediaOptions: (pid, model, options) => request('PUT', `/api/providers/${id(pid)}/media-options` + q({ model }), { body: options }),

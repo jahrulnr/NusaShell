@@ -32,11 +32,13 @@ type Writer interface {
 	SetMediaOptions(ctx context.Context, providerID, modelID string, opts valueobject.MediaOptions) error
 }
 
-// SignIn is the device-code sign-in surface — start a session for one
-// provider, then poll its status. *appprovider.ProviderApp satisfies it.
+// SignIn is the sign-in surface — device-code sessions and browser
+// key consents. *appprovider.ProviderApp satisfies it.
 type SignIn interface {
 	StartSignIn(ctx context.Context, providerID string) (appprovider.SignInStart, error)
 	PollSignIn(ctx context.Context, providerID, sessionID string) (appprovider.SignInStatusResult, error)
+	StartKeySignIn(ctx context.Context, providerID string, callbackFor func(sessionID string) string) (appprovider.KeySignInStart, error)
+	CompleteKeySignIn(ctx context.Context, providerID, sessionID, code string) appprovider.KeySignInResult
 }
 
 // Deps wires the use cases; Reads, Writes, and SignIn are optional — nil
@@ -90,6 +92,8 @@ func Register(api *gin.RouterGroup, d Deps) {
 	if d.SignIn != nil {
 		api.POST("/providers/:id/sign-in", s.startSignIn)
 		api.GET("/providers/:id/sign-in/:signInId", s.pollSignIn)
+		api.POST("/providers/:id/key-sign-in", s.startKeySignIn)
+		api.POST("/providers/:id/key-sign-in/:signInId/complete", s.completeKeySignIn)
 	}
 }
 

@@ -56,7 +56,7 @@ func newSignInFixture(t *testing.T, auth *httpStubAuthorizer, supported bool) *s
 	forFn := func(p *aggregate.Provider) (appprovider.DeviceAuthorizer, bool) {
 		return auth, supported && p.ID() == "g"
 	}
-	app := appprovider.New(repo, secrets, nil, nil, forFn)
+	app := appprovider.New(repo, secrets, nil, nil, forFn, nil)
 	return &signInFixture{
 		r:    router(Deps{Reads: app, Writes: app, SignIn: app}),
 		app:  app,

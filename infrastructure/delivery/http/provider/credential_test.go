@@ -34,7 +34,7 @@ func newCredentialFixture(t *testing.T) *credentialFixture {
 		t.Fatal(err)
 	}
 	repo := repoprovider.NewProviderRepository(t.TempDir(), secrets)
-	app := appprovider.New(repo, secrets, nil, nil, nil)
+	app := appprovider.New(repo, secrets, nil, nil, nil, nil)
 	return &credentialFixture{
 		r:       router(Deps{Reads: app, Writes: app}),
 		app:     app,

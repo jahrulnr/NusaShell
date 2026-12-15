@@ -20,6 +20,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/config"
 	cliterm "github.com/jahrulnr/nusashell/infrastructure/delivery/cli/term"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	repoconfig "github.com/jahrulnr/nusashell/infrastructure/repository/config"
@@ -28,6 +29,7 @@ import (
 	reposecret "github.com/jahrulnr/nusashell/infrastructure/repository/secret"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/storagelease"
 	"github.com/jahrulnr/nusashell/infrastructure/service/core/text/catalog"
+	"github.com/jahrulnr/nusashell/infrastructure/service/openrouter"
 	"golang.org/x/term"
 )
 
@@ -219,7 +221,15 @@ func OpenBootAfterLease(cfg config.Config, configPath string) (*Boot, error) {
 			secrets, catalog.New(nil), nil,
 			// No vendor authorizer is wired yet — every provider reports
 			// sign-in unsupported until #221/#222 land one.
-			func(*aggregate.Provider) (appprovider.DeviceAuthorizer, bool) { return nil, false }),
+			func(*aggregate.Provider) (appprovider.DeviceAuthorizer, bool) { return nil, false },
+			// OpenRouter is the one vendor with a browser key sign-in:
+			// its endpoint decides, never the provider id or name.
+			func(p *aggregate.Provider) (appprovider.KeyAuthorizer, bool) {
+				if !enum.OpenRouter.MatchesEndpoint(p.Endpoint()) {
+					return nil, false
+				}
+				return openrouter.NewKeyAuthorizer("https://openrouter.ai", nil), true
+			}),
 		settings: setting.New(repoconfig.NewLocal(), configPath),
 	}, nil
 }

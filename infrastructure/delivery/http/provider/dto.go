@@ -182,8 +182,11 @@ type providerDTO struct {
 	Aggregator string `json:"aggregator"`
 	// SignInSupported is true when the server can sign this provider in
 	// with an account — a device-code authorizer is wired for it.
-	SignInSupported bool       `json:"signInSupported"`
-	Models          []modelDTO `json:"models"`
+	SignInSupported bool `json:"signInSupported"`
+	// KeySignInSupported is true when the server can sign this provider in
+	// with a browser key consent (OpenRouter).
+	KeySignInSupported bool       `json:"keySignInSupported"`
+	Models             []modelDTO `json:"models"`
 }
 
 // toCredential flattens the credential projection: the stored value's
@@ -235,16 +238,17 @@ func keySource(keyRef string) string {
 
 func toProvider(i appprovider.ProviderInfo) providerDTO {
 	out := providerDTO{
-		ID:              i.ID,
-		Name:            i.Name,
-		Style:           i.Style.String(),
-		Endpoint:        i.Endpoint,
-		Credential:      toCredential(i),
-		Broken:          i.Broken,
-		Stream:          i.Stream,
-		Aggregator:      i.Aggregator.String(),
-		SignInSupported: i.SignInSupported,
-		Models:          make([]modelDTO, 0, len(i.Models)),
+		ID:                 i.ID,
+		Name:               i.Name,
+		Style:              i.Style.String(),
+		Endpoint:           i.Endpoint,
+		Credential:         toCredential(i),
+		Broken:             i.Broken,
+		Stream:             i.Stream,
+		Aggregator:         i.Aggregator.String(),
+		SignInSupported:    i.SignInSupported,
+		KeySignInSupported: i.KeySignInSupported,
+		Models:             make([]modelDTO, 0, len(i.Models)),
 	}
 	for _, m := range i.Models {
 		out.Models = append(out.Models, toModel(m))
