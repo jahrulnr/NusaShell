@@ -254,6 +254,11 @@ func (s *server) handle(msg message) {
 			raw, _ := json.Marshal(init.ClientCapabilities)
 			_ = os.WriteFile(dump, raw, 0o600)
 		}
+		compaction := false
+		if sess, ok := init.ClientCapabilities["session"].(map[string]any); ok {
+			_, compaction = sess["compaction"]
+		}
+		promptLog(map[string]any{"event": "initialize", "compaction": compaction})
 		caps := map[string]any{
 			"loadSession": true,
 			"promptCapabilities": map[string]any{
@@ -267,7 +272,7 @@ func (s *server) handle(msg message) {
 			},
 			"auth": map[string]any{},
 		}
-		if os.Getenv("FAKE_ACP_SYSTEM_PROMPT") == "1" {
+		if os.Getenv("FAKE_ACP_SYSTEM_PROMPT") == "1" && os.Getenv("FAKE_ACP_NO_SYSTEM_PROMPT") != "1" {
 			caps["sessionCapabilities"].(map[string]any)["systemPrompt"] = map[string]any{}
 		}
 		if os.Getenv("FAKE_ACP_RESUME") == "1" {
@@ -644,6 +649,13 @@ func (s *server) startPrompt(msg message, cancel chan struct{}) {
 	if raw, err := json.Marshal(p.Prompt); err == nil {
 		trace("prompt_blocks_json " + string(raw))
 	}
+	if os.Getenv("FAKE_ACP_PROMPT_LOG") != "" {
+		blocks := make([]string, 0, len(p.Prompt))
+		for _, block := range p.Prompt {
+			blocks = append(blocks, block.Text)
+		}
+		promptLog(map[string]any{"event": "prompt", "sessionId": p.SessionID, "blocks": blocks})
+	}
 	go func() {
 		defer s.setBusy(false)
 		s.prompt(msg.ID, p.SessionID, p.Prompt, cancel)
@@ -683,6 +695,29 @@ func (s *server) prompt(id json.RawMessage, sessionID string, prompt []struct {
 		s.write(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{
 			"code": -32002, "message": "session not found",
 		}})
+		return
+	}
+	// The owner's own block is the last text-bearing one: standing-context
+	// blocks the harness prepends must not hide the command.
+	ownerText := ""
+	for i := len(prompt) - 1; i >= 0; i-- {
+		if t := strings.TrimSpace(prompt[i].Text); t != "" {
+			ownerText = t
+			break
+		}
+	}
+	switch ownerText {
+	case "/compact-ok":
+		s.update(map[string]any{"sessionUpdate": "compaction_update", "compactionId": "cmp-1", "status": "in_progress"})
+		s.update(map[string]any{"sessionUpdate": "compaction_update", "compactionId": "cmp-1", "status": "completed"})
+		s.chunk("compacted")
+		s.respond(id, map[string]any{"stopReason": "end_turn"})
+		return
+	case "/compact-fail":
+		s.update(map[string]any{"sessionUpdate": "compaction_update", "compactionId": "cmp-2", "status": "in_progress"})
+		s.update(map[string]any{"sessionUpdate": "compaction_update", "compactionId": "cmp-2", "status": "failed"})
+		s.chunk("failed")
+		s.respond(id, map[string]any{"stopReason": "end_turn"})
 		return
 	}
 	if strings.Contains(text.String(), "terminal-hang-test") {
@@ -1327,6 +1362,25 @@ func (s *server) spamUpdates() {
 		s.update(map[string]any{"sessionUpdate": "usage_update", "used": 640, "size": 200000})
 		s.update(map[string]any{"sessionUpdate": "session_info_update", "title": "Spammed title"})
 	}
+}
+
+// promptLog appends one JSON line to FAKE_ACP_PROMPT_LOG when the variable
+// names a file; the fake never truncates it, so a test reads the whole run.
+func promptLog(entry any) {
+	path := os.Getenv("FAKE_ACP_PROMPT_LOG")
+	if path == "" {
+		return
+	}
+	raw, err := json.Marshal(entry)
+	if err != nil {
+		return
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	_, _ = f.Write(append(raw, '\n'))
 }
 
 func (s *server) update(update map[string]any) {

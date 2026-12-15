@@ -122,6 +122,15 @@ test('V6 viewOf never writes an empty panes object', () => {
   assert.equal('panes' in viewOf(viewRoom({ files: { path: '' }, git: { root: '', message: '' } })), false);
 });
 
+test('V7 a kept board slice survives the view landing before the project id is known', () => {
+  const fresh = viewRoom(undefined);
+  applyView(fresh, { panes: { board: { projectId: 'p_growth', ticket: '7', filters: { q: 'needle' }, scroll: 40 } } }, true);
+  assert.equal(fresh.panes.board?.projectId, 'p_growth', 'the board slice was dropped while the project id was unknown');
+  assert.deepEqual(fresh.panes.board?.view, { name: 'ticket', ref: '7' });
+  assert.equal(fresh.panes.board?.filters.q, 'needle');
+  assert.equal(fresh.panes.board?.scrollTop, 40);
+});
+
 // ---------- FilesPane ----------
 
 const listing = (path, dirs = []) => ({

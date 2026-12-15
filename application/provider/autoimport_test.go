@@ -26,7 +26,7 @@ type fakeCatalog struct {
 	nilList bool
 }
 
-func (f fakeCatalog) ListModels(_ context.Context, _ *aggregate.Provider, _ string) ([]dservice.CatalogModel, error) {
+func (f fakeCatalog) ListModels(_ context.Context, _ *aggregate.Provider, _ string, _ string) ([]dservice.CatalogModel, error) {
 	if f.nilList {
 		return nil, f.err
 	}
@@ -440,7 +440,7 @@ type gatedCatalog struct {
 	start   sync.Once
 }
 
-func (g *gatedCatalog) ListModels(_ context.Context, _ *aggregate.Provider, _ string) ([]dservice.CatalogModel, error) {
+func (g *gatedCatalog) ListModels(_ context.Context, _ *aggregate.Provider, _ string, _ string) ([]dservice.CatalogModel, error) {
 	first := false
 	g.calls.Do(func() {
 		first = true

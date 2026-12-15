@@ -31,15 +31,11 @@ import (
 // credential resolves the bearer material one provider call sends. The
 // resolver seam owns refresh and sign-in state; a nil provider carries no
 // credential to resolve.
-func (d Deps) credential(ctx context.Context, prov *aggregate.Provider) (string, error) {
+func (d Deps) credential(ctx context.Context, prov *aggregate.Provider) (appprovider.Bearer, error) {
 	if prov == nil {
-		return "", nil
+		return appprovider.Bearer{}, nil
 	}
-	bearer, err := d.Credentials.CredentialFor(ctx, prov, "")
-	if err != nil {
-		return "", err
-	}
-	return bearer.Token, nil
+	return d.Credentials.CredentialFor(ctx, prov, "")
 }
 
 // Deps is everything a job may reach — the domain ports plus the

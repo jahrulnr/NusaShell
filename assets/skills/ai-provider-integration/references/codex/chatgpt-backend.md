@@ -38,6 +38,8 @@ GET https://auth.openai.com/oauth/authorize
   &originator=codex_cli_rs
 ```
 
+This is the reference template NusaShell's owner verified in a browser on 2026-12-15 (login and callback worked); NusaShell does not run this browser flow itself.
+
 Listener: `http://127.0.0.1:1455/auth/callback` (fallback `1457`). Only that
 redirect URI is allow-listed for this public `client_id`.
 
@@ -71,16 +73,11 @@ Prefer refresh token; else access token (`token_type_hint: access_token`, omit
 
 ### Device-code flow
 
-Issuer `https://auth.openai.com`:
+NusaShell signs in by running the official binary: `codex login --device-auth`, with `CODEX_HOME` set to a NusaShell-owned temporary directory. The binary prints the verification link (`https://auth.openai.com/codex/device`) and a one-time code; NusaShell relays them to the owner. On success the binary writes `auth.json`; NusaShell reads `tokens` once and deletes the directory. The client identity is the Codex CLI's public client id, `app_EMoamEEZ73f0CkXaXp7hrann`, used for this login and for refresh. This is an owner-accepted risk (ticket #248): the vendor docs do not permit another app to use that client id.
 
-| Step | Endpoint |
-|---|---|
-| User code | `POST /api/accounts/deviceauth/usercode` `{ "client_id" }` |
-| Poll | `POST /api/accounts/deviceauth/token` `{ device_auth_id, user_code }` (≤15m; `403`/`404` = pending) |
-| Verify UI | `https://auth.openai.com/codex/device` |
-| Exchange | `/oauth/token` with `redirect_uri=…/deviceauth/callback` + server PKCE |
+### Dynamic registration: not available
 
-`404` on usercode → device login disabled; use browser PKCE.
+The documented non-partner path, `client_id=dynamic_agent_client` with `agent_name_hint` and `ext_agent_host_id`, was refused for NusaShell's host on 2026-12-15: `invalid_authorize_request` in a real browser, with both the localhost and the 127.0.0.1 redirect, with and without the extra parameters. The partner program is the remaining route.
 
 ### Authenticated Codex call (ChatGPT tokens)
 
@@ -153,7 +150,7 @@ Override only via explicit provider `base_url`. Path: `{base}/responses`.
 
 ## Workflow
 
-1. PKCE → authorize → capture `code` on `:1455`.
+1. Device login through the official binary (see Device-code flow).
 2. Exchange → persist tokens + `chatgpt_account_id` from JWT.
 3. Call Codex with Bearer + `ChatGPT-Account-ID` (+ SKU / CF jar).
 4. Refresh before expiry; permanent refresh failure → re-login.

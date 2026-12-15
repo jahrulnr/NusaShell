@@ -331,7 +331,7 @@ type mcpScriptedService struct {
 	}
 }
 
-func (s *mcpScriptedService) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *mcpScriptedService) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	s.seq++
 	if s.seq == 1 {
 		s.outs = map[string]struct {

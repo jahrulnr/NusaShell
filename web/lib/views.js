@@ -122,7 +122,7 @@ function paneSlices(panes, projectId) {
   }
   const b = panes.board;
   if (b && typeof b === 'object' && !Array.isArray(b)) {
-    const s = sanitizeBoardSlice(b, projectId, defaultFilters());
+    const s = sanitizeBoardSlice(b, projectId || b.projectId || '', defaultFilters());
     if (s) {
       out.board = {
         projectId: b.projectId,

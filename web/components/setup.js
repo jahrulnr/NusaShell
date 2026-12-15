@@ -4,7 +4,7 @@
 import { html, useEffect, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, setPref, toast } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
-import { loadProviders, loadAgents, loadAgentModels, loadUsage } from '../lib/chat.js';
+import { loadProviders, loadAgents, loadAgentModels, loadUsage, navigate } from '../lib/chat.js';
 import { Icon, Logo } from './icons.js';
 import { cx, Button, ErrorBlock, Select, Spinner } from './ui.js';
 import { API_STYLES } from '../lib/providers.js';
@@ -48,7 +48,7 @@ export function SetupWizard({ onHold, onDone }) {
         <p class="text-muted text-[13px] mt-0.5">${step.id === 'done' ? 'Add more any time in Settings.' : 'Set up one now. Providers and agents sit side by side in the model picker.'}</p>
       </div>
     </div>
-    ${step.id === 'choose' && html`<${Choose} onPick=${(id) => go({ id })} />`}
+    ${step.id === 'choose' && html`<${Choose} onPick=${(id) => id === 'oauth' ? navigate('#/settings/oauth') : go({ id })} />`}
     ${step.id === 'api' && html`<${ApiStep} onBack=${() => setStep({ id: 'choose' })} onSaved=${(p) => setStep({ id: 'done', provider: p })} />`}
     ${step.id === 'acp' && html`<${AcpStep} onBack=${() => setStep({ id: 'choose' })} onSaved=${(a) => setStep({ id: 'done', agent: a })} />`}
     ${step.id === 'done' && html`<${Done} provider=${step.provider} agent=${step.agent} onDone=${onDone} />`}
@@ -72,8 +72,10 @@ function Choose({ onPick }) {
     ${extra}
   </button>`;
   return html`<div class="grid sm:grid-cols-2 gap-3">
-    ${card('api', 'server', 'A model', 'API', 'OpenRouter, OpenAI, Anthropic, Gemini, a local Ollama, or any compatible endpoint. Needs an API key.',
+    ${card('api', 'server', 'A model', 'API', 'OpenAI, Anthropic, Gemini, a local Ollama, or any compatible endpoint. Needs an API key.',
       html`<span class="text-xs text-faint mt-auto">Tools run inside NusaShell.</span>`)}
+    ${card('oauth', 'key', 'An account', 'OAuth', 'ChatGPT plan and OpenRouter. Sign in with your account; no key to copy.',
+      html`<span class="text-xs text-faint mt-auto">Signed in by NusaShell, not by hand.</span>`)}
     ${card('acp', 'bot', 'An agent CLI', 'ACP', 'Claude Agent, Codex, Gemini CLI and others installed here. They use their own login.',
       html`<span class=${cx('text-xs mt-auto', found > 0 ? 'text-ok' : 'text-faint')}>
         ${found === null ? html`<span class="inline-flex items-center gap-1.5"><${Spinner} size=${11} /> Looking on this machine…</span>`

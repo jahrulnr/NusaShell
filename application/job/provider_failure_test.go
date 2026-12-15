@@ -17,7 +17,7 @@ import (
 // refuseSvc is an upstream that rejects the turn and writes no assistant line.
 type refuseSvc struct{}
 
-func (refuseSvc) Send(_ context.Context, _ *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (refuseSvc) Send(_ context.Context, _ *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	return apperror.New(500, "qa upstream refused the turn", nil)
 }
 

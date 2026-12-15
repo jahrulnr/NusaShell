@@ -374,7 +374,7 @@ func describeImage(ctx context.Context, target dservice.VisionTarget, mediaType 
 		return "", err
 	}
 	conv.Append(user)
-	if err := target.Service.Send(ctx, conv, target.Provider, target.Key, target.Model.ApplyUnknownContextDefaults(), nil); err != nil {
+	if err := target.Service.Send(ctx, conv, target.Provider, target.Key, target.AccountID, target.Model.ApplyUnknownContextDefaults(), nil); err != nil {
 		return "", err
 	}
 	last := conv.Last()

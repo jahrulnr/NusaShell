@@ -50,12 +50,12 @@ type environmentCompactSvc struct {
 	scratchWorkspace   string
 }
 
-func (s *environmentCompactSvc) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, _ string, model entity.Model, onEvent event.TurnEventHandler) error {
+func (s *environmentCompactSvc) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, _ string, _ string, model entity.Model, onEvent event.TurnEventHandler) error {
 	if isFoldRequest(conv) {
 		s.scratchEnvironment = conv.Environment()
 		s.scratchWorkspace = conv.Workspace()
 	}
-	return s.compactSvc.Send(ctx, conv, prov, "", model, onEvent)
+	return s.compactSvc.Send(ctx, conv, prov, "", "", model, onEvent)
 }
 
 // The checkpoint keeps reaching the model as context: its own provenance
@@ -92,13 +92,13 @@ type promptSvc struct {
 	room []entity.Message
 }
 
-func (s *promptSvc) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, _ string, model entity.Model, onEvent event.TurnEventHandler) error {
+func (s *promptSvc) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, _ string, _ string, model entity.Model, onEvent event.TurnEventHandler) error {
 	if conv.ID() == "room" {
 		s.mu.Lock()
 		s.room = slices.Clone(conv.Messages())
 		s.mu.Unlock()
 	}
-	return s.compactSvc.Send(ctx, conv, prov, "", model, onEvent)
+	return s.compactSvc.Send(ctx, conv, prov, "", "", model, onEvent)
 }
 
 func (s *promptSvc) roomPrompt() []entity.Message {
@@ -140,7 +140,7 @@ func TestManualCompactKeepsEnvironmentAndWorkspace(t *testing.T) {
 	}
 }
 
-func (s *compactSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *compactSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	s.calls.Add(1)
 	if isFoldRequest(conv) {
 		m, _ := entity.NewMessage(enum.RoleAssistant, "")
@@ -168,15 +168,15 @@ type overflowSvc struct {
 	sawCompact atomic.Bool
 }
 
-func (s *overflowSvc) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, _ string, m entity.Model, h event.TurnEventHandler) error {
+func (s *overflowSvc) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, _ string, _ string, m entity.Model, h event.TurnEventHandler) error {
 	if isFoldRequest(conv) {
 		s.sawCompact.Store(true)
-		return s.inner.Send(ctx, conv, prov, "", m, h)
+		return s.inner.Send(ctx, conv, prov, "", "", m, h)
 	}
 	if s.realCalls.Add(1) == 2 {
 		return apperror.New(413, "context overflow", nil)
 	}
-	return s.inner.Send(ctx, conv, prov, "", m, h)
+	return s.inner.Send(ctx, conv, prov, "", "", m, h)
 }
 
 func compactApp(t *testing.T, svc dservice.TextModelService, contextWindow int) (*ConversationApp, drepo.Conversation) {
@@ -306,10 +306,10 @@ type deadEndSvc struct {
 	sawCompact atomic.Bool
 }
 
-func (s *deadEndSvc) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, _ string, m entity.Model, h event.TurnEventHandler) error {
+func (s *deadEndSvc) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, _ string, _ string, m entity.Model, h event.TurnEventHandler) error {
 	if isFoldRequest(conv) {
 		s.sawCompact.Store(true)
-		return s.inner.Send(ctx, conv, prov, "", m, h)
+		return s.inner.Send(ctx, conv, prov, "", "", m, h)
 	}
 	return apperror.New(413, "context overflow", nil)
 }

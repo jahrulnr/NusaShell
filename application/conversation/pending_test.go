@@ -408,13 +408,13 @@ type blockingCompactSvc struct {
 	once    sync.Once
 }
 
-func (s *blockingCompactSvc) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, _ string, model entity.Model, h event.TurnEventHandler) error {
+func (s *blockingCompactSvc) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, _ string, _ string, model entity.Model, h event.TurnEventHandler) error {
 	// Only the fold's own scratch dialogue holds: the room's ordinary turns run
 	// through the same service and must not block.
 	if isFoldRequest(conv) {
 		s.once.Do(func() { close(s.entered); <-s.free })
 	}
-	return s.compactSvc.Send(ctx, conv, prov, "", model, h)
+	return s.compactSvc.Send(ctx, conv, prov, "", "", model, h)
 }
 
 // A pick taken while a fold runs is answered at once and waits for the next

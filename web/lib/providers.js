@@ -51,6 +51,26 @@ export function signInLabel(provider) {
   return provider.credential?.state === 'needs_sign_in' ? 'Sign in again' : 'Sign in';
 }
 
+// providersForTab is the Providers page's one filter: the server's
+// `connection` field decides the tab — api_key on the API providers tab,
+// oauth on the OAuth tab. Nothing else is consulted: no endpoint, no
+// hostname, no credential guess.
+export function providersForTab(providers, connection) {
+  return (providers || []).filter((p) => p?.connection === connection);
+}
+
+// presetsForTab is the same rule for the preset list: a preset's
+// connection decides which tab offers it as a New choice.
+export function presetsForTab(presets, connection) {
+  return (presets || []).filter((p) => p?.connection === connection);
+}
+
+// The Providers page's owner-visible copy, kept here so tests assert the
+// constants rather than re-typing the strings.
+export const PROVIDERS_PAGE_INTRO = 'Where threads get their models: a model API you set by hand, an account you sign in to, or an agent CLI on this machine.';
+export const OAUTH_PROVIDERS_INTRO = 'Providers you sign in to with an account. NusaShell registers each sign-in, so there is no key to copy.';
+export const OAUTH_PROVIDERS_EMPTY = 'No account providers yet. Add ChatGPT plan to use your ChatGPT subscription.';
+
 // STYLE_SHORT names a style where the long label does not fit (a badge).
 export const STYLE_SHORT = Object.fromEntries(API_STYLES.map((s) => [s.value, s.text.replace(/ \(.*\)$/, '')]));
 

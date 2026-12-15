@@ -345,7 +345,7 @@ func TestRunTurnSingleWorkspaceSectionThroughToolLoop(t *testing.T) {
 // the retried send.
 type overflowOnceSvc struct{ realCalls atomic.Int32 }
 
-func (s *overflowOnceSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *overflowOnceSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	if isFoldRequest(conv) {
 		m, _ := entity.NewMessage(enum.RoleAssistant, "")
 		tc, err := entity.NewToolCall("sum_1", toolsummary.ToolName, `{"text":"CHECKPOINT"}`, enum.TooltypeOrigin)
@@ -492,7 +492,7 @@ func (t *dirProbe) Execute(ctx context.Context, _ entity.ToolCall, _ dservice.To
 // dirProbeSvc asks for the probe tool on call 1 and answers on call 2.
 type dirProbeSvc struct{ calls atomic.Int32 }
 
-func (s *dirProbeSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *dirProbeSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	var m entity.Message
 	if s.calls.Add(1) == 1 {
 		m, _ = entity.NewMessage(enum.RoleAssistant, "need a tool")
@@ -513,7 +513,7 @@ func (s *dirProbeSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *a
 // sysImitator scripts the model imitating the hydration call it observed.
 type sysImitator struct{ calls atomic.Int32 }
 
-func (s *sysImitator) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *sysImitator) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	var m entity.Message
 	if s.calls.Add(1) == 1 {
 		m, _ = entity.NewMessage(enum.RoleAssistant, "checking the context")
@@ -637,7 +637,7 @@ type foldWatchSvc struct {
 	promptWS  bool
 }
 
-func (s *foldWatchSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *foldWatchSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	if isFoldRequest(conv) {
 		m, _ := entity.NewMessage(enum.RoleAssistant, "")
 		tc, err := entity.NewToolCall("sum_1", toolsummary.ToolName, `{"text":"CHECKPOINT"}`, enum.TooltypeOrigin)

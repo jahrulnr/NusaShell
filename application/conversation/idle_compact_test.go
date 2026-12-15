@@ -20,11 +20,11 @@ type foldCountingSvc struct {
 	folds atomic.Int32
 }
 
-func (s *foldCountingSvc) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, _ string, model entity.Model, h event.TurnEventHandler) error {
+func (s *foldCountingSvc) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, _ string, _ string, model entity.Model, h event.TurnEventHandler) error {
 	if isFoldRequest(conv) {
 		s.folds.Add(1)
 	}
-	return s.compactSvc.Send(ctx, conv, prov, "", model, h)
+	return s.compactSvc.Send(ctx, conv, prov, "", "", model, h)
 }
 
 // blockingTurnSvc holds a turn open once armed, so a test can fire the
@@ -37,9 +37,9 @@ type blockingTurnSvc struct {
 	armed   atomic.Bool
 }
 
-func (s *blockingTurnSvc) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, _ string, model entity.Model, h event.TurnEventHandler) error {
+func (s *blockingTurnSvc) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, _ string, _ string, model entity.Model, h event.TurnEventHandler) error {
 	if isFoldRequest(conv) {
-		return s.foldCountingSvc.Send(ctx, conv, prov, "", model, h)
+		return s.foldCountingSvc.Send(ctx, conv, prov, "", "", model, h)
 	}
 	if s.armed.Load() {
 		s.once.Do(func() { close(s.entered) })
@@ -49,7 +49,7 @@ func (s *blockingTurnSvc) Send(ctx context.Context, conv *aggregate.Conversation
 			return ctx.Err()
 		}
 	}
-	return s.foldCountingSvc.Send(ctx, conv, prov, "", model, h)
+	return s.foldCountingSvc.Send(ctx, conv, prov, "", "", model, h)
 }
 
 func idleLead(app *ConversationApp) time.Duration {

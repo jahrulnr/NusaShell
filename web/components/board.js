@@ -122,7 +122,7 @@ export function BoardPane({ projectId, open, room, onReferenced }) {
   // the same emit→sync path the Files and Git slices take. Scroll is only
   // ever written by the unmount cleanup; change-writes carry scrollTop 0.
   const keepBoard = (patch = {}) => {
-    if (!room) return;
+    if (!room || !projectId) return;
     const cur = latest.current || { view: { name: 'list' }, filters: defaultFilters() };
     room.panes = {
       ...(room.panes || {}),
@@ -142,7 +142,7 @@ export function BoardPane({ projectId, open, room, onReferenced }) {
     if (!more) setList((l) => (l.tickets.length ? { ...l, error: null } : { ...l, status: 'loading', error: null }));
     const offset = more ? list.tickets.length : 0;
     try {
-      const res = await api.tickets(projectId, { ...filterQuery(filters), limit: PAGE, offset });
+      const res = await api.tickets(projectId, { ...filterQuery(latest.current.filters), limit: PAGE, offset });
       if (n !== gen.current) return;
       setList({
         status: 'ready', error: null, total: res.total || 0, counts: res.counts || null,
@@ -300,6 +300,23 @@ export function BoardPane({ projectId, open, room, onReferenced }) {
     ctlRef.current = { ref: '', ctl: null };
     // Unmount is the one place scroll is written — change-writes carry 0.
     keepBoard({ scrollTop: scrollTopRef.current });
+  }, []);
+  // A reload never runs the unmount cleanup, so the scroll is also written
+  // on the way out: beforeunload and pagehide, and a tab hidden mid-session.
+  // beforeunload must lead — the emit only schedules views' debounced save,
+  // and the pagehide flush (registered before this pane mounts) is what
+  // carries a still-pending save to the server with keepalive.
+  useEffect(() => {
+    const write = () => keepBoard({ scrollTop: scrollTopRef.current });
+    const onVis = () => { if (document.visibilityState === 'hidden') write(); };
+    addEventListener('beforeunload', write);
+    addEventListener('pagehide', write);
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      removeEventListener('pagehide', write);
+      removeEventListener('beforeunload', write);
+      document.removeEventListener('visibilitychange', onVis);
+    };
   }, []);
 
   // Opening a ticket loads it owner-seen.
@@ -460,16 +477,34 @@ function ListPane({ list, filters, setFilters, refreshing, reload, onOpen, onNew
   const [filterOpen, setFilterOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const searchRef = useRef();
-  const debounce = useRef(0);
   const rowsRef = useRef();
   const lastClick = useRef(-1);
+  // draft is the box's text; filters.q is the committed search the list
+  // request sends. They part only while a keystroke waits out the debounce.
+  const [draft, setDraft] = useState(() => filters.q || '');
 
   const set = (patch) => { setSelected([]); setFilters((f) => ({ ...f, ...patch })); };
-  const setQuery = (value) => {
-    clearTimeout(debounce.current);
-    debounce.current = setTimeout(() => set({ q: value }), 250);
-  };
-  useEffect(() => () => clearTimeout(debounce.current), []);
+  // A filters.q written from outside the box — the kept slice on Back,
+  // Clear filters, the empty state's Clear — is the newer truth and moves
+  // the draft; a change the draft's own debounce sent is not external.
+  const lastQ = useRef(filters.q || '');
+  const selfWrite = useRef(false);
+  useEffect(() => {
+    const q = filters.q || '';
+    if (q === lastQ.current) return;
+    const ours = selfWrite.current;
+    selfWrite.current = false;
+    lastQ.current = q;
+    if (!ours) setDraft(q);
+  }, [filters.q]);
+  // Typing narrows the list after a short pause, not on every key — the
+  // committed filters.q is what the request sends, the draft only the box.
+  useEffect(() => {
+    if (draft === (filters.q || '')) return;
+    const t = setTimeout(() => { selfWrite.current = true; set({ q: draft }); }, 250);
+    return () => clearTimeout(t);
+  }, [draft, filters.q]);
+  const clearQuery = () => { setDraft(''); set({ q: '' }); };
 
   // '/' focuses the search while the pane has focus and the owner is not
   // already typing somewhere.
@@ -583,8 +618,10 @@ function ListPane({ list, filters, setFilters, refreshing, reload, onOpen, onNew
       <div class="flex items-center gap-1.5 h-11 px-2 border-b border-line shrink-0">
         <div class="relative flex-1 min-w-0">
           <${Icon} name="search" size=${13} class="absolute left-2.5 top-1/2 -translate-y-1/2 text-faint pointer-events-none" />
-          <input ref=${searchRef} class=${cx(inputCls, 'pl-7')} placeholder="Search tickets or #12" aria-label="Search tickets"
-            onInput=${(e) => setQuery(e.target.value)} />
+          <input ref=${searchRef} class=${cx(inputCls, 'pl-7', draft && 'pr-8')} placeholder="Search tickets or #12" aria-label="Search tickets"
+            value=${draft} onInput=${(e) => setDraft(e.target.value)} />
+          ${draft !== '' && html`<${IconButton} icon="x" size=${13} label="Clear search" onClick=${clearQuery}
+            class="absolute right-1 top-1/2 -translate-y-1/2 size-6" />`}
         </div>
         <${Button} kind="primary" class="h-8 px-2.5 shrink-0" onClick=${onNew} title="New ticket"><${Icon} name="plus" size=${14} />New<//>
         <span class="relative shrink-0">

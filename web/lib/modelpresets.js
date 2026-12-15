@@ -24,5 +24,9 @@ export function presetProvider(preset) {
 }
 
 export function presetHref(preset) {
-  return preset?.custom ? '#/settings/providers/new' : '#/settings/providers/new?preset=' + encodeURIComponent(preset.id);
+  // The custom/blank choice stays on the API tab only; every other preset
+  // opens the new-provider form on the tab its connection belongs to.
+  if (preset?.custom) return '#/settings/providers/new';
+  const tab = preset?.connection === 'oauth' ? 'oauth' : 'providers';
+  return `#/settings/${tab}/new?preset=` + encodeURIComponent(preset.id);
 }

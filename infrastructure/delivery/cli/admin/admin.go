@@ -28,6 +28,7 @@ import (
 	repoprovider "github.com/jahrulnr/nusashell/infrastructure/repository/provider"
 	reposecret "github.com/jahrulnr/nusashell/infrastructure/repository/secret"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/storagelease"
+	"github.com/jahrulnr/nusashell/infrastructure/service/codexcli"
 	"github.com/jahrulnr/nusashell/infrastructure/service/core/text/catalog"
 	"github.com/jahrulnr/nusashell/infrastructure/service/openrouter"
 	"golang.org/x/term"
@@ -218,10 +219,10 @@ func OpenBootAfterLease(cfg config.Config, configPath string) (*Boot, error) {
 		secrets:    secrets,
 		providers: appprovider.New(
 			repoprovider.NewProviderRepository(filepath.Join(cfg.Storage.Dir, "providers"), secrets),
-			secrets, catalog.New(nil), nil,
-			// No vendor authorizer is wired yet — every provider reports
-			// sign-in unsupported until #221/#222 land one.
-			func(*aggregate.Provider) (appprovider.DeviceAuthorizer, bool) { return nil, false },
+			secrets, catalog.New(nil), codexcli.NewRefresher(codexcli.TokenURL, nil),
+			// The Codex CLI device login answers for the ChatGPT-plan
+			// backend; every other provider reports sign-in unsupported.
+			deviceAuthorizerFor(cfg.Storage.Dir),
 			// OpenRouter is the one vendor with a browser key sign-in:
 			// its endpoint decides, never the provider id or name.
 			func(p *aggregate.Provider) (appprovider.KeyAuthorizer, bool) {

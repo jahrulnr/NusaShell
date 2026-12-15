@@ -26,7 +26,7 @@ type askSvc struct {
 	input string
 }
 
-func (s *askSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *askSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	s.calls++
 	m, err := entity.NewMessage(enum.RoleAssistant, "asking the owner")
 	if err != nil {
@@ -272,7 +272,7 @@ type askFlowSvc struct {
 	snapshots [][]entity.Message
 }
 
-func (s *askFlowSvc) Send(ctx context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *askFlowSvc) Send(ctx context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	s.mu.Lock()
 	n := s.calls
 	s.calls++

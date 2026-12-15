@@ -26,7 +26,7 @@ type TextModelService interface {
 	// that identity: rate-limited tries another provider, a dead credential
 	// marks a provider dead, context overflow compacts rather than falls
 	// back. The message is safe to show; upstream detail stays internal.
-	Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, key string, model entity.Model, onEvent event.TurnEventHandler) error
+	Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, key string, accountID string, model entity.Model, onEvent event.TurnEventHandler) error
 }
 
 // CompactionSanitizer is the optional provider capability that owns

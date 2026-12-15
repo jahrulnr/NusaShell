@@ -20,8 +20,8 @@ func TestModelPresets(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
 		t.Fatal(err)
 	}
-	if len(page.Data) != 4 {
-		t.Fatalf("want 4 presets, got %d: %s", len(page.Data), rec.Body.String())
+	if len(page.Data) != 5 {
+		t.Fatalf("want 5 presets, got %d: %s", len(page.Data), rec.Body.String())
 	}
 	byID := map[string]map[string]any{}
 	for _, p := range page.Data {
@@ -33,8 +33,19 @@ func TestModelPresets(t *testing.T) {
 	}
 	if openrouter["title"] != "OpenRouter" || openrouter["endpoint"] != "https://openrouter.ai/api/v1" ||
 		openrouter["style"] != "completion" || openrouter["needsKey"] != true ||
-		openrouter["local"] != false || openrouter["custom"] != false {
+		openrouter["local"] != false || openrouter["custom"] != false ||
+		openrouter["connection"] != "oauth" {
 		t.Fatalf("openrouter = %+v", openrouter)
+	}
+	chatgpt := byID["chatgpt"]
+	if chatgpt == nil {
+		t.Fatalf("chatgpt missing: %v", page.Data)
+	}
+	if chatgpt["title"] != "ChatGPT plan" ||
+		chatgpt["endpoint"] != "https://chatgpt.com/backend-api/codex" ||
+		chatgpt["style"] != "responses" || chatgpt["needsKey"] != false ||
+		chatgpt["connection"] != "oauth" {
+		t.Fatalf("chatgpt = %+v", chatgpt)
 	}
 	gemini := byID["gemini-studio"]
 	if gemini == nil {
@@ -62,15 +73,18 @@ func TestModelPresets(t *testing.T) {
 		t.Fatalf("openai-compatible = %+v", custom)
 	}
 	for _, p := range page.Data {
-		// Eight keys exactly — a ninth would be a model-id claim the
+		// Nine keys exactly — a tenth would be a model-id claim the
 		// preset contract forbids.
-		if len(p) != 8 {
-			t.Fatalf("preset %v has %d keys, want 8: %v", p["id"], len(p), p)
+		if len(p) != 9 {
+			t.Fatalf("preset %v has %d keys, want 9: %v", p["id"], len(p), p)
 		}
-		for _, field := range []string{"id", "title", "why", "endpoint", "style", "needsKey", "local", "custom"} {
+		for _, field := range []string{"id", "title", "why", "endpoint", "style", "needsKey", "local", "custom", "connection"} {
 			if _, ok := p[field]; !ok {
 				t.Fatalf("preset %v lacks field %q", p["id"], field)
 			}
 		}
+	}
+	if gemini["connection"] != "api_key" {
+		t.Fatalf("gemini-studio connection = %v, want api_key", gemini["connection"])
 	}
 }

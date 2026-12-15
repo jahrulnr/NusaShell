@@ -93,6 +93,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A contact can run commands under the full guard.** **Run commands on this computer** is now its own checkbox in a policy and in a contact's override, and it is off unless you tick it. The owner policy keeps the terminal as before. For anyone else, `exec`, `exec_session`, `write_stdin`, and an ACP agent's Execute request work only while the input, tool, and reply guard checks are all on. The guard judges each command, and turning any check off makes the grant inert. Commands run as your account with no sandbox, so the room's folder does not confine them (ADR-0015, #209).
 - **A provider can hold an account sign-in, not only an API key.** Each provider reports its credential as `none`, an API key, or an account sign-in, and says whether that sign-in still works or needs to be repeated. The Providers page shows the state and signs out of an account credential. It starts a device-code sign-in only for a provider that supports one, and no built-in provider does yet.
 - Providers: **Sign in with OpenRouter** creates the provider's API key from the Providers page without copy-paste. The code is exchanged on the server, so the key never reaches the browser URL.
+- Providers: a ChatGPT plan provider signs in with **Sign in** on its Providers card. NusaShell runs the official Codex CLI's device login (`codex login --device-auth`) in a home it owns, imports the tokens into the provider's vault entry, and refreshes them itself. Requires the `codex` command on PATH.
+- Providers: a third **OAuth** tab lists the providers you sign in to with an account, such as ChatGPT plan and OpenRouter. The server classifies each provider (`connection`), so the API tab holds only the providers you set by hand, with their host and key.
 
 ### Changed
 
@@ -137,6 +139,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Fusion waits keep a progress-capable MCP client's call alive with progress notifications**, so a Claude Code lead no longer re-enters its model every 4m30s while its sidekick works; clients without a progress token keep the 4m30s `wait_window` release.
 - **Provider model lists use the available dialog space.** Switch between provider settings and models without scrolling the dialog to reach the model list.
 - **A guard that could not check says so.** When the guard's check failed (its model call failed, or its answer was unreadable), the room's guard line now reads *Guard could not check…* instead of *declined*. The verdict is still deny, and the record carries `checkFailed`.
+- Native tool calls are checked against their declared schema before the guard review and the executor: a call with malformed arguments returns `error: invalid <tool> input: …` without a guard review or an executor run.
 
 ### Removed
 
@@ -215,6 +218,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Searching a ticket number finds that ticket whatever the filters are.** A search that is exactly `#N` or `N` returns that ticket even when the status preset, kind, label, assignee, or archive filter would hide it; a missing number reads "No ticket #N in this project." A mixed search ranks the ticket with a matching number first. The rule is the server's, so the board tool and the CLI see the same answers. (#195)
 - Concurrent configuration reloads no longer revert settings to an older snapshot after a newer one has been applied.
 - Settings → Skills shows all populated groups and their counts before the first page of rows, and the catalog scrolls with Settings on phones.
+- ACP agents: NusaShell re-sends the owner profile, persona, project instructions, and contact brief after an agent compacts its own context, so the next message carries them again.
+- The board search box shows the active search after you open a ticket and go Back, and clears it with its own × control.
+- A live board update reloads the list with the current search and filters, not the ones the board opened with.
+- The board keeps its search and open ticket across a full page reload, even when the page loads before the conversation info.
+- The board list keeps its scroll position across a full page reload.
 
 ## [0.1.9] - 2026-12-07
 

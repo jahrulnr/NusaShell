@@ -29,7 +29,7 @@ type headCall struct {
 // prompt and the replayed history each call saw.
 type headRecordingSvc struct{ calls []headCall }
 
-func (s *headRecordingSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *headRecordingSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	call := headCall{prompt: conv.SystemPrompt()}
 	for _, m := range conv.ModelReplay() {
 		call.msgs = append(call.msgs, m.Role().String()+"|"+m.UserType().String()+"|"+m.Content())

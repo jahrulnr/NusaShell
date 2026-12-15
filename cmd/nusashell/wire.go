@@ -544,7 +544,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 			if err != nil {
 				return dservice.VisionTarget{}, err
 			}
-			return dservice.VisionTarget{Provider: prov, Model: model, Service: svc, Key: bearer.Token}, nil
+			return dservice.VisionTarget{Provider: prov, Model: model, Service: svc, Key: bearer.Token, AccountID: bearer.AccountID}, nil
 		},
 	}
 	// Descriptions live behind a repository, so a deleted room's text leaves

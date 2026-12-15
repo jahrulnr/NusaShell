@@ -28,7 +28,6 @@ var legacyRouteDocDebt = map[string]string{
 	"POST /api/memories":                      "pre-existing memory creation surface; documentation debt",
 	"DELETE /api/memories/{}":                 "pre-existing memory deletion surface; documentation debt",
 	"POST /api/memories/{}/actions":           "pre-existing memory action surface; documentation debt",
-	"GET /api/memory-suggestions":             "pre-existing memory-suggestion list surface; documentation debt",
 	"POST /api/memory-suggestions/{}/actions": "pre-existing memory-suggestion decision surface; documentation debt",
 }
 

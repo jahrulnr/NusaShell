@@ -59,7 +59,7 @@ func TestFailConversationMarksAfterText(t *testing.T) {
 // shape of a turn that wrote text before it died.
 type textThenFailSvc struct{ err error }
 
-func (s textThenFailSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s textThenFailSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	m, err := entity.NewMessage(enum.RoleAssistant, "partial answer")
 	if err != nil {
 		return err

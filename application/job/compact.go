@@ -180,7 +180,7 @@ func (d Deps) compact(ctx context.Context, convID string, conv *aggregate.Conver
 		}
 	}
 
-	key, err := d.credential(ctx, prov)
+	bearer, err := d.credential(ctx, prov)
 	if err != nil {
 		return err
 	}
@@ -194,7 +194,7 @@ func (d Deps) compact(ctx context.Context, convID string, conv *aggregate.Conver
 				return "", apperror.New(408, "compaction canceled", err)
 			}
 			before := len(scratch.Messages())
-			if err := svc.Send(valueobject.WithCallPurpose(ctx, enum.CallPurposeCompact), scratch, prov, key, wire, nil); err != nil {
+			if err := svc.Send(valueobject.WithCallPurpose(ctx, enum.CallPurposeCompact), scratch, prov, bearer.Token, bearer.AccountID, wire, nil); err != nil {
 				// The provider counts differently than the estimate:
 				// believe it, and send a smaller handoff.
 				if apperror.As(err).StatusCode() == 413 && budget > 1 {

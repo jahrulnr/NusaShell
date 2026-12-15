@@ -5,7 +5,7 @@ import { installDOM, doc, Ev } from './dom.mjs';
 installDOM();
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { calls, mockApi, sleep } from './env.mjs';
+import { calls, mockApi, sleep, fireEvent } from './env.mjs';
 import { filterQuery, defaultFilters, statusGroups, activeFilterChips, onBoardChanged, boardChanged } from '../lib/board.js';
 
 test('filterQuery omits every default', () => {
@@ -186,6 +186,177 @@ test('without a project the pane explains itself', async () => {
   render(html`<${BoardPane} projectId=${''} room=${{ id: 'c1', info: {} }} />`, host);
   await until('the not-available state', () => host.textContent.includes('The board belongs to projects'));
   assert.ok(host.textContent.includes('The board belongs to projects'), 'not-available state renders');
+  host.remove();
+});
+
+test('a projectless board pane writes no kept slice', async () => {
+  mockApi({});
+  const r = { id: 'c_noproj', info: {} };
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${BoardPane} projectId=${''} room=${r} />`, host);
+  await until('the not-available state', () => host.textContent.includes('The board belongs to projects'));
+  await sleep(50); // let the mount effects register their cleanups
+  render(null, host);
+  host.remove();
+  assert.equal(r.panes?.board, undefined, 'a projectless pane wrote a board slice');
+});
+
+// ---------- kept scroll ----------
+
+const scrollEl = (host) => {
+  let el = host.querySelector('[data-ticket-row]');
+  while (el && !el._evreg?.scroll) el = el.parentElement;
+  return el;
+};
+const scrollTo = (host, top) => {
+  const el = scrollEl(host);
+  el.scrollTop = top;
+  el.dispatchEvent(new Ev('scroll', { bubbles: true }));
+};
+const mountScroll = async () => {
+  mockApi({
+    'GET /api/projects/p1/tickets': { tickets: [ticket()], total: 1, counts: { live: 1, archived: 0, unread: 0, byStatus: { todo: 1 } } },
+    'GET /api/projects/p1/conversations': [],
+  });
+  state.projectThreads = { p1: [] };
+  const r = { id: 'c_scroll', info: { projectId: 'p1' } };
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${BoardPane} projectId="p1" room=${r} />`, host);
+  await until('the ticket row', () => host.querySelector('[data-ticket-row]'));
+  return { r, host };
+};
+
+test('pagehide writes the list scroll into the kept slice', async () => {
+  const { r, host } = await mountScroll();
+  scrollTo(host, 300);
+  fireEvent('pagehide');
+  assert.equal(r.panes?.board?.scrollTop, 300, 'pagehide did not keep the scroll offset');
+  render(null, host);
+  host.remove();
+});
+
+test('beforeunload writes the list scroll into the kept slice', async () => {
+  const { r, host } = await mountScroll();
+  scrollTo(host, 420);
+  fireEvent('beforeunload');
+  assert.equal(r.panes?.board?.scrollTop, 420, 'beforeunload did not keep the scroll offset');
+  render(null, host);
+  host.remove();
+});
+
+test('a hidden visibilitychange writes the list scroll into the kept slice', async () => {
+  const { r, host } = await mountScroll();
+  scrollTo(host, 240);
+  doc.visibilityState = 'hidden';
+  doc.dispatchEvent(new Ev('visibilitychange'));
+  doc.visibilityState = 'visible';
+  assert.equal(r.panes?.board?.scrollTop, 240, 'hiding the tab did not keep the scroll offset');
+  render(null, host);
+  host.remove();
+});
+
+test('a visible visibilitychange writes nothing', async () => {
+  const { r, host } = await mountScroll();
+  scrollTo(host, 120);
+  doc.visibilityState = 'visible';
+  doc.dispatchEvent(new Ev('visibilitychange'));
+  assert.equal(r.panes?.board?.scrollTop, undefined, 'a visible tab wrote the scroll offset');
+  render(null, host);
+  host.remove();
+});
+
+test('a projectless pane writes no scroll on pagehide', async () => {
+  mockApi({});
+  const r = { id: 'c_noscroll', info: {} };
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${BoardPane} projectId=${''} room=${r} />`, host);
+  await until('the not-available state', () => host.textContent.includes('The board belongs to projects'));
+  await sleep(50);
+  fireEvent('pagehide');
+  assert.equal(r.panes?.board, undefined, 'a projectless pane wrote a board slice on pagehide');
+  render(null, host);
+  host.remove();
+});
+
+// ---------- the search box ----------
+
+const searchInput = (host) => [...host.querySelectorAll('input')].find((i) => i.getAttribute('aria-label') === 'Search tickets');
+const boxText = (host) => { const i = searchInput(host); return i?.value ?? i?.getAttribute('value') ?? ''; };
+const clearSearchBtn = (host) => [...host.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Clear search');
+const backBtn = (host) => [...host.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Back to the list');
+const typeQuery = (host, value) => {
+  const input = searchInput(host);
+  input.value = value;
+  input.dispatchEvent(new Ev('input', { bubbles: true }));
+};
+
+test('the search box shows the active query after opening a ticket and going back', async () => {
+  mockApi({
+    'GET /api/projects/p1/tickets/1': () => detailDoc([]),
+    'GET /api/projects/p1/tickets': { tickets: [ticket()], total: 1, counts: { live: 1, archived: 0, unread: 0, byStatus: { todo: 1 } } },
+    'GET /api/projects/p1/conversations': [],
+  });
+  state.projectThreads = { p1: [] };
+  const host = mount();
+  await until('the ticket row', () => host.querySelector('[data-ticket-row]'));
+  assert.equal(clearSearchBtn(host), undefined, 'no clear control while the box is empty');
+
+  typeQuery(host, 'needle');
+  await until('the filtered request', () => calls.some((c) => c.url.includes('q=needle')));
+  await until('the clear control', () => clearSearchBtn(host));
+
+  host.querySelector('[data-ticket-row]').click();
+  await until('the ticket detail', () => backBtn(host));
+  backBtn(host).click();
+  await until('the list again', () => host.querySelector('[data-ticket-row]'));
+  assert.equal(boxText(host), 'needle', 'the remounted box shows the committed search');
+  host.remove();
+});
+
+test('the clear control empties the box and the search without a debounce', async () => {
+  mockApi({
+    'GET /api/projects/p1/tickets': { tickets: [ticket()], total: 1, counts: { live: 1, archived: 0, unread: 0, byStatus: { todo: 1 } } },
+    'GET /api/projects/p1/conversations': [],
+  });
+  state.projectThreads = { p1: [] };
+  const host = mount();
+  await until('the ticket row', () => host.querySelector('[data-ticket-row]'));
+
+  typeQuery(host, 'needle');
+  await until('the filtered request', () => calls.some((c) => c.url.includes('q=needle')));
+  await until('the clear control', () => clearSearchBtn(host));
+
+  const before = calls.length;
+  clearSearchBtn(host).click();
+  await until('the box emptied', () => boxText(host) === '');
+  await until('the unfiltered request', () => calls.slice(before).some((c) =>
+    c.method === 'GET' && c.url.startsWith('/api/projects/p1/tickets?') && !c.url.includes('q=')));
+  assert.equal(boxText(host), '', 'the box stays empty');
+  assert.equal(clearSearchBtn(host), undefined, 'the clear control hides with an empty box');
+  host.remove();
+});
+
+test('a live board update reloads the list with the current filters, not the mount-time ones', async () => {
+  mockApi({
+    'GET /api/projects/p1/tickets': { tickets: [], total: 0, counts: { live: 0, archived: 0, unread: 0, byStatus: {} } },
+    'GET /api/projects/p1/conversations': [],
+  });
+  state.projectThreads = { p1: [] };
+  const host = mount();
+  const listCalls = () => calls.filter((c) => c.method === 'GET' && c.url.startsWith('/api/projects/p1/tickets?'));
+  await until('the first list load', () => listCalls().length >= 1);
+
+  typeQuery(host, 'needle');
+  await until('the searched request', () => listCalls().some((c) => c.url.includes('q=needle')));
+
+  const settledCalls = listCalls().length;
+  boardChanged({ projectId: 'p1', ticketId: 'tk_1' });
+  await until('the quiet reload', () => listCalls().length > settledCalls);
+  const reload = listCalls().at(-1);
+  assert.ok(reload.url.includes('q=needle'), 'the frame reload carries the current search');
   host.remove();
 });
 

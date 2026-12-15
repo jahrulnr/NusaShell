@@ -1023,7 +1023,7 @@ func TestAdapterNoAppendIsInternalError(t *testing.T) {
 
 type noAppendSvc struct{}
 
-func (noAppendSvc) Send(_ context.Context, _ *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (noAppendSvc) Send(_ context.Context, _ *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	return nil
 }
 
@@ -1112,7 +1112,7 @@ func TestSendToolLoop(t *testing.T) {
 // answers with finish=stop. It satisfies the TextModelService port.
 type scriptSvc struct{ calls int32 }
 
-func (s *scriptSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *scriptSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	n := atomic.AddInt32(&s.calls, 1)
 	var m entity.Message
 	if n == 1 {
@@ -1135,7 +1135,7 @@ type echoTool struct{}
 
 type environmentService struct{ label string }
 
-func (s environmentService) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s environmentService) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	last := conv.Last()
 	calls := last.ToolCalls()
 	settled := last.Role() == enum.RoleAssistant && len(calls) > 0 &&

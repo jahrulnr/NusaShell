@@ -18,7 +18,7 @@ type selectionSpy struct {
 	fail      error
 }
 
-func (s *selectionSpy) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, model entity.Model, _ event.TurnEventHandler) error {
+func (s *selectionSpy) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, model entity.Model, _ event.TurnEventHandler) error {
 	s.efforts = append(s.efforts, model.Effort())
 	s.upstreams = append(s.upstreams, model.Upstream())
 	if s.fail != nil {

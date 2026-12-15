@@ -9951,7 +9951,7 @@ components:
 
     ModelPreset:
       type: object
-      required: [id, title, why, endpoint, style, needsKey, local, custom]
+      required: [id, title, why, endpoint, style, needsKey, local, custom, connection]
       description: One connection a role card can offer — never a model id.
       properties:
         id: { type: string, description: "Slug the provider dialog pre-fills from (?preset=<id>)." }
@@ -9962,6 +9962,10 @@ components:
         needsKey: { type: boolean, description: "The owner must supply a credential." }
         local: { type: boolean, description: "Runs on this machine — nothing leaves it." }
         custom: { type: boolean, description: "Names no endpoint; opens the empty provider form." }
+        connection:
+          type: string
+          enum: [api_key, oauth]
+          description: How the provider authenticates — api_key for a hand-set key, oauth for a vendor sign-in."
       additionalProperties: false
 
     Message:
@@ -10331,7 +10335,7 @@ components:
 
     Provider:
       type: object
-      required: [id, name, style, endpoint, credential, broken, stream, aggregator, signInSupported, keySignInSupported, models]
+      required: [id, name, style, endpoint, credential, broken, stream, aggregator, signInSupported, keySignInSupported, connection, models]
       properties:
         id: { type: string, example: "openrouter" }
         name: { type: string, description: "Display name; may be empty." }
@@ -10356,6 +10360,10 @@ components:
         keySignInSupported:
           type: boolean
           description: True when the server can sign this provider in through a browser key consent (OpenRouter).
+        connection:
+          type: string
+          enum: [api_key, oauth]
+          description: The server's classification — oauth when NusaShell can sign this provider in, api_key otherwise. The web Providers page filters on it.
         models:
           type: array
           items: { $ref: "#/components/schemas/Model" }
@@ -10363,7 +10371,7 @@ components:
 
     ProviderWriteResult:
       type: object
-      required: [id, name, style, endpoint, credential, broken, stream, aggregator, signInSupported, keySignInSupported, models, added, removed]
+      required: [id, name, style, endpoint, credential, broken, stream, aggregator, signInSupported, keySignInSupported, connection, models, added, removed]
       description: |
         The provider projection plus the import outcome of the write that
         produced it — the response shape of `PUT /api/providers/{id}` and
@@ -10392,6 +10400,10 @@ components:
         keySignInSupported:
           type: boolean
           description: True when the server can sign this provider in through a browser key consent (OpenRouter).
+        connection:
+          type: string
+          enum: [api_key, oauth]
+          description: The server's classification — oauth when NusaShell can sign this provider in, api_key otherwise. The web Providers page filters on it.
         models:
           type: array
           items: { $ref: "#/components/schemas/Model" }

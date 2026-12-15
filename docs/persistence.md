@@ -585,9 +585,10 @@ parse as that object; anything else is an api key.
 The account sign-in object is:
 
 ```json
-{"kind":"oauth","access_token":"...","refresh_token":"...","expires_at":"<RFC 3339>","account_id":"...","email":"...","name":"...","revoked":true}
+{"kind":"oauth","access_token":"...","refresh_token":"...","client_id":"...","expires_at":"<RFC 3339>","account_id":"...","email":"...","name":"...","revoked":true}
 ```
 
+`client_id` is the issued OAuth client id, optional and omitted when empty;
 `revoked` is absent when false; `expires_at` is absent when the vendor
 never said. On read, a stored value that starts with `{` must parse as
 this object — a malformed `{` value fails the load as a stored

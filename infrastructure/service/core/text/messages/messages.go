@@ -70,7 +70,8 @@ func New(opts coretext.Options) *Service {
 // Send performs one messages attempt — request marshal, POST, decode,
 // then append the assistant message and usage onto conv. Stream mode is
 // selected by prov; events reach onEvent uniformly either way.
-func (s *Service) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, key string, model entity.Model, onEvent event.TurnEventHandler) (retErr error) {
+func (s *Service) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, key string, accountID string, model entity.Model, onEvent event.TurnEventHandler) (retErr error) {
+	// accountID is the ChatGPT account header; only the responses style sends it.
 	stream := prov.StreamMode()
 	body, err := encodeRequest(conv, model, stream, wire.MediaRoot{Dir: coretext.FileRoot(conv, s.fileRoot), Store: s.fileStore, Readers: s.readers})
 	if err != nil {

@@ -387,7 +387,7 @@ type turnWireProbe struct {
 	wires [][]string
 }
 
-func (p *turnWireProbe) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (p *turnWireProbe) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	p.seq++
 	p.wires = append(p.wires, wireNames(conv.Tools()))
 	if p.seq > 1 {

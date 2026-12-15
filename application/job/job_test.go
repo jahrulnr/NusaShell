@@ -48,7 +48,7 @@ type loopSvc struct {
 	seenConversationID string
 }
 
-func (s *loopSvc) Send(ctx context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *loopSvc) Send(ctx context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	s.calls++
 	s.seenConversationID = dservice.ConversationID(ctx)
 	m, _ := entity.NewMessage(enum.RoleAssistant, "one more tool")
@@ -92,7 +92,7 @@ func TestRunTurnStepCap(t *testing.T) {
 // in-memory entry was never persisted.
 type partial413Svc struct{ calls int }
 
-func (s *partial413Svc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *partial413Svc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	s.calls++
 	m, _ := entity.NewMessage(enum.RoleAssistant, "partial")
 	conv.Append(m)
@@ -141,7 +141,7 @@ func TestRunTurn413WithAppendedMessagePropagates(t *testing.T) {
 // the right adapter, which this compares by identity.
 type markerSvc struct{ name string }
 
-func (s *markerSvc) Send(_ context.Context, _ *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *markerSvc) Send(_ context.Context, _ *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	return nil
 }
 
@@ -243,7 +243,7 @@ func (chattyTool) Execute(_ context.Context, _ entity.ToolCall, emit dservice.To
 // first live Send, then answers finally on the second.
 type twoToolSvc struct{ calls int }
 
-func (s *twoToolSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *twoToolSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	s.calls++
 	m, _ := entity.NewMessage(enum.RoleAssistant, "working")
 	if s.calls == 1 {
@@ -431,7 +431,7 @@ func (t cancelingTool) Execute(ctx context.Context, _ entity.ToolCall, _ dservic
 // first executes (and cancels), the second never runs.
 type twoPendingSvc struct{ calls int }
 
-func (s *twoPendingSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *twoPendingSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	s.calls++
 	m, _ := entity.NewMessage(enum.RoleAssistant, "dispatching")
 	if s.calls == 1 {

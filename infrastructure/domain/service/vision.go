@@ -22,10 +22,11 @@ type VisionReading struct {
 // is the bearer material the call sends — resolved through the credential
 // seam when the target was built, never re-derived by the tool.
 type VisionTarget struct {
-	Provider *aggregate.Provider
-	Model    entity.Model
-	Service  TextModelService
-	Key      string
+	Provider  *aggregate.Provider
+	Model     entity.Model
+	Service   TextModelService
+	Key       string
+	AccountID string
 }
 
 // Vision is the bridge a tool asks before it sends a file to a model that can

@@ -20,6 +20,7 @@ type oauthVaultRecord struct {
 	Kind         string `json:"kind"` // always "oauth"
 	AccessToken  string `json:"access_token"`
 	RefreshToken string `json:"refresh_token,omitempty"`
+	ClientID     string `json:"client_id,omitempty"`
 	ExpiresAt    string `json:"expires_at,omitempty"` // RFC 3339, empty when zero
 	AccountID    string `json:"account_id,omitempty"`
 	Email        string `json:"email,omitempty"`
@@ -39,6 +40,7 @@ func encodeCredential(c valueobject.Credential) string {
 		Kind:         "oauth",
 		AccessToken:  t.AccessToken,
 		RefreshToken: t.RefreshToken,
+		ClientID:     t.ClientID,
 		AccountID:    t.Account.ID,
 		Email:        t.Account.Email,
 		Name:         t.Account.Name,
@@ -80,6 +82,7 @@ func decodeCredential(providerID, resolved string) (valueobject.Credential, erro
 	return valueobject.NewOAuthCredential(valueobject.OAuthToken{
 		AccessToken:  rec.AccessToken,
 		RefreshToken: rec.RefreshToken,
+		ClientID:     rec.ClientID,
 		ExpiresAt:    expiresAt,
 		Account: valueobject.OAuthAccount{
 			ID:    rec.AccountID,

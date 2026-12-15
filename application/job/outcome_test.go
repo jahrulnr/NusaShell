@@ -21,7 +21,7 @@ type toolThenAnswerSvc struct {
 	seen  []string
 }
 
-func (s *toolThenAnswerSvc) Send(ctx context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *toolThenAnswerSvc) Send(ctx context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	info, err := s.convs.Info(ctx, conv.ID())
 	if err != nil {
 		return err
@@ -100,7 +100,7 @@ func TestATurnStoresRunningUntilItsOutcome(t *testing.T) {
 // brokenSvc fails before writing anything.
 type brokenSvc struct{ err error }
 
-func (b brokenSvc) Send(_ context.Context, _ *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (b brokenSvc) Send(_ context.Context, _ *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	return b.err
 }
 

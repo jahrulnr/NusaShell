@@ -64,7 +64,7 @@ func TestListModelsCompletionMetadata(t *testing.T) {
 
 	g := newProvider(t, srv.URL, enum.StyleCompletion)
 	g.SetCredential(valueobject.NewAPIKeyCredential("k"))
-	models, err := New(nil).ListModels(t.Context(), g, "k")
+	models, err := New(nil).ListModels(t.Context(), g, "k", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,7 +255,7 @@ func TestListModelsModelsDevShape(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	models, err := New(nil).ListModels(t.Context(), newProvider(t, srv.URL, enum.StyleCompletion), "")
+	models, err := New(nil).ListModels(t.Context(), newProvider(t, srv.URL, enum.StyleCompletion), "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,7 +318,7 @@ func TestListModelsMessagesThinMetadata(t *testing.T) {
 	target, _ := url.Parse(srv.URL)
 	g := newProvider(t, "https://api.anthropic.com/v1", enum.StyleMessages)
 	g.SetCredential(valueobject.NewAPIKeyCredential("k"))
-	models, err := New(&http.Client{Transport: reroute{target}}).ListModels(t.Context(), g, "k")
+	models, err := New(&http.Client{Transport: reroute{target}}).ListModels(t.Context(), g, "k", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -359,7 +359,7 @@ func TestListModelsKeepsTheProvidersOwnIdsOnAMessagesStyle(t *testing.T) {
 	target, _ := url.Parse(srv.URL)
 	g := newProvider(t, "https://openrouter.ai/api/v1", enum.StyleMessages)
 	g.SetCredential(valueobject.NewAPIKeyCredential("k"))
-	models, err := New(&http.Client{Transport: reroute{target}}).ListModels(t.Context(), g, "k")
+	models, err := New(&http.Client{Transport: reroute{target}}).ListModels(t.Context(), g, "k", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -393,7 +393,7 @@ func TestListModelsGenerateContent(t *testing.T) {
 
 	g := newProvider(t, srv.URL, enum.StyleGenerateContent)
 	g.SetCredential(valueobject.NewAPIKeyCredential("k"))
-	models, err := New(nil).ListModels(t.Context(), g, "k")
+	models, err := New(nil).ListModels(t.Context(), g, "k", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -476,7 +476,7 @@ func TestListModelsKindFromOutputModalities(t *testing.T) {
 		}})
 	}))
 	defer srv.Close()
-	models, err := New(nil).ListModels(t.Context(), newProvider(t, srv.URL, enum.StyleCompletion), "")
+	models, err := New(nil).ListModels(t.Context(), newProvider(t, srv.URL, enum.StyleCompletion), "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -583,7 +583,7 @@ func TestListModelsAggregatorShape(t *testing.T) {
 
 	g := newProvider(t, srv.URL, enum.StyleCompletion)
 	g.SetCredential(valueobject.NewAPIKeyCredential("k"))
-	models, err := New(nil).ListModels(t.Context(), g, "k")
+	models, err := New(nil).ListModels(t.Context(), g, "k", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -694,7 +694,7 @@ func TestListModelsOpenRouterAsksForEveryOutput(t *testing.T) {
 	target, _ := url.Parse(srv.URL)
 	c := New(&http.Client{Transport: reroute{target}})
 
-	models, err := c.ListModels(t.Context(), newProvider(t, "https://openrouter.ai/api/v1", enum.StyleCompletion), "")
+	models, err := c.ListModels(t.Context(), newProvider(t, "https://openrouter.ai/api/v1", enum.StyleCompletion), "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -718,7 +718,7 @@ func TestListModelsOpenRouterAsksForEveryOutput(t *testing.T) {
 
 	// Another provider is not asked for what only OpenRouter understands.
 	query = "unset"
-	if _, err := New(nil).ListModels(t.Context(), newProvider(t, srv.URL, enum.StyleCompletion), ""); err != nil {
+	if _, err := New(nil).ListModels(t.Context(), newProvider(t, srv.URL, enum.StyleCompletion), "", ""); err != nil {
 		t.Fatal(err)
 	}
 	if query != "" {

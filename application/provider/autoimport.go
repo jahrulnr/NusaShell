@@ -153,7 +153,7 @@ func (app *ProviderApp) importModels(ctx context.Context, id string) (added, rem
 		cancel()
 		return nil, nil, false, err
 	}
-	catalog, err := app.catalog.ListModels(listCtx, loaded, bearer.Token)
+	catalog, err := app.catalog.ListModels(listCtx, loaded, bearer.Token, bearer.AccountID)
 	cancel()
 	if err != nil {
 		return nil, nil, false, err

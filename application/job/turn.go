@@ -98,14 +98,15 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 	// provider (hand-built deps) binds nothing and tools run provider-free.
 	// The bearer token resolves once per turn: an account sign-in refreshes
 	// here, before the first call, and every leg of the turn shares it.
-	var bearerToken string
+	var bearerToken, bearerAccountID string
 	if prov != nil {
-		key, err := d.credential(ctx, prov)
+		bearer, err := d.credential(ctx, prov)
 		if err != nil {
 			return err
 		}
-		bearerToken = key
-		ctx = dservice.WithWebProvider(ctx, dservice.WebProviderOf(prov, model.ID(), key))
+		bearerToken = bearer.Token
+		bearerAccountID = bearer.AccountID
+		ctx = dservice.WithWebProvider(ctx, dservice.WebProviderOf(prov, model.ID(), bearer.Token))
 	}
 	ccfg.Normalize()
 	// A room-bound limit set — the review room's step and compaction
@@ -467,7 +468,7 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 			// parts from its own stream, so nothing the failed attempt
 			// showed can splice into the answer this one commits.
 			parts = nil
-			err = svc.Send(valueobject.WithCallPurpose(ctx, enum.CallPurposeTurn), conv, prov, bearerToken, wireModel, captureEvent)
+			err = svc.Send(valueobject.WithCallPurpose(ctx, enum.CallPurposeTurn), conv, prov, bearerToken, bearerAccountID, wireModel, captureEvent)
 			// Every attempt re-arms the idle fold's clock: the last call's
 			// end plus the cache lifetime it declared is what stays warm.
 			cacheExpiresAt = time.Now().Add(wireModel.PromptCacheLifetime(wireStyle, conv.PromptCacheRejected()))
@@ -872,7 +873,7 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 							return err
 						}
 					}
-					if verr := validateMCPArguments(schema.Parameters(), json.RawMessage(call.Input())); verr != nil {
+					if verr := schema.ValidateArguments(json.RawMessage(call.Input())); verr != nil {
 						directInvalid = fmt.Sprintf("error: invalid %s input: %v", call.Name(), verr)
 					} else {
 						conv.SetTools(roomToolSchemas(ctx, conv, driver, d.SummaryTool).wire)
@@ -880,9 +881,11 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 				}
 			}
 			permitted := false
+			var callSchema valueobject.ToolSchema
 			for _, s := range conv.Tools() {
 				if s.Name() == call.Name() && s.CallableByAgent() && restrictedToolAllowed(ctx, s) {
 					permitted = true
+					callSchema = s
 					break
 				}
 			}
@@ -917,6 +920,18 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 			// extra MCP tool hot-swapped after the turn's catalog was
 			// filtered still answers to its server's grant.
 			execDenied := registered && !restrictedToolAllowed(ctx, tool.Schema())
+			// The arguments answer to the same schema the room declared —
+			// checked only for a call the policy gate already admitted, so
+			// a refused name leaks no schema detail. A malformed call is
+			// its own failed result recorded before the guard is ever
+			// consulted: a sensitive call with bad arguments never spends
+			// a guard round on input that cannot run.
+			var invalidArgs string
+			if permitted && !execDenied {
+				if verr := callSchema.ValidateArguments(json.RawMessage(call.Input())); verr != nil {
+					invalidArgs = fmt.Sprintf("error: invalid %s input: %v", call.Name(), verr)
+				}
+			}
 			// The guard's tool checkpoint (ADR-0015 §4) runs only after
 			// the policy gate passes — a call the policy refuses never
 			// reaches it. A sensitive call marks the turn touched even
@@ -930,7 +945,7 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 			// reach the denied request by another route. Those calls never
 			// ran, so they never mark the turn touched.
 			var inputDenial, guardFeedback *valueobject.GuardFeedback
-			if permitted && !execDenied {
+			if permitted && !execDenied && invalidArgs == "" {
 				if scope := guardScopeFrom(ctx); scope != nil {
 					inputDenial = scope.inputDenial()
 					if inputDenial == nil && registered && call.Name() != dservice.ToolAskOwner {
@@ -949,6 +964,14 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 				out, failed = directInvalid, true
 			case !permitted || execDenied:
 				out, failed = "error: tool not permitted", true
+			case summaryName != "" && call.Name() == summaryName:
+				// Offered on the wire so the fold's request is
+				// byte-identical to the turn's, but only the fold
+				// executes it — the refusal is the call's result,
+				// whatever its arguments.
+				out, failed = "error: the summary tool is only available during compaction", true
+			case invalidArgs != "":
+				out, failed = invalidArgs, true
 			case inputDenial != nil:
 				denied := inputDenial.ForTool()
 				out, failed = denied.Text(), true
@@ -998,11 +1021,6 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 					// stays a pure function of (policy, active set).
 					conv.SetTools(roomToolSchemas(ctx, conv, driver, d.SummaryTool).wire)
 				}
-			case summaryName != "" && call.Name() == summaryName:
-				// Offered on the wire so the fold's request is
-				// byte-identical to the turn's, but only the fold
-				// executes it — the refusal is the call's result.
-				out, failed = "error: the summary tool is only available during compaction", true
 			case !registered:
 				out, failed = "error: unknown tool "+call.Name(), true
 			default:

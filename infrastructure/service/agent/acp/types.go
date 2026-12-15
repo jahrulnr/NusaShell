@@ -463,7 +463,10 @@ type FileSystemCapabilities struct {
 
 type ClientSessionCapabilities struct {
 	ConfigOptions *SessionConfigOptionsCapabilities `json:"configOptions,omitempty"`
-	Notices       json.RawMessage                   `json:"notices,omitempty"`
+	// Compaction is the agent's own compaction report; an empty object is
+	// the capability, so a non-nil pointer means yes.
+	Compaction *struct{}       `json:"compaction,omitempty"`
+	Notices    json.RawMessage `json:"notices,omitempty"`
 }
 
 // SessionConfigOptionsCapabilities flags the session config-option shapes the

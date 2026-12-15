@@ -70,12 +70,15 @@ func TestCredentialOAuthStates(t *testing.T) {
 
 func TestCredentialNeverPrintsMaterial(t *testing.T) {
 	c := oauthCred(time.Now().Add(time.Hour), "rt-secret", false)
+	tok, _ := c.OAuth()
+	tok.ClientID = "client-id-secret"
+	c = c.WithOAuth(tok)
 	for _, s := range []string{
 		fmt.Sprintf("%v", c),
 		fmt.Sprintf("%+v", c),
 		fmt.Sprintf("%#v", c),
 	} {
-		for _, leak := range []string{"at-secret", "rt-secret"} {
+		for _, leak := range []string{"at-secret", "rt-secret", "client-id-secret"} {
 			if strings.Contains(s, leak) {
 				t.Fatalf("format %q leaked %q", s, leak)
 			}
@@ -85,7 +88,7 @@ func TestCredentialNeverPrintsMaterial(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, leak := range []string{"at-secret", "rt-secret"} {
+	for _, leak := range []string{"at-secret", "rt-secret", "client-id-secret"} {
 		if strings.Contains(string(raw), leak) {
 			t.Fatalf("json %s leaked %q", raw, leak)
 		}

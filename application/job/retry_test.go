@@ -32,7 +32,7 @@ type flakySvc struct {
 	upstream bool
 }
 
-func (s *flakySvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *flakySvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	if atomic.AddInt32(&s.calls, 1) <= s.fails {
 		if s.upstream {
 			return apperror.FromStatus(s.status, "provider request timed out", errors.New("provider HTTP response"))
@@ -348,7 +348,7 @@ type scriptedFailureSvc struct {
 	first error
 }
 
-func (s *scriptedFailureSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *scriptedFailureSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	s.calls++
 	if s.calls == 1 {
 		return s.first
@@ -418,7 +418,7 @@ type emitThenFailSvc struct {
 	status int
 }
 
-func (s *emitThenFailSvc) Send(_ context.Context, _ *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, emit event.TurnEventHandler) error {
+func (s *emitThenFailSvc) Send(_ context.Context, _ *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, emit event.TurnEventHandler) error {
 	atomic.AddInt32(&s.calls, 1)
 	emit(event.NewDeltaEvent("partial"))
 	return apperror.New(s.status, "upstream stream broken", errors.New("mid-read failure"))
@@ -430,7 +430,7 @@ type streamThenRecoverSvc struct {
 	calls int32
 }
 
-func (s *streamThenRecoverSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, emit event.TurnEventHandler) error {
+func (s *streamThenRecoverSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, emit event.TurnEventHandler) error {
 	if atomic.AddInt32(&s.calls, 1) == 1 {
 		emit(event.NewDeltaEvent("failed segment"))
 		return apperror.New(502, "upstream stream broken", errors.New("mid-read failure"))
@@ -500,7 +500,7 @@ type commitThenFailSvc struct {
 	status int
 }
 
-func (s *commitThenFailSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *commitThenFailSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	atomic.AddInt32(&s.calls, 1)
 	m, _ := entity.NewMessage(enum.RoleAssistant, "committed")
 	conv.Append(m)
@@ -650,7 +650,7 @@ func (e retryAfterError) Error() string             { return e.err.Error() }
 func (e retryAfterError) Unwrap() error             { return e.err }
 func (e retryAfterError) RetryAfter() time.Duration { return e.delay }
 
-func (s *retryAfterSvc) Send(_ context.Context, _ *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *retryAfterSvc) Send(_ context.Context, _ *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	atomic.AddInt32(&s.calls, 1)
 	return retryAfterError{err: apperror.New(429, "rate limited", errors.New("too many requests")), delay: 5 * time.Second}
 }

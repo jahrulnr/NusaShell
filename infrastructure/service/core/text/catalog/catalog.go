@@ -19,6 +19,7 @@ import (
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+	"github.com/jahrulnr/nusashell/infrastructure/service/codexcli"
 )
 
 type Catalog struct{ client *http.Client }
@@ -383,7 +384,14 @@ func catalogPricing(rates map[string]json.RawMessage) *valueobject.Pricing {
 // takes: the two are different facts, and asking an OpenAI-compatible
 // aggregator for its Anthropic-compatible view answers ids its own
 // endpoints reject.
-func (c *Catalog) ListModels(ctx context.Context, provider *aggregate.Provider, key string) ([]dservice.CatalogModel, error) {
+func (c *Catalog) ListModels(ctx context.Context, provider *aggregate.Provider, key string, accountID string) ([]dservice.CatalogModel, error) {
+	if codexPlanEndpoint(provider.Endpoint()) {
+		infos, err := codexcli.ListModels(ctx, c.client, provider.Endpoint(), key, accountID)
+		if err != nil {
+			return nil, err
+		}
+		return mapCodexModels(infos), nil
+	}
 	family := provider.APIFamily()
 	base := strings.TrimRight(provider.Endpoint(), "/") + "/models"
 	models := make([]dservice.CatalogModel, 0)
@@ -569,4 +577,36 @@ func (c *Catalog) ListUpstreams(ctx context.Context, provider *aggregate.Provide
 		}
 	}
 	return out, nil
+}
+
+// codexPlanEndpoint reports whether the provider endpoint is the
+// ChatGPT-plan Codex backend — the surface whose model catalog lives at
+// /models behind the account headers. The rule keys on the endpoint
+// host, like the wire adapters' rule, so a lookalike host never
+// inherits it. Pure predicate: testable without a live ChatGPT host.
+func codexPlanEndpoint(endpoint string) bool {
+	return enum.ChatGPT.MatchesEndpoint(endpoint)
+}
+
+// mapCodexModels converts the Codex backend's model entries into catalog
+// models, keeping only entries the backend marks API-visible — that
+// visibility policy belongs to the catalog, not the wire decode. It is a
+// separately testable algorithm: the /models fetch stays in codexcli.
+func mapCodexModels(infos []codexcli.ModelInfo) []dservice.CatalogModel {
+	out := make([]dservice.CatalogModel, 0, len(infos))
+	for _, mi := range infos {
+		if !mi.SupportedInAPI {
+			continue
+		}
+		name := mi.DisplayName
+		if name == "" {
+			name = mi.Slug
+		}
+		window := mi.ContextWindow
+		if window == 0 {
+			window = mi.MaxContextWindow
+		}
+		out = append(out, dservice.CatalogModel{ID: mi.Slug, Name: name, ContextWindow: window})
+	}
+	return out
 }

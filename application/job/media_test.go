@@ -46,7 +46,7 @@ type snapSvc struct {
 	folded bool
 }
 
-func (s *snapSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *snapSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	if s.live != nil && conv != s.live {
 		s.folded = true
 		m, _ := entity.NewMessage(enum.RoleAssistant, "handoff: earlier screenshots summarized")
@@ -238,7 +238,7 @@ type mediaCountSvc struct {
 	seen int
 }
 
-func (s *mediaCountSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *mediaCountSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	s.seen = conv.MediaCount(enum.ModalityImage)
 	m, _ := entity.NewMessage(enum.RoleAssistant, "done")
 	conv.Append(m)

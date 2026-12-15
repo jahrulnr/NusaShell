@@ -68,6 +68,9 @@ type turnSink struct {
 	media     int
 	// droppedUnknown logs one contentless or unbound update per id, not once per pulse.
 	droppedUnknown map[string]bool
+	// compactionSeen holds the (compactionId, status) notice pairs this
+	// turn already emitted, so a repeated frame says nothing twice.
+	compactionSeen map[string]bool
 	// streams holds each named ACP message's place in the reply, keyed by
 	// part kind and message id: a chunk appends to it and a v2 whole-message
 	// update replaces it, so one message keeps one part.
@@ -354,7 +357,32 @@ func (t *turnSink) apply(u acp.SessionUpdate) {
 			t.emit(event.NewNoticeEvent(enum.ParseNoticeSeverity(u.Severity), strings.TrimSpace(u.Title), text))
 		}
 	case "compaction_update":
-		t.emit(event.NewNoticeEvent(enum.NoticeInfo, "Compacting context", "The agent is compacting its context window."))
+		var sev enum.NoticeSeverity
+		var title, desc string
+		switch u.Status {
+		case "", "in_progress":
+			// A frame that names no status is the pre-capability shape; it
+			// still announces a compaction starting.
+			sev, title, desc = enum.NoticeInfo, "Compacting context", "The agent is compacting its context window."
+		case "completed":
+			sev, title, desc = enum.NoticeInfo, "Context compacted", "The owner profile and standing instructions will be sent again with the next message."
+		case "failed":
+			sev, title, desc = enum.NoticeWarning, "Context compaction failed", "The agent could not compact its context."
+		case "cancelled":
+			sev, title, desc = enum.NoticeInfo, "Context compaction was cancelled.", ""
+		}
+		if sev != "" {
+			// One notice per (compactionId, status): the agent may repeat a
+			// status, and each status says something different.
+			if t.compactionSeen == nil {
+				t.compactionSeen = map[string]bool{}
+			}
+			key := u.CompactionID + "\x1f" + u.Status
+			if !t.compactionSeen[key] {
+				t.compactionSeen[key] = true
+				t.emit(event.NewNoticeEvent(sev, title, desc))
+			}
+		}
 	case "compaction_summary_chunk", "user_message_chunk":
 		// The summary the agent writes of its own context is its working
 		// material, and the owner's message is already in the room.

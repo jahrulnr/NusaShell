@@ -1677,8 +1677,11 @@ func TestClientCapsAdvertiseOnlyBooleanConfigOptions(t *testing.T) {
 		t.Fatalf("elicitation caps = %s, want only form:{} — url stays unpromised", caps["elicitation"])
 	}
 	var sess map[string]json.RawMessage
-	if err := json.Unmarshal(caps["session"], &sess); err != nil || len(sess) != 1 {
-		t.Fatalf("session caps = %s, want only configOptions", caps["session"])
+	if err := json.Unmarshal(caps["session"], &sess); err != nil || len(sess) != 2 {
+		t.Fatalf("session caps = %s, want configOptions and compaction", caps["session"])
+	}
+	if string(sess["compaction"]) != "{}" {
+		t.Fatalf("compaction caps = %s, want {}", sess["compaction"])
 	}
 	var co map[string]json.RawMessage
 	if err := json.Unmarshal(sess["configOptions"], &co); err != nil || len(co) != 1 || string(co["boolean"]) != "{}" {

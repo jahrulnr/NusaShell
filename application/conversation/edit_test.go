@@ -472,7 +472,7 @@ func (b *blockingTool) Execute(ctx context.Context, _ entity.ToolCall, _ dservic
 // "blocking" tool, any later call (the post-edit resend) answers "done".
 type blockingScriptSvc struct{ calls atomic.Int32 }
 
-func (s *blockingScriptSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *blockingScriptSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	var m entity.Message
 	if s.calls.Add(1) == 1 {
 		m, _ = entity.NewMessage(enum.RoleAssistant, "need a tool")

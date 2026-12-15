@@ -28,9 +28,12 @@ type OAuthAccount struct {
 type OAuthToken struct {
 	AccessToken  string
 	RefreshToken string
-	ExpiresAt    time.Time // zero when the vendor did not say
-	Account      OAuthAccount
-	Revoked      bool // a refresh was refused for good: the account must sign in again
+	// ClientID is the client id the vendor issued to this install for this
+	// account. Refresh must present it. Empty for a vendor that issues none.
+	ClientID  string
+	ExpiresAt time.Time // zero when the vendor did not say
+	Account   OAuthAccount
+	Revoked   bool // a refresh was refused for good: the account must sign in again
 }
 
 // Credential is a provider's sign-in material. Fields are unexported.

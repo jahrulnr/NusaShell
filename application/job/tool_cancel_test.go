@@ -62,7 +62,7 @@ func (s *stoppedTool) Execute(ctx context.Context, _ entity.ToolCall, emit dserv
 // toolCallSvc asks for one exec call and stops there.
 type toolCallSvc struct{ calls int }
 
-func (s *toolCallSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *toolCallSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	s.calls++
 	if s.calls > 1 {
 		return apperror.New(500, "provider called again", nil)
@@ -345,7 +345,7 @@ type streamThenBlockSvc struct {
 	started chan struct{}
 }
 
-func (s *streamThenBlockSvc) Send(ctx context.Context, _ *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, onEvent event.TurnEventHandler) error {
+func (s *streamThenBlockSvc) Send(ctx context.Context, _ *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, onEvent event.TurnEventHandler) error {
 	onEvent(event.NewDeltaEvent("the answer so far"))
 	close(s.started)
 	<-ctx.Done()

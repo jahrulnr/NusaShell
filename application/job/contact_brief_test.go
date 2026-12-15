@@ -19,7 +19,7 @@ import (
 // what one encoder does with it.
 type replaySvc struct{ texts []string }
 
-func (s *replaySvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *replaySvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	for _, m := range conv.ModelReplay() {
 		if m.Role() == enum.RoleUser {
 			s.texts = append(s.texts, coretext.UserText(m))

@@ -18,6 +18,7 @@ const (
 	OpenAI      ProviderHost = "api.openai.com"
 	OpenRouter  ProviderHost = "openrouter.ai"
 	OpenCode    ProviderHost = "opencode.ai"
+	ChatGPT     ProviderHost = "chatgpt.com"
 	Anthropic   ProviderHost = "api.anthropic.com"
 	Deepseek    ProviderHost = "api.deepseek.com"
 	Gemini      ProviderHost = "generativelanguage.googleapis.com"
@@ -47,7 +48,7 @@ func (r ProviderHost) MatchesEndpoint(endpoint string) bool {
 
 func ParseProviderHost(v string) (ProviderHost, bool) {
 	switch r := ProviderHost(v); r {
-	case OpenAI, OpenRouter, OpenCode, Anthropic, Deepseek, Gemini, GLM, TokenRouter, XAI:
+	case OpenAI, OpenRouter, OpenCode, ChatGPT, Anthropic, Deepseek, Gemini, GLM, TokenRouter, XAI:
 		return r, true
 	}
 	return "unknown", false

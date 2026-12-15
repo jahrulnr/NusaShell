@@ -7,7 +7,7 @@ import { api, errorText, setCsrf } from '../lib/api.js';
 import { loadProviders, loadUsage, navigate, deleteAllRooms, loadBoss, bossHeartbeat } from '../lib/chat.js';
 import { useSettingsDoc, getPath } from '../lib/settings.js';
 import { ensureSkillsRoute, skillsRouteState, watchSkillsRoute } from '../lib/skills.js';
-import { API_STYLES, AGGREGATORS, STYLE_SHORT, MODEL_TYPES, UNUSED_MODEL_TYPES, PROMPT_CACHE_TTLS, promptCacheTtlValue, credentialBadge, signInLabel } from '../lib/providers.js';
+import { API_STYLES, AGGREGATORS, STYLE_SHORT, MODEL_TYPES, UNUSED_MODEL_TYPES, PROMPT_CACHE_TTLS, promptCacheTtlValue, credentialBadge, signInLabel, providersForTab, presetsForTab, PROVIDERS_PAGE_INTRO, OAUTH_PROVIDERS_INTRO, OAUTH_PROVIDERS_EMPTY } from '../lib/providers.js';
 import { useProviderSignIn } from '../lib/signin.js';
 import { keySignInLabel, KEY_SIGN_IN_HINT } from '../lib/keysignin.js';
 import { Icon } from './icons.js';
@@ -30,7 +30,7 @@ import { Personas } from './personas.js';
 import { optionCount } from './media-options.js';
 import { Markdown } from './transcript.js';
 import { settleInstall } from '../lib/install.js';
-import { modelPresets, presetProvider } from '../lib/modelpresets.js';
+import { modelPresets, presetProvider, presetHref } from '../lib/modelpresets.js';
 import { AUTO_CONTINUE_LIMIT } from '../lib/disclosures.js';
 import { normalizeSearch } from '../lib/models.js';
 import { providerDialogKept, keepProviderDialog } from '../lib/provider-dialog-state.js';
@@ -42,7 +42,7 @@ import { WindowedList } from './windowed-list.js';
 // Providers page on its ACP tab, so the nav and the header name Providers.
 export const SECTION_GROUPS = [
   { label: 'Runtimes', items: [
-    { id: 'providers', label: 'Providers', icon: 'server', desc: 'Model APIs and ACP agents', also: ['agents'] },
+    { id: 'providers', label: 'Providers', icon: 'server', desc: 'Model APIs, account sign-ins, and ACP agents', also: ['oauth', 'agents'] },
     { id: 'models', label: 'Models', icon: 'spark', desc: 'Text, image, video, audio roles' },
     { id: 'fusions', label: 'Fusions', icon: 'link', desc: 'Lead and sidekick pairs' },
   ] },
@@ -140,7 +140,7 @@ export function SettingsView() {
     </header>
     <div class="flex-1 min-h-0 overflow-y-auto">
       <div class=${cx('mx-auto w-full px-4 sm:px-6 py-6 sm:py-8', section === 'skills' ? 'max-w-[76rem]' : 'max-w-3xl')}>
-        ${(section === 'providers' || section === 'agents') && html`<${ProvidersPage} tab=${section} arg=${s.route.arg} />`}
+        ${(section === 'providers' || section === 'oauth' || section === 'agents') && html`<${ProvidersPage} tab=${section} arg=${s.route.arg} />`}
         ${section === 'models' && html`<${Models} arg=${s.route.arg} />`}
         ${section === 'fusions' && html`<${Fusions} arg=${s.route.arg} />`}
         ${section === 'channels' && html`<${Channels} />`}
@@ -188,21 +188,28 @@ const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px]
 // opened at #/settings/agents/<id> opens over the ACP tab.
 const PROVIDER_TABS = [
   { id: 'providers', label: 'API providers', icon: 'server', href: '#/settings/providers' },
+  { id: 'oauth', label: 'OAuth', icon: 'key', href: '#/settings/oauth' },
   { id: 'agents', label: 'ACP agents', icon: 'bot', href: '#/settings/agents' },
 ];
 
 function ProvidersPage({ tab, arg }) {
   return html`<div>
     <h2 class="text-[17px] font-semibold">Providers</h2>
-    <p class="text-muted text-[13px] mt-0.5">Where threads get their models: an API you hold a key for, or an agent CLI on this machine.</p>
+    <p class="text-muted text-[13px] mt-0.5">${PROVIDERS_PAGE_INTRO}</p>
     <${Tabs} label="Provider kind" tabs=${PROVIDER_TABS} current=${tab} class="mt-4 mb-5" />
-    ${tab === 'providers' ? html`<${Providers} arg=${arg} />` : html`<${Agents} arg=${arg} />`}
+    ${tab === 'agents' ? html`<${Agents} arg=${arg} />`
+      : html`<${Providers} connection=${tab === 'oauth' ? 'oauth' : 'api_key'} arg=${arg} />`}
   </div>`;
 }
 
-function Providers({ arg }) {
+function Providers({ arg, connection }) {
   const s = useStore();
   const g = s.providers;
+  // The server's connection field is the only filter: api_key rows live on
+  // the API tab, oauth rows on the OAuth tab. tabPath keeps every in-page
+  // navigation on the tab that owns the row.
+  const items = providersForTab(g.items, connection);
+  const tabPath = connection === 'oauth' ? 'oauth' : 'providers';
   // arg may carry a query — #/settings/providers/new?preset=<id> opens the
   // new-provider form already filled from one of the Utility presets. The
   // list is fetched once per page load; an unknown id falls back to the
@@ -227,22 +234,28 @@ function Providers({ arg }) {
   const editing = head === 'new'
     ? (presetID ? presetReady : { isNew: true })
     : g.items.find((x) => x.id === head);
-  const close = () => navigate('#/settings/providers');
+  const close = () => navigate('#/settings/' + tabPath);
   return html`<div>
-    <${TabIntro} desc="Models reached over an API, such as OpenRouter, OpenAI, or a local server. Keys are write-only — they never come back to the browser."
-      action=${html`<${Button} kind="primary" onClick=${() => navigate('#/settings/providers/new')}><${Icon} name="plus" size=${14} /> Add provider</${Button}>`} />
+    <${TabIntro} desc=${connection === 'oauth' ? OAUTH_PROVIDERS_INTRO : "Models reached over an API, such as OpenRouter, OpenAI, or a local server. Keys are write-only — they never come back to the browser."}
+      action=${html`<${Button} kind="primary" onClick=${() => navigate('#/settings/' + tabPath + '/new')}><${Icon} name="plus" size=${14} /> Add provider</${Button}>`} />
+    <${PresetChoices} connection=${connection} />
     ${g.status === 'loading' && html`<div class="flex flex-col gap-2">${[1, 2].map(() => html`<div class="skeleton h-[72px] rounded-xl"></div>`)}</div>`}
     ${g.status === 'error' && html`<${ErrorBlock} title="Could not load providers" message=${g.error} onRetry=${loadProviders} />`}
-    ${g.status === 'ready' && !g.items.length && html`<div class="rounded-xl border border-dashed border-line p-8 text-center">
-      <p class="font-medium">No providers yet</p>
-      <p class="text-muted text-[13px] mt-1">Add an OpenAI-compatible, Responses, Anthropic Messages, or Gemini endpoint to start chatting.</p>
-      <${Button} class="mt-4" kind="primary" onClick=${() => navigate('#/settings/providers/new')}>Add provider</${Button}>
-    </div>`}
+    ${g.status === 'ready' && !items.length && (connection === 'oauth'
+      ? html`<div class="rounded-xl border border-dashed border-line p-8 text-center">
+        <p class="text-muted text-[13px]">${OAUTH_PROVIDERS_EMPTY}</p>
+        <${Button} class="mt-4" kind="primary" onClick=${() => navigate('#/settings/' + tabPath + '/new')}>Add provider</${Button}>
+      </div>`
+      : html`<div class="rounded-xl border border-dashed border-line p-8 text-center">
+        <p class="font-medium">No providers yet</p>
+        <p class="text-muted text-[13px] mt-1">Add an OpenAI-compatible, Responses, Anthropic Messages, or Gemini endpoint to start chatting.</p>
+        <${Button} class="mt-4" kind="primary" onClick=${() => navigate('#/settings/' + tabPath + '/new')}>Add provider</${Button}>
+      </div>`)}
     <div class="flex flex-col gap-2">
-      ${g.items.map((x) => {
+      ${items.map((x) => {
         const badge = credentialBadge(x.credential);
         const listed = x.models.filter((m) => m.listed !== false).length;
-        return html`<button key=${x.id} type="button" onClick=${() => navigate('#/settings/providers/' + encodeURIComponent(x.id))}
+        return html`<button key=${x.id} type="button" onClick=${() => navigate('#/settings/' + tabPath + '/' + encodeURIComponent(x.id))}
           class="text-left rounded-xl border border-line bg-panel hover:bg-hover px-4 py-3 flex items-center gap-4">
           <div class="flex-1 min-w-0">
             <div class="flex items-center gap-2"><span class="font-medium truncate">${x.name || x.id}</span>
@@ -259,6 +272,32 @@ function Providers({ arg }) {
     </div>
     ${head && head !== 'new' && g.status === 'ready' && !editing && html`<${ErrorBlock} class="mt-4" title="Provider not found" message=${`No provider named “${head}”.`} />`}
     <${ProviderDialog} key=${(arg || '') + (editing ? ':1' : ':0')} provider=${editing} onClose=${close} />
+  </div>`;
+}
+
+// PresetChoices offers the tab's connection presets as its New choices —
+// the same rows the Models cards show, filtered by the server's
+// connection field like the provider list itself.
+function PresetChoices({ connection }) {
+  const [st, setSt] = useState({ status: 'loading', presets: [] });
+  useEffect(() => {
+    let live = true;
+    modelPresets().then(
+      (list) => { if (live) setSt({ status: 'ready', presets: presetsForTab(list, connection) }); },
+      () => { if (live) setSt({ status: 'ready', presets: [] }); },
+    );
+    return () => { live = false; };
+  }, [connection]);
+  if (st.status !== 'ready' || !st.presets.length) return null;
+  return html`<div class="flex flex-col gap-2 mb-4">
+    ${st.presets.map((p) => html`<div key=${p.id} class="flex items-start gap-3 rounded-xl border border-line bg-panel px-4 py-3">
+      <div class="flex-1 min-w-0">
+        <div class="text-[13px] font-medium">${p.title}</div>
+        <p class="text-xs text-muted mt-0.5">${p.why}</p>
+      </div>
+      <a href=${presetHref(p)} class="shrink-0 text-xs text-accent underline pt-0.5"
+        onClick=${(e) => { e.preventDefault(); navigate(presetHref(p)); }}>Connect</a>
+    </div>`)}
   </div>`;
 }
 

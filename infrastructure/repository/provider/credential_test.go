@@ -172,3 +172,52 @@ func TestSaveCredentialLoadRoundtrip(t *testing.T) {
 		t.Fatalf("loaded token = %+v, want %+v", gt, wt)
 	}
 }
+
+// R8: an issued client id round-trips through encode → decode with the
+// rest of the token.
+func TestCredentialEncodeDecodeOAuthClientID(t *testing.T) {
+	in := oauthToken()
+	in.ClientID = "oaiapp_test123"
+	decoded, err := decodeCredential("p", encodeCredential(valueobject.NewOAuthCredential(in)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := decoded.OAuth()
+	if !ok {
+		t.Fatalf("decoded kind = %v, want oauth", decoded.Kind())
+	}
+	if got.ClientID != "oaiapp_test123" || got.AccessToken != in.AccessToken ||
+		got.RefreshToken != in.RefreshToken || !got.ExpiresAt.Equal(in.ExpiresAt) ||
+		got.Account != in.Account || got.Revoked != in.Revoked {
+		t.Fatalf("decoded token = %+v, want %+v", got, in)
+	}
+}
+
+// R9: a vault record written before client_id existed decodes with an
+// empty ClientID and no error.
+func TestDecodeOAuthWithoutClientID(t *testing.T) {
+	stored := `{"kind":"oauth","access_token":"at","refresh_token":"rt","account_id":"a1","email":"e@x","name":"E"}`
+	c, err := decodeCredential("p", stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, ok := c.OAuth()
+	if !ok {
+		t.Fatalf("decoded kind = %v, want oauth", c.Kind())
+	}
+	if tok.ClientID != "" {
+		t.Fatalf("ClientID = %q, want empty", tok.ClientID)
+	}
+}
+
+// R10: an empty ClientID encodes with no client_id key in the JSON.
+func TestEncodeOAuthEmptyClientIDOmitsKey(t *testing.T) {
+	raw := encodeCredential(valueobject.NewOAuthCredential(oauthToken()))
+	var rec map[string]any
+	if err := json.Unmarshal([]byte(raw), &rec); err != nil {
+		t.Fatal(err)
+	}
+	if _, present := rec["client_id"]; present {
+		t.Fatalf("client_id must be absent when empty: %s", raw)
+	}
+}

@@ -40,7 +40,7 @@ type CatalogModel struct {
 // entries. The wire id is never rewritten: Canonical/AliasOf describe the
 // entry, callers keep sending ID verbatim.
 type ModelCatalog interface {
-	ListModels(ctx context.Context, provider *aggregate.Provider, key string) ([]CatalogModel, error)
+	ListModels(ctx context.Context, provider *aggregate.Provider, key string, accountID string) ([]CatalogModel, error)
 	// ListUpstreams returns the upstream providers a provider can route a
 	// model to — aggregator surfaces (OpenRouter-style) expose several;
 	// direct providers return empty. Values are {name, slug} pairs the

@@ -239,6 +239,10 @@ type session struct {
 	// instructions are the session's standing instructions, with the folders
 	// the room works in, as a system prompt would carry them.
 	instructions string
+	// instructionsByPreamble marks a session whose instructions ride prompt
+	// blocks because the agent took no system prompt; a completed compaction
+	// re-arms them.
+	instructionsByPreamble bool
 	// cost is the session's cumulative-cost watermark: the agent's
 	// usage_update cost is a running total, and each finished turn claims
 	// the growth since the last one.
@@ -341,6 +345,9 @@ func clientCapabilities() *acp.ClientCapabilities {
 	// codex, and url is not promised — its presentation still renders if
 	// a request arrives anyway, but no agent has been shown to send one.
 	caps.Session.ConfigOptions = &acp.SessionConfigOptionsCapabilities{Boolean: &struct{}{}}
+	// The agent reports its own compaction; NusaShell re-sends the standing
+	// context a completed one folded away.
+	caps.Session.Compaction = &struct{}{}
 	caps.Elicitation = map[string]any{"form": map[string]any{}}
 	// Opt into Cursor's parameterized model picker — its effort/fast/context
 	// knobs ride the same config-option updates and setters as the dynamic
@@ -664,7 +671,7 @@ func (r *Runtime) ensureSession(ctx context.Context, p *proc, conv *aggregate.Co
 	s = &session{convID: conv.ID(), acpID: state.SessionID, proc: p, folders: folders, tools: tools, alwaysAsk: alwaysAsk, configs: state.ConfigOptions, modes: state.Modes,
 		configSeq: configSeq, modesSeq: modesSeq, catalogModels: catalogModels, catalogModelsKnown: catalogModelsKnown, catalogCurrent: catalogCurrent,
 		cost:         agentCost{baseline: !restored},
-		instructions: instructions, warned: map[string]bool{}, preamble: preamble{recap: !restored, instructions: !takesSystemPrompt && (!restored || replaced)},
+		instructions: instructions, instructionsByPreamble: !takesSystemPrompt, warned: map[string]bool{}, preamble: preamble{recap: !restored, instructions: !takesSystemPrompt && (!restored || replaced)},
 		bgSeen: map[string]bool{}, wake: make(chan struct{})}
 	p.mu.Lock()
 	// Notifications and requests are routed by session id, so an agent that
@@ -2098,6 +2105,22 @@ func (h *handler) OnNotification(method, sessionID string, raw json.RawMessage, 
 	}
 	if u.SessionUpdate == "usage_update" {
 		s.observeCost(u.Cost)
+	}
+	if u.SessionUpdate == "compaction_update" && u.Status == "completed" {
+		// The agent folded its context: what it read once — the owner
+		// profile, persona, project instructions, contact brief — is gone
+		// from its window, so the next prompt carries it again. The reset
+		// is idempotent: a replayed frame on session/load clears state a
+		// restored session already starts empty.
+		s.mu.Lock()
+		s.profileSeen = ""
+		s.personaSeen = ""
+		s.projectSeen = ""
+		s.briefSeen = ""
+		if s.instructionsByPreamble {
+			s.preamble.instructions = true
+		}
+		s.mu.Unlock()
 	}
 	h.runtime.observeBackground(s, u)
 	s.mu.Lock()

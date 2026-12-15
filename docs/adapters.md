@@ -556,6 +556,8 @@ protocol reason for mid-turn to strip the head. If a future transport truly
 could not send a head mid-turn, both timings would omit it — two shapes for
 the same record are wrong.
 
+When an agent reports that it compacted its own context (`compaction_update` with status `completed`), NusaShell sends the owner profile, the room persona, the project instructions, the contact brief, and, for an agent that takes instructions by preamble, the session instructions again. The re-send lands on the next message that is not a slash command, because a slash command carries no standing context. `failed` and `cancelled` compactions change nothing. NusaShell advertises `session.compaction` in its `initialize` request, so agents report compaction through this signal.
+
 ## `service/core` — capability map
 
 `core` is laid out by capability rather than by provider. Implemented today:

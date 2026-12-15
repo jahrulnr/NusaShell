@@ -26,7 +26,7 @@ type spillSvc struct {
 	tool  string
 }
 
-func (s *spillSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *spillSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	s.calls++
 	m, _ := entity.NewMessage(enum.RoleAssistant, "working")
 	if s.calls == 1 {

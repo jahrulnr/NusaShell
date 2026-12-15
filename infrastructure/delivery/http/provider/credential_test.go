@@ -149,6 +149,7 @@ func TestCredentialOAuthSignedIn(t *testing.T) {
 	f.seedOAuth(t, "g", valueobject.OAuthToken{
 		AccessToken:  "access-material",
 		RefreshToken: "refresh-material",
+		ClientID:     "oaiapp_test123",
 		ExpiresAt:    time.Now().Add(time.Hour),
 		Account:      valueobject.OAuthAccount{ID: "acct-1", Email: "owner@example.com", Name: "Owner"},
 	})
@@ -160,6 +161,11 @@ func TestCredentialOAuthSignedIn(t *testing.T) {
 	}
 	if account["email"] != "owner@example.com" || account["name"] != "Owner" {
 		t.Fatalf("account = %v", account)
+	}
+	for k := range cred {
+		if strings.Contains(k, "client") {
+			t.Fatalf("credential projection must not carry the client id: %v", cred)
+		}
 	}
 }
 

@@ -2,6 +2,7 @@ package job
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
@@ -121,7 +122,7 @@ type guardTurn struct {
 }
 
 // send is the step function a provider call runs.
-func (s *guardTurn) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *guardTurn) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.calls++
@@ -1197,5 +1198,99 @@ func TestBuiltinGuardTemplateReachesTheQuery(t *testing.T) {
 	qs2 := guard2.called(enum.GuardInput)
 	if len(qs2) != 1 || qs2[0].Prompt != "only regression questions" {
 		t.Fatalf("override prompt %+v", qs2)
+	}
+}
+
+// schemaSpy is an executor stub carrying a real parameter schema, so the
+// turn's argument validation has declared keywords to check before the
+// guard and the executor see the call.
+type schemaSpy struct {
+	schema valueobject.ToolSchema
+	calls  int
+}
+
+func (s *schemaSpy) Schema() valueobject.ToolSchema { return s.schema }
+
+func (s *schemaSpy) Execute(context.Context, entity.ToolCall, dservice.ToolEmitter) (dservice.ToolResult, error) {
+	s.calls++
+	return dservice.ToolResult{Text: "spy-ok"}, nil
+}
+
+// Argument validation sits between the policy gate and the guard: a
+// sensitive call whose arguments fail the declared schema is its own
+// recorded failure — the executor never runs, the guard is never asked,
+// and the turn is not marked touched.
+func TestGuardToolCheckpointSkipsInvalidArguments(t *testing.T) {
+	dir := t.TempDir()
+	schema, err := valueobject.NewToolSchema("web_fetch", "", json.RawMessage(
+		`{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}`), true, enum.ToolPermissionAgent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spy := &schemaSpy{schema: schema}
+	svc := &guardTurn{steps: []func(*aggregate.Conversation){callTool("web_fetch", `{}`), reply("done")}}
+	guard := &fakeGuard{}
+	d := contactJobDeps(t, svc, &fakeContactAccess{adm: admittedContact(guardRules(dir, valueobject.GuardCheckpoints{Tool: true}))}, dir)
+	d.Guard = guard
+	bundle := d.Environments[enum.EnvironmentLocal].(EnvironmentBundle)
+	bundle.Tools["web_fetch"] = spy
+	d.Environments[enum.EnvironmentLocal] = bundle
+	if err := runGuardSend(t, guardSendJob(d, "fetch it", channelOpts(), nil, nil)); err != nil {
+		t.Fatal(err)
+	}
+	if spy.calls != 0 {
+		t.Fatalf("executor ran %d times on schema-invalid arguments", spy.calls)
+	}
+	guard.mu.Lock()
+	total := len(guard.queries)
+	guard.mu.Unlock()
+	if total != 0 {
+		t.Fatalf("guard received %d queries on invalid arguments, want none", total)
+	}
+	calls := toolCallsNamed(guardMessages(t, d, "room"), "web_fetch")
+	if len(calls) != 1 {
+		t.Fatalf("web_fetch calls = %d", len(calls))
+	}
+	want := "error: invalid web_fetch input: arguments.url: required property missing"
+	if calls[0].Output() != want || !calls[0].Failed() {
+		t.Fatalf("tool result = %q failed=%v, want %q failed=true", calls[0].Output(), calls[0].Failed(), want)
+	}
+	if svc.count() != 2 {
+		t.Fatalf("provider calls = %d, want the tool round plus the final answer", svc.count())
+	}
+}
+
+// The same sensitive call with schema-valid arguments passes validation
+// and reaches the guard and the executor exactly as before.
+func TestGuardToolCheckpointValidArgumentsReachExecutor(t *testing.T) {
+	dir := t.TempDir()
+	schema, err := valueobject.NewToolSchema("web_fetch", "", json.RawMessage(
+		`{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}`), true, enum.ToolPermissionAgent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spy := &schemaSpy{schema: schema}
+	svc := &guardTurn{steps: []func(*aggregate.Conversation){callTool("web_fetch", `{"url":"https://x"}`), reply("done")}}
+	guard := &fakeGuard{}
+	d := contactJobDeps(t, svc, &fakeContactAccess{adm: admittedContact(guardRules(dir, valueobject.GuardCheckpoints{Tool: true}))}, dir)
+	d.Guard = guard
+	bundle := d.Environments[enum.EnvironmentLocal].(EnvironmentBundle)
+	bundle.Tools["web_fetch"] = spy
+	d.Environments[enum.EnvironmentLocal] = bundle
+	if err := runGuardSend(t, guardSendJob(d, "fetch it", channelOpts(), nil, nil)); err != nil {
+		t.Fatal(err)
+	}
+	if spy.calls != 1 {
+		t.Fatalf("executor ran %d times, want the valid call to reach it once", spy.calls)
+	}
+	if qs := guard.called(enum.GuardTool); len(qs) != 1 {
+		t.Fatalf("guard tool queries = %+v, want the valid sensitive call judged once", qs)
+	}
+	calls := toolCallsNamed(guardMessages(t, d, "room"), "web_fetch")
+	if len(calls) != 1 {
+		t.Fatalf("web_fetch calls = %d", len(calls))
+	}
+	if calls[0].Output() != "spy-ok" || calls[0].Failed() {
+		t.Fatalf("tool result = %q failed=%v, want spy-ok", calls[0].Output(), calls[0].Failed())
 	}
 }

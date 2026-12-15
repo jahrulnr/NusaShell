@@ -112,7 +112,10 @@ type ProviderInfo struct {
 	// KeySignInSupported reports whether a browser key-sign-in authorizer
 	// (PKCE) is wired for this provider — same rule, other seam.
 	KeySignInSupported bool
-	Stream             bool
+	// Connection is the server's classification: oauth when NusaShell has
+	// a sign-in for this provider, api_key otherwise.
+	Connection enum.Connection
+	Stream     bool
 	// Aggregator is the self-hosted aggregator software; "" = none.
 	Aggregator enum.Aggregator
 	Models     []entity.Model
@@ -399,6 +402,15 @@ func (app *ProviderApp) derefInt(v *int) int {
 // an undecodable record or a stored key that won't resolve — ref
 // resolution is the repository adapter's rule, consumed here as
 // ProviderSnapshot.KeyResolved.
+// connectionOf is the one rule that classifies a provider's connection:
+// oauth when either sign-in seam answers for it, api_key otherwise.
+func connectionOf(signIn, keySignIn bool) enum.Connection {
+	if signIn || keySignIn {
+		return enum.ConnectionOAuth
+	}
+	return enum.ConnectionAPIKey
+}
+
 func (app *ProviderApp) toInfo(snap drepo.ProviderSnapshot) ProviderInfo {
 	info := ProviderInfo{
 		ID:          snap.ID,
@@ -414,6 +426,7 @@ func (app *ProviderApp) toInfo(snap drepo.ProviderSnapshot) ProviderInfo {
 			info.KeySignInSupported = true
 		}
 	}
+	info.Connection = connectionOf(info.SignInSupported, info.KeySignInSupported)
 	if valueobject.IsKeyRef(snap.ApiKeyRef) {
 		info.KeyRef = snap.ApiKeyRef
 	}

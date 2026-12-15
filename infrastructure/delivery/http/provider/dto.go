@@ -185,8 +185,12 @@ type providerDTO struct {
 	SignInSupported bool `json:"signInSupported"`
 	// KeySignInSupported is true when the server can sign this provider in
 	// with a browser key consent (OpenRouter).
-	KeySignInSupported bool       `json:"keySignInSupported"`
-	Models             []modelDTO `json:"models"`
+	KeySignInSupported bool `json:"keySignInSupported"`
+	// Connection is the server's classification: oauth when NusaShell has
+	// a sign-in for this provider, api_key otherwise. The web tabs filter
+	// on it; never derive it on the client.
+	Connection string     `json:"connection"`
+	Models     []modelDTO `json:"models"`
 }
 
 // toCredential flattens the credential projection: the stored value's
@@ -248,6 +252,7 @@ func toProvider(i appprovider.ProviderInfo) providerDTO {
 		Aggregator:         i.Aggregator.String(),
 		SignInSupported:    i.SignInSupported,
 		KeySignInSupported: i.KeySignInSupported,
+		Connection:         string(i.Connection),
 		Models:             make([]modelDTO, 0, len(i.Models)),
 	}
 	for _, m := range i.Models {

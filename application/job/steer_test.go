@@ -31,7 +31,7 @@ type steerFoldSvc struct {
 	prevSeen string
 }
 
-func (s *steerFoldSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *steerFoldSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	n := s.calls.Add(1)
 	var m entity.Message
 	if n == 1 {
@@ -377,7 +377,7 @@ type lateSteerSvc struct {
 	done atomic.Bool
 }
 
-func (s *lateSteerSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *lateSteerSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	if s.box != nil && s.done.CompareAndSwap(false, true) {
 		s.box.Submit(valueobject.UserInput{Text: "also this", InputID: "st-late"})
 	}
@@ -398,7 +398,7 @@ type captureSvc struct {
 	sawPrompt string
 }
 
-func (s *captureSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *captureSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	msgs := conv.Messages()
 	s.lastSeen = msgs[len(msgs)-1].Content()
 	if len(msgs) > 1 {
@@ -452,7 +452,7 @@ func TestRunTurnFoldsSteerBeforeFirstCall(t *testing.T) {
 // provider call — a steer pushed there has no further step to fold at.
 type doneSvc struct{ onSend func() }
 
-func (s doneSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s doneSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	if s.onSend != nil {
 		s.onSend()
 	}

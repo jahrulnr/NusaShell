@@ -106,7 +106,7 @@ func TestUnaryRoundtrip(t *testing.T) {
 	model.SetTemperature(&half)
 
 	ev, h := events()
-	if err := svc.Send(context.Background(), conv, prov, "sk-ant-test", model, h); err != nil {
+	if err := svc.Send(context.Background(), conv, prov, "sk-ant-test", "", model, h); err != nil {
 		t.Fatal(err)
 	}
 
@@ -165,7 +165,7 @@ func TestMaxTokensOverride(t *testing.T) {
 	model, _ := entity.NewModel("claude-x")
 	mt := 4096
 	model.SetMaxOutputTokens(&mt)
-	if err := svc.Send(context.Background(), conv, prov, "sk-ant-test", model, nil); err != nil {
+	if err := svc.Send(context.Background(), conv, prov, "sk-ant-test", "", model, nil); err != nil {
 		t.Fatal(err)
 	}
 	if captured["max_tokens"] != float64(4096) {
@@ -204,7 +204,7 @@ func TestToolUseRoundtrip(t *testing.T) {
 	conv.Append(m)
 	model, _ := entity.NewModel("claude-x")
 
-	if err := svc.Send(context.Background(), conv, prov, "sk-ant-test", model, nil); err != nil {
+	if err := svc.Send(context.Background(), conv, prov, "sk-ant-test", "", model, nil); err != nil {
 		t.Fatal(err)
 	}
 	last := conv.Last()
@@ -226,7 +226,7 @@ func TestToolUseRoundtrip(t *testing.T) {
 	}
 	m2, _ := entity.NewMessage(enum.RoleUser, "thanks?")
 	conv.Append(m2)
-	if err := svc.Send(context.Background(), conv, prov, "sk-ant-test", model, nil); err != nil {
+	if err := svc.Send(context.Background(), conv, prov, "sk-ant-test", "", model, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -288,7 +288,7 @@ func TestInterruptedToolResult(t *testing.T) {
 	m, _ := entity.NewMessage(enum.RoleUser, "next")
 	conv.Append(m)
 	model, _ := entity.NewModel("claude-x")
-	if err := svc.Send(context.Background(), conv, prov, "sk-ant-test", model, nil); err != nil {
+	if err := svc.Send(context.Background(), conv, prov, "sk-ant-test", "", model, nil); err != nil {
 		t.Fatal(err)
 	}
 	msgs, _ := captured["messages"].([]any)
@@ -364,7 +364,7 @@ func TestStreamRoundtrip(t *testing.T) {
 	model, _ := entity.NewModel("claude-x")
 
 	ev, h := events()
-	if err := svc.Send(context.Background(), conv, prov, "sk-ant-test", model, h); err != nil {
+	if err := svc.Send(context.Background(), conv, prov, "sk-ant-test", "", model, h); err != nil {
 		t.Fatal(err)
 	}
 
@@ -451,7 +451,7 @@ func TestThinkingReplaysVerbatim(t *testing.T) {
 	m, _ := entity.NewMessage(enum.RoleUser, "next")
 	conv.Append(m)
 	model, _ := entity.NewModel("claude-x")
-	if err := svc.Send(context.Background(), conv, prov, "sk-ant-test", model, nil); err != nil {
+	if err := svc.Send(context.Background(), conv, prov, "sk-ant-test", "", model, nil); err != nil {
 		t.Fatal(err)
 	}
 	msgs, _ := captured["messages"].([]any)
@@ -503,7 +503,7 @@ func TestStreamToolUse(t *testing.T) {
 	conv.Append(m)
 	model, _ := entity.NewModel("claude-x")
 	ev, h := events()
-	if err := svc.Send(context.Background(), conv, prov, "sk-ant-test", model, h); err != nil {
+	if err := svc.Send(context.Background(), conv, prov, "sk-ant-test", "", model, h); err != nil {
 		t.Fatal(err)
 	}
 	last := conv.Last()
@@ -545,7 +545,7 @@ func TestErrorMapping(t *testing.T) {
 		m, _ := entity.NewMessage(enum.RoleUser, "hi")
 		conv.Append(m)
 		model, _ := entity.NewModel("claude-x")
-		err := svc.Send(context.Background(), conv, prov, "sk-ant-test", model, nil)
+		err := svc.Send(context.Background(), conv, prov, "sk-ant-test", "", model, nil)
 		if err == nil {
 			t.Fatalf("status %d: want error", tc.status)
 		}
@@ -566,7 +566,7 @@ func TestStreamTruncated(t *testing.T) {
 	m, _ := entity.NewMessage(enum.RoleUser, "hi")
 	conv.Append(m)
 	model, _ := entity.NewModel("claude-x")
-	err := svc.Send(context.Background(), conv, prov, "sk-ant-test", model, nil)
+	err := svc.Send(context.Background(), conv, prov, "sk-ant-test", "", model, nil)
 	if err == nil || !strings.Contains(err.Error(), "truncated") {
 		t.Fatalf("want truncated stream error, got %v", err)
 	}
@@ -584,7 +584,7 @@ func TestStreamMidError(t *testing.T) {
 	m, _ := entity.NewMessage(enum.RoleUser, "hi")
 	conv.Append(m)
 	model, _ := entity.NewModel("claude-x")
-	err := svc.Send(context.Background(), conv, prov, "sk-ant-test", model, nil)
+	err := svc.Send(context.Background(), conv, prov, "sk-ant-test", "", model, nil)
 	ae, ok := err.(apperror.IAppError)
 	if !ok || ae.StatusCode() != 529 {
 		t.Fatalf("want 529, got %v", err)
@@ -625,7 +625,7 @@ func TestImageFileAttachmentBecomesBase64(t *testing.T) {
 	conv.Append(m)
 	model, _ := entity.NewModel("claude-x")
 	model.SetInputModalities([]enum.Modality{enum.ModalityText, enum.ModalityImage})
-	if err := svc.Send(context.Background(), conv, prov, "sk-ant-test", model, nil); err != nil {
+	if err := svc.Send(context.Background(), conv, prov, "sk-ant-test", "", model, nil); err != nil {
 		t.Fatal(err)
 	}
 	msgs, _ := captured["messages"].([]any)
@@ -661,7 +661,7 @@ func TestAudioAttachmentOmitted(t *testing.T) {
 	conv.Append(m)
 	model, _ := entity.NewModel("claude-x")
 	model.SetInputModalities([]enum.Modality{enum.ModalityText, enum.ModalityAudio})
-	if err := svc.Send(context.Background(), conv, prov, "sk-ant-test", model, nil); err != nil {
+	if err := svc.Send(context.Background(), conv, prov, "sk-ant-test", "", model, nil); err != nil {
 		t.Fatal(err)
 	}
 	msgs, _ := captured["messages"].([]any)
@@ -688,7 +688,7 @@ func TestEffortAndEscapeHatch(t *testing.T) {
 	model.SetEffort(enum.EffortXHigh)
 	model.SetOptionalContent("messages.thinking", `{"type":"enabled","budget_tokens":4096}`)
 	model.SetOptionalContent("completion.reasoning_effort", `"high"`) // other adapter's prefix — must not leak
-	if err := svc.Send(context.Background(), conv, prov, "sk-ant-test", model, nil); err != nil {
+	if err := svc.Send(context.Background(), conv, prov, "sk-ant-test", "", model, nil); err != nil {
 		t.Fatal(err)
 	}
 	if captured["output_config"].(map[string]any)["effort"] != "xhigh" {
@@ -767,7 +767,7 @@ func TestThinkingOptIn(t *testing.T) {
 			if tc.maxOut != nil {
 				model.SetMaxOutputTokens(tc.maxOut)
 			}
-			if err := svc.Send(context.Background(), conv, prov, "sk-ant-test", model, nil); err != nil {
+			if err := svc.Send(context.Background(), conv, prov, "sk-ant-test", "", model, nil); err != nil {
 				t.Fatal(err)
 			}
 			got, sent := captured["thinking"].(map[string]any)
@@ -814,7 +814,7 @@ func TestThinkingBudgetNeedsHeadroom(t *testing.T) {
 	model.SetEffort(enum.EffortHigh) // 8192 budget vs a 2048 cap
 	cap := 2048
 	model.SetMaxOutputTokens(&cap)
-	if err := svc.Send(context.Background(), conv, prov, "sk-ant-test", model, nil); err != nil {
+	if err := svc.Send(context.Background(), conv, prov, "sk-ant-test", "", model, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, sent := captured["thinking"]; sent {
@@ -847,7 +847,7 @@ func TestConsecutiveUserTurnsMerge(t *testing.T) {
 	follow, _ := entity.NewMessage(enum.RoleUser, "thanks")
 	conv.Append(follow)
 	model, _ := entity.NewModel("claude-x")
-	if err := svc.Send(context.Background(), conv, prov, "sk-ant-test", model, nil); err != nil {
+	if err := svc.Send(context.Background(), conv, prov, "sk-ant-test", "", model, nil); err != nil {
 		t.Fatal(err)
 	}
 	msgs, _ := captured["messages"].([]any)
@@ -976,7 +976,7 @@ func TestSystemReminderEmitsUserText(t *testing.T) {
 	}
 
 	model, _ := entity.NewModel("claude-x")
-	if err := svc.Send(context.Background(), conv, prov, "sk-ant-test", model, nil); err != nil {
+	if err := svc.Send(context.Background(), conv, prov, "sk-ant-test", "", model, nil); err != nil {
 		t.Fatal(err)
 	}
 	msgs, _ := captured["messages"].([]any)
@@ -1036,7 +1036,7 @@ func TestStreamResetAfterMessageStopCommits(t *testing.T) {
 	m, _ := entity.NewMessage(enum.RoleUser, "hi")
 	conv.Append(m)
 	model, _ := entity.NewModel("m")
-	if err := svc.Send(t.Context(), conv, prov, "sk-ant-test", model, nil); err != nil {
+	if err := svc.Send(t.Context(), conv, prov, "sk-ant-test", "", model, nil); err != nil {
 		t.Fatalf("post-message_stop reset must not fail a completed turn: %v", err)
 	}
 	if last := conv.Last(); last == nil || last.Content() != "hi" {
@@ -1057,7 +1057,7 @@ func TestUnaryErrorEnvelopeOn200Fails(t *testing.T) {
 	m, _ := entity.NewMessage(enum.RoleUser, "hi")
 	conv.Append(m)
 	model, _ := entity.NewModel("m")
-	err := svc.Send(t.Context(), conv, prov, "sk-ant-test", model, nil)
+	err := svc.Send(t.Context(), conv, prov, "sk-ant-test", "", model, nil)
 	if err == nil {
 		t.Fatal("error envelope on 200 must not commit a turn")
 	}
@@ -1093,7 +1093,7 @@ func TestStreamThinkingOnlyIsAnEmptyAnswer(t *testing.T) {
 	})
 	conv := newConv(t)
 	model, _ := entity.NewModel("claude-x")
-	err := svc.Send(t.Context(), conv, prov, "sk-ant-test", model, nil)
+	err := svc.Send(t.Context(), conv, prov, "sk-ant-test", "", model, nil)
 	if err == nil {
 		t.Fatal("thinking-only stream must fail as an empty answer")
 	}
@@ -1209,7 +1209,7 @@ func TestLargeImageIsSentAsTheJPEGItBecame(t *testing.T) {
 	conv.Append(m)
 	model, _ := entity.NewModel("claude-x")
 	model.SetInputModalities([]enum.Modality{enum.ModalityText, enum.ModalityImage})
-	if err := svc.Send(context.Background(), conv, prov, "sk-ant-test", model, nil); err != nil {
+	if err := svc.Send(context.Background(), conv, prov, "sk-ant-test", "", model, nil); err != nil {
 		t.Fatal(err)
 	}
 	msgs, _ := captured["messages"].([]any)
@@ -1280,7 +1280,7 @@ func TestRecordStream(t *testing.T) {
 	conv.SetTools([]valueobject.ToolSchema{tool})
 	model, _ := entity.NewModel("claude-x")
 
-	if err := svc.Send(context.Background(), conv, prov, "sk-ant-test", model, nil); err != nil {
+	if err := svc.Send(context.Background(), conv, prov, "sk-ant-test", "", model, nil); err != nil {
 		t.Fatal(err)
 	}
 	rec := calls.last(t)
@@ -1393,7 +1393,7 @@ func TestMarkdownAttachmentArrivesAsText(t *testing.T) {
 	conv.Append(m)
 	model, _ := entity.NewModel("m")
 
-	if err := svc.Send(context.Background(), conv, prov, "sk-ant-test", model, nil); err != nil {
+	if err := svc.Send(context.Background(), conv, prov, "sk-ant-test", "", model, nil); err != nil {
 		t.Fatal(err)
 	}
 	msgs, _ := captured["messages"].([]any)
@@ -1439,7 +1439,7 @@ func TestPdfAttachmentStaysADocument(t *testing.T) {
 	model, _ := entity.NewModel("m")
 	model.SetInputModalities([]enum.Modality{enum.ModalityText, enum.ModalityFile})
 
-	if err := svc.Send(context.Background(), conv, prov, "sk-ant-test", model, nil); err != nil {
+	if err := svc.Send(context.Background(), conv, prov, "sk-ant-test", "", model, nil); err != nil {
 		t.Fatal(err)
 	}
 	msgs, _ := captured["messages"].([]any)
@@ -1486,7 +1486,7 @@ func TestUnsupportedDocumentIsNamed(t *testing.T) {
 	model, _ := entity.NewModel("m")
 	model.SetInputModalities([]enum.Modality{enum.ModalityText, enum.ModalityFile})
 
-	if err := svc.Send(context.Background(), conv, prov, "sk-ant-test", model, nil); err != nil {
+	if err := svc.Send(context.Background(), conv, prov, "sk-ant-test", "", model, nil); err != nil {
 		t.Fatal(err)
 	}
 	msgs, _ := captured["messages"].([]any)
@@ -1537,7 +1537,7 @@ func TestToolOutputMarkdownArrivesAsText(t *testing.T) {
 	conv.Append(m)
 	model, _ := entity.NewModel("m")
 
-	if err := svc.Send(context.Background(), conv, prov, "sk-ant-test", model, nil); err != nil {
+	if err := svc.Send(context.Background(), conv, prov, "sk-ant-test", "", model, nil); err != nil {
 		t.Fatal(err)
 	}
 	msgs, _ := captured["messages"].([]any)

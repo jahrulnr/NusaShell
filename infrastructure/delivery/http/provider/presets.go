@@ -16,6 +16,9 @@ type presetView struct {
 	NeedsKey bool   `json:"needsKey"`
 	Local    bool   `json:"local"`
 	Custom   bool   `json:"custom"`
+	// Connection is api_key or oauth — how the provider authenticates,
+	// the same classification the provider projection carries.
+	Connection string `json:"connection"`
 }
 
 // presets answers the free-or-local connection presets the Models role
@@ -24,7 +27,7 @@ type presetView struct {
 func (s *server) presets(c *gin.Context) {
 	data := make([]presetView, 0, len(modelpreset.List()))
 	for _, p := range modelpreset.List() {
-		data = append(data, presetView{ID: p.ID, Title: p.Title, Why: p.Why, Endpoint: p.Endpoint, Style: string(p.Style), NeedsKey: p.NeedsKey, Local: p.Local, Custom: p.Custom})
+		data = append(data, presetView{ID: p.ID, Title: p.Title, Why: p.Why, Endpoint: p.Endpoint, Style: string(p.Style), NeedsKey: p.NeedsKey, Local: p.Local, Custom: p.Custom, Connection: string(p.Connection)})
 	}
 	c.JSON(200, gin.H{"data": data})
 }

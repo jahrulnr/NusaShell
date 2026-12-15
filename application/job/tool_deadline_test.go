@@ -43,7 +43,7 @@ func (h *hangingTool) Execute(ctx context.Context, _ entity.ToolCall, _ dservice
 // proof the turn continued past the timed-out tool.
 type hangThenAnswerSvc struct{ calls int }
 
-func (s *hangThenAnswerSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *hangThenAnswerSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	s.calls++
 	m, err := entity.NewMessage(enum.RoleAssistant, "done after the timeout")
 	if err != nil {
@@ -303,7 +303,7 @@ type callThenAnswerSvc struct {
 	calls int
 }
 
-func (s *callThenAnswerSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *callThenAnswerSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	s.calls++
 	m, err := entity.NewMessage(enum.RoleAssistant, "reviewed")
 	if err != nil {

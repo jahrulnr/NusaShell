@@ -127,7 +127,7 @@ type scriptSvc struct {
 	prev    map[int32]string
 }
 
-func (s *scriptSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ entity.Model, _ event.TurnEventHandler) error {
+func (s *scriptSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, _ event.TurnEventHandler) error {
 	n := s.calls.Add(1)
 	if s.seen != nil {
 		msgs := conv.Messages()

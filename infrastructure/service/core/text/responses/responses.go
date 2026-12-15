@@ -64,10 +64,19 @@ func New(opts coretext.Options) *Service {
 	}
 }
 
+// codexPlanEndpoint reports whether the provider endpoint is the
+// ChatGPT-plan Codex backend — the surface that requires the codex
+// originator and product-sku headers. The rule keys on the endpoint
+// host, like the OpenCode session rule, so a lookalike host never
+// inherits them. Pure predicate: testable without a live ChatGPT host.
+func codexPlanEndpoint(endpoint string) bool {
+	return enum.ChatGPT.MatchesEndpoint(endpoint)
+}
+
 // Send performs one responses attempt — request marshal, POST, decode,
 // then append the assistant message and usage onto conv. Stream mode is
 // selected by prov; events reach onEvent uniformly either way.
-func (s *Service) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, key string, model entity.Model, onEvent event.TurnEventHandler) (retErr error) {
+func (s *Service) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, key string, accountID string, model entity.Model, onEvent event.TurnEventHandler) (retErr error) {
 	stream := prov.StreamMode()
 	body, err := encodeRequest(conv, model, stream, wire.MediaRoot{Dir: coretext.FileRoot(conv, s.fileRoot), Store: s.fileStore, Readers: s.readers})
 	if err != nil {
@@ -100,6 +109,13 @@ func (s *Service) Send(ctx context.Context, conv *aggregate.Conversation, prov *
 	}
 	if s.title != "" {
 		req.Header.Set("X-Title", s.title)
+	}
+	if accountID != "" {
+		req.Header.Set("ChatGPT-Account-ID", accountID)
+	}
+	if codexPlanEndpoint(prov.Endpoint()) {
+		req.Header.Set("originator", "codex_cli_rs")
+		req.Header.Set("OAI-Product-Sku", "codex")
 	}
 
 	resp, err := coretext.DoRequest(ctx, s.client, req)
