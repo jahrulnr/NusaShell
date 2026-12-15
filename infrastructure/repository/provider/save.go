@@ -45,12 +45,12 @@ func (r *ProviderRepository) Save(ctx context.Context, prov *aggregate.Provider)
 			}
 			rec.ApiKey = valueobject.SecretRef(key)
 		}
-	case enum.CredentialOAuth:
-		// The sign-in's tokens vault under the same slot an api key
+	case enum.CredentialOAuth, enum.CredentialCloudIdentity:
+		// The sign-in's material vaults under the same slot an api key
 		// would — the record keeps naming it by reference either way.
 		if r.secrets == nil {
 			return apperror.NewInternalError("provider key storage unconfigured",
-				fmt.Errorf("oauth credential for %q requires a secret store", prov.ID()))
+				fmt.Errorf("%s credential for %q requires a secret store", cred.Kind(), prov.ID()))
 		}
 		key := drepo.ProviderSecretKey(prov.ID())
 		if err := r.secrets.Set(ctx, key, encodeCredential(cred)); err != nil {

@@ -94,3 +94,64 @@ func TestCredentialNeverPrintsMaterial(t *testing.T) {
 		}
 	}
 }
+
+func TestNewCloudIdentityCredentialValidation(t *testing.T) {
+	cases := []struct {
+		name      string
+		source    CloudIdentitySource
+		vaultRef  string
+		wantErr   string
+		wantState enum.CredentialState
+	}{
+		{"adc clean", CloudSourceADC, "", "", enum.CredentialSignedIn},
+		{"adc with ref", CloudSourceADC, "provider/x/cloud_identity", "cloud identity: adc takes no vault reference", enum.CredentialUnset},
+		{"service account", CloudSourceServiceAccount, "provider/x/cloud_identity", "", enum.CredentialSignedIn},
+		{"service account no ref", CloudSourceServiceAccount, "", "cloud identity: service_account needs a vault reference", enum.CredentialUnset},
+		{"unknown source", CloudIdentitySource("gcp"), "", "cloud identity: source must be adc or service_account", enum.CredentialUnset},
+		{"empty source", "", "", "cloud identity: source must be adc or service_account", enum.CredentialUnset},
+	}
+	for _, tc := range cases {
+		c, err := NewCloudIdentityCredential(tc.source, tc.vaultRef)
+		if tc.wantErr != "" {
+			if err == nil || err.Error() != tc.wantErr {
+				t.Errorf("%s: err = %v, want %q", tc.name, err, tc.wantErr)
+			}
+			if c.Kind() != enum.CredentialNone {
+				t.Errorf("%s: refused credential kind = %s, want none", tc.name, c.Kind())
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: unexpected err %v", tc.name, err)
+			continue
+		}
+		if c.Kind() != enum.CredentialCloudIdentity {
+			t.Errorf("%s: Kind = %s, want cloud_identity", tc.name, c.Kind())
+		}
+		ci, ok := c.CloudIdentity()
+		if !ok || ci.Source != tc.source || ci.VaultRef != tc.vaultRef {
+			t.Errorf("%s: CloudIdentity = %+v ok=%v", tc.name, ci, ok)
+		}
+		if got := c.State(time.Now()); got != tc.wantState {
+			t.Errorf("%s: State = %s, want %s", tc.name, got, tc.wantState)
+		}
+		// The accessors of other kinds stay closed.
+		if _, ok := c.OAuth(); ok {
+			t.Errorf("%s: OAuth ok on cloud_identity", tc.name)
+		}
+		if c.APIKey() != "" {
+			t.Errorf("%s: APIKey on cloud_identity = %q", tc.name, c.APIKey())
+		}
+	}
+}
+
+func TestCredentialCloudIdentityRoundTrip(t *testing.T) {
+	c, err := NewCloudIdentityCredential(CloudSourceServiceAccount, "provider/p/cloud_identity")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// WithOAuth/WithAPIKey-shaped mutations must not leak across kinds.
+	if got := c.WithOAuth(OAuthToken{AccessToken: "x"}); got.Kind() != enum.CredentialCloudIdentity {
+		t.Fatalf("WithOAuth changed kind to %s", got.Kind())
+	}
+}

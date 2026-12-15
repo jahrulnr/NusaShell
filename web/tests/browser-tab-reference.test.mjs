@@ -73,9 +73,6 @@ async function mountPanel(r, tabs) {
 // tabButton is the strip's tab control for an id; its parent div is the row.
 const tabButton = (host, id) => host.querySelector('[id="browser-tab-' + id + '"]');
 const refButtons = (host) => [...host.querySelectorAll('button')].filter((b) => b.getAttribute('aria-label') === 'Reference in message');
-// refIn is the reference action inside one tab row — the shim's selector
-// engine cannot quote a space, so the label is matched on the attribute.
-const refIn = (box) => [...box.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Reference in message') || null;
 
 beforeEach(() => {
   calls.length = 0;
@@ -122,11 +119,12 @@ test('the dropped or picked tab becomes a reference that carries its url to the 
   assert.deepEqual(referenceURL({ kind: 'browser_tab', id: 't2', name: 'X' }), {});
 });
 
-test('a tab with a server id is draggable and its dragstart writes the payload', async () => {
+test('a tab with a server id drags as browser_tab through the shared wrapper', async () => {
   const r = room('c_tabdrag');
   const { host, done } = await mountPanel(r, TABS);
   try {
     const box = tabButton(host, 't2').parentElement;
+    assert.equal(box.getAttribute('data-reference-kind'), 'browser_tab');
     assert.equal(box.getAttribute('draggable'), 'true');
     const e = new Ev('dragstart');
     e.dataTransfer = new FakeTransfer();
@@ -146,22 +144,31 @@ test('the synthesized id-less tab is never draggable and offers no reference act
     assert.ok(tab, 'the single page still shows as a tab');
     const box = tab.parentElement;
     assert.notEqual(box.getAttribute('draggable'), 'true', 'no drag without a server id');
-    assert.equal(refIn(box), null, 'no reference action without a server id');
+    assert.equal(box.getAttribute('data-reference-kind'), null, 'no reference wrapper without a server id');
+    assert.equal(box.querySelector('button[aria-label="Tab actions"]'), null, 'no reference menu without a server id');
     assert.equal(refButtons(host).length, 0);
   } finally { done(); }
 });
 
-test('"Reference in message" writes the tab reference into the draft and never selects the tab', async () => {
+test('"Reference in message" queues the tab reference and the composer lands the same chip', async () => {
   const r = room('c_tabref');
   r.draft = 'what is on';
   r.refs = [];
+  state.route = { view: 'chat', id: 'c_tabref' };
+  state.pendingReferences = {};
   const { host, done } = await mountPanel(r, TABS);
+  const composerHost = doc.createElement('div');
+  doc.body.appendChild(composerHost);
+  const { Composer } = await import('../components/composer.js');
+  render(html`<${Composer} room=${r} />`, composerHost);
   try {
     const box = tabButton(host, 't2').parentElement;
-    const btn = refIn(box);
-    assert.ok(btn, 'the inactive tab offers the action');
-    btn.click();
-    await sleep(20);
+    const menuBtn = [...box.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Tab actions');
+    assert.ok(menuBtn, 'the tab offers its actions menu');
+    menuBtn.click();
+    await until('the menu row', () => [...host.querySelectorAll('button')].some((b) => (b.textContent || '').trim() === 'Reference in message'));
+    [...host.querySelectorAll('button')].find((b) => (b.textContent || '').trim() === 'Reference in message').click();
+    await sleep(60);
     assert.equal(r.draft, 'what is on GitHub - NusaShell');
     assert.equal(r.refs.length, 1);
     assert.equal(r.refs[0].kind, 'browser_tab');
@@ -171,7 +178,11 @@ test('"Reference in message" writes the tab reference into the draft and never s
     // The reference names the tab; it does not switch to it — no select call.
     assert.equal(calls.filter((c) => c.method === 'PUT' && c.url.includes('/browser/tabs/')).length, 0,
       'no tab was selected: ' + JSON.stringify(calls.map((c) => c.method + ' ' + c.url)));
-  } finally { done(); }
+  } finally {
+    render(null, composerHost);
+    composerHost.remove();
+    done();
+  }
 });
 
 // ChoicesHarness renders what the "/" picker would list for the room.

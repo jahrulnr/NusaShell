@@ -121,6 +121,8 @@ add/set flags:
   --key <literal>     vault the literal into the SecretStore (leaks to ps/history)
   --key-stdin         read the key from one stdin line (no argv, no history)
   --clear-key         drop the credential entirely (set only)
+  --cloud-adc         sign in with Google Application Default Credentials
+  --cloud-sa-stdin    read a Google service-account JSON document from stdin
 `
 
 // providerWrite implements add and set — same flag surface; set
@@ -164,6 +166,8 @@ func providerWrite(b *Boot, edit bool, args []string, stdout, stderr io.Writer, 
 	keyLiteral := fs.String("key", "", "vault a literal key (leaks to ps/history)")
 	keyStdin := fs.Bool("key-stdin", false, "read the key from stdin")
 	clearKey := fs.Bool("clear-key", false, "drop the credential (set only)")
+	cloudADC := fs.Bool("cloud-adc", false, "sign in with Google Application Default Credentials")
+	cloudSAStdin := fs.Bool("cloud-sa-stdin", false, "read a service-account JSON document from stdin")
 	if err := fs.Parse(args[1:]); err != nil {
 		return 2
 	}
@@ -173,6 +177,7 @@ func providerWrite(b *Boot, edit bool, args []string, stdout, stderr io.Writer, 
 	}
 	// Contradictory key flags are a usage error, not silent last-wins.
 	var keyFlags []string
+	var cloudFlags []string
 	modelsSet := false
 	modelsFlagSet := false
 	modelFlagSet := false
@@ -183,6 +188,8 @@ func providerWrite(b *Boot, edit bool, args []string, stdout, stderr io.Writer, 
 			aggregatorSet = true
 		case "key-env", "key", "key-stdin", "clear-key":
 			keyFlags = append(keyFlags, "--"+f.Name)
+		case "cloud-adc", "cloud-sa-stdin":
+			cloudFlags = append(cloudFlags, "--"+f.Name)
 		case "models":
 			modelsSet = true
 			modelsFlagSet = true
@@ -195,9 +202,10 @@ func providerWrite(b *Boot, edit bool, args []string, stdout, stderr io.Writer, 
 		fmt.Fprintln(stderr, "nusashell: --models and --model conflict — pass exactly one")
 		return 2
 	}
-	if len(keyFlags) > 1 {
-		fmt.Fprintf(stderr, "nusashell: %s conflict — pass exactly one key flag\n",
-			strings.Join(keyFlags, " and "))
+	if len(keyFlags)+len(cloudFlags) > 1 {
+		all := append(append([]string{}, keyFlags...), cloudFlags...)
+		fmt.Fprintf(stderr, "nusashell: %s conflict — pass exactly one credential flag\n",
+			strings.Join(all, " and "))
 		return 2
 	}
 	if *streamOn && *noStream {
@@ -312,6 +320,31 @@ func providerWrite(b *Boot, edit bool, args []string, stdout, stderr io.Writer, 
 			return 1
 		}
 		in.ApiKey = &k
+	}
+	if *cloudADC {
+		in.Credential = &appprovider.CloudIdentityInput{Source: valueobject.CloudSourceADC}
+	}
+	if *cloudSAStdin {
+		if isTTY(stdin) {
+			fmt.Fprintln(stderr, "nusashell: --cloud-sa-stdin needs the document piped or redirected — e.g. --cloud-sa-stdin < sa.json")
+			return 2
+		}
+		// The document is multi-line JSON — read stdin whole, never a
+		// single line.
+		raw, err := io.ReadAll(stdin)
+		if err != nil {
+			printErr(stderr, err)
+			return 1
+		}
+		sa := strings.TrimSpace(string(raw))
+		if sa == "" {
+			fmt.Fprintln(stderr, "nusashell: empty service-account document on stdin")
+			return 1
+		}
+		in.Credential = &appprovider.CloudIdentityInput{
+			Source:         valueobject.CloudSourceServiceAccount,
+			ServiceAccount: sa,
+		}
 	}
 	// On a TTY, a bare `add <id>` drops into the same prompts onboard
 	// uses — flags are the non-interactive path, not a wall.

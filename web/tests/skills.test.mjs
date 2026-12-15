@@ -783,8 +783,9 @@ test('the list shows each state, the path, and no queue action', async () => {
   assert.match(body, /Locked/);
   assert.equal(rowOf('loose-note').textContent.includes(UNTRACKED_REASON), true);
   assert.equal(button(rowOf('coding-workflow'), 'Delete'), undefined);
-  // The row is the pick alone: Change and Delete live in the detail header.
-  assert.equal(rowOf('hand-edit').querySelectorAll('button').length, 1);
+  // The row is the pick plus the reference "more" — Change and Delete live
+  // in the detail header.
+  assert.equal(rowOf('hand-edit').querySelectorAll('button').length, 2);
   assert.equal(button(rowOf('hand-edit'), 'Change'), undefined);
   assert.equal(button(rowOf('hand-edit'), 'Delete'), undefined);
   assert.match(body, /the name "gone" is still owned by the loop/);
@@ -806,7 +807,7 @@ test('the catalog row is condensed, and the pane tracks the narrow view', async 
   assert.equal(pick.getAttribute('data-catalog-row'), 'release-notes');
   assert.ok(row.querySelector('.skills-row-desc'), 'the description lost its two-line clamp');
   assert.ok(row.querySelector('.truncate'), 'the path lost its ellipsis');
-  assert.equal(row.querySelectorAll('button').length, 1, 'the row grew an action');
+  assert.equal(row.querySelectorAll('button').length, 2, 'the row grew an action beyond pick and reference');
 
   const pane = () => doc.querySelector('.skills-pane');
   assert.ok(pane(), 'the work area lost its container class');

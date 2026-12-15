@@ -17,4 +17,8 @@ type ProcessExit struct {
 	Code   int
 	Signal string
 	Err    error
+	// KilledByMemoryLimit is set only when the workload's memory boundary
+	// confirms — via its cgroup oom counters — that the kernel OOM killer
+	// ended the process. A bare signal is never enough.
+	KilledByMemoryLimit bool
 }

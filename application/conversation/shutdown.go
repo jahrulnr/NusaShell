@@ -121,6 +121,7 @@ func (app *ConversationApp) TerminateChildren(ctx context.Context) error {
 	if deps.Terminals != nil {
 		deps.Terminals.TerminateAll()
 	}
+	app.terms().closeAll()
 	if deps.AgentRuntime != nil {
 		if err := deps.AgentRuntime.Shutdown(ctx); err != nil {
 			return err

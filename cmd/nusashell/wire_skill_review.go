@@ -4,9 +4,12 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"path/filepath"
+	"strings"
 	"time"
 
 	appjob "github.com/jahrulnr/nusashell/application/job"
+	appleaderboard "github.com/jahrulnr/nusashell/application/leaderboard"
 	appskill "github.com/jahrulnr/nusashell/application/skill"
 	"github.com/jahrulnr/nusashell/infrastructure/config"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
@@ -14,6 +17,7 @@ import (
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	"github.com/jahrulnr/nusashell/infrastructure/prompt"
+	repoleaderboard "github.com/jahrulnr/nusashell/infrastructure/repository/leaderboard"
 	reposkill "github.com/jahrulnr/nusashell/infrastructure/repository/skill"
 )
 
@@ -28,6 +32,7 @@ func (e *engine) skillReview(fallback string) appskill.ReviewDeps {
 		Projects:     e.projectRepo,
 		State:        reposkill.NewReviewStates(e.db),
 		Calls:        e.calls,
+		Verdict:      e.leaderboardVerdict(),
 		Fallback:     fallback,
 		Launch:       e.launchSkillReview,
 		Passes:       e.skillPasses,
@@ -41,6 +46,43 @@ func (e *engine) skillReview(fallback string) appskill.ReviewDeps {
 		Now:          time.Now,
 		Log:          slog.Default(),
 	}
+}
+
+// leaderboardVerdict answers the review brief's tier buckets through the
+// #166 cache — the same snapshot file and the same settings serve.go feeds
+// the leaderboard page, re-derived here because the page's service is
+// composed after the skill surface. The service is read-only: no fetcher,
+// no providers, no Run — Verdict is Cache.Load plus the domain decision,
+// so the pass never touches the network. A config or cache that cannot be
+// read answers nil, which the pass renders as bucket "unknown" everywhere.
+func (e *engine) leaderboardVerdict() func(ctx context.Context, providerID, modelID string, effort enum.Effort) (valueobject.Verdict, error) {
+	c, err := e.liveConfig()
+	if err != nil {
+		return nil
+	}
+	cache, err := repoleaderboard.New(filepath.Join(e.storageDir, "leaderboard", "cache.json"))
+	if err != nil {
+		return nil
+	}
+	lb := c.Leaderboard
+	settings := appleaderboard.Settings{
+		Thresholds: valueobject.Thresholds{
+			FrontierMin: lb.Thresholds.Arena.FrontierMin,
+			MidMin:      lb.Thresholds.Arena.MidMin,
+		},
+		Overrides: make(map[string]valueobject.Tier, len(lb.Overrides)),
+		Aliases:   make(map[string]string, len(lb.Aliases)),
+	}
+	for key, raw := range lb.Overrides {
+		if tier, ok := valueobject.ParseTier(raw); ok && tier != valueobject.TierUnknown {
+			settings.Overrides[key] = tier
+		}
+	}
+	for key, raw := range lb.Aliases {
+		settings.Aliases[key] = strings.TrimSpace(raw)
+	}
+	svc := appleaderboard.New(appleaderboard.Deps{Cache: cache, Settings: settings})
+	return svc.Verdict
 }
 
 // skillImprovementMode reads skills.improvement from the live settings on

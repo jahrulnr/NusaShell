@@ -218,6 +218,29 @@ func (app *ProviderApp) importModels(ctx context.Context, id string) (added, rem
 		index[cm.ID] = len(models) - 1
 		merged = true
 	}
+	// An aggregator catalog repeats one model per route prefix and per
+	// effort/fast marker; while the record leaves canonical unknown the
+	// id's own parse fills it, and a marked effort fills an empty
+	// supported-efforts list. AliasOf stays untouched — a route variant
+	// is not a proven alias of another entry.
+	if snap.Provider.Aggregator() != enum.AggregatorNone {
+		for i := range models {
+			m := &models[i]
+			if m.Canonical() != "" {
+				continue
+			}
+			v, ok := valueobject.ParseAggregatorVariant(m.ID())
+			if !ok {
+				continue
+			}
+			m.SetCanonical(v.Canonical)
+			merged = true
+			if len(m.SupportedEfforts()) == 0 && !v.Effort.IsUnset() {
+				m.SetSupportedEfforts([]enum.Effort{v.Effort})
+				merged = true
+			}
+		}
+	}
 	// The catalog is the source of truth: an api entry the provider
 	// stopped listing can never be sent, so the record drops it. Owner
 	// entries are exempt — the owner added them deliberately — and an

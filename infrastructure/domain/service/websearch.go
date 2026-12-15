@@ -26,9 +26,13 @@ const (
 // library's defaults; an empty key lets the library read its own
 // environment variable.
 type WebSearchSettings struct {
-	Enabled          bool
-	Backend          WebBackend
-	Provider         WebProvider // set when Backend is WebBackendProvider
+	Enabled  bool
+	Backend  WebBackend
+	Provider WebProvider // set when Backend is WebBackendProvider
+	// ProviderProblem says why the provider backend's provider cannot serve
+	// this call — it did not load, or its credential cannot be used. The
+	// tools then use the metasearch and say so in backendFallback.
+	ProviderProblem  string
 	Limit            int
 	Timeout          time.Duration
 	MaxResponseBytes int64

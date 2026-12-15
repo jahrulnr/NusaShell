@@ -271,7 +271,31 @@ func TestDirectCatalog(t *testing.T) {
 	if got := values("https://api.x.ai/v1", "grok-imagine-image", "resolution"); !slices.Equal(got, []string{"1k", "2k"}) {
 		t.Errorf("grok resolution %v", got)
 	}
-	caps, err := s.MediaCapabilities(context.Background(), provider(t, "http://localhost:20128/v1"), "k", model("openai/gpt-image-2"), enum.ModelTypeImage, false)
+	// The ChatGPT plan's Codex image surface documents exactly two
+	// options for its gpt-image models — quality and background, no
+	// output_format, compression, or moderation.
+	caps, err := s.MediaCapabilities(context.Background(), provider(t, "https://chatgpt.com/backend-api/codex"), "k", model("gpt-image-1.5"), enum.ModelTypeImage, false)
+	if err != nil || len(caps.Endpoints) != 1 || caps.Endpoints[0].Name != "ChatGPT plan" {
+		t.Fatalf("chatgpt plan %#v %v", caps, err)
+	}
+	var keys []string
+	for _, d := range caps.Endpoints[0].Options {
+		keys = append(keys, d.Key)
+	}
+	if !slices.Equal(keys, []string{"quality", "background"}) {
+		t.Errorf("chatgpt plan options %v — exactly quality and background", keys)
+	}
+	if got := values("https://chatgpt.com/backend-api/codex", "gpt-image-1.5", "quality"); !slices.Equal(got, []string{"auto", "low", "medium", "high"}) {
+		t.Errorf("chatgpt plan quality %v", got)
+	}
+	if got := values("https://chatgpt.com/backend-api/codex", "gpt-image-1.5", "background"); !slices.Equal(got, []string{"auto", "opaque", "transparent"}) {
+		t.Errorf("chatgpt plan background %v", got)
+	}
+	caps, err = s.MediaCapabilities(context.Background(), provider(t, "https://chatgpt.com/backend-api/codex"), "k", model("flux-schnell"), enum.ModelTypeImage, false)
+	if err != nil || len(caps.Endpoints) != 0 || !strings.Contains(caps.Reason, "ChatGPT plan") {
+		t.Errorf("undocumented plan model %#v %v — the reason names ChatGPT plan", caps, err)
+	}
+	caps, err = s.MediaCapabilities(context.Background(), provider(t, "http://localhost:20128/v1"), "k", model("openai/gpt-image-2"), enum.ModelTypeImage, false)
 	if err != nil || len(caps.Endpoints) != 0 || caps.Reason == "" {
 		t.Errorf("aggregator %#v %v — no metadata, no options", caps, err)
 	}

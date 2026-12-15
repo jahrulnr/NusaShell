@@ -278,14 +278,16 @@ func (a *App) WebSearchSettings(ctx context.Context) (dservice.WebSearchSettings
 		if err != nil {
 			// The tools fall back to the metasearch; the status shows why.
 			a.d.Log.Warn("websearch: the chosen provider cannot be used", "provider", c.Provider, "err", err)
+			st.ProviderProblem = apperror.As(err).Error()
 		} else {
 			bearer, err := a.d.Credentials.CredentialFor(ctx, p, "")
 			if err != nil {
 				// Like an unloadable provider: the tools fall back to
 				// the metasearch; the status shows why.
 				a.d.Log.Warn("websearch: the chosen provider's credential cannot be used", "provider", c.Provider, "err", err)
+				st.ProviderProblem = apperror.As(err).Error()
 			} else {
-				st.Provider = dservice.WebProviderOf(p, c.Model, bearer.Token)
+				st.Provider = dservice.WebProviderOf(p, c.Model, bearer.Token, bearer.AccountID)
 			}
 		}
 	}
@@ -358,6 +360,8 @@ type ProviderOption struct {
 	ID         string `json:"id"`
 	Native     bool   `json:"native"`
 	NeedsModel bool   `json:"needsModel,omitempty"`
+	// Problem says why a provider with web search of its own cannot use it now.
+	Problem string `json:"problem,omitempty"`
 }
 
 type DefaultsView struct {
@@ -421,6 +425,10 @@ func (a *App) Status(ctx context.Context) (Status, error) {
 			opt := ProviderOption{ID: snap.ID}
 			if a.d.Native != nil && snap.Provider != nil {
 				opt.Native, opt.NeedsModel = a.d.Native(snap.Provider)
+				if opt.Native && snap.Credential.State(a.now()) == enum.CredentialNeedsSignIn {
+					opt.Native = false
+					opt.Problem = "Signed out — sign in on its card in Settings → Providers."
+				}
 			}
 			out.Providers = append(out.Providers, opt)
 		}
@@ -453,8 +461,8 @@ func (a *App) Status(ctx context.Context) (Status, error) {
 		// its declared aggregator or its host — so it must load first.
 		native, needsModel := false, false
 		var loadErr error
+		var p *aggregate.Provider
 		if a.d.Providers != nil {
-			var p *aggregate.Provider
 			if p, loadErr = a.d.Providers.Load(ctx, c.Provider); loadErr == nil && a.d.Native != nil {
 				native, needsModel = a.d.Native(p)
 			}
@@ -462,6 +470,8 @@ func (a *App) Status(ctx context.Context) (Status, error) {
 		switch {
 		case loadErr != nil:
 			out.ProviderProblem = "This provider cannot be used: " + apperror.As(loadErr).Error()
+		case p != nil && p.Credential().State(a.now()) == enum.CredentialNeedsSignIn:
+			out.ProviderProblem = "This provider is signed out — sign in on its card in Settings → Providers; until then searches use the built-in metasearch."
 		case !native:
 			out.ProviderProblem = "This provider has no web search of its own; searches use the built-in metasearch."
 		case needsModel && c.Model == "":

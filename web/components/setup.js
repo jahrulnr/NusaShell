@@ -9,6 +9,10 @@ import { Icon, Logo } from './icons.js';
 import { cx, Button, ErrorBlock, Select, Spinner } from './ui.js';
 import { API_STYLES } from '../lib/providers.js';
 import {
+  KEY_SIGN_IN_HINT, SETUP_SIGN_IN_KEY, keySignInNoticeFor,
+  markSetupSignIn,
+} from '../lib/keysignin.js';
+import {
   CATALOG_HEADING, CATALOG_SUB, SEE_ALL, HIDE_ALL, COPY, COPIED,
   PROBE_FAILED, PROBE_TIMEOUT, LOGIN_HINT, LOGIN_GENERIC, CHECK_AGAIN, STILL_LOOKING, POLL_DONE,
   PROBE_BUSY, NOT_FOUND, INSTALL_MISSING, POLL,
@@ -37,21 +41,34 @@ export const needsSetup = (s) => s.providers.status === 'ready' && !s.providers.
 // SetupWizard runs the steps; onHold keeps it on screen once a step starts
 // (saving the first provider would otherwise swap it for the composer
 // before the owner picks a model), and onDone releases it.
-export function SetupWizard({ onHold, onDone }) {
-  const [step, setStep] = useState({ id: 'choose' });
+export function SetupWizard({ onHold, onDone, resume = null }) {
+  const s = useStore();
+  // resume is the parked key sign-in result the caller already took from
+  // storage; the wizard never reads it itself, so a providers reload
+  // cannot consume it twice or drop the step it resumes at.
+  const [step, setStep] = useState(() => {
+    if (!resume) return { id: 'choose' };
+    if (resume.result === 'signed_in') return { id: 'done-resume', providerId: resume.providerId };
+    return { id: 'api-resume', providerId: resume.providerId, notice: keySignInNoticeFor(resume.result) };
+  });
   const go = (next) => { onHold(); setStep(next); };
+  const resumeProvider = step.providerId ? (s.providers.items || []).find((p) => p.id === step.providerId) || null : null;
   return html`<div class="w-full flex flex-col gap-6">
     <div class="flex items-center gap-2.5 px-1">
       <${Logo} size=${28} />
       <div>
-        <h1 class="text-xl font-semibold tracking-tight">${step.id === 'done' ? 'Ready to go' : 'Connect something to talk to'}</h1>
-        <p class="text-muted text-[13px] mt-0.5">${step.id === 'done' ? 'Add more any time in Settings.' : 'Set up one now. Providers and agents sit side by side in the model picker.'}</p>
+        <h1 class="text-xl font-semibold tracking-tight">${step.id === 'done' || step.id === 'done-resume' ? 'Ready to go' : 'Connect something to talk to'}</h1>
+        <p class="text-muted text-[13px] mt-0.5">${step.id === 'done' || step.id === 'done-resume' ? 'Add more any time in Settings.' : 'Set up one now. Providers and agents sit side by side in the model picker.'}</p>
       </div>
     </div>
     ${step.id === 'choose' && html`<${Choose} onPick=${(id) => id === 'oauth' ? navigate('#/settings/oauth') : go({ id })} />`}
     ${step.id === 'api' && html`<${ApiStep} onBack=${() => setStep({ id: 'choose' })} onSaved=${(p) => setStep({ id: 'done', provider: p })} />`}
     ${step.id === 'acp' && html`<${AcpStep} onBack=${() => setStep({ id: 'choose' })} onSaved=${(a) => setStep({ id: 'done', agent: a })} />`}
     ${step.id === 'done' && html`<${Done} provider=${step.provider} agent=${step.agent} onDone=${onDone} />`}
+    ${step.id === 'done-resume' && (resumeProvider
+      ? html`<${Done} provider=${resumeProvider} onDone=${onDone} />`
+      : html`<div class="flex items-center gap-2 text-muted text-[13px]"><${Spinner} size=${14} /> Loading…</div>`)}
+    ${step.id === 'api-resume' && html`<${ApiStep} notice=${step.notice} provider=${resumeProvider} onBack=${() => setStep({ id: 'choose' })} onSaved=${(p) => setStep({ id: 'done', provider: p })} onNotNow=${onDone} />`}
   </div>`;
 }
 
@@ -91,16 +108,39 @@ function Back({ onBack, disabled }) {
   </button>`;
 }
 
-function ApiStep({ onBack, onSaved }) {
+function ApiStep({ onBack, onSaved, notice = '', provider = null, onNotNow = null }) {
   const [preset, setPreset] = useState(PRESETS[0]);
-  const [f, setF] = useState({ id: '', endpoint: PRESETS[0].endpoint, style: PRESETS[0].style, key: '' });
+  const [f, setF] = useState({ id: '', endpoint: provider?.endpoint || PRESETS[0].endpoint, style: PRESETS[0].style, key: '' });
   const [busy, setBusy] = useState(false);
+  const [opening, setOpening] = useState(false);
   const [err, setErr] = useState('');
   const set = (k) => (v) => setF((x) => ({ ...x, [k]: v }));
   const pick = (p) => { setPreset(p); setErr(''); setF((x) => ({ ...x, endpoint: p.endpoint, style: p.style })); };
 
   const id = preset.custom ? slug(f.id) : preset.id;
   const valid = !!id && /^https?:\/\/\S+$/.test(f.endpoint.trim()) && (preset.keyless || preset.custom || f.key.trim() !== '');
+  // The consent flow needs the id and endpoint only — the vendor collects
+  // the key, so the paste field's requirement does not apply to it.
+  const signInValid = !!id && /^https?:\/\/\S+$/.test(f.endpoint.trim());
+
+  const startSignIn = async () => {
+    setOpening(true); setErr('');
+    const doc = { name: preset.name, style: f.style, endpoint: f.endpoint.trim(), stream: true, models: [] };
+    try {
+      await api.saveProvider(id, doc);
+      await loadProviders();
+    } catch (e) { setErr(errorText(e)); setOpening(false); return; }
+    markSetupSignIn(globalThis.sessionStorage, id);
+    try {
+      const res = await api.startKeySignIn(id);
+      window.location.assign(res.authorizeUrl);
+    } catch (e) {
+      // The provider stays saved; only the marker and the offer reset.
+      globalThis.sessionStorage.removeItem(SETUP_SIGN_IN_KEY);
+      setErr(errorText(e));
+      setOpening(false);
+    }
+  };
 
   const save = async () => {
     setBusy(true); setErr('');
@@ -123,6 +163,7 @@ function ApiStep({ onBack, onSaved }) {
 
   return html`<form noValidate class="flex flex-col gap-4" onSubmit=${(e) => { e.preventDefault(); if (valid && !busy) save(); }}>
     <${Back} onBack=${onBack} disabled=${busy} />
+    ${notice && html`<p class="text-[13px] text-muted -mt-2">${notice}</p>`}
     <div class="grid grid-cols-2 sm:grid-cols-3 gap-2" role="radiogroup" aria-label="Provider">
       ${PRESETS.map((p) => html`<button key=${p.id} type="button" role="radio" aria-checked=${p === preset} onClick=${() => pick(p)} disabled=${busy}
         class=${cx('rounded-xl border px-3 py-2.5 text-left transition-colors', p === preset ? 'border-accent bg-hover' : 'border-line bg-panel hover:bg-hover')}>
@@ -148,12 +189,17 @@ function ApiStep({ onBack, onSaved }) {
           placeholder="Paste a key, or env:VAR_NAME" autofocus=${!preset.custom} />
         <span class="text-xs text-faint">Stored encrypted on the server; it never comes back to the browser.</span>
       </label>
+      ${preset.id === 'openrouter' && html`<div class="flex flex-col gap-1.5">
+        <${Button} onClick=${startSignIn} busy=${opening} disabled=${opening || !signInValid}>${opening ? 'Opening openrouter.ai…' : 'Sign in with OpenRouter'}</${Button}>
+        <span class="text-xs text-faint">${KEY_SIGN_IN_HINT}</span>
+      </div>`}
     </div>
     ${err && html`<${ErrorBlock} title="Could not connect" message=${err} />`}
     <div class="flex items-center justify-end gap-3">
       ${busy && html`<span class="text-xs text-muted">Fetching the model list…</span>`}
       <${Button} type="submit" kind="primary" busy=${busy} disabled=${!valid || busy}>Connect ${preset.custom ? '' : preset.name}</${Button}>
     </div>
+    ${onNotNow && html`<div class="flex justify-end"><${Button} onClick=${onNotNow}>Not now</${Button}></div>`}
   </form>`;
 }
 

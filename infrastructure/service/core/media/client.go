@@ -298,6 +298,13 @@ func (c *Client) logAppend(ctx context.Context, kind string, v any) {
 	}
 }
 
+// LogDiagnostic records one diagnostic entry beside the call log — for
+// a value a surface reads off a response that the shared entries do not
+// carry. It goes only to the diagnostic log, never to a caller.
+func (c *Client) LogDiagnostic(ctx context.Context, kind string, v any) {
+	c.logAppend(ctx, kind, v)
+}
+
 // Download fetches a deliverable the provider answered with as a URL
 // (a stored image, a finished video). Credentials ride only to the
 // provider's own host — a pre-signed storage URL elsewhere needs none,

@@ -221,3 +221,52 @@ func TestEncodeOAuthEmptyClientIDOmitsKey(t *testing.T) {
 		t.Fatalf("client_id must be absent when empty: %s", raw)
 	}
 }
+
+// C1: a cloud identity round-trips its source and vault reference through
+// the vault record — adc carries no ref, service_account carries the key.
+func TestCloudIdentityRoundTrip(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		source   valueobject.CloudIdentitySource
+		vaultRef string
+	}{
+		{"adc", valueobject.CloudSourceADC, ""},
+		{"service_account", valueobject.CloudSourceServiceAccount, "provider/g/cloud_identity"},
+	} {
+		cred, err := valueobject.NewCloudIdentityCredential(tc.source, tc.vaultRef)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		encoded := encodeCredential(cred)
+		var rec map[string]any
+		if err := json.Unmarshal([]byte(encoded), &rec); err != nil {
+			t.Fatalf("%s: encoded %q is not JSON: %v", tc.name, encoded, err)
+		}
+		if rec["kind"] != "cloud_identity" {
+			t.Fatalf("%s: kind = %v", tc.name, rec["kind"])
+		}
+		got, err := decodeCredential("g", encoded)
+		if err != nil {
+			t.Fatalf("%s: decode: %v", tc.name, err)
+		}
+		ci, ok := got.CloudIdentity()
+		if !ok || ci.Source != tc.source || ci.VaultRef != tc.vaultRef {
+			t.Fatalf("%s: decoded %+v ok=%v", tc.name, ci, ok)
+		}
+	}
+}
+
+// C2: a cloud_identity record whose fields violate the domain rules is a
+// malformed stored credential — the same error class as a bad oauth record.
+func TestDecodeCloudIdentityMalformed(t *testing.T) {
+	for _, stored := range []string{
+		`{"kind":"cloud_identity","source":"bogus"}`,
+		`{"kind":"cloud_identity","source":"service_account"}`,
+		`{"kind":"cloud_identity","source":"adc","vault_ref":"provider/g/cloud_identity"}`,
+	} {
+		if _, err := decodeCredential("prov-z", stored); err == nil ||
+			!strings.Contains(err.Error(), "stored credential is malformed") {
+			t.Fatalf("decodeCredential(%q) = %v, want malformed-credential error", stored, err)
+		}
+	}
+}

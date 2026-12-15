@@ -428,11 +428,23 @@ the source of truth):
 | `--key <literal>` | vault a literal key — visible in `ps` and shell history |
 | `--key-stdin` | read one key line from stdin, hidden on a TTY |
 | `--clear-key` | drop the credential entirely (`set` only) |
+| `--cloud-adc` | sign in with Google Application Default Credentials |
+| `--cloud-sa-stdin` | read a Google service-account JSON document from stdin |
 
 Rules that bite:
 
-- Exactly one key flag per invocation; combining `--key` with
-  `--key-env`, for example, exits with a conflict error.
+- Exactly one credential flag per invocation; combining `--key` with
+  `--key-env`, or either with a `--cloud-*` flag, exits with a conflict
+  error.
+- `--cloud-adc` and `--cloud-sa-stdin` write a `cloud_identity`
+  credential — for Google Cloud providers such as Vertex AI. ADC resolves
+  through the machine's default chain (`gcloud auth
+  application-default login`, `GOOGLE_APPLICATION_CREDENTIALS`, or the
+  GCE metadata server); the service-account document vaults under
+  `provider/<id>/cloud_identity` and never echoes back. Access tokens
+  mint at send time through the vendor's chain — nothing refreshed is
+  stored — and a machine with no usable identity fails calls with the
+  needs-sign-in refusal.
 - `add` refuses an existing healthy id — use `set` to edit. It does
   accept an id whose stored record is corrupt, because re-adding is the
   repair path.
@@ -546,7 +558,7 @@ The config file holds tunables — never credentials — under these sections:
 | `skills.catalog_max_bytes` | int | `32768` | the learned-skill byte budget: the sum of `len(name)+len(description)` over learned skills only. Read live for the Skills page and each `skill_manage` call. A draft or an apply that would take the learned skills over it is refused. The owner's own skills are not counted. An absent leaf takes the default; an explicit `0` means no budget — the loop cannot learn a skill, and the Skills page and `skill list` say so. Negative is refused |
 | `websearch.enabled` | `"on"`/`"off"` | `"on"` | offer `web_search` and `web_fetch` to models; read live |
 | `websearch.backend` | string | `"auto"` | who serves searches: `auto` (the thread's provider when it has web search, else the metasearch), `searchwire` (always the metasearch), `provider` (the provider in `websearch.provider`), `acp` (the agent in `websearch.agent`; fetch stays on the metasearch) |
-| `websearch.provider` / `websearch.model` | string | `""` | the provider for `backend: provider`, and the model it searches through (OpenCode needs one) |
+| `websearch.provider` / `websearch.model` | string | `""` | the provider for `backend: provider`, and the model it searches through (OpenCode and a ChatGPT plan need one) |
 | `websearch.agent` | string | `""` | configured agent for `backend: acp` |
 | `websearch.agent_options` | array | `[]` | ordered session picks over the agent defaults, for example `[{"id":"model","value":"…"},{"id":"reasoning_effort","value":"high"}]` |
 | `websearch.limit` | int | `0` | results per search, at most 50; `0` is the library's 10 |
@@ -629,6 +641,32 @@ nusashell agent add <id> --command C   register an agent
 nusashell agent set <id> [flags]       change fields; unspecified ones keep their value
 nusashell agent remove <id>            delete an agent and its vaulted values
 ```
+
+Runtime commands talk to the running server (`--addr HOST:PORT`, else
+`$NUSASHELL_ADDR`, else the configured port). With no server, they say so
+and exit non-zero.
+
+```text
+nusashell agent probe <id>                 start the stored agent once, list its models, stop it
+nusashell agent probe --command C [--arg A]… [--env NAME=VALUE]…
+                                           prove a candidate before `agent add`
+nusashell agent status <id> [--json]       process state, pid, sign-in, last error
+nusashell agent models <id> [--json]       stored model list; does not start the agent
+nusashell agent options <id> [--json]      session options the agent offers
+nusashell agent catalog [--json]           agent CLIs NusaShell can install on this host
+nusashell agent restart <id>               stop the process; the next turn starts it again
+nusashell agent authenticate <id> --method M
+nusashell agent logout <id>                sign out and stop the process
+```
+
+A probe of a stored agent runs with its stored environment, vaulted values
+included. The server resolves them, so the CLI never sees a secret. A probe
+is bounded by the server's 90-second deadline. When the agent does not
+answer, it prints `timed out` with the server's reason. It exits 0 only when
+the agent is usable. `restart` and `logout` print the agent's state before
+and after. `authenticate` without `--method` lists the agent's sign-in
+methods. A method that runs in a terminal is refused here: sign in with it
+from Settings → Agents in the web app.
 
 Flags for `add`/`set`: `--name`, `--command`, `--arg` (repeat; replaces all
 arguments on `set`), `--clear-args`, `--env NAME=VALUE` (repeat; the value

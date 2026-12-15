@@ -48,12 +48,29 @@ func (testCredentials) CredentialFor(_ context.Context, p *aggregate.Provider, _
 type images struct {
 	got   entity.Model
 	req   dservice.ImageRequest
+	key   string
+	acct  string
 	calls int
 }
 
-func (i *images) GenerateImage(_ context.Context, _ *aggregate.Provider, _ string, m entity.Model, req dservice.ImageRequest) ([]dservice.Media, error) {
-	i.got, i.req, i.calls = m, req, i.calls+1
+func (i *images) GenerateImage(_ context.Context, _ *aggregate.Provider, key, accountID string, m entity.Model, req dservice.ImageRequest) ([]dservice.Media, error) {
+	i.got, i.req, i.key, i.acct, i.calls = m, req, key, accountID, i.calls+1
 	return []dservice.Media{{MediaType: "image/png", Data: []byte("png")}}, nil
+}
+
+// staticCredentials answers one bearer, standing in for a refreshed
+// sign-in whose token and account id differ from the stored key.
+type staticCredentials struct{ bearer appprovider.Bearer }
+
+func (c staticCredentials) CredentialFor(context.Context, *aggregate.Provider, string) (appprovider.Bearer, error) {
+	return c.bearer, nil
+}
+
+// failingCredentials refuses every resolution.
+type failingCredentials struct{ err error }
+
+func (f failingCredentials) CredentialFor(context.Context, *aggregate.Provider, string) (appprovider.Bearer, error) {
+	return appprovider.Bearer{}, f.err
 }
 
 type videos struct{ calls int }
@@ -342,5 +359,48 @@ func TestAudioDefaultsFillWhatTheCallLeftEmpty(t *testing.T) {
 	_, err := app.Speak(ctx, dservice.SpeechRequest{Text: "hi"})
 	if apperror.As(err).StatusCode() != 409 || !strings.Contains(err.Error(), "Settings → Models → Audio") || sp.req.Text != "" {
 		t.Fatalf("an out-of-range default must stop the call: %v, sent %+v", err, sp.req)
+	}
+}
+
+// The whole bearer reaches the adapter: a refreshed sign-in's token and
+// account id ride beside the provider, not just the stored key.
+func TestImageBearerReachesAdapter(t *testing.T) {
+	img := &images{}
+	app := New(providers{prov: catalog(t)}, func() (Roles, error) {
+		return Roles{Image: Assignment{ProviderID: "or", ModelID: "nano"}}, nil
+	}, Adapters{Image: img}, staticCredentials{bearer: appprovider.Bearer{Token: "t2", AccountID: "acct"}})
+	if _, err := app.GenerateImage(context.Background(), dservice.ImageRequest{Prompt: "p"}); err != nil {
+		t.Fatal(err)
+	}
+	if img.key != "t2" || img.acct != "acct" {
+		t.Fatalf("adapter saw key %q account %q", img.key, img.acct)
+	}
+}
+
+// A credential that cannot be resolved makes the role unavailable: the
+// roster carries the reason as the role's Problem with the rest of the
+// role still filled, and a request fails before the adapter is called.
+func TestImageRoleProblemWhenBearerFails(t *testing.T) {
+	img := &images{}
+	creds := failingCredentials{err: apperror.New(401, "sign in again to use this provider", nil)}
+	app := New(providers{prov: catalog(t)}, func() (Roles, error) {
+		return Roles{Image: Assignment{ProviderID: "or", ModelID: "nano"}}, nil
+	}, Adapters{Image: img, Options: &capabilities{}}, creds)
+	ctx := context.Background()
+
+	roster, err := app.Roster(ctx)
+	if err != nil || len(roster) != 4 {
+		t.Fatalf("roster = %+v, %v", roster, err)
+	}
+	r := roster[0]
+	if r.Problem != "sign in again to use this provider" || r.CapabilitiesProblem != "" || r.ModelID != "nano" {
+		t.Fatalf("image role = %+v — the sign-in failure is the role's Problem, not a capabilities note", r)
+	}
+
+	if _, err := app.GenerateImage(ctx, dservice.ImageRequest{Prompt: "p"}); apperror.As(err).Error() != "sign in again to use this provider" {
+		t.Fatalf("generate err %v", err)
+	}
+	if img.calls != 0 {
+		t.Fatalf("adapter called %d times without a credential", img.calls)
 	}
 }

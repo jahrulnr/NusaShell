@@ -45,7 +45,7 @@ The answer embeds the generated media at message size: images inline, video and 
 
 ## On a phone
 
-The generation chip does not crowd the composer's row: open the options tray (the sliders icon at the right of the composer) and it sits beside the Output chip. The panel itself is the same.
+The generation settings live in the thread-settings chip on the composer's control row. Its label shows the model and a short summary of the generation settings. Open the chip and its **Generation** section holds the model, the parameters, and the options. Workspace for a studio room is the output directory, in the same chip.
 
 ## Related guides
 

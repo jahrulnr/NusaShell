@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
@@ -102,6 +103,14 @@ func (r *Repository) Get(ctx context.Context, id string) (*aggregate.Automation,
 
 func (r *Repository) List(ctx context.Context) ([]aggregate.Automation, error) {
 	return r.query(ctx, `SELECT `+columns+` FROM automations ORDER BY created_at DESC, id`)
+}
+
+// Search answers the automations whose name holds query as a
+// case-insensitive substring — SQLite LIKE folds ASCII case on its own.
+// The pattern escapes LIKE's wildcards so a query is literal text.
+func (r *Repository) Search(ctx context.Context, query string, limit int) ([]aggregate.Automation, error) {
+	pattern := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(query) + "%"
+	return r.query(ctx, `SELECT `+columns+` FROM automations WHERE name LIKE ? ESCAPE '\' ORDER BY name LIMIT ?`, pattern, limit)
 }
 
 // Due leaves out automations past their expiry and ones with a run still

@@ -40,9 +40,11 @@ func (r *ProviderRepository) Delete(ctx context.Context, id string) error {
 	}
 	// Best-effort cleanup of the committed delete: the secret key is
 	// garbage once nothing references it, and its removal failure is
-	// not a delete failure.
+	// not a delete failure. A cloud-identity provider's service-account
+	// JSON entry dies with it.
 	if r.secrets != nil {
 		_ = r.secrets.Delete(ctx, drepo.ProviderSecretKey(id))
+		_ = r.secrets.Delete(ctx, drepo.ProviderCloudIdentityKey(id))
 	}
 	return nil
 }

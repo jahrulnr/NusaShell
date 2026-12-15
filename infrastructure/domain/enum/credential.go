@@ -1,20 +1,22 @@
 package enum
 
 // CredentialKind identifies the sign-in material a provider carries: no
-// credential, a static api key, or an account sign-in (oauth tokens).
+// credential, a static api key, an account sign-in (oauth tokens), or a
+// cloud identity (ADC / service account resolved by the vendor chain).
 type CredentialKind string
 
 const (
-	CredentialNone   CredentialKind = "none"
-	CredentialAPIKey CredentialKind = "api_key"
-	CredentialOAuth  CredentialKind = "oauth"
+	CredentialNone          CredentialKind = "none"
+	CredentialAPIKey        CredentialKind = "api_key"
+	CredentialOAuth         CredentialKind = "oauth"
+	CredentialCloudIdentity CredentialKind = "cloud_identity"
 )
 
 func (k CredentialKind) String() string { return string(k) }
 
 func ParseCredentialKind(v string) (CredentialKind, bool) {
 	switch k := CredentialKind(v); k {
-	case CredentialNone, CredentialAPIKey, CredentialOAuth:
+	case CredentialNone, CredentialAPIKey, CredentialOAuth, CredentialCloudIdentity:
 		return k, true
 	}
 	return "", false

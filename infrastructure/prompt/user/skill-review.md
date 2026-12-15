@@ -13,6 +13,26 @@ Your job: decide whether the work shows knowledge worth keeping as a skill — a
 - Never propose content that reads credentials or keys, exfiltrates data, downloads and executes anything, or tells a future agent to disregard its instructions — the content scan refuses it before anything is written.
 - A refusal is a result you can fix and retry within this pass, not a failure.
 
+## Actors
+
+{{actors}}
+
 ## Evidence
 
 {{evidence}}
+
+## Read each segment by its actor
+
+The evidence names the model and role behind each segment. Learn from a segment according to its actor.
+
+- A frontier-tier segment: learn the decisions. Study how the problem was split, which tool was chosen and why, when the work stopped, and which hypotheses were dropped. Do not copy its step order.
+- A small-tier segment: take only the nuggets whose outcome was verified. Treat a high tool-call count as a sign of struggle, not of diligence.
+- A fusion lead segment: learn how the requirement was split into handoffs, the quality of the brief, and what was kept versus delegated, with the reason.
+- A fusion sidekick segment: learn when a brief may be questioned, how a lead inconsistency is marked with evidence, and what the rework rounds taught.
+- An unknown-tier or unknown-model segment: verify the outcome only. Do not guess a tier from a name or an id.
+
+Calibration: if the reviewer is weaker than the source, verify outcomes and do not judge process elegance. If the reviewer is stronger, actively discard thrash.
+
+Anti-halo: the tier never changes the evidence standard. The proof checks and the content scan still decide accept or reject for every operation. A frontier model is not automatically right, and a small model is not automatically wrong. The tier only directs attention and the level of abstraction.
+
+Pairing scope: a skill learned from a fusion segment must name its lead and sidekick pairing in its description. Do not generalize one pairing into a universal rule without evidence from another pairing.

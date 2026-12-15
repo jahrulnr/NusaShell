@@ -25,7 +25,7 @@ func runSession(t *testing.T, tool dservice.Tool, convID, input string) (dservic
 // The tool surface is the opt-in: `wake: true` in the call is what makes the exit
 // a record, and the default call makes none.
 func TestExecSessionWakeOptsTheSessionIn(t *testing.T) {
-	store := NewSessionStore(nil)
+	store := NewSessionStore(nil, nil)
 	var mu sync.Mutex
 	var got []dservice.Completion
 	seen := make(chan struct{}, 4)

@@ -508,6 +508,51 @@ func TestFusionRuntimeRoundTrip(t *testing.T) {
 	}
 }
 
+// Search is a literal substring, case-insensitive, in name order — and a
+// query's LIKE wildcards are data, not pattern: "a%" must not match "a_b"
+// or "axb", while "a_" matches only the literal underscore name.
+func TestSearch(t *testing.T) {
+	repo, ctx := setup(t)
+	mk := func(name string) {
+		t.Helper()
+		if err := repo.Create(ctx, auto(t, name, t0)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mk("axb")
+	mk("a_b")
+	mk("Nightly Sync")
+
+	got, err := repo.Search(ctx, "a%", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 0 {
+		t.Fatalf(`query "a%%" matched %v — the wildcard must stay literal`, got)
+	}
+	got, err = repo.Search(ctx, "a_", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Name() != "a_b" {
+		t.Fatalf(`query "a_" = %v, want only "a_b"`, got)
+	}
+	got, err = repo.Search(ctx, "nightly", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Name() != "Nightly Sync" {
+		t.Fatalf("query nightly = %v, want Nightly Sync", got)
+	}
+	got, err = repo.Search(ctx, "", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].Name() > got[1].Name() {
+		t.Fatalf("empty query must answer the first %d by name: %v", 2, got)
+	}
+}
+
 func TestImportDigestSeparatesFusionRows(t *testing.T) {
 	repo, ctx := setup(t)
 	s, err := valueobject.NewCronSchedule("* * * * *", "UTC")

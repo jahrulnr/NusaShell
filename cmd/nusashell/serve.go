@@ -686,6 +686,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		return out, done
 	})
 	eng.conversations.UseBrowser(browserMgr)
+	automationRepo := repoautomation.New(eng.db)
 	eng.conversations.UseReferenceSources(eng.skills, func(ctx context.Context) []string {
 		var names []string
 		if launch.Exec != "" {
@@ -695,7 +696,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 			names = append(names, s.Name)
 		}
 		return names
-	})
+	}, eng.memoryRepo, automationRepo)
 	approvalRules := repoapprovalrule.New(eng.db)
 	eng.conversations.UseApprovalRules(approvalRules)
 	eng.conversations.OnDeleted(func(convID string) {
@@ -803,7 +804,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	}()
 	// Automations run through the hub like chats do; on shutdown they stop
 	// before it (the explicit Stop below — this defer covers early exits).
-	automations := appautomation.New(repoautomation.New(eng.db), eng.projectRepo, eng.fusionRepo, b.Secrets(), hub, eng.conversations, chats, runWatchers,
+	automations := appautomation.New(automationRepo, eng.projectRepo, eng.fusionRepo, b.Secrets(), hub, eng.conversations, chats, runWatchers,
 		system.LocalTimezone(), slog.Default())
 	automations.Start(context.WithoutCancel(ctx))
 	stopAutomations := sync.OnceFunc(func() { automations.Stop() })
@@ -998,6 +999,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		BrowserWS:          wsdelivery.NewBrowserHandler(browsers, authorities).Serve,
 		TerminalWS:         terminals.Serve,
 		SignInWS:           terminals.ServeSignIn,
+		Terminals:          eng.conversations,
 		MCP:                httpmcp.Deps{Grants: grants, Catalogs: catalogs},
 		Control:            control,
 		MCPServers:         mcpServers,

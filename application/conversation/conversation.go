@@ -115,11 +115,16 @@ type ConversationApp struct {
 	// room must not leave the text it lifted from its files behind.
 	mediaDescriptions dservice.MediaDescriptions
 	shells            dservice.Shells
-	views             drepo.ThreadViews
-	channelLinks      drepo.ChannelLink
-	// skills and mcpNames feed reference search.
-	skills   drepo.Skills
-	mcpNames func(context.Context) []string
+	// ownerTerms is the detachable owner-terminal registry; nil until the
+	// first terminal use, so apps built without terminals still work.
+	ownerTerms   *ownerTermRegistry
+	views        drepo.ThreadViews
+	channelLinks drepo.ChannelLink
+	// skills, mcpNames, memories and automations feed reference search.
+	skills      drepo.Skills
+	mcpNames    func(context.Context) []string
+	memories    drepo.Memories
+	automations drepo.Automation
 
 	// changed hears of a room changing outside a turn (a reply's
 	// delivery to a chat, a generated title), so open views reload it.
@@ -233,6 +238,10 @@ func New(
 	for _, opt := range opts {
 		opt(app)
 	}
+	// A deleted thread's owner terminals die with it.
+	app.OnDeleted(func(convID string) {
+		app.terms().killPlace("c:" + convID)
+	})
 	return app
 }
 

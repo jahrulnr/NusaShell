@@ -131,6 +131,31 @@ func TestAgentProbePassesTheCandidateThrough(t *testing.T) {
 	}
 }
 
+// The stored-id form reaches the service whole; the handler forwards both
+// fields and leaves the exactly-one rule to the use case.
+func TestAgentProbePassesTheStoredIDThrough(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc := &captureService{}
+	r := gin.New()
+	Register(r.Group("/api"), svc)
+
+	rec := postProbe(t, r, `{"id":"x"}`)
+	if rec.Code != 200 {
+		t.Fatalf("status %d %s", rec.Code, rec.Body.String())
+	}
+	if svc.got.ID != "x" || svc.got.Command != "" {
+		t.Fatalf("probe input = %+v, want id only", svc.got)
+	}
+
+	rec = postProbe(t, r, `{"id":"x","command":"y"}`)
+	if rec.Code != 200 {
+		t.Fatalf("status %d %s", rec.Code, rec.Body.String())
+	}
+	if svc.got.ID != "x" || svc.got.Command != "y" {
+		t.Fatalf("probe input = %+v, want both fields forwarded unvalidated", svc.got)
+	}
+}
+
 // timedOutService answers the way AgentApp.Probe does when its own deadline
 // expires: a 200 verdict that names the server's bound, not a transport
 // failure — the wizard reads timedOut to say so.

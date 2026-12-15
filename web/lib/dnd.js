@@ -2,7 +2,7 @@
 // type, so a dragover can decide from dataTransfer.types alone: browsers hide
 // the data until the drop.
 export const DRAG_PREFIX = 'application/x-nusashell-drag+';
-export const DRAG_KINDS = ['conversation', 'project', 'file', 'folder', 'ticket', 'browser_tab'];
+export const DRAG_KINDS = ['conversation', 'project', 'file', 'folder', 'ticket', 'browser_tab', 'skill', 'mcp', 'memory', 'automation'];
 export const dragMime = (kind) => DRAG_PREFIX + kind;
 
 // dragKind is the kind a drag carries, read from its types. It is the only

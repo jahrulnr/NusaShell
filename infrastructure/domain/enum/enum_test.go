@@ -19,6 +19,14 @@ func TestParseRoundtrips(t *testing.T) {
 			t.Fatalf("Style %q not parsed", v)
 		}
 	}
+	for _, v := range []CredentialKind{CredentialNone, CredentialAPIKey, CredentialOAuth, CredentialCloudIdentity} {
+		if got, f := ParseCredentialKind(v.String()); !f || got != v {
+			t.Fatalf("CredentialKind %q roundtrip failed", v)
+		}
+	}
+	if _, f := ParseCredentialKind("cloud-init"); f {
+		t.Fatal("ParseCredentialKind accepted an unknown kind")
+	}
 	for _, v := range []Tooltype{TooltypeOrigin, TooltypeDelegated} {
 		if got, f := ParseTooltype(v.String()); !f || got != v {
 			t.Fatalf("Tooltype %q roundtrip failed", v)

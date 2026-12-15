@@ -316,13 +316,31 @@ func (t *Tool) Execute(ctx context.Context, call entity.ToolCall, _ service.Tool
 				// model guessing why the provider backend stayed silent.
 				fallbackNote = "provider native search skipped — this model does not execute web_search (learned from a previous call)"
 			}
+		case enum.ChatGPT.MatchesEndpoint(p.Endpoint) && t.name == searchwire.ToolSearch && p.Model != "":
+			out, err = t.chatGPTSearch(ctx, p, args, st)
+			backend = chatGPTBackend
+			if err != nil {
+				if cerr := ctx.Err(); cerr != nil {
+					return service.ToolResult{}, cerr
+				}
+			}
 		}
 		if err == nil && out != nil {
 			return t.result(ctx, call, out, backend, "")
 		}
 		if backend != "" && fallbackNote == "" {
-			fallbackNote = sanitizeFallbackNote(err, p)
+			if backend == chatGPTBackend {
+				fallbackNote = "chatgpt search failed: " + sanitizeFallbackNote(err, p)
+			} else {
+				fallbackNote = sanitizeFallbackNote(err, p)
+			}
 		}
+	}
+	if fallbackNote == "" && st.Backend == service.WebBackendProvider && st.ProviderProblem != "" {
+		// The provider backend's provider could not serve at all — it did
+		// not load or its credential cannot be used — so the metasearch
+		// answers and says why the provider path stayed silent.
+		fallbackNote = "provider unavailable: " + boundedErrorText(errors.New(st.ProviderProblem))
 	}
 	out, err := t.run(ctx, st, args)
 	if err != nil {
@@ -464,6 +482,9 @@ func sanitizeFallbackNote(err error, p service.WebProvider) string {
 	if p.APIKey != "" {
 		s = strings.ReplaceAll(s, p.APIKey, "<api key>")
 	}
+	if p.AccountID != "" {
+		s = strings.ReplaceAll(s, p.AccountID, "<account>")
+	}
 	if p.Endpoint != "" {
 		s = strings.ReplaceAll(s, p.Endpoint, "<provider endpoint>")
 	}
@@ -511,9 +532,11 @@ var LibraryDefaults = Defaults{
 }
 
 // NativeSearch reports whether a provider's own endpoint can serve web
-// search: a declared OmniRoute or 9router as is, OpenCode (by its host)
-// through a model, which needsModel says.
+// search: a declared OmniRoute or 9router as is, OpenCode and a signed-in
+// ChatGPT plan (both by their hosts) through a model, which needsModel
+// says.
 func NativeSearch(prov *aggregate.Provider) (native, needsModel bool) {
 	openCode := enum.OpenCode.MatchesEndpoint(prov.Endpoint())
-	return omniRouteAggregators[prov.Aggregator()] || openCode, openCode
+	chatGPT := enum.ChatGPT.MatchesEndpoint(prov.Endpoint())
+	return omniRouteAggregators[prov.Aggregator()] || openCode || chatGPT, openCode || chatGPT
 }

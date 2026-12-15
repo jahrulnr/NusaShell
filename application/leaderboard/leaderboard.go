@@ -196,16 +196,36 @@ func (s *Service) Snapshot(ctx context.Context) (Snapshot, error) {
 		return Snapshot{}, err
 	}
 	for _, prov := range providers {
+		// An aggregator catalog repeats one model per route prefix and
+		// per effort/fast marker; entries whose id parses collapse into
+		// one group keyed by the canonical slug, in first-appearance
+		// order. Every other entry — and every entry of a non-aggregator
+		// provider — is a group of one.
+		aggregator := prov.Aggregator() != enum.AggregatorNone
+		groups := map[string][]entity.Model{}
+		var order []string
 		for _, m := range prov.Models() {
 			modelID := m.ID()
+			if aggregator {
+				if v, ok := valueobject.ParseAggregatorVariant(modelID); ok {
+					modelID = v.Canonical
+				}
+			}
+			if _, ok := groups[modelID]; !ok {
+				order = append(order, modelID)
+			}
+			groups[modelID] = append(groups[modelID], m)
+		}
+		for _, modelID := range order {
+			members := groups[modelID]
 			key := valueobject.NameKey(modelID)
-			for _, effort := range effortRows(m) {
+			for _, effort := range effortRows(members) {
 				verdict := valueobject.Decide(s.tierInput(snap, prov.ID(), modelID, effort))
 				out.Models = append(out.Models, ModelBenchmark{
 					ProviderID:   prov.ID(),
 					ProviderName: prov.Name(),
 					ModelID:      modelID,
-					ModelName:    m.Name(),
+					ModelName:    members[0].Name(),
 					Effort:       effort,
 					Key:          key,
 					Verdict:      verdict,
@@ -224,16 +244,21 @@ func (s *Service) Snapshot(ctx context.Context) (Snapshot, error) {
 	return out, nil
 }
 
-// effortRows is one model's leaderboard row set: the default row first,
-// then one row per catalog-declared effort in catalog order. "default"
-// and the zero value are the default row itself, never a second row.
-func effortRows(m entity.Model) []enum.Effort {
+// effortRows is one model group's leaderboard row set: the default row
+// first, then one row per effort any member declares — the union in
+// first-appearance order across the group's members. "default" and the
+// zero value are the default row itself, never a second row.
+func effortRows(members []entity.Model) []enum.Effort {
 	rows := []enum.Effort{""}
-	for _, e := range m.SupportedEfforts() {
-		if e == "" || e == enum.EffortDefault {
-			continue
+	seen := map[enum.Effort]bool{}
+	for _, m := range members {
+		for _, e := range m.SupportedEfforts() {
+			if e == "" || e == enum.EffortDefault || seen[e] {
+				continue
+			}
+			seen[e] = true
+			rows = append(rows, e)
 		}
-		rows = append(rows, e)
 	}
 	return rows
 }

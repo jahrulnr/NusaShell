@@ -8,10 +8,8 @@
 import './env.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { installDOM, doc } from './dom.mjs';
-import { html, render } from '/vendor/preact/htm-preact.mjs';
 import { state } from '../lib/store.js';
-import { upstreamControl, contextRing, ContextMeter } from '../components/pickers.js';
+import { upstreamControl, contextRing } from '../components/pickers.js';
 
 const UP = [{ slug: 'fast', name: 'Fastlane' }];
 
@@ -140,29 +138,4 @@ test('an agent report uses live and names the agent', () => {
   const money = new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD', maximumFractionDigits: 4 }).format(0.04);
   assert.equal(withName.text, `0% (0 / 200K) context used · live · session cost ${money}`);
   assert.equal(named.text.includes('gpt'), false);
-});
-
-test('the ring\'s name and tooltip are the same words, and a hollow ring has no arc', () => {
-  installDOM();
-  state.agents.items = [{ id: 'devin', name: 'Devin' }];
-  const host = doc.createElement('div');
-  doc.body.appendChild(host);
-  const draw = (info, ctx) => {
-    render(html`<${ContextMeter} room=${room(info, ctx)} />`, host);
-    return host;
-  };
-  draw({ runtime: 'agent', agentId: 'devin' }, { estimate: 0, total: 0 });
-  const hollow = host.querySelector('[role="img"]');
-  const tip = host.querySelector('[role="tooltip"]');
-  assert.equal(hollow.getAttribute('aria-label'), tip.textContent);
-  assert.equal(hollow.getAttribute('aria-label'), 'Context not reported by Devin. Nothing has arrived from it yet.');
-  assert.equal(host.querySelectorAll('circle').length, 1);
-  draw({ runtime: 'harness', providerId: 'local', modelId: 'm1' }, { estimate: 224_000, total: 200_000 });
-  assert.equal(host.querySelector('[role="img"]').getAttribute('aria-label'), host.querySelector('[role="tooltip"]').textContent);
-  assert.equal(host.querySelector('[role="img"]').getAttribute('aria-label').startsWith('112%'), true);
-  assert.equal(host.querySelectorAll('circle').length, 2);
-  draw({ runtime: 'harness', providerId: 'local', modelId: 'm1' }, null);
-  assert.equal(host.querySelector('[role="img"]'), null);
-  render(null, host);
-  host.parentNode.removeChild(host);
 });

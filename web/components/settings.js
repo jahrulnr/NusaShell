@@ -566,6 +566,7 @@ function ProviderDialog({ provider, onClose }) {
   // its clear checkbox stay for none/api_key, and an oauth provider gets
   // Sign out instead — never a second clear path.
   const isOAuth = provider?.credential?.kind === 'oauth';
+  const isCloud = provider?.credential?.kind === 'cloud_identity';
   const hasStoredKey = provider?.credential?.kind === 'api_key';
   // The sign-in button renders only when the server says this provider has
   // an authorizer — signInSupported is the whole rule.
@@ -662,6 +663,14 @@ function ProviderDialog({ provider, onClose }) {
               ${signInBtn && html`<${Button} kind="ghost" disabled=${signIn.busy || !!busy} onClick=${signIn.start}>${signInBtn}</${Button}>`}
             </div>
             <${SignInView} view=${signIn.view} />
+          </div>
+        ` : isCloud ? html`
+          <div class="flex flex-col gap-1.5 text-[13px]">
+            <div class="flex items-center justify-between"><span class="text-muted">Credential</span><span class=${cx('text-xs', badge.cls)}>${badge.text}</span></div>
+            <div class="flex gap-2">
+              <${Button} kind="ghost" disabled=${!!busy} onClick=${signOut}>Sign out</${Button}>
+            </div>
+            <span class="text-xs text-faint">The identity comes from this machine's cloud credentials or the vaulted service account — there is no key to paste here.</span>
           </div>
         ` : html`
           <div class="flex flex-col gap-1.5 text-[13px]">

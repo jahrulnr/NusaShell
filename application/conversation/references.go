@@ -8,8 +8,10 @@ import (
 	"strings"
 
 	appjob "github.com/jahrulnr/nusashell/application/job"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
@@ -21,20 +23,40 @@ type Place struct {
 	Workspace      string
 }
 
+// placeBinding resolves what a place binds its turns to: the room's
+// aggregate when it names one (nil for a draft), the environment, and
+// the project — the room's own when it has one, else the draft's pick.
+// Roots and the reference candidates share it, so both see the same
+// project.
+func placeBinding(ctx context.Context, deps appjob.Deps, p Place) (*aggregate.Conversation, enum.Environment, string, error) {
+	if p.ConversationID == "" {
+		return nil, enum.EnvironmentLocal, p.ProjectID, nil
+	}
+	conv, err := deps.Convs.Load(ctx, p.ConversationID)
+	if err != nil {
+		return nil, "", "", err
+	}
+	return conv, conv.Environment(), conv.ProjectID(), nil
+}
+
 // Roots resolves the folders a turn at the place works in, primary first,
 // and the workspace storage that reaches them — the same resolution a
 // turn makes, so what the owner can pick is what the turn can open.
 func (app *ConversationApp) Roots(ctx context.Context, p Place) (drepo.Workspace, []string, error) {
 	deps := app.depsSnapshot()
-	env := enum.EnvironmentLocal
+	conv, env, projectID, err := placeBinding(ctx, deps, p)
+	if err != nil {
+		return nil, nil, err
+	}
+	return placeRoots(ctx, deps, p, conv, env, projectID)
+}
+
+// placeRoots is the folder half of Roots over an already-bound place:
+// the room's turn workspace or the draft's own, the project's folders,
+// then the driver's fallback.
+func placeRoots(ctx context.Context, deps appjob.Deps, p Place, conv *aggregate.Conversation, env enum.Environment, projectID string) (drepo.Workspace, []string, error) {
 	var roots []string
-	projectID := p.ProjectID
-	if p.ConversationID != "" {
-		conv, err := deps.Convs.Load(ctx, p.ConversationID)
-		if err != nil {
-			return nil, nil, err
-		}
-		env, projectID = conv.Environment(), conv.ProjectID()
+	if conv != nil {
 		driver, ok := deps.Environments[env]
 		if !ok || driver == nil {
 			return nil, nil, apperror.New(400, "conversation environment unavailable", nil)
@@ -85,25 +107,31 @@ const (
 	referenceWalk     = 50000
 )
 
-// UseReferenceSources sets where skills and MCP server names come from.
-func (app *ConversationApp) UseReferenceSources(skills drepo.Skills, mcpNames func(context.Context) []string) {
+// UseReferenceSources sets where skills, MCP server names, memories, and
+// automations come from.
+func (app *ConversationApp) UseReferenceSources(skills drepo.Skills, mcpNames func(context.Context) []string, memories drepo.Memories, automations drepo.Automation) {
 	app.mu.Lock()
-	app.skills, app.mcpNames = skills, mcpNames
+	app.skills, app.mcpNames, app.memories, app.automations = skills, mcpNames, memories, automations
 	app.mu.Unlock()
 }
 
 // ReferenceCandidates searches the files and folders under the place's
-// roots, the skills its workspace sees, and the MCP servers, for names
-// containing query. Results favour names that start with it, capped per
-// kind and in total; truncated reports that some were left out.
+// roots, the skills its workspace sees, the MCP servers, the memories its
+// scopes see, and the automations, for names containing query. Results
+// favour names that start with it, capped per kind and in total;
+// truncated reports that some were left out.
 func (app *ConversationApp) ReferenceCandidates(ctx context.Context, p Place, query string) ([]ReferenceCandidate, bool, error) {
-	ws, roots, err := app.Roots(ctx, p)
+	deps := app.depsSnapshot()
+	conv, env, projectID, err := placeBinding(ctx, deps, p)
 	if err != nil {
 		return nil, false, err
 	}
-	deps := app.depsSnapshot()
+	ws, roots, err := placeRoots(ctx, deps, p, conv, env, projectID)
+	if err != nil {
+		return nil, false, err
+	}
 	app.mu.Lock()
-	skills, mcpNames := app.skills, app.mcpNames
+	skills, mcpNames, memories, automations := app.skills, app.mcpNames, app.memories, app.automations
 	app.mu.Unlock()
 
 	q := strings.ToLower(query)
@@ -141,6 +169,47 @@ func (app *ConversationApp) ReferenceCandidates(ctx context.Context, p Place, qu
 		}
 	}
 	truncated := false
+	// Memories and automations are repository reads the query already
+	// filtered, so they join items without passing the substring add —
+	// a memory can match on its body, which name+detail would not see.
+	if memories != nil {
+		hits, total, err := memories.List(ctx, drepo.MemoryFilter{
+			Scopes:   valueobject.MemoryScopes(p.ConversationID, projectID),
+			Statuses: []enum.MemoryStatus{enum.MemoryStatusActive, enum.MemoryStatusStale},
+			Query:    query,
+			Limit:    referencesPerKind,
+		})
+		if err != nil {
+			return nil, false, err
+		}
+		if total > len(hits) {
+			truncated = true
+		}
+		for _, hit := range hits {
+			m := hit.Memory
+			key := enum.ReferenceMemory.String() + "\x00" + m.ID()
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			items = append(items, ReferenceCandidate{Kind: enum.ReferenceMemory.String(), ID: m.ID(), Name: m.Name(), Detail: m.Description()})
+		}
+	}
+	if automations != nil {
+		// One past the cap tells whether the name order had more.
+		found, err := automations.Search(ctx, query, referencesPerKind+1)
+		if err != nil {
+			return nil, false, err
+		}
+		for _, a := range found {
+			key := enum.ReferenceAutomation.String() + "\x00" + a.ID()
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			items = append(items, ReferenceCandidate{Kind: enum.ReferenceAutomation.String(), ID: a.ID(), Name: a.Name()})
+		}
+	}
 	visited := 0
 	for _, root := range roots {
 		err := ws.Entries(ctx, root, func(rel string, isDir bool) error {

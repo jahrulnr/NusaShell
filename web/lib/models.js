@@ -48,12 +48,18 @@ export function shortModelName(name, baseId = '') {
 export function groupCatalogModels(models, { source = 'agent' } = {}) {
   const map = new Map();
   for (const m of models || []) {
+    // An aggregator variant entry groups by the canonical id the server
+    // sent; the client never parses the model id for it. Entries without
+    // both fields keep the composite-base key.
+    const variant = m.variant && typeof m.variant === 'object' ? m.variant : null;
+    const keyed = !!(variant && m.canonical);
     const { base, params, composite } = parseCompositeModelId(m.id);
-    let g = map.get(base);
+    const key = keyed ? String(m.canonical) : base;
+    let g = map.get(key);
     if (!g) {
       g = {
-        id: base,
-        name: shortModelName(m.name, base),
+        id: keyed ? '' : base,
+        name: keyed ? '' : shortModelName(m.name, base),
         current: false,
         contextWindow: m.contextWindow || 0,
         efforts: [],
@@ -61,7 +67,18 @@ export function groupCatalogModels(models, { source = 'agent' } = {}) {
         fromComposite: false,
         hasShort: false,
       };
-      map.set(base, g);
+      if (keyed) {
+        g.variantGroup = true;
+        g.memberIds = {};
+        g._members = [];
+      }
+      map.set(key, g);
+    }
+    if (keyed) {
+      g._members.push(m);
+      if (m.current) g.current = true;
+      if ((m.contextWindow || 0) > (g.contextWindow || 0)) g.contextWindow = m.contextWindow;
+      continue;
     }
     if (!composite) {
       g.hasShort = true;
@@ -74,6 +91,36 @@ export function groupCatalogModels(models, { source = 'agent' } = {}) {
     if (effort && !g.efforts.includes(effort)) g.efforts.push(effort);
     if (m.current) g.current = true;
     if ((m.contextWindow || 0) > (g.contextWindow || 0)) g.contextWindow = m.contextWindow;
+  }
+  // Variant groups resolve their fields from the members' server-sent
+  // variant markers: id is a concrete member id (the default pick), and
+  // memberIds maps each effort — '' for the no-effort member — to the
+  // member the turn should send, preferring a non-fast member on ties.
+  for (const [key, g] of map) {
+    const members = g._members;
+    if (!members) continue;
+    const effortOf = (m) => (m.variant && m.variant.effort) || '';
+    const isFast = (m) => m.variant.fast === true;
+    const seen = new Set();
+    for (const m of members) {
+      const e = effortOf(m);
+      if (e && !seen.has(e)) { seen.add(e); g.efforts.push(e); }
+    }
+    const memberIds = {};
+    const slot = (effort) => {
+      const cands = members.filter((m) => effortOf(m) === effort);
+      const pick = cands.find((m) => !isFast(m)) || cands[0];
+      if (pick) memberIds[effort] = pick.id;
+    };
+    slot('');
+    for (const e of g.efforts) slot(e);
+    g.memberIds = memberIds;
+    g.id = (members.find((m) => !effortOf(m) && !isFast(m))
+      || members.find((m) => !isFast(m))
+      || members[0]).id;
+    g.name = shortModelName(members[0].name, key);
+    g.hasShort = true;
+    delete g._members;
   }
   // Prefer a stable effort order when the catalog listed them out of order.
   const order = [...EFFORTS];
@@ -88,6 +135,15 @@ export function groupCatalogModels(models, { source = 'agent' } = {}) {
     });
   }
   return [...map.values()];
+}
+
+// variantModelId resolves a variant group's effort choice to the concrete
+// member id the turn sends. It reads memberIds only — it never builds an
+// id string — and falls back to the group's default member id.
+export function variantModelId(group, effort) {
+  const ids = (group && group.memberIds) || {};
+  const id = ids[effort || ''];
+  return id || (group ? group.id : '');
 }
 
 // modelRowId is the short id the picker stores and the turn accepts —

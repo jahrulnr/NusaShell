@@ -111,6 +111,12 @@ or multipart `mask`.
 - **Edits without `images`** or with bare paths (not data URLs) — wrong contract; do not fall back to platform multipart on the Codex base.
 - Switching base URL (ChatGPT ↔ `api.openai.com/v1`) keeps the same path suffix but **must** switch auth accordingly (`chatgpt-backend.md`).
 
+## NusaShell
+
+- A provider on host `chatgpt.com` takes this surface in `coreimage`. It sends no `n`, refuses `count > 1`, and sends edits as JSON `images[].image_url` data URLs. It adds `originator: codex_cli_rs` and `ChatGPT-Account-ID` from the sign-in. It accepts only `b64_json`, capped at 32 MiB + 4 MiB of base64.
+- The options it advertises are `quality` and `background`; `size` comes from the call. A `usage_limit_reached` 429 maps to the coded `provider_plan_limit_reached`, with `resets_at` in the message. A 401 asks the owner to sign in again.
+- Checked on 2026-12-15 only for request routing, with an invalid token (see board #224). A real signed-in generation and the image model ids the plan accepts today are not verified yet.
+
 ## Related
 
 - Auth / ChatGPT backend surface: `chatgpt-backend.md`

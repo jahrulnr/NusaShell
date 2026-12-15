@@ -141,7 +141,7 @@ function Backend({ d, busy, change }) {
         <span class="block text-xs text-muted mb-1">Provider</span>
         <${Select} label="Provider" value=${d.provider} search=${d.providers.length > 8}
           onChange=${(v) => change('backend', { provider: v, model: '' })}
-          options=${d.providers.map((p) => ({ value: p.id, text: p.id + (p.native ? ' · web search' : '') }))} />
+          options=${d.providers.map((p) => ({ value: p.id, text: p.id + (p.native ? ' · web search' : p.problem ? ' · signed out' : '') }))} />
       </label>
       <label class="block">
         <span class="block text-xs text-muted mb-1">Model${chosen?.needsModel ? '' : ' (optional)'}</span>
@@ -169,11 +169,14 @@ function Backend({ d, busy, change }) {
       ${d.agentProblem && html`<p class="text-xs text-warn flex gap-1.5"><${Icon} name="alert" size=${14} class="shrink-0 mt-px" />${d.agentProblem}</p>`}
       <p class="text-xs text-faint">Unset options use the agent's own defaults. Without a mode pick, searches run in the agent's read-only mode when it offers one (read-only, ask, or plan). Each search opens a fresh session that is deleted afterwards, and the agent may only read, search, and fetch.</p>
     </div>`}
-    ${d.backend !== 'provider' && d.backend !== 'acp' && html`<p class="text-xs text-faint">
-      ${native.length
-        ? html`With web search of their own: ${native.map((p, i) => html`${i ? ', ' : ''}<span class="text-muted">${p.id}</span>`)}.`
-        : 'None of your providers has web search of its own (OpenCode does, and so does a provider set to OmniRoute or 9router in Settings → Providers).'}
-    </p>`}
+    ${d.backend !== 'provider' && d.backend !== 'acp' && html`<div>
+      <p class="text-xs text-faint">
+        ${native.length
+          ? html`With web search of their own: ${native.map((p, i) => html`${i ? ', ' : ''}<span class="text-muted">${p.id}</span>`)}.`
+          : 'None of your providers has web search of its own (OpenCode does, a signed-in ChatGPT plan does, and so does a provider set to OmniRoute or 9router in Settings → Providers).'}
+      </p>
+      ${d.providers.filter((p) => p.problem).map((p) => html`<p key=${p.id} class="text-xs text-warn flex gap-1.5 mt-1"><${Icon} name="alert" size=${14} class="shrink-0 mt-px" />${p.id}: ${p.problem}</p>`)}
+    </div>`}
   </${Section}>`;
 }
 

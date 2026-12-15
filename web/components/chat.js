@@ -8,6 +8,8 @@ import { cx, Popover, IconButton, Dialog, Button, ErrorBlock, Spinner } from './
 import { Transcript, RoomLine } from './transcript.js';
 import { useFollow } from '../lib/follow.js';
 import { SetupWizard, needsSetup } from './setup.js';
+import { setupWizardVisible } from '../lib/setup.js';
+import { takeSetupSignInResult } from '../lib/keysignin.js';
 import { Composer } from './composer.js';
 import { PersonaChips, personaHeading } from './personas.js';
 import { LabelChip, LinksButton } from './links.js';
@@ -231,7 +233,10 @@ export function HomeView() {
   const r = freshRoom();
   const recent = s.convs.items.slice(0, 4);
   const [held, setHeld] = useState(false);
-  const setup = held || needsSetup(s);
+  // A key sign-in callback parks its result for the wizard; it is taken
+  // once here, as state, so a providers reload cannot drop the resume.
+  const [resume, setResume] = useState(() => takeSetupSignInResult(globalThis.sessionStorage));
+  const setup = setupWizardVisible({ held, needsSetup: needsSetup(s), resultPending: resume !== null });
   // Both lists still loading on a first visit: hold the composer back so a
   // fresh install does not flash it before the wizard.
   const waiting = !setup && !s.providers.items.length && !s.agents.items.length
@@ -268,7 +273,7 @@ export function HomeView() {
       </header>
       ${!controls && html`<div class="flex-1 min-h-0 overflow-y-auto">
         <div class="min-h-full flex flex-col justify-center mx-auto w-full max-w-2xl px-3 sm:px-4 py-10">
-          ${setup ? html`<${SetupWizard} onHold=${() => setHeld(true)} onDone=${() => setHeld(false)} />`
+          ${setup ? html`<${SetupWizard} resume=${resume} onHold=${() => setHeld(true)} onDone=${() => { setResume(null); setHeld(false); }} />`
           : html`<div class="flex items-center justify-center gap-2 text-muted"><${Spinner} /> Loading…</div>`}
         </div>
       </div>`}

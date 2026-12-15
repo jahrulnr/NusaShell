@@ -47,16 +47,45 @@ export function AgentOptionsNotice({ room: r, class: cls = '' }) {
 export function AgentOptions({ room: r }) {
   const sel = selection(r);
   const s = useStore(); // the room's list is mutated in place, then announced
+  // A room that runs a fusion takes its options from the fusion's side
+  // (Settings → Fusions), so the composer offers no session options for it.
+  const runsFusion = !!r.info?.sidekickOf || (!!r.info?.fusionId && s.fusions.items.some((f) => f.id === r.info.fusionId));
+  const visible = !!r.id && !!sel.agentId && !runsFusion && agentChipVisible(r.agentOptions);
+  const [open, setOpen] = usePopoverOpen(visible);
+  const press = usePopoverTrigger(open, setOpen);
+  // The chip shows when there is something to act on: options to pick, or a
+  // transient empty the owner can refresh. It hides only when the agent's
+  // definitive answer is an empty list — nothing a click could change. The footer
+  // describes a list, so with no list to describe it stays hidden.
+  // The empty answer below offers Refresh, not Retry: nothing failed, so asking
+  // again is a refresh. A failed read offers Retry (AgentOptionsNotice above).
+  // Do not merge the two labels; see the comment there.
+  if (!visible) return null;
+  const modeName = sessionModeName(r);
+  return html`<div class="relative min-w-0">
+    <button type="button" onPointerDownCapture=${press.onPointerDownCapture} onClick=${press.onClick} aria-expanded=${open} title="Agent session options"
+      class="flex w-full min-w-0 items-center gap-1.5 h-8 px-2 rounded-lg text-[13px] text-muted hover:text-fg hover:bg-hover max-w-40">
+      <${Icon} name="sliders" size=${14} class="shrink-0" />
+      <span class="truncate">${modeName || 'Options'}</span>
+    </button>
+    <${Popover} open=${open} onClose=${() => setOpen(false)} layer="top" placement="top-end" label="Agent session options" class="sm:w-[400px] flex flex-col">
+      <${SessionOptionsBody} room=${r} />
+    </${Popover}>
+  </div>`;
+}
+
+// SessionOptionsBody is everything the agent-options popover shows: the
+// heading, the loading line, the notice, the empty/Refresh line, the options
+// grid, the approval rules, and the hint footer, with the same loads and
+// effects the panel ran inline. The chip keeps the visible gate, the open
+// state, and the trigger.
+export function SessionOptionsBody({ room: r }) {
+  const sel = selection(r);
+  useStore(); // the room's list is mutated in place, then announced
   const [busy, setBusy] = useState('');
   const [rules, setRules] = useState([]);
   const busyTurn = isBusy(r);
   const opts = r.agentOptions;
-  // A room that runs a fusion takes its options from the fusion's side
-  // (Settings → Fusions), so the composer offers no session options for it.
-  const runsFusion = !!r.info?.sidekickOf || (!!r.info?.fusionId && s.fusions.items.some((f) => f.id === r.info.fusionId));
-  const visible = !!r.id && !!sel.agentId && !runsFusion && agentChipVisible(opts);
-  const [open, setOpen] = usePopoverOpen(visible);
-  const press = usePopoverTrigger(open, setOpen);
   const load = async () => {
     if (!r.id || !sel.agentId) return;
     loadAgentOptions(r);
@@ -70,16 +99,7 @@ export function AgentOptions({ room: r }) {
   // its own mode.
   useEffect(() => { load(); }, [r.id, sel.agentId]);
   useEffect(() => { if (!busyTurn) load(); }, [busyTurn]);
-  // The chip shows when there is something to act on: options to pick, or a
-  // transient empty the owner can refresh. It hides only when the agent's
-  // definitive answer is an empty list — nothing a click could change. The footer
-  // describes a list, so with no list to describe it stays hidden.
-  // The empty answer below offers Refresh, not Retry: nothing failed, so asking
-  // again is a refresh. A failed read offers Retry (AgentOptionsNotice above).
-  // Do not merge the two labels; see the comment there.
   const empty = opts.status === 'ready' && !opts.list.length;
-  if (!visible) return null;
-  const modeName = sessionModeName(r);
   const set = async (o, value) => {
     setBusy(o.id);
     await setSessionOption(r, o.id, value);
@@ -91,13 +111,7 @@ export function AgentOptions({ room: r }) {
   // own marker on the option it names.
   const pendOpts = agentOptionMap(r.info?.pending?.options);
   const hint = Object.keys(pendOpts).length ? 'Applies to the next turn' : '';
-  return html`<div class="relative min-w-0">
-    <button type="button" onPointerDownCapture=${press.onPointerDownCapture} onClick=${press.onClick} aria-expanded=${open} title="Agent session options"
-      class="flex w-full min-w-0 items-center gap-1.5 h-8 px-2 rounded-lg text-[13px] text-muted hover:text-fg hover:bg-hover max-w-40">
-      <${Icon} name="sliders" size=${14} class="shrink-0" />
-      <span class="truncate">${modeName || 'Options'}</span>
-    </button>
-    <${Popover} open=${open} onClose=${() => setOpen(false)} layer="top" placement="top-end" label="Agent session options" class="sm:w-[400px] flex flex-col">
+  return html`
       <div class="shrink-0 px-3 pt-2.5 pb-1 text-xs text-faint">Agent session</div>
       ${opts.status === 'loading' && html`<div class="flex items-center gap-2 px-3 py-3 text-muted"><${Spinner} size=${12} /> Asking the agent…</div>`}
       <${AgentOptionsNotice} room=${r} class="mx-3 my-2.5" />
@@ -128,8 +142,6 @@ export function AgentOptions({ room: r }) {
           </span>`)}
         </div>
       </div>`}
-      ${opts.list.length > 0 && html`<p class="shrink-0 border-t border-line px-3 py-2 text-xs text-faint">${hint || 'Kept for this thread and applied before each turn.'}</p>`}
-    </${Popover}>
-  </div>`;
+      ${opts.list.length > 0 && html`<p class="shrink-0 border-t border-line px-3 py-2 text-xs text-faint">${hint || 'Kept for this thread and applied before each turn.'}</p>`}`;
 }
 

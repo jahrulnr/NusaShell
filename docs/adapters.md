@@ -966,7 +966,7 @@ cap, `spill to <path> failed: <err>` when the write itself failed — cut on
 rune boundaries by `ToolCall.OutputWithMiddleTruncateWindow`; the adapter
 supplies bounded stream samples and the spill reference. One status line
 closes the result — `(exit 3, 4.4s)`, `(no output, exit 0, 0.2s)`,
-`(signal: killed, 3.2s)` — always with the wall time, so a 40-second run and a
+`(signal: killed, 3.2s)`, `(killed by memory limit, 1.4s)` — always with the wall time, so a 40-second run and a
 40-millisecond one read differently. A run this tool stopped says who stopped
 it instead: `(timed out after 120s — partial output above; rerun with
 exec_session if it needs longer)`, `(interrupted by user after 12.3s — partial
@@ -977,6 +977,22 @@ error in the marker. The spill file remains available until the user deletes
 its conversation; repository deletion removes the whole conversation directory,
 including tool output. No age- or process-based sweep removes live history's
 referenced files.
+
+On Linux every local workload — `exec`, `exec_session`, owner shells, agent
+terminals, and locally launched agent processes — starts inside a transient
+systemd `--user` scope carrying a cgroup v2 memory limit
+(`infrastructure/service/workload` over `infrastructure/system`'s scope
+verbs). `terminal.memory.per_job_max` (default `2GiB`) caps one workload with
+swap disabled, so an over-budget run is killed by the kernel OOM killer
+instead of thrashing; `terminal.memory.aggregate_fraction` (default `0.5`)
+caps the summed per-job budgets of live workloads at that share of host
+memory. A kill is confirmed only by the scope's `memory.events` oom counters —
+never inferred from the bare signal — and the status line then reads
+`(killed by memory limit, …)`; ordinary exit, timeout, interrupt, and launch
+failure keep their own markers. When the host cannot create scopes the
+supervisor reports mode `unavailable` and local launches are refused with the
+probe's cause rather than running unprotected. The boundary never contains
+the server itself and never needs root.
 
 ### `exec_session` / `write_stdin` — terminal sessions
 

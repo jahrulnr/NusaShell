@@ -5,11 +5,13 @@ package shell
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"sync"
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/service/workload"
 	"github.com/jahrulnr/nusashell/infrastructure/system/pty"
 )
 
@@ -55,15 +57,28 @@ func (l Local) Open(ctx context.Context, sc dservice.ShellCommand, cols, rows in
 	// Later entries win, so the terminal's own settings come last.
 	cmd.Env = append(env, "TERM=xterm-256color", "COLORTERM=truecolor")
 	attach(cmd, slave)
-	if err := cmd.Start(); err != nil {
+	// The process-wide supervisor wraps the shell in its memory scope —
+	// systemd-run execs it, so the pty, session leadership and process
+	// group are unchanged. A nil supervisor (non-serve commands, tests,
+	// non-linux) leaves the launch unwrapped.
+	lease, err := workload.Default().Lease()
+	if err != nil {
 		master.Close()
 		slave.Close()
 		return nil, err
 	}
+	lease.Apply(cmd)
+	if err := cmd.Start(); err != nil {
+		lease.Finish()
+		master.Close()
+		slave.Close()
+		return nil, err
+	}
+	lease.Started()
 	// The child holds its own slave; the parent copy must close or master
 	// reads never see the end.
 	slave.Close()
-	return &session{cmd: cmd, master: master}, nil
+	return &session{cmd: cmd, master: master, lease: lease}, nil
 }
 
 func loginShell() string {
@@ -83,18 +98,30 @@ func loginShell() string {
 type session struct {
 	cmd    *exec.Cmd
 	master *os.File
+	lease  *workload.Lease
 	once   sync.Once
 }
 
 func (s *session) Read(p []byte) (int, error)  { return s.master.Read(p) }
 func (s *session) Write(p []byte) (int, error) { return s.master.Write(p) }
 func (s *session) Resize(cols, rows int) error { return pty.Resize(s.master, cols, rows) }
-func (s *session) Wait() error                 { return s.cmd.Wait() }
+func (s *session) Wait() error {
+	err := s.cmd.Wait()
+	// The scope's oom counters — not the bare signal — confirm a
+	// memory-limit kill; the owner sees the cause, not "signal: killed".
+	if s.lease.Finish() {
+		return errors.New("killed by memory limit")
+	}
+	return err
+}
 
 func (s *session) Close() error {
 	s.once.Do(func() {
 		killTree(s.cmd)
 		_ = s.master.Close()
+		// Close can land without a Wait — release the boundary's budget
+		// and stop its events watch either way.
+		s.lease.Finish()
 	})
 	return nil
 }

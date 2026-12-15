@@ -3,6 +3,7 @@ package appprovider
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -31,6 +32,19 @@ type OAuthRefresher interface {
 	Refresh(ctx context.Context, p *aggregate.Provider, t valueobject.OAuthToken) (valueobject.OAuthToken, error)
 }
 
+// CloudIdentityTokens is the application's port for minting a cloud
+// identity's access token. Its implementation lives in
+// infrastructure/service and owns the vendor's credential chain — the
+// platform default chain for adc, the service-account exchange for a
+// vaulted JSON document. NusaShell never stores the minted token.
+type CloudIdentityTokens interface {
+	// AccessToken returns a bearer token for source. serviceAccountJSON
+	// carries the vaulted document for service_account and is empty for
+	// adc. Every identity failure is an error — the caller maps it to
+	// the needs-sign-in refusal.
+	AccessToken(ctx context.Context, source valueobject.CloudIdentitySource, serviceAccountJSON string) (string, error)
+}
+
 // CredentialResolver is the seam every use case calls to obtain the bearer
 // material for one provider call. *ProviderApp satisfies it; the account
 // identifier is the multi-account seam and stays "" until accounts exist.
@@ -54,6 +68,8 @@ func (app *ProviderApp) CredentialFor(ctx context.Context, p *aggregate.Provider
 		return Bearer{}, nil
 	case enum.CredentialAPIKey:
 		return Bearer{Token: cred.APIKey()}, nil
+	case enum.CredentialCloudIdentity:
+		return app.cloudBearer(ctx, p, cred)
 	}
 	now := time.Now()
 	if cred.State(now) == enum.CredentialNeedsSignIn {
@@ -127,6 +143,49 @@ func (app *ProviderApp) CredentialFor(ctx context.Context, p *aggregate.Provider
 		return Bearer{}, err
 	}
 	return Bearer{Token: fresh.AccessToken, AccountID: fresh.Account.ID}, nil
+}
+
+// cloudBearer mints the access token a cloud-identity provider call
+// sends. The service-account JSON resolves through the vault on every
+// call — the credential record only ever names its entry — and the token
+// source caches and refreshes inside the service, so nothing refreshed
+// is ever persisted. Any failure to produce a token is the one
+// needs-sign-in refusal with the owner-facing Google text.
+func (app *ProviderApp) cloudBearer(ctx context.Context, p *aggregate.Provider, cred valueobject.Credential) (Bearer, error) {
+	ci, _ := cred.CloudIdentity()
+	var saJSON string
+	if ci.Source == valueobject.CloudSourceServiceAccount {
+		if app.secrets == nil {
+			return Bearer{}, apperror.NewInternalError("provider credential storage unconfigured",
+				fmt.Errorf("cloud identity for %q requires a secret store", p.ID()))
+		}
+		v, err := app.secrets.Get(ctx, ci.VaultRef)
+		if err != nil {
+			if apperror.As(err).StatusCode() == apperror.StatusNotFound {
+				return Bearer{}, cloudIdentityUnavailable(err)
+			}
+			return Bearer{}, err
+		}
+		saJSON = v
+	}
+	if app.cloud == nil {
+		return Bearer{}, apperror.New(503, "cloud identity is unavailable", nil)
+	}
+	tok, err := app.cloud.AccessToken(ctx, ci.Source, saJSON)
+	if err != nil {
+		return Bearer{}, cloudIdentityUnavailable(err)
+	}
+	return Bearer{Token: tok}, nil
+}
+
+// cloudIdentityUnavailable is the one refusal a cloud identity reports
+// when it cannot mint a token — no default credentials on the machine, a
+// rejected service-account document, a refused refresh exchange. The
+// owner-facing text names both fixes; the cause stays internal.
+func cloudIdentityUnavailable(cause error) apperror.IAppError {
+	return apperror.NewCoded(401, ErrCodeProviderNeedsSignIn,
+		"Google Cloud identity is not available. On this machine, run `gcloud auth application-default login`, or update the service account in Settings → Providers.",
+		cause)
 }
 
 // needsSignIn is the one 401 a dead credential reports — code

@@ -186,13 +186,16 @@ type WebProvider struct {
 	Aggregator enum.Aggregator
 	Endpoint   string
 	APIKey     string
-	Model      string
+	// AccountID is the vendor account a sign-in belongs to (""); provider
+	// surfaces that route by account, like the ChatGPT plan's, send it.
+	AccountID string
+	Model     string
 }
 
 // WebProviderOf is a provider's web identity with model as the wire model
 // and key the resolved credential the caller obtained for the call.
-func WebProviderOf(prov *aggregate.Provider, model, key string) WebProvider {
-	return WebProvider{Aggregator: prov.Aggregator(), Endpoint: prov.Endpoint(), APIKey: key, Model: model}
+func WebProviderOf(prov *aggregate.Provider, model, key, accountID string) WebProvider {
+	return WebProvider{Aggregator: prov.Aggregator(), Endpoint: prov.Endpoint(), APIKey: key, AccountID: accountID, Model: model}
 }
 
 // WithWebProvider binds the turn's provider identity for web tools.

@@ -73,7 +73,10 @@ type VideoProgress func(status string)
 // to use is the application's decision. Failures report a stable error
 // identity, with a message safe to show.
 type ImageModelService interface {
-	GenerateImage(ctx context.Context, prov *aggregate.Provider, key string, model entity.Model, req ImageRequest) ([]Media, error)
+	// accountID is the vendor account a sign-in belongs to ("" for an
+	// api key); a surface that routes by account, like the ChatGPT
+	// plan's, sends it.
+	GenerateImage(ctx context.Context, prov *aggregate.Provider, key, accountID string, model entity.Model, req ImageRequest) ([]Media, error)
 }
 
 type SpeechModelService interface {

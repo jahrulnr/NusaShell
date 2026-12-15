@@ -129,7 +129,13 @@ test('a fresh composer asks one question in one line, without the persona picker
     await tick();
     const ta = messageField(thread);
     assert.equal(ta.getAttribute('placeholder'), 'Reply…');
-    assert.ok(thread.querySelector('[aria-label^="Persona:"]'), 'a thread lost its persona picker');
+    // The persona choice moved into the thread-settings chip's popover.
+    const chip = [...thread.querySelectorAll('button')].find((b) => (b.getAttribute('aria-label') || '').startsWith('Thread settings'));
+    assert.ok(chip, 'a thread lost its thread-settings chip');
+    chip.click();
+    await tick();
+    const dialog = thread.querySelector('[role="dialog"]');
+    assert.ok(dialog?.querySelector('[role="listbox"][aria-label="Persona"]'), 'the chip lost the persona section');
   } finally { unmount(thread); }
 });
 

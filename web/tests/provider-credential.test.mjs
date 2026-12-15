@@ -224,3 +224,61 @@ test('W10 the key input is hidden for an oauth provider', async () => {
     host.remove();
   }
 });
+
+// W11 — cloud_identity adc → the exact ADC label, Sign out, no key field,
+// no sign-in button.
+test('W11 cloud identity adc shows the ADC label and Sign out', async () => {
+  const host = await openProvider(prov({
+    kind: 'cloud_identity', state: 'signed_in', source: 'adc',
+  }));
+  try {
+    await until(() => doc.body.textContent.includes('Cloud identity: Google Application Default Credentials'), 'the adc label did not render');
+    assert.equal(hasButton('Sign out'), true, 'a cloud provider offers Sign out');
+    assert.equal(passwordInputs().length, 0, 'a cloud provider must not show the api-key field');
+    assert.equal(hasButton('Sign in'), false, 'a cloud provider offers no sign-in button');
+    assert.equal(hasButton('Sign in again'), false);
+  } finally {
+    render(null, host);
+    host.remove();
+  }
+});
+
+// W12 — cloud_identity service_account → the vault label.
+test('W12 cloud identity service account shows the vault label', async () => {
+  const host = await openProvider(prov({
+    kind: 'cloud_identity', state: 'signed_in', source: 'service_account',
+  }));
+  try {
+    await until(() => doc.body.textContent.includes('Cloud identity: service account from vault'), 'the service-account label did not render');
+    assert.equal(hasButton('Sign out'), true);
+    assert.equal(passwordInputs().length, 0);
+  } finally {
+    render(null, host);
+    host.remove();
+  }
+});
+
+// W13 — Sign out clears a cloud identity through the same credential
+// route, and the provider is replaced by the server's answer.
+test('W13 Sign out clears a cloud identity', async () => {
+  const cloud = prov({ kind: 'cloud_identity', state: 'signed_in', source: 'adc' });
+  const cleared = prov({ kind: 'none', state: 'unset' });
+  let signedOut = false;
+  const host = await openProvider(cloud, {
+    'DELETE /api/providers/or/credential': () => {
+      signedOut = true;
+      return cleared;
+    },
+    'GET /api/providers': () => ({ data: [signedOut ? cleared : cloud] }),
+  });
+  try {
+    await until(() => hasButton('Sign out'), 'Sign out did not render');
+    buttons('Sign out')[0].click();
+    await until(() => calls.some((c) => c.method === 'DELETE'), 'no DELETE was sent');
+    assert.equal(calls.find((c) => c.method === 'DELETE').url, '/api/providers/or/credential');
+    await until(() => doc.body.textContent.includes('No credential'), 'the cleared state did not render');
+  } finally {
+    render(null, host);
+    host.remove();
+  }
+});

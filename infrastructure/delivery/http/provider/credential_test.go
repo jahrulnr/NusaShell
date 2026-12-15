@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -34,7 +35,7 @@ func newCredentialFixture(t *testing.T) *credentialFixture {
 		t.Fatal(err)
 	}
 	repo := repoprovider.NewProviderRepository(t.TempDir(), secrets)
-	app := appprovider.New(repo, secrets, nil, nil, nil, nil)
+	app := appprovider.New(repo, secrets, nil, nil, nil, nil, nil)
 	return &credentialFixture{
 		r:       router(Deps{Reads: app, Writes: app}),
 		app:     app,
@@ -326,4 +327,71 @@ func TestPutEmptyAPIKeyClears(t *testing.T) {
 	if snap.ApiKeyRef != "" {
 		t.Fatalf("record apiKey ref = %q, want empty", snap.ApiKeyRef)
 	}
+}
+
+// T14 — PUT with a credential object stores a cloud identity; the
+// projection reports kind cloud_identity with the source, never the
+// document.
+func TestPutCloudIdentityServiceAccount(t *testing.T) {
+	f := newCredentialFixture(t)
+	saJSON := `{"type":"service_account","client_email":"w@p.iam.gserviceaccount.com"}`
+	rec := doJSON(f.r, "PUT", "/api/providers/g",
+		`{"name":"G","style":"generatecontent","endpoint":"https://aiplatform.googleapis.com/v1","credential":{"source":"service_account","serviceAccount":`+strconv.Quote(saJSON)+`},"models":[]}`)
+	if rec.Code != 200 {
+		t.Fatalf("put = %d: %s", rec.Code, rec.Body.String())
+	}
+	wantCredential(t, f.getCredential(t, "g"), "cloud_identity", "signed_in", "service_account")
+	// The JSON stays in the vault — the projection must not echo it.
+	if strings.Contains(rec.Body.String()+f.getCredential(t, "g")["source"].(string), "client_email") {
+		t.Fatal("service-account JSON leaked into the projection")
+	}
+	snap, err := f.repo.Inspect(context.Background(), "g")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ci, ok := snap.Credential.CloudIdentity()
+	if !ok || ci.Source != valueobject.CloudSourceServiceAccount {
+		t.Fatalf("stored credential = %+v ok=%v", ci, ok)
+	}
+	if got, err := f.secrets.Get(context.Background(), "provider/g/cloud_identity"); err != nil || got != saJSON {
+		t.Fatalf("vaulted SA JSON = %q, %v", got, err)
+	}
+}
+
+// T15 — adc needs no document; the projection reports source adc.
+func TestPutCloudIdentityADC(t *testing.T) {
+	f := newCredentialFixture(t)
+	rec := doJSON(f.r, "PUT", "/api/providers/g",
+		`{"name":"G","style":"generatecontent","endpoint":"https://aiplatform.googleapis.com/v1","credential":{"source":"adc"},"models":[]}`)
+	if rec.Code != 200 {
+		t.Fatalf("put = %d: %s", rec.Code, rec.Body.String())
+	}
+	wantCredential(t, f.getCredential(t, "g"), "cloud_identity", "signed_in", "adc")
+}
+
+// T16 — credential and apiKey in one document is a 400.
+func TestPutCredentialAndAPIKeyConflict(t *testing.T) {
+	f := newCredentialFixture(t)
+	rec := doJSON(f.r, "PUT", "/api/providers/g",
+		`{"name":"G","style":"completion","endpoint":"https://x","apiKey":"sk-x","credential":{"source":"adc"},"models":[]}`)
+	if rec.Code != 400 {
+		t.Fatalf("put = %d, want 400: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// T17 — a PUT without credential keeps the stored cloud identity, the
+// same keep rule apiKey nil follows.
+func TestPutAbsentCredentialKeepsCloud(t *testing.T) {
+	f := newCredentialFixture(t)
+	rec := doJSON(f.r, "PUT", "/api/providers/g",
+		`{"name":"G","style":"generatecontent","endpoint":"https://aiplatform.googleapis.com/v1","credential":{"source":"adc"},"models":[]}`)
+	if rec.Code != 200 {
+		t.Fatalf("seed put = %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = doJSON(f.r, "PUT", "/api/providers/g",
+		`{"name":"G2","style":"generatecontent","endpoint":"https://aiplatform.googleapis.com/v1","models":[]}`)
+	if rec.Code != 200 {
+		t.Fatalf("keep put = %d: %s", rec.Code, rec.Body.String())
+	}
+	wantCredential(t, f.getCredential(t, "g"), "cloud_identity", "signed_in", "adc")
 }

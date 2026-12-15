@@ -43,6 +43,12 @@ export const state = {
   threadDefault: null,         // models.threads: { agent, provider, model, fusion } a new thread starts on
   modelRoles: null,              // settings models document: role assignments such as image/video/speech
   rooms: {},                   // conversationId (or fresh key) -> Room
+  // lastRoomId is the chat room the route last opened — where a
+  // "Reference in message" lands when the owner is not on a chat room.
+  // pendingReferences queues reference candidates per room key until that
+  // room's composer consumes them once.
+  lastRoomId: '',
+  pendingReferences: {},
   update: null,
   usage: [],
   // boss: NusaBoss's status from /api/boss — its room id, heartbeat, open

@@ -191,7 +191,8 @@ Common envelope fields:
   (`@` and `/` in the composer), each `{kind, id, label, start, end}` with
   byte offsets: `label` must be exactly `content[start:end]`, references
   ascend without overlap, and `kind` is `file`, `folder`, `skill`, `mcp`,
-  `command`, `conversation`, `project`, `ticket`, or `browser_tab`
+  `command`, `conversation`, `project`, `ticket`, `browser_tab`, `memory`,
+  or `automation`
   (`invalid_argument`, or `turn.failed` `400` when they do not fit the
   text). A `browser_tab` selection may carry an optional `url` — the last
   URL the client saw for the tab; the server resolves it against the live

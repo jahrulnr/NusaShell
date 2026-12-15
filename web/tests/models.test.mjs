@@ -2,7 +2,7 @@
 import { calls, mockApi, sleep } from './env.mjs';
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseCompositeModelId, shortModelName, groupCatalogModels, modelRowId } from '../lib/models.js';
+import { parseCompositeModelId, shortModelName, groupCatalogModels, modelRowId, variantModelId } from '../lib/models.js';
 import { installDOM, doc } from './dom.mjs';
 import { html, render } from '/vendor/preact/htm-preact.mjs';
 import { state } from '../lib/store.js';
@@ -636,4 +636,68 @@ test('a role line lands on its card: href names the tab and the click focuses ro
   const videoLink = [...noProviderSummary().querySelectorAll('a')]
     .find((a) => a.textContent.trim() === 'Video');
   assert.equal(videoLink.getAttribute('href'), '#/settings/models/video');
+});
+
+// #193: aggregator variant entries group by the server-sent canonical id;
+// memberIds maps each effort to the concrete member id the turn sends.
+const opusVariants = () => [
+  { id: 'cu/claude-opus-5-5-high', name: 'Opus 5.5', canonical: 'claude-opus-5-5', variant: { route: 'cu', effort: 'high' } },
+  { id: 'cu/claude-opus-5-5-high-fast', name: 'Opus 5.5', canonical: 'claude-opus-5-5', variant: { route: 'cu', effort: 'high', fast: true } },
+  { id: 'cursor/claude-opus-5-5-low', name: 'Opus 5.5', canonical: 'claude-opus-5-5', variant: { route: 'cursor', effort: 'low' } },
+];
+
+test('W1 variant entries collapse to one group: default member id, sorted efforts, memberIds', () => {
+  const rows = groupCatalogModels(opusVariants(), { source: 'provider' });
+  assert.equal(rows.length, 1);
+  const g = rows[0];
+  assert.equal(g.variantGroup, true);
+  assert.equal(g.id, 'cu/claude-opus-5-5-high', 'no no-effort member, so the first non-fast member is the default');
+  assert.equal(g.name, 'Opus 5.5');
+  assert.deepEqual(g.efforts, ['low', 'high']);
+  assert.deepEqual(g.memberIds, {
+    high: 'cu/claude-opus-5-5-high',
+    low: 'cursor/claude-opus-5-5-low',
+  });
+});
+
+test('W2 variantModelId resolves an effort to its member id and falls back to the group id', () => {
+  const [g] = groupCatalogModels(opusVariants(), { source: 'provider' });
+  assert.equal(variantModelId(g, 'low'), 'cursor/claude-opus-5-5-low');
+  assert.equal(variantModelId(g, 'xhigh'), g.id, 'an effort with no member falls back');
+  assert.equal(variantModelId(g, ''), g.id, 'no-effort falls back when no member has none');
+});
+
+test('W3 an entry with canonical but no variant keeps its own row', () => {
+  const rows = groupCatalogModels([
+    { id: 'cu/claude-opus-5-5-high', name: 'Opus 5.5', canonical: 'claude-opus-5-5' },
+    opusVariants()[2],
+  ], { source: 'provider' });
+  assert.equal(rows.length, 2);
+  const plain = rows.find((r) => r.id === 'cu/claude-opus-5-5-high');
+  assert.ok(plain);
+  assert.equal(plain.variantGroup, undefined);
+  assert.equal(rows.filter((r) => r.variantGroup).length, 1);
+});
+
+test('W4 a variant entry without canonical is not grouped by canonical', () => {
+  const rows = groupCatalogModels([
+    { id: 'cu/claude-opus-5-5-high', name: 'Opus 5.5', variant: { route: 'cu', effort: 'high' } },
+  ], { source: 'provider' });
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].id, 'cu/claude-opus-5-5-high');
+  assert.equal(rows[0].variantGroup, undefined);
+  assert.deepEqual(rows[0].efforts, []);
+});
+
+test('W5 agent-style composite rows group exactly as before', () => {
+  const rows = groupCatalogModels([
+    { id: 'gpt-6-luna[low]', name: '6 Luna (low)' },
+    { id: 'gpt-6-luna[high]', name: '6 Luna (high)' },
+  ], { source: 'agent' });
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].id, 'gpt-6-luna');
+  assert.equal(rows[0].name, '6 Luna');
+  assert.deepEqual(rows[0].efforts, ['low', 'high']);
+  assert.equal(rows[0].variantGroup, undefined);
+  assert.equal(rows[0].memberIds, undefined);
 });

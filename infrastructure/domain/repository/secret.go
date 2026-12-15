@@ -12,6 +12,13 @@ func ProviderSecretKey(providerID string) string {
 	return "provider/" + providerID + "/api_key"
 }
 
+// ProviderCloudIdentityKey names the vault entry holding a cloud-identity
+// provider's service-account JSON document — a second secret beside the
+// credential record at ProviderSecretKey. ADC sources have no entry.
+func ProviderCloudIdentityKey(providerID string) string {
+	return "provider/" + providerID + "/cloud_identity"
+}
+
 // WebSearchSecretKey names the vault entry of a web search source's key
 // (brave, serper, tavily, github).
 func WebSearchSecretKey(source string) string {

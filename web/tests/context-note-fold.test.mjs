@@ -1,6 +1,7 @@
 // Context notes are data the model read between messages: consecutive notes,
-// tool calls, and thoughts fold into one work row, with each note's body one
-// click away. A resolution line is the owner's answer and keeps its own row.
+// tool calls, and thoughts fold into one work row, and each note opens inside
+// the Thoughts disclosure beside the reasoning around it, labelled Context.
+// A resolution line is the owner's answer and keeps its own row.
 import { installDOM, doc } from './dom.mjs';
 installDOM();
 import { test } from 'node:test';
@@ -17,6 +18,11 @@ const note = (id, text) => ({
   content: `<system-reminder>Context record '${id}': ${text}</system-reminder>`,
 });
 const tool = (id) => ({ id, name: 'ls', input: '{"path":"."}', output: 'ok', status: 'settled' });
+// A stored assistant line carries its reasoning and tool calls as parts; the
+// transcript reads the stored field, never the message text.
+const assistant = (id, parts, toolCalls = [], content = '') => ({
+  id, role: 'assistant', content, parts, toolCalls,
+});
 
 // The mount pattern from web/tests/elicitation.test.mjs: one room over its
 // stored messages, rendered through the real Transcript.
@@ -35,56 +41,149 @@ function mountTranscript(room) {
   return host;
 }
 const buttons = (host) => [...host.querySelectorAll('button')];
+const thoughtsButtons = (host) => buttons(host).filter((b) => b.textContent.trim() === 'Thoughts');
 const activityButton = (host, text) => buttons(host).find((b) => b.textContent.includes(text));
-const noteSummary = (host) => [...host.querySelectorAll('summary')].filter((s) => s.textContent.trim() === 'Context note');
-
-test('consecutive notes and tools between two messages fold into one work row', async () => {
-  const host = mountTranscript(roomForTranscript([
-    { id: 'u1', role: 'user', userType: 'origin', content: 'Do the thing' },
-    note('n1', 'first'),
-    note('n2', 'second'),
-    { id: 'a1', role: 'assistant', toolCalls: [tool('c1'), tool('c2'), tool('c3')] },
-    note('n3', 'third'),
-    { id: 'a2', role: 'assistant', content: 'All done.' },
-  ]));
-
-  const button = activityButton(host, 'Used 3 tools · 3 context notes');
-  assert.ok(button, 'one work row names both counts');
-  assert.equal(buttons(host).filter((b) => b.textContent.includes('Used ')).length, 1, 'exactly one work row');
-  assert.equal(noteSummary(host).length, 0, 'no Context note row while the work is folded');
-  assert.equal(host.querySelectorAll('.tool-row').length, 0, 'no tool row while the work is folded');
-
+const openWorkRow = async (button) => {
   button.click();
   await sleep(0);
-  assert.equal(noteSummary(host).length, 3, 'each folded note is one row once open');
-  assert.equal(host.querySelectorAll('.tool-row').length, 3, 'each folded tool is one row once open');
+  // The open rows live in the bordered column inside the work row's root.
+  const column = button.parentElement.querySelector('.border-l');
+  assert.ok(column, 'the work row opened its column');
+  return column;
+};
+
+test('R1 a reminder-only note opens through one Thoughts disclosure', async () => {
+  const host = mountTranscript(roomForTranscript([
+    { id: 'u1', role: 'user', userType: 'origin', content: 'Do the thing' },
+    {
+      id: 'n1', role: 'user', userType: 'harness',
+      content: '<system-reminder>\nContext record "origin":\n\nturn origin: web\n</system-reminder>\n\n'
+        + '<system-reminder>\nContext record "worker":\n\nthis room is a <b>bold</b> worker.\n</system-reminder>',
+    },
+    { id: 'a1', role: 'assistant', content: 'All done.' },
+  ]));
+
+  const thoughts = thoughtsButtons(host);
+  assert.equal(thoughts.length, 1, 'exactly one Thoughts button');
+  assert.equal(thoughts[0].getAttribute('aria-expanded'), 'false', 'closed until clicked');
+  assert.equal(host.querySelectorAll('details').length, 0, 'no details disclosure anywhere');
+  assert.equal(host.textContent.includes('Context note'), false, 'no Context note text anywhere');
+
+  thoughts[0].click();
+  await sleep(0);
+  assert.equal(thoughts[0].getAttribute('aria-expanded'), 'true');
+
+  const contexts = host.querySelectorAll('[data-context]');
+  assert.equal(contexts.length, 1, 'one labelled context block');
+  assert.equal(contexts[0].firstElementChild.textContent, 'Context', 'the Context label');
+  const pres = contexts[0].querySelectorAll('pre');
+  assert.equal(pres.length, 2, 'both stacked reminder bodies render');
+  assert.ok(pres[0].textContent.includes('turn origin: web'), 'first block in order');
+  assert.ok(pres[1].textContent.includes('this room is a <b>bold</b> worker.'), 'second block keeps the literal markup as text');
+  assert.equal(pres[1].querySelector('b'), null, 'the markup is text, never an element');
+  assert.equal(host.textContent.includes('system-reminder'), false, 'the envelope never shows');
   render(null, host);
 });
 
-test('a lone note between a prompt and a reply is one disclosure', async () => {
+test('R2 a reasoning-only assistant message opens through Thoughts', async () => {
   const host = mountTranscript(roomForTranscript([
-    { id: 'u2', role: 'user', userType: 'origin', content: 'Do the thing' },
-    {
-      id: 'b1', role: 'user', userType: 'harness',
-      content: '<system-reminder>\nContext record "origin":\n\nturn origin: web\n</system-reminder>\n\n'
-        + '<system-reminder>\nContext record "worker":\n\nthis room is a read-only worker of thread c_parent.\n</system-reminder>',
-    },
-    { id: 'a2', role: 'assistant', content: 'All done.' },
+    { id: 'u1', role: 'user', userType: 'origin', content: 'Do the thing' },
+    assistant('a1', [
+      { kind: 'reasoning', text: 'weighing the options' },
+      { kind: 'text', text: 'the answer' },
+    ], [], 'the answer'),
   ]));
-  const disclosures = host.querySelectorAll('details');
-  assert.equal(disclosures.length, 1, 'the lone note is one disclosure, not a row around another');
-  const summaries = noteSummary(host);
-  assert.equal(summaries.length, 1, 'one Context note summary');
-  assert.equal(summaries[0].textContent.trim(), 'Context note');
-  assert.equal(buttons(host).filter((b) => b.textContent.includes('Context note')).length, 0, 'no work row wraps the note');
-  assert.equal(disclosures[0].hasAttribute('open'), false, 'closed: the body stays hidden');
-  // The browser toggles details.open on the summary click; the shim sets it.
-  disclosures[0].setAttribute('open', '');
-  disclosures[0].open = true;
-  assert.equal(noteSummary(host).length, 1, 'no nested Context note inside the same disclosure');
-  const bodies = disclosures[0].querySelectorAll('pre');
-  assert.equal(bodies.length, 2, 'every bundled block renders inside the same disclosure');
-  assert.ok(disclosures[0].textContent.includes('turn origin: web'));
-  assert.ok(disclosures[0].textContent.includes('read-only worker of thread c_parent'));
+
+  const thoughts = thoughtsButtons(host);
+  assert.equal(thoughts.length, 1, 'one Thoughts button');
+  thoughts[0].click();
+  await sleep(0);
+  assert.equal(host.querySelectorAll('[data-context]').length, 0, 'no context block for pure reasoning');
+  assert.ok(host.textContent.includes('weighing the options'), 'the reasoning text shows');
+  render(null, host);
+});
+
+test('R3 notes and reasoning fold into Thoughts runs split at the tool', async () => {
+  const host = mountTranscript(roomForTranscript([
+    { id: 'u1', role: 'user', userType: 'origin', content: 'Do the thing' },
+    note('p-n1', 'first note'),
+    assistant('p-a1', [
+      { kind: 'reasoning', text: 'plan A' },
+      { kind: 'tool_call', toolCallId: 'p-c1' },
+    ], [{ ...tool('p-c1') }]),
+    note('p-n2', 'second note'),
+    assistant('p-a2', [
+      { kind: 'reasoning', text: 'plan B' },
+      { kind: 'text', text: 'Done.' },
+    ], [], 'Done.'),
+  ]));
+
+  const work = activityButton(host, 'Used 1 tool');
+  assert.ok(work, 'one work row counts the tool');
+  assert.equal(/context note/i.test(work.textContent), false, 'the label never counts notes');
+  assert.equal(buttons(host).filter((b) => b.textContent.includes('Used ')).length, 1, 'exactly one work row');
+
+  const column = await openWorkRow(work);
+  const rows = [...column.children];
+  assert.equal(rows.length, 3, 'Thoughts, the tool row, Thoughts — in order');
+  const rowThoughts = rows.map((row) => [...row.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Thoughts'));
+  assert.ok(rowThoughts[0], 'first row is a Thoughts disclosure');
+  assert.equal(rows[1].classList.contains('tool-row'), true, 'middle row is the tool');
+  assert.ok(rowThoughts[2], 'last row is a Thoughts disclosure');
+  assert.equal(column.querySelectorAll('details').length, 0, 'no details disclosure inside the group');
+  assert.equal(host.textContent.includes('Context note'), false, 'no Context note text anywhere');
+
+  // Open the first Thoughts: n1's Context sits before a1's reasoning.
+  rowThoughts[0].click();
+  await sleep(0);
+  const first = rows[0];
+  assert.ok(first.querySelector('[data-context]'), 'first run holds the note');
+  assert.ok(first.textContent.indexOf("Context record 'p-n1'") < first.textContent.indexOf('plan A'), 'Context before plan A');
+  assert.equal(first.textContent.includes('plan B'), false, 'the second run stays out');
+
+  // Open the second Thoughts: n2's Context sits before a2's reasoning.
+  rowThoughts[2].click();
+  await sleep(0);
+  const last = rows[2];
+  assert.ok(last.querySelector('[data-context]'), 'second run holds the note');
+  assert.ok(last.textContent.indexOf("Context record 'p-n2'") < last.textContent.indexOf('plan B'), 'Context before plan B');
+  assert.equal(last.textContent.includes('plan A'), false, 'the first run stays out');
+  assert.equal(column.querySelectorAll('button').filter((b) => b.textContent.trim() === 'Thoughts').length, 2, 'two Thoughts disclosures total');
+  render(null, host);
+});
+
+test('R4 notes and tools between two messages split the Thoughts runs at the tools', async () => {
+  const host = mountTranscript(roomForTranscript([
+    { id: 'u1', role: 'user', userType: 'origin', content: 'Do the thing' },
+    note('q-n1', 'first'),
+    note('q-n2', 'second'),
+    { id: 'q-a1', role: 'assistant', toolCalls: [tool('q-c1'), tool('q-c2'), tool('q-c3')] },
+    note('q-n3', 'third'),
+    { id: 'q-a2', role: 'assistant', content: 'All done.' },
+  ]));
+
+  const work = activityButton(host, 'Used 3 tools');
+  assert.ok(work, 'one work row counts the three tools');
+  assert.equal(/context note/i.test(work.textContent), false, 'the label never counts notes');
+  assert.equal(buttons(host).filter((b) => b.textContent.includes('Used ')).length, 1, 'exactly one work row');
+  assert.equal(host.querySelectorAll('.tool-row').length, 0, 'no tool row while the work is folded');
+  assert.equal(host.querySelectorAll('details').length, 0, 'no details disclosure anywhere');
+
+  const column = await openWorkRow(work);
+  const rows = [...column.children];
+  assert.equal(rows.length, 5, 'Thoughts, three tool rows, Thoughts');
+  const rowThoughts = rows.map((row) => [...row.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Thoughts'));
+  assert.ok(rowThoughts[0] && rowThoughts[4], 'the notes sit inside Thoughts runs at both ends');
+  assert.equal(rows.slice(1, 4).every((row) => row.classList.contains('tool-row')), true, 'the middle rows are the tools');
+  assert.equal(column.querySelectorAll('button').filter((b) => b.textContent.trim() === 'Thoughts').length, 2, 'two Thoughts disclosures');
+
+  for (const [i, which] of [[0, 'q-n1'], [4, 'q-n3']]) {
+    rowThoughts[i].click();
+    await sleep(0);
+    const contexts = rows[i].querySelectorAll('[data-context]');
+    assert.ok(contexts.length >= 1, `run ${i} holds its note`);
+    assert.ok(rows[i].textContent.includes(`Context record '${which}'`), `run ${i} names ${which}`);
+  }
+  assert.equal(host.textContent.includes('Context note'), false, 'no Context note text anywhere');
   render(null, host);
 });

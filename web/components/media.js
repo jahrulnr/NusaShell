@@ -5,9 +5,11 @@
 // stored reference, so what shows is what the model was given.
 import { html, useState } from '/vendor/preact/htm-preact.mjs';
 import { sourceOf } from '../lib/api.js';
+import { attachmentCandidate } from '../lib/references.js';
 import { Icon } from './icons.js';
 import { openPreview } from './preview.js';
-import { cx } from './ui.js';
+import { ReferenceMenuItem, ReferenceSource } from './reference-source.js';
+import { IconButton, Popover, cx } from './ui.js';
 
 const nameOf = (a) => a.name || (a.uri || '').split('/').pop() || 'file';
 const kindOf = (a) => (a.modality || (a.mediaType === 'application/pdf' ? 'pdf' : (a.mediaType || '').split('/')[0]) || 'file');
@@ -29,14 +31,35 @@ function Chip({ icon, name, onClick, title }) {
     : html`<span class=${cls} title=${title || name}>${inner}</span>`;
 }
 
+// MediaMenu is the hover "more" a referenced attachment carries — the same
+// popover the Files rows use, anchored past the media's end edge so it never
+// covers the label or the media itself. The button hides until the wrapper
+// is hovered; the popover stays a sibling so an open menu does not vanish
+// when the pointer leaves. No transform on the wrapper: a transformed
+// element is the containing block for the popover's fixed bottom sheet.
+function MediaMenu({ name, candidate }) {
+  const [open, setOpen] = useState(false);
+  return html`<span class="absolute inset-y-0 start-full ms-1 flex items-center">
+    <${IconButton} icon="more" size=${13} label=${'Attachment actions: ' + name}
+      class="size-5 rounded-full border border-line bg-panel text-faint shadow-sm invisible group-hover/ref:visible group-focus-within/ref:visible [@media(pointer:coarse)]:visible"
+      onClick=${() => setOpen(!open)} />
+    <${Popover} open=${open} onClose=${() => setOpen(false)} layer="top" placement="bottom-end" label="Attachment actions" class="sm:w-52 py-1">
+      <${ReferenceMenuItem} candidate=${candidate} onDone=${() => setOpen(false)} />
+    </${Popover}>
+  </span>`;
+}
+
 // Media is one piece of media: a thumbnail for a picture or a video, a chip
 // for anything else, and a click that opens the overlay. actions, when a
 // caller gives one, renders under it — a studio reply's "use as reference".
+// A stored file: URI makes the item a reference source; a pending upload
+// or a remote address does not.
 export function Media({ room, a, size = 'message', actions }) {
   const [broken, setBroken] = useState(false);
   const src = sourceOf(room, a);
   const name = nameOf(a);
   const kind = kindOf(a);
+  const candidate = attachmentCandidate(room, a);
   let view;
   if (!src) view = html`<${Chip} icon=${CHIP_ICON[kind] || 'paperclip'} name=${name} title=${a.uri} />`;
   else if (kind === 'image' && !broken) {
@@ -53,8 +76,11 @@ export function Media({ room, a, size = 'message', actions }) {
     view = html`<${Chip} icon=${broken ? 'alert' : CHIP_ICON[kind] || 'paperclip'} name=${name} onClick=${() => openPreview(src, name)}
       title=${broken ? name + ' — the file is no longer there' : name} />`;
   }
-  if (!actions) return view;
-  return html`<div class="flex flex-col items-start gap-1">${view}${actions}</div>`;
+  const body = candidate
+    ? html`<${ReferenceSource} candidate=${candidate}>${view}<${MediaMenu} name=${name} candidate=${candidate} /></${ReferenceSource}>`
+    : view;
+  if (!actions) return body;
+  return html`<div class="flex flex-col items-start gap-1">${body}${actions}</div>`;
 }
 
 // Attachments of a message: stored ones by their file URI, pending ones by

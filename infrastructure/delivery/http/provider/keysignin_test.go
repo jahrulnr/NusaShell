@@ -107,7 +107,7 @@ func newKeyFixture(t *testing.T, authSvc authboundary.Service) *keyFixture {
 		}
 		return auth, true
 	}
-	app := appprovider.New(repo, secrets, nil, nil, nil, forFn)
+	app := appprovider.New(repo, secrets, nil, nil, nil, forFn, nil)
 	assets := fstest.MapFS{
 		"index.html": &fstest.MapFile{Data: []byte("<nusa-app></nusa-app>")},
 	}

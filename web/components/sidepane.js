@@ -7,18 +7,19 @@ import { api, errorText, placeFileURL } from '../lib/api.js';
 import { state, emit } from '../lib/store.js';
 import { nearestListable } from '../lib/pane-state.js';
 import { Icon } from './icons.js';
-import { cx, IconButton, Spinner, ErrorBlock } from './ui.js';
+import { cx, IconButton, Spinner, ErrorBlock, Popover } from './ui.js';
 import { PaneSplitter } from './splitter.js';
 import { BrowserPanel } from './browser.js';
 import { TerminalPane } from './terminal.js';
 import { BoardPane } from './board.js';
 import { GitPane } from './git.js';
 import { WorkersPane } from './workers.js';
-import { RootPicker, rootOf } from './pickers.js';
+import { RootPicker } from './pickers.js';
 import { repoChoices, useGitRepos } from '../lib/git.js';
 import { openPreview } from './preview.js';
-import { setDrag } from '../lib/dnd.js';
-import { placeParams } from '../lib/place.js';
+import { placeParams, rootOf } from '../lib/place.js';
+import { fileCandidate } from '../lib/references.js';
+import { ReferenceSource, ReferenceMenuItem } from './reference-source.js';
 import { attachWorkspaceFile, studioModel } from '../lib/chat.js';
 import { intakeFor, mediaKindOf } from '../lib/studio-intake.js';
 
@@ -101,7 +102,7 @@ export function SidePane({ room: r, browser, pane, setPane }) {
   const repos = useGitRepos(place);
   const tabs = mounted.scope === scope ? mounted.tabs : {};
   const shown = paneTabs(pid, repos, r.workers?.items?.length || 0);
-  const roots = useRoots(r, pane === 'files' || pane === 'terminal');
+  const roots = useRoots(r, pane === 'files' || pane === 'terminal' || pane === 'git');
   useEffect(() => { if (pane) setMounted((m) => ({ scope, tabs: { ...(m.scope === scope ? m.tabs : {}), [pane]: true } })); }, [pane, scope]);
   if (!pane) return null;
   return html`<aside id="thread-sidepane" ref=${aside} aria-label="Side pane"
@@ -117,9 +118,8 @@ export function SidePane({ room: r, browser, pane, setPane }) {
     </div>
     ${pane === 'browser' && html`<${BrowserPanel} room=${r} browser=${browser} />`}
     ${(tabs.files || pane === 'files') && html`<div key=${'files' + scope} class=${cx('flex-1 min-h-0 flex-col', pane === 'files' ? 'flex' : 'hidden')}><${FilesPane} room=${r} place=${place} roots=${roots} /></div>`}
-    ${(tabs.git || pane === 'git') && html`<div key=${'git' + scope} class=${cx('flex-1 min-h-0 flex-col', pane === 'git' ? 'flex' : 'hidden')}><${GitPane} place=${place} room=${r} /></div>`}
-    ${(tabs.board || pane === 'board') && html`<div key=${'board' + pid} class=${cx('flex-1 min-h-0 flex-col', pane === 'board' ? 'flex' : 'hidden')}><${BoardPane} room=${r} projectId=${pid} open=${r.boardOpen}
-      onReferenced=${() => { if (!matchMedia('(min-width: 1024px)').matches) setPane(null); }} /></div>`}
+    ${(tabs.git || pane === 'git') && html`<div key=${'git' + scope} class=${cx('flex-1 min-h-0 flex-col', pane === 'git' ? 'flex' : 'hidden')}><${GitPane} place=${place} room=${r} roots=${roots} /></div>`}
+    ${(tabs.board || pane === 'board') && html`<div key=${'board' + pid} class=${cx('flex-1 min-h-0 flex-col', pane === 'board' ? 'flex' : 'hidden')}><${BoardPane} room=${r} projectId=${pid} open=${r.boardOpen} /></div>`}
     ${(tabs.terminal || pane === 'terminal') && html`<div key=${'terminal' + scope} class=${cx('flex-1 min-h-0 flex-col', pane === 'terminal' ? 'flex' : 'hidden')}><${TerminalPane} room=${r} place=${place} roots=${roots} active=${pane === 'terminal'} /></div>`}
     ${(tabs.workers || pane === 'workers') && html`<div key=${'workers' + scope} class=${cx('flex-1 min-h-0 flex-col', pane === 'workers' ? 'flex' : 'hidden')}><${WorkersPane} room=${r} /></div>`}
   </aside>`;
@@ -127,13 +127,20 @@ export function SidePane({ room: r, browser, pane, setPane }) {
 
 const fmtSize = (n) => (n < 1024 ? n + ' B' : n < 1 << 20 ? (n / 1024).toFixed(1) + ' KB' : (n / (1 << 20)).toFixed(1) + ' MB');
 
-// A Files row drags the selection a "/" pick would write: the path relative to
-// the folder it sits in, which referenceLabel makes ./path. Outside every folder
-// the thread works in, the absolute path is the only name the row has.
-const fileCandidate = (roots, kind, f) => {
-  const root = rootOf(roots.list || [], f.path);
-  return { kind, id: f.path, name: f.name, detail: root ? f.path.slice(root.length + 1) : f.path };
-};
+// RowMenu is the "more" a Files row carries for its one action — the same
+// ReferenceMenuItem every reference row offers. The reveal sits on the
+// button alone: an open popover must not hide with the row's hover.
+function RowMenu({ candidate }) {
+  const [open, setOpen] = useState(false);
+  return html`<span class="relative shrink-0">
+    <${IconButton} icon="more" size=${14} label="Row actions"
+      class="size-7 invisible group-hover/row:visible group-focus-within/row:visible [@media(pointer:coarse)]:visible"
+      onClick=${() => setOpen(!open)} />
+    <${Popover} open=${open} onClose=${() => setOpen(false)} layer="top" placement="bottom-end" label="Row actions" class="sm:w-52 py-1">
+      <${ReferenceMenuItem} candidate=${candidate} onDone=${() => setOpen(false)} />
+    </${Popover}>
+  </span>`;
+}
 
 export function FilesPane({ room: r, place, roots }) {
   const [path, setPath] = useState('');
@@ -223,15 +230,23 @@ export function FilesPane({ room: r, place, roots }) {
       ${dir.status === 'loading' && !dir.dirs && html`<div class="flex items-center gap-2 px-3 py-3 text-muted"><${Spinner} size=${12} /> Loading…</div>`}
       ${dir.status === 'error' && html`<div class="p-3"><${ErrorBlock} title="Could not open this folder" message=${dir.error} onRetry=${() => load()} /></div>`}
       ${dir.dirs && html`
-        ${dir.dirs.filter(visible).map((d) => html`<button key=${d.path} type="button" onClick=${() => go(d.path)} title=${d.path}
-          draggable=${true} onDragStart=${(e) => setDrag(e, fileCandidate(roots, 'folder', d))} data-file-row=${d.path}
-          class="w-full flex items-center gap-2 px-3 h-8 hover:bg-hover text-left"><${Icon} name="folder" size=${14} class="text-muted shrink-0" /><span class="truncate">${d.name}</span></button>`)}
-        ${dir.files.filter(visible).map((f) => html`<div key=${f.path} class="flex items-center min-w-0">
+        ${dir.dirs.filter(visible).map((d) => {
+          const candidate = fileCandidate(roots, 'folder', d);
+          return html`<${ReferenceSource} key=${d.path} candidate=${candidate} data-file-row=${d.path} class="group/row flex items-center w-full rounded-lg hover:bg-hover">
+          <button type="button" onClick=${() => go(d.path)} title=${d.path}
+            class="flex-1 min-w-0 flex items-center gap-2 px-3 h-8 text-left"><${Icon} name="folder" size=${14} class="text-muted shrink-0" /><span class="truncate">${d.name}</span></button>
+          <${RowMenu} candidate=${candidate} />
+        </${ReferenceSource}>`;
+        })}
+        ${dir.files.filter(visible).map((f) => {
+          const candidate = fileCandidate(roots, 'file', f);
+          return html`<${ReferenceSource} key=${f.path} candidate=${candidate} data-file-row=${f.path} class="group/row flex items-center min-w-0 rounded-lg hover:bg-hover">
           <button type="button" onClick=${() => preview(f)} title=${f.path}
-            draggable=${true} onDragStart=${(e) => setDrag(e, fileCandidate(roots, 'file', f))} data-file-row=${f.path}
-            class="flex-1 min-w-0 flex items-center gap-2 px-3 h-8 hover:bg-hover text-left"><${Icon} name="file" size=${14} class="text-faint shrink-0" /><span class="flex-1 truncate">${f.name}</span><span class="text-xs text-faint shrink-0">${fmtSize(f.size)}</span></button>
+            class="flex-1 min-w-0 flex items-center gap-2 px-3 h-8 text-left"><${Icon} name="file" size=${14} class="text-faint shrink-0" /><span class="flex-1 truncate">${f.name}</span><span class="text-xs text-faint shrink-0">${fmtSize(f.size)}</span></button>
           ${canAttachFile(f) && html`<${IconButton} icon="paperclip" size=${14} label=${'Attach ' + f.name} class="size-8 mr-1 shrink-0" onClick=${() => attachWorkspaceFile(r, f, place)} />`}
-        </div>`)}
+          <${RowMenu} candidate=${candidate} />
+        </${ReferenceSource}>`;
+        })}
         ${!dir.dirs.filter(visible).length && !dir.files.filter(visible).length && html`<p class="px-3 py-3 text-muted">This folder is empty.</p>`}
         ${dir.truncated && html`<p class="px-3 py-2 text-xs text-faint">Showing the first 1000 entries.</p>`}`}
     </div>`;

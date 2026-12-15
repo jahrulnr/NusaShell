@@ -3,7 +3,7 @@
 // calls fold into collapsible "work" groups between prose.
 import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { renderInto, renderUserInto, disposeTree, handleCopyClick } from '../lib/markdown.js';
-import { historyItems, liveHistory, liveSegments, joinText, group, foldGhosts, placeSubagents, applyLiveEnd, toolEnding, userLayout, relayName, chatOrigin, handoffTitle, provenance, turnEnds, turnSeconds, isQuietReply, foldHeartbeats, ownerResolution, reminderBody, reminderBodies } from '../lib/turn.js';
+import { historyItems, liveHistory, liveSegments, joinText, group, thoughtRuns, foldGhosts, placeSubagents, applyLiveEnd, toolEnding, userLayout, relayName, chatOrigin, handoffTitle, provenance, turnEnds, turnSeconds, isQuietReply, foldHeartbeats, ownerResolution, reminderBody, reminderBodies } from '../lib/turn.js';
 import { queuedFor, watchQueued } from '../lib/queued.js';
 import { ToolRow, SubagentCard, DelegatedRow } from './toolcard.js';
 import { Attachments, ToolMedia } from './media.js';
@@ -668,8 +668,21 @@ const mediaAction = (r) => (a) => {
     class="text-xs text-muted hover:text-fg">${act.label}</button>` : null;
 };
 
-function Thoughts({ room, item, live }) {
-  const [open, setOpen] = useOpen(item.id);
+// ThoughtNote is one context note inside a Thoughts run: labelled Context,
+// its <system-reminder> blocks unwrapped to escaped text — stacked blocks
+// read in order, split by a rule.
+function ThoughtNote({ item }) {
+  const bodies = reminderBodies(item.msg.content);
+  const list = bodies.length ? bodies : [reminderBody(item.msg.content)];
+  const rule = html`<hr class="border-0 border-t border-line my-2" />`;
+  return html`<div data-context>
+    <div class="text-[11px] uppercase tracking-wide text-faint">Context</div>
+    ${list.map((body, i) => html`<div key=${i}>${i > 0 && rule}<pre class="rawtext mt-1">${body}</pre></div>`)}
+  </div>`;
+}
+
+function Thoughts({ room, run, live }) {
+  const [open, setOpen] = useOpen(run.id);
   return html`<div>
     <button type="button" onClick=${() => setOpen(!open)} aria-expanded=${open}
       class="flex items-center gap-1.5 py-1 text-[13px] text-muted hover:text-fg">
@@ -677,66 +690,54 @@ function Thoughts({ room, item, live }) {
       <span class=${live ? 'shimmer' : ''}>${live ? 'Thinking' : 'Thoughts'}</span>
     </button>
     ${open && html`<div class="ml-[7px] pl-4 border-l border-line text-muted text-[13px] max-h-96 overflow-y-auto">
-      <${Markdown} text=${item.text} room=${room} />
+      <div class="flex flex-col gap-2">
+        ${run.items.map((x) => x.kind === 'note'
+          ? html`<${ThoughtNote} key=${x.id} item=${x} />`
+          : html`<${Markdown} key=${x.id} text=${x.text} room=${room} />`)}
+      </div>
     </div>`}
   </div>`;
 }
 
-// ContextNote is one context note the model read: folded, body one click
-// away. A note can bundle several changed records — each <system-reminder>
-// block renders in order, separated by a rule; a single block reads exactly
-// as it always did.
-function ContextNote({ item }) {
-  const bodies = reminderBodies(item.msg.content);
-  const rule = html`<hr class="border-0 border-t border-line my-2" />`;
-  return html`<details class="text-[13px] text-muted">
-    <summary class="cursor-pointer py-1">Context note</summary>
-    ${bodies.length < 2
-      ? html`<pre class="rawtext mt-1">${reminderBody(item.msg.content)}</pre>`
-      : bodies.map((body, i) => html`<div key=${i}>${i > 0 && rule}<pre class="rawtext mt-1">${body}</pre></div>`)}
-  </details>`;
-}
-
 function Activity({ room, item, live, cwd }) {
   const [open, setOpen] = useOpen(item.id);
-  const tools = item.items.filter((x) => x.kind === 'tool');
-  const notes = item.items.filter((x) => x.kind === 'note');
-  if (!tools.length && !notes.length) return item.items.map((x) => html`<${Thoughts} key=${x.id} room=${room} item=${x} live=${live} />`);
-  // A work row holding one note alone IS the note: render it directly so
-  // "Context note" is a single disclosure, not a row that opens another.
-  if (item.items.length === 1 && item.items[0].kind === 'note') {
-    return html`<${ContextNote} key=${item.items[0].id} item=${item.items[0]} />`;
-  }
+  const runs = thoughtRuns(item.items);
+  const tools = runs.filter((x) => x.kind === 'tool').map((x) => x.item);
+  // group() admits only reasoning, tool, and note items, so a thoughts run
+  // is the only other entry thoughtRuns can produce here.
+  const renderRun = (run, isLast) => {
+    if (run.kind === 'thoughts') {
+      const tail = run.items[run.items.length - 1];
+      return html`<${Thoughts} key=${run.id} room=${room} run=${run} live=${live && isLast && tail.kind === 'reasoning'} />`;
+    }
+    if (run.kind === 'tool') {
+      return html`<${ToolRow} key=${run.item.id} room=${room} item=${run.item} cwd=${cwd} />`;
+    }
+    return null;
+  };
+  if (!tools.length) return runs.map((run, i) => renderRun(run, i === runs.length - 1));
   // The same value the rows read decides the count: a failure is an exit, a
   // signal, or a failed call; a timeout is its own number. A stop and a cancel
   // are deliberate and are not counted against the group.
   const endings = tools.map(toolEnding);
   const failed = endings.filter((e) => e.kind === 'exit' || e.kind === 'signal' || e.kind === 'failed').length;
   const timedOut = endings.filter((e) => e.kind === 'timeout').length;
-  const noteText = notes.length === 1 ? '1 context note' : `${notes.length} context notes`;
-  const toolText = !tools.length ? ''
-    : live ? `Working · ${tools.length} ${tools.length === 1 ? 'step' : 'steps'}` : `Used ${tools.length} ${tools.length === 1 ? 'tool' : 'tools'}`;
-  const label = toolText && notes.length ? `${toolText} · ${noteText}`
-    : toolText || (notes.length === 1 ? 'Context note' : noteText);
-  const tail = !open && live ? item.items.slice(-1) : [];
+  const toolText = live ? `Working · ${tools.length} ${tools.length === 1 ? 'step' : 'steps'}` : `Used ${tools.length} ${tools.length === 1 ? 'tool' : 'tools'}`;
+  const tail = !open && live ? runs.slice(-1) : [];
   // What the tools showed the model stays in view while the run is folded.
   const media = open ? [] : tools.flatMap((t) => t.attachments || []);
   return html`<div>
     <button type="button" onClick=${() => setOpen(!open)} aria-expanded=${open}
       class="flex items-center gap-1.5 py-1 text-[13px] text-muted hover:text-fg">
       <${Icon} name=${open ? 'chevronDown' : 'chevronRight'} size=${14} />
-      <span class=${live ? 'shimmer' : ''}>${label}</span>
+      <span class=${live ? 'shimmer' : ''}>${toolText}</span>
       ${failed > 0
         ? html`<span class="text-bad text-xs"> · ${failed} failed</span>`
         : timedOut > 0 && html`<span class="text-warn text-xs"> · ${timedOut} timed out</span>`}
     </button>
     ${media.length > 0 && html`<div class="ml-[21px] mb-1"><${ToolMedia} room=${room} list=${media} size="strip" /></div>`}
     ${(open || tail.length > 0) && html`<div class="ml-[7px] pl-4 border-l border-line flex flex-col">
-      ${(open ? item.items : tail).map((x) => x.kind === 'tool'
-        ? html`<${ToolRow} key=${x.id} room=${room} item=${x} cwd=${cwd} />`
-        : x.kind === 'note'
-          ? html`<${ContextNote} key=${x.id} item=${x} />`
-          : html`<${Thoughts} key=${x.id} room=${room} item=${x} live=${live && x === item.items[item.items.length - 1]} />`)}
+      ${(open ? runs : tail).map((run, i, list) => renderRun(run, i === list.length - 1))}
     </div>`}
   </div>`;
 }
@@ -1237,7 +1238,7 @@ export function Transcript({ room, scroller, onAnchorLost }) {
         // same resolution row, while any other harness text stays a note.
         const res = it.msg.userType === 'harness' ? ownerResolution(it.msg.content) : null;
         if (res) return html`<${HarnessResolution} key=${it.id} res=${res} />`;
-        return html`<${ContextNote} key=${it.id} item=${it} />`;
+        return html`<${Thoughts} key=${it.id} room=${r} run=${{ id: 'th:' + it.id, kind: 'thoughts', items: [it] }} live=${false} />`;
       }
       // A compaction checkpoint marks where earlier history was sealed: a
       // thin rule naming it, not a bubble — the summary it kept stays one

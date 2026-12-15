@@ -261,7 +261,7 @@ func TestModelStyleRoundTrip(t *testing.T) {
 // a value above the known maximum is not coerced to unset — it reaches the
 // application's validation and answers the 400 it already raises.
 func TestUsableContextWindowRoundTrip(t *testing.T) {
-	app := appprovider.New(repoprovider.NewProviderRepository(t.TempDir(), nil), nil, nil, nil, nil, nil)
+	app := appprovider.New(repoprovider.NewProviderRepository(t.TempDir(), nil), nil, nil, nil, nil, nil, nil)
 	r := router(Deps{Reads: app, Writes: app})
 
 	put := func(models string) *httptest.ResponseRecorder {
@@ -505,7 +505,7 @@ func TestProviderCatalogPricingSurvivesSaveAndRead(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	app := appprovider.New(repoprovider.NewProviderRepository(t.TempDir(), nil), nil, catalog.New(nil), nil, nil, nil)
+	app := appprovider.New(repoprovider.NewProviderRepository(t.TempDir(), nil), nil, catalog.New(nil), nil, nil, nil, nil)
 	r := router(Deps{Reads: app, Writes: app})
 
 	rec := doJSON(r, "PUT", "/api/providers/fx",

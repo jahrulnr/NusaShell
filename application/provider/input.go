@@ -23,6 +23,12 @@ import (
 //     SecretStore under "provider/<id>/api_key" and the record stores its
 //     "secret:" name; an "env:NAME"/"secret:<key>" ref persists as-is.
 //
+// Credential is the one non-api-key sign-in material a document can
+// carry: a cloud identity (ADC or a vaulted service account). It
+// conflicts with a present ApiKey — one document sets one credential —
+// and nil keeps the stored credential like ApiKey nil does. Account
+// sign-ins (oauth) stay sign-in-flow-owned and cannot be written here.
+//
 // Stream nil takes the domain default (enabled); a pointer toggles it.
 // Models replaces the whole catalog — omit it to clear.
 type ProviderInput struct {
@@ -31,11 +37,26 @@ type ProviderInput struct {
 	Style    enum.Style
 	Endpoint string
 	ApiKey   *string
-	Stream   *bool
+	// Credential replaces the stored credential with a cloud identity.
+	// The service-account JSON inside is write-only: it vaults under the
+	// provider's cloud-identity key and never reads back.
+	Credential *CloudIdentityInput
+	Stream     *bool
 	// Aggregator is the self-hosted aggregator software the provider runs;
 	// "" declares none, like every other readable field of the document.
 	Aggregator enum.Aggregator
 	Models     []ModelInput
+}
+
+// CloudIdentityInput is the write-side cloud sign-in: which identity
+// source answers, plus the service-account JSON when the source is
+// service_account. The JSON is validated by the vendor's credential
+// chain at token time, not here — storing it is enough.
+type CloudIdentityInput struct {
+	Source valueobject.CloudIdentitySource
+	// ServiceAccount is the service-account JSON document — required iff
+	// Source is service_account, rejected for adc.
+	ServiceAccount string
 }
 
 // ModelInput carries one catalog entry. Pointers mirror the entity's

@@ -342,3 +342,35 @@ test('M12 the list root keeps its bounded height through the grid wrapper and cl
     closePicker({ host });
   }
 });
+
+test('W6 an effort pick on a variant group stores the concrete member id and effort default', async () => {
+  // #193: the Opus variants are one picker row; choosing "low" in the
+  // Reasoning effort select must store the cursor member's concrete id —
+  // the id the turn already sends — not a group or effort suffix.
+  state.providers = providers(provider('omni', 'OmniRoute', [
+    model('cu/claude-opus-5-5-high', 'Opus 5.5', { canonical: 'claude-opus-5-5', variant: { route: 'cu', effort: 'high' } }),
+    model('cu/claude-opus-5-5-high-fast', 'Opus 5.5', { canonical: 'claude-opus-5-5', variant: { route: 'cu', effort: 'high', fast: true } }),
+    model('cursor/claude-opus-5-5-low', 'Opus 5.5', { canonical: 'claude-opus-5-5', variant: { route: 'cursor', effort: 'low' } }),
+  ]));
+  const { host, dialog, r } = await mountPicker(room({ providerId: 'omni', modelId: '' }, { providerId: 'omni', modelId: '' }));
+  try {
+    const opusRows = rows(dialog).filter((el) => el.textContent.includes('Opus'));
+    assert.equal(opusRows.length, 1, `the three variants rendered ${opusRows.length} rows`);
+    opusRows[0].click();
+    await sleep(30);
+    assert.equal(chat.selection(r).modelId, 'cu/claude-opus-5-5-high', 'the row pick did not store the default member id');
+
+    const live = doc.querySelector('[role="dialog"]');
+    // The shim's attribute selectors split on whitespace, so an
+    // aria-label value with a space never matches — find it by hand.
+    const effort = [...live.querySelectorAll('select')]
+      .find((el) => el.getAttribute('aria-label') === 'Reasoning effort');
+    assert.ok(effort && effort._slim, 'the Reasoning effort select did not mount');
+    effort._slim.events.afterChange([{ value: 'low' }]);
+    await sleep(30);
+    assert.equal(chat.selection(r).modelId, 'cursor/claude-opus-5-5-low', 'the effort pick did not store the low member id');
+    assert.equal(chat.selection(r).effort, 'default', 'the effort pick left a non-default effort stored');
+  } finally {
+    closePicker({ host });
+  }
+});

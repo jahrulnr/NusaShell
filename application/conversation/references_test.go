@@ -2,6 +2,7 @@ package appconversation
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
@@ -17,7 +19,11 @@ import (
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+	repoautomation "github.com/jahrulnr/nusashell/infrastructure/repository/automation"
+	repomemory "github.com/jahrulnr/nusashell/infrastructure/repository/memory"
+	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
 	repoworkspace "github.com/jahrulnr/nusashell/infrastructure/repository/workspace"
+	"github.com/jahrulnr/nusashell/migration"
 )
 
 // A selection rides the user message into history, and the model reads
@@ -209,7 +215,7 @@ func TestReferenceCandidates(t *testing.T) {
 	}
 	app, _ := fixture(t, okHandler)
 	app.deps.Environments[enum.EnvironmentLocal] = appjob.EnvironmentBundle{WorkspaceStore: repoworkspace.NewLocal(), DefaultRoot: root}
-	app.UseReferenceSources(nil, func(context.Context) []string { return []string{"browser", "docs"} })
+	app.UseReferenceSources(nil, func(context.Context) []string { return []string{"browser", "docs"} }, nil, nil)
 
 	items, truncated, err := app.ReferenceCandidates(t.Context(), Place{}, "main")
 	if err != nil || truncated {
@@ -229,5 +235,178 @@ func TestReferenceCandidates(t *testing.T) {
 	}
 	if _, _, err := app.ReferenceCandidates(t.Context(), Place{Workspace: "relative"}, ""); apperror.As(err).StatusCode() != 400 {
 		t.Fatalf("relative workspace err = %v", err)
+	}
+}
+
+// referenceStores opens the application database the memory and
+// automation candidates read from.
+func referenceStores(t *testing.T) (*repomemory.Repository, *repoautomation.Repository) {
+	t.Helper()
+	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "app.db"), migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return repomemory.New(db), repoautomation.New(db)
+}
+
+func saveReferenceMemory(t *testing.T, repo *repomemory.Repository, scope valueobject.MemoryScope, name, desc string, now time.Time) *aggregate.Memory {
+	t.Helper()
+	m, err := aggregate.NewMemory("", scope, enum.MemoryTypeProject, name, desc, "body of "+name, enum.MemorySourceOwner, "", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Save(t.Context(), m); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func saveReferenceAutomation(t *testing.T, repo *repoautomation.Repository, name string, now time.Time) *aggregate.Automation {
+	t.Helper()
+	a, err := aggregate.NewAutomation("", name, "do the thing", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetRuntime("", "prov", "model", ""); err != nil {
+		t.Fatal(err)
+	}
+	s, err := valueobject.NewCronSchedule("* * * * *", "UTC")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetSchedule(s, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Create(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+// A room in a project sees the memories of its room, project, and global
+// scopes — live ones only — and the automations whose name holds the
+// query; another project's memory and a non-matching automation stay out.
+func TestReferenceCandidatesListsMemoryAndAutomation(t *testing.T) {
+	app, _ := fixture(t, okHandler)
+	memories, automations := referenceStores(t)
+
+	conv, err := aggregate.NewConversation("mem-room")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conv.SetProject("p_x"); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.deps.Convs.Save(t.Context(), conv); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now()
+	projectScope, err := valueobject.ProjectMemoryScope("p_x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherScope, err := valueobject.ProjectMemoryScope("p_other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	roomScope, err := valueobject.RoomMemoryScope("mem-room")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inProject := saveReferenceMemory(t, memories, projectScope, "deploy-notes", "the deploy runbook", now)
+	saveReferenceMemory(t, memories, otherScope, "deploy-foreign", "another project's deploy notes", now)
+	global := saveReferenceMemory(t, memories, valueobject.GlobalMemoryScope(), "deploy-global", "owner-wide deploy note", now)
+	room := saveReferenceMemory(t, memories, roomScope, "deploy-room", "this thread's deploy note", now)
+	archived := saveReferenceMemory(t, memories, projectScope, "deploy-old", "forgotten deploy note", now)
+	if err := archived.Archive("superseded", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := memories.Save(t.Context(), archived); err != nil {
+		t.Fatal(err)
+	}
+	deploy := saveReferenceAutomation(t, automations, "Deploy Bot", now)
+	saveReferenceAutomation(t, automations, "Morning Sync", now)
+
+	app.UseReferenceSources(nil, nil, memories, automations)
+	items, _, err := app.ReferenceCandidates(t.Context(), Place{ConversationID: "mem-room"}, "deploy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	memByID := map[string]ReferenceCandidate{}
+	autoByID := map[string]ReferenceCandidate{}
+	for _, it := range items {
+		switch it.Kind {
+		case enum.ReferenceMemory.String():
+			memByID[it.ID] = it
+		case enum.ReferenceAutomation.String():
+			autoByID[it.ID] = it
+		default:
+			t.Fatalf("unexpected candidate kind %q: %+v", it.Kind, it)
+		}
+	}
+	if len(items) != 4 {
+		t.Fatalf("candidates = %+v", items)
+	}
+	wantMem := map[string]string{inProject.ID(): "the deploy runbook", global.ID(): "owner-wide deploy note", room.ID(): "this thread's deploy note"}
+	if len(memByID) != len(wantMem) {
+		t.Fatalf("memory candidates = %+v", memByID)
+	}
+	for id, desc := range wantMem {
+		it, ok := memByID[id]
+		if !ok || it.Detail != desc || !strings.HasPrefix(it.Name, "deploy-") {
+			t.Fatalf("memory candidate %s = %+v, want detail %q", id, it, desc)
+		}
+	}
+	if len(autoByID) != 1 {
+		t.Fatalf("automation candidates = %+v", autoByID)
+	}
+	if it, ok := autoByID[deploy.ID()]; !ok || it.Name != "Deploy Bot" || it.Detail != "" {
+		t.Fatalf("automation candidate = %+v", it)
+	}
+}
+
+// The per-kind cap holds for memories: 30 matches come back as 25 and
+// the answer says more were left out.
+func TestReferenceCandidatesCapsMemoryKind(t *testing.T) {
+	app, _ := fixture(t, okHandler)
+	memories, automations := referenceStores(t)
+
+	conv, err := aggregate.NewConversation("bulk-room")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conv.SetProject("p_bulk"); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.deps.Convs.Save(t.Context(), conv); err != nil {
+		t.Fatal(err)
+	}
+	scope, err := valueobject.ProjectMemoryScope("p_bulk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	for i := range 30 {
+		saveReferenceMemory(t, memories, scope, fmt.Sprintf("bulk-mem-%02d", i), "bulk note", now)
+	}
+
+	app.UseReferenceSources(nil, nil, memories, automations)
+	items, truncated, err := app.ReferenceCandidates(t.Context(), Place{ConversationID: "bulk-room"}, "bulk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mems int
+	for _, it := range items {
+		if it.Kind == enum.ReferenceMemory.String() {
+			mems++
+		}
+	}
+	if mems != referencesPerKind {
+		t.Fatalf("memory candidates = %d, want %d", mems, referencesPerKind)
+	}
+	if !truncated {
+		t.Fatal("30 matching memories must report truncation")
 	}
 }

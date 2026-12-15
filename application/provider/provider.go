@@ -42,6 +42,9 @@ type ProviderApp struct {
 	// keySignIn resolves the vendor browser key-sign-in authorizer for a
 	// provider; nil, or a false answer, means the provider has none.
 	keySignIn KeyAuthorizerFor
+	// cloud mints cloud-identity access tokens (ADC / service account);
+	// nil means cloud credentials cannot produce a bearer.
+	cloud CloudIdentityTokens
 	// signInSessions holds pending device-code sign-ins in memory — a
 	// restart drops them and the owner starts a new sign-in.
 	// keySignIns holds pending browser key sign-ins the same way.
@@ -56,7 +59,7 @@ type ProviderApp struct {
 	onChange func(providerID string)
 }
 
-func New(providers drepo.Provider, secrets drepo.SecretStore, catalog dservice.ModelCatalog, oauth OAuthRefresher, signIn DeviceAuthorizerFor, keySignIn KeyAuthorizerFor) *ProviderApp {
+func New(providers drepo.Provider, secrets drepo.SecretStore, catalog dservice.ModelCatalog, oauth OAuthRefresher, signIn DeviceAuthorizerFor, keySignIn KeyAuthorizerFor, cloud CloudIdentityTokens) *ProviderApp {
 	return &ProviderApp{
 		providers:      providers,
 		secrets:        secrets,
@@ -64,6 +67,7 @@ func New(providers drepo.Provider, secrets drepo.SecretStore, catalog dservice.M
 		oauth:          oauth,
 		signIn:         signIn,
 		keySignIn:      keySignIn,
+		cloud:          cloud,
 		signInSessions: map[string]*signInSession{},
 		keySignIns:     map[string]*keySignInSession{},
 	}

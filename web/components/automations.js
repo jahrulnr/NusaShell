@@ -7,7 +7,8 @@ import { useStore, toast, askConfirm, same } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
 import { navigate, loadFusions } from '../lib/chat.js';
 import { Icon } from './icons.js';
-import { cx, Button, Dialog, ErrorBlock, Select, Spinner, Toggle, relTime } from './ui.js';
+import { cx, Button, Dialog, ErrorBlock, IconButton, Popover, Select, Spinner, Toggle, relTime } from './ui.js';
+import { ReferenceMenuItem, ReferenceSource } from './reference-source.js';
 import { DateTimeField, NumberField, TimeField } from './fields.js';
 import { ModelPicker } from './pickers.js';
 import { OptionSearch } from './option-search.js';
@@ -15,6 +16,22 @@ import { OptionSearch } from './option-search.js';
 const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full';
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const pad = (n) => String(n).padStart(2, '0');
+
+// AutoRefMenu is the hover "more" an automation card carries for its one
+// action — the same popover the Files rows use. The button hides until the
+// wrapper is hovered; the popover stays a sibling so an open menu does not
+// vanish on pointer leave.
+function AutoRefMenu({ name, candidate }) {
+  const [open, setOpen] = useState(false);
+  return html`<span class="absolute -top-1 -end-1">
+    <${IconButton} icon="more" size=${13} label=${'Automation actions: ' + name}
+      class="size-5 rounded-full border border-line bg-panel text-faint shadow-sm invisible group-hover/ref:visible group-focus-within/ref:visible [@media(pointer:coarse)]:visible"
+      onClick=${() => setOpen(!open)} />
+    <${Popover} open=${open} onClose=${() => setOpen(false)} layer="top" placement="bottom-end" label="Automation actions" class="sm:w-52 py-1">
+      <${ReferenceMenuItem} candidate=${candidate} onDone=${() => setOpen(false)} />
+    </${Popover}>
+  </span>`;
+}
 
 // ---- time zones: datetime-local values are wall-clock times in `zone` ----
 
@@ -185,7 +202,7 @@ export function Automations({ arg }) {
       ${list.items.map((a) => {
         const [label, tone] = state(a);
         const last = a.lastRun;
-        return html`<div key=${a.id} class="rounded-xl border border-line bg-panel">
+        const card = html`<div class="rounded-xl border border-line bg-panel">
           <div class="px-4 py-3 flex flex-col sm:flex-row sm:items-center gap-3">
             <button type="button" class="flex-1 min-w-0 text-left" onClick=${() => navigate('#/settings/automations/' + encodeURIComponent(a.id))}>
               <div class="flex items-center gap-2"><span class="font-medium truncate">${a.name}</span><span class=${cx('text-xs', tone)}>${label}</span></div>
@@ -208,6 +225,12 @@ export function Automations({ arg }) {
           ${open === 'history:' + a.id && html`<${History} auto=${a} />`}
           ${open === 'connect:' + a.id && html`<${Connect} auto=${a} />`}
         </div>`;
+        // Global pages offer the action only — no drag, the composer is not
+        // on screen here; referenceInMessage routes to the last thread.
+        const candidate = a.id ? { kind: 'automation', id: a.id, name: a.name } : null;
+        return candidate
+          ? html`<${ReferenceSource} key=${a.id} candidate=${candidate} drag=${false}>${card}<${AutoRefMenu} name=${a.name} candidate=${candidate} /></${ReferenceSource}>`
+          : html`<div key=${a.id}>${card}</div>`;
       })}
     </div>
     ${arg && list.status === 'ready' && !editing && html`<${ErrorBlock} class="mt-4" title="Automation not found" message=${`No automation with id “${arg}”.`} />`}

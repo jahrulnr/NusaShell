@@ -50,7 +50,7 @@ func collectUntil(t *testing.T, sess dservice.TerminalSession, want string, maxW
 }
 
 func TestSessionExitWithinYield(t *testing.T) {
-	store := NewSessionStore(nil)
+	store := NewSessionStore(nil, nil)
 	defer store.TerminateAll()
 	sess := open(t, store, dservice.TerminalOpenRequest{Command: "echo hello && exit 3"})
 	poll := collectUntil(t, sess, "hello", 5*time.Second)
@@ -66,7 +66,7 @@ func TestSessionExitWithinYield(t *testing.T) {
 }
 
 func TestSessionSurvivesCallContext(t *testing.T) {
-	store := NewSessionStore(nil)
+	store := NewSessionStore(nil, nil)
 	defer store.TerminateAll()
 	sess := open(t, store, dservice.TerminalOpenRequest{Command: "sleep 0.3; echo done"})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -90,7 +90,7 @@ func TestSessionWriteRoundtrip(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("pty allocation is linux-only for now")
 	}
-	store := NewSessionStore(nil)
+	store := NewSessionStore(nil, nil)
 	defer store.TerminateAll()
 	sess := open(t, store, dservice.TerminalOpenRequest{Command: "read line; echo got:$line", TTY: true})
 	if err := sess.Write([]byte("ping\n")); err != nil {
@@ -107,7 +107,7 @@ func TestSessionWriteRoundtrip(t *testing.T) {
 // and Write reports ErrTerminalStdinClosed — only the interrupt path
 // remains.
 func TestSessionPipesStdinClosed(t *testing.T) {
-	store := NewSessionStore(nil)
+	store := NewSessionStore(nil, nil)
 	defer store.TerminateAll()
 	fed := open(t, store, dservice.TerminalOpenRequest{Command: "read line; echo eof"})
 	poll := collectUntil(t, fed, "eof", 5*time.Second)
@@ -123,7 +123,7 @@ func TestSessionPipesStdinClosed(t *testing.T) {
 // TestWriteStdinPipesRejectsChars covers the tool-level error the model
 // sees: actionable guidance, not just a closed-fd failure.
 func TestWriteStdinPipesRejectsChars(t *testing.T) {
-	store := NewSessionStore(nil)
+	store := NewSessionStore(nil, nil)
 	defer store.TerminateAll()
 	sess := open(t, store, dservice.TerminalOpenRequest{Command: "sleep 60"})
 	tool, err := NewWriteStdinTool(store)
@@ -143,7 +143,7 @@ func TestWriteStdinPipesRejectsChars(t *testing.T) {
 // running fn. Same outcome if the queued call's first lookup lands after
 // the reap: either way fn never runs on a stale session.
 func TestInteractQueuedCallSeesReap(t *testing.T) {
-	store := NewSessionStore(nil)
+	store := NewSessionStore(nil, nil)
 	defer store.TerminateAll()
 	sess := open(t, store, dservice.TerminalOpenRequest{Command: "sleep 60"})
 	concrete := store.rooms[testConv][sess.ID()]
@@ -174,7 +174,7 @@ func TestInteractQueuedCallSeesReap(t *testing.T) {
 // TestInteractQueueHonorsCtx cancels a call parked on the interaction
 // semaphore — an interrupted turn must not wait out a long poll.
 func TestInteractQueueHonorsCtx(t *testing.T) {
-	store := NewSessionStore(nil)
+	store := NewSessionStore(nil, nil)
 	defer store.TerminateAll()
 	sess := open(t, store, dservice.TerminalOpenRequest{Command: "sleep 60"})
 	concrete := store.rooms[testConv][sess.ID()]
@@ -192,7 +192,7 @@ func TestInteractQueueHonorsCtx(t *testing.T) {
 // TestInteractSerializes proves the semaphore is real mutual exclusion —
 // two concurrent interactions on one session never overlap inside fn.
 func TestInteractSerializes(t *testing.T) {
-	store := NewSessionStore(nil)
+	store := NewSessionStore(nil, nil)
 	defer store.TerminateAll()
 	sess := open(t, store, dservice.TerminalOpenRequest{Command: "sleep 60"})
 
@@ -220,7 +220,7 @@ func TestInteractSerializes(t *testing.T) {
 // a call queued on the old session's semaphore must observe the registry
 // swap and refuse to run — not just a missing entry, a *different* one.
 func TestInteractIdentityReplaced(t *testing.T) {
-	store := NewSessionStore(nil)
+	store := NewSessionStore(nil, nil)
 	defer store.TerminateAll()
 	sess := open(t, store, dservice.TerminalOpenRequest{Command: "sleep 60"})
 	concrete := store.rooms[testConv][sess.ID()]
@@ -259,7 +259,7 @@ func TestInteractIdentityReplaced(t *testing.T) {
 // whose interaction semaphore is held — a write/poll in flight is never
 // SIGKILLed by the room cap.
 func TestPruneSkipsHeldInteraction(t *testing.T) {
-	store := NewSessionStore(nil)
+	store := NewSessionStore(nil, nil)
 	room := map[int]*terminalSession{}
 	held := &terminalSession{id: 900, notify: make(chan struct{}, 1), interaction: make(chan struct{}, 1)}
 	held.lastUsed.Store(0) // oldest — first eviction candidate
@@ -289,7 +289,7 @@ func TestPruneSkipsHeldInteraction(t *testing.T) {
 // interrupt landing on a just-dead session is not an error — the call
 // still returns the final screenful.
 func TestWriteStdinCtrlCOnExitedCollects(t *testing.T) {
-	store := NewSessionStore(nil)
+	store := NewSessionStore(nil, nil)
 	defer store.TerminateAll()
 	sess := open(t, store, dservice.TerminalOpenRequest{Command: "echo bye"})
 	// Wait on the reap itself, not a drain — Collect would consume the
@@ -336,7 +336,7 @@ func TestSessionEnvScrubs(t *testing.T) {
 }
 
 func TestSessionInterruptBySignal(t *testing.T) {
-	store := NewSessionStore(nil)
+	store := NewSessionStore(nil, nil)
 	defer store.TerminateAll()
 	// exec keeps the command a single process: a bare "sleep 60" leaves
 	// a shell that can fork its child in the same instant the group
@@ -363,7 +363,7 @@ func TestSessionInterruptBySignal(t *testing.T) {
 // the inherited output pipe open after the shell is gone, and Exited
 // must still report the session dead instead of riding out waitDelay.
 func TestSessionExitIgnoresStrayPipeHolder(t *testing.T) {
-	store := NewSessionStore(nil)
+	store := NewSessionStore(nil, nil)
 	defer store.TerminateAll()
 	sess := open(t, store, dservice.TerminalOpenRequest{Command: "sleep 60 &"})
 	poll := sess.Collect(context.Background(), 2*time.Second, nil)
@@ -373,7 +373,7 @@ func TestSessionExitIgnoresStrayPipeHolder(t *testing.T) {
 }
 
 func TestTerminateConversationReaps(t *testing.T) {
-	store := NewSessionStore(nil)
+	store := NewSessionStore(nil, nil)
 	defer store.TerminateAll()
 	sess := open(t, store, dservice.TerminalOpenRequest{Command: "sleep 60"})
 	store.TerminateConversation(testConv)
@@ -406,7 +406,7 @@ func TestSessionBufferOmission(t *testing.T) {
 }
 
 func TestPrunePrefersExited(t *testing.T) {
-	store := NewSessionStore(nil)
+	store := NewSessionStore(nil, nil)
 	room := map[int]*terminalSession{}
 	// 63 dead old sessions + one live new one must not evict the live.
 	for i := range maxSessionsPerRoom {
@@ -449,7 +449,7 @@ func TestCollectCapsFloodOutput(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the flood gate uses POSIX shell FIFOs")
 	}
-	store := NewSessionStore(nil)
+	store := NewSessionStore(nil, nil)
 	defer store.TerminateAll()
 	dir := t.TempDir()
 	startGate := filepath.Join(dir, "start")
@@ -518,7 +518,7 @@ func TestClampYieldOverflowStaysAtCap(t *testing.T) {
 // TestExecSessionDeliversRunningID exercises the tool contract: a
 // long-lived command yields the session-id header the model keys on.
 func TestExecSessionDeliversRunningID(t *testing.T) {
-	store := NewSessionStore(nil)
+	store := NewSessionStore(nil, nil)
 	defer store.TerminateAll()
 	tool, err := NewExecSessionTool(store)
 	if err != nil {
@@ -538,7 +538,7 @@ func TestExecSessionDeliversRunningID(t *testing.T) {
 // TestExecSessionReportsOriginalBytes pins the pre-truncation count —
 // the model must see the scale of what was collected before windowing.
 func TestExecSessionReportsOriginalBytes(t *testing.T) {
-	store := NewSessionStore(nil)
+	store := NewSessionStore(nil, nil)
 	defer store.TerminateAll()
 	tool, err := NewExecSessionTool(store)
 	if err != nil {
@@ -559,7 +559,7 @@ func TestExecSessionReportsOriginalBytes(t *testing.T) {
 // ctx before the response lands must not leave a live session behind —
 // the id never reached the model, so nothing could reap it later.
 func TestExecSessionUndeliveredIDKills(t *testing.T) {
-	store := NewSessionStore(nil)
+	store := NewSessionStore(nil, nil)
 	defer store.TerminateAll()
 	tool, err := NewExecSessionTool(store)
 	if err != nil {
@@ -586,7 +586,7 @@ func TestExecSessionUndeliveredIDKills(t *testing.T) {
 
 // TestWriteStdinCtrlC exercises the \x03 → interrupt mapping on pipes.
 func TestWriteStdinCtrlC(t *testing.T) {
-	store := NewSessionStore(nil)
+	store := NewSessionStore(nil, nil)
 	defer store.TerminateAll()
 	// exec: single process — see TestSessionInterruptBySignal.
 	sess := open(t, store, dservice.TerminalOpenRequest{Command: "exec sleep 60"})
@@ -607,7 +607,7 @@ func TestWriteStdinCtrlC(t *testing.T) {
 
 // TestWriteStdinUnknownSession reports a clean lookup failure.
 func TestWriteStdinUnknownSession(t *testing.T) {
-	store := NewSessionStore(nil)
+	store := NewSessionStore(nil, nil)
 	defer store.TerminateAll()
 	tool, err := NewWriteStdinTool(store)
 	if err != nil {
@@ -626,7 +626,7 @@ func TestSessionPTYIsATty(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("pty allocation is linux-only for now")
 	}
-	store := NewSessionStore(nil)
+	store := NewSessionStore(nil, nil)
 	defer store.TerminateAll()
 	sess := open(t, store, dservice.TerminalOpenRequest{
 		Command: "test -t 0 && echo istty || echo notty",
@@ -647,7 +647,7 @@ func TestSessionPTYCtrlC(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("pty allocation is linux-only for now")
 	}
-	store := NewSessionStore(nil)
+	store := NewSessionStore(nil, nil)
 	defer store.TerminateAll()
 	// exec: single process — see TestSessionInterruptBySignal.
 	sess := open(t, store, dservice.TerminalOpenRequest{Command: "exec sleep 60", TTY: true})
@@ -665,7 +665,7 @@ func TestSessionPTYCtrlC(t *testing.T) {
 // formatPoll then renders "Process exited with code -1": a nonsense
 // status the model reads as real.
 func TestSignalDeathNeverRendersNegativeExitCode(t *testing.T) {
-	store := NewSessionStore(nil)
+	store := NewSessionStore(nil, nil)
 	defer store.TerminateAll()
 	sess := open(t, store, dservice.TerminalOpenRequest{Command: "kill -9 $$"})
 	select {
@@ -695,7 +695,7 @@ func TestSignalDeathNeverRendersNegativeExitCode(t *testing.T) {
 // open so the ordering is deterministic.
 func TestOpenDuringTerminateConversationLeavesNoSurvivor(t *testing.T) {
 	env := &gatingEnv{entered: make(chan struct{}), release: make(chan struct{})}
-	store := NewSessionStore(env)
+	store := NewSessionStore(env, nil)
 	defer store.TerminateAll()
 	opened := make(chan dservice.TerminalSession, 1)
 	go func() {
@@ -761,7 +761,7 @@ func TestSessionBufferDropBoundaryKeepsValidUTF8(t *testing.T) {
 // exec_session with tty=true" even though the session is gone. The model
 // must learn the process exited, not be sent to open a tty.
 func TestWriteStdinOnExitedSessionDoesNotBlameTty(t *testing.T) {
-	store := NewSessionStore(nil)
+	store := NewSessionStore(nil, nil)
 	defer store.TerminateAll()
 	sess := open(t, store, dservice.TerminalOpenRequest{Command: "echo bye"})
 	select {

@@ -42,3 +42,10 @@ export function detectedFor(entry, candidates) {
   const base = (cmd) => String(cmd || '').split(/[\\/]/).pop().replace(/\.(exe|cmd|bat)$/i, '');
   return (candidates || []).find((c) => (entry?.binaries || []).includes(base(c?.command)));
 }
+
+// setupWizardVisible decides whether the first-run wizard owns the home
+// pane: a held step, an empty install, or a parked key sign-in result the
+// callback left for it.
+export function setupWizardVisible({ held, needsSetup, resultPending }) {
+  return Boolean(held || needsSetup || resultPending);
+}

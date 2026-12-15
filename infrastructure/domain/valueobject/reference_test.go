@@ -108,3 +108,23 @@ func TestBrowserTabReferenceNote(t *testing.T) {
 		t.Fatalf("bare note = %q", note)
 	}
 }
+
+// A memory or automation chip keeps its kind prefix in the label, but
+// the note names the thing itself — the prefix is the chip's, not the
+// name's.
+func TestReferenceNoteNamesMemoryAndAutomation(t *testing.T) {
+	mem, err := NewReference("memory", "m_1", "memory:deploy-notes", "", 0, 19)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if note := ReferenceNote([]Reference{mem}); note != "Selected references:\nmemory:deploy-notes refers to the memory deploy-notes (id m_1); the memory tools read it with recall, by its name." {
+		t.Fatalf("memory note = %q", note)
+	}
+	auto, err := NewReference("automation", "a_1", "automation:nightly", "", 0, 19)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if note := ReferenceNote([]Reference{auto}); note != "Selected references:\nautomation:nightly refers to the automation nightly (id a_1)." {
+		t.Fatalf("automation note = %q", note)
+	}
+}

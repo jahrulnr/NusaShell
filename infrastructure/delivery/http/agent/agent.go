@@ -216,9 +216,11 @@ func (s *server) detect(c *gin.Context) {
 	c.JSON(200, listBody[appagent.Candidate]{Data: out})
 }
 
-// probeBody is the candidate definition the wizard wants proven before it
-// is registered — the same command, args, and environment a PUT would store.
+// probeBody is the definition the wizard or CLI wants proven before it is
+// registered — a stored agent id, or the candidate command, args, and
+// environment a PUT would store. The use case owns the exactly-one rule.
 type probeBody struct {
+	ID      string            `json:"id"`
 	Command string            `json:"command"`
 	Args    []string          `json:"args"`
 	Env     map[string]string `json:"env"`
@@ -230,7 +232,7 @@ func (s *server) probe(c *gin.Context) {
 		return
 	}
 	out, err := s.svc.Probe(c.Request.Context(), appagent.ProbeInput{
-		Command: body.Command, Args: body.Args, Env: body.Env,
+		ID: body.ID, Command: body.Command, Args: body.Args, Env: body.Env,
 	})
 	if err != nil {
 		transport.RespondError(c, err)

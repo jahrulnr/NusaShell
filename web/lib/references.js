@@ -2,6 +2,7 @@
 // agent commands, files, folders, skills and MCP servers. Positions in the
 // editor are UTF-16 offsets; the wire uses byte offsets into the sent text,
 // converted only at that boundary.
+import { rootOf } from './place.js';
 
 // referenceTrigger finds the "@word" or "/word" the caret sits in.
 export function referenceTrigger(text, caret) {
@@ -100,6 +101,9 @@ export function referenceLabel(candidate, prefix) {
   // A ticket is named by its board ref (#12), the way the board and its
   // tools name it; the ref already carries its own sigil.
   if (c.kind === 'ticket') return c.name || '';
+  // A memory or automation is named kind:name — no "/" sigil, which would
+  // read as a native command on the draft's first line.
+  if (c.kind === 'memory' || c.kind === 'automation') return c.kind + ':' + (c.name || '');
   return prefix + (c.name || '');
 }
 
@@ -121,7 +125,29 @@ export function insertReference(text, at, candidate, refs = []) {
 }
 
 // KIND_LABEL names a selection kind in menus and ref tooltips.
-export const KIND_LABEL = { file: 'file', folder: 'folder', skill: 'skill', mcp: 'MCP server', command: 'command', conversation: 'thread', project: 'project', ticket: 'ticket', browser_tab: 'Browser tab' };
+export const KIND_LABEL = { file: 'file', folder: 'folder', skill: 'skill', mcp: 'MCP server', command: 'command', conversation: 'thread', project: 'project', ticket: 'ticket', browser_tab: 'Browser tab', memory: 'memory', automation: 'automation' };
+
+// fileCandidate is what dragging a Files or Git row carries: the selection a
+// "/" pick would write — the path relative to the folder it sits in, which
+// referenceLabel makes ./path. Outside every folder the place works in, the
+// path it has is the only name the row has.
+export function fileCandidate(roots, kind, f) {
+  const root = rootOf(roots?.list || [], f.path);
+  return { kind, id: f.path, name: f.name, detail: root ? f.path.slice(root.length + 1) : f.path };
+}
+
+// attachmentCandidate is the file reference a transcript or studio media
+// item carries. Only a stored file: URI names a workspace path — a pending
+// upload's preview does not, so it gets no affordance. detail resolves
+// against the room's own workspace root; a path outside it keeps the
+// absolute path as its label (fileCandidate's rule).
+export function attachmentCandidate(room, a) {
+  const uri = a?.uri || '';
+  if (!uri.startsWith('file://')) return null;
+  const path = uri.slice('file://'.length);
+  const ws = room?.sel?.workspace ?? room?.info?.workspace ?? '';
+  return fileCandidate({ list: ws ? [ws] : [] }, 'file', { name: a.name || path.split('/').pop() || 'file', path });
+}
 
 // slug makes a project name one token a trigger can own.
 export const slug = (s) => String(s || '').trim().toLowerCase().replace(/\s+/g, '-');

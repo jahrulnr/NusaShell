@@ -126,11 +126,11 @@ test('an image studio attaches image rows only, beside the preview row and not i
   const { host, attached, rows, end } = await rowsFor('image');
   try {
     assert.deepEqual(attached, ['a.png']);
-    assert.ok(rows.every((row) => row && row.tagName === 'BUTTON' && row.getAttribute('draggable') === 'true'), 'a file row lost its preview or drag');
+    assert.ok(rows.every((row) => row && row.getAttribute('draggable') === 'true' && row.querySelector('button')), 'a file row lost its preview or drag');
     const attach = labelled(host, 'Attach a.png');
     assert.equal(attach.tagName, 'BUTTON');
-    assert.ok(attach.parentNode === rows[0].parentNode, 'Attach is not beside the row');
-    assert.ok(!rows[0].contains(attach), 'Attach is nested inside the row');
+    assert.equal(attach.parentNode, rows[0], 'Attach is not beside the row');
+    assert.ok(!rows[0].querySelector('button').contains(attach), 'Attach is nested inside the preview row');
   } finally { end(); }
 });
 

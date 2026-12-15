@@ -8,9 +8,11 @@
 import { html, useState } from '/vendor/preact/htm-preact.mjs';
 import { sourceOf } from '../lib/api.js';
 import { removeFile } from '../lib/chat.js';
+import { attachmentCandidate } from '../lib/references.js';
 import { mediaKindOf } from '../lib/studio-intake.js';
 import { Icon } from './icons.js';
-import { cx, Spinner } from './ui.js';
+import { ReferenceMenuItem, ReferenceSource } from './reference-source.js';
+import { IconButton, Popover, cx, Spinner } from './ui.js';
 
 // RefThumb is a tile's picture: the image sourceOf resolves — a local
 // preview, the files API for a stored file: URI — or the file icon when
@@ -22,6 +24,41 @@ function RefThumb({ room, f, image }) {
     return html`<span class="absolute inset-0 flex items-center justify-center text-muted"><${Icon} name="file" size=${22} /></span>`;
   }
   return html`<img src=${src} alt="" class="size-full object-cover" onError=${() => setBroken(true)} />`;
+}
+
+// RefMenu is the hover "more" a referenced tile carries — the same popover
+// the Files rows use. The button hides until the wrapper is hovered; the
+// popover stays a sibling so an open menu does not vanish on pointer leave.
+function RefMenu({ name, candidate }) {
+  const [open, setOpen] = useState(false);
+  return html`<span class="absolute start-0.5 top-0.5">
+    <${IconButton} icon="more" size=${13} label=${'Attachment actions: ' + name}
+      class="size-5 rounded-full border border-line bg-panel text-faint shadow-sm invisible group-hover/ref:visible group-focus-within/ref:visible [@media(pointer:coarse)]:visible"
+      onClick=${() => setOpen(!open)} />
+    <${Popover} open=${open} onClose=${() => setOpen(false)} layer="top" placement="bottom-start" label="Attachment actions" class="sm:w-52 py-1">
+      <${ReferenceMenuItem} candidate=${candidate} onDone=${() => setOpen(false)} />
+    </${Popover}>
+  </span>`;
+}
+
+// RefItem is one tile: thumb, remove, role caption. A kept stored file —
+// one whose file: URI names a workspace path — is also a reference source;
+// a pending upload's preview is not.
+function RefItem({ room, f, kindOf, role, onRemove }) {
+  const candidate = attachmentCandidate(room, f);
+  const tile = html`<div class="flex w-16 flex-col gap-1">
+    <div class=${cx('relative size-16 overflow-hidden rounded-lg border bg-panel', f.status === 'error' ? 'border-bad/60' : 'border-line')}>
+      ${f.status === 'uploading'
+        ? html`<span class="absolute inset-0 flex items-center justify-center"><${Spinner} size=${18} /></span>`
+        : html`<${RefThumb} room=${room} f=${f} image=${kindOf(f) === 'image'} />`}
+      <button type="button" aria-label=${'Remove ' + f.name} onClick=${() => onRemove(f)}
+        class="absolute right-1 top-1 size-6 inline-flex items-center justify-center rounded text-faint hover:text-fg hover:bg-hover"><${Icon} name="x" size=${12} /></button>
+    </div>
+    <div class=${cx('truncate text-center text-[11px]', f.status === 'error' ? 'text-bad' : 'text-muted')}>${f.status === 'error' ? f.error : role || f.name}</div>
+  </div>`;
+  return candidate
+    ? html`<${ReferenceSource} candidate=${candidate}>${tile}<${RefMenu} name=${f.name} candidate=${candidate} /></${ReferenceSource}>`
+    : tile;
 }
 
 export function StudioReferences({ room, files, kind, onRemove }) {
@@ -37,15 +74,6 @@ export function StudioReferences({ room, files, kind, onRemove }) {
   };
   const drop = onRemove || ((f) => removeFile(room, f.key));
   return html`<div class="flex flex-wrap gap-2 px-3 pt-2.5" role="group" aria-label="References">
-    ${files.map((f) => html`<div key=${f.key} class="flex w-16 flex-col gap-1">
-      <div class=${cx('relative size-16 overflow-hidden rounded-lg border bg-panel', f.status === 'error' ? 'border-bad/60' : 'border-line')}>
-        ${f.status === 'uploading'
-          ? html`<span class="absolute inset-0 flex items-center justify-center"><${Spinner} size=${18} /></span>`
-          : html`<${RefThumb} room=${room} f=${f} image=${kindOf(f) === 'image'} />`}
-        <button type="button" aria-label=${'Remove ' + f.name} onClick=${() => drop(f)}
-          class="absolute right-1 top-1 size-6 inline-flex items-center justify-center rounded text-faint hover:text-fg hover:bg-hover"><${Icon} name="x" size=${12} /></button>
-      </div>
-      <div class=${cx('truncate text-center text-[11px]', f.status === 'error' ? 'text-bad' : 'text-muted')}>${f.status === 'error' ? f.error : role(f) || f.name}</div>
-    </div>`)}
+    ${files.map((f) => html`<${RefItem} key=${f.key} room=${room} f=${f} kindOf=${kindOf} role=${role(f)} onRemove=${drop} />`)}
   </div>`;
 }

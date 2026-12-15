@@ -12,6 +12,7 @@ import (
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+	reposecret "github.com/jahrulnr/nusashell/infrastructure/repository/secret"
 )
 
 // credSave records one SaveCredential call in order.
@@ -154,7 +155,7 @@ func TestCredentialForAPIKey(t *testing.T) {
 		t.Fatal("refresher called for an api key")
 		return valueobject.OAuthToken{}, nil
 	}}
-	app := New(repo, nil, nil, ref, nil, nil)
+	app := New(repo, nil, nil, ref, nil, nil, nil)
 
 	b, err := app.CredentialFor(t.Context(), credProvider(t, valueobject.NewAPIKeyCredential("sk-live")), "")
 	if err != nil {
@@ -176,7 +177,7 @@ func TestCredentialForOAuthOutsideMargin(t *testing.T) {
 		t.Fatal("refresher called outside the margin")
 		return valueobject.OAuthToken{}, nil
 	}}
-	app := New(repo, nil, nil, ref, nil, nil)
+	app := New(repo, nil, nil, ref, nil, nil, nil)
 	tok := credToken(time.Now().Add(time.Hour))
 
 	b, err := app.CredentialFor(t.Context(), credProvider(t, valueobject.NewOAuthCredential(tok)), "")
@@ -205,7 +206,7 @@ func TestCredentialForRefreshesExpiringToken(t *testing.T) {
 		}
 		return fresh, nil
 	}}
-	app := New(repo, nil, nil, ref, nil, nil)
+	app := New(repo, nil, nil, ref, nil, nil, nil)
 
 	b, err := app.CredentialFor(t.Context(), credProvider(t, valueobject.NewOAuthCredential(tok)), "")
 	if err != nil {
@@ -236,7 +237,7 @@ func TestCredentialForConcurrentRefresh(t *testing.T) {
 	ref := &fakeRefresher{fn: func(context.Context, *aggregate.Provider, valueobject.OAuthToken) (valueobject.OAuthToken, error) {
 		return freshToken(), nil
 	}}
-	app := New(repo, nil, nil, ref, nil, nil)
+	app := New(repo, nil, nil, ref, nil, nil, nil)
 	p := credProvider(t, valueobject.NewOAuthCredential(tok))
 
 	var wg sync.WaitGroup
@@ -274,7 +275,7 @@ func TestCredentialForRevokedRefresh(t *testing.T) {
 	ref := &fakeRefresher{fn: func(context.Context, *aggregate.Provider, valueobject.OAuthToken) (valueobject.OAuthToken, error) {
 		return valueobject.OAuthToken{}, valueobject.ErrRefreshRevoked
 	}}
-	app := New(repo, nil, nil, ref, nil, nil)
+	app := New(repo, nil, nil, ref, nil, nil, nil)
 	p := credProvider(t, valueobject.NewOAuthCredential(tok))
 
 	_, err := app.CredentialFor(t.Context(), p, "")
@@ -317,7 +318,7 @@ func TestCredentialForRefreshFailure(t *testing.T) {
 		}
 		return freshToken(), nil
 	}}
-	app := New(repo, nil, nil, ref, nil, nil)
+	app := New(repo, nil, nil, ref, nil, nil, nil)
 	p := credProvider(t, valueobject.NewOAuthCredential(tok))
 
 	_, err := app.CredentialFor(t.Context(), p, "")
@@ -349,7 +350,7 @@ func TestCredentialForAccountIDRefused(t *testing.T) {
 		t.Fatal("refresher called for a refused account")
 		return valueobject.OAuthToken{}, nil
 	}}
-	app := New(repo, nil, nil, ref, nil, nil)
+	app := New(repo, nil, nil, ref, nil, nil, nil)
 	tok := credToken(time.Now().Add(2 * time.Minute))
 
 	_, err := app.CredentialFor(t.Context(), credProvider(t, valueobject.NewOAuthCredential(tok)), "acct-2")
@@ -369,7 +370,7 @@ func TestCredentialForRefreshUnavailable(t *testing.T) {
 	repo := newCredRepo()
 	tok := credToken(time.Now().Add(2 * time.Minute))
 	repo.creds["g"] = valueobject.NewOAuthCredential(tok)
-	app := New(repo, nil, nil, nil, nil, nil)
+	app := New(repo, nil, nil, nil, nil, nil, nil)
 
 	_, err := app.CredentialFor(t.Context(), credProvider(t, valueobject.NewOAuthCredential(tok)), "")
 	ae := credAppError(t, err)
@@ -394,7 +395,7 @@ func TestCredentialForRefreshKeepsAccount(t *testing.T) {
 			ExpiresAt:    time.Now().Add(time.Hour),
 		}, nil
 	}}
-	app := New(repo, nil, nil, ref, nil, nil)
+	app := New(repo, nil, nil, ref, nil, nil, nil)
 
 	if _, err := app.CredentialFor(t.Context(), credProvider(t, valueobject.NewOAuthCredential(tok)), ""); err != nil {
 		t.Fatal(err)
@@ -422,7 +423,7 @@ func TestCredentialForSaveFailure(t *testing.T) {
 	ref := &fakeRefresher{fn: func(context.Context, *aggregate.Provider, valueobject.OAuthToken) (valueobject.OAuthToken, error) {
 		return freshToken(), nil
 	}}
-	app := New(repo, nil, nil, ref, nil, nil)
+	app := New(repo, nil, nil, ref, nil, nil, nil)
 
 	b, err := app.CredentialFor(t.Context(), credProvider(t, valueobject.NewOAuthCredential(tok)), "")
 	if err == nil {
@@ -441,7 +442,7 @@ func TestCredentialForNone(t *testing.T) {
 		t.Fatal("refresher called for an unset credential")
 		return valueobject.OAuthToken{}, nil
 	}}
-	app := New(repo, nil, nil, ref, nil, nil)
+	app := New(repo, nil, nil, ref, nil, nil, nil)
 
 	b, err := app.CredentialFor(t.Context(), credProvider(t, valueobject.Credential{}), "")
 	if err != nil {
@@ -465,7 +466,7 @@ func TestCredentialForNeedsSignIn(t *testing.T) {
 		t.Fatal("refresher called for a dead credential")
 		return valueobject.OAuthToken{}, nil
 	}}
-	app := New(repo, nil, nil, ref, nil, nil)
+	app := New(repo, nil, nil, ref, nil, nil, nil)
 
 	_, err := app.CredentialFor(t.Context(), credProvider(t, valueobject.NewOAuthCredential(tok)), "")
 	ae := credAppError(t, err)
@@ -475,5 +476,146 @@ func TestCredentialForNeedsSignIn(t *testing.T) {
 	}
 	if ref.callCount() != 0 || repo.loadCount() != 0 {
 		t.Fatalf("refresher=%d loads=%d, want 0/0", ref.callCount(), repo.loadCount())
+	}
+}
+
+// fakeCloud records AccessToken calls and delegates to fn.
+type fakeCloud struct {
+	mu    sync.Mutex
+	calls []cloudCall
+	fn    func(ctx context.Context, source valueobject.CloudIdentitySource, saJSON string) (string, error)
+}
+
+type cloudCall struct {
+	source valueobject.CloudIdentitySource
+	saJSON string
+}
+
+func (f *fakeCloud) AccessToken(ctx context.Context, source valueobject.CloudIdentitySource, saJSON string) (string, error) {
+	f.mu.Lock()
+	f.calls = append(f.calls, cloudCall{source: source, saJSON: saJSON})
+	f.mu.Unlock()
+	return f.fn(ctx, source, saJSON)
+}
+
+func (f *fakeCloud) callCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.calls)
+}
+
+// C1: an adc cloud identity asks the token port with no document — the
+// machine's default chain answers, and the Bearer carries the minted token.
+func TestCredentialForCloudADC(t *testing.T) {
+	repo := newCredRepo()
+	cloud := &fakeCloud{fn: func(context.Context, valueobject.CloudIdentitySource, string) (string, error) {
+		return "ya29.minted", nil
+	}}
+	app := New(repo, nil, nil, nil, nil, nil, cloud)
+	cred, err := valueobject.NewCloudIdentityCredential(valueobject.CloudSourceADC, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	b, err := app.CredentialFor(t.Context(), credProvider(t, cred), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.Token != "ya29.minted" || b.AccountID != "" {
+		t.Fatalf("bearer = %+v", b)
+	}
+	if cloud.callCount() != 1 || cloud.calls[0].source != valueobject.CloudSourceADC || cloud.calls[0].saJSON != "" {
+		t.Fatalf("cloud calls = %+v", cloud.calls)
+	}
+}
+
+// C2: a service-account identity resolves its JSON through the vault on
+// every call and hands the document to the token port — the record itself
+// only ever names the entry.
+func TestCredentialForCloudServiceAccount(t *testing.T) {
+	repo := newCredRepo()
+	secrets, err := reposecret.New(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { secrets.Close() })
+	const saJSON = `{"type":"service_account","client_email":"w@p.iam.gserviceaccount.com"}`
+	if err := secrets.Set(t.Context(), "provider/g/cloud_identity", saJSON); err != nil {
+		t.Fatal(err)
+	}
+	cloud := &fakeCloud{fn: func(_ context.Context, source valueobject.CloudIdentitySource, saJSON string) (string, error) {
+		if source != valueobject.CloudSourceServiceAccount {
+			t.Fatalf("source = %q", source)
+		}
+		if saJSON == "" || saJSON[0] != '{' {
+			t.Fatalf("saJSON not passed through: %q", saJSON)
+		}
+		return "ya29.sa", nil
+	}}
+	app := New(repo, secrets, nil, nil, nil, nil, cloud)
+	cred, err := valueobject.NewCloudIdentityCredential(valueobject.CloudSourceServiceAccount, "provider/g/cloud_identity")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	b, err := app.CredentialFor(t.Context(), credProvider(t, cred), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.Token != "ya29.sa" {
+		t.Fatalf("bearer = %+v", b)
+	}
+	if cloud.callCount() != 1 {
+		t.Fatalf("cloud calls = %d", cloud.callCount())
+	}
+}
+
+// C3: a token-source failure — no ADC, rejected document, refused refresh —
+// is the one needs-sign-in refusal carrying the exact owner-facing text.
+func TestCredentialForCloudIdentityFailure(t *testing.T) {
+	repo := newCredRepo()
+	cloud := &fakeCloud{fn: func(context.Context, valueobject.CloudIdentitySource, string) (string, error) {
+		return "", errors.New("could not find default credentials")
+	}}
+	app := New(repo, nil, nil, nil, nil, nil, cloud)
+	cred, err := valueobject.NewCloudIdentityCredential(valueobject.CloudSourceADC, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = app.CredentialFor(t.Context(), credProvider(t, cred), "")
+	ae := credAppError(t, err)
+	if ae.StatusCode() != 401 {
+		t.Fatalf("status = %d", ae.StatusCode())
+	}
+	want := "Google Cloud identity is not available. On this machine, run `gcloud auth application-default login`, or update the service account in Settings → Providers."
+	if ae.Error() != want {
+		t.Fatalf("message = %q, want %q", ae.Error(), want)
+	}
+}
+
+// C4: a service-account credential whose vault entry is gone reports the
+// same needs-sign-in refusal — the document is gone, not the record.
+func TestCredentialForCloudMissingVaultEntry(t *testing.T) {
+	repo := newCredRepo()
+	secrets, err := reposecret.New(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { secrets.Close() })
+	cloud := &fakeCloud{fn: func(context.Context, valueobject.CloudIdentitySource, string) (string, error) {
+		t.Fatal("token port called without the document")
+		return "", nil
+	}}
+	app := New(repo, secrets, nil, nil, nil, nil, cloud)
+	cred, err := valueobject.NewCloudIdentityCredential(valueobject.CloudSourceServiceAccount, "provider/g/cloud_identity")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = app.CredentialFor(t.Context(), credProvider(t, cred), "")
+	ae := credAppError(t, err)
+	if ae.StatusCode() != 401 || cloud.callCount() != 0 {
+		t.Fatalf("status=%d cloud calls=%d", ae.StatusCode(), cloud.callCount())
 	}
 }

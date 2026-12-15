@@ -354,6 +354,11 @@ export const api = {
   saveView: (cid, document, keepalive = false) =>
     request('PUT', cid ? `/api/conversations/${id(cid)}/view` : '/api/view', { body: { document }, keepalive }),
   roots: (params) => request('GET', `/api/roots?${new URLSearchParams(params)}`),
+  // terminals is the place's detachable shell sessions for the pane's tab
+  // strip — data rows plus the caps that gate "+"; killTerminal ends one
+  // for every viewer.
+  terminals: (place) => request('GET', '/api/terminal/sessions' + q(place)),
+  killTerminal: (place, sid) => request('DELETE', `/api/terminal/sessions/${id(sid)}` + q(place)),
   browser: (cid) => request('GET', `/api/conversations/${id(cid)}/browser`),
   // Starting the browser launches Chrome, which takes a moment.
   startBrowser: (cid, url) => request('POST', `/api/conversations/${id(cid)}/browser`, { body: { url }, timeout: 60_000 }),

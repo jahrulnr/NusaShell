@@ -8,3 +8,8 @@ export function placeParams(r) {
   if (state.newProjectId) return { projectId: state.newProjectId };
   return r.sel.workspace ? { workspace: r.sel.workspace } : {};
 }
+
+// rootOf is the thread folder a path sits in, or '' when none of them holds it.
+export function rootOf(list, path) {
+  return list.find((x) => path === x || path.startsWith(x + '/')) || '';
+}

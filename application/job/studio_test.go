@@ -24,7 +24,7 @@ import (
 
 type studioImageAdapter struct{ reqs []dservice.ImageRequest }
 
-func (a *studioImageAdapter) GenerateImage(_ context.Context, _ *aggregate.Provider, _ string, _ entity.Model, req dservice.ImageRequest) ([]dservice.Media, error) {
+func (a *studioImageAdapter) GenerateImage(_ context.Context, _ *aggregate.Provider, _, _ string, _ entity.Model, req dservice.ImageRequest) ([]dservice.Media, error) {
 	a.reqs = append(a.reqs, req)
 	return []dservice.Media{{MediaType: "image/png", Data: []byte("png")}}, nil
 }

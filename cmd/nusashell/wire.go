@@ -94,6 +94,7 @@ import (
 	toolexec "github.com/jahrulnr/nusashell/infrastructure/service/tool/terminal"
 	toolweb "github.com/jahrulnr/nusashell/infrastructure/service/tool/web"
 	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
+	serviceworkload "github.com/jahrulnr/nusashell/infrastructure/service/workload"
 	"github.com/jahrulnr/nusashell/infrastructure/system"
 	"github.com/jahrulnr/nusashell/migration"
 	"github.com/jahrulnr/searchwire"
@@ -181,8 +182,10 @@ type engine struct {
 	uploads drepo.Uploads
 	picks   drepo.Picks
 	// memory remembers the owner and their work across threads; the
-	// server serves it as the built-in "memory" MCP server.
-	memory *appmemory.App
+	// server serves it as the built-in "memory" MCP server. memoryRepo is
+	// the store beneath it, which reference search reads directly.
+	memory     *appmemory.App
+	memoryRepo drepo.Memories
 	// board storage is composed here; the use case itself is built in serve
 	// where the control waker exists.
 	boardRepo  drepo.Board
@@ -263,14 +266,20 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	if err != nil {
 		return nil, err
 	}
-	execTool, err := toolexec.NewExecTool(toolOutputs, toolexec.NewLocalRunner(commandEnv))
+	// One workload supervisor bounds the memory of every local process the
+	// server launches — exec, sessions, owner shells, agent processes and
+	// agent terminals. New returns nil off linux, where launches stay
+	// unwrapped until those chapters land.
+	workloads := serviceworkload.New(cfg.Terminal.Memory.PerJobMax.Int64(), cfg.Terminal.Memory.AggregateFraction, slog.Default())
+	serviceworkload.SetDefault(workloads)
+	execTool, err := toolexec.NewExecTool(toolOutputs, toolexec.NewLocalRunner(commandEnv, workloads))
 	if err != nil {
 		return nil, err
 	}
 	// One terminal-session registry shared by every conversation — tools
 	// resolve the room from ctx; the app reaps through it on delete and
 	// shutdown.
-	terminals := toolexec.NewSessionStore(commandEnv)
+	terminals := toolexec.NewSessionStore(commandEnv, workloads)
 	execSession, err := toolexec.NewExecSessionTool(terminals)
 	if err != nil {
 		return nil, err
@@ -639,6 +648,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		Profile:          profiles,
 		Timezone:         system.LocalTimezone,
 		LoginPath:        system.LoginPath,
+		Workloads:        workloads,
 		OnAgentRun: func(convID string) {
 			if conversations != nil {
 				conversations.OnAgentRun(convID)
@@ -736,6 +746,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		skillResets:    skillDeletes,
 		skillLibrary:   appskill.NewLibraryWrites(skillDeletes),
 		memory:         memory,
+		memoryRepo:     memoryRepo,
 		boardRepo:      repoboard.New(db),
 		boardFiles:     boardFiles,
 		webSearch:      webSearch,

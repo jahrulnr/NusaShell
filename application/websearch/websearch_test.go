@@ -394,3 +394,134 @@ func TestTryItDeadlineAnswersTimedOutText(t *testing.T) {
 		t.Fatalf("the run waited for the parent ctx (%dms) — the seam deadline never fired", out.DurationMS)
 	}
 }
+
+// failCredentials answers CredentialFor with a fixed error — the shape of
+// a signed-out or unrefreshable provider credential.
+type failCredentials struct{ err error }
+
+func (f failCredentials) CredentialFor(context.Context, *aggregate.Provider, string) (appprovider.Bearer, error) {
+	return appprovider.Bearer{}, f.err
+}
+
+// chatGPTPlanRepo saves one ChatGPT-plan provider whose OAuth credential is
+// revoked — the needs-sign-in state — or signed in when revoked is false.
+func chatGPTPlanRepo(t *testing.T, app *App, revoked bool) {
+	t.Helper()
+	providers := repoprovider.NewProviderRepository(t.TempDir(), vault{})
+	g, err := aggregate.NewProvider("plan", "ChatGPT plan", "https://chatgpt.com/backend-api/codex", enum.StyleResponses)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.SetCredential(valueobject.NewOAuthCredential(valueobject.OAuthToken{
+		AccessToken:  "at-1",
+		RefreshToken: "rt-1",
+		ExpiresAt:    time.Now().Add(time.Hour),
+		Revoked:      revoked,
+		Account:      valueobject.OAuthAccount{ID: "acct-1"},
+	}))
+	if err := providers.Save(context.Background(), &g); err != nil {
+		t.Fatal(err)
+	}
+	app.d.Providers = providers
+	// The app's Native dep must recognize the ChatGPT host like production.
+	app.d.Native = func(p *aggregate.Provider) (bool, bool) {
+		native := strings.Contains(p.Endpoint(), "chatgpt.com")
+		return native, native
+	}
+}
+
+// W1: a provider backend whose credential cannot be used resolves to no
+// provider and carries the reason for the tools' backendFallback note.
+func TestProviderBackendCredentialFailureSetsProviderProblem(t *testing.T) {
+	app, _, _ := newApp(t)
+	chatGPTPlanRepo(t, app, true)
+	app.d.Credentials = failCredentials{err: apperror.NewCoded(401, appprovider.ErrCodeProviderNeedsSignIn, "sign in again to use this provider", nil)}
+	_, err := app.Update(context.Background(), map[string]json.RawMessage{
+		"backend": json.RawMessage(`"provider"`), "provider": json.RawMessage(`"plan"`),
+		"model": json.RawMessage(`"gpt-5-codex"`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := app.WebSearchSettings(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved.Provider.Endpoint != "" {
+		t.Fatalf("provider = %+v", resolved.Provider)
+	}
+	if resolved.ProviderProblem != "sign in again to use this provider" {
+		t.Fatalf("ProviderProblem = %q", resolved.ProviderProblem)
+	}
+}
+
+// W2: a native provider whose credential needs sign-in lists native:false
+// with the signed-out problem, and as the selected provider reports the
+// signed-out providerProblem; signed in it lists native with needsModel.
+func TestStatusMarksSignedOutNativeProvider(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		revoked     bool
+		wantNative  bool
+		wantProblem string
+	}{
+		{"signed out", true, false, "Signed out — sign in on its card in Settings → Providers."},
+		{"signed in", false, true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, _, _ := newApp(t)
+			chatGPTPlanRepo(t, app, tc.revoked)
+			st, err := app.Update(context.Background(), map[string]json.RawMessage{
+				"backend": json.RawMessage(`"provider"`), "provider": json.RawMessage(`"plan"`),
+				"model": json.RawMessage(`"gpt-5-codex"`),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var opt *ProviderOption
+			for i := range st.Providers {
+				if st.Providers[i].ID == "plan" {
+					opt = &st.Providers[i]
+				}
+			}
+			if opt == nil {
+				t.Fatalf("no plan provider in %+v", st.Providers)
+			}
+			if opt.Native != tc.wantNative || opt.Problem != tc.wantProblem {
+				t.Fatalf("option = %+v", opt)
+			}
+			if tc.revoked {
+				want := "This provider is signed out — sign in on its card in Settings → Providers; until then searches use the built-in metasearch."
+				if st.ProviderProblem != want {
+					t.Fatalf("providerProblem = %q", st.ProviderProblem)
+				}
+			} else if st.ProviderProblem != "" {
+				t.Fatalf("providerProblem = %q", st.ProviderProblem)
+			}
+		})
+	}
+}
+
+// W3: the provider backend's web identity carries the sign-in's account id
+// so the plan search can send ChatGPT-Account-ID.
+func TestProviderBackendBindsAccountID(t *testing.T) {
+	app, _, _ := newApp(t)
+	chatGPTPlanRepo(t, app, false)
+	app.d.Credentials = testCredentials{}
+	// testCredentials answers the oauth access token and account id.
+	_, err := app.Update(context.Background(), map[string]json.RawMessage{
+		"backend": json.RawMessage(`"provider"`), "provider": json.RawMessage(`"plan"`),
+		"model": json.RawMessage(`"gpt-5-codex"`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.forget()
+	resolved, err := app.WebSearchSettings(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved.Provider.AccountID != "acct-1" || resolved.Provider.APIKey != "at-1" {
+		t.Fatalf("provider = %+v", resolved.Provider)
+	}
+}

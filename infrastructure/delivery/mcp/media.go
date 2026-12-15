@@ -73,6 +73,12 @@ func Media(tools []dservice.Tool, room func(ctx context.Context, convID string) 
 			if tool == nil {
 				return mcp.Result{}, fmt.Errorf("unknown tool %q", name)
 			}
+			// An ACP agent reaches the media tools through this server, never through
+			// a provider turn, so the call is checked against the tool's declared
+			// schema here — the same check and text a native turn gets before execution.
+			if verr := tool.Schema().ValidateArguments(args); verr != nil {
+				return mcp.ErrorResult(fmt.Sprintf("error: invalid %s input: %v", name, verr)), nil
+			}
 			dir, err := room(ctx, convID)
 			if err != nil {
 				return mcp.ErrorResult(err.Error()), nil

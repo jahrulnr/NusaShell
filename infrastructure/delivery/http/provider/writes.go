@@ -23,9 +23,21 @@ type upsertBody struct {
 	Endpoint string          `json:"endpoint"`
 	Stream   *bool           `json:"stream"`
 	ApiKey   json.RawMessage `json:"apiKey"`
+	// Credential carries a cloud sign-in — kind is implied
+	// cloud_identity, and the application rejects a document that sets
+	// both it and apiKey.
+	Credential *credentialInputBody `json:"credential"`
 	// Aggregator absent or "" declares none — the document replaces.
 	Aggregator string           `json:"aggregator"`
 	Models     []modelInputBody `json:"models"`
+}
+
+// credentialInputBody is the write-side cloud identity: which source
+// answers and, for service_account, the JSON document itself — write-only,
+// vaulted under the provider's cloud-identity key.
+type credentialInputBody struct {
+	Source         string `json:"source"`                   // adc | service_account
+	ServiceAccount string `json:"serviceAccount,omitempty"` // required iff service_account
 }
 
 func (b *upsertBody) toInput(id string) (appprovider.ProviderInput, error) {
@@ -48,6 +60,12 @@ func (b *upsertBody) toInput(id string) (appprovider.ProviderInput, error) {
 				errors.New("apiKey must be a string — omit to keep, \"\" to clear"))
 		}
 		in.ApiKey = &key
+	}
+	if b.Credential != nil {
+		in.Credential = &appprovider.CloudIdentityInput{
+			Source:         valueobject.CloudIdentitySource(b.Credential.Source),
+			ServiceAccount: b.Credential.ServiceAccount,
+		}
 	}
 	for _, mb := range b.Models {
 		mi := appprovider.ModelInput{

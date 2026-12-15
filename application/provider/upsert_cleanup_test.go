@@ -32,7 +32,7 @@ func TestUpsertClearKeyDoesNotReportFailureAfterCommit(t *testing.T) {
 	t.Cleanup(func() { _ = base.Close() })
 	secrets := deleteFailingSecrets{SecretStore: base}
 	repo := repoprovider.NewProviderRepository(t.TempDir(), secrets)
-	app := New(repo, secrets, nil, nil, nil, nil)
+	app := New(repo, secrets, nil, nil, nil, nil, nil)
 
 	key := "sk-live"
 	in := ProviderInput{

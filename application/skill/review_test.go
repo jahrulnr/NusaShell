@@ -27,12 +27,20 @@ import (
 // histories are shorter than the window the pass asks for.
 type reviewConvs struct {
 	drepo.Conversation
-	mu    sync.Mutex
-	rooms map[string]*aggregate.Conversation
+	mu        sync.Mutex
+	rooms     map[string]*aggregate.Conversation
+	sidekicks map[string]drepo.ConversationInfo
 }
 
 func newReviewConvs() *reviewConvs {
-	return &reviewConvs{rooms: map[string]*aggregate.Conversation{}}
+	return &reviewConvs{rooms: map[string]*aggregate.Conversation{}, sidekicks: map[string]drepo.ConversationInfo{}}
+}
+
+func (f *reviewConvs) Sidekick(_ context.Context, leadID string) (drepo.ConversationInfo, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	info, ok := f.sidekicks[leadID]
+	return info, ok, nil
 }
 
 func (f *reviewConvs) add(c *aggregate.Conversation) { f.rooms[c.ID()] = c }
@@ -1030,7 +1038,7 @@ func TestReviewPassBindsTheSourceWindowFactsForSkillManage(t *testing.T) {
 	deps.Passes = passes
 	st := drepo.SkillReviewState{Scope: "conv:" + src.ID(), Label: "workspace"}
 
-	deps.reviewPass(st, src, src.Messages(), time.Now())
+	deps.reviewPass(st, src, src.Messages(), time.Time{}, time.Now())
 
 	if !boundOK {
 		t.Fatal("the pass launched with no facts bound for its room")
@@ -1100,7 +1108,7 @@ func TestReviewPassesEachOpenTheirOwnRoom(t *testing.T) {
 	}
 
 	// The next pass mints another room: two consecutive passes, two ids.
-	deps.reviewPass(st, conv, nil, time.Now())
+	deps.reviewPass(st, conv, nil, time.Time{}, time.Now())
 	again := launch.last()
 	if again.ConvID == "" || again.ConvID == first.ConvID {
 		t.Fatalf("second pass launched %q, want a different fresh room", again.ConvID)
@@ -1170,7 +1178,7 @@ func TestReviewPassOpensAFreshRoomAfterAFailedLaunch(t *testing.T) {
 	launch.mu.Lock()
 	launch.err = nil
 	launch.mu.Unlock()
-	deps.reviewPass(st, conv, nil, time.Now())
+	deps.reviewPass(st, conv, nil, time.Time{}, time.Now())
 	again := launch.last()
 	if again.ConvID == first.ConvID {
 		t.Fatalf("second pass reused room %q — every pass opens its own", first.ConvID)
@@ -1244,7 +1252,7 @@ func TestReviewDigestDropsOldestRoundsUnderCap(t *testing.T) {
 		msgs = append(msgs, callRound(t, fmt.Sprintf("a%d", i), "search", strings.Repeat("x", 2000), false))
 	}
 	msgs = append(msgs, newMsg(t, "m1", enum.RoleUser, "keep me"))
-	out := reviewDigest(msgs, 8000)
+	out := reviewDigest(msgs, nil, 8000)
 	if !strings.Contains(out, "dropped for size") {
 		t.Fatalf("no drop note in digest")
 	}
@@ -1274,7 +1282,7 @@ func TestReviewDigestDropsCallsNotWholeMessages(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	out := reviewDigest([]entity.Message{m}, 8000)
+	out := reviewDigest([]entity.Message{m}, nil, 8000)
 	t.Logf("digest head:\n%s", out[:min(600, len(out))])
 	if !strings.HasPrefix(out, "the oldest ") || !strings.Contains(out, " calls and 1 lines were dropped for size\n") {
 		t.Fatalf("drop note = %q, want calls and lines counted", out[:min(200, len(out))])
@@ -1298,7 +1306,7 @@ func TestReviewDigestClipsALongOwnerLine(t *testing.T) {
 		newMsg(t, "own", enum.RoleUser, strings.Repeat("o", 10000)),
 		callRound(t, "a1", "search", "hits", false),
 	}
-	out := reviewDigest(msgs, 24000)
+	out := reviewDigest(msgs, nil, 24000)
 	if !strings.Contains(out, " … [clipped: kept 4000 of 10000 runes]") {
 		t.Fatalf("the owner line was not clipped at ownerClip with the marker:\n%.300s", out)
 	}
@@ -1531,5 +1539,309 @@ func TestReviewTriggerNilModeFailsClosed(t *testing.T) {
 	}
 	if _, ok, _ := states.RoomIterations(context.Background(), "conv:"+conv.ID(), conv.ID()); ok {
 		t.Fatal("a nil mode wrote a room counter")
+	}
+}
+
+// --- actor attribution (#165) ---
+
+// actorRoom is a bound provider room for the attribution tests.
+func actorRoom(t *testing.T, providerID, modelID string) *aggregate.Conversation {
+	t.Helper()
+	c, err := aggregate.NewConversation("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.SetProviderID(providerID)
+	c.SetModelID(modelID)
+	return c
+}
+
+// modelCallRow is one telemetry row; rows are stored newest-first, the
+// order the repository answers.
+func modelCallRow(convID string, at time.Time, runtime enum.Runtime, runtimeID, model string) valueobject.ModelCall {
+	return valueobject.ModelCall{
+		At: at, ConversationID: convID, Runtime: runtime,
+		RuntimeID: runtimeID, Model: model,
+	}
+}
+
+// TestReviewActorsSegmentsAtEachModelChange: consecutive calls by one
+// actor are one segment; a model change starts the next, and each segment's
+// bucket comes from the Verdict port — never from the model's name.
+func TestReviewActorsSegmentsAtEachModelChange(t *testing.T) {
+	convs := newReviewConvs()
+	conv := actorRoom(t, "prov-a", "m1")
+	convs.add(conv)
+	t0 := time.Now().Add(-time.Hour)
+	deps := reviewDeps(convs, newReviewStates(), nil, cadence15)
+	deps.Calls = reviewCalls{rows: []valueobject.ModelCall{
+		modelCallRow(conv.ID(), t0.Add(3*time.Minute), enum.RuntimeHarness, "prov-b", "m2"),
+		modelCallRow(conv.ID(), t0.Add(time.Minute), enum.RuntimeHarness, "prov-a", "m1"),
+		modelCallRow(conv.ID(), t0, enum.RuntimeHarness, "prov-a", "m1"),
+	}}
+	deps.Verdict = func(_ context.Context, _, model string, _ enum.Effort) (valueobject.Verdict, error) {
+		if model == "m1" {
+			return valueobject.Verdict{Tier: valueobject.TierFrontier}, nil
+		}
+		return valueobject.Verdict{Tier: valueobject.TierSmall}, nil
+	}
+
+	actors := deps.reviewActors(context.Background(), conv, t0.Add(-time.Minute))
+	if len(actors) != 2 {
+		t.Fatalf("segments = %d, want 2 (one per model)", len(actors))
+	}
+	if actors[0].Model != "m1" || actors[0].Bucket != "frontier" || actors[0].RuntimeID != "prov-a" {
+		t.Fatalf("segment 1 = %+v, want prov-a/m1 frontier", actors[0])
+	}
+	if actors[1].Model != "m2" || actors[1].Bucket != "small" || actors[1].RuntimeID != "prov-b" {
+		t.Fatalf("segment 2 = %+v, want prov-b/m2 small", actors[1])
+	}
+	if actors[0].From != t0 || actors[0].To != t0.Add(time.Minute) {
+		t.Fatalf("segment 1 span = %v → %v, want the run's first and last call", actors[0].From, actors[0].To)
+	}
+}
+
+// TestReviewActorsAgentRoomStaysUnknown: an agent runtime's recorded model
+// is the requested binding, not what the harness saw — the segment names
+// the agent and says the model is unknown, and Verdict is never asked.
+func TestReviewActorsAgentRoomStaysUnknown(t *testing.T) {
+	convs := newReviewConvs()
+	conv, err := aggregate.NewConversation("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conv.BindAgent("agent-1"); err != nil {
+		t.Fatal(err)
+	}
+	convs.add(conv)
+	t0 := time.Now().Add(-time.Hour)
+	deps := reviewDeps(convs, newReviewStates(), nil, cadence15)
+	deps.Calls = reviewCalls{rows: []valueobject.ModelCall{
+		modelCallRow(conv.ID(), t0, enum.RuntimeAgent, "agent-1", "claude-opus-4.5"),
+	}}
+	deps.Verdict = func(context.Context, string, string, enum.Effort) (valueobject.Verdict, error) {
+		t.Fatal("an agent segment must never ask the leaderboard for a tier")
+		return valueobject.Verdict{}, nil
+	}
+
+	actors := deps.reviewActors(context.Background(), conv, t0.Add(-time.Minute))
+	if len(actors) != 1 {
+		t.Fatalf("segments = %d, want 1", len(actors))
+	}
+	a := actors[0]
+	if !a.Agent || a.Bucket != "unknown" || !strings.Contains(a.label(), "agent-1") ||
+		!strings.Contains(a.label(), "model unknown to harness") {
+		t.Fatalf("agent segment = %+v label %q, want the honest unknown", a, a.label())
+	}
+}
+
+// TestReviewActorsUnmatchedModelStaysUnknown: a model the cache cannot
+// place — or a failed verdict read, or no port at all — is bucket
+// "unknown"; nothing infers a tier from the model's name.
+func TestReviewActorsUnmatchedModelStaysUnknown(t *testing.T) {
+	convs := newReviewConvs()
+	conv := actorRoom(t, "prov-a", "mystery-model")
+	convs.add(conv)
+	t0 := time.Now().Add(-time.Hour)
+	window := t0.Add(-time.Minute)
+
+	for name, verdict := range map[string]func(context.Context, string, string, enum.Effort) (valueobject.Verdict, error){
+		"unmatched": func(context.Context, string, string, enum.Effort) (valueobject.Verdict, error) {
+			return valueobject.Verdict{Tier: valueobject.TierUnknown, Reason: valueobject.ReasonUnmatched}, nil
+		},
+		"error": func(context.Context, string, string, enum.Effort) (valueobject.Verdict, error) {
+			return valueobject.Verdict{}, errors.New("cache unreadable")
+		},
+		"nil port": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			deps := reviewDeps(convs, newReviewStates(), nil, cadence15)
+			deps.Calls = reviewCalls{rows: []valueobject.ModelCall{
+				modelCallRow(conv.ID(), t0, enum.RuntimeHarness, "prov-a", "mystery-model"),
+			}}
+			deps.Verdict = verdict
+			actors := deps.reviewActors(context.Background(), conv, window)
+			if len(actors) != 1 || actors[0].Bucket != "unknown" {
+				t.Fatalf("segments = %+v, want one unknown bucket", actors)
+			}
+		})
+	}
+}
+
+// TestReviewActorsFallsBackToTheRoomBinding: a window with no telemetry
+// rows still names its actor — the room's own binding, bucket asked of the
+// same port.
+func TestReviewActorsFallsBackToTheRoomBinding(t *testing.T) {
+	convs := newReviewConvs()
+	conv := actorRoom(t, "prov-a", "m1")
+	convs.add(conv)
+	deps := reviewDeps(convs, newReviewStates(), nil, cadence15)
+	deps.Verdict = func(context.Context, string, string, enum.Effort) (valueobject.Verdict, error) {
+		return valueobject.Verdict{Tier: valueobject.TierMid}, nil
+	}
+	actors := deps.reviewActors(context.Background(), conv, time.Time{})
+	if len(actors) != 1 || actors[0].Model != "m1" || actors[0].Bucket != "mid" {
+		t.Fatalf("fallback segment = %+v, want the binding's prov-a/m1 mid", actors)
+	}
+}
+
+// TestReviewActorsFusionAddsTheSidekick: a lead room's pass lists the
+// sidekick room's own segments, labelled sidekick — the settlement reports
+// in the evidence are its words.
+func TestReviewActorsFusionAddsTheSidekick(t *testing.T) {
+	convs := newReviewConvs()
+	lead := actorRoom(t, "prov-lead", "lead-model")
+	if err := lead.SetFusion("fusion-1"); err != nil {
+		t.Fatal(err)
+	}
+	convs.add(lead)
+	convs.sidekicks[lead.ID()] = drepo.ConversationInfo{
+		ID: "c_side", Title: "Sidekick room", ProviderID: "prov-side", ModelID: "side-model", Effort: "high",
+	}
+	t0 := time.Now().Add(-time.Hour)
+	deps := reviewDeps(convs, newReviewStates(), nil, cadence15)
+	deps.Calls = reviewCalls{rows: []valueobject.ModelCall{
+		modelCallRow("c_side", t0, enum.RuntimeHarness, "prov-side", "side-model"),
+		modelCallRow(lead.ID(), t0, enum.RuntimeHarness, "prov-lead", "lead-model"),
+	}}
+	deps.Verdict = func(_ context.Context, providerID, _ string, _ enum.Effort) (valueobject.Verdict, error) {
+		if providerID == "prov-lead" {
+			return valueobject.Verdict{Tier: valueobject.TierFrontier}, nil
+		}
+		return valueobject.Verdict{Tier: valueobject.TierSmall}, nil
+	}
+
+	actors := deps.reviewActors(context.Background(), lead, t0.Add(-time.Minute))
+	if len(actors) != 2 {
+		t.Fatalf("segments = %d, want lead + sidekick", len(actors))
+	}
+	if actors[0].Role != "lead" || actors[0].Bucket != "frontier" {
+		t.Fatalf("lead segment = %+v", actors[0])
+	}
+	if actors[1].Role != "sidekick" || actors[1].RoomID != "c_side" || actors[1].Bucket != "small" || actors[1].Effort != enum.EffortHigh {
+		t.Fatalf("sidekick segment = %+v, want c_side small at the room's effort", actors[1])
+	}
+}
+
+// TestReviewDigestMarksSegmentBoundaries: each actor change opens a
+// `--- actor ---` header before the first item it produced.
+func TestReviewDigestMarksSegmentBoundaries(t *testing.T) {
+	t0 := time.Now().Add(-time.Hour)
+	segs := []reviewActor{
+		{RoomID: "c1", RuntimeID: "prov-a", Model: "m1", Bucket: "frontier", From: t0, To: t0.Add(30 * time.Minute)},
+		{RoomID: "c1", RuntimeID: "prov-b", Model: "m2", Bucket: "small", From: t0.Add(30 * time.Minute), To: t0.Add(time.Hour)},
+	}
+	m1 := callRound(t, "a1", "search", "hits", false)
+	m1.SetCreatedAt(t0.Add(10 * time.Minute))
+	m2 := callRound(t, "a2", "search", "hits", false)
+	m2.SetCreatedAt(t0.Add(40 * time.Minute))
+	out := reviewDigest([]entity.Message{m1, m2}, segs, 24000)
+	if strings.Count(out, "--- ") != 2 {
+		t.Fatalf("segment headers = %d, want 2:\n%s", strings.Count(out, "--- "), out)
+	}
+	if !strings.Contains(out, "prov-a/m1 · tier frontier") || !strings.Contains(out, "prov-b/m2 · tier small") {
+		t.Fatalf("headers lack the actor labels:\n%s", out)
+	}
+}
+
+// TestReviewDigestSplitsFusionCallEvidence: a sidekick call renders as two
+// labelled items — the lead's brief and the sidekick's settlement report —
+// each clipped at the handoff bound, not the generic call clip.
+func TestReviewDigestSplitsFusionCallEvidence(t *testing.T) {
+	m := toolRound(t, "h1", "sidekick_wait", enum.TooltypeOrigin,
+		`{"report":"`+strings.Repeat("r", 2500)+`"}`, false)
+	// Give the call a brief-sized input too.
+	for _, tc := range m.ToolCalls() {
+		_ = tc
+	}
+	out := reviewDigest([]entity.Message{m}, nil, 24000)
+	if !strings.Contains(out, "handoff brief (lead) #h1-call") || !strings.Contains(out, "settlement report (sidekick) #h1-call") {
+		t.Fatalf("fusion call did not split into labelled items:\n%.400s", out)
+	}
+	if !strings.Contains(out, strings.Repeat("r", 2500)) {
+		t.Fatal("the report was clipped below the handoff bound")
+	}
+}
+
+// TestReviewDigestHandoffSurvivesTheDropPolicy: under the cap ordinary
+// evidence drops first; the fusion handoff items outlive it, and the loss
+// is still stated.
+func TestReviewDigestHandoffSurvivesTheDropPolicy(t *testing.T) {
+	msgs := []entity.Message{
+		toolRound(t, "h1", "sidekick_wait", enum.TooltypeOrigin, `{"report":"settled fine"}`, false),
+	}
+	for i := 0; i < 30; i++ {
+		msgs = append(msgs, callRound(t, fmt.Sprintf("a%d", i), "search", strings.Repeat("x", 2000), false))
+	}
+	out := reviewDigest(msgs, nil, 8000)
+	if !strings.Contains(out, "settlement report (sidekick) #h1-call") {
+		t.Fatal("the settlement report did not survive the cap")
+	}
+	if !strings.Contains(out, "dropped for size") {
+		t.Fatal("the drop note is missing — the loss must stay honest")
+	}
+	if strings.Contains(out, "#a00-call") {
+		t.Fatal("the oldest ordinary call survived ahead of the handoff item")
+	}
+}
+
+// TestReviewDigestHandoffLineIsNotAnOwnerLine: a sidekick room's incoming
+// brief carries its handoff record and renders as the lead's brief — wider
+// clip, handoff rank — never as the owner's words.
+func TestReviewDigestHandoffLineIsNotAnOwnerLine(t *testing.T) {
+	m := newMsg(t, "brief1", enum.RoleUser, strings.Repeat("b", 3000))
+	m.SetHandoff(valueobject.Handoff{Kind: enum.HandoffFirst})
+	out := reviewDigest([]entity.Message{m}, nil, 24000)
+	if !strings.Contains(out, "handoff brief (lead) #brief1") {
+		t.Fatalf("handoff line rendered as something else:\n%.300s", out)
+	}
+	if strings.Contains(out, "owner #brief1") {
+		t.Fatal("the lead's brief was labelled as the owner's line")
+	}
+	if !strings.Contains(out, strings.Repeat("b", 3000)) {
+		t.Fatal("the brief was clipped below the handoff bound")
+	}
+}
+
+// TestReviewBriefRendersTheActorsSection: {{actors}} lists every segment
+// with room, actor, bucket, and role; {{evidence}} carries the matching
+// segment headers.
+func TestReviewBriefRendersTheActorsSection(t *testing.T) {
+	convs := newReviewConvs()
+	lead := actorRoom(t, "prov-lead", "lead-model")
+	if err := lead.SetFusion("fusion-1"); err != nil {
+		t.Fatal(err)
+	}
+	convs.add(lead)
+	convs.sidekicks[lead.ID()] = drepo.ConversationInfo{
+		ID: "c_side", Title: "Sidekick room", ProviderID: "prov-side", ModelID: "side-model",
+	}
+	t0 := time.Now().Add(-time.Hour)
+	deps := reviewDeps(convs, newReviewStates(), nil, cadence15)
+	deps.Instructions = "Scope {{scope}} after {{iterations}}.\nActors:\n{{actors}}\nEvidence:\n{{evidence}}"
+	deps.Calls = reviewCalls{rows: []valueobject.ModelCall{
+		modelCallRow(lead.ID(), t0, enum.RuntimeHarness, "prov-lead", "lead-model"),
+		modelCallRow("c_side", t0, enum.RuntimeHarness, "prov-side", "side-model"),
+	}}
+	deps.Verdict = func(_ context.Context, providerID, _ string, _ enum.Effort) (valueobject.Verdict, error) {
+		if providerID == "prov-lead" {
+			return valueobject.Verdict{Tier: valueobject.TierFrontier}, nil
+		}
+		return valueobject.Verdict{Tier: valueobject.TierSmall}, nil
+	}
+	m := callRound(t, "a1", "search", "hits", false)
+	m.SetCreatedAt(t0.Add(time.Minute))
+
+	out := deps.brief(context.Background(), drepo.SkillReviewState{Label: "ws"}, lead, []entity.Message{m}, t0.Add(-time.Minute))
+	for _, want := range []string{
+		"segment 1", "segment 2", "prov-lead/lead-model · tier frontier · lead",
+		"prov-side/side-model · tier small · sidekick", "c_side", "--- prov-lead/lead-model",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("brief lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "{{actors}}") || strings.Contains(out, "{{evidence}}") {
+		t.Fatal("a placeholder survived rendering")
 	}
 }

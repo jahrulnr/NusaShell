@@ -12,7 +12,8 @@ import { dismissToast, state } from '../lib/store.js';
 import { api, ApiError, setCsrf } from '../lib/api.js';
 import {
   keySignInLabel, keySignInCallbackPath, keySignInNoticeFor,
-  finishKeySignIn, KEY_SIGN_IN_HINT, KEY_SIGN_IN_NOTICE,
+  finishKeySignIn, KEY_SIGN_IN_HINT, KEY_SIGN_IN_NOTICE, SETUP_RESULT_KEY,
+  markSetupSignIn, setupSignInPending, takeSetupSignInResult, storeSetupSignInResult,
 } from '../lib/keysignin.js';
 
 installDOM();
@@ -266,4 +267,135 @@ test('K15 a failed start shows the server message', async () => {
     render(null, host);
     host.remove();
   }
+});
+
+// ---------- wizard sign-in routing (#247 C1) ----------
+
+// memStorage is the smallest Web Storage double the helpers need.
+const memStorage = () => {
+  const m = new Map();
+  return {
+    getItem: (k) => (m.has(k) ? m.get(k) : null),
+    setItem: (k, v) => { m.set(k, String(v)); },
+    removeItem: (k) => { m.delete(k); },
+  };
+};
+
+// driveSt is drive() plus the storage the callback consults.
+const driveSt = async ({ storage, pathname = '/key-sign-in/p1/sid', search = '?code=abc', complete } = {}) => {
+  const done = [];
+  const replaced = [];
+  const toasts = [];
+  const ok = await finishKeySignIn({
+    pathname, search, storage,
+    api: { completeKeySignIn: async (p, s, c) => { done.push([p, s, c]); return complete(); } },
+    replaceState: (h) => replaced.push(h),
+    toast: (m) => toasts.push(m),
+  });
+  return { ok, done, replaced, toasts };
+};
+
+// KA — the marker round-trips; nothing marked reads as ''.
+test('KA markSetupSignIn/setupSignInPending round-trips the provider id', () => {
+  const st = memStorage();
+  assert.equal(setupSignInPending(st), '');
+  markSetupSignIn(st, 'p1');
+  assert.equal(setupSignInPending(st), 'p1');
+});
+
+// KB — the parked result is taken exactly once.
+test('KB takeSetupSignInResult returns the stored result once', () => {
+  const st = memStorage();
+  assert.equal(takeSetupSignInResult(st), null);
+  storeSetupSignInResult(st, 'p1', 'signed_in');
+  assert.deepEqual(takeSetupSignInResult(st), { providerId: 'p1', result: 'signed_in' });
+  assert.equal(takeSetupSignInResult(st), null);
+});
+
+// KC — malformed JSON reads as null and the key is removed.
+test('KC a malformed stored result reads as null and clears the key', () => {
+  const st = memStorage();
+  st.setItem(SETUP_RESULT_KEY, '{not json');
+  assert.equal(takeSetupSignInResult(st), null);
+  assert.equal(st.getItem(SETUP_RESULT_KEY), null);
+});
+
+// KD — a wizard callback for the marked provider lands on '/', parks the
+// result, and clears the marker.
+test('KD a wizard callback stores the result and lands on the app root', async () => {
+  const st = memStorage();
+  markSetupSignIn(st, 'p1');
+  const r = await driveSt({ storage: st, complete: () => ({ result: 'signed_in' }) });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.replaced, ['/']);
+  assert.deepEqual(r.toasts, [KEY_SIGN_IN_NOTICE.signed_in]);
+  assert.equal(setupSignInPending(st), '');
+  assert.deepEqual(takeSetupSignInResult(st), { providerId: 'p1', result: 'signed_in' });
+});
+
+// KE — every result word routes back with its own notice.
+test('KE every result word routes back with its own notice', async () => {
+  for (const result of ['signed_in', 'cancelled', 'expired', 'failed']) {
+    const st = memStorage();
+    markSetupSignIn(st, 'p1');
+    const r = await driveSt({ storage: st, complete: () => ({ result }) });
+    assert.equal(r.ok, true, result);
+    assert.deepEqual(r.replaced, ['/'], result);
+    assert.deepEqual(r.toasts, [KEY_SIGN_IN_NOTICE[result]], result);
+    assert.deepEqual(takeSetupSignInResult(st), { providerId: 'p1', result });
+  }
+});
+
+// KF — a 401 still maps to expired on the wizard path.
+test('KF a 401 with a wizard marker stores expired', async () => {
+  const st = memStorage();
+  markSetupSignIn(st, 'p1');
+  const r = await driveSt({ storage: st, complete: () => { throw new ApiError(401, 'unauthenticated', 'sign in'); } });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.replaced, ['/']);
+  assert.deepEqual(r.toasts, [KEY_SIGN_IN_NOTICE.expired]);
+  assert.deepEqual(takeSetupSignInResult(st), { providerId: 'p1', result: 'expired' });
+});
+
+// KG — a non-401 error still maps to failed on the wizard path.
+test('KG a non-401 error with a wizard marker stores failed', async () => {
+  const st = memStorage();
+  markSetupSignIn(st, 'p1');
+  const r = await driveSt({ storage: st, complete: () => { throw new Error('boom'); } });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.replaced, ['/']);
+  assert.deepEqual(r.toasts, [KEY_SIGN_IN_NOTICE.failed]);
+  assert.deepEqual(takeSetupSignInResult(st), { providerId: 'p1', result: 'failed' });
+});
+
+// KH — a marker for a different provider keeps today's settings landing
+// and leaves the marker and the result store untouched.
+test('KH a marker for another provider keeps the settings landing', async () => {
+  const st = memStorage();
+  markSetupSignIn(st, 'other');
+  const r = await driveSt({ storage: st, complete: () => ({ result: 'signed_in' }) });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.replaced, ['/#/settings/providers/p1']);
+  assert.deepEqual(r.toasts, [KEY_SIGN_IN_NOTICE.signed_in]);
+  assert.equal(setupSignInPending(st), 'other');
+  assert.equal(st.getItem(SETUP_RESULT_KEY), null);
+});
+
+// KI — no marker at all is today's behavior.
+test('KI no marker keeps the settings landing', async () => {
+  const r = await driveSt({ storage: memStorage(), complete: () => ({ result: 'signed_in' }) });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.replaced, ['/#/settings/providers/p1']);
+  assert.deepEqual(r.toasts, [KEY_SIGN_IN_NOTICE.signed_in]);
+});
+
+// KJ — a non-callback path returns false and touches neither callback.
+test('KJ a non-callback path does nothing even with a marker', async () => {
+  const st = memStorage();
+  markSetupSignIn(st, 'p1');
+  const r = await driveSt({ storage: st, pathname: '/', complete: () => ({ result: 'signed_in' }) });
+  assert.equal(r.ok, false);
+  assert.deepEqual(r.replaced, []);
+  assert.deepEqual(r.toasts, []);
+  assert.equal(setupSignInPending(st), 'p1');
 });

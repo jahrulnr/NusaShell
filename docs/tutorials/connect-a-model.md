@@ -25,7 +25,7 @@ To find models with declared zero rates, use **Free models only** — the checkb
 ## Choose a model
 
 1. Start a new conversation.
-2. Open the runtime picker above the message composer.
+2. Open the thread-settings chip on the message composer's control row. Its **Model** section opens first.
 3. Expand the provider and select a model.
 4. Send a short message and check that the assistant replies.
 

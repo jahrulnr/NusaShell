@@ -24,6 +24,13 @@ export const AGGREGATORS = [
 // state label's existing tones.
 export function credentialBadge(c) {
   const cred = c || {};
+  // A cloud identity's label names its source — the contract's exact
+  // copy, never a generic "signed in".
+  if (cred.kind === 'cloud_identity') {
+    return cred.source === 'service_account'
+      ? { text: 'Cloud identity: service account from vault', cls: 'text-ok' }
+      : { text: 'Cloud identity: Google Application Default Credentials', cls: 'text-ok' };
+  }
   switch (cred.state) {
     case 'api_key_set':
       return { text: cred.source === 'env' ? 'API key from environment' : 'API key saved', cls: 'text-ok' };

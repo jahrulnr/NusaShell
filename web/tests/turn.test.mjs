@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { newTurn, applyFrame, snapshotSegments, historyItems, liveHistory, liveSegments, joinText, group, foldGhosts, isGhostTool, toolSummary, toolFailed, closeStatus, toolEnding, userLayout, formatDuration, toolClock, provenance, chatOrigin, handoffTitle, relayName, turnEnds, toolRoom, shortHandle, reminderBody, reminderBodies } from '../lib/turn.js';
+import { newTurn, applyFrame, snapshotSegments, historyItems, liveHistory, liveSegments, joinText, group, thoughtRuns, foldGhosts, isGhostTool, toolSummary, toolFailed, closeStatus, toolEnding, userLayout, formatDuration, toolClock, provenance, chatOrigin, handoffTitle, relayName, turnEnds, toolRoom, shortHandle, reminderBody, reminderBodies } from '../lib/turn.js';
 
 const turn = () => newTurn({ turnId: 't1', requestId: 'r1', conversationId: 'c1', kind: 'send' });
 const frame = (type, payload, seq) => ({ type, payload, seq });
@@ -308,6 +308,37 @@ test('group closes a work run around a message and opens a new one after it', ()
   assert.deepEqual(out[0].items.map((i) => i.id), ['n1']);
   assert.equal(out[1], x);
   assert.deepEqual(out[2].items.map((i) => i.id), ['n2']);
+});
+
+test('thoughtRuns merges a note and reasoning into one thoughts run', () => {
+  const n1 = harnessNote('n1', 'note');
+  const r1 = { id: 'r1', kind: 'reasoning', text: 'think' };
+  const out = thoughtRuns([n1, r1]);
+  assert.equal(out.length, 1);
+  assert.equal(out[0].kind, 'thoughts');
+  assert.equal(out[0].id, 'th:n1', 'the run id is th: plus the first item id');
+  assert.deepEqual(out[0].items.map((i) => i.id), ['n1', 'r1'], 'items keep transcript order');
+});
+
+test('thoughtRuns splits runs at tool boundaries', () => {
+  const n1 = harnessNote('n1', 'before');
+  const t1 = { id: 't1', kind: 'tool' };
+  const r1 = { id: 'r1', kind: 'reasoning', text: 'after' };
+  const out = thoughtRuns([n1, t1, r1]);
+  assert.deepEqual(out.map((x) => x.kind), ['thoughts', 'tool', 'thoughts']);
+  assert.equal(out[0].id, 'th:n1');
+  assert.equal(out[1].item, t1);
+  assert.equal(out[2].id, 'th:r1');
+  assert.deepEqual(out[2].items.map((i) => i.id), ['r1']);
+});
+
+test('thoughtRuns passes a lone tool through and empties on nothing', () => {
+  const t1 = { id: 't1', kind: 'tool' };
+  const out = thoughtRuns([t1]);
+  assert.equal(out.length, 1);
+  assert.equal(out[0].kind, 'tool');
+  assert.equal(out[0].item, t1);
+  assert.deepEqual(thoughtRuns([]), []);
 });
 
 // A chat line's sender, quote, and missing files are its record, never a head

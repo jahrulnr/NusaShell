@@ -29,6 +29,7 @@ import (
 	repoprovider "github.com/jahrulnr/nusashell/infrastructure/repository/provider"
 	reposecret "github.com/jahrulnr/nusashell/infrastructure/repository/secret"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/storagelease"
+	"github.com/jahrulnr/nusashell/infrastructure/service/cloudidentity"
 	"github.com/jahrulnr/nusashell/infrastructure/service/codexcli"
 	"github.com/jahrulnr/nusashell/infrastructure/service/core/text/catalog"
 	"github.com/jahrulnr/nusashell/infrastructure/service/openrouter"
@@ -231,7 +232,10 @@ func OpenBootAfterLease(cfg config.Config, configPath string) (*Boot, error) {
 					return nil, false
 				}
 				return openrouter.NewKeyAuthorizer("https://openrouter.ai", nil), true
-			}),
+			},
+			// Cloud identities mint through the vendor's own chain —
+			// Google ADC or the vaulted service-account document.
+			cloudidentity.New()),
 		settings: setting.New(repoconfig.NewLocal(), configPath),
 	}, nil
 }

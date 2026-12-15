@@ -1363,3 +1363,36 @@ func TestToolOutputMarkdownArrivesAsText(t *testing.T) {
 		t.Fatalf("the tool-output report did not arrive as text: %s", raw)
 	}
 }
+
+// A cloud-identity provider (Vertex AI) authenticates with the OAuth2
+// access token as Bearer — x-goog-api-key is the API-key form and must not
+// be sent.
+func TestCloudIdentitySendsBearer(t *testing.T) {
+	var auth, goog string
+	svc, prov, _ := newService(t, false, func(w http.ResponseWriter, r *http.Request) {
+		auth = r.Header.Get("Authorization")
+		goog = r.Header.Get("x-goog-api-key")
+		json.NewEncoder(w).Encode(okBody([]any{map[string]any{"text": "hi"}}))
+	})
+	cred, err := valueobject.NewCloudIdentityCredential(valueobject.CloudSourceADC, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prov.SetCredential(cred)
+
+	conv := newConv(t)
+	m, _ := entity.NewMessage(enum.RoleUser, "hi")
+	conv.Append(m)
+	model, _ := entity.NewModel("gemini-3-flash")
+	ev, h := events()
+	_ = ev
+	if err := svc.Send(context.Background(), conv, prov, "ya29.minted", "", model, h); err != nil {
+		t.Fatal(err)
+	}
+	if auth != "Bearer ya29.minted" {
+		t.Fatalf("Authorization = %q", auth)
+	}
+	if goog != "" {
+		t.Fatalf("x-goog-api-key = %q, want absent", goog)
+	}
+}

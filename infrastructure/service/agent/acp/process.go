@@ -16,6 +16,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/jahrulnr/nusashell/infrastructure/service/workload"
 )
 
 var (
@@ -41,6 +43,9 @@ type ProcessConfig struct {
 	Env     map[string]string
 	Dir     string
 	Log     *slog.Logger
+	// Workloads supervises the agent process's memory boundary; nil
+	// launches it unwrapped — the pre-boundary behavior.
+	Workloads *workload.Supervisor
 }
 
 type rpcMessage struct {
@@ -99,6 +104,7 @@ type Process struct {
 	stdin  io.WriteCloser
 	stdout io.ReadCloser
 	stderr io.ReadCloser
+	lease  *workload.Lease
 
 	writeMu sync.Mutex
 	mu      sync.Mutex
@@ -194,7 +200,22 @@ func (p *Process) Start(ctx context.Context) error {
 	cmd.Stdin = stdinR
 	cmd.Stdout = stdoutW
 	cmd.Stderr = stderrW
+	// The memory boundary wraps the argv — systemd-run execs the agent,
+	// so pipes, pid and exit status are unchanged. A refused launch
+	// (unavailable boundary or spent aggregate budget) fails the start.
+	lease, err := p.cfg.Workloads.Lease()
+	if err != nil {
+		_ = stdinR.Close()
+		_ = stdinW.Close()
+		_ = stdoutR.Close()
+		_ = stdoutW.Close()
+		_ = stderrR.Close()
+		_ = stderrW.Close()
+		return err
+	}
+	lease.Apply(cmd)
 	if err := cmd.Start(); err != nil {
+		lease.Finish()
 		_ = stdinR.Close()
 		_ = stdinW.Close()
 		_ = stdoutR.Close()
@@ -203,6 +224,8 @@ func (p *Process) Start(ctx context.Context) error {
 		_ = stderrW.Close()
 		return fmt.Errorf("start ACP agent: %w", err)
 	}
+	lease.Started()
+	p.lease = lease
 	// The child inherited its side of each pipe; closing the parent's copies
 	// is what lets the readers see EOF once the process exits.
 	_ = stdinR.Close()
@@ -490,6 +513,11 @@ func (p *Process) readStderr() {
 func (p *Process) wait() {
 	err := p.cmd.Wait()
 	p.exitOnce.Do(func() {
+		if p.lease.Finish() {
+			// The scope's oom counters — not the bare signal — confirm the
+			// kernel OOM killer ended the agent inside its memory budget.
+			p.log.Warn("agent process killed by memory limit", "pid", p.pid)
+		}
 		p.mu.Lock()
 		p.closed = true
 		p.exitErr = err

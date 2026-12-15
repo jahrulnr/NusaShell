@@ -53,6 +53,7 @@ import (
 	httpskill "github.com/jahrulnr/nusashell/infrastructure/delivery/http/skill"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/system"
 	httptelemetry "github.com/jahrulnr/nusashell/infrastructure/delivery/http/telemetry"
+	httpterminal "github.com/jahrulnr/nusashell/infrastructure/delivery/http/terminal"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/tool"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/update"
 	httpwebsearch "github.com/jahrulnr/nusashell/infrastructure/delivery/http/websearch"
@@ -137,9 +138,11 @@ type Deps struct {
 	Browser   httpbrowser.Service
 	BrowserWS gin.HandlerFunc
 	// TerminalWS upgrades the owner's terminal and SignInWS an agent's
-	// interactive sign-in; nil leaves each unregistered.
+	// interactive sign-in; nil leaves each unregistered. Terminals is
+	// the session list and kill the pane's tab strip reads.
 	TerminalWS gin.HandlerFunc
 	SignInWS   gin.HandlerFunc
+	Terminals  httpterminal.Service
 	// MCP serves the built-in tool servers to agents' relays.
 	MCP httpmcp.Deps
 	// Control serves the cross-thread activity log and clears it after a
@@ -283,6 +286,7 @@ func NewHandler(d Deps) *gin.Engine {
 		api.GET("/conversations/:id/terminal", d.TerminalWS)
 		api.GET("/terminal", d.TerminalWS)
 	}
+	httpterminal.Register(api, httpterminal.Deps{Terminals: d.Terminals})
 	if d.SignInWS != nil {
 		api.GET("/agents/:id/sign-in", d.SignInWS)
 	}

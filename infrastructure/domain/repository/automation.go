@@ -34,6 +34,10 @@ type Automation interface {
 	Get(ctx context.Context, id string) (*aggregate.Automation, error)
 	// List returns every automation, newest first.
 	List(ctx context.Context) ([]aggregate.Automation, error)
+	// Search returns the automations whose name contains query,
+	// case-insensitively, ordered by name, at most limit — the composer's
+	// reference lookup, not the scheduler's read.
+	Search(ctx context.Context, query string, limit int) ([]aggregate.Automation, error)
 	// Due returns the enabled automations whose next run is at or before
 	// now — expired automations and ones with a run still going are left.
 	Due(ctx context.Context, now time.Time) ([]aggregate.Automation, error)

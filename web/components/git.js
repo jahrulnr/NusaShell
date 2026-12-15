@@ -11,9 +11,11 @@ import { changeBadge, changeDeleted, changeName, changeTone, commitBlock, repoCh
 import { generateKey, pendingGenerate, startGenerate, subscribeGenerate, takeSettled } from '../lib/git-generate.js';
 import { diffSides } from '../lib/gitdiff.js';
 import { Icon } from './icons.js';
-import { cx, Button, IconButton, Spinner, ErrorBlock, Dialog } from './ui.js';
+import { cx, Button, IconButton, Spinner, ErrorBlock, Dialog, Popover } from './ui.js';
 import { RootPicker } from './pickers.js';
 import { Player } from './player.js';
+import { fileCandidate } from '../lib/references.js';
+import { ReferenceSource, ReferenceMenuItem } from './reference-source.js';
 
 // revealCls keeps an action out of the way until the pointer rests on its row
 // or the keyboard reaches it; a touch screen has no hover, so there the
@@ -58,7 +60,7 @@ function keepGit(r, patch) {
   emit();
 }
 
-export function GitPane({ place, room: r }) {
+export function GitPane({ place, room: r, roots }) {
   const repos = useGitRepos(place);
   const available = repoChoices(repos.roots);
   const [root, setRootState] = useState(() => r?.panes?.git?.root || '');
@@ -115,6 +117,13 @@ export function GitPane({ place, room: r }) {
   // It is derived, not stored, so the pane never paints a frame without a
   // folder while a keystroke's worth of state settles; a pick replaces it.
   const active = available.some((x) => x.path === root) ? root : available[0]?.path || '';
+  // A changed file drags as the file the Files pane would name it: the repo's
+  // own root makes the path repo-relative, and fileCandidate resolves it
+  // against the place's folders the same way.
+  const rowCandidate = (change) => {
+    const rel = String(change.path || '').replace(/\/+$/, '');
+    return fileCandidate(roots, 'file', { name: baseName(rel), path: active ? active + '/' + rel : rel });
+  };
   const key = JSON.stringify([place, active]);
   keyRef.current = key;
   const genKey = generateKey(place, active);
@@ -345,12 +354,12 @@ export function GitPane({ place, room: r }) {
       ${reading.status === 'ready' && html`
         ${groups.staged.length > 0 && html`<${ChangeGroup} key=${key + '|staged'} title="Staged Changes" count=${groups.staged.length}
           actionIcon="minus" actionLabel="Unstage all" actionReason="" busy=${busy} onAction=${unstageAll}>
-          ${groups.staged.map((c) => html`<${ChangeRow} key=${'s' + c.path} change=${c} staged=${true} busy=${busy} op=${op}
+          ${groups.staged.map((c) => html`<${ChangeRow} key=${'s' + c.path} change=${c} staged=${true} busy=${busy} op=${op} candidate=${rowCandidate(c)}
             onOpen=${() => setDiff({ change: c, staged: true })} onAct=${unstage} onDiscard=${discard} />`)}
         <//>`}
         ${groups.changes.length > 0 && html`<${ChangeGroup} key=${key + '|changes'} title="Changes" count=${groups.changes.length}
           actionIcon="plus" actionLabel="Stage all changes" actionReason=${conflicts.length ? 'Resolve the conflicts first' : ''} busy=${busy} onAction=${stageAll}>
-          ${groups.changes.map((c) => html`<${ChangeRow} key=${'c' + c.path} change=${c} staged=${false} busy=${busy} op=${op}
+          ${groups.changes.map((c) => html`<${ChangeRow} key=${'c' + c.path} change=${c} staged=${false} busy=${busy} op=${op} candidate=${rowCandidate(c)}
             onOpen=${() => setDiff({ change: c, staged: false })} onAct=${stage} onDiscard=${discard} />`)}
         <//>`}
         ${!groups.staged.length && !groups.changes.length && html`<div class="flex flex-col items-center gap-1.5 px-4 py-10 text-muted text-[13px]">
@@ -388,11 +397,12 @@ function ChangeGroup({ title, count, actionIcon, actionLabel, actionReason, busy
   </div>`;
 }
 
-function ChangeRow({ change, staged, busy, op, onOpen, onAct, onDiscard }) {
+function ChangeRow({ change, staged, busy, op, onOpen, onAct, onDiscard, candidate }) {
   const { dir, name } = changeName(change.path);
+  const [menu, setMenu] = useState(false);
   const working = op?.path === change.path;
   const deleted = changeDeleted(change, staged);
-  return html`<div class="group flex items-center h-6 min-w-0 pl-2 pr-1.5 rounded hover:bg-hover">
+  return html`<${ReferenceSource} candidate=${candidate} class="group flex items-center h-6 min-w-0 pl-2 pr-1.5 rounded hover:bg-hover">
     <button type="button" onClick=${onOpen} aria-label=${'Open the diff of ' + change.path}
       class="flex-1 min-w-0 flex items-center gap-1 h-full rounded text-left">
       <${Icon} name=${change.untracked && change.path.endsWith('/') ? 'folder' : 'file'} size=${13} class="shrink-0 text-faint" />
@@ -407,8 +417,16 @@ function ChangeRow({ change, staged, busy, op, onOpen, onAct, onDiscard }) {
             : html`${!change.conflict && html`<${IconButton} icon="undo" size=${13} label=${(change.untracked ? 'Delete ' : 'Discard ') + change.path} class="size-6" disabled=${busy} onClick=${() => onDiscard(change)} />`}
               <${IconButton} icon="plus" size=${13} label=${'Stage ' + change.path} class="size-6" disabled=${busy} onClick=${() => onAct(change.path)} />`}
         </span>`}
+    <span class="relative shrink-0">
+      <${IconButton} icon="more" size=${12} label="File actions"
+        class="size-6 invisible group-hover:visible group-focus-within:visible [@media(pointer:coarse)]:visible"
+        onClick=${() => setMenu(!menu)} />
+      <${Popover} open=${menu} onClose=${() => setMenu(false)} layer="top" placement="bottom-end" label="File actions" class="sm:w-52 py-1">
+        <${ReferenceMenuItem} candidate=${candidate} onDone=${() => setMenu(false)} />
+      </${Popover}>
+    </span>
     <span class=${cx('w-5 shrink-0 text-right font-mono text-[11px]', changeTone(change, staged))}>${changeBadge(change, staged)}</span>
-  </div>`;
+  </${ReferenceSource}>`;
 }
 
 // baseline names which two versions the dialog compares, from the record the

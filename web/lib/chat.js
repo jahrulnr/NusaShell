@@ -6,11 +6,10 @@ import { api, errorText, ApiError, placeFileURL } from './api.js';
 import { TurnSocket, newRequestId } from './socket.js';
 import { newTurn, applyFrame, snapshotSegments, isPrompt, roomSubjects, shortHandle, STEER_INPUT } from './turn.js';
 import { forgetQueued, resetQueued, setQueued, queuedFor, queuedNote } from './queued.js';
-import { referencesForSend, referencesToDraft, liveReferences, insertReference } from './references.js';
+import { referencesForSend, referencesToDraft, liveReferences } from './references.js';
 import { parseCommand, isNativeCommand, catalogRow, loadCommands } from './commands.js';
 import { loadView, startViews } from './views.js';
-import { boardChanged, ticketCandidate } from './board.js';
-import { browserTabCandidate } from './browsertabs.js';
+import { boardChanged } from './board.js';
 import { TAB_IDS } from './telemetry.js';
 import { TAB_IDS as LB_TAB_IDS, DEFAULT_TAB as LB_DEFAULT_TAB } from './leaderboard.js';
 import { intakeFor, mediaKindOf, studioKind } from './studio-intake.js';
@@ -521,7 +520,7 @@ function applyRoute() {
   // Settings' back link returns to the thread (or home) it was opened from.
   if (state.route.view !== 'settings') state.returnTo = location.hash || '#/';
   state.sidebarOpen = false;
-  if (state.route.view === 'chat') openRoom(state.route.id);
+  if (state.route.view === 'chat') { state.lastRoomId = state.route.id; openRoom(state.route.id); }
   if (state.route.view === 'home') fetchContext(freshRoom());
   syncBlindPoll();
   emit();
@@ -1504,8 +1503,6 @@ export function selection(r) {
     fusionId: r.sel.fusionId ?? pend?.fusionId ?? info?.fusionId ?? (!r.id && t?.fusion ? t.fusion : ''),
   };
 }
-
-export const studioOutputDir = (kind) => kind === 'speech' ? 'audio' : kind || '';
 
 // studioModel resolves the provider catalog entry the studio selection names.
 export function studioModel(r) {
@@ -3661,41 +3658,6 @@ export function addQuote(r, text, reply = '', from = null) {
 export function removeQuote(r, key) {
   r.quotes = r.quotes.filter((q) => q.key !== key);
   emit();
-}
-
-// referenceTicket is the board's "Reference in message" action: it writes
-// into the draft exactly what dropping the ticket on the composer writes —
-// ticketCandidate through insertReference, appended at the draft's end —
-// then hands the composer the caret after the label (r.caret is the focus
-// request the composer honors). A busy room refuses: its draft is already
-// spoken for, and the caller keeps it untouched.
-export function referenceTicket(r, ticket) {
-  if (!r || roomBusy(r)) return false;
-  const draft = r.draft || '';
-  const next = insertReference(draft, draft.length, ticketCandidate(ticket), liveReferences(draft, r.refs));
-  r.draft = next.text;
-  r.refs = next.refs;
-  r.caret = next.text.length;
-  emit();
-  return true;
-}
-
-// referenceBrowserTab is the tab strip's "Reference in message" action — the
-// touch path for the tab drag: it writes into the draft exactly what
-// dropping the tab on the composer writes — browserTabCandidate through
-// insertReference, appended at the draft's end — then hands the composer
-// the caret after the label. It never selects the tab, and a tab with no
-// server id has nothing the send could resolve, so it is refused like a
-// busy room's draft is.
-export function referenceBrowserTab(r, tab) {
-  if (!r || roomBusy(r) || !tab?.id) return false;
-  const draft = r.draft || '';
-  const next = insertReference(draft, draft.length, browserTabCandidate(tab), liveReferences(draft, r.refs));
-  r.draft = next.text;
-  r.refs = next.refs;
-  r.caret = next.text.length;
-  emit();
-  return true;
 }
 
 // quotedDraft is the message a draft sends with its quotes: each quote as

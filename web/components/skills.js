@@ -11,7 +11,8 @@ import { bytesText } from '../lib/browserprofiles.js';
 import { createPagedCollection } from '../lib/paged.js';
 import { WindowedList } from './windowed-list.js';
 import { Icon } from './icons.js';
-import { Button, Dialog, ErrorBlock, Select, Spinner, cx, relTime } from './ui.js';
+import { Button, Dialog, ErrorBlock, IconButton, Popover, Select, Spinner, cx, relTime } from './ui.js';
+import { ReferenceMenuItem, ReferenceSource } from './reference-source.js';
 import {
   CHANGE_AFTER, CHANGE_BEFORE, CHANGE_READ_FAILED, CHANGE_REVERTED, CHANGE_UNREADABLE,
   CHANGES_EMPTY, CHANGES_FAILED, CHANGES_HEADING, CHANGES_READING, CHANGES_SUB,
@@ -601,11 +602,30 @@ const groupFoldedDefault = (key, counts, group) => (counts[key] ?? 0) > GROUP_FO
 const skillRowKey = (row) => row?.name || '';
 const skillItemKey = (item) => (item?.header ? '/' + item.group : skillRowKey(item));
 
+// SkillRefMenu is the hover "more" a catalog row carries for its one
+// action — the same popover the Files rows use. The button hides until the
+// wrapper is hovered; the popover stays a sibling so an open menu does not
+// vanish on pointer leave.
+function SkillRefMenu({ name, candidate }) {
+  const [open, setOpen] = useState(false);
+  return html`<span class="absolute end-1.5 top-1/2 -translate-y-1/2">
+    <${IconButton} icon="more" size=${13} label=${'Skill actions: ' + name}
+      class="size-6 rounded-full border border-line bg-panel text-faint shadow-sm invisible group-hover/ref:visible group-focus-within/ref:visible [@media(pointer:coarse)]:visible"
+      onClick=${() => setOpen(!open)} />
+    <${Popover} open=${open} onClose=${() => setOpen(false)} layer="top" placement="bottom-end" label="Skill actions" class="sm:w-52 py-1">
+      <${ReferenceMenuItem} candidate=${candidate} onDone=${() => setOpen(false)} />
+    </${Popover}>
+  </span>`;
+}
+
 // SkillRow is one catalog line: name, level chip, a two-line description,
 // and the truncated path. The windowed row around it selects the skill for
-// the detail pane; Change and Delete live in the detail header.
+// the detail pane; Change and Delete live in the detail header. A row with
+// a path is also a reference source — action and R key only, no drag: the
+// composer is not on this page.
 function SkillRow({ row, selected, onClick }) {
-  return html`<button type="button" aria-current=${selected ? 'true' : undefined} data-catalog-row=${row.name}
+  const candidate = row.path ? { kind: 'skill', id: row.path, name: row.name, detail: row.description || '' } : null;
+  const btn = html`<button type="button" aria-current=${selected ? 'true' : undefined} data-catalog-row=${row.name}
     onClick=${onClick}
     class=${cx('min-w-0 w-full flex flex-col gap-1 text-left rounded-md px-4 py-3 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent', selected && 'bg-raised')}>
     <span class="flex flex-wrap items-center gap-2">
@@ -616,6 +636,9 @@ function SkillRow({ row, selected, onClick }) {
     ${row.path && html`<span class="block text-xs text-faint truncate">${row.path}</span>`}
     ${row.tracked === false && html`<span class="block text-xs text-muted">${UNTRACKED_REASON}</span>`}
   </button>`;
+  return candidate
+    ? html`<${ReferenceSource} candidate=${candidate} drag=${false}>${btn}<${SkillRefMenu} name=${row.name} candidate=${candidate} /></${ReferenceSource}>`
+    : btn;
 }
 
 // SkillDetail reads one skill once per selection — and again when the

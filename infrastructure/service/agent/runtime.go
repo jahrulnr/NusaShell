@@ -38,6 +38,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/service/agent/acp"
 	coretext "github.com/jahrulnr/nusashell/infrastructure/service/core/text"
 	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
+	"github.com/jahrulnr/nusashell/infrastructure/service/workload"
 )
 
 // cancelGrace is how long a cancelled prompt may take to settle after
@@ -79,6 +80,10 @@ type Options struct {
 	// installer-time snapshot after the user installs another runtime. Nil
 	// uses this process's PATH.
 	LoginPath func() string
+	// Workloads supervises the memory boundary of every process this
+	// runtime launches — agent processes and the terminals they create.
+	// Nil launches them unwrapped.
+	Workloads *workload.Supervisor
 }
 
 // Runtime is the ACP-backed AgentRuntime.
@@ -124,7 +129,7 @@ func New(opts Options) *Runtime {
 		opts.LoginPath = func() string { return os.Getenv("PATH") }
 	}
 	return &Runtime{opts: opts, log: opts.Log, procs: map[string]*proc{}, sessions: map[string]*session{}, models: map[string]modelCache{},
-		terms: NewTerminalManager(opts.Log, opts.LoginPath), status: map[string]*agentStatus{}}
+		terms: NewTerminalManager(opts.Log, opts.LoginPath, opts.Workloads), status: map[string]*agentStatus{}}
 }
 
 var _ dservice.AgentRuntime = (*Runtime)(nil)
@@ -405,10 +410,13 @@ func (r *Runtime) ensureProc(ctx context.Context, a *aggregate.Agent) (*proc, er
 		return nil, apperror.New(502, "agent failed to start", err)
 	}
 	client, err := acp.Start(ctx, acp.ClientConfig{
-		Command:      command,
-		Args:         a.Args(),
-		Env:          env,
-		Log:          r.log.With("agent", a.ID()),
+		ProcessConfig: acp.ProcessConfig{
+			Command:   command,
+			Args:      a.Args(),
+			Env:       env,
+			Log:       r.log.With("agent", a.ID()),
+			Workloads: r.opts.Workloads,
+		},
 		ClientInfo:   acp.Implementation{Name: r.opts.ClientName, Title: r.opts.ClientTitle, Version: r.opts.ClientVersion},
 		Capabilities: clientCapabilities(),
 	}, &handler{runtime: r, proc: p})
@@ -1290,10 +1298,13 @@ func (r *Runtime) Probe(ctx context.Context, a *aggregate.Agent) (dservice.Agent
 		return dservice.AgentProbe{}, apperror.New(502, "agent failed to start", err)
 	}
 	client, err := acp.Start(ctx, acp.ClientConfig{
-		Command:      command,
-		Args:         a.Args(),
-		Env:          env,
-		Log:          r.log.With("agent", a.ID(), "probe", true),
+		ProcessConfig: acp.ProcessConfig{
+			Command:   command,
+			Args:      a.Args(),
+			Env:       env,
+			Log:       r.log.With("agent", a.ID(), "probe", true),
+			Workloads: r.opts.Workloads,
+		},
 		ClientInfo:   acp.Implementation{Name: r.opts.ClientName, Title: r.opts.ClientTitle, Version: r.opts.ClientVersion},
 		Capabilities: clientCapabilities(),
 	}, &handler{runtime: r, proc: p})

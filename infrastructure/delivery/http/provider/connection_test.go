@@ -39,7 +39,8 @@ func newSeamedFixture(t *testing.T) *credentialFixture {
 				return nil, false
 			}
 			return openrouter.NewKeyAuthorizer("https://openrouter.ai", nil), true
-		})
+		},
+		nil)
 	return &credentialFixture{
 		r:       router(Deps{Reads: app, Writes: app}),
 		app:     app,

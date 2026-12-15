@@ -86,6 +86,7 @@ func (f fakeProviders) List(context.Context) ([]aggregate.Provider, error) {
 
 type effortModelSpec struct {
 	id      string
+	name    string
 	efforts []enum.Effort
 }
 
@@ -109,6 +110,9 @@ func providerWithSpecs(t *testing.T, id string, specs ...effortModelSpec) aggreg
 		model, err := entity.NewModel(spec.id)
 		if err != nil {
 			t.Fatalf("NewModel: %v", err)
+		}
+		if spec.name != "" {
+			model.SetName(spec.name)
 		}
 		if spec.efforts != nil {
 			model.SetSupportedEfforts(spec.efforts)
@@ -1219,5 +1223,188 @@ func TestPageMineTierFilter(t *testing.T) {
 	}
 	if unmappedOnly.Total != 1 || unmappedOnly.Models[0].ModelID != "vendor/override-v" {
 		t.Fatalf("unmapped+tier = %+v", keys(unmappedOnly))
+	}
+}
+
+// aggregatorProvider is providerWithSpecs with the OmniRoute aggregator
+// declared — the variant grouping only runs for aggregator providers.
+func aggregatorProvider(t *testing.T, id string, specs ...effortModelSpec) aggregate.Provider {
+	t.Helper()
+	p := providerWithSpecs(t, id, specs...)
+	if err := p.SetAggregator(enum.AggregatorOmniRoute); err != nil {
+		t.Fatalf("SetAggregator: %v", err)
+	}
+	return p
+}
+
+// providerRows is the snapshot's model rows for one provider id.
+func providerRows(snap Snapshot, providerID string) []ModelBenchmark {
+	var out []ModelBenchmark
+	for _, m := range snap.Models {
+		if m.ProviderID == providerID {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// L1: route and effort/fast variants of one aggregator model collapse
+// into a single ModelID whose effort rows are the union of the members'
+// declared efforts — the fast marker never becomes an effort row.
+func TestSnapshotAggregatorVariantsCollapse(t *testing.T) {
+	providers := fakeProviders{list: []aggregate.Provider{
+		aggregatorProvider(t, "omni",
+			effortModelSpec{id: "cu/claude-opus-5-5-high", efforts: []enum.Effort{enum.EffortLow}},
+			effortModelSpec{id: "cu/claude-opus-5-5-high-fast", efforts: []enum.Effort{enum.EffortHigh}},
+			effortModelSpec{id: "cursor/claude-opus-5-5-low", efforts: []enum.Effort{enum.EffortLow}},
+		),
+	}}
+	svc := New(Deps{Cache: &fakeCache{}, Providers: providers})
+
+	snap, err := svc.Snapshot(context.Background())
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	rows := providerRows(snap, "omni")
+	if len(rows) != 3 {
+		t.Fatalf("rows = %+v, want default+low+high for one collapsed model", rows)
+	}
+	want := []enum.Effort{"", enum.EffortLow, enum.EffortHigh}
+	for i, m := range rows {
+		if m.ModelID != "claude-opus-5-5" {
+			t.Fatalf("row %d ModelID = %q, want the canonical claude-opus-5-5", i, m.ModelID)
+		}
+		if m.Effort != want[i] {
+			t.Fatalf("row %d effort = %q, want %q", i, m.Effort, want[i])
+		}
+	}
+}
+
+// L2: the same variant-looking ids on a non-aggregator provider are
+// ordinary slugs — every id stays its own row.
+func TestSnapshotVariantIdsUngroupedWithoutAggregator(t *testing.T) {
+	providers := fakeProviders{list: []aggregate.Provider{
+		providerWithSpecs(t, "or",
+			effortModelSpec{id: "cu/claude-opus-5-5-high"},
+			effortModelSpec{id: "cu/claude-opus-5-5-high-fast"},
+			effortModelSpec{id: "cursor/claude-opus-5-5-low"},
+		),
+	}}
+	svc := New(Deps{Cache: &fakeCache{}, Providers: providers})
+
+	snap, err := svc.Snapshot(context.Background())
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	rows := providerRows(snap, "or")
+	wantIDs := map[string]bool{
+		"cu/claude-opus-5-5-high":      false,
+		"cu/claude-opus-5-5-high-fast": false,
+		"cursor/claude-opus-5-5-low":   false,
+	}
+	for _, m := range rows {
+		if m.Effort != "" {
+			t.Fatalf("non-aggregator row effort = %q, want only default rows", m.Effort)
+		}
+		if _, ok := wantIDs[m.ModelID]; !ok {
+			t.Fatalf("unexpected ModelID %q", m.ModelID)
+		}
+		wantIDs[m.ModelID] = true
+	}
+	for id, seen := range wantIDs {
+		if !seen {
+			t.Fatalf("missing row for %q", id)
+		}
+	}
+}
+
+// L3: an id the variant grammar cannot parse stays its own row even on
+// an aggregator provider, beside the collapsed group.
+func TestSnapshotAggregatorUnparsedIdStaysOwnRow(t *testing.T) {
+	providers := fakeProviders{list: []aggregate.Provider{
+		aggregatorProvider(t, "omni",
+			effortModelSpec{id: "cu/claude-opus-5-5-max-low"},
+			effortModelSpec{id: "cu/claude-opus-5-5-high", efforts: []enum.Effort{enum.EffortHigh}},
+		),
+	}}
+	svc := New(Deps{Cache: &fakeCache{}, Providers: providers})
+
+	snap, err := svc.Snapshot(context.Background())
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	rows := providerRows(snap, "omni")
+	if len(rows) != 3 {
+		t.Fatalf("rows = %+v, want group default+high plus the unparsed id", rows)
+	}
+	var group, unparsed int
+	for _, m := range rows {
+		switch m.ModelID {
+		case "claude-opus-5-5":
+			group++
+		case "cu/claude-opus-5-5-max-low":
+			unparsed++
+		default:
+			t.Fatalf("unexpected ModelID %q", m.ModelID)
+		}
+	}
+	if group != 2 || unparsed != 1 {
+		t.Fatalf("group rows = %d, unparsed rows = %d, want 2 and 1", group, unparsed)
+	}
+}
+
+// L4: a plain id that parses to the same canonical merges with the
+// routed variants — "claude-opus-5-5" and "cu/claude-opus-5-5-high" are
+// one group.
+func TestSnapshotAggregatorPlainIdJoinsGroup(t *testing.T) {
+	providers := fakeProviders{list: []aggregate.Provider{
+		aggregatorProvider(t, "omni",
+			effortModelSpec{id: "claude-opus-5-5"},
+			effortModelSpec{id: "cu/claude-opus-5-5-high", efforts: []enum.Effort{enum.EffortHigh}},
+		),
+	}}
+	svc := New(Deps{Cache: &fakeCache{}, Providers: providers})
+
+	snap, err := svc.Snapshot(context.Background())
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	rows := providerRows(snap, "omni")
+	if len(rows) != 2 {
+		t.Fatalf("rows = %+v, want one group with default+high", rows)
+	}
+	for _, m := range rows {
+		if m.ModelID != "claude-opus-5-5" {
+			t.Fatalf("ModelID = %q, want claude-opus-5-5", m.ModelID)
+		}
+	}
+	if rows[0].Effort != "" || rows[1].Effort != enum.EffortHigh {
+		t.Fatalf("efforts = %q, %q, want default then high", rows[0].Effort, rows[1].Effort)
+	}
+}
+
+// L5: the group's display name is the first member's name in catalog
+// order, not a later variant's.
+func TestSnapshotAggregatorGroupNameIsFirstMember(t *testing.T) {
+	providers := fakeProviders{list: []aggregate.Provider{
+		aggregatorProvider(t, "omni",
+			effortModelSpec{id: "cu/claude-opus-5-5-high", name: "Claude Opus 5.5 (High)", efforts: []enum.Effort{enum.EffortHigh}},
+			effortModelSpec{id: "cursor/claude-opus-5-5-low", name: "Claude Opus 5.5 (Low)", efforts: []enum.Effort{enum.EffortLow}},
+		),
+	}}
+	svc := New(Deps{Cache: &fakeCache{}, Providers: providers})
+
+	snap, err := svc.Snapshot(context.Background())
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	rows := providerRows(snap, "omni")
+	if len(rows) == 0 {
+		t.Fatal("no rows")
+	}
+	for _, m := range rows {
+		if m.ModelName != "Claude Opus 5.5 (High)" {
+			t.Fatalf("ModelName = %q, want the first member's name", m.ModelName)
+		}
 	}
 }

@@ -25,6 +25,7 @@ const P = {
   stop: 'M7 7h10v10H7z',
   x: 'M6 6l12 12M18 6L6 18',
   more: 'M5 12h.01M12 12h.01M19 12h.01',
+  grip: 'M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01',
   menu: 'M4 6h16M4 12h16M4 18h16',
   sidebar: 'M4 5h16v14H4zM9 5v14',
   file: 'M6 3h8l4 4v14H6zM14 3v4h4',

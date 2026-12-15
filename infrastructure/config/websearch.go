@@ -16,7 +16,8 @@ import (
 type WebSearchConfig struct {
 	Enabled string `json:"enabled" default:"on"`
 	// Backend picks who serves the tools: "auto" uses the thread's own
-	// provider when it has a native web surface (OmniRoute, OpenCode) and
+	// provider when it has a native web surface (OmniRoute, OpenCode, a
+	// ChatGPT plan) and
 	// the built-in metasearch otherwise; "searchwire" always uses the
 	// metasearch; "provider" uses Provider (and Model) for every thread,
 	// falling back to the metasearch when it fails; "acp" asks the agent

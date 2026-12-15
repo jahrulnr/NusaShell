@@ -5,7 +5,8 @@ import { html, useEffect, useState } from '/vendor/preact/htm-preact.mjs';
 import { toast } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
 import { Icon } from './icons.js';
-import { cx, Button, Dialog, ErrorBlock, IconButton, Spinner, Toggle } from './ui.js';
+import { ReferenceMenuItem, ReferenceSource } from './reference-source.js';
+import { cx, Button, Dialog, ErrorBlock, IconButton, Popover, Spinner, Toggle } from './ui.js';
 
 const BUILT_IN = [
   { name: 'conversation', desc: 'List, read, wait on, send to, stop, and open threads.' },
@@ -13,6 +14,22 @@ const BUILT_IN = [
 ];
 
 const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full';
+
+// RefMenu is the hover "more" a server row carries for its one action —
+// the same popover the Files rows use. The button hides until the wrapper
+// is hovered; the popover stays a sibling so an open menu does not vanish
+// on pointer leave. It sits just left of the row's enable toggle.
+function RefMenu({ name, candidate }) {
+  const [open, setOpen] = useState(false);
+  return html`<span class="absolute end-10 top-1/2 -translate-y-1/2">
+    <${IconButton} icon="more" size=${13} label=${'Server actions: ' + name}
+      class="size-6 rounded-full border border-line bg-panel text-faint shadow-sm invisible group-hover/ref:visible group-focus-within/ref:visible [@media(pointer:coarse)]:visible"
+      onClick=${() => setOpen(!open)} />
+    <${Popover} open=${open} onClose=${() => setOpen(false)} layer="top" placement="bottom-end" label="Server actions" class="sm:w-52 py-1">
+      <${ReferenceMenuItem} candidate=${candidate} onDone=${() => setOpen(false)} />
+    </${Popover}>
+  </span>`;
+}
 
 export function McpServers({ onChanged }) {
   const [list, setList] = useState({ status: 'loading', items: [] });
@@ -52,7 +69,7 @@ export function McpServers({ onChanged }) {
         const tone = !s.enabled ? 'bg-faint' : !st ? 'bg-warn' : st.connected ? 'bg-ok' : 'bg-bad';
         const note = !s.enabled ? 'Off' : !st ? 'Connecting…' : st.connected ? `${st.tools} tool${st.tools === 1 ? '' : 's'}` : (st.error || 'Not connected');
         const target = s.transport === 'stdio' ? [s.command, ...(s.args || [])].join(' ') : s.url;
-        return html`<div key=${s.id} class="flex items-center gap-3 px-4 py-3">
+        const row = html`<div class="flex items-center gap-3 px-4 py-3">
           <span class=${cx('size-2 rounded-full shrink-0', tone)}></span>
           <button type="button" class="flex-1 min-w-0 text-left" onClick=${() => setEditing(s)}>
             <div class="flex items-center gap-2"><span class="font-mono text-[13px]">${s.name}</span>
@@ -62,6 +79,12 @@ export function McpServers({ onChanged }) {
           </button>
           <${Toggle} checked=${s.enabled} label=${'Enable ' + s.name} onChange=${(v) => toggle(s, v)} />
         </div>`;
+        // Global pages offer the action only — no drag, the composer is not
+        // on screen here; referenceInMessage routes to the last thread.
+        const candidate = s.name ? { kind: 'mcp', id: s.name, name: s.name, detail: 'MCP server' } : null;
+        return candidate
+          ? html`<${ReferenceSource} key=${s.id} candidate=${candidate} drag=${false}>${row}<${RefMenu} name=${s.name} candidate=${candidate} /></${ReferenceSource}>`
+          : html`<div key=${s.id}>${row}</div>`;
       })}
     </div>
     <${ServerDialog} key=${editing ? editing.id || 'new' : 'closed'} server=${editing} onClose=${() => setEditing(null)} onSaved=${saved} />

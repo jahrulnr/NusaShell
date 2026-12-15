@@ -7,11 +7,18 @@ import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/prea
 import { ACTIONS, continueList } from '../lib/mdedit.js';
 import { renderInto, disposeTree, handleCopyClick } from '../lib/markdown.js';
 import { currentRoomId } from '../lib/store.js';
+import { readDrag, dragKind } from '../lib/dnd.js';
+import { referenceLabel } from '../lib/references.js';
 import { openFileLink } from './preview.js';
 import { Icon } from './icons.js';
 import { cx } from './ui.js';
 
 const MOD = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || '') ? '⌘' : 'Ctrl+';
+
+// A dragged skill, MCP server, memory, or automation lands as its plain
+// "kind:name"/"/name" label at the caret — long-form text has no chip to
+// carry a selection, and the other kinds keep their drop behaviour.
+const DROP_KINDS = ['skill', 'mcp', 'memory', 'automation'];
 
 // The textarea's own undo stack does not see a value set from script, so the
 // edit goes through execCommand where the browser has it — one undo step
@@ -65,13 +72,40 @@ export function MdEditor({ value, onInput, onSubmit, onCancel, onFiles, placehol
     }
   };
 
+  // A reference drop writes its label as plain text at the caret — one undo
+  // step through execCommand where the browser has it, like the toolbar.
+  const dropReferenceText = (c) => {
+    const el = area.current;
+    if (!el || disabled) return;
+    const label = referenceLabel(c, '/');
+    const before = el.value;
+    const start = el.selectionStart ?? el.value.length;
+    const end = el.selectionEnd ?? start;
+    el.focus();
+    let done = false;
+    if (typeof document !== 'undefined' && document.execCommand) {
+      el.setSelectionRange(start, end);
+      try { done = document.execCommand('insertText', false, label); } catch { done = false; }
+      done = done && el.value !== before;
+    }
+    if (!done) {
+      el.value = el.value.slice(0, start) + label + el.value.slice(end);
+      el.setSelectionRange(start + label.length, start + label.length);
+    }
+    onInput(el.value);
+  };
+
   const tab = (id, text) => html`<button type="button" role="tab" aria-selected=${mode === id}
     class=${cx('h-6 px-2 rounded-md text-[12px]', mode === id ? 'bg-panel text-fg shadow-sm' : 'text-muted hover:text-fg')}
     onClick=${() => setMode(id)}>${text}</button>`;
 
   return html`<div class=${cx('rounded-lg border border-line bg-raised focus-within:border-accent flex flex-col', disabled && 'opacity-70')}
-    onDragOver=${(e) => { if (onFiles) e.preventDefault(); }}
-    onDrop=${(e) => { if (onFiles && e.dataTransfer?.files?.length) { e.preventDefault(); onFiles(e.dataTransfer.files); } }}>
+    onDragOver=${(e) => { if (onFiles || DROP_KINDS.includes(dragKind(e.dataTransfer))) e.preventDefault(); }}
+    onDrop=${(e) => {
+      if (onFiles && e.dataTransfer?.files?.length) { e.preventDefault(); onFiles(e.dataTransfer.files); return; }
+      const c = readDrag(e.dataTransfer);
+      if (c && DROP_KINDS.includes(c.kind)) { e.preventDefault(); dropReferenceText(c); }
+    }}>
     <div class="flex items-center gap-0.5 px-1 py-1 border-b border-line/70 flex-wrap" role="toolbar" aria-label=${label + ' formatting'}>
       <div class="flex gap-0.5 p-0.5 rounded-md bg-hover/60 mr-1" role="tablist" aria-label="Editor mode">
         ${tab('write', 'Write')}${tab('preview', 'Preview')}

@@ -34,6 +34,12 @@ const reviewHistoryWindow = 400
 // content: the owner's work, paid for once per pass.
 const reviewEvidenceCapBytes = 24_000
 
+// handoffClip bounds one fusion evidence item — a lead's brief to its
+// sidekick or the sidekick's settlement report — wider than textClip
+// because the brief's decomposition decisions are the knowledge the pass
+// exists to learn.
+const handoffClip = 4000
+
 // reviewInFlightTTL is the cross-restart one-pass guard's lifetime: longer
 // than a pass can run, short enough that a crashed pass frees its scope for
 // the next trigger.
@@ -82,6 +88,11 @@ type ReviewDeps struct {
 	Mode func() string
 	// Calls is the telemetry store the log line's token sums read; nil logs zeros.
 	Calls drepo.ModelCalls
+	// Verdict answers a model row's capability bucket from the leaderboard
+	// cache — the #166 data layer, owner overrides included. Nil or a
+	// failed read leaves every segment's bucket "unknown"; the pass never
+	// guesses a tier and never fails on it.
+	Verdict func(ctx context.Context, providerID, modelID string, effort enum.Effort) (valueobject.Verdict, error)
 	// Fallback is the workspace a review room takes when neither its project
 	// nor its source room names one.
 	Fallback string
@@ -253,7 +264,7 @@ func ReviewTrigger(ctx context.Context, deps ReviewDeps, convID string, origin v
 		deps.log().Warn("skill_review_state", "scope", scope, "err", err)
 	}
 	src := conv
-	go deps.reviewPass(st, src, since, now)
+	go deps.reviewPass(st, src, since, room.LastReviewedAt, now)
 }
 
 // reviewScopeOf names the cadence row a finished turn feeds: the room's
@@ -291,12 +302,14 @@ func reviewIterations(msgs []entity.Message) int {
 
 // reviewPass runs one claimed pass: resolve the model, open the pass's own
 // fresh room, send the brief as an event-origin turn, then read the room's
-// own record for what the agent did and record the outcome. triggerAt is
+// own record for what the agent did and record the outcome. windowStart is
+// the mark the evidence was cut at — the actor attribution reads the same
+// span of model_calls. triggerAt is
 // the claim's timestamp — the evidence window closed there, so messages the
 // owner wrote while the pass ran belong to the next count. The pass reviews
 // the triggering room's window, so its finish resets only that room's
 // counter and advances only that room's mark.
-func (deps ReviewDeps) reviewPass(st drepo.SkillReviewState, src *aggregate.Conversation, since []entity.Message, triggerAt time.Time) {
+func (deps ReviewDeps) reviewPass(st drepo.SkillReviewState, src *aggregate.Conversation, since []entity.Message, windowStart, triggerAt time.Time) {
 	ctx, cancel := context.WithTimeout(context.Background(), deps.sendTimeout())
 	defer cancel()
 	sourceRoom := ""
@@ -366,7 +379,7 @@ func (deps ReviewDeps) reviewPass(st drepo.SkillReviewState, src *aggregate.Conv
 		ReviewOf:   st.Scope,
 		ProviderID: prov,
 		ModelID:    model,
-		Message:    deps.brief(st, since),
+		Message:    deps.brief(ctx, st, src, since, windowStart),
 		Title:      "Skill review — " + st.Label + " · " + triggerAt.Format("2 Jan 15:04"),
 		Workspace:  workspace,
 	}
@@ -493,54 +506,271 @@ func reviewWorkspace(ctx context.Context, st drepo.SkillReviewState, src *aggreg
 }
 
 // brief renders the pass's one user message: the instruction asset with the
-// scope, the counted iterations, and the evidence digest of the source
-// room's work since the last pass.
-func (deps ReviewDeps) brief(st drepo.SkillReviewState, since []entity.Message) string {
+// scope, the counted iterations, the actor attribution of the window, and
+// the evidence digest of the source room's work since the last pass.
+func (deps ReviewDeps) brief(ctx context.Context, st drepo.SkillReviewState, src *aggregate.Conversation, since []entity.Message, windowStart time.Time) string {
 	text := deps.Instructions
 	if text == "" {
 		text = "Review the evidence and decide whether it teaches a skill. Write only through skill_manage."
 	}
+	actors := deps.reviewActors(ctx, src, windowStart)
+	var srcSegs []reviewActor
+	for _, a := range actors {
+		if a.RoomID == src.ID() {
+			srcSegs = append(srcSegs, a)
+		}
+	}
 	return strings.NewReplacer(
 		"{{scope}}", st.Label,
 		"{{iterations}}", fmt.Sprint(reviewIterations(since)),
-		"{{evidence}}", reviewDigest(since, deps.evidenceCap()),
+		"{{actors}}", reviewActorsText(actors),
+		"{{evidence}}", reviewDigest(since, srcSegs, deps.evidenceCap()),
 	).Replace(text)
+}
+
+// reviewActor is one contiguous run of model calls by one actor inside the
+// review window — a room's model change starts a new segment. RoomID names
+// the room the calls belong to; for a fusion lead's pass the sidekick room
+// contributes segments of its own, labelled by role, because the
+// settlement reports in the evidence are its words even though its detailed
+// work stays in its own thread.
+type reviewActor struct {
+	RoomID    string
+	RoomLabel string
+	Runtime   enum.Runtime
+	RuntimeID string // provider id or agent id
+	Model     string
+	Agent     bool // an agent runtime's model is unknown to the harness
+	Effort    enum.Effort
+	Role      string // "", "lead", "sidekick", "worker"
+	Bucket    string
+	From, To  time.Time
+}
+
+// label is the actor's one-line identity: the model or agent, its tier
+// bucket, and its fusion role when it has one. An unattributed model says
+// so rather than guessing.
+func (a reviewActor) label() string {
+	var who string
+	switch {
+	case a.Agent:
+		who = "agent " + a.RuntimeID + " (model unknown to harness)"
+	case a.RuntimeID == "" && a.Model == "":
+		who = "model unknown"
+	case a.Model == "":
+		who = a.RuntimeID + " (model unknown)"
+	default:
+		who = a.RuntimeID + "/" + a.Model
+	}
+	s := who + " · tier " + a.Bucket
+	if a.Role != "" {
+		s += " · " + a.Role
+	}
+	return s
+}
+
+// reviewRole names the room's place in a fusion or worker pairing; "" for
+// an ordinary room.
+func reviewRole(c *aggregate.Conversation) string {
+	switch {
+	case c.FusionID() != "":
+		return "lead"
+	case c.SidekickOf() != "":
+		return "sidekick"
+	case c.WorkerOf() != "":
+		return "worker"
+	}
+	return ""
+}
+
+// reviewActors attributes the window's work: the source room's model_calls
+// segmented at each model change, the sidekick room's when the source leads
+// a fusion, and — when the telemetry holds no rows — the room's own binding
+// as the honest fallback. Tier buckets come only from deps.Verdict; a nil
+// port, a failed read, or an agent runtime all answer "unknown".
+func (deps ReviewDeps) reviewActors(ctx context.Context, src *aggregate.Conversation, windowStart time.Time) []reviewActor {
+	if src == nil {
+		return nil
+	}
+	var out []reviewActor
+	out = append(out, deps.roomActors(ctx, src.ID(), roomLabel(src), reviewRole(src), src.Effort(), src.AgentID(), src.ProviderID(), src.ModelID(), windowStart)...)
+	if src.FusionID() != "" && deps.Convs != nil {
+		if info, ok, err := deps.Convs.Sidekick(ctx, src.ID()); err == nil && ok {
+			effort, _ := enum.ParseEffort(info.Effort)
+			label := strings.TrimSpace(info.Title)
+			if label == "" {
+				label = info.ID
+			}
+			out = append(out, deps.roomActors(ctx, info.ID, label, "sidekick", effort, info.AgentID, info.ProviderID, info.ModelID, windowStart)...)
+		}
+	}
+	return out
+}
+
+// roomLabel is the room's display name for the actors list — its title, or
+// its id when it has none.
+func roomLabel(c *aggregate.Conversation) string {
+	if t := strings.TrimSpace(c.Title()); t != "" {
+		return t
+	}
+	return c.ID()
+}
+
+// roomActors segments one room's model calls over the window. rows are
+// read newest-first and reversed; a run of identical (runtime, runtime id,
+// model) is one segment. With no rows the room's binding answers for the
+// whole window instead — an agent binding stays "model unknown to
+// harness", never a guess.
+func (deps ReviewDeps) roomActors(ctx context.Context, roomID, label, role string, effort enum.Effort, agentID, providerID, modelID string, windowStart time.Time) []reviewActor {
+	var rows []valueobject.ModelCall
+	if deps.Calls != nil {
+		got, err := deps.Calls.List(ctx, drepo.ModelCallQuery{
+			From:   windowStart,
+			Limit:  200,
+			Filter: drepo.ModelCallFilter{ConversationID: roomID},
+		})
+		if err != nil {
+			deps.log().Warn("skill_review_actors", "conv", roomID, "err", err)
+		} else {
+			rows = got
+		}
+	}
+	if len(rows) == 0 {
+		switch {
+		case agentID != "":
+			return []reviewActor{{RoomID: roomID, RoomLabel: label, Runtime: enum.RuntimeAgent, RuntimeID: agentID, Agent: true, Effort: effort, Role: role, Bucket: string(valueobject.TierUnknown)}}
+		case providerID != "" || modelID != "":
+			return []reviewActor{{RoomID: roomID, RoomLabel: label, Runtime: enum.RuntimeHarness, RuntimeID: providerID, Model: modelID, Effort: effort, Role: role, Bucket: deps.actorBucket(ctx, providerID, modelID, effort)}}
+		}
+		return []reviewActor{{RoomID: roomID, RoomLabel: label, Role: role, Bucket: string(valueobject.TierUnknown)}}
+	}
+	// Newest first → oldest first.
+	for i, j := 0, len(rows)-1; i < j; i, j = i+1, j-1 {
+		rows[i], rows[j] = rows[j], rows[i]
+	}
+	var out []reviewActor
+	for _, c := range rows {
+		agent := c.Runtime == enum.RuntimeAgent
+		if n := len(out); n > 0 && out[n-1].Runtime == c.Runtime && out[n-1].RuntimeID == c.RuntimeID && out[n-1].Model == c.Model && out[n-1].Agent == agent {
+			out[n-1].To = c.At
+			continue
+		}
+		seg := reviewActor{
+			RoomID: roomID, RoomLabel: label, Runtime: c.Runtime, RuntimeID: c.RuntimeID,
+			Model: c.Model, Agent: agent, Effort: effort, Role: role,
+			From: c.At, To: c.At,
+		}
+		if agent {
+			seg.Bucket = string(valueobject.TierUnknown)
+		} else {
+			seg.Bucket = deps.actorBucket(ctx, c.RuntimeID, c.Model, effort)
+		}
+		out = append(out, seg)
+	}
+	return out
+}
+
+// actorBucket asks the leaderboard cache for one model row's tier; every
+// failure — no port, a cache error, an unmatched model — answers "unknown".
+func (deps ReviewDeps) actorBucket(ctx context.Context, providerID, modelID string, effort enum.Effort) string {
+	if deps.Verdict == nil || providerID == "" || modelID == "" {
+		return string(valueobject.TierUnknown)
+	}
+	v, err := deps.Verdict(ctx, providerID, modelID, effort)
+	if err != nil || v.Tier == "" {
+		return string(valueobject.TierUnknown)
+	}
+	return v.Tier.String()
+}
+
+// reviewActorsText renders the {{actors}} section: one line per segment
+// with its room, actor, bucket, role, and the span its calls cover. The
+// source room's segments come first, then the sidekick's.
+func reviewActorsText(actors []reviewActor) string {
+	var b strings.Builder
+	b.WriteString("The evidence is grouped by who produced it; learn from each segment according to its actor.\n")
+	for i, a := range actors {
+		fmt.Fprintf(&b, "- segment %d · room %q (%s) · %s", i+1, a.RoomLabel, a.RoomID, a.label())
+		if !a.From.IsZero() {
+			fmt.Fprintf(&b, " · %s → %s", a.From.Format("01-02 15:04"), a.To.Format("01-02 15:04"))
+		}
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+// Drop ranks: a fusion handoff item outlives ordinary evidence, an owner
+// line outlives both, and a segment header is structure — it is the last
+// thing the cap takes.
+const (
+	dropNormal = iota
+	dropHandoff
+	dropOwner
+	dropHeader
+)
+
+// fusionEvidenceTools are the lead's sidekick calls whose input is the
+// brief it wrote and whose output carries the sidekick's settlement
+// report — the fusion knowledge the pass exists to learn.
+var fusionEvidenceTools = map[string]bool{
+	"sidekick":      true,
+	"sidekick_wait": true,
 }
 
 // reviewDigest renders the evidence window as the candidate digest renders
 // a turn — owner lines with their ids, model text clipped, each call with
 // its id, outcome, input, and output — because a `call` citation may only
-// name a call the model actually saw. The items are per call, not per
-// message: one message carrying many calls cannot crowd the rest out
-// whole, and one long owner line is clipped rather than allowed to push
-// every call past the cap. Under the cap the oldest non-owner items drop
-// first, one at a time; owner lines drop only when they alone do not fit,
-// and the digest says what was dropped.
-func reviewDigest(msgs []entity.Message, capBytes int) string {
+// name a call the model actually saw. segs are the source room's actor
+// segments: a `--- actor ---` header marks each change ahead of the first
+// item that actor produced, so a line's author is never ambiguous. Fusion
+// handoff items — the lead's brief and the sidekick's report — clip wider
+// and drop later than ordinary evidence. Under the cap the lowest-ranked
+// oldest items drop first; the digest says what was dropped.
+func reviewDigest(msgs []entity.Message, segs []reviewActor, capBytes int) string {
 	type item struct {
-		owner bool
-		call  bool
-		text  string
+		rank int
+		call bool
+		text string
 	}
 	var items []item
 	size := 0
-	add := func(it item) {
-		items = append(items, it)
-		size += len(it.text)
+	add := func(rank int, call bool, text string) {
+		items = append(items, item{rank: rank, call: call, text: text})
+		size += len(text)
+	}
+	lastSeg := -1
+	// header emits the segment marker once per actor change, ahead of the
+	// first item that actor produced — owner lines, handoff briefs, and
+	// system text carry their own labels and never open a segment.
+	header := func(seg int) {
+		if seg < 0 || seg == lastSeg {
+			return
+		}
+		lastSeg = seg
+		add(dropHeader, false, fmt.Sprintf("--- %s ---\n", segs[seg].label()))
 	}
 	for _, m := range msgs {
+		seg := -1
+		if m.Role() == enum.RoleAssistant && !m.Handoff().Set() {
+			seg = segmentOf(m, segs)
+		}
+		if m.Handoff().Set() {
+			add(dropHandoff, false, fmt.Sprintf("handoff brief (lead) #%s: %s\n", m.ID(), maskClip(m.Content(), handoffClip)))
+			continue
+		}
 		if m.Editable() {
-			add(item{owner: true, text: fmt.Sprintf("owner #%s: %s\n", m.ID(), clip(m.Content(), ownerClip))})
+			add(dropOwner, false, fmt.Sprintf("owner #%s: %s\n", m.ID(), clip(m.Content(), ownerClip)))
 			continue
 		}
 		if strings.TrimSpace(m.Content()) != "" {
 			var b strings.Builder
 			if m.Role() == enum.RoleAssistant {
+				header(seg)
 				fmt.Fprintf(&b, "assistant: %s\n", clip(m.Content(), textClip))
 			} else {
 				fmt.Fprintf(&b, "other: %s\n", clip(m.Content(), textClip))
 			}
-			add(item{text: b.String()})
+			add(dropNormal, false, b.String())
 		}
 		for _, tc := range m.ToolCalls() {
 			state := "ok"
@@ -550,25 +780,39 @@ func reviewDigest(msgs []entity.Message, capBytes int) string {
 			case !tc.HasOutput():
 				state = "no-output"
 			}
+			if fusionEvidenceTools[tc.Name()] {
+				var b strings.Builder
+				fmt.Fprintf(&b, "handoff brief (lead) #%s %s\n  input: %s\n", tc.ID(), state, maskClip(tc.Input(), handoffClip))
+				add(dropHandoff, true, b.String())
+				b.Reset()
+				fmt.Fprintf(&b, "settlement report (sidekick) #%s %s\n  output: %s\n", tc.ID(), state, maskClip(tc.Output(), handoffClip))
+				add(dropHandoff, true, b.String())
+				continue
+			}
 			var b strings.Builder
+			header(seg)
 			fmt.Fprintf(&b, "tool %s #%s %s\n  input: %s\n  output: %s\n",
 				tc.Name(), tc.ID(), state, maskClip(tc.Input(), callClip), maskClip(tc.Output(), callClip))
-			add(item{call: true, text: b.String()})
+			add(dropNormal, true, b.String())
 		}
 	}
 	droppedCalls, droppedLines := 0, 0
 	for size > capBytes && len(items) > 0 {
-		// Drop the oldest droppable item; when only owner lines remain,
-		// the oldest of them goes too — the note keeps the loss honest.
+		// Drop the oldest item of the lowest surviving rank: ordinary
+		// evidence first, then fusion handoffs, then owner lines, and the
+		// segment headers last — the note keeps the loss honest.
+		rank := dropHeader + 1
+		for _, it := range items {
+			if it.rank < rank {
+				rank = it.rank
+			}
+		}
 		idx := -1
 		for i, it := range items {
-			if !it.owner {
+			if it.rank == rank {
 				idx = i
 				break
 			}
-		}
-		if idx < 0 {
-			idx = 0
 		}
 		size -= len(items[idx].text)
 		if items[idx].call {
@@ -593,6 +837,25 @@ func reviewDigest(msgs []entity.Message, capBytes int) string {
 		b.WriteString(it.text)
 	}
 	return b.String()
+}
+
+// segmentOf answers which actor segment a message belongs to: the latest
+// segment whose first call precedes the message's timestamp, the first
+// segment for anything earlier — the work that opened the window ran
+// under it. -1 when there are no segments.
+func segmentOf(m entity.Message, segs []reviewActor) int {
+	if len(segs) == 0 {
+		return -1
+	}
+	at := m.CreatedAt()
+	idx := 0
+	for i := range segs {
+		if !segs[i].From.IsZero() && at.Before(segs[i].From) {
+			break
+		}
+		idx = i
+	}
+	return idx
 }
 
 // reviewChangeID pulls the applied change's id out of a manage answer's

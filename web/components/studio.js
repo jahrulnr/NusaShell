@@ -86,7 +86,7 @@ function StudioParams({ room, kind }) {
 // read Settings → Models makes, owned here rather than inside the popover so
 // the chip itself can decide whether a speech model has anything to offer —
 // and so closing the panel does not throw the answer away.
-function useStudioCaps(providerId, modelId, endpoint) {
+export function useStudioCaps(providerId, modelId, endpoint) {
   const [caps, setCaps] = useState(null);
   const [phase, setPhase] = useState('loading'); // loading | ready | error
   const [err, setErr] = useState('');
@@ -284,11 +284,19 @@ export function GenerationPicker({ room }) {
       <span class="truncate">${summary}</span>
     </button>
     <${Popover} open=${open} onClose=${() => setOpen(false)} layer="top" placement="top-start" label="Generation" class="sm:w-[420px]">
-      <div class="flex flex-col gap-4 px-3 py-3">
-        <${StudioModelSelect} room=${room} kind=${kind} />
-        <${StudioParams} room=${room} kind=${kind} />
-        <${StudioOptions} room=${room} kind=${kind} capsState=${capsState} />
-      </div>
+      <${GenerationBody} room=${room} kind=${kind} capsState=${capsState} />
     </${Popover}>
+  </div>`;
+}
+
+// GenerationBody is everything the generation picker's popover shows: the
+// model select, the parameter grid, and the capability-checked options in
+// the same wrapper. The picker keeps the trigger, the summary, and the
+// caps read; its result arrives as capsState.
+export function GenerationBody({ room, kind, capsState }) {
+  return html`<div class="flex flex-col gap-4 px-3 py-3">
+    <${StudioModelSelect} room=${room} kind=${kind} />
+    <${StudioParams} room=${room} kind=${kind} />
+    <${StudioOptions} room=${room} kind=${kind} capsState=${capsState} />
   </div>`;
 }

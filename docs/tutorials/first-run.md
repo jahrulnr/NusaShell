@@ -51,7 +51,7 @@ Open <http://127.0.0.1:10994>. With no runtime configured, NusaShell opens the s
 1. Choose **Connect a provider** or **Add an agent**.
 2. Complete the provider or agent setup.
 3. Start a new conversation and send a short prompt.
-4. Use the runtime picker above the composer to change the provider, model, or agent for a turn.
+4. Open the thread-settings chip on the composer's control row to change the model, effort, or agent for a turn. Its **Model** section opens first.
 
 ## If the WebUI asks for a password
 

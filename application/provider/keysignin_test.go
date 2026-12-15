@@ -56,7 +56,7 @@ func (s *stubKeyAuthorizer) exchangeCount() int {
 // secret store is real — CompleteKeySignIn persists through Upsert, whose
 // literal-key path requires one.
 func keySignInApp(repo drepo.Provider, secrets drepo.SecretStore, forFn KeyAuthorizerFor) *ProviderApp {
-	return New(repo, secrets, nil, nil, nil, forFn)
+	return New(repo, secrets, nil, nil, nil, forFn, nil)
 }
 
 func keySignInSecrets(t *testing.T) drepo.SecretStore {

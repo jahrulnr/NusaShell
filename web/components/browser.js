@@ -6,12 +6,12 @@
 import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { toast, emit, askConfirm, same } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
-import { isBusy, annotate, nextMarker, annotationLabel, referenceBrowserTab } from '../lib/chat.js';
+import { isBusy, annotate, nextMarker, annotationLabel } from '../lib/chat.js';
 import { wasStable } from '../lib/socket.js';
 import { tabLabel, tabsForStrip, browserTabCandidate } from '../lib/browsertabs.js';
-import { setDrag } from '../lib/dnd.js';
 import { Icon } from './icons.js';
-import { cx, Button, Checkbox, ErrorBlock, IconButton, Marker, Select } from './ui.js';
+import { cx, Button, Checkbox, ErrorBlock, IconButton, Marker, Select, Popover } from './ui.js';
+import { ReferenceSource, ReferenceMenuItem } from './reference-source.js';
 import { openPreview } from './preview.js';
 import { BROWSER_IDENTITY } from '../lib/disclosures.js';
 
@@ -517,19 +517,19 @@ export function BrowserPanel({ room: r, browser: b }) {
         // A tab with no server id — the synthesized single-tab row — is
         // never draggable and offers no reference action: the send could
         // not resolve it.
-        return html`<div key=${t.id || 'page'} draggable=${!!t.id}
-          onDragStart=${(e) => { if (t.id) setDrag(e, browserTabCandidate(t)); }}
-          class=${cx('group flex items-center shrink-0 max-w-[180px] h-7 rounded-t-md border border-b-0 pl-2.5 pr-1 text-[12px]',
-            t.active ? 'bg-panel border-line text-fg' : 'border-transparent text-muted hover:bg-hover')}>
+        const body = html`
           <button type="button" id=${t.id ? 'browser-tab-' + t.id : undefined} role="tab" aria-selected=${!!t.active} tabIndex=${t.active ? 0 : -1}
             title=${label} disabled=${!linked} onClick=${() => selectTab(t)} class="min-w-0 truncate text-left disabled:opacity-60">${label}</button>
-          ${t.id && html`<${IconButton} icon="message" size=${11} label="Reference in message" onClick=${() => referenceBrowserTab(r, t)}
-            class=${cx('ml-1 size-5', !t.active && 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(pointer:coarse)]:opacity-100')} />`}
+          ${t.id && html`<${TabMenu} candidate=${browserTabCandidate(t)} active=${!!t.active} />`}
           ${t.active && html`<button type="button" aria-label=${'Close ' + label} title="Close this tab" disabled=${!linked} onClick=${() => closeTab(t)}
             class="ml-1 size-5 rounded hover:bg-hover inline-flex items-center justify-center disabled:opacity-50"><${Icon} name="x" size=${11} /></button>`}
           ${!t.active && t.id && html`<button type="button" aria-label=${'Close ' + label} title="Close this tab" disabled=${!linked} onClick=${() => closeTab(t)}
-            class="ml-1 size-5 rounded hover:bg-hover inline-flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 disabled:opacity-50"><${Icon} name="x" size=${11} /></button>`}
-        </div>`;
+            class="ml-1 size-5 rounded hover:bg-hover inline-flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 disabled:opacity-50"><${Icon} name="x" size=${11} /></button>`}`;
+        const cls = cx('group flex items-center shrink-0 max-w-[180px] h-7 rounded-t-md border border-b-0 pl-2.5 pr-1 text-[12px]',
+          t.active ? 'bg-panel border-line text-fg' : 'border-transparent text-muted hover:bg-hover');
+        return t.id
+          ? html`<${ReferenceSource} key=${t.id} candidate=${browserTabCandidate(t)} class=${cls}>${body}</${ReferenceSource}>`
+          : html`<div key="page" class=${cls}>${body}</div>`;
       })}
       <button type="button" aria-label="New tab" title="New tab" disabled=${!linked} onClick=${newTab}
         class="h-7 px-2 mb-0.5 rounded-md text-[13px] text-muted hover:text-fg hover:bg-hover shrink-0 disabled:opacity-50">+</button>
@@ -600,6 +600,21 @@ export function BrowserPanel({ room: r, browser: b }) {
 // has been still for a few seconds.
 const POINTER_SHOWN_MS = 3500;
 const ACTION_LABEL = { click: 'Agent clicks', hover: 'Agent points', scroll: 'Agent scrolls' };
+// TabMenu is the tab's "more": the shared ReferenceMenuItem for the page the
+// strip shows. The reveal rides the button's own opacity — the popover is its
+// sibling, so an open menu never fades with the tab's hover.
+function TabMenu({ candidate, active }) {
+  const [open, setOpen] = useState(false);
+  return html`<span class="relative ml-1 shrink-0">
+    <${IconButton} icon="more" size=${11} label="Tab actions"
+      class=${cx('size-5', !active && 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(pointer:coarse)]:opacity-100')}
+      onClick=${(e) => { e.stopPropagation(); setOpen(!open); }} />
+    <${Popover} open=${open} onClose=${() => setOpen(false)} layer="top" placement="bottom-end" label="Tab actions" class="sm:w-52 py-1">
+      <${ReferenceMenuItem} candidate=${candidate} onDone=${() => setOpen(false)} />
+    </${Popover}>
+  </span>`;
+}
+
 function AgentPointer({ pointer: p, onView }) {
   const [shown, setShown] = useState(0);
   useEffect(() => {

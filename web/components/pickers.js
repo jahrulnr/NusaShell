@@ -7,17 +7,17 @@
 import { html, useEffect, useMemo, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { state, useStore } from '../lib/store.js';
 import { api } from '../lib/api.js';
-import { selection, setSelection, setFusion, loadProviders, loadAgents, loadAgentModels, isBusy, loadAgentOptions, sessionOptionValue, setSessionOption, agentOptionMap, setStudioModel, studioKind, studioOutputDir } from '../lib/chat.js';
-import { groupCatalogModels, modelRowId, normalizeSearch, rankModels, shortModelName } from '../lib/models.js';
+import { selection, setSelection, setFusion, loadProviders, loadAgents, loadAgentModels, isBusy, loadAgentOptions, sessionOptionValue, setSessionOption, agentOptionMap, setStudioModel, studioKind } from '../lib/chat.js';
+import { groupCatalogModels, modelRowId, normalizeSearch, rankModels, shortModelName, variantModelId } from '../lib/models.js';
 import { pinnedModelIds, recentModelIds, togglePinnedModel } from '../lib/model-prefs.js';
 import { Icon } from './icons.js';
 import { AgentOptionsNotice } from './agentbar.js';
 import { FolderBrowser } from './folders.js';
 import { WindowedList } from './windowed-list.js';
-import { Button, cx, Popover, Spinner, ErrorBlock, Select, fmtTokens, usePopoverOpen, usePopoverTrigger } from './ui.js';
+import { Button, cx, Popover, Spinner, ErrorBlock, Select, fmtTokens, usePopoverTrigger } from './ui.js';
 import { COULD_NOT_CHECK, bindingName, catalogChecked, catalogFailed, chipName, fallbackOffer, isBindingBroken, missingRowTitle } from '../lib/binding.js';
-import { editProject } from './projects.js';
 import { sideEffort } from '../lib/fusions.js';
+import { rootOf } from '../lib/place.js';
 
 const ALL_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 const upstreamCache = new Map();
@@ -109,7 +109,9 @@ export function ModelPicker({ room, value, onPick, simple = false, allowFusion =
   const s = useStore();
   const [open, setOpen] = useState(false);
   // The agent-gone card asks for this picker by raising room.pickAgents: one
-  // panel, opened from a second place, never a second picker.
+  // panel, opened from a second place, never a second picker. The counter is
+  // the body's jump signal — every open after a raise re-arms the agent
+  // scope and scroll, exactly as the in-panel agentJump did.
   const [agentJump, setAgentJump] = useState(0);
   useEffect(() => {
     if (!room?.pickAgents) return;
@@ -117,6 +119,95 @@ export function ModelPicker({ room, value, onPick, simple = false, allowFusion =
     setOpen(true);
     setAgentJump((n) => n + 1);
   }, [room?.pickAgents]);
+  const controlled = typeof onPick === 'function';
+  const sel = controlled
+    ? { runtime: '', agentId: '', providerId: '', modelId: '', effort: 'default', upstream: '', ...(value || {}) }
+    : selection(room);
+  const studio = !simple && studioKind(room);
+  // A sidekick room names its fusion through its lead: read the lead once the
+  // picker opens; the body reads the same answer for its summary lines.
+  const [leadInfo, setLeadInfo] = useState({ fusionId: '', title: '' });
+  const sidekickOf = room?.info?.sidekickOf || '';
+  useEffect(() => {
+    if (simple || !open || !sidekickOf) return;
+    let live = true;
+    api.conversation(sidekickOf).then((info) => { if (live) setLeadInfo({ fusionId: info.fusionId || '', title: info.title || '' }); },
+      () => { if (live) setLeadInfo({ fusionId: '', title: '' }); });
+    return () => { live = false; };
+  }, [open, sidekickOf]);
+  const provs = s.providers;
+  const cur = sel.runtime === 'agent' ? null : provs.items.find((g) => g.id === sel.providerId)?.models.find((m) => m.id === sel.modelId);
+  // A lead room runs its fusion's lead side; a sidekick room runs the sidekick
+  // side of the fusion its lead leads. Either way the fusion owns the room's
+  // effort and options, so the picker shows them read-only and offers no
+  // control for them. A deleted fusion is no fusion: the room runs its picks.
+  const sideRoom = !simple && !!sidekickOf;
+  const fusionId = sideRoom ? leadInfo.fusionId : sel.fusionId;
+  const fusion = fusionId ? s.fusions.items.find((f) => f.id === fusionId) : null;
+  // A simple picker is a form field with no room. The band below reads and writes room
+  // state, so it never mounts there: the form's own controls carry effort and session
+  // options, as SideRuns does in fusions.js.
+  const owned = !simple && (!!fusion || sideRoom);
+  // A form field picks one runtime, not a pair — unless the caller opts into
+  // fusions (the automation editor). There the rows come from the ready
+  // catalog only: an error or a still-loading read offers nothing clickable,
+  // not even items cached from an earlier good read.
+  const fusionPick = simple && allowFusion;
+  // A saved fusion id in a form field is a selection, not a catalog row: the
+  // button names the fusion while the catalog is ready, admits the id is gone
+  // only on a ready read that lacks it, and shows the raw id while the read
+  // is still unknown.
+  const fusionSel = fusionPick && sel.fusionId ? sel.fusionId : '';
+  const fusionReady = s.fusions.status === 'ready';
+  const fusionLabel = !fusionSel ? ''
+    : fusionReady ? ((s.fusions.items.find((x) => x.id === fusionSel) || {}).name || `${fusionSel} (no longer offered)`)
+    : fusionSel;
+
+  const press = usePopoverTrigger(open, setOpen);
+  const info = simple ? {} : room.info || {};
+  const healthRuntime = info.runtime || sel.runtime;
+  const broken = isBindingBroken(info);
+  const checked = catalogChecked(s, healthRuntime);
+  const failed = catalogFailed(s, healthRuntime);
+  const storedLabel = sel.runtime === 'agent' ? agentModelLabel(s, sel.agentId, sel.modelId) : cur ? (cur.name || cur.id) : sel.modelId || 'Choose model';
+  const label = fusionLabel || (fusion ? fusion.name : chipName(storedLabel, info, checked));
+  const chosen = sel.runtime === 'agent' || sel.runtime === 'fusion' || !!((sel.runtime === 'harness' || sel.runtime === 'studio') && sel.modelId);
+  // The record's pending is the pick that applies to the next turn — the
+  // chip names it already, and this small marker says it is not running yet.
+  const pending = simple ? null : room.info?.pending;
+
+  return html`<div class="relative min-w-0 flex items-center">
+    <button type="button" onPointerDownCapture=${press.onPointerDownCapture} onClick=${press.onClick} aria-haspopup="dialog" aria-expanded=${open}
+      data-binding=${broken ? 'broken' : 'ok'}
+      title=${broken && failed ? COULD_NOT_CHECK : label}
+      aria-label=${label}
+      class=${cx('flex min-w-0 items-center gap-1.5 h-8 px-2.5 rounded-lg text-[13px] hover:bg-hover max-w-[44vw] sm:max-w-64', chosen ? 'text-fg' : 'text-warn', broken && checked && 'text-warn')}>
+      ${fusion || fusionSel ? html`<${Icon} name="link" size=${14} class="text-accent shrink-0" />`
+        : studio ? html`<${Icon} name=${studio === 'speech' ? 'volume' : studio} size=${14} class="text-accent shrink-0" />`
+          : sel.runtime === 'agent' && html`<${Icon} name="bot" size=${14} class="text-faint shrink-0" />`}
+      <span class="truncate">${label}</span>
+      ${!owned && sel.runtime === 'harness' && sel.effort && sel.effort !== 'default' && html`<span class="text-faint shrink-0">${sel.effort}</span>`}
+      ${!owned && (pending?.runtime === 'agent' || pending?.runtime === 'harness') && html`<span class="text-faint shrink-0 text-[11px]">next turn</span>`}
+      <${Icon} name="chevronDown" size=${14} class="text-faint" />
+    </button>
+    ${broken && failed && html`<button type="button" onClick=${() => (healthRuntime === 'agent' ? loadAgents() : loadProviders())}
+      aria-label="Retry checking this model" title=${COULD_NOT_CHECK}
+      class="text-[12px] text-accent shrink-0 px-1">Retry</button>`}
+    <${Popover} open=${open} onClose=${() => setOpen(false)} layer="top" placement=${placement} label="Choose model" scroll="list" class="sm:w-[400px]">
+      <${ModelBody} room=${room} value=${value} onPick=${onPick} simple=${simple} allowFusion=${allowFusion}
+        onClose=${() => setOpen(false)} active=${agentJump} leadInfo=${leadInfo} />
+    </${Popover}>
+  </div>`;
+}
+
+// ModelBody is everything the model picker's popover shows: the search field,
+// the scope chips, the model list, the fusion summary lines, the effort and
+// upstream controls, the agent session section, and the footer links. The
+// picker keeps the trigger and the open state; the body mounts with the
+// popover, so its state is per open. `active` is the picker's agent-jump
+// counter — a raise re-arms the agent scope and scroll on the next render.
+export function ModelBody({ room, value, onPick, simple = false, allowFusion = false, onClose, active = 0, leadInfo = { fusionId: '', title: '' }, showEffort = true, showAgentOptions = true }) {
+  const s = useStore();
   const [q, setQ] = useState('');
   const bodyRef = useRef();
   const itemsRef = useRef([]);
@@ -128,17 +219,6 @@ export function ModelPicker({ room, value, onPick, simple = false, allowFusion =
   const [expanded, setExpanded] = useState(() => new Set());
   const [activeKey, setActiveKey] = useState(null);
   const [upstreams, setUpstreams] = useState({ status: 'idle', list: [] });
-  // A sidekick room names its fusion through its lead: read the lead once the
-  // picker opens.
-  const [leadInfo, setLeadInfo] = useState({ fusionId: '', title: '' });
-  const sidekickOf = room?.info?.sidekickOf || '';
-  useEffect(() => {
-    if (simple || !open || !sidekickOf) return;
-    let live = true;
-    api.conversation(sidekickOf).then((info) => { if (live) setLeadInfo({ fusionId: info.fusionId || '', title: info.title || '' }); },
-      () => { if (live) setLeadInfo({ fusionId: '', title: '' }); });
-    return () => { live = false; };
-  }, [open, sidekickOf]);
   // A failed read is not cached, and the provider/model key does not change
   // when Retry is pressed, so the effect needs its own token to run again.
   const [upToken, setUpToken] = useState(0);
@@ -154,7 +234,7 @@ export function ModelPicker({ room, value, onPick, simple = false, allowFusion =
   const choose = (patch) => {
     if (onPick) onPick({ ...sel, ...patch });
     else setSelection(room, patch);
-    if (simple) setOpen(false);
+    if (simple) onClose();
   };
   const provs = s.providers;
   const agents = s.agents;
@@ -172,16 +252,16 @@ export function ModelPicker({ room, value, onPick, simple = false, allowFusion =
   const cur = sel.runtime === 'agent' ? null : provs.items.find((g) => g.id === sel.providerId)?.models.find((m) => m.id === sel.modelId);
 
   // Agents report their models from a live session; ask each once the
-  // picker opens.
+  // picker opens — the body mounts with the popover, so mount is the open.
   useEffect(() => {
-    if (!open || studio) return;
+    if (studio) return;
     for (const a of agents.items) loadAgentModels(a.id);
-  }, [open, agents.items.length, studio]);
+  }, [agents.items.length, studio]);
   // An agent room names its model in the button; fetch the names for it.
   useEffect(() => { if (sel.runtime === 'agent' && sel.agentId) loadAgentModels(sel.agentId); }, [sel.runtime, sel.agentId]);
   // Provider effort list: the model's declared set, else the shared scale.
   // Agent effort from composite catalog rows lands in the session band below.
-  const efforts = cur?.supportedEfforts?.length ? cur.supportedEfforts : ALL_EFFORTS;
+  // (The field itself is EffortField, which the showEffort prop gates.)
   const upCtl = upstreamControl(upstreams, sel.providerId + '|' + sel.modelId);
   const agentGrouped = sel.runtime === 'agent' && sel.agentId
     ? groupCatalogModels(s.agentModels[sel.agentId]?.list || [], { source: 'agent' })
@@ -205,12 +285,12 @@ export function ModelPicker({ room, value, onPick, simple = false, allowFusion =
   // can already accept.
   const busy = simple ? false : isBusy(room);
   useEffect(() => {
-    if (simple || !open || sel.runtime !== 'agent') return;
+    if (simple || sel.runtime !== 'agent') return;
     loadAgentOptions(room);
-  }, [open, sel.runtime, room?.id]);
+  }, [sel.runtime, room?.id]);
 
   useEffect(() => {
-    if (simple || studio || !open || sel.runtime === 'agent' || !sel.providerId || !sel.modelId) return;
+    if (simple || studio || sel.runtime === 'agent' || !sel.providerId || !sel.modelId) return;
     const key = sel.providerId + '|' + sel.modelId;
     if (upstreamCache.has(key)) {
       const list = upstreamCache.get(key);
@@ -225,7 +305,7 @@ export function ModelPicker({ room, value, onPick, simple = false, allowFusion =
       if (live) setUpstreams((u) => ({ status: 'ready', key, list, had: u.had || list.length > 0 }));
     }, () => { if (live) setUpstreams((u) => ({ status: 'error', key, list: [], had: u.had })); });
     return () => { live = false; };
-  }, [open, sel.providerId, sel.modelId, upToken]);
+  }, [sel.providerId, sel.modelId, upToken]);
 
   // The catalog is the expensive read, memoized on the catalog identities:
   // provider and agent rows flattened once, with the provider fields
@@ -280,10 +360,10 @@ export function ModelPicker({ room, value, onPick, simple = false, allowFusion =
 
   const pins = pinnedModelIds(s.prefs);
   const recents = recentModelIds(s.prefs);
-  const pinsKey = pins.join('');
-  const recentsKey = recents.join('');
-  const expandedKey = [...expanded].sort().join('');
-  const selKey = [sel.runtime, sel.agentId, sel.providerId, sel.modelId, sel.fusionId, sel.effort, sel.upstream].join('');
+  const pinsKey = pins.join('');
+  const recentsKey = recents.join('');
+  const expandedKey = [...expanded].sort().join('');
+  const selKey = [sel.runtime, sel.agentId, sel.providerId, sel.modelId, sel.fusionId, sel.effort, sel.upstream].join('');
   const roomInfo = simple ? null : room?.info;
 
   // The flat item list is the picker's one derived collection: an empty
@@ -308,7 +388,8 @@ export function ModelPicker({ room, value, onPick, simple = false, allowFusion =
     const providerRow = (s.providers.items || []).find((x) => x.id === (info.providerId || sel.providerId));
     const rowActive = (r) => !sel.fusionId && (r.kind === 'agent'
       ? sel.runtime === 'agent' && sel.agentId === r.agentId && (sel.modelId ? selShort === r.id : !!r.current)
-      : (sel.runtime === (studio ? 'studio' : 'harness')) && r.providerId === sel.providerId && selShort === r.id);
+      : (sel.runtime === (studio ? 'studio' : 'harness')) && r.providerId === sel.providerId
+        && (selShort === r.id || (!!r.variantGroup && Object.values(r.memberIds || {}).includes(sel.modelId))));
     const rowKey = (r) => r.kind + ':' + (r.agentId || r.providerId) + ':' + r.id;
     const modelItem = (r, key, showProvider) => ({ key, t: 'model', row: r, showProvider, active: rowActive(r), pinned: pinSet.has(r.id) });
 
@@ -375,7 +456,8 @@ export function ModelPicker({ room, value, onPick, simple = false, allowFusion =
         curRow = catalog.flat.find((r) => r.kind === 'agent' && !r.__bare && !r.__unknown && r.agentId === sel.agentId
           && (sel.modelId ? r.id === selShort : !!r.current)) || null;
       } else if (sel.providerId && (sel.runtime === 'harness' || sel.runtime === 'studio')) {
-        curRow = catalog.flat.find((r) => r.kind === 'provider' && r.providerId === sel.providerId && r.id === selShort) || null;
+        curRow = catalog.flat.find((r) => r.kind === 'provider' && r.providerId === sel.providerId
+          && (r.id === selShort || (!!r.variantGroup && Object.values(r.memberIds || {}).includes(sel.modelId)))) || null;
       }
     }
     if (curRow) {
@@ -431,20 +513,18 @@ export function ModelPicker({ room, value, onPick, simple = false, allowFusion =
   // group is the first thing the window mounts however deep the provider
   // catalog runs; the scroll effect then brings its head into view.
   useEffect(() => {
-    if (!open || !agentJump || studio || !agents.items.length) return;
+    if (!active || studio || !agents.items.length) return;
     const want = room?.info?.agentId || sel.agentId || '';
     const a = agents.items.find((x) => x.id === want) || agents.items[0];
     setScope('agent:' + a.id);
-  }, [open, agentJump]);
+  }, [active]);
   useEffect(() => {
-    if (!open || !agentJump) return;
+    if (!active) return;
     const el = bodyRef.current && bodyRef.current.querySelector('[data-picker-kind="agent"]');
     if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'start' });
-  }, [open, agentJump, scope]);
+  }, [active, scope]);
 
-  // Fusions sit above the models: picking one binds the room to its lead and
-  // gives the lead its sidekick. Only a room picker offers them — a form
-  // field (simple) picks one runtime, not a pair.
+  const sidekickOf = room?.info?.sidekickOf || '';
   // A lead room runs its fusion's lead side; a sidekick room runs the sidekick
   // side of the fusion its lead leads. Either way the fusion owns the room's
   // effort and options, so the picker shows them read-only and offers no
@@ -452,33 +532,15 @@ export function ModelPicker({ room, value, onPick, simple = false, allowFusion =
   const sideRoom = !simple && !!sidekickOf;
   const fusionId = sideRoom ? leadInfo.fusionId : sel.fusionId;
   const fusion = fusionId ? s.fusions.items.find((f) => f.id === fusionId) : null;
-  // A simple picker is a form field with no room. The band below reads and writes room
-  // state, so it never mounts there: the form's own controls carry effort and session
-  // options, as SideRuns does in fusions.js.
   const owned = !simple && (!!fusion || sideRoom);
   // A form field picks one runtime, not a pair — unless the caller opts into
   // fusions (the automation editor). There the rows come from the ready
   // catalog only: an error or a still-loading read offers nothing clickable,
   // not even items cached from an earlier good read.
   const fusionPick = simple && allowFusion;
-  // A saved fusion id in a form field is a selection, not a catalog row: the
-  // button names the fusion while the catalog is ready, admits the id is gone
-  // only on a ready read that lacks it, and shows the raw id while the read
-  // is still unknown.
-  const fusionSel = fusionPick && sel.fusionId ? sel.fusionId : '';
-  const fusionReady = s.fusions.status === 'ready';
-  const fusionLabel = !fusionSel ? ''
-    : fusionReady ? ((s.fusions.items.find((x) => x.id === fusionSel) || {}).name || `${fusionSel} (no longer offered)`)
-    : fusionSel;
-
-  const press = usePopoverTrigger(open, setOpen);
   const info = simple ? {} : room.info || {};
-  const healthRuntime = info.runtime || sel.runtime;
-  const broken = isBindingBroken(info);
-  const checked = catalogChecked(s, healthRuntime);
-  const failed = catalogFailed(s, healthRuntime);
-  const storedLabel = sel.runtime === 'agent' ? agentModelLabel(s, sel.agentId, sel.modelId) : cur ? (cur.name || cur.id) : sel.modelId || 'Choose model';
-  const label = fusionLabel || (fusion ? fusion.name : chipName(storedLabel, info, checked));
+  const pendOpts = agentOptionMap(room?.info?.pending?.options);
+
   // A fallback pick is a rebind: the room moves to the role's model.
   const useFallback = () => {
     const pv = info.bindingFallback;
@@ -487,13 +549,8 @@ export function ModelPicker({ room, value, onPick, simple = false, allowFusion =
     else choose(pv.agentId
       ? { runtime: 'agent', agentId: pv.agentId, providerId: '', modelId: '', effort: 'default', upstream: '' }
       : { runtime: 'harness', agentId: '', providerId: pv.providerId, modelId: pv.modelId, effort: 'default', upstream: '' });
-    setOpen(false);
+    onClose();
   };
-  const chosen = sel.runtime === 'agent' || sel.runtime === 'fusion' || !!((sel.runtime === 'harness' || sel.runtime === 'studio') && sel.modelId);
-  // The record's pending is the pick that applies to the next turn — the
-  // chip names it already, and this small marker says it is not running yet.
-  const pending = simple ? null : room.info?.pending;
-  const pendOpts = agentOptionMap(pending?.options);
 
   // Row activation is one path for clicks and for Enter in the search
   // field: the flat item's kind says what the pick means, and the emitted
@@ -511,7 +568,7 @@ export function ModelPicker({ room, value, onPick, simple = false, allowFusion =
       const f = item.f;
       if (fusionPick) { if (!item.active) choose({ runtime: 'fusion', fusionId: f.id, agentId: '', providerId: '', modelId: '', effort: 'default', upstream: '' }); }
       else if (!item.active) setFusion(room, f.id);
-      setOpen(false);
+      onClose();
     }
   };
 
@@ -576,7 +633,7 @@ export function ModelPicker({ room, value, onPick, simple = false, allowFusion =
           case 'error':
             return html`<div class="p-2"><${ErrorBlock} title=${item.title} message=${item.message} onRetry=${item.which === 'agents' ? loadAgents : loadProviders} /></div>`;
           case 'nothing':
-            return html`<div class="px-3 py-4 text-muted">Nothing to chat with yet. <a class="text-accent underline" href="#/" onClick=${() => setOpen(false)}>Set one up</a>.</div>`;
+            return html`<div class="px-3 py-4 text-muted">Nothing to chat with yet. <a class="text-accent underline" href="#/" onClick=${onClose}>Set one up</a>.</div>`;
           case 'noresults':
             return html`<div class="px-3 py-4 text-muted">${item.text}</div>`;
           case 'empty':
@@ -660,24 +717,7 @@ export function ModelPicker({ room, value, onPick, simple = false, allowFusion =
     return null;
   };
 
-  return html`<div class="relative min-w-0 flex items-center">
-    <button type="button" onPointerDownCapture=${press.onPointerDownCapture} onClick=${press.onClick} aria-haspopup="dialog" aria-expanded=${open}
-      data-binding=${broken ? 'broken' : 'ok'}
-      title=${broken && failed ? COULD_NOT_CHECK : label}
-      aria-label=${label}
-      class=${cx('flex min-w-0 items-center gap-1.5 h-8 px-2.5 rounded-lg text-[13px] hover:bg-hover max-w-[44vw] sm:max-w-64', chosen ? 'text-fg' : 'text-warn', broken && checked && 'text-warn')}>
-      ${fusion || fusionSel ? html`<${Icon} name="link" size=${14} class="text-accent shrink-0" />`
-        : studio ? html`<${Icon} name=${studio === 'speech' ? 'volume' : studio} size=${14} class="text-accent shrink-0" />`
-          : sel.runtime === 'agent' && html`<${Icon} name="bot" size=${14} class="text-faint shrink-0" />`}
-      <span class="truncate">${label}</span>
-      ${!owned && sel.runtime === 'harness' && sel.effort && sel.effort !== 'default' && html`<span class="text-faint shrink-0">${sel.effort}</span>`}
-      ${!owned && (pending?.runtime === 'agent' || pending?.runtime === 'harness') && html`<span class="text-faint shrink-0 text-[11px]">next turn</span>`}
-      <${Icon} name="chevronDown" size=${14} class="text-faint" />
-    </button>
-    ${broken && failed && html`<button type="button" onClick=${() => (healthRuntime === 'agent' ? loadAgents() : loadProviders())}
-      aria-label="Retry checking this model" title=${COULD_NOT_CHECK}
-      class="text-[12px] text-accent shrink-0 px-1">Retry</button>`}
-    <${Popover} open=${open} onClose=${() => setOpen(false)} layer="top" placement=${placement} label="Choose model" scroll="list" class="sm:w-[400px]">
+  return html`
       <div class="shrink-0 bg-raised flex items-center gap-2 px-3 h-11 border-b border-line">
         <${Icon} name="search" class="text-faint" />
         <input ref=${searchRef} autofocus value=${q} onInput=${(e) => setQ(e.target.value)} onKeyDown=${onSearchKey} placeholder="Search models"
@@ -695,15 +735,10 @@ export function ModelPicker({ room, value, onPick, simple = false, allowFusion =
           data-scroll="list" ariaLabel="Models" />
       </div>
       ${sideRoom && !fusion && html`<div class="shrink-0 border-t border-line bg-raised px-3 py-2.5 text-[12px] text-muted">Reading the fusion…</div>`}
-      ${!simple && fusion && html`<${FusionSummary} s=${s} fusion=${fusion} room=${room} sideRoom=${sideRoom} close=${() => setOpen(false)} />`}
-      ${!studio && !owned && !simple && (cur || sel.runtime === 'agent') && html`<div data-scroll="controls" class="shrink-0 min-h-0 overflow-y-auto border-t border-line bg-raised" style=${{ maxHeight: 'calc(var(--panel-room) * 0.4)' }}>
+      ${!simple && fusion && html`<${FusionSummary} s=${s} fusion=${fusion} room=${room} sideRoom=${sideRoom} close=${onClose} />`}
+      ${!studio && !owned && !simple && (cur || (showAgentOptions && sel.runtime === 'agent')) && html`<div data-scroll="controls" class="shrink-0 min-h-0 overflow-y-auto border-t border-line bg-raised" style=${{ maxHeight: 'calc(var(--panel-room) * 0.4)' }}>
       ${cur && html`<div class="px-3 py-2.5 grid grid-cols-2 gap-x-3 gap-y-2">
-        <label class="flex flex-col gap-1 min-w-0 only-of-type:col-span-full">
-          <span class="text-xs text-muted truncate">Reasoning effort</span>
-          <${Select} dense label="Reasoning effort" class="w-full" value=${sel.effort || 'default'}
-            options=${[{ value: 'default', text: 'Default' }, ...efforts.map((e) => ({ value: e, text: e[0].toUpperCase() + e.slice(1) }))]}
-            onChange=${(v) => setSelection(room, { effort: v })} />
-        </label>
+        ${showEffort && html`<${EffortField} room=${room} />`}
         ${upCtl.show && html`<label class="flex flex-col gap-1 min-w-0">
           <span class="text-xs text-muted truncate flex items-center gap-1.5">Upstream ${upCtl.loading && html`<${Spinner} size=${11} class="text-faint" />`}</span>
           <${Select} dense label="Upstream" class="w-full" search value=${sel.upstream || ''}
@@ -715,7 +750,7 @@ export function ModelPicker({ room, value, onPick, simple = false, allowFusion =
           </span>`}
         </label>`}
       </div>`}
-      ${sel.runtime === 'agent' && html`<div class="px-3 py-2.5 flex flex-col gap-2">
+      ${showAgentOptions && sel.runtime === 'agent' && html`<div class="px-3 py-2.5 flex flex-col gap-2">
         ${agentOpts.status === 'loading' && html`<div class="flex items-center gap-2 text-faint text-xs"><${Spinner} size=${12} /> Asking the agent…</div>`}
         <${AgentOptionsNotice} room=${room} />
         ${agentOpts.status === 'ready' && !agentOpts.list.length && !catalogEfforts.length && (agentOpts.report === 'empty'
@@ -724,23 +759,7 @@ export function ModelPicker({ room, value, onPick, simple = false, allowFusion =
               <button type="button" class="text-accent shrink-0" onClick=${() => loadAgentOptions(room, { force: true })}>Refresh</button>
             </div>`
           : html`<p class="text-faint text-xs">This agent offers no session options.</p>`)}
-        ${catalogEfforts.length > 0 && !agentOpts.list.some((o) => o.id === 'reasoning_effort') && html`<label class="flex flex-col gap-1 min-w-0">
-          <span class="flex items-center gap-1.5 text-xs text-muted min-w-0">
-            <span class="truncate">Reasoning effort</span>
-            <span class="text-[11px] text-faint shrink-0">from agent catalog</span>
-          </span>
-          <${Select} dense label="Reasoning effort" class="w-full"
-            value=${agentOptionMap(room.sel.agentOptions).reasoning_effort || agentOptionMap(room.info?.pending?.options).reasoning_effort || 'default'}
-            options=${[{ value: 'default', text: 'Default' }, ...catalogEfforts.map((e) => ({ value: e, text: e[0].toUpperCase() + e.slice(1) }))]}
-            onChange=${(v) => {
-              const val = v === 'default' ? '' : v;
-              // Catalog-split effort is not yet an agent option: stage it on
-              // the selection (or park it when setSessionOption knows the key).
-              if (setSessionOption(room, 'reasoning_effort', val) === 'missing') {
-                setSelection(room, { agentOptions: { ...agentOptionMap(room.sel.agentOptions), reasoning_effort: val } });
-              }
-            }} />
-        </label>`}
+        ${showEffort && html`<${EffortField} room=${room} />`}
         ${agentOpts.list.length > 0 && html`<div class="grid grid-cols-2 gap-x-3 gap-y-2">
           ${agentOpts.list.map((o) => html`<label class="flex flex-col gap-1 min-w-0 only-of-type:col-span-full" key=${o.id}>
             <span class="flex items-center gap-1.5 text-xs text-muted min-w-0" title=${o.description || o.name}>
@@ -768,21 +787,80 @@ export function ModelPicker({ room, value, onPick, simple = false, allowFusion =
       </div>`}
       </div>`}
       <div class="shrink-0 bg-raised flex border-t border-line">
-        <a href=${'#/settings/providers' + (sel.providerId ? '/' + encodeURIComponent(sel.providerId) : '')} onClick=${() => setOpen(false)}
+        <a href=${'#/settings/providers' + (sel.providerId ? '/' + encodeURIComponent(sel.providerId) : '')} onClick=${onClose}
           class="flex-1 flex items-center gap-2 px-3 h-9 text-muted hover:text-fg hover:bg-hover">
           <${Icon} name="server" size=${14} /> Providers
         </a>
-        ${!studio && html`<a href="#/settings/agents" onClick=${() => setOpen(false)}
+        ${!studio && html`<a href="#/settings/agents" onClick=${onClose}
           class="flex-1 flex items-center gap-2 px-3 h-9 text-muted hover:text-fg hover:bg-hover border-l border-line">
           <${Icon} name="bot" size=${14} /> Agents
         </a>`}
-        ${(!simple || allowFusion) && !studio && html`<a href="#/settings/fusions" onClick=${() => setOpen(false)}
+        ${(!simple || allowFusion) && !studio && html`<a href="#/settings/fusions" onClick=${onClose}
           class="flex-1 flex items-center gap-2 px-3 h-9 text-muted hover:text-fg hover:bg-hover border-l border-line">
           <${Icon} name="link" size=${14} /> Fusions
         </a>`}
-      </div>
-    </${Popover}>
-  </div>`;
+      </div>`;
+}
+
+// EffortField is the Reasoning effort control from the model picker's
+// controls block, on its own so the thread-settings popover can raise it
+// as a section. The provider variant keeps the #193 grouped-variant pick;
+// the agent variant is the catalog-split effort the agent section offered.
+// It renders nothing where the picker shows no effort field: a studio or
+// fusion-owned room, or a runtime with no effort to set.
+export function EffortField({ room }) {
+  const s = useStore();
+  const sel = selection(room);
+  if (!room || studioKind(room)) return null;
+  const sideRoom = !!room.info?.sidekickOf;
+  const fusion = sel.fusionId ? s.fusions.items.find((f) => f.id === sel.fusionId) : null;
+  if (sideRoom || fusion) return null;
+  const provs = s.providers;
+  const cur = sel.runtime === 'agent' ? null : provs.items.find((g) => g.id === sel.providerId)?.models.find((m) => m.id === sel.modelId);
+  if (cur) {
+    // The variant group the harness selection sits in, found through the
+    // row's memberIds: after an effort pick the stored modelId is a concrete
+    // member id, not the group id. Scoped to the picked provider — the
+    // picker's catalog finds the same row in its flat list.
+    const selModelId = sel.modelId || '';
+    const prov = provs.items.find((g) => g.id === sel.providerId);
+    const selGroup = groupCatalogModels((prov?.models || []).filter((m) => m.listed !== false), { source: 'provider' })
+      .find((r) => r.variantGroup && (r.id === modelRowId(selModelId) || Object.values(r.memberIds || {}).includes(selModelId))) || null;
+    const efforts = cur.supportedEfforts?.length ? cur.supportedEfforts : ALL_EFFORTS;
+    return html`<label class="flex flex-col gap-1 min-w-0 only-of-type:col-span-full">
+      <span class="text-xs text-muted truncate">Reasoning effort</span>
+      <${Select} dense label="Reasoning effort" class="w-full" value=${selGroup ? (cur?.variant?.effort || 'default') : (sel.effort || 'default')}
+        options=${[{ value: 'default', text: 'Default' }, ...(selGroup ? selGroup.efforts : efforts).map((e) => ({ value: e, text: e[0].toUpperCase() + e.slice(1) }))]}
+        onChange=${(v) => selGroup
+          ? setSelection(room, { modelId: variantModelId(selGroup, v === 'default' ? '' : v), effort: 'default' })
+          : setSelection(room, { effort: v })} />
+    </label>`;
+  }
+  if (sel.runtime === 'agent' && sel.agentId) {
+    const agentGrouped = groupCatalogModels(s.agentModels[sel.agentId]?.list || [], { source: 'agent' });
+    const agentPick = agentGrouped.find((m) => (sel.modelId ? m.id === modelRowId(sel.modelId) : m.current));
+    const catalogEfforts = agentPick?.efforts || [];
+    const agentOpts = room.agentOptions;
+    if (!catalogEfforts.length || (agentOpts?.list || []).some((o) => o.id === 'reasoning_effort')) return null;
+    return html`<label class="flex flex-col gap-1 min-w-0">
+      <span class="flex items-center gap-1.5 text-xs text-muted min-w-0">
+        <span class="truncate">Reasoning effort</span>
+        <span class="text-[11px] text-faint shrink-0">from agent catalog</span>
+      </span>
+      <${Select} dense label="Reasoning effort" class="w-full"
+        value=${agentOptionMap(room.sel.agentOptions).reasoning_effort || agentOptionMap(room.info?.pending?.options).reasoning_effort || 'default'}
+        options=${[{ value: 'default', text: 'Default' }, ...catalogEfforts.map((e) => ({ value: e, text: e[0].toUpperCase() + e.slice(1) }))]}
+        onChange=${(v) => {
+          const val = v === 'default' ? '' : v;
+          // Catalog-split effort is not yet an agent option: stage it on
+          // the selection (or park it when setSessionOption knows the key).
+          if (setSessionOption(room, 'reasoning_effort', val) === 'missing') {
+            setSelection(room, { agentOptions: { ...agentOptionMap(room.sel.agentOptions), reasoning_effort: val } });
+          }
+        }} />
+    </label>`;
+  }
+  return null;
 }
 
 // FusionSummary says what a fusion's room runs as, read-only: each side's
@@ -806,37 +884,19 @@ function FusionSummary({ s, fusion, room, sideRoom, close }) {
   </div>`;
 }
 
-const base = (p) => (p ? p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p : '');
-
-export function WorkspacePicker({ room }) {
-  const s = useStore();
+// WorkspaceBody is the folder browser half of the thread-settings chip's
+// Workspace section: the project branch stays on the chip, which only
+// offers this when no project holds the room. A pick binds the room's
+// workspace and closes the popover, as the inline FolderBrowser did.
+export function WorkspaceBody({ room, studio, onDone }) {
   const sel = selection(room);
-  const studio = studioKind(room);
-  const outDir = studioOutputDir(studio);
-  const fallbackBase = s.boss?.workspace || '';
-  const defaultTitle = fallbackBase ? `Default: ${fallbackBase}/${outDir}` : `Default: NusaBoss workspace/${outDir}`;
-  // A room in a project works in the project's folders; the chip names the
-  // project and opens its editor instead of a folder browser.
-  const projectId = room.id ? room.info?.projectId : s.newProjectId;
-  const project = projectId && s.projects.items.find((p) => p.id === projectId);
-  const [open, setOpen] = usePopoverOpen(!project);
-  const press = usePopoverTrigger(open, setOpen);
-  if (project) {
-    return html`<button type="button" onClick=${() => editProject(project)} title=${project.folders.join('\n')}
-      class="flex min-w-0 items-center gap-1.5 h-8 px-2.5 rounded-lg text-[13px] text-muted hover:text-fg hover:bg-hover max-w-[40vw] sm:max-w-56">
-      <${Icon} name="layers" size=${15} class="shrink-0" /><span class="truncate">${project.name}</span>
-    </button>`;
-  }
-  return html`<div class="relative min-w-0">
-    <button type="button" onPointerDownCapture=${press.onPointerDownCapture} onClick=${press.onClick} aria-haspopup="dialog" aria-expanded=${open} title=${sel.workspace || (studio ? defaultTitle : 'Choose a working directory')}
-      class="flex w-full min-w-0 items-center gap-1.5 h-8 px-2.5 rounded-lg text-[13px] text-muted hover:text-fg hover:bg-hover max-w-[40vw] sm:max-w-56">
-      <${Icon} name="folder" size=${15} />
-      <span class="truncate">${base(sel.workspace) || (studio ? 'Output' : 'Workspace')}</span>
-    </button>
-    <${Popover} open=${open} onClose=${() => setOpen(false)} layer="top" placement="top-start" label=${studio ? 'Output directory' : 'Working directory'} class="sm:w-[420px] flex flex-col">
-      ${open && html`<${FolderBrowser} scroll="panel" start=${sel.workspace || ''} title=${studio ? 'Output directory' : 'Working directory'}
-        onPick=${(path) => { setSelection(room, { workspace: path }); setOpen(false); }} onCancel=${() => setOpen(false)} />`}
-    </${Popover}>
+  const s = useStore();
+  const outDir = studio === 'speech' ? 'audio' : studio;
+  const base = s.boss?.workspace || 'NusaBoss workspace';
+  return html`<div class="flex flex-col">
+    ${studio && html`<div class="px-3 pt-2.5 text-xs text-faint truncate">Default: ${base}/${outDir}</div>`}
+    <${FolderBrowser} scroll="panel" start=${sel.workspace || ''} title=${studio ? 'Output directory' : 'Working directory'}
+      onPick=${(path) => { setSelection(room, { workspace: path }); onDone(); }} onCancel=${onDone} />
   </div>`;
 }
 
@@ -885,28 +945,6 @@ export function contextRing(room) {
   let text = `${pct}% (${fmtTokens(used)} / ${fmtTokens(total)}) context used · ${qualifier}`;
   text += costClause(c.cost);
   return { hollow: false, pct, text };
-}
-
-export function ContextMeter({ room }) {
-  useStore();
-  const view = contextRing(room);
-  if (!view) return null;
-  const r = 7, len = 2 * Math.PI * r;
-  const pct = view.hollow ? 0 : view.pct;
-  const color = pct >= 90 ? 'var(--bad)' : pct >= 70 ? 'var(--warn)' : 'var(--accent)';
-  return html`<span class="group relative inline-flex shrink-0 items-center justify-center size-8" tabindex="0" role="img" aria-label=${view.text}>
-    <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
-      <circle cx="9" cy="9" r=${r} fill="none" stroke="var(--line)" stroke-width="2.5" />
-      ${!view.hollow && pct > 0 && html`<circle cx="9" cy="9" r=${r} fill="none" stroke=${color} stroke-width="2.5" stroke-linecap="round"
-        stroke-dasharray=${`${(pct / 100) * len} ${len}`} transform="rotate(-90 9 9)" />`}
-    </svg>
-    <span role="tooltip" class="pointer-events-none absolute bottom-full right-0 mb-2 w-64 whitespace-normal text-left rounded-lg border border-line bg-raised px-2.5 py-1.5 text-xs shadow-pop opacity-0 group-hover:opacity-100 group-focus:opacity-100 transition-opacity">${view.text}</span>
-  </span>`;
-}
-
-// rootOf is the thread folder a path sits in, or '' when none of them holds it.
-export function rootOf(list, path) {
-  return list.find((x) => path === x || path.startsWith(x + '/')) || '';
 }
 
 // RootPicker shows the folder in use and switches between the folders it is

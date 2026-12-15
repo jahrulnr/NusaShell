@@ -308,9 +308,12 @@ func (app *AgentApp) WarmResident(ctx context.Context) {
 // wizard any longer, and the session that follows inherits the same bound.
 const ProbeDeadline = 90 * time.Second
 
-// ProbeInput is a candidate the wizard wants proven before it is registered:
-// the same command, args, and environment an Upsert would store.
+// ProbeInput is what the wizard or the CLI wants proven: either ID, a stored
+// agent the probe loads with its vaulted values resolved, or a candidate —
+// the same command, args, and environment an Upsert would store. Exactly one
+// of the two forms.
 type ProbeInput struct {
+	ID      string
 	Command string
 	Args    []string
 	Env     map[string]string
@@ -329,24 +332,39 @@ type ProbeResult struct {
 	TimedOut bool `json:"timedOut,omitempty"`
 }
 
-// Probe proves a candidate definition against the runtime without storing
-// it. The runtime's verdict arrives even when it is "not usable" — a failed
-// probe is ProbeResult.Error, not a Go error, so the wizard can show why;
-// only malformed input (or a missing runtime) is an error here. Nothing is
-// saved, reloaded, or warmed.
+// Probe proves a stored agent or a candidate definition against the runtime
+// without storing it. The runtime's verdict arrives even when it is "not
+// usable" — a failed probe is ProbeResult.Error, not a Go error, so the
+// wizard can show why; only malformed input (or a missing runtime) is an
+// error here. Nothing is saved, reloaded, or warmed.
 func (app *AgentApp) Probe(ctx context.Context, in ProbeInput) (ProbeResult, error) {
 	if app.runtime == nil {
 		return ProbeResult{}, apperror.New(503, "agent runtime unavailable", nil)
 	}
+	id := strings.TrimSpace(in.ID)
+	if id != "" && (strings.TrimSpace(in.Command) != "" || len(in.Args) > 0 || len(in.Env) > 0) {
+		return ProbeResult{}, apperror.New(400, "probe takes either id or command, args, and env, not both", nil)
+	}
+	command, args, env := in.Command, in.Args, in.Env
+	if id != "" {
+		// The stored definition resolves here, vaulted values included, so
+		// the caller never handles a secret and the disposable probe below
+		// launches exactly what a turn would.
+		stored, err := app.agents.Load(ctx, id)
+		if err != nil {
+			return ProbeResult{}, err
+		}
+		command, args, env = stored.Command(), stored.Args(), stored.Env()
+	}
 	// The probe id names nothing stored: it gives the launch a handle for
 	// logs and keeps two candidates with the same command from colliding
 	// with a real record's id.
-	sum := sha256.Sum256([]byte(in.Command + "\x00" + strings.Join(in.Args, "\x00")))
-	a, err := aggregate.NewAgent("probe-"+hex.EncodeToString(sum[:4]), "", in.Command, in.Args, enum.ApprovalPolicyAsk)
+	sum := sha256.Sum256([]byte(command + "\x00" + strings.Join(args, "\x00")))
+	a, err := aggregate.NewAgent("probe-"+hex.EncodeToString(sum[:4]), "", command, args, enum.ApprovalPolicyAsk)
 	if err != nil {
 		return ProbeResult{}, apperror.New(400, "invalid agent", err)
 	}
-	if err := a.SetEnv(in.Env); err != nil {
+	if err := a.SetEnv(env); err != nil {
 		return ProbeResult{}, apperror.New(400, "invalid agent environment", err)
 	}
 	// The probe owns its deadline: the request context only ends when the

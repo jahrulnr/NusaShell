@@ -18,6 +18,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/config"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
@@ -109,8 +110,15 @@ func (s *Service) Send(ctx context.Context, conv *aggregate.Conversation, prov *
 	if err != nil {
 		return err
 	}
-	// x-goog-api-key is canonical on this surface — Bearer often fails.
-	req.Header.Set("x-goog-api-key", key)
+	if prov.Credential().Kind() == enum.CredentialCloudIdentity {
+		// Vertex AI's native surface authenticates with the OAuth2 access
+		// token the cloud identity minted — x-goog-api-key is the API-key
+		// form and does not apply.
+		req.Header.Set("Authorization", "Bearer "+key)
+	} else {
+		// x-goog-api-key is canonical on this surface — Bearer often fails.
+		req.Header.Set("x-goog-api-key", key)
+	}
 	req.Header.Set("Content-Type", "application/json")
 	if s.referer != "" {
 		req.Header.Set("HTTP-Referer", s.referer)

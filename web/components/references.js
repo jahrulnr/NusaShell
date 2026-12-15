@@ -11,7 +11,7 @@ import { tabLabel } from '../lib/browsertabs.js';
 import { Icon } from './icons.js';
 import { cx, Spinner } from './ui.js';
 
-const KIND_ICON = { file: 'file', folder: 'folder', skill: 'spark', mcp: 'plug', command: 'slash', conversation: 'message', project: 'layers', browser_tab: 'globe' };
+const KIND_ICON = { file: 'file', folder: 'folder', skill: 'spark', mcp: 'plug', command: 'slash', conversation: 'message', project: 'layers', browser_tab: 'globe', memory: 'layers', automation: 'clock' };
 
 function mentionChoices(query, currentId) {
   const q = (query || '').toLowerCase();

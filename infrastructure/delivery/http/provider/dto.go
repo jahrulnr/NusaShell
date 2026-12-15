@@ -62,6 +62,10 @@ type modelDTO struct {
 	OutputLimit      int      `json:"outputLimit,omitempty"`
 	MaxImages        int      `json:"maxImages,omitempty"`
 	SupportedEfforts []string `json:"supportedEfforts,omitempty"`
+	// Variant is the aggregator parse of the entry id — route, effort,
+	// fast — present only on an aggregator provider whose id parses.
+	// Derived on read by the application rule; never stored.
+	Variant *modelVariantDTO `json:"variant,omitempty"`
 	// PromptCacheTtl is the model's prompt-cache declaration: "" (not
 	// declared), 5m, or 1h. It is always written — a client must be able to see
 	// "not declared" without guessing from an absent field.
@@ -76,6 +80,14 @@ type modelDTO struct {
 	AddedBy string `json:"addedBy"`
 }
 
+// modelVariantDTO is the aggregator parse of a catalog id — which route
+// prefix, effort marker, and fast flag the concrete id carries.
+type modelVariantDTO struct {
+	Route  string `json:"route,omitempty"`
+	Effort string `json:"effort,omitempty"`
+	Fast   bool   `json:"fast,omitempty"`
+}
+
 // mediaOptionsDTO is the shared Settings → Models media-options wire shape.
 type mediaOptionsDTO = mediacodec.Options
 
@@ -83,7 +95,7 @@ func toMediaOptions(o valueobject.MediaOptions) *mediaOptionsDTO {
 	return mediacodec.EncodeOptions(o)
 }
 
-func toModel(m entity.Model) modelDTO {
+func toModel(aggregator enum.Aggregator, m entity.Model) modelDTO {
 	p := m.Pricing()
 	var usable *int
 	if v, ok := m.UsableContextWindow(); ok {
@@ -137,6 +149,9 @@ func toModel(m entity.Model) modelDTO {
 	for _, e := range m.SupportedEfforts() {
 		out.SupportedEfforts = append(out.SupportedEfforts, e.String())
 	}
+	if v, ok := appprovider.ModelVariantOf(aggregator, m); ok {
+		out.Variant = &modelVariantDTO{Route: v.Route, Effort: v.Effort.String(), Fast: v.Fast}
+	}
 	out.PromptCacheTtl = promptCacheDeclarationOf(m)
 	return out
 }
@@ -158,9 +173,9 @@ func promptCacheDeclarationOf(m entity.Model) string {
 // credentialDTO is the provider's credential as the owner may see it. It never
 // carries key material, a raw reference, or a token.
 type credentialDTO struct {
-	Kind    string      `json:"kind"`              // none | api_key | oauth
+	Kind    string      `json:"kind"`              // none | api_key | oauth | cloud_identity
 	State   string      `json:"state"`             // unset | api_key_set | signed_in | needs_sign_in | broken
-	Source  string      `json:"source,omitempty"`  // env | vaulted; api_key only
+	Source  string      `json:"source,omitempty"`  // api_key: env | vaulted — cloud_identity: adc | service_account
 	Account *accountDTO `json:"account,omitempty"` // oauth only
 }
 
@@ -217,6 +232,15 @@ func toCredential(i appprovider.ProviderInfo) credentialDTO {
 			State:  cred.State(time.Now()).String(),
 			Source: keySource(i.KeyRef),
 		}
+	case enum.CredentialCloudIdentity:
+		d := credentialDTO{
+			Kind:  cred.Kind().String(),
+			State: cred.State(time.Now()).String(),
+		}
+		if ci, ok := cred.CloudIdentity(); ok {
+			d.Source = string(ci.Source)
+		}
+		return d
 	}
 	if i.KeySet && !i.KeyResolved {
 		return credentialDTO{
@@ -256,7 +280,7 @@ func toProvider(i appprovider.ProviderInfo) providerDTO {
 		Models:             make([]modelDTO, 0, len(i.Models)),
 	}
 	for _, m := range i.Models {
-		out.Models = append(out.Models, toModel(m))
+		out.Models = append(out.Models, toModel(i.Aggregator, m))
 	}
 	return out
 }

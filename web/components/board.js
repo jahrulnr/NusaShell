@@ -7,12 +7,12 @@
 import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { api, errorText, ticketRef } from '../lib/api.js';
 import { state, useStore, emit, toast, askConfirm, currentRoomId } from '../lib/store.js';
-import { loadProjectThreads, PROJECT_THREADS, referenceTicket } from '../lib/chat.js';
+import { loadProjectThreads, PROJECT_THREADS } from '../lib/chat.js';
 import { createTicketDetail } from '../lib/ticket-detail.js';
 import { onBoardChanged, ticketCandidate, filterQuery, refQuery, activeFilterChips, defaultFilters, blockedSummary, STATUS, KIND, PRIORITY, STATUS_ORDER, KIND_ORDER, PRIORITY_ORDER } from '../lib/board.js';
 import { neighbour, recentTickets, recordRecent } from '../lib/board-nav.js';
 import { renderInto, disposeTree, handleCopyClick } from '../lib/markdown.js';
-import { setDrag } from '../lib/dnd.js';
+import { ReferenceSource, ReferenceMenuItem } from './reference-source.js';
 import { openPreview, openFileLink } from './preview.js';
 import { MdEditor } from './mdeditor.js';
 import { Icon } from './icons.js';
@@ -66,7 +66,7 @@ function useThreads(pid) {
 // and an open detail compare equal however either side wrote the ref.
 const normalizeTicketRef = (ref) => ticketRef(ref).replace(/^0+(?=\d+$)/, '');
 
-export function BoardPane({ projectId, open, room, onReferenced }) {
+export function BoardPane({ projectId, open, room }) {
   useStore();
   const gen = useRef(0);
   const dgen = useRef(0);
@@ -108,15 +108,6 @@ export function BoardPane({ projectId, open, room, onReferenced }) {
   const [settled, setSettled] = useState(() => !(room?.view && !room.view.ready));
   const threads = useThreads(projectId);
   latest.current = { view, filters, detail };
-
-  // reference is the "Reference in message" action every surface shares: the
-  // lib writes the same chip a drop would into the room's draft, the pane
-  // tells its host a reference landed (the phone overlay closes on it), and
-  // a refused write — a busy composer — only toasts; the draft is untouched.
-  const reference = (t) => {
-    if (referenceTicket(room, t)) onReferenced?.();
-    else toast('The message is busy, so the reference was not added.', 'info');
-  };
 
   // keepBoard writes the pane's live state to the room's board slice —
   // the same emit→sync path the Files and Git slices take. Scroll is only
@@ -413,14 +404,14 @@ export function BoardPane({ projectId, open, room, onReferenced }) {
     ${view.name === 'list' && html`<${ListPane}
       list=${list} filters=${filters} setFilters=${changeFilters} refreshing=${refreshing}
       reload=${loadList} onOpen=${openTicket} onNew=${() => setView({ name: 'new' })}
-      threads=${threads} projectId=${projectId} onDeleted=${forgetTicket} onReference=${reference}
+      threads=${threads} projectId=${projectId} onDeleted=${forgetTicket}
       scrollRef=${listScroll} onScroll=${(e) => { scrollTopRef.current = e.target.scrollTop; }} />`}
     ${view.name === 'ticket' && html`<${TicketPane} key=${view.ref}
       detail=${detail} projectId=${projectId} threads=${threads} onOpenTicket=${openTicket}
       reload=${() => loadDetail(view.ref)} reloadQuiet=${() => loadDetail(view.ref, { quiet: true })}
       mutateTicket=${mutateTicket} changeWatch=${changeWatch} reloadList=${() => loadList({ quiet: true })}
       onBack=${back} onDeleted=${(ref) => { forgetTicket(ref); loadList({ quiet: true }); }}
-      prevRef=${prevRef} nextRef=${nextRef} onReference=${reference}
+      prevRef=${prevRef} nextRef=${nextRef}
       ctl=${ctlRef.current?.ref === view.ref ? ctlRef.current.ctl : null} />`}
     ${view.name === 'new' && html`<${NewTicket}
       projectId=${projectId} threads=${threads} onCancel=${back}
@@ -472,7 +463,7 @@ function presetCounts(counts) {
   };
 }
 
-function ListPane({ list, filters, setFilters, refreshing, reload, onOpen, onNew, threads, projectId, onDeleted, onReference, scrollRef, onScroll }) {
+function ListPane({ list, filters, setFilters, refreshing, reload, onOpen, onNew, threads, projectId, onDeleted, scrollRef, onScroll }) {
   const [selected, setSelected] = useState([]);
   const [filterOpen, setFilterOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -676,7 +667,7 @@ function ListPane({ list, filters, setFilters, refreshing, reload, onOpen, onNew
           <${Button} kind="primary" class="h-8" onClick=${onNew}><${Icon} name="plus" size=${14} /> New ticket<//>
         </div>`)}
       ${list.tickets.map((t, idx) => html`<${TicketRow} key=${t.id} t=${t} idx=${idx} selected=${isSel(t.ref)} anySelected=${selecting}
-        onOpen=${() => onOpen(t.ref)} onToggle=${(e) => toggleRow(t, e, idx)} onReference=${onReference} />`)}
+        onOpen=${() => onOpen(t.ref)} onToggle=${(e) => toggleRow(t, e, idx)} />`)}
       ${list.tickets.length > 0 && list.tickets.length < list.total && html`<div class="px-3 py-2 text-center">
         <${Button} class="h-8 w-full" disabled=${refreshing} onClick=${() => reload({ more: true })}>Load more<//>
         <div class="text-[11px] text-faint mt-1">Showing ${list.tickets.length} of ${list.total}</div>
@@ -712,12 +703,15 @@ function BulkStatusMenu({ onPick, disabled }) {
 // the reference, not under the slot, because the content column is one flex
 // child. The slot always toggles selection (shift-click ranges); everything
 // else opens the ticket.
-function TicketRow({ t, selected, anySelected, onOpen, onToggle, onReference }) {
+function TicketRow({ t, selected, anySelected, onOpen, onToggle }) {
   const labels = t.labels || [];
+  const [menu, setMenu] = useState(false);
+  const candidate = ticketCandidate(t);
   const boxCls = anySelected ? 'flex' : 'hidden group-hover/row:flex group-focus-within/row:flex';
   const iconCls = anySelected ? 'hidden' : 'flex group-hover/row:hidden group-focus-within/row:hidden';
-  return html`<div class=${cx('group/row flex items-start gap-1.5 px-3 py-2 border-b border-line/60 last:border-b-0 hover:bg-hover focus-within:bg-hover',
-    selected && 'bg-accent/10 hover:bg-accent/10')}>
+  return html`<${ReferenceSource} candidate=${candidate}
+    class=${cx('group/row flex items-start gap-1.5 px-3 py-2 border-b border-line/60 last:border-b-0 hover:bg-hover focus-within:bg-hover',
+      selected && 'bg-accent/10 hover:bg-accent/10')}>
     <button type="button" role="checkbox" aria-checked=${selected} aria-label=${'Select ' + t.ref} title="Select"
       onClick=${(e) => { e.stopPropagation(); onToggle(e); }}
       class="w-5 h-5 shrink-0 inline-flex items-center justify-center rounded outline-none focus-visible:ring-2 focus-visible:ring-accent/60">
@@ -728,7 +722,6 @@ function TicketRow({ t, selected, anySelected, onOpen, onToggle, onReference }) 
       </span>
     </button>
     <button type="button" data-ticket-row=${t.ref} onClick=${onOpen}
-      draggable=${true} onDragStart=${(e) => setDrag(e, ticketCandidate(t))} title="Drag into the composer to reference this ticket"
       class="flex-1 min-w-0 text-left rounded outline-none focus-visible:ring-2 focus-visible:ring-accent/60">
       <span class="flex items-center gap-1.5 min-w-0">
         <span class="text-[11px] text-faint font-mono shrink-0">${t.ref}</span>
@@ -746,11 +739,15 @@ function TicketRow({ t, selected, anySelected, onOpen, onToggle, onReference }) 
         <span class="shrink-0 text-faint">${relTime(t.updatedAt)}</span>
       </span>
     </button>
-    <span class="hidden group-hover/row:flex group-focus-within/row:flex [@media(pointer:coarse)]:flex pt-1 shrink-0">
-      <${IconButton} icon="message" size=${14} label="Reference in message" class="size-7"
-        onClick=${(e) => { e.stopPropagation(); onReference?.(t); }} />
+    <span class="relative pt-1 shrink-0">
+      <${IconButton} icon="more" size=${14} label=${'Ticket actions: ' + t.ref}
+        class="size-7 invisible group-hover/row:visible group-focus-within/row:visible [@media(pointer:coarse)]:visible"
+        onClick=${(e) => { e.stopPropagation(); setMenu(!menu); }} />
+      <${Popover} open=${menu} onClose=${() => setMenu(false)} layer="top" placement="bottom-end" label="Ticket actions" class="sm:w-52 py-1">
+        <${ReferenceMenuItem} candidate=${candidate} onDone=${() => setMenu(false)} />
+      </${Popover}>
     </span>
-  </div>`;
+  </${ReferenceSource}>`;
 }
 
 // blockedTip is the list badge's hover text: the active blockers by ref,
@@ -858,7 +855,7 @@ function optimisticFields(patch) {
   return out;
 }
 
-function TicketPane({ detail, projectId, threads, onOpenTicket, reload, reloadQuiet, mutateTicket, changeWatch, reloadList, onBack, onDeleted, prevRef, nextRef, onReference, ctl }) {
+function TicketPane({ detail, projectId, threads, onOpenTicket, reload, reloadQuiet, mutateTicket, changeWatch, reloadList, onBack, onDeleted, prevRef, nextRef, ctl }) {
   const scrollRef = useRef();
   if (detail.status === 'loading' && !detail.data) {
     return html`<div class="flex-1 flex items-center justify-center gap-2 text-muted text-[13px]"><${Spinner} size=${14} /> Loading the ticket…</div>`;
@@ -873,10 +870,10 @@ function TicketPane({ detail, projectId, threads, onOpenTicket, reload, reloadQu
   return html`<${TicketBody} key=${detail.data.ticket.id} detail=${detail.data} projectId=${projectId} threads=${threads}
     onOpenTicket=${onOpenTicket} ctl=${ctl}
     reloadQuiet=${reloadQuiet} mutateTicket=${mutateTicket} changeWatch=${changeWatch} reloadList=${reloadList}
-    onBack=${onBack} onDeleted=${onDeleted} prevRef=${prevRef} nextRef=${nextRef} onReference=${onReference} scrollRef=${scrollRef} />`;
+    onBack=${onBack} onDeleted=${onDeleted} prevRef=${prevRef} nextRef=${nextRef} scrollRef=${scrollRef} />`;
 }
 
-function TicketBody({ detail, projectId, threads, onOpenTicket, reloadQuiet, mutateTicket, changeWatch, reloadList, onBack, onDeleted, prevRef, nextRef, onReference, ctl, scrollRef }) {
+function TicketBody({ detail, projectId, threads, onOpenTicket, reloadQuiet, mutateTicket, changeWatch, reloadList, onBack, onDeleted, prevRef, nextRef, ctl, scrollRef }) {
   const t = detail.ticket;
   const archived = t.archived;
   const blocked = blockedSummary(t);
@@ -933,22 +930,21 @@ function TicketBody({ detail, projectId, threads, onOpenTicket, reloadQuiet, mut
   return html`<div class="flex-1 min-h-0 flex flex-col">
     <div class="flex items-center gap-1 h-11 px-2 border-b border-line shrink-0">
       <${IconButton} icon="arrowLeft" size=${15} label="Back to the list" onClick=${onBack} class="size-8" />
-      <span class="text-[12px] text-faint font-mono px-1 cursor-grab inline-flex items-center gap-1" draggable=${true} onDragStart=${(e) => setDrag(e, ticketCandidate(t))}
-        data-tip="Drag into the composer to reference this ticket"><${Icon} name="more" size=${11} class="opacity-60" />${t.ref}</span>
+      <${ReferenceSource} candidate=${ticketCandidate(t)} class="inline-flex items-center">
+        <span class="text-[12px] text-faint font-mono px-1 inline-flex items-center gap-1"><${Icon} name="more" size=${11} class="opacity-60" />${t.ref}</span>
+      </${ReferenceSource}>
       <div class="flex-1"></div>
       <${IconButton} icon="chevronUp" size=${15} label="Previous ticket" disabled=${!prevRef}
         onClick=${() => prevRef && onOpenTicket(prevRef)} class="size-8" />
       <${IconButton} icon="chevronDown" size=${15} label="Next ticket" disabled=${!nextRef}
         onClick=${() => nextRef && onOpenTicket(nextRef)} class="size-8" />
-      <${IconButton} icon="message" size=${15} label="Reference in message" class="size-8" onClick=${() => onReference?.(t)} />
       <span class="relative">
         <${IconButton} icon="more" size=${15} label="Ticket actions" active=${menuOpen} onClick=${() => setMenuOpen(!menuOpen)} class="size-8" />
         <${Popover} open=${menuOpen} onClose=${() => setMenuOpen(false)} placement="bottom-end" label="Ticket actions" class="sm:w-52">
           <div class="py-1 text-[13px]">
             <button type="button" class="w-full flex items-center gap-2 px-3 h-8 hover:bg-hover text-left" onClick=${() => { setMenuOpen(false); copyRef(); }}>
               <${Icon} name="copy" size=${14} class="text-muted" /> Copy reference</button>
-            <button type="button" class="w-full flex items-center gap-2 px-3 h-8 hover:bg-hover text-left" onClick=${() => { setMenuOpen(false); onReference?.(t); }}>
-              <${Icon} name="message" size=${14} class="text-muted" /> Reference in message</button>
+            <${ReferenceMenuItem} candidate=${ticketCandidate(t)} onDone=${() => setMenuOpen(false)} />
             <button type="button" class="w-full flex items-center gap-2 px-3 h-8 hover:bg-hover text-left" onClick=${() => { setMenuOpen(false); toggleArchive(); }}>
               <${Icon} name=${archived ? 'undo' : 'compress'} size=${14} class="text-muted" /> ${archived ? 'Restore' : 'Archive'}</button>
             <button type="button" class="w-full flex items-center gap-2 px-3 h-8 hover:bg-hover text-left text-bad" onClick=${() => { setMenuOpen(false); remove(); }}>

@@ -32,6 +32,7 @@ type Config struct {
 	Boss          BossConfig          `json:"boss"`
 	Chats         ChatsConfig         `json:"chats"`
 	Leaderboard   LeaderboardConfig   `json:"leaderboard"`
+	Terminal      TerminalConfig      `json:"terminal"`
 }
 
 // Normalize runs each section's normalization — invalid values clamp to
@@ -54,6 +55,7 @@ func (c *Config) Normalize() {
 	c.Boss.Normalize()
 	c.Chats.Normalize()
 	c.Leaderboard.Normalize()
+	c.Terminal.Normalize()
 }
 
 // NewConfig returns the defaults — scalar tunables read their `default`
@@ -182,6 +184,9 @@ func validate(raw []byte, strict bool) (Config, error) {
 	if err := fresh.Leaderboard.validate(); err != nil {
 		return Config{}, apperror.NewInternalError("config load failed", err)
 	}
+	if err := fresh.Terminal.validate(); err != nil {
+		return Config{}, apperror.NewInternalError("config load failed", err)
+	}
 	return fresh, nil
 }
 
@@ -285,12 +290,24 @@ func ApplyDefaults(v any) {
 				panic("config: bad default for " + sf.Name + ": " + tag)
 			}
 			f.SetInt(int64(d))
+		case f.Type() == reflect.TypeFor[Bytes]():
+			b, err := ParseBytes(tag)
+			if err != nil {
+				panic("config: bad default for " + sf.Name + ": " + tag)
+			}
+			f.SetInt(b)
 		case f.Kind() >= reflect.Int && f.Kind() <= reflect.Int64:
 			n, err := strconv.ParseInt(tag, 10, 64)
 			if err != nil {
 				panic("config: bad default for " + sf.Name + ": " + tag)
 			}
 			f.SetInt(n)
+		case f.Kind() == reflect.Float32 || f.Kind() == reflect.Float64:
+			f64, err := strconv.ParseFloat(tag, 64)
+			if err != nil {
+				panic("config: bad default for " + sf.Name + ": " + tag)
+			}
+			f.SetFloat(f64)
 		case f.Kind() == reflect.String:
 			f.SetString(tag)
 		case f.Kind() == reflect.Bool:

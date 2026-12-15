@@ -12,6 +12,7 @@ import (
 	"time"
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/service/workload"
 	"github.com/jahrulnr/nusashell/infrastructure/system/pty"
 )
 
@@ -61,6 +62,9 @@ type terminalSession struct {
 	cmd     *exec.Cmd
 	env     []string
 	dir     string
+	// lease is the session's memory boundary — nil when no supervisor
+	// is installed; every Lease method is nil-safe.
+	lease *workload.Lease
 
 	// master serves the pty backend for both reads and writes; pipes
 	// sessions hold no stdin handle at all — their child reads EOF.
@@ -79,6 +83,7 @@ type terminalSession struct {
 	interaction chan struct{}
 	exitCode    int    // written before done closes
 	signal      string // set instead of a negative code when a signal reaped the process
+	oomKilled   bool   // the scope's oom counters confirmed a memory-limit kill
 	exited      atomic.Bool
 	lastUsed    atomic.Int64 // unixnano — store's LRU clock
 	terminated  atomic.Bool
@@ -112,7 +117,11 @@ func sessionEnv(parent []string) []string {
 // spawnSession starts the child detached from any caller ctx — a session
 // must outlive the tool call that opened it, so exec.CommandContext is
 // deliberately not used. Terminate is the only reaper.
-func spawnSession(_ string, id int, req dservice.TerminalOpenRequest, env []string) (*terminalSession, error) {
+func spawnSession(_ string, id int, req dservice.TerminalOpenRequest, env []string, workloads *workload.Supervisor) (*terminalSession, error) {
+	lease, err := workloads.Lease()
+	if err != nil {
+		return nil, err
+	}
 	sess := &terminalSession{
 		id:          id,
 		tty:         req.TTY,
@@ -122,16 +131,17 @@ func spawnSession(_ string, id int, req dservice.TerminalOpenRequest, env []stri
 		notify:      make(chan struct{}, 1),
 		interaction: make(chan struct{}, 1),
 		dir:         req.Dir,
+		lease:       lease,
 	}
 	sess.env = sessionEnv(env)
 	sess.touch()
-	var err error
 	if req.TTY {
 		err = sess.spawnPTY(req.Command)
 	} else {
 		err = sess.spawnPipes(req.Command)
 	}
 	if err != nil {
+		lease.Finish()
 		return nil, err
 	}
 	go sess.wait()
@@ -157,11 +167,14 @@ func (s *terminalSession) spawnPipes(command string) error {
 	}
 	cmd.Stdout = w
 	cmd.Stderr = w
+	s.lease.Apply(cmd)
 	if err := cmd.Start(); err != nil {
+		s.lease.Finish()
 		r.Close()
 		w.Close()
 		return err
 	}
+	s.lease.Started()
 	// The child holds its own copy of the write end — the parent copy
 	// must close or reads never see EOF after the child exits.
 	w.Close()
@@ -206,11 +219,14 @@ func (s *terminalSession) spawnPTY(command string) error {
 	}
 	cmd.Dir = s.dir
 	cmd.Env = s.env
+	s.lease.Apply(cmd)
 	if err := cmd.Start(); err != nil {
+		s.lease.Finish()
 		master.Close()
 		slave.Close()
 		return err
 	}
+	s.lease.Started()
 	// The child holds its own slave descriptors — the parent copy must
 	// close or master reads never see EOF after the child exits.
 	slave.Close()
@@ -243,6 +259,7 @@ func (s *terminalSession) readPTY() {
 // with a stale zero.
 func (s *terminalSession) wait() {
 	err := s.cmd.Wait()
+	s.oomKilled = s.lease.Finish()
 	switch {
 	case err == nil:
 		s.exitCode = 0
@@ -489,10 +506,11 @@ func (s *terminalSession) pollState(out string, total int) dservice.TerminalPoll
 
 func (s *terminalSession) finishedPoll(out string, total int) dservice.TerminalPoll {
 	return dservice.TerminalPoll{
-		Output:     out,
-		ExitCode:   s.exitCode,
-		Signal:     s.signal,
-		TotalBytes: total,
+		Output:              out,
+		ExitCode:            s.exitCode,
+		Signal:              s.signal,
+		TotalBytes:          total,
+		KilledByMemoryLimit: s.oomKilled,
 	}
 }
 

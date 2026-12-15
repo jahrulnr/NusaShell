@@ -1157,6 +1157,16 @@ paths:
           reference; an `"env:NAME"`/`"secret:<key>"` value persists
           as-is for callers managing their own indirection.
 
+        `credential` is the cloud-identity write — `{source, serviceAccount}`
+        with `source` `adc` or `service_account`. It conflicts with a
+        present `apiKey` (`400`); absent keeps the stored credential.
+        The service-account JSON vaults under
+        `provider/<id>/cloud_identity` and the credential record's apiKey
+        names the canonical slot like any other sign-in. Calls mint the
+        access token through the vendor's chain at send time — nothing
+        refreshed is stored — and an identity that cannot produce one
+        answers the needs-sign-in refusal.
+
         After the replace is written, the provider catalog merges into
         the record: ids the provider advertises that the document did not
         carry are appended, while entries already present keep their
@@ -2749,10 +2759,11 @@ paths:
     post:
       operationId: probeAgent
       tags: [agents]
-      summary: Prove an agent definition before registering it
+      summary: Prove an agent definition
       description: |
-        Runs one initialize-and-list attempt against a candidate that is not
-        stored — the wizard's proof before `PUT /api/agents/{agentId}`. The
+        Runs one initialize-and-list attempt against a stored agent (`id`,
+        resolved by the server with its vaulted values) or a candidate that is
+        not stored — the wizard's proof before `PUT /api/agents/{agentId}`. The
         agent process starts, answers initialize, opens one session for its
         model list, and closes; nothing is saved and no process is left
         behind. `ok` is true only when the harness initialized, needs no
@@ -2763,8 +2774,9 @@ paths:
         bounded by the server — 90 s, the same budget the ACP client gives
         one initialize — so the request never outlives it: on expiry the
         answer is still `200` with `timedOut: true`, the process it started
-        is stopped, and nothing is saved. An empty `command` is `400`; a
-        runtime that is not running is `503`.
+        is stopped, and nothing is saved. `id` with any candidate
+        field, or an empty `command` without `id`, is `400`; an unknown `id`
+        is `404`; a runtime that is not running is `503`.
       requestBody:
         required: true
         content:
@@ -2779,6 +2791,7 @@ paths:
               schema: { $ref: "#/components/schemas/AgentProbe" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
         "500": { $ref: "#/components/responses/Internal" }
         "503": { $ref: "#/components/responses/Unavailable" }
 
@@ -5962,9 +5975,13 @@ paths:
       description: |
         What the composer's menus offer from the server: the files and folders
         of the place's workspace (honoring `.gitignore`), skills, MCP
-        servers, and — when `conversationId` names a room whose browser has
-        open tabs — one `browser_tab` row per tab (`id` the server tab id,
-        `name` its title, `detail` its URL), matched against `q`. Threads,
+        servers, the memories the place's scopes see (`kind: "memory"`,
+        `id` the memory id, `name` its name, `detail` its description), the
+        automations whose name matches (`kind: "automation"`, `id` the
+        automation id, `name` its name), and — when `conversationId` names a
+        room whose browser has open tabs — one `browser_tab` row per tab
+        (`id` the server tab id, `name` its title, `detail` its URL), matched
+        against `q`. Threads,
         projects, and an agent's
         commands come from their own lists
         (`GET /api/conversations`, `GET /api/projects`,
@@ -6503,7 +6520,7 @@ paths:
       operationId: openConversationTerminal
       tags: [realtime]
       summary: The owner's terminal in a thread's folder (WebSocket)
-      description: Upgrades to a WebSocket carrying a shell that starts in the thread's workspace. Same-origin rule as `/api/ws`. Needs a pseudo-terminal, which only Linux hosts have for now.
+      description: Upgrades to a WebSocket carrying a shell session that starts in the thread's workspace. `session` reattaches a live session — its scrollback replays, then output streams; without it a new session starts. Same-origin rule as `/api/ws`. Needs a pseudo-terminal, which only Linux hosts have for now.
       responses:
         "101": { description: Switching protocols. }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
@@ -6605,10 +6622,59 @@ paths:
       operationId: openTerminal
       tags: [realtime]
       summary: The owner's terminal (WebSocket)
-      description: Upgrades to a WebSocket carrying a shell outside any thread. Same-origin rule as `/api/ws`. Needs a pseudo-terminal, which only Linux hosts have for now.
+      description: Upgrades to a WebSocket carrying a shell outside any thread. `session` reattaches a live session — its scrollback replays, then output streams; without it a new session starts. Same-origin rule as `/api/ws`. Needs a pseudo-terminal, which only Linux hosts have for now.
       responses:
         "101": { description: Switching protocols. }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+
+  /api/terminal/sessions:
+    get:
+      operationId: listTerminalSessions
+      tags: [realtime]
+      summary: The place's owner terminal sessions
+      description: The place comes from the `conversationId`/`projectId`/`workspace` query. Answers the session rows plus the caps that gate a new one; sessions are in memory only.
+      parameters:
+        - { name: conversationId, in: query, schema: { type: string } }
+        - { name: projectId, in: query, schema: { type: string } }
+        - { name: workspace, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: The sessions and the caps.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string }
+                        cwd: { type: string }
+                        state: { type: string, enum: [live, exited] }
+                        viewers: { type: integer }
+                  placeUsed: { type: integer }
+                  placeMax: { type: integer }
+                  totalUsed: { type: integer }
+                  totalMax: { type: integer }
+        "400": { $ref: "#/components/responses/BadRequest" }
+
+  /api/terminal/sessions/{id}:
+    delete:
+      operationId: killTerminalSession
+      tags: [realtime]
+      summary: Kill an owner terminal session
+      description: Ends the session for every attached viewer. The place comes from the `conversationId`/`projectId`/`workspace` query; an unknown id or another place's is `404`.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: conversationId, in: query, schema: { type: string } }
+        - { name: projectId, in: query, schema: { type: string } }
+        - { name: workspace, in: query, schema: { type: string } }
+      responses:
+        "204": { description: Killed. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
 
   /api/conversations/{conversationId}/browser/ws:
     parameters:
@@ -10083,7 +10149,7 @@ components:
             type: object
             required: [kind, id, label, start, end]
             properties:
-              kind: { type: string, enum: [file, folder, skill, mcp, command, conversation, project, ticket, browser_tab] }
+              kind: { type: string, enum: [file, folder, skill, mcp, command, conversation, project, ticket, browser_tab, memory, automation] }
               id: { type: string }
               label: { type: string, description: "Exactly content[start:end]." }
               url: { type: string, description: "browser_tab only — the URL the send resolved; absent on every other kind." }
@@ -10353,21 +10419,26 @@ components:
       properties:
         kind:
           type: string
-          enum: [none, api_key, oauth]
+          enum: [none, api_key, oauth, cloud_identity]
         state:
           type: string
           enum: [unset, api_key_set, signed_in, needs_sign_in, broken]
           description: |
             - `unset` — no credential stored.
             - `api_key_set` — a static key that resolves.
-            - `signed_in` — an account sign-in whose access token is usable.
+            - `signed_in` — an account sign-in or cloud identity whose material is configured; a cloud identity that cannot mint a token fails the call, it does not flip this state.
             - `needs_sign_in` — an account sign-in that must be renewed before calls run.
             - `broken` — a stored reference that does not resolve (missing
               env var, absent vault entry).
         source:
           type: string
-          enum: [env, vaulted]
-          description: Where an api key's reference resolves from — api keys only, absent otherwise.
+          enum: [env, vaulted, adc, service_account]
+          description: |
+            Where the credential's material comes from, keyed by `kind`:
+            api keys report `env` or `vaulted`; `cloud_identity` reports
+            `adc` (the machine's Application Default Credentials) or
+            `service_account` (a JSON document held in the vault).
+            Absent for `none` and `oauth`.
         account:
           type: object
           description: The signed-in account — oauth credentials only; email and name may be empty.
@@ -10628,6 +10699,24 @@ components:
         aliasOf:
           type: string
           description: Target id when the entry is a pure alias; empty = not an alias.
+        variant:
+          type: object
+          description: >-
+            The aggregator variant the entry id parses to — present only on an aggregator
+            provider whose id parses with certainty. Entries that share a `canonical` are one
+            model with several routes, efforts, and speed modes; a turn still sends the
+            concrete entry id.
+          properties:
+            route:
+              type: string
+              description: Route prefix (for example `cu` or `cursor`); omitted when the id has none.
+            effort:
+              type: string
+              enum: [none, minimal, low, medium, high, xhigh, max]
+              description: Effort marker the id names; omitted when none.
+            fast:
+              type: boolean
+              description: True when the id names the fast speed mode; omitted when false.
         supportedEfforts:
           type: array
           items: { type: string, enum: [none, minimal, low, medium, high, xhigh, max] }
@@ -10908,7 +10997,9 @@ components:
         field is authoritative: omitting `name` or `models` clears them;
         `stream` omitted resets to the domain default `true`. `apiKey` is
         write-only and tri-state (absent = keep, `""` = clear, value =
-        set). Server-owned `optionalContent` on stored models is preserved
+        set); `credential` writes a cloud identity and conflicts with a
+        present `apiKey`. Server-owned `optionalContent` on stored models
+        is preserved
         across the replace for model `id`s that survive — it is never on
         the wire and cannot be written here.
       properties:
@@ -10925,9 +11016,37 @@ components:
           type: string
           writeOnly: true
           description: Tri-state credential write — never echoed back.
+        credential:
+          $ref: "#/components/schemas/ProviderCredentialInput"
         models:
           type: array
           items: { $ref: "#/components/schemas/ModelInput" }
+      additionalProperties: false
+
+    ProviderCredentialInput:
+      type: object
+      required: [source]
+      description: |
+        The write-side cloud identity — the only non-api-key credential a
+        document can carry (`oauth` stays sign-in-flow-owned). Mutually
+        exclusive with `apiKey`: a document setting both is `400`.
+        Absent keeps the stored credential; `apiKey: ""` or
+        `DELETE /api/providers/{id}/credential` clears it — including a
+        service account's vaulted document.
+      properties:
+        source:
+          type: string
+          enum: [adc, service_account]
+          description: |
+            `adc` uses the machine's Application Default Credentials;
+            `service_account` reads the JSON document in `serviceAccount`.
+        serviceAccount:
+          type: string
+          writeOnly: true
+          description: |
+            The service-account JSON document — required iff `source` is
+            `service_account`, rejected for `adc`. Vaulted under
+            `provider/<id>/cloud_identity`; never echoed back.
       additionalProperties: false
 
     Settings:
@@ -11937,12 +12056,19 @@ components:
 
     AgentProbeInput:
       type: object
-      required: [command]
       description: |
-        The candidate definition the wizard wants proven — the same fields
-        `PUT /api/agents/{agentId}` stores. `env` values are launch literals
-        or stored refs, exactly as an upsert would keep them.
+        Exactly one of two forms. `id` names a stored agent: the server
+        resolves its command, args, and environment — vaulted values
+        included — and probes that definition. Otherwise the body is the
+        candidate definition the wizard wants proven — the same fields
+        `PUT /api/agents/{agentId}` stores; `env` values are launch literals
+        or stored refs, exactly as an upsert would keep them. `id` together
+        with any of `command`, `args`, or `env` is `400`.
+      oneOf:
+        - required: [id]
+        - required: [command]
       properties:
+        id: { type: string, minLength: 1 }
         command: { type: string, minLength: 1 }
         args: { type: array, items: { type: string } }
         env: { type: object, additionalProperties: { type: string } }
@@ -12354,10 +12480,10 @@ components:
       type: object
       required: [kind, id, name]
       properties:
-        kind: { type: string, enum: [file, folder, skill, mcp, browser_tab] }
+        kind: { type: string, enum: [file, folder, skill, mcp, command, conversation, project, ticket, browser_tab, memory, automation] }
         id: { type: string }
         name: { type: string }
-        detail: { type: string, description: "For a file or folder, its path in the workspace; for a browser tab, its URL." }
+        detail: { type: string, description: "For a file or folder, its path in the workspace; for a browser tab, its URL; for a memory, its description." }
 
     BrowserStatus:
       type: object
@@ -12732,6 +12858,7 @@ components:
               id: { type: string }
               native: { type: boolean }
               needsModel: { type: boolean }
+              problem: { type: string }
         agents:
           type: array
           items: { $ref: "#/components/schemas/WebSearchAgentOption" }

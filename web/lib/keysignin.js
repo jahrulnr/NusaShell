@@ -29,6 +29,38 @@ export function keySignInNoticeFor(result) {
   return KEY_SIGN_IN_NOTICE[result] || KEY_SIGN_IN_NOTICE.failed;
 }
 
+// A sign-in the provider wizard started marks sessionStorage so the
+// callback can route its result back to the wizard instead of the
+// provider's settings page. The marker is single-use: finishKeySignIn
+// clears it and parks the outcome under SETUP_RESULT_KEY for the wizard
+// to take on the way back.
+export const SETUP_SIGN_IN_KEY = 'nusashell.setupSignIn';
+export const SETUP_RESULT_KEY = 'nusashell.setupSignInResult';
+
+export function markSetupSignIn(storage, providerId) {
+  storage.setItem(SETUP_SIGN_IN_KEY, String(providerId));
+}
+
+export function setupSignInPending(storage) {
+  return storage.getItem(SETUP_SIGN_IN_KEY) || '';
+}
+
+export function takeSetupSignInResult(storage) {
+  const raw = storage.getItem(SETUP_RESULT_KEY);
+  if (raw === null || raw === undefined) return null;
+  storage.removeItem(SETUP_RESULT_KEY);
+  try {
+    const v = JSON.parse(raw);
+    return v && typeof v === 'object' ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+export function storeSetupSignInResult(storage, providerId, result) {
+  storage.setItem(SETUP_RESULT_KEY, JSON.stringify({ providerId, result }));
+}
+
 // keySignInCallbackPath reads /key-sign-in/<providerId>/<signInId> —
 // exactly two non-empty segments, each URI-decoded. Anything else is not
 // a callback and returns null.
@@ -47,7 +79,7 @@ export function keySignInCallbackPath(pathname) {
 // provider's settings — a 401 included, so the code never stays in the
 // address bar — and toasts the outcome. Returns false on a path that is
 // not a callback.
-export async function finishKeySignIn({ pathname, search, api, replaceState, toast }) {
+export async function finishKeySignIn({ pathname, search, api, replaceState, toast, storage = globalThis.sessionStorage }) {
   const cb = keySignInCallbackPath(pathname);
   if (!cb) return false;
   const code = new URLSearchParams(search || '').get('code') ?? '';
@@ -58,6 +90,16 @@ export async function finishKeySignIn({ pathname, search, api, replaceState, toa
     // A 401 means the session is gone — the login gate is up and the owner
     // starts again; it reads as an expired consent, not a failure.
     result = err instanceof ApiError && err.status === 401 ? 'expired' : 'failed';
+  }
+  // A wizard-started sign-in returns to the wizard: park the result where
+  // the setup flow takes it and rewrite to the app root. Anything else
+  // keeps landing on the provider's settings page.
+  if (storage && setupSignInPending(storage) === cb.providerId) {
+    storage.removeItem(SETUP_SIGN_IN_KEY);
+    storeSetupSignInResult(storage, cb.providerId, result);
+    replaceState('/');
+    toast(keySignInNoticeFor(result));
+    return true;
   }
   replaceState('/#/settings/providers/' + cb.providerId);
   toast(keySignInNoticeFor(result));

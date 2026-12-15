@@ -34,7 +34,11 @@ because they can use the same model.
 2. Read `references/_shared/integration-lifecycle.md`, then the chosen wire
    contract. Verify the exact endpoint/model or agent/version and the
    features the app actually needs. Use the project's credential setup;
-   don't ask the user to paste a secret.
+   don't ask the user to paste a secret. Never build a sign-in that spends an
+   Anthropic Claude consumer subscription (Free, Pro, Max) or a Google
+   Antigravity/Gemini CLI account's OAuth token from third-party code: both
+   vendors forbid it. Use an API key or cloud provider, or run the vendor's own
+   agent over ACP (NusaShell: `docs/adr/0017-subscription-sign-in-policy.md`).
 3. Wire one path from the app action to the AI boundary and back. A summarizer
    should return its usable result from one real request shape. An agent task
    panel should open or restore a session, submit the task, and distinguish

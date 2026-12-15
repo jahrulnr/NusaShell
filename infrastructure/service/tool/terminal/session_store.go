@@ -13,6 +13,7 @@ import (
 	"time"
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/service/workload"
 )
 
 const (
@@ -34,15 +35,19 @@ type SessionStore struct {
 	epoch       map[string]uint64 // bumped when a room is reaped
 	globalEpoch uint64            // bumped by TerminateAll
 	environment dservice.CommandEnvironment
+	// workloads supervises each session's memory boundary; nil runs
+	// sessions unwrapped — the pre-boundary behavior.
+	workloads *workload.Supervisor
 	// onExit hears every opted-in session's exit.
 	onExit dservice.CompletionSink
 }
 
-func NewSessionStore(environment dservice.CommandEnvironment) *SessionStore {
+func NewSessionStore(environment dservice.CommandEnvironment, workloads *workload.Supervisor) *SessionStore {
 	return &SessionStore{
 		rooms:       map[string]map[int]*terminalSession{},
 		epoch:       map[string]uint64{},
 		environment: environment,
+		workloads:   workloads,
 	}
 }
 
@@ -74,7 +79,7 @@ func (s *SessionStore) Open(ctx context.Context, convID string, req dservice.Ter
 	if s.environment != nil {
 		env = s.environment.Environ()
 	}
-	sess, err := spawnSession(convID, 0, req, env)
+	sess, err := spawnSession(convID, 0, req, env, s.workloads)
 	if err != nil {
 		return nil, err
 	}
@@ -126,13 +131,15 @@ func (s *SessionStore) watchExit(convID string, gen, global uint64, sess *termin
 	}
 	sess.mu.Lock()
 	tail := string(sess.pending)
-	code, signal := sess.exitCode, sess.signal
+	code, signal, oom := sess.exitCode, sess.signal, sess.oomKilled
 	sess.mu.Unlock()
 	if len(tail) > completionTail {
 		tail = tail[len(tail)-completionTail:]
 	}
 	status, detail := "exited", fmt.Sprintf("exit %d", code)
 	switch {
+	case signal != "" && oom:
+		status, detail = "failed", "killed by memory limit"
 	case signal != "":
 		status, detail = "failed", "killed: "+signal
 	case code != 0:

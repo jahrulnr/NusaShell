@@ -106,7 +106,7 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 		}
 		bearerToken = bearer.Token
 		bearerAccountID = bearer.AccountID
-		ctx = dservice.WithWebProvider(ctx, dservice.WebProviderOf(prov, model.ID(), bearer.Token))
+		ctx = dservice.WithWebProvider(ctx, dservice.WebProviderOf(prov, model.ID(), bearer.Token, bearerAccountID))
 	}
 	ccfg.Normalize()
 	// A room-bound limit set — the review room's step and compaction

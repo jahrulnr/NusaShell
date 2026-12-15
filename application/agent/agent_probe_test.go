@@ -16,6 +16,7 @@ import (
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	repoagent "github.com/jahrulnr/nusashell/infrastructure/repository/agent"
+	reposecret "github.com/jahrulnr/nusashell/infrastructure/repository/secret"
 )
 
 // probeRuntime answers Probe with a scripted result and records every
@@ -63,6 +64,7 @@ type countingRepo struct {
 	drepo.Agent
 	saves    int
 	inspects int
+	loads    int
 }
 
 func (r *countingRepo) Save(ctx context.Context, a *aggregate.Agent) error {
@@ -73,6 +75,11 @@ func (r *countingRepo) Save(ctx context.Context, a *aggregate.Agent) error {
 func (r *countingRepo) Inspect(ctx context.Context, id string) (*aggregate.Agent, error) {
 	r.inspects++
 	return r.Agent.Inspect(ctx, id)
+}
+
+func (r *countingRepo) Load(ctx context.Context, id string) (*aggregate.Agent, error) {
+	r.loads++
+	return r.Agent.Load(ctx, id)
 }
 
 func probeFixture(t *testing.T, rt *probeRuntime) (*AgentApp, *countingRepo) {
@@ -187,6 +194,118 @@ func TestProbeNeedsARuntime(t *testing.T) {
 	_, err := app.Probe(context.Background(), ProbeInput{Command: "agent"})
 	if err == nil || apperror.As(err).StatusCode() != 503 {
 		t.Fatalf("err = %v, want a 503", err)
+	}
+}
+
+// A stored id probes the stored definition: the runtime sees the stored
+// command and args and the environment resolved from the vault — the same
+// launch a turn would make — under a disposable probe- id, and the verdict
+// passes through unchanged.
+func TestProbeLoadsAStoredAgentWithResolvedEnv(t *testing.T) {
+	dir := t.TempDir()
+	secrets, err := reposecret.New(dir + "/secrets.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := &probeRuntime{result: dservice.AgentProbe{Models: []string{"m1"}}}
+	app := New(repoagent.New(dir+"/agents", secrets), rt, nil, nil)
+	if _, err := app.Upsert(context.Background(), Input{
+		ID: "fake", Name: "Fake", Command: "fake", Args: []string{"acp"},
+		Env: map[string]string{"API_KEY": "s3cret"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	out, err := app.Probe(context.Background(), ProbeInput{ID: "fake"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !out.OK || len(out.Models) != 1 || out.Models[0] != "m1" {
+		t.Fatalf("result = %+v, want the runtime's verdict passed through", out)
+	}
+	a := rt.agent
+	if a == nil || a.Command() != "fake" || !slices.Equal(a.Args(), []string{"acp"}) {
+		t.Fatalf("probed agent = %+v", a)
+	}
+	if !strings.HasPrefix(a.ID(), "probe-") {
+		t.Fatalf("probe id = %q, want a probe- handle", a.ID())
+	}
+	if got := a.Env()["API_KEY"]; got != "s3cret" {
+		t.Fatalf("probe env API_KEY = %q, want the vaulted value resolved", got)
+	}
+}
+
+// An id mixed with any candidate field is refused before the store or the
+// runtime is touched — exactly one form per probe.
+func TestProbeRejectsIDMixedWithCandidateFields(t *testing.T) {
+	rt := &probeRuntime{}
+	app, repo := probeFixture(t, rt)
+	for _, in := range []ProbeInput{
+		{ID: "x", Command: "c"},
+		{ID: "x", Args: []string{"a"}},
+		{ID: "x", Env: map[string]string{"K": "v"}},
+	} {
+		_, err := app.Probe(context.Background(), in)
+		if err == nil || apperror.As(err).StatusCode() != 400 ||
+			!strings.Contains(err.Error(), "probe takes either id or command, args, and env, not both") {
+			t.Fatalf("in %+v: err = %v, want the 400 both-forms refusal", in, err)
+		}
+	}
+	if repo.loads != 0 || repo.inspects != 0 || repo.saves != 0 {
+		t.Fatalf("mixed probe touched the store: loads=%d inspects=%d saves=%d", repo.loads, repo.inspects, repo.saves)
+	}
+	if len(rt.calls) != 0 {
+		t.Fatalf("runtime calls = %v, want none", rt.calls)
+	}
+}
+
+// An unknown id is the repository's own 404, not a probe failure — and the
+// runtime is never asked.
+func TestProbeUnknownIDIsTheRepositories404(t *testing.T) {
+	rt := &probeRuntime{}
+	app, repo := probeFixture(t, rt)
+	_, err := app.Probe(context.Background(), ProbeInput{ID: "ghost"})
+	if err == nil || apperror.As(err).StatusCode() != 404 {
+		t.Fatalf("err = %v, want the repository's 404", err)
+	}
+	if repo.loads != 1 {
+		t.Fatalf("loads = %d, want 1", repo.loads)
+	}
+	if len(rt.calls) != 0 {
+		t.Fatalf("runtime calls = %v, want none", rt.calls)
+	}
+}
+
+// No runtime answers before any repository read, stored id or not.
+func TestProbeStoredIDNeedsARuntime(t *testing.T) {
+	repo := &countingRepo{Agent: repoagent.New(t.TempDir(), nil)}
+	app := New(repo, nil, nil, nil)
+	_, err := app.Probe(context.Background(), ProbeInput{ID: "x"})
+	if err == nil || apperror.As(err).StatusCode() != 503 {
+		t.Fatalf("err = %v, want a 503", err)
+	}
+	if repo.loads != 0 {
+		t.Fatal("no runtime must answer 503 before any repository read")
+	}
+}
+
+// A stored-id probe hangs on the same deadline a candidate does: the
+// verdict is the server's own timeout, not a different path.
+func TestProbeStoredIDTimesOutLikeACandidate(t *testing.T) {
+	rt := &probeRuntime{hang: true}
+	repo := &countingRepo{Agent: repoagent.New(t.TempDir(), nil)}
+	app := New(repo, rt, nil, nil, WithProbeDeadline(50*time.Millisecond))
+	if _, err := app.Upsert(context.Background(), Input{ID: "hang", Name: "Hang", Command: "agent"}); err != nil {
+		t.Fatal(err)
+	}
+	out, err := app.Probe(context.Background(), ProbeInput{ID: "hang"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !out.TimedOut || out.OK {
+		t.Fatalf("result = %+v, want timedOut=true ok=false", out)
+	}
+	if !strings.Contains(out.Error, "did not answer within") {
+		t.Fatalf("error = %q, want it to name the deadline", out.Error)
 	}
 }
 

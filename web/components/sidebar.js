@@ -21,7 +21,8 @@ import { bindingFact } from '../lib/binding.js';
 import { slug } from '../lib/references.js';
 import { roomAvatar } from '../lib/thread-avatar.js';
 import { UsageRings } from './usage-rings.js';
-import { setDrag, readDrag, dragKind } from '../lib/dnd.js';
+import { readDrag, dragKind } from '../lib/dnd.js';
+import { ReferenceSource, ReferenceMenuItem } from './reference-source.js';
 
 const DAY = 864e5;
 
@@ -405,8 +406,9 @@ function ProjectRow({ project: p, open, count, onToggle, target, dropOver }) {
     setMenu(false);
     try { await api.pinProject(p.id, !p.pinned); await loadProjects(); } catch (err) { toast('Could not update the project: ' + errorText(err), 'error'); }
   };
-  return html`<div class=${cx('group relative flex items-center rounded-lg hover:bg-hover', target && 'bg-hover', dropOver && DROP_TARGET)}
-    draggable=${true} onDragStart=${(e) => setDrag(e, { kind: 'project', id: p.id, name: slug(p.name), detail: p.name })} data-project-row=${p.id}>
+  const candidate = { kind: 'project', id: p.id, name: slug(p.name), detail: p.name };
+  return html`<${ReferenceSource} candidate=${candidate} data-project-row=${p.id}
+    class=${cx('group flex items-center rounded-lg hover:bg-hover', target && 'bg-hover', dropOver && DROP_TARGET)}>
     <button type="button" onClick=${onToggle} aria-expanded=${open} title=${p.folders.join('\n')}
       class="flex-1 min-w-0 flex items-center gap-1.5 h-8 pl-1.5 pr-1 text-[13px] text-left">
       <${Icon} name=${open ? 'chevronDown' : 'chevronRight'} size=${13} class="text-faint" />
@@ -418,11 +420,12 @@ function ProjectRow({ project: p, open, count, onToggle, target, dropOver }) {
     <${IconButton} icon="more" size=${14} label=${'Project actions: ' + p.name} class="size-7 opacity-0 max-md:opacity-100 group-hover:opacity-100 focus:opacity-100"
       onPointerDownCapture=${press.onPointerDownCapture} onClick=${press.onClick} />
     <${Popover} open=${menu} onClose=${() => setMenu(false)} layer="top" placement="bottom-end" label="Project actions" class="sm:w-52 py-1">
+      <${ReferenceMenuItem} candidate=${candidate} onDone=${() => setMenu(false)} />
       <${MenuItem} icon="plus" onClick=${() => { setMenu(false); newThreadIn(p.id); }}>New thread</${MenuItem}>
       <${MenuItem} icon="pin" onClick=${pin}>${p.pinned ? 'Unpin' : 'Pin to top'}</${MenuItem}>
       <${MenuItem} icon="pencil" onClick=${() => { setMenu(false); editProject(p); }}>Edit project</${MenuItem}>
     </${Popover}>
-  </div>`;
+  </${ReferenceSource}>`;
 }
 
 // bossLine is the one line under NusaBoss's name: what most needs the owner
@@ -494,9 +497,9 @@ export function ThreadRow({ thread: x, active, compact, projects, onDelete, chat
   // sentence is the same words the room uses. No extra read: the list
   // projection already carries bindingStatus.
   const bindFact = bindingFact(x);
-  return html`<div class=${cx('group relative flex items-center rounded-lg', active ? 'bg-hover' : 'hover:bg-hover', deleting && 'opacity-50 pointer-events-none')}
-    aria-busy=${deleting || saving || undefined}>
-    <a href=${'#/c/' + encodeURIComponent(x.id)} aria-current=${active ? 'page' : undefined} data-thread-row=${x.id}
+  // A thread with no label cannot be named in a message: no drag, no action.
+  const candidate = x.label ? { kind: 'conversation', id: x.id, name: x.label, detail: x.title || '' } : null;
+  const body = html`<a href=${'#/c/' + encodeURIComponent(x.id)} aria-current=${active ? 'page' : undefined} data-thread-row=${x.id}
       onClick=${onOpen ? (e) => {
         // A plain click opens the room inside the pane; a modified click
         // keeps the thread address for a new tab or a copied link.
@@ -505,7 +508,6 @@ export function ThreadRow({ thread: x, active, compact, projects, onDelete, chat
         onOpen(x.id);
       } : undefined}
       title=${chats?.length ? chatTitles(chats) : undefined}
-      draggable=${true} onDragStart=${(e) => setDrag(e, { kind: 'conversation', id: x.id, name: x.label || '', detail: x.title || '' })}
       class=${cx('flex-1 min-w-0 flex items-center gap-2 pl-2.5 pr-1 text-[13px]', status || chatLine ? 'min-h-8 py-1' : compact ? 'h-7' : 'h-8', active ? 'text-fg' : 'text-muted hover:text-fg')}>
       ${watching(x) ? html`<span class="orb live" title="Working"></span>` : failed ? html`<span class="size-2 shrink-0 rounded-full bg-bad" title="Last turn failed"></span>` : work ? html`<span class="orb idle" title=${work}></span>` : compact ? null : html`<span class="size-2 shrink-0"></span>`}
       <span aria-hidden="true" class="flex size-5 shrink-0 items-center justify-center rounded-md bg-raised text-[12px] leading-none text-muted">${roomAvatar(x)}</span>
@@ -537,13 +539,18 @@ export function ThreadRow({ thread: x, active, compact, projects, onDelete, chat
             onClick=${() => { close(); annotateRoom(x.id, { projectId: p.id }); }}>${p.name}</${MenuItem}>`)}
           ${x.projectId && html`<${MenuItem} icon="x" onClick=${() => { close(); annotateRoom(x.id, { projectId: '' }); }}>No project</${MenuItem}>`}
           ${!projects.length && html`<p class="px-3 py-1.5 text-[12px] text-faint">No projects yet.</p>`}`
-        : html`<${MenuItem} icon="pin" onClick=${() => { close(); annotateRoom(x.id, { pinned: !x.pinned }); }}>${x.pinned ? 'Unpin' : 'Pin to top'}</${MenuItem}>
+        : html`${candidate && html`<${ReferenceMenuItem} candidate=${candidate} onDone=${close} />`}
+          <${MenuItem} icon="pin" onClick=${() => { close(); annotateRoom(x.id, { pinned: !x.pinned }); }}>${x.pinned ? 'Unpin' : 'Pin to top'}</${MenuItem}>
           ${!x.resident && html`<${MenuItem} icon="layers" onClick=${() => setMoving(true)}>Move to project…</${MenuItem}>`}
           <${MenuItem} icon="shield" onClick=${() => { close(); annotateRoom(x.id, { memoryOff: !x.memoryOff }); }}>${x.memoryOff ? 'Use memory here' : 'Keep memory out of here'}</${MenuItem}>
           <div class="my-1 border-t border-line"></div>
           <${MenuItem} icon="trash" danger onClick=${() => { close(); onDelete(); }}>Delete thread</${MenuItem}>`}
-    </${Popover}>`}
-  </div>`;
+    </${Popover}>`}`;
+  const rowClass = cx('group relative flex items-center rounded-lg', active ? 'bg-hover' : 'hover:bg-hover', deleting && 'opacity-50 pointer-events-none');
+  const busy = deleting || saving || undefined;
+  return candidate
+    ? html`<${ReferenceSource} candidate=${candidate} class=${rowClass} aria-busy=${busy}>${body}</${ReferenceSource}>`
+    : html`<div class=${rowClass} aria-busy=${busy}>${body}</div>`;
 }
 
 function MenuItem({ icon, children, onClick, danger, disabled }) {

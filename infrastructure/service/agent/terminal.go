@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jahrulnr/nusashell/infrastructure/service/agent/acp"
+	"github.com/jahrulnr/nusashell/infrastructure/service/workload"
 )
 
 type terminal struct {
@@ -92,16 +93,19 @@ type TerminalManager struct {
 	terms     map[string]*terminal
 	log       *slog.Logger
 	loginPath func() string
+	// workloads supervises each terminal's memory boundary; nil runs
+	// terminals unwrapped — the pre-boundary behavior.
+	workloads *workload.Supervisor
 }
 
-func NewTerminalManager(log *slog.Logger, loginPath func() string) *TerminalManager {
+func NewTerminalManager(log *slog.Logger, loginPath func() string, workloads *workload.Supervisor) *TerminalManager {
 	if log == nil {
 		log = slog.Default()
 	}
 	if loginPath == nil {
 		loginPath = func() string { return os.Getenv("PATH") }
 	}
-	tm := &TerminalManager{terms: map[string]*terminal{}, log: log.With("component", "terminals"), loginPath: loginPath}
+	tm := &TerminalManager{terms: map[string]*terminal{}, log: log.With("component", "terminals"), loginPath: loginPath, workloads: workloads}
 	go tm.cleanupLoop()
 	return tm
 }
@@ -165,9 +169,20 @@ func (tm *TerminalManager) create(_ context.Context, raw json.RawMessage, roots 
 		lastUsed:  time.Now(),
 		notify:    notify,
 	}
-	if err := cmd.Start(); err != nil {
+	// The memory boundary wraps the argv — systemd-run execs the command,
+	// so pipes, process group and exit status are unchanged. A refused
+	// launch (unavailable boundary or spent aggregate budget) answers an
+	// RPC error naming the cause.
+	lease, err := tm.workloads.Lease()
+	if err != nil {
 		return nil, &acp.RPCError{Code: acp.CodeInternalError, Message: err.Error()}
 	}
+	lease.Apply(cmd)
+	if err := cmd.Start(); err != nil {
+		lease.Finish()
+		return nil, &acp.RPCError{Code: acp.CodeInternalError, Message: err.Error()}
+	}
+	lease.Started()
 	tm.mu.Lock()
 	tm.terms[t.id] = t
 	tm.mu.Unlock()
@@ -194,6 +209,11 @@ func (tm *TerminalManager) create(_ context.Context, raw json.RawMessage, roots 
 		go read(stderr)
 		wg.Wait()
 		err := cmd.Wait()
+		if lease.Finish() {
+			// The scope's oom counters — not the bare signal — confirm the
+			// kernel OOM killer ended this terminal inside its memory budget.
+			tm.log.Warn("agent terminal killed by memory limit", "id", t.id, "command", t.command)
+		}
 		status := exitStatus(cmd, err)
 		t.mu.Lock()
 		t.running = false

@@ -11,10 +11,7 @@ import { openPreview } from './preview.js';
 import { api, errorText } from '../lib/api.js';
 import { Icon } from './icons.js';
 import { cx, Popover, Kbd, Spinner, Marker, usePopoverOpen } from './ui.js';
-import { ModelPicker, WorkspacePicker, ContextMeter } from './pickers.js';
-import { GenerationPicker } from './studio.js';
-import { AgentOptions } from './agentbar.js';
-import { PersonaPicker } from './personas.js';
+import { ThreadSettingsChip, ContextBar } from './threadsettings.js';
 import { useReferenceChoices, ReferenceMenu } from './references.js';
 import { StudioReferences } from './studio-references.js';
 import { placeParams } from '../lib/place.js';
@@ -28,12 +25,18 @@ const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
 
 // What the overlay says a drop does. A drag's data is unreadable until the drop,
 // so the line names the kind of selection, not the thread or file it carries.
-const DROP_LINE = { files: 'Drop files to attach', conversation: 'Drop to mention', project: 'Drop to mention', file: 'Drop to reference', folder: 'Drop to reference', ticket: 'Drop to reference', browser_tab: 'Drop to reference' };
+const DROP_LINE = { files: 'Drop files to attach', conversation: 'Drop to mention', project: 'Drop to mention', file: 'Drop to reference', folder: 'Drop to reference', ticket: 'Drop to reference', browser_tab: 'Drop to reference', skill: 'Drop to reference', mcp: 'Drop to reference', memory: 'Drop to reference', automation: 'Drop to reference' };
 
-// dropLine is what the overlay says a drop does. A studio room names its
-// references — a frame, a soundtrack, text only — while a chat room keeps
-// the selection kinds DROP_LINE already names.
+// dropLine is what the overlay says a drop does. A named selection's drop
+// is a reference or a mention — the studio intake's verdict says which,
+// and a refusal names its reason. A file's medium is unreadable until the
+// drop, so the file kinds keep the studio's own promise.
 const dropLine = (room, kind) => {
+  if (kind !== 'file' && kind !== 'files') {
+    const verdict = intakeFor(room, { kind }, {});
+    if (verdict.action === 'refuse') return verdict.message;
+    return DROP_LINE[kind] || '';
+  }
   const studio = studioKind(room);
   if (studio === 'image') return 'Drop images to use as references';
   if (studio === 'video') return 'Drop a frame, or audio for the soundtrack';
@@ -220,7 +223,7 @@ export function Tray({ room }) {
     count('i:') && `${count('i:')} queued`,
     heldItems.length > 0 && `${heldItems.length} held`,
   ].filter(Boolean).join(' · ');
-  return html`<div data-tray class="mx-3 mb-0 rounded-t-xl border border-b-0 border-line bg-panel/80 px-3 py-2 flex flex-col gap-1.5 text-[13px]">
+  return html`<div data-tray class="mx-3 mb-0 rounded-t-xl border border-b-0 border-line bg-panel/80 px-3 py-2 flex flex-col gap-1.5 text-[13px] max-h-[20vh] overflow-y-auto sm:max-h-[30vh]">
     ${heldBanner}
     ${folded ? rows[0] : html`<div class="flex flex-col gap-1.5 max-h-48 overflow-y-auto">
       ${sideRows}${steerRows}
@@ -344,6 +347,7 @@ export function Composer({ room }) {
   const steering = canSteer(r.live);
   const steerTurnId = steering ? r.live.turnId : '';
   const [menu, setMenu] = usePopoverOpen(steering);
+  const [attachMenu, setAttachMenu] = usePopoverOpen(steering);
   // Binding health (BL-35): the chip carries the marker, and this line says
   // what the next message will do. Nothing is claimed before the catalog
   // answers; a failed read is silence, not "the model is gone".
@@ -383,10 +387,6 @@ export function Composer({ room }) {
   const fileInput = useRef();
   // What a drag over the box would do: '' for none, 'files', or the kind it carries.
   const [drop, setDrop] = useState('');
-  // On a phone the row is the field, its buttons, and the context ring. The
-  // pickers live in a tray that folds out above them. The ring stays in the
-  // row at every width, so the tray never draws a second one.
-  const [options, setOptions] = useState(false);
   const uploading = r.files.some((f) => f.status === 'uploading');
   const readyFiles = r.files.filter((f) => f.status === 'ready');
   // A native command runs on the server, but the box stays usable: a message
@@ -412,6 +412,31 @@ export function Composer({ room }) {
   useEffect(() => setActive(firstEnabled(matches)), [matches.length, triggerKey]);
   useEffect(() => { if (dismissed && dismissed !== triggerKey) setDismissed(''); }, [triggerKey]);
   const refs = liveReferences(r.draft, r.refs);
+  // A "Reference in message" action or the wrapper's R key queued candidates
+  // for this room before its composer was on screen; each lands where a drop
+  // would put it — once — and the queue entry is spent.
+  const pending = s.pendingReferences?.[r.key];
+  useEffect(() => {
+    if (!pending?.length) return;
+    delete s.pendingReferences[r.key];
+    let text = r.draft, acc = liveReferences(text, r.refs);
+    const sel = document.activeElement === ta.current ? ta.current.selectionStart : null;
+    let at = Number.isFinite(sel) ? Math.min(sel, text.length) : text.length;
+    for (const c of pending) {
+      if (c.kind === 'conversation' && !c.name) continue;
+      const next = insertReference(text, at, c, acc);
+      at = next.text.length;
+      text = next.text;
+      acc = next.refs;
+    }
+    r.draft = text;
+    r.refs = acc;
+    r.caret = text.length;
+    const trig = referenceTrigger(text, text.length);
+    setDismissed(trig ? trig.start + ':' + trig.prefix : '');
+    bump((n) => n + 1);
+    emit();
+  }, [pending, r.key]);
   const trackCaret = (e) => setCaret(e.target.selectionStart === e.target.selectionEnd ? e.target.selectionStart : null);
   const pick = (c) => {
     const t = open;
@@ -493,6 +518,10 @@ export function Composer({ room }) {
     bump((n) => n + 1);
     emit();
   }, r.key);
+  // The dictation takeover: while the microphone is open or the transcript
+  // is on its way, the row keeps only the pill, Stop and Send — the settings
+  // chip, the meter and attach step aside until it lands.
+  const dictating = voice.phase === 'recording' || voice.phase === 'transcribing';
   useEffect(() => {
     if (!r.dictate) return;
     r.dictate = false;
@@ -629,6 +658,12 @@ export function Composer({ room }) {
   const placeholder = steering ? 'Steer this turn…' : queues ? 'Queue a follow-up…' : studioPlaceholder || (fresh ? 'What should we work on?' : 'Reply…');
   const primaryLabel = native ? `Run /${native}` : steering ? 'Steer' : queues ? 'Add to queue' : 'Send';
   const primaryTitle = primaryLabel + ' (Enter)';
+  // The stack above the textarea scrolls inside its own cap, so a room with
+  // many quotes, files, refs or tray notes cannot push the field off screen.
+  // It wraps only what it holds — no empty scroll box — and never the
+  // textarea or its measure mirror, which must stay in the measured flow.
+  const stack = r.quotes.length > 0 || studioFiles.length > 0 || chipFiles.length > 0 || !!r.recording
+    || refs.length > 0 || !!r.command || !!studioHint;
 
   return html`<div class="w-full pb-[max(12px,env(safe-area-inset-bottom))]">
     ${(bindingLine || seedLine) && html`<p data-binding-line class="mb-1.5 px-1 text-[13px] text-muted break-words">${bindingLine || seedLine}</p>`}
@@ -639,6 +674,7 @@ export function Composer({ room }) {
       onDrop=${onDrop}
       class=${cx('relative rounded-2xl border border-line bg-raised shadow-sm focus-within:border-[color-mix(in_srgb,var(--accent)_45%,var(--line))] transition-colors', (r.steers.length || (r.inputItems?.length || 0)) && 'rounded-t-xl', drop && 'border-accent')}>
       ${drop && html`<div class="absolute inset-0 z-10 rounded-[inherit] bg-[color-mix(in_srgb,var(--accent)_10%,transparent)] border-2 border-dashed border-accent flex items-center justify-center text-sm text-accent pointer-events-none">${dropLine(r, drop)}</div>`}
+      ${stack && html`<div class="max-h-[20vh] overflow-y-auto sm:max-h-[30vh]">
       ${r.quotes.length > 0 && html`<div class="flex flex-col gap-1.5 px-3 pt-2.5">
         ${r.quotes.map((q) => html`<${QuoteChip} key=${q.key} room=${r} q=${q} />`)}
       </div>`}
@@ -687,6 +723,7 @@ export function Composer({ room }) {
         ? html`<${CommandFailure} room=${r} field=${ta} />`
         : html`<${CommandReceipt} command=${r.command} />`)}
       ${studioHint && html`<p class="px-3 pb-1 text-xs text-faint">${studioHint}</p>`}
+      </div>`}
       <textarea ref=${ta} rows=${1} value=${r.draft} placeholder=${placeholder} aria-label="Message"
         role="combobox" aria-autocomplete="list" aria-expanded=${!!(open && (matches.length || choices.message))}
         aria-controls="reference-menu" aria-activedescendant=${open && matches.length ? 'ref-opt-' + Math.min(active, matches.length - 1) : undefined}
@@ -704,58 +741,61 @@ export function Composer({ room }) {
         class="composer-input"></textarea>
       <textarea ref=${measure} rows=${1} aria-hidden="true" tabIndex=${-1} readOnly
         class="composer-input composer-measure"></textarea>
-      ${options && html`<div class="sm:hidden flex flex-wrap items-center gap-1.5 px-2 pt-2">
-        <${WorkspacePicker} room=${r} />
-        <${GenerationPicker} room=${r} />
-        ${!studio && html`<${AgentOptions} room=${r} />`}
-      </div>`}
       <div class="flex items-center gap-1 px-2 pb-2 pt-1">
         <input ref=${fileInput} type="file" multiple class="hidden" accept=${studio === 'image' ? 'image/*' : studio === 'video' ? 'image/*,audio/*' : undefined}
           onChange=${(e) => { attachFiles(r, [...e.target.files]); e.target.value = ''; }} />
-        ${canAttach && html`
-        <button type="button" onClick=${() => fileInput.current?.click()}
-          title=${studio === 'image' ? 'Add reference images' : studio === 'video' ? 'Add a first frame, a last frame, or audio' : 'Attach files'}
-          aria-label=${studio === 'image' ? 'Add reference images' : studio === 'video' ? 'Add a first frame, a last frame, or audio' : 'Attach files'}
-          class="size-8 shrink-0 inline-flex items-center justify-center rounded-lg text-muted hover:text-fg hover:bg-hover"><${Icon} name="paperclip" size=${16} /></button>`}
-        ${!fresh && !studio && html`<${PersonaPicker} room=${r} />`}
-        <${ModelPicker} room=${r} />
-        <div class="hidden sm:flex items-center gap-1 min-w-0 shrink-[3]"><${GenerationPicker} room=${r} /><${WorkspacePicker} room=${r} /></div>
-        <div class="flex-1"></div>
-        ${!studio && html`<div class="hidden sm:flex items-center gap-1 min-w-0">
-          <${AgentOptions} room=${r} />
+        ${canAttach && !dictating && html`
+        <div class="relative">
+          <button type="button" onClick=${steering ? () => setAttachMenu(!attachMenu) : () => fileInput.current?.click()}
+            title=${studio === 'image' ? 'Add reference images' : studio === 'video' ? 'Add a first frame, a last frame, or audio' : 'Attach files'}
+            aria-label=${studio === 'image' ? 'Add reference images' : studio === 'video' ? 'Add a first frame, a last frame, or audio' : 'Attach files'}
+            aria-expanded=${steering ? attachMenu : undefined}
+            class="size-10 sm:size-8 shrink-0 inline-flex items-center justify-center rounded-lg text-muted hover:text-fg hover:bg-hover"><${Icon} name="paperclip" size=${16} /></button>
+          ${steering && html`<${Popover} open=${attachMenu} onClose=${() => setAttachMenu(false)} placement="top-start" label="Attach menu" class="py-1">
+            <button type="button" onClick=${() => { setAttachMenu(false); fileInput.current?.click(); }}
+              class="w-full h-10 px-3 text-left hover:bg-hover">Attach files</button>
+            ${canDictate() && html`<button type="button" onClick=${() => { setAttachMenu(false); voice.start(); }} disabled=${voice.phase !== 'idle'}
+              class="w-full h-10 px-3 text-left hover:bg-hover disabled:opacity-50">Dictate</button>`}
+          </${Popover}>`}
         </div>`}
-        ${!studio && html`<${ContextMeter} room=${r} />`}
-        <button type="button" onClick=${() => setOptions(!options)} aria-expanded=${options} aria-label="Composer options"
-          title="Model, workspace, context" class="sm:hidden size-8 shrink-0 inline-flex items-center justify-center rounded-lg hover:bg-hover ${options ? 'text-fg bg-hover' : 'text-muted'}">
-          <${Icon} name="sliders" size=${16} />
-        </button>
-        ${canDictate() && (voice.phase === 'recording'
-          ? html`<span class="flex items-center gap-1 h-8 pl-2 pr-0.5 rounded-full bg-bad/12 text-bad">
-              <span class="size-2 rounded-full bg-bad animate-pulse" aria-hidden="true"></span>
-              <span class="text-xs tabular-nums w-8" aria-live="off">${fmtClock(voice.elapsed)}</span>
-              <button type="button" onClick=${voice.discard} title="Discard the recording (Esc)" aria-label="Discard the recording"
-                class="size-7 inline-flex items-center justify-center rounded-full hover:bg-bad/15"><${Icon} name="x" size=${13} /></button>
-              <button type="button" onClick=${voice.stop} title="Stop and transcribe" aria-label="Stop and transcribe"
-                class="size-7 inline-flex items-center justify-center rounded-full bg-bad text-white hover:brightness-110"><${Icon} name="check" size=${14} stroke=${2.5} /></button>
-            </span>`
-          : html`<button type="button" onClick=${voice.start} disabled=${voice.phase !== 'idle'}
+        ${!dictating && html`<${ThreadSettingsChip} room=${r} fresh=${fresh} studio=${studio} onClosed=${() => ta.current?.focus()} />`}
+        <div class="flex-1"></div>
+        ${!dictating && html`<${ContextBar} room=${r} />`}
+        ${dictating
+          ? voice.phase === 'recording'
+            ? html`<span class="flex items-center gap-1 h-8 pl-2 pr-0.5 rounded-full bg-bad/12 text-bad">
+                <span class="size-2 rounded-full bg-bad animate-pulse" aria-hidden="true"></span>
+                <span class="text-xs tabular-nums w-8" aria-live="off">${fmtClock(voice.elapsed)}</span>
+                <button type="button" onClick=${voice.discard} title="Discard the recording (Esc)" aria-label="Discard the recording"
+                  class="size-7 inline-flex items-center justify-center rounded-full hover:bg-bad/15"><${Icon} name="x" size=${13} /></button>
+                <button type="button" onClick=${voice.stop} title="Stop and transcribe" aria-label="Stop and transcribe"
+                  class="size-7 inline-flex items-center justify-center rounded-full bg-bad text-white hover:brightness-110"><${Icon} name="check" size=${14} stroke=${2.5} /></button>
+              </span>`
+            : html`<span role="status" aria-label="Transcribing" class="flex items-center gap-1.5 h-8 px-3 rounded-full bg-hover text-muted">
+                <${Spinner} size=${13} /><span class="text-xs">Transcribing</span>
+              </span>`
+          // Five targets at most below sm: while the turn can be steered the
+          // row already carries attach, the chip, Stop, Send and the steer
+          // chevron, so dictate steps aside — it returns when not steering.
+          : canDictate() && html`<button type="button" onClick=${voice.start} disabled=${voice.phase !== 'idle'}
               title=${voice.phase === 'transcribing' ? 'Transcribing…' : 'Dictate'} aria-label=${voice.phase === 'transcribing' ? 'Transcribing' : 'Dictate'}
-              class="size-8 shrink-0 inline-flex items-center justify-center rounded-lg text-muted hover:text-fg hover:bg-hover disabled:hover:bg-transparent">
+              class=${cx('size-10 sm:size-8 shrink-0 items-center justify-center rounded-lg text-muted hover:text-fg hover:bg-hover disabled:hover:bg-transparent',
+                steering ? 'hidden sm:inline-flex' : 'inline-flex')}>
               ${voice.phase === 'idle' ? html`<${Icon} name="mic" size=${16} />` : html`<${Spinner} size=${14} />`}
-            </button>`)}
+            </button>`}
         ${live && html`<button type="button" onClick=${() => cancel(r)} disabled=${r.live.canceling} title="Stop this turn" aria-label="Stop this turn"
-          class="size-8 shrink-0 inline-flex items-center justify-center rounded-full border border-line text-fg hover:bg-hover disabled:opacity-50">
+          class="size-10 sm:size-8 shrink-0 inline-flex items-center justify-center rounded-full border border-line text-fg hover:bg-hover disabled:opacity-50">
           ${r.live.canceling ? html`<${Spinner} size=${13} />` : html`<${Icon} name="stop" size=${12} stroke=${3} />`}
         </button>`}
         <div class="relative flex items-center">
           <button type="button" onClick=${primary} disabled=${!canSend} title=${primaryTitle} aria-label=${primaryLabel}
-            class=${cx('h-8 shrink-0 inline-flex items-center justify-center transition',
-              steering ? 'w-8 rounded-l-full pl-1' : 'size-8 rounded-full',
+            class=${cx('h-10 w-10 sm:h-8 sm:w-8 shrink-0 inline-flex items-center justify-center transition',
+              steering ? 'rounded-l-full pl-1' : 'rounded-full',
               canSend ? 'bg-fg text-bg hover:opacity-90' : 'bg-panel text-faint border border-line')}>
             ${r.command ? html`<${Spinner} size=${14} />` : html`<${Icon} name=${queues && !steering ? 'queue' : 'arrowUp'} size=${16} stroke=${2.25} />`}
           </button>
           ${steering && html`<button type="button" onClick=${() => setMenu(!menu)} aria-label="More send options" aria-expanded=${menu}
-            class=${cx('h-8 w-6 shrink-0 inline-flex items-center justify-center rounded-r-full -ml-px',
+            class=${cx('h-10 w-7 sm:h-8 sm:w-6 shrink-0 inline-flex items-center justify-center rounded-r-full -ml-px',
               canSend ? 'bg-fg text-bg border-l border-bg/20 hover:opacity-90' : 'bg-panel text-faint border border-line')}>
             <${Icon} name="chevronDown" size=${13} stroke=${2.25} />
           </button>`}

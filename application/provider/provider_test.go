@@ -23,7 +23,7 @@ func newApp(t *testing.T) (*ProviderApp, drepo.SecretStore, string) {
 	t.Cleanup(func() { secrets.Close() })
 	dir := t.TempDir()
 	repo := repoprovider.NewProviderRepository(dir, secrets)
-	return New(repo, secrets, nil, nil, nil, nil), secrets, dir
+	return New(repo, secrets, nil, nil, nil, nil, nil), secrets, dir
 }
 
 func TestUpsertGetRoundtrip(t *testing.T) {
@@ -818,5 +818,213 @@ func TestUpsertPreservesModelProvenance(t *testing.T) {
 		if flags[id] != origin {
 			t.Fatalf("%s addedBy = %q, want %q", id, flags[id], origin)
 		}
+	}
+}
+
+// Cloud-identity writes: the credential document vaults the service-account
+// JSON under its own key, the record's apiKey names the canonical credential
+// slot, and Load hydrates the cloud_identity kind back.
+func TestUpsertCloudIdentityServiceAccount(t *testing.T) {
+	app, secrets, dir := newApp(t)
+	const saJSON = `{"type":"service_account","client_email":"w@p.iam.gserviceaccount.com","private_key":"-----BEGIN PRIVATE KEY-----\nMIIB\n-----END PRIVATE KEY-----\n"}`
+	in := ProviderInput{
+		ID: "vertex", Name: "Vertex", Style: enum.StyleGenerateContent,
+		Endpoint: "https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/us-central1/publishers/google",
+		Credential: &CloudIdentityInput{
+			Source:         valueobject.CloudSourceServiceAccount,
+			ServiceAccount: saJSON,
+		},
+	}
+	if _, err := app.Upsert(t.Context(), in); err != nil {
+		t.Fatal(err)
+	}
+
+	// The SA JSON lives at its own vault entry; the canonical slot holds
+	// the credential record naming it.
+	if got, err := secrets.Get(t.Context(), "provider/vertex/cloud_identity"); err != nil || got != saJSON {
+		t.Fatalf("cloud vault = %q, %v", got, err)
+	}
+	raw, _ := os.ReadFile(dir + "/vertex.json")
+	if strings.Contains(string(raw), "service_account") ||
+		!strings.Contains(string(raw), "secret:provider/vertex/api_key") {
+		t.Fatalf("record must carry only the canonical ref, got: %s", raw)
+	}
+	credRaw, err := secrets.Get(t.Context(), "provider/vertex/api_key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"kind":"cloud_identity"`, `"source":"service_account"`, `"vault_ref":"provider/vertex/cloud_identity"`} {
+		if !strings.Contains(credRaw, want) {
+			t.Fatalf("credential record %q missing %s", credRaw, want)
+		}
+	}
+
+	// Load hydrates the kind and its material — the JSON itself stays
+	// inside the vault, never on the aggregate.
+	prov, err := app.providers.Load(t.Context(), "vertex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ci, ok := prov.Credential().CloudIdentity()
+	if !ok || ci.Source != valueobject.CloudSourceServiceAccount || ci.VaultRef != "provider/vertex/cloud_identity" {
+		t.Fatalf("hydrated credential = %+v ok=%v", ci, ok)
+	}
+	info, err := app.Get(t.Context(), "vertex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Credential.Kind() != enum.CredentialCloudIdentity || info.KeyResolved != true {
+		t.Fatalf("info credential = %+v resolved=%v", info.Credential, info.KeyResolved)
+	}
+}
+
+// adc carries no document: the credential record has no vault_ref and no
+// second vault entry exists.
+func TestUpsertCloudIdentityADC(t *testing.T) {
+	app, secrets, _ := newApp(t)
+	in := ProviderInput{
+		ID: "vertex", Name: "Vertex", Style: enum.StyleGenerateContent,
+		Endpoint:   "https://aiplatform.googleapis.com/v1",
+		Credential: &CloudIdentityInput{Source: valueobject.CloudSourceADC},
+	}
+	if _, err := app.Upsert(t.Context(), in); err != nil {
+		t.Fatal(err)
+	}
+	credRaw, err := secrets.Get(t.Context(), "provider/vertex/api_key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(credRaw, "vault_ref") {
+		t.Fatalf("adc record carries a ref: %s", credRaw)
+	}
+	if _, err := secrets.Get(t.Context(), "provider/vertex/cloud_identity"); apperror.As(err).StatusCode() != apperror.StatusNotFound {
+		t.Fatalf("adc left a cloud entry: %v", err)
+	}
+}
+
+// credential and apiKey are mutually exclusive in one document.
+func TestUpsertCloudIdentityConflictsWithAPIKey(t *testing.T) {
+	app, _, _ := newApp(t)
+	in := ProviderInput{
+		ID: "g", Name: "n", Style: enum.StyleCompletion, Endpoint: "https://x",
+		ApiKey:     new("sk-x"),
+		Credential: &CloudIdentityInput{Source: valueobject.CloudSourceADC},
+	}
+	if _, err := app.Upsert(t.Context(), in); err == nil {
+		t.Fatal("credential+apiKey upsert succeeded")
+	} else if ae := apperror.As(err); ae == nil || ae.StatusCode() != 400 {
+		t.Fatalf("err = %v, want 400", err)
+	}
+}
+
+// Input validation: adc takes no document, service_account requires one,
+// and an unknown source surfaces the domain's exact refusal.
+func TestUpsertCloudIdentityValidation(t *testing.T) {
+	app, _, _ := newApp(t)
+	base := ProviderInput{
+		ID: "g", Name: "n", Style: enum.StyleCompletion, Endpoint: "https://x",
+	}
+	cases := []struct {
+		name    string
+		cred    *CloudIdentityInput
+		wantErr string
+	}{
+		{"adc with document", &CloudIdentityInput{Source: valueobject.CloudSourceADC, ServiceAccount: "{}"}, "adc takes no service account"},
+		{"service_account empty", &CloudIdentityInput{Source: valueobject.CloudSourceServiceAccount}, "needs the service account JSON"},
+		{"unknown source", &CloudIdentityInput{Source: "gcp"}, "source must be adc or service_account"},
+	}
+	for _, tc := range cases {
+		in := base
+		in.Credential = tc.cred
+		_, err := app.Upsert(t.Context(), in)
+		if err == nil {
+			t.Fatalf("%s: upsert succeeded", tc.name)
+		}
+		ae := apperror.As(err)
+		if ae == nil || ae.StatusCode() != 400 || !strings.Contains(ae.Caused(), tc.wantErr) {
+			t.Fatalf("%s: err = %v, want 400 caused by %q", tc.name, err, tc.wantErr)
+		}
+	}
+}
+
+// Leaving service_account — to adc or to an api key — deletes the vaulted
+// JSON; clearing the credential does too.
+func TestUpsertCloudIdentityCleanup(t *testing.T) {
+	app, secrets, _ := newApp(t)
+	saIn := ProviderInput{
+		ID: "g", Name: "n", Style: enum.StyleCompletion, Endpoint: "https://x",
+		Credential: &CloudIdentityInput{
+			Source:         valueobject.CloudSourceServiceAccount,
+			ServiceAccount: `{"type":"service_account"}`,
+		},
+	}
+	if _, err := app.Upsert(t.Context(), saIn); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := secrets.Get(t.Context(), "provider/g/cloud_identity"); err != nil {
+		t.Fatal("SA entry missing after upsert")
+	}
+
+	// service_account → adc drops the document.
+	adcIn := saIn
+	adcIn.Credential = &CloudIdentityInput{Source: valueobject.CloudSourceADC}
+	if _, err := app.Upsert(t.Context(), adcIn); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := secrets.Get(t.Context(), "provider/g/cloud_identity"); apperror.As(err).StatusCode() != apperror.StatusNotFound {
+		t.Fatalf("adc transition kept the SA entry: %v", err)
+	}
+
+	// Back to service_account, then an api key — the document dies too.
+	if _, err := app.Upsert(t.Context(), saIn); err != nil {
+		t.Fatal(err)
+	}
+	keyIn := saIn
+	keyIn.Credential = nil
+	keyIn.ApiKey = new("sk-back")
+	if _, err := app.Upsert(t.Context(), keyIn); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := secrets.Get(t.Context(), "provider/g/cloud_identity"); apperror.As(err).StatusCode() != apperror.StatusNotFound {
+		t.Fatalf("api-key transition kept the SA entry: %v", err)
+	}
+	if got, _ := secrets.Get(t.Context(), "provider/g/api_key"); got != "sk-back" {
+		t.Fatalf("canonical slot = %q, want literal", got)
+	}
+}
+
+// A PUT carrying neither credential nor apiKey keeps the stored cloud
+// identity — and its vaulted service-account document. Found live: the
+// cleanup once fired on the keep path and deleted the JSON under an
+// unchanged credential.
+func TestUpsertKeepsCloudIdentityDocument(t *testing.T) {
+	app, secrets, _ := newApp(t)
+	in := ProviderInput{
+		ID: "g", Name: "n", Style: enum.StyleCompletion, Endpoint: "https://x",
+		Credential: &CloudIdentityInput{
+			Source:         valueobject.CloudSourceServiceAccount,
+			ServiceAccount: `{"type":"service_account"}`,
+		},
+	}
+	if _, err := app.Upsert(t.Context(), in); err != nil {
+		t.Fatal(err)
+	}
+	// Same document minus the credential field — name edit only.
+	keep := in
+	keep.Name = "renamed"
+	keep.Credential = nil
+	if _, err := app.Upsert(t.Context(), keep); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := secrets.Get(t.Context(), "provider/g/cloud_identity"); err != nil || got != `{"type":"service_account"}` {
+		t.Fatalf("keep-path deleted the SA entry: %q, %v", got, err)
+	}
+	prov, err := app.providers.Load(t.Context(), "g")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ci, ok := prov.Credential().CloudIdentity()
+	if !ok || ci.Source != valueobject.CloudSourceServiceAccount {
+		t.Fatalf("kept credential = %+v ok=%v", ci, ok)
 	}
 }

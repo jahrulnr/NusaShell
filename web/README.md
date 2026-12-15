@@ -94,8 +94,9 @@ components/
   transcript.js       messages, thoughts, tool groups, status, failure card
   selectionbar.js     card over selected message text: reply as a quote, dictate, side chat
   toolcard.js         tool call row + terminal-style input/output card
-  composer.js         draft, send/steer/queue/stop, pending tray, voice input
-  pickers.js          model picker, workspace browser, folder switcher, context meter
+  composer.js         draft, send/steer/queue/stop, pending tray, voice input; the control row is attach, the thread-settings chip, the context bar, dictate, stop, send. The stack above the draft scrolls itself past 20vh (30vh from sm), and the draft's auto-grow measure is unchanged
+  threadsettings.js   the thread-settings chip and its popover (Model, Effort or Generation, Agent options, Persona, Workspace, Context), and the context bar
+  pickers.js          model picker and its body, workspace browser, folder switcher
   settings.js         providers, general settings (account, password), tools, about/update
   backup.js           the Backup & restore settings page: category pick, preflight sizes, job progress, download
   telemetry.js        the Telemetry page: usage overview, requests, server log, diagnostics, cross-thread activity, system
@@ -150,10 +151,27 @@ not-found view (`MissingView`).
 - **Drag and drop.** A thread or project row dragged from the sidebar onto the
   composer becomes the mention the "@" menu writes, with the same label and
   selection, so the turn carries it. A file or folder dragged from the side
-  pane's Files tab becomes the "/" selection (`./path` and its reference) —
+  pane's Files tab — or a changed file from its Git tab — becomes the "/"
+  selection (`./path` and its reference) —
   except in a studio room, where `lib/studio-intake.js` decides: the file
   kinds the medium takes attach as references, the rest are refused, and
-  named selections still become mentions. A
+  named selections still become mentions. A board ticket — its list row or
+  the ref chip in the ticket view — drags as `ticket`, and a browser tab in
+  the strip as `browser_tab`, landing the same selections their menus write.
+  In the transcript a message's file, image, or video that a stored `file:`
+  URI points into the workspace drags as `file`, as does a studio room's
+  kept reference tile — while a pending upload, which has no workspace
+  path, offers neither drag nor action. The studio intake still decides
+  what the drop does there; the action path asks it the same question.
+  Every reference row also answers **R** and carries *Reference in message*
+  in its menu — a "more" popover where the row had none — through
+  `components/reference-source.js` and `lib/reference-target.js`, which
+  queues the candidate into the draft and closes the phone-width pane first.
+  The global pages (Skills, MCP, Memory, Automations) offer that action
+  without the drag. Skills, MCP servers, Memory, and Automations rows
+  reference by the action and the R key only — they do not drag, because
+  the composer is not on screen there; the action goes to the last open
+  thread, or a new-thread draft when none was opened. A
   thread dragged onto another project moves into it, and onto *Threads* leaves
   its project: the same write as *Move to project…*, which stays for the
   keyboard and touch. While that write is in flight the row shows *Saving…*,
@@ -173,7 +191,7 @@ not-found view (`MissingView`).
   *Retry* (`turn.resume`, keeps history) and *Dismiss*. A send whose user
   line never persisted returns its text to the draft. When that send was
   a thread's first, the server drops the thread, so the view goes back to
-  the home composer with the text, the model choice, and the project, and
+  the home composer with the text, the model choice in the thread-settings chip, and the project, and
   the error as a toast.
 - **Reconnects.** Live turns re-watch from their last `seq`; a send still
   waiting for `turn.opened` has unknown delivery, so its text returns to the

@@ -101,4 +101,8 @@ type TerminalPoll struct {
 	ExitCode   int
 	Signal     string // set when a signal reaped the process; ExitCode is then not a status
 	TotalBytes int
+	// KilledByMemoryLimit is set only when the session's memory boundary
+	// confirms via its cgroup oom counters that the kernel OOM killer
+	// ended the process.
+	KilledByMemoryLimit bool
 }

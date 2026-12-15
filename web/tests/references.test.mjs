@@ -56,6 +56,20 @@ test('file and folder labels spell their workspace path', () => {
   assert.equal(slug('  My Project  '), 'my-project');
 });
 
+test('a memory or automation is labelled kind:name, with no sigil', () => {
+  assert.equal(referenceLabel({ kind: 'memory', name: 'deploy-notes' }, '/'), 'memory:deploy-notes');
+  assert.equal(referenceLabel({ kind: 'automation', name: 'nightly-deploy' }, '/'), 'automation:nightly-deploy');
+  // The "/" prefix a skill or MCP row keeps does not leak into the new kinds.
+  assert.equal(referenceLabel({ kind: 'skill', name: 'review' }, '/'), '/review');
+  assert.equal(referenceLabel({ kind: 'mcp', name: 'github' }, '/'), '/github');
+});
+
+test('a dropped memory becomes a reference chip with no url', () => {
+  const next = insertReference('', 0, { kind: 'memory', id: 'm_1', name: 'deploy-notes' });
+  assert.equal(next.text, 'memory:deploy-notes');
+  assert.deepEqual(next.refs, [{ kind: 'memory', id: 'm_1', label: 'memory:deploy-notes', start: 0, end: 19 }]);
+});
+
 test('a dropped selection gets the spaces its neighbours need, and no more', () => {
   const thread = { kind: 'conversation', id: 'c_1', name: 'otter' };
   // An empty draft: the label alone.

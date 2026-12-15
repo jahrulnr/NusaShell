@@ -60,6 +60,19 @@ test('a thread may move as well as copy; every other kind only copies', () => {
   }
 });
 
+test('DRAG_KINDS names every reference kind a surface can drag', () => {
+  assert.deepEqual(DRAG_KINDS, ['conversation', 'project', 'file', 'folder', 'ticket', 'browser_tab', 'skill', 'mcp', 'memory', 'automation']);
+});
+
+test('a memory or automation candidate round-trips through readDrag', () => {
+  for (const [kind, id] of [['memory', 'm_1'], ['automation', 'a_1']]) {
+    const c = { kind, id, name: 'deploy-notes', detail: 'Nightly deploy notes' };
+    const dt = dragging(c);
+    assert.equal(dragKind(dt), kind);
+    assert.deepEqual(readDrag(dt), c);
+  }
+});
+
 test('a dragged ticket drops into the draft as its board ref', async () => {
   const { ticketCandidate } = await import('../lib/board.js');
   const { insertReference } = await import('../lib/references.js');

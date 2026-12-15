@@ -6,10 +6,10 @@
 import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, toast, askConfirm } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
-import { loadPersonas, loadAgentModels, personaOf, setPersona, selection, navigate, agentOptionMap, agentOptionList } from '../lib/chat.js';
+import { loadPersonas, loadAgentModels, setPersona, selection, navigate, agentOptionMap, agentOptionList } from '../lib/chat.js';
 import { groupCatalogModels, modelRowId, shortModelName } from '../lib/models.js';
 import { Icon } from './icons.js';
-import { cx, Button, Popover, Select, ErrorBlock, Spinner, usePopoverTrigger } from './ui.js';
+import { cx, Button, Select, ErrorBlock, Spinner } from './ui.js';
 import { ModelPicker } from './pickers.js';
 import { DefaultOptions } from './agent-options.js';
 
@@ -61,14 +61,13 @@ function PersonaGlyph({ p, size = 'md', active = false }) {
 
 // PersonaList is the switcher's body: one row per persona, the current one
 // checked, each with what it is for and the model it brings.
-function PersonaList({ room, onPicked }) {
+export function PersonaList({ room, onPicked }) {
   const s = useStore();
   const cur = selection(room).personaId;
   const ps = s.personas;
   return html`<div class="flex flex-col">
-    <div class="sticky top-0 z-[1] flex items-center justify-between gap-2 px-3 pt-2.5 pb-1.5 bg-raised">
-      <span class="text-xs font-medium text-muted">Persona</span>
-      <a href="#/settings/personas" onClick=${onPicked} class="text-xs text-accent hover:underline">Manage</a>
+    <div class="sticky top-0 z-[1] flex items-center justify-end gap-2 px-3 pt-2.5 pb-1.5 bg-raised">
+      <a href="#/settings/personas" onClick=${onPicked} class="text-xs text-accent hover:underline">Manage personas</a>
     </div>
     ${ps.status === 'loading' && !ps.items.length && html`<div class="flex items-center gap-2 px-3 py-3 text-muted"><${Spinner} /> Loading personas…</div>`}
     ${ps.status === 'error' && html`<div class="p-2"><${ErrorBlock} title="Personas unavailable" message=${ps.error} onRetry=${loadPersonas} /></div>`}
@@ -96,37 +95,6 @@ function PersonaList({ room, onPicked }) {
         <${Icon} name="plus" size=${15} /> New persona
       </a>
     </div>
-  </div>`;
-}
-
-// PersonaPicker is the composer's control. On a phone it is a single icon
-// button in the row (the sheet it opens names everything); from sm up it
-// reads "icon Name ▾".
-export function PersonaPicker({ room }) {
-  const [open, setOpen] = useState(false);
-  const press = usePopoverTrigger(open, setOpen);
-  const s = useStore();
-  const p = personaOf(room);
-  const tinted = p.id !== 'default' && !p.unknown;
-  // A list that failed to load is read again when the owner reaches for it.
-  const toggle = (e) => {
-    if (!open && s.personas.status === 'error') loadPersonas();
-    press.onClick(e);
-  };
-  return html`<div class="relative shrink-0">
-    <button type="button" onPointerDownCapture=${press.onPointerDownCapture} onClick=${toggle}
-      aria-haspopup="listbox" aria-expanded=${open} aria-label=${p.unknown ? 'Persona (not loaded)' : 'Persona: ' + p.name}
-      title=${p.unknown ? 'Personas could not be loaded' : 'Persona'}
-      class=${cx('h-8 inline-flex items-center gap-1.5 rounded-lg text-[13px] hover:bg-hover',
-        'w-8 justify-center sm:w-auto sm:px-2 sm:max-w-44',
-        tinted ? 'text-accent' : 'text-muted hover:text-fg', open && 'bg-hover')}>
-      <${Icon} name=${p.icon || 'spark'} size=${16} />
-      <span class="hidden sm:inline truncate">${p.name}</span>
-      <${Icon} name="chevronDown" size=${12} class="hidden sm:block opacity-60" />
-    </button>
-    <${Popover} open=${open} onClose=${() => setOpen(false)} layer="top" placement="top-start" label="Persona" class="sm:w-80">
-      ${open && html`<${PersonaList} room=${room} onPicked=${() => setOpen(false)} />`}
-    </${Popover}>
   </div>`;
 }
 

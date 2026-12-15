@@ -1,0 +1,161 @@
+// The Terminal pane's detachable sessions: the tab strip the server's
+// session list drives, "+" opening a socket without a session id, a tab
+// switch attaching with ?session=, kill hitting DELETE, and an ended
+// session offering "Start a new terminal". xterm itself is a stub — the
+// pane's contract under test is the socket it opens and the frames it
+// renders.
+import { calls, mockApi, sockets, sleep } from './env.mjs';
+import { installDOM, doc } from './dom.mjs';
+import { Ev } from './dom.mjs';
+
+installDOM();
+import { beforeEach, test } from 'node:test';
+import assert from 'node:assert/strict';
+
+const { html, render } = await import('/vendor/preact/htm-preact.mjs');
+const { TerminalPane } = await import('../components/terminal.js');
+
+// until waits, bounded, for the rendered state a check reads.
+async function until(check, message = '') {
+  for (let t = 0; t < 2000; t += 10) {
+    const found = check();
+    if (found) return found;
+    await sleep(10);
+  }
+  const found = check();
+  if (!found && message) assert.fail(message);
+  return found;
+}
+
+class FakeTerminal {
+  constructor() {
+    this.cols = 80;
+    this.rows = 24;
+    this.writes = [];
+    this.cbs = {};
+  }
+  open() {}
+  dispose() {}
+  write(d) { this.writes.push(d); }
+  focus() {}
+  resize(c, r) { this.cols = c; this.rows = r; }
+  onData(cb) { this.cbs.data = cb; }
+  onResize(cb) { this.cbs.resize = cb; }
+}
+
+const room = () => ({ id: 'c1', panes: {} });
+const roots = { status: 'ready', list: ['/work'] };
+const roster = (sessions, extra = {}) => ({
+  data: sessions,
+  placeUsed: sessions.length, placeMax: 8, totalUsed: sessions.length, totalMax: 32,
+  ...extra,
+});
+const sess = (id, cwd, state = 'live') => ({ id, cwd, state, viewers: 0 });
+
+function mount(r = room()) {
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${TerminalPane} room=${r} place=${{}} roots=${roots} active=${true} />`, host);
+  return { host, r };
+}
+
+const texts = (host) => host.textContent || '';
+const buttons = (host) => [...host.querySelectorAll('button')];
+const click = (el) => el.dispatchEvent(new Ev('click', { bubbles: true }));
+
+beforeEach(() => {
+  doc.body.innerHTML = '';
+  calls.length = 0;
+  sockets.length = 0;
+  window.Terminal = FakeTerminal;
+  window.WebLinksAddon = undefined;
+  globalThis.getComputedStyle = () => ({ getPropertyValue: () => '' });
+  globalThis.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+});
+
+test('T1 an empty place opens one socket with no session and no tabs', async () => {
+  mockApi({ 'GET /api/terminal/sessions': roster([]) });
+  const { host } = mount();
+  await until(() => sockets.length === 1, 'the terminal socket');
+  const url = new URL(sockets[0].url, 'http://localhost');
+  assert.equal(url.pathname, '/api/conversations/c1/terminal');
+  assert.equal(url.searchParams.get('session'), null);
+  await until(() => buttons(host).some((b) => b.getAttribute('aria-label') === 'New terminal'), 'the + button');
+  assert.match(texts(host), /Terminals stop when NusaShell restarts\./);
+});
+
+test('T2 listed sessions render as tabs and a tab attaches by session id', async () => {
+  mockApi({ 'GET /api/terminal/sessions': roster([sess('term_a', '/work/one'), sess('term_b', '/work/two', 'exited')]) });
+  const { host } = mount();
+  await until(() => sockets.length === 1, 'the attach socket');
+  const url = new URL(sockets[0].url, 'http://localhost');
+  // No kept selection: the first live session attaches.
+  assert.equal(url.searchParams.get('session'), 'term_a');
+  await until(() => texts(host).includes('one') && texts(host).includes('two'), 'both tabs');
+  // Switching to the exited tab opens a socket for it.
+  const tab = buttons(host).find((b) => (b.textContent || '').includes('two'));
+  assert.ok(tab, 'the exited tab');
+  click(tab);
+  await until(() => sockets.length === 2, 'the second socket');
+  const url2 = new URL(sockets[1].url, 'http://localhost');
+  assert.equal(url2.searchParams.get('session'), 'term_b');
+});
+
+test('T3 "+" opens a socket without a session; ready names it and it becomes the tab', async () => {
+  mockApi({ 'GET /api/terminal/sessions': roster([sess('term_a', '/work/one')]) });
+  const { host, r } = mount();
+  await until(() => sockets.length === 1, 'the attach socket');
+  const plus = await until(() => buttons(host).find((b) => b.getAttribute('aria-label') === 'New terminal'), 'the + button');
+  click(plus);
+  await until(() => sockets.length === 2, 'the new-session socket');
+  const url = new URL(sockets[1].url, 'http://localhost');
+  assert.equal(url.searchParams.get('session'), null);
+  // The server names the session in ready; it is kept on the room's view.
+  sockets[1].serve({ type: 'ready', cwd: '/work', session: 'term_new', state: 'live' });
+  await until(() => r.panes?.terminal?.session === 'term_new', 'the kept selection');
+});
+
+test('T4 an exited session keeps its exit line and offers "Start a new terminal"', async () => {
+  mockApi({ 'GET /api/terminal/sessions': roster([sess('term_a', '/work/one', 'exited')]) });
+  const { host } = mount();
+  await until(() => sockets.length === 1, 'the attach socket');
+  sockets[0].serve({ type: 'ready', cwd: '/work', session: 'term_a', state: 'exited' });
+  sockets[0].serve({ type: 'exit', ok: false, message: 'The shell ended: exit status 1' });
+  const btn = await until(() => buttons(host).find((b) => (b.textContent || '').includes('Start a new terminal')), 'the new-terminal button');
+  assert.match(texts(host), /The shell ended: exit status 1/);
+  click(btn);
+  await until(() => sockets.length === 2, 'the fresh socket');
+  const url = new URL(sockets[1].url, 'http://localhost');
+  assert.equal(url.searchParams.get('session'), null);
+});
+
+test('T5 the × on a tab kills it over REST and selects the next live session', async () => {
+  mockApi({
+    'GET /api/terminal/sessions': roster([sess('term_a', '/work/one'), sess('term_b', '/work/two')]),
+    'DELETE /api/terminal/sessions/': [204, null],
+  });
+  const { host } = mount();
+  await until(() => sockets.length === 1, 'the attach socket');
+  await until(() => buttons(host).some((b) => b.getAttribute('aria-label') === 'Kill one'), 'kill buttons');
+  const killB = buttons(host).find((b) => b.getAttribute('aria-label') === 'Kill two');
+  assert.ok(killB, 'the kill button for term_b');
+  click(killB);
+  await until(() => calls.some((c) => c.method === 'DELETE' && c.url.includes('/api/terminal/sessions/term_b')), 'the DELETE');
+});
+
+test('T6 at the place cap "+" explains why instead of opening a socket', async () => {
+  const eight = Array.from({ length: 8 }, (_, i) => sess('term_' + i, '/work/' + i));
+  mockApi({ 'GET /api/terminal/sessions': roster(eight, { placeUsed: 8 }) });
+  const { host } = mount();
+  await until(() => sockets.length === 1, 'the attach socket');
+  const plus = await until(() => buttons(host).find((b) => b.getAttribute('aria-label') === 'New terminal'), 'the + button');
+  const before = sockets.length;
+  click(plus);
+  await sleep(50);
+  assert.equal(sockets.length, before, 'no socket opened at the cap');
+  assert.match(texts(host), /This thread already has 8 terminals\. Kill one to open another\./);
+});

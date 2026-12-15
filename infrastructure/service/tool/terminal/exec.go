@@ -173,6 +173,11 @@ func (tool *ExecTool) Execute(ctx context.Context, call entity.ToolCall, emit se
 		status = fmt.Sprintf("exit %d", exit.Code)
 	case exit.Signal != "":
 		status = exit.Signal
+		if exit.KilledByMemoryLimit {
+			// The scope's oom counters — not the bare signal — confirm the
+			// kernel OOM killer ended this run inside its memory budget.
+			status = "killed by memory limit"
+		}
 	case exit.Err != nil:
 		status = fmt.Sprintf("%v", exit.Err)
 	}

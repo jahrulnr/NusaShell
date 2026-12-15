@@ -20,7 +20,7 @@ type directOption struct {
 }
 
 // directHosts name the providers the catalog below describes.
-var directHosts = map[enum.ProviderHost]string{enum.OpenAI: "OpenAI", enum.XAI: "xAI"}
+var directHosts = map[enum.ProviderHost]string{enum.OpenAI: "OpenAI", enum.XAI: "xAI", enum.ChatGPT: "ChatGPT plan"}
 
 var gptImage = []string{"gpt-image-", "chatgpt-image-"}
 
@@ -51,6 +51,17 @@ var catalog = []directOption{
 	{host: enum.OpenAI, media: enum.ModelTypeImage, models: gptImage, option: valueobject.MediaOptionDescriptor{
 		Key: "output_compression", Label: "Output compression", Kind: valueobject.MediaOptionInteger, Min: new(float64(0)), Max: new(float64(100)),
 		Description: "Applies to JPEG and WebP output.",
+	}},
+
+	// assets/skills/ai-provider-integration/references/codex/images.md
+	// (15 Dec 2026): the Codex images DTO takes background, quality, and
+	// size — no output_format, compression, or moderation.
+	{host: enum.ChatGPT, media: enum.ModelTypeImage, models: gptImage, option: valueobject.MediaOptionDescriptor{
+		Key: "quality", Label: "Quality", Kind: valueobject.MediaOptionEnum, Values: []string{"auto", "low", "medium", "high"},
+		Description: "Higher quality takes longer and uses more of the plan.",
+	}},
+	{host: enum.ChatGPT, media: enum.ModelTypeImage, models: gptImage, option: valueobject.MediaOptionDescriptor{
+		Key: "background", Label: "Background", Kind: valueobject.MediaOptionEnum, Values: []string{"auto", "opaque", "transparent"},
 	}},
 
 	// docs.x.ai/developers/model-capabilities/images/generation (30 Nov

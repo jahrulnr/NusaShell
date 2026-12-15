@@ -382,7 +382,8 @@ test('a harness resolution line in history renders as a resolution row, not a no
   ]));
   const text = host.textContent;
   assert.match(text, /Question resolution — answered/);
-  assert.match(text, /Context note/, 'non-matching harness text keeps the generic note');
+  assert.match(text, /Thoughts/, 'non-matching harness text opens through Thoughts');
+  assert.doesNotMatch(text, /Context note/, 'the Context note control is gone');
   assert.doesNotMatch(text, /owner_question_resolution/, 'the raw JSON never shows');
   render(null, host);
 });

@@ -17,7 +17,8 @@ import {
 } from '../lib/memory.js';
 import { WindowedList } from './windowed-list.js';
 import { Icon } from './icons.js';
-import { cx, Button, Dialog, ErrorBlock, Select, Spinner, Toggle, relTime } from './ui.js';
+import { cx, Button, Dialog, ErrorBlock, IconButton, Popover, Select, Spinner, Toggle, relTime } from './ui.js';
+import { ReferenceMenuItem, ReferenceSource } from './reference-source.js';
 
 const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full';
 const PAGE = 50;
@@ -348,6 +349,22 @@ export function Memory() {
   </div>`;
 }
 
+// MemRefMenu is the hover "more" a memory card carries for its one action —
+// the same popover the Files rows use. The button hides until the wrapper
+// is hovered; the popover stays a sibling so an open menu does not vanish
+// on pointer leave.
+function MemRefMenu({ name, candidate }) {
+  const [open, setOpen] = useState(false);
+  return html`<span class="absolute -top-1 -end-1">
+    <${IconButton} icon="more" size=${13} label=${'Memory actions: ' + name}
+      class="size-5 rounded-full border border-line bg-panel text-faint shadow-sm invisible group-hover/ref:visible group-focus-within/ref:visible [@media(pointer:coarse)]:visible"
+      onClick=${() => setOpen(!open)} />
+    <${Popover} open=${open} onClose=${() => setOpen(false)} layer="top" placement="bottom-end" label="Memory actions" class="sm:w-52 py-1">
+      <${ReferenceMenuItem} candidate=${candidate} onDone=${() => setOpen(false)} />
+    </${Popover}>
+  </span>`;
+}
+
 function MemoryRow({ m, open, onEdit, onChanged }) {
   const s = useStore();
   const [busy, setBusy] = useState('');
@@ -355,6 +372,11 @@ function MemoryRow({ m, open, onEdit, onChanged }) {
   const [reason, setReason] = useState('');
   const where = scopeLabel(s, m.scope);
   const type = TYPES.find((t) => t.value === m.type);
+  // A live memory with its server id is a reference source — action and R
+  // key only, no drag: the composer is not on this page. Archived rows are
+  // not candidates (the reference list reads active and stale only).
+  const candidate = m.id && m.status !== 'archived'
+    ? { kind: 'memory', id: m.id, name: m.name, detail: m.description || '' } : null;
   const act = async (action, done, why = '') => {
     setBusy(action);
     try { await api.memoryAction(m.id, action, why); toast(done); setStaling(false); setReason(''); onChanged(action, m, why); }
@@ -370,7 +392,7 @@ function MemoryRow({ m, open, onEdit, onChanged }) {
   };
   const live = m.status !== 'archived';
 
-  return html`<div class=${cx('rounded-xl border bg-panel', m.freshness === 'stale' && live ? 'border-warn/40' : 'border-line')}>
+  const card = html`<div class=${cx('rounded-xl border bg-panel', m.freshness === 'stale' && live ? 'border-warn/40' : 'border-line')}>
     <button type="button" class="w-full text-left px-4 py-3 flex items-start gap-3" aria-expanded=${open}>
       <div class="flex-1 min-w-0">
         <div class="flex items-center gap-2 min-w-0">
@@ -412,6 +434,9 @@ function MemoryRow({ m, open, onEdit, onChanged }) {
       </div>
     </div>`}
   </div>`;
+  return candidate
+    ? html`<${ReferenceSource} candidate=${candidate} drag=${false}>${card}<${MemRefMenu} name=${m.name} candidate=${candidate} /></${ReferenceSource}>`
+    : card;
 }
 
 function MemoryDialog({ memory: m, onClose, onSaved }) {

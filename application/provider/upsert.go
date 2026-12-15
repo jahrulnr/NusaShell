@@ -63,6 +63,10 @@ func (app *ProviderApp) Upsert(ctx context.Context, in ProviderInput) (UpsertOut
 // env:/foreign-secret: ref, where the old material would otherwise sit
 // in the vault forever.
 func (app *ProviderApp) write(ctx context.Context, in ProviderInput) error {
+	if in.Credential != nil && in.ApiKey != nil {
+		return apperror.New(400, "invalid provider",
+			fmt.Errorf("credential and apiKey are mutually exclusive — send one"))
+	}
 	if _, ok := enum.ParseStyle(in.Style.String()); !ok {
 		return apperror.New(400, "invalid provider",
 			fmt.Errorf("unknown style %q", in.Style))
@@ -146,38 +150,94 @@ func (app *ProviderApp) write(ctx context.Context, in ProviderInput) error {
 	prov.SetModels(models)
 
 	var ref string
-	switch {
-	case in.ApiKey == nil:
-		ref = oldRef
-	case *in.ApiKey == "":
-		// clear — ref stays empty, the vault entry dies after Save
-	case valueobject.IsKeyRef(*in.ApiKey):
-		if name, _ := valueobject.KeyRefName(*in.ApiKey); name == "" {
-			return apperror.New(400, "invalid provider",
-				fmt.Errorf("apiKey ref %q has an empty name", *in.ApiKey))
+	if in.Credential == nil {
+		switch {
+		case in.ApiKey == nil:
+			ref = oldRef
+		case *in.ApiKey == "":
+			// clear — ref stays empty, the vault entry dies after Save
+		case valueobject.IsKeyRef(*in.ApiKey):
+			if name, _ := valueobject.KeyRefName(*in.ApiKey); name == "" {
+				return apperror.New(400, "invalid provider",
+					fmt.Errorf("apiKey ref %q has an empty name", *in.ApiKey))
+			}
+			ref = *in.ApiKey
+		default:
+			if app.secrets == nil {
+				return apperror.NewInternalError("provider key storage unconfigured",
+					fmt.Errorf("literal apiKey for %q requires a secret store", in.ID))
+			}
+			if strings.IndexFunc(*in.ApiKey, func(r rune) bool {
+				return r < 0x20 || r == 0x7f
+			}) >= 0 {
+				return apperror.New(400, "invalid provider",
+					fmt.Errorf("apiKey contains control bytes — it cannot form a valid Authorization header"))
+			}
+			key := drepo.ProviderSecretKey(in.ID)
+			if err := app.secrets.Set(ctx, key, *in.ApiKey); err != nil {
+				return err
+			}
+			ref = valueobject.SecretRef(key)
 		}
-		ref = *in.ApiKey
-	default:
-		if app.secrets == nil {
-			return apperror.NewInternalError("provider key storage unconfigured",
-				fmt.Errorf("literal apiKey for %q requires a secret store", in.ID))
+		prov.SetCredential(valueobject.NewAPIKeyCredential(ref))
+	} else {
+		// A cloud identity: the service-account JSON vaults under its own
+		// key and the credential record names it by reference; adc holds
+		// no document at all. The domain constructor owns the source
+		// vocabulary and its exact refusals.
+		ci := in.Credential
+		var vaultRef string
+		switch ci.Source {
+		case valueobject.CloudSourceADC:
+			if ci.ServiceAccount != "" {
+				return apperror.New(400, "invalid provider",
+					fmt.Errorf("cloud identity: adc takes no service account"))
+			}
+		case valueobject.CloudSourceServiceAccount:
+			if ci.ServiceAccount == "" {
+				return apperror.New(400, "invalid provider",
+					fmt.Errorf("cloud identity: service_account needs the service account JSON"))
+			}
+			if app.secrets == nil {
+				return apperror.NewInternalError("provider key storage unconfigured",
+					fmt.Errorf("cloud identity for %q requires a secret store", in.ID))
+			}
+			vaultRef = drepo.ProviderCloudIdentityKey(in.ID)
+			if err := app.secrets.Set(ctx, vaultRef, ci.ServiceAccount); err != nil {
+				return err
+			}
 		}
-		if strings.IndexFunc(*in.ApiKey, func(r rune) bool {
-			return r < 0x20 || r == 0x7f
-		}) >= 0 {
-			return apperror.New(400, "invalid provider",
-				fmt.Errorf("apiKey contains control bytes — it cannot form a valid Authorization header"))
+		cred, err := valueobject.NewCloudIdentityCredential(ci.Source, vaultRef)
+		if err != nil {
+			return apperror.New(400, "invalid provider", err)
 		}
-		key := drepo.ProviderSecretKey(in.ID)
-		if err := app.secrets.Set(ctx, key, *in.ApiKey); err != nil {
-			return err
-		}
-		ref = valueobject.SecretRef(key)
+		prov.SetCredential(cred)
+		// The credential's vault record lands at the canonical slot — the
+		// record names it exactly like an api key would, so the post-Save
+		// cleanup below must see the reference still standing.
+		ref = valueobject.SecretRef(drepo.ProviderSecretKey(in.ID))
 	}
-	prov.SetCredential(valueobject.NewAPIKeyCredential(ref))
 
 	if err := app.providers.Save(ctx, &prov); err != nil {
 		return err
+	}
+	if app.secrets != nil {
+		// A service account's JSON dies only when the write actually moves
+		// the credential away from it — a cloud write to adc, or any
+		// apiKey tri-state (set or clear). A document carrying neither
+		// field keeps the stored credential and must keep its document.
+		old, wasSA := snap.Credential.CloudIdentity()
+		leaving := wasSA && old.Source == valueobject.CloudSourceServiceAccount &&
+			(in.Credential != nil && in.Credential.Source != valueobject.CloudSourceServiceAccount ||
+				in.Credential == nil && in.ApiKey != nil)
+		if leaving {
+			if err := app.secrets.Delete(ctx, drepo.ProviderCloudIdentityKey(in.ID)); err != nil &&
+				apperror.As(err).StatusCode() != apperror.StatusNotFound {
+				// Same inert-leftover rule as the canonical cleanup —
+				// the record already committed.
+				return nil
+			}
+		}
 	}
 	if app.secrets != nil &&
 		oldRef == valueobject.SecretRef(drepo.ProviderSecretKey(in.ID)) && ref != oldRef {

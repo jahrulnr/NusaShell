@@ -2,6 +2,8 @@
 // of its folders, and an agent's interactive sign-in. xterm loads the first
 // time a terminal opens.
 import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
+import { api, errorText } from '../lib/api.js';
+import { emit } from '../lib/store.js';
 import { Icon } from './icons.js';
 import { cx, IconButton, Spinner } from './ui.js';
 import { RootPicker } from './pickers.js';
@@ -10,6 +12,7 @@ let xterm = null;
 function loadXterm() {
   if (xterm) return xterm;
   xterm = new Promise((resolve, reject) => {
+    if (window.Terminal) { resolve(window.Terminal); return; }
     const css = document.createElement('link');
     css.rel = 'stylesheet';
     css.href = '/vendor/xterm/xterm.css';
@@ -39,17 +42,20 @@ function fit(term, box) {
 }
 
 // useXterm runs xterm.js in box, joined to the terminal socket at path
-// (query params added, the size last); a change of path, params or gen
-// starts it again. It answers where the socket stands and the terminal.
-export function useXterm(box, path, params, gen, failed) {
+// (query params added, the size last); a change of path, params, gen or
+// enabled starts it again — enabled false holds the socket back until the
+// caller knows which session to attach. It answers where the socket
+// stands and the terminal.
+export function useXterm(box, path, params, gen, failed, enabled = true) {
   const term = useRef(null);
   const [st, setSt] = useState({ status: 'connecting' });
-  const key = path + '?' + new URLSearchParams(params);
+  const key = path + '?' + new URLSearchParams(params) + (enabled ? '' : '&held');
   useEffect(() => {
     let closed = false;
     let observer;
     let ws;
     setSt({ status: 'connecting' });
+    if (!enabled) return;
     loadXterm().then((Terminal) => {
       if (closed) return;
       const t = new Terminal({ cursorBlink: true, fontSize: 13, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', theme: theme(), allowProposedApi: false });
@@ -67,7 +73,7 @@ export function useXterm(box, path, params, gen, failed) {
       ws.onmessage = (e) => {
         if (typeof e.data !== 'string') { t.write(new Uint8Array(e.data)); return; }
         const m = JSON.parse(e.data);
-        if (m.type === 'ready') { setSt({ status: 'open', cwd: m.cwd }); t.focus(); }
+        if (m.type === 'ready') { setSt({ status: 'open', cwd: m.cwd, session: m.session, state: m.state }); t.focus(); }
         else if (m.type === 'exit') setSt({ status: 'exited', message: m.message, ok: m.ok });
       };
       ws.onclose = () => {
@@ -86,31 +92,160 @@ export function useXterm(box, path, params, gen, failed) {
       term.current?.dispose();
       term.current = null;
     };
-  }, [key, gen]);
+  }, [key, gen, enabled]);
   return { st, term };
 }
 
+// termName labels a session tab: the folder its shell works in.
+const termName = (s) => {
+  const parts = (s.cwd || '').split('/').filter(Boolean);
+  return parts[parts.length - 1] || s.cwd || 'terminal';
+};
+
+// TerminalPane is the place's detachable owner terminals: the server's
+// session list as tabs, "+" for a new shell, × to kill one. The socket
+// attaches by session id — the scrollback replays, then output streams —
+// so a room switch or a reload loses nothing. The selected session is
+// kept on the room's view like the Files pane's folder.
 export function TerminalPane({ room: r, place, roots, active }) {
   const box = useRef();
   const [cwd, setCwd] = useState('');
   const [gen, setGen] = useState(0);
+  const [list, setList] = useState({ status: 'loading', sessions: [], placeUsed: 0, placeMax: 0, totalUsed: 0, totalMax: 0 });
+  const [sel, setSel] = useState(() => r.panes?.terminal?.session || null);
+  const [decided, setDecided] = useState(false);
+  const [notice, setNotice] = useState('');
+  const retried = useRef(false);
+  const placeKey = JSON.stringify(place) + '|' + (r.id || '');
   const path = r.id ? `/api/conversations/${encodeURIComponent(r.id)}/terminal` : '/api/terminal';
-  const params = r.id ? (cwd ? { cwd } : {}) : { ...place, ...(cwd ? { cwd } : {}) };
+  const params = { ...(r.id ? {} : place), ...(sel ? { session: sel } : {}), ...(cwd ? { cwd } : {}) };
   const { st, term } = useXterm(box, path, params, gen,
-    'Could not start the terminal here. The thread may work on another machine or have no folder.');
+    sel ? 'That terminal is gone.' : 'Could not start the terminal here. The thread may work on another machine or have no folder.',
+    decided);
   useEffect(() => { if (active && term.current) { fit(term.current, box.current); term.current.focus(); } }, [active]);
+
+  const applyRoster = (res) => setList({
+    status: 'ready', sessions: res.data || [],
+    placeUsed: res.placeUsed || 0, placeMax: res.placeMax || 0,
+    totalUsed: res.totalUsed || 0, totalMax: res.totalMax || 0,
+  });
+  const refresh = () => api.terminals(place).then(applyRoster,
+    (e) => setList((l) => ({ ...l, status: 'error', error: errorText(e) })));
+  useEffect(() => {
+    refresh();
+    const t = setInterval(refresh, 15000);
+    return () => clearInterval(t);
+  }, [placeKey]);
+  // A failed list still lets the socket start — it opens a new session,
+  // the same fallback the pane had before sessions existed.
+  useEffect(() => { if (!decided && list.status === 'error') setDecided(true); }, [decided, list.status]);
+
+  // pick selects a session tab and keeps the choice on the room's view;
+  // null means the next socket starts a new session.
+  const pick = (id) => {
+    setSel(id || null);
+    r.panes = { ...(r.panes || {}), terminal: { session: id || '' } };
+    emit();
+  };
+
+  // Once the list is in, the kept selection wins when it still exists;
+  // else the newest live session, else any session, else a new one.
+  useEffect(() => {
+    if (decided || list.status !== 'ready') return;
+    setDecided(true);
+    const saved = r.panes?.terminal?.session || '';
+    if (saved && list.sessions.some((s) => s.id === saved)) return;
+    const next = list.sessions.find((s) => s.state === 'live') || list.sessions[0];
+    pick(next ? next.id : null);
+  }, [decided, list.status]);
+
+  // A socket that started a session names it in ready: it becomes the
+  // selected tab. An exit refreshes the list so the tab shows ended.
+  useEffect(() => {
+    if (st.session && st.session !== sel) { pick(st.session); refresh(); }
+  }, [st.session]);
+  useEffect(() => { if (st.status === 'exited') refresh(); }, [st.status]);
+
+  // An attach that fails means the session is gone: refresh, move to a
+  // live sibling or a fresh terminal.
+  useEffect(() => {
+    if (st.status !== 'error' || !sel) return;
+    api.terminals(place).then((res) => {
+      applyRoster(res);
+      const sessions = res.data || [];
+      if (!sessions.some((s) => s.id === sel)) {
+        const next = sessions.find((s) => s.state === 'live') || sessions[0];
+        pick(next ? next.id : null);
+        setGen((n) => n + 1);
+      }
+    }).catch(() => {});
+  }, [st.status]);
+
+  // Coming back to a pane whose socket died retries the attach once.
+  useEffect(() => { if (!active) retried.current = false; }, [active]);
+  useEffect(() => {
+    if (active && st.status === 'error' && !retried.current) {
+      retried.current = true;
+      setGen((n) => n + 1);
+    }
+  }, [active, st.status]);
+
+  const capMsg = list.placeMax && list.placeUsed >= list.placeMax
+    ? `This thread already has ${list.placeMax} terminals. Kill one to open another.`
+    : list.totalMax && list.totalUsed >= list.totalMax
+      ? `NusaShell is running ${list.totalMax} terminals. Kill one to open another.`
+      : '';
+  const create = () => {
+    if (capMsg) { setNotice(capMsg); return; }
+    setNotice('');
+    pick(null);
+    setGen((n) => n + 1);
+  };
+  const kill = async (id) => {
+    try {
+      await api.killTerminal(place, id);
+    } catch (e) {
+      setNotice(errorText(e));
+      return;
+    }
+    try {
+      const res = await api.terminals(place);
+      applyRoster(res);
+      if (sel === id) {
+        const next = (res.data || []).find((s) => s.state === 'live') || (res.data || [])[0];
+        pick(next ? next.id : null);
+        setGen((n) => n + 1);
+      }
+    } catch { /* the interval refresh covers it */ }
+  };
 
   const where = st.cwd || cwd || roots.list?.[0] || '';
   return html`
     <div class="flex items-center gap-1 h-9 px-2 border-b border-line shrink-0">
+      <div class="flex items-center gap-0.5 flex-1 min-w-0 overflow-x-auto">
+        ${list.sessions.map((s) => html`<span key=${s.id} class=${cx('flex items-center shrink-0 rounded-md text-[12px]', sel === s.id ? 'bg-hover text-fg' : 'text-muted hover:bg-hover hover:text-fg')}>
+          <button type="button" onClick=${() => pick(s.id)} title=${s.cwd} class="h-7 pl-2 pr-1 flex items-center gap-1 max-w-[9rem]">
+            <span class=${cx('size-1.5 rounded-full shrink-0', s.state === 'live' ? 'bg-ok' : 'bg-faint')}></span>
+            <span class="truncate">${termName(s)}</span>
+          </button>
+          <${IconButton} icon="x" size=${11} label=${'Kill ' + termName(s)} onClick=${() => kill(s.id)} class="size-5 mr-0.5" />
+        </span>`)}
+        <${IconButton} icon="plus" size=${14} label="New terminal" onClick=${create} class="size-7 shrink-0" />
+      </div>
       <span class=${cx('size-1.5 rounded-full shrink-0 ml-1', st.status === 'open' ? 'bg-ok' : st.status === 'connecting' ? 'bg-warn' : 'bg-faint')}></span>
-      <div class="flex-1 min-w-0 ml-1"><${RootPicker} roots=${roots} path=${where} onPick=${(p) => setCwd(p)} /></div>
-      <${IconButton} icon="refresh" size=${14} label="Restart the terminal" onClick=${() => setGen((n) => n + 1)} class="size-7" />
+      <div class="min-w-0 max-w-[45%]"><${RootPicker} roots=${roots} path=${where} onPick=${(p) => setCwd(p)} /></div>
+      <${IconButton} icon="refresh" size=${14} label="Reconnect the terminal" onClick=${() => setGen((n) => n + 1)} class="size-7" />
     </div>
-    ${st.status !== 'open' && st.status !== 'connecting' && html`<div class="flex items-center gap-2 px-3 py-2 border-b border-line text-[12px] shrink-0" role="status">
+    <p class="px-2 py-1 text-[11px] text-faint border-b border-line shrink-0">Terminals stop when NusaShell restarts.</p>
+    ${notice && html`<div class="flex items-center gap-2 px-3 py-2 border-b border-line text-[12px] shrink-0" role="status">
+      <span class="flex-1 min-w-0">${notice}</span>
+      <button type="button" class="h-6 px-2 rounded-md border border-line hover:bg-hover" onClick=${() => setNotice('')}>Dismiss</button>
+    </div>`}
+    ${!notice && st.status !== 'open' && st.status !== 'connecting' && html`<div class="flex items-center gap-2 px-3 py-2 border-b border-line text-[12px] shrink-0" role="status">
       <${Icon} name=${st.status === 'exited' && st.ok ? 'info' : 'alert'} size=${14} class=${st.status === 'exited' && st.ok ? 'text-muted' : 'text-warn'} />
       <span class="flex-1 min-w-0">${st.message}</span>
-      <button type="button" class="h-6 px-2 rounded-md border border-line hover:bg-hover" onClick=${() => setGen((n) => n + 1)}>Start again</button>
+      <button type="button" class="h-6 px-2 rounded-md border border-line hover:bg-hover"
+        onClick=${st.status === 'exited' ? create : () => setGen((n) => n + 1)}>${st.status === 'exited' ? 'Start a new terminal' : 'Start again'}</button>
     </div>`}
     <div class="relative flex-1 min-h-0 bg-bg">
       ${st.status === 'connecting' && html`<div class="absolute inset-0 grid place-items-center text-muted text-[13px] pointer-events-none"><span class="flex items-center gap-2"><${Spinner} size=${12} /> Starting the terminal…</span></div>`}

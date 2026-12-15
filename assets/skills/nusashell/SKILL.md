@@ -50,7 +50,7 @@ A thread binds a provider/model; `nusashell model <thread> <provider>/<model>` r
 
 The provider's `/models` catalog is the source of truth for what it serves: saving a provider and the hourly refresh merge it into the record (the WebUI's "Refresh from provider" runs the same merge on demand). Imported entries are `api`-provenance; entries added by hand are `owner`. A successful, non-empty catalog fetch prunes stale `api` entries and reports them; `owner` entries always stay, and a failed or empty catalog changes nothing.
 
-On a fresh install, Settings → Models → Utility offers an OpenRouter connection preset. One key reaches many models, and the free tier is rate-limited. In the provider model list or a Settings → Models role picker, use **Free models only** to find entries with a declared zero rate card. An undeclared price is not free. Connecting the provider does not assign a model to a role. On the Providers page, OpenRouter can also be connected with **Sign in with OpenRouter**, which saves the key without copy-paste. A ChatGPT plan provider signs in with **Sign in** on its card and needs the `codex` command on PATH.
+On a fresh install, Settings → Models → Utility offers an OpenRouter connection preset. One key reaches many models, and the free tier is rate-limited. In the provider model list or a Settings → Models role picker, use **Free models only** to find entries with a declared zero rate card. An undeclared price is not free. Connecting the provider does not assign a model to a role. On the Providers page, OpenRouter can also be connected with **Sign in with OpenRouter**, which saves the key without copy-paste. The first-run wizard's OpenRouter step offers the same button: it saves the provider first, then resumes the wizard with the result, and a cancelled, expired, or failed sign-in leaves the provider in Settings → Providers to sign in again or delete. A ChatGPT plan provider signs in with **Sign in** on its card and needs the `codex` command on PATH. A signed-in ChatGPT plan also has web search of its own. With `websearch.backend` `auto`, or `provider` plus `websearch.model`, `web_search` runs through it and needs no search-API key. Any failure falls back to the built-in metasearch, and `backendFallback` says why.
 
 ## ACP agents
 
@@ -60,9 +60,16 @@ nusashell agent detect --add
 nusashell agent add <id> --command <cli> --arg ... --policy auto_safe
 nusashell agent set <id> --auto-start --default mode=plan
 nusashell agent remove <id>
+nusashell agent probe <id>
+nusashell agent status <id>
+nusashell agent restart <id>
+nusashell agent authenticate <id> --method <method-id>
+nusashell agent logout <id>
 ```
 
 The agent CLI must be installed and signed in for the same user that runs NusaShell. Approval policies are `ask`, `auto_safe`, and `auto_all`. `--env NAME=VALUE` vaults a value, `env:VAR` reads the server's environment, and `--auto-start` keeps the process resident. Changes apply on the agent's next turn.
+
+The runtime verbs `probe`, `status`, `models`, `options`, `catalog`, `restart`, `authenticate`, and `logout` call the running server. `probe <id>` proves a stored agent with its stored environment, and `probe --command <cli> --arg ...` proves a candidate before `agent add`. A probe exits 0 only when the agent is usable. `restart` stops the process, and the next turn starts it again. `authenticate` without `--method` lists the agent's sign-in methods. A method that runs in a terminal is refused there: sign in with it from Settings → Agents.
 
 ## Fusions
 
@@ -88,7 +95,7 @@ When a browser tool returns an image, use its `Saved image:` path to attach or s
 
 ## Projects and workspaces
 
-A project groups threads and supplies their workspace: the first folder is the working directory, additional folders are reachable by absolute path. A thread outside a project can bind its own workspace from the composer. The workspace binds file tools, terminal execution, and the `workspace` context record. Use the sidebar's project controls or the thread's project menu; project membership is metadata, not a copy of the files. When the owner asks a thread to create one, `conversation_create_project` binds existing folders (the first primary) without creating directories or moving the calling thread; shell-only agents can use `nusashell conversations create-project <folder...>`. When the owner asks to edit a project, the resident thread can call `conversation_edit_project` with the project id and only the name and/or folders to change. The first supplied folder is primary, and the tool does not change files on disk. The resident thread can also delete a project with `conversation_delete_project` when the owner asks: only the record goes, the folders on disk and the project's threads stay (the threads are released), and the WebUI's Undo only covers a delete made in the WebUI.
+A project groups threads and supplies their workspace: the first folder is the working directory, additional folders are reachable by absolute path. A thread outside a project can bind its own workspace from the **Workspace** section of the composer's thread-settings chip. The workspace binds file tools, terminal execution, and the `workspace` context record. Use the sidebar's project controls or the thread's project menu; project membership is metadata, not a copy of the files. When the owner asks a thread to create one, `conversation_create_project` binds existing folders (the first primary) without creating directories or moving the calling thread; shell-only agents can use `nusashell conversations create-project <folder...>`. When the owner asks to edit a project, the resident thread can call `conversation_edit_project` with the project id and only the name and/or folders to change. The first supplied folder is primary, and the tool does not change files on disk. The resident thread can also delete a project with `conversation_delete_project` when the owner asks: only the record goes, the folders on disk and the project's threads stay (the threads are released), and the WebUI's Undo only covers a delete made in the WebUI.
 
 ## Chat channels
 

@@ -108,6 +108,10 @@ func ReferenceNote(refs []Reference) string {
 			lines = append(lines, fmt.Sprintf("%s refers to the NusaShell project %s; the conversation tools can list its conversations.", r.label, r.id))
 		case enum.ReferenceTicket:
 			lines = append(lines, fmt.Sprintf("%s refers to the ticket %s on this thread's project board; the board tools can read it (get) and comment on it.", r.label, r.id))
+		case enum.ReferenceMemory:
+			lines = append(lines, fmt.Sprintf("%s refers to the memory %s (id %s); the memory tools read it with recall, by its name.", r.label, strings.TrimPrefix(r.label, string(enum.ReferenceMemory)+":"), r.id))
+		case enum.ReferenceAutomation:
+			lines = append(lines, fmt.Sprintf("%s refers to the automation %s (id %s).", r.label, strings.TrimPrefix(r.label, string(enum.ReferenceAutomation)+":"), r.id))
 		case enum.ReferenceBrowserTab:
 			switch {
 			case r.live:
