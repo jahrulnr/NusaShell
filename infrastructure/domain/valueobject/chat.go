@@ -46,3 +46,22 @@ type Routing struct {
 func DefaultRouting() Routing {
 	return Routing{ReplyToOrigin: true, NotifyApprovals: true}
 }
+
+// ChatMediaKind is the kind of media an archived chat message carries.
+type ChatMediaKind string
+
+const (
+	ChatMediaImage    ChatMediaKind = "image"
+	ChatMediaVideo    ChatMediaKind = "video"
+	ChatMediaAudio    ChatMediaKind = "audio"
+	ChatMediaDocument ChatMediaKind = "document"
+)
+
+// ParseChatMediaKind reads a media kind; empty means no kind filter.
+func ParseChatMediaKind(s string) (ChatMediaKind, error) {
+	switch k := ChatMediaKind(s); k {
+	case "", ChatMediaImage, ChatMediaVideo, ChatMediaAudio, ChatMediaDocument:
+		return k, nil
+	}
+	return "", errors.New("kind must be one of image, video, audio, document")
+}

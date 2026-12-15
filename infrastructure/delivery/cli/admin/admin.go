@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -222,7 +223,7 @@ func OpenBootAfterLease(cfg config.Config, configPath string) (*Boot, error) {
 			secrets, catalog.New(nil), codexcli.NewRefresher(codexcli.TokenURL, nil),
 			// The Codex CLI device login answers for the ChatGPT-plan
 			// backend; every other provider reports sign-in unsupported.
-			deviceAuthorizerFor(cfg.Storage.Dir),
+			deviceAuthorizerFor(cfg.Storage.Dir, exec.LookPath),
 			// OpenRouter is the one vendor with a browser key sign-in:
 			// its endpoint decides, never the provider id or name.
 			func(p *aggregate.Provider) (appprovider.KeyAuthorizer, bool) {

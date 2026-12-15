@@ -3,30 +3,32 @@ package valueobject
 import (
 	"strings"
 	"testing"
+
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 )
 
 func TestCheckReferences(t *testing.T) {
 	text := "café @room and /a.go"
-	room, _ := NewReference("conversation", "c_1", "@room", 6, 11)
-	file, _ := NewReference("file", "/w/a.go", "/a.go", 16, 21)
+	room, _ := NewReference("conversation", "c_1", "@room", "", 6, 11)
+	file, _ := NewReference("file", "/w/a.go", "/a.go", "", 16, 21)
 	if err := CheckReferences(text, []Reference{room, file}); err != nil {
 		t.Fatalf("valid selections rejected: %v", err)
 	}
 	if err := CheckReferences(text, []Reference{file, room}); err == nil {
 		t.Fatal("out-of-order selections accepted")
 	}
-	shifted, _ := NewReference("file", "/w/a.go", "/a.go", 15, 20)
+	shifted, _ := NewReference("file", "/w/a.go", "/a.go", "", 15, 20)
 	if err := CheckReferences(text, []Reference{shifted}); err == nil {
 		t.Fatal("a label that does not match its span was accepted")
 	}
-	past, _ := NewReference("file", "/w/a.go", "/a.go", 20, 25)
+	past, _ := NewReference("file", "/w/a.go", "/a.go", "", 20, 25)
 	if err := CheckReferences(text, []Reference{past}); err == nil {
 		t.Fatal("a span past the text was accepted")
 	}
-	if _, err := NewReference("thing", "x", "x", 0, 1); err == nil {
+	if _, err := NewReference("thing", "x", "x", "", 0, 1); err == nil {
 		t.Fatal("unknown kind accepted")
 	}
-	if _, err := NewReference("file", "x", "x", 2, 2); err == nil {
+	if _, err := NewReference("file", "x", "x", "", 2, 2); err == nil {
 		t.Fatal("empty span accepted")
 	}
 	if note := ReferenceNote([]Reference{room}); note != "Selected references:\n@room refers to the NusaShell conversation c_1; the conversation tools can read it or message it." {
@@ -37,12 +39,72 @@ func TestCheckReferences(t *testing.T) {
 // A ticket dragged from the board names its board ref and points the
 // runtime at the board tools.
 func TestReferenceNoteNamesATicket(t *testing.T) {
-	r, err := NewReference("ticket", "tk_ABC", "#12", 0, 3)
+	r, err := NewReference("ticket", "tk_ABC", "#12", "", 0, 3)
 	if err != nil {
 		t.Fatal(err)
 	}
 	note := ReferenceNote([]Reference{r})
 	if !strings.Contains(note, "#12 refers to the ticket tk_ABC on this thread's project board") || !strings.Contains(note, "board tools") {
 		t.Fatalf("note = %q", note)
+	}
+}
+
+// A browser_tab selection carries the URL the client last saw; the
+// resolution stamps the server's answer on top of it.
+func TestBrowserTabReference(t *testing.T) {
+	if k, ok := enum.ParseReferenceKind("browser_tab"); !ok || k != enum.ReferenceBrowserTab {
+		t.Fatalf("ParseReferenceKind(browser_tab) = %q, %v", k, ok)
+	}
+	if _, err := NewReference("file", "/w/a.go", "/a.go", "https://x", 0, 5); err == nil || err.Error() != "reference url is only for browser tabs" {
+		t.Fatalf("url on a file reference: %v", err)
+	}
+	tab, err := NewReference("browser_tab", "t2", "GitHub", "", 0, 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tab.URL() != "" || tab.Live() {
+		t.Fatalf("fresh reference carries resolution: url=%q live=%v", tab.URL(), tab.Live())
+	}
+	tab, err = NewReference("browser_tab", "t2", "GitHub", "https://github.com/x", 0, 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tab.URL() != "https://github.com/x" || tab.Live() {
+		t.Fatalf("client url not kept: url=%q live=%v", tab.URL(), tab.Live())
+	}
+	if got := tab.WithBrowserTab("https://github.com/y", true); got.Live() != true || got.URL() != "https://github.com/y" {
+		t.Fatalf("WithBrowserTab = %+v", got)
+	}
+	other, _ := NewReference("file", "/w/a.go", "/a.go", "", 0, 5)
+	if zero := other.WithBrowserTab("https://x", true); zero != (Reference{}) {
+		t.Fatalf("WithBrowserTab on a non-tab kind = %+v", zero)
+	}
+}
+
+// The note tells the model exactly what the selection resolved to:
+// live tab, closed tab with the URL it had, or closed with none.
+func TestBrowserTabReferenceNote(t *testing.T) {
+	live, err := NewReference("browser_tab", "t2", "GitHub", "https://client", 0, 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	live = live.WithBrowserTab("https://server", true)
+	if note := ReferenceNote([]Reference{live}); note != "Selected references:\nGitHub refers to the browser tab t2 (https://server); browser_tabs select t2 focuses it and the browser tools act on it." {
+		t.Fatalf("live note = %q", note)
+	}
+	closed, err := NewReference("browser_tab", "t2", "GitHub", "https://client", 0, 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed = closed.WithBrowserTab("https://client", false)
+	if note := ReferenceNote([]Reference{closed}); note != "Selected references:\nGitHub refers to a browser tab that was closed before this message was sent (https://client); the browser tools cannot reach it." {
+		t.Fatalf("closed note = %q", note)
+	}
+	bare, err := NewReference("browser_tab", "t2", "GitHub", "", 0, 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if note := ReferenceNote([]Reference{bare}); note != "Selected references:\nGitHub refers to a browser tab that was closed before this message was sent." {
+		t.Fatalf("bare note = %q", note)
 	}
 }

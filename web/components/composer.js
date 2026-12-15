@@ -18,7 +18,7 @@ import { PersonaPicker } from './personas.js';
 import { useReferenceChoices, ReferenceMenu } from './references.js';
 import { StudioReferences } from './studio-references.js';
 import { placeParams } from '../lib/place.js';
-import { referenceTrigger, reconcileReferences, liveReferences, referenceLabel, insertReference } from '../lib/references.js';
+import { referenceTrigger, reconcileReferences, liveReferences, referenceLabel, referenceURL, insertReference } from '../lib/references.js';
 import { intakeFor, mediaKindOf } from '../lib/studio-intake.js';
 import { readDrag, dragKind, DRAG_KINDS } from '../lib/dnd.js';
 import { useCommands, parseCommand, isNativeCommand, commandBusyLabel, firstEnabled, stepRow } from '../lib/commands.js';
@@ -28,7 +28,7 @@ const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
 
 // What the overlay says a drop does. A drag's data is unreadable until the drop,
 // so the line names the kind of selection, not the thread or file it carries.
-const DROP_LINE = { files: 'Drop files to attach', conversation: 'Drop to mention', project: 'Drop to mention', file: 'Drop to reference', folder: 'Drop to reference', ticket: 'Drop to reference' };
+const DROP_LINE = { files: 'Drop files to attach', conversation: 'Drop to mention', project: 'Drop to mention', file: 'Drop to reference', folder: 'Drop to reference', ticket: 'Drop to reference', browser_tab: 'Drop to reference' };
 
 // dropLine is what the overlay says a drop does. A studio room names its
 // references — a frame, a soundtrack, text only — while a chat room keeps
@@ -427,9 +427,10 @@ export function Composer({ room }) {
     // A native command is plain text, not a selection: the server decides at
     // submit time from the draft's first line, so it carries no reference.
     // An agent command is a reference the turn sends, as before.
+    const ref = { kind: c.kind, id: c.id, label, start: t.start, end: t.start + label.length, ...referenceURL(c) };
     r.refs = c.kind === 'command' && c.native
       ? kept
-      : [...kept, { kind: c.kind, id: c.id, label, start: t.start, end: t.start + label.length }].sort((a, b) => a.start - b.start);
+      : [...kept, ref].sort((a, b) => a.start - b.start);
     r.draft = next;
     const at = t.start + label.length + space.length;
     setDismissed(t.start + ':' + t.prefix);
@@ -676,7 +677,7 @@ export function Composer({ room }) {
         })}
       </div>`}
       ${refs.length > 0 && html`<div class="flex flex-wrap gap-1 px-3 pt-2">
-        ${refs.map((x) => html`<span key=${x.start + x.label} title=${x.id} class="inline-flex items-center gap-1 h-6 max-w-full pl-2 pr-1 rounded-md border border-line bg-panel text-xs">
+        ${refs.map((x) => html`<span key=${x.start + x.label} title=${x.kind === 'browser_tab' ? x.url || undefined : x.id} class="inline-flex items-center gap-1 h-6 max-w-full pl-2 pr-1 rounded-md border border-line bg-panel text-xs">
           <span class="font-mono truncate">${x.label}</span>
           <button type="button" aria-label=${'Unselect ' + x.label} title="Keep the text, drop the selection" onClick=${() => unselect(x)}
             class="size-4 inline-flex items-center justify-center rounded text-faint hover:text-fg"><${Icon} name="x" size=${11} /></button>

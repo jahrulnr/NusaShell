@@ -42,6 +42,7 @@ $` + EnvAddr + `, else the configured port).
   whatsapp search [flags] [text]  kept messages, newest first (JSON)
       -n N  page size 1-500 (50)   --cursor C  nextCursor of the last page
       --chat JID  --sender JID     --raw  include WhatsApp's own payload
+      --kind KIND  only messages carrying media of this kind (image, video, audio, document)
   whatsapp contacts [-n N] [--page N] [text]  synced contacts (JSON)
   whatsapp user JID            a user's profile through the connection
 
@@ -94,7 +95,7 @@ func Channel(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		enabled, readReceipts, sendTyping, raw, tokenStdin, full bool
 		policy, to, text, file, caption                          string
 		thread                                                   string
-		cursor, chat, sender                                     string
+		cursor, chat, sender, kind                               string
 		id, outPath                                              string
 		retention, pacing, queueCap, limit, page                 int
 	)
@@ -132,6 +133,7 @@ func Channel(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fs.StringVar(&chat, "chat", "", "")
 		fs.StringVar(&sender, "sender", "", "")
 		fs.BoolVar(&raw, "raw", false, "")
+		fs.StringVar(&kind, "kind", "", "Only messages carrying media of this kind (image, video, audio, document)")
 	case "contacts":
 		fs.IntVar(&limit, "n", 50, "")
 		fs.IntVar(&page, "page", 1, "")
@@ -360,7 +362,7 @@ func Channel(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			q.Set("q", pos[0])
 		}
 		q.Set("limit", strconv.Itoa(limit))
-		for k, v := range map[string]string{"cursor": cursor, "chat": chat, "sender": sender} {
+		for k, v := range map[string]string{"cursor": cursor, "chat": chat, "sender": sender, "kind": kind} {
 			if v != "" {
 				q.Set(k, v)
 			}

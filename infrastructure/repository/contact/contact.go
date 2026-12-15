@@ -303,7 +303,9 @@ func scanGroup(row interface{ Scan(...any) error }) (*aggregate.ContactGroup, er
 	if err := json.Unmarshal([]byte(modelText), &model); err != nil {
 		return nil, err
 	}
-	guard := valueobject.AllGuardCheckpoints
+	// An empty stored guard reads as the opt-in default — every checkpoint
+	// off, the same value a new group starts with (#127).
+	guard := valueobject.NoGuardCheckpoints
 	if strings.TrimSpace(guardText) != "" {
 		if err := json.Unmarshal([]byte(guardText), &guard); err != nil {
 			return nil, err

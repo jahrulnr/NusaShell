@@ -233,6 +233,10 @@ type Deps struct {
 	// Guard is the guard use case (ADR-0015 §4). Nil with a checkpoint on
 	// fails closed: the checkpoint denies.
 	Guard GuardChecker
+	// Browser resolves browser_tab references at send: the tab list of
+	// the room's browser session decides live vs closed. Nil treats every
+	// tab as closed — the client's URL is kept, the send still runs.
+	Browser dservice.Browser
 	// Calls is the telemetry store one agent turn records its model_calls
 	// row into (provider calls record through their adapters). Nil records
 	// nothing.

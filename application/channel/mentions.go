@@ -87,7 +87,7 @@ func (a *App) inlineReferences(ctx context.Context, text string) []valueobject.R
 		if id == "" {
 			continue
 		}
-		if ref, err := valueobject.NewReference(kind, id, text[loc[0]:loc[1]], loc[0], loc[1]); err == nil {
+		if ref, err := valueobject.NewReference(kind, id, text[loc[0]:loc[1]], "", loc[0], loc[1]); err == nil {
 			refs = append(refs, ref)
 		}
 	}

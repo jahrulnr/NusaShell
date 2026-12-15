@@ -2,6 +2,7 @@ package repochatindex_test
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -161,6 +162,131 @@ func TestChatIndex(t *testing.T) {
 	}
 	if page, _ = ix.Search(ctx, drepo.ChatSearch{Channel: "telegram", Limit: 5}); len(page.Messages) != 1 {
 		t.Fatalf("telegram purged too: %+v", page)
+	}
+}
+
+// Media of an archived message is a generated projection of its raw
+// payload: the message's own media first, then the media it quotes, and a
+// kind filter matching either.
+func TestChatMedia(t *testing.T) {
+	ctx := context.Background()
+	ix := openChatIndex(t)
+	base := time.UnixMilli(1_700_000_000_000)
+	at := func(sec int) time.Time { return base.Add(time.Duration(sec) * time.Second) }
+	save := func(id, text, raw string, sec int) {
+		t.Helper()
+		m := drepo.ChatMessage{Channel: "whatsapp", Chat: "1@s.whatsapp.net", ID: id,
+			At: at(sec), Text: text, Live: true}
+		if raw != "" {
+			m.Raw = json.RawMessage(raw)
+		}
+		if err := ix.Save(ctx, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	searchKind := func(kind valueobject.ChatMediaKind) []string {
+		t.Helper()
+		page, err := ix.Search(ctx, drepo.ChatSearch{Channel: "whatsapp", Kind: kind, Limit: 50})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return hitKeys(page)
+	}
+
+	save("img", "[Image]", `{"imageMessage":{"mimetype":"image/jpeg"}}`, 1)
+	save("qimg", "lihat ini", `{"extendedTextMessage":{"text":"lihat ini","contextInfo":{"stanzaID":"QID","quotedMessage":{"imageMessage":{"mimetype":"image/png"}}}}}`, 2)
+	save("ownq", "[Video]", `{"videoMessage":{"mimetype":"video/mp4","contextInfo":{"stanzaID":"AUD","quotedMessage":{"audioMessage":{"mimetype":"audio/ogg"}}}}}`, 3)
+	save("txt", "hi", `{"extendedTextMessage":{"text":"hi"}}`, 4)
+	save("rev", "[Image]", `{"imageMessage":{"mimetype":"image/png"}}`, 5)
+	save("noraw", "plain", "", 6)
+
+	// Own media: id is the message's own, quoted is false.
+	if got := searchKind(valueobject.ChatMediaImage); !slices.Equal(got, []string{"whatsapp/rev", "whatsapp/qimg", "whatsapp/img"}) {
+		t.Fatalf("kind image = %v", got)
+	}
+	img, err := ix.Get(ctx, "whatsapp", "1@s.whatsapp.net", "img")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []drepo.ChatMedia{{ID: "img", Kind: valueobject.ChatMediaImage, MediaType: "image/jpeg"}}
+	if !slices.Equal(img.Media, want) {
+		t.Fatalf("img media = %+v, want %+v", img.Media, want)
+	}
+
+	// Quoted media keeps the quoted message's id and answers the kind
+	// filter even though the message itself carries none.
+	qimg, err := ix.Get(ctx, "whatsapp", "1@s.whatsapp.net", "qimg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = []drepo.ChatMedia{{ID: "QID", Kind: valueobject.ChatMediaImage, MediaType: "image/png", Quoted: true}}
+	if !slices.Equal(qimg.Media, want) {
+		t.Fatalf("qimg media = %+v, want %+v", qimg.Media, want)
+	}
+
+	// Own and quoted together: own video first, then the quoted audio;
+	// each kind filter finds the message through its own side.
+	if got := searchKind(valueobject.ChatMediaVideo); !slices.Equal(got, []string{"whatsapp/ownq"}) {
+		t.Fatalf("kind video = %v", got)
+	}
+	if got := searchKind(valueobject.ChatMediaAudio); !slices.Equal(got, []string{"whatsapp/ownq"}) {
+		t.Fatalf("kind audio = %v", got)
+	}
+	ownq, err := ix.Get(ctx, "whatsapp", "1@s.whatsapp.net", "ownq")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = []drepo.ChatMedia{
+		{ID: "ownq", Kind: valueobject.ChatMediaVideo, MediaType: "video/mp4"},
+		{ID: "AUD", Kind: valueobject.ChatMediaAudio, MediaType: "audio/ogg", Quoted: true},
+	}
+	if !slices.Equal(ownq.Media, want) {
+		t.Fatalf("ownq media = %+v, want %+v", ownq.Media, want)
+	}
+	if got := searchKind(valueobject.ChatMediaDocument); len(got) != 0 {
+		t.Fatalf("kind document = %v", got)
+	}
+
+	// Text only: no media, and no kind filter returns it.
+	txt, err := ix.Get(ctx, "whatsapp", "1@s.whatsapp.net", "txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(txt.Media) != 0 {
+		t.Fatalf("txt media = %+v", txt.Media)
+	}
+	for _, kind := range []valueobject.ChatMediaKind{valueobject.ChatMediaImage, valueobject.ChatMediaVideo, valueobject.ChatMediaAudio, valueobject.ChatMediaDocument} {
+		if got := searchKind(kind); slices.Contains(got, "whatsapp/txt") {
+			t.Fatalf("kind %s returned the text-only message: %v", kind, got)
+		}
+	}
+
+	// Revoke clears raw, so the generated media columns clear with it.
+	if err := ix.Revoke(ctx, "whatsapp", "1@s.whatsapp.net", "rev"); err != nil {
+		t.Fatal(err)
+	}
+	rev, err := ix.Get(ctx, "whatsapp", "1@s.whatsapp.net", "rev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rev.Media) != 0 {
+		t.Fatalf("revoked media = %+v", rev.Media)
+	}
+	if got := searchKind(valueobject.ChatMediaImage); !slices.Equal(got, []string{"whatsapp/qimg", "whatsapp/img"}) {
+		t.Fatalf("kind image after revoke = %v", got)
+	}
+
+	// A message with no raw at all searches cleanly with and without a
+	// kind filter.
+	if page, err := ix.Search(ctx, drepo.ChatSearch{Channel: "whatsapp", Limit: 50}); err != nil || len(page.Messages) != 6 {
+		t.Fatalf("all = %d messages, %v", len(page.Messages), err)
+	}
+	noraw, err := ix.Get(ctx, "whatsapp", "1@s.whatsapp.net", "noraw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(noraw.Media) != 0 {
+		t.Fatalf("noraw media = %+v", noraw.Media)
 	}
 }
 

@@ -53,6 +53,65 @@ func TestEditRegeneratesFromTarget(t *testing.T) {
 	}
 }
 
+// An edit re-sends the owner's words, so its browser_tab references
+// resolve at edit time exactly as a send's do: a live tab stores the
+// server's URL and marks live; a missing tab keeps the client's URL,
+// closed, and the edit still lands. SelectTab is never called.
+func TestEditResolvesBrowserTabReferences(t *testing.T) {
+	app, _ := fixture(t, okHandler)
+	fake := &fakeBrowserTabs{tabs: map[string][]dservice.BrowserTab{
+		"room-live": twoTabs,
+		"room-gone": twoTabs,
+	}}
+	app.UseBrowser(fake)
+
+	for _, tc := range []struct {
+		room   string
+		tabID  string
+		client string
+		want   string
+		live   bool
+	}{
+		{"room-live", "t2", "https://client.example", "https://server.example", true},
+		{"room-gone", "t9", "https://client.example", "https://client.example", false},
+	} {
+		if _, err := app.Send(t.Context(), tc.room, "gw1", "m1", "original "+tc.room, nil, appjob.SendOptions{}, nil); err != nil {
+			t.Fatal(err)
+		}
+		conv, err := app.deps.Convs.Load(t.Context(), tc.room)
+		if err != nil {
+			t.Fatal(err)
+		}
+		target := conv.Messages()[0].ID()
+
+		text := "summarize this tab"
+		ref, err := valueobject.NewReference("browser_tab", tc.tabID, "this tab", tc.client, 10, 18)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := app.Edit(t.Context(), tc.room, "", "", target,
+			valueobject.UserInput{Text: text, References: []valueobject.Reference{ref}},
+			nil, appjob.SendOptions{}, nil); err != nil {
+			t.Fatalf("%s: edit failed: %v", tc.room, err)
+		}
+		conv, err = app.deps.Convs.Load(t.Context(), tc.room)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := conv.Messages()[0].References()
+		if len(got) != 1 {
+			t.Fatalf("%s: stored references = %+v", tc.room, got)
+		}
+		if got[0].ID() != tc.tabID || got[0].URL() != tc.want || got[0].Live() != tc.live {
+			t.Fatalf("%s: resolved reference id=%q url=%q live=%v, want id=%q url=%q live=%v",
+				tc.room, got[0].ID(), got[0].URL(), got[0].Live(), tc.tabID, tc.want, tc.live)
+		}
+	}
+	if fake.selects != 0 {
+		t.Fatalf("SelectTab called %d times", fake.selects)
+	}
+}
+
 // Empty replacement text is rejected before the job ever posts — the
 // use case owns the submittable rule, same as Send.
 func TestEditRejectsEmpty(t *testing.T) {
@@ -593,7 +652,7 @@ func TestEditReplacesBodyKeepsScreenshotTail(t *testing.T) {
 	target := seedAttachmentRoom(t, app, "room")
 
 	keep := []int{0}
-	ref, err := valueobject.NewReference("file", "/p/cache.go", "cache.go", 4, 12)
+	ref, err := valueobject.NewReference("file", "/p/cache.go", "cache.go", "", 4, 12)
 	if err != nil {
 		t.Fatal(err)
 	}

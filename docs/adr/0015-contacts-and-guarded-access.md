@@ -37,6 +37,11 @@ whole host. An explicit `exec` grant works only while all three guard
 checkpoints are on (§2), and the owner grants it by ticking it. No built-in
 below `owner` holds it.
 
+**Amended — 2026-12-15 (#127):** the guard is opt-in. Built-in `trusted` and
+`guest` and every new contact group or custom policy start with every
+checkpoint off instead of on; stored policies and groups keep their
+settings, and the built-ins change at the next start (§4).
+
 ## Context
 
 A linked chat (WhatsApp, Telegram) knows only two kinds of sender: the owner
@@ -271,8 +276,13 @@ Decisions API (alpha) — that answers one binary choice, `allow | deny`, and
 returns no reason text: the audit reason is a mechanical summary of the pick
 and its confidence. Nobody reviews a guard answer afterwards, so there is no
 third "ask the owner" outcome: what the guard cannot place, it denies. It has
-three checkpoints. Each one can be turned on or off. All three are **on by
-default** for non-owner contacts and off for the `owner` policy.
+three checkpoints. Each one can be turned on or off. All three are **off by
+default**: the guard is opt-in per contact, group, and policy (#127), so a
+new group, a new custom policy, and the built-in `trusted` and `guest`
+policies start with no checkpoint on. Stored policies and groups keep the
+settings they were saved with; the built-ins change at the next start. Only
+the `owner` policy's checkpoint set was always empty — and stays so unless
+a group or an override turns one on for the owner.
 
 | Checkpoint | Sees | Runs on |
 |---|---|---|

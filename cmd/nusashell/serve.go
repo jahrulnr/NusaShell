@@ -675,6 +675,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		}
 		return out, done
 	})
+	eng.conversations.UseBrowser(browserMgr)
 	eng.conversations.UseReferenceSources(eng.skills, func(ctx context.Context) []string {
 		var names []string
 		if launch.Exec != "" {

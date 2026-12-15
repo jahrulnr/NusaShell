@@ -23,6 +23,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/internal/transport"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
@@ -34,6 +35,7 @@ type Service interface {
 	ChatsPage(ctx context.Context, q appchannel.ChatsQuery) (appchannel.ChatPage, error)
 	Unlink(ctx context.Context, convID, key string) error
 	Search(ctx context.Context, f drepo.ChatSearch) (drepo.ChatSearchPage, error)
+	MediaFile(ctx context.Context, channel, chat, id string) (dservice.ChannelFile, error)
 	Logout(ctx context.Context, name string) error
 	UpdateSettings(ctx context.Context, name string, raw []byte) error
 }
@@ -245,9 +247,6 @@ type (
 	contactSource interface {
 		ContactsJSON(ctx context.Context, query string, page, limit int) (json.RawMessage, error)
 	}
-	mediaSource interface {
-		MediaFile(ctx context.Context, chat, id string) (dservice.ChannelFile, error)
-	}
 )
 
 // maxSendBody fits one base64 channel file plus the request around it.
@@ -324,6 +323,15 @@ func (s *server) contacts(c *gin.Context) {
 	c.Data(200, "application/json", out)
 }
 
+// chatMediaDTO is one media payload a kept message carries, its own or a
+// quoted one.
+type chatMediaDTO struct {
+	MediaID   string `json:"mediaId"`
+	Kind      string `json:"kind"`
+	MediaType string `json:"mediaType,omitempty"`
+	Quoted    bool   `json:"quoted,omitempty"`
+}
+
 // chatMessageDTO is one kept message; raw is the channel's own payload,
 // present when asked for.
 type chatMessageDTO struct {
@@ -339,27 +347,19 @@ type chatMessageDTO struct {
 	Receipt    string          `json:"receipt,omitempty"`
 	Explicit   bool            `json:"explicit,omitempty"`
 	Raw        json.RawMessage `json:"raw,omitempty"`
+	Media      []chatMediaDTO  `json:"media,omitempty"`
 }
 
 // media answers one archived message's downloaded media as bytes. The CLI
 // may run on another host, so the server keeps no copy; integrity rides in
 // the response header.
 func (s *server) media(c *gin.Context) {
-	ch, ok := s.channel(c)
-	if !ok {
-		return
-	}
-	src, ok := ch.(mediaSource)
-	if !ok {
-		transport.WriteProblem(c, 404, "not_found", "this channel has no media download")
-		return
-	}
 	chat, id := c.Query("chat"), c.Query("id")
 	if chat == "" || id == "" {
 		transport.WriteProblem(c, 400, "invalid_argument", "chat and id are required")
 		return
 	}
-	file, err := src.MediaFile(c.Request.Context(), chat, id)
+	file, err := s.svc.MediaFile(c.Request.Context(), c.Param("name"), chat, id)
 	if err != nil {
 		transport.RespondError(c, err)
 		return
@@ -437,9 +437,14 @@ func (s *server) messages(c *gin.Context) {
 		transport.WriteProblem(c, 400, "invalid_argument", "limit must be a number")
 		return
 	}
+	kind, err := valueobject.ParseChatMediaKind(c.Query("kind"))
+	if err != nil {
+		transport.WriteProblem(c, 400, "invalid_argument", err.Error())
+		return
+	}
 	page, err := s.svc.Search(c.Request.Context(), drepo.ChatSearch{
 		Channel: c.Param("name"), Query: c.Query("q"), Chat: c.Query("chat"), Sender: c.Query("sender"),
-		Cursor: c.Query("cursor"), Limit: limit, Raw: c.Query("raw") == "1" || c.Query("raw") == "true",
+		Cursor: c.Query("cursor"), Limit: limit, Kind: kind, Raw: c.Query("raw") == "1" || c.Query("raw") == "true",
 	})
 	if err != nil {
 		transport.RespondError(c, err)
@@ -447,8 +452,12 @@ func (s *server) messages(c *gin.Context) {
 	}
 	out := make([]chatMessageDTO, 0, len(page.Messages))
 	for _, m := range page.Messages {
+		var media []chatMediaDTO
+		for _, mm := range m.Media {
+			media = append(media, chatMediaDTO{MediaID: mm.ID, Kind: string(mm.Kind), MediaType: mm.MediaType, Quoted: mm.Quoted})
+		}
 		out = append(out, chatMessageDTO{Chat: m.Chat, ChatName: m.ChatName, ID: m.ID, Sender: m.Sender, SenderName: m.SenderName,
-			At: m.At, FromMe: m.FromMe, Group: m.Group, Text: m.Text, Receipt: string(m.Receipt), Explicit: m.Explicit, Raw: m.Raw})
+			At: m.At, FromMe: m.FromMe, Group: m.Group, Text: m.Text, Receipt: string(m.Receipt), Explicit: m.Explicit, Raw: m.Raw, Media: media})
 	}
 	c.JSON(200, gin.H{"data": out, "nextCursor": page.NextCursor})
 }

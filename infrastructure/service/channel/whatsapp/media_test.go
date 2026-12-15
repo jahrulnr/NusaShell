@@ -14,6 +14,7 @@ import (
 
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	repochatindex "github.com/jahrulnr/nusashell/infrastructure/repository/chatindex"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
@@ -187,6 +188,62 @@ func TestMediaFileArchiveAndValidationFailures(t *testing.T) {
 	keepMediaMessage(t, index, "SMALL", &waE2E.Message{ImageMessage: &waE2E.ImageMessage{Mimetype: new("image/jpeg"), FileLength: new(uint64(4))}})
 	if _, err := c.MediaFile(ctx, "6281@s.whatsapp.net", "SMALL"); apperror.As(err).StatusCode() != 503 || err.Error() != "WhatsApp is not connected" {
 		t.Fatalf("not-connected status/error = %d %v", apperror.As(err).StatusCode(), err)
+	}
+}
+
+// The media kind the archive projects from a message's raw payload is the
+// kind mediaParts gives the same payload: a video note is a video and a
+// sticker is an image.
+func TestMediaKindParityWithMediaParts(t *testing.T) {
+	_, index := mediaArchiveChannel(t)
+	ctx := context.Background()
+	stemKind := map[string]valueobject.ChatMediaKind{
+		"image":      valueobject.ChatMediaImage,
+		"document":   valueobject.ChatMediaDocument,
+		"video":      valueobject.ChatMediaVideo,
+		"video-note": valueobject.ChatMediaVideo,
+		"audio":      valueobject.ChatMediaAudio,
+		"sticker":    valueobject.ChatMediaImage,
+	}
+	for _, tc := range []struct {
+		name string
+		msg  *waE2E.Message
+	}{
+		{"image", &waE2E.Message{ImageMessage: &waE2E.ImageMessage{Mimetype: new("image/jpeg")}}},
+		{"document", &waE2E.Message{DocumentMessage: &waE2E.DocumentMessage{Mimetype: new("application/pdf"), FileName: new("a.pdf")}}},
+		{"video", &waE2E.Message{VideoMessage: &waE2E.VideoMessage{Mimetype: new("video/mp4")}}},
+		{"video note", &waE2E.Message{PtvMessage: &waE2E.VideoMessage{Mimetype: new("video/mp4")}}},
+		{"audio", &waE2E.Message{AudioMessage: &waE2E.AudioMessage{Mimetype: new("audio/ogg")}}},
+		{"sticker", &waE2E.Message{StickerMessage: &waE2E.StickerMessage{Mimetype: new("image/webp")}}},
+	} {
+		parts := mediaParts(tc.msg)
+		if len(parts) != 1 {
+			t.Fatalf("%s: mediaParts = %d parts, want 1", tc.name, len(parts))
+		}
+		want, ok := stemKind[parts[0].stem]
+		if !ok {
+			t.Fatalf("%s: mediaParts stem %q has no media kind", tc.name, parts[0].stem)
+		}
+		raw, err := protojson.Marshal(tc.msg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := index.Save(ctx, drepo.ChatMessage{Channel: name, Chat: "6281@s.whatsapp.net", ID: tc.name,
+			At: time.Now(), Text: "[media]", Raw: raw, Live: true}); err != nil {
+			t.Fatal(err)
+		}
+		m, err := index.Get(ctx, name, "6281@s.whatsapp.net", tc.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(m.Media) != 1 {
+			t.Fatalf("%s: media = %+v, want one entry", tc.name, m.Media)
+		}
+		got := m.Media[0]
+		if got.ID != tc.name || got.Kind != want || got.MediaType != parts[0].mediaType || got.Quoted {
+			t.Fatalf("%s: media = %+v, want {ID %s Kind %s MediaType %s Quoted false}",
+				tc.name, got, tc.name, want, parts[0].mediaType)
+		}
 	}
 }
 

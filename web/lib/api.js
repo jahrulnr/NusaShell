@@ -33,7 +33,11 @@ export function setCsrf(token) { csrfToken = token || ''; }
 let unauthenticated = () => {};
 export function onUnauthenticated(fn) { unauthenticated = fn; }
 
-async function request(method, path, { body, timeout = TIMEOUT_MS, signal, keepalive = false } = {}) {
+export async function request(method, path, { body, timeout = TIMEOUT_MS, signal, keepalive = false, contentType, headers: extraHeaders } = {}) {
+  // A Blob/ArrayBuffer/view body goes out byte-for-byte — file uploads and
+  // document imports are raw bodies, not JSON. contentType names the wire
+  // type; extraHeaders carries request-scoped headers like If-Match.
+  const raw = body instanceof Blob || body instanceof ArrayBuffer || ArrayBuffer.isView(body);
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(new DOMException('timeout', 'TimeoutError')), timeout);
   const onAbort = () => ctl.abort(signal.reason);
@@ -45,10 +49,12 @@ async function request(method, path, { body, timeout = TIMEOUT_MS, signal, keepa
       signal: ctl.signal,
       keepalive,
       headers: {
-        ...(body === undefined || body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
+        ...(body === undefined || body instanceof FormData || raw ? {} : { 'Content-Type': 'application/json' }),
+        ...(contentType ? { 'Content-Type': contentType } : {}),
+        ...(extraHeaders || {}),
         ...(method !== 'GET' && csrfToken ? { 'X-CSRF-Token': csrfToken } : {}),
       },
-      body: body === undefined || body instanceof FormData ? body : JSON.stringify(body),
+      body: body === undefined || body instanceof FormData || raw ? body : JSON.stringify(body),
     });
   } catch (err) {
     if (signal?.aborted) throw err;

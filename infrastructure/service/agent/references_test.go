@@ -38,7 +38,7 @@ func blocksOf(t *testing.T, in dservice.AgentPrompt, s *session) []acp.ContentBl
 // the file itself rides as a resource link and the meaning as a note.
 func TestPromptBlocksReferences(t *testing.T) {
 	msg, _ := entity.NewMessage(enum.RoleUser, "/README.md explain it")
-	file, _ := valueobject.NewReference("file", "/work/README.md", "/README.md", 0, 10)
+	file, _ := valueobject.NewReference("file", "/work/README.md", "/README.md", "", 0, 10)
 	if err := msg.SetReferences([]valueobject.Reference{file}); err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func TestPromptBlocksReferences(t *testing.T) {
 	}
 
 	cmd, _ := entity.NewMessage(enum.RoleUser, "/compact now")
-	sel, _ := valueobject.NewReference("command", "compact", "/compact", 0, 8)
+	sel, _ := valueobject.NewReference("command", "compact", "/compact", "", 0, 8)
 	_ = cmd.SetReferences([]valueobject.Reference{sel})
 	blocks = blocksOf(t, dservice.AgentPrompt{Conversation: conv, Input: cmd}, quietSession())
 	if len(blocks) != 1 || blocks[0].Text != "/compact now" {

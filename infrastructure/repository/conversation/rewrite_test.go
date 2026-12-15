@@ -65,7 +65,7 @@ func TestRewriteFromClearsReferencesWithOldText(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := "open config"
-	ref, err := valueobject.NewReference("file", "/tmp/config", "config", 5, 11)
+	ref, err := valueobject.NewReference("file", "/tmp/config", "config", "", 5, 11)
 	if err != nil {
 		t.Fatal(err)
 	}

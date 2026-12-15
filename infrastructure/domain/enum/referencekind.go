@@ -12,13 +12,14 @@ const (
 	ReferenceConversation ReferenceKind = "conversation"
 	ReferenceProject      ReferenceKind = "project"
 	ReferenceTicket       ReferenceKind = "ticket"
+	ReferenceBrowserTab   ReferenceKind = "browser_tab"
 )
 
 func (k ReferenceKind) String() string { return string(k) }
 
 func ParseReferenceKind(v string) (ReferenceKind, bool) {
 	switch k := ReferenceKind(v); k {
-	case ReferenceFile, ReferenceFolder, ReferenceSkill, ReferenceMCP, ReferenceCommand, ReferenceConversation, ReferenceProject, ReferenceTicket:
+	case ReferenceFile, ReferenceFolder, ReferenceSkill, ReferenceMCP, ReferenceCommand, ReferenceConversation, ReferenceProject, ReferenceTicket, ReferenceBrowserTab:
 		return k, true
 	}
 	return "", false

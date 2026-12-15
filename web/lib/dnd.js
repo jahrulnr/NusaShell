@@ -2,7 +2,7 @@
 // type, so a dragover can decide from dataTransfer.types alone: browsers hide
 // the data until the drop.
 export const DRAG_PREFIX = 'application/x-nusashell-drag+';
-export const DRAG_KINDS = ['conversation', 'project', 'file', 'folder', 'ticket'];
+export const DRAG_KINDS = ['conversation', 'project', 'file', 'folder', 'ticket', 'browser_tab'];
 export const dragMime = (kind) => DRAG_PREFIX + kind;
 
 // dragKind is the kind a drag carries, read from its types. It is the only
@@ -15,8 +15,8 @@ export function dragKind(dt) {
 // setDrag writes the candidate under its kind's own type. Only a thread may
 // move as well as copy: it can change project, the rest only name a selection.
 export function setDrag(e, candidate) {
-  const { kind, id, name, detail } = candidate;
-  e.dataTransfer.setData(dragMime(kind), JSON.stringify({ kind, id, name, detail }));
+  const { kind, id, name, detail, label, url } = candidate;
+  e.dataTransfer.setData(dragMime(kind), JSON.stringify({ kind, id, name, detail, label, url }));
   e.dataTransfer.effectAllowed = kind === 'conversation' ? 'copyMove' : 'copy';
 }
 
@@ -28,5 +28,8 @@ export function readDrag(dt) {
   let c;
   try { c = JSON.parse(dt.getData(dragMime(kind))); } catch { return null; }
   if (c?.kind !== kind || !c.id) return null;
-  return { kind, id: c.id, name: c.name || '', detail: c.detail || '' };
+  const out = { kind, id: c.id, name: c.name || '', detail: c.detail || '' };
+  if (c.label) out.label = c.label;
+  if (c.url) out.url = c.url;
+  return out;
 }

@@ -97,6 +97,7 @@ components/
   composer.js         draft, send/steer/queue/stop, pending tray, voice input
   pickers.js          model picker, workspace browser, folder switcher, context meter
   settings.js         providers, general settings (account, password), tools, about/update
+  backup.js           the Backup & restore settings page: category pick, preflight sizes, job progress, download
   telemetry.js        the Telemetry page: usage overview, requests, server log, diagnostics, cross-thread activity, system
   leaderboard.js      the Leaderboard page: your models' tiers, the LMArena table with rating sort, refresh polling
   charts.js           hand-rolled SVG stacks/sparklines for the Telemetry page

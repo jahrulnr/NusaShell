@@ -586,7 +586,7 @@ func TestSteerAcceptedBeforeACPStarts(t *testing.T) {
 		t.Fatal("the prompt never reached the agent")
 	}
 	r1 := mailbox.Submit(valueobject.UserInput{Text: "go left"})
-	ref, err := valueobject.NewReference("conversation", "c_dog", "@dog", 10, 14)
+	ref, err := valueobject.NewReference("conversation", "c_dog", "@dog", "", 10, 14)
 	if err != nil {
 		t.Fatal(err)
 	}

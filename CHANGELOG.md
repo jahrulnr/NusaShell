@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- WhatsApp archive media: NusaBoss reads archived pictures, video, audio, and documents with the new `chat_media` tool, and `chat_search` filters by `kind` and lists each message's `media`. The HTTP search and `channel whatsapp search --kind` take the same filter. Migration `0057_chat_media` adds generated columns to `chat_messages`; no data is rewritten.
+- Settings → Backup & restore: create a backup with the categories you choose, see the preview and the progress, download it, restore it with Replace or Add (with an optional password), and import an exported chat, each with a preview before anything is written.
 - **Removing a board watch drops pending notifications for that ticket.** Notifications already dispatched cannot be recalled; direct thread messages are unaffected.
 - **Configure the sidekick wait per Fusion.** Settings → Fusions saves a 1–1440 minute target (default 5, less a 30-second margin) and an optional unlimited wait for progress-capable clients (on by default). Changes apply to subsequent calls; a released wait leaves the sidekick working. External deadlines and cache retention are not guaranteed. Migration `0056_fusion_wait_settings.sql` preserves existing Fusion records with the defaults.
 
@@ -95,6 +97,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Providers: **Sign in with OpenRouter** creates the provider's API key from the Providers page without copy-paste. The code is exchanged on the server, so the key never reaches the browser URL.
 - Providers: a ChatGPT plan provider signs in with **Sign in** on its Providers card. NusaShell runs the official Codex CLI's device login (`codex login --device-auth`) in a home it owns, imports the tokens into the provider's vault entry, and refreshes them itself. Requires the `codex` command on PATH.
 - Providers: a third **OAuth** tab lists the providers you sign in to with an account, such as ChatGPT plan and OpenRouter. The server classifies each provider (`connection`), so the API tab holds only the providers you set by hand, with their host and key.
+- Browser tabs can be referenced in a message: drag a tab from the browser strip into the composer, or choose *Reference in message* from the tab's menu. The agent gets the tab id, title and URL and can focus the tab with `browser_tabs`; the reference never switches the active tab. A tab closed before sending is referenced by its last known URL.
 
 ### Changed
 
@@ -140,6 +143,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Provider model lists use the available dialog space.** Switch between provider settings and models without scrolling the dialog to reach the model list.
 - **A guard that could not check says so.** When the guard's check failed (its model call failed, or its answer was unreadable), the room's guard line now reads *Guard could not check…* instead of *declined*. The verdict is still deny, and the record carries `checkFailed`.
 - Native tool calls are checked against their declared schema before the guard review and the executor: a call with malformed arguments returns `error: invalid <tool> input: …` without a guard review or an executor run.
+- Contacts: built-in `trusted` and `guest` policies and new contact groups no longer turn the guard checkpoints on by default. Turn the guard on per contact or group where you want it. Existing stored policies and groups keep their settings; built-in `trusted` and `guest` change at the next start.
 
 ### Removed
 

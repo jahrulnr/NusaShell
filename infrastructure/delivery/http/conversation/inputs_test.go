@@ -277,6 +277,28 @@ func TestQueueInputRouteStatuses(t *testing.T) {
 	}
 }
 
+// A browser_tab reference's url rides the queue payload; a url on any
+// other kind is a 400 before the use case is asked.
+func TestQueueInputBrowserTabReference(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	post := func(t *testing.T, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		r := gin.New()
+		Register(r.Group("/api"), Deps{Inputs: &fakeInputs{queuePos: 1, queueCreated: true}})
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/conversations/c_q/inputs", strings.NewReader(body)))
+		return rec
+	}
+	rec := post(t, `{"content":"summarize this tab","inputId":"in_tab1","references":[{"kind":"browser_tab","id":"t2","label":"this tab","url":"https://tab.example","start":10,"end":18}]}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("browser_tab = %d %s, want 201", rec.Code, rec.Body.String())
+	}
+	rec = post(t, `{"content":"see /a.go","inputId":"in_bad1","references":[{"kind":"file","id":"/w/a.go","label":"/a.go","url":"https://x","start":4,"end":9}]}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("file url = %d %s, want 400", rec.Code, rec.Body.String())
+	}
+}
+
 // A held item names its hold reason and carries the restorable input —
 // the references and resolved fields a recalled draft puts back.
 func TestInputItemCarriesHoldReasonAndRestorableInput(t *testing.T) {

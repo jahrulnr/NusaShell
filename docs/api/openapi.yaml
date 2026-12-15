@@ -3562,6 +3562,7 @@ paths:
         - { name: q, in: query, schema: { type: string }, description: Full-text query; empty lists the newest. }
         - { name: chat, in: query, schema: { type: string }, description: Only this chat. }
         - { name: sender, in: query, schema: { type: string }, description: Only this sender. }
+        - { name: kind, in: query, schema: { type: string, enum: [image, video, audio, document] }, description: Only messages carrying media of this kind, own or quoted; empty is every message. }
         - { name: cursor, in: query, schema: { type: string }, description: The `nextCursor` of the previous page. }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, default: 50 } }
         - { name: raw, in: query, schema: { type: boolean }, description: Include each message's raw payload. }
@@ -3587,7 +3588,7 @@ paths:
       operationId: downloadChannelMedia
       tags: [channels]
       summary: Download one kept message's media
-      description: Downloads the first media payload of a message in the channel archive through the running connection. The server returns the bytes and keeps no copy.
+      description: Downloads the first media payload of a message in the channel archive through the running connection. The server returns the bytes and keeps no copy. Missing `chat`/`id` is `400` before the channel is resolved; an unknown channel and a channel without media download are `404`.
       parameters:
         - { name: chat, in: query, required: true, schema: { type: string }, description: The chat id exactly as the archive lists it (WhatsApp JID). }
         - { name: id, in: query, required: true, schema: { type: string }, description: The message id exactly as the archive lists it. }
@@ -5929,8 +5930,11 @@ paths:
       summary: Candidates for @ and / references
       description: |
         What the composer's menus offer from the server: the files and folders
-        of the place's workspace (honoring `.gitignore`), skills, and MCP
-        servers, matched against `q`. Threads, projects, and an agent's
+        of the place's workspace (honoring `.gitignore`), skills, MCP
+        servers, and — when `conversationId` names a room whose browser has
+        open tabs — one `browser_tab` row per tab (`id` the server tab id,
+        `name` its title, `detail` its URL), matched against `q`. Threads,
+        projects, and an agent's
         commands come from their own lists
         (`GET /api/conversations`, `GET /api/projects`,
         `GET /api/conversations/{conversationId}/commands`). At most 25 per kind and 100 in all;
@@ -8795,7 +8799,7 @@ components:
         guard:
           type: object
           required: [input, tool, reply]
-          description: "Which checkpoints ask the guard in this group; in a group these toggles decide. Absent in a save request keeps the group's toggles (a new group guards every checkpoint)."
+          description: "Which checkpoints ask the guard in this group; in a group these toggles decide. Absent in a save request keeps the group's toggles (a new group starts with every checkpoint off — the guard is opt-in)."
           properties:
             input: { type: boolean }
             tool: { type: boolean }
@@ -8975,7 +8979,7 @@ components:
           minimum: 0
           default: 0
           description: 0 is unlimited; the limit is shared across a contact's channels and rooms and resets at local midnight.
-        guard: { $ref: "#/components/schemas/GuardRules", description: "The guard block (ADR-0015 §4). Built-ins: owner guards nothing; trusted, guest, and blocked guard every checkpoint. The guard never widens the grants above." }
+        guard: { $ref: "#/components/schemas/GuardRules", description: "The guard block (ADR-0015 §4). Built-ins: owner guards nothing; trusted and guest carry guard instructions but start with every checkpoint off; blocked has no guard. The guard never widens the grants above." }
     ServingModel:
       type: object
       description: "What serves a contact's or a group's chat: an ACP agent (`agent`), or a provider and one of its models (`provider` + `model`). Exactly one shape; `{}` means unset and falls back to the Chat channels model. The effective access rules bound the choice: a kind the policy does not allow is not used."
@@ -9779,6 +9783,12 @@ components:
               kind: { type: string }
               id: { type: string }
               label: { type: string }
+              url:
+                type: string
+                description: "browser_tab only — the URL the send resolved: the live tab's URL, or the client-sent one when the tab had already closed."
+              live:
+                type: boolean
+                description: "browser_tab only — the send-time resolution: true while the tab was still open."
               start: { type: integer }
               end: { type: integer }
         attachments:
@@ -9871,6 +9881,9 @@ components:
               kind: { type: string }
               id: { type: string }
               label: { type: string }
+              url:
+                type: string
+                description: Optional, browser_tab only — the tab URL the client last saw; the server resolves the live tab's URL at send and keeps this one when the tab is already closed. A non-empty url on any other kind is a 400.
               start: { type: integer }
               end: { type: integer }
         uploads:
@@ -10039,9 +10052,10 @@ components:
             type: object
             required: [kind, id, label, start, end]
             properties:
-              kind: { type: string, enum: [file, folder, skill, mcp, command, conversation, project, ticket] }
+              kind: { type: string, enum: [file, folder, skill, mcp, command, conversation, project, ticket, browser_tab] }
               id: { type: string }
               label: { type: string, description: "Exactly content[start:end]." }
+              url: { type: string, description: "browser_tab only — the URL the send resolved; absent on every other kind." }
               start: { type: integer }
               end: { type: integer }
             additionalProperties: false
@@ -12077,6 +12091,18 @@ components:
         receipt: { type: string, enum: [delivered, read], description: How far the chat confirmed a sent message; absent until it did. }
         explicit: { type: boolean, description: Sent through the send API rather than as a reply. }
         raw: { type: object, additionalProperties: true, description: "The channel's own payload; only with `raw=1`." }
+        media:
+          type: array
+          description: The media payloads the message carries or quotes, own first; absent when it has none.
+          items: { $ref: "#/components/schemas/ChatMedia" }
+    ChatMedia:
+      type: object
+      required: [mediaId, kind]
+      properties:
+        mediaId: { type: string, description: The id a media download resolves — the message's own id for its media, the quoted message's id for quoted media. }
+        kind: { type: string, enum: [image, video, audio, document] }
+        mediaType: { type: string, description: The payload's MIME type; may be empty. }
+        quoted: { type: boolean, description: Present only when true — the media belongs to the quoted message, not this one. }
     ChatLink:
       type: object
       required: [channel, chatId, key, display, group, since]
@@ -12297,10 +12323,10 @@ components:
       type: object
       required: [kind, id, name]
       properties:
-        kind: { type: string, enum: [file, folder, skill, mcp] }
+        kind: { type: string, enum: [file, folder, skill, mcp, browser_tab] }
         id: { type: string }
         name: { type: string }
-        detail: { type: string, description: "For a file or folder, its path in the workspace." }
+        detail: { type: string, description: "For a file or folder, its path in the workspace; for a browser tab, its URL." }
 
     BrowserStatus:
       type: object

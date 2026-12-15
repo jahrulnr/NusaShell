@@ -1,11 +1,13 @@
 package codexcli
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -235,6 +237,73 @@ func TestPollNonZeroExitRefused(t *testing.T) {
 			t.Fatal("process never exited")
 		}
 		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// A non-zero exit logs the warn with the exit code and the output tail —
+// with the one-time code redacted out of it.
+func TestPollNonZeroExitLogsRedactedTail(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	path := writeFakeCodex(t)
+	fakeEnv(t, testBanner, "", "0.2", "3")
+	a := newTestAuthorizer(t, path)
+	dc, err := a.Start(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		_, err = a.Poll(context.Background(), nil, dc)
+		if errors.Is(err, valueobject.ErrSignInRefused) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("Poll = %v, want ErrSignInRefused", err)
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("process never exited")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+
+	out := buf.String()
+	if !strings.Contains(out, "codex sign-in exited") {
+		t.Fatalf("log missing the warn line: %q", out)
+	}
+	if !strings.Contains(out, "exit=3") {
+		t.Fatalf("log missing the exit attribute: %q", out)
+	}
+	if strings.Contains(out, "WXYZ-9876") {
+		t.Fatalf("log leaked the user code: %q", out)
+	}
+	if !strings.Contains(out, "<code>") {
+		t.Fatalf("log missing the redaction marker: %q", out)
+	}
+}
+
+// An unknown device id still refuses, but the warn makes the silent path
+// visible — with no device id and no code in the log.
+func TestPollUnknownSessionLogsWarn(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	a := newTestAuthorizer(t, writeFakeCodex(t))
+	_, err := a.Poll(context.Background(), nil, appprovider.DeviceCode{DeviceID: "no-such-run"})
+	if !errors.Is(err, valueobject.ErrSignInRefused) {
+		t.Fatalf("Poll = %v, want ErrSignInRefused", err)
+	}
+	out := buf.String()
+	if !strings.Contains(out, "codex sign-in unknown session") {
+		t.Fatalf("log missing the warn line: %q", out)
+	}
+	if strings.Contains(out, "no-such-run") {
+		t.Fatalf("log leaked the device id: %q", out)
 	}
 }
 

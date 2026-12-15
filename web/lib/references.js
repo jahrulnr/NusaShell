@@ -52,7 +52,7 @@ export function referencesForSend(text, refs) {
   const enc = new TextEncoder();
   return liveReferences(text, refs)
     .filter((r) => r.start >= leading && r.end <= leading + trimmed.length)
-    .map((r) => ({ kind: r.kind, id: r.id, label: r.label, start: enc.encode(text.slice(leading, r.start)).length, end: enc.encode(text.slice(leading, r.end)).length }))
+    .map((r) => ({ kind: r.kind, id: r.id, label: r.label, start: enc.encode(text.slice(leading, r.start)).length, end: enc.encode(text.slice(leading, r.end)).length, ...referenceURL(r) }))
     .sort((a, b) => a.start - b.start);
 }
 
@@ -75,12 +75,25 @@ export function referencesToDraft(text, refs, at = 0) {
   return referencesFromStored(text, refs).map((r) => ({ ...r, start: r.start + at, end: r.end + at }));
 }
 
+// referenceURL is the URL a browser_tab selection carries onto the wire —
+// the last one the client saw. Candidates name it `url` (a drag or the tab
+// action) or `detail` (a "/" menu row); every other kind has none, and the
+// server resolves the tab's live URL itself at send.
+export const referenceURL = (c) => {
+  if (c?.kind !== 'browser_tab') return {};
+  const url = c.url || c.detail || '';
+  return url ? { url } : {};
+};
+
 // referenceLabel is the text a picked candidate puts in the message.
 // File and folder selections expand to their workspace-relative path: a
 // basename alone reads like an absolute path (/voice) to the model and
 // hides where the file really is. Other kinds keep their trigger name.
 export function referenceLabel(candidate, prefix) {
   const c = candidate || {};
+  // A browser tab is named by its title alone, no sigil — the same text the
+  // strip shows. Drag and tab-action candidates carry `label`; "/" rows `name`.
+  if (c.kind === 'browser_tab') return c.label || c.name || '';
   if ((c.kind === 'file' || c.kind === 'folder') && c.detail) {
     return c.detail.startsWith('/') ? c.detail : './' + c.detail;
   }
@@ -103,12 +116,12 @@ export function insertReference(text, at, candidate, refs = []) {
   const next = text.slice(0, from) + lead + label + tail + text.slice(from);
   const start = from + lead.length;
   const kept = reconcileReferences(text, next, refs, from, from);
-  const ref = { kind: candidate.kind, id: candidate.id, label, start, end: start + label.length };
+  const ref = { kind: candidate.kind, id: candidate.id, label, start, end: start + label.length, ...referenceURL(candidate) };
   return { text: next, refs: [...kept, ref].sort((a, b) => a.start - b.start) };
 }
 
 // KIND_LABEL names a selection kind in menus and ref tooltips.
-export const KIND_LABEL = { file: 'file', folder: 'folder', skill: 'skill', mcp: 'MCP server', command: 'command', conversation: 'thread', project: 'project', ticket: 'ticket' };
+export const KIND_LABEL = { file: 'file', folder: 'folder', skill: 'skill', mcp: 'MCP server', command: 'command', conversation: 'thread', project: 'project', ticket: 'ticket', browser_tab: 'Browser tab' };
 
 // slug makes a project name one token a trigger can own.
 export const slug = (s) => String(s || '').trim().toLowerCase().replace(/\s+/g, '-');

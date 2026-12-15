@@ -101,6 +101,7 @@ func (app *ConversationApp) ReferenceCandidates(ctx context.Context, p Place, qu
 	if err != nil {
 		return nil, false, err
 	}
+	deps := app.depsSnapshot()
 	app.mu.Lock()
 	skills, mcpNames := app.skills, app.mcpNames
 	app.mu.Unlock()
@@ -118,6 +119,16 @@ func (app *ConversationApp) ReferenceCandidates(ctx context.Context, p Place, qu
 	if mcpNames != nil {
 		for _, name := range mcpNames(ctx) {
 			add(ReferenceCandidate{Kind: enum.ReferenceMCP.String(), ID: name, Name: name, Detail: "MCP server"})
+		}
+	}
+	// The room's live browser tabs are referenceable by their server id;
+	// a tab with no id has nothing the send could resolve.
+	if p.ConversationID != "" && deps.Browser != nil {
+		for _, t := range deps.Browser.Tabs(p.ConversationID) {
+			if t.ID == "" {
+				continue
+			}
+			add(ReferenceCandidate{Kind: enum.ReferenceBrowserTab.String(), ID: t.ID, Name: t.Title, Detail: t.URL})
 		}
 	}
 	if skills != nil && len(roots) > 0 {

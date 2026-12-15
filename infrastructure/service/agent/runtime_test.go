@@ -1112,7 +1112,7 @@ func TestSteerIntoRunningTurn(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() { done <- rt.Prompt(ctx, in, rec.handle, nil) }()
-	ref, err := valueobject.NewReference("conversation", "c_dog", "@dog", 4, 8)
+	ref, err := valueobject.NewReference("conversation", "c_dog", "@dog", "", 4, 8)
 	if err != nil {
 		t.Fatal(err)
 	}

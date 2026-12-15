@@ -229,8 +229,10 @@ func TestBuiltinGuardDefaultsAndGroupDefault(t *testing.T) {
 		valueobject.ContactPolicyGuest:   guestGuardTemplate,
 	} {
 		p, _ := BuiltinAccessPolicy(id)
-		if p.Rules().Guard.GuardCheckpoints != valueobject.AllGuardCheckpoints {
-			t.Fatalf("%s guard %+v, want all on", id, p.Rules().Guard.GuardCheckpoints)
+		// The guard is opt-in (#127): the built-ins carry their
+		// instructions but start with every checkpoint off.
+		if p.Rules().Guard.GuardCheckpoints != valueobject.NoGuardCheckpoints {
+			t.Fatalf("%s guard %+v, want all off", id, p.Rules().Guard.GuardCheckpoints)
 		}
 		if p.Rules().Guard.Prompt != want {
 			t.Fatalf("%s template %q", id, p.Rules().Guard.Prompt)
@@ -245,8 +247,10 @@ func TestBuiltinGuardDefaultsAndGroupDefault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if g.Guard() != valueobject.AllGuardCheckpoints {
-		t.Fatalf("new group guard %+v, want all on", g.Guard())
+	// A new group starts with the guard off — opt-in, like the built-ins
+	// (#127).
+	if g.Guard() != valueobject.NoGuardCheckpoints {
+		t.Fatalf("new group guard %+v, want all off", g.Guard())
 	}
 	g.SetGuard(valueobject.GuardCheckpoints{Reply: true})
 	if g.Guard() != (valueobject.GuardCheckpoints{Reply: true}) {
@@ -255,8 +259,9 @@ func TestBuiltinGuardDefaultsAndGroupDefault(t *testing.T) {
 }
 
 // The built-in trusted and guest grants (ADR-0015 §2): each works inside
-// the chat's own folder ("@room") under the guard, and each keeps exec,
-// owner memory, and the browser closed — none delegates the whole host.
+// the chat's own folder ("@room"), and each keeps exec, owner memory, and
+// the browser closed — none delegates the whole host. Their guard
+// checkpoints start off: the guard is opt-in (#127).
 func TestBuiltinTrustedAndGuestGrants(t *testing.T) {
 	cases := []struct {
 		id       valueobject.PolicyID
@@ -300,12 +305,11 @@ func TestBuiltinTrustedAndGuestGrants(t *testing.T) {
 		if len(rules.MCPServers) != 0 || len(rules.Projects) != 0 || rules.TurnsPerDay != 0 {
 			t.Fatalf("%s grants more than its lists: %+v", tc.id, rules)
 		}
-		if rules.Guard.GuardCheckpoints != valueobject.AllGuardCheckpoints {
-			t.Fatalf("%s guard %+v, want all on", tc.id, rules.Guard.GuardCheckpoints)
+		if rules.Guard.GuardCheckpoints != valueobject.NoGuardCheckpoints {
+			t.Fatalf("%s guard %+v, want all off", tc.id, rules.Guard.GuardCheckpoints)
 		}
 		// The closed half of the contract: no whole-host delegation, no
-		// owner memory, no ambient bundled server — the guard judges the
-		// sensitive calls the grants do reach.
+		// owner memory, no ambient bundled server.
 		if rules.AllowsHostExec() {
 			t.Fatalf("%s AllowsHostExec", tc.id)
 		}

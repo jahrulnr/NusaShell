@@ -78,9 +78,10 @@ func BuiltinAccessPolicy(id valueobject.PolicyID) (AccessPolicy, bool) {
 			// ceiling or a contact override turns the guard on.
 			Guard: valueobject.GuardRules{Prompt: ownerGuardTemplate},
 		}
-	// Trusted and guest work inside the chat's own folder (@room), with the
-	// guard judging the sensitive calls. Exec, owner memory, and the
-	// browser stay closed: each delegates only with the whole host
+	// Trusted and guest work inside the chat's own folder (@room). The
+	// guard is opt-in (#127): they carry their instructions but start
+	// with every checkpoint off. Exec, owner memory, and the browser
+	// stay closed: each delegates only with the whole host
 	// (AccessRules.AllowsHostExec), which no guard verdict replaces.
 	case valueobject.ContactPolicyTrusted:
 		rules.Tools = []valueobject.AccessCategory{
@@ -91,7 +92,7 @@ func BuiltinAccessPolicy(id valueobject.PolicyID) (AccessPolicy, bool) {
 		}
 		rules.Folders = []string{valueobject.AccessRoomFolder}
 		rules.Runtimes = []enum.Runtime{enum.RuntimeHarness, enum.RuntimeAgent}
-		rules.Guard = valueobject.GuardRules{GuardCheckpoints: valueobject.AllGuardCheckpoints, Prompt: trustedGuardTemplate}
+		rules.Guard = valueobject.GuardRules{GuardCheckpoints: valueobject.NoGuardCheckpoints, Prompt: trustedGuardTemplate}
 	case valueobject.ContactPolicyGuest:
 		rules.Tools = []valueobject.AccessCategory{
 			valueobject.AccessReadWorkspace,
@@ -100,7 +101,7 @@ func BuiltinAccessPolicy(id valueobject.PolicyID) (AccessPolicy, bool) {
 		}
 		rules.Folders = []string{valueobject.AccessRoomFolder}
 		rules.Runtimes = []enum.Runtime{enum.RuntimeHarness}
-		rules.Guard = valueobject.GuardRules{GuardCheckpoints: valueobject.AllGuardCheckpoints, Prompt: guestGuardTemplate}
+		rules.Guard = valueobject.GuardRules{GuardCheckpoints: valueobject.NoGuardCheckpoints, Prompt: guestGuardTemplate}
 	case valueobject.ContactPolicyBlocked:
 		// Never answered: no checkpoints and no instructions to give.
 	default:

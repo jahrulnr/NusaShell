@@ -8,6 +8,7 @@ import (
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
@@ -53,11 +54,15 @@ type InputDoc struct {
 
 // InputReference is the stored form of one content reference —
 // valueobject.Reference keeps its fields unexported, so the document
-// carries the wire shape and rebuilds through NewReference.
+// carries the wire shape and rebuilds through NewReference. url and live
+// are the browser_tab send-time resolution; both stay absent on every
+// other kind and on references accepted before the fields existed.
 type InputReference struct {
 	Kind  string `json:"kind"`
 	ID    string `json:"id"`
 	Label string `json:"label"`
+	URL   string `json:"url,omitempty"`
+	Live  bool   `json:"live,omitempty"`
 	Start int    `json:"start"`
 	End   int    `json:"end"`
 }
@@ -68,7 +73,7 @@ func inputReferences(in []valueobject.Reference) []InputReference {
 	}
 	out := make([]InputReference, 0, len(in))
 	for _, r := range in {
-		out = append(out, InputReference{Kind: r.Kind().String(), ID: r.ID(), Label: r.Label(), Start: r.Start(), End: r.End()})
+		out = append(out, InputReference{Kind: r.Kind().String(), ID: r.ID(), Label: r.Label(), URL: r.URL(), Live: r.Live(), Start: r.Start(), End: r.End()})
 	}
 	return out
 }
@@ -79,9 +84,12 @@ func docReferences(in []InputReference) ([]valueobject.Reference, error) {
 	}
 	out := make([]valueobject.Reference, 0, len(in))
 	for _, r := range in {
-		ref, err := valueobject.NewReference(r.Kind, r.ID, r.Label, r.Start, r.End)
+		ref, err := valueobject.NewReference(r.Kind, r.ID, r.Label, r.URL, r.Start, r.End)
 		if err != nil {
 			return nil, err
+		}
+		if ref.Kind() == enum.ReferenceBrowserTab {
+			ref = ref.WithBrowserTab(r.URL, r.Live)
 		}
 		out = append(out, ref)
 	}
@@ -93,6 +101,36 @@ func docReferences(in []InputReference) ([]valueobject.Reference, error) {
 // marks.
 func (d InputDoc) Refs() ([]valueobject.Reference, error) {
 	return docReferences(d.References)
+}
+
+// ResolveBrowserTabReferences stamps each browser_tab selection with its
+// send-time resolution: the URL of the tab the thread's browser still
+// holds under that id, marked live; a tab that is gone — or a browser
+// that never ran — keeps the URL the client sent, marked closed. The
+// send is never refused for a stale tab and the active tab is untouched.
+func (d Deps) ResolveBrowserTabReferences(convID string, refs []valueobject.Reference) []valueobject.Reference {
+	var tabs []dservice.BrowserTab
+	listed := false
+	for i, r := range refs {
+		if r.Kind() != enum.ReferenceBrowserTab {
+			continue
+		}
+		if !listed {
+			listed = true
+			if d.Browser != nil {
+				tabs = d.Browser.Tabs(convID)
+			}
+		}
+		url, live := r.URL(), false
+		for _, t := range tabs {
+			if t.ID != "" && t.ID == r.ID() {
+				url, live = t.URL, true
+				break
+			}
+		}
+		refs[i] = r.WithBrowserTab(url, live)
+	}
+	return refs
 }
 
 // InputAttachment is the stored form of one attachment reference — the

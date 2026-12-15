@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -43,12 +44,18 @@ const (
 var ansiEscape = regexp.MustCompile("\x1b\\[[0-9;]*[A-Za-z]")
 
 // loginRun is one in-flight device login: the process, its private
-// CODEX_HOME, and a channel that closes when the process exits.
+// CODEX_HOME, and a channel that closes when the process exits. tail keeps
+// the last output lines for the failure log; userCode is what the redactor
+// strips from them.
 type loginRun struct {
-	cmd     *exec.Cmd
-	home    string
-	done    chan struct{}
-	exitErr error // written before done closes
+	cmd      *exec.Cmd
+	home     string
+	done     chan struct{}
+	exitErr  error // written before done closes
+	userCode string
+
+	tailMu sync.Mutex
+	tail   []string
 }
 
 // DeviceAuthorizer implements appprovider.DeviceAuthorizer by running the
@@ -113,6 +120,11 @@ func (a *DeviceAuthorizer) Start(ctx context.Context, _ *aggregate.Provider) (ap
 	lines := make(chan string, 4096)
 	go scanLines(pr, lines)
 
+	// The run exists before the banner parse so every output line — banner
+	// included — lands in the failure tail; userCode is filled in once the
+	// banner yields it.
+	run := &loginRun{cmd: cmd, home: home, done: make(chan struct{})}
+
 	var verifyURL, userCode string
 	var promptSeen bool
 	timer := time.NewTimer(startTimeout)
@@ -126,6 +138,7 @@ func (a *DeviceAuthorizer) Start(ctx context.Context, _ *aggregate.Provider) (ap
 				_ = pw.Close()
 				return fail(fmt.Errorf("codexcli: login process ended before the banner"))
 			}
+			run.appendTail(line)
 			line = strings.TrimSpace(ansiEscape.ReplaceAllString(line, ""))
 			if verifyURL == "" {
 				verifyURL = bannerURL(line)
@@ -150,6 +163,7 @@ func (a *DeviceAuthorizer) Start(ctx context.Context, _ *aggregate.Provider) (ap
 		}
 	}
 
+	run.userCode = userCode
 	deviceID, err := randHex()
 	if err != nil {
 		killGroup(cmd)
@@ -157,20 +171,25 @@ func (a *DeviceAuthorizer) Start(ctx context.Context, _ *aggregate.Provider) (ap
 		_ = pw.Close()
 		return fail(fmt.Errorf("codexcli: session id"))
 	}
-	run := &loginRun{cmd: cmd, home: home, done: make(chan struct{})}
 	a.mu.Lock()
 	a.runs[deviceID] = run
 	a.mu.Unlock()
 
 	// The banner is parsed; the process now waits on the owner's browser.
-	// Keep draining its output for its whole life and reap it on exit.
+	// Keep draining its output for its whole life — the tail feeds the
+	// failure log — and reap it on exit. done closes only after the drain
+	// finishes, so a terminal Poll sees the complete tail.
+	drained := make(chan struct{})
 	go func() {
-		for range lines {
+		defer close(drained)
+		for line := range lines {
+			run.appendTail(line)
 		}
 	}()
 	go func() {
 		run.exitErr = cmd.Wait()
 		_ = pw.Close() // EOF for the scanner once the process is gone
+		<-drained
 		close(run.done)
 	}()
 
@@ -215,6 +234,7 @@ func (a *DeviceAuthorizer) Poll(_ context.Context, _ *aggregate.Provider, dc app
 	run, ok := a.runs[dc.DeviceID]
 	if !ok {
 		a.mu.Unlock()
+		slog.Warn("codex sign-in unknown session", "reason", "not started by this process or already settled")
 		return appprovider.DevicePoll{}, valueobject.ErrSignInRefused
 	}
 	select {
@@ -228,13 +248,91 @@ func (a *DeviceAuthorizer) Poll(_ context.Context, _ *aggregate.Provider, dc app
 	}
 	defer func() { _ = os.RemoveAll(run.home) }()
 	if run.exitErr != nil {
+		slog.Warn("codex sign-in exited",
+			"exit", exitCode(run.exitErr),
+			"output_tail", strings.Join(run.redactedTail(), "\n"))
 		return appprovider.DevicePoll{}, valueobject.ErrSignInRefused
 	}
 	tok, err := readAuthJSON(run.home)
 	if err != nil {
+		slog.Warn("codex sign-in exited", "reason", authJSONReason(err))
 		return appprovider.DevicePoll{}, valueobject.ErrSignInRefused
 	}
 	return appprovider.DevicePoll{Token: tok}, nil
+}
+
+// tailLimit bounds the failure log's output_tail.
+const tailLimit = 20
+
+// appendTail keeps the last tailLimit sanitized output lines.
+func (r *loginRun) appendTail(line string) {
+	line = strings.TrimSpace(ansiEscape.ReplaceAllString(line, ""))
+	if line == "" {
+		return
+	}
+	r.tailMu.Lock()
+	defer r.tailMu.Unlock()
+	r.tail = append(r.tail, line)
+	if len(r.tail) > tailLimit {
+		r.tail = r.tail[len(r.tail)-tailLimit:]
+	}
+}
+
+// redactedTail is the kept output with the one-time code removed: the line
+// after "Enter this one-time code" becomes "<code>", and the code string
+// itself is replaced wherever it appears.
+func (r *loginRun) redactedTail() []string {
+	r.tailMu.Lock()
+	defer r.tailMu.Unlock()
+	out := make([]string, len(r.tail))
+	promptNext := false
+	for i, line := range r.tail {
+		switch {
+		case strings.Contains(line, "Enter this one-time code"):
+			out[i] = line
+			promptNext = true
+		case promptNext:
+			out[i] = "<code>"
+			promptNext = false
+		case r.userCode != "" && strings.Contains(line, r.userCode):
+			out[i] = strings.ReplaceAll(line, r.userCode, "<code>")
+		default:
+			out[i] = line
+		}
+	}
+	return out
+}
+
+// exitCode is the process's exit status, or -1 when Wait failed without one
+// (a signal, for example).
+func exitCode(err error) int {
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		return ee.ExitCode()
+	}
+	return -1
+}
+
+// errAuthIncomplete marks an auth.json that parsed but lacks the fields a
+// credential needs; errAuthJSONMalformed marks one that does not parse.
+var (
+	errAuthIncomplete    = errors.New("codexcli: auth.json misses required fields")
+	errAuthJSONMalformed = errors.New("codexcli: auth.json is not valid JSON")
+)
+
+// authJSONReason classifies a readAuthJSON failure for the log — a category,
+// never the file's contents.
+func authJSONReason(err error) string {
+	switch {
+	case os.IsNotExist(err):
+		return "auth.json missing"
+	case errors.Is(err, errAuthIncomplete):
+		return "auth.json incomplete"
+	case errors.Is(err, errAuthJSONMalformed):
+		return "auth.json malformed"
+	default:
+		return "auth.json unreadable"
+	}
 }
 
 // authFile is the slice of the binary's auth.json this adapter reads.
@@ -256,10 +354,10 @@ func readAuthJSON(home string) (valueobject.OAuthToken, error) {
 	}
 	var f authFile
 	if err := json.Unmarshal(raw, &f); err != nil {
-		return valueobject.OAuthToken{}, err
+		return valueobject.OAuthToken{}, fmt.Errorf("%w: %v", errAuthJSONMalformed, err)
 	}
 	if f.Tokens.AccessToken == "" || f.Tokens.AccountID == "" {
-		return valueobject.OAuthToken{}, errors.New("codexcli: auth.json misses required fields")
+		return valueobject.OAuthToken{}, errAuthIncomplete
 	}
 	email, name := accountClaims(f.Tokens.IDToken)
 	return valueobject.OAuthToken{

@@ -26,7 +26,7 @@ func New(db *sql.DB) *Repository { return &Repository{db: db} }
 
 var _ drepo.ChatIndex = (*Repository)(nil)
 
-const cols = `id, channel, chat_id, message_id, sender_id, sender_name, chat_name, at_ms, from_me, is_group, text, raw, is_live, explicit, sent_here, receipt`
+const cols = `id, channel, chat_id, message_id, sender_id, sender_name, chat_name, at_ms, from_me, is_group, text, raw, is_live, explicit, sent_here, receipt, media_kind, media_type, quoted_media_id, quoted_media_kind, quoted_media_type`
 
 func (r *Repository) Save(ctx context.Context, m drepo.ChatMessage) error {
 	if m.Channel == "" || m.Chat == "" || m.ID == "" {
@@ -54,12 +54,20 @@ func scan(s interface{ Scan(...any) error }, withRaw bool) (int64, drepo.ChatMes
 	var m drepo.ChatMessage
 	var id, at int64
 	var raw, receipt string
+	var mediaKind, mediaType, quotedID, quotedKind, quotedType sql.NullString
 	if err := s.Scan(&id, &m.Channel, &m.Chat, &m.ID, &m.Sender, &m.SenderName, &m.ChatName, &at,
-		&m.FromMe, &m.Group, &m.Text, &raw, &m.Live, &m.Explicit, &m.SentHere, &receipt); err != nil {
+		&m.FromMe, &m.Group, &m.Text, &raw, &m.Live, &m.Explicit, &m.SentHere, &receipt,
+		&mediaKind, &mediaType, &quotedID, &quotedKind, &quotedType); err != nil {
 		return 0, m, err
 	}
 	m.At = time.UnixMilli(at)
 	m.Receipt, _ = valueobject.ParseReceipt(receipt)
+	if mediaKind.Valid {
+		m.Media = append(m.Media, drepo.ChatMedia{ID: m.ID, Kind: valueobject.ChatMediaKind(mediaKind.String), MediaType: mediaType.String})
+	}
+	if quotedKind.Valid && quotedID.String != "" {
+		m.Media = append(m.Media, drepo.ChatMedia{ID: quotedID.String, Kind: valueobject.ChatMediaKind(quotedKind.String), MediaType: quotedType.String, Quoted: true})
+	}
 	if withRaw && raw != "" {
 		m.Raw = json.RawMessage(raw)
 	}
@@ -186,6 +194,10 @@ func (r *Repository) Search(ctx context.Context, f drepo.ChatSearch) (drepo.Chat
 	if f.Sender != "" {
 		where = append(where, "sender_id = ?")
 		args = append(args, f.Sender)
+	}
+	if f.Kind != "" {
+		where = append(where, "(media_kind = ? OR quoted_media_kind = ?)")
+		args = append(args, string(f.Kind), string(f.Kind))
 	}
 	if !f.Since.IsZero() {
 		where = append(where, "at_ms >= ?")

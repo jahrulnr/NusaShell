@@ -7,10 +7,11 @@ import { state } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
 import { placeParams } from '../lib/place.js';
 import { slug, KIND_LABEL } from '../lib/references.js';
+import { tabLabel } from '../lib/browsertabs.js';
 import { Icon } from './icons.js';
 import { cx, Spinner } from './ui.js';
 
-const KIND_ICON = { file: 'file', folder: 'folder', skill: 'spark', mcp: 'plug', command: 'slash', conversation: 'message', project: 'layers' };
+const KIND_ICON = { file: 'file', folder: 'folder', skill: 'spark', mcp: 'plug', command: 'slash', conversation: 'message', project: 'layers', browser_tab: 'globe' };
 
 function mentionChoices(query, currentId) {
   const q = (query || '').toLowerCase();
@@ -61,7 +62,11 @@ export function useReferenceChoices(r, trigger, commands) {
   const cmds = trigger.start === 0
     ? commands.filter((c) => c.name.toLowerCase().startsWith(q)).slice(0, 8)
     : [];
-  const found = search.key === key ? search.items : [];
+  // A browser tab's server row carries the raw page title, which a blank
+  // page leaves empty — name it the way the strip does so the row stays
+  // pickable. Every other row passes through as the server sent it.
+  const found = (search.key === key ? search.items : [])
+    .map((c) => (c.kind === 'browser_tab' ? { ...c, name: tabLabel({ title: c.name, url: c.detail }) } : c));
   const items = [...cmds, ...found];
   let message = '';
   if (search.key === key) {

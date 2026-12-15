@@ -54,14 +54,23 @@ func strPtr(s string) *string { return &s }
 
 func TestContactGuardOverrideChangeIsAuditedOnce(t *testing.T) {
 	a, audit, ctx := setupAudit(t)
-	v, err := a.Create(ctx, CreateInput{Name: "Ana", Policy: "trusted", Identities: []valueobject.ContactIdentity{cid("telegram", "42")}})
+	// trusted starts with every checkpoint off (#127), so the override
+	// scenario needs a stored policy that guards every checkpoint.
+	if _, err := a.SavePolicy(ctx, "guarded", valueobject.AccessRules{
+		Tools:    []valueobject.AccessCategory{valueobject.AccessReadWorkspace},
+		Runtimes: []enum.Runtime{enum.RuntimeHarness},
+		Guard:    valueobject.GuardRules{GuardCheckpoints: valueobject.AllGuardCheckpoints},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	v, err := a.Create(ctx, CreateInput{Name: "Ana", Policy: "guarded", Identities: []valueobject.ContactIdentity{cid("telegram", "42")}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if rows := auditList(t, audit, ctx, enum.GuardScopeContact); len(rows) != 0 {
 		t.Fatalf("create without an override audited %d rows", len(rows))
 	}
-	// trusted guards every checkpoint; the override turns them all off.
+	// the guarded policy turns every checkpoint on; the override turns them all off.
 	if _, err := a.Update(ctx, v.ID, UpdateInput{AccessOverride: &valueobject.AccessOverride{Guard: guardRules(guardAllOff)}}); err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +118,7 @@ func TestContactPolicySwapAndGuardAssigned(t *testing.T) {
 	a, audit, ctx := setupAudit(t)
 	a.UseGuardAssigned(func() bool { return true })
 	// A stored policy guarding input only; its creation is itself a change
-	// from the all-on baseline.
+	// from the all-off baseline a new policy starts with (#127).
 	if _, err := a.SavePolicy(ctx, "input-only", valueobject.AccessRules{
 		Tools:    []valueobject.AccessCategory{valueobject.AccessReadWorkspace},
 		Runtimes: []enum.Runtime{enum.RuntimeHarness},
@@ -119,7 +128,7 @@ func TestContactPolicySwapAndGuardAssigned(t *testing.T) {
 	}
 	policyRows := auditList(t, audit, ctx, enum.GuardScopePolicy)
 	if len(policyRows) != 1 || !policyRows[0].Change.GuardAssigned ||
-		policyRows[0].Change.Before != valueobject.AllGuardCheckpoints || policyRows[0].Change.After != guardInputOnly {
+		policyRows[0].Change.Before != guardAllOff || policyRows[0].Change.After != guardInputOnly {
 		t.Fatalf("policy create row = %+v", policyRows)
 	}
 	v, err := a.Create(ctx, CreateInput{Name: "Budi", Policy: "trusted"})
@@ -131,7 +140,7 @@ func TestContactPolicySwapAndGuardAssigned(t *testing.T) {
 	}
 	rows := auditList(t, audit, ctx, enum.GuardScopeContact)
 	if len(rows) != 1 || rows[0].Change.ScopeID != v.ID ||
-		rows[0].Change.Before != valueobject.AllGuardCheckpoints || rows[0].Change.After != guardInputOnly || !rows[0].Change.GuardAssigned {
+		rows[0].Change.Before != guardAllOff || rows[0].Change.After != guardInputOnly || !rows[0].Change.GuardAssigned {
 		t.Fatalf("policy-swap row = %+v", rows)
 	}
 	// A contact override shadows the policy: swapping policy under it
@@ -153,18 +162,19 @@ func TestContactPolicySwapAndGuardAssigned(t *testing.T) {
 
 func TestContactCreateWithGuardOverrideAudits(t *testing.T) {
 	a, audit, ctx := setupAudit(t)
-	// trusted guards everything; an explicit all-off override is a change.
+	// trusted starts with every checkpoint off (#127): an all-off override
+	// matches the policy and records nothing, while an all-on override is
+	// a change from the off baseline.
 	if _, err := a.Create(ctx, CreateInput{Name: "Off", Policy: "trusted",
 		AccessOverride: valueobject.AccessOverride{Guard: guardRules(guardAllOff)}}); err != nil {
 		t.Fatal(err)
 	}
-	// An override equal to the policy's set records nothing.
-	if _, err := a.Create(ctx, CreateInput{Name: "Same", Policy: "trusted",
+	if _, err := a.Create(ctx, CreateInput{Name: "On", Policy: "trusted",
 		AccessOverride: valueobject.AccessOverride{Guard: guardRules(valueobject.AllGuardCheckpoints)}}); err != nil {
 		t.Fatal(err)
 	}
 	rows := auditList(t, audit, ctx, enum.GuardScopeContact)
-	if len(rows) != 1 || rows[0].Change.After != guardAllOff {
+	if len(rows) != 1 || rows[0].Change.Before != guardAllOff || rows[0].Change.After != valueobject.AllGuardCheckpoints {
 		t.Fatalf("create rows = %+v", rows)
 	}
 }
@@ -172,31 +182,32 @@ func TestContactCreateWithGuardOverrideAudits(t *testing.T) {
 func TestGroupGuardChangesAudited(t *testing.T) {
 	a, audit, ctx := setupAudit(t)
 	on := groupOn()
-	// A new group starting all-off is a change from the all-on baseline.
+	// A new group starts all-off (#127), so an explicit all-on save is a
+	// change from the off baseline.
 	if _, err := a.SaveGroup(ctx, GroupView{Channel: "whatsapp", ChatID: "g@g.us", Name: "G", Ceiling: "trusted",
-		MemberDefault: "refuse", Guard: guardPtr(guardAllOff), Enabled: on}); err != nil {
+		MemberDefault: "refuse", Guard: guardPtr(valueobject.AllGuardCheckpoints), Enabled: on}); err != nil {
 		t.Fatal(err)
 	}
 	rows := auditList(t, audit, ctx, enum.GuardScopeGroup)
 	if len(rows) != 1 || rows[0].Change.ScopeID != "whatsapp:g@g.us" ||
-		rows[0].Change.Before != valueobject.AllGuardCheckpoints || rows[0].Change.After != guardAllOff {
+		rows[0].Change.Before != guardAllOff || rows[0].Change.After != valueobject.AllGuardCheckpoints {
 		t.Fatalf("group create row = %+v", rows)
 	}
 	// Saving the same toggles again records nothing.
 	if _, err := a.SaveGroup(ctx, GroupView{Channel: "whatsapp", ChatID: "g@g.us", Name: "G", Ceiling: "trusted",
-		MemberDefault: "refuse", Guard: guardPtr(guardAllOff), Enabled: on}); err != nil {
+		MemberDefault: "refuse", Guard: guardPtr(valueobject.AllGuardCheckpoints), Enabled: on}); err != nil {
 		t.Fatal(err)
 	}
 	if rows := auditList(t, audit, ctx, enum.GuardScopeGroup); len(rows) != 1 {
 		t.Fatalf("a no-op group save audited: %d rows", len(rows))
 	}
-	// One checkpoint back on is a second change.
+	// All checkpoints back off is a second change.
 	if _, err := a.SaveGroup(ctx, GroupView{Channel: "whatsapp", ChatID: "g@g.us", Name: "G", Ceiling: "trusted",
-		MemberDefault: "refuse", Guard: guardPtr(guardInputOnly), Enabled: on}); err != nil {
+		MemberDefault: "refuse", Guard: guardPtr(guardAllOff), Enabled: on}); err != nil {
 		t.Fatal(err)
 	}
 	rows = auditList(t, audit, ctx, enum.GuardScopeGroup)
-	if len(rows) != 2 || rows[0].Change.Before != guardAllOff || rows[0].Change.After != guardInputOnly {
+	if len(rows) != 2 || rows[0].Change.Before != valueobject.AllGuardCheckpoints || rows[0].Change.After != guardAllOff {
 		t.Fatalf("group update row = %+v", rows)
 	}
 	// A save that omits Guard keeps the stored toggles: no row.
@@ -215,24 +226,24 @@ func TestGroupGuardChangesAudited(t *testing.T) {
 func TestGroupGuardChangeWithPaddedKeysUsesCanonicalScope(t *testing.T) {
 	a, audit, ctx := setupAudit(t)
 	on := groupOn()
-	// Created all-on under the canonical id — the all-on baseline means
-	// no audit row.
+	// Created all-off under the canonical id — matching the opt-in
+	// baseline means no audit row.
 	if _, err := a.SaveGroup(ctx, GroupView{Channel: "whatsapp", ChatID: "g@g.us", Name: "G", Ceiling: "trusted",
 		MemberDefault: "refuse", Enabled: on}); err != nil {
 		t.Fatal(err)
 	}
 	if rows := auditList(t, audit, ctx, enum.GuardScopeGroup); len(rows) != 0 {
-		t.Fatalf("an all-on create audited: %d rows", len(rows))
+		t.Fatalf("an all-off create audited: %d rows", len(rows))
 	}
-	// The same group addressed with padded keys, guard disabled: one
+	// The same group addressed with padded keys, one checkpoint on: one
 	// change, scoped by the canonical id.
 	if _, err := a.SaveGroup(ctx, GroupView{Channel: " whatsapp ", ChatID: " g@g.us ", Name: "G", Ceiling: "trusted",
-		MemberDefault: "refuse", Guard: guardPtr(guardAllOff), Enabled: on}); err != nil {
+		MemberDefault: "refuse", Guard: guardPtr(guardInputOnly), Enabled: on}); err != nil {
 		t.Fatal(err)
 	}
 	rows := auditList(t, audit, ctx, enum.GuardScopeGroup)
 	if len(rows) != 1 || rows[0].Change.ScopeID != "whatsapp:g@g.us" ||
-		rows[0].Change.Before != valueobject.AllGuardCheckpoints || rows[0].Change.After != guardAllOff {
+		rows[0].Change.Before != guardAllOff || rows[0].Change.After != guardInputOnly {
 		t.Fatalf("padded save row = %+v", rows)
 	}
 	// One group exists — the padded save updated, never duplicated.
@@ -245,7 +256,7 @@ func TestGroupGuardChangeWithPaddedKeysUsesCanonicalScope(t *testing.T) {
 	}
 	// The identical padded save again changes nothing: no second row.
 	if _, err := a.SaveGroup(ctx, GroupView{Channel: " whatsapp ", ChatID: " g@g.us ", Name: "G", Ceiling: "trusted",
-		MemberDefault: "refuse", Guard: guardPtr(guardAllOff), Enabled: on}); err != nil {
+		MemberDefault: "refuse", Guard: guardPtr(guardInputOnly), Enabled: on}); err != nil {
 		t.Fatal(err)
 	}
 	if rows := auditList(t, audit, ctx, enum.GuardScopeGroup); len(rows) != 1 {
@@ -262,25 +273,26 @@ func TestPolicyGuardChangesAudited(t *testing.T) {
 			Guard:    valueobject.GuardRules{GuardCheckpoints: c, Prompt: prompt},
 		}
 	}
-	// A new policy saved all-off records the all-on → off change.
-	if _, err := a.SavePolicy(ctx, "open", rules(guardAllOff, "")); err != nil {
+	// A new policy saved with a checkpoint on records the off → on change
+	// from the all-off baseline (#127).
+	if _, err := a.SavePolicy(ctx, "open", rules(guardInputOnly, "")); err != nil {
 		t.Fatal(err)
 	}
 	// Re-saving with only the prompt changed keeps the checkpoints: no row.
-	if _, err := a.SavePolicy(ctx, "open", rules(guardAllOff, "now with rules")); err != nil {
+	if _, err := a.SavePolicy(ctx, "open", rules(guardInputOnly, "now with rules")); err != nil {
 		t.Fatal(err)
 	}
 	rows := auditList(t, audit, ctx, enum.GuardScopePolicy)
 	if len(rows) != 1 || rows[0].Change.ScopeID != "open" ||
-		rows[0].Change.Before != valueobject.AllGuardCheckpoints || rows[0].Change.After != guardAllOff {
+		rows[0].Change.Before != guardAllOff || rows[0].Change.After != guardInputOnly {
 		t.Fatalf("policy rows = %+v", rows)
 	}
-	// Input back on is a second change.
-	if _, err := a.SavePolicy(ctx, "open", rules(guardInputOnly, "now with rules")); err != nil {
+	// Every checkpoint on is a second change.
+	if _, err := a.SavePolicy(ctx, "open", rules(valueobject.AllGuardCheckpoints, "now with rules")); err != nil {
 		t.Fatal(err)
 	}
 	rows = auditList(t, audit, ctx, enum.GuardScopePolicy)
-	if len(rows) != 2 || rows[0].Change.Before != guardAllOff || rows[0].Change.After != guardInputOnly {
+	if len(rows) != 2 || rows[0].Change.Before != guardInputOnly || rows[0].Change.After != valueobject.AllGuardCheckpoints {
 		t.Fatalf("policy update row = %+v", rows)
 	}
 	// Built-ins are read-only: nothing to audit there.

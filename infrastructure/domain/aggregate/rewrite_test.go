@@ -39,7 +39,7 @@ func TestRewriteFromReplacesBodyKeepsMarksAndRecording(t *testing.T) {
 	}
 	c.Append(reply)
 
-	ref, err := valueobject.NewReference("file", "/p/file.go", "prompt", 4, 10)
+	ref, err := valueobject.NewReference("file", "/p/file.go", "prompt", "", 4, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +87,7 @@ func TestRewriteFromRejectsMismatchedReferences(t *testing.T) {
 	}
 	m.SetID("m1")
 	c.Append(m)
-	ref, err := valueobject.NewReference("file", "/p/file.go", "prompt", 4, 10)
+	ref, err := valueobject.NewReference("file", "/p/file.go", "prompt", "", 4, 10)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -191,8 +191,12 @@ Common envelope fields:
   (`@` and `/` in the composer), each `{kind, id, label, start, end}` with
   byte offsets: `label` must be exactly `content[start:end]`, references
   ascend without overlap, and `kind` is `file`, `folder`, `skill`, `mcp`,
-  `command`, `conversation`, or `project` (`invalid_argument`, or
-  `turn.failed` `400` when they do not fit the text). A model reads a
+  `command`, `conversation`, `project`, `ticket`, or `browser_tab`
+  (`invalid_argument`, or `turn.failed` `400` when they do not fit the
+  text). A `browser_tab` selection may carry an optional `url` — the last
+  URL the client saw for the tab; the server resolves it against the live
+  tab when the message is sent, and a non-empty `url` on any other kind is
+  `invalid_argument`. A model reads a
   "Selected references:" note after the text; an agent gets the same note
   and a resource link for each file. A non-command selection that starts
   the text with `/` is prefixed `Reference: ` for an agent, so it does not

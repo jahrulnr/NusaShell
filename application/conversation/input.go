@@ -252,6 +252,8 @@ func (app *ConversationApp) acceptOwnerInputAs(ctx context.Context, convID strin
 		return false, err
 	}
 	defer release()
+	deps := app.depsSnapshot()
+	j.Opts.References = deps.ResolveBrowserTabReferences(convID, j.Opts.References)
 	in := valueobject.UserInput{
 		Text:        j.Message,
 		Attachments: j.Attachments,
@@ -271,7 +273,7 @@ func (app *ConversationApp) acceptOwnerInputAs(ctx context.Context, convID strin
 		}
 		in.InputID = id.String()
 	}
-	accepted, created, err := app.depsSnapshot().AcceptOwnerInput(ctx, convID, j.Opts.Origin, "", in, appjob.OwnerInputPayload(j))
+	accepted, created, err := deps.AcceptOwnerInput(ctx, convID, j.Opts.Origin, "", in, appjob.OwnerInputPayload(j))
 	if err != nil {
 		if apperror.As(err).StatusCode() == apperror.StatusNotFound {
 			j.AcceptInput = true
@@ -292,7 +294,9 @@ func (app *ConversationApp) acceptOwnerInputAs(ctx context.Context, convID strin
 // here when the caller brought none. The input itself is the replay
 // document: a drain rebuilds the submission from it.
 func (app *ConversationApp) acceptSteerInput(ctx context.Context, convID, turnID string, in *valueobject.UserInput) error {
-	accepted, _, err := app.depsSnapshot().AcceptOwnerInput(ctx, convID, valueobject.TurnOrigin{}, turnID, *in, appjob.SteerInputPayload(in))
+	deps := app.depsSnapshot()
+	in.References = deps.ResolveBrowserTabReferences(convID, in.References)
+	accepted, _, err := deps.AcceptOwnerInput(ctx, convID, valueobject.TurnOrigin{}, turnID, *in, appjob.SteerInputPayload(in))
 	if err != nil {
 		return err
 	}

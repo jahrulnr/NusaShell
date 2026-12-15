@@ -68,8 +68,8 @@ func (a *App) Policies(ctx context.Context) ([]PolicyView, error) {
 
 // SavePolicy creates or replaces an owner-defined policy. Built-in ids are
 // read-only and rejected. A change to the guard checkpoints is audited
-// against the stored set — all-on for a policy that does not exist yet,
-// the editor's baseline.
+// against the stored set — none for a policy that does not exist yet,
+// matching the opt-in default a new policy gets (#127).
 func (a *App) SavePolicy(ctx context.Context, id string, rules valueobject.AccessRules) (PolicyView, error) {
 	p, err := aggregate.NewAccessPolicy(valueobject.PolicyID(id), rules)
 	if err != nil {
@@ -77,7 +77,7 @@ func (a *App) SavePolicy(ctx context.Context, id string, rules valueobject.Acces
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	before := valueobject.AllGuardCheckpoints
+	before := valueobject.NoGuardCheckpoints
 	old, err := a.access.Policy(ctx, p.ID())
 	if err == nil {
 		before = old.Rules().Guard.GuardCheckpoints

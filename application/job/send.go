@@ -746,6 +746,7 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 		// no generation to record against before Save minted one.
 		if inputID != "" && d.Inputs != nil {
 			if j.AcceptInput {
+				j.Opts.References = d.ResolveBrowserTabReferences(convID, j.Opts.References)
 				in := valueobject.UserInput{
 					Text:        j.Message,
 					Attachments: j.Attachments,

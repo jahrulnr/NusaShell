@@ -20,3 +20,12 @@ export function tabsForStrip(serverTabs, page = {}) {
   if (serverTabs?.length) return serverTabs;
   return [{ id: '', url: page.url || '', title: page.title || '', active: true }];
 }
+
+// browserTabCandidate is what dragging a tab — or choosing "Reference in
+// message" — carries into the composer: the server tab id the send resolves,
+// the title the composer writes as the label, and the last URL the client
+// saw. A tab with no server id is never a candidate: there is nothing the
+// send could resolve.
+export function browserTabCandidate(tab) {
+  return { kind: 'browser_tab', id: tab.id, label: tabLabel(tab), url: tab.url || '' };
+}

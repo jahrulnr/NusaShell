@@ -343,7 +343,7 @@ func importMessage(dto messageDTO) (entity.Message, error) {
 	if len(dto.References) > 0 {
 		refs := make([]valueobject.Reference, 0, len(dto.References))
 		for _, r := range dto.References {
-			ref, err := valueobject.NewReference(r.Kind, r.ID, r.Label, r.Start, r.End)
+			ref, err := valueobject.NewReference(r.Kind, r.ID, r.Label, r.URL, r.Start, r.End)
 			if err != nil {
 				// The domain error can quote the label — message content
 				// that must not cross into a public error.

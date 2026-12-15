@@ -143,7 +143,13 @@ export function applyRefHighlights(root, refs) {
       el.setAttribute('data-thread', r.id);
       el.setAttribute('href', '#/c/' + encodeURIComponent(r.id));
     }
-    el.title = (KIND_LABEL[r.kind] || r.kind) + ': ' + r.id;
+    // A browser tab's hover is its URL — the address the reference names —
+    // and a tab with none shows no tooltip at all.
+    if (r.kind === 'browser_tab') {
+      if (r.url) el.title = r.url;
+    } else {
+      el.title = (KIND_LABEL[r.kind] || r.kind) + ': ' + r.id;
+    }
     try { range.surroundContents(el); } catch { /* crosses an element edge — strip below */ }
   });
   for (const n of texts()) n.data = stripRefSentinels(n.data);

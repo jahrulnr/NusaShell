@@ -8,6 +8,16 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
+// ChatMedia is one media payload an archived message carries: its own, or
+// one it quotes. ID is the message's own id for its own media, and the
+// quoted message's id (the contextInfo.stanzaID) for quoted media.
+type ChatMedia struct {
+	ID        string
+	Kind      valueobject.ChatMediaKind
+	MediaType string
+	Quoted    bool
+}
+
 // ChatMessage is one message a channel account saw or sent, kept so the
 // owner can search their chats. It is a record of the chat, not of a room:
 // keeping it neither routes it nor applies the allowlist.
@@ -24,6 +34,8 @@ type ChatMessage struct {
 	Text       string
 	// Raw is the channel's own payload of the message, opaque here.
 	Raw json.RawMessage
+	// Media lists the message's own media first, then the media it quotes.
+	Media []ChatMedia
 	// Live marks a message seen as it happened; a copy from a history sync
 	// never overwrites a live one.
 	Live bool
@@ -48,6 +60,9 @@ type ChatSearch struct {
 	// Since is inclusive and Until exclusive, so two windows that meet do
 	// not overlap.
 	Since, Until time.Time
+	// Kind keeps only messages carrying media of that kind, own or quoted;
+	// empty keeps every message.
+	Kind valueobject.ChatMediaKind
 	// Raw includes each message's channel payload.
 	Raw bool
 }

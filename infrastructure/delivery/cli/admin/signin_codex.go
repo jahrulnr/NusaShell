@@ -1,8 +1,6 @@
 package admin
 
 import (
-	"os/exec"
-
 	appprovider "github.com/jahrulnr/nusashell/application/provider"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
@@ -16,11 +14,15 @@ import (
 // unsupported. The seam is an injected dependency, so the match lives in
 // this named, separately testable function rather than inline at the
 // composition site.
-func deviceAuthorizerFor(dataDir string) func(*aggregate.Provider) (appprovider.DeviceAuthorizer, bool) {
+func deviceAuthorizerFor(dataDir string, lookPath func(string) (string, error)) func(*aggregate.Provider) (appprovider.DeviceAuthorizer, bool) {
+	// One authorizer for the life of the Boot: its in-flight login runs are
+	// the state Start and Poll share, so a per-call instance would leave
+	// every Poll looking at an empty run map.
+	codex := codexcli.NewDeviceAuthorizer(dataDir, lookPath)
 	return func(p *aggregate.Provider) (appprovider.DeviceAuthorizer, bool) {
 		if !enum.ChatGPT.MatchesEndpoint(p.Endpoint()) {
 			return nil, false
 		}
-		return codexcli.NewDeviceAuthorizer(dataDir, exec.LookPath), true
+		return codex, true
 	}
 }

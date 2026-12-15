@@ -65,6 +65,43 @@ export function presetsForTab(presets, connection) {
   return (presets || []).filter((p) => p?.connection === connection);
 }
 
+// connectLabel is the OAuth tab's row/preset action text, from the server's
+// fields alone: the connection says the provider signs in with an account,
+// the credential state says whether that sign-in is done, due again, or
+// still to do. null renders no action — an api_key row or a signed-in
+// account needs none here (the editor keeps Sign out).
+export function connectLabel(provider) {
+  if (provider?.connection !== 'oauth') return null;
+  const state = provider?.credential?.state;
+  if (state === 'needs_sign_in') return 'Sign in again';
+  if (state !== 'signed_in') return 'Connect';
+  return null;
+}
+
+// presetProviderDocument is the PUT document a preset's Connect writes
+// before the sign-in starts: the preset's own endpoint and style, no models
+// yet (the catalog merge fills them), and no apiKey — there is no key to
+// keep. `id` names the provider for the path and the follow-up sign-in;
+// the wire body drops it because the path is authoritative.
+export function presetProviderDocument(preset) {
+  return {
+    id: preset.id,
+    name: preset.title,
+    style: preset.style,
+    endpoint: preset.endpoint,
+    aggregator: '',
+    models: [],
+  };
+}
+
+// presetsWithoutProviders drops a preset whose id is already a provider:
+// the provider row is the one Connect for it, so listing the preset too
+// would offer the same connect twice.
+export function presetsWithoutProviders(presets, providers) {
+  const ids = new Set((providers || []).map((p) => p?.id));
+  return (presets || []).filter((p) => !ids.has(p?.id));
+}
+
 // The Providers page's owner-visible copy, kept here so tests assert the
 // constants rather than re-typing the strings.
 export const PROVIDERS_PAGE_INTRO = 'Where threads get their models: a model API you set by hand, an account you sign in to, or an agent CLI on this machine.';

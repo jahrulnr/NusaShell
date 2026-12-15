@@ -255,6 +255,9 @@ func TestRestrictedToolAllowedExecGrant(t *testing.T) {
 	room := t.TempDir()
 	execRules := builtinRules(t, valueobject.ContactPolicyTrusted)
 	execRules.Tools = append(slices.Clone(execRules.Tools), valueobject.AccessExec)
+	// The built-ins start with every checkpoint off (#127); this test is
+	// about the exec grant's full-guard requirement, so it turns them on.
+	execRules.Guard.GuardCheckpoints = valueobject.AllGuardCheckpoints
 
 	full := dservice.WithContactAccess(
 		dservice.WithWorkspaceDir(context.Background(), room),

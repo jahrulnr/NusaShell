@@ -198,6 +198,11 @@ type PictureSource interface {
 	PictureFile(ctx context.Context, chat string, full bool) (ChannelFile, error)
 }
 
+// MediaSource is a channel that can download the media of an archived message.
+type MediaSource interface {
+	MediaFile(ctx context.Context, chat, id string) (ChannelFile, error)
+}
+
 // ChannelStatus is what the owner sees about a channel.
 type ChannelStatus struct {
 	Name    string `json:"name"`

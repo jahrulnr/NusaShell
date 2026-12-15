@@ -29,9 +29,15 @@ func (g GuardCheckpoints) On(c enum.GuardCheckpoint) bool {
 	return false
 }
 
-// AllGuardCheckpoints is every checkpoint on: the default for non-owner
-// policies and groups.
+// AllGuardCheckpoints is every checkpoint on: an explicit all-on choice,
+// never a default — the guard is opt-in per contact, group, and policy
+// (#127).
 var AllGuardCheckpoints = GuardCheckpoints{Input: true, Tool: true, Reply: true}
+
+// NoGuardCheckpoints is every checkpoint off: the starting point a new
+// contact group, a new policy, and the built-in trusted and guest policies
+// carry. The owner turns checkpoints on where a guard should judge.
+var NoGuardCheckpoints = GuardCheckpoints{}
 
 // GuardRules is a policy's guard block: its checkpoints, the owner's
 // instructions to the guard, and the MCP servers whose calls are sensitive.

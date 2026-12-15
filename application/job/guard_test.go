@@ -1147,8 +1147,11 @@ func TestBuiltinGuardTemplateReachesTheQuery(t *testing.T) {
 	}
 	adm := aggregate.AdmitSender(contact, false, nil, enum.UnknownSenderRefuse)
 	adm.Access = trusted.Rules()
-	if !adm.Access.Guard.Input {
-		t.Fatal("trusted does not guard the input checkpoint")
+	// The built-ins start with every checkpoint off (#127); this test is
+	// about the template reaching the guard, so it turns input on.
+	adm.Access.Guard.Input = true
+	if !strings.Contains(adm.Access.Guard.Prompt, "Someone the owner trusts") {
+		t.Fatal("trusted lost its guard template")
 	}
 
 	svc := &guardTurn{steps: []func(*aggregate.Conversation){reply("done")}}
@@ -1175,8 +1178,10 @@ func TestBuiltinGuardTemplateReachesTheQuery(t *testing.T) {
 		t.Fatalf("the trusted template never reached the guard: %q", qs[0].Prompt)
 	}
 
-	// A contact's own block replaces the policy's instructions.
+	// A contact's own block replaces the policy's instructions; the
+	// checkpoint stays on so the query still reaches the guard.
 	own := trusted.Rules()
+	own.Guard.Input = true
 	own.Guard.Prompt = "only regression questions"
 	adm2 := aggregate.AdmitSender(contact, false, nil, enum.UnknownSenderRefuse)
 	adm2.Access = own

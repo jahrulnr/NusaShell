@@ -561,3 +561,31 @@ func TestSaveConflictLeavesTheStoredContactUnchanged(t *testing.T) {
 		t.Fatalf("the identity's owner changed: %+v", other)
 	}
 }
+
+// A stored group's guard reads back exactly as written — stored rows are
+// not migrated (#127). The all-off set a new group now writes round-trips
+// the same way an explicit all-on one does.
+func TestGroupGuardRoundTripsStored(t *testing.T) {
+	r, ctx := open(t)
+	for name, stored := range map[string]valueobject.GuardCheckpoints{
+		"off":      valueobject.NoGuardCheckpoints,
+		"explicit": {Input: true, Reply: true},
+		"all-on":   valueobject.AllGuardCheckpoints,
+	} {
+		g, err := aggregate.NewContactGroup("whatsapp", name+"@g.us", "Team "+name, valueobject.ContactPolicyTrusted, enum.UnknownSenderRefuse, time.Unix(10, 0))
+		if err != nil {
+			t.Fatal(err)
+		}
+		g.SetGuard(stored)
+		if err := r.SaveGroup(ctx, g, nil); err != nil {
+			t.Fatal(err)
+		}
+		got, err := r.Group(ctx, "whatsapp", name+"@g.us")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Guard() != stored {
+			t.Fatalf("%s: stored guard = %+v, want %+v", name, got.Guard(), stored)
+		}
+	}
+}

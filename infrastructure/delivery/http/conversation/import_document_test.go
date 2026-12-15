@@ -129,7 +129,7 @@ func importMessages(t *testing.T) []messageDTO {
 	}
 	upload.SetName("a.png")
 	user.AddAttachment(upload)
-	ref, err := valueobject.NewReference("file", "f_1", "a.png", 13, 18)
+	ref, err := valueobject.NewReference("file", "f_1", "a.png", "", 13, 18)
 	if err != nil {
 		t.Fatal(err)
 	}

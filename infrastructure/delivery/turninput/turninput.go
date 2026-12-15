@@ -99,6 +99,10 @@ type ReferencePayload struct {
 	Kind  string `json:"kind"`
 	ID    string `json:"id"`
 	Label string `json:"label"`
+	// URL is the page a browser_tab selection named; the send-time
+	// resolution uses it only when the tab is already gone. Any other
+	// kind rejects a non-empty url.
+	URL   string `json:"url,omitempty"`
 	Start int    `json:"start"`
 	End   int    `json:"end"`
 }
@@ -127,7 +131,7 @@ func DecodeSend(raw json.RawMessage) (*SendPayload, error) {
 func Resolve(ctx context.Context, convID string, p MessageInputPayload, uploads Uploads) (valueobject.UserInput, error) {
 	in := valueobject.UserInput{Text: p.Content}
 	for _, r := range p.References {
-		ref, err := valueobject.NewReference(r.Kind, r.ID, r.Label, r.Start, r.End)
+		ref, err := valueobject.NewReference(r.Kind, r.ID, r.Label, r.URL, r.Start, r.End)
 		if err != nil {
 			return in, InvalidError("payload.references: " + err.Error())
 		}

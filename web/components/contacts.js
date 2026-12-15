@@ -190,7 +190,7 @@ function initialDraft(entry, record) {
       name: record?.name ?? entry.name, brief: record?.brief || '', model: record?.model || {},
       ceiling: record?.ceiling || entry.ceiling || 'guest',
       memberDefault: record?.memberDefault || entry.memberDefault || 'refuse',
-      guard: record?.guard ? { input: !!record.guard.input, tool: !!record.guard.tool, reply: !!record.guard.reply } : { input: true, tool: true, reply: true },
+      guard: record?.guard ? { input: !!record.guard.input, tool: !!record.guard.tool, reply: !!record.guard.reply } : { input: false, tool: false, reply: false },
       enabled: record ? record.enabled !== false : entry.recorded ? entry.enabled : true,
     };
   }
@@ -1091,10 +1091,10 @@ function IdentityAdd({ onAdd }) {
 function GroupForm({ entry, record, draft, edit, policies, guardAssigned, chatModel, showAll, setShowAll, onBack, onReload }) {
   const ceilings = policies.filter((p) => p.value !== 'blocked');
   // The group's stored toggles are the matrix baseline (#126); a group that
-  // does not exist yet compares against the all-on baseline of the editor.
+  // does not exist yet compares against the all-off default it would get.
   const guardBaseline = record?.guard
     ? { input: !!record.guard.input, tool: !!record.guard.tool, reply: !!record.guard.reply }
-    : { input: true, tool: true, reply: true };
+    : { input: false, tool: false, reply: false };
   return html`<div class="flex flex-col gap-3">
     <${FormSection} title="Answering">
       <div class="flex gap-1 p-0.5 rounded-lg bg-raised border border-line w-fit" role="radiogroup" aria-label="Answering">
@@ -1234,9 +1234,6 @@ const GUARD_CHECKS = [
   { key: 'tool', label: 'Check sensitive tool calls' },
   { key: 'reply', label: 'Check replies' },
 ];
-// GUARD_ALL_ON is the editor's baseline for a guard that does not exist yet
-// (a new policy or group): the matrix compares the draft against it (#126).
-const GUARD_ALL_ON = { input: true, tool: true, reply: true };
 const guardValue = (g) => ({ input: !!g?.input, tool: !!g?.tool, reply: !!g?.reply, prompt: g?.prompt || '', sensitiveMcp: [...(g?.sensitiveMcp || [])] });
 const guardOn = (g) => !!(g && (g.input || g.tool || g.reply));
 const guardSummary = (g) => {
@@ -1406,7 +1403,7 @@ function PolicyGrants({ rules = {} }) {
 // Policies lists the access policies with their guard blocks. The
 // built-ins are read-only; a custom policy's guard block edits here
 // (its other grants ride along unchanged on save). A new policy starts
-// from no grants and every checkpoint on.
+// from no grants and every checkpoint off — the guard is opt-in (#127).
 function Policies({ policies = [], reload }) {
   const [open, setOpen] = useState('');
   const [adding, setAdding] = useState(false);
@@ -1455,10 +1452,11 @@ const ROOM_FOLDER = '@room';
 
 // PolicyForm edits one custom policy's room grant and guard block; saving
 // sends the policy's full rules with those replaced. A new policy (no id)
-// starts from no grants and every checkpoint on.
+// starts from no grants and every checkpoint off — the guard is opt-in
+// (#127).
 function PolicyForm({ id = '', rules = {}, onSave, onCancel }) {
   const [pid, setPid] = useState(id);
-  const [guard, setGuard] = useState(() => (id ? guardValue(rules.guard) : { input: true, tool: true, reply: true, prompt: '', sensitiveMcp: [] }));
+  const [guard, setGuard] = useState(() => (id ? guardValue(rules.guard) : guardValue(null)));
   // Every other folder the policy grants rides along untouched; this form only
   // adds or removes the chat-workspace grant. The exec box edits the tools
   // list the same way — every other category rides along untouched.
@@ -1490,7 +1488,7 @@ function PolicyForm({ id = '', rules = {}, onSave, onCancel }) {
     </div>
     <${ExecGrant} checked=${tools.includes('exec')} guarded=${guard.input && guard.tool && guard.reply} onChange=${setExec} />
     <span class="text-muted">Guard</span>
-    <${GuardBlock} value=${guard} baseline=${id ? guardValue(rules.guard) : GUARD_ALL_ON} onChange=${setGuard} />
+    <${GuardBlock} value=${guard} baseline=${guardValue(rules.guard)} onChange=${setGuard} />
     <div class="flex flex-wrap items-center gap-2">
       <${Button} kind="primary" busy=${busy} disabled=${!pid.trim()} onClick=${save}>Save</${Button}>
       <${Button} kind="ghost" onClick=${onCancel}>Cancel</${Button}>

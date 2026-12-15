@@ -85,8 +85,11 @@ export function mockApi(table = {}) {
 
 globalThis.fetch = async (url, init = {}) => {
   const method = init.method || 'GET';
-  // A multipart body stays the FormData it was, so a test reads its parts.
-  const sent = init.body instanceof FormData ? init.body : init.body ? JSON.parse(init.body) : undefined;
+  // A multipart body stays the FormData it was, so a test reads its parts;
+  // a raw body (file upload, document import) stays the bytes it was.
+  const sent = init.body instanceof FormData ? init.body
+    : typeof init.body === 'string' ? JSON.parse(init.body)
+    : init.body;
   const call = { method, url, body: sent, headers: init.headers || {} };
   calls.push(call);
   const hit = routes.find((r) => r.method === method && url.startsWith(r.path));

@@ -124,9 +124,14 @@ func TestChannelCommands(t *testing.T) {
 		t.Fatal("send --to without content must be a usage error")
 	}
 
-	if code, _, _ = runChannel(t, srv, "", "whatsapp", "search", "rapat besok", "-n", "5", "--chat", "1@s.whatsapp.net", "--raw"); code != 0 ||
-		f.path != "/api/channels/whatsapp/messages" || f.query != "chat=1%40s.whatsapp.net&limit=5&q=rapat+besok&raw=1" {
+	if code, _, _ = runChannel(t, srv, "", "whatsapp", "search", "rapat besok", "-n", "5", "--chat", "1@s.whatsapp.net", "--kind", "image", "--raw"); code != 0 ||
+		f.path != "/api/channels/whatsapp/messages" || f.query != "chat=1%40s.whatsapp.net&kind=image&limit=5&q=rapat+besok&raw=1" {
 		t.Fatalf("search query = %s %s", f.path, f.query)
+	}
+	// The server owns kind validation: a bad value still goes out as typed.
+	if code, _, _ = runChannel(t, srv, "", "whatsapp", "search", "x", "--kind", "bogus"); code != 0 ||
+		f.query != "kind=bogus&limit=50&q=x" {
+		t.Fatalf("kind passthrough = %s", f.query)
 	}
 	if code, _, _ = runChannel(t, srv, "", "whatsapp", "search", "two", "words"); code != 2 {
 		t.Fatal("search text must be one argument")

@@ -66,6 +66,42 @@ func TestTurnSendPassesEnvironmentSelection(t *testing.T) {
 	}
 }
 
+// A browser_tab reference carries the tab's last-known URL through the
+// wire; a URL on any other kind is rejected before a turn exists.
+func TestTurnSendBrowserTabReference(t *testing.T) {
+	var got []valueobject.Reference
+	h := newHub(t, stubSender{
+		fn: func(_ context.Context, id, _, _, _ string, _ event.TurnEventHandler) (appconversation.SendResult, error) {
+			return appconversation.SendResult{ConversationID: id, UserMessagePersisted: true}, nil
+		},
+		optsFn: func(opts appjob.SendOptions) { got = opts.References },
+	})
+	ws := dial(t, h)
+	sendCommand(t, ws, `{"type":"turn.send","requestId":"r1","payload":{"content":"summarize this tab","references":[{"kind":"browser_tab","id":"t2","label":"this tab","url":"https://tab.example","start":10,"end":18}]}}`)
+	for f := readFrame(t, ws); f.Type != "turn.completed"; f = readFrame(t, ws) {
+		if f.Type == "error" || f.Type == "turn.failed" {
+			t.Fatalf("turn rejected: %+v", f)
+		}
+	}
+	if len(got) != 1 || got[0].Kind() != enum.ReferenceBrowserTab || got[0].ID() != "t2" || got[0].URL() != "https://tab.example" {
+		t.Fatalf("references = %+v", got)
+	}
+
+	sendCommand(t, ws, `{"type":"turn.send","requestId":"r2","payload":{"content":"see /a.go","references":[{"kind":"file","id":"/w/a.go","label":"/a.go","url":"https://x","start":4,"end":9}]}}`)
+	for {
+		f := readFrame(t, ws)
+		if f.Type == "error" {
+			if f.Code != "invalid_argument" || f.RequestID != "r2" {
+				t.Fatalf("error frame = %+v", f)
+			}
+			break
+		}
+		if strings.HasPrefix(f.Type, "turn.") {
+			t.Fatalf("rejected send produced a turn frame: %+v", f)
+		}
+	}
+}
+
 func (s stubSender) Edit(ctx context.Context, convID, providerID, modelID, msgID string,
 	in valueobject.UserInput, keep *[]int,
 	opts appjob.SendOptions, onEvent event.TurnEventHandler) error {

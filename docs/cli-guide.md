@@ -917,6 +917,8 @@ nusashell channel whatsapp contacts budi
 nusashell channel whatsapp user 6281…@s.whatsapp.net
 ```
 
+`--kind image` keeps only the messages that carry a picture, `video`, `audio`, or `document`; a message that quotes such media counts too, and each result lists its media under `media`.
+
 `set` changes only the flags given: `--enabled`, `--group-policy`; WhatsApp
 also takes `--read-receipts`, `--send-typing`, `--send-pacing N` (least
 seconds between two sends to one chat, 0-60), `--queue-cap N` (most

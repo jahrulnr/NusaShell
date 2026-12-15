@@ -8,7 +8,9 @@ import (
 	"testing"
 	"testing/fstest"
 
+	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	repoautomation "github.com/jahrulnr/nusashell/infrastructure/repository/automation"
+	repochatindex "github.com/jahrulnr/nusashell/infrastructure/repository/chatindex"
 	repofusion "github.com/jahrulnr/nusashell/infrastructure/repository/fusion"
 	reposkill "github.com/jahrulnr/nusashell/infrastructure/repository/skill"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
@@ -1019,6 +1021,68 @@ func TestMigration0056AddsFusionWaitSettings(t *testing.T) {
 	}
 	if f.Name() != "Old Pair" || len(f.Lead().Options()) != 1 || f.Sidekick().Effort() != "high" {
 		t.Fatalf("hydrated fusion drifted: %+v", f)
+	}
+	var version int
+	if err := db2.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if want := newestVersion(t); version != want {
+		t.Fatalf("user_version = %d, want %d", version, want)
+	}
+}
+
+// Migration 0057 applies on a database at 0056 (#256): chat_messages keeps
+// every row it had — the media columns are VIRTUAL, so nothing is
+// backfilled — and the generated projection answers through the repository.
+func TestMigration0057AddsChatMedia(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.db")
+	ctx := context.Background()
+	db, err := store.Open(ctx, path, fsUpTo(t, 56))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct{ id, text, raw string }{
+		{"M1", "[Image]", `{"imageMessage":{"mimetype":"image/jpeg"}}`},
+		{"M2", "lihat", `{"extendedTextMessage":{"text":"lihat","contextInfo":{"stanzaID":"Q1","quotedMessage":{"imageMessage":{"mimetype":"image/png"}}}}}`},
+	} {
+		if _, err := db.ExecContext(ctx, `INSERT INTO chat_messages
+			(channel, chat_id, message_id, at_ms, text, raw, is_live)
+			VALUES ('whatsapp', '1@s.whatsapp.net', ?, 1700000000000, ?, ?, 1)`,
+			row.id, row.text, row.raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db2, err := store.Open(ctx, path, migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	var n int
+	if err := db2.QueryRowContext(ctx, `SELECT COUNT(*) FROM chat_messages`).Scan(&n); err != nil || n != 2 {
+		t.Fatalf("rows after 0057 = %d, %v; want 2", n, err)
+	}
+	ix := repochatindex.New(db2)
+	m1, err := ix.Get(ctx, "whatsapp", "1@s.whatsapp.net", "M1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m1.Text != "[Image]" || len(m1.Media) != 1 || m1.Media[0].Kind != "image" || m1.Media[0].MediaType != "image/jpeg" || m1.Media[0].Quoted {
+		t.Fatalf("M1 = %+v", m1)
+	}
+	m2, err := ix.Get(ctx, "whatsapp", "1@s.whatsapp.net", "M2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m2.Media) != 1 || m2.Media[0].ID != "Q1" || m2.Media[0].Kind != "image" || !m2.Media[0].Quoted {
+		t.Fatalf("M2 media = %+v", m2.Media)
+	}
+	page, err := ix.Search(ctx, drepo.ChatSearch{Channel: "whatsapp", Kind: "image", Limit: 10})
+	if err != nil || len(page.Messages) != 2 {
+		t.Fatalf("kind image page = %+v, %v", page, err)
 	}
 	var version int
 	if err := db2.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {

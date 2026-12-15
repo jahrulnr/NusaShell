@@ -10,6 +10,7 @@ import { referencesForSend, referencesToDraft, liveReferences, insertReference }
 import { parseCommand, isNativeCommand, catalogRow, loadCommands } from './commands.js';
 import { loadView, startViews } from './views.js';
 import { boardChanged, ticketCandidate } from './board.js';
+import { browserTabCandidate } from './browsertabs.js';
 import { TAB_IDS } from './telemetry.js';
 import { TAB_IDS as LB_TAB_IDS, DEFAULT_TAB as LB_DEFAULT_TAB } from './leaderboard.js';
 import { intakeFor, mediaKindOf, studioKind } from './studio-intake.js';
@@ -3672,6 +3673,24 @@ export function referenceTicket(r, ticket) {
   if (!r || roomBusy(r)) return false;
   const draft = r.draft || '';
   const next = insertReference(draft, draft.length, ticketCandidate(ticket), liveReferences(draft, r.refs));
+  r.draft = next.text;
+  r.refs = next.refs;
+  r.caret = next.text.length;
+  emit();
+  return true;
+}
+
+// referenceBrowserTab is the tab strip's "Reference in message" action — the
+// touch path for the tab drag: it writes into the draft exactly what
+// dropping the tab on the composer writes — browserTabCandidate through
+// insertReference, appended at the draft's end — then hands the composer
+// the caret after the label. It never selects the tab, and a tab with no
+// server id has nothing the send could resolve, so it is refused like a
+// busy room's draft is.
+export function referenceBrowserTab(r, tab) {
+  if (!r || roomBusy(r) || !tab?.id) return false;
+  const draft = r.draft || '';
+  const next = insertReference(draft, draft.length, browserTabCandidate(tab), liveReferences(draft, r.refs));
   r.draft = next.text;
   r.refs = next.refs;
   r.caret = next.text.length;

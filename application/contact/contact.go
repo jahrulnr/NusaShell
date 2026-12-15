@@ -538,12 +538,13 @@ func (a *App) SaveGroup(ctx context.Context, in GroupView) (GroupView, error) {
 		return GroupView{}, apperror.New(400, "unknown contact group member default", nil)
 	}
 	created := a.now()
-	guard := valueobject.AllGuardCheckpoints
-	// before is the stored checkpoint set the save compares against — all-on
-	// for a group that does not exist yet, the editor's baseline. Off is
+	guard := valueobject.NoGuardCheckpoints
+	// before is the stored checkpoint set the save compares against — none
+	// for a group that does not exist yet, matching the opt-in default a
+	// new group gets (#127); the stored set for an existing one. Off is
 	// carried only when the request says so: a save that omits it keeps an
 	// existing group's state, and a new group starts on.
-	before := valueobject.AllGuardCheckpoints
+	before := valueobject.NoGuardCheckpoints
 	enabled := true
 	a.mu.Lock()
 	defer a.mu.Unlock()

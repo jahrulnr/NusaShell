@@ -47,8 +47,8 @@ func TestTrustedContactInItsChatWorkspaceIsAdmittedWithRoomTools(t *testing.T) {
 	svc := &scriptedTurn{tool: "read_file"}
 	contacts := &fakeContactAccess{adm: admittedContact(builtinRules(t, valueobject.ContactPolicyTrusted))}
 	d, conv := chatRoomDeps(t, svc, contacts, root)
-	// The built-in grants run every guard checkpoint: the turn's guard
-	// must answer or the fail-closed default denies the input itself.
+	// The built-in trusted policy starts with every checkpoint off
+	// (#127): the wired guard proves none is asked.
 	guard := &fakeGuard{}
 	d.Guard = guard
 	bundle := d.Environments[enum.EnvironmentLocal].(EnvironmentBundle)
@@ -111,8 +111,34 @@ func TestTrustedContactInItsChatWorkspaceIsAdmittedWithRoomTools(t *testing.T) {
 	if !ranTool {
 		t.Fatal("the admitted read_file did not record its result")
 	}
-	if qs := guard.called(enum.GuardInput); len(qs) != 1 {
-		t.Fatalf("guard input queries = %d, want the built-in's checkpoint to judge the turn", len(qs))
+	for _, c := range []enum.GuardCheckpoint{enum.GuardInput, enum.GuardTool, enum.GuardReply} {
+		if qs := guard.called(c); len(qs) != 0 {
+			t.Fatalf("guard %s queries = %+v, want none — trusted starts with every checkpoint off (#127)", c, qs)
+		}
+	}
+}
+
+// The opt-in default end to end (#127): a trusted contact is admitted
+// with no guard model assigned at all — Deps.Guard stays nil, so any
+// checkpoint still on would fail closed and withhold the reply.
+func TestTrustedContactAdmittedWithNoGuardModel(t *testing.T) {
+	root := t.TempDir()
+	svc := &scriptedTurn{}
+	contacts := &fakeContactAccess{adm: admittedContact(builtinRules(t, valueobject.ContactPolicyTrusted))}
+	d, _ := chatRoomDeps(t, svc, contacts, root)
+	// d.Guard is deliberately nil: "no guard model is assigned".
+	j := guardSendJob(d, "hi", channelOpts(), nil, nil)
+	if err := runGuardSend(t, j); err != nil {
+		t.Fatalf("a trusted contact was refused with no guard model: %v", err)
+	}
+	if j.ChannelReply == nil || j.ChannelReply.ReplyText != "done" || j.ChannelReply.Declined {
+		t.Fatalf("channel reply = %+v, want the turn's answer delivered", j.ChannelReply)
+	}
+	conv := guardMessages(t, d, "room")
+	for _, m := range conv.Messages() {
+		if _, guarded := m.GuardFeedback(); guarded {
+			t.Fatal("a guard line landed for an all-off trusted turn")
+		}
 	}
 }
 

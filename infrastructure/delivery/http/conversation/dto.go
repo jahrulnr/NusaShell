@@ -518,11 +518,13 @@ type deliveryFailureDTO struct {
 }
 
 // referenceDTO is a selection in the message text; start and end are
-// byte offsets into content.
+// byte offsets into content. url is the browser_tab snapshot the send
+// resolved; it stays absent on every other kind.
 type referenceDTO struct {
 	Kind  string `json:"kind"`
 	ID    string `json:"id"`
 	Label string `json:"label"`
+	URL   string `json:"url,omitempty"`
 	Start int    `json:"start"`
 	End   int    `json:"end"`
 }
@@ -624,7 +626,7 @@ func toMessage(m entity.Message) messageDTO {
 		out.Recording = &recordingDTO{ID: rec.ID, Status: rec.Status}
 	}
 	for _, r := range m.References() {
-		out.References = append(out.References, referenceDTO{Kind: r.Kind().String(), ID: r.ID(), Label: r.Label(), Start: r.Start(), End: r.End()})
+		out.References = append(out.References, referenceDTO{Kind: r.Kind().String(), ID: r.ID(), Label: r.Label(), URL: r.URL(), Start: r.Start(), End: r.End()})
 	}
 	return out
 }

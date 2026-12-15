@@ -7,7 +7,7 @@ import { api, errorText, setCsrf } from '../lib/api.js';
 import { loadProviders, loadUsage, navigate, deleteAllRooms, loadBoss, bossHeartbeat } from '../lib/chat.js';
 import { useSettingsDoc, getPath } from '../lib/settings.js';
 import { ensureSkillsRoute, skillsRouteState, watchSkillsRoute } from '../lib/skills.js';
-import { API_STYLES, AGGREGATORS, STYLE_SHORT, MODEL_TYPES, UNUSED_MODEL_TYPES, PROMPT_CACHE_TTLS, promptCacheTtlValue, credentialBadge, signInLabel, providersForTab, presetsForTab, PROVIDERS_PAGE_INTRO, OAUTH_PROVIDERS_INTRO, OAUTH_PROVIDERS_EMPTY } from '../lib/providers.js';
+import { API_STYLES, AGGREGATORS, STYLE_SHORT, MODEL_TYPES, UNUSED_MODEL_TYPES, PROMPT_CACHE_TTLS, promptCacheTtlValue, credentialBadge, signInLabel, providersForTab, presetsForTab, presetsWithoutProviders, connectLabel, presetProviderDocument, PROVIDERS_PAGE_INTRO, OAUTH_PROVIDERS_INTRO, OAUTH_PROVIDERS_EMPTY } from '../lib/providers.js';
 import { useProviderSignIn } from '../lib/signin.js';
 import { keySignInLabel, KEY_SIGN_IN_HINT } from '../lib/keysignin.js';
 import { Icon } from './icons.js';
@@ -27,6 +27,7 @@ import { BrowserProfiles } from './browserprofiles.js';
 import { Models } from './models.js';
 import { Fusions } from './fusions.js';
 import { Personas } from './personas.js';
+import { BackupPage } from './backup.js';
 import { optionCount } from './media-options.js';
 import { Markdown } from './transcript.js';
 import { settleInstall } from '../lib/install.js';
@@ -63,6 +64,7 @@ export const SECTION_GROUPS = [
     { id: 'personas', label: 'Personas', icon: 'compass', desc: 'How threads work: agent, creator, …' },
     { id: 'boss', label: 'NusaBoss', icon: 'shield', desc: 'Resident assistant, heartbeat' },
     { id: 'general', label: 'General', icon: 'sliders', desc: 'Appearance, limits, account' },
+    { id: 'backup', label: 'Backup & restore', icon: 'download', desc: 'Save this install to a file, or restore one' },
     { id: 'about', label: 'About', icon: 'info', desc: 'Version and updates' },
   ] },
 ];
@@ -155,6 +157,7 @@ export function SettingsView() {
         ${section === 'profile' && html`<${Profile} />`}
         ${section === 'personas' && html`<${Personas} arg=${s.route.arg} />`}
         ${section === 'tools' && html`<${Tools} />`}
+        ${section === 'backup' && html`<${BackupPage} />`}
         ${section === 'about' && html`<${About} />`}
       </div>
     </div>
@@ -235,10 +238,13 @@ function Providers({ arg, connection }) {
     ? (presetID ? presetReady : { isNew: true })
     : g.items.find((x) => x.id === head);
   const close = () => navigate('#/settings/' + tabPath);
+  // autoConnect names the provider a preset's Connect just wrote: its row's
+  // ConnectAction starts the sign-in flow once, by the provider's own flags.
+  const [autoConnect, setAutoConnect] = useState('');
   return html`<div>
     <${TabIntro} desc=${connection === 'oauth' ? OAUTH_PROVIDERS_INTRO : "Models reached over an API, such as OpenRouter, OpenAI, or a local server. Keys are write-only — they never come back to the browser."}
       action=${html`<${Button} kind="primary" onClick=${() => navigate('#/settings/' + tabPath + '/new')}><${Icon} name="plus" size=${14} /> Add provider</${Button}>`} />
-    <${PresetChoices} connection=${connection} />
+    <${PresetChoices} connection=${connection} onConnected=${(id) => setAutoConnect(id)} />
     ${g.status === 'loading' && html`<div class="flex flex-col gap-2">${[1, 2].map(() => html`<div class="skeleton h-[72px] rounded-xl"></div>`)}</div>`}
     ${g.status === 'error' && html`<${ErrorBlock} title="Could not load providers" message=${g.error} onRetry=${loadProviders} />`}
     ${g.status === 'ready' && !items.length && (connection === 'oauth'
@@ -255,19 +261,22 @@ function Providers({ arg, connection }) {
       ${items.map((x) => {
         const badge = credentialBadge(x.credential);
         const listed = x.models.filter((m) => m.listed !== false).length;
-        return html`<button key=${x.id} type="button" onClick=${() => navigate('#/settings/' + tabPath + '/' + encodeURIComponent(x.id))}
-          class="text-left rounded-xl border border-line bg-panel hover:bg-hover px-4 py-3 flex items-center gap-4">
-          <div class="flex-1 min-w-0">
-            <div class="flex items-center gap-2"><span class="font-medium truncate">${x.name || x.id}</span>
-              ${x.name && x.name !== x.id && html`<span class="text-xs text-faint font-mono">${x.id}</span>`}
-              ${x.broken && html`<span class="text-xs text-bad">broken</span>`}</div>
-            <div class="text-xs text-muted truncate mt-0.5">${x.style} · ${x.endpoint}</div>
-          </div>
-          <div class="hidden sm:flex flex-col items-end text-xs gap-0.5">
-            <span class=${badge.cls}>${badge.text}</span><span class="text-faint">${listed} models</span>
-          </div>
-          <${Icon} name="chevronRight" class="text-faint" />
-        </button>`;
+        return html`<div key=${x.id} class="rounded-xl border border-line bg-panel hover:bg-hover px-4 py-3 flex flex-wrap items-center gap-4">
+          <button type="button" onClick=${() => navigate('#/settings/' + tabPath + '/' + encodeURIComponent(x.id))}
+            class="flex-1 min-w-0 text-left flex items-center gap-4">
+            <div class="flex-1 min-w-0">
+              <div class="flex items-center gap-2"><span class="font-medium truncate">${x.name || x.id}</span>
+                ${x.name && x.name !== x.id && html`<span class="text-xs text-faint font-mono">${x.id}</span>`}
+                ${x.broken && html`<span class="text-xs text-bad">broken</span>`}</div>
+              <div class="text-xs text-muted truncate mt-0.5">${x.style} · ${x.endpoint}</div>
+            </div>
+            <div class="hidden sm:flex flex-col items-end text-xs gap-0.5">
+              <span class=${badge.cls}>${badge.text}</span><span class="text-faint">${listed} models</span>
+            </div>
+          </button>
+          <${ConnectAction} provider=${x} autoStart=${x.id === autoConnect} onDone=${() => setAutoConnect('')} />
+          <${Icon} name="chevronRight" class="text-faint shrink-0" />
+        </div>`;
       })}
     </div>
     ${head && head !== 'new' && g.status === 'ready' && !editing && html`<${ErrorBlock} class="mt-4" title="Provider not found" message=${`No provider named “${head}”.`} />`}
@@ -277,9 +286,15 @@ function Providers({ arg, connection }) {
 
 // PresetChoices offers the tab's connection presets as its New choices —
 // the same rows the Models cards show, filtered by the server's
-// connection field like the provider list itself.
-function PresetChoices({ connection }) {
+// connection field like the provider list itself. An OAuth preset's
+// Connect writes the provider and starts its sign-in in one click; an
+// api_key preset keeps the form route.
+function PresetChoices({ connection, onConnected }) {
+  const s = useStore();
+  const providers = s.providers;
   const [st, setSt] = useState({ status: 'loading', presets: [] });
+  const [busyId, setBusyId] = useState('');
+  const [err, setErr] = useState('');
   useEffect(() => {
     let live = true;
     modelPresets().then(
@@ -288,17 +303,117 @@ function PresetChoices({ connection }) {
     );
     return () => { live = false; };
   }, [connection]);
-  if (st.status !== 'ready' || !st.presets.length) return null;
+
+  const connect = async (p) => {
+    setBusyId(p.id); setErr('');
+    // `id` names the provider for the path; the strict decoder refuses it
+    // in the body, so the wire document is the rest of the fields.
+    const { id, ...body } = presetProviderDocument(p);
+    try {
+      await api.saveProvider(id, body);
+      await loadProviders();
+      onConnected?.(id);
+    } catch (e) { setErr(errorText(e)); }
+    setBusyId('');
+  };
+
+  // A preset whose id is already a provider is not a New choice: the
+  // provider row carries the one Connect for it.
+  const visible = providers.status === 'ready' ? presetsWithoutProviders(st.presets, providers.items) : st.presets;
+  if (st.status !== 'ready' || !visible.length) return null;
   return html`<div class="flex flex-col gap-2 mb-4">
-    ${st.presets.map((p) => html`<div key=${p.id} class="flex items-start gap-3 rounded-xl border border-line bg-panel px-4 py-3">
-      <div class="flex-1 min-w-0">
-        <div class="text-[13px] font-medium">${p.title}</div>
-        <p class="text-xs text-muted mt-0.5">${p.why}</p>
-      </div>
-      <a href=${presetHref(p)} class="shrink-0 text-xs text-accent underline pt-0.5"
-        onClick=${(e) => { e.preventDefault(); navigate(presetHref(p)); }}>Connect</a>
-    </div>`)}
+    ${visible.map((p) => {
+      let action;
+      if (connection !== 'oauth') {
+        action = html`<a href=${presetHref(p)} class="shrink-0 text-xs text-accent underline pt-0.5"
+          onClick=${(e) => { e.preventDefault(); navigate(presetHref(p)); }}>Connect</a>`;
+      } else if (providers.status !== 'ready') {
+        action = html`<${Button} disabled>Connect</${Button}>`;
+      } else {
+        action = html`<${Button} kind="ghost" busy=${busyId === p.id} disabled=${!!busyId} onClick=${() => connect(p)}>Connect</${Button}>`;
+      }
+      return html`<div key=${p.id} class="flex items-start gap-3 rounded-xl border border-line bg-panel px-4 py-3">
+        <div class="flex-1 min-w-0">
+          <div class="text-[13px] font-medium">${p.title}</div>
+          <p class="text-xs text-muted mt-0.5">${p.why}</p>
+        </div>
+        ${action}
+      </div>`;
+    })}
+    ${err && html`<${ErrorBlock} title="Could not create the provider" message=${err} />`}
   </div>`;
+}
+
+// ConnectAction is the OAuth tab's one-click sign-in, shared by the provider
+// row and a preset that already has its provider: Connect or Sign in again
+// by the server's credential state, then the key consent or the device
+// flow by the provider's own flags. signed_in renders nothing — the badge
+// shows the state and the editor keeps Sign out.
+function ConnectAction({ provider, autoStart, onDone }) {
+  const label = connectLabel(provider);
+  const flow = provider?.keySignInSupported ? 'key' : provider?.signInSupported ? 'device' : null;
+  const signIn = useProviderSignIn(provider?.id || '');
+  const [keyBusy, setKeyBusy] = useState(false);
+  const [keyErr, setKeyErr] = useState('');
+  const auto = useRef(false);
+
+  const startKey = async () => {
+    if (keyBusy) return;
+    setKeyErr('');
+    setKeyBusy(true);
+    try {
+      const res = await api.startKeySignIn(provider.id);
+      window.location.assign(res.authorizeUrl);
+    } catch (e) { setKeyErr(errorText(e)); }
+    setKeyBusy(false);
+  };
+
+  // autoStart comes from a preset's Connect: the provider was just written,
+  // so its flow begins without a second click — once, by the same flags.
+  useEffect(() => {
+    if (!autoStart || auto.current || !label || !flow) return;
+    auto.current = true;
+    if (flow === 'key') startKey(); else signIn.start();
+    onDone?.();
+  }, [autoStart, label, flow]);
+
+  if (!label || !flow) return null;
+  // display:contents keeps the button in the row's actions column while the
+  // sign-in block wraps to a full-width line under the row's text — the row
+  // is a wrapping flex row, so w-full is what drops it below.
+  const block = ((flow === 'key' && keyErr) || (flow === 'device' && signIn.view))
+    ? html`<div class="w-full flex flex-col items-start gap-1">
+      ${flow === 'key' && keyErr && html`<${ErrorBlock} title="Sign-in failed" message=${keyErr} />`}
+      ${flow === 'device' && html`<${SignInView} view=${signIn.view} />`}
+    </div>`
+    : null;
+  return html`<span class="contents">
+    <${Button} kind="ghost" disabled=${signIn.busy || keyBusy}
+      onClick=${flow === 'key' ? startKey : signIn.start}>${label}</${Button}>
+    ${block}
+  </span>`;
+}
+
+// SignInView is the device sign-in session's one block — the pending
+// instructions, the expired notice, or the server's failure text — shared
+// by the provider dialog and the OAuth tab's Connect action.
+function SignInView({ view }) {
+  if (!view) return null;
+  if (view.kind === 'pending') {
+    const url = view.verificationUrl || '';
+    const safe = url.startsWith('https://') || url.startsWith('http://');
+    const link = safe
+      ? html`<a href=${url} target="_blank" rel="noopener noreferrer" class="text-accent hover:underline break-all">${url}</a>`
+      : url;
+    return html`<div class="flex flex-col gap-1 text-xs text-muted">
+      <p>Open ${link} and enter the code ${view.userCode}.</p>
+      <p>Keep this page open until it finishes.</p>
+    </div>`;
+  }
+  if (view.kind === 'expired') {
+    return html`<p class="text-xs text-muted">The code expired. Start sign-in again.</p>`;
+  }
+  return html`<${ErrorBlock} title="Sign-in failed" message=${view.text} />`;
 }
 
 function stripModel(m) {
@@ -455,28 +570,8 @@ function ProviderDialog({ provider, onClose }) {
   // The sign-in button renders only when the server says this provider has
   // an authorizer — signInSupported is the whole rule.
   const signInBtn = signInLabel(provider);
-  // The session's one block: pending instructions, the expired notice, or
-  // the server's failure text. Server strings render as text; the
-  // verification URL becomes a link only for http(s).
-  const signInView = (() => {
-    const v = signIn.view;
-    if (!v) return null;
-    if (v.kind === 'pending') {
-      const url = v.verificationUrl || '';
-      const safe = url.startsWith('https://') || url.startsWith('http://');
-      const link = safe
-        ? html`<a href=${url} target="_blank" rel="noopener noreferrer" class="text-accent hover:underline break-all">${url}</a>`
-        : url;
-      return html`<div class="flex flex-col gap-1 text-xs text-muted">
-        <p>Open ${link} and enter the code ${v.userCode}.</p>
-        <p>Keep this page open until it finishes.</p>
-      </div>`;
-    }
-    if (v.kind === 'expired') {
-      return html`<p class="text-xs text-muted">The code expired. Start sign-in again.</p>`;
-    }
-    return html`<${ErrorBlock} title="Sign-in failed" message=${v.text} />`;
-  })();
+  // The session's one block is the shared SignInView: pending
+  // instructions, the expired notice, or the server's failure text.
 
   // Scroll the windowed list reports through capture — scroll does not
   // bubble, but a capture listener on the wrapper still sees it — lands
@@ -566,7 +661,7 @@ function ProviderDialog({ provider, onClose }) {
               <${Button} kind="ghost" disabled=${!!busy} onClick=${signOut}>Sign out</${Button}>
               ${signInBtn && html`<${Button} kind="ghost" disabled=${signIn.busy || !!busy} onClick=${signIn.start}>${signInBtn}</${Button}>`}
             </div>
-            ${signInView}
+            <${SignInView} view=${signIn.view} />
           </div>
         ` : html`
           <div class="flex flex-col gap-1.5 text-[13px]">
@@ -580,7 +675,7 @@ function ProviderDialog({ provider, onClose }) {
               <span class="text-xs text-faint">${KEY_SIGN_IN_HINT}</span>
             </div>`}
             ${signInBtn && html`<div><${Button} kind="ghost" disabled=${signIn.busy || !!busy} onClick=${signIn.start}>${signInBtn}</${Button}></div>`}
-            ${signInView}
+            <${SignInView} view=${signIn.view} />
           </div>
         `}
         <div class="flex items-center justify-between text-[13px]">

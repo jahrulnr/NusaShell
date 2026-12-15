@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"os"
 	"testing"
 
 	"github.com/jahrulnr/nusashell/application/modelpreset"
@@ -14,7 +15,7 @@ import (
 // must equal the preset's declared Connection. A preset that claims
 // oauth without a wired sign-in — or the reverse — fails here.
 func TestPresetConnectionMatchesSignInSeams(t *testing.T) {
-	device := deviceAuthorizerFor(t.TempDir())
+	device := deviceAuthorizerFor(t.TempDir(), func(string) (string, error) { return "", os.ErrNotExist })
 	for _, p := range modelpreset.List() {
 		want := enum.ConnectionAPIKey
 		if p.Endpoint != "" {

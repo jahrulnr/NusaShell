@@ -206,8 +206,9 @@ func (r *jobRunner) Cancel(string) bool                       { return false }
 func (r *jobRunner) Busy(string) bool                         { return false }
 
 // e2eContacts is the job side's contact port: every channel turn is
-// admitted as the trusted contact Ana, whose builtin policy guards all
-// three checkpoints.
+// admitted as the trusted contact Ana, whose rules turn all three
+// checkpoints on — the built-ins start off (#127), and this suite
+// exercises the guard itself.
 type e2eContacts struct {
 	adm aggregate.Admission
 }
@@ -296,6 +297,9 @@ func newGuardE2E(t *testing.T, decide func(checkpoint, subject string) stubAnswe
 	}
 	adm := aggregate.AdmitSender(contact, false, nil, enum.UnknownSenderRefuse)
 	adm.Access = trusted.Rules()
+	// The built-ins start with every checkpoint off (#127); this suite
+	// exercises the guard, so the contact turns them all on.
+	adm.Access.Guard.GuardCheckpoints = valueobject.AllGuardCheckpoints
 
 	runner := &jobRunner{deps: appjob.Deps{
 		SummaryTool: summary,

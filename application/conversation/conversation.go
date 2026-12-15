@@ -329,6 +329,16 @@ func (app *ConversationApp) UseGuard(g appjob.GuardChecker) {
 	app.mu.Unlock()
 }
 
+// UseBrowser sets the browser port browser_tab references resolve
+// against at send. It is composed after the app like the guard; nil
+// leaves every tab reference closed — the client's URL is kept and the
+// send still runs.
+func (app *ConversationApp) UseBrowser(b dservice.Browser) {
+	app.mu.Lock()
+	app.deps.Browser = b
+	app.mu.Unlock()
+}
+
 // OnDeleted adds fn to run after a room is deleted. Use cases built
 // after the broker (chat channels) register here to drop what they keep
 // about the room.

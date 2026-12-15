@@ -49,9 +49,16 @@ func (c *testChannel) UpdateSettings(_ context.Context, raw json.RawMessage) err
 	return nil
 }
 
-type testMediaChannel struct{ testChannel }
+type testMediaChannel struct {
+	testChannel
+	file dservice.ChannelFile
+	err  error
+	chat string
+	id   string
+}
 
-func (c *testMediaChannel) MediaFile(context.Context, string, string) (dservice.ChannelFile, error) {
+func (c *testMediaChannel) MediaFile(_ context.Context, chat, id string) (dservice.ChannelFile, error) {
+	c.chat, c.id = chat, id
 	return c.file, c.err
 }
 
@@ -114,6 +121,9 @@ func (s testService) Unlink(context.Context, string, string) error { return nil 
 func (s testService) Search(context.Context, drepo.ChatSearch) (drepo.ChatSearchPage, error) {
 	return drepo.ChatSearchPage{}, nil
 }
+func (s testService) MediaFile(context.Context, string, string, string) (dservice.ChannelFile, error) {
+	return dservice.ChannelFile{}, nil
+}
 func (s testService) Logout(context.Context, string) error { return nil }
 func (s testService) UpdateSettings(context.Context, string, []byte) error {
 	return nil
@@ -162,12 +172,35 @@ func testGet(r *gin.Engine, path string) *httptest.ResponseRecorder {
 	return rec
 }
 
+// mediaApp is the real channel use case over the given channels: the
+// endpoints whose rules the use case owns — the media capability check and
+// the archive search — are tested through it, not a stub of it.
+func mediaApp(t *testing.T, channels ...dservice.Channel) *appchannel.App {
+	t.Helper()
+	app := appchannel.New(nil, nil, nil, nil, nil, nil, nil, nil)
+	for _, ch := range channels {
+		app.Register(ch)
+	}
+	return app
+}
+
+func appRouter(app *appchannel.App) *gin.Engine {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	Register(r.Group("/api"), app)
+	return r
+}
+
 func TestMediaEndpointHeadersAndBody(t *testing.T) {
 	body := []byte("archived media")
-	ch := &testMediaChannel{testChannel: testChannel{name: "whatsapp", file: dservice.ChannelFile{Name: "photo.jpg", MediaType: "image/jpeg", Data: body}}}
-	rec := testGet(testRouter(ch), "/api/channels/whatsapp/media?chat=6281%40s.whatsapp.net&id=M1")
+	ch := &testMediaChannel{testChannel: testChannel{name: "whatsapp"},
+		file: dservice.ChannelFile{Name: "photo.jpg", MediaType: "image/jpeg", Data: body}}
+	rec := testGet(appRouter(mediaApp(t, ch)), "/api/channels/whatsapp/media?chat=6281%40s.whatsapp.net&id=M1")
 	if rec.Code != 200 || rec.Body.String() != string(body) {
 		t.Fatalf("status/body = %d %q", rec.Code, rec.Body.String())
+	}
+	if ch.chat != "6281@s.whatsapp.net" || ch.id != "M1" {
+		t.Fatalf("lookup = %q %q", ch.chat, ch.id)
 	}
 	if got := rec.Header().Get("Content-Type"); got != "image/jpeg" {
 		t.Fatalf("Content-Type = %q", got)
@@ -182,19 +215,119 @@ func TestMediaEndpointHeadersAndBody(t *testing.T) {
 }
 
 func TestMediaEndpointErrors(t *testing.T) {
-	ch := &testMediaChannel{testChannel: testChannel{name: "whatsapp", err: apperror.New(410, "the media has expired on WhatsApp's servers", errors.New("gone"))}}
-	r := testRouter(ch)
-	if rec := testGet(r, "/api/channels/whatsapp/media?chat=6281%40s.whatsapp.net&id=M1"); rec.Code != 410 {
-		t.Fatalf("error status = %d body %s", rec.Code, rec.Body.String())
+	// A channel without the media capability gets the use case's 404 text.
+	r := appRouter(mediaApp(t, &testChannel{name: "telegram"}))
+	rec := testGet(r, "/api/channels/telegram/media?chat=1&id=M1")
+	if rec.Code != 404 || !strings.Contains(rec.Body.String(), "this channel has no media download") {
+		t.Fatalf("capability status/body = %d %s", rec.Code, rec.Body.String())
 	}
-	for _, path := range []string{"/api/channels/whatsapp/media?id=M1", "/api/channels/whatsapp/media?chat=x"} {
-		if rec := testGet(r, path); rec.Code != 400 {
-			t.Fatalf("%s status = %d", path, rec.Code)
+	// chat and id are the endpoint's own required arguments.
+	for _, path := range []string{"/api/channels/telegram/media?id=M1", "/api/channels/telegram/media?chat=x"} {
+		if rec := testGet(r, path); rec.Code != 400 || !strings.Contains(rec.Body.String(), "chat and id are required") {
+			t.Fatalf("%s status/body = %d %s", path, rec.Code, rec.Body.String())
 		}
 	}
-	plain := &testChannel{name: "telegram"}
-	if rec := testGet(testRouter(plain), "/api/channels/telegram/media?chat=1&id=M1"); rec.Code != 404 {
-		t.Fatalf("capability status = %d", rec.Code)
+	// An unknown channel is the use case's not-found.
+	if rec := testGet(r, "/api/channels/signal/media?chat=1&id=M1"); rec.Code != 404 {
+		t.Fatalf("unknown channel status = %d", rec.Code)
+	}
+	// A channel failure keeps its own status through RespondError.
+	ch := &testMediaChannel{testChannel: testChannel{name: "whatsapp"},
+		err: apperror.New(410, "the media has expired on WhatsApp's servers", errors.New("gone"))}
+	if rec := testGet(appRouter(mediaApp(t, ch)), "/api/channels/whatsapp/media?chat=6281%40s.whatsapp.net&id=M1"); rec.Code != 410 {
+		t.Fatalf("error status = %d body %s", rec.Code, rec.Body.String())
+	}
+}
+
+// fakeChatIndex answers the messages endpoint's search with a fixed page
+// and records the filter it was asked with.
+type fakeChatIndex struct {
+	page   drepo.ChatSearchPage
+	filter drepo.ChatSearch
+}
+
+func (f *fakeChatIndex) Save(context.Context, drepo.ChatMessage) error { return nil }
+
+func (f *fakeChatIndex) Get(context.Context, string, string, string) (drepo.ChatMessage, error) {
+	return drepo.ChatMessage{}, nil
+}
+
+func (f *fakeChatIndex) Revoke(context.Context, string, string, string) error { return nil }
+
+func (f *fakeChatIndex) UpdateText(context.Context, string, string, string, string) error {
+	return nil
+}
+
+func (f *fakeChatIndex) MarkReceipt(context.Context, string, string, []string, valueobject.Receipt) error {
+	return nil
+}
+
+func (f *fakeChatIndex) Purge(context.Context, string, time.Time) (int64, error) { return 0, nil }
+
+func (f *fakeChatIndex) DropChats(context.Context, string, []string) (int64, int64, error) {
+	return 0, 0, nil
+}
+
+func (f *fakeChatIndex) Search(_ context.Context, filter drepo.ChatSearch) (drepo.ChatSearchPage, error) {
+	f.filter = filter
+	return f.page, nil
+}
+
+func (f *fakeChatIndex) Chats(context.Context, string, int) ([]drepo.ChatSummary, error) {
+	return nil, nil
+}
+
+func (f *fakeChatIndex) Coverage(context.Context, string) ([]drepo.ChatStats, error) {
+	return nil, nil
+}
+
+// The messages endpoint parses kind into the search filter and renders
+// each message's media; a bogus kind is a 400 before the search runs.
+func TestMessagesEndpointKindAndMedia(t *testing.T) {
+	index := &fakeChatIndex{page: drepo.ChatSearchPage{Messages: []drepo.ChatMessage{{
+		Channel: "whatsapp", Chat: "1@s.whatsapp.net", ID: "m1", Text: "[Image]",
+		At:    time.Date(2026, 12, 2, 9, 30, 0, 0, time.UTC),
+		Media: []drepo.ChatMedia{{ID: "m1", Kind: valueobject.ChatMediaImage, MediaType: "image/jpeg"}},
+	}, {
+		Channel: "whatsapp", Chat: "1@s.whatsapp.net", ID: "m2", Text: "halo",
+		At: time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC),
+	}}}}
+	app := mediaApp(t, &testChannel{name: "whatsapp"})
+	app.UseChatIndex(index)
+	r := appRouter(app)
+
+	rec := testGet(r, "/api/channels/whatsapp/messages?kind=bogus")
+	if rec.Code != 400 || !strings.Contains(rec.Body.String(), "invalid_argument") ||
+		!strings.Contains(rec.Body.String(), "kind must be one of image, video, audio, document") {
+		t.Fatalf("bogus kind = %d %s", rec.Code, rec.Body.String())
+	}
+
+	rec = testGet(r, "/api/channels/whatsapp/messages?kind=image")
+	if rec.Code != 200 {
+		t.Fatalf("status = %d body %s", rec.Code, rec.Body.String())
+	}
+	if index.filter.Kind != valueobject.ChatMediaImage {
+		t.Fatalf("filter kind = %q", index.filter.Kind)
+	}
+	var body struct {
+		Data []chatMessageDTO `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Data) != 2 {
+		t.Fatalf("data = %s", rec.Body.String())
+	}
+	media := body.Data[0].Media
+	if len(media) != 1 || media[0].MediaID != "m1" || media[0].Kind != "image" || media[0].MediaType != "image/jpeg" || media[0].Quoted {
+		t.Fatalf("media = %+v", media)
+	}
+	if len(body.Data[1].Media) != 0 {
+		t.Fatalf("a text message carries media: %s", rec.Body.String())
+	}
+	// media is omitted when empty: exactly one message names it.
+	if n := strings.Count(rec.Body.String(), `"media":`); n != 1 {
+		t.Fatalf("media keys = %d in %s", n, rec.Body.String())
 	}
 }
 

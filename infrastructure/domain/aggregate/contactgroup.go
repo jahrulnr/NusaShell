@@ -33,7 +33,7 @@ func NewContactGroup(channel, chatID, name string, ceiling valueobject.PolicyID,
 	if channel == "" || strings.ContainsAny(channel, " \t\r\n") || chatID == "" || strings.ContainsAny(chatID, " \t\r\n") {
 		return nil, errors.New("contact group channel and chat id are required and must not contain whitespace")
 	}
-	g := &ContactGroup{channel: channel, chatID: chatID, guard: valueobject.AllGuardCheckpoints, enabled: true, createdAt: now, updatedAt: now}
+	g := &ContactGroup{channel: channel, chatID: chatID, guard: valueobject.NoGuardCheckpoints, enabled: true, createdAt: now, updatedAt: now}
 	if err := g.Rename(name); err != nil {
 		return nil, err
 	}
@@ -86,7 +86,8 @@ func (g *ContactGroup) Brief() string { return g.brief }
 func (g *ContactGroup) Model() valueobject.ServingModel { return g.model }
 
 // Guard is which checkpoints ask the guard in this group. In a group the
-// group's toggles decide (ADR-0015 §2); a new group guards everything.
+// group's toggles decide (ADR-0015 §2); a new group starts with every
+// checkpoint off — the guard is opt-in (#127).
 func (g *ContactGroup) Guard() valueobject.GuardCheckpoints { return g.guard }
 
 // MemberDefault is the admission of members without contacts.

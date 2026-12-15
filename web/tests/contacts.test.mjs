@@ -51,7 +51,7 @@ const coverage = (over = {}) => [
 ];
 const policies = () => ({ items: [
   { id: 'owner', builtIn: true, rules: { folders: ['*'], runtimes: ['harness', 'agent', 'studio'] } },
-  { id: 'trusted', builtIn: true, rules: { runtimes: ['harness', 'agent'], guard: { input: true, tool: true, reply: true } } },
+  { id: 'trusted', builtIn: true, rules: { runtimes: ['harness', 'agent'], guard: { input: false, tool: false, reply: false } } },
   { id: 'guest', builtIn: true, rules: { runtimes: ['harness'] } },
   { id: 'blocked', builtIn: true, rules: {} },
   { id: 'family', builtIn: false, rules: { runtimes: ['harness'], folders: ['@room'] } },
@@ -444,7 +444,7 @@ test('a joined-but-not-added group is added with the safe defaults the page show
     assert.equal(puts[0].body.ceiling, 'guest');
     assert.equal(puts[0].body.memberDefault, 'refuse');
     assert.equal(puts[0].body.enabled, true);
-    assert.deepEqual(puts[0].body.guard, { input: true, tool: true, reply: true }, 'a new group guards everything');
+    assert.deepEqual(puts[0].body.guard, { input: false, tool: false, reply: false }, 'a new group starts with the guard off (#127)');
     assert.equal(puts[0].body.chatId, '120363@g.us');
   } finally { unmount(host); }
 });
@@ -1000,10 +1000,14 @@ test('the owner policy, whose rules carry no checkpoints, states the off-guard c
 
 test('a policy with every checkpoint on states neither off-guard sentence', async () => {
   const dir = { people: [], groups: [], coverage: coverage() };
-  const host = await mount(pageRoutes(dir));
+  const routes = pageRoutes(dir);
+  const pols = policies();
+  pols.items.push({ id: 'guarded', builtIn: false, rules: { runtimes: ['harness'], guard: { input: true, tool: true, reply: true, prompt: 'be kind' } } });
+  routes['GET /api/access-policies'] = pols;
+  const host = await mount(routes);
   try {
-    // trusted's rules turn all three checkpoints on.
-    await openPolicy(host, 'Trusted');
+    // guarded's rules turn all three checkpoints on.
+    await openPolicy(host, 'guarded');
     assert.ok(!host.textContent.includes(GUARD_OFF), 'no off-guard sentence while a checkpoint is on');
     assert.ok(!host.textContent.includes(GUARD_OFF_GRANTS));
   } finally { unmount(host); }
@@ -1038,13 +1042,52 @@ test('the no-guard-model warning and the off-guard sentence never claim the same
   const dir = { people: [], groups: [], coverage: coverage() };
   const routes = pageRoutes(dir);
   routes['GET /api/settings'] = { models: { guard: {} } }; // no guard model assigned
+  const pols = policies();
+  pols.items.push({ id: 'guarded', builtIn: false, rules: { runtimes: ['harness'], guard: { input: true, tool: true, reply: true, prompt: 'be kind' } } });
+  routes['GET /api/access-policies'] = pols;
   const host = await mount(routes);
   try {
-    // trusted has every checkpoint on: the #70 warning renders, GUARD_OFF does not.
-    await openPolicy(host, 'Trusted');
+    // guarded has every checkpoint on: the #70 warning renders, GUARD_OFF does not.
+    await openPolicy(host, 'guarded');
     assert.ok(host.textContent.includes('No guard model is assigned'), 'the missing-model warning still renders');
     assert.ok(!host.textContent.includes(GUARD_OFF), 'a guarded state carries no off-guard sentence');
     assert.ok(!host.textContent.includes(GUARD_OFF_GRANTS));
+  } finally { unmount(host); }
+});
+
+// ── the new-policy default (#127) ──────────────────────────────────────
+// A policy that does not exist yet starts with every checkpoint off —
+// the guard is opt-in; the form states the off-guard cost and saving
+// sends the all-off set unless the owner turns checkpoints on.
+
+test('a new policy starts with every checkpoint off and saves that set', async () => {
+  const dir = { people: [], groups: [], coverage: coverage() };
+  const routes = pageRoutes(dir);
+  routes['PUT /api/access-policies/family'] = (call) => [200, call.body];
+  const host = await mount(routes);
+  try {
+    fire(byText(host, 'button', 'Policies'), 'click');
+    await sleep(30);
+    fire(byText(host, 'button', 'New policy'), 'click');
+    await sleep(10);
+    const checks = CHECKS.map((label) => [...host.querySelectorAll('button[role="switch"]')]
+      .find((b) => b.getAttribute('aria-label') === label));
+    assert.ok(checks.every(Boolean), 'the three checkpoint toggles render');
+    assert.ok(checks.every((b) => b.getAttribute('aria-checked') === 'false'), 'every checkpoint starts off');
+    assert.ok(host.textContent.includes(GUARD_OFF), 'the all-off draft states the off-guard cost (#160)');
+    assert.ok(!hasMatrix(host), 'an all-off draft against an all-off baseline warns of nothing');
+    const pidLabel = [...host.querySelectorAll('label')].find((l) => l.textContent.includes('Policy id'));
+    const pid = pidLabel && pidLabel.querySelector('input');
+    assert.ok(pid, 'the policy id field renders');
+    pid.value = 'family';
+    fire(pid, 'input');
+    await sleep(10);
+    fire(byText(host, 'button', 'Save'), 'click');
+    await sleep(30);
+    const puts = calls.filter((c) => c.method === 'PUT' && c.url === '/api/access-policies/family');
+    assert.equal(puts.length, 1, 'one request saves the policy');
+    assert.deepEqual(puts[0].body.guard, { input: false, tool: false, reply: false, prompt: '', sensitiveMcp: [] },
+      'the saved guard is every checkpoint off');
   } finally { unmount(host); }
 });
 
@@ -1114,21 +1157,25 @@ test('built-in read-only guard blocks never show the matrix', async () => {
     await openPolicy(host, 'Owner');
     assert.ok(host.textContent.includes(GUARD_OFF), 'the standing sentence renders');
     assert.ok(!hasMatrix(host), 'a block that cannot change shows no matrix');
-    // Trusted guards everything and is read-only too.
+    // Trusted is read-only too — and its guard is off by default now (#127).
     const row = [...host.querySelectorAll('button')].find((b) => b.textContent.includes('Trusted') && b.getAttribute('aria-expanded') !== null);
     fire(row, 'click');
     await sleep(30);
-    assert.ok(!hasMatrix(host), 'the all-on read-only block shows no matrix either');
+    assert.ok(!hasMatrix(host), 'the read-only trusted block shows no matrix either');
   } finally { unmount(host); }
 });
 
 test('a person override draft shows the matrix when its last checkpoint goes off', async () => {
-  const dir = { people: [person()], groups: [], coverage: coverage() };
-  const host = await mount(pageRoutes(dir, [record()])); // trusted: every checkpoint on
+  const dir = { people: [person({ policy: 'guarded' })], groups: [], coverage: coverage() };
+  const routes = pageRoutes(dir, [record({ policy: 'guarded' })]); // guarded: every checkpoint on
+  const pols = policies();
+  pols.items.push({ id: 'guarded', builtIn: false, rules: { runtimes: ['harness'], guard: { input: true, tool: true, reply: true, prompt: 'be kind' } } });
+  routes['GET /api/access-policies'] = pols;
+  const host = await mount(routes);
   try {
     await openPerson(host);
     await openGuardSection(host, 'Guard checks for this person');
-    // Inherited view first: trusted's guard is on, so no matrix.
+    // Inherited view first: the policy's guard is on, so no matrix.
     assert.ok(!hasMatrix(host), 'the inherited all-on guard shows no matrix');
     fire([...host.querySelectorAll('button')].find((b) => b.textContent.includes('Override the policy’s guard')), 'click');
     await sleep(10);
@@ -1161,8 +1208,12 @@ test('removing an override that inherited an off guard still shows the matrix', 
 });
 
 test('swapping to a policy whose guard is off shows the matrix on the person page', async () => {
-  const dir = { people: [person()], groups: [], coverage: coverage() };
-  const host = await mount(pageRoutes(dir, [record()])); // trusted, no override
+  const dir = { people: [person({ policy: 'guarded' })], groups: [], coverage: coverage() };
+  const routes = pageRoutes(dir, [record({ policy: 'guarded' })]); // guarded, no override
+  const pols = policies();
+  pols.items.push({ id: 'guarded', builtIn: false, rules: { runtimes: ['harness'], guard: { input: true, tool: true, reply: true, prompt: 'be kind' } } });
+  routes['GET /api/access-policies'] = pols;
+  const host = await mount(routes);
   try {
     await openPerson(host);
     await openGuardSection(host, 'Guard checks for this person');
@@ -1190,7 +1241,7 @@ test('the group toggles show the same matrix against the stored guard', async ()
   } finally { unmount(host); }
 });
 
-test('a group that does not exist yet compares against the all-on editor baseline', async () => {
+test('a group that does not exist yet starts with the guard off and shows no matrix', async () => {
   const notAdded = group({ contactId: undefined, recorded: false, enabled: false, status: 'off', statusReason: 'not_added', name: 'Bandung Mendadak', memberDefault: undefined, ceiling: undefined });
   const dir = { people: [], groups: [notAdded], coverage: coverage() };
   const host = await mount(pageRoutes(dir, [], []));
@@ -1199,8 +1250,16 @@ test('a group that does not exist yet compares against the all-on editor baselin
     await sleep(10);
     await openPerson(host, 'Bandung Mendadak');
     await openGuardSection(host, 'Guard checks in this group');
+    // The draft and its baseline are both all-off (#127): every toggle
+    // starts off and no checkpoint is being disabled — no matrix.
+    const checks = CHECKS.map((label) => [...host.querySelectorAll('button[role="switch"]')]
+      .find((b) => b.getAttribute('aria-label') === label));
+    assert.ok(checks.every((b) => b && b.getAttribute('aria-checked') === 'false'), 'every checkpoint starts off');
+    assert.ok(!hasMatrix(host), 'an all-off draft against an all-off baseline warns of nothing');
     for (const label of CHECKS) await flipSwitch(host, label);
-    assert.ok(hasMatrix(host), 'a new group saved all-off warns against the all-on baseline');
+    assert.ok(!hasMatrix(host), 'turning checkpoints on disables nothing');
+    for (const label of CHECKS) await flipSwitch(host, label);
+    assert.ok(!hasMatrix(host), 'round-tripping the toggles still disables nothing');
   } finally { unmount(host); }
 });
 
