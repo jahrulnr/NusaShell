@@ -24,8 +24,6 @@ import (
 
 type testChannel struct {
 	name        string
-	file        dservice.ChannelFile
-	err         error
 	settingsDoc []byte
 	updatedRaw  []byte
 }
