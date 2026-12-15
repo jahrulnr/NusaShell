@@ -223,3 +223,116 @@ func TestAutoTitleSkipsHarnessLine(t *testing.T) {
 		t.Fatalf("owner line missing from the title prompt:\n%s", raw)
 	}
 }
+
+// The title request carries the owner's first line alone. Harness notes,
+// the assistant's reply, and hydration records may all hold profile or
+// instruction text — none of it may reach the title model, and an empty
+// owner line keeps the default title instead of asking for an invention.
+func TestAutoTitleReadsOwnerLineOnly(t *testing.T) {
+	var asked atomic.Value
+	var titleCalls atomic.Int32
+	handler := func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(raw), "You name chat threads") {
+			titleCalls.Add(1)
+			asked.Store(string(raw))
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []any{map[string]any{"message": map[string]any{"role": "assistant", "content": "\"Deploy day.\""}, "finish_reason": "stop"}},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{map[string]any{"message": map[string]any{"role": "assistant", "content": "pong"}, "finish_reason": "stop"}},
+		})
+	}
+	app, _ := fixture(t, handler)
+	ctx := t.Context()
+
+	conv, err := aggregate.NewConversation("c_title_owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nudge, err := entity.NewMessage(enum.RoleUser, "Continue where you left off. SENTINEL_SOUL_7731")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nudge.SetUserType(enum.LLMUserTypeHarness)
+	owner, err := entity.NewMessage(enum.RoleUser, "what day do we deploy?")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply, err := entity.NewMessage(enum.RoleAssistant, "Fridays — SENTINEL_USER_7731 noted.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := entity.NewMessage(enum.RoleSystem, "=== soul.md ===\nSENTINEL_SOUL_7731: cite the profile files.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conv.Append(nudge)
+	conv.Append(owner)
+	conv.Append(reply)
+	conv.Append(record)
+	conv.SetTitle("what day do we deploy?")
+	if err := app.deps.Convs.Save(ctx, conv); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range conv.Messages() {
+		if _, err := app.deps.Convs.AppendMessage(ctx, "c_title_owner", m); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	app.UseUtility(func() UtilityRole { return UtilityRole{Provider: "gw1", Model: "m1"} })
+	if err := app.AutoTitle(ctx, "c_title_owner"); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := asked.Load().(string)
+	if raw == "" {
+		t.Fatal("the title model was never asked")
+	}
+	if strings.Contains(raw, "SENTINEL") {
+		t.Fatalf("harness, answer, or hydration text reached the title prompt:\n%s", raw)
+	}
+	if strings.Contains(raw, "Assistant:") || strings.Contains(raw, "left off") {
+		t.Fatalf("non-owner text reached the title prompt:\n%s", raw)
+	}
+	if !strings.Contains(raw, "what day do we deploy?") {
+		t.Fatalf("owner line missing from the title prompt:\n%s", raw)
+	}
+	got, err := app.deps.Convs.Load(ctx, "c_title_owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Title() != "Deploy day" {
+		t.Fatalf("title = %q, want %q", got.Title(), "Deploy day")
+	}
+
+	// An owner line with no text keeps the default title: the model is
+	// not asked to invent one.
+	empty, err := aggregate.NewConversation("c_title_empty")
+	if err != nil {
+		t.Fatal(err)
+	}
+	blank, err := entity.NewMessage(enum.RoleUser, "   ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty.Append(blank)
+	empty.Append(reply)
+	empty.SetTitle("")
+	if err := app.deps.Convs.Save(ctx, empty); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range empty.Messages() {
+		if _, err := app.deps.Convs.AppendMessage(ctx, "c_title_empty", m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := app.AutoTitle(ctx, "c_title_empty"); err != nil {
+		t.Fatal(err)
+	}
+	if got := titleCalls.Load(); got != 1 {
+		t.Fatalf("title calls = %d, want 1 — an empty owner line must not reach the model", got)
+	}
+}

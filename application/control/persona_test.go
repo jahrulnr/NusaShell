@@ -48,7 +48,7 @@ func personaFixture(t *testing.T) fakePersonas {
 
 // A spawn names a persona by id or name. With no runtime of its own it runs on
 // the model the persona brings, with the picks riding it; a persona that
-// brings none leaves the caller's runtime; a named runtime wins over it.
+// brings none falls to the owner's thread default; a named runtime wins over it.
 func TestSpawnRunsThePersona(t *testing.T) {
 	app, _, turns := setup(t)
 	app.personas = personaFixture(t)
@@ -74,11 +74,16 @@ func TestSpawnRunsThePersona(t *testing.T) {
 		t.Fatalf("provider persona run = %+v", r)
 	}
 
+	// A persona that brings no binding falls through to the owner's thread
+	// default — here a provider pair distinct from the caller's own runtime.
+	app.UseThreadDefault(func() (ThreadDefault, error) {
+		return ThreadDefault{Provider: "defp", Model: "defm"}, nil
+	})
 	if _, err := app.Spawn(ctx, "c_self", SpawnInput{Prompt: "write", Persona: "writer"}); err != nil {
 		t.Fatal(err)
 	}
 	r = <-turns.runs
-	if r.opts.Persona != "writer" || r.provider != "prov" || r.model != "m1" {
+	if r.opts.Persona != "writer" || r.provider != "defp" || r.model != "defm" {
 		t.Fatalf("a persona without a model kept the caller's runtime? %+v", r)
 	}
 

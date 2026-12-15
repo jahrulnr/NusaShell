@@ -161,6 +161,9 @@ type App struct {
 	// nil answers that fusions are unavailable.
 	fusions   drepo.Fusion
 	sidekicks FusionRooms
+	// threadDefault is the owner's live default thread runtime
+	// (models.threads); nil refuses a spawn that names no runtime.
+	threadDefault func() (ThreadDefault, error)
 	// workers carries the spawn caps; zero fields are uncapped.
 	workers WorkerCaps
 	// roomChanged hears of a room change the conversation broker did not
@@ -897,6 +900,13 @@ func (a *App) Spawn(ctx context.Context, self string, in SpawnInput) (result map
 		origin = enum.TurnOriginConversation
 	}
 	opts := appjob.SendOptions{Title: strings.TrimSpace(in.Title), Origin: valueobject.TurnOrigin{Kind: origin}, Relay: a.relayOrigin(ctx, self)}
+	lifecycle := strings.ToLower(strings.TrimSpace(in.Lifecycle))
+	switch lifecycle {
+	case "", "thread", "worker":
+	default:
+		return nil, apperror.New(400, fmt.Sprintf("lifecycle %q is not a value — thread or worker", in.Lifecycle), nil)
+	}
+	isWorker := lifecycle == "worker"
 	agent, provider, model := in.Agent, in.Provider, in.Model
 	if strings.TrimSpace(in.Persona) != "" {
 		p, err := a.persona(ctx, in.Persona)
@@ -915,15 +925,41 @@ func (a *App) Spawn(ctx context.Context, self string, in SpawnInput) (result map
 			}
 		}
 	}
-	// A fusion is itself the spawn's runtime: the first send resolves the
-	// lead, so an incomplete runtime is no refusal and the calling room's
-	// binding is not borrowed merely because the caller named none.
+	// With no runtime named — agent, provider and model, a persona-brought
+	// binding, or a fusion — a thread spawn resolves from the owner's
+	// default thread model, read live on each call; a worker inherits its
+	// caller's runtime instead, the binding its envelope was spawned
+	// under. A fusion is itself the spawn's runtime: the first send
+	// resolves the lead, so an incomplete runtime is no refusal.
 	if agent == "" && provider == "" && in.Fusion == "" {
-		caller, err := a.rooms.Info(ctx, self)
-		if err != nil {
-			return nil, err
+		if isWorker {
+			caller, err := a.rooms.Info(ctx, self)
+			if err != nil {
+				return nil, err
+			}
+			agent, provider, model = caller.AgentID, caller.ProviderID, caller.ModelID
+		} else {
+			if a.threadDefault == nil {
+				return nil, apperror.New(503, "thread default route is unavailable", nil)
+			}
+			d, err := a.threadDefault()
+			if err != nil {
+				return nil, err
+			}
+			switch {
+			case d.Fusion != "":
+				in.Fusion = d.Fusion
+			case d.Agent != "":
+				agent, model = d.Agent, d.Model
+			case d.Provider != "" && d.Model != "":
+				provider, model = d.Provider, d.Model
+				if in.Effort == "" {
+					opts.Effort = d.Effort
+				}
+			default:
+				return nil, apperror.New(409, "assign a default thread model in Settings → Models before spawning a thread", nil)
+			}
 		}
-		agent, provider, model = caller.AgentID, caller.ProviderID, caller.ModelID
 	}
 	if in.Fusion == "" && agent == "" && (provider == "" || model == "") {
 		return nil, apperror.New(400, "pick an agent, or a provider and a model", nil)
@@ -944,13 +980,6 @@ func (a *App) Spawn(ctx context.Context, self string, in SpawnInput) (result map
 		}
 		opts.Project = p.ID()
 	}
-	lifecycle := strings.ToLower(strings.TrimSpace(in.Lifecycle))
-	switch lifecycle {
-	case "", "thread", "worker":
-	default:
-		return nil, apperror.New(400, fmt.Sprintf("lifecycle %q is not a value — thread or worker", in.Lifecycle), nil)
-	}
-	isWorker := lifecycle == "worker"
 	var workerEnvelope enum.WorkerEnvelope
 	if isWorker {
 		// A worker is task-scoped and read-bounded; it cannot lead a fusion.

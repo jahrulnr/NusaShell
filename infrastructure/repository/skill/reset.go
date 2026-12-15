@@ -86,11 +86,11 @@ func (r *Deletions) ResetLearned(ctx context.Context) (drepo.SkillResetResult, e
 	// The count is read from the quarantine — exactly the bytes the wipe
 	// removes — with the same discovery rule the summary reports, so the
 	// dialog's number and the toast's number describe one set.
-	skills, _, err := scanSkillRoot(ctx, quarantine, string(enum.SkillRootNusashell))
+	names, err := discoverSkillNames(ctx, quarantine)
 	if err != nil {
 		return result, err
 	}
-	result.RemovedSkills = len(skills)
+	result.RemovedSkills = len(names)
 
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -143,11 +143,11 @@ func (r *Deletions) ResetSummary(ctx context.Context) (drepo.SkillResetSummary, 
 	// Discoverable skills are counted in the live root only — the catalog's
 	// shadowing rules never apply, because the reset takes every directory
 	// the root holds, shadowed or not.
-	skills, _, err := scanSkillRoot(ctx, root, string(enum.SkillRootNusashell))
+	names, err := discoverSkillNames(ctx, root)
 	if err != nil {
 		return sum, err
 	}
-	sum.LearnedSkills = len(skills)
+	sum.LearnedSkills = len(names)
 	if info, err := os.Lstat(root); err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
 		if entries, err := os.ReadDir(root); err == nil && len(entries) > 0 {
 			// Any entry at all — .archive, a hidden quarantine of a

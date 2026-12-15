@@ -540,6 +540,16 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	control := appcontrol.New(context.WithoutCancel(ctx), eng.conversations, hub, eng.conversations, eng.conversations, eng.conversations, eng.uploads, eng.projectRepo, eng.projects, chats, eng.toolOutputs, slog.Default(), eng.agentCatalog, eng.personaRepo,
 		appcontrol.WorkerCaps{MaxConcurrent: b.Config().Conversation.WorkersMaxConcurrent, MaxPerTurn: b.Config().Conversation.WorkersMaxPerTurn})
 	control.UseFusions(eng.fusionRepo, eng.conversations)
+	// A spawn that names no runtime resolves from the live models.threads
+	// role, read on each call like the board's owner route below.
+	control.UseThreadDefault(func() (appcontrol.ThreadDefault, error) {
+		c, err := liveConfig()
+		if err != nil {
+			return appcontrol.ThreadDefault{}, err
+		}
+		r := c.Models.Threads
+		return appcontrol.ThreadDefault{Agent: r.Agent, Provider: r.Provider, Model: r.Model, Effort: r.Effort, Fusion: r.Fusion}, nil
+	})
 	control.OnRoomChanged(hub.RoomChanged)
 	// The board needs the control app as its waker, so it is built here, and
 	// everything that calls it is registered only once it exists: a hook or

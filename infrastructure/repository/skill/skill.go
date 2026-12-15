@@ -13,6 +13,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 
 	"github.com/goccy/go-yaml"
@@ -28,6 +29,19 @@ const skillFileCap = 1 << 20
 // readSkillDir lists one skill root. Tests replace it to count how many
 // times each root is read; production leaves it as os.ReadDir.
 var readSkillDir = os.ReadDir
+
+// parseSkillFile parses one SKILL.md during discovery. Tests replace it to
+// count parses; production leaves it as frontmatterFile.
+var parseSkillFile = frontmatterFile
+
+// digestSkillManifest is the learned root's identity digest during
+// discovery. Tests replace it to count digests; production leaves it as
+// valueobject.SkillManifestDigest.
+var digestSkillManifest = valueobject.SkillManifestDigest
+
+// readSkillManifest reads a learned skill's manifest during discovery.
+// Tests replace it to count reads; production leaves it as readManifestFiles.
+var readSkillManifest = readManifestFiles
 
 // readSkillFile reads one SKILL.md through a non-blocking open: a FIFO or
 // device parked at the path cannot stall discovery the way os.ReadFile
@@ -62,6 +76,9 @@ func readSkillFile(path string) ([]byte, error) {
 type Local struct {
 	home, nusashell, builtin string
 	plugins                  func(context.Context) ([]drepo.PluginSkillDir, error)
+
+	scanMu    sync.Mutex
+	scanCache map[string]map[string]skillScanEntry
 }
 
 // NewLocal discovers skills across the roots in precedence order: builtin,
@@ -113,7 +130,7 @@ func (s *Local) ListAcross(ctx context.Context, focus string, others []string) (
 		}
 	}
 	apply := func(path, source string, intoCatalog bool) error {
-		found, diags, err := scanSkillRoot(ctx, path, source)
+		found, diags, err := s.scanSkillRoot(ctx, path, source)
 		applyFound(found, diags, source, intoCatalog)
 		return err
 	}
@@ -135,7 +152,7 @@ func (s *Local) ListAcross(ctx context.Context, focus string, others []string) (
 			catalog.Diagnostics = append(catalog.Diagnostics, fmt.Sprintf("plugin skills: %v", err))
 		} else {
 			for _, root := range pluginRoots {
-				found, diags, scanErr := scanPluginSkillRoot(ctx, root)
+				found, diags, scanErr := s.scanPluginSkillRoot(ctx, root)
 				applyFound(found, diags, string(enum.SkillRootPlugin), true)
 				if scanErr != nil {
 					return catalog, nil, scanErr
@@ -191,11 +208,45 @@ func cleanWorkspace(dir string) string {
 	return filepath.Clean(dir)
 }
 
+// skillScanEntry is one skill's reusable scan result, keyed by SKILL.md path
+// inside a root's cache table. Nothing but the bytes read validates it: raw
+// is the SKILL.md the parse and digest were computed over, and manifest —
+// the learned root only — is the supporting-file map the digest covers.
+// Every other root leaves manifest nil.
+type skillScanEntry struct {
+	raw         []byte
+	name        string
+	description string
+	fields      []drepo.SkillField
+	digest      string
+	manifest    map[string]string
+}
+
+// skillScanSnapshot returns the table the root's last scan left. Stored
+// tables are never mutated — a scan builds a fresh one and commits it whole
+// — so the snapshot needs no lock past the lookup.
+func (s *Local) skillScanSnapshot(abs string) map[string]skillScanEntry {
+	s.scanMu.Lock()
+	defer s.scanMu.Unlock()
+	return s.scanCache[abs]
+}
+
+// skillScanCommit replaces the root's table with the entries this scan saw,
+// so a deleted skill's entry cannot outlive it.
+func (s *Local) skillScanCommit(abs string, entries map[string]skillScanEntry) {
+	s.scanMu.Lock()
+	defer s.scanMu.Unlock()
+	if s.scanCache == nil {
+		s.scanCache = map[string]map[string]skillScanEntry{}
+	}
+	s.scanCache[abs] = entries
+}
+
 // scanSkillRoot reads one root directory. An empty path is not a root. A
 // missing directory is an empty root. A context cancellation returns the
 // skills already accepted so the caller can hand back a partial catalog
 // with the error, which is what List did before the read was shared.
-func scanSkillRoot(ctx context.Context, path, source string) ([]drepo.Skill, []string, error) {
+func (s *Local) scanSkillRoot(ctx context.Context, path, source string) ([]drepo.Skill, []string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
@@ -208,6 +259,7 @@ func scanSkillRoot(ctx context.Context, path, source string) ([]drepo.Skill, []s
 	}
 	dirs, err := readSkillDir(abs)
 	if os.IsNotExist(err) {
+		s.skillScanCommit(abs, nil)
 		return nil, nil, nil
 	}
 	if err != nil {
@@ -220,14 +272,14 @@ func scanSkillRoot(ctx context.Context, path, source string) ([]drepo.Skill, []s
 		}
 		rels = append(rels, dir.Name())
 	}
-	return scanSkillEntries(ctx, abs, rels, source, "", valueobject.PluginVars{})
+	return s.scanSkillEntries(ctx, abs, rels, source, "", valueobject.PluginVars{})
 }
 
 // scanPluginSkillRoot reads one plugin scan root. Ordinary roots contain skill
 // subdirectories; a Single root is itself the one skill directory. Skill names
 // are namespaced by plugin so a plugin cannot silently replace a built-in or
 // owner skill by frontmatter name alone.
-func scanPluginSkillRoot(ctx context.Context, root drepo.PluginSkillDir) ([]drepo.Skill, []string, error) {
+func (s *Local) scanPluginSkillRoot(ctx context.Context, root drepo.PluginSkillDir) ([]drepo.Skill, []string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
@@ -252,7 +304,7 @@ func scanPluginSkillRoot(ctx context.Context, root drepo.PluginSkillDir) ([]drep
 			rels = append(rels, dir.Name())
 		}
 	}
-	skills, diags, err := scanSkillEntries(ctx, abs, rels, string(enum.SkillRootPlugin), root.Plugin+":", root.Vars)
+	skills, diags, err := s.scanSkillEntries(ctx, abs, rels, string(enum.SkillRootPlugin), root.Plugin+":", root.Vars)
 	if err != nil {
 		return skills, diags, err
 	}
@@ -345,10 +397,14 @@ func commandDescription(body string) string {
 	return ""
 }
 
-func scanSkillEntries(ctx context.Context, abs string, rels []string, source, prefix string, vars valueobject.PluginVars) ([]drepo.Skill, []string, error) {
+func (s *Local) scanSkillEntries(ctx context.Context, abs string, rels []string, source, prefix string, vars valueobject.PluginVars) ([]drepo.Skill, []string, error) {
 	var skills []drepo.Skill
 	var diags []string
 	seen := map[string]bool{}
+	learned := source == string(enum.SkillRootNusashell)
+	prev := s.skillScanSnapshot(abs)
+	next := map[string]skillScanEntry{}
+	defer func() { s.skillScanCommit(abs, next) }()
 	for _, rel := range rels {
 		if err := ctx.Err(); err != nil {
 			return skills, diags, err
@@ -362,32 +418,86 @@ func scanSkillEntries(ctx context.Context, abs string, rels []string, source, pr
 			diags = append(diags, fmt.Sprintf("%s: %v", skillPath, err))
 			continue
 		}
-		name, description, _, fm, err := frontmatterFile(raw)
-		if err != nil {
-			diags = append(diags, fmt.Sprintf("%s: %v", skillPath, err))
-			continue
+		// The parse is reused only when the bytes just read are the bytes it
+		// was computed over — no path metadata, size, or clock ever vouches
+		// for it — and a SKILL.md that fails to parse is never cached. A
+		// non-learned scan also refuses an entry the learned root produced:
+		// its digest is a manifest digest, not the file digest this root
+		// reports. (The learned branch needs no mirror guard — an empty
+		// manifest digests to the same file digest, and a non-empty one
+		// fails the member comparison and recomputes.)
+		entry, hit := prev[skillPath]
+		reuse := hit && bytes.Equal(entry.raw, raw) && (learned || entry.manifest == nil)
+		var declared, description string
+		var fields []drepo.SkillField
+		if reuse {
+			declared, description = entry.name, entry.description
+			fields = slices.Clone(entry.fields)
+		} else {
+			var fm map[string]any
+			var perr error
+			declared, description, _, fm, perr = parseSkillFile(raw)
+			if perr != nil {
+				diags = append(diags, fmt.Sprintf("%s: %v", skillPath, perr))
+				continue
+			}
+			fields = skillFrontmatterFields(fm)
 		}
-		name = prefix + name
+		name := prefix + declared
 		if seen[name] {
 			diags = append(diags, fmt.Sprintf("%s: duplicate skill name %q in %s", skillPath, name, abs))
 			continue
 		}
 		seen[name] = true
-		digest := valueobject.SkillDigest(string(raw))
-		if source == string(enum.SkillRootNusashell) {
+		var digest string
+		if learned {
 			// The learned root's identity is the whole manifest: SKILL.md plus
 			// its supporting files, so a change to one reference moves the
-			// digest a patch is read against and a revert verifies. A manifest
-			// that cannot be read keeps the file digest and says why.
-			if files, err := readManifestFiles(filepath.Dir(skillPath)); err == nil {
-				digest = valueobject.SkillManifestDigest(string(raw), manifestSlice(files))
+			// digest a patch is read against and a revert verifies. The files
+			// are read live on every scan; the digest is reused only when
+			// they are the same paths with the same contents the cached digest
+			// was computed over. A manifest that cannot be read keeps the file
+			// digest and says why — and is not cached.
+			files, merr := readSkillManifest(filepath.Dir(skillPath))
+			if merr != nil {
+				diags = append(diags, fmt.Sprintf("%s: %v", skillPath, merr))
+				digest = valueobject.SkillDigest(string(raw))
 			} else {
-				diags = append(diags, fmt.Sprintf("%s: %v", skillPath, err))
+				if reuse && sameManifestFiles(files, entry.manifest) {
+					digest = entry.digest
+					next[skillPath] = entry
+				} else {
+					digest = digestSkillManifest(string(raw), manifestSlice(files))
+					next[skillPath] = skillScanEntry{raw: raw, name: declared, description: description, fields: slices.Clone(fields), digest: digest, manifest: files}
+				}
+			}
+		} else {
+			if reuse {
+				digest = entry.digest
+				next[skillPath] = entry
+			} else {
+				digest = valueobject.SkillDigest(string(raw))
+				next[skillPath] = skillScanEntry{raw: raw, name: declared, description: description, fields: slices.Clone(fields), digest: digest}
 			}
 		}
-		skills = append(skills, drepo.Skill{Name: name, Description: description, Path: skillPath, Source: source, Digest: digest, Vars: vars, Frontmatter: skillFrontmatterFields(fm)})
+		skills = append(skills, drepo.Skill{Name: name, Description: description, Path: skillPath, Source: source, Digest: digest, Vars: vars, Frontmatter: fields})
 	}
 	return skills, diags, nil
+}
+
+// sameManifestFiles reports whether two manifest reads hold the same paths
+// with the same contents — the only comparison the digest reuse trusts.
+func sameManifestFiles(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for p, c := range a {
+		bc, ok := b[p]
+		if !ok || bc != c {
+			return false
+		}
+	}
+	return true
 }
 
 // frontmatterFile parses the frontmatter and returns the body byte-for-byte as
@@ -430,6 +540,54 @@ func frontmatterFile(raw []byte) (name, description, body string, doc map[string
 		return name, description, body, doc, nil
 	}
 	return "", "", "", nil, fmt.Errorf("unclosed YAML frontmatter")
+}
+
+// discoverSkillNames lists the discoverable skill names directly in one
+// root, by the same rule the catalog scan uses — a SKILL.md that reads and
+// declares a name and description, first of a duplicate name only — without
+// reading supporting files or digesting anything. An empty path is no root
+// and a missing directory is an empty one.
+func discoverSkillNames(ctx context.Context, path string) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if path == "" {
+		return nil, nil
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	dirs, err := readSkillDir(abs)
+	if err != nil {
+		// An unreadable root is an empty one here: the catalog scan turns the
+		// same failure into a diagnostic the reset summary never read.
+		return nil, nil
+	}
+	var names []string
+	seen := map[string]bool{}
+	for _, dir := range dirs {
+		if err := ctx.Err(); err != nil {
+			return names, err
+		}
+		if !dir.IsDir() && dir.Type()&os.ModeSymlink == 0 {
+			continue
+		}
+		raw, err := readSkillFile(filepath.Join(abs, dir.Name(), "SKILL.md"))
+		if err != nil {
+			continue
+		}
+		name, _, _, _, err := frontmatterFile(raw)
+		if err != nil {
+			continue
+		}
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		names = append(names, name)
+	}
+	return names, nil
 }
 
 // frontmatterKeys is the declared key list CheckSkillFileFrontmatter reads,

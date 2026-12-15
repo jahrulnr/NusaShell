@@ -69,7 +69,7 @@ func Register(api *gin.RouterGroup, d Deps) {
 	// static and mounts whatever the read/write surfaces are.
 	api.GET("/model-presets", s.presets)
 	if d.Reads != nil {
-		api.GET("/providers", s.list)
+		api.GET("/providers", catalogTransport(s.list))
 		api.GET("/providers/:id", s.get)
 		api.GET("/providers/:id/upstreams", s.upstreams)
 	}

@@ -49,7 +49,8 @@ export it. <id> is a thread id or its @label.
   stop <id>                 cancel its running turn
   spawn <prompt...> [--title T] [--agent A | --provider P --model M] [--project P]
         [--persona P]       open a thread and start its first turn; without a
-                            runtime it runs on the model the persona brings
+                            runtime it runs on the model the persona brings,
+                            else on the owner's default thread model (Settings → Models, New threads)
   report <text...>          a progress note to the chat your turn came from
 
 --json prints the raw MCP result instead of the tool's text.

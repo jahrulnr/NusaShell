@@ -1113,7 +1113,7 @@ The commands mirror the tools: `list`, `projects`, `create-project`,
 `report`. `create-project` calls `create_project`: its positional folders must
 be absolute paths of existing directories, the first is primary, and the
 command does not move the calling thread into the project. `spawn --persona` runs the new thread on that persona,
-and on the model it brings when you name no `--agent` or `--provider`. `send`
+and on the model it brings when you name no `--agent` or `--provider`. With no runtime at all, it runs on the owner's default thread model (Settings → Models → New threads), which may be a fusion. `send`
 does not wait for the reply; follow it with `wait`. `export` writes JSONL into
 the calling thread's tool-output folder and prints the path. `read` cuts long text;
 `read --seq N` answers that one message whole, with each tool call's input

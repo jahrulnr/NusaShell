@@ -112,7 +112,7 @@ func Conversation(app *appcontrol.App) Catalog {
 			{Name: "stop", Description: "Stop the running turn of another thread. Only when the user asked for it.",
 				InputSchema: schema(map[string]any{"conversationId": thread}, "conversationId")},
 			{Name: "spawn", Description: oneLine(`Open a new thread and start it on a prompt. It runs on agent, or on provider and
-				model; when neither is given, on the model its persona brings, else on your own thread's runtime. persona sets
+				model; when neither is given, on the model its persona brings, else on the owner's default thread model (Settings → Models, New threads), which may be a fusion. persona sets
 				how the thread works (list them with personas); without it the thread runs the default persona. lifecycle
 				"worker" opens an ephemeral task-scoped worker of this thread instead: read-only tools, a settlement
 				report delivered back here when its turn ends — use it for bounded fan-out, not conversation. group labels

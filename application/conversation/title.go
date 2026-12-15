@@ -24,8 +24,8 @@ func (app *ConversationApp) GenerateUsage(ctx context.Context, convID, providerI
 	return app.depsSnapshot().GenerateUsage(ctx, convID, providerID, modelID, system, user)
 }
 
-// titleInputRunes bounds each side of the exchange the utility model
-// reads; the start of a message says what it is about.
+// titleInputRunes bounds the owner's line the utility model reads; the
+// start of a message says what it is about.
 const titleInputRunes = 2000
 
 // titleMaxRunes bounds a generated title.
@@ -182,12 +182,12 @@ func (app *ConversationApp) UtilityWindow(ctx context.Context) (window, maxOutpu
 	return window, maxOutput, nil
 }
 
-// AutoTitle names a thread after its first exchange, using the utility
-// model. It does nothing (and answers nil) when no utility model is set,
-// when the thread is past its first turn, or when its title is no longer
-// the one taken from the first message — the owner renamed it, and that
-// stays. A title is never worth failing anything over: callers log the
-// error and keep the default title.
+// AutoTitle names a thread after the owner's first line, using the
+// utility model. It does nothing (and answers nil) when no utility model
+// is set, when the thread is past its first turn, or when its title is
+// no longer the one taken from the first message — the owner renamed
+// it, and that stays. A title is never worth failing anything over:
+// callers log the error and keep the default title.
 func (app *ConversationApp) AutoTitle(ctx context.Context, convID string) error {
 	role := app.utilityRole()
 	if role.Agent == "" && (role.Provider == "" || role.Model == "") {
@@ -198,17 +198,14 @@ func (app *ConversationApp) AutoTitle(ctx context.Context, convID string) error 
 	if err != nil {
 		return err
 	}
-	var asked, answer string
+	var asked string
 	users := 0
 	for _, m := range conv.Messages() {
-		switch {
-		case m.Role() == enum.RoleUser && m.UserType().OwnerInput():
+		if m.Role() == enum.RoleUser && m.UserType().OwnerInput() {
 			users++
 			if users == 1 {
 				asked = m.Content()
 			}
-		case m.Role() == enum.RoleAssistant && strings.TrimSpace(m.Content()) != "":
-			answer = m.Content()
 		}
 	}
 	// The default title is the first message's head, normalized by
@@ -218,7 +215,15 @@ func (app *ConversationApp) AutoTitle(ctx context.Context, convID string) error 
 	if users != 1 || !conv.TitleIsDefault() {
 		return nil
 	}
-	exchange := "User:\n" + clip(asked, titleInputRunes) + "\n\nAssistant:\n" + clip(answer, titleInputRunes)
+	// The title names the owner's task, so the model reads the owner's
+	// line alone: the assistant's reply can carry harness or profile
+	// vocabulary the owner never wrote, and a title quotes owner words
+	// only. An empty line keeps the default title rather than asking the
+	// model to invent one.
+	line := clip(asked, titleInputRunes)
+	if line == "" {
+		return nil
+	}
 	var raw string
 	if role.Agent != "" {
 		// A title is never worth queueing behind another utility call:
@@ -227,14 +232,14 @@ func (app *ConversationApp) AutoTitle(ctx context.Context, convID string) error 
 			return nil
 		}
 		defer utilityAgentSlot.Unlock()
-		text, err := app.utilityAgent(ctx, convID, role, enum.CallPurposeTitle, prompt.SystemPrompt("title"), exchange)
+		text, err := app.utilityAgent(ctx, convID, role, enum.CallPurposeTitle, prompt.SystemPrompt("title"), line)
 		if err != nil {
 			return err
 		}
 		raw = text
 	} else {
 		var err error
-		raw, err = deps.Generate(valueobject.WithCallPurpose(ctx, enum.CallPurposeTitle), convID, role.Provider, role.Model, prompt.SystemPrompt("title"), exchange)
+		raw, err = deps.Generate(valueobject.WithCallPurpose(ctx, enum.CallPurposeTitle), convID, role.Provider, role.Model, prompt.SystemPrompt("title"), line)
 		if err != nil {
 			return err
 		}

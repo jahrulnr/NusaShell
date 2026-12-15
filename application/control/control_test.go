@@ -241,6 +241,7 @@ func (f *fakeTurns) Run(_ context.Context, convID, provider, model, text string,
 		// A creation title names the fresh room from its first save —
 		// the send job's Title option mirrors that ordering here.
 		f.rooms.infos = append(f.rooms.infos, drepo.ConversationInfo{ID: convID, AgentID: opts.Agent, ProviderID: provider, ModelID: model, ProjectID: opts.Project, Title: opts.Title, SidekickOf: opts.SidekickOf, Label: f.spawnLabel,
+			FusionID: opts.Fusion, Effort: opts.Effort.String(),
 			WorkerOf: opts.WorkerOf, WorkerGroup: opts.WorkerGroup, WorkerEnvelope: opts.WorkerEnvelope, WorkerNotify: opts.WorkerNotify})
 	}
 	f.rooms.mu.Unlock()
@@ -452,7 +453,13 @@ func setupSteer(t *testing.T, queue Queue, uploads drepo.Uploads, steers Steers)
 		}
 		q.canStart = func(convID string) bool { return !turns.Busy(convID) }
 	}
-	return New(context.Background(), rooms, turns, nil, queue, steers, uploads, fakeProjects{}, nil, nil, nil, nil, nil, nil), rooms, turns
+	app := New(context.Background(), rooms, turns, nil, queue, steers, uploads, fakeProjects{}, nil, nil, nil, nil, nil, nil)
+	// Production always wires the owner's thread default; the fixture
+	// mirrors c_self's runtime so spawns that name none resolve as before.
+	app.UseThreadDefault(func() (ThreadDefault, error) {
+		return ThreadDefault{Provider: "prov", Model: "m1"}, nil
+	})
+	return app, rooms, turns
 }
 
 type fakeChats struct {
@@ -609,7 +616,7 @@ func TestSendStopAndSpawn(t *testing.T) {
 		t.Fatalf("stop = %v", stop)
 	}
 
-	// Spawn runs on the caller's runtime unless told otherwise, in a
+	// Spawn runs on the owner's thread default unless told otherwise, in a
 	// project — and the name is already on the thread while its first
 	// turn still runs, not after the turn ends.
 	gate := make(chan struct{})

@@ -868,6 +868,11 @@ paths:
         slices the application's full list after the fact, so the page is
         not a snapshot (provider writes are rare, so drift is mostly
         theoretical — the rule is still best-effort).
+
+        The response is gzip-compressed when the request sends
+        `Accept-Encoding: gzip` and the body is larger than 1 KiB. It
+        carries an ETag over the uncompressed body; a request whose
+        `If-None-Match` matches gets `304` with no body.
       parameters:
         - name: offset
           in: query
@@ -876,9 +881,25 @@ paths:
         - name: limit
           in: query
           schema: { type: integer, minimum: 1, maximum: 100, default: 30 }
+        - name: If-None-Match
+          in: header
+          schema: { type: string }
+          description: >-
+            The ETag of a previously fetched page; a match answers `304`
+            with no body.
       responses:
         "200":
           description: One page of provider projections.
+          headers:
+            ETag:
+              schema: { type: string }
+              description: Strong validator — quoted SHA-256 hex of the uncompressed body.
+            Vary:
+              schema: { type: string }
+              description: Always `Accept-Encoding`.
+            Content-Encoding:
+              schema: { type: string }
+              description: "`gzip` when the request accepted it and the body is larger than 1 KiB; absent otherwise."
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ProviderPage" }
@@ -910,6 +931,16 @@ paths:
                     aggregator: ""
                     models: []
                 page: { offset: 0, limit: 30, total: 2, hasMore: false }
+        "304":
+          description: >-
+            The request's `If-None-Match` matched the page's ETag — the
+            catalog is unchanged. No body; the `ETag` and `Vary` headers
+            are still sent.
+          headers:
+            ETag:
+              schema: { type: string }
+            Vary:
+              schema: { type: string }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "500": { $ref: "#/components/responses/Internal" }
