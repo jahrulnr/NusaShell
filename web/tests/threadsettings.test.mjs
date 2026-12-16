@@ -1,6 +1,6 @@
-// The thread-settings chip: its label, its sections in order, the warn
-// dot, the project branch, and close-on-pick — over the same DOM double
-// and store fixtures the picker tests use.
+// The thread-settings chip: its label, its tabs, the warn dot, the
+// project branch, and close-on-pick — over the same DOM double and store
+// fixtures the picker tests use.
 import { calls, mockApi, sleep, sockets } from './env.mjs';
 import { installDOM, doc, Ev } from './dom.mjs';
 
@@ -110,11 +110,32 @@ const mountChip = async (r, props = {}) => {
 
 const chipButton = (host) => host.querySelector('button[aria-haspopup="dialog"]');
 const panel = () => doc.querySelector('[role="dialog"]');
-// Section headings are the small faint labels the chip draws; the bodies'
-// own titles use other classes, so this picks out exactly the chip's.
+// Panel headings are the small faint labels inside a tab panel; the
+// bodies' own titles use other classes, so this picks out exactly the
+// chip's.
 const headings = (root) => [...root.querySelectorAll('div')]
   .filter((el) => /\btext-xs\b/.test(el.className || '') && /\btext-faint\b/.test(el.className || '') && !el.children.length)
   .map((el) => el.textContent.trim());
+// The popover's tabs and panels. The shim has no CSS, so a panel the owner
+// cannot see is one carrying the hidden class — "shown" reads that class.
+// WorkspaceBody draws its own Browse/Recent tablist inside the Workspace
+// panel, so the chip's tabs are read through its "Thread settings" strip —
+// the aria-label carries a space, which the shim's selector split cannot
+// express, so it is matched as an attribute.
+const tablist = (root) => [...root.querySelectorAll('[role="tablist"]')]
+  .find((el) => el.getAttribute('aria-label') === 'Thread settings');
+const tabs = (root) => [...(tablist(root)?.querySelectorAll('[role="tab"]') || [])];
+const tabLabels = (root) => tabs(root).map((t) => t.textContent.trim());
+const tabpanel = (root, label) => [...root.querySelectorAll('[role="tabpanel"]')]
+  .find((p) => p.getAttribute('aria-label') === label);
+const shown = (el) => !!el && !/\bhidden\b/.test(el.className || '');
+const tabIndex = (t) => t.getAttribute('tabIndex') ?? t.getAttribute('tabindex') ?? (t.tabIndex === undefined ? null : String(t.tabIndex));
+const clickTab = async (root, label) => {
+  const t = tabs(root).find((b) => b.textContent.trim() === label);
+  assert.ok(t, `no ${label} tab`);
+  t.click();
+  await sleep(40);
+};
 
 test('T1 label: provider model with effort', () => {
   const r = providerRoom({ effort: 'high' });
@@ -163,62 +184,51 @@ test('T5 chip button aria', async () => {
   host.remove();
 });
 
-test('T6 sections in order on an agent room', async () => {
+test('T6 an agent room shows Model, Workspace, Persona tabs with Model selected', async () => {
   state.agentModels = { devin: { status: 'ready', report: 'ready', list: [{ id: 'devin-model[high]', name: 'Devin Model', current: true }] } };
   const host = await mountChip(agentRoom());
   chipButton(host).click();
   await sleep(60);
   const dlg = panel();
   assert.ok(dlg, 'the popover opened');
-  const got = headings(dlg).filter((h) => ['Model', 'Effort', 'Agent options', 'Persona', 'Workspace', 'Context'].includes(h));
-  const want = ['Model', 'Workspace', 'Effort', 'Agent options', 'Persona', 'Context'];
-  assert.deepEqual([...new Set(got)], want);
+  assert.deepEqual(tabLabels(dlg), ['Model', 'Workspace', 'Persona'], 'the agent room lost a tab or gained one');
+  const selected = tabs(dlg).filter((t) => t.getAttribute('aria-selected') === 'true');
+  assert.equal(selected.length, 1, 'exactly one tab should be selected');
+  assert.ok(selected[0].textContent.includes('Model'), 'the Model tab is not selected on open');
+  assert.equal(tabIndex(selected[0]), '0', 'the selected tab is not in the tab order');
+  assert.ok(tabs(dlg).filter((t) => t !== selected[0]).every((t) => tabIndex(t) === '-1'),
+    'an unselected tab is still in the tab order');
   render(null, host);
   host.remove();
 });
 
-// #277: the Workspace section leads the dialog's scrollable body — the
-// bounded scroller is the body the owner scrolls, so its first section is
-// the one visible on open. Model/Generation stays the primary region above
-// it, and every other section keeps its relative order behind Workspace.
-test('T6b Workspace section is first in the dialog body', async () => {
-  state.agentModels = { devin: { status: 'ready', report: 'ready', list: [{ id: 'devin-model[high]', name: 'Devin Model', current: true }] } };
-  const host = await mountChip(agentRoom());
-  chipButton(host).click();
-  await sleep(60);
-  const dlg = panel();
-  assert.ok(dlg, 'the popover opened');
-  const body = [...dlg.querySelectorAll('div')]
-    .find((el) => /\boverflow-y-auto\b/.test(el.className || '') && /\bmax-h-\[45%\]/.test(el.className || ''));
-  assert.ok(body, 'the bounded scroller is the dialog body');
-  const got = headings(body).filter((h) => ['Workspace', 'Effort', 'Agent options', 'Persona', 'Context', 'Output directory'].includes(h));
-  assert.deepEqual(got, ['Workspace', 'Effort', 'Agent options', 'Persona', 'Context'],
-    'Workspace leads the body; the others keep their order');
-  // Open by default: the folder browser is mounted, not collapsed behind a
-  // disclosure — no click is needed for the picker to be on screen.
-  assert.ok(body.querySelector('[role="tablist"]'), 'the picker renders open');
-  render(null, host);
-  host.remove();
-});
-
-test('T7 fresh room drops Persona; studio room swaps Model for Generation', async () => {
+// A fresh thread has no persona to switch — the chip offers only the tabs
+// it can fill, and no Persona panel mounts behind them.
+test('T6b a fresh room shows only the Model and Workspace tabs', async () => {
   const fresh = { id: '', sel: {}, info: {}, agentOptions: { status: 'idle', list: [], report: 'ready', error: null }, ctx: {} };
-  let host = await mountChip(fresh, { fresh: true });
+  const host = await mountChip(fresh, { fresh: true });
   chipButton(host).click();
   await sleep(60);
-  let got = headings(panel());
-  assert.ok(!got.includes('Persona'), 'no Persona section on a fresh thread');
-  assert.ok(!panel().textContent.includes('New persona'), 'no New persona link on a fresh thread');
+  const dlg = panel();
+  assert.ok(dlg, 'the popover opened');
+  assert.deepEqual(tabLabels(dlg), ['Model', 'Workspace'], 'a fresh room kept the Persona tab');
+  assert.equal(tabpanel(dlg, 'Persona'), undefined, 'a fresh room still mounts the Persona panel');
   render(null, host);
   host.remove();
+});
 
-  host = await mountChip(studioRoom(), { studio: 'image' });
+test('T7 a studio room shows Generation and Output tabs', async () => {
+  const host = await mountChip(studioRoom(), { studio: 'image' });
   chipButton(host).click();
   await sleep(60);
-  got = headings(panel());
-  assert.ok(got.includes('Generation'), 'the studio section is Generation');
-  assert.ok(!got.includes('Model'), 'no Model section on a studio room');
-  assert.ok(!got.includes('Persona'), 'no Persona section on a studio room');
+  const dlg = panel();
+  assert.ok(dlg, 'the popover opened');
+  assert.deepEqual(tabLabels(dlg), ['Generation', 'Output'], 'a studio room lost its Generation/Output tabs');
+  const selected = tabs(dlg).filter((t) => t.getAttribute('aria-selected') === 'true');
+  assert.equal(selected.length, 1, 'exactly one tab should be selected');
+  assert.ok(selected[0].textContent.includes('Generation'), 'Generation is not selected on open');
+  assert.ok(shown(tabpanel(dlg, 'Generation')), 'the Generation panel is not shown');
+  assert.ok(!shown(tabpanel(dlg, 'Output')), 'the Output panel is shown on open');
   render(null, host);
   host.remove();
 });
@@ -231,6 +241,7 @@ test('T8 project room shows Edit project instead of the folder browser', async (
   chipButton(host).click();
   await sleep(60);
   const dlg = panel();
+  await clickTab(dlg, 'Workspace');
   assert.ok(dlg.textContent.includes('Proj One'), 'the project is named');
   const edit = [...dlg.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Edit project');
   assert.ok(edit, 'the Edit project button is present');
@@ -294,7 +305,7 @@ test('T11 ContextBar: percent text, tooltip parity, hollow and empty', () => {
 // T12/T13 are class checks only: the DOM shim has no layout, so they prove
 // the height chain exists in the markup — the visual proof is the evidence
 // screenshot, not these assertions.
-test('T12 popover panel and section wrappers carry the height classes', async () => {
+test('T12 popover panel, tab strip, and panel area carry the height classes', async () => {
   const host = await mountChip(providerRoom());
   chipButton(host).click();
   await sleep(60);
@@ -303,11 +314,18 @@ test('T12 popover panel and section wrappers carry the height classes', async ()
   assert.ok(/\bh-\[min\(75dvh,640px\)\]/.test(dlg.className), 'the panel has a definite height');
   assert.ok(/\bflex\b/.test(dlg.className) && /\bflex-col\b/.test(dlg.className), 'the panel is a flex column');
   assert.ok(!/\boverflow-y-auto\b/.test(dlg.className), 'the panel itself does not scroll');
-  const primary = [...dlg.children].find((el) => /\bflex-1\b/.test(el.className || '') && /\bmin-h-0\b/.test(el.className || ''));
-  assert.ok(primary, 'the Model section wrapper takes the remaining room');
-  assert.ok(/\bflex-col\b/.test(primary.className), 'the Model section wrapper is a flex column');
-  const tail = [...dlg.children].find((el) => /\boverflow-y-auto\b/.test(el.className || '') && /\bmax-h-\[45%\]/.test(el.className || ''));
-  assert.ok(tail, 'the tail region is the one bounded scroller');
+  const strip = [...dlg.children].find((el) => /\bshrink-0\b/.test(el.className || '') && el.querySelector('[role="tablist"]'));
+  assert.ok(strip, 'the tab strip row is missing');
+  assert.ok([...strip.querySelectorAll('button')].some((b) => b.getAttribute('aria-label') === 'Close thread settings'),
+    'the close button left the strip row');
+  const area = [...dlg.children].find((el) => /\bflex-1\b/.test(el.className || '') && /\bmin-h-0\b/.test(el.className || ''));
+  assert.ok(area, 'the panel area does not take the remaining room');
+  const model = tabpanel(dlg, 'Model');
+  assert.ok(model && /\bflex-1\b/.test(model.className) && /\bmin-h-0\b/.test(model.className) && /\bflex-col\b/.test(model.className),
+    'the Model panel is not a flex-1 min-h-0 flex column');
+  const tail = [...model.querySelectorAll('div')]
+    .find((el) => /\boverflow-y-auto\b/.test(el.className || '') && /\bmax-h-\[45%\]/.test(el.className || ''));
+  assert.ok(tail, 'the Model tail region is the one bounded scroller');
   assert.ok(/\bshrink-0\b/.test(tail.className), 'the tail region keeps its content size');
   render(null, host);
   host.remove();
@@ -322,7 +340,7 @@ test('T13 the model list container sits inside the definite-height chain', async
   const list = dlg.querySelector('[data-scroll="list"]');
   assert.ok(list, 'the WindowedList mounted');
   // The chain the list's height="100%" resolves through: list wrap →
-  // ModelBody fragment children → the flex-1 min-h-0 primary wrapper → panel.
+  // ModelBody fragment children → the Model tabpanel → the panel area → panel.
   let el = list.parentElement;
   let sawFlexGrow = false;
   while (el && el !== dlg) {
@@ -332,6 +350,107 @@ test('T13 the model list container sits inside the definite-height chain', async
   assert.ok(sawFlexGrow, 'an ancestor gives the list a definite height (flex-1 min-h-0)');
   const wrap = list.closest('div.grid');
   assert.ok(wrap && /\bmin-h-0\b/.test(wrap.className || ''), 'the list grid row can shrink');
+  const model = tabpanel(dlg, 'Model');
+  assert.ok(model && /\bflex-1\b/.test(model.className) && /\bmin-h-0\b/.test(model.className),
+    'the Model tabpanel is not part of the definite-height chain');
+  render(null, host);
+  host.remove();
+});
+
+// T19–T22 cover the tab contract: panels stay mounted so a tab switch
+// keeps the model search and the list scroll, the strip's arrow keys move
+// the selection and the focus, the Model tab owns the effort/agent/context
+// controls, and room.pickAgents lands on Model.
+test('T19 switching to Workspace hides the Model panel; switching back keeps the search text', async () => {
+  const host = await mountChip(providerRoom());
+  chipButton(host).click();
+  await sleep(60);
+  const dlg = panel();
+  const modelPanel = tabpanel(dlg, 'Model');
+  const wsPanel = tabpanel(dlg, 'Workspace');
+  assert.ok(shown(modelPanel), 'the Model panel is not shown on open');
+  assert.ok(!shown(wsPanel), 'the Workspace panel is shown on open');
+  const search = [...dlg.querySelectorAll('input')].find((i) => i.getAttribute('placeholder') === 'Search models');
+  assert.ok(search, 'the model search field is missing');
+  search.value = 'demo';
+  search.dispatchEvent(new Ev('input', { bubbles: true }));
+  await sleep(30);
+  await clickTab(dlg, 'Workspace');
+  assert.ok(!shown(modelPanel), 'the Model panel stayed visible on the Workspace tab');
+  assert.ok(shown(wsPanel), 'the Workspace panel did not take over');
+  await clickTab(dlg, 'Model');
+  assert.ok(shown(modelPanel), 'the Model panel did not come back');
+  const search2 = [...dlg.querySelectorAll('input')].find((i) => i.getAttribute('placeholder') === 'Search models');
+  assert.equal(search2, search, 'the model search field remounted with the panel');
+  assert.equal(search2.value, 'demo', 'the model search lost its text');
+  render(null, host);
+  host.remove();
+});
+
+test('T20 ArrowRight and ArrowLeft move the selected tab; Home and End jump to the ends', async () => {
+  const host = await mountChip(providerRoom());
+  chipButton(host).click();
+  await sleep(60);
+  const dlg = panel();
+  const byLabel = (l) => tabs(dlg).find((t) => t.textContent.trim() === l);
+  const press = (el, k) => { const e = new Ev('keydown', { bubbles: true }); e.key = k; el.dispatchEvent(e); };
+  const selected = () => tabs(dlg).find((t) => t.getAttribute('aria-selected') === 'true')?.textContent.trim();
+  byLabel('Model').focus();
+  press(byLabel('Model'), 'ArrowRight');
+  await sleep(40);
+  assert.equal(selected(), 'Workspace', 'ArrowRight did not select Workspace');
+  assert.equal(doc.activeElement, byLabel('Workspace'), 'focus did not follow ArrowRight');
+  assert.equal(tabIndex(byLabel('Workspace')), '0', 'the newly selected tab is not in the tab order');
+  assert.equal(tabIndex(byLabel('Model')), '-1', 'the old tab is still in the tab order');
+  press(byLabel('Workspace'), 'ArrowLeft');
+  await sleep(40);
+  assert.equal(selected(), 'Model', 'ArrowLeft did not return to Model');
+  assert.equal(doc.activeElement, byLabel('Model'), 'focus did not follow ArrowLeft');
+  press(byLabel('Model'), 'End');
+  await sleep(40);
+  assert.equal(selected(), 'Persona', 'End did not reach the last tab');
+  press(byLabel('Persona'), 'Home');
+  await sleep(40);
+  assert.equal(selected(), 'Model', 'Home did not reach the first tab');
+  render(null, host);
+  host.remove();
+});
+
+test('T21 Effort, Agent options, and Context sit inside the Model panel only', async () => {
+  state.agentModels = { devin: { status: 'ready', report: 'ready', list: [{ id: 'devin-model[high]', name: 'Devin Model', current: true }] } };
+  const host = await mountChip(agentRoom());
+  chipButton(host).click();
+  await sleep(60);
+  const dlg = panel();
+  const names = ['Effort', 'Agent options', 'Context'];
+  const inPanel = (p) => headings(p).filter((h) => names.includes(h)).sort();
+  assert.deepEqual(inPanel(tabpanel(dlg, 'Model')), ['Agent options', 'Context', 'Effort'].sort(),
+    'the Model panel lost one of its controls');
+  for (const label of ['Workspace', 'Persona']) {
+    assert.deepEqual(inPanel(tabpanel(dlg, label)), [], `the ${label} panel carries a Model control`);
+  }
+  // The tab labels say these names now — no text heading repeats them.
+  for (const gone of ['Model', 'Workspace', 'Persona', 'Output directory']) {
+    assert.ok(!headings(dlg).includes(gone), `a ${gone} text heading is still drawn`);
+  }
+  render(null, host);
+  host.remove();
+});
+
+test('T22 room.pickAgents lands on the Model tab', async () => {
+  const r = agentRoom();
+  const host = await mountChip(r);
+  chipButton(host).click();
+  await sleep(60);
+  const dlg = panel();
+  await clickTab(dlg, 'Workspace');
+  assert.equal(tabs(dlg).find((t) => t.textContent.trim() === 'Workspace').getAttribute('aria-selected'), 'true');
+  r.pickAgents = true;
+  render(html`<${ThreadSettingsChip} room=${r} />`, host);
+  await sleep(60);
+  assert.ok(panel(), 'the popover closed on pickAgents');
+  assert.equal(tabs(panel()).find((t) => t.textContent.trim() === 'Model').getAttribute('aria-selected'), 'true',
+    'pickAgents did not land on the Model tab');
   render(null, host);
   host.remove();
 });

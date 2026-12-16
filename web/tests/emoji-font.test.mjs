@@ -3,6 +3,11 @@
 // but before any system font that could supply a monochrome glyph — and
 // fonts.css declares one @font-face per vendored subset, so a page downloads
 // only the slices whose unicode-range holds a character it shows.
+// A face claims only code points the font draws as emoji by default (Unicode
+// Emoji_Presentation) plus the invisible sequence builders (ZWJ, VS16, keycap,
+// skin tones, tags, regional indicators); digits, #, *, ©, ®, ™ and arrows are
+// text-presentation and must stay in the interface font, so a page never forces
+// emoji presentation either.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -18,18 +23,57 @@ const appCss = fs.readFileSync(path.join(webRoot, 'styles', 'app.css'), 'utf8');
 
 const EMOJI_FAMILY = 'Bundled Noto Color Emoji';
 
-// emojiFontFaces returns the src of every @font-face that declares the
-// bundled emoji family, in fonts.css order.
-function emojiFontFaces() {
-  const srcs = [];
+// EMOJI_FACE_CODEPOINTS is what a bundled face may claim: every Unicode 16
+// Emoji_Presentation code point, plus the non-ASCII Emoji_Component
+// characters that build sequences (ZWJ, keycap, VS16, regional indicators,
+// skin tones, hair components, tags). Compressed into inclusive [lo, hi] ranges.
+const EMOJI_FACE_CODEPOINTS = [
+  [0x200d, 0x200d], [0x20e3, 0x20e3], [0x231a, 0x231b], [0x23e9, 0x23ec], [0x23f0, 0x23f0], [0x23f3, 0x23f3],
+  [0x25fd, 0x25fe], [0x2614, 0x2615], [0x2648, 0x2653], [0x267f, 0x267f], [0x2693, 0x2693], [0x26a1, 0x26a1],
+  [0x26aa, 0x26ab], [0x26bd, 0x26be], [0x26c4, 0x26c5], [0x26ce, 0x26ce], [0x26d4, 0x26d4], [0x26ea, 0x26ea],
+  [0x26f2, 0x26f3], [0x26f5, 0x26f5], [0x26fa, 0x26fa], [0x26fd, 0x26fd], [0x2705, 0x2705], [0x270a, 0x270b],
+  [0x2728, 0x2728], [0x274c, 0x274c], [0x274e, 0x274e], [0x2753, 0x2755], [0x2757, 0x2757], [0x2795, 0x2797],
+  [0x27b0, 0x27b0], [0x27bf, 0x27bf], [0x2b1b, 0x2b1c], [0x2b50, 0x2b50], [0x2b55, 0x2b55], [0xfe0f, 0xfe0f],
+  [0x1f004, 0x1f004], [0x1f0cf, 0x1f0cf], [0x1f18e, 0x1f18e], [0x1f191, 0x1f19a], [0x1f1e6, 0x1f1ff], [0x1f201, 0x1f201],
+  [0x1f21a, 0x1f21a], [0x1f22f, 0x1f22f], [0x1f232, 0x1f236], [0x1f238, 0x1f23a], [0x1f250, 0x1f251], [0x1f300, 0x1f320],
+  [0x1f32d, 0x1f335], [0x1f337, 0x1f37c], [0x1f37e, 0x1f393],
+  [0x1f3a0, 0x1f3ca], [0x1f3cf, 0x1f3d3], [0x1f3e0, 0x1f3f0], [0x1f3f4, 0x1f3f4], [0x1f3f8, 0x1f43e], [0x1f440, 0x1f440],
+  [0x1f442, 0x1f4fc], [0x1f4ff, 0x1f53d], [0x1f54b, 0x1f54e], [0x1f550, 0x1f567], [0x1f57a, 0x1f57a], [0x1f595, 0x1f596],
+  [0x1f5a4, 0x1f5a4], [0x1f5fb, 0x1f64f], [0x1f680, 0x1f6c5], [0x1f6cc, 0x1f6cc], [0x1f6d0, 0x1f6d2], [0x1f6d5, 0x1f6d7],
+  [0x1f6dc, 0x1f6df], [0x1f6eb, 0x1f6ec], [0x1f6f4, 0x1f6fc], [0x1f7e0, 0x1f7eb], [0x1f7f0, 0x1f7f0], [0x1f90c, 0x1f93a],
+  [0x1f93c, 0x1f945], [0x1f947, 0x1f9ff], [0x1fa70, 0x1fa7c], [0x1fa80, 0x1fa89], [0x1fa8f, 0x1fac6], [0x1face, 0x1fadc],
+  [0x1fadf, 0x1fae9], [0x1faf0, 0x1faf8], [0xe0020, 0xe007f],
+];
+
+// inRanges reports whether cp falls in one of the inclusive [lo, hi] ranges.
+function inRanges(ranges, cp) {
+  return ranges.some(([lo, hi]) => cp >= lo && cp <= hi);
+}
+
+// claimedRanges parses a face body's unicode-range into inclusive [lo, hi].
+function claimedRanges(body) {
+  const value = body.match(/unicode-range:\s*([^;]+);/)?.[1];
+  assert.ok(value, 'a bundled emoji @font-face has no unicode-range');
+  return value.split(',').map((token) => {
+    const hex = token.trim().replace(/^U\+/i, '');
+    const [lo, hi = lo] = hex.split('-').map((n) => parseInt(n, 16));
+    assert.ok(Number.isInteger(lo) && Number.isInteger(hi) && lo <= hi, `bad unicode-range token "${token}"`);
+    return [lo, hi];
+  });
+}
+
+// emojiFontBodies returns the src and body of every @font-face that declares
+// the bundled emoji family, in fonts.css order.
+function emojiFontBodies() {
+  const faces = [];
   for (const m of fontsCss.matchAll(/@font-face\s*{([^}]*)}/g)) {
     const body = m[1];
     if (!body.includes(`font-family: '${EMOJI_FAMILY}'`)) continue;
     const src = body.match(/src:\s*url\('([^']+)'\)/)?.[1];
     assert.ok(src, `a ${EMOJI_FAMILY} @font-face has no woff2 src`);
-    srcs.push(src);
+    faces.push({ src, body });
   }
-  return srcs;
+  return faces;
 }
 
 // secondFamily returns the second family name of a comma-separated
@@ -62,7 +106,7 @@ test('emoji fall back to the bundled color font before system fonts', () => {
 
 test('each emoji subset downloads only when a page shows its characters', () => {
   const woff2 = fs.readdirSync(emojiDir).filter((f) => f.endsWith('.woff2')).sort();
-  const srcs = emojiFontFaces();
+  const srcs = emojiFontBodies().map((face) => face.src);
   assert.equal(srcs.length, woff2.length, 'one @font-face per vendored woff2 subset');
   const onDisk = new Set(woff2);
   for (const src of srcs) {
@@ -74,8 +118,35 @@ test('each emoji subset downloads only when a page shows its characters', () => 
   assert.equal(onDisk.size, 0, `vendored but unreferenced: ${[...onDisk].join(', ')}`);
 });
 
-test('emoji draw in color presentation even without U+FE0F', () => {
-  assert.match(appCss, /body\s*{[^}]*font-variant-emoji:\s*emoji/, 'app.css sets font-variant-emoji: emoji on body');
+test('emoji faces claim only emoji-presentation code points and sequence builders', () => {
+  const faces = emojiFontBodies();
+  assert.ok(faces.length > 0, 'fonts.css declares no bundled emoji face');
+  for (const { src, body } of faces) {
+    for (const [lo, hi] of claimedRanges(body)) {
+      for (let cp = lo; cp <= hi; cp++) {
+        assert.ok(
+          inRanges(EMOJI_FACE_CODEPOINTS, cp),
+          `${src} claims U+${cp.toString(16).toUpperCase()}, which is not an emoji-presentation code point or a sequence builder`,
+        );
+      }
+    }
+  }
+});
+
+test('digits, #, *, and text symbols stay in the interface font', () => {
+  const claimed = emojiFontBodies().flatMap(({ body }) => claimedRanges(body));
+  const textCodePoints = [
+    [0x23, '#'], [0x2a, '*'], [0x30, '0'], [0x39, '9'],
+    [0xa9, '©'], [0xae, '®'], [0x2122, '™'], [0x2190, '←'], [0x2192, '→'], [0x21aa, '↪'],
+    [0x260e, '☎'], [0x263a, '☺'], [0x2640, '♀'], [0x2642, '♂'], [0x2665, '♥'], [0x26a0, '⚠'], [0x2702, '✂'],
+  ];
+  for (const [cp, ch] of textCodePoints) {
+    assert.ok(!inRanges(claimed, cp), `a bundled emoji face claims ${ch} (U+${cp.toString(16).toUpperCase()})`);
+  }
+});
+
+test('the page does not force emoji presentation on text', () => {
+  assert.doesNotMatch(appCss, /font-variant-emoji\s*:\s*emoji/, 'app.css sets font-variant-emoji: emoji');
 });
 
 test('the bundled emoji font ships its license', () => {

@@ -14,7 +14,7 @@ under `vendor/` (see `vendor/README.md`).
   `styles/app.css`, which also owns rendered Markdown, syntax colors, and
   third-party widget styling.
 - **marked + DOMPurify + highlight.js** — Markdown rendering.
-- **Emoji** — Noto Color Emoji is bundled under `vendor/fonts/` and listed second in every font stack, so the same emoji looks the same on every OS. Each subset downloads only when a page shows a character in it.
+- **Emoji** — Noto Color Emoji is bundled under `vendor/fonts/` and listed second in every font stack, so the same emoji looks the same on every OS. Each subset downloads only when a page shows a character in it, and a face claims only emoji-presentation characters plus sequence builders (ZWJ, VS16, keycap, skin tones, tags, flags), so digits, `#`, `*`, ©, ®, ™ and arrows stay in the interface font; a text symbol drawn in emoji style needs U+FE0F and then comes from the OS emoji font.
 - **Pele** — Mermaid-syntax diagrams, rendered to SVG locally.
 - **slim-select** — styled `<select>` replacement (`components/ui.js` `Select`).
 
@@ -100,7 +100,7 @@ components/
   selectionbar.js     card over selected message text: reply as a quote, dictate, side chat
   toolcard.js         tool call row + terminal-style input/output card
   composer.js         draft, send/steer/queue/stop, pending tray, voice input; the control row is attach, the thread-settings chip, the context bar, dictate, stop, send. The stack above the draft scrolls itself past 20vh (30vh from sm), and the draft's auto-grow measure is unchanged
-  threadsettings.js   the thread-settings chip and its popover (Model, Effort or Generation, Agent options, Persona, Workspace, Context), and the context bar
+  threadsettings.js   the thread-settings chip and its popover (tabs Model, Workspace, Persona, or Generation and Output for a studio room; Effort, Agent options, and Context sit under Model), and the context bar
   pickers.js          model picker and its body, workspace browser, folder switcher
   settings.js         providers, general settings (account, password), tools, about/update
   backup.js           the Backup & restore settings page: category pick, preflight sizes, job progress, download
@@ -122,7 +122,7 @@ components/
   avatar-icons.js     Coolicons animal glyphs for thread-row avatars (MIT, copied paths)
 ```
 
-Routes are hash-based: `#/` (new thread), `#/c/<id>`, `#/settings/<section>[/<arg>]`, `#/telemetry/<tab>`, `#/leaderboard/<tab>`.
+Routes are hash-based: `#/` (new thread), `#/c/<id>`, `#/settings/<section>[/<arg>]`, `#/telemetry/<tab>`, `#/leaderboard/<tab>`; the Skills page uses the arg as its tab: `browse`, `changes`, or `review`.
 The server answers a browser navigation to any other path with the shell
 and `404`, so the app routes it: a path-style thread link (`/c/<id>`) is
 rewritten to `/#/c/<id>` and opened, and any other path shows the

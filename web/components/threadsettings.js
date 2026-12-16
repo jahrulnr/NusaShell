@@ -1,8 +1,8 @@
 // ThreadSettingsChip folds the thread's settings — model, effort or
 // generation, agent options, persona, workspace, and context — into one
-// button and one popover. The sections reuse the bodies the composer
+// button and one tabbed popover. The tabs reuse the bodies the composer
 // pickers render, so no capability is forked and no behavior is duplicated.
-import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
+import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { state, useStore } from '../lib/store.js';
 import { api } from '../lib/api.js';
 import { selection, studioKind, studioParams, studioOptions, agentOptionMap, agentChipVisible, sessionOptionValue } from '../lib/chat.js';
@@ -14,7 +14,7 @@ import { SessionOptionsBody } from './agentbar.js';
 import { PersonaList } from './personas.js';
 import { editProject } from './projects.js';
 import { Icon } from './icons.js';
-import { Popover, IconButton, usePopoverTrigger } from './ui.js';
+import { Popover, IconButton, usePopoverTrigger, cx } from './ui.js';
 
 export { EffortField } from './pickers.js';
 
@@ -56,7 +56,7 @@ export function threadSettingsLabel(room, { fresh: _fresh, studio } = {}) {
 // effortVisible mirrors EffortField's render gate — a provider model
 // picked, or an agent catalog that splits an effort the session options do
 // not already offer — outside studio and fusion-owned rooms — so the
-// section's heading shows only when the field has something to draw.
+// Effort heading shows only when the field has something to draw.
 function effortVisible(room, s, sel, kind, opts) {
   if (kind || room.info?.sidekickOf) return false;
   if (sel.fusionId && s.fusions.items.some((f) => f.id === sel.fusionId)) return false;
@@ -78,6 +78,11 @@ export function ThreadSettingsChip({ room, fresh = false, studio = '', onClosed 
   const kind = studio || studioKind(room);
   const [open, setOpen] = useState(false);
   const press = usePopoverTrigger(open, setOpen);
+  // The popover's tab. It lives on the chip, not inside the Popover, so it
+  // survives the panel's unmount on close — the open effect below returns
+  // it to the first tab every time, and nothing persists a pick.
+  const [tab, setTab] = useState(kind ? 'generation' : 'model');
+  const tabEls = useRef({});
   const mo = studioOptions(room);
   // Only a studio room reads its model's media capabilities; the hook runs
   // unconditionally with empty picks everywhere else, as GenerationPicker.
@@ -93,13 +98,42 @@ export function ThreadSettingsChip({ room, fresh = false, studio = '', onClosed 
     wasOpen.current = open;
   }, [open, onClosed]);
 
-  // The agent-gone card asks for the model section by raising
+  const isFresh = fresh || !room?.id;
+  const tabs = kind
+    ? [{ id: 'generation', label: 'Generation', icon: 'sliders' }, { id: 'output', label: 'Output', icon: 'folder' }]
+    : [{ id: 'model', label: 'Model', icon: 'sliders' }, { id: 'workspace', label: 'Workspace', icon: 'folder' },
+      ...(!isFresh ? [{ id: 'persona', label: 'Persona', icon: 'spark' }] : [])];
+  const firstTab = tabs[0].id;
+  // Every open starts on the first tab — Model, or Generation in a studio
+  // room. A layout effect, so the corrected tab paints instead of the one
+  // the last visit left behind.
+  useLayoutEffect(() => { if (open) setTab(firstTab); }, [open, firstTab]);
+
+  // Arrow keys walk the visible tabs and move focus with the selection;
+  // Home and End jump to the ends. The list keeps its own keys — this
+  // handler only sees keys pressed inside the strip.
+  const onTabKey = (e) => {
+    const ids = tabs.map((t) => t.id);
+    const i = Math.max(0, ids.indexOf(tab));
+    let n = -1;
+    if (e.key === 'ArrowRight') n = (i + 1) % ids.length;
+    else if (e.key === 'ArrowLeft') n = (i - 1 + ids.length) % ids.length;
+    else if (e.key === 'Home') n = 0;
+    else if (e.key === 'End') n = ids.length - 1;
+    if (n < 0) return;
+    e.preventDefault();
+    setTab(ids[n]);
+    tabEls.current[ids[n]]?.focus();
+  };
+
+  // The agent-gone card asks for the model tab by raising
   // room.pickAgents, as it does for ModelPicker.
   const [agentJump, setAgentJump] = useState(0);
   useEffect(() => {
     if (!room?.pickAgents) return;
     room.pickAgents = false;
     setOpen(true);
+    setTab(firstTab);
     setAgentJump((n) => n + 1);
   }, [room?.pickAgents]);
 
@@ -125,9 +159,16 @@ export function ThreadSettingsChip({ room, fresh = false, studio = '', onClosed 
   const projectId = room.id ? room.info?.projectId : s.newProjectId;
   const project = projectId && (s.projects?.items || []).find((p) => p.id === projectId);
   const effort = effortVisible(room, s, sel, kind, opts);
-  const isFresh = fresh || !room?.id;
   const view = contextRing(room);
   const ctxText = view ? view.text : sel.runtime === 'agent' ? '' : 'Context not reported yet.';
+  // The folder half of the Workspace (or studio Output) tab: a project
+  // room only names its project — its folders live in project settings.
+  const folderPanel = project
+    ? html`<div class="flex items-center gap-2 px-3 pt-2.5 pb-1.5">
+        <span class="flex-1 min-w-0 truncate text-xs text-muted">${project.name}</span>
+        <button type="button" onClick=${() => editProject(project)} class="text-xs text-accent hover:underline shrink-0">Edit project</button>
+      </div>`
+    : html`<${WorkspaceBody} room=${room} studio=${kind} onDone=${close} />`;
 
   return html`<div class="relative min-w-0">
     <button type="button" onPointerDownCapture=${press.onPointerDownCapture} onClick=${press.onClick}
@@ -139,31 +180,49 @@ export function ThreadSettingsChip({ room, fresh = false, studio = '', onClosed 
       <${Icon} name="chevronDown" size=${14} class="text-faint shrink-0" />
     </button>
     <${Popover} open=${open} onClose=${close} layer="top" placement="top-start" label="Thread settings" class="sm:w-[420px] h-[min(75dvh,640px)] flex flex-col">
-      <div class="flex items-center justify-end px-2 pt-2 shrink-0">
-        <${IconButton} icon="x" label="Close thread settings" onClick=${close} />
+      <div class="flex items-stretch shrink-0">
+        <div role="tablist" aria-label="Thread settings" class="flex flex-1 min-w-0 border-b border-line" onKeyDown=${onTabKey}>
+          ${tabs.map((t) => html`<button key=${t.id} ref=${(el) => { tabEls.current[t.id] = el; }}
+            type="button" role="tab" aria-selected=${tab === t.id} tabIndex=${tab === t.id ? 0 : -1}
+            onClick=${() => setTab(t.id)}
+            class=${cx('flex-1 min-w-0 flex items-center justify-center gap-1.5 h-9 px-3 -mb-px border-b-2 text-[13px] whitespace-nowrap',
+              tab === t.id ? 'border-accent text-fg' : 'border-transparent text-muted hover:text-fg hover:bg-hover')}>
+            <${Icon} name=${t.icon} size=${14} class="shrink-0 hidden sm:block" /><span class="truncate">${t.label}</span>
+          </button>`)}
+        </div>
+        <div class="flex items-center ps-2 pe-3 shrink-0 border-b border-line">
+          <${IconButton} icon="x" label="Close thread settings" onClick=${close} />
+        </div>
       </div>
       <div class="flex-1 min-h-0 flex flex-col">
-        ${!kind && html`<div class="px-3 pt-3 pb-1 text-xs text-faint shrink-0">Model</div>
-          <${ModelBody} room=${room} onClose=${close} active=${agentJump} leadInfo=${leadInfo} showEffort=${false} showAgentOptions=${false} />`}
-        ${kind && html`<div class="px-3 pt-3 pb-1 text-xs text-faint shrink-0">Generation</div>
-          <${GenerationBody} room=${room} kind=${kind} capsState=${capsState} />`}
-      </div>
-      <div class="shrink-0 max-h-[45%] overflow-y-auto">
-        <div class="px-3 pt-3 pb-1 text-xs text-faint">${kind ? 'Output directory' : 'Workspace'}</div>
-        ${project
-          ? html`<div class="px-3 pb-3 flex items-center gap-2 text-[13px]">
-              <span class="truncate flex-1 text-muted">${project.name}</span>
-              <button type="button" onClick=${() => editProject(project)} class="text-accent hover:underline shrink-0">Edit project</button>
-            </div>`
-          : html`<${WorkspaceBody} room=${room} studio=${kind} onDone=${close} />`}
-        ${effort && html`<div class="px-3 pt-3 pb-1 text-xs text-faint">Effort</div>
-          <div class="px-3 pb-3"><${EffortField} room=${room} /></div>`}
-        ${agentSection && html`<div class="px-3 pt-3 pb-1 text-xs text-faint">Agent options</div>
-          <${SessionOptionsBody} room=${room} />`}
-        ${!isFresh && !kind && html`<div class="px-3 pt-3 pb-1 text-xs text-faint">Persona</div>
-          <${PersonaList} room=${room} onPicked=${close} />`}
-        ${ctxText && html`<div class="px-3 pt-3 pb-1 text-xs text-faint">Context</div>
-          <div class="px-3 pb-3 text-[12px] text-muted">${ctxText}</div>`}
+        ${kind && html`<div role="tabpanel" aria-label="Generation"
+            class=${tab === 'generation' ? 'flex-1 min-h-0 flex flex-col overflow-y-auto' : 'hidden'}>
+          <${GenerationBody} room=${room} kind=${kind} capsState=${capsState} />
+        </div>
+        <div role="tabpanel" aria-label="Output"
+            class=${tab === 'output' ? 'flex-1 min-h-0 flex flex-col overflow-y-auto' : 'hidden'}>
+          ${folderPanel}
+        </div>`}
+        ${!kind && html`<div role="tabpanel" aria-label="Model"
+            class=${tab === 'model' ? 'flex-1 min-h-0 flex flex-col' : 'hidden'}>
+          <${ModelBody} room=${room} onClose=${close} active=${agentJump} leadInfo=${leadInfo} showEffort=${false} showAgentOptions=${false} />
+          <div class="shrink-0 max-h-[45%] overflow-y-auto">
+            ${effort && html`<div class="px-3 pt-3 pb-1 text-xs text-faint">Effort</div>
+              <div class="px-3 pb-3"><${EffortField} room=${room} /></div>`}
+            ${agentSection && html`<div class="px-3 pt-3 pb-1 text-xs text-faint">Agent options</div>
+              <${SessionOptionsBody} room=${room} />`}
+            ${ctxText && html`<div class="px-3 pt-3 pb-1 text-xs text-faint">Context</div>
+              <div class="px-3 pb-3 text-[12px] text-muted">${ctxText}</div>`}
+          </div>
+        </div>
+        <div role="tabpanel" aria-label="Workspace"
+            class=${tab === 'workspace' ? 'flex-1 min-h-0 flex flex-col overflow-y-auto' : 'hidden'}>
+          ${folderPanel}
+        </div>
+        ${!isFresh && html`<div role="tabpanel" aria-label="Persona"
+            class=${tab === 'persona' ? 'flex-1 min-h-0 flex flex-col overflow-y-auto' : 'hidden'}>
+          <${PersonaList} room=${room} onPicked=${close} />
+        </div>`}`}
       </div>
     </${Popover}>
   </div>`;
@@ -171,7 +230,7 @@ export function ThreadSettingsChip({ room, fresh = false, studio = '', onClosed 
 
 // ContextBar is the context meter's row form: a thin bar and the percentage,
 // desktop only — the phone row spends its targets elsewhere, and the full
-// numbers live in the chip's Context section and this tooltip. It returns
+// numbers live in the chip's Context tab and this tooltip. It returns
 // nothing where contextRing has no view, as the ring did.
 export function ContextBar({ room }) {
   const view = contextRing(room);

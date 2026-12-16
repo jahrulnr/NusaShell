@@ -69,7 +69,7 @@
 /* Element defaults sit in the base layer so utilities can override them. */
 @layer base {
   html, body { height: 100%; }
-  body { margin: 0; font-size: 14px; line-height: 1.5; overflow: hidden; font-variant-emoji: emoji; }
+  body { margin: 0; font-size: 14px; line-height: 1.5; overflow: hidden; }
   * { scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
   ::selection { background: color-mix(in srgb, var(--accent) 35%, transparent); }
   /* The passage a reply is being written to, once the reply box has the selection. */

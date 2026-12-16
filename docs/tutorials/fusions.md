@@ -16,7 +16,7 @@ Both sides need a model or agent that is already set up: [connect a provider](co
 
 ## Use it in a thread
 
-Open the thread-settings chip in the composer and its **Model** section. Your fusions are listed at the top, under **NusaShell Fusion**. Pick one, and the thread runs on the fusion's lead. The picker shows both sides, and the chip shows the fusion's name.
+Open the thread-settings chip in the composer and its **Model** tab. Your fusions are listed at the top, under **NusaShell Fusion**. Pick one, and the thread runs on the fusion's lead. The picker shows both sides, and the chip shows the fusion's name.
 
 To make a fusion the default for new threads, pick it in **Settings → Models → New threads**. That choice is exclusive with the agent, provider+model, and effort picks there because the fusion owns its sides' runtimes and efforts; choosing one side clears the other. A new thread then starts as that fusion's lead, while the sidekick still opens only on the first handoff. Chat channels and the task roles do not take a fusion.
 

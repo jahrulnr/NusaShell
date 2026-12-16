@@ -46,7 +46,7 @@ The answer embeds the generated media at message size: images inline, video and 
 
 ## On a phone
 
-The generation settings live in the thread-settings chip on the composer's control row. Its label shows the model and a short summary of the generation settings. Open the chip and its **Generation** section holds the model, the parameters, and the options. Workspace for a studio room is the output directory, in the same chip.
+The generation settings live in the thread-settings chip on the composer's control row. Its label shows the model and a short summary of the generation settings. Open the chip and its **Generation** tab holds the model, the parameters, and the options. The **Output** tab sets the output directory for a studio room, in the same chip.
 
 ## Offline speech licences
 

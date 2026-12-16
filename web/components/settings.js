@@ -150,7 +150,7 @@ export function SettingsView() {
         ${section === 'contacts' && html`<${Contacts} />`}
         ${section === 'automations' && html`<${Automations} arg=${s.route.arg} />`}
         ${section === 'memory' && html`<${Memory} />`}
-        ${!hidden && section === 'skills' && html`<${Skills} />`}
+        ${!hidden && section === 'skills' && html`<${Skills} arg=${s.route.arg} />`}
         ${section === 'plugins' && html`<${Plugins} />`}
         ${section === 'web' && html`<${WebSearch} />`}
         ${section === 'general' && html`<${General} />`}

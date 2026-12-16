@@ -126,6 +126,7 @@ beforeEach(async () => {
   };
   while (state.toasts[0]) dismissToast(state.toasts[0].id);
   resetSkillsRoute();
+  history.replaceState(null, '', '/');
   state.route = { view: 'home' };
 });
 
@@ -139,12 +140,16 @@ afterEach(() => {
   state.route = { view: 'home' };
 });
 
-function mount() {
+function mount(arg) {
   host = doc.createElement('div');
   doc.body.appendChild(host);
-  render(html`<${Skills} /><${ConfirmHost} />`, host);
+  render(html`<${Skills} arg=${arg} /><${ConfirmHost} />`, host);
   return host;
 }
+
+// showTab swaps the mounted page's tab the way the route arg does — the
+// same component with a new prop, so the state a tab switch must keep stays.
+const showTab = (arg) => render(html`<${Skills} arg=${arg} /><${ConfirmHost} />`, host);
 
 test('the four labels, and a locked source stays locked', () => {
   assert.equal(skillLabel(skill()), 'Loop may change');
@@ -789,7 +794,6 @@ test('the list shows each state, the path, and no queue action', async () => {
   assert.equal(button(rowOf('hand-edit'), 'Change'), undefined);
   assert.equal(button(rowOf('hand-edit'), 'Delete'), undefined);
   assert.match(body, /the name "gone" is still owned by the loop/);
-  assert.match(body, new RegExp(CHANGES_EMPTY.slice(0, 30)));
   const controls = [...doc.querySelectorAll('button, a')].map((el) => (el.textContent || '') + (el.getAttribute('href') || ''));
   assert.equal(controls.some((text) => /accept|dismiss|proposal/i.test(text)), false);
 });
@@ -873,7 +877,7 @@ test('the changes list says what each change did, why, and whether it can be rev
       change({ id: 'sprop_old', op: 'create', skill: 'old-skill', status: 'reverted', revertedAt: '2026-12-09T11:00:00Z', revertReason: 'too narrow', revertable: false, revertBlock: 'this change was already reverted' }),
     ] },
   });
-  mount();
+  mount('changes');
   await until(() => changeRow('Updated release-notes'), 'the applied patch did not render');
   const patch = changeRow('Updated release-notes');
   assert.match(patch.textContent, /the owner corrected the order/);
@@ -897,7 +901,7 @@ test('View shows the file a patch replaced beside the file it wrote', async () =
     'GET /api/skill-changes/sprop_patch': { ...change(), file: 'the new steps', previousFile: 'the old steps', unreadable: false },
     'GET /api/skill-changes': { data: [change()] },
   });
-  mount();
+  mount('changes');
   await until(() => changeRow('Updated release-notes'), 'the change did not render');
   button(changeRow('Updated release-notes'), 'View').click();
   await until(() => changesOf().textContent.includes('the new steps'), 'the written file did not show');
@@ -915,7 +919,7 @@ test('Revert sends the owner\'s reason, then reads the changes and the list agai
     'POST /api/skill-changes/sprop_patch/revert': () => { reverted = true; return [204, null]; },
     'GET /api/skill-changes': () => ({ data: [reverted ? change({ status: 'reverted', revertable: false, revertedAt: '2026-12-09T12:00:00Z', revertReason: 'wrong order' }) : change()] }),
   });
-  mount();
+  mount('changes');
   await until(() => changeRow('Updated release-notes') && button(changeRow('Updated release-notes'), 'Revert'), 'Revert missing');
   button(changeRow('Updated release-notes'), 'Revert').click();
   await until(() => doc.body.textContent.includes(revertTitle(change())), 'the revert sheet did not open');
@@ -941,7 +945,7 @@ test('a refused revert keeps the sheet with the server\'s reason', async () => {
     'POST /api/skill-changes/sprop_patch/revert': [409, { code: 'conflict', detail: 'the skill changed since this change was applied' }],
     'GET /api/skill-changes': { data: [change()] },
   });
-  mount();
+  mount('changes');
   await until(() => changeRow('Updated release-notes') && button(changeRow('Updated release-notes'), 'Revert'), 'Revert missing');
   button(changeRow('Updated release-notes'), 'Revert').click();
   await until(() => doc.querySelector('[id="skill-revert"]'), 'the sheet did not open');
@@ -1004,7 +1008,7 @@ test('the review section renders every pass state from the contract, with the bu
     }),
     'GET /api/skill-changes': { data: [change()] },
   });
-  mount();
+  mount('review');
   await until(() => reviewOf(), 'the review section did not render');
 
   const applied = reviewRowEl('NusaShell');
@@ -1030,29 +1034,102 @@ test('the review section renders every pass state from the contract, with the bu
   assert.match(fresh.textContent, new RegExp(REVIEW_RUNNING));
 
   // Budget 0 rides the same contract answer — the catalog line still renders.
+  showTab();
   await until(() => [...doc.querySelectorAll('p')].some((p) => p.textContent === CATALOG_NO_BUDGET), 'the zero budget line did not render');
 });
 
-test('an empty review list renders no section', async () => {
+test('an empty review list says no pass has run yet', async () => {
   skillsApi({ 'GET /api/skills': page([skill()], { review: [] }) });
-  mount();
-  await until(() => doc.body.textContent.includes('release-notes'), 'the list did not render');
-  await sleep(30);
-  assert.equal(reviewOf(), undefined);
+  mount('review');
+  await until(() => reviewOf(), 'the review section did not render');
+  assert.ok(doc.body.textContent.includes(REVIEW_NEVER), 'the never-run line did not render');
+  assert.equal(reviewOf().querySelectorAll('li').length, 0, 'an empty review list drew rows');
 });
 
-test('View change on a review row opens that change in the changes list', async () => {
+test('View change on a review row routes to the changes tab and opens that change', async () => {
   mockApi({
     'GET /api/settings': {},
     'GET /api/skills': page([skill()], { review: [reviewPass({ lastResult: 'applied', lastChangeId: 'sprop_patch' })] }),
     'GET /api/skill-changes/sprop_patch': { ...change(), file: 'the reviewed steps', unreadable: false },
     'GET /api/skill-changes': { data: [change()] },
   });
-  mount();
-  await until(() => reviewRowEl('release work') && changeRow('Updated release-notes'), 'the page did not finish loading');
+  mount('review');
+  await until(() => reviewRowEl('release work'), 'the review row did not render');
   button(reviewRowEl('release work'), REVIEW_VIEW_CHANGE).click();
+  await until(() => location.hash === '#/settings/skills/changes', 'View change did not route to the changes tab');
+  // The router hands the new arg to the same mounted page; the focus id it
+  // left opens the row once the changes list answers.
+  showTab('changes');
   await until(() => changesOf().textContent.includes('the reviewed steps'), 'the change files did not open');
   assert.equal(calls.some((c) => c.url === '/api/skill-changes/sprop_patch'), true);
+});
+
+// ---- the skills tabs: the route arg picks one of three sections ----
+
+const tabsOf = () => [...doc.querySelectorAll('[role="tablist"] a[role="tab"]')];
+const tabLabels = () => tabsOf().map((a) => a.textContent.trim());
+const selectedTab = () => tabsOf().find((a) => a.getAttribute('aria-selected') === 'true')?.textContent.trim();
+// The shim's selector engine splits on whitespace, so a quoted attribute
+// value with a space never matches — find the box by its attribute instead.
+const searchBox = () => [...doc.querySelectorAll('input')].find((el) => el.getAttribute('aria-label') === 'Search skills');
+
+test('browse is the default tab, bare or named, with the other sections off the page', async () => {
+  skillsApi({ 'GET /api/skills': page([skill()], { review: [reviewPass()] }) });
+  mount();
+  await until(() => rowOf('release-notes'), 'the catalog did not render');
+  assert.deepEqual(tabLabels(), ['Browse', 'Changes the loop made', 'Skill review']);
+  assert.equal(selectedTab(), 'Browse');
+  assert.ok(searchBox(), 'the catalog search box is missing');
+  assert.equal(changesOf(), undefined, 'the changes section rendered on browse');
+  assert.equal(reviewOf(), undefined, 'the review section rendered on browse');
+
+  showTab('browse');
+  await sleep(20);
+  assert.equal(selectedTab(), 'Browse');
+  assert.ok(rowOf('release-notes'), 'the browse arg dropped the catalog');
+});
+
+test('the changes tab holds only the changes section', async () => {
+  skillsApi({
+    'GET /api/skills': page([skill()]),
+    'GET /api/skill-changes': { data: [change()] },
+  });
+  mount('changes');
+  await until(() => changeRow('Updated release-notes'), 'the changes section did not render');
+  assert.equal(selectedTab(), 'Changes the loop made');
+  assert.equal(searchBox(), undefined, 'the catalog search rendered on changes');
+  assert.equal(doc.body.textContent.includes('Browse by group'), false, 'the group browse rendered on changes');
+  assert.equal(reviewOf(), undefined, 'the review section rendered on changes');
+});
+
+test('the changes tab says so when the loop has changed nothing', async () => {
+  skillsApi({ 'GET /api/skills': page([skill()]) });
+  mount('changes');
+  await until(() => changesOf()?.textContent.includes(CHANGES_EMPTY), 'the empty changes line did not render');
+});
+
+test('an unknown tab arg renders browse and leaves the address alone', async () => {
+  history.replaceState(null, '', '/#/settings/skills/nope');
+  skillsApi({ 'GET /api/skills': page([skill()]) });
+  mount('nope');
+  await until(() => rowOf('release-notes'), 'the browse fallback did not render');
+  assert.equal(location.hash, '#/settings/skills/nope', 'the page rewrote the address');
+  assert.equal(selectedTab(), 'Browse');
+});
+
+test('the diagnostics box belongs to the browse tab alone', async () => {
+  skillsApi({ 'GET /api/skills': page([skill()], { diagnostics: ['the name "gone" is still owned by the loop'] }) });
+  mount();
+  const diag = () => doc.body.textContent.includes('Some skills could not be read');
+  await until(diag, 'the diagnostics did not render on browse');
+  showTab('changes');
+  await until(() => changesOf(), 'the changes section did not render');
+  assert.equal(diag(), false, 'the diagnostics rendered on changes');
+  showTab('review');
+  await until(() => reviewOf(), 'the review section did not render');
+  assert.equal(diag(), false, 'the diagnostics rendered on review');
+  showTab();
+  await until(diag, 'the diagnostics did not come back on browse');
 });
 
 // ---- the browse surface: search, groups, the file tree, and the preview ----

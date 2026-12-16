@@ -5,20 +5,21 @@
 import { html, useEffect, useLayoutEffect, useMemo, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, toast } from '../lib/store.js';
 import { api, ApiError, errorText } from '../lib/api.js';
+import { navigate } from '../lib/chat.js';
 import { renderInto, disposeTree, handleCopyClick } from '../lib/markdown.js';
 import { openFileLink, openDiagramLink, openDiagramKey } from './preview.js';
 import { bytesText } from '../lib/browserprofiles.js';
 import { createPagedCollection } from '../lib/paged.js';
 import { WindowedList } from './windowed-list.js';
 import { Icon } from './icons.js';
-import { Button, Dialog, ErrorBlock, IconButton, Popover, Select, Spinner, cx, relTime } from './ui.js';
+import { Button, Dialog, ErrorBlock, IconButton, Popover, Select, Spinner, Tabs, cx, relTime } from './ui.js';
 import { ReferenceMenuItem, ReferenceSource } from './reference-source.js';
 import {
   CHANGE_AFTER, CHANGE_BEFORE, CHANGE_READ_FAILED, CHANGE_REVERTED, CHANGE_UNREADABLE,
   CHANGES_EMPTY, CHANGES_FAILED, CHANGES_HEADING, CHANGES_READING, CHANGES_SUB,
   DELETE_ACTION, DELETE_BUSY, DELETE_KEEP,
   MODE_LABEL, MODE_NO_MODEL, MODE_READ_FAILED, MODE_UPDATED, MODE_VALUES,
-  REVERT_ACTION, REVERT_KEEP, REVERT_REASON, REVERT_REASON_HINT, REVIEW_HEADING, REVIEW_OPEN_THREAD,
+  REVERT_ACTION, REVERT_KEEP, REVERT_REASON, REVERT_REASON_HINT, REVIEW_HEADING, REVIEW_NEVER, REVIEW_OPEN_THREAD,
   REVIEW_SUB, REVIEW_SINCE, REVIEW_VIEW_CHANGE, SKILL_GONE, UNTRACKED_REASON,
   SKILL_COMMAND, SKILL_DETAIL_FAILED, SKILL_DETAIL_GONE, SKILL_FILE_FAILED, SKILL_FILE_TRUNCATED, SKILL_FILES,
   SKILL_FORMATTED, SKILL_GROUPS, SKILL_GROUPS_LABEL, SKILL_NOT_PREVIEWABLE_BINARY, SKILL_NOT_PREVIEWABLE_OVERSIZE,
@@ -50,9 +51,19 @@ function useWide() {
   return wide;
 }
 
-export function Skills() {
+// SKILL_TABS are the Skills page's tabs, one per route arg: a bare
+// #/settings/skills and an unknown arg open Browse; the others sit at
+// #/settings/skills/<id>.
+const SKILL_TABS = [
+  { id: 'browse', label: 'Browse', href: '#/settings/skills/browse' },
+  { id: 'changes', label: 'Changes the loop made', href: '#/settings/skills/changes' },
+  { id: 'review', label: 'Skill review', href: '#/settings/skills/review' },
+];
+
+export function Skills({ arg }) {
   const s = useStore();
   const wide = useWide();
+  const tab = SKILL_TABS.find((t) => t.id === arg) || SKILL_TABS[0];
   const [workspace, setWorkspace] = useState('');
   // The browse state the owner steers: the search text (debounced into the
   // server query), the group filter ('' for all), the collapsed groups, and
@@ -168,6 +179,11 @@ export function Skills() {
   const catalog = meta.catalog;
   const total = meta.total;
   const settled = meta.answered || rows.length > 0 || status === 'error';
+  // The review tab's rows ride the catalog answer, so until one lands — or
+  // fails — the tab shows the catalog's own skeleton or error rather than
+  // claim no pass has run.
+  const reviewPending = !meta.answered && status !== 'error';
+  const reviewFailed = !meta.answered && status === 'error';
 
   // One subscription and one first read per workspace. A cache-restored
   // collection refreshes its head quietly and adopts the cached params
@@ -489,19 +505,24 @@ export function Skills() {
       <p class="text-xs text-faint mt-1">A project adds the skills in its folder. The other roots stay in the list.</p>
     </search>
 
-    ${meta.diagnostics.length > 0 && html`<div role="status" class="mb-4 rounded-xl border border-line bg-panel px-4 py-3 text-[13px]">
+    <${Tabs} label="Skills" tabs=${SKILL_TABS} current=${tab.id} class="mb-4" />
+
+    ${tab.id === 'browse' && meta.diagnostics.length > 0 && html`<div role="status" class="mb-4 rounded-xl border border-line bg-panel px-4 py-3 text-[13px]">
       <p class="font-medium">Some skills could not be read</p>
       <ul class="mt-1 text-muted list-disc ps-4">${meta.diagnostics.map((line, i) => html`<li key=${i} class="break-words">${line}</li>`)}</ul>
     </div>`}
 
-    ${meta.review.length > 0 && html`<${ReviewSection} rows=${meta.review} onViewChange=${setFocusChange} />`}
+    ${tab.id === 'changes' && html`<${ChangesSection} workspace=${workspace} revision=${changesRev} focus=${focusChange}
+      onFocusHandled=${() => setFocusChange('')} onReverted=${() => void reloadCatalog()} onRouteMissing=${hidePage} />`}
 
-    <${ChangesSection} workspace=${workspace} revision=${changesRev} focus=${focusChange}
-      onFocusHandled=${() => setFocusChange('')} onReverted=${() => void reloadCatalog()} onRouteMissing=${hidePage} />
+    ${tab.id === 'review' && reviewPending && html`<div aria-busy="true" class="flex flex-col gap-2">${[0, 1, 2].map((i) => html`<div key=${i} class="skeleton h-[68px] rounded-xl"></div>`)}</div>`}
+    ${tab.id === 'review' && reviewFailed && html`<${ErrorBlock} title="Could not load skills" message=${snap?.error || ''} onRetry=${retryFirst} />`}
+    ${tab.id === 'review' && !reviewPending && !reviewFailed && html`<${ReviewSection} rows=${meta.review}
+      onViewChange=${(id) => { setFocusChange(id); navigate('#/settings/skills/changes'); }} />`}
 
-    ${!settled && html`<div aria-busy="true" class="flex flex-col gap-2">${[0, 1, 2].map((i) => html`<div key=${i} class="skeleton h-[68px] rounded-xl"></div>`)}</div>`}
+    ${tab.id === 'browse' && !settled && html`<div aria-busy="true" class="flex flex-col gap-2">${[0, 1, 2].map((i) => html`<div key=${i} class="skeleton h-[68px] rounded-xl"></div>`)}</div>`}
 
-    ${settled && html`<div class="skills-pane" data-view=${sel && view === 'detail' ? 'detail' : 'list'}>
+    ${tab.id === 'browse' && settled && html`<div class="skills-pane" data-view=${sel && view === 'detail' ? 'detail' : 'list'}>
       <div class="skills-split">
       <div class="skills-catalog">
         <div class="mb-3">
@@ -1044,13 +1065,14 @@ function MoveDialog({ session, live, freshDigest, fault, unknown, busy, onClose,
 // ReviewSection shows each scope's last review pass from the contract: the
 // result sentence, the server's reason, the pass's age, the iteration count
 // toward the next one, and links to the review thread and the change it
-// applied. It renders only when the server sent rows — an empty review list
-// is a server with no cadence state, not an empty pass.
+// applied. The tab mounts it even with no rows — an answered empty review
+// list is the one line saying no pass has run yet.
 function ReviewSection({ rows, onViewChange }) {
   return html`<section aria-label=${REVIEW_HEADING} class="mb-6">
     <h3 class="text-[15px] font-semibold">${REVIEW_HEADING}</h3>
     <p class="text-xs text-faint mt-0.5">${REVIEW_SUB}</p>
-    <ul class="mt-3 rounded-xl border border-line bg-panel divide-y divide-line">
+    ${rows.length === 0 && html`<p class="mt-3 rounded-xl border border-dashed border-line px-4 py-5 text-[13px] text-muted">${REVIEW_NEVER}</p>`}
+    ${rows.length > 0 && html`<ul class="mt-3 rounded-xl border border-line bg-panel divide-y divide-line">
       ${rows.map((row) => html`<li key=${row.scope} class="px-4 py-3.5">
         <div class="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
           <div class="min-w-0 flex flex-col gap-1">
@@ -1067,7 +1089,7 @@ function ReviewSection({ rows, onViewChange }) {
           </div>
         </div>
       </li>`)}
-    </ul>
+    </ul>`}
   </section>`;
 }
 

@@ -17,7 +17,7 @@ comments are stripped.
 | `xterm/` | `@xterm/xterm` | 6.0.0 | MIT | `lib/xterm.js` (registers `globalThis.Terminal`), `css/xterm.css`; loaded when a terminal opens |
 | `xterm/` | `@xterm/addon-web-links` | 0.12.0 | MIT | `lib/addon-web-links.js` (registers `globalThis.WebLinksAddon`), `LICENSE-web-links` |
 | `fonts/` | Inter v20, Tinos v26 (latin subsets, copied from NusaMation's bundled files) | OFL-1.1 (Inter), Apache-2.0 (Tinos) | `inter-v20-latin-{regular,500,600,700}.woff2`, `tinos-v26-latin-{regular,italic,700,700italic}.woff2`, `fonts.css` (our own `@font-face` and the `data-font` choices) |
-| `fonts/noto-color-emoji/` | `@fontsource/noto-color-emoji` | 5.3.4 | OFL-1.1 | `files/noto-color-emoji-N-400-normal.woff2` (subsets named in `fonts.css`), `LICENSE-noto-color-emoji` |
+| `fonts/noto-color-emoji/` | `@fontsource/noto-color-emoji` | 5.3.4 | OFL-1.1 | `files/noto-color-emoji-N-400-normal.woff2` (subsets named in `fonts.css`; its `unicode-range` is narrowed to emoji-presentation code points and sequence builders and the empty subset 10 is dropped — see the comment in `fonts.css`), `LICENSE-noto-color-emoji` |
 
 ## Updating
 
