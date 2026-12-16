@@ -1,12 +1,15 @@
 // Package appmedia runs media requests — images, speech, transcripts,
-// video — on the models the owner assigned to each media role in
+// video, music — on the models the owner assigned to each media role in
 // Settings → Models. It implements dservice.MediaModels for the tools.
 package appmedia
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"slices"
+	"time"
 
 	appprovider "github.com/jahrulnr/nusashell/application/provider"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
@@ -31,10 +34,19 @@ type Roles struct {
 	Video         Assignment
 	Speech        Assignment
 	Transcription Assignment
+	Music         Assignment
 	// Rerank orders memory recall. RerankEnabled is the owner's memory.rerank
 	// switch: a set role runs nothing while the switch is off.
 	Rerank        Assignment
 	RerankEnabled bool
+}
+
+// OfflineSpeaker is the offline voice rung Speak falls back to when the
+// cloud speech path cannot answer; *Offline satisfies it. It answers
+// errOfflineNotReady when the voice cannot serve, so the cloud error
+// stands.
+type OfflineSpeaker interface {
+	SpeakOffline(ctx context.Context, req dservice.SpeechRequest) (dservice.Media, error)
 }
 
 // Adapters are the generation families; a nil one means the build
@@ -46,6 +58,10 @@ type Adapters struct {
 	Speech        dservice.SpeechModelService
 	Transcription dservice.TranscriptionModelService
 	Video         dservice.VideoModelService
+	Music         dservice.MusicService
+	// Offline is the installed piper voice — Speak's second rung when
+	// the cloud path has no model or fails. Nil means no offline voice.
+	Offline OfflineSpeaker
 	// Options reports what generation options an image or video model
 	// takes; nil means none can be checked, so none are ever sent.
 	Options dservice.MediaCapabilityService
@@ -56,13 +72,17 @@ type App struct {
 	roles       func() (Roles, error)
 	adapters    Adapters
 	credentials appprovider.CredentialResolver
+	// calls is the telemetry store each generation call records its
+	// model_calls row into; nil records nothing.
+	calls drepo.ModelCalls
 }
 
 // New builds the use case. roles is read on every request, so a change
 // in Settings applies at once. credentials resolves the bearer material
-// each provider call sends.
-func New(providers drepo.Provider, roles func() (Roles, error), adapters Adapters, credentials appprovider.CredentialResolver) *App {
-	return &App{providers: providers, roles: roles, adapters: adapters, credentials: credentials}
+// each provider call sends. calls is the model_calls recorder — nil
+// keeps generation unrecorded.
+func New(providers drepo.Provider, roles func() (Roles, error), adapters Adapters, credentials appprovider.CredentialResolver, calls drepo.ModelCalls) *App {
+	return &App{providers: providers, roles: roles, adapters: adapters, credentials: credentials, calls: calls}
 }
 
 // bearer resolves the credential material one provider call sends — the
@@ -129,18 +149,45 @@ func (a *App) generateImage(ctx context.Context, prov *aggregate.Provider, model
 		// some size and resolution pairs.
 		delete(req.Options.Values, "resolution")
 	}
-	return a.adapters.Image.GenerateImage(ctx, prov, bearer.Token, bearer.AccountID, model, req)
+	started := time.Now()
+	out, err := a.adapters.Image.GenerateImage(ctx, prov, bearer.Token, bearer.AccountID, model, req)
+	a.recordCall(ctx, prov, model, enum.CallPurposeImage, len(out), started, err)
+	return out, err
 }
 
 func (a *App) Speak(ctx context.Context, req dservice.SpeechRequest) (dservice.Media, error) {
 	if a.adapters.Speech == nil {
-		return dservice.Media{}, apperror.New(501, "speech is not available in this build", nil)
+		return a.speakFallback(ctx, req, apperror.New(501, "speech is not available in this build", nil))
 	}
 	prov, model, err := a.resolve(ctx, "speech", enum.ModelTypeSpeech, func(r Roles) Assignment { return r.Speech })
 	if err != nil {
+		return a.speakFallback(ctx, req, err)
+	}
+	out, err := a.speak(ctx, prov, model, model.MediaOptions(), req)
+	if err != nil {
+		return a.speakFallback(ctx, req, err)
+	}
+	return out, nil
+}
+
+// speakFallback is the ladder's second rung: the installed offline
+// voice answers when it can. Its not-ready answer keeps the cloud error
+// — the existing "no speech model" refusal or the call's own failure —
+// while a real offline failure (a voice mismatch, a synthesis error) is
+// the error returned.
+func (a *App) speakFallback(ctx context.Context, req dservice.SpeechRequest, cloudErr error) (dservice.Media, error) {
+	if a.adapters.Offline == nil {
+		return dservice.Media{}, cloudErr
+	}
+	media, err := a.adapters.Offline.SpeakOffline(ctx, req)
+	switch {
+	case err == nil:
+		return media, nil
+	case errors.Is(err, errOfflineNotReady):
+		return dservice.Media{}, cloudErr
+	default:
 		return dservice.Media{}, err
 	}
-	return a.speak(ctx, prov, model, model.MediaOptions(), req)
 }
 
 // SpeakWith runs one speech request on an explicitly bound model.
@@ -175,7 +222,10 @@ func (a *App) speak(ctx context.Context, prov *aggregate.Provider, model entity.
 	if v, ok := o.Values["speed"].(float64); ok && req.Speed == nil {
 		req.Speed = &v
 	}
-	return a.adapters.Speech.Speak(ctx, prov, bearer.Token, model, req)
+	started := time.Now()
+	out, err := a.adapters.Speech.Speak(ctx, prov, bearer.Token, model, req)
+	a.recordCall(ctx, prov, model, enum.CallPurposeSpeech, 1, started, err)
+	return out, err
 }
 
 func (a *App) Transcribe(ctx context.Context, req dservice.TranscriptionRequest) (string, error) {
@@ -201,7 +251,10 @@ func (a *App) Transcribe(ctx context.Context, req dservice.TranscriptionRequest)
 	if v, ok := o.Values["prompt"].(string); ok && req.Prompt == "" {
 		req.Prompt = v
 	}
-	return a.adapters.Transcription.Transcribe(ctx, prov, bearer.Token, model, req)
+	started := time.Now()
+	out, err := a.adapters.Transcription.Transcribe(ctx, prov, bearer.Token, model, req)
+	a.recordCall(ctx, prov, model, enum.CallPurposeTranscription, 1, started, err)
+	return out, err
 }
 
 func (a *App) GenerateVideo(ctx context.Context, req dservice.VideoRequest, progress dservice.VideoProgress) (dservice.Media, error) {
@@ -247,7 +300,101 @@ func (a *App) generateVideo(ctx context.Context, prov *aggregate.Provider, model
 	if req.Options, err = a.options(ctx, prov, bearer.Token, model, enum.ModelTypeVideo, saved); err != nil {
 		return dservice.Media{}, err
 	}
-	return a.adapters.Video.GenerateVideo(ctx, prov, bearer.Token, model, req, progress)
+	started := time.Now()
+	out, err := a.adapters.Video.GenerateVideo(ctx, prov, bearer.Token, model, req, progress)
+	a.recordCall(ctx, prov, model, enum.CallPurposeVideo, 1, started, err)
+	return out, err
+}
+
+func (a *App) GenerateMusic(ctx context.Context, req dservice.MusicRequest) (dservice.MusicResult, error) {
+	if a.adapters.Music == nil {
+		return dservice.MusicResult{}, apperror.New(501, "music generation is not available in this build", nil)
+	}
+	roles, err := a.roles()
+	if err != nil {
+		return dservice.MusicResult{}, apperror.New(500, "could not read the model settings", err)
+	}
+	if roles.Music.ProviderID == "" || roles.Music.ModelID == "" {
+		return dservice.MusicResult{}, apperror.New(409, "Music generation is off. Set the Music model in Settings → Models.", nil)
+	}
+	prov, model, err := a.resolveAssignment(ctx, "music", enum.ModelTypeMusic, roles.Music)
+	if err != nil {
+		return dservice.MusicResult{}, err
+	}
+	return a.music(ctx, prov, model, model.MediaOptions(), req)
+}
+
+// GenerateMusicWith runs one music request on an explicitly bound model —
+// a studio room's binding.
+func (a *App) GenerateMusicWith(ctx context.Context, providerID, modelID string, opts valueobject.MediaOptions, req dservice.MusicRequest) (dservice.MusicResult, error) {
+	prov, model, err := a.resolveExplicit(ctx, providerID, modelID, enum.ModelTypeMusic)
+	if err != nil {
+		return dservice.MusicResult{}, err
+	}
+	return a.music(ctx, prov, model, opts, req)
+}
+
+func (a *App) music(ctx context.Context, prov *aggregate.Provider, model entity.Model, saved valueobject.MediaOptions, req dservice.MusicRequest) (dservice.MusicResult, error) {
+	if a.adapters.Music == nil {
+		return dservice.MusicResult{}, apperror.New(501, "music generation is not available in this build", nil)
+	}
+	if len(req.ReferenceImage) > 0 && !model.AcceptsInput(enum.ModalityImage) {
+		return dservice.MusicResult{}, apperror.New(400, fmt.Sprintf("the music model %s takes no reference images", model.ID()), nil)
+	}
+	bearer, err := a.bearer(ctx, prov)
+	if err != nil {
+		return dservice.MusicResult{}, err
+	}
+	// The owner's saved duration fills only a call that left it empty.
+	o, err := a.options(ctx, prov, bearer.Token, model, enum.ModelTypeMusic, saved)
+	if err != nil {
+		return dservice.MusicResult{}, err
+	}
+	if v, ok := o.Values["duration"].(float64); ok && req.DurationSeconds == 0 {
+		req.DurationSeconds = int(v)
+	}
+	started := time.Now()
+	out, err := a.adapters.Music.Generate(ctx, prov, bearer.Token, model, req)
+	a.recordCall(ctx, prov, model, enum.CallPurposeMusic, 1, started, err)
+	return out, err
+}
+
+// recordCall writes the generation call's model_calls row — one per
+// adapter call, on success and on failure alike. purpose is the media
+// kind; token counters stay zero because media bills per item, not per
+// token. Cost is the catalog's declared per-request rate times the items
+// generated; providers report no cost on media responses, a card without
+// a request rate records nil (unknown, not free), and a failed call
+// always records nil. Diagnostics never break a generation: a nil store
+// or receiver is a no-op, a Record error is swallowed, and the insert
+// rides WithoutCancel so a canceled turn still records.
+func (a *App) recordCall(ctx context.Context, prov *aggregate.Provider, model entity.Model, purpose enum.CallPurpose, items int, started time.Time, callErr error) {
+	if a.calls == nil {
+		return
+	}
+	call := valueobject.ModelCall{
+		At:             started,
+		ConversationID: dservice.ConversationID(ctx),
+		Runtime:        enum.RuntimeHarness,
+		RuntimeID:      prov.ID(),
+		Model:          model.ID(),
+		Purpose:        purpose,
+		StatusCode:     http.StatusOK,
+		DurationMS:     time.Since(started).Milliseconds(),
+	}
+	if callErr == nil {
+		if rate := model.Pricing().RequestRate(); rate != nil && items > 0 {
+			cost := *rate * float64(items)
+			call.CostUSD = &cost
+		}
+	} else {
+		appErr := apperror.As(callErr)
+		call.Failed = true
+		call.StatusCode = appErr.StatusCode()
+		call.ErrorKind = apperror.TelemetryKind(callErr)
+		call.Error = valueobject.CutErrorMessage(appErr.Error())
+	}
+	_ = a.calls.Record(context.WithoutCancel(ctx), call)
 }
 
 // Roster answers each media role as a request would find it now: the
@@ -269,6 +416,7 @@ func (a *App) Roster(ctx context.Context) ([]dservice.MediaRole, error) {
 		{enum.ModelTypeVideo, "video", roles.Video, a.adapters.Video != nil},
 		{enum.ModelTypeSpeech, "speech", roles.Speech, a.adapters.Speech != nil},
 		{enum.ModelTypeTranscription, "speech-to-text", roles.Transcription, a.adapters.Transcription != nil},
+		{enum.ModelTypeMusic, "music", roles.Music, a.adapters.Music != nil},
 	}
 	out := make([]dservice.MediaRole, 0, len(specs))
 	for _, s := range specs {
@@ -332,7 +480,7 @@ func modelsTab(media enum.ModelType) string {
 	switch media {
 	case enum.ModelTypeVideo:
 		return "Video"
-	case enum.ModelTypeSpeech, enum.ModelTypeTranscription:
+	case enum.ModelTypeSpeech, enum.ModelTypeTranscription, enum.ModelTypeMusic:
 		return "Audio"
 	}
 	return "Image"
@@ -359,14 +507,14 @@ func (a *App) Capabilities(ctx context.Context, providerID, modelID string, refr
 	// for a model that declares nothing.
 	var media enum.ModelType
 	switch t := model.ModelType(); {
-	case t == enum.ModelTypeImage, t == enum.ModelTypeVideo, t == enum.ModelTypeSpeech, t == enum.ModelTypeTranscription:
+	case t == enum.ModelTypeImage, t == enum.ModelTypeVideo, t == enum.ModelTypeSpeech, t == enum.ModelTypeTranscription, t == enum.ModelTypeMusic:
 		media = t
 	case t == "" && slices.Contains(model.OutputModalities(), enum.ModalityImage):
 		media = enum.ModelTypeImage
 	case t == "" && slices.Contains(model.OutputModalities(), enum.ModalityVideo):
 		media = enum.ModelTypeVideo
 	default:
-		return "", valueobject.MediaCapabilities{}, apperror.New(400, fmt.Sprintf("%s is not an image, video, speech, or speech-to-text model; only those take saved options", modelID), nil)
+		return "", valueobject.MediaCapabilities{}, apperror.New(400, fmt.Sprintf("%s is not an image, video, speech, speech-to-text, or music model; only those take saved options", modelID), nil)
 	}
 	bearer, err := a.bearer(ctx, prov)
 	if err != nil {

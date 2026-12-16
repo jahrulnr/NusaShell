@@ -6,7 +6,7 @@ import { html, useEffect, useLayoutEffect, useMemo, useRef, useState } from '/ve
 import { useStore, toast } from '../lib/store.js';
 import { api, ApiError, errorText } from '../lib/api.js';
 import { renderInto, disposeTree, handleCopyClick } from '../lib/markdown.js';
-import { openFileLink } from './preview.js';
+import { openFileLink, openDiagramLink, openDiagramKey } from './preview.js';
 import { bytesText } from '../lib/browserprofiles.js';
 import { createPagedCollection } from '../lib/paged.js';
 import { WindowedList } from './windowed-list.js';
@@ -864,7 +864,7 @@ function MdBody({ text, cls = '' }) {
     renderInto(el, text || '');
     return () => disposeTree(el);
   }, [text]);
-  return html`<div ref=${ref} class=${cx('md text-[13px]', cls)} onClick=${(e) => { if (!openFileLink(e)) handleCopyClick(e); }}></div>`;
+  return html`<div ref=${ref} class=${cx('md text-[13px]', cls)} onClick=${(e) => { if (!openFileLink(e) && !openDiagramLink(e)) handleCopyClick(e); }} onKeyDown=${openDiagramKey}></div>`;
 }
 
 // ModeStrip shows the mode the finished-turn hooks read from live settings.

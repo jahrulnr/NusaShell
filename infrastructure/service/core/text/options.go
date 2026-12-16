@@ -33,6 +33,10 @@ type Options struct {
 	// audio). The placeholder left in a dropped file's place points at the
 	// one that can actually help.
 	MediaReaders wire.Readers
+	// ToolOutputs stores media a reply generates — a chat model's audio
+	// answer lands here as a conversation-owned file the message
+	// references. Nil keeps the text answer only.
+	ToolOutputs drepo.ToolOutput
 }
 
 // FileRoot picks the attachment-resolution root for one send: the

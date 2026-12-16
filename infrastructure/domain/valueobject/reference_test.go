@@ -1,6 +1,7 @@
 package valueobject
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -49,6 +50,36 @@ func TestReferenceNoteNamesATicket(t *testing.T) {
 	}
 }
 
+// A ticket reference carries the skills the model must read; the note
+// names them in imperative wording. No skills keeps the old line.
+func TestReferenceNoteTicketSkills(t *testing.T) {
+	ticket, err := NewReference("ticket", "tk_x", "#156", "", 0, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	one := ticket.WithSkills([]string{"board"})
+	if note := ReferenceNote([]Reference{one}); note != `Selected references:`+"\n"+`#156 refers to the ticket tk_x on this thread's project board; the board tools can read it (get) and comment on it. Read the "board" skill with read_skill before you act on it.` {
+		t.Fatalf("one-skill note = %q", note)
+	}
+	two := ticket.WithSkills([]string{"board", "coding-workflow"})
+	if note := ReferenceNote([]Reference{two}); note != `Selected references:`+"\n"+`#156 refers to the ticket tk_x on this thread's project board; the board tools can read it (get) and comment on it. Read the "board" and "coding-workflow" skills with read_skill before you act on it.` {
+		t.Fatalf("two-skill note = %q", note)
+	}
+	three := ticket.WithSkills([]string{"a", "b", "c"})
+	if note := ReferenceNote([]Reference{three}); !strings.Contains(note, `Read the "a", "b", and "c" skills with read_skill`) {
+		t.Fatalf("three-skill note = %q", note)
+	}
+	if note := ReferenceNote([]Reference{ticket}); note != `Selected references:`+"\n"+`#156 refers to the ticket tk_x on this thread's project board; the board tools can read it (get) and comment on it.` {
+		t.Fatalf("no-skill note = %q", note)
+	}
+	// Skills() hands out a copy: mutating it leaves the reference intact.
+	got := two.Skills()
+	got[0] = "mutated"
+	if two.Skills()[0] != "board" {
+		t.Fatalf("Skills() aliases the reference's slice: %v", two.Skills())
+	}
+}
+
 // A browser_tab selection carries the URL the client last saw; the
 // resolution stamps the server's answer on top of it.
 func TestBrowserTabReference(t *testing.T) {
@@ -76,7 +107,7 @@ func TestBrowserTabReference(t *testing.T) {
 		t.Fatalf("WithBrowserTab = %+v", got)
 	}
 	other, _ := NewReference("file", "/w/a.go", "/a.go", "", 0, 5)
-	if zero := other.WithBrowserTab("https://x", true); zero != (Reference{}) {
+	if zero := other.WithBrowserTab("https://x", true); !reflect.DeepEqual(zero, Reference{}) {
 		t.Fatalf("WithBrowserTab on a non-tab kind = %+v", zero)
 	}
 }

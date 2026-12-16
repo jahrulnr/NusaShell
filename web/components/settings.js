@@ -13,6 +13,7 @@ import { keySignInLabel, KEY_SIGN_IN_HINT } from '../lib/keysignin.js';
 import { Icon } from './icons.js';
 import { cx, Button, Checkbox, Dialog, Select, TabIntro, Tabs, Toggle, ErrorBlock, Spinner, fmtTokens } from './ui.js';
 import { MenuButton } from './chat.js';
+import { fmtUsd } from '../lib/telemetry.js';
 import { Agents } from './agents.js';
 import { Channels } from './channels.js';
 import { Contacts } from './contacts.js';
@@ -420,6 +421,13 @@ function stripModel(m) {
   const { listed, free, ...rest } = m;
   // An empty or unknown token is not a declaration. Absent clears it.
   if (rest.promptCacheTtl !== '5m' && rest.promptCacheTtl !== '1h') delete rest.promptCacheTtl;
+  // requestUsd is server-owned like free/listed: the write schema is
+  // strict, so the read-only field must not echo back inside pricing.
+  if (rest.pricing) {
+    const pricing = { ...rest.pricing };
+    delete pricing.requestUsd;
+    rest.pricing = pricing;
+  }
   return rest;
 }
 
@@ -431,10 +439,12 @@ function ProviderDialog({ provider, onClose }) {
   const open = !!provider;
   const isNew = !!provider?.isNew;
   const providerId = provider?.id || '';
+  const s = useStore();
   const signIn = useProviderSignIn(providerId);
   const [f, setF] = useState(() => ({
     id: provider?.id || '', name: provider?.name || '', style: provider?.style || 'completion',
     endpoint: provider?.endpoint || '', stream: provider?.stream ?? true, aggregator: provider?.aggregator || '', apiKey: '', clearKey: false,
+    balanceWarn: provider?.balanceThresholds?.warn || '', balanceBad: provider?.balanceThresholds?.bad || '',
   }));
   const [models, setModels] = useState(provider?.models || []);
   // The filter text and the list scroll survive a same-session reopen of
@@ -461,10 +471,17 @@ function ProviderDialog({ provider, onClose }) {
 
   const idOk = /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(f.id);
   const valid = idOk && /^https?:\/\/\S+$/.test(f.endpoint);
+  // The Balance alerts row belongs to billing-based providers only: the
+  // server sends no host list, so the row shows for a provider whose saved
+  // usage reading carries balance or spend — or that already stores a
+  // threshold pair, so it can always be seen and cleared.
+  const balanceReading = (s.usage || []).find((r) => r.kind === 'provider' && r.id === providerId);
+  const showBalanceAlerts = !!(balanceReading?.balance || balanceReading?.spend || provider?.balanceThresholds);
 
   const save = async () => {
     setBusy('save'); setErr(''); setNote('');
     const doc = { name: f.name, style: f.style, endpoint: f.endpoint.trim(), stream: f.stream, aggregator: f.aggregator, models: models.map(stripModel) };
+    if (showBalanceAlerts) doc.balanceThresholds = { warn: f.balanceWarn.trim(), bad: f.balanceBad.trim() };
     if (f.clearKey) doc.apiKey = '';
     else if (f.apiKey) doc.apiKey = f.apiKey;
     try {
@@ -691,6 +708,15 @@ function ProviderDialog({ provider, onClose }) {
           <div><div>Stream responses</div><div class="text-xs text-muted">Turn off only for providers that reject streaming.</div></div>
           <${Toggle} label="Stream responses" checked=${f.stream} onChange=${set('stream')} />
         </div>
+        ${showBalanceAlerts && html`<${Row} title="Balance alerts"
+          desc="The chip turns amber at or below the warn amount and red at or below the bad amount, in the balance's currency. Set both, or neither.">
+          <label class="flex w-32 flex-col gap-1 text-[13px]"><span class="text-muted">Warn at or below</span>
+            <input class=${inputCls} inputmode="decimal" value=${f.balanceWarn} onInput=${(e) => set('balanceWarn')(e.target.value)} placeholder="none" />
+          </label>
+          <label class="flex w-32 flex-col gap-1 text-[13px]"><span class="text-muted">Bad at or below</span>
+            <input class=${inputCls} inputmode="decimal" value=${f.balanceBad} onInput=${(e) => set('balanceBad')(e.target.value)} placeholder="none" />
+          </label>
+        </${Row}>`}
       </div>
 
       <div data-section="models" class=${section === 'models' ? 'flex-1 min-h-0 flex flex-col gap-2 text-[13px] overflow-y-auto' : 'hidden'}>
@@ -757,7 +783,7 @@ const EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 function ModelRow({ model: m, providerStyle, onChange, onRemove }) {
   const [open, setOpen] = useState(false);
   const kind = mediaKind(m);
-  const media = kind === 'image' || kind === 'video';
+  const media = kind === 'image' || kind === 'video' || kind === 'music';
   const set = optionCount(m.mediaOptions);
   const put = (k, v) => {
     const next = { ...m };
@@ -788,6 +814,7 @@ function ModelRow({ model: m, providerStyle, onChange, onRemove }) {
       ${set > 0 && html`<span class="hidden sm:inline text-[11px] text-muted border border-line rounded px-1.5 shrink-0">${set} option${set === 1 ? '' : 's'} set</span>`}
       ${m.listed === false && html`<span class="text-[11px] text-faint shrink-0" title="Not offered in the chat picker">hidden</span>`}
       ${m.contextWindow > 0 && html`<span class="text-xs text-faint shrink-0">${fmtTokens(m.contextWindow)}</span>`}
+      ${m.pricing?.requestUsd != null && html`<span class="text-xs text-faint shrink-0">${fmtUsd(m.pricing.requestUsd)} per request</span>`}
       <button type="button" aria-label=${'Remove ' + m.id} title="Remove from this provider"
         onClick=${onRemove} class="size-6 inline-flex items-center justify-center rounded text-faint hover:text-fg hover:bg-hover shrink-0">
         <${Icon} name="x" size=${13} /></button>
@@ -811,7 +838,7 @@ function ModelRow({ model: m, providerStyle, onChange, onRemove }) {
         <input class=${inputCls} value=${m.name ?? ''} placeholder=${m.id} onChange=${(e) => put('name', e.target.value.trim())} />
       </label>
       ${kind && html`<p class="sm:col-span-2 text-xs text-muted border-t border-line pt-3">
-        ${set > 0 ? `${set} option${set === 1 ? '' : 's'} saved. ` : ''}${kind === 'image' || kind === 'video' ? 'Generation options' : 'Voice and language defaults'} are set where the model is used:
+        ${set > 0 ? `${set} option${set === 1 ? '' : 's'} saved. ` : ''}${media ? 'Generation options' : 'Voice and language defaults'} are set where the model is used:
         <a class="underline" href=${'#/settings/models/' + MEDIA_TAB[kind]}>Models → ${MEDIA_TAB[kind][0].toUpperCase() + MEDIA_TAB[kind].slice(1)}</a>.
       </p>`}
       ${!media && html`<label class="flex flex-col gap-1 sm:col-span-2">
@@ -836,10 +863,10 @@ function ModelRow({ model: m, providerStyle, onChange, onRemove }) {
   </div>`;
 }
 
-// A media model is one a media role runs: image, video, speech, or
-// speech-to-text. Its options are edited where the role is picked
-// (Settings → Models); image and video take no text-generation fields.
-const MEDIA_TAB = { image: 'image', video: 'video', speech: 'audio', transcription: 'audio' };
+// A media model is one a media role runs: image, video, speech,
+// speech-to-text, or music. Its options are edited where the role is picked
+// (Settings → Models); image, video, and music take no text-generation fields.
+const MEDIA_TAB = { image: 'image', video: 'video', speech: 'audio', transcription: 'audio', music: 'audio' };
 const mediaKind = (m) => m.modelType in MEDIA_TAB ? m.modelType
   : !m.modelType && (m.outputModalities || []).includes('image') ? 'image'
     : !m.modelType && (m.outputModalities || []).includes('video') ? 'video' : '';
@@ -1183,8 +1210,130 @@ function Profile() {
         </div>
       </section>`;
     })}
+    <${LearnedAboutYou} onProfile=${(d) => setLoad({ status: 'ready', doc: d })} />
     ${doc && html`<p class="text-[12px] text-faint">Both are plain Markdown files in <span class="font-mono break-all">${doc.dir}</span> — edit them by hand if you prefer; threads pick up the change from their next message. Your time zone is read from this machine.</p>`}
   </div>`;
+}
+
+// LearnedAboutYou is the Profile page's third card: what the nightly pass
+// learned from the owner's own messages. About lines ride every thread;
+// style lines reach only a persona with Use learned style on. The owner
+// reads each line, forgets it, or moves it into user.md / soul.md — the
+// promote answers the updated profile, which the page adopts. The checkbox
+// is memory.learn; the lists dim while learning is off and the whole card
+// is disabled while memory itself is off.
+function LearnedAboutYou({ onProfile }) {
+  const [load, setLoad] = useState({ status: 'loading' });
+  const [sett, setSett] = useState({ status: 'loading' });
+  const [maintAt, setMaintAt] = useState(null);
+  const [busy, setBusy] = useState(() => new Set());
+  const [learnBusy, setLearnBusy] = useState(false);
+
+  const fetchLearned = () => api.memoryLearned().then(
+    (view) => setLoad({ status: 'ready', view }),
+    (e) => setLoad({ status: 'error', error: errorText(e) }),
+  );
+  const fetchAll = async () => {
+    setLoad({ status: 'loading' });
+    setSett({ status: 'loading' });
+    try {
+      const [view, doc, maint] = await Promise.all([api.memoryLearned(), api.settings(), api.memoryMaintenance()]);
+      setLoad({ status: 'ready', view });
+      setSett({ status: 'ready', doc });
+      setMaintAt(maint?.at || '03:00');
+    } catch (e) {
+      setLoad({ status: 'error', error: errorText(e) });
+      setSett({ status: 'error' });
+    }
+  };
+  useEffect(() => { void fetchAll(); }, []);
+
+  const view = load.status === 'ready' ? load.view : null;
+  const about = view?.about || [];
+  const style = view?.style || [];
+  const empty = about.length === 0 && style.length === 0;
+  const memoryOff = sett.status === 'ready' && sett.doc?.memory?.enabled === 'off';
+  // The view's enabled is the server's word — memory and learning both on.
+  // The checkbox reads memory.learn from the settings document.
+  const learningOff = view !== null && !view.enabled && !memoryOff;
+  const learnOn = sett.status === 'ready' ? sett.doc?.memory?.learn !== 'off' : view?.enabled !== false;
+
+  const drop = (id) => setLoad((x) => x.status === 'ready' ? {
+    ...x,
+    view: { ...x.view, about: x.view.about.filter((l) => l.id !== id), style: x.view.style.filter((l) => l.id !== id) },
+  } : x);
+
+  const act = async (line, kind) => {
+    if (busy.has(line.id)) return;
+    setBusy((s) => new Set(s).add(line.id));
+    try {
+      if (kind === 'forget') {
+        await api.forgetLearned(line.id);
+        drop(line.id);
+      } else {
+        // Promote answers the updated profile; the page's file editors
+        // adopt it so a later save does not write the line back out.
+        const doc = await api.promoteLearned(line.id);
+        drop(line.id);
+        onProfile?.(doc);
+      }
+    } catch (e) { toast(errorText(e), 'error'); }
+    setBusy((s) => { const n = new Set(s); n.delete(line.id); return n; });
+  };
+
+  const setLearn = async (on) => {
+    if (learnBusy) return;
+    setLearnBusy(true);
+    try {
+      const d = await api.setSetting('memory.learn', on ? 'on' : 'off');
+      setSett({ status: 'ready', doc: d });
+      void fetchLearned();
+    } catch (e) { toast(errorText(e), 'error'); }
+    setLearnBusy(false);
+  };
+
+  const lineRow = (l, promote) => html`<div key=${l.id} class="flex items-start gap-3 px-4 py-3">
+    <p class="flex-1 min-w-0 text-[13px] leading-relaxed">${l.text}</p>
+    <div class="flex items-center gap-1.5 shrink-0">
+      <${Button} kind="ghost" disabled=${busy.has(l.id) || memoryOff} onClick=${() => act(l, 'forget')}>Forget</${Button}>
+      <${Button} kind="ghost" disabled=${busy.has(l.id) || memoryOff} onClick=${() => act(l, promote)}>${promote === 'user.md' ? 'Move to user.md' : 'Move to soul.md'}</${Button}>
+    </div>
+  </div>`;
+
+  const lists = html`<div class=${cx('flex flex-col gap-5', (learningOff || memoryOff) && 'opacity-60')}>
+    ${about.length > 0 && html`<div>
+      <div class="px-1 pb-1.5 text-[12px] font-medium text-muted">About you</div>
+      <div class="rounded-xl border border-line bg-panel divide-y divide-line">${about.map((l) => lineRow(l, 'user.md'))}</div>
+    </div>`}
+    ${style.length > 0 && html`<div>
+      <div class="px-1 pb-1.5 text-[12px] font-medium text-muted">Style</div>
+      <div class="rounded-xl border border-line bg-panel divide-y divide-line">${style.map((l) => lineRow(l, 'soul.md'))}</div>
+    </div>`}
+    ${empty && view?.enabled && html`<p class="text-[13px] text-muted px-1">${maintAt === 'off'
+      ? html`Nothing learned yet. The nightly pass is off in <a class="text-accent hover:underline" href="#/settings/memory">Settings → Memory</a>.`
+      : `Nothing learned yet. NusaShell learns from your messages each night at ${maintAt || '…'}.`}</p>`}
+  </div>`;
+
+  return html`<section>
+    <${SectionTitle} title="Learned about you" />
+    ${load.status === 'loading' && html`<div class="flex flex-col gap-2"><div class="skeleton h-5 w-40"></div><div class="skeleton h-32 rounded-xl"></div></div>`}
+    ${load.status === 'error' && html`<${ErrorBlock} title="Could not load learned lines" message=${load.error} onRetry=${fetchAll} />`}
+    ${load.status === 'ready' && html`<${Card}>
+      <div class="px-4 py-3.5 flex items-center gap-4">
+        <div class="flex-1 min-w-0">
+          <div class="text-[13px] font-medium">Let NusaShell learn from my messages</div>
+        </div>
+        <${Toggle} label="Let NusaShell learn from my messages" checked=${learnOn} disabled=${learnBusy || memoryOff} onChange=${setLearn} />
+      </div>
+      ${memoryOff && html`<div class="px-4 py-3.5">
+        <p class="text-[13px] text-muted">Memory is off. Turn it on in <a class="text-accent hover:underline" href="#/settings/memory">Settings → Memory</a> to learn from your messages.</p>
+      </div>`}
+      ${learningOff && html`<div class="px-4 py-3.5">
+        <p class="text-[13px] text-muted">Learning is off. Nothing new is learned, and nothing here is sent to the model.</p>
+      </div>`}
+      <div class="px-4 py-3.5">${lists}</div>
+    </${Card}>`}
+  </section>`;
 }
 
 const fmtKiB = (n) => (n < 1024 ? `${n} B` : `${(n / 1024).toFixed(1)} KiB`);

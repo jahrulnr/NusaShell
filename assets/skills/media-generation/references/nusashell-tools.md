@@ -14,8 +14,9 @@ Use the result from `media_models` for the requested role:
 ## Send the right input
 
 - **Image or video:** use the relevant creative playbook. To keep a series consistent, start from one approved key image when the set is large. Reuse it where supported and relevant. For a clip, pass the frame that should actually open that shot, not the same frame for every shot.
-- **Speech (`speak`):** put what must be said in `text`, with names, numbers, and acronyms written as they should sound when needed. Use `instructions` for tone, pace, and accent. Split long scripts at natural boundaries if needed.
-- **Transcription (`transcribe`):** use it to get text for captions, notes, or a script from audio or video. Set `language` when known; put names and jargon in `prompt` to help with spelling.
+- **Speech (`speak`):** put what must be said in `text`, with names, numbers, and acronyms written as they should sound when needed. Use `instructions` for tone, pace, and accent. Split long scripts at natural boundaries if needed. If no cloud speech model is set, or the cloud call fails, speak uses the installed offline voice when one is ready. Its `voice` argument must match the installed voice.
+- **Music (`generate_music`):** `prompt` (required) says what the music should sound like — genre, mood, instruments, tempo. `lyrics` (optional) is sung when given; leave it out for an instrumental track. `duration_seconds` (optional, 1 to 180) asks for a length; the model may return a shorter track. `reference_image` (optional) is a workspace image path the music should follow — send it only when `media_models` shows the model takes image input.
+- **Transcription (`transcribe`):** use it to get text for captions, notes, or a script from audio or video. Set `language` when known; put names and jargon in `prompt` to help with spelling. When no cloud transcription model is set, transcription can run offline with the Whisper install in Settings → Models → Audio.
 
 Before generating a real person's likeness, confirm their consent. Do not pass off another party's brand as the owner's, or a synthetic image as evidence of a real event.
 

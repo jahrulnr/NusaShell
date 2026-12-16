@@ -14,11 +14,11 @@ export const NONCE_ATTR = 'data-ns';
 // Attributes that make an element behave like renderer chrome. A message may
 // still write them — data-* is allowed so pasted HTML keeps its meaning — but
 // they only count when the nonce matches.
-export const CHROME_ATTRS = ['data-copy', 'data-lang', 'data-diagram', 'data-fn', 'data-fn-def', 'data-media', 'data-kind'];
+export const CHROME_ATTRS = ['data-copy', 'data-lang', 'data-diagram', 'data-diagram-copy', 'data-fn', 'data-fn-def', 'data-media', 'data-kind'];
 
 // Class names that make an element look like chrome; only the renderer's own
 // survive, matching what the sanitizer already does to utility classes.
-export const CHROME_CLASSES = new Set(['codeblock', 'copybtn', 'diagram', 'canvas', 'md-image', 'md-media', 'md-fnref', 'md-footnotes']);
+export const CHROME_CLASSES = new Set(['codeblock', 'copybtn', 'diagram', 'canvas', 'diagram-copy', 'md-image', 'md-media', 'md-fnref', 'md-footnotes']);
 
 let seq = 0;
 

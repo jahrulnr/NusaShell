@@ -129,3 +129,66 @@ func TestUpdateWritesOnlyChangedFiles(t *testing.T) {
 		t.Fatalf("writes = %v; want %v", store.names, want)
 	}
 }
+
+// Append lands a learned line as a new paragraph at the end of the named
+// file and answers the refreshed view.
+func TestAppendAddsParagraphToNamedFile(t *testing.T) {
+	dir := t.TempDir()
+	app := New(repoprofile.New(dir), dir)
+	ctx := t.Context()
+	user := "I am Jahrul."
+	if _, err := app.Update(ctx, Edit{User: &user}); err != nil {
+		t.Fatal(err)
+	}
+	v, err := app.Append(ctx, valueobject.OwnerUserFile, "prefers concise answers")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(v.User, "I am Jahrul.\n\nprefers concise answers") {
+		t.Fatalf("user = %q; want the line appended as a paragraph", v.User)
+	}
+	if v.Soul != "" {
+		t.Fatalf("soul touched: %q", v.Soul)
+	}
+	if _, err := app.Append(ctx, "notes.txt", "x"); apperror.As(err).StatusCode() != 400 {
+		t.Fatalf("bad name = %v; want 400", err)
+	}
+}
+
+// A file at the cap refuses the append with the promote copy; nothing is
+// written.
+func TestAppendFullFileIs413(t *testing.T) {
+	dir := t.TempDir()
+	app := New(repoprofile.New(dir), dir)
+	full := strings.Repeat("x", valueobject.OwnerProfileMaxBytes)
+	if err := repoprofile.New(dir).Write(t.Context(), valueobject.OwnerUserFile, full); err != nil {
+		t.Fatal(err)
+	}
+	_, err := app.Append(t.Context(), valueobject.OwnerUserFile, "a fact")
+	if apperror.As(err).StatusCode() != 413 ||
+		!strings.Contains(err.Error(), "user.md is full. Shorten it, then move the line again.") {
+		t.Fatalf("append = %v; want the 413 promote copy", err)
+	}
+	got, _ := app.Get(t.Context())
+	if got.User != full {
+		t.Fatal("a refused append changed the file")
+	}
+}
+
+// casRefuse loses every compare-and-swap, standing in for a file another
+// writer moved between the read and the write.
+type casRefuse struct{ drepo.OwnerProfile }
+
+func (casRefuse) WriteIfUnchanged(context.Context, string, string, string) (bool, error) {
+	return false, nil
+}
+
+func TestAppendMovedFileIs409(t *testing.T) {
+	dir := t.TempDir()
+	app := New(casRefuse{repoprofile.New(dir)}, dir)
+	_, err := app.Append(t.Context(), valueobject.OwnerUserFile, "a fact")
+	if apperror.As(err).StatusCode() != 409 ||
+		!strings.Contains(err.Error(), "The profile changed while you moved this line. Try again.") {
+		t.Fatalf("append = %v; want the 409 promote copy", err)
+	}
+}

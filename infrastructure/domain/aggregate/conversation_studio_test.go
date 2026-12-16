@@ -23,6 +23,14 @@ func TestStudioInvariants(t *testing.T) {
 	if c.Runtime() != enum.RuntimeStudio || c.Studio() != enum.ModelTypeImage {
 		t.Fatalf("studio runtime = %s kind %s", c.Runtime(), c.Studio())
 	}
+
+	music, err := NewConversation("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := music.SetStudio(enum.ModelTypeMusic); err != nil || music.Studio() != enum.ModelTypeMusic {
+		t.Fatalf("a music studio = %v kind %s", err, music.Studio())
+	}
 	if err := c.BindAgent("claude"); !errors.Is(err, ErrStudioRoom) {
 		t.Fatalf("BindAgent on studio = %v, want ErrStudioRoom", err)
 	}

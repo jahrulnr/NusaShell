@@ -25,6 +25,11 @@ export const PURPOSE_LABELS = {
   title: 'Title',
   guard: 'Guard',
   utility: 'Utility',
+  image: 'Image',
+  video: 'Video',
+  speech: 'Speech',
+  transcription: 'Transcription',
+  music: 'Music',
 };
 export const RUNTIME_LABELS = { harness: 'Provider', agent: 'Agent' };
 

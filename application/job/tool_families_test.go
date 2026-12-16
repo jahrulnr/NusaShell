@@ -28,7 +28,7 @@ func familyDriver(t *testing.T) EnvironmentBundle {
 	for _, name := range []string{
 		"read_file", "exec",
 		"browser_navigate", "browser_click", "browser_snapshot",
-		"generate_image", "generate_video", "speak", "transcribe", "media_models",
+		"generate_image", "generate_video", "speak", "transcribe", "generate_music", "media_models",
 		"chat_list", "chat_notify_owner", "chat_search",
 		"board_get", "board_list", "board_create", "board_watch", "board_unwatch",
 		"board_archive", "board_restore", "board_delete",

@@ -1,14 +1,17 @@
 // Selections in the composer: "@" names threads and projects, "/" names
-// agent commands, files, folders, skills and MCP servers. Positions in the
-// editor are UTF-16 offsets; the wire uses byte offsets into the sent text,
-// converted only at that boundary.
+// agent commands, files, folders, skills and MCP servers, "#" names board
+// tickets. Positions in the editor are UTF-16 offsets; the wire uses byte
+// offsets into the sent text, converted only at that boundary.
 import { rootOf } from './place.js';
 
-// referenceTrigger finds the "@word" or "/word" the caret sits in.
+// referenceTrigger finds the "@word", "/word" or "#12" the caret sits in.
+// "#" opens only once a digit follows it — "# Heading" is prose, not a
+// ticket mention.
 export function referenceTrigger(text, caret) {
   const before = text.slice(0, caret);
-  const match = /(?:^|\s)([@/])([^\s@]*)$/.exec(before);
+  const match = /(?:^|\s)([@/#])([^\s@]*)$/.exec(before);
   if (!match) return null;
+  if (match[1] === '#' && !/^\d/.test(match[2])) return null;
   const suffix = /^[^\s@]*/.exec(text.slice(caret))[0];
   return { start: caret - match[2].length - 1, end: caret + suffix.length, prefix: match[1], query: match[2] };
 }
@@ -99,8 +102,13 @@ export function referenceLabel(candidate, prefix) {
     return c.detail.startsWith('/') ? c.detail : './' + c.detail;
   }
   // A ticket is named by its board ref (#12), the way the board and its
-  // tools name it; the ref already carries its own sigil.
-  if (c.kind === 'ticket') return c.name || '';
+  // tools name it; the ref already carries its own sigil. The server row
+  // carries it as detail and the title as name; the drag shape swaps them —
+  // take whichever field is the bare ref.
+  if (c.kind === 'ticket') {
+    const ref = [c.name, c.detail].find((v) => /^#\d+$/.test(v || ''));
+    return ref || c.name || '';
+  }
   // A memory or automation is named kind:name — no "/" sigil, which would
   // read as a native command on the draft's first line.
   if (c.kind === 'memory' || c.kind === 'automation') return c.kind + ':' + (c.name || '');

@@ -26,6 +26,7 @@ type Config struct {
 	Media         MediaConfig         `json:"media"`
 	Notifications NotificationsConfig `json:"notifications"`
 	Memory        MemoryConfig        `json:"memory"`
+	Search        SearchConfig        `json:"search"`
 	Skills        SkillsConfig        `json:"skills"`
 	WebSearch     WebSearchConfig     `json:"websearch"`
 	Browser       BrowserConfig       `json:"browser"`
@@ -49,6 +50,7 @@ func (c *Config) Normalize() {
 	c.Media.Normalize()
 	c.Notifications.Normalize()
 	c.Memory.Normalize()
+	c.Search.Normalize()
 	c.Skills.Normalize()
 	c.WebSearch.Normalize()
 	c.Browser.Normalize()

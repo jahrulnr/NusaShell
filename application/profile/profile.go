@@ -92,3 +92,37 @@ func (a *App) Update(ctx context.Context, e Edit) (View, error) {
 	}
 	return a.Get(ctx)
 }
+
+// Append adds text as a new paragraph at the end of one profile file —
+// the promote path for a learned line. The merged file is checked against
+// the 8 KB limit first (413), then written only while the file still
+// holds what the append was built on (409 when it moved).
+func (a *App) Append(ctx context.Context, name, text string) (View, error) {
+	if name != valueobject.OwnerUserFile && name != valueobject.OwnerSoulFile {
+		return View{}, apperror.New(400, name+" is not a profile file", nil)
+	}
+	user, soul, err := a.store.Read(ctx)
+	if err != nil {
+		return View{}, err
+	}
+	current := user
+	if name == valueobject.OwnerSoulFile {
+		current = soul
+	}
+	merged := strings.TrimSpace(current)
+	if merged != "" {
+		merged += "\n\n"
+	}
+	merged += strings.TrimSpace(text)
+	if _, err := valueobject.NewOwnerProfileFile(name, merged); err != nil {
+		return View{}, apperror.New(413, name+" is full. Shorten it, then move the line again.", nil)
+	}
+	ok, err := a.store.WriteIfUnchanged(ctx, name, current, merged)
+	if err != nil {
+		return View{}, err
+	}
+	if !ok {
+		return View{}, apperror.New(409, "The profile changed while you moved this line. Try again.", nil)
+	}
+	return a.Get(ctx)
+}

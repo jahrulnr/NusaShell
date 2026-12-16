@@ -251,10 +251,11 @@ export function HomeView() {
   const scroller = useRef();
   const follow = useFollow(scroller, { key: r.key, enabled: controls });
   const kind = studioKind(r);
-  const headings = { image: 'What should we draw?', video: 'What should we film?', speech: 'What should it say?' };
+  const headings = { image: 'What should we draw?', video: 'What should we film?', speech: 'What should it say?', music: 'What should it sound like?' };
   const modes = [
     { id: '', label: 'Agent' }, { id: 'image', label: 'Image' },
     { id: 'video', label: 'Video' }, { id: 'speech', label: 'Speech' },
+    { id: 'music', label: 'Music' },
   ];
   // shown: the room the home draws as a conversation. It is the fresh room
   // once its first message is on its way, and for the one frame after the

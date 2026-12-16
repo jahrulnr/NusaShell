@@ -69,13 +69,28 @@ export function groupCatalogModels(models, { source = 'agent' } = {}) {
       };
       if (keyed) {
         g.variantGroup = true;
-        g.memberIds = {};
+        g.variants = [];
         g._members = [];
       }
       map.set(key, g);
     }
     if (keyed) {
       g._members.push(m);
+      if (m.current) g.current = true;
+      if ((m.contextWindow || 0) > (g.contextWindow || 0)) g.contextWindow = m.contextWindow;
+      continue;
+    }
+    // A server-sent members row is already a group: its id is the group
+    // key — the value the picker selects — and each member carries the
+    // advertised composite id plus its undeclared option picks. The client
+    // never parses those ids; the fields the server sent are the contract.
+    if (Array.isArray(m.members) && m.members.length > 0) {
+      if (!g._acpMembers) {
+        g._acpMembers = [];
+        g.variantGroup = true;
+        g.memberGroup = true;
+      }
+      for (const mm of m.members) g._acpMembers.push(mm);
       if (m.current) g.current = true;
       if ((m.contextWindow || 0) > (g.contextWindow || 0)) g.contextWindow = m.contextWindow;
       continue;
@@ -92,34 +107,69 @@ export function groupCatalogModels(models, { source = 'agent' } = {}) {
     if (m.current) g.current = true;
     if ((m.contextWindow || 0) > (g.contextWindow || 0)) g.contextWindow = m.contextWindow;
   }
-  // Variant groups resolve their fields from the members' server-sent
-  // variant markers: id is a concrete member id (the default pick), and
-  // memberIds maps each effort — '' for the no-effort member — to the
-  // member the turn should send, preferring a non-fast member on ties.
+  // Every group resolves to one internal shape: variantKeys lists the
+  // group's keys in control order and variantMembers lists each member's
+  // advertised id with its values keyed by those keys. A member's values
+  // equal the selection on every key — a key a member does not carry
+  // compares as absent.
   for (const [key, g] of map) {
+    // Server member rows: keys are the option ids in order of first
+    // appearance across members; values are each member's options verbatim.
+    const acpMembers = g._acpMembers;
+    if (acpMembers) {
+      const keys = [];
+      const seenKeys = new Set();
+      const members = [];
+      for (const mm of acpMembers) {
+        if (!mm || typeof mm.id !== 'string' || !mm.id) continue;
+        const values = {};
+        for (const o of Array.isArray(mm.options) ? mm.options : []) {
+          if (!o || typeof o.id !== 'string' || !o.id) continue;
+          values[o.id] = String(o.value ?? '');
+          if (!seenKeys.has(o.id)) {
+            seenKeys.add(o.id);
+            keys.push({ key: o.id });
+          }
+        }
+        members.push({ id: mm.id, values });
+      }
+      g.variantKeys = keys;
+      g.variantMembers = members;
+      g.hasShort = true;
+      delete g._acpMembers;
+      continue;
+    }
     const members = g._members;
     if (!members) continue;
     const effortOf = (m) => (m.variant && m.variant.effort) || '';
+    const routeOf = (m) => (m.variant && m.variant.route) || '';
     const isFast = (m) => m.variant.fast === true;
     const seen = new Set();
+    const routes = new Set();
+    const fasts = new Set();
     for (const m of members) {
       const e = effortOf(m);
       if (e && !seen.has(e)) { seen.add(e); g.efforts.push(e); }
+      const f = isFast(m);
+      routes.add(routeOf(m));
+      fasts.add(f);
+      g.variants.push({ id: m.id, effort: e, fast: f, route: routeOf(m) });
     }
-    const memberIds = {};
-    const slot = (effort) => {
-      const cands = members.filter((m) => effortOf(m) === effort);
-      const pick = cands.find((m) => !isFast(m)) || cands[0];
-      if (pick) memberIds[effort] = pick.id;
-    };
-    slot('');
-    for (const e of g.efforts) slot(e);
-    g.memberIds = memberIds;
+    g.routes = [...routes];
+    g.fasts = [...fasts].sort();
     g.id = (members.find((m) => !effortOf(m) && !isFast(m))
       || members.find((m) => !isFast(m))
       || members[0]).id;
     g.name = shortModelName(members[0].name, key);
     g.hasShort = true;
+    // The same internal shape the server member rows produce: keys in
+    // the order the picker's controls already draw them (effort, route,
+    // fast) and each member's marker values keyed by those keys.
+    g.variantKeys = [{ key: 'effort' }, { key: 'route' }, { key: 'fast' }];
+    g.variantMembers = g.variants.map((v) => ({
+      id: v.id,
+      values: { effort: v.effort, fast: v.fast, route: v.route },
+    }));
     delete g._members;
   }
   // Prefer a stable effort order when the catalog listed them out of order.
@@ -137,13 +187,105 @@ export function groupCatalogModels(models, { source = 'agent' } = {}) {
   return [...map.values()];
 }
 
-// variantModelId resolves a variant group's effort choice to the concrete
-// member id the turn sends. It reads memberIds only — it never builds an
-// id string — and falls back to the group's default member id.
-export function variantModelId(group, effort) {
-  const ids = (group && group.memberIds) || {};
-  const id = ids[effort || ''];
-  return id || (group ? group.id : '');
+// variantModelId resolves a group's key→value selection to the concrete
+// member id the turn sends. A selection resolves only when a member's
+// values equal it on every key the group has — a key a member does not
+// carry compares as absent. The answer is an advertised member id or
+// null: it never builds an id string and never falls back to another
+// member, so a combination the members do not carry is not selectable.
+export function variantModelId(group, selection) {
+  const g = group || {};
+  const sel = selection || {};
+  const keys = g.variantKeys || [];
+  const hit = (g.variantMembers || []).find((m) =>
+    keys.every((k) => (m.values[k.key] ?? '') === (sel[k.key] ?? '')));
+  return hit ? hit.id : null;
+}
+
+// variantOptions lists, for each of a group's keys, every value any member
+// carries — the offered set is the group's own, not the values reachable
+// from one selection (#285 design B re-pick). A member that does not carry
+// a key compares as absent: the empty value is offered only when some
+// member lacks the key. Values follow the group's canonical order where
+// one exists (efforts sorted, routes and fasts in first-appearance order)
+// and advertised member order otherwise. keys lists every group key —
+// a key whose whole group carries one value offers no choice, and the
+// picker's one-value rule hides its control.
+export function variantOptions(group) {
+  const g = group || {};
+  const keys = g.variantKeys || [];
+  const members = g.variantMembers || [];
+  const at = (m, k) => m.values[k] ?? '';
+  const orderOf = { effort: g.efforts, route: g.routes, fast: g.fasts };
+  const out = [];
+  for (const k of keys) {
+    const vals = [];
+    const seen = new Set();
+    for (const m of members) {
+      const v = at(m, k.key);
+      if (!seen.has(v)) {
+        seen.add(v);
+        vals.push(v);
+      }
+    }
+    if (!vals.length) continue;
+    const canon = orderOf[k.key];
+    if (canon && canon.length) {
+      const pos = new Map(canon.map((v, i) => [v, i]));
+      vals.sort((a, b) => (pos.get(a) ?? vals.length) - (pos.get(b) ?? vals.length));
+    }
+    out.push({ key: k.key, values: vals });
+  }
+  return { keys: out };
+}
+
+// variantRepick resolves one control change to the member the turn sends
+// (#285 design B re-pick, owner-approved). Given the current selection —
+// a key→value map over the group's keys, absent comparing as '' — and a
+// change of key to value:
+//   a. S' = S with S'[key] = value. A member matching S' on every group
+//      key wins outright; every other value stays as it is.
+//   b. Otherwise the candidates are the members carrying value for key —
+//      step b always finds one because a control offers only values some
+//      member carries; when it does not, the function returns null and
+//      the picker sends nothing rather than building an id. The winner
+//      matches the most of S's other keys (absent compares as absent);
+//      ties go to the earlier member in advertised order.
+// The answer is { id, member, changed }: id is the advertised member id —
+// never a built string — member is that member's {id, values} record, and
+// changed lists the group keys, other than the one changed, whose value
+// the new member carries differently than S. An exact hit has changed [].
+export function variantRepick(group, selection, key, value) {
+  const g = group || {};
+  const sel = selection || {};
+  const keys = g.variantKeys || [];
+  const members = g.variantMembers || [];
+  if (!keys.some((k) => k.key === key)) return null;
+  const at = (m, k) => m.values[k] ?? '';
+  const selAt = (k) => sel[k] ?? '';
+  const s2 = { ...sel, [key]: value };
+  const exactId = variantModelId(g, s2);
+  if (exactId) {
+    return { id: exactId, member: members.find((m) => m.id === exactId), changed: [] };
+  }
+  let best = null;
+  let bestScore = -1;
+  for (const m of members) {
+    if (at(m, key) !== value) continue;
+    let score = 0;
+    for (const k of keys) {
+      if (k.key !== key && at(m, k.key) === selAt(k.key)) score++;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      best = m;
+    }
+  }
+  if (!best) return null;
+  const changed = keys
+    .filter((k) => k.key !== key && at(best, k.key) !== selAt(k.key))
+    .map((k) => k.key);
+  return { id: best.id, member: best, changed };
 }
 
 // modelRowId is the short id the picker stores and the turn accepts —

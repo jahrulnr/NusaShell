@@ -306,13 +306,15 @@ type referenceRecord struct {
 	Kind  string `json:"kind"`
 	ID    string `json:"id"`
 	Label string `json:"label"`
-	// URL and Live are the browser_tab send-time resolution; both stay
-	// absent on every other kind and on references written before the
-	// fields existed, so their records keep their old bytes.
-	URL   string `json:"url,omitempty"`
-	Live  bool   `json:"live,omitempty"`
-	Start int    `json:"start"`
-	End   int    `json:"end"`
+	// URL and Live are the browser_tab send-time resolution; Skills is the
+	// ticket send-time resolution. All stay absent on every other kind and
+	// on references written before the fields existed, so their records
+	// keep their old bytes.
+	URL    string   `json:"url,omitempty"`
+	Live   bool     `json:"live,omitempty"`
+	Skills []string `json:"skills,omitempty"`
+	Start  int      `json:"start"`
+	End    int      `json:"end"`
 }
 
 type annotationRecord struct {
@@ -497,7 +499,7 @@ func encodeReferences(refs []valueobject.Reference) []referenceRecord {
 	var out []referenceRecord
 	for _, ref := range refs {
 		out = append(out, referenceRecord{
-			Kind: ref.Kind().String(), ID: ref.ID(), Label: ref.Label(), URL: ref.URL(), Live: ref.Live(), Start: ref.Start(), End: ref.End(),
+			Kind: ref.Kind().String(), ID: ref.ID(), Label: ref.Label(), URL: ref.URL(), Live: ref.Live(), Skills: ref.Skills(), Start: ref.Start(), End: ref.End(),
 		})
 	}
 	return out
@@ -651,6 +653,7 @@ func decodeMessage(r messageRecord) (entity.Message, error) {
 			if ref.Kind() == enum.ReferenceBrowserTab {
 				ref = ref.WithBrowserTab(rec.URL, rec.Live)
 			}
+			ref = ref.WithSkills(rec.Skills)
 			refs = append(refs, ref)
 		}
 		if err := m.SetReferences(refs); err != nil {

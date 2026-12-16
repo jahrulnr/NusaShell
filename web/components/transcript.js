@@ -3,7 +3,7 @@
 // calls fold into collapsible "work" groups between prose.
 import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { renderInto, renderUserInto, disposeTree, handleCopyClick } from '../lib/markdown.js';
-import { historyItems, liveHistory, liveSegments, joinText, group, thoughtRuns, foldGhosts, placeSubagents, applyLiveEnd, toolEnding, userLayout, relayName, chatOrigin, handoffTitle, provenance, turnEnds, turnSeconds, isQuietReply, foldHeartbeats, ownerResolution, reminderBody, reminderBodies } from '../lib/turn.js';
+import { historyItems, liveHistory, liveSegments, joinText, group, thoughtRuns, foldGhosts, placeSubagents, applyLiveEnd, toolEnding, userLayout, relayName, chatOrigin, handoffTitle, provenance, turnEndDetails, turnSeconds, isQuietReply, foldHeartbeats, ownerResolution, reminderBody, reminderBodies } from '../lib/turn.js';
 import { queuedFor, watchQueued } from '../lib/queued.js';
 import { ToolRow, SubagentCard, DelegatedRow } from './toolcard.js';
 import { Attachments, ToolMedia } from './media.js';
@@ -19,10 +19,11 @@ import { paneProjectId } from './sidepane.js';
 import { editMessage, isBusy, retry, selection, loadEarlier, loadHistory, answerApproval, annotationLabel, navigate, waitingPrompt, roomLine, liveStatus, honestyCard, workingBlind, isBossRoom, applyRoomInfo, storedEditBody, fileAttachments, keptFileChip, buildEditBody, uploadInto, studioModel, studioKind, referenceAction, useAsReference } from '../lib/chat.js';
 import { BossIntro } from './boss.js';
 import { emit, state, toast, useStore } from '../lib/store.js';
-import { openPreview, openFileLink } from './preview.js';
+import { openPreview, openFileLink, openDiagramLink, openDiagramKey } from './preview.js';
 import { api, errorText } from '../lib/api.js';
 import { Icon } from './icons.js';
 import { cx, Button, Checkbox, ErrorBlock, Marker } from './ui.js';
+import { FeedbackButtons } from './feedback.js';
 import { fallbackNoticeText } from '../lib/binding.js';
 import { AUTO_CONTINUE_LIMIT } from '../lib/disclosures.js';
 
@@ -151,7 +152,9 @@ function RecycledRow({ scroller, estimate, initiallyMounted, rowKey, children })
     return () => { measure(); stop(); };
   }, [scroller]);
   const held = !mounted;
-  return html`<div ref=${ref} class="flex flex-col" data-recycled-row data-row-key=${rowKey} data-held=${held ? '' : undefined} style=${held ? `height:${size.current.px}px` : ''}>${mounted ? children : null}</div>`;
+  // `group` is the hover scope the reply footer's Copy and rating thumbs
+  // reveal in — the same idiom the user message's footer already uses.
+  return html`<div ref=${ref} class="group flex flex-col" data-recycled-row data-row-key=${rowKey} data-held=${held ? '' : undefined} style=${held ? `height:${size.current.px}px` : ''}>${mounted ? children : null}</div>`;
 }
 
 // HarnessResolution is the transcript's row for the one harness line the
@@ -199,7 +202,7 @@ function openThreadLink(ev) {
 function openEmbed(ev) {
   const b = ev.target.closest?.('[data-media-url]');
   if (!b) return false;
-  openPreview(b.dataset.mediaUrl, b.dataset.mediaName);
+  openPreview(b.dataset.mediaUrl, b.dataset.mediaName, 0, b);
   return true;
 }
 // openTicketLink follows a "#N" ticket link to the room's board pane: the
@@ -214,7 +217,7 @@ function openTicketLink(ev, room) {
   emit();
   return true;
 }
-const onMarkdownClick = (e, room) => { if (!openEmbed(e) && !openThreadLink(e) && !openTicketLink(e, room) && !openFileLink(e)) handleCopyClick(e); };
+const onMarkdownClick = (e, room) => { if (!openEmbed(e) && !openDiagramLink(e) && !openThreadLink(e) && !openTicketLink(e, room) && !openFileLink(e)) handleCopyClick(e); };
 
 // quote marks a reply's prose as text the selection bar may quote. room
 // is the thread whose workspace the message's local paths resolve in.
@@ -229,7 +232,7 @@ export function Markdown({ text, room, class: cls = '', quote = false }) {
   const ticket = ticketIndex(paneProjectId(room));
   useLayoutEffect(() => { renderInto(ref.current, text, { conversationId, mention, ticket }); }, [text, conversationId, mention.key, ticket.key]);
   useEffect(() => () => ref.current && disposeTree(ref.current), []);
-  return html`<div ref=${ref} class=${cx('md', cls)} data-quote=${quote ? '' : undefined} onClick=${(e) => onMarkdownClick(e, room)}></div>`;
+  return html`<div ref=${ref} class=${cx('md', cls)} data-quote=${quote ? '' : undefined} onClick=${(e) => onMarkdownClick(e, room)} onKeyDown=${openDiagramKey}></div>`;
 }
 
 // UserMarkdown renders owner-typed text: the usermark profile keeps
@@ -244,7 +247,7 @@ function UserMarkdown({ text, refs, room }) {
   const ticket = ticketIndex(paneProjectId(room));
   useLayoutEffect(() => { renderUserInto(ref.current, text, refs, { conversationId, mention, ticket }); }, [text, key, conversationId, mention.key, ticket.key]);
   useEffect(() => () => ref.current && disposeTree(ref.current), []);
-  return html`<div ref=${ref} class="md" data-quote="" onClick=${(e) => onMarkdownClick(e, room)}></div>`;
+  return html`<div ref=${ref} class="md" data-quote="" onClick=${(e) => onMarkdownClick(e, room)} onKeyDown=${openDiagramKey}></div>`;
 }
 
 // OriginHead heads a prompt that is not the owner's own words: who sent it,
@@ -484,10 +487,10 @@ function EditSheet({ room, msg, text, onClose }) {
   const studio = studioKind(room);
   const agentRoom = selection(room).runtime === 'agent';
   // The room takes new files the way the composer does: a speech studio
-  // none, an image studio only when its model reads images, a video
-  // studio frames and audio, any other room everything.
+  // none, an image or music studio only when its model reads images, a
+  // video studio frames and audio, any other room everything.
   const mediaInputs = studioModel(room)?.inputModalities || [];
-  const canAdd = !studio || studio === 'video' || (studio === 'image' && mediaInputs.includes('image'));
+  const canAdd = !studio || studio === 'video' || ((studio === 'image' || studio === 'music') && mediaInputs.includes('image'));
   // held counts every image the edited message would carry — kept stored
   // files plus the draft's added ones — for the video cap.
   const heldImages = (d, exclude) => {
@@ -1088,12 +1091,15 @@ export function Transcript({ room, scroller, onAnchorLost }) {
   const liveGroups = group(joinText(foldGhosts(placeSubagents(liveItems, liveEnd))));
   // A finished turn ends with a button that copies what it said, as the
   // Markdown it was written in; a running turn gets one once it ends.
-  const histEnds = turnEnds(items);
-  const liveEnds = r.live?.terminal ? turnEnds(liveGroups) : new Map();
+  // The same row carries the reply's rating pair — bound to the stored
+  // message the last text came from, so a live turn (no stored id yet)
+  // shows none until history lands it.
+  const histEnds = turnEndDetails(items);
+  const liveEnds = r.live?.terminal ? turnEndDetails(liveGroups) : new Map();
   const withCopy = (ends) => (it, i, live) => {
     const node = renderItem(it, live);
-    const md = ends.get(i);
-    return md === undefined ? node : html`${node}<div key=${it.id + ':copy'} class="flex -mt-2 -ml-1.5"><${CopyButton} text=${md} label="Copy response" /></div>`;
+    const end = ends.get(i);
+    return end === undefined ? node : html`${node}<div key=${it.id + ':copy'} class="flex -mt-2 -ml-1.5 items-center gap-0.5"><${CopyButton} text=${end.md} label="Copy response" />${end.source ? html`<${FeedbackButtons} room=${r} messageId=${end.source} feedback=${end.feedback} />` : null}</div>`;
   };
 
   // Older pages load as the reader nears the top, one page for one crossing
@@ -1297,7 +1303,7 @@ export function Transcript({ room, scroller, onAnchorLost }) {
       case 'approval': return html`<${ApprovalCard} key=${it.id} room=${r} seg=${it} />`;
       case 'elicitation': return html`<${ElicitationCard} key=${it.id} room=${r} seg=${it} />`;
       case 'plan': return html`<${PlanCard} key=${it.id} entries=${it.entries} />`;
-      case 'media': return html`<${Attachments} key=${it.id} room=${r} list=${it.attachments} start actions=${mediaAction(r)} />`;
+      case 'media': return html`<${Attachments} key=${it.id} room=${r} list=${it.attachments} start actions=${mediaAction(r)} player />`;
       case 'delivery': return html`<${Delivery} key=${it.id} room=${r} item=${it} />`;
       default: return null;
     }

@@ -20,6 +20,7 @@ import { editProject } from './projects.js';
 import { bindingFact } from '../lib/binding.js';
 import { slug } from '../lib/references.js';
 import { roomAvatar } from '../lib/thread-avatar.js';
+import { AvatarIcon } from './avatar-icons.js';
 import { UsageRings } from './usage-rings.js';
 import { readDrag, dragKind } from '../lib/dnd.js';
 import { ReferenceSource, ReferenceMenuItem } from './reference-source.js';
@@ -499,6 +500,7 @@ export function ThreadRow({ thread: x, active, compact, projects, onDelete, chat
   const bindFact = bindingFact(x);
   // A thread with no label cannot be named in a message: no drag, no action.
   const candidate = x.label ? { kind: 'conversation', id: x.id, name: x.label, detail: x.title || '' } : null;
+  const avatar = roomAvatar(x);
   const body = html`<a href=${'#/c/' + encodeURIComponent(x.id)} aria-current=${active ? 'page' : undefined} data-thread-row=${x.id}
       onClick=${onOpen ? (e) => {
         // A plain click opens the room inside the pane; a modified click
@@ -510,7 +512,7 @@ export function ThreadRow({ thread: x, active, compact, projects, onDelete, chat
       title=${chats?.length ? chatTitles(chats) : undefined}
       class=${cx('flex-1 min-w-0 flex items-center gap-2 pl-2.5 pr-1 text-[13px]', status || chatLine ? 'min-h-8 py-1' : compact ? 'h-7' : 'h-8', active ? 'text-fg' : 'text-muted hover:text-fg')}>
       ${watching(x) ? html`<span class="orb live" title="Working"></span>` : failed ? html`<span class="size-2 shrink-0 rounded-full bg-bad" title="Last turn failed"></span>` : work ? html`<span class="orb idle" title=${work}></span>` : compact ? null : html`<span class="size-2 shrink-0"></span>`}
-      <span aria-hidden="true" class="flex size-5 shrink-0 items-center justify-center rounded-md bg-raised text-[12px] leading-none text-muted">${roomAvatar(x)}</span>
+      <span data-avatar aria-hidden="true" class="flex size-5 shrink-0 items-center justify-center rounded-md bg-raised text-[12px] leading-none text-muted">${avatar.kind === 'icon' ? html`<${AvatarIcon} name=${avatar.name} size=${14} />` : avatar.text}</span>
       <span class="min-w-0 flex-1 flex flex-col">
         <span class="truncate flex items-center gap-1.5">
           ${x.title || 'Untitled thread'}

@@ -428,6 +428,12 @@ type Conversation interface {
 	// first — backs the conversation list UI.
 	List(ctx context.Context) ([]ConversationInfo, error)
 
+	// UpdatedSince returns the ids of conversations whose record shows an
+	// update at or after since, newest activity first. It reads the same
+	// metadata the list does — never a history file — so a caller scanning
+	// for recently active rooms does not parse every thread.
+	UpdatedSince(ctx context.Context, since time.Time) ([]string, error)
+
 	// Load rebuilds the conversation's LIVE context: providerID/modelID bindings
 	// plus the active segment — the messages the model actually sees. Sealed
 	// archive segments stay on disk; LoadAt reaches them. The Provider and

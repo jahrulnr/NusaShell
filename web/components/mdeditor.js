@@ -9,7 +9,7 @@ import { renderInto, disposeTree, handleCopyClick } from '../lib/markdown.js';
 import { currentRoomId } from '../lib/store.js';
 import { readDrag, dragKind } from '../lib/dnd.js';
 import { referenceLabel } from '../lib/references.js';
-import { openFileLink } from './preview.js';
+import { openFileLink, openDiagramLink, openDiagramKey } from './preview.js';
 import { Icon } from './icons.js';
 import { cx } from './ui.js';
 
@@ -40,7 +40,7 @@ function Preview({ text }) {
   const conversationId = currentRoomId();
   useLayoutEffect(() => { if (ref.current) renderInto(ref.current, text || '', { conversationId }); }, [text, conversationId]);
   useEffect(() => () => ref.current && disposeTree(ref.current), []);
-  return html`<div ref=${ref} class="md text-[13px]" onClick=${(e) => { if (!openFileLink(e)) handleCopyClick(e); }}></div>`;
+  return html`<div ref=${ref} class="md text-[13px]" onClick=${(e) => { if (!openFileLink(e) && !openDiagramLink(e)) handleCopyClick(e); }} onKeyDown=${openDiagramKey}></div>`;
 }
 
 export function MdEditor({ value, onInput, onSubmit, onCancel, onFiles, placeholder = 'Markdown works.', label = 'Description', rows = 8, autofocus = false, disabled = false, footer }) {

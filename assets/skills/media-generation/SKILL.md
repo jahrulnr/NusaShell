@@ -11,7 +11,7 @@ metadata:
 
 - **Prompt, prompt revision, or storyboard:** return the requested text. Do not call `media_models` or render anything.
 - **Image, photo edit, video, speech, or transcription using NusaShell:** read [NusaShell media tools](references/nusashell-tools.md) and check `media_models` before the first media request in the thread and after a refusal. Read the relevant creative playbook too if you need to write a prompt.
-- **Music:** use the music playbook to write a prompt. NusaShell has no built-in music generator; `speak` is not a substitute. If the user asks for an actual asset and no authorized, compatible tool is available, explain the limitation and offer the prompt. Do not switch services silently.
+- **Music:** use the music playbook to write a prompt. NusaShell generates music with the `generate_music` tool when the Music model is set; `speak` is not a substitute. If the user asks for an actual asset and no authorized, compatible tool is available, explain the limitation and offer the prompt. Do not switch services silently.
 
 ## Pick the creative playbook
 

@@ -14,6 +14,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	repoboard "github.com/jahrulnr/nusashell/infrastructure/repository/board"
@@ -515,5 +516,73 @@ func TestBoardListRefQueryBypassesFilters(t *testing.T) {
 	}
 	if !strings.Contains(out, "1 of 1 tickets") || !strings.Contains(out, "#1 [task · done · medium] Done target") {
 		t.Fatalf("ref list: %s", out)
+	}
+}
+
+// mcpBoardSearch is a canned appboard.BoardIndexer for list output tests.
+type mcpBoardSearch struct {
+	model string
+	hits  []dservice.BoardMeaningHit
+}
+
+func (f *mcpBoardSearch) Reindex(context.Context, string) {}
+func (f *mcpBoardSearch) Drop(context.Context, string)    {}
+func (f *mcpBoardSearch) Meaning(context.Context, string, string) (string, []dservice.BoardMeaningHit, error) {
+	return f.model, f.hits, nil
+}
+
+func TestBoardMCPListSemanticOutput(t *testing.T) {
+	dir := t.TempDir()
+	db, err := store.Open(context.Background(), filepath.Join(dir, "n.db"), migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	files, err := repoupload.New(filepath.Join(dir, "files"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := appboard.New(repoboard.New(db), boardRooms{
+		"c_a": {ID: "c_a", ProjectID: "p_1", Label: "fox", Title: "Fox"},
+	}, files, nil, appboard.Options{WakeDelay: time.Second})
+	t.Cleanup(app.Close)
+	ctx := context.Background()
+	w, err := app.Create(ctx, "p_1", valueobject.OwnerActor(), appboard.CreateInput{Title: "alpha report"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := app.Create(ctx, "p_1", valueobject.OwnerActor(), appboard.CreateInput{Title: "beta popup"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.UseBoardSearch(&mcpBoardSearch{model: "prov/m1", hits: []dservice.BoardMeaningHit{
+		{TicketID: m.ID, Score: 0.516},
+		{TicketID: w.ID, Score: 0.9},
+	}})
+	cat := Board(app, func(context.Context, string, string) (appboard.FileInput, error) {
+		return appboard.FileInput{}, nil
+	})
+
+	text, err := callBoard(t, cat, "c_a", "list", `{"query":"alpha"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(text, "semantic: on") {
+		t.Fatalf("missing semantic state:\n%s", text)
+	}
+	if !strings.Contains(text, "meaning 0.52") {
+		t.Fatalf("missing meaning score suffix:\n%s", text)
+	}
+	if strings.Count(text, "meaning 0.52") != 1 {
+		t.Fatalf("word hit must not carry a meaning suffix:\n%s", text)
+	}
+
+	// Empty query: exactly today's shape — no semantic segment.
+	text, err = callBoard(t, cat, "c_a", "list", `{}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(text, "semantic") || strings.Contains(text, "meaning") {
+		t.Fatalf("empty query leaked search fields:\n%s", text)
 	}
 }

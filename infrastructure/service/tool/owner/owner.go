@@ -20,11 +20,15 @@ import (
 type Tool struct {
 	profile  drepo.OwnerProfile
 	timezone func() string
-	schema   valueobject.ToolSchema
+	// learned renders the learned about block that follows the record;
+	// nil or an empty answer sends the record alone.
+	learned func(ctx context.Context) (about, style string, err error)
+	schema  valueobject.ToolSchema
 }
 
 // NewTool reads the profile from store; timezone names the owner's zone.
-func NewTool(store drepo.OwnerProfile, timezone func() string) (dservice.Tool, error) {
+// learned supplies the learned-lines delivery blocks; nil delivers none.
+func NewTool(store drepo.OwnerProfile, timezone func() string, learned func(ctx context.Context) (about, style string, err error)) (dservice.Tool, error) {
 	if store == nil || timezone == nil {
 		return nil, errors.New("owner profile store and time zone are required")
 	}
@@ -34,7 +38,7 @@ func NewTool(store drepo.OwnerProfile, timezone func() string) (dservice.Tool, e
 	if err != nil {
 		return nil, err
 	}
-	return &Tool{profile: store, timezone: timezone, schema: schema}, nil
+	return &Tool{profile: store, timezone: timezone, learned: learned, schema: schema}, nil
 }
 
 func (t *Tool) Schema() valueobject.ToolSchema { return t.schema }
@@ -44,5 +48,15 @@ func (t *Tool) Execute(ctx context.Context, _ entity.ToolCall, _ dservice.ToolEm
 	if err != nil {
 		return dservice.ToolResult{}, err
 	}
-	return dservice.ToolResult{Text: valueobject.ClipOwnerProfile(user, soul).Record(t.timezone())}, nil
+	text := valueobject.ClipOwnerProfile(user, soul).Record(t.timezone())
+	if t.learned != nil {
+		about, _, err := t.learned(ctx)
+		if err != nil {
+			return dservice.ToolResult{}, err
+		}
+		if about != "" {
+			text += "\n\n" + about
+		}
+	}
+	return dservice.ToolResult{Text: text}, nil
 }

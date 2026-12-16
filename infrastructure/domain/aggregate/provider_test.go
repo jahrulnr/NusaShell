@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
 func TestNewProvider(t *testing.T) {
@@ -39,6 +40,31 @@ func TestNewProvider(t *testing.T) {
 func TestNewProviderRejectsUnknownStyle(t *testing.T) {
 	if _, err := NewProvider("g", "n", "https://x", enum.Style("bogus")); err == nil {
 		t.Fatal("constructor accepted a style no driver speaks")
+	}
+}
+
+// The owner's warn/bad balance levels are part of the provider document:
+// WithBalanceThresholds returns a copy carrying them, the getter reads
+// them back, the original is untouched, and the zero value is unset — the
+// "absent means none" rule the record's omitempty key relies on.
+func TestProviderBalanceThresholdsRoundTrip(t *testing.T) {
+	g, err := NewProvider("g", "n", "https://x", enum.StyleCompletion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !g.BalanceThresholds().Unset() {
+		t.Fatalf("zero provider thresholds = %+v, want unset", g.BalanceThresholds())
+	}
+	bt, err := valueobject.NewBalanceThresholds("5", "1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g2 := g.WithBalanceThresholds(bt)
+	if g2.BalanceThresholds() != bt {
+		t.Fatalf("thresholds = %+v, want %+v", g2.BalanceThresholds(), bt)
+	}
+	if !g.BalanceThresholds().Unset() {
+		t.Fatal("WithBalanceThresholds mutated the receiver")
 	}
 }
 

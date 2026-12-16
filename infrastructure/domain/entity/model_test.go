@@ -310,6 +310,9 @@ func TestModelServesType(t *testing.T) {
 		{"untyped image output serves image", typed("", text, image), enum.ModelTypeImage, true},
 		{"untyped text output does not serve image", typed("", text, text), enum.ModelTypeImage, false},
 		{"untyped audio out serves speech", typed("", text, audio), enum.ModelTypeSpeech, true},
+		{"untyped text-and-audio out does not serve speech", typed("", text, []enum.Modality{enum.ModalityText, enum.ModalityAudio}), enum.ModelTypeSpeech, false},
+		{"untyped audio-and-file out does not serve speech", typed("", text, []enum.Modality{enum.ModalityAudio, enum.ModalityFile}), enum.ModelTypeSpeech, false},
+		{"untyped undeclared out still serves speech", typed("", text, nil), enum.ModelTypeSpeech, true},
 		{"untyped audio in, text out serves transcription", typed("", audio, text), enum.ModelTypeTranscription, true},
 		{"untyped text in does not serve transcription", typed("", text, text), enum.ModelTypeTranscription, false},
 		{"undeclared everything stays open", typed("", nil, nil), enum.ModelTypeVideo, true},
@@ -319,9 +322,36 @@ func TestModelServesType(t *testing.T) {
 		{"untyped text model never serves rerank", typed("", text, text), enum.ModelTypeRerank, false},
 		{"undeclared everything never serves rerank", typed("", nil, nil), enum.ModelTypeRerank, false},
 		{"declared text does not serve rerank", typed(enum.ModelTypeText, text, text), enum.ModelTypeRerank, false},
+		{"declared music serves music", typed(enum.ModelTypeMusic, text, audio), enum.ModelTypeMusic, true},
+		{"declared music does not serve speech", typed(enum.ModelTypeMusic, text, audio), enum.ModelTypeSpeech, false},
+		{"declared audio does not serve music", typed(enum.ModelTypeAudio, text, audio), enum.ModelTypeMusic, false},
+		{"untyped audio output never serves music", typed("", text, audio), enum.ModelTypeMusic, false},
+		{"undeclared everything never serves music", typed("", nil, nil), enum.ModelTypeMusic, false},
 	} {
 		if got := tc.m.ServesType(tc.t); got != tc.want {
 			t.Errorf("%s: ServesType(%s) = %v, want %v", tc.name, tc.t, got, tc.want)
+		}
+	}
+}
+
+// HasAudioOutput answers only what the catalog declared: an audio output
+// among the listed modalities, and false both for a list without audio
+// and for the undeclared list AcceptsOutput fails open on.
+func TestModelHasAudioOutput(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		out  []enum.Modality
+		want bool
+	}{
+		{"audio alone", []enum.Modality{enum.ModalityAudio}, true},
+		{"text and audio", []enum.Modality{enum.ModalityText, enum.ModalityAudio}, true},
+		{"text alone", []enum.Modality{enum.ModalityText}, false},
+		{"undeclared", nil, false},
+	} {
+		m, _ := NewModel("m")
+		m.SetOutputModalities(tc.out)
+		if got := m.HasAudioOutput(); got != tc.want {
+			t.Errorf("%s: HasAudioOutput() = %v, want %v", tc.name, got, tc.want)
 		}
 	}
 }
@@ -384,6 +414,46 @@ func TestPromptCacheLifetime(t *testing.T) {
 	} {
 		if ttl, ok := tc.m.SentPromptCacheTTL(tc.rejected); ttl != tc.wantTTL || ok != tc.wantOK {
 			t.Errorf("%s: SentPromptCacheTTL(%v) = (%q, %v), want (%q, %v)", tc.name, tc.rejected, ttl, ok, tc.wantTTL, tc.wantOK)
+		}
+	}
+}
+
+// The catalog refresh decides a stored type by its provenance: an empty
+// type takes the catalog's and becomes catalog-sourced; a catalog-sourced
+// type follows a changed catalog value; an owner-sourced or unprovenanced
+// type is never rewritten; an empty catalog type clears nothing.
+func TestApplyCatalogModelType(t *testing.T) {
+	model := func(mt enum.ModelType, src enum.TypeSource) Model {
+		m, _ := NewModel("m")
+		m.SetModelType(mt)
+		m.SetTypeSource(src)
+		return m
+	}
+	for _, tc := range []struct {
+		name        string
+		stored      enum.ModelType
+		source      enum.TypeSource
+		catalog     enum.ModelType
+		wantType    enum.ModelType
+		wantSource  enum.TypeSource
+		wantChanged bool
+	}{
+		{"empty takes catalog and becomes catalog-sourced", "", "", enum.ModelTypeMusic, enum.ModelTypeMusic, enum.TypeSourceCatalog, true},
+		{"empty with catalog source still fills", "", enum.TypeSourceCatalog, enum.ModelTypeImage, enum.ModelTypeImage, enum.TypeSourceCatalog, true},
+		{"empty catalog leaves empty", "", "", "", "", "", false},
+		{"catalog-sourced follows a changed catalog type", enum.ModelTypeSpeech, enum.TypeSourceCatalog, enum.ModelTypeMusic, enum.ModelTypeMusic, enum.TypeSourceCatalog, true},
+		{"catalog-sourced same type is unchanged", enum.ModelTypeMusic, enum.TypeSourceCatalog, enum.ModelTypeMusic, enum.ModelTypeMusic, enum.TypeSourceCatalog, false},
+		{"empty catalog never clears a stored type", enum.ModelTypeMusic, enum.TypeSourceCatalog, "", enum.ModelTypeMusic, enum.TypeSourceCatalog, false},
+		{"owner-sourced differs from catalog and is kept", enum.ModelTypeVideo, enum.TypeSourceOwner, enum.ModelTypeMusic, enum.ModelTypeVideo, enum.TypeSourceOwner, false},
+		{"owner-sourced with empty catalog is kept", enum.ModelTypeVideo, enum.TypeSourceOwner, "", enum.ModelTypeVideo, enum.TypeSourceOwner, false},
+		{"unprovenanced type reads as owner and is kept", enum.ModelTypeText, "", enum.ModelTypeMusic, enum.ModelTypeText, enum.TypeSourceOwner, false},
+	} {
+		m := model(tc.stored, tc.source)
+		if got := m.ApplyCatalogModelType(tc.catalog); got != tc.wantChanged {
+			t.Fatalf("%s: changed = %v, want %v", tc.name, got, tc.wantChanged)
+		}
+		if m.ModelType() != tc.wantType || m.TypeSource() != tc.wantSource {
+			t.Fatalf("%s: type/source = %q/%q, want %q/%q", tc.name, m.ModelType(), m.TypeSource(), tc.wantType, tc.wantSource)
 		}
 	}
 }

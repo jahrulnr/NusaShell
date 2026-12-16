@@ -30,7 +30,7 @@ func TestHistoryToolCallsCarryTheActivityDescription(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	raw, err := json.Marshal(toMessage(msg))
+	raw, err := json.Marshal(toMessage(msg, nil))
 	if err != nil {
 		t.Fatal(err)
 	}

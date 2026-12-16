@@ -1,6 +1,6 @@
 // Package coremediaoption reads which generation options a provider's
-// image or video model takes, and names the defaults a speech or
-// speech-to-text model takes (audio.go). Direct providers (OpenAI, xAI) answer from
+// image or video model takes, and names the defaults a speech,
+// speech-to-text, or music model takes (audio.go). Direct providers (OpenAI, xAI) answer from
 // the catalog in direct.go, typed from their documentation. OpenRouter
 // publishes them live: per upstream
 // endpoint for images (/images/models/{id}/endpoints), per model for video
@@ -70,7 +70,7 @@ var _ dservice.MediaCapabilityService = (*Service)(nil)
 
 func (s *Service) MediaCapabilities(ctx context.Context, prov *aggregate.Provider, key string, model entity.Model, media enum.ModelType, refresh bool) (valueobject.MediaCapabilities, error) {
 	switch media {
-	case enum.ModelTypeSpeech, enum.ModelTypeTranscription:
+	case enum.ModelTypeSpeech, enum.ModelTypeTranscription, enum.ModelTypeMusic:
 		caps := audio(prov, media)
 		caps.FetchedAt = s.now()
 		return caps, nil

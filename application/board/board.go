@@ -20,6 +20,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
@@ -35,6 +36,21 @@ type Waker interface {
 type WakeOutcome struct {
 	Delivery string // steer, turn, queued, skipped
 	Reason   string // skipped: permission | full
+}
+
+// BoardIndexer keeps the ticket meaning index in step with committed
+// writes and answers meaning queries for search. application/boardsearch
+// implements it; nil means semantic search is off.
+type BoardIndexer interface {
+	// Reindex marks one ticket for re-embedding; it never fails the write.
+	Reindex(ctx context.Context, ticketID string)
+	// Drop removes one ticket's vector after archive or delete.
+	Drop(ctx context.Context, ticketID string)
+	// Meaning embeds the query and returns every live ticket's cosine
+	// similarity to it; model "" means no embedding role is set, an error
+	// means meaning search is unavailable. Thresholding and ordering are
+	// the caller's domain decision.
+	Meaning(ctx context.Context, projectID, query string) (string, []dservice.BoardMeaningHit, error)
 }
 
 // ThreadInfo is the slice of the conversation repository the board needs.
@@ -119,6 +135,7 @@ type App struct {
 	convs       ThreadInfo
 	files       drepo.Uploads
 	waker       Waker
+	boardSearch BoardIndexer
 	spawner     ThreadSpawner
 	threadRoute func() (ThreadRoute, error)
 	wakeDelay   time.Duration
@@ -150,6 +167,25 @@ func New(repo drepo.Board, convs ThreadInfo, files drepo.Uploads, waker Waker, o
 // OnChange sets the socket broadcast hook. It is called after every
 // committed mutation; nil is allowed.
 func (a *App) OnChange(fn func(projectID, ticketID string)) { a.onChange = fn }
+
+// UseBoardSearch attaches the meaning index: committed writes re-index or
+// drop their ticket's vector, and List merges meaning hits into searches.
+func (a *App) UseBoardSearch(idx BoardIndexer) { a.boardSearch = idx }
+
+// reindex marks a committed ticket for re-embedding; the indexer owns
+// failure handling, so the write never sees an error.
+func (a *App) reindex(ctx context.Context, ticketID string) {
+	if a.boardSearch != nil {
+		a.boardSearch.Reindex(ctx, ticketID)
+	}
+}
+
+// dropIndex removes a committed ticket's vector after archive or delete.
+func (a *App) dropIndex(ctx context.Context, ticketID string) {
+	if a.boardSearch != nil {
+		a.boardSearch.Drop(ctx, ticketID)
+	}
+}
 
 func (a *App) changed(projectID, ticketID string) {
 	if a.onChange != nil {
@@ -258,6 +294,11 @@ type TicketView struct {
 	// mutation committed but the "new" assignee's room could not be
 	// spawned or assigned. It is never persisted.
 	NewAgentError string `json:"newAgentError,omitempty"`
+	// Match and Score describe how a non-empty-query search found the
+	// ticket: "word" for the FTS path, "meaning" for a vector hit with its
+	// cosine. Both stay empty on unqueried lists.
+	Match string  `json:"match,omitempty"`
+	Score float64 `json:"score,omitempty"`
 }
 
 // CommentView is one comment as callers read it.
@@ -314,11 +355,14 @@ type TicketDetail struct {
 	Watchers     []string       `json:"watchers"`
 }
 
-// ListView is one board page plus its project counts.
+// ListView is one board page plus its project counts. Semantic reports the
+// meaning-search state for a non-empty query — "on", "off", or
+// "unavailable" — and stays empty on unqueried lists.
 type ListView struct {
-	Tickets []TicketView       `json:"tickets"`
-	Total   int                `json:"total"`
-	Counts  drepo.TicketCounts `json:"counts"`
+	Tickets  []TicketView       `json:"tickets"`
+	Total    int                `json:"total"`
+	Counts   drepo.TicketCounts `json:"counts"`
+	Semantic string             `json:"semantic,omitempty"`
 }
 
 func actorView(actor valueobject.BoardActor) ActorView {
@@ -606,12 +650,83 @@ func (a *App) List(ctx context.Context, projectID string, f drepo.TicketFilter) 
 	for i := range tickets {
 		out.Tickets[i] = ticketView(&tickets[i], ticketLinks{blockers: waiting[tickets[i].ID()], blocking: blocking[tickets[i].ID()]})
 	}
+	if q := strings.TrimSpace(f.Query); q != "" {
+		for i := range out.Tickets {
+			out.Tickets[i].Match = "word"
+		}
+		out.Semantic = a.meaningSearch(ctx, projectID, q, f, &out)
+	}
 	return out, nil
+}
+
+// meaningSearch runs the meaning pass of a non-empty-query list: it reports
+// the semantic state and merges meaning hits into the page's remaining
+// slots — after the word hits, deduplicated, strongest first, capped by
+// the same limit the repository applied. The word path's rows, order, and
+// count are untouched.
+func (a *App) meaningSearch(ctx context.Context, projectID, query string, f drepo.TicketFilter, out *ListView) string {
+	semantic := "off"
+	if a.boardSearch == nil {
+		return semantic
+	}
+	model, scored, err := a.boardSearch.Meaning(ctx, projectID, query)
+	if err != nil {
+		a.log.Warn("board: meaning search failed", "err", err)
+		return "unavailable"
+	}
+	if model == "" {
+		return semantic
+	}
+	semantic = "on"
+	limit := f.Limit
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	wordIDs := make([]string, len(out.Tickets))
+	wordSet := make(map[string]bool, len(out.Tickets))
+	for i, t := range out.Tickets {
+		wordIDs[i] = t.ID
+		wordSet[t.ID] = true
+	}
+	order := dservice.BoardSearchOrder(wordIDs, dservice.BoardMeaningFilter(scored, wordSet), limit)
+	scoreByID := make(map[string]float64, len(scored))
+	for _, h := range scored {
+		scoreByID[h.TicketID] = h.Score
+	}
+	for _, id := range order[len(wordIDs):] {
+		t, err := a.repo.GetTicket(ctx, id)
+		if err != nil || t == nil || !t.ArchivedAt().IsZero() {
+			continue
+		}
+		v, err := a.view(ctx, t)
+		if err != nil {
+			continue
+		}
+		v.Match = "meaning"
+		v.Score = scoreByID[id]
+		out.Tickets = append(out.Tickets, v)
+		out.Total++
+	}
+	return semantic
 }
 
 // refCounts answers the counts of a query that is exactly a ticket ref:
 // the same one-row set the list returns, in the TicketCounts shape — a
 // live ticket counts under its status, an archived one under archived.
+// Tickets answers one page of a project's tickets matching query — the
+// board read the conversation reference candidates reuse. Live tickets
+// only; total counts the whole match set, so a caller can tell a capped
+// page from everything there is.
+func (a *App) Tickets(ctx context.Context, projectID, query string, limit int) ([]aggregate.Ticket, int, error) {
+	if err := a.requireProject(ctx, projectID); err != nil {
+		return nil, 0, err
+	}
+	return a.repo.ListTickets(ctx, drepo.TicketFilter{ProjectID: projectID, Query: query, Limit: limit})
+}
+
 func (a *App) refCounts(ctx context.Context, projectID string, number int) (drepo.TicketCounts, error) {
 	counts := drepo.TicketCounts{ByStatus: map[enum.TicketStatus]int{}}
 	t, err := a.repo.TicketByNumber(ctx, projectID, number)
@@ -868,6 +983,7 @@ func (a *App) Create(ctx context.Context, projectID string, by valueobject.Board
 	if err != nil {
 		return TicketView{}, err
 	}
+	a.reindex(ctx, t.ID())
 	if !newAgent {
 		return a.view(ctx, t)
 	}
@@ -1348,6 +1464,7 @@ func (a *App) Update(ctx context.Context, projectID string, by valueobject.Board
 	if err != nil {
 		return TicketView{}, err
 	}
+	a.reindex(ctx, t.ID())
 	if !newAgent {
 		return a.view(ctx, t)
 	}
@@ -1565,6 +1682,11 @@ func (a *App) archive(ctx context.Context, projectID string, by valueobject.Boar
 	committed = true
 	ticketID = t.ID()
 	a.queueWake(ctx, t, by, activityLines(t, []entity.TicketActivity{act}, nil))
+	if archive {
+		a.dropIndex(ctx, ticketID)
+	} else {
+		a.reindex(ctx, ticketID)
+	}
 	return a.view(ctx, t)
 }
 
@@ -1595,6 +1717,7 @@ func (a *App) Delete(ctx context.Context, projectID string, by valueobject.Board
 	a.deleteFiles(ctx, fileIDs)
 	committed = true
 	ticketID = t.ID()
+	a.dropIndex(ctx, ticketID)
 	a.queueWakeTargets(t, by, []string{deleteLine(t, by)}, watchers)
 	return nil
 }

@@ -82,6 +82,11 @@ type Model struct {
 	// catalog refresh may prune api entries the provider stopped
 	// listing; owner entries are never pruned.
 	addedBy enum.ModelOrigin
+
+	// typeSource is who last wrote mtype: owner through the provider
+	// write, catalog through a refresh. Empty with a set type predates
+	// provenance and reads as owner.
+	typeSource enum.TypeSource
 }
 
 // NewModel creates a catalog entry for model id. The entry defaults to
@@ -250,10 +255,47 @@ func (m Model) PromptCacheLifetime(style enum.Style, rejected bool) time.Duratio
 func (m *Model) SetSupportedEfforts(v []enum.Effort) { m.supportedEfforts = v }
 func (m Model) ModelType() enum.ModelType            { return m.mtype }
 func (m *Model) SetModelType(v enum.ModelType)       { m.mtype = v }
-func (m Model) Pricing() valueobject.Pricing         { return m.pricing }
-func (m *Model) SetPricing(v valueobject.Pricing)    { m.pricing = v }
-func (m Model) ContextWindow() int                   { return m.contextWindow }
-func (m *Model) SetContextWindow(v int)              { m.contextWindow = v }
+
+// TypeSource reports who last wrote the model's type. A set type with no
+// recorded source predates provenance and reads as owner — the conservative
+// reading, since an older record may have been edited by hand. An empty
+// type has no source to report.
+func (m Model) TypeSource() enum.TypeSource {
+	if m.typeSource != "" {
+		return m.typeSource
+	}
+	if m.mtype != "" {
+		return enum.TypeSourceOwner
+	}
+	return ""
+}
+
+func (m *Model) SetTypeSource(v enum.TypeSource) { m.typeSource = v }
+
+// ApplyCatalogModelType applies the catalog's declared type under the
+// provenance rule and reports whether the stored type changed: an empty
+// type takes the catalog's and becomes catalog-sourced; a catalog-sourced
+// type follows a changed catalog value; an owner-sourced or unprovenanced
+// type is never rewritten; an empty catalog type clears nothing.
+func (m *Model) ApplyCatalogModelType(catalog enum.ModelType) bool {
+	if m.mtype == "" {
+		if catalog == "" {
+			return false
+		}
+		m.mtype = catalog
+		m.typeSource = enum.TypeSourceCatalog
+		return true
+	}
+	if m.TypeSource() == enum.TypeSourceCatalog && catalog != "" && catalog != m.mtype {
+		m.mtype = catalog
+		return true
+	}
+	return false
+}
+func (m Model) Pricing() valueobject.Pricing      { return m.pricing }
+func (m *Model) SetPricing(v valueobject.Pricing) { m.pricing = v }
+func (m Model) ContextWindow() int                { return m.contextWindow }
+func (m *Model) SetContextWindow(v int)           { m.contextWindow = v }
 
 // UsableContextWindow is the owner's usable window; false means unset.
 func (m Model) UsableContextWindow() (int, bool) {
@@ -429,9 +471,11 @@ func (m Model) ServesChat() bool {
 // that type. A declared type must match; a text type delegates to
 // ServesChat. A model whose type is undeclared stays eligible when its
 // declared modalities agree with the job (fail open, like ServesChat):
-// the provider is the final validator. Rerank and decision are the
-// exceptions: neither has a modality to agree with, so an undeclared
-// model never serves them — the role must name one whose type says so.
+// the provider is the final validator. Rerank, decision, and music are
+// the exceptions: rerank and decision have no modality to agree with,
+// and what makes a model music is its price shape — no modality
+// predicate can re-derive either, so an undeclared model never serves
+// them. The role must name one whose type says so.
 func (m Model) ServesType(t enum.ModelType) bool {
 	if t == enum.ModelTypeText {
 		return m.ServesChat()
@@ -445,12 +489,26 @@ func (m Model) ServesType(t enum.ModelType) bool {
 	case enum.ModelTypeVideo:
 		return m.AcceptsOutput(enum.ModalityVideo)
 	case enum.ModelTypeSpeech:
-		return m.AcceptsInput(enum.ModalityText) && m.AcceptsOutput(enum.ModalityAudio)
+		if !m.AcceptsInput(enum.ModalityText) {
+			return false
+		}
+		// Speech is audio alone: a model that also answers in text is a
+		// chat model with audio output, which the speech wire cannot
+		// serve. An undeclared output list fails open like
+		// AcceptsOutput — the provider stays the final validator.
+		for _, mod := range m.outputModalities {
+			if mod != enum.ModalityAudio {
+				return false
+			}
+		}
+		return true
 	case enum.ModelTypeTranscription:
 		return m.AcceptsInput(enum.ModalityAudio) && m.AcceptsOutput(enum.ModalityText)
-	case enum.ModelTypeRerank, enum.ModelTypeDecision:
-		// No modality declares rerank or decision, so nothing undeclared
-		// can be judged one: the role must name a model whose type says so.
+	case enum.ModelTypeRerank, enum.ModelTypeDecision, enum.ModelTypeMusic:
+		// No modality declares rerank or decision, and music is proven by
+		// pricing rather than a modality list — the catalog's classification
+		// is the only place that fact lands, so an undeclared model serves
+		// none of them: the role must name a model whose type says so.
 		return false
 	}
 	return true
@@ -466,6 +524,14 @@ func (m Model) AcceptsInput(mod enum.Modality) bool {
 // AcceptsOutput reports whether the model lists mod as an output modality.
 func (m Model) AcceptsOutput(mod enum.Modality) bool {
 	return accepts(m.outputModalities, mod)
+}
+
+// HasAudioOutput reports whether the catalog declared audio among the
+// model's output modalities — a chat model that also emits audio. Unlike
+// AcceptsOutput it does not fail open on an undeclared list: it answers
+// only what the provider said.
+func (m Model) HasAudioOutput() bool {
+	return slices.Contains(m.outputModalities, enum.ModalityAudio)
 }
 
 // MaxImages is the serving's per-request image cap — 0 means none was

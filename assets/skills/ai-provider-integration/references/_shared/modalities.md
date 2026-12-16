@@ -25,6 +25,7 @@ audio), and one category can be served by several wire shapes.
 | Image generation / edit | Image bytes | Prompt + optional reference images | Unary JSON (base64 or signed URL), partial-image SSE, or async job | Image *input* to a chat model |
 | Video generation | Video file | Prompt + optional frame/reference media | Async job: submit → poll/webhook → download | Video *input* to a chat model |
 | Speech (TTS) | Audio for a given text | Text + voice + format | Raw audio bytes, timed JSON, SSE audio deltas, or async job | Conversational audio |
+| Music | An audio track (song or clip), often with generated lyrics or a song plan as text | Text prompt + optional lyrics, images, duration, instrumental reference | Unary JSON with an inline base64 audio part, or SSE audio deltas on a chat-family endpoint | Speech (TTS): there is no fixed text to read; Conversational audio: there is no chat reply |
 | Transcription (STT) | Text (+ timestamps, speakers) for given audio | Audio upload (multipart, base64 JSON, or URL) | Unary JSON | Audio *input* to a chat model |
 | Embeddings | Vectors | Strings, token arrays, or multimodal parts | Unary JSON (float array or base64) | Rerank (scores a query against documents) |
 | Rerank | Relevance score per document | Query + documents + `top_n` | Unary JSON sorted by score | Embedding similarity computed client-side |
@@ -34,8 +35,9 @@ audio), and one category can be served by several wire shapes.
 Rules that follow from the table:
 
 - **Input modality ≠ output modality.** "Supports audio" can mean audio input
-  to chat, conversational audio output, dedicated TTS, or dedicated STT. Four
-  different contracts; never let one flag stand for all of them.
+  to chat, conversational audio output, dedicated TTS, dedicated STT, or
+  music generation. Five different contracts; never let one flag stand for
+  all of them.
 - **Dedicated endpoint vs chat-family endpoint.** A dedicated endpoint
   (`speech`, `transcription`, `images`, `videos`, `embeddings`, `rerank`)
   has its own body, response, pricing unit, and limits. A chat-family
@@ -62,6 +64,7 @@ the category-specific fields below. Treat every `unknown` as disabled.
 | Image | sizes/aspect ratios/resolutions, reference-image count, edit/mask support, output formats, streaming, URL vs inline delivery, async jobs |
 | Video | durations, resolutions, aspect ratios, frame/reference inputs, audio generation, continuation/edit tasks, webhook support |
 | Speech | voices, output formats and default, speed/instructions, timestamps, SSE framing, voice cloning/reference inputs, character limits |
+| Music | accepted prompt inputs (text, lyrics, images, instrumental audio), duration/length limits, output format and sample rate, single-turn vs multi-turn editing, watermark/provenance, blocked-request signal (HTTP error vs 200-without-audio) |
 | Transcription | accepted input shapes (multipart/base64/URL), size and duration caps, formats, timestamps, diarization, language hint, biasing terms |
 | Embeddings | dimensions (fixed or reducible), encoding, input type (query/document), multimodal inputs, batch size, normalization |
 | Rerank | document shape (text/structured/image), max documents and tokens, `top_n`, score scale (not comparable across models) |

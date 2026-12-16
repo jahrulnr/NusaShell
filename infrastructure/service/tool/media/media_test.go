@@ -23,6 +23,7 @@ type models struct {
 	image dservice.ImageRequest
 	video dservice.VideoRequest
 	audio dservice.TranscriptionRequest
+	music dservice.MusicRequest
 }
 
 func (m *models) GenerateImage(_ context.Context, req dservice.ImageRequest) ([]dservice.Media, error) {
@@ -45,6 +46,11 @@ func (m *models) GenerateVideo(_ context.Context, req dservice.VideoRequest, pro
 	return dservice.Media{MediaType: "video/mp4", Data: []byte("mp4")}, nil
 }
 
+func (m *models) GenerateMusic(_ context.Context, req dservice.MusicRequest) (dservice.MusicResult, error) {
+	m.music = req
+	return dservice.MusicResult{Audio: []byte("mp3"), MediaType: "audio/mpeg"}, nil
+}
+
 func (m *models) Roster(context.Context) ([]dservice.MediaRole, error) {
 	lo, hi := 1.0, 4.0
 	caps := valueobject.MediaCapabilities{Aggregated: true, Endpoints: []valueobject.MediaEndpoint{
@@ -56,6 +62,7 @@ func (m *models) Roster(context.Context) ([]dservice.MediaRole, error) {
 		{Role: enum.ModelTypeImage, ProviderID: "router", ModelID: "img", Name: "Img", Inputs: []enum.Modality{enum.ModalityText, enum.ModalityImage}, Defaults: pinned, Capabilities: &caps},
 		{Role: enum.ModelTypeVideo, ProviderID: "router", ModelID: "vid", Name: "Vid", CapabilitiesProblem: "the provider did not answer"},
 		{Role: enum.ModelTypeSpeech, Problem: "no speech model is set — the owner chooses one in Settings → Models"},
+		{Role: enum.ModelTypeMusic, ProviderID: "router", ModelID: "lyria", Name: "Lyria", Inputs: []enum.Modality{enum.ModalityText, enum.ModalityImage}},
 	}, nil
 }
 
@@ -81,7 +88,7 @@ func TestMediaModelsReportsTheRoles(t *testing.T) {
 		} `json:"options"`
 		Note string `json:"optionsNote"`
 	}
-	if err := json.Unmarshal([]byte(res.Text), &rows); err != nil || len(rows) != 3 {
+	if err := json.Unmarshal([]byte(res.Text), &rows); err != nil || len(rows) != 4 {
 		t.Fatalf("result = %s, %v", res.Text, err)
 	}
 	img := rows[0]
@@ -94,6 +101,10 @@ func TestMediaModelsReportsTheRoles(t *testing.T) {
 	res, err = tools[MediaModelsToolName].Execute(ctx, call(t, MediaModelsToolName, `{"role":"video"}`), nil)
 	if err != nil || !strings.Contains(res.Text, `"vid"`) || strings.Contains(res.Text, `"img"`) {
 		t.Fatalf("role filter = %s, %v", res.Text, err)
+	}
+	res, err = tools[MediaModelsToolName].Execute(ctx, call(t, MediaModelsToolName, `{"role":"music"}`), nil)
+	if err != nil || !strings.Contains(res.Text, `"lyria"`) || strings.Contains(res.Text, `"img"`) {
+		t.Fatalf("music role filter = %s, %v", res.Text, err)
 	}
 }
 
@@ -194,6 +205,45 @@ func TestTranscribeVoiceNote(t *testing.T) {
 	}
 	if m.audio.Audio.MediaType != "audio/ogg" || m.audio.Language != "id" {
 		t.Fatalf("request = %s %s", m.audio.Audio.MediaType, m.audio.Language)
+	}
+}
+
+// generate_music carries the request through, reads the reference image
+// from the workspace, and keeps the track as a thread file the result
+// names. Its inputs are checked like the other media tools'.
+func TestGenerateMusicKeepsAndAttaches(t *testing.T) {
+	tools, m, ws, ctx := setup(t)
+	if err := os.WriteFile(filepath.Join(ws, "cover.png"), png, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := tools["generate_music"].Execute(ctx, call(t, "generate_music",
+		`{"prompt":"chiptune loop","lyrics":"na na","duration_seconds":30,"reference_image":"cover.png"}`), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.music.Prompt != "chiptune loop" || m.music.Lyrics != "na na" || m.music.DurationSeconds != 30 ||
+		m.music.ReferenceMediaType != "image/png" || len(m.music.ReferenceImage) == 0 {
+		t.Fatalf("request = %+v", m.music)
+	}
+	if len(res.Attachments) != 1 || res.Attachments[0].Modality() != enum.ModalityAudio {
+		t.Fatalf("attachments = %v", res.Attachments)
+	}
+	path := strings.TrimPrefix(res.Attachments[0].URI(), "file://")
+	if !strings.Contains(res.Text, path) || !strings.Contains(res.Text, "track") {
+		t.Fatalf("result %q does not name the saved track", res.Text)
+	}
+
+	for _, input := range []string{
+		`{"lyrics":"la"}`,
+		`{"prompt":"p","duration_seconds":200}`,
+		`{"prompt":"p","reference_image":"notes.txt"}`,
+	} {
+		if _, err := tools["generate_music"].Execute(ctx, call(t, "generate_music", input), nil); err == nil {
+			t.Errorf("generate_music accepted %s", input)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(ws, "notes.txt"), []byte("just text"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 

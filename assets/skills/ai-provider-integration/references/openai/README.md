@@ -21,7 +21,7 @@ Read **only** the file for the API you need (split-read rule).
 | Legacy Chat Completions | [chat-completions.md](chat-completions.md) |
 | SSE streaming (both APIs) | [stream.md](stream.md) |
 | Function calling / tools | [tools.md](tools.md) |
-| Chat multimodal **input** (image/audio/file; no video) | [multimodal.md](multimodal.md) (router + cheat-sheet) |
+| Chat multimodal **input** (image/audio/file; no video) and **audio output** | [multimodal.md](multimodal.md) (router + cheat-sheet) |
 | Image generation / editing | [images.md](images.md) |
 | Speech → text (file STT) | [stt.md](stt.md) |
 | Text → speech | [tts.md](tts.md) |

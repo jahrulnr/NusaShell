@@ -14,7 +14,7 @@ import (
 	"time"
 
 	appprovider "github.com/jahrulnr/nusashell/application/provider"
-	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
@@ -129,6 +129,12 @@ func (a *App) Readings(ctx context.Context) ([]Reading, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Thresholds are read live on every return — a threshold edit shows on
+	// the next Readings call with no refresh and no cache invalidation.
+	thresholds := make(map[string]valueobject.BalanceThresholds, len(providers))
+	for _, provider := range providers {
+		thresholds[provider.ID()] = provider.BalanceThresholds()
+	}
 	alive := make(map[string]bool, len(agents)+len(providers))
 	for _, agent := range agents {
 		alive[cacheKey(KindAgent, agent.ID())] = true
@@ -153,6 +159,9 @@ func (a *App) Readings(ctx context.Context) ([]Reading, error) {
 		if ent := a.entries[cacheKey(KindProvider, provider.ID())]; ent != nil && ent.attempted {
 			out = append(out, ent.reading)
 		}
+	}
+	for i := range out {
+		out[i] = withBalanceTone(out[i], thresholds[out[i].ID])
 	}
 	return out, nil
 }
@@ -233,7 +242,7 @@ func (a *App) Refresh(ctx context.Context, kind Kind, id string) (Reading, error
 		if err != nil {
 			return Reading{}, err
 		}
-		return a.refreshSubject(ctx, kind, id, agent.Name(), func(readCtx context.Context) (valueobject.PlanUsage, error) {
+		return a.refreshSubject(ctx, kind, id, agent.Name(), valueobject.BalanceThresholds{}, func(readCtx context.Context) (valueobject.PlanUsage, error) {
 			return a.deps.Source.ReadAgent(readCtx, agent)
 		})
 	case KindProvider:
@@ -245,12 +254,21 @@ func (a *App) Refresh(ctx context.Context, kind Kind, id string) (Reading, error
 		if name == "" {
 			name = provider.ID()
 		}
-		return a.refreshSubject(ctx, kind, id, name, func(readCtx context.Context) (valueobject.PlanUsage, error) {
-			key, err := a.credential(readCtx, provider)
+		return a.refreshSubject(ctx, kind, id, name, provider.BalanceThresholds(), func(readCtx context.Context) (valueobject.PlanUsage, error) {
+			bearer, err := a.deps.Credentials.CredentialFor(readCtx, provider, "")
 			if err != nil {
+				if apperror.As(err).Code() == appprovider.ErrCodeProviderNeedsSignIn {
+					return valueobject.PlanUsage{}, dservice.ErrPlanUsageSignedOut
+				}
 				return valueobject.PlanUsage{}, err
 			}
-			return a.deps.Source.ReadProvider(readCtx, provider, key)
+			if enum.ChatGPT.MatchesEndpoint(provider.Endpoint()) {
+				return a.deps.Source.ReadChatGPT(readCtx, bearer.Token, bearer.AccountID)
+			}
+			if enum.IsBalanceHost(provider.Endpoint()) {
+				return a.deps.Source.ReadBalance(readCtx, provider.Endpoint(), bearer.Token)
+			}
+			return a.deps.Source.ReadProvider(readCtx, provider, bearer.Token)
 		})
 	default:
 		return Reading{}, apperror.New(400, `usage kind must be "agent" or "provider"`, nil)
@@ -303,17 +321,24 @@ func (a *App) AfterTurn(kind Kind, id string) {
 	}()
 }
 
-// credential resolves the bearer material a provider usage read sends —
-// the api key, or a refreshed account sign-in through the credential seam.
-func (a *App) credential(ctx context.Context, prov *aggregate.Provider) (string, error) {
-	bearer, err := a.deps.Credentials.CredentialFor(ctx, prov, "")
-	if err != nil {
-		return "", err
+// withBalanceTone attaches the owner's threshold tone to a reading's
+// balance at return time. The cached reading keeps Tone unset — the copy
+// rule keeps the cached *Balance untouched — so a threshold edit takes
+// effect on the next return with no refresh and no invalidation.
+func withBalanceTone(reading Reading, t valueobject.BalanceThresholds) Reading {
+	b := reading.Usage.Balance
+	if b == nil {
+		return reading
 	}
-	return bearer.Token, nil
+	balance := *b
+	balance.Tone = balance.ToneFor(t)
+	usage := reading.Usage
+	usage.Balance = &balance
+	reading.Usage = usage
+	return reading
 }
 
-func (a *App) refreshSubject(ctx context.Context, kind Kind, id, name string, read func(context.Context) (valueobject.PlanUsage, error)) (Reading, error) {
+func (a *App) refreshSubject(ctx context.Context, kind Kind, id, name string, thresholds valueobject.BalanceThresholds, read func(context.Context) (valueobject.PlanUsage, error)) (Reading, error) {
 	key := cacheKey(kind, id)
 	a.mu.Lock()
 	ent := a.entries[key]
@@ -325,7 +350,7 @@ func (a *App) refreshSubject(ctx context.Context, kind Kind, id, name string, re
 		flight := ent.inFlight
 		a.mu.Unlock()
 		<-flight.done
-		return flight.reading, flight.err
+		return withBalanceTone(flight.reading, thresholds), flight.err
 	}
 	flight := &attempt{done: make(chan struct{})}
 	ent.inFlight = flight
@@ -362,11 +387,15 @@ func (a *App) refreshSubject(ctx context.Context, kind Kind, id, name string, re
 		cur.attempted = true
 		cur.inFlight = nil
 	}
-	flight.reading, flight.err = reading, err
+	// The cache keeps the tone-less reading; every hand-off — the waiter
+	// copy, the notify frame, this return — carries the tone computed
+	// against the caller's current thresholds.
+	out := withBalanceTone(reading, thresholds)
+	flight.reading, flight.err = out, err
 	close(flight.done)
 	a.mu.Unlock()
 	if stored && changed && a.deps.Notify != nil {
-		a.deps.Notify(reading)
+		a.deps.Notify(out)
 	}
-	return reading, err
+	return out, err
 }

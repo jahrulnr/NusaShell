@@ -257,7 +257,12 @@ func (app *AgentApp) checkDefaults(ctx context.Context, candidate *aggregate.Age
 			if err != nil {
 				return apperror.New(502, "could not check the defaults against the agent", err)
 			}
-			if !slices.ContainsFunc(models, func(m dservice.AgentModel) bool { return m.ID == pick.Value }) {
+			// A model default is a row id or one of the group's advertised
+			// member ids — the same ids a send may name (#285 design B).
+			offered := slices.ContainsFunc(models, func(m dservice.AgentModel) bool {
+				return m.ID == pick.Value || slices.ContainsFunc(m.Members, func(mm dservice.AgentModelMember) bool { return mm.ID == pick.Value })
+			})
+			if !offered {
 				return apperror.New(400, "the agent does not offer "+pick.Value+" for "+pick.ID, nil)
 			}
 			continue
@@ -471,6 +476,39 @@ type Model struct {
 	ID      string `json:"id"`
 	Name    string `json:"name"`
 	Current bool   `json:"current"`
+	// Members lists the advertised ids a group row stands for, in advertised
+	// order. Empty for a plain or split row; the key is omitted on the wire.
+	Members []ModelMember `json:"members,omitempty"`
+}
+
+// ModelMember is one advertised id a group model stands for.
+type ModelMember struct {
+	ID      string        `json:"id"`
+	Options []ModelOption `json:"options"`
+}
+
+// ModelOption is one undeclared bracket key of a member, as advertised.
+type ModelOption struct {
+	ID    string `json:"id"`
+	Value string `json:"value"`
+}
+
+// modelMembers maps a catalog row's advertised member ids to the wire
+// shape. A row without members gets nil so omitempty drops the key; a
+// member's options are always a non-nil slice so the wire shows [].
+func modelMembers(m dservice.AgentModel) []ModelMember {
+	if len(m.Members) == 0 {
+		return nil
+	}
+	out := make([]ModelMember, 0, len(m.Members))
+	for _, mm := range m.Members {
+		opts := make([]ModelOption, len(mm.Options))
+		for i, o := range mm.Options {
+			opts[i] = ModelOption{ID: o.ID, Value: o.Value}
+		}
+		out = append(out, ModelMember{ID: mm.ID, Options: opts})
+	}
+	return out
 }
 
 // Models asks the agent which models it offers. Starting the agent can
@@ -490,7 +528,7 @@ func (app *AgentApp) Models(ctx context.Context, id string) ([]Model, error) {
 	}
 	out := make([]Model, 0, len(models))
 	for _, m := range models {
-		out = append(out, Model{ID: m.ID, Name: m.Name, Current: m.Current})
+		out = append(out, Model{ID: m.ID, Name: m.Name, Current: m.Current, Members: modelMembers(m)})
 	}
 	return out, nil
 }
@@ -536,7 +574,7 @@ func (app *AgentApp) ModelList(ctx context.Context, id string) (ModelList, error
 		if name == "" {
 			name = m.ID
 		}
-		rows = append(rows, Model{ID: m.ID, Name: name, Current: m.Current})
+		rows = append(rows, Model{ID: m.ID, Name: name, Current: m.Current, Members: modelMembers(m)})
 	}
 	return ModelList{Status: "known", Source: "cache", Models: rows}, nil
 }

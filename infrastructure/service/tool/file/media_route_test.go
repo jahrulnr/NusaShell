@@ -578,12 +578,117 @@ func TestTranscriptionCacheIsPerModel(t *testing.T) {
 	}
 }
 
-// An unnamed reader is cached under an explicit "unknown" marker: the key never
-// silently omits the identity, a known identity that appears later is a
-// different reader (fresh send), and an unreadable role is the same marker
-// rather than a crash or a silently different key.
-func TestTranscriptionCacheKeepsAnUnknownIdentityExplicit(t *testing.T) {
+// The audio ladder's cloud rung runs only when the transcription role is
+// set — an empty or unreadable identity means no role, so the cloud
+// transcriber is never called and the rung falls through.
+func TestTranscriptionSkipsCloudWhenRoleUnset(t *testing.T) {
 	h := newMediaHarness(t)
+	h.write(t, "meeting.mp3", mp3Fixture)
+	tool := h.readMedia(t)
+	run := func() error {
+		t.Helper()
+		_, err := runMedia(t, tool, h.ctx("room-a", enum.ModalityText), `{"path":"meeting.mp3"}`)
+		return err
+	}
+
+	h.transcriber.identity = ""
+	if err := run(); err == nil {
+		t.Fatal("audio read with no transcription role and no offline engine")
+	}
+	if h.transcriber.calls != 0 {
+		t.Fatalf("cloud transcriber called %d times with the role unset", h.transcriber.calls)
+	}
+
+	h.transcriber.identityErr = errors.New("settings unreadable")
+	if err := run(); err == nil {
+		t.Fatal("audio read with an unreadable role and no offline engine")
+	}
+	if h.transcriber.calls != 0 {
+		t.Fatalf("cloud transcriber called %d times with an unreadable role", h.transcriber.calls)
+	}
+}
+
+// scriptedOffline answers the offline rung: it records the request and
+// replies with a scripted transcript.
+type scriptedOffline struct {
+	calls     int
+	seen      []service.OfflineTranscriptionRequest
+	text      string
+	err       error
+	available bool
+	identity  string
+}
+
+func (s *scriptedOffline) Transcribe(_ context.Context, req service.OfflineTranscriptionRequest) (string, error) {
+	s.calls++
+	s.seen = append(s.seen, req)
+	if s.err != nil {
+		return "", s.err
+	}
+	return s.text, nil
+}
+
+func (s *scriptedOffline) Identity() string {
+	if s.identity == "" {
+		return ""
+	}
+	return s.identity
+}
+
+func (s *scriptedOffline) Available() bool { return s.available }
+
+// With no cloud role set, the offline engine is the rung — and it needs
+// no send consent, because nothing leaves the machine.
+func TestReadMediaTranscribesOfflineWhenRoleUnset(t *testing.T) {
+	h := newMediaHarness(t)
+	h.transcriber.identity = ""
+	h.vision.reading.Consent = false // offline sends nothing; consent is moot
+	offline := &scriptedOffline{available: true, identity: "offline/whisper/ggml-small", text: "teks lokal"}
+	h.media.Offline = offline
+	h.write(t, "meeting.mp3", mp3Fixture)
+
+	res, err := runMedia(t, h.readMedia(t), h.ctx("c1", enum.ModalityText), `{"path":"meeting.mp3"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Text != "teks lokal" || len(res.Attachments) != 0 {
+		t.Fatalf("result = %+v, want the offline transcript", res)
+	}
+	if offline.calls != 1 || h.transcriber.calls != 0 {
+		t.Fatalf("offline calls = %d, cloud calls = %d", offline.calls, h.transcriber.calls)
+	}
+	if seen := offline.seen[0].Audio; seen.MediaType != "audio/mpeg" || len(seen.Data) != len(mp3Fixture) {
+		t.Fatalf("offline engine saw %+v, want the audio bytes", seen)
+	}
+}
+
+// The cloud rung wins when its role is set — offline is only the fallback.
+func TestReadMediaPrefersCloudOverOffline(t *testing.T) {
+	h := newMediaHarness(t)
+	offline := &scriptedOffline{available: true, identity: "offline/whisper/ggml-small", text: "teks lokal"}
+	h.media.Offline = offline
+	h.write(t, "meeting.mp3", mp3Fixture)
+
+	res, err := runMedia(t, h.readMedia(t), h.ctx("c1", enum.ModalityText), `{"path":"meeting.mp3"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Text != h.transcriber.text {
+		t.Fatalf("result = %q, want the cloud transcript", res.Text)
+	}
+	if h.transcriber.calls != 1 || offline.calls != 0 {
+		t.Fatalf("cloud calls = %d, offline calls = %d", h.transcriber.calls, offline.calls)
+	}
+}
+
+// An offline transcript is cached under the offline reader's identity:
+// the same audio read twice transcribes once, and a changed engine
+// selection is a miss, never a stale transcript.
+func TestOfflineTranscriptionCacheIsPerIdentity(t *testing.T) {
+	h := newMediaHarness(t)
+	h.transcriber.identity = ""
+	offline := &scriptedOffline{available: true, identity: "offline/whisper/ggml-small", text: "teks"}
+	h.media.Offline = offline
 	h.write(t, "meeting.mp3", mp3Fixture)
 	tool := h.readMedia(t)
 	run := func() {
@@ -593,42 +698,15 @@ func TestTranscriptionCacheKeepsAnUnknownIdentityExplicit(t *testing.T) {
 		}
 	}
 
-	h.transcriber.identity = ""
 	run()
 	run()
-	if h.transcriber.calls != 1 {
-		t.Fatalf("transcription calls = %d under one unknown reader, want the cache hit", h.transcriber.calls)
+	if offline.calls != 1 {
+		t.Fatalf("offline calls = %d for one file in one room, want 1", offline.calls)
 	}
-
-	// A reader that names itself is another identity: the unknown entry must
-	// not answer for it.
-	h.transcriber.identity = "speech-prov/whisper-large"
+	offline.identity = "offline/whisper/ggml-tiny"
 	run()
-	if h.transcriber.calls != 2 {
-		t.Fatalf("transcription calls = %d after the identity appeared, want a fresh send", h.transcriber.calls)
-	}
-
-	// Back to the unknown reader — the first entry, not a third call.
-	h.transcriber.identity = ""
-	run()
-	if h.transcriber.calls != 2 {
-		t.Fatalf("transcription calls = %d back under the unknown reader, want the cache hit", h.transcriber.calls)
-	}
-
-	// An unreadable role is the same explicit marker, not a silent third key.
-	h.transcriber.identityErr = errors.New("settings unreadable")
-	run()
-	if h.transcriber.calls != 2 {
-		t.Fatalf("transcription calls = %d with an unreadable identity, want the unknown entry", h.transcriber.calls)
-	}
-
-	// The marker cannot be reached by a real identity: a reader literally
-	// named "unknown" is another reader, not the sentinel.
-	h.transcriber.identityErr = nil
-	h.transcriber.identity = "unknown"
-	run()
-	if h.transcriber.calls != 3 {
-		t.Fatalf("transcription calls = %d for a reader named %q, want a fresh send", h.transcriber.calls, "unknown")
+	if offline.calls != 2 {
+		t.Fatalf("offline calls = %d after switching the model, want a fresh run", offline.calls)
 	}
 }
 

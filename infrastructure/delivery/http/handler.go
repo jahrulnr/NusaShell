@@ -35,6 +35,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/channel"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/control"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/conversation"
+	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/feedback"
 	fsboundary "github.com/jahrulnr/nusashell/infrastructure/delivery/http/fs"
 	httpgit "github.com/jahrulnr/nusashell/infrastructure/delivery/http/git"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/hook"
@@ -104,6 +105,9 @@ type Deps struct {
 	// Media transcribes the composer's voice input; nil leaves the route
 	// unregistered.
 	Media httpmedia.Service
+	// Offline serves the offline speech install/status surface; nil
+	// leaves the routes unregistered.
+	Offline httpmedia.OfflineService
 	// Channels serves chat channels; nil leaves the routes unregistered.
 	Channels channel.Service
 	// Automations manages scheduled prompts; nil leaves the routes
@@ -165,6 +169,8 @@ type Deps struct {
 	Uploads conversation.Uploader
 	// Views keeps each thread's draft and side pane.
 	Views conversation.Viewer
+	// Feedback rates assistant replies; nil leaves the routes unregistered.
+	Feedback feedback.Service
 	// AgentSurface serves rooms' agent options and approval rules.
 	AgentSurface conversation.AgentSurface
 	// Commands serves the slash-command catalog and runs one native command.
@@ -179,6 +185,9 @@ type Deps struct {
 	// nil registers nothing.
 	Restore  httprestore.Service
 	FileTree drepo.FileTree
+	// FileConsent serves GET/PUT /api/fs/meaning-consent; nil leaves them
+	// unregistered.
+	FileConsent fsboundary.ConsentService
 
 	// Git is a thread's source control; nil registers nothing.
 	Git httpgit.Deps
@@ -249,15 +258,17 @@ func NewHandler(d Deps) *gin.Engine {
 		Commands:        d.Commands,
 		ActivityClearer: d.Control,
 	})
+	feedback.Register(api, d.Feedback)
 	control.Register(api, control.Deps{Activity: d.Control})
 	agent.Register(api, d.Agents)
 	httpplanusage.Register(api, d.PlanUsage)
 	project.Register(api, d.Projects)
 	httpboard.Register(api, d.Board)
-	httpmemory.Register(api, d.Memories)
+	httpmemory.Register(api, httpmemory.Deps{Service: d.Memories, Jobs: d.Jobs})
 	httpskill.Register(api, d.Skills)
 	httpwebsearch.Register(api, d.WebSearch)
 	httpmedia.Register(api, d.Media)
+	httpmedia.RegisterOffline(api, d.Offline)
 	channel.Register(api, d.Channels)
 	automation.Register(api, d.Automations)
 	hook.Register(api, d.Hooks)
@@ -296,7 +307,7 @@ func NewHandler(d Deps) *gin.Engine {
 	httpmcpserver.Register(api, d.MCPServers)
 	httpplugin.Register(api, d.Plugins)
 	if d.FileTree != nil {
-		fsboundary.Register(api, d.FileTree)
+		fsboundary.Register(api, d.FileTree, d.FileConsent)
 	}
 	httpgit.Register(api, d.Git)
 	if d.WS != nil {

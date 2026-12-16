@@ -241,16 +241,12 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 		defer releaseMCP()
 	}
 	// model is what this turn asks for. Empty keeps the room's stored id.
-	// Composite wire ids are normalized before either is used: the base id
-	// selects the model, and the bracket parameters become session-option picks.
-	// This also repairs a historical room whose stored binding is composite, so
-	// a resend that omits modelId still runs the room's accepted base model.
+	// The id goes to the runtime verbatim — a member id, a split id, or a
+	// group key the agent's catalog resolves (#285 design B); nothing here
+	// splits it into picks, and a stored composite is a valid id, not a
+	// binding to repair.
 	normalize := func(raw string) string {
-		base, picks := valueobject.ParseAgentModelID(raw)
-		for _, pick := range picks {
-			_ = conv.SetAgentOption(pick.ID, pick.Value)
-		}
-		return base
+		return strings.TrimSpace(raw)
 	}
 	if stored := normalize(conv.ModelID()); stored != conv.ModelID() {
 		conv.SetModelID(stored)

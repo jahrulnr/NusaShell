@@ -179,12 +179,25 @@ type MCPServer struct {
 	Headers   map[string]string
 }
 
-// AgentModel is one model an agent offers.
+// AgentModel is one model an agent offers — or, when the agent advertises
+// bracketed variant ids the session options do not declare, the group key
+// those member ids share (#285 design B).
 type AgentModel struct {
 	ID   string
 	Name string
 	// Current marks the model a new session starts on.
 	Current bool
+	// Members lists the advertised ids this group key stands for, in advertised
+	// order. Empty for a plain id and for a split id.
+	Members []AgentModelMember
+}
+
+// AgentModelMember is one advertised id of a model group.
+type AgentModelMember struct {
+	ID string
+	// Options are the bracket keys of this id that the agent does not declare as
+	// session options, as advertised, in bracket order.
+	Options valueobject.ConfigSelections
 }
 
 // AgentProbe is what one unauthenticated initialize attempt established about

@@ -16,13 +16,14 @@ import (
 // browser_tab selection named when it was sent; live marks the tab still
 // reachable at send — both set only by the send-time resolution.
 type Reference struct {
-	kind  enum.ReferenceKind
-	id    string
-	label string
-	url   string
-	live  bool
-	start int
-	end   int
+	kind   enum.ReferenceKind
+	id     string
+	label  string
+	url    string
+	live   bool
+	skills []string
+	start  int
+	end    int
 }
 
 func NewReference(kind, id, label, url string, start, end int) (Reference, error) {
@@ -49,6 +50,21 @@ func (r Reference) URL() string              { return r.url }
 func (r Reference) Live() bool               { return r.live }
 func (r Reference) Start() int               { return r.start }
 func (r Reference) End() int                 { return r.end }
+
+// Skills names the skills a ticket reference asks the model to read,
+// stamped once at send time. Empty for every kind but ticket.
+func (r Reference) Skills() []string {
+	return append([]string(nil), r.skills...)
+}
+
+// WithSkills stamps the skills a ticket reference asks the model to
+// read, with the same value semantics as Shifted. Meaningful only for
+// kind ticket — another kind may store them, but ReferenceNote ignores
+// them there.
+func (r Reference) WithSkills(names []string) Reference {
+	r.skills = append([]string(nil), names...)
+	return r
+}
 
 // WithBrowserTab stamps the send-time resolution onto a browser_tab
 // selection: the tab's URL as the server knows it and whether the tab is
@@ -107,7 +123,11 @@ func ReferenceNote(refs []Reference) string {
 		case enum.ReferenceProject:
 			lines = append(lines, fmt.Sprintf("%s refers to the NusaShell project %s; the conversation tools can list its conversations.", r.label, r.id))
 		case enum.ReferenceTicket:
-			lines = append(lines, fmt.Sprintf("%s refers to the ticket %s on this thread's project board; the board tools can read it (get) and comment on it.", r.label, r.id))
+			if len(r.skills) > 0 {
+				lines = append(lines, fmt.Sprintf("%s refers to the ticket %s on this thread's project board; the board tools can read it (get) and comment on it. Read %s with read_skill before you act on it.", r.label, r.id, skillNamesPhrase(r.skills)))
+			} else {
+				lines = append(lines, fmt.Sprintf("%s refers to the ticket %s on this thread's project board; the board tools can read it (get) and comment on it.", r.label, r.id))
+			}
 		case enum.ReferenceMemory:
 			lines = append(lines, fmt.Sprintf("%s refers to the memory %s (id %s); the memory tools read it with recall, by its name.", r.label, strings.TrimPrefix(r.label, string(enum.ReferenceMemory)+":"), r.id))
 		case enum.ReferenceAutomation:
@@ -127,4 +147,28 @@ func ReferenceNote(refs []Reference) string {
 		return ""
 	}
 	return "Selected references:\n" + strings.Join(lines, "\n")
+}
+
+// skillNamesPhrase renders the quoted name list the ticket note reads:
+// the "board" skill for one name, the "board" and "coding-workflow"
+// skills for two, a comma list with a final "and" beyond that.
+func skillNamesPhrase(names []string) string {
+	quoted := make([]string, len(names))
+	for i, n := range names {
+		quoted[i] = `"` + n + `"`
+	}
+	var joined string
+	switch len(quoted) {
+	case 1:
+		joined = quoted[0]
+	case 2:
+		joined = quoted[0] + " and " + quoted[1]
+	default:
+		joined = strings.Join(quoted[:len(quoted)-1], ", ") + ", and " + quoted[len(quoted)-1]
+	}
+	noun := "skills"
+	if len(names) == 1 {
+		noun = "skill"
+	}
+	return "the " + joined + " " + noun
 }

@@ -31,6 +31,8 @@ To find models with declared zero rates, use **Free models only** — the checkb
 
 The picker can also select configured ACP agents. A conversation keeps its runtime binding, and you can switch it for a later turn.
 
+A reply from a model that declares audio output (for example `openai/gpt-audio`) includes the spoken reply as an audio file, saved in the conversation's `tool-output` folder and playable under the reply's text.
+
 ![NusaShell runtime picker](../assets/webui/model-picker.png)
 
 ## Common connection problems

@@ -434,6 +434,8 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 				parts = append(parts, entity.MessagePart{
 					Kind: entity.MessagePartToolCall, ToolCallID: ev.ToolCall().ID(),
 				})
+			case enum.TurnEventMedia:
+				parts = append(parts, entity.NewMediaPart(ev.Media()))
 			}
 			if onEvent != nil {
 				onEvent(ev)

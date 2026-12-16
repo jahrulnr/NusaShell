@@ -17,6 +17,10 @@ type Pricing struct {
 	cacheWritePerM float64 // USD per 1M cache-write tokens
 	declared       bool    // the provider published a rate card at all
 	otherCharges   bool    // a declared rate outside the four token fields is nonzero
+	// requestRate is the catalog's per-request price in USD — what media
+	// generation endpoints bill per item. nil means the card declares none;
+	// stored records written before the field existed read as nil.
+	requestRate *float64
 }
 
 func NewPricing(inputPerM, outputPerM, cacheReadPerM, cacheWritePerM float64, otherCharges bool) (Pricing, error) {
@@ -50,6 +54,36 @@ func (p Pricing) CacheWritePerM() float64 { return p.cacheWritePerM }
 
 func (p Pricing) Declared() bool        { return p.declared }
 func (p Pricing) HasOtherCharges() bool { return p.otherCharges }
+
+// RequestRate is the declared USD price per generated request/item, or nil
+// when the rate card carries none — media calls price per item, not per
+// token, so this is the only leg their cost can come from.
+func (p Pricing) RequestRate() *float64 { return p.requestRate }
+
+// WithRequestRate returns the card carrying a per-request USD rate. A
+// non-positive or non-finite rate declares nothing and returns p unchanged.
+func (p Pricing) WithRequestRate(rate float64) Pricing {
+	if rate <= 0 || math.IsNaN(rate) || math.IsInf(rate, 0) {
+		return p
+	}
+	v := rate
+	p.requestRate = &v
+	return p
+}
+
+// WithCatalogRequestRate returns the card carrying the catalog card's
+// per-request price and true — the refresh backfill for a stored card
+// written before the field existed. A card that already prices per
+// request keeps its own value even when the catalog's differs, and a
+// catalog card without one fills nothing: every other field stays
+// exactly as stored.
+func (p Pricing) WithCatalogRequestRate(catalog Pricing) (Pricing, bool) {
+	if p.requestRate != nil || catalog.requestRate == nil {
+		return p, false
+	}
+	filled := p.WithRequestRate(*catalog.requestRate)
+	return filled, filled.requestRate != nil
+}
 
 // IsFree reports a declared rate card with no charges.
 func (p Pricing) IsFree() bool {

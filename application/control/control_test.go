@@ -1302,3 +1302,48 @@ func TestReadSeqReturnsOversizedMessageWhole(t *testing.T) {
 		t.Fatalf("calls = %+v, want input and output whole", got.Calls)
 	}
 }
+
+// T8 (#285 design B): the spawn gate accepts what the catalog offers — a
+// plain row id, a group row id, or a member id inside a group's Members —
+// and refuses anything else, naming the row and member ids it does offer.
+func TestOfferedModelAcceptsGroupKeysAndMembers(t *testing.T) {
+	app, _, _ := setup(t)
+	app.models = negotiatedCatalog{models: map[string][]dservice.AgentModel{
+		"cursor": {
+			{ID: "default[]", Name: "Default"},
+			{ID: "claude-opus-5-5", Name: "claude-opus-5-5", Members: []dservice.AgentModelMember{
+				{ID: "claude-opus-5-5[context=300k,effort=medium,fast=false]"},
+				{ID: "claude-opus-5-5[context=300k,effort=max,fast=true]"},
+			}},
+			{ID: "gpt-6.2-sol", Name: "gpt-6.2-sol"},
+		},
+	}}
+	ctx := context.Background()
+
+	for _, m := range []string{
+		"",                // the agent's own default
+		"default[]",       // a plain row id, unusable bracket and all
+		"claude-opus-5-5", // a group row id — resolves to a member at send
+		"gpt-6.2-sol",     // another plain row id
+		"claude-opus-5-5[context=300k,effort=medium,fast=false]", // an advertised member id
+		"claude-opus-5-5[context=300k,effort=max,fast=true]",     // another member id
+	} {
+		if err := app.offeredModel(ctx, "cursor", m); err != nil {
+			t.Fatalf("offeredModel(%q) = %v, want accepted", m, err)
+		}
+	}
+
+	for _, m := range []string{
+		"claude-opus-5-5[context=999k,effort=max,fast=true]", // same base, not advertised
+		"gemini-3[high]", // a different base entirely
+	} {
+		err := app.offeredModel(ctx, "cursor", m)
+		if err == nil || apperror.As(err).StatusCode() != 400 {
+			t.Fatalf("offeredModel(%q) = %v, want a 400 refusal", m, err)
+		}
+	}
+	err := app.offeredModel(ctx, "cursor", "gemini-3[high]")
+	if !strings.Contains(err.Error(), "claude-opus-5-5[") || !strings.Contains(err.Error(), "gpt-6.2-sol") {
+		t.Fatalf("refusal = %v, want it to name the row and member ids offered", err)
+	}
+}

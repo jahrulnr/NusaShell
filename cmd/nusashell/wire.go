@@ -12,8 +12,10 @@ import (
 
 	appagent "github.com/jahrulnr/nusashell/application/agent"
 	appauth "github.com/jahrulnr/nusashell/application/auth"
+	appboardsearch "github.com/jahrulnr/nusashell/application/boardsearch"
 	appcontact "github.com/jahrulnr/nusashell/application/contact"
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
+	appfilesearch "github.com/jahrulnr/nusashell/application/filesearch"
 	appfusion "github.com/jahrulnr/nusashell/application/fusion"
 	appguard "github.com/jahrulnr/nusashell/application/guard"
 	appjob "github.com/jahrulnr/nusashell/application/job"
@@ -27,6 +29,7 @@ import (
 	"github.com/jahrulnr/nusashell/application/setting"
 	appskill "github.com/jahrulnr/nusashell/application/skill"
 	apptelemetry "github.com/jahrulnr/nusashell/application/telemetry"
+	appthreadsearch "github.com/jahrulnr/nusashell/application/threadsearch"
 	appwebsearch "github.com/jahrulnr/nusashell/application/websearch"
 	"github.com/jahrulnr/nusashell/infrastructure/config"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/cli/admin"
@@ -39,18 +42,24 @@ import (
 	repoautomation "github.com/jahrulnr/nusashell/infrastructure/repository/automation"
 	repobackup "github.com/jahrulnr/nusashell/infrastructure/repository/backup"
 	repoboard "github.com/jahrulnr/nusashell/infrastructure/repository/board"
+	repoboardvector "github.com/jahrulnr/nusashell/infrastructure/repository/boardvector"
 	repochannel "github.com/jahrulnr/nusashell/infrastructure/repository/channel"
 	repoconfig "github.com/jahrulnr/nusashell/infrastructure/repository/config"
 	repocontact "github.com/jahrulnr/nusashell/infrastructure/repository/contact"
 	repoconversation "github.com/jahrulnr/nusashell/infrastructure/repository/conversation"
 	repofilemigration "github.com/jahrulnr/nusashell/infrastructure/repository/filemigration"
 	repofiletree "github.com/jahrulnr/nusashell/infrastructure/repository/filetree"
+	repofilevector "github.com/jahrulnr/nusashell/infrastructure/repository/filevector"
 	repofusion "github.com/jahrulnr/nusashell/infrastructure/repository/fusion"
 	repoinputqueue "github.com/jahrulnr/nusashell/infrastructure/repository/inputqueue"
+	repolearned "github.com/jahrulnr/nusashell/infrastructure/repository/learned"
 	repolog "github.com/jahrulnr/nusashell/infrastructure/repository/log"
 	repomcpserver "github.com/jahrulnr/nusashell/infrastructure/repository/mcpserver"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/mediadescription"
 	repomemory "github.com/jahrulnr/nusashell/infrastructure/repository/memory"
+	repomemorymaintenance "github.com/jahrulnr/nusashell/infrastructure/repository/memorymaintenance"
+	repomemoryshort "github.com/jahrulnr/nusashell/infrastructure/repository/memoryshort"
+	repomessagefeedback "github.com/jahrulnr/nusashell/infrastructure/repository/messagefeedback"
 	repomodelcall "github.com/jahrulnr/nusashell/infrastructure/repository/modelcall"
 	repopersona "github.com/jahrulnr/nusashell/infrastructure/repository/persona"
 	repopick "github.com/jahrulnr/nusashell/infrastructure/repository/pick"
@@ -62,6 +71,7 @@ import (
 	reposecret "github.com/jahrulnr/nusashell/infrastructure/repository/secret"
 	reposkill "github.com/jahrulnr/nusashell/infrastructure/repository/skill"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
+	repothreadvector "github.com/jahrulnr/nusashell/infrastructure/repository/threadvector"
 	repoupload "github.com/jahrulnr/nusashell/infrastructure/repository/upload"
 	repoworkspace "github.com/jahrulnr/nusashell/infrastructure/repository/workspace"
 	serviceagent "github.com/jahrulnr/nusashell/infrastructure/service/agent"
@@ -70,6 +80,7 @@ import (
 	coreimage "github.com/jahrulnr/nusashell/infrastructure/service/core/image"
 	coremedia "github.com/jahrulnr/nusashell/infrastructure/service/core/media"
 	coremediaoption "github.com/jahrulnr/nusashell/infrastructure/service/core/mediaoption"
+	coremusic "github.com/jahrulnr/nusashell/infrastructure/service/core/music"
 	corerank "github.com/jahrulnr/nusashell/infrastructure/service/core/rerank"
 	corespeech "github.com/jahrulnr/nusashell/infrastructure/service/core/speech"
 	coretext "github.com/jahrulnr/nusashell/infrastructure/service/core/text"
@@ -95,6 +106,8 @@ import (
 	toolweb "github.com/jahrulnr/nusashell/infrastructure/service/tool/web"
 	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 	serviceworkload "github.com/jahrulnr/nusashell/infrastructure/service/workload"
+	sttinstall "github.com/jahrulnr/nusashell/infrastructure/stt/install"
+	"github.com/jahrulnr/nusashell/infrastructure/stt/whisper"
 	"github.com/jahrulnr/nusashell/infrastructure/system"
 	"github.com/jahrulnr/nusashell/migration"
 	"github.com/jahrulnr/searchwire"
@@ -186,6 +199,15 @@ type engine struct {
 	// the store beneath it, which reference search reads directly.
 	memory     *appmemory.App
 	memoryRepo drepo.Memories
+	// threadSearch embeds thread messages for meaning search; serve runs
+	// its startup sweep and hands it to the control app.
+	threadSearch *appthreadsearch.Indexer
+	// boardSearch embeds live tickets for board meaning search; serve runs
+	// its startup sweep and hands it to the board app.
+	boardSearch *appboardsearch.Indexer
+	// fileSearch is the consent-gated meaning index behind the file
+	// search tool's meaning parameter and the fs consent endpoints.
+	fileSearch *appfilesearch.Service
 	// board storage is composed here; the use case itself is built in serve
 	// where the control waker exists.
 	boardRepo  drepo.Board
@@ -196,6 +218,9 @@ type engine struct {
 	plugins *appplugin.App
 	// media runs the media roles; the WebUI transcribes voice input on it.
 	media *appmedia.App
+	// offline runs the offline speech install use cases; serve attaches
+	// the WebSocket progress sink once the hub exists.
+	offline *appmedia.Offline
 	// configStore and configPath let late-composed readers (the review
 	// pass's model and cadence) load live settings the way serve's
 	// liveConfig does.
@@ -468,6 +493,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		IdleTimeout:    time.Duration(cfg.Service.IdleTimeout),
 		FileRoot:       workspaceRoot,
 		FileStore:      workspaceStore,
+		ToolOutputs:    toolOutputs,
 	}
 	services := make(map[enum.Style]dservice.TextModelService, 4)
 	// Media tools run on the models assigned to the media roles in
@@ -483,6 +509,35 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	// The guard's decision model shares the media client's transport —
 	// OpenRouter's Decisions API is a media-style endpoint, not a chat one.
 	decision := coredecision.New(mediaClient)
+	// Offline speech resolves its inputs per call: the installer owns
+	// <data>/whisper, <data>/models/stt, and <data>/piper with
+	// <data>/models/tts, and the settings probe reads live config so a
+	// model, language, or voice change applies without restart. Speak's
+	// ladder needs the offline voice here, so this builds before the
+	// media app.
+	offlineSettings := func() appmedia.OfflineSettings {
+		live := cfg
+		if err := live.Load(repoconfig.NewLocal(), configPath); err != nil {
+			return appmedia.OfflineSettings{}
+		}
+		return appmedia.OfflineSettings{
+			Model:    live.Media.STTOfflineModel,
+			Language: live.Media.STTOfflineLanguage,
+			Voice:    live.Media.TTSOfflineVoice,
+		}
+	}
+	offlineSettingsApp := setting.New(repoconfig.NewLocal(), configPath)
+	sttInstaller := sttinstall.New(dir, "", "")
+	ttsSynthesizer := sttinstall.NewTTSSynthesizer(dir)
+	offline := appmedia.NewOffline(appmedia.OfflineDeps{
+		Installer: sttInstaller,
+		Settings:  offlineSettings,
+		SelectVoice: func(voiceID string) error {
+			_, err := offlineSettingsApp.Set("media.tts_offline_voice", voiceID)
+			return err
+		},
+		Synthesizer: ttsSynthesizer,
+	})
 	mediaModels := appmedia.New(providers, func() (appmedia.Roles, error) {
 		live := cfg
 		if err := live.Load(repoconfig.NewLocal(), configPath); err != nil {
@@ -493,7 +548,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		}
 		m := live.Models
 		return appmedia.Roles{
-			Embedding: role(m.Embedding), Image: role(m.Image), Video: role(m.Video), Speech: role(m.Speech), Transcription: role(m.Transcription),
+			Embedding: role(m.Embedding), Image: role(m.Image), Video: role(m.Video), Speech: role(m.Speech), Transcription: role(m.Transcription), Music: role(m.Music),
 			Rerank: role(m.Rerank), RerankEnabled: live.Memory.Rerank,
 		}, nil
 	}, appmedia.Adapters{
@@ -503,8 +558,10 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		Speech:        corespeech.New(mediaClient),
 		Transcription: coretranscription.New(mediaClient),
 		Video:         corevideo.New(mediaClient, 0),
+		Music:         coremusic.New(mediaClient),
 		Options:       coremediaoption.New(mediaClient),
-	}, credentials)
+		Offline:       offline,
+	}, credentials, calls)
 	mediaTools, err := toolmedia.Tools(toolmedia.Deps{
 		Models: mediaModels, Outputs: toolOutputs, Workspace: workspaceStore, Root: workspaceRoot,
 	})
@@ -559,7 +616,10 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	// Descriptions live behind a repository, so a deleted room's text leaves
 	// with the room: the tool writes it and the broker purges it.
 	descriptions := mediadescription.New(filepath.Join(dir, "media-descriptions"))
-	media := toolfile.MediaDeps{Descriptions: descriptions, Vision: vision, Transcriber: mediaModels}
+	offlineSTT := whisper.NewTranscriber(dir,
+		func() string { return offlineSettings().Model },
+		func() string { return offlineSettings().Language })
+	media := toolfile.MediaDeps{Descriptions: descriptions, Vision: vision, Transcriber: mediaModels, Offline: offlineSTT}
 	readMedia, err := toolfile.NewReadMediaTool(workspaceStore, workspaceRoot, media)
 	if err != nil {
 		_ = logger.Close()
@@ -601,11 +661,24 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	}
 	projectRepo := repoproject.New(db)
 	memoryRepo := repomemory.New(db)
+	feedbackRepo := repomessagefeedback.New(db)
+	// The owner's user.md and soul.md live beside the config file, where
+	// they can be edited by hand too; every thread reads them as context,
+	// and promote writes a learned line back through the same app.
+	profiles := repoprofile.New(filepath.Dir(configPath))
+	profileApp := appprofile.New(profiles, profiles.Dir())
 	memory := appmemory.New(appmemory.Deps{
 		Memories: memoryRepo, Resets: memoryRepo, Projects: projectRepo, Proposals: repomemory.NewProposals(db), Rooms: convs, Embed: mediaModels, Rerank: mediaModels,
 		Redact:        redact.String,
 		Enabled:       func() bool { return liveMemory().On() },
 		Consolidation: func() string { return liveMemory().Consolidation },
+		MaintainAt:    func() string { return liveMemory().Maintain.At },
+		Maintenance:   repomemorymaintenance.New(db),
+		Feedbacks:     feedbackRepo,
+		Short:         repomemoryshort.New(db),
+		Learned:       repolearned.New(db),
+		Profile:       profileApp,
+		Learn:         func() bool { return liveMemory().LearnOn() },
 		Log:           slog.Default(),
 	})
 	memoryIndex, err := toolmemory.NewIndexTool(memory)
@@ -617,8 +690,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	tools[memoryIndex.Schema().Name()] = memoryIndex
 	// The owner's user.md and soul.md live beside the config file, where
 	// they can be edited by hand too; every thread reads them as context.
-	profiles := repoprofile.New(filepath.Dir(configPath))
-	ownerRecord, err := toolowner.NewTool(profiles, system.LocalTimezone)
+	ownerRecord, err := toolowner.NewTool(profiles, system.LocalTimezone, memory.LearnedBlocks)
 	if err != nil {
 		_ = logger.Close()
 		_ = db.Close()
@@ -647,6 +719,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		Catalog:          agentRepo,
 		Profile:          profiles,
 		Timezone:         system.LocalTimezone,
+		LearnedBlocks:    memory.LearnedBlocks,
 		LoginPath:        system.LoginPath,
 		Workloads:        workloads,
 		OnAgentRun: func(convID string) {
@@ -667,14 +740,35 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	// serve reuses the same instance for admission and the owner API.
 	contactRepo := repocontact.New(db)
 	contacts := appcontact.New(contactRepo, contactRepo, slog.Default())
-	conversations = appconversation.New(convs, providers, environments, cfg, repoconfig.NewLocal(), configPath, terminals, summaryTool,
+	// The thread-search index decorates the conversation port every turn
+	// writes through, so each persisted owner or assistant line queues its
+	// embedding; reads keep the raw repository.
+	threadSearch := appthreadsearch.New(convs, repothreadvector.New(db), mediaModels, func() bool {
+		live := cfg
+		if err := live.Load(repoconfig.NewLocal(), configPath); err != nil {
+			return cfg.Search.Backfill
+		}
+		return live.Search.Backfill
+	}, slog.Default())
+	// The board index embeds each live ticket's title and description for
+	// meaning search; serve runs its startup sweep and the board app calls
+	// Reindex and Drop on committed writes.
+	boardSearch := appboardsearch.New(repoboardvector.New(db), mediaModels, slog.Default())
+	// The file meaning index refreshes lazily at query time under the
+	// folder's consent; the search tool and the consent endpoints share it.
+	fileSearch := appfilesearch.New(repofilevector.New(db), workspaceStore, repofiletree.NewLocal(), mediaModels, slog.Default())
+	searchFiles.UseFileMeaning(fileSearch)
+	boardRepo := repoboard.New(db)
+	conversations = appconversation.New(threadSearch.Watch(), providers, environments, cfg, repoconfig.NewLocal(), configPath, terminals, summaryTool,
 		appconversation.WithAgents(agentRepo, agentRepo, agentRuntime),
 		appconversation.WithUtilityWorkspace(wsDir),
 		appconversation.WithNetworkProbe(servicenetwork.NewProbe()),
 		appconversation.WithProjects(projectRepo),
 		appconversation.WithPersonas(personaRepo),
+		appconversation.WithLearnedBlocks(memory.LearnedBlocks),
 		appconversation.WithFusions(fusionRepo),
 		appconversation.WithSkills(skillStore),
+		appconversation.WithBoard(boardRepo),
 		appconversation.WithMedia(mediaModels, cfg.Boss.WorkspaceDir),
 		appconversation.WithCredentials(credentials),
 		// Every linked chat's room works in its own folder under this root;
@@ -691,6 +785,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		appconversation.WithUploads(uploads, picks),
 		appconversation.WithInputs(repoinputqueue.New(db)),
 		appconversation.WithContacts(contacts),
+		appconversation.WithMessageFeedbacks(feedbackRepo),
 		appconversation.WithModelCalls(calls))
 	conversations.UseMediaDescriptions(descriptions)
 	// The review room's turns may use exactly the read-and-manage surface;
@@ -715,7 +810,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 			Calls: calls, Convs: convs, Logs: logger, Ring: serverLogRing,
 			StorageDir: dir, Version: version,
 		}),
-		profile:        appprofile.New(profiles, profiles.Dir()),
+		profile:        profileApp,
 		convs:          convs,
 		projects:       appproject.New(projectRepo, workspaceStore, conversations),
 		projectRepo:    projectRepo,
@@ -747,11 +842,15 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		skillLibrary:   appskill.NewLibraryWrites(skillDeletes),
 		memory:         memory,
 		memoryRepo:     memoryRepo,
-		boardRepo:      repoboard.New(db),
+		threadSearch:   threadSearch,
+		boardSearch:    boardSearch,
+		fileSearch:     fileSearch,
+		boardRepo:      boardRepo,
 		boardFiles:     boardFiles,
 		webSearch:      webSearch,
 		plugins:        pluginApp,
 		media:          mediaModels,
+		offline:        offline,
 		configStore:    repoconfig.NewLocal(),
 		configPath:     configPath,
 	}

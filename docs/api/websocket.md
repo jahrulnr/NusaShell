@@ -55,7 +55,9 @@ upgrade — it does not define frames.
   provider records: broadcast to every socket whenever a provider record
   changes — a save, a catalog import merge, or a removal — with payload
   `{providerId}`, identifiers only. It carries no `seq`, belongs to no
-  room, and a tab that missed it reads `GET /api/providers`. These
+  room, and a tab that missed it reads `GET /api/providers`.
+  `offline.install` is the same kind of broadcast for the offline speech
+  install's progress — see [Offline install](#offline-install). These
   notices do not make a tab observe the
   turn's stream; it sees persisted state through HTTP reads.
 - **Reloading a room.** `GET /api/conversations/{id}` and each item of
@@ -838,6 +840,38 @@ may be `null`. `others` lists windows beyond those two rings. `label` is
 empty for a time window and names a bucket such as `Auto` or `API`.
 `windowMinutes`, `resetsAt`, and `readAt` are `null` when unknown. `stale` is true only when the latest read failed (`error` non-empty)
 and an older successful reading (`readAt` non-null) is still being shown.
+
+A billing-based key reports `balance` instead of windows: `balance` is `{amount, currency, asOf, tone}`, where `amount` is a decimal string in `currency` (for example `"4.21"` and `"USD"`), and `tone` is `neutral`, `warn`, or `bad` from the provider's warn and bad levels. `spend` is `{today, month, currency}`, decimal strings, present for OpenRouter. Both are omitted when there is no such figure. A key with a limit reports a `Key limit` window as its ring. The web never computes a tone or a percentage from `balance` or `spend`.
+
+### Offline install
+
+`offline.install` — a server-level notice **broadcast to every connected
+socket** while an offline speech install runs (`POST
+/api/media/offline/stt/install`). It carries no `conversationId`, no
+`seq`, and is never journaled; a tab that missed frames reads
+`GET /api/media/offline` for the current state. The final frame has
+`phase` `done` or `failed`; `failed` carries `error`.
+
+```json
+{
+  "type": "offline.install",
+  "payload": {
+    "kind": "stt",
+    "phase": "model",
+    "bytesFetched": 241591910,
+    "bytesTotal": 487601967,
+    "message": "Downloading model ggml-small",
+    "error": ""
+  }
+}
+```
+
+`kind` names the component (`stt`; `tts` joins when its catalog does).
+`phase` is `engine` (download and extract), `model` (download), `verify`,
+then `done` or `failed`. `bytesFetched`/`bytesTotal` count within the
+current phase; `bytesTotal` `0` means the size is not known yet.
+`message` is the installer's own progress text; `error` is set only on
+`failed`.
 
 ### Stream frames
 

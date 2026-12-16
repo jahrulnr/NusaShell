@@ -40,7 +40,7 @@ func TestInputIDInHistoryProjection(t *testing.T) {
 
 	project := func(m entity.Message) map[string]any {
 		t.Helper()
-		raw, err := json.Marshal(toMessage(m))
+		raw, err := json.Marshal(toMessage(m, nil))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -58,7 +58,7 @@ func TestInputIDInHistoryProjection(t *testing.T) {
 		t.Fatalf("ordinary send projection = %v, want inputId and no steer", doc)
 	}
 	for name, m := range map[string]entity.Message{"plain": plain, "assistant": reply} {
-		raw, err := json.Marshal(toMessage(m))
+		raw, err := json.Marshal(toMessage(m, nil))
 		if err != nil {
 			t.Fatal(err)
 		}

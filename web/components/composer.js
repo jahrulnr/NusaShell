@@ -12,7 +12,7 @@ import { api, errorText } from '../lib/api.js';
 import { Icon } from './icons.js';
 import { cx, Popover, Kbd, Spinner, Marker, usePopoverOpen } from './ui.js';
 import { ThreadSettingsChip, ContextBar } from './threadsettings.js';
-import { useReferenceChoices, ReferenceMenu } from './references.js';
+import { useReferenceChoices, ReferenceMenu, stepSlashTab } from './references.js';
 import { StudioReferences } from './studio-references.js';
 import { placeParams } from '../lib/place.js';
 import { referenceTrigger, reconcileReferences, liveReferences, referenceLabel, referenceURL, insertReference } from '../lib/references.js';
@@ -409,7 +409,7 @@ export function Composer({ room }) {
   const choices = useReferenceChoices(r, open, cmds);
   const matches = choices.items;
   const [active, setActive] = useState(0);
-  useEffect(() => setActive(firstEnabled(matches)), [matches.length, triggerKey]);
+  useEffect(() => setActive(firstEnabled(matches)), [matches.length, triggerKey, choices.tab]);
   useEffect(() => { if (dismissed && dismissed !== triggerKey) setDismissed(''); }, [triggerKey]);
   const refs = liveReferences(r.draft, r.refs);
   // A "Reference in message" action or the wrapper's R key queued candidates
@@ -618,6 +618,14 @@ export function Composer({ room }) {
       primary();
       return;
     }
+    // On the "/" tabs Left and Right move between tabs — including onto an
+    // empty one, whose body says there is nothing — while Up and Down walk
+    // the active tab's rows.
+    if (open && choices.tabs && !e.isComposing && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+      e.preventDefault();
+      choices.setTab(stepSlashTab(choices.tabs, choices.tab, e.key === 'ArrowRight' ? 1 : -1));
+      return;
+    }
     // With the menu open, the arrows walk the rows (skipping the ones that
     // cannot run) and Tab or Enter takes the selected one.
     if (matches.length && !e.isComposing) {
@@ -668,7 +676,8 @@ export function Composer({ room }) {
   return html`<div class="w-full pb-[max(12px,env(safe-area-inset-bottom))]">
     ${(bindingLine || seedLine) && html`<p data-binding-line class="mb-1.5 px-1 text-[13px] text-muted break-words">${bindingLine || seedLine}</p>`}
     <${Tray} room=${r} />
-    ${open && html`<${ReferenceMenu} prefix=${open.prefix} items=${matches} message=${choices.message} loading=${choices.loading} active=${active} onPick=${pick} />`}
+    ${open && html`<${ReferenceMenu} prefix=${open.prefix} items=${matches} message=${choices.message} loading=${choices.loading} active=${active} onPick=${pick}
+      tabs=${choices.tabs} tab=${choices.tab} onTab=${choices.setTab} />`}
     <div onDragOver=${onDragOver}
       onDragLeave=${(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setDrop(''); }}
       onDrop=${onDrop}

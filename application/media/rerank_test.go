@@ -60,7 +60,7 @@ func httpStatus(err error) int {
 func TestRerankRunsOnlyWithTheSwitchAndATypedRole(t *testing.T) {
 	var roles Roles
 	rr := &rerankers{}
-	app := New(providers{prov: rerankCatalog(t)}, func() (Roles, error) { return roles, nil }, Adapters{Rerank: rr}, testCredentials{})
+	app := New(providers{prov: rerankCatalog(t)}, func() (Roles, error) { return roles, nil }, Adapters{Rerank: rr}, testCredentials{}, nil)
 	ctx := context.Background()
 	docs := []string{"alpha", "beta"}
 	valid := Assignment{ProviderID: "or", ModelID: "cohere/rerank-4"}
@@ -103,7 +103,7 @@ func TestRerankReadsSettingsOnEachCall(t *testing.T) {
 	reads := 0
 	roles.Rerank = Assignment{ProviderID: "or", ModelID: "cohere/rerank-4"}
 	rr := &rerankers{}
-	app := New(providers{prov: rerankCatalog(t)}, func() (Roles, error) { reads++; return roles, nil }, Adapters{Rerank: rr}, testCredentials{})
+	app := New(providers{prov: rerankCatalog(t)}, func() (Roles, error) { reads++; return roles, nil }, Adapters{Rerank: rr}, testCredentials{}, nil)
 	ctx := context.Background()
 	docs := []string{"alpha", "beta"}
 
@@ -128,7 +128,7 @@ func TestRerankReadsSettingsOnEachCall(t *testing.T) {
 // A build with no rerank adapter sends nothing, whatever the settings say.
 func TestRerankWithoutAnAdapterSendsNothing(t *testing.T) {
 	roles := Roles{RerankEnabled: true, Rerank: Assignment{ProviderID: "or", ModelID: "cohere/rerank-4"}}
-	app := New(providers{prov: rerankCatalog(t)}, func() (Roles, error) { return roles, nil }, Adapters{}, testCredentials{})
+	app := New(providers{prov: rerankCatalog(t)}, func() (Roles, error) { return roles, nil }, Adapters{}, testCredentials{}, nil)
 	if scores, err := app.Rerank(context.Background(), "q", []string{"a", "b"}); scores != nil || err != nil {
 		t.Fatalf("no adapter: %v %v", scores, err)
 	}

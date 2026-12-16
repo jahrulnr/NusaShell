@@ -44,9 +44,11 @@ func TestFusionSideOptionsRideAnAgentSideOnly(t *testing.T) {
 	}
 }
 
-// A composite agent model carries its picks in brackets; they become the side's
-// options, and an explicit option of the same id wins.
-func TestFusionSideReadsCompositeModelPicks(t *testing.T) {
+// A bracketed agent model id passes through verbatim — the runtime resolves
+// split and member ids against the agent's catalog (#285 design B) — so the
+// side derives no picks from the brackets and keeps only the explicit
+// options.
+func TestFusionSidePassesBracketedModelVerbatim(t *testing.T) {
 	agent, err := NewAgentBinding("codex", "gpt-5[reasoning_effort=max,fast=true]")
 	if err != nil {
 		t.Fatal(err)
@@ -55,13 +57,13 @@ func TestFusionSideReadsCompositeModelPicks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.Binding().AgentModel() != "gpt-5" {
-		t.Fatalf("base model = %q", s.Binding().AgentModel())
+	if s.Binding().AgentModel() != "gpt-5[reasoning_effort=max,fast=true]" {
+		t.Fatalf("model = %q, want the verbatim id", s.Binding().AgentModel())
 	}
-	if v, _ := s.Options().Value("reasoning_effort"); v != "max" {
-		t.Fatalf("reasoning_effort = %q", v)
+	if v, _ := s.Options().Value("reasoning_effort"); v != "" {
+		t.Fatalf("reasoning_effort = %q, want no pick derived from the brackets", v)
 	}
 	if v, _ := s.Options().Value("fast"); v != "false" {
-		t.Fatalf("an explicit option must win over a bracket pick: fast = %q", v)
+		t.Fatalf("explicit option fast = %q, want false", v)
 	}
 }

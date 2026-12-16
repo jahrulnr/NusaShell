@@ -19,6 +19,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	coretext "github.com/jahrulnr/nusashell/infrastructure/service/core/text"
 	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
@@ -35,6 +36,7 @@ type Service struct {
 	title     string
 	fileRoot  string
 	fileStore drepo.Workspace
+	outputs   drepo.ToolOutput
 	readers   wire.Readers
 	idle      time.Duration
 }
@@ -62,6 +64,7 @@ func New(opts coretext.Options) *Service {
 		title:     opts.Title,
 		fileRoot:  opts.FileRoot,
 		fileStore: opts.FileStore,
+		outputs:   opts.ToolOutputs,
 		readers:   opts.MediaReaders,
 		idle:      idle,
 	}
@@ -73,6 +76,11 @@ func New(opts coretext.Options) *Service {
 func (s *Service) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, key string, accountID string, model entity.Model, onEvent event.TurnEventHandler) (retErr error) {
 	// accountID is the ChatGPT account header; only the responses style sends it.
 	stream := prov.StreamMode()
+	// OpenRouter's audio surface answers only over SSE — a unary-preferred
+	// provider still streams when the model declares audio output.
+	if model.HasAudioOutput() && chatAudioSurfaceFor(prov.Endpoint()) == chatAudioOpenRouter {
+		stream = true
+	}
 	body, err := encodeRequest(conv, model, stream, wire.MediaRoot{Dir: coretext.FileRoot(conv, s.fileRoot), Store: s.fileStore, Readers: s.readers}, prov.Endpoint())
 	if err != nil {
 		return err
@@ -209,6 +217,14 @@ func (s *Service) unaryResponse(ctx context.Context, resp *http.Response, conv *
 	if err != nil {
 		return err
 	}
+	var replyMedia *valueobject.Attachment
+	if ch.Message.Audio != nil && ch.Message.Audio.Data != "" {
+		att, err := s.keepChatAudio(ctx, conv, &msg, []string{ch.Message.Audio.Data})
+		if err != nil {
+			return err
+		}
+		replyMedia = att
+	}
 	conv.Append(msg)
 	conv.AddUsage(usage)
 	// Preserve reasoning separately so the application can store it in
@@ -228,6 +244,9 @@ func (s *Service) unaryResponse(ctx context.Context, resp *http.Response, conv *
 	emit(onEvent, event.NewDeltaEvent(msg.Content()))
 	for _, tc := range msg.ToolCalls() {
 		emit(onEvent, event.NewToolCallEvent(tc))
+	}
+	if replyMedia != nil {
+		emit(onEvent, event.NewMediaEvent(*replyMedia))
 	}
 	emit(onEvent, event.NewFinishedEvent(msg.FinishReason(), usage))
 	return nil

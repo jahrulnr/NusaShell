@@ -15,6 +15,7 @@ import { TAB_IDS as LB_TAB_IDS, DEFAULT_TAB as LB_DEFAULT_TAB } from './leaderbo
 import { intakeFor, mediaKindOf, studioKind } from './studio-intake.js';
 import { placeParams } from './place.js';
 import { recordRecentModel } from './model-prefs.js';
+import { offlineInstallFrame } from './offline.js';
 
 // studioKind lives in studio-intake.js with the intake rules that read it;
 // it is re-exported here because the room's studio medium is a chat
@@ -89,7 +90,7 @@ function blankRoom(key, id) {
     // started from.
     caret: null, dictate: false, sideOf: null,
     // studio is the fresh room's direct-generation mode: '' is an agent
-    // room, image/video/speech a studio room. Existing rooms read theirs
+    // room, image/video/speech/music a studio room. Existing rooms read theirs
     // from info.runtime/info.studio instead.
     studio: '',
     // pane is the side pane tab left open (undefined until the owner or
@@ -1602,7 +1603,7 @@ export function studioSeed(r, kind) {
 // when the role is unset or no longer resolves. Params survive a mode
 // switch; options follow the chosen model.
 export function setStudioMode(r, kind) {
-  kind = ['image', 'video', 'speech'].includes(kind) ? kind : '';
+  kind = ['image', 'video', 'speech', 'music'].includes(kind) ? kind : '';
   r.studio = kind;
   if (!kind) {
     r.sel = { ...r.sel, runtime: undefined, agentId: undefined, providerId: undefined, modelId: undefined, studioOptions: undefined };
@@ -1625,10 +1626,10 @@ export function setStudioMode(r, kind) {
 // change, to or from a studio, and the caller says so. Marks stay: they
 // annotate the page, not the medium. A room that has already been sent
 // keeps its draft. prevKind and nextKind are the kind before and after
-// the change ('image' | 'video' | 'speech' | '', empty for Agent); the
+// the change ('image' | 'video' | 'speech' | 'music' | '', empty for Agent); the
 // toast names where the files came from. Returns the toast text, or null
 // when nothing was cleared.
-const STUDIO_KIND_NAMES = { image: 'Image', video: 'Video', speech: 'Speech' };
+const STUDIO_KIND_NAMES = { image: 'Image', video: 'Video', speech: 'Speech', music: 'Music' };
 export function setStudioKindDraft(r, prevKind, nextKind) {
   if (!r || r.id) return null;
   const prev = STUDIO_KIND_NAMES[prevKind] ? prevKind : '';
@@ -1676,7 +1677,7 @@ export function studioSeedNotice(room) {
   if (!role.assigned || role.resolved) return '';
   const sel = room.sel || {};
   if ((sel.providerId || '') !== seed.providerId || (sel.modelId || '') !== seed.modelId) return '';
-  const title = kind === 'image' ? 'Image' : kind === 'video' ? 'Video' : 'Speech';
+  const title = kind === 'image' ? 'Image' : kind === 'video' ? 'Video' : kind === 'music' ? 'Music' : 'Speech';
   const providerName = role.provider ? role.provider.name || role.provider.id : role.providerId;
   const modelName = role.model ? role.model.name || role.model.id : role.modelId;
   const pointed = modelName ? `${providerName} / ${modelName}` : providerName;
@@ -2823,6 +2824,9 @@ function onFrame(f) {
     case 'plan.usage': return upsertUsage(f.payload);
     case 'board.changed': return boardChanged(f.payload);
     case 'providers.changed': return refreshProvidersSoon();
+    // Offline speech install progress is roomless: the settings tile reads
+    // it through lib/offline.js whether or not this tab has the page open.
+    case 'offline.install': return offlineInstallFrame(f.payload);
     case 'turn.opened': return onOpened(f);
     case 'error': return onError(f);
     case 'conversation.activity': return onActivity(f);
@@ -3356,6 +3360,28 @@ export async function answerElicitation(r, seg, action, content) {
   } finally {
     emit();
   }
+}
+
+// ---------- message feedback ----------
+
+// rateReply stores the owner's verdict on one stored reply: the PUT's
+// answer replaces the message's feedback field, so the rating the
+// transcript draws is always the server's word — a refused write changes
+// nothing and the error reaches the caller.
+export async function rateReply(r, msgId, verdict, reason) {
+  const m = (r.messages || []).find((x) => x.id === msgId);
+  if (!m) throw new ApiError(0, 'missing_message', 'That reply is no longer in this thread.');
+  m.feedback = await api.rateMessage(r.id, msgId, verdict, reason);
+  emit();
+}
+
+// clearReplyRating removes the reply's rating the same way.
+export async function clearReplyRating(r, msgId) {
+  const m = (r.messages || []).find((x) => x.id === msgId);
+  if (!m) return;
+  await api.unrateMessage(r.id, msgId);
+  m.feedback = null;
+  emit();
 }
 
 // ---------- room management ----------

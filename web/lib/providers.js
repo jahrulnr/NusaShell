@@ -149,4 +149,5 @@ export const MODEL_TYPES = [
   { value: 'speech', text: 'Speech (TTS)' },
   { value: 'transcription', text: 'Transcription (STT)' },
   { value: 'video', text: 'Video' },
+  { value: 'music', text: 'Music' },
 ];

@@ -27,10 +27,14 @@ const (
 // for the next request).
 func decodeMessage(w MessageBody, finishReason string) (entity.Message, error) {
 	// A refusal rides beside a null content — it IS the answer text,
-	// not an error and not an empty message.
+	// not an error and not an empty message. An audio reply's transcript
+	// is the same surface: the spoken answer when no text part arrived.
 	content := contentText(w.Content)
 	if content == "" {
 		content = w.Refusal
+	}
+	if content == "" && w.Audio != nil {
+		content = w.Audio.Transcript
 	}
 	msg, err := entity.NewMessage(enum.RoleAssistant, content)
 	if err != nil {

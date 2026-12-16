@@ -308,10 +308,10 @@ func TestDirectCatalog(t *testing.T) {
 	}
 }
 
-// Speech and speech-to-text defaults are the fields their adapters send
-// for the provider's API family: a Gemini voice takes no speed, Anthropic's
-// own API takes none at all — while a messages text wire on an
-// OpenAI-compatible host keeps the OpenAI speech options.
+// Speech, speech-to-text, and music defaults are the fields their
+// adapters send for the provider's API family: a Gemini voice takes no
+// speed, Anthropic's own API takes none at all — while a messages text
+// wire on an OpenAI-compatible host keeps the OpenAI speech options.
 func TestAudioDefaultsFollowTheAPIFamily(t *testing.T) {
 	s := New(nil)
 	keys := func(endpoint string, style enum.Style, media enum.ModelType) []string {
@@ -347,6 +347,9 @@ func TestAudioDefaultsFollowTheAPIFamily(t *testing.T) {
 		{"https://example.test/v1", enum.StyleGenerateContent, enum.ModelTypeTranscription, []string{"language", "prompt"}},
 		{"https://api.anthropic.com/v1", enum.StyleMessages, enum.ModelTypeSpeech, nil},
 		{"https://example.test/v1", enum.StyleMessages, enum.ModelTypeSpeech, []string{"voice", "instructions", "speed"}},
+		{"https://example.test/v1", enum.StyleCompletion, enum.ModelTypeMusic, []string{"duration"}},
+		{"https://example.test/v1", enum.StyleGenerateContent, enum.ModelTypeMusic, []string{"duration"}},
+		{"https://api.anthropic.com/v1", enum.StyleMessages, enum.ModelTypeMusic, nil},
 	} {
 		if got := keys(c.endpoint, c.style, c.media); !slices.Equal(got, c.want) {
 			t.Errorf("%s %s %s: %v, want %v", c.endpoint, c.style, c.media, got, c.want)

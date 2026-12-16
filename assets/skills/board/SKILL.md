@@ -20,6 +20,8 @@ The owner can silently add or remove watchers in the WebUI ticket detail. The bo
 The board is shared project state for the owner and other threads, **not session scratch memory**. Route work by who needs it and how long it must live, not by how worried you are about forgetting it.
 
 - **Ticket:** Durable project work that must outlive this session, be pickable by another thread, or stay visible as a project commitment to the owner. Search the project board before creating one. If it already exists, use that ticket rather than opening a duplicate.
+
+`list` matches words first. When an embedding model is set, it also lists tickets that match by meaning, with `match: "meaning"` and a `score`. Read those too before you open a new ticket.
 - **Session plan:** An in-flight step of the task you are already executing, such as adding a test or checking a second output before delivery. Keep it in the active plan, not in a separate ticket. A task can have one shared ticket and several private execution steps.
 - **Neither:** A trivial fix you can safely finish and verify in the current turn without losing your place. Just do it.
 

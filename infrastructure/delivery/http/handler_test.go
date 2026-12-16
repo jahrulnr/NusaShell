@@ -39,11 +39,12 @@ func TestMain(m *testing.M) {
 // --- fakes: the consumer-defined interfaces, not the apps ---
 
 type fakeConversations struct {
-	infos   []drepo.ConversationInfo
-	pending map[string]drepo.PendingSelection
-	history []entity.Message
-	tools   []valueobject.ToolSchema
-	err     error
+	infos    []drepo.ConversationInfo
+	pending  map[string]drepo.PendingSelection
+	history  []entity.Message
+	feedback map[string]valueobject.MessageFeedback
+	tools    []valueobject.ToolSchema
+	err      error
 }
 
 func (f *fakeConversations) Info(_ context.Context, id string) (drepo.ConversationInfo, error) {
@@ -95,6 +96,15 @@ func (f *fakeConversations) History(_ context.Context, id string, start, end int
 
 func (f *fakeConversations) ToolSchemas(context.Context, string) ([]valueobject.ToolSchema, error) {
 	return f.tools, nil
+}
+
+func (f *fakeConversations) MessageFeedbacks(_ context.Context, id string) (map[string]valueobject.MessageFeedback, error) {
+	for _, i := range f.infos {
+		if i.ID == id {
+			return f.feedback, nil
+		}
+	}
+	return nil, apperror.New(404, "conversation not found", errors.New("no row"))
 }
 
 // pending is what a room waits to apply on its next turn, by room id.

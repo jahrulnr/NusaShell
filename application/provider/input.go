@@ -45,7 +45,12 @@ type ProviderInput struct {
 	// Aggregator is the self-hosted aggregator software the provider runs;
 	// "" declares none, like every other readable field of the document.
 	Aggregator enum.Aggregator
-	Models     []ModelInput
+	// BalanceThresholds is the owner's warn/bad balance levels, validated
+	// by valueobject.NewBalanceThresholds — a bad pair fails the upsert.
+	// nil keeps the stored pair (both empty clears it), the same
+	// keep-on-omit rule ApiKey follows for the credential.
+	BalanceThresholds *valueobject.BalanceThresholds
+	Models            []ModelInput
 }
 
 // CloudIdentityInput is the write-side cloud sign-in: which identity
@@ -139,7 +144,10 @@ type ProviderInfo struct {
 	Stream     bool
 	// Aggregator is the self-hosted aggregator software; "" = none.
 	Aggregator enum.Aggregator
-	Models     []entity.Model
+	// BalanceThresholds are the owner's warn/bad balance levels; unset
+	// for providers without them configured.
+	BalanceThresholds valueobject.BalanceThresholds
+	Models            []entity.Model
 }
 
 // UpsertOutcome reports what a write or refresh did beyond storing the
@@ -170,6 +178,11 @@ func InputFromInfo(info ProviderInfo) ProviderInput {
 		Stream:     &info.Stream,
 		Aggregator: info.Aggregator,
 	}
+	// Thresholds ride the projection back into the write document so a
+	// read-modify-write never drops them; an unset pair re-validates as
+	// unset and writes no record key.
+	thresholds := info.BalanceThresholds
+	in.BalanceThresholds = &thresholds
 	for _, m := range info.Models {
 		var pricing *valueobject.Pricing
 		if p := m.Pricing(); p.Declared() {
@@ -321,6 +334,7 @@ func (app *ProviderApp) buildModel(in ModelInput) (entity.Model, error) {
 			return entity.Model{}, app.badModel(in.ID, "modelType", in.ModelType.String())
 		}
 		m.SetModelType(t)
+		m.SetTypeSource(enum.TypeSourceOwner)
 	}
 	if in.Style != "" {
 		s, ok := enum.ParseStyle(in.Style.String())
@@ -461,6 +475,7 @@ func (app *ProviderApp) toInfo(snap drepo.ProviderSnapshot) ProviderInfo {
 	info.Endpoint = prov.Endpoint()
 	info.Stream = prov.StreamMode()
 	info.Aggregator = prov.Aggregator()
+	info.BalanceThresholds = prov.BalanceThresholds()
 	info.Models = prov.Models()
 	info.Broken = !snap.KeyResolved
 	return info

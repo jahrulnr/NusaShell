@@ -18,10 +18,9 @@ type FusionSide struct {
 	options ConfigSelections
 }
 
-// NewFusionSide builds a side. An agent side may name its model in the
-// composite form some agents expose (base[reasoning_effort=max]): the picks
-// in the brackets become the side's options, the base model stays the
-// binding's, and an explicit option of the same id wins over a bracket pick.
+// NewFusionSide builds a side. An agent side's model id passes through
+// verbatim — a bracketed id is a split or member id the runtime resolves
+// against the agent's catalog (#285 design B), not picks stored here.
 func NewFusionSide(b RuntimeBinding, effort enum.Effort, options ConfigSelections) (FusionSide, error) {
 	if b.IsZero() {
 		return FusionSide{}, errors.New("a fusion side needs a runtime: an agent or a provider model")
@@ -32,22 +31,6 @@ func NewFusionSide(b RuntimeBinding, effort enum.Effort, options ConfigSelection
 	if b.Kind() == enum.RuntimeAgent {
 		if effort != "" {
 			return FusionSide{}, errors.New("an agent side takes no reasoning effort; pick its session options instead")
-		}
-		if base, picks := ParseAgentModelID(b.AgentModel()); len(picks) > 0 {
-			merged := slices.Clone(picks)
-			for _, o := range options {
-				if i := slices.IndexFunc(merged, func(s ConfigSelection) bool { return s.ID == o.ID }); i >= 0 {
-					merged[i] = o
-				} else {
-					merged = append(merged, o)
-				}
-			}
-			options = merged
-			nb, err := NewAgentBinding(b.AgentID(), base)
-			if err != nil {
-				return FusionSide{}, err
-			}
-			b = nb
 		}
 		if err := options.Validate(); err != nil {
 			return FusionSide{}, err

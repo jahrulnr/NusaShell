@@ -75,6 +75,10 @@ type Options struct {
 	// Timezone names the owner's zone in it.
 	Profile  drepo.OwnerProfile
 	Timezone func() string
+	// LearnedBlocks renders the learned about/style blocks; the about
+	// block follows the owner record. Nil or an empty answer sends the
+	// record alone.
+	LearnedBlocks func(ctx context.Context) (about, style string, err error)
 	// LoginPath is the PATH a fresh login shell would use. Agent processes
 	// and the terminals they create inherit it so a service does not keep an
 	// installer-time snapshot after the user installs another runtime. Nil
@@ -216,6 +220,11 @@ type session struct {
 	catalogModels      []dservice.AgentModel
 	catalogModelsKnown bool
 	catalogCurrent     string
+	// catalogCurrentRaw is the models block's currentModelId verbatim — the
+	// member id the session runs, where catalogCurrent is only its group
+	// key. The config-option surface's current is re-read live from configs
+	// instead, so it stays "" here.
+	catalogCurrentRaw string
 	// warned keys the option ids this session has already reported as the
 	// session not taking them, so the journal names each once per session.
 	warned map[string]bool
@@ -676,8 +685,12 @@ func (r *Runtime) ensureSession(ctx context.Context, p *proc, conv *aggregate.Co
 		modesSeq = state.WireSeq
 	}
 	catalogModels, catalogCurrent, catalogModelsKnown := sessionCatalogModels(&state)
+	catalogCurrentRaw := ""
+	if state.Models != nil {
+		catalogCurrentRaw = state.Models.CurrentModelID
+	}
 	s = &session{convID: conv.ID(), acpID: state.SessionID, proc: p, folders: folders, tools: tools, alwaysAsk: alwaysAsk, configs: state.ConfigOptions, modes: state.Modes,
-		configSeq: configSeq, modesSeq: modesSeq, catalogModels: catalogModels, catalogModelsKnown: catalogModelsKnown, catalogCurrent: catalogCurrent,
+		configSeq: configSeq, modesSeq: modesSeq, catalogModels: catalogModels, catalogModelsKnown: catalogModelsKnown, catalogCurrent: catalogCurrent, catalogCurrentRaw: catalogCurrentRaw,
 		cost:         agentCost{baseline: !restored},
 		instructions: instructions, instructionsByPreamble: !takesSystemPrompt, warned: map[string]bool{}, preamble: preamble{recap: !restored, instructions: !takesSystemPrompt && (!restored || replaced)},
 		bgSeen: map[string]bool{}, wake: make(chan struct{})}
@@ -1073,21 +1086,11 @@ func (r *Runtime) Prompt(ctx context.Context, in dservice.AgentPrompt, onEvent e
 // the agent offers no models, which is not the same answer.
 func sessionCatalogModels(state *acp.SessionState) (models []dservice.AgentModel, current string, reported bool) {
 	if state.Models != nil {
-		current, _ := valueobject.ParseAgentModelID(state.Models.CurrentModelID)
-		models = make([]dservice.AgentModel, 0, len(state.Models.AvailableModels))
-		seen := map[string]bool{}
+		advertised := make([]advertisedModel, 0, len(state.Models.AvailableModels))
 		for _, m := range state.Models.AvailableModels {
-			base, _ := valueobject.ParseAgentModelID(m.ModelID)
-			if base == "" || seen[base] {
-				continue
-			}
-			seen[base] = true
-			name := m.Name
-			if name == "" || strings.Contains(m.ModelID, "[") {
-				name = base
-			}
-			models = append(models, dservice.AgentModel{ID: base, Name: name, Current: base == current})
+			advertised = append(advertised, advertisedModel{id: m.ModelID, name: m.Name})
 		}
+		models, current = catalogModelRows(advertised, state.Models.CurrentModelID, declaredOptionIDs(state.ConfigOptions))
 		return models, current, true
 	}
 	id, current, models := modelOption(state.ConfigOptions)
@@ -1168,38 +1171,109 @@ func (r *Runtime) applyModelSet(ctx context.Context, s *session, configID, value
 }
 
 // selectModel switches the session to model when the agent offers it and
-// the session runs another one.
+// the session runs another one. The pick resolves against what the agent
+// advertised (#285 design B): an advertised member id or a plain row id is
+// sent verbatim; a split id applies its base — itself an advertised row —
+// then each pick through the option path; a bare group key resolves to a
+// member, the session's current member when it is one, else the first
+// advertised; anything else is refused before the wire.
 func (r *Runtime) selectModel(ctx context.Context, s *session, model string) error {
 	if model == "" {
 		return nil
 	}
 	s.mu.Lock()
-	configID, current, models := modelOption(s.configs)
+	configID, _, models := modelOption(s.configs)
 	catalog := slices.Clone(s.catalogModels)
+	configs := s.configs
+	catalogCurrentRaw := s.catalogCurrentRaw
 	s.mu.Unlock()
 	if configID == "" {
 		return nil
 	}
+	declared := declaredOptionIDs(configs)
 	// The agent may advertise its models on two ACP surfaces with different
 	// id sets — the config-options model list and the session's own model
 	// block; selection accepts what either advertised, because the picker
 	// reads the model block and refusing an id only the block names is the
 	// drift the contract forbids; an id in neither is still refused before
 	// the wire.
-	offered := slices.ContainsFunc(models, func(m dservice.AgentModel) bool { return m.ID == model }) ||
-		slices.ContainsFunc(catalog, func(m dservice.AgentModel) bool { return m.ID == model })
-	if current == model {
-		// The model already matches the pick, so nothing is set — but a
+	rows := make([]dservice.AgentModel, 0, len(models)+len(catalog))
+	rows = append(rows, models...)
+	rows = append(rows, catalog...)
+	row := func(id string) (dservice.AgentModel, bool) {
+		for _, m := range rows {
+			if m.ID == id {
+				return m, true
+			}
+		}
+		return dservice.AgentModel{}, false
+	}
+	isMember := func(id string) bool {
+		for _, m := range rows {
+			if slices.ContainsFunc(m.Members, func(mm dservice.AgentModelMember) bool { return mm.ID == id }) {
+				return true
+			}
+		}
+		return false
+	}
+	// The session's current model value — the member id it actually runs,
+	// not the group key — resolves a bare group key to its member. The
+	// config option's currentValue is re-read live: it tracks every set,
+	// where the models block's currentModelId is the session-opening
+	// snapshot and only answers when no config model option exists.
+	currentRaw := modelOptionCurrent(configs)
+	if currentRaw == "" {
+		currentRaw = catalogCurrentRaw
+	}
+
+	var wire string
+	var picks valueobject.ConfigSelections
+	base, sp, member := valueobject.SplitAgentModelID(model, declared)
+	switch {
+	case isMember(model):
+		// An advertised member id is sent verbatim.
+		wire = model
+	case !member && sp != nil:
+		// A split id applies its base — which must itself be an advertised
+		// row — then each pick through the option path.
+		if _, ok := row(base); !ok {
+			return modelNotOffered(model)
+		}
+		wire, picks = base, sp
+	default:
+		if m, ok := row(model); ok && len(m.Members) > 0 {
+			// A group key resolves to a member: the session's current
+			// member when it is one, else the first advertised.
+			memberIDs := make([]string, 0, len(m.Members))
+			for _, mm := range m.Members {
+				memberIDs = append(memberIDs, mm.ID)
+			}
+			resolved, ok := valueobject.DefaultAgentMember(model, currentRaw, memberIDs)
+			if !ok {
+				return modelNotOffered(model)
+			}
+			wire = resolved
+		} else if _, ok := row(model); ok {
+			// A plain row id — a split row's base included — is sent
+			// verbatim.
+			wire = model
+		} else {
+			return modelNotOffered(model)
+		}
+	}
+
+	if len(picks) == 0 && wire == currentRaw {
+		// The session already runs this value, so nothing is set — but a
 		// session resumed on an older offered list may still miss the
 		// dependent options this model materializes. A set to the current
 		// value is the only read the protocol gives: the response republishes
 		// the list. Once per session — a model set some agents answer by
 		// resetting the dependent values is churn a pinned room does not
-		// need every turn — and only when the value itself is offered.
-		if s.modelSet || !offered {
+		// need every turn.
+		if s.modelSet {
 			return nil
 		}
-		if err := r.applyModelSet(ctx, s, configID, model); err != nil {
+		if err := r.applyModelSet(ctx, s, configID, wire); err != nil {
 			// A refresh changes nothing: the turn keeps the list it has.
 			r.log.Warn("the model refresh was refused", "agent", s.proc.agentID, "session", s.acpID, "error", err)
 			return nil
@@ -1210,17 +1284,59 @@ func (r *Runtime) selectModel(ctx context.Context, s *session, model string) err
 		r.writeCatalog(s)
 		return nil
 	}
-	if !offered {
-		return apperror.New(400, "the agent does not offer this model", errors.Join(dservice.ErrAgentModelRefused, fmt.Errorf("model %q", model)))
-	}
-	if err := r.applyModelSet(ctx, s, configID, model); err != nil {
+	if err := r.applyModelSet(ctx, s, configID, wire); err != nil {
 		return apperror.New(502, "agent refused the model change", errors.Join(dservice.ErrAgentModelRefused, err))
 	}
 	s.mu.Lock()
 	s.modelSet = true
 	s.mu.Unlock()
+	for _, pick := range picks {
+		outcome, err := r.applyOption(ctx, s, pick.ID, pick.Value)
+		if err != nil {
+			// A pick the agent does not offer is skipped, not an error and
+			// not a notice: the id's own bracket named a value outside the
+			// option's list, and the turn runs on the session's value.
+			if errors.Is(err, errOptionValueNotOffered) {
+				r.log.Debug("model pick's option value not offered; skipped",
+					"agent", s.proc.agentID, "session", s.acpID, "option", pick.ID, "value", pick.Value)
+				continue
+			}
+			return err
+		}
+		if outcome == optionDeferred {
+			r.log.Debug("model pick's option not offered; skipped",
+				"agent", s.proc.agentID, "session", s.acpID, "option", pick.ID, "value", pick.Value)
+		}
+	}
 	r.writeCatalog(s)
 	return nil
+}
+
+// modelNotOffered is the refusal every unadvertised model pick shares.
+func modelNotOffered(model string) error {
+	return apperror.New(400, "the agent does not offer this model", errors.Join(dservice.ErrAgentModelRefused, fmt.Errorf("model %q", model)))
+}
+
+// modelOptionCurrent reads the model config option's current value verbatim —
+// the member id the session actually runs, where modelOption reports only
+// its group key.
+func modelOptionCurrent(raw json.RawMessage) string {
+	var opts []struct {
+		Category string          `json:"category"`
+		Current  json.RawMessage `json:"currentValue"`
+	}
+	if json.Unmarshal(raw, &opts) != nil {
+		return ""
+	}
+	for _, o := range opts {
+		if o.Category != "model" {
+			continue
+		}
+		var v string
+		_ = json.Unmarshal(o.Current, &v)
+		return v
+	}
+	return ""
 }
 
 // Models probes the agent's model choice with a throwaway session. The
@@ -1494,6 +1610,14 @@ func (r *Runtime) profileRecord(ctx context.Context, s *session) (string, bool) 
 		tz = r.opts.Timezone()
 	}
 	record := valueobject.ClipOwnerProfile(user, soul).Record(tz)
+	if r.opts.LearnedBlocks != nil {
+		about, _, err := r.opts.LearnedBlocks(ctx)
+		if err != nil {
+			r.log.Warn("learned: could not read; the owner profile is sent without the learned block", "error", err)
+		} else if about != "" {
+			record += "\n\n" + about
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if record == s.profileSeen {

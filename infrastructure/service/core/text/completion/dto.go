@@ -37,7 +37,16 @@ type RequestBody struct {
 	Stop              []string                   `json:"stop,omitempty"`
 	ReasoningEffort   string                     `json:"reasoning_effort,omitempty"`
 	StreamOptions     *StreamOptions             `json:"stream_options,omitempty"`
+	Modalities        []string                   `json:"modalities,omitempty"`
+	Audio             *AudioRequest              `json:"audio,omitempty"`
 	Extra             map[string]json.RawMessage `json:"-"` // flattened at marshal
+}
+
+// AudioRequest is the chat audio output option. Voice and format are the
+// adapter's fixed choice for every audio turn — constants, not settings.
+type AudioRequest struct {
+	Voice  string `json:"voice"`
+	Format string `json:"format"`
 }
 
 // promptCacheTTLRejected reports whether an upstream 422 body names the TTL
@@ -92,6 +101,15 @@ type MessageBody struct {
 	Reasoning        string          `json:"reasoning,omitempty"`         // OpenRouter plaintext reasoning
 	ReasoningContent string          `json:"reasoning_content,omitempty"` // DeepSeek replay alias
 	ReasoningDetails json.RawMessage `json:"reasoning_details,omitempty"` // OpenRouter structured replay
+	Audio            *AudioReply     `json:"audio,omitempty"`             // response-only: the reply's spoken audio
+}
+
+// AudioReply is the audio a chat reply carries. Data is base64 audio —
+// one blob on a complete message, or the joined delta.audio.data chunks
+// on a stream — and Transcript the text of what was spoken.
+type AudioReply struct {
+	Data       string `json:"data"`
+	Transcript string `json:"transcript"`
 }
 
 // ToolCallBody is a wire tool_call on an assistant message. Index appears

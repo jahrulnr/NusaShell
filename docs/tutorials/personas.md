@@ -22,6 +22,8 @@ Open **Settings → Personas** and select **New**, or **New persona** at the bot
 
 The built-in personas can be rewritten the same way. A rewritten one is marked **Edited**, and **Reset** returns it to how NusaShell ships it. Your own personas can be deleted; threads on a deleted persona go back to Default from their next turn.
 
+The editor's **Use learned style** toggle — *"Lets this persona match the owner's learned style. Its own instructions still win."* — adds what the nightly memory pass learned about how the owner likes to be answered to the persona's section. It ships on for Default and off for the other built-ins and your own personas; the owner's profile files and the persona's own instructions still win where they differ.
+
 ## How it reaches the model
 
 A thread on an API provider reads the persona after NusaShell's own instructions, on every turn. An ACP agent gets it as session context with the next prompt after each switch, and is told when the thread goes back to Default. A persona never overrides safety rules, tool permissions, or your own message.

@@ -9,7 +9,7 @@ import { api, errorText } from '../lib/api.js';
 import { loadPersonas, loadAgentModels, setPersona, selection, navigate, agentOptionMap, agentOptionList } from '../lib/chat.js';
 import { groupCatalogModels, modelRowId, shortModelName } from '../lib/models.js';
 import { Icon } from './icons.js';
-import { cx, Button, Select, ErrorBlock, Spinner } from './ui.js';
+import { cx, Button, Select, ErrorBlock, Spinner, Toggle } from './ui.js';
 import { ModelPicker } from './pickers.js';
 import { DefaultOptions } from './agent-options.js';
 
@@ -212,6 +212,7 @@ function PersonaEditor({ persona }) {
     effort: persona?.effort || '',
     upstream: persona?.upstream || '',
     agentOptions: persona?.agentOptions || [],
+    learnedStyle: persona?.learnedStyle === true,
   }));
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
@@ -227,6 +228,7 @@ function PersonaEditor({ persona }) {
   }, [f.instructions]);
   const dirty = isNew || ['name', 'icon', 'description', 'instructions', 'agentId', 'providerId', 'modelId', 'effort', 'upstream']
     .some((k) => (persona?.[k] || '') !== f[k])
+    || (persona?.learnedStyle === true) !== f.learnedStyle
     || JSON.stringify(persona?.agentOptions || []) !== JSON.stringify(f.agentOptions);
   const hasModel = !!(f.agentId || (f.providerId && f.modelId));
   const cur = f.providerId && s.providers.items.find((p) => p.id === f.providerId)?.models.find((m) => m.id === f.modelId);
@@ -344,6 +346,14 @@ function PersonaEditor({ persona }) {
           <span class=${cx('shrink-0 tabular-nums', over ? 'text-bad' : 'text-faint')}>${(bytes / 1024).toFixed(1)} / 16 KB</span>
         </div>
       </${Field}>
+
+      <div class="rounded-xl border border-line bg-panel px-4 py-3.5 flex items-center gap-4">
+        <div class="flex-1 min-w-0">
+          <div class="text-[13px] font-medium">Use learned style</div>
+          <p class="text-xs text-muted mt-0.5">Lets this persona match the owner's learned style. Its own instructions still win.</p>
+        </div>
+        <${Toggle} label="Use learned style" checked=${f.learnedStyle} disabled=${!!busy} onChange=${(v) => set({ learnedStyle: v })} />
+      </div>
 
       <div class="rounded-xl border border-line bg-panel px-4 py-3.5 flex flex-col gap-3">
         <div>

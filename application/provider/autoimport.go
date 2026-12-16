@@ -329,8 +329,7 @@ func applyCatalogModel(m *entity.Model, cm dservice.CatalogModel, provStyle enum
 			changed = true
 		}
 	}
-	if m.ModelType() == "" && cm.ModelType != "" {
-		m.SetModelType(cm.ModelType)
+	if m.ApplyCatalogModelType(cm.ModelType) {
 		changed = true
 	}
 	if len(m.InputModalities()) == 0 && len(cm.InputModalities) > 0 {
@@ -355,6 +354,15 @@ func applyCatalogModel(m *entity.Model, cm dservice.CatalogModel, provStyle enum
 	if !m.Pricing().Declared() && cm.Pricing != nil {
 		m.SetPricing(*cm.Pricing)
 		changed = true
+	} else if cm.Pricing != nil {
+		// A declared card is never replaced by the catalog's — but a card
+		// written before the per-request price existed carries none, and
+		// that is the one field a refresh may still teach it: media calls
+		// bill per item, not per token.
+		if filled, ok := m.Pricing().WithCatalogRequestRate(*cm.Pricing); ok {
+			m.SetPricing(filled)
+			changed = true
+		}
 	} else if cm.Pricing == nil && m.Pricing().IsFree() && mediaCatalogKind(cm.ModelType) {
 		// A media-kind entry whose catalog now declares no card had its
 		// stored zero card written by the placeholder-pricing bug — media
@@ -373,7 +381,7 @@ func applyCatalogModel(m *entity.Model, cm dservice.CatalogModel, provStyle enum
 func mediaCatalogKind(t enum.ModelType) bool {
 	switch t {
 	case enum.ModelTypeVideo, enum.ModelTypeImage, enum.ModelTypeSpeech,
-		enum.ModelTypeTranscription, enum.ModelTypeAudio:
+		enum.ModelTypeTranscription, enum.ModelTypeAudio, enum.ModelTypeMusic:
 		return true
 	}
 	return false

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
@@ -30,6 +31,14 @@ func (r rooms) Info(_ context.Context, id string) (drepo.ConversationInfo, error
 	return drepo.ConversationInfo{ID: id, ProjectID: p}, nil
 }
 
+func (r rooms) LoadAt(context.Context, string, int, int) ([]entity.Message, error) {
+	return nil, nil
+}
+
+func (r rooms) UpdatedSince(context.Context, time.Time) ([]string, error) {
+	return nil, nil
+}
+
 // embedder maps each text onto a 2-d vector by keyword: "deploy" texts
 // point one way, everything else the other.
 type embedder struct{ calls int }
@@ -47,7 +56,7 @@ func (e *embedder) Embed(_ context.Context, texts []string, _ dservice.EmbedPurp
 	return out, "p/e", nil
 }
 
-func setup(t *testing.T, emb Embedder) (*App, *time.Time, *bool) {
+func setup(t *testing.T, emb dservice.Embedder) (*App, *time.Time, *bool) {
 	t.Helper()
 	db, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "n.db"), migration.Files)
 	if err != nil {

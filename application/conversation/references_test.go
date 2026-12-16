@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -165,7 +166,7 @@ func TestReferenceCandidatesListsBrowserTabs(t *testing.T) {
 		},
 	}})
 
-	items, _, err := app.ReferenceCandidates(t.Context(), Place{ConversationID: "room-tabs"}, "")
+	items, _, err := app.ReferenceCandidates(t.Context(), Place{ConversationID: "room-tabs"}, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +181,7 @@ func TestReferenceCandidatesListsBrowserTabs(t *testing.T) {
 		t.Fatalf("browser_tab candidates = %+v", tabs)
 	}
 
-	items, _, err = app.ReferenceCandidates(t.Context(), Place{ConversationID: "room-none"}, "")
+	items, _, err = app.ReferenceCandidates(t.Context(), Place{ConversationID: "room-none"}, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,9 +216,9 @@ func TestReferenceCandidates(t *testing.T) {
 	}
 	app, _ := fixture(t, okHandler)
 	app.deps.Environments[enum.EnvironmentLocal] = appjob.EnvironmentBundle{WorkspaceStore: repoworkspace.NewLocal(), DefaultRoot: root}
-	app.UseReferenceSources(nil, func(context.Context) []string { return []string{"browser", "docs"} }, nil, nil)
+	app.UseReferenceSources(nil, func(context.Context) []string { return []string{"browser", "docs"} }, nil, nil, nil)
 
-	items, truncated, err := app.ReferenceCandidates(t.Context(), Place{}, "main")
+	items, truncated, err := app.ReferenceCandidates(t.Context(), Place{}, "main", nil)
 	if err != nil || truncated {
 		t.Fatalf("search: %v truncated=%v", err, truncated)
 	}
@@ -229,11 +230,11 @@ func TestReferenceCandidates(t *testing.T) {
 	if strings.Join(got, ",") != want {
 		t.Fatalf("candidates = %v, want %s (git-ignored build/ left out)", got, want)
 	}
-	items, _, _ = app.ReferenceCandidates(t.Context(), Place{}, "doc")
+	items, _, _ = app.ReferenceCandidates(t.Context(), Place{}, "doc", nil)
 	if len(items) != 1 || items[0].Kind != "mcp" || items[0].ID != "docs" {
 		t.Fatalf("mcp candidates = %+v", items)
 	}
-	if _, _, err := app.ReferenceCandidates(t.Context(), Place{Workspace: "relative"}, ""); apperror.As(err).StatusCode() != 400 {
+	if _, _, err := app.ReferenceCandidates(t.Context(), Place{Workspace: "relative"}, "", nil); apperror.As(err).StatusCode() != 400 {
 		t.Fatalf("relative workspace err = %v", err)
 	}
 }
@@ -329,8 +330,8 @@ func TestReferenceCandidatesListsMemoryAndAutomation(t *testing.T) {
 	deploy := saveReferenceAutomation(t, automations, "Deploy Bot", now)
 	saveReferenceAutomation(t, automations, "Morning Sync", now)
 
-	app.UseReferenceSources(nil, nil, memories, automations)
-	items, _, err := app.ReferenceCandidates(t.Context(), Place{ConversationID: "mem-room"}, "deploy")
+	app.UseReferenceSources(nil, nil, memories, automations, nil)
+	items, _, err := app.ReferenceCandidates(t.Context(), Place{ConversationID: "mem-room"}, "deploy", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -392,8 +393,8 @@ func TestReferenceCandidatesCapsMemoryKind(t *testing.T) {
 		saveReferenceMemory(t, memories, scope, fmt.Sprintf("bulk-mem-%02d", i), "bulk note", now)
 	}
 
-	app.UseReferenceSources(nil, nil, memories, automations)
-	items, truncated, err := app.ReferenceCandidates(t.Context(), Place{ConversationID: "bulk-room"}, "bulk")
+	app.UseReferenceSources(nil, nil, memories, automations, nil)
+	items, truncated, err := app.ReferenceCandidates(t.Context(), Place{ConversationID: "bulk-room"}, "bulk", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -408,5 +409,253 @@ func TestReferenceCandidatesCapsMemoryKind(t *testing.T) {
 	}
 	if !truncated {
 		t.Fatal("30 matching memories must report truncation")
+	}
+}
+
+// fakeTicketSource answers Tickets from a fixed page and counts calls —
+// limit/total mirror the board read contract.
+type fakeTicketSource struct {
+	tickets []aggregate.Ticket
+	total   int
+	calls   int
+}
+
+func (f *fakeTicketSource) Tickets(_ context.Context, _, _ string, limit int) ([]aggregate.Ticket, int, error) {
+	f.calls++
+	total := f.total
+	if total == 0 {
+		total = len(f.tickets)
+	}
+	if limit > 0 && len(f.tickets) > limit {
+		return f.tickets[:limit], total, nil
+	}
+	return f.tickets, total, nil
+}
+
+// referenceTicket builds a ticket the way the board store hands it back:
+// number assigned, live unless archived afterwards.
+func referenceTicket(t *testing.T, projectID string, number int, title string) aggregate.Ticket {
+	t.Helper()
+	tk, err := aggregate.NewTicket("", projectID, title, "", enum.TicketKindTask, enum.TicketPriorityMedium, valueobject.OwnerActor(), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tk.SetNumber(number)
+	return *tk
+}
+
+func referenceTicketRoom(t *testing.T, app *ConversationApp, convID, projectID string) {
+	t.Helper()
+	conv, err := aggregate.NewConversation(convID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conv.SetProject(projectID); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.deps.Convs.Save(t.Context(), conv); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Candidates come out in the owner-confirmed kind order — command, skill,
+// mcp, browser tab, memory, automation, folder, file, ticket — with the
+// name rule deciding inside each kind. This fixture produces every kind
+// but command, skill, and browser_tab.
+func TestReferenceCandidatesOrdersByKindRank(t *testing.T) {
+	app, _ := fixture(t, okHandler)
+	root := t.TempDir()
+	for name, data := range map[string]string{
+		"zeta.txt":     "z",
+		"alpha.txt":    "a",
+		"folder/b.txt": "b",
+	} {
+		path := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	app.deps.Environments[enum.EnvironmentLocal] = appjob.EnvironmentBundle{WorkspaceStore: repoworkspace.NewLocal(), DefaultRoot: root}
+	referenceTicketRoom(t, app, "rank-room", "p_rank")
+	memories, automations := referenceStores(t)
+	scope, err := valueobject.ProjectMemoryScope("p_rank")
+	if err != nil {
+		t.Fatal(err)
+	}
+	saveReferenceMemory(t, memories, scope, "rank-mem", "rank memory", time.Now())
+	saveReferenceAutomation(t, automations, "Rank Auto", time.Now())
+	tickets := &fakeTicketSource{tickets: []aggregate.Ticket{
+		referenceTicket(t, "p_rank", 7, "Rank Ticket"),
+	}}
+	app.UseReferenceSources(nil, func(context.Context) []string { return []string{"rank-mcp"} }, memories, automations, tickets)
+
+	items, _, err := app.ReferenceCandidates(t.Context(), Place{ConversationID: "rank-room"}, "", []string{
+		"skill", "mcp", "browser_tab", "memory", "automation", "folder", "file", "ticket",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kinds []string
+	for _, it := range items {
+		if len(kinds) == 0 || kinds[len(kinds)-1] != it.Kind {
+			kinds = append(kinds, it.Kind)
+		}
+	}
+	want := []string{"mcp", "memory", "automation", "folder", "file", "ticket"}
+	if !slices.Equal(kinds, want) {
+		t.Fatalf("kind order = %v, want %v", kinds, want)
+	}
+	// Inside the file kind the name rule still orders: alpha before zeta.
+	var files []string
+	for _, it := range items {
+		if it.Kind == enum.ReferenceFile.String() {
+			files = append(files, it.Name)
+		}
+	}
+	if !slices.Equal(files, []string{"alpha.txt", "b.txt", "zeta.txt"}) {
+		t.Fatalf("file order = %v", files)
+	}
+}
+
+// kinds omitted is the default set — every kind but ticket — so the "/" and
+// "@" callers see exactly the candidates they saw before tickets existed,
+// and the ticket source is never even queried.
+func TestReferenceCandidatesDefaultOmitsTickets(t *testing.T) {
+	app, _ := fixture(t, okHandler)
+	referenceTicketRoom(t, app, "default-room", "p_default")
+	tickets := &fakeTicketSource{tickets: []aggregate.Ticket{
+		referenceTicket(t, "p_default", 3, "Default Ticket"),
+	}}
+	app.UseReferenceSources(nil, func(context.Context) []string { return []string{"only-mcp"} }, nil, nil, tickets)
+
+	items, _, err := app.ReferenceCandidates(t.Context(), Place{ConversationID: "default-room"}, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range items {
+		if it.Kind == enum.ReferenceTicket.String() {
+			t.Fatalf("default kinds leaked a ticket candidate: %+v", it)
+		}
+	}
+	if tickets.calls != 0 {
+		t.Fatalf("ticket source queried %d times under the default kinds", tickets.calls)
+	}
+}
+
+// kinds=ticket asks for exactly the board's tickets: the title is the
+// name, the "#N" ref the detail, and nothing else is listed.
+func TestReferenceCandidatesTicketKind(t *testing.T) {
+	app, _ := fixture(t, okHandler)
+	referenceTicketRoom(t, app, "tk-room", "p_tk")
+	tickets := &fakeTicketSource{tickets: []aggregate.Ticket{
+		referenceTicket(t, "p_tk", 12, "Fix the login bug"),
+		referenceTicket(t, "p_tk", 5, "Write launch notes"),
+	}}
+	app.UseReferenceSources(nil, nil, nil, nil, tickets)
+
+	items, truncated, err := app.ReferenceCandidates(t.Context(), Place{ConversationID: "tk-room"}, "", []string{"ticket"})
+	if err != nil || truncated {
+		t.Fatalf("search: %v truncated=%v", err, truncated)
+	}
+	if len(items) != 2 {
+		t.Fatalf("candidates = %+v", items)
+	}
+	for _, it := range items {
+		if it.Kind != enum.ReferenceTicket.String() {
+			t.Fatalf("non-ticket candidate under kinds=ticket: %+v", it)
+		}
+	}
+	if items[0].Name != "Fix the login bug" || items[0].Detail != "#12" || items[0].ID == "" {
+		t.Fatalf("ticket candidate = %+v", items[0])
+	}
+	if tickets.calls != 1 {
+		t.Fatalf("ticket source calls = %d", tickets.calls)
+	}
+}
+
+// A query that is exactly a ticket number leads the ticket kind even when
+// another ticket's name sorts first — "#120" contains "12", so both
+// candidates match and only the rank rule separates them.
+func TestReferenceCandidatesTicketNumberLeads(t *testing.T) {
+	app, _ := fixture(t, okHandler)
+	referenceTicketRoom(t, app, "num-room", "p_num")
+	tickets := &fakeTicketSource{tickets: []aggregate.Ticket{
+		referenceTicket(t, "p_num", 120, "Alpha task"),
+		referenceTicket(t, "p_num", 12, "Zebra task"),
+	}}
+	app.UseReferenceSources(nil, nil, nil, nil, tickets)
+
+	items, _, err := app.ReferenceCandidates(t.Context(), Place{ConversationID: "num-room"}, "12", []string{"ticket"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("candidates = %+v", items)
+	}
+	if items[0].Detail != "#12" {
+		t.Fatalf("number query did not lead with #12: %+v", items)
+	}
+}
+
+// Archived tickets never become candidates — the source may hand them
+// over (a ref query ignores the live filter), the app drops them.
+func TestReferenceCandidatesHidesArchivedTickets(t *testing.T) {
+	app, _ := fixture(t, okHandler)
+	referenceTicketRoom(t, app, "arch-room", "p_arch")
+	archived := referenceTicket(t, "p_arch", 2, "Archived ticket")
+	if _, ok := archived.Archive(valueobject.OwnerActor(), time.Now()); !ok {
+		t.Fatal("archive failed")
+	}
+	tickets := &fakeTicketSource{tickets: []aggregate.Ticket{
+		referenceTicket(t, "p_arch", 1, "Live ticket"),
+		archived,
+	}}
+	app.UseReferenceSources(nil, nil, nil, nil, tickets)
+
+	items, _, err := app.ReferenceCandidates(t.Context(), Place{ConversationID: "arch-room"}, "", []string{"ticket"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].Detail != "#1" {
+		t.Fatalf("candidates = %+v, want only #1", items)
+	}
+}
+
+// The per-kind cap and the truncated flag hold for tickets: more matches
+// than the cap come back capped, and a source that reports more matches
+// than it returned flags truncation too.
+func TestReferenceCandidatesCapsTicketKind(t *testing.T) {
+	app, _ := fixture(t, okHandler)
+	referenceTicketRoom(t, app, "cap-room", "p_cap")
+	var page []aggregate.Ticket
+	for i := 1; i <= 30; i++ {
+		page = append(page, referenceTicket(t, "p_cap", i, fmt.Sprintf("Cap ticket %02d", i)))
+	}
+	tickets := &fakeTicketSource{tickets: page, total: 40}
+	app.UseReferenceSources(nil, nil, nil, nil, tickets)
+
+	items, truncated, err := app.ReferenceCandidates(t.Context(), Place{ConversationID: "cap-room"}, "", []string{"ticket"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != referencesPerKind {
+		t.Fatalf("ticket candidates = %d, want %d", len(items), referencesPerKind)
+	}
+	if !truncated {
+		t.Fatal("40 matching tickets must report truncation")
+	}
+}
+
+// An unknown kinds name is a 400 — including names that are reference
+// kinds but not candidate kinds the server emits.
+func TestReferenceCandidatesRejectsUnknownKinds(t *testing.T) {
+	app, _ := fixture(t, okHandler)
+	for _, kinds := range [][]string{{"bogus"}, {"ticket", "nope"}, {"command"}, {"conversation"}} {
+		if _, _, err := app.ReferenceCandidates(t.Context(), Place{}, "", kinds); apperror.As(err).StatusCode() != 400 {
+			t.Fatalf("kinds=%v err=%v, want 400", kinds, err)
+		}
 	}
 }

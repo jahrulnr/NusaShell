@@ -6,16 +6,22 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
-// audio answers the defaults a speech or speech-to-text model takes. They
-// are not provider metadata: they are the fields the speech and
-// transcription adapters send for the provider's API family, so the list
-// follows what those adapters translate. A saved default fills only a
-// field the request left empty. One implicit endpoint, never aggregated:
-// no aggregator routes speech by upstream.
+// audio answers the defaults a speech, speech-to-text, or music model
+// takes. They are not provider metadata: they are the fields the speech,
+// transcription, and music adapters send for the provider's API family,
+// so the list follows what those adapters translate. A saved default
+// fills only a field the request left empty. One implicit endpoint,
+// never aggregated: no aggregator routes speech by upstream.
 func audio(prov *aggregate.Provider, media enum.ModelType) valueobject.MediaCapabilities {
 	family := prov.APIFamily()
 	if family == enum.APIAnthropic {
 		return valueobject.MediaCapabilities{Reason: "This provider's API has no " + media.String() + " surface."}
+	}
+	if media == enum.ModelTypeMusic {
+		return valueobject.MediaCapabilities{Endpoints: []valueobject.MediaEndpoint{{Options: []valueobject.MediaOptionDescriptor{
+			{Key: "duration", Label: "Duration (seconds)", Kind: valueobject.MediaOptionInteger, Min: ptr(1), Max: ptr(180),
+				Description: "Target length of the track in seconds; the model may return a shorter one."},
+		}}}}
 	}
 	var opts []valueobject.MediaOptionDescriptor
 	switch {

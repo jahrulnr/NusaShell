@@ -29,12 +29,17 @@ where each category is served. Provider-neutral meaning:
 | `video` | Video generation | `/api/v1/videos` (async) | [video.md](video.md) |
 | `speech` | Dedicated TTS | `/api/v1/audio/speech` | [tts.md](tts.md) |
 | `transcription` | Dedicated STT | `/api/v1/audio/transcriptions` | [stt.md](stt.md) |
-| `audio` | Audio output from chat-family models (voice replies; also music generation) | `/api/v1/chat/completions` with `modalities` | [audio.md](audio.md) |
+| `audio` | Audio output from chat-family models — **voice replies and music generation are both here**; the flag alone does not say which | `/api/v1/chat/completions` with `modalities` | [audio.md](audio.md) |
 | `embeddings` | Vectors | `/api/v1/embeddings` | [embeddings.md](embeddings.md) |
 | `rerank` | Relevance scores | `/api/v1/rerank` | [rerank.md](rerank.md) |
 | `decisions` | Typed judgments | `/api/alpha/decisions`, `/api/v1/systemone` | [decisions.md](decisions.md) |
 
 `speech`, `transcription`, and `audio` are **three different contracts**.
+And `audio` output is **not necessarily a TTS model**: it covers voice-chat
+models (`openai/gpt-audio`) and music-generation models
+(`google/lyria-3-clip-preview`, `google/lyria-3-pro-preview` — live list
+2026-12-16 in [audio.md](audio.md#music-generation)). Read the model's
+`description` before routing a voice or music UX to it.
 Extractions (`/api/alpha/extractions`) is not an output modality: it is
 served by some `decisions` and some `text` models — select it with
 `endpoints` ([extractions.md](extractions.md)).

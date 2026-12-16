@@ -71,6 +71,17 @@ func (app *ProviderApp) write(ctx context.Context, in ProviderInput) error {
 		return apperror.New(400, "invalid provider",
 			fmt.Errorf("unknown style %q", in.Style))
 	}
+	// The threshold pair validates before anything is stored — the same
+	// input boundary every other field crosses. The message carries the
+	// domain's exact refusal so the transport's problem detail shows it.
+	var thresholds valueobject.BalanceThresholds
+	if in.BalanceThresholds != nil {
+		t, err := valueobject.NewBalanceThresholds(in.BalanceThresholds.Warn, in.BalanceThresholds.Bad)
+		if err != nil {
+			return apperror.New(400, "invalid provider: "+err.Error(), nil)
+		}
+		thresholds = t
+	}
 	prov, err := aggregate.NewProvider(in.ID, in.Name, in.Endpoint, in.Style)
 	if err != nil {
 		return apperror.New(400, "invalid provider", err)
@@ -119,6 +130,7 @@ func (app *ProviderApp) write(ctx context.Context, in ProviderInput) error {
 	var oldRef string
 	storedOC := map[string]map[string]string{}
 	storedAddedBy := map[string]enum.ModelOrigin{}
+	storedModels := map[string]entity.Model{}
 	snap, err := app.providers.Inspect(ctx, in.ID)
 	switch {
 	case err == nil:
@@ -129,6 +141,7 @@ func (app *ProviderApp) write(ctx context.Context, in ProviderInput) error {
 					storedOC[sm.ID()] = oc
 				}
 				storedAddedBy[sm.ID()] = sm.AddedBy()
+				storedModels[sm.ID()] = sm
 			}
 		}
 	case apperror.As(err).StatusCode() == apperror.StatusNotFound:
@@ -146,8 +159,27 @@ func (app *ProviderApp) write(ctx context.Context, in ProviderInput) error {
 		} else {
 			models[i].SetAddedBy(enum.ModelOriginOwner)
 		}
+		// Type provenance follows the same keep-on-echo rule: a save that
+		// resends the stored type unchanged keeps its source — a catalog
+		// fill must survive a routine save — while a changed type is the
+		// owner's (buildModel already stamped it), and an emptied type
+		// stays cleared on the fresh model.
+		if sm, ok := storedModels[models[i].ID()]; ok &&
+			models[i].ModelType() != "" && models[i].ModelType() == sm.ModelType() {
+			models[i].SetTypeSource(sm.TypeSource())
+		}
 	}
 	prov.SetModels(models)
+
+	// Thresholds follow the keep-on-omit rule: a document that does not
+	// mention them keeps the stored pair; a present pair — including the
+	// both-empty unset — replaces it. snap.Provider is nil on a first
+	// registration or a corrupt record, where unset is the only honest
+	// answer.
+	if in.BalanceThresholds == nil && snap.Provider != nil {
+		thresholds = snap.Provider.BalanceThresholds()
+	}
+	prov = prov.WithBalanceThresholds(thresholds)
 
 	var ref string
 	if in.Credential == nil {

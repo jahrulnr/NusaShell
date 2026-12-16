@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
@@ -20,7 +21,7 @@ func TestCompactionCheckpointCarriesItsOwnUserType(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkpoint.SetUserType(enum.LLMUserTypeCompaction)
-	if got := toMessage(checkpoint).UserType; got != "compaction" {
+	if got := toMessage(checkpoint, nil).UserType; got != "compaction" {
 		t.Fatalf("checkpoint userType = %q, want compaction", got)
 	}
 	note, err := entity.NewMessage(enum.RoleUser, "a system note")
@@ -28,7 +29,7 @@ func TestCompactionCheckpointCarriesItsOwnUserType(t *testing.T) {
 		t.Fatal(err)
 	}
 	note.SetUserType(enum.LLMUserTypeSystem)
-	if got := toMessage(note).UserType; got != "system" {
+	if got := toMessage(note, nil).UserType; got != "system" {
 		t.Fatalf("system note userType = %q, want system", got)
 	}
 }
@@ -48,7 +49,7 @@ func TestMediaPartIsServedWithoutItsPin(t *testing.T) {
 		entity.NewMediaPart(a),
 		{Kind: entity.MessagePartMedia, Text: "not a record"},
 	})
-	dto := toMessage(m)
+	dto := toMessage(m, nil)
 	if len(dto.Parts) != 2 {
 		t.Fatalf("parts = %+v (an unreadable media record must be dropped)", dto.Parts)
 	}
@@ -75,7 +76,7 @@ func TestSteerPartCarriesItsInputID(t *testing.T) {
 		{Kind: entity.MessagePartSteer, Text: "folded", SteerInput: "m_folded_1"},
 		{Kind: entity.MessagePartSteer, Text: "older fold"},
 	})
-	dto := toMessage(m)
+	dto := toMessage(m, nil)
 	if len(dto.Parts) != 3 || dto.Parts[1].SteerInput != "m_folded_1" || dto.Parts[2].SteerInput != "" {
 		t.Fatalf("part steerInput = %+v", dto.Parts)
 	}
@@ -129,7 +130,7 @@ func TestHistoryToolCallsCarryOnlyTheSubagentFamily(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	raw, err := json.Marshal(toMessage(msg))
+	raw, err := json.Marshal(toMessage(msg, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +193,7 @@ func TestBindingHealthAndFallbackWireShape(t *testing.T) {
 		To:     valueobject.BindingEndpoint{ProviderID: "gw-fallback", ModelID: "m-fallback"},
 	}
 	notice.SetBindingFallback(record)
-	dto := toMessage(notice)
+	dto := toMessage(notice, nil)
 	if dto.BindingFallback == nil || *dto.BindingFallback != record {
 		t.Fatalf("message fallback record = %+v", dto.BindingFallback)
 	}
@@ -227,19 +228,19 @@ func TestHeartbeatWireShape(t *testing.T) {
 	user.SetHeartbeat(valueobject.HeartbeatRef{Room: "c_watch", Run: "run_2"})
 
 	for _, m := range []entity.Message{assistant, user} {
-		dto := toMessage(m)
+		dto := toMessage(m, nil)
 		if dto.Heartbeat == nil {
 			t.Fatalf("%s message lost its heartbeat ref", m.Role())
 		}
 	}
-	raw, err := json.Marshal(toMessage(assistant))
+	raw, err := json.Marshal(toMessage(assistant, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(raw), `"heartbeat":{"room":"c_watch","run":"run_1","routine":true}`) {
 		t.Fatalf("routine heartbeat wire = %s", raw)
 	}
-	raw, err = json.Marshal(toMessage(user))
+	raw, err = json.Marshal(toMessage(user, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,7 +252,7 @@ func TestHeartbeatWireShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if toMessage(plain).Heartbeat != nil {
+	if toMessage(plain, nil).Heartbeat != nil {
 		t.Fatal("a plain assistant line gained a heartbeat ref")
 	}
 }
@@ -265,14 +266,14 @@ func TestInterruptedReplyCarriesItsCause(t *testing.T) {
 		t.Fatal(err)
 	}
 	reply.SetInterruptCause(enum.InterruptCauseTransient)
-	if got := toMessage(reply).InterruptCause; got != "transient" {
+	if got := toMessage(reply, nil).InterruptCause; got != "transient" {
 		t.Fatalf("interruptCause = %q, want transient", got)
 	}
 	plain, err := entity.NewMessage(enum.RoleAssistant, "a whole answer")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := toMessage(plain).InterruptCause; got != "" {
+	if got := toMessage(plain, nil).InterruptCause; got != "" {
 		t.Fatalf("unstamped reply cause = %q, want empty", got)
 	}
 }
@@ -290,7 +291,7 @@ func TestGuardFeedbackCheckFailedOnTheWire(t *testing.T) {
 		DecisionID: "guard_2", Checkpoint: enum.GuardReply, Verdict: enum.GuardDeny,
 		Reason: "the guard model refused to judge", Withheld: true, CheckFailed: true,
 	})
-	raw, err := json.Marshal(toMessage(m))
+	raw, err := json.Marshal(toMessage(m, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -306,5 +307,50 @@ func TestGuardFeedbackCheckFailedOnTheWire(t *testing.T) {
 	}
 	if _, ok := body.Guard["misconfigured"]; ok {
 		t.Fatalf("misconfigured key present on a checkFailed record: %s", raw)
+	}
+}
+
+// The owner's rating rides the wire on assistant messages only: the object
+// when rated, an explicit null when not — a user line never carries the
+// key at all, so a client reads one shape per role.
+func TestFeedbackWireShape(t *testing.T) {
+	assistant, err := entity.NewMessage(enum.RoleAssistant, "the answer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	user, err := entity.NewMessage(enum.RoleUser, "the question")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rated, err := valueobject.NewMessageFeedback("like", "clear", time.UnixMilli(1_700_000_000_000))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ratings := map[string]valueobject.MessageFeedback{assistant.ID(): rated}
+
+	raw, err := json.Marshal(toMessage(assistant, ratings))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"feedback":{"verdict":"like","reason":"clear","updatedAt":1700000000000}`) {
+		t.Fatalf("rated wire = %s", raw)
+	}
+
+	// Unrated assistant lines carry the key as null — present, not absent.
+	raw, err = json.Marshal(toMessage(assistant, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"feedback":null`) {
+		t.Fatalf("unrated wire = %s", raw)
+	}
+
+	// A user line omits the key entirely.
+	raw, err = json.Marshal(toMessage(user, ratings))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `"feedback"`) {
+		t.Fatalf("user wire carries feedback: %s", raw)
 	}
 }

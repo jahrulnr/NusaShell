@@ -120,6 +120,9 @@ test('a fresh composer asks one question in one line, without the persona picker
     assert.equal(home.querySelector('[aria-label^="Persona:"]'), null, 'the fresh composer still draws the persona picker');
     const groups = [...home.querySelectorAll('[role=radiogroup]')].map((g) => g.getAttribute('aria-label'));
     assert.ok(groups.includes('Thread type'), 'the empty state lost its mode choice');
+    const typeGroup = [...home.querySelectorAll('[role=radiogroup]')].find((g) => g.getAttribute('aria-label') === 'Thread type');
+    const pills = [...typeGroup.querySelectorAll('button')].map((b) => b.textContent);
+    assert.deepEqual(pills, ['Agent', 'Image', 'Video', 'Speech', 'Music'], 'the studio tabs lost their order or the Music tab');
   } finally { unmount(home); }
 
   const id = 'c_room';

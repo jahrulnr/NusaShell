@@ -300,7 +300,7 @@ func (app *ConversationApp) studioCatalogModel(ctx context.Context, deps appjob.
 }
 
 // studioMediaRole is the configured role a studio kind falls back to:
-// image, video, and speech each own one slot in the models config.
+// image, video, speech, and music each own one slot in the models config.
 func studioMediaRole(models config.ModelsConfig, kind enum.ModelType) config.ModelRole {
 	switch kind {
 	case enum.ModelTypeImage:
@@ -309,6 +309,8 @@ func studioMediaRole(models config.ModelsConfig, kind enum.ModelType) config.Mod
 		return models.Video
 	case enum.ModelTypeSpeech:
 		return models.Speech
+	case enum.ModelTypeMusic:
+		return models.Music
 	}
 	return config.ModelRole{}
 }

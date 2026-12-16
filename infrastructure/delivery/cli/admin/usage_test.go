@@ -175,3 +175,136 @@ func TestUsageBadSubjectDoesNotCallTheServer(t *testing.T) {
 		t.Fatalf("a usage error called the server: %v", calls)
 	}
 }
+
+const moneyFixture = `{"readings":[
+ {"kind":"provider","id":"openrouter","name":"OpenRouter","provider":"openrouter","plan":"",
+  "primary":null,"secondary":null,"others":[],
+  "balance":{"amount":"4.21","currency":"USD","asOf":"2026-01-01T00:00:00Z","tone":"neutral"},
+  "readAt":"2026-01-01T00:00:00Z","error":"","stale":false},
+ {"kind":"provider","id":"deepseek","name":"DeepSeek","provider":"deepseek","plan":"",
+  "primary":null,"secondary":null,"others":[],
+  "balance":{"amount":"-0.50","currency":"USD","asOf":"2026-01-01T00:00:00Z","tone":"bad"},
+  "readAt":"2026-01-01T00:00:00Z","error":"","stale":false},
+ {"kind":"provider","id":"kimi","name":"Kimi","provider":"kimi","plan":"",
+  "primary":null,"secondary":null,"others":[],
+  "balance":{"amount":"12","currency":"CNY","asOf":"2026-01-01T00:00:00Z","tone":"warn"},
+  "readAt":"2026-01-01T00:00:00Z","error":"","stale":false},
+ {"kind":"provider","id":"vercel","name":"Vercel","provider":"vercel","plan":"",
+  "primary":null,"secondary":null,"others":[],
+  "spend":{"today":"0.30","month":"12.00","currency":"USD"},
+  "readAt":"2026-01-01T00:00:00Z","error":"","stale":false},
+ {"kind":"provider","id":"local","name":"Local","provider":"ollama","plan":"",
+  "primary":null,"secondary":null,"others":[],
+  "balance":{"amount":"5","currency":"EUR","asOf":"2026-01-01T00:00:00Z","tone":"neutral"},
+  "readAt":"2026-01-01T00:00:00Z","error":"","stale":false},
+ {"kind":"provider","id":"nocurr","name":"NoCurr","provider":"","plan":"",
+  "primary":null,"secondary":null,"others":[],
+  "balance":{"amount":"5","currency":"","asOf":"2026-01-01T00:00:00Z","tone":"neutral"},
+  "readAt":"2026-01-01T00:00:00Z","error":"","stale":false},
+ {"kind":"provider","id":"plain","name":"Plain","provider":"","plan":"",
+  "primary":null,"secondary":null,"others":[],
+  "readAt":null,"error":"","stale":false},
+ {"kind":"provider","id":"failing","name":"Failing","provider":"","plan":"",
+  "primary":null,"secondary":null,"others":[],
+  "readAt":null,"error":"usage endpoint answered 500","stale":false}
+]}`
+
+func TestUsageTextPrintsBalance(t *testing.T) {
+	t.Setenv("CONFIG_PATH", filepath.Join(t.TempDir(), "config.json"))
+	f := &usageServer{readings: moneyFixture}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+
+	code, out, errOut := runUsage(t, srv, "provider:openrouter")
+	if code != 0 {
+		t.Fatalf("usage: %d %s", code, errOut)
+	}
+	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+	if len(lines) < 2 || lines[0] != "provider:openrouter  OpenRouter  (openrouter)" || lines[1] != "  balance $4.21" {
+		t.Fatalf("head then balance line:\n%s", out)
+	}
+	if strings.Contains(out, "no usage meter") {
+		t.Fatalf("a balance reading is not a bare meter:\n%s", out)
+	}
+}
+
+func TestUsageTextPrintsToneSuffix(t *testing.T) {
+	t.Setenv("CONFIG_PATH", filepath.Join(t.TempDir(), "config.json"))
+	f := &usageServer{readings: moneyFixture}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+
+	for _, want := range []struct{ subject, line string }{
+		{"provider:deepseek", "  balance -$0.50 (bad)"},
+		{"provider:kimi", "  balance ¥12 (warn)"},
+	} {
+		code, out, errOut := runUsage(t, srv, want.subject)
+		if code != 0 {
+			t.Fatalf("%s: %d %s", want.subject, code, errOut)
+		}
+		if !strings.Contains(out, want.line+"\n") {
+			t.Fatalf("%s missing %q:\n%s", want.subject, want.line, out)
+		}
+	}
+}
+
+func TestUsageTextPrintsSpend(t *testing.T) {
+	t.Setenv("CONFIG_PATH", filepath.Join(t.TempDir(), "config.json"))
+	f := &usageServer{readings: moneyFixture}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+
+	code, out, errOut := runUsage(t, srv, "provider:vercel")
+	if code != 0 {
+		t.Fatalf("usage: %d %s", code, errOut)
+	}
+	if !strings.Contains(out, "  spend today $0.30 · this month $12.00\n") {
+		t.Fatalf("spend line missing:\n%s", out)
+	}
+	if strings.Contains(out, "no usage meter") {
+		t.Fatalf("a spend reading is not a bare meter:\n%s", out)
+	}
+}
+
+func TestUsageTextSymbols(t *testing.T) {
+	t.Setenv("CONFIG_PATH", filepath.Join(t.TempDir(), "config.json"))
+	f := &usageServer{readings: moneyFixture}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+
+	for _, want := range []struct{ subject, line string }{
+		{"provider:local", "  balance EUR 5\n"},
+		{"provider:nocurr", "  balance 5\n"},
+	} {
+		code, out, errOut := runUsage(t, srv, want.subject)
+		if code != 0 {
+			t.Fatalf("%s: %d %s", want.subject, code, errOut)
+		}
+		if !strings.Contains(out, want.line) {
+			t.Fatalf("%s missing %q:\n%s", want.subject, want.line, out)
+		}
+	}
+}
+
+func TestUsageTextNoMeterOnlyWithoutAnyFigure(t *testing.T) {
+	t.Setenv("CONFIG_PATH", filepath.Join(t.TempDir(), "config.json"))
+	f := &usageServer{readings: moneyFixture}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+
+	code, out, errOut := runUsage(t, srv, "provider:plain")
+	if code != 0 {
+		t.Fatalf("usage: %d %s", code, errOut)
+	}
+	if !strings.Contains(out, "  no usage meter\n") {
+		t.Fatalf("a figure-less reading still prints no usage meter:\n%s", out)
+	}
+
+	code, out, errOut = runUsage(t, srv, "provider:failing")
+	if code != 0 {
+		t.Fatalf("usage: %d %s", code, errOut)
+	}
+	if !strings.Contains(out, "  error: usage endpoint answered 500\n") || strings.Contains(out, "no usage meter") {
+		t.Fatalf("the error path is unchanged:\n%s", out)
+	}
+}

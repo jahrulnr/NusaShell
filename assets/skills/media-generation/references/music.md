@@ -1,5 +1,7 @@
 # Music
 
+When the Music model role is set in Settings → Models, `generate_music` renders the track — use this playbook to write its prompt. When the role is not set, the playbook is the fallback: write the prompt for a tool the owner runs elsewhere.
+
 Start with the function: song, score under narration, jingle, stinger, or loop. Describe the audible result with a genre or texture, mood, groove or tempo, lead and supporting instruments, the vocal choice, and how the arrangement changes over time. Add key, BPM, or time signature only if it matters musically. If exact, measure the result and finish in an audio editor or DAW.
 
 | Deliverable | Specify |

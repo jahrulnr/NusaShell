@@ -44,7 +44,7 @@ func mediaFixture(t *testing.T) ([]dservice.Tool, *map[string]any) {
 	t.Helper()
 	seen := map[string]any{}
 	tools := []dservice.Tool{}
-	for _, name := range []string{"media_models", "generate_image", "generate_video", "speak", "transcribe"} {
+	for _, name := range []string{"media_models", "generate_image", "generate_video", "speak", "transcribe", "generate_music"} {
 		name := name
 		tools = append(tools, &fakeMediaTool{
 			schema: mediaSchema(t, name),
@@ -68,7 +68,7 @@ func TestMediaCatalogListsExactlyTheProviderTools(t *testing.T) {
 	if cat.Name != MediaServer {
 		t.Fatalf("catalog name = %q", cat.Name)
 	}
-	want := []string{"media_models", "generate_image", "generate_video", "speak", "transcribe"}
+	want := []string{"media_models", "generate_image", "generate_video", "speak", "transcribe", "generate_music"}
 	if len(cat.Tools) != len(want) {
 		t.Fatalf("tools = %v", cat.Tools)
 	}
@@ -262,7 +262,7 @@ func TestMediaCatalogReadOnlySurvivesTheToolWrap(t *testing.T) {
 	for _, tool := range wrapped {
 		readOnly[tool.Schema().Name()] = tool.Schema().ReadOnly()
 	}
-	for _, name := range []string{"media_models", "generate_image", "generate_video", "speak", "transcribe"} {
+	for _, name := range []string{"media_models", "generate_image", "generate_video", "speak", "transcribe", "generate_music"} {
 		if got, ok := readOnly[name]; !ok || got != (name == "media_models") {
 			t.Fatalf("wrapped %s readOnly = %v (present %v)", name, got, ok)
 		}

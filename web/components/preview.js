@@ -6,20 +6,73 @@ import hljs from '/vendor/highlight/highlight.min.mjs';
 import { useStore, state, emit } from '../lib/store.js';
 import { renderInto, disposeTree, handleCopyClick } from '../lib/markdown.js';
 import { baseName, fileLine } from '../lib/mdlinks.js';
+import { diagramParts } from '../lib/mdchrome.js';
 import { Icon } from './icons.js';
 import { Player } from './player.js';
+import { DiagramPreview } from './diagramview.js';
+import { ZoomView } from './zoom.js';
 import { cx, Dialog, Spinner } from './ui.js';
 
 const CAP = 1024 * 1024; // text window, 1 MB
 const LINE_CAP = 8 * 1024 * 1024; // larger window when jumping to a line
 
-// openPreview shows a file; url serves it, line (1-based) is highlighted.
-// A preview opened over another one keeps it, so Back returns to it.
-export function openPreview(url, name, line = 0) {
+// previewSnapshot is the back-stack entry for a preview: everything the
+// entry needs to reopen, minus the live key, stack, and trigger element.
+function previewSnapshot(p) {
+  const { key, back, trigger, ...rest } = p;
+  return rest;
+}
+
+// openPreview shows a file; url serves it, line (1-based) is highlighted,
+// trigger is the element focus returns to when the overlay closes. A
+// preview opened over another one keeps it, so Back returns to it.
+export function openPreview(url, name, line = 0, trigger = null) {
   const prev = state.preview;
-  const back = prev ? [...(prev.back || []), { url: prev.url, name: prev.name, line: prev.line || 0 }] : [];
-  state.preview = { url, name: name || url.split('/').pop() || 'File', line, key: Date.now(), back };
+  const back = prev ? [...(prev.back || []), previewSnapshot(prev)] : [];
+  state.preview = { url, name: name || url.split('/').pop() || 'File', line, key: Date.now(), back, trigger };
   emit();
+}
+
+// openDiagram shows a rendered diagram's source in the same overlay: the
+// popup mounts a fresh full-size diagram with the shared zoom and
+// copy-as-image. trigger is the element focus returns to on close.
+export function openDiagram(source, trigger = null) {
+  const prev = state.preview;
+  const back = prev ? [...(prev.back || []), previewSnapshot(prev)] : [];
+  state.preview = { kind: 'diagram', source, name: 'Diagram', key: Date.now(), back, trigger };
+  emit();
+}
+
+// diagramTarget resolves a click or key on a rendered diagram's canvas to
+// its source, or null. The canvas must be the renderer's own — the chrome
+// strip already removed foreign lookalikes — and Pele's own zoom controls
+// are not open targets.
+function diagramTarget(ev) {
+  const canvas = ev.target.closest?.('.diagram .canvas');
+  if (!canvas || ev.target.closest?.('.pele-zoom')) return null;
+  const box = canvas.closest('[data-diagram]');
+  const parts = box && diagramParts(box);
+  return parts?.canvas === canvas ? parts : null;
+}
+
+// openDiagramLink opens the diagram a click landed on; openDiagramKey does
+// the same for Enter or Space on the focused canvas. Both answer whether
+// they consumed the event, like the other delegated openers.
+export function openDiagramLink(ev) {
+  if (ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey) return false;
+  const parts = diagramTarget(ev);
+  if (!parts) return false;
+  ev.preventDefault();
+  openDiagram(parts.source, ev.target.closest('.diagram .canvas'));
+  return true;
+}
+export function openDiagramKey(ev) {
+  if (ev.key !== 'Enter' && ev.key !== ' ') return false;
+  const parts = diagramTarget(ev);
+  if (!parts) return false;
+  ev.preventDefault();
+  openDiagram(parts.source, ev.target.closest('.diagram .canvas'));
+  return true;
 }
 
 // openFileLink opens the local file a rendered Markdown link names, at the
@@ -36,7 +89,7 @@ export function openFileLink(ev) {
   // The renderer built the href for the room the message belongs to; only
   // the position comes off it, so the file — not "file:line" — loads.
   const base = (a.getAttribute('href') || '').split('?')[0] || '/api/files';
-  openPreview(`${base}?path=${encodeURIComponent(path)}`, baseName(path), line);
+  openPreview(`${base}?path=${encodeURIComponent(path)}`, baseName(path), line, a);
   return true;
 }
 
@@ -62,6 +115,8 @@ function usePreview(p) {
   const [st, setSt] = useState({ status: 'loading' });
   useEffect(() => {
     if (!p) return;
+    // A diagram preview carries its source; there is nothing to fetch.
+    if (p.kind === 'diagram') { setSt({ status: 'ready', kind: 'diagram' }); return; }
     setSt({ status: 'loading' });
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(new DOMException('timeout', 'TimeoutError')), 20_000);
@@ -140,15 +195,31 @@ function MarkdownDoc({ text, conversationId }) {
   const click = (e) => {
     if (openFileLink(e)) return;
     const b = e.target.closest?.('[data-media-url]');
-    if (b) openPreview(b.dataset.mediaUrl, b.dataset.mediaName); else handleCopyClick(e);
+    if (b) { openPreview(b.dataset.mediaUrl, b.dataset.mediaName, 0, b); return; }
+    if (openDiagramLink(e)) return;
+    handleCopyClick(e);
   };
-  return html`<div ref=${ref} class="md" onClick=${click}></div>`;
+  return html`<div ref=${ref} class="md" onClick=${click} onKeyDown=${openDiagramKey}></div>`;
 }
 
 export function FilePreview() {
   const s = useStore();
   const p = s.preview;
   const st = usePreview(p);
+  // Focus returns to the element that opened the overlay — the diagram
+  // canvas, the media button, the file link — once the dialog is gone.
+  const trigRef = useRef(null);
+  useEffect(() => { trigRef.current = p?.trigger || null; }, [p]);
+  const wasOpen = useRef(false);
+  useEffect(() => {
+    if (p) { wasOpen.current = true; return; }
+    if (!wasOpen.current) return;
+    wasOpen.current = false;
+    const t = trigRef.current;
+    trigRef.current = null;
+    const later = globalThis.requestAnimationFrame || ((f) => setTimeout(f, 0));
+    later(() => { if (t && t.isConnected !== false) t.focus?.({ preventScroll: true }); });
+  }, [p]);
   const close = () => { state.preview = null; emit(); };
   const backOne = () => {
     const prev = p.back?.[p.back.length - 1];
@@ -160,12 +231,14 @@ export function FilePreview() {
   // shows resolves in that room's workspace rather than nowhere.
   const conversationId = /\/api\/conversations\/([^/?#]+)\/files/.exec(p.url || '')?.[1] || '';
   // A file still being attached is a local blob: it downloads as it is.
-  const download = p.url.startsWith('blob:') ? p.url : p.url + (p.url.includes('?') ? '&' : '?') + 'download=1';
+  // A diagram preview has no URL — it is source the page already holds.
+  const download = p.url ? (p.url.startsWith('blob:') ? p.url : p.url + (p.url.includes('?') ? '&' : '?') + 'download=1') : '';
   const body = st.status === 'loading'
     ? html`<div class="flex items-center gap-2 text-muted text-[13px] py-8 justify-center"><${Spinner} /> Loading the file…</div>`
     : st.status === 'error'
       ? html`<div class="flex items-start gap-2 text-[13px] py-6"><${Icon} name="alert" size=${16} class="text-warn shrink-0 mt-0.5" /><span>${st.error}</span></div>`
-      : st.kind === 'image' ? html`<img src=${p.url} alt=${p.name} class="max-w-full max-h-[70dvh] mx-auto rounded-lg bg-white" />`
+      : st.kind === 'diagram' ? html`<${DiagramPreview} source=${p.source} />`
+      : st.kind === 'image' ? html`<${ZoomView} label="Image" class="h-[62dvh]"><img src=${p.url} alt=${p.name} class="block max-w-none" /></${ZoomView}>`
       : st.kind === 'video' || st.kind === 'audio' ? html`<${Player} key=${p.url} kind=${st.kind} src=${p.url} />`
       : st.kind === 'pdf' ? html`<iframe src=${p.url} title=${p.name} class="w-full h-[70dvh] rounded-lg border border-line bg-white"></iframe>`
       : st.kind === 'markdown' ? html`<${MarkdownDoc} text=${st.text} conversationId=${conversationId} />`
@@ -179,8 +252,8 @@ export function FilePreview() {
         ${(p.back || []).length > 0 && html`<button type="button" onClick=${backOne} class="h-8 px-3 inline-flex items-center gap-1.5 rounded-lg border border-line text-[13px] hover:bg-hover"><${Icon} name="arrowLeft" size=${14} /> ${p.back.at(-1).name}</button>`}
         ${st.truncated && html`<span class="text-xs text-faint">Showing the first ${fmtSize(st.shown)} of ${fmtSize(st.total)}.</span>`}
       </div>
-      <a href=${p.url} target="_blank" rel="noopener" class="h-8 px-3 inline-flex items-center rounded-lg border border-line text-[13px] hover:bg-hover">Open original</a>
-      <a href=${download} download=${p.name} class="h-8 px-3 inline-flex items-center gap-1.5 rounded-lg bg-fg text-bg text-[13px] hover:opacity-90"><${Icon} name="download" size=${14} /> Download</a>`}>
+      ${p.url && html`<a href=${p.url} target="_blank" rel="noopener" class="h-8 px-3 inline-flex items-center rounded-lg border border-line text-[13px] hover:bg-hover">Open original</a>`}
+      ${p.url && html`<a href=${download} download=${p.name} class="h-8 px-3 inline-flex items-center gap-1.5 rounded-lg bg-fg text-bg text-[13px] hover:opacity-90"><${Icon} name="download" size=${14} /> Download</a>`}`}>
     ${body}
   </${Dialog}>`;
 }

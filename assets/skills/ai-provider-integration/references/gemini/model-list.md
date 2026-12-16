@@ -51,8 +51,14 @@ old 2.5 preview ids — do not start greenfield on them.
 |---|---|---|
 | Image (Nano Banana) | `gemini-3.1-flash-image`, `gemini-3.1-flash-lite-image`, `gemini-3-pro-image`, legacy `gemini-2.5-flash-image` | [images.md](images.md) |
 | TTS | `gemini-3.1-flash-tts-preview` (Hermes may still default older `gemini-2.5-flash-preview-tts`) | [tts.md](tts.md) |
+| Music (Lyria) | `lyria-4`, `lyria-3.5`, `lyria-3-clip-preview` — docs-verified 2026-12-16; `lyria-3-pro-preview` unverified on this API (Vertex/ OpenRouter only per that date) | [music.md](music.md) |
 | Embeddings | `gemini-embedding-2`, `gemini-embedding-001` | [embeddings.md](embeddings.md) |
 | Live | `gemini-3.1-flash-live-preview` (verify live) | [realtime.md](realtime.md) |
+
+A model that returns audio is **not necessarily a TTS model**: the same
+`responseModalities: ["AUDIO"]` / `output_modalities=audio` declaration covers
+speech models, voice-chat models, and music models (Lyria). Pick the model id
+for the category you need — see [music.md](music.md) vs [tts.md](tts.md).
 
 ## Selection guidance
 

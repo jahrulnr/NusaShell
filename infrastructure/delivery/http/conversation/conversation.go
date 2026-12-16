@@ -30,6 +30,10 @@ type Reader interface {
 	// empty set.
 	Workers(ctx context.Context, parentID string) ([]drepo.ConversationInfo, error)
 	History(ctx context.Context, id string, start, end int) ([]entity.Message, error)
+	// MessageFeedbacks answers the room's reply ratings keyed by message
+	// id — the feedback field's read half. A room with none answers an
+	// empty map.
+	MessageFeedbacks(ctx context.Context, convID string) (map[string]valueobject.MessageFeedback, error)
 	ContextFooterStats(ctx context.Context, convID, providerID, modelID string) (appconversation.ContextFooterStats, error)
 	// Pending is the room's waiting pick, false when it waits for nothing.
 	Pending(ctx context.Context, convID string) (drepo.PendingSelection, bool, error)

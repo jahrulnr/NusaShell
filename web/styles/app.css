@@ -69,7 +69,7 @@
 /* Element defaults sit in the base layer so utilities can override them. */
 @layer base {
   html, body { height: 100%; }
-  body { margin: 0; font-size: 14px; line-height: 1.5; overflow: hidden; }
+  body { margin: 0; font-size: 14px; line-height: 1.5; overflow: hidden; font-variant-emoji: emoji; }
   * { scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
   ::selection { background: color-mix(in srgb, var(--accent) 35%, transparent); }
   /* The passage a reply is being written to, once the reply box has the selection. */
@@ -226,12 +226,22 @@
 }
 .copybtn:hover { background: var(--hover); color: var(--fg); }
 
-.diagram { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--code-bg); }
+.diagram { position: relative; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--code-bg); }
 .diagram .canvas { min-height: 80px; overflow: auto; padding: 8px; }
 .diagram .canvas svg { max-width: 100%; height: auto; }
+.diagram .canvas:has(svg) { cursor: zoom-in; }
+.diagram .canvas:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.diagram .diagram-copy {
+  position: absolute; top: 10px; left: 10px; z-index: 2;
+  background: var(--panel); border: 1px solid var(--line);
+}
 .diagram details { border-top: 1px solid var(--line); font-size: 12px; }
 .diagram summary { padding: 6px 12px; color: var(--muted); cursor: pointer; }
 .diagram details pre { margin: 0; padding: 8px 12px; overflow-x: auto; font-family: var(--font-mono); }
+
+/* The preview popup's diagram mount: the svg fills the measured box the
+   ZoomView transform positions, staying vector-crisp at any zoom. */
+.diagram-mount svg { display: block; width: 100%; height: 100%; }
 
 :root {
   --pele-font: var(--font-sans);

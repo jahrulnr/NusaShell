@@ -2,7 +2,11 @@ package agent
 
 import (
 	"encoding/json"
+	"reflect"
 	"testing"
+
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
 // A set_config_option response names what the write changed. Folding it into the
@@ -73,6 +77,111 @@ func TestModelSwitchKeepsTheCatalogAPartialResponseOmits(t *testing.T) {
 		if !seen[o.ID] {
 			t.Fatalf("option %q vanished after a model switch: before=%+v after=%+v", o.ID, before, after)
 		}
+	}
+}
+
+// T1 (#285 design B): a Cursor-shaped advertised list whose agent declares
+// no bracket keys — every bracketed id stays whole and becomes a member of
+// its base's group row. "default[]" has no usable bracket and stays a plain
+// row; "claude-opus-5-5-max-fast" carries no bracket and is not grouped.
+func TestCatalogModelRowsGroupUndeclaredBracketIDs(t *testing.T) {
+	advertised := []advertisedModel{
+		{id: "default[]", name: "Default"},
+		{id: "claude-opus-5-5[context=300k,effort=medium,fast=false]", name: "Opus Medium"},
+		{id: "claude-opus-5-5[context=300k,effort=max,fast=true]", name: "Opus Max"},
+		{id: "claude-opus-5-5-max-fast", name: "Opus Max Fast"},
+		{id: "gpt-6.2-sol[high]", name: "Sol High"},
+	}
+	current := "claude-opus-5-5[context=300k,effort=medium,fast=false]"
+
+	models, gotCurrent := catalogModelRows(advertised, current, map[string]bool{})
+
+	want := []dservice.AgentModel{
+		{ID: "default[]", Name: "default[]"},
+		{ID: "claude-opus-5-5", Name: "claude-opus-5-5", Current: true, Members: []dservice.AgentModelMember{
+			{ID: "claude-opus-5-5[context=300k,effort=medium,fast=false]", Options: valueobject.ConfigSelections{
+				{ID: "context", Value: "300k"}, {ID: "effort", Value: "medium"}, {ID: "fast", Value: "false"}}},
+			{ID: "claude-opus-5-5[context=300k,effort=max,fast=true]", Options: valueobject.ConfigSelections{
+				{ID: "context", Value: "300k"}, {ID: "effort", Value: "max"}, {ID: "fast", Value: "true"}}},
+		}},
+		{ID: "claude-opus-5-5-max-fast", Name: "Opus Max Fast"},
+		{ID: "gpt-6.2-sol", Name: "gpt-6.2-sol", Members: []dservice.AgentModelMember{
+			{ID: "gpt-6.2-sol[high]", Options: valueobject.ConfigSelections{
+				{ID: "reasoning_effort", Value: "high"}}},
+		}},
+	}
+	if gotCurrent != "claude-opus-5-5" {
+		t.Fatalf("current group key = %q, want claude-opus-5-5", gotCurrent)
+	}
+	if !reflect.DeepEqual(models, want) {
+		t.Fatalf("models = %+v, want %+v", models, want)
+	}
+}
+
+// T2 (#285 design B): the same advertised list with every bracket key
+// declared — the ids split to their base rows exactly as before, with no
+// Members and the picks not stored on the row.
+func TestCatalogModelRowsSplitDeclaredBracketIDs(t *testing.T) {
+	advertised := []advertisedModel{
+		{id: "default[]", name: "Default"},
+		{id: "claude-opus-5-5[context=300k,effort=medium,fast=false]", name: "Opus Medium"},
+		{id: "claude-opus-5-5[context=300k,effort=max,fast=true]", name: "Opus Max"},
+		{id: "claude-opus-5-5-max-fast", name: "Opus Max Fast"},
+		{id: "gpt-6.2-sol[high]", name: "Sol High"},
+	}
+	current := "claude-opus-5-5[context=300k,effort=medium,fast=false]"
+	declared := map[string]bool{"context": true, "effort": true, "fast": true, "reasoning_effort": true}
+
+	models, gotCurrent := catalogModelRows(advertised, current, declared)
+
+	want := []dservice.AgentModel{
+		{ID: "default[]", Name: "default[]"},
+		{ID: "claude-opus-5-5", Name: "claude-opus-5-5", Current: true},
+		{ID: "claude-opus-5-5-max-fast", Name: "Opus Max Fast"},
+		{ID: "gpt-6.2-sol", Name: "gpt-6.2-sol"},
+	}
+	if gotCurrent != "claude-opus-5-5" {
+		t.Fatalf("current group key = %q, want claude-opus-5-5", gotCurrent)
+	}
+	if !reflect.DeepEqual(models, want) {
+		t.Fatalf("models = %+v, want %+v", models, want)
+	}
+}
+
+// T3 (#285 design B, documented consequence): through the config-option
+// path, "opus[1m]"'s bare token is reasoning_effort — not the declared
+// "effort" — so it stays whole as a member of group "opus". The group wins
+// over the plain "opus" row of the same key: its Members are set and the
+// row takes the base name, not the advertised "Opus".
+func TestModelOptionGroupsUndeclaredBracketIDs(t *testing.T) {
+	raw := json.RawMessage(`[
+		{"id":"model","category":"model","type":"select","currentValue":"opus[1m]","options":[
+			{"value":"opus","name":"Opus"},
+			{"value":"sonnet","name":"Sonnet"},
+			{"value":"opus[1m]","name":"Opus 1M"}
+		]},
+		{"id":"effort","category":"thought_level","type":"select","currentValue":"high","options":[
+			{"value":"low","name":"Low"},{"value":"high","name":"High"}
+		]}
+	]`)
+
+	id, current, models := modelOption(raw)
+
+	if id != "model" {
+		t.Fatalf("model option id = %q, want model", id)
+	}
+	if current != "opus" {
+		t.Fatalf("current = %q, want the opus group key", current)
+	}
+	want := []dservice.AgentModel{
+		{ID: "opus", Name: "opus", Current: true, Members: []dservice.AgentModelMember{
+			{ID: "opus[1m]", Options: valueobject.ConfigSelections{
+				{ID: "reasoning_effort", Value: "1m"}}},
+		}},
+		{ID: "sonnet", Name: "Sonnet"},
+	}
+	if !reflect.DeepEqual(models, want) {
+		t.Fatalf("models = %+v, want %+v", models, want)
 	}
 }
 
@@ -154,5 +263,23 @@ func TestSetOptionKeepsTheCatalogAPartialResponseOmits(t *testing.T) {
 		if !seen[o.ID] {
 			t.Fatalf("option %q vanished after a partial response: before=%+v after=%+v", o.ID, before, after)
 		}
+	}
+}
+
+// TestCatalogModelRowsMemberOptionsOmitDeclaredKeys pins the mixed case: a
+// member id whose bracket holds a declared key and an undeclared key is a
+// member, and only its undeclared keys are its controls. The declared key is
+// the agent's own option, so the member does not carry it again.
+func TestCatalogModelRowsMemberOptionsOmitDeclaredKeys(t *testing.T) {
+	advertised := []advertisedModel{
+		{id: "foo[context=1,effort=high]", name: "Foo High"},
+	}
+	models, _ := catalogModelRows(advertised, "", map[string]bool{"context": true})
+	if len(models) != 1 || models[0].ID != "foo" || len(models[0].Members) != 1 {
+		t.Fatalf("want one group foo with one member, got %+v", models)
+	}
+	got := models[0].Members[0].Options
+	if len(got) != 1 || got[0].ID != "effort" || got[0].Value != "high" {
+		t.Fatalf("member options = %+v, want only effort=high (context is declared)", got)
 	}
 }

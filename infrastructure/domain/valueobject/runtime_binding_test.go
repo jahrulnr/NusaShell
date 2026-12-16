@@ -57,6 +57,12 @@ func TestStudioBinding(t *testing.T) {
 	if b.Kind() != enum.RuntimeStudio || b.ProviderID() != "gw1" || b.ModelID() != "image-1" || b.Studio() != enum.ModelTypeImage || b.AgentID() != "" {
 		t.Fatalf("studio binding = %+v", b)
 	}
+	for _, kind := range []enum.ModelType{enum.ModelTypeVideo, enum.ModelTypeSpeech, enum.ModelTypeMusic} {
+		b, err := NewStudioBinding("gw1", "m-1", kind)
+		if err != nil || b.Studio() != kind {
+			t.Fatalf("NewStudioBinding kind %s = %+v, %v", kind, b, err)
+		}
+	}
 	for _, tc := range []struct {
 		provider, model string
 		kind            enum.ModelType

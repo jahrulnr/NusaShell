@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	repoagent "github.com/jahrulnr/nusashell/infrastructure/repository/agent"
 )
 
@@ -111,6 +113,58 @@ func TestAgentModelListKeepsAKnownCatalog(t *testing.T) {
 	}
 	if rt.calls != 0 {
 		t.Fatalf("reading a stored catalog started the agent %d times", rt.calls)
+	}
+}
+
+// A group row renders its advertised member ids verbatim, in order, each
+// with its undeclared bracket keys as options — an empty options array when
+// the member has none. A plain row carries no "members" key at all (#285).
+func TestAgentModelListRendersGroupMembers(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	repo := repoagent.New(t.TempDir(), nil)
+	rt := &listingRuntime{}
+	app := appagent.New(repo, rt, nil, nil)
+	if _, err := app.Upsert(context.Background(), appagent.Input{ID: "cursor", Name: "Cursor", Command: "cursor-agent"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SaveCatalog(context.Background(), "cursor", drepo.AgentCatalog{
+		ModelsReported: true, ProbedAt: time.Now(),
+		Models: []dservice.AgentModel{
+			{
+				ID: "claude-opus-5-5", Name: "Claude Opus", Current: true,
+				Members: []dservice.AgentModelMember{
+					{ID: "claude-opus-5-5[context=300k,effort=medium]",
+						Options: valueobject.ConfigSelections{
+							{ID: "context", Value: "300k"},
+							{ID: "effort", Value: "medium"},
+						}},
+					{ID: "claude-opus-5-5[context=300k,effort=max]"},
+				},
+			},
+			{ID: "gpt-6.2-sol", Name: "GPT"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	body := getModels(t, app)
+	want := `"members":[{"id":"claude-opus-5-5[context=300k,effort=medium]","options":[{"id":"context","value":"300k"},{"id":"effort","value":"medium"}]},{"id":"claude-opus-5-5[context=300k,effort=max]","options":[]}]`
+	if !strings.Contains(body, want) {
+		t.Fatalf("group row members fragment missing:\n%s\nwant:\n%s", body, want)
+	}
+	var doc struct {
+		Data []map[string]json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(body), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Data) != 2 {
+		t.Fatalf("data rows = %d: %s", len(doc.Data), body)
+	}
+	if string(doc.Data[1]["id"]) != `"gpt-6.2-sol"` {
+		t.Fatalf("plain row = %s", doc.Data[1])
+	}
+	if _, ok := doc.Data[1]["members"]; ok {
+		t.Fatalf("plain row rendered a members key: %s", body)
 	}
 }
 

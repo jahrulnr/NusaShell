@@ -5,21 +5,26 @@
 // (modes such as plan/build/bypass, and their own config). The product mode
 // hides the runtime it leaves out.
 import { html, useEffect, useMemo, useRef, useState } from '/vendor/preact/htm-preact.mjs';
-import { state, useStore } from '../lib/store.js';
-import { api } from '../lib/api.js';
+import { state, useStore, toast } from '../lib/store.js';
+import { api, errorText } from '../lib/api.js';
 import { selection, setSelection, setFusion, loadProviders, loadAgents, loadAgentModels, isBusy, loadAgentOptions, sessionOptionValue, setSessionOption, agentOptionMap, setStudioModel, studioKind } from '../lib/chat.js';
-import { groupCatalogModels, modelRowId, normalizeSearch, rankModels, shortModelName, variantModelId } from '../lib/models.js';
+import { groupCatalogModels, modelRowId, normalizeSearch, rankModels, shortModelName, variantOptions, variantRepick } from '../lib/models.js';
 import { pinnedModelIds, recentModelIds, togglePinnedModel } from '../lib/model-prefs.js';
+import { readRecentFolders, recordRecentFolder, removeRecentFolder } from '../lib/recent-folders.js';
 import { Icon } from './icons.js';
 import { AgentOptionsNotice } from './agentbar.js';
 import { FolderBrowser } from './folders.js';
 import { WindowedList } from './windowed-list.js';
-import { Button, cx, Popover, Spinner, ErrorBlock, Select, fmtTokens, usePopoverTrigger } from './ui.js';
+import { Button, cx, Popover, Spinner, ErrorBlock, Select, Toggle, fmtTokens, usePopoverTrigger } from './ui.js';
 import { COULD_NOT_CHECK, bindingName, catalogChecked, catalogFailed, chipName, fallbackOffer, isBindingBroken, missingRowTitle } from '../lib/binding.js';
 import { sideEffort } from '../lib/fusions.js';
 import { rootOf } from '../lib/place.js';
 
 const ALL_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+// Route select option values carry this prefix so the empty route ("")
+// stays a truthy, selectable value — slim-select's deferred pick ignores
+// falsy ones. onChange strips exactly one prefix back off.
+const ROUTE_VALUE = 'route:';
 const upstreamCache = new Map();
 
 // upstreamControl decides what the upstream select renders from the loader
@@ -389,7 +394,7 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
     const rowActive = (r) => !sel.fusionId && (r.kind === 'agent'
       ? sel.runtime === 'agent' && sel.agentId === r.agentId && (sel.modelId ? selShort === r.id : !!r.current)
       : (sel.runtime === (studio ? 'studio' : 'harness')) && r.providerId === sel.providerId
-        && (selShort === r.id || (!!r.variantGroup && Object.values(r.memberIds || {}).includes(sel.modelId))));
+        && (selShort === r.id || (!!r.variantGroup && (r.variantMembers || []).some((m) => m.id === sel.modelId))));
     const rowKey = (r) => r.kind + ':' + (r.agentId || r.providerId) + ':' + r.id;
     const modelItem = (r, key, showProvider) => ({ key, t: 'model', row: r, showProvider, active: rowActive(r), pinned: pinSet.has(r.id) });
 
@@ -457,7 +462,7 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
           && (sel.modelId ? r.id === selShort : !!r.current)) || null;
       } else if (sel.providerId && (sel.runtime === 'harness' || sel.runtime === 'studio')) {
         curRow = catalog.flat.find((r) => r.kind === 'provider' && r.providerId === sel.providerId
-          && (r.id === selShort || (!!r.variantGroup && Object.values(r.memberIds || {}).includes(sel.modelId)))) || null;
+          && (r.id === selShort || (!!r.variantGroup && (r.variantMembers || []).some((m) => m.id === sel.modelId)))) || null;
       }
     }
     if (curRow) {
@@ -804,10 +809,12 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
 
 // EffortField is the Reasoning effort control from the model picker's
 // controls block, on its own so the thread-settings popover can raise it
-// as a section. The provider variant keeps the #193 grouped-variant pick;
-// the agent variant is the catalog-split effort the agent section offered.
-// It renders nothing where the picker shows no effort field: a studio or
-// fusion-owned room, or a runtime with no effort to set.
+// as a section. For an aggregator variant group it also carries the
+// group's Route select and Fast toggle — the same (effort, fast, route)
+// choice the effort pick resolves; the agent variant is the
+// catalog-split effort the agent section offered. It renders nothing
+// where the picker shows no effort field: a studio or fusion-owned room,
+// or a runtime with no effort to set.
 export function EffortField({ room }) {
   const s = useStore();
   const sel = selection(room);
@@ -819,26 +826,36 @@ export function EffortField({ room }) {
   const cur = sel.runtime === 'agent' ? null : provs.items.find((g) => g.id === sel.providerId)?.models.find((m) => m.id === sel.modelId);
   if (cur) {
     // The variant group the harness selection sits in, found through the
-    // row's memberIds: after an effort pick the stored modelId is a concrete
-    // member id, not the group id. Scoped to the picked provider — the
-    // picker's catalog finds the same row in its flat list.
+    // group's member variants: after a knob pick the stored modelId is a
+    // concrete member id, not the group id. Scoped to the picked provider —
+    // the picker's catalog finds the same row in its flat list.
     const selModelId = sel.modelId || '';
     const prov = provs.items.find((g) => g.id === sel.providerId);
     const selGroup = groupCatalogModels((prov?.models || []).filter((m) => m.listed !== false), { source: 'provider' })
-      .find((r) => r.variantGroup && (r.id === modelRowId(selModelId) || Object.values(r.memberIds || {}).includes(selModelId))) || null;
+      .find((r) => r.variantGroup && (r.id === modelRowId(selModelId) || (r.variantMembers || []).some((m) => m.id === selModelId))) || null;
     const efforts = cur.supportedEfforts?.length ? cur.supportedEfforts : ALL_EFFORTS;
-    return html`<label class="flex flex-col gap-1 min-w-0 only-of-type:col-span-full">
-      <span class="text-xs text-muted truncate">Reasoning effort</span>
-      <${Select} dense label="Reasoning effort" class="w-full" value=${selGroup ? (cur?.variant?.effort || 'default') : (sel.effort || 'default')}
-        options=${[{ value: 'default', text: 'Default' }, ...(selGroup ? selGroup.efforts : efforts).map((e) => ({ value: e, text: e[0].toUpperCase() + e.slice(1) }))]}
-        onChange=${(v) => selGroup
-          ? setSelection(room, { modelId: variantModelId(selGroup, v === 'default' ? '' : v), effort: 'default' })
-          : setSelection(room, { effort: v })} />
-    </label>`;
+    if (!selGroup) {
+      return html`<label class="flex flex-col gap-1 min-w-0 only-of-type:col-span-full">
+        <span class="text-xs text-muted truncate">Reasoning effort</span>
+        <${Select} dense label="Reasoning effort" class="w-full" value=${sel.effort || 'default'}
+          options=${[{ value: 'default', text: 'Default' }, ...efforts.map((e) => ({ value: e, text: e[0].toUpperCase() + e.slice(1) }))]}
+          onChange=${(v) => setSelection(room, { effort: v })} />
+      </label>`;
+    }
+    // A variant member is one selection over the group's keys: each
+    // control offers the group's own values, and a change re-picks the
+    // member VariantControls resolves — the advertised id, never a
+    // built string.
+    return html`<${VariantControls} room=${room} group=${selGroup} modelId=${selModelId} />`;
   }
   if (sel.runtime === 'agent' && sel.agentId) {
     const agentGrouped = groupCatalogModels(s.agentModels[sel.agentId]?.list || [], { source: 'agent' });
     const agentPick = agentGrouped.find((m) => (sel.modelId ? m.id === modelRowId(sel.modelId) : m.current));
+    // A catalog row with server-sent members is a group: one control per
+    // undeclared key, resolving to the advertised member id.
+    if (agentPick?.variantGroup) {
+      return html`<${VariantControls} room=${room} group=${agentPick} modelId=${sel.modelId || ''} />`;
+    }
     const catalogEfforts = agentPick?.efforts || [];
     const agentOpts = room.agentOptions;
     if (!catalogEfforts.length || (agentOpts?.list || []).some((o) => o.id === 'reasoning_effort')) return null;
@@ -861,6 +878,106 @@ export function EffortField({ room }) {
     </label>`;
   }
   return null;
+}
+
+// VARIANT_KEY_LABELS names one variant-group control for the owner — the
+// OmniRoute marker keys and the option keys an agent catalog may send
+// share the map; a key it does not name shows as itself.
+const VARIANT_KEY_LABELS = {
+  effort: 'Reasoning effort',
+  reasoning_effort: 'Reasoning effort',
+  fast: 'Fast',
+  route: 'Route',
+  context: 'Context window',
+};
+
+// VariantControls draws one control per key a variant group offers — the
+// OmniRoute variant markers and a catalog row's server-sent members share
+// it. Each control offers every value the group carries for its key
+// (variantOptions), and a pick re-picks through variantRepick: an exact
+// member when the new selection names one, else the nearest member
+// carrying the chosen value — the advertised member id the turn stores,
+// with effort reset to default, never a built id string. When the repick
+// moved other keys the notice line says which.
+function VariantControls({ room, group, modelId }) {
+  const members = group.variantMembers || [];
+  const member = members.find((m) => m.id === modelId)
+    || members.find((m) => m.id === group.id)
+    || members[0];
+  const [notice, setNotice] = useState(null);
+  if (!member) return null;
+  const sel = {};
+  for (const k of group.variantKeys || []) sel[k.key] = member.values[k.key] ?? '';
+  const opts = variantOptions(group);
+  const pick = (key, value) => {
+    const r = variantRepick(group, sel, key, value);
+    // A value no member carries is not reachable through the controls;
+    // when the repick still finds nothing, nothing is sent.
+    if (!r) return;
+    setSelection(room, { modelId: r.id, effort: 'default' });
+    setNotice(r.changed.length
+      ? {
+          id: r.id,
+          parts: r.changed.map((ck) => {
+            const v = r.member.values[ck] ?? '';
+            return `${VARIANT_KEY_LABELS[ck] || ck} ${v === '' ? 'Default' : String(v)}`;
+          }),
+        }
+      : null);
+  };
+  const isMember = !!group.memberGroup;
+  // One value across the whole group is no choice — the key shows no
+  // control, for member groups and OmniRoute markers alike.
+  const shown = opts.keys.filter((k) => k.values.length > 1);
+  return html`<div class="contents">
+    ${shown.map((k) => {
+      const cur = sel[k.key] ?? '';
+      const label = VARIANT_KEY_LABELS[k.key] || k.key;
+      const boolPair = k.values.length === 2 && k.values.every((v) => v === true || v === false || v === 'true' || v === 'false');
+      if (boolPair) {
+        // The toggle emits the member's own value type: OmniRoute fast is
+        // a boolean, an agent's fast option is the string it sent.
+        const boolNative = members.some((m) => typeof m.values[k.key] === 'boolean');
+        return html`<label key=${k.key} class="flex flex-col gap-1 min-w-0">
+          <span class="text-xs text-muted truncate">${label}</span>
+          <span class="flex items-center h-7"><${Toggle} checked=${cur === true || cur === 'true'} label=${label}
+            onChange=${(v) => pick(k.key, boolNative ? v : String(v))} /></span>
+        </label>`;
+      }
+      // Option values are coded so every reachable value round-trips,
+      // the absent one included: a member group's keys prefix '<key>:',
+      // the OmniRoute route keeps 'route:', and effort keeps 'default'
+      // for the no-effort member.
+      const code = (v) => {
+        if (isMember) return k.key + ':' + v;
+        if (k.key === 'route') return ROUTE_VALUE + v;
+        return v === '' ? 'default' : v;
+      };
+      const decode = (v) => {
+        if (isMember) return v.startsWith(k.key + ':') ? v.slice(k.key.length + 1) : v;
+        if (k.key === 'route') return v.slice(ROUTE_VALUE.length);
+        return v === 'default' ? '' : v;
+      };
+      const cap = (v) => v[0].toUpperCase() + v.slice(1);
+      const options = isMember || k.key !== 'effort'
+        ? k.values.map((v) => ({
+            value: code(v),
+            text: v === '' ? 'Default' : isMember || k.key === 'route' ? v : cap(v),
+          }))
+        : [
+            ...(k.values.includes('') ? [{ value: 'default', text: 'Default' }] : []),
+            ...k.values.filter((v) => v !== '').map((v) => ({ value: v, text: cap(v) })),
+          ];
+      return html`<label key=${k.key} class="flex flex-col gap-1 min-w-0 only-of-type:col-span-full">
+        <span class="text-xs text-muted truncate">${label}</span>
+        <${Select} dense label=${label} class="w-full" deferSelection value=${code(cur)} options=${options}
+          onChange=${(v) => pick(k.key, decode(v))} />
+      </label>`;
+    })}
+    ${notice && member && notice.id === member.id
+      ? html`<div class="col-span-full text-[11px] text-faint">Pilihan lain ikut berubah: ${notice.parts.join(', ')}</div>`
+      : null}
+  </div>`;
 }
 
 // FusionSummary says what a fusion's room runs as, read-only: each side's
@@ -887,16 +1004,99 @@ function FusionSummary({ s, fusion, room, sideRoom, close }) {
 // WorkspaceBody is the folder browser half of the thread-settings chip's
 // Workspace section: the project branch stays on the chip, which only
 // offers this when no project holds the room. A pick binds the room's
-// workspace and closes the popover, as the inline FolderBrowser did.
+// workspace and closes the popover, as the inline FolderBrowser did. The
+// Browse/Recent tabs share one recent-folders list between the working
+// directory and the studio output directory.
 export function WorkspaceBody({ room, studio, onDone }) {
   const sel = selection(room);
   const s = useStore();
   const outDir = studio === 'speech' ? 'audio' : studio;
   const base = s.boss?.workspace || 'NusaBoss workspace';
+  const [tab, setTab] = useState('browse');
+  const [recent, setRecent] = useState(() => readRecentFolders());
+  const [recentError, setRecentError] = useState(null);
+  // The working folder's meaning-search consent is the server's stored
+  // value for sel.workspace — a missing row reads off, and the box only
+  // renders once the answer arrived. It belongs to the working directory
+  // alone: the studio output directory and project folders never show it.
+  const wsPath = sel.workspace || '';
+  const [consent, setConsent] = useState({ path: '', enabled: false, busy: false, status: 'idle' });
+  useEffect(() => {
+    if (!wsPath || studio) {
+      setConsent({ path: '', enabled: false, busy: false, status: 'idle' });
+      return undefined;
+    }
+    let live = true;
+    setConsent({ path: wsPath, enabled: false, busy: false, status: 'loading' });
+    api.meaningConsent(wsPath)
+      .then((d) => { if (live) setConsent({ path: wsPath, enabled: d.enabled === true, busy: false, status: 'ready' }); })
+      .catch(() => { if (live) setConsent({ path: wsPath, enabled: false, busy: false, status: 'error' }); });
+    return () => { live = false; };
+  }, [wsPath, studio]);
+  // The box shows what the server holds; a refused or failed save leaves
+  // the owner's click showing nothing it did not earn.
+  const saveConsent = async (e) => {
+    const on = e.target.checked;
+    e.target.checked = consent.enabled;
+    setConsent((x) => ({ ...x, busy: true }));
+    try {
+      const d = await api.putMeaningConsent(wsPath, on);
+      setConsent({ path: wsPath, enabled: d.enabled === true, busy: false, status: 'ready' });
+      toast(on ? 'This folder may be searched by meaning.' : 'This folder is no longer searched by meaning.');
+    } catch (err) {
+      setConsent((x) => ({ ...x, busy: false }));
+      toast(errorText(err), 'error');
+    }
+  };
+  // A pick — "Use this folder" or a Recent row — records the folder, binds
+  // the room's workspace, and closes.
+  const pick = (path) => { recordRecentFolder(path); setSelection(room, { workspace: path }); onDone(); };
+  // A Recent row validates before it picks: a folder that went away shows
+  // the same not-found error the browser does, and the row stays so the
+  // owner can remove it.
+  const pickRecent = async (path) => {
+    setRecentError(null);
+    try { await api.browse(path); } catch (err) {
+      setRecentError({ path, title: err.status === 404 ? 'Folder not found' : 'Cannot open folder', message: errorText(err) });
+      return;
+    }
+    pick(path);
+  };
   return html`<div class="flex flex-col">
     ${studio && html`<div class="px-3 pt-2.5 text-xs text-faint truncate">Default: ${base}/${outDir}</div>`}
-    <${FolderBrowser} scroll="panel" start=${sel.workspace || ''} title=${studio ? 'Output directory' : 'Working directory'}
-      onPick=${(path) => { setSelection(room, { workspace: path }); onDone(); }} onCancel=${onDone} />
+    <div role="tablist" aria-label="Folder picker" class="flex gap-1 px-3 pt-2 border-b border-line">
+      ${[['browse', 'Browse'], ['recent', 'Recent']].map(([id, label]) => html`<button key=${id} type="button" role="tab" aria-selected=${tab === id}
+        class=${cx('inline-flex items-center h-8 px-2.5 -mb-px border-b-2 text-[13px] whitespace-nowrap', tab === id ? 'border-accent text-fg font-medium' : 'border-transparent text-muted hover:text-fg')}
+        onClick=${() => { setTab(id); setRecentError(null); }}>${label}</button>`)}
+    </div>
+    ${tab === 'browse'
+      ? html`<${FolderBrowser} scroll="panel" start=${sel.workspace || ''} title=${studio ? 'Output directory' : 'Working directory'}
+          onPick=${pick} onCancel=${onDone} />`
+      : html`<div class="flex flex-col min-h-0">
+          <div class="h-72 overflow-y-auto py-1">
+            ${recentError && html`<div class="p-2"><${ErrorBlock} title=${recentError.title} message=${recentError.message} onRetry=${() => pickRecent(recentError.path)} /></div>`}
+            ${!recent.length && !recentError && html`<div class="px-3 py-3 text-faint">No recent folders yet.</div>`}
+            ${recent.map((p) => html`<div key=${p} class="flex items-center gap-1 pr-2 hover:bg-hover">
+              <button type="button" onClick=${() => pickRecent(p)} title=${p}
+                class="flex-1 min-w-0 flex items-center gap-2 px-3 h-8 text-left">
+                <${Icon} name="folder" size=${15} class="text-faint shrink-0" /><span class="truncate font-mono text-xs">${p}</span>
+              </button>
+              <button type="button" aria-label="Remove from recent" title="Remove from recent"
+                class="size-7 inline-flex items-center justify-center rounded-md text-muted hover:bg-hover hover:text-bad shrink-0"
+                onClick=${() => setRecent(removeRecentFolder(p))}><${Icon} name="x" size=${14} /></button>
+            </div>`)}
+          </div>
+          <div class="flex items-center justify-end gap-2 px-3 py-2 border-t border-line">
+            <button type="button" onClick=${onDone} class="h-8 px-3 rounded-lg text-muted hover:bg-hover">Cancel</button>
+          </div>
+        </div>`}
+    ${consent.status === 'ready' && html`<label class="flex items-center gap-4 px-3 py-3 border-t border-line cursor-pointer">
+      <span class="flex-1 min-w-0">
+        <span id="meaning-consent-name" class="block text-[13px] font-medium">Search files by meaning</span>
+        <span class="block text-xs text-muted mt-0.5">Sends the text of this folder's files to the embedding model. Off by default.</span>
+      </span>
+      <input type="checkbox" class="size-4 shrink-0 accent-accent" aria-labelledby="meaning-consent-name" checked=${consent.enabled} disabled=${consent.busy} onChange=${saveConsent} />
+    </label>`}
   </div>`;
 }
 

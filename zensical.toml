@@ -39,6 +39,7 @@ nav = [
     { "Persistence" = "persistence.md" },
     { "Risk surfaces" = "risk-surfaces.md" },
     { "Project boards" = "board.md" },
+    { "Media" = "media.md" },
     { "Skill improvement" = "skills.md" },
     { "Extending NusaShell" = "extending.md" },
     { "WebSocket API" = "api/websocket.md" },

@@ -59,7 +59,7 @@ function ParamText({ room, field, label, placeholder = '', numeric = false, max 
 }
 
 function StudioParams({ room, kind }) {
-  if (kind === 'speech') return null;
+  if (kind === 'speech' || kind === 'music') return null;
   const audio = studioParams(room).generateAudio;
   return html`<div class="flex flex-col gap-2">
     <div class=${titleCls}>Parameters</div>

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	appfilesearch "github.com/jahrulnr/nusashell/application/filesearch"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	repoworkspace "github.com/jahrulnr/nusashell/infrastructure/repository/workspace"
@@ -96,5 +97,151 @@ func TestSearchByGlobPathAndCase(t *testing.T) {
 	}
 	if out := runSearch(t, root, `{"pattern":"nothing-here"}`); out != "no matches" {
 		t.Fatalf("no match: %s", out)
+	}
+}
+
+// The regex and glob answers are frozen: meaning mode must not move a
+// byte of them.
+func TestSearchRegexGlobSnapshot(t *testing.T) {
+	root := searchRepo(t)
+	for _, tc := range []struct{ in, want string }{
+		{`{"pattern":"Serve"}`, "main.go:3: func main() { Serve() }\nserver/serve.go:3: // Serve starts it.\nserver/serve.go:4: func Serve() {}\nweb/app.ts:1: export const serve = () => Serve();\n[search: 4 matches in 5 files searched]"},
+		{`{"pattern":"serve","ignore_case":true}`, "main.go:3: func main() { Serve() }\nserver/serve.go:1: package server\nserver/serve.go:3: // Serve starts it.\nserver/serve.go:4: func Serve() {}\nweb/app.ts:1: export const serve = () => Serve();\n[search: 5 matches in 5 files searched]"},
+		{`{"pattern":"Serve","path":"server"}`, "server/serve.go:3: // Serve starts it.\nserver/serve.go:4: func Serve() {}\n[search: 2 matches in 1 files searched]"},
+		{`{"glob":"*.go"}`, "main.go\nserver/serve.go\n[search: 2 files]"},
+		{`{"glob":"**/*.ts"}`, "web/app.ts\n[search: 1 files]"},
+		{`{"glob":"*.go","path":"server"}`, "server/serve.go\n[search: 1 files]"},
+		{`{"pattern":"zzz_no_match"}`, "no matches"},
+		{`{"pattern":"Serve","max_results":2}`, "main.go:3: func main() { Serve() }\nserver/serve.go:3: // Serve starts it.\n[search: first 2 matches; narrow the pattern, glob or path for the rest]"},
+	} {
+		if got := runSearch(t, root, tc.in); got != tc.want {
+			t.Errorf("input %s\n got: %q\nwant: %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+// fakeMeaning is a FileMeaning stand-in that records the root, query and
+// include decisions and answers a canned result.
+type fakeMeaning struct {
+	res       appfilesearch.Result
+	err       error
+	root      string
+	query     string
+	includeFn func(path string) bool
+}
+
+func (f *fakeMeaning) Meaning(_ context.Context, root, query string, include func(string) bool) (appfilesearch.Result, error) {
+	f.root, f.query, f.includeFn = root, query, include
+	if f.err != nil {
+		return appfilesearch.Result{}, f.err
+	}
+	return f.res, nil
+}
+
+func runSearchMeaning(t *testing.T, root string, fm FileMeaning, input string) (string, *fakeMeaning) {
+	t.Helper()
+	tool, err := NewFileSearchTool(repoworkspace.NewLocal(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tool.UseFileMeaning(fm)
+	call, _ := entity.NewToolCall("s1", "search", input, enum.TooltypeOrigin)
+	res, err := tool.Execute(context.Background(), call, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res.Text, fm.(*fakeMeaning)
+}
+
+func TestSearchMeaningRendersHits(t *testing.T) {
+	root := searchRepo(t)
+	fm := &fakeMeaning{res: appfilesearch.Result{
+		State:    "on",
+		Indexing: "complete",
+		Hits: []appfilesearch.Hit{
+			{Path: "server/serve.go", StartLine: 3, EndLine: 4, Score: 0.52, Text: "// Serve starts it.\nfunc Serve() {}"},
+			{Path: "main.go", StartLine: 3, EndLine: 3, Score: 0.31, Text: "func main() { Serve() }"},
+		},
+	}}
+	out, got := runSearchMeaning(t, root, fm, `{"pattern":"how does serving start","meaning":true}`)
+	if got.root != root || got.query != "how does serving start" {
+		t.Fatalf("seam got root=%q query=%q", got.root, got.query)
+	}
+	want := "meaning: on\nindexing: complete\nserver/serve.go:3-4  score 0.52\n// Serve starts it.\nfunc Serve() {}\n\nmain.go:3-3  score 0.31\nfunc main() { Serve() }\n"
+	if out != want {
+		t.Fatalf("out = %q, want %q", out, want)
+	}
+}
+
+func TestSearchMeaningStates(t *testing.T) {
+	root := searchRepo(t)
+	for _, state := range []string{"off", "unavailable", "no_consent"} {
+		fm := &fakeMeaning{res: appfilesearch.Result{State: state}}
+		out, _ := runSearchMeaning(t, root, fm, `{"pattern":"q","meaning":true}`)
+		want := "meaning: " + state + "\nno passages matched\n"
+		if out != want {
+			t.Errorf("state %s: out = %q, want %q", state, out, want)
+		}
+	}
+}
+
+// No seam wired answers off, and a meaning call without a pattern is a
+// tool error before the seam sees it.
+func TestSearchMeaningNoSeamAndNoPattern(t *testing.T) {
+	root := searchRepo(t)
+	tool, err := NewFileSearchTool(repoworkspace.NewLocal(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call, _ := entity.NewToolCall("s1", "search", `{"pattern":"q","meaning":true}`, enum.TooltypeOrigin)
+	res, err := tool.Execute(context.Background(), call, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Text != "meaning: off\nno passages matched\n" {
+		t.Fatalf("no-seam out = %q", res.Text)
+	}
+
+	call, _ = entity.NewToolCall("s1", "search", `{"meaning":true,"glob":"*.go"}`, enum.TooltypeOrigin)
+	if _, err := tool.Execute(context.Background(), call, nil); err == nil {
+		t.Fatal("meaning without pattern succeeded")
+	}
+}
+
+// A file path scopes the index to its folder and the include predicate
+// admits only that file; glob keeps filtering on the workspace-relative
+// path.
+func TestSearchMeaningFilePathAndGlob(t *testing.T) {
+	root := searchRepo(t)
+	fm := &fakeMeaning{res: appfilesearch.Result{State: "on", Indexing: "complete"}}
+	out, got := runSearchMeaning(t, root, fm, `{"pattern":"q","meaning":true,"path":"server/serve.go","glob":"*.go"}`)
+	_ = out
+	wantRoot := filepath.Join(root, "server")
+	if got.root != wantRoot {
+		t.Fatalf("index root = %q, want %q", got.root, wantRoot)
+	}
+	if got.includeFn == nil || !got.includeFn("serve.go") || got.includeFn("other.go") {
+		t.Fatal("include did not scope to serve.go")
+	}
+
+	// glob *.ts rejects the .go file through the workspace-relative name
+	fm2 := &fakeMeaning{res: appfilesearch.Result{State: "on"}}
+	_, got2 := runSearchMeaning(t, root, fm2, `{"pattern":"q","meaning":true,"path":"server/serve.go","glob":"*.ts"}`)
+	if got2.includeFn("serve.go") {
+		t.Fatal("glob *.ts admitted serve.go")
+	}
+}
+
+// A directory path keeps chunk paths relative to it and the glob sees
+// the path-prefixed workspace-relative name.
+func TestSearchMeaningDirPathPrefix(t *testing.T) {
+	root := searchRepo(t)
+	fm := &fakeMeaning{res: appfilesearch.Result{State: "on"}}
+	_, got := runSearchMeaning(t, root, fm, `{"pattern":"q","meaning":true,"path":"server","glob":"server/*.go"}`)
+	if got.root != filepath.Join(root, "server") {
+		t.Fatalf("index root = %q", got.root)
+	}
+	if !got.includeFn("serve.go") || got.includeFn("app.ts") {
+		t.Fatal("include wrong for dir scope")
 	}
 }

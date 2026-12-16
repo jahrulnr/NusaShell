@@ -50,7 +50,7 @@ func (f toolFamily) member(tool string) bool {
 // prevent).
 var toolFamilies = []toolFamily{
 	{name: "browser", prefix: "browser_"},
-	{name: "media", names: []string{"generate_image", "generate_video", "speak", "transcribe", "media_models"}},
+	{name: "media", names: []string{"generate_image", "generate_video", "speak", "transcribe", "generate_music", "media_models"}},
 	{name: "chat", prefix: "chat_", residentExempt: true},
 	{name: "board", names: []string{"board_create", "board_archive", "board_restore", "board_delete", "board_watch", "board_unwatch"}},
 	{name: "conversation", names: []string{"conversation_create_project", "conversation_export", "conversation_personas", "conversation_projects", "conversation_report", "conversation_stop"}},

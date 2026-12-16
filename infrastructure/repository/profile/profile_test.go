@@ -62,3 +62,35 @@ func TestHandEditedFilePastTheLimitReadsWhole(t *testing.T) {
 		t.Fatalf("read = %d bytes, %v; want all %d", len(soul), err, len(long))
 	}
 }
+
+// WriteIfUnchanged replaces the file only while it still holds the expected
+// content; a moved file reports false and keeps its new text.
+func TestWriteIfUnchanged(t *testing.T) {
+	dir := t.TempDir()
+	s := New(dir)
+	ctx := t.Context()
+
+	// An absent file compares as empty; the store adds the trailing
+	// newline itself, so stored content reads back with it.
+	ok, err := s.WriteIfUnchanged(ctx, valueobject.OwnerUserFile, "", "first\n")
+	if err != nil || !ok {
+		t.Fatalf("first CAS = %v %v", ok, err)
+	}
+	// The expected text matches: the write lands.
+	ok, err = s.WriteIfUnchanged(ctx, valueobject.OwnerUserFile, "first\n\n", "second\n")
+	if err != nil || !ok {
+		t.Fatalf("matching CAS = %v %v", ok, err)
+	}
+	// A stale expectation loses and the file keeps the newer text.
+	ok, err = s.WriteIfUnchanged(ctx, valueobject.OwnerUserFile, "first\n\n", "third\n")
+	if err != nil || ok {
+		t.Fatalf("stale CAS = %v %v; want false", ok, err)
+	}
+	user, _, err := s.Read(ctx)
+	if err != nil || user != "second\n\n" {
+		t.Fatalf("read = %q, %v; want the newer write kept", user, err)
+	}
+	if _, err := s.WriteIfUnchanged(ctx, "notes.txt", "", "x"); err == nil {
+		t.Fatal("a CAS outside the two profile files was accepted")
+	}
+}

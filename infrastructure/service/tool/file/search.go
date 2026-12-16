@@ -16,6 +16,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	appfilesearch "github.com/jahrulnr/nusashell/application/filesearch"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
@@ -37,23 +38,34 @@ const (
 // version control ignores, so build output, dependencies and other ignored
 // trees never flood the answer.
 type FileSearchTool struct {
-	dir    string
-	store  drepo.Workspace
-	schema valueobject.ToolSchema
+	dir     string
+	store   drepo.Workspace
+	schema  valueobject.ToolSchema
+	meaning FileMeaning
 }
+
+// FileMeaning is the application/filesearch seam meaning mode calls;
+// nil answers every meaning query as off.
+type FileMeaning interface {
+	Meaning(ctx context.Context, root, query string, include func(path string) bool) (appfilesearch.Result, error)
+}
+
+// UseFileMeaning binds the meaning-search use case; without it the
+// meaning parameter answers off.
+func (tool *FileSearchTool) UseFileMeaning(m FileMeaning) { tool.meaning = m }
 
 // NewFileSearchTool binds the tool's default root; a relative path
 // resolves inside it and an absolute path anchors where it lives. A
 // turn-scoped workspace dir overrides it per call.
-func NewFileSearchTool(store drepo.Workspace, root string) (service.Tool, error) {
+func NewFileSearchTool(store drepo.Workspace, root string) (*FileSearchTool, error) {
 	abs, err := checkDir(store, root)
 	if err != nil {
 		return nil, err
 	}
 	schema, err := valueobject.NewToolSchema(
 		"search",
-		"Search the workspace's files: text by regular expression (RE2 syntax), paths by glob, or both. Leaves out what .gitignore ignores, .git, binary files and files over 2 MiB. Answers path:line: text for each matching line, or the matching paths when no pattern is given.",
-		json.RawMessage(`{"type":"object","properties":{"pattern":{"type":"string","description":"Regular expression to find in file contents (RE2). Omit to list the files the glob matches"},"glob":{"type":"string","description":"Only files whose path matches, e.g. *.go, src/**/*.ts. Without a slash it matches the file name"},"path":{"type":"string","description":"Folder or file to search, relative to the workspace root, an absolute path anywhere on disk, or ~/… for the owner's home (default: the workspace root)"},"ignore_case":{"type":"boolean","description":"Match letters in either case"},"max_results":{"type":"integer","description":"Most matches to return — default 100, at most 500"}}}`),
+		"Search the workspace's files: text by regular expression (RE2 syntax), paths by glob, or both. With meaning set to true, pattern is a question or topic in natural language, and passages are matched by meaning. Meaning search needs the owner's consent for this folder and an embedding model. Leaves out what .gitignore ignores, .git, binary files and files over 2 MiB. Answers path:line: text for each matching line, or the matching paths when no pattern is given. Meaning results answer path:startLine-endLine with a score, then the passage.",
+		json.RawMessage(`{"type":"object","properties":{"pattern":{"type":"string","description":"Regular expression to find in file contents (RE2). Omit to list the files the glob matches"},"glob":{"type":"string","description":"Only files whose path matches, e.g. *.go, src/**/*.ts. Without a slash it matches the file name"},"path":{"type":"string","description":"Folder or file to search, relative to the workspace root, an absolute path anywhere on disk, or ~/… for the owner's home (default: the workspace root)"},"ignore_case":{"type":"boolean","description":"Match letters in either case"},"meaning":{"type":"boolean","description":"Match passages by meaning instead of by regular expression. pattern is then a question or topic in natural language. Needs the folder's consent (Settings → Workspace) and an embedding model; otherwise the answer says why nothing was searched. Default false."},"max_results":{"type":"integer","description":"Most matches to return — default 100, at most 500"}}}`),
 		true,
 		enum.ToolPermissionAgent,
 		valueobject.ReadOnly(),
@@ -66,25 +78,32 @@ func NewFileSearchTool(store drepo.Workspace, root string) (service.Tool, error)
 
 func (tool *FileSearchTool) Schema() valueobject.ToolSchema { return tool.schema }
 
+// searchInput is the search tool's argument object.
+type searchInput struct {
+	Pattern    string `json:"pattern"`
+	Glob       string `json:"glob"`
+	Path       string `json:"path"`
+	IgnoreCase bool   `json:"ignore_case"`
+	Meaning    bool   `json:"meaning"`
+	MaxResults int    `json:"max_results"`
+}
+
 func (tool *FileSearchTool) Execute(ctx context.Context, call entity.ToolCall, _ service.ToolEmitter) (service.ToolResult, error) {
 	if err := ctx.Err(); err != nil {
 		return service.ToolResult{}, err
 	}
-	var input struct {
-		Pattern    string `json:"pattern"`
-		Glob       string `json:"glob"`
-		Path       string `json:"path"`
-		IgnoreCase bool   `json:"ignore_case"`
-		MaxResults int    `json:"max_results"`
-	}
+	var input searchInput
 	if err := json.Unmarshal([]byte(call.Input()), &input); err != nil {
 		return service.ToolResult{}, fmt.Errorf("invalid search input: %w", err)
 	}
 	if input.Pattern == "" && input.Glob == "" {
 		return service.ToolResult{}, errors.New("give a pattern, a glob, or both")
 	}
+	if input.Meaning && input.Pattern == "" {
+		return service.ToolResult{}, errors.New("meaning search needs a pattern — the question or topic")
+	}
 	var re *regexp.Regexp
-	if input.Pattern != "" {
+	if input.Pattern != "" && !input.Meaning {
 		expr := input.Pattern
 		if input.IgnoreCase {
 			expr = "(?i)" + expr
@@ -120,6 +139,9 @@ func (tool *FileSearchTool) Execute(ctx context.Context, call entity.ToolCall, _
 		return service.ToolResult{}, fmt.Errorf("%q: %w", input.Path, err)
 	} else if !info.IsDir() {
 		files = []string{rel}
+	}
+	if input.Meaning {
+		return tool.meaningSearch(ctx, root, rel, files != nil, glob, input)
 	}
 
 	var out []string
@@ -178,6 +200,69 @@ func (tool *FileSearchTool) Execute(ctx context.Context, call entity.ToolCall, _
 		fmt.Fprintf(&b, "[search: %d matches in %d files searched]", matches, scanned)
 	default:
 		fmt.Fprintf(&b, "[search: %d files]", matches)
+	}
+	return service.ToolResult{Text: b.String()}, nil
+}
+
+// meaningSearch runs the natural-language path: pattern is a question or
+// topic, glob and path keep their meaning, and the answer is the
+// meaning/indexing state lines followed by score-ranked passages. Chunk
+// paths are indexed relative to the searched folder — the path itself for
+// a directory, its parent for a file — and the include predicate maps them
+// back to workspace-relative paths so glob filters exactly as the regex
+// path's consider does.
+func (tool *FileSearchTool) meaningSearch(ctx context.Context, root, rel string, isFile bool, glob *regexp.Regexp, input searchInput) (service.ToolResult, error) {
+	indexRel := rel
+	fileBase := ""
+	if isFile {
+		indexRel = filepath.Dir(rel)
+		fileBase = filepath.ToSlash(filepath.Base(rel))
+	}
+	prefix := filepath.ToSlash(indexRel)
+	if prefix == "." {
+		prefix = ""
+	}
+	include := func(p string) bool {
+		if fileBase != "" && p != fileBase {
+			return false
+		}
+		if glob == nil {
+			return true
+		}
+		name := p
+		if prefix != "" {
+			name = prefix + "/" + p
+		}
+		name = filepath.ToSlash(name)
+		return glob.MatchString(name) || (!strings.Contains(input.Glob, "/") && glob.MatchString(path.Base(name)))
+	}
+
+	res := appfilesearch.Result{State: "off"}
+	if tool.meaning != nil {
+		var err error
+		if res, err = tool.meaning.Meaning(ctx, filepath.Join(root, indexRel), input.Pattern, include); err != nil {
+			return service.ToolResult{}, err
+		}
+	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "meaning: %s\n", res.State)
+	if res.Indexing != "" {
+		fmt.Fprintf(&b, "indexing: %s\n", res.Indexing)
+	}
+	if len(res.Hits) == 0 {
+		b.WriteString("no passages matched\n")
+		return service.ToolResult{Text: b.String()}, nil
+	}
+	for i, h := range res.Hits {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		name := h.Path
+		if prefix != "" {
+			name = prefix + "/" + name
+		}
+		fmt.Fprintf(&b, "%s:%d-%d  score %.2f\n%s\n", name, h.StartLine, h.EndLine, h.Score, h.Text)
 	}
 	return service.ToolResult{Text: b.String()}, nil
 }

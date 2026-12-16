@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -79,7 +78,7 @@ func Persona(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	var asJSON, yes *bool
 	var name, icon, description, instructions, instructionsFile *string
 	var agent, provider, model, effort, upstream, updatedAt, addr *string
-	var requireOptions, noOptionsCheck *bool
+	var requireOptions, noOptionsCheck, learnedStyle, noLearnedStyle *bool
 	var options valueobject.ConfigSelections
 	switch op {
 	case "list", "show":
@@ -99,6 +98,8 @@ func Persona(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		addr = fs.String("addr", "", "running server address for custom-option checks")
 		requireOptions = fs.Bool("require-options", false, "refuse the write unless live validation finds no invalid option pick")
 		noOptionsCheck = fs.Bool("no-options-check", false, "skip custom-option validation")
+		learnedStyle = fs.Bool("learned-style", false, "receive the learned style block")
+		noLearnedStyle = fs.Bool("no-learned-style", false, "stop receiving the learned style block")
 		fs.Func("agent-option", "agent session option pick key=value (repeatable)", func(s string) error {
 			k, v, ok := strings.Cut(s, "=")
 			if !ok || k == "" {
@@ -150,6 +151,10 @@ func Persona(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		if *requireOptions && *noOptionsCheck {
 			fmt.Fprintln(stderr, CLIName+": --require-options and --no-options-check are mutually exclusive")
+			return 2
+		}
+		if *learnedStyle && *noLearnedStyle {
+			fmt.Fprintln(stderr, CLIName+": --learned-style and --no-learned-style are mutually exclusive")
 			return 2
 		}
 	}
@@ -232,6 +237,7 @@ func Persona(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			Name: *name, Icon: *icon, Description: *description, Instructions: instrText,
 			AgentID: *agent, ProviderID: *provider, ModelID: *model,
 			Effort: *effort, Upstream: *upstream, AgentOptions: options,
+			LearnedStyle: *learnedStyle,
 		}
 		if !*noOptionsCheck && !optionsCheck(stderr, *addr, *requireOptions, personaOptionsTargets(in, true)...) {
 			return 1
@@ -256,7 +262,7 @@ func Persona(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			Name: v.Name, Icon: v.Icon, Description: v.Description, Instructions: v.Instructions,
 			AgentID: v.AgentID, ProviderID: v.ProviderID, ModelID: v.ModelID,
 			Effort: v.Effort, Upstream: v.Upstream,
-			AgentOptions: v.AgentOptions, UpdatedAt: v.UpdatedAt,
+			AgentOptions: v.AgentOptions, LearnedStyle: v.LearnedStyle, UpdatedAt: v.UpdatedAt,
 		}
 		for f := range visited {
 			switch f {
@@ -282,6 +288,10 @@ func Persona(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 				in.AgentOptions = options
 			case "updated-at":
 				in.UpdatedAt = updatedAtTime
+			case "learned-style":
+				in.LearnedStyle = true
+			case "no-learned-style":
+				in.LearnedStyle = false
 			}
 		}
 		if !*noOptionsCheck && !optionsCheck(stderr, *addr, *requireOptions,
@@ -363,13 +373,10 @@ func personaOptionsTargets(in apppersona.Input, setting bool) []optionsTarget {
 	if id == "" {
 		return nil
 	}
-	// A composite agent model carries session picks in its brackets. Validate
-	// them together with the explicit list: different room paths apply those
-	// two sources in different orders, so every stored value is intent the
-	// agent may see.
-	_, embedded := valueobject.ParseAgentModelID(strings.TrimSpace(in.ModelID))
-	picks := append(slices.Clone(embedded), in.AgentOptions...)
-	return []optionsTarget{agentOptionsTarget("agent "+id, id, picks)}
+	// A bracketed agent model id carries no session picks anymore — the
+	// runtime resolves split and member ids itself (#285 design B) — so the
+	// only options to validate are the explicit list.
+	return []optionsTarget{agentOptionsTarget("agent "+id, id, in.AgentOptions)}
 }
 
 // resolvePersona finds one persona by exact id, then by case-insensitive

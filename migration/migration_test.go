@@ -7,13 +7,17 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	repoautomation "github.com/jahrulnr/nusashell/infrastructure/repository/automation"
+	repoboardvector "github.com/jahrulnr/nusashell/infrastructure/repository/boardvector"
 	repochatindex "github.com/jahrulnr/nusashell/infrastructure/repository/chatindex"
+	repofilevector "github.com/jahrulnr/nusashell/infrastructure/repository/filevector"
 	repofusion "github.com/jahrulnr/nusashell/infrastructure/repository/fusion"
 	reposkill "github.com/jahrulnr/nusashell/infrastructure/repository/skill"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
+	repothreadvector "github.com/jahrulnr/nusashell/infrastructure/repository/threadvector"
 	"github.com/jahrulnr/nusashell/migration"
 )
 
@@ -1083,6 +1087,245 @@ func TestMigration0057AddsChatMedia(t *testing.T) {
 	page, err := ix.Search(ctx, drepo.ChatSearch{Channel: "whatsapp", Kind: "image", Limit: 10})
 	if err != nil || len(page.Messages) != 2 {
 		t.Fatalf("kind image page = %+v, %v", page, err)
+	}
+	var version int
+	if err := db2.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if want := newestVersion(t); version != want {
+		t.Fatalf("user_version = %d, want %d", version, want)
+	}
+}
+
+// Migration 0059 applies on a database at 0058 (#271): thread_message_vectors
+// starts empty and answers through the repository — upsert by
+// (conversation_id, seq), window-ordered reads, and the model sweep.
+func TestMigration0059AddsThreadMessageVectors(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.db")
+	ctx := context.Background()
+	db, err := store.Open(ctx, path, fsUpTo(t, 58))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db2, err := store.Open(ctx, path, migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	vecs := repothreadvector.New(db2)
+	at := time.UnixMilli(1700000000000)
+	if err := vecs.PutThreadVectors(ctx, []drepo.ThreadVector{
+		{ConversationID: "c1", Seq: 0, Model: "prov/m1", Vector: []float32{1, 0}, CreatedAt: at},
+		{ConversationID: "c1", Seq: 1, Model: "prov/m1", Vector: []float32{0, 1}, CreatedAt: at.Add(time.Second)},
+		{ConversationID: "", Seq: -1, Model: "prov/m1", Vector: []float32{}, CreatedAt: at.Add(-time.Hour)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := vecs.ThreadVectors(ctx, "prov/m1", []string{"c1"}, 10)
+	if err != nil || len(rows) != 2 || rows[0].Seq != 1 {
+		t.Fatalf("window rows = %+v, %v; want seq 1 first", rows, err)
+	}
+	all, err := vecs.ThreadVectors(ctx, "prov/m1", nil, 10)
+	if err != nil || len(all) != 2 {
+		t.Fatalf("all-conversations rows = %+v, %v; want the sentinel excluded", all, err)
+	}
+	floor, ok, err := vecs.ThreadVectorFloor(ctx, "prov/m1")
+	if err != nil || !ok || !floor.Equal(at.Add(-time.Hour)) {
+		t.Fatalf("floor = %v, %v, %v; want the sentinel's created_at", floor, ok, err)
+	}
+	var version int
+	if err := db2.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if want := newestVersion(t); version != want {
+		t.Fatalf("user_version = %d, want %d", version, want)
+	}
+}
+
+// Migration 0061 applies on a database at 0060 (#272): board_ticket_vectors
+// starts empty and answers through the repository — upsert by ticket_id and
+// model-scoped reads.
+func TestMigration0061AddsBoardTicketVectors(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.db")
+	ctx := context.Background()
+	db, err := store.Open(ctx, path, fsUpTo(t, 60))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db2, err := store.Open(ctx, path, migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	vecs := repoboardvector.New(db2)
+	at := time.UnixMilli(1700000000000)
+	if err := vecs.PutBoardTicketVectors(ctx, []drepo.BoardTicketVector{
+		{TicketID: "t1", Model: "prov/m1", Vector: []float32{1, 0}, UpdatedAt: at},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	row, ok, err := vecs.BoardTicketVector(ctx, "t1")
+	if err != nil || !ok || row.Model != "prov/m1" || len(row.Vector) != 2 {
+		t.Fatalf("row = %+v, %v, %v", row, ok, err)
+	}
+	var version int
+	if err := db2.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if want := newestVersion(t); version != want {
+		t.Fatalf("user_version = %d, want %d", version, want)
+	}
+}
+
+func TestMigration0062AddsFileSearch(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.db")
+	ctx := context.Background()
+	db, err := store.Open(ctx, path, fsUpTo(t, 61))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db2, err := store.Open(ctx, path, migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	vecs := repofilevector.New(db2)
+	if err := vecs.SetFileConsent(ctx, "/w", true); err != nil {
+		t.Fatal(err)
+	}
+	if on, err := vecs.FileConsent(ctx, "/w"); err != nil || !on {
+		t.Fatalf("consent = %v, %v", on, err)
+	}
+	if err := vecs.PutFileChunks(ctx, []drepo.FileChunkVector{
+		{Root: "/w", Path: "a.txt", StartLine: 1, EndLine: 2, FileHash: "h", Model: "m", Vector: []float32{1, 0}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := vecs.FileChunkVectors(ctx, "/w", "m", 10)
+	if err != nil || len(rows) != 1 || rows[0].Path != "a.txt" {
+		t.Fatalf("rows = %+v, %v", rows, err)
+	}
+	var version int
+	if err := db2.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if want := newestVersion(t); version != want {
+		t.Fatalf("user_version = %d, want %d", version, want)
+	}
+}
+
+// Migration 0063 applies on a database at 0062: model_calls is rebuilt so
+// the purpose CHECK also admits the five media kinds. Every row written
+// before the rebuild survives unchanged, an old purpose still inserts, and
+// a media purpose now does.
+func TestMigration0063AdmitsMediaPurposes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.db")
+	ctx := context.Background()
+	db, err := store.Open(ctx, path, fsUpTo(t, 62))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO model_calls(at_ms,runtime,runtime_id,model,purpose,input,output,cost_usd) VALUES(1,'harness','prov','m','turn',10,5,0.001)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO model_calls(at_ms,runtime,runtime_id,model,purpose) VALUES(2,'agent','claude','m','utility')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db2, err := store.Open(ctx, path, migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	var n int
+	if err := db2.QueryRowContext(ctx, `SELECT COUNT(*) FROM model_calls`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 2 {
+		t.Fatalf("model_calls rows after rebuild = %d, want 2", n)
+	}
+	var cost float64
+	if err := db2.QueryRowContext(ctx, `SELECT cost_usd FROM model_calls WHERE purpose='turn'`).Scan(&cost); err != nil || cost != 0.001 {
+		t.Fatalf("pre-existing row cost = %v, %v — rows must survive unchanged", cost, err)
+	}
+	for _, p := range []string{"image", "video", "speech", "transcription", "music"} {
+		if _, err := db2.ExecContext(ctx, `INSERT INTO model_calls(at_ms,runtime,runtime_id,model,purpose) VALUES(3,'harness','prov','m',?)`, p); err != nil {
+			t.Fatalf("purpose %q rejected after rebuild: %v", p, err)
+		}
+	}
+	if _, err := db2.ExecContext(ctx, `INSERT INTO model_calls(at_ms,runtime,runtime_id,model,purpose) VALUES(4,'harness','prov','m','bogus')`); err == nil {
+		t.Fatal("purpose CHECK still accepts 'bogus'")
+	}
+	var version int
+	if err := db2.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if want := newestVersion(t); version != want {
+		t.Fatalf("user_version = %d, want %d", version, want)
+	}
+}
+
+// Migration 0064 applies on a database at 0063: it creates memory_learned
+// with its kind CHECK, adds personas.learned_style defaulting to 0, and
+// sets it to 1 on a stored 'default' persona row — the shipped default
+// keeps its learned style. No personas row is seeded by the schema, so
+// the UPDATE only reaches rows the owner already saved.
+func TestMigration0064AddsMemoryLearned(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.db")
+	ctx := context.Background()
+	db, err := store.Open(ctx, path, fsUpTo(t, 63))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A released install may hold owner-saved persona rows; the schema
+	// itself seeds none.
+	for _, id := range []string{"default", "agent"} {
+		if _, err := db.ExecContext(ctx, `INSERT INTO personas (id, name, created_at, updated_at) VALUES (?, ?, 1, 1)`, id, "n-"+id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db2, err := store.Open(ctx, path, migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+
+	// The table exists and its CHECK rejects a bad kind.
+	if _, err := db2.ExecContext(ctx, `INSERT INTO memory_learned (id, kind, text, evidence, created_at, updated_at) VALUES ('ll_1', 'about', 't', 'e', 1, 1)`); err != nil {
+		t.Fatalf("about insert: %v", err)
+	}
+	if _, err := db2.ExecContext(ctx, `INSERT INTO memory_learned (id, kind, text, evidence, created_at, updated_at) VALUES ('ll_2', 'bogus', 't', 'e', 1, 1)`); err == nil {
+		t.Fatal("kind CHECK accepted 'bogus'")
+	}
+
+	// learned_style: the stored 'default' row reads 1, any other 0.
+	for id, want := range map[string]int{"default": 1, "agent": 0} {
+		var got int
+		if err := db2.QueryRowContext(ctx, `SELECT learned_style FROM personas WHERE id = ?`, id).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Fatalf("personas[%s].learned_style = %d, want %d", id, got, want)
+		}
 	}
 	var version int
 	if err := db2.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {

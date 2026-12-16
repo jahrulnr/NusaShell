@@ -13,6 +13,7 @@ installDOM();
 const { html, render } = await import('/vendor/preact/htm-preact.mjs');
 const { state } = await import('../lib/store.js');
 const { Sidebar } = await import('../components/sidebar.js');
+const { AVATAR_PATHS } = await import('../components/avatar-icons.js');
 
 const at = new Date().toISOString();
 const byAttr = (root, name, value) => [...root.querySelectorAll(`[${name}]`)].find((el) => el.getAttribute(name) === value);
@@ -226,12 +227,19 @@ test('each room row shows its animal or a title letter, without the ACP robot or
   const p = desktop(false);
   try {
     await sleep(20);
-    const expected = { h1: ['🦊', 'fox-2', 'Parser fix'], a1: ['🦉', 'owl', 'Deploy review'], s1: ['🐱', 'cat', 'Sunset render'], c1: ['R', 'galaxy', 'Research notes'] };
+    const expected = { h1: ['fox', 'fox-2', 'Parser fix'], a1: ['owl', 'owl', 'Deploy review'], s1: ['cat', 'cat', 'Sunset render'], c1: ['R', 'galaxy', 'Research notes'] };
     for (const [id, [glyph, label, title]] of Object.entries(expected)) {
       const row = byAttr(p.host, 'data-thread-row', id);
       assert.ok(row, `no row for ${title}`);
-      const avatar = [...row.querySelectorAll('[aria-hidden="true"]')].find((el) => el.textContent.trim());
-      assert.equal(avatar?.textContent.trim(), glyph, `${title} shows the wrong avatar`);
+      const avatar = row.querySelector('[data-avatar]');
+      assert.ok(avatar, `${title} has no avatar`);
+      if (glyph !== 'R') {
+        const path = avatar.querySelector('svg path');
+        assert.equal(path?.getAttribute('d'), AVATAR_PATHS[glyph], `${title} shows the wrong icon`);
+        assert.equal(avatar.textContent.trim(), '', `${title} icon avatar carries text`);
+      } else {
+        assert.equal(avatar.textContent.trim(), glyph, `${title} shows the wrong avatar`);
+      }
       assert.ok(!row.textContent.includes(label), `${title} shows its label`);
       assert.ok(row.textContent.includes(title), `${title} lost the title that names it`);
       const robot = [...row.querySelectorAll('path')].some((path) => (path.getAttribute('d') || '').startsWith('M6 8h12'));

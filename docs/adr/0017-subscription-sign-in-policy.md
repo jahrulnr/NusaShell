@@ -51,7 +51,9 @@ their subscription sign-in:
      Antigravity CLI as an ACP agent, the unmodified vendor harness signs in
      through the vendor's own flow, and NusaShell never sees the subscription
      credential. This is the supported way to use these subscriptions from
-     NusaShell.
+     NusaShell. Reading the vendor CLI's own plan usage by running its `usage`
+     subcommand (for example `agy usage --json`) is part of this route: NusaShell
+     runs the vendor's command and reads its output, and never reads the credential.
 3. A proposal to add either sign-in is answered with this ADR. Changing it
    needs a vendor's own published permission, quoted on the ticket, and a new
    ADR that supersedes this one.

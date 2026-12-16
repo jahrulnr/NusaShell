@@ -25,6 +25,9 @@ const (
 	GLM         ProviderHost = "api.z.ai"
 	TokenRouter ProviderHost = "api.tokenrouter.com"
 	XAI         ProviderHost = "api.x.ai"
+	Moonshot    ProviderHost = "api.moonshot.ai"
+	MoonshotCN  ProviderHost = "api.moonshot.cn"
+	Vercel      ProviderHost = "ai-gateway.vercel.sh"
 )
 
 func (r ProviderHost) String() string {
@@ -48,8 +51,25 @@ func (r ProviderHost) MatchesEndpoint(endpoint string) bool {
 
 func ParseProviderHost(v string) (ProviderHost, bool) {
 	switch r := ProviderHost(v); r {
-	case OpenAI, OpenRouter, OpenCode, ChatGPT, Anthropic, Deepseek, Gemini, GLM, TokenRouter, XAI:
+	case OpenAI, OpenRouter, OpenCode, ChatGPT, Anthropic, Deepseek, Gemini, GLM, TokenRouter, XAI, Moonshot, MoonshotCN, Vercel:
 		return r, true
 	}
 	return "unknown", false
+}
+
+// balanceHosts are the provider endpoints whose plan usage is a billing
+// balance rather than a subscription window. The list lives only here: the
+// application asks IsBalanceHost which reader to call, and the plan-usage
+// adapter owns the per-host protocol.
+var balanceHosts = []ProviderHost{OpenRouter, Deepseek, Moonshot, MoonshotCN, Vercel}
+
+// IsBalanceHost reports whether a provider endpoint belongs to a
+// billing-based API key whose usage read is a balance, not a window.
+func IsBalanceHost(endpoint string) bool {
+	for _, host := range balanceHosts {
+		if host.MatchesEndpoint(endpoint) {
+			return true
+		}
+	}
+	return false
 }

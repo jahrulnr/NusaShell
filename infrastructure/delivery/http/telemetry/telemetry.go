@@ -302,7 +302,7 @@ func filter(c *gin.Context, withStatus bool) (drepo.ModelCallFilter, bool) {
 	if raw := c.Query("purpose"); raw != "" {
 		p, valid := enum.ParseCallPurpose(raw)
 		if !valid {
-			transport.RespondError(c, apperror.New(400, "purpose must be turn, compact, title, guard or utility", nil))
+			transport.RespondError(c, apperror.New(400, "purpose must be turn, compact, title, guard, utility, image, video, speech, transcription or music", nil))
 			return f, false
 		}
 		f.Purpose = p

@@ -15,12 +15,12 @@ func TestMessageDTOCarriesTheRelay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if toMessage(m).Relay != nil {
+	if toMessage(m, nil).Relay != nil {
 		t.Fatal("an ordinary message carries a relay")
 	}
 	m.SetUserType(enum.LLMUserTypeRelay)
 	m.SetRelay(valueobject.NewRelay("c_sender", "otter", "Planner"))
-	out := toMessage(m)
+	out := toMessage(m, nil)
 	if out.Relay == nil || out.Relay.ID != "c_sender" || out.Relay.Label != "otter" || out.Relay.Title != "Planner" {
 		t.Fatalf("relay = %+v", out.Relay)
 	}

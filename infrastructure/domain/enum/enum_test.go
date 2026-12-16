@@ -135,6 +135,11 @@ func TestParseRoundtripsRemaining(t *testing.T) {
 			t.Fatalf("ModelOrigin %q roundtrip failed", v)
 		}
 	}
+	for _, v := range []TypeSource{TypeSourceOwner, TypeSourceCatalog} {
+		if got, f := ParseTypeSource(v.String()); !f || got != v {
+			t.Fatalf("TypeSource %q roundtrip failed", v)
+		}
+	}
 	for _, v := range []Modality{ModalityText, ModalityImage, ModalityAudio, ModalityVideo, ModalityFile} {
 		if got, f := ParseModality(v.String()); !f || got != v {
 			t.Fatalf("Modality %q roundtrip failed", v)
@@ -167,6 +172,33 @@ func TestParseNoticeSeverity(t *testing.T) {
 	for _, v := range []TurnEventKind{TurnEventNotice, TurnEventTitle, TurnEventMedia} {
 		if got, ok := ParseTurnEventKind(v.String()); !ok || got != v {
 			t.Errorf("TurnEventKind %q does not round-trip", v)
+		}
+	}
+}
+
+func TestParseCallPurposeMedia(t *testing.T) {
+	for _, v := range []CallPurpose{
+		CallPurposeTurn, CallPurposeCompact, CallPurposeTitle, CallPurposeGuard, CallPurposeUtility,
+		CallPurposeImage, CallPurposeVideo, CallPurposeSpeech, CallPurposeTranscription, CallPurposeMusic,
+	} {
+		if got, ok := ParseCallPurpose(v.String()); !ok || got != v {
+			t.Errorf("CallPurpose %q does not round-trip", v)
+		}
+	}
+	if _, ok := ParseCallPurpose("bogus"); ok {
+		t.Error("ParseCallPurpose accepted an unknown purpose")
+	}
+}
+
+func TestParseLearnedKind(t *testing.T) {
+	for _, v := range []LearnedKind{LearnedKindAbout, LearnedKindStyle} {
+		if got, ok := ParseLearnedKind(v.String()); !ok || got != v {
+			t.Errorf("LearnedKind %q does not round-trip", v)
+		}
+	}
+	for _, bad := range []string{"", "trait", "ABOUT"} {
+		if _, ok := ParseLearnedKind(bad); ok {
+			t.Errorf("ParseLearnedKind accepted %q", bad)
 		}
 	}
 }

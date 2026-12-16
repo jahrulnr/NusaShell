@@ -132,3 +132,63 @@ func TestPersonaRoundTripsModelPicks(t *testing.T) {
 		t.Fatalf("route persona = %q %q %v, %v", got.Effort(), got.Upstream(), got.AgentOptions(), err)
 	}
 }
+
+func TestLearnedStyleShippedDefaults(t *testing.T) {
+	for id, want := range map[string]bool{
+		aggregate.DefaultPersonaID: true,
+		"agent":                    false,
+		"creator":                  false,
+		"researcher":               false,
+	} {
+		p, ok := Shipped(id)
+		if !ok {
+			t.Fatalf("Shipped(%q) = false", id)
+		}
+		if p.LearnedStyle() != want {
+			t.Fatalf("Shipped(%q).LearnedStyle() = %v, want %v", id, p.LearnedStyle(), want)
+		}
+	}
+	// An owner-made persona defaults off.
+	p, err := aggregate.NewPersona("persona_mine", "Mine", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.LearnedStyle() {
+		t.Fatal("a new persona ships with learned style on")
+	}
+}
+
+func TestLearnedStyleRoundTrips(t *testing.T) {
+	r := open(t)
+	ctx := context.Background()
+	p, err := aggregate.NewPersona("persona_style", "Stylist", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.SetLearnedStyle(true)
+	if err := r.Save(ctx, p, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.Get(ctx, "persona_style")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.LearnedStyle() {
+		t.Fatal("learned_style did not survive the save")
+	}
+	// Off is the stored default and round-trips as off.
+	p2, err := aggregate.NewPersona("persona_plain", "Plain", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Save(ctx, p2, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	got2, err := r.Get(ctx, "persona_plain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got2.LearnedStyle() {
+		t.Fatal("an unset learned_style read as on")
+	}
+}

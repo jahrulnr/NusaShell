@@ -254,6 +254,7 @@ func (app *ConversationApp) acceptOwnerInputAs(ctx context.Context, convID strin
 	defer release()
 	deps := app.depsSnapshot()
 	j.Opts.References = deps.ResolveBrowserTabReferences(convID, j.Opts.References)
+	j.Opts.References = deps.ResolveTicketSkills(ctx, convID, nil, j.Opts.Workspace, j.Opts.References)
 	in := valueobject.UserInput{
 		Text:        j.Message,
 		Attachments: j.Attachments,
@@ -296,6 +297,7 @@ func (app *ConversationApp) acceptOwnerInputAs(ctx context.Context, convID strin
 func (app *ConversationApp) acceptSteerInput(ctx context.Context, convID, turnID string, in *valueobject.UserInput) error {
 	deps := app.depsSnapshot()
 	in.References = deps.ResolveBrowserTabReferences(convID, in.References)
+	in.References = deps.ResolveTicketSkills(ctx, convID, nil, "", in.References)
 	accepted, _, err := deps.AcceptOwnerInput(ctx, convID, valueobject.TurnOrigin{}, turnID, *in, appjob.SteerInputPayload(in))
 	if err != nil {
 		return err

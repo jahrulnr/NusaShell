@@ -26,6 +26,7 @@ Read **only** the file for the API you need.
 | Multimodal **input** (image/audio/video/PDF) | [multimodal.md](multimodal.md) |
 | Image **generation** / edit | [images.md](images.md) |
 | Text-to-speech | [tts.md](tts.md) |
+| Music generation (Lyria) | [music.md](music.md) |
 | Embeddings | [embeddings.md](embeddings.md) |
 | Live / realtime voice | [realtime.md](realtime.md) |
 | Vertex AI differences | [vertex.md](vertex.md) |

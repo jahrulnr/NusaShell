@@ -37,7 +37,9 @@ because they can use the same model.
    don't ask the user to paste a secret. Never build a sign-in that spends an
    Anthropic Claude consumer subscription (Free, Pro, Max) or a Google
    Antigravity/Gemini CLI account's OAuth token from third-party code: both
-   vendors forbid it. Use an API key or cloud provider, or run the vendor's own
+   vendors forbid it. The Antigravity CLI's own `usage` command is the
+   supported plan-usage read; NusaShell runs that command and never reads
+   the token. Use an API key or cloud provider, or run the vendor's own
    agent over ACP (NusaShell: `docs/adr/0017-subscription-sign-in-policy.md`).
 3. Wire one path from the app action to the AI boundary and back. A summarizer
    should return its usable result from one real request shape. An agent task
@@ -68,6 +70,8 @@ Read the optional `references/codex/README.md`, `references/copilot/README.md`,
 or `references/opencode/README.md` only when the task names that runtime's
 specific backend or client behavior. These are not substitutes for the
 public provider API or ACP contracts.
+
+Balance readings: OpenRouter (`GET /api/v1/key`), DeepSeek (`GET /user/balance`), Kimi/Moonshot (`GET /v1/users/me/balance`), Vercel AI Gateway (`GET /v1/credits`). No balance endpoint: OpenAI API platform, Groq, Mistral, Gemini.
 
 ## Cross-provider rules
 

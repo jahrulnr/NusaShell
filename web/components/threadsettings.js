@@ -46,7 +46,7 @@ export function threadSettingsLabel(room, { fresh: _fresh, studio } = {}) {
     const selModelId = sel.modelId || '';
     const prov = provs.items.find((g) => g.id === sel.providerId);
     const selGroup = groupCatalogModels((prov?.models || []).filter((m) => m.listed !== false), { source: 'provider' })
-      .find((r) => r.variantGroup && (r.id === modelRowId(selModelId) || Object.values(r.memberIds || {}).includes(selModelId))) || null;
+      .find((r) => r.variantGroup && (r.id === modelRowId(selModelId) || (r.variantMembers || []).some((m) => m.id === selModelId))) || null;
     const effort = selGroup ? (cur?.variant?.effort || 'default') : (sel.effort || 'default');
     detail = effort !== 'default' ? effort : '';
   }
@@ -66,6 +66,9 @@ function effortVisible(room, s, sel, kind, opts) {
   if (sel.runtime !== 'agent' || !sel.agentId) return false;
   const agentGrouped = groupCatalogModels(s.agentModels?.[sel.agentId]?.list || [], { source: 'agent' });
   const agentPick = agentGrouped.find((m) => (sel.modelId ? m.id === modelRowId(sel.modelId) : m.current));
+  // A variant group draws its own per-key controls — they pick member
+  // ids, not the reasoning_effort session option the exclusion guards.
+  if (agentPick?.variantGroup) return true;
   return (agentPick?.efforts || []).length > 0 && !(opts?.list || []).some((o) => o.id === 'reasoning_effort');
 }
 
@@ -146,12 +149,6 @@ export function ThreadSettingsChip({ room, fresh = false, studio = '', onClosed 
           <${GenerationBody} room=${room} kind=${kind} capsState=${capsState} />`}
       </div>
       <div class="shrink-0 max-h-[45%] overflow-y-auto">
-        ${effort && html`<div class="px-3 pt-3 pb-1 text-xs text-faint">Effort</div>
-          <div class="px-3 pb-3"><${EffortField} room=${room} /></div>`}
-        ${agentSection && html`<div class="px-3 pt-3 pb-1 text-xs text-faint">Agent options</div>
-          <${SessionOptionsBody} room=${room} />`}
-        ${!isFresh && !kind && html`<div class="px-3 pt-3 pb-1 text-xs text-faint">Persona</div>
-          <${PersonaList} room=${room} onPicked=${close} />`}
         <div class="px-3 pt-3 pb-1 text-xs text-faint">${kind ? 'Output directory' : 'Workspace'}</div>
         ${project
           ? html`<div class="px-3 pb-3 flex items-center gap-2 text-[13px]">
@@ -159,6 +156,12 @@ export function ThreadSettingsChip({ room, fresh = false, studio = '', onClosed 
               <button type="button" onClick=${() => editProject(project)} class="text-accent hover:underline shrink-0">Edit project</button>
             </div>`
           : html`<${WorkspaceBody} room=${room} studio=${kind} onDone=${close} />`}
+        ${effort && html`<div class="px-3 pt-3 pb-1 text-xs text-faint">Effort</div>
+          <div class="px-3 pb-3"><${EffortField} room=${room} /></div>`}
+        ${agentSection && html`<div class="px-3 pt-3 pb-1 text-xs text-faint">Agent options</div>
+          <${SessionOptionsBody} room=${room} />`}
+        ${!isFresh && !kind && html`<div class="px-3 pt-3 pb-1 text-xs text-faint">Persona</div>
+          <${PersonaList} room=${room} onPicked=${close} />`}
         ${ctxText && html`<div class="px-3 pt-3 pb-1 text-xs text-faint">Context</div>
           <div class="px-3 pb-3 text-[12px] text-muted">${ctxText}</div>`}
       </div>

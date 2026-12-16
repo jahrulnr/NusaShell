@@ -54,7 +54,7 @@ type SendPayload struct {
 	// ProjectID opens a new room inside a project; ignored for an
 	// existing room.
 	ProjectID string `json:"projectId,omitempty"`
-	// Studio opens a new room as a direct image, video, or speech
+	// Studio opens a new room as a direct image, video, speech, or music
 	// generation room. Existing rooms ignore it.
 	Studio string `json:"studio,omitempty"`
 	// StudioOptions replaces the room's capability-checked generation

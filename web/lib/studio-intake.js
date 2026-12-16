@@ -14,8 +14,9 @@ export function studioKind(r) {
 
 // The file kinds each studio medium takes as references. An image studio
 // takes images; a video studio takes a first frame, a last frame, and
-// audio; a speech studio takes text only — no files at all.
-export const STUDIO_ACCEPTS = { image: ['image'], video: ['image', 'audio'], speech: [] };
+// audio; a music studio takes one reference image; a speech studio takes
+// text only — no files at all.
+export const STUDIO_ACCEPTS = { image: ['image'], video: ['image', 'audio'], speech: [], music: ['image'] };
 
 // mediaKindOf names what a dropped thing is: a MIME type ("image/png")
 // reads its top level — application/pdf is the one special case — and a
@@ -67,6 +68,12 @@ export function intakeFor(room, item, state = {}) {
   if (medium === 'video') {
     if (!STUDIO_ACCEPTS.video.includes(k)) return refuse('A video studio takes image frames and audio only.');
     if (k === 'image' && (state.held || 0) >= 2) return refuse('A video takes a first frame and a last frame, at most two images.');
+    return { action: 'attach' };
+  }
+  if (medium === 'music') {
+    if (!(state.inputs || []).includes('image')) return refuse('This music model makes music from text only.');
+    if (!STUDIO_ACCEPTS.music.includes(k)) return refuse('A music studio takes an image file as a reference.');
+    if ((state.held || 0) >= 1) return refuse('A music studio takes one reference image.');
     return { action: 'attach' };
   }
   return { action: 'reference' };

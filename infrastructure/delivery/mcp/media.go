@@ -20,7 +20,7 @@ import (
 const MediaServer = "media"
 
 // mediaModelsTool is the catalog's one read-only tool: it only reports
-// which media model each role runs. The four generating tools are not
+// which media model each role runs. The five generating tools are not
 // read-only, so a worker room's read envelope excludes them.
 const mediaModelsTool = "media_models"
 
@@ -31,7 +31,8 @@ const mediaModelsTool = "media_models"
 const maxInlineImage = 1 << 20
 
 // Media is the "media" server: the media roles' tools — media_models,
-// generate_image, generate_video, speak, and transcribe — for ACP rooms,
+// generate_image, generate_video, speak, transcribe, and generate_music —
+// for ACP rooms,
 // which have no provider tool map of their own. The tools are the same
 // dservice.Tool instances provider rooms run, injected by the composition
 // root; this catalog only binds the call to the thread: the conversation id
@@ -60,7 +61,7 @@ func Media(tools []dservice.Tool, room func(ctx context.Context, convID string) 
 	}
 	return Catalog{
 		Name:    MediaServer,
-		Purpose: "Generate images, video, and speech, and transcribe audio, on the media models assigned in Settings → Models",
+		Purpose: "Generate images, video, speech, and music, and transcribe audio, on the media models assigned in Settings → Models",
 		Tools:   listed,
 		Call: func(ctx context.Context, convID, name string, args json.RawMessage) (mcp.Result, error) {
 			var tool dservice.Tool

@@ -30,6 +30,10 @@ type Provider struct {
 	// aggregator is the self-hosted software the provider runs when it
 	// serves many upstreams; AggregatorNone for every other provider.
 	aggregator enum.Aggregator
+	// balanceThresholds are the owner's warn/bad levels for a
+	// billing-based provider's balance reading; unset for every other
+	// provider and whenever the owner has not configured them.
+	balanceThresholds valueobject.BalanceThresholds
 }
 
 func NewProvider(id, name, endpoint string, style enum.Style) (Provider, error) {
@@ -143,6 +147,21 @@ func (g Provider) Model(id string) (entity.Model, bool) {
 func (g Provider) StreamMode() bool { return g.stream }
 
 func (g Provider) Aggregator() enum.Aggregator { return g.aggregator }
+
+// BalanceThresholds are the owner's warn/bad balance levels — the value a
+// balance reading's tone is computed against at return time.
+func (g Provider) BalanceThresholds() valueobject.BalanceThresholds {
+	return g.balanceThresholds
+}
+
+// WithBalanceThresholds returns a copy of the provider carrying the given
+// thresholds. The value must come from valueobject.NewBalanceThresholds —
+// the aggregate does not re-validate it, the same trust it places in the
+// entity.Model values SetModels receives.
+func (g Provider) WithBalanceThresholds(t valueobject.BalanceThresholds) Provider {
+	g.balanceThresholds = t
+	return g
+}
 
 // APIFamily names the family of HTTP API this provider exposes — what its
 // model list and its generation surfaces are made of. It is read off the

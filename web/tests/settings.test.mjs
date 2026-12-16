@@ -10,7 +10,7 @@ import { html, render } from '/vendor/preact/htm-preact.mjs';
 import { dismissToast, state } from '../lib/store.js';
 import { errorText } from '../lib/api.js';
 import { readingConsent, roleLeaves, rolePatch, setReadingConsent, setRoleEffort } from '../lib/settings.js';
-import { ROLES, rolePicker } from '../components/models.js';
+import { Models, ROLES, rolePicker } from '../components/models.js';
 
 installDOM();
 
@@ -604,4 +604,86 @@ test('flipping an onoff leaf writes the on/off token, not a boolean', async () =
     await until(() => calls.filter((c) => c.method === 'PATCH').length === 2, 'the tick never reached the server');
     assert.deepEqual(calls.at(-1).body, { values: { 'conversation.idle_compact': 'on' } }, 'ticking did not write "on"');
   } finally { unmount(host2); }
+});
+
+// Settings → Models → Embedding: the card's backfill box is the
+// search.backfill leaf — it shows the value the settings document carries,
+// writes the same single-key PATCH the Memory page's rerank switch uses,
+// and appears on no other role card. The Embedding off line also names
+// thread search now that meaning hits ride the same role.
+test('the Embedding card shows search.backfill and writes it on a flip', async () => {
+  doc.body.textContent = '';
+  state.providers = { items: [], status: 'ready', error: null };
+  state.agents = { items: [], status: 'ready', error: null };
+  state.fusions = { items: [], status: 'ready', error: null };
+  state.agentModels = {};
+  while (state.toasts[0]) dismissToast(state.toasts[0].id);
+  mockApi({
+    'GET /api/settings': { search: { backfill: true }, models: {} },
+    'GET /api/model-presets': { data: [] },
+    'PATCH /api/settings': (call) => [200, { search: { backfill: call.body.values['search.backfill'] }, models: {} }],
+  });
+  calls.length = 0;
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  // The shim has no getElementById: a role card is the section whose title
+  // span reads its name, the same way models.test.mjs finds one.
+  const roleCard = (title) => [...doc.querySelectorAll('section')].find((sec) =>
+    [...sec.querySelectorAll('span.font-medium')].some((sp) => sp.textContent.trim() === title));
+  try {
+    render(html`<${Models} arg="text" />`, host);
+    await until(() => roleCard('Embedding')?.querySelector('input[type="checkbox"]'),
+      'the backfill box did not render on the Embedding card');
+    const card = roleCard('Embedding');
+    const box = card.querySelector('input[type="checkbox"]');
+    assert.equal(box.hasAttribute('checked'), true, 'the box did not show the server value');
+    assert.ok(card.textContent.includes('Search older threads by meaning'), 'the box lost its label');
+    assert.ok(card.textContent.includes('memory recall and thread search match words only'),
+      'the Embedding off line does not name thread search');
+    for (const title of ['New threads', 'Chat channels', 'Utility', 'Guard', 'Rerank', 'Vision']) {
+      assert.equal(roleCard(title)?.querySelector('input[type="checkbox"]') ?? null, null,
+        `${title} gained a backfill box`);
+    }
+
+    box.checked = false;
+    box.dispatchEvent(new Ev('change', { bubbles: true }));
+    await until(() => calls.some((c) => c.method === 'PATCH'), 'the untick never reached the server');
+    assert.deepEqual(calls.find((c) => c.method === 'PATCH').body, { values: { 'search.backfill': false } });
+    // The answered document is what the box keeps showing: the save's own
+    // toast proves the handler ran through onSaved, not just the request.
+    await until(() => state.toasts.length > 0, 'the save never toasted');
+  } finally {
+    render(null, host);
+    host.remove();
+  }
+});
+
+// The same box with the leaf absent reads off — the checkbox shows the
+// value the server sends and nothing else, so an unset search.backfill is
+// an unchecked box, never an assumed on.
+test('the Embedding backfill box is off when the server sends no leaf', async () => {
+  doc.body.textContent = '';
+  state.providers = { items: [], status: 'ready', error: null };
+  state.agents = { items: [], status: 'ready', error: null };
+  state.fusions = { items: [], status: 'ready', error: null };
+  state.agentModels = {};
+  while (state.toasts[0]) dismissToast(state.toasts[0].id);
+  mockApi({
+    'GET /api/settings': { models: {} },
+    'GET /api/model-presets': { data: [] },
+  });
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  const roleCard = (title) => [...doc.querySelectorAll('section')].find((sec) =>
+    [...sec.querySelectorAll('span.font-medium')].some((sp) => sp.textContent.trim() === title));
+  try {
+    render(html`<${Models} arg="text" />`, host);
+    await until(() => roleCard('Embedding')?.querySelector('input[type="checkbox"]'),
+      'the backfill box did not render on the Embedding card');
+    assert.equal(roleCard('Embedding').querySelector('input[type="checkbox"]').hasAttribute('checked'), false,
+      'an absent search.backfill rendered checked');
+  } finally {
+    render(null, host);
+    host.remove();
+  }
 });

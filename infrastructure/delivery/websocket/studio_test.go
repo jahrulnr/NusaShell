@@ -37,6 +37,9 @@ func (studioMediaFake) GenerateVideoWith(context.Context, string, string, valueo
 func (studioMediaFake) SpeakWith(context.Context, string, string, valueobject.MediaOptions, dservice.SpeechRequest) (dservice.Media, error) {
 	return dservice.Media{MediaType: "audio/mpeg", Data: []byte("mp3")}, nil
 }
+func (studioMediaFake) GenerateMusicWith(context.Context, string, string, valueobject.MediaOptions, dservice.MusicRequest) (dservice.MusicResult, error) {
+	return dservice.MusicResult{MediaType: "audio/wav", Audio: []byte("wav")}, nil
+}
 
 // httptestServerShim hides httptest from the fixture type so helper returns stay compact.
 type httptestServerShim struct{ close func() }
@@ -171,7 +174,7 @@ func TestStudioPayloadValidation(t *testing.T) {
 		want    string
 	}{
 		{"count five", `{"type":"turn.send","requestId":"bad-count","payload":{"content":"x","studio":"image","studioParams":{"count":5}}}`, "studio image count must be between 0 and 4"},
-		{"bad kind", `{"type":"turn.send","requestId":"bad-kind","payload":{"content":"x","studio":"text"}}`, "payload.studio must be image, video, or speech"},
+		{"bad kind", `{"type":"turn.send","requestId":"bad-kind","payload":{"content":"x","studio":"text"}}`, "payload.studio must be image, video, speech, or music"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := ws.WriteMessage(websocket.TextMessage, []byte(tc.payload)); err != nil {

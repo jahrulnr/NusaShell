@@ -432,7 +432,7 @@ func seedImportRoom(t *testing.T, repo *repoconversation.ConversationRepository,
 	}
 	dtos := make([]messageDTO, 0, len(msgs))
 	for _, m := range msgs {
-		dtos = append(dtos, toMessage(m))
+		dtos = append(dtos, toMessage(m, nil))
 	}
 	convDTO := conversationDTO{
 		ID:          info.ID,

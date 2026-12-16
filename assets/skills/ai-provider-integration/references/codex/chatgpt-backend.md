@@ -75,6 +75,8 @@ Prefer refresh token; else access token (`token_type_hint: access_token`, omit
 
 NusaShell signs in by running the official binary: `codex login --device-auth`, with `CODEX_HOME` set to a NusaShell-owned temporary directory. The binary prints the verification link (`https://auth.openai.com/codex/device`) and a one-time code; NusaShell relays them to the owner. On success the binary writes `auth.json`; NusaShell reads `tokens` once and deletes the directory. The client identity is the Codex CLI's public client id, `app_EMoamEEZ73f0CkXaXp7hrann`, used for this login and for refresh. This is an owner-accepted risk (ticket #248): the vendor docs do not permit another app to use that client id.
 
+The ChatGPT sign-in provider shows the same 5-hour and weekly windows as the Codex agent, read with the sign-in NusaShell holds. The endpoint is not documented by OpenAI.
+
 ### Dynamic registration: not available
 
 The documented non-partner path, `client_id=dynamic_agent_client` with `agent_name_hint` and `ext_agent_host_id`, was refused for NusaShell's host on 2026-12-15: `invalid_authorize_request` in a real browser, with both the localhost and the 127.0.0.1 redirect, with and without the extra parameters. The partner program is the remaining route.

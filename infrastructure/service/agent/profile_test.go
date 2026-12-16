@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -149,5 +150,63 @@ func TestOwnerProfileSurvivesABusyRefusalAndACommand(t *testing.T) {
 	if !strings.Contains(after, "Standing instructions for this session") || !strings.Contains(after, profileHead) ||
 		!strings.Contains(after, "Answer in formal English.") || !strings.HasSuffix(after, "after") {
 		t.Fatalf("after = %q; want the instructions and the profile the busy prompt left owed", after)
+	}
+}
+
+// The learned about block rides the owner record, byte for byte, after it;
+// the style block belongs to the persona section and never appears here.
+func TestProfileRecordAppendsLearnedAbout(t *testing.T) {
+	store := repoprofile.New(t.TempDir())
+	if err := store.Write(t.Context(), valueobject.OwnerSoulFile, "Be brief."); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Write(t.Context(), valueobject.OwnerUserFile, "I am Jahrul."); err != nil {
+		t.Fatal(err)
+	}
+	rt := New(Options{
+		ClientName: "nusashell-test", ClientVersion: "0", Profile: store,
+		Timezone: func() string { return "Asia/Jakarta" },
+		LearnedBlocks: func(context.Context) (string, string, error) {
+			return "## Learned about the owner\n\nTaken from the owner's own messages.\n\n- likes concise answers",
+				"## Learned style\n\n- answer in Indonesian", nil
+		},
+	})
+	t.Cleanup(func() { _ = rt.Shutdown(context.Background()) })
+
+	record, has := rt.profileRecord(t.Context(), quietSession())
+	if !has {
+		t.Fatal("profile record unavailable")
+	}
+	about := strings.Index(record, "## Learned about the owner")
+	soul := strings.Index(record, "Be brief.")
+	if soul < 0 || about < soul || !strings.HasSuffix(record, "- likes concise answers") {
+		t.Fatalf("record = %q; want the about block after the profile", record)
+	}
+	if strings.Contains(record, "## Learned style") {
+		t.Fatalf("the style block leaked into the profile record:\n%s", record)
+	}
+}
+
+// A learned-lines read failure drops only the about block: the owner
+// profile record is still delivered, matching the harness owner tool.
+func TestProfileRecordLearnedErrorKeepsRecord(t *testing.T) {
+	store := repoprofile.New(t.TempDir())
+	if err := store.Write(t.Context(), valueobject.OwnerSoulFile, "Be brief."); err != nil {
+		t.Fatal(err)
+	}
+	boom := errors.New("learned store gone")
+	rt := New(Options{
+		ClientName: "nusashell-test", ClientVersion: "0", Profile: store,
+		LearnedBlocks: func(context.Context) (string, string, error) {
+			return "## Learned about the owner\n\n- about", "## Learned style\n\n- style", boom
+		},
+	})
+	t.Cleanup(func() { _ = rt.Shutdown(context.Background()) })
+	record, has := rt.profileRecord(t.Context(), quietSession())
+	if !has || !strings.Contains(record, "Be brief.") {
+		t.Fatalf("record = %q, %v; want the profile delivered without the learned block", record, has)
+	}
+	if strings.Contains(record, "## Learned") {
+		t.Fatalf("learned text leaked into the record:\n%s", record)
 	}
 }

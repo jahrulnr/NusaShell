@@ -183,7 +183,7 @@ func isHex(s string) bool {
 func fingerprintImportHistory(messages []entity.Message) (string, error) {
 	dtos := make([]messageDTO, 0, len(messages))
 	for _, m := range messages {
-		d := toMessage(m)
+		d := toMessage(m, nil)
 		d.CreatedAt = d.CreatedAt.UTC()
 		if d.Annotations == nil {
 			d.Annotations = []annotationDTO{}

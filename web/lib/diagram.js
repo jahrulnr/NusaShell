@@ -105,7 +105,9 @@ export function sanitizeSvg(svgText) {
 
 // mountDiagram attaches a live diagram to `container` and returns Pele's
 // handle (update/refresh/destroy). Links and images are disabled and the
-// preflight gate runs before the engine sees the source.
+// preflight gate runs before the engine sees the source. hooks.zoom is
+// Pele's zoom option — the inline view keeps { always: true } (its own
+// controls); the preview popup passes false and zooms through ZoomView.
 export function mountDiagram(container, source, hooks = {}) {
   if (!validateDiagramSource(source)) throw new Error('Diagram uses unsupported features');
   const p = globalThis.pele;
@@ -117,6 +119,67 @@ export function mountDiagram(container, source, hooks = {}) {
     sanitize: hooks.sanitize ?? sanitizeSvg,
     onRender: hooks.onRender,
     onError: hooks.onError,
-    zoom: { always: true },
+    zoom: hooks.zoom === undefined ? { always: true } : hooks.zoom,
   });
+}
+
+export const DIAGRAM_COPY_OK = 'Diagram copied as image.';
+export const DIAGRAM_COPY_FALLBACK = 'Your browser blocked image copy, so the PNG was downloaded.';
+export const DIAGRAM_SOURCE_FAIL = 'Diagram uses unsupported features — showing source.';
+export const DIAGRAM_RENDER_FAIL = 'Diagram could not be rendered.';
+
+// diagramSvgSize reads the rendered diagram's pixel size: the svg's
+// width/height attributes, else its viewBox.
+export function diagramSvgSize(svg) {
+  const vb = (svg.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);
+  return {
+    w: +svg.getAttribute('width') || vb[2] || 0,
+    h: +svg.getAttribute('height') || vb[3] || 0,
+  };
+}
+
+const RASTER_SCALE = 2;
+
+// diagramPngBlob rasterises a rendered diagram <svg> to a PNG Blob at 2x.
+// The SVG is drawn through an <img> so it rasterises as an image document;
+// explicit pixel size is injected when the element only carries a viewBox.
+export async function diagramPngBlob(svg) {
+  const { w, h } = diagramSvgSize(svg);
+  if (!w || !h) throw new Error('Diagram has no size to copy');
+  let xml = new XMLSerializer().serializeToString(svg);
+  if (!svg.hasAttribute('width') || !svg.hasAttribute('height')) {
+    const open = xml.indexOf('>');
+    const inject = `${svg.hasAttribute('width') ? '' : ` width="${w}"`}${svg.hasAttribute('height') ? '' : ` height="${h}"`}`;
+    xml = xml.slice(0, open) + inject + xml.slice(open);
+  }
+  const img = new Image();
+  img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(xml);
+  await new Promise((resolve, reject) => { img.onload = resolve; img.onerror = () => reject(new Error('Could not rasterise the diagram')); });
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(w * RASTER_SCALE);
+  canvas.height = Math.round(h * RASTER_SCALE);
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+  return new Promise((resolve, reject) => canvas.toBlob(
+    (b) => (b ? resolve(b) : reject(new Error('Could not rasterise the diagram'))), 'image/png'));
+}
+
+// copyDiagramImage puts the diagram PNG on the clipboard; when the browser
+// refuses image writes the PNG downloads as diagram.png instead. Answers
+// 'clipboard' or 'download'; rasterise failures throw to the caller.
+export async function copyDiagramImage(svg) {
+  const blob = await diagramPngBlob(svg);
+  try {
+    if (globalThis.ClipboardItem && navigator.clipboard?.write) {
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      return 'clipboard';
+    }
+  } catch { /* image writes refused — download instead */ }
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'diagram.png';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return 'download';
 }

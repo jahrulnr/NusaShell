@@ -187,6 +187,20 @@ func TestMediaLeavesRoundTrip(t *testing.T) {
 		t.Fatalf("doc after PATCH: models.vision = %v, media = %v", vision, media)
 	}
 
+	// The offline STT leaves ride the same document: readable with their
+	// defaults, writable as strings.
+	if media["stt_offline_model"] != "ggml-small" || media["stt_offline_language"] != "auto" {
+		t.Fatalf("GET media.stt_offline_* = %v / %v, want the catalog defaults", media["stt_offline_model"], media["stt_offline_language"])
+	}
+	if rec := patch(`{"values":{"media.stt_offline_model":"ggml-tiny","media.stt_offline_language":"id"}}`); rec.Code != 200 {
+		t.Fatalf("PATCH stt_offline_* = %d: %s", rec.Code, rec.Body.String())
+	}
+	doc = get()
+	media, _ = doc["media"].(map[string]any)
+	if media["stt_offline_model"] != "ggml-tiny" || media["stt_offline_language"] != "id" {
+		t.Fatalf("doc after stt PATCH: media = %v", media)
+	}
+
 	// A string where the leaf is a boolean is refused, and nothing is written.
 	if rec := patch(`{"values":{"media.reading_consent":"true"}}`); rec.Code != 400 {
 		t.Fatalf("string for a boolean leaf: want 400, got %d: %s", rec.Code, rec.Body.String())
@@ -199,6 +213,66 @@ func TestMediaLeavesRoundTrip(t *testing.T) {
 	for _, body := range []string{
 		`{"values":{"models.vision.agent":"claude"}}`,
 		`{"values":{"models.vision.effort":"high"}}`,
+	} {
+		if rec := patch(body); rec.Code != 400 {
+			t.Fatalf("%s: want 400, got %d", body, rec.Code)
+		}
+	}
+}
+
+// models.music is the music generation role's provider/model pair:
+// readable in the defaults doc and writable through the leaf patch,
+// with the same agent/effort/fusion refusals as the other media roles.
+func TestMusicRoleLeaves(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	app := appsetting.New(repoconfig.NewLocal(), path)
+	r := router(Deps{Reads: app, Writes: app})
+
+	get := func() map[string]any {
+		t.Helper()
+		rec := do(r, "GET", "/api/settings")
+		if rec.Code != 200 {
+			t.Fatalf("GET /api/settings = %d: %s", rec.Code, rec.Body.String())
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+			t.Fatal(err)
+		}
+		return doc
+	}
+	patch := func(body string) *httptest.ResponseRecorder {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest("PATCH", "/api/settings", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Readable before anything is set: the empty role the page shows.
+	doc := get()
+	music, _ := doc["models"].(map[string]any)["music"].(map[string]any)
+	if music["provider"] != "" || music["model"] != "" {
+		t.Fatalf("GET models.music = %v, want the empty role", music)
+	}
+
+	// Writable in one atomic PATCH.
+	rec := patch(`{"values":{"models.music.provider":"openrouter","models.music.model":"google/lyria-3-pro-preview"}}`)
+	if rec.Code != 200 {
+		t.Fatalf("PATCH = %d: %s", rec.Code, rec.Body.String())
+	}
+	doc = get()
+	music, _ = doc["models"].(map[string]any)["music"].(map[string]any)
+	if music["provider"] != "openrouter" || music["model"] != "google/lyria-3-pro-preview" {
+		t.Fatalf("doc after PATCH: models.music = %v", music)
+	}
+
+	// Only the provider/model leaves exist for this role.
+	for _, body := range []string{
+		`{"values":{"models.music.agent":"claude"}}`,
+		`{"values":{"models.music.effort":"high"}}`,
+		`{"values":{"models.music.fusion":"pair"}}`,
 	} {
 		if rec := patch(body); rec.Code != 400 {
 			t.Fatalf("%s: want 400, got %d", body, rec.Code)

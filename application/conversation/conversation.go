@@ -120,11 +120,15 @@ type ConversationApp struct {
 	ownerTerms   *ownerTermRegistry
 	views        drepo.ThreadViews
 	channelLinks drepo.ChannelLink
-	// skills, mcpNames, memories and automations feed reference search.
+	// skills, mcpNames, memories, automations and tickets feed reference search.
 	skills      drepo.Skills
 	mcpNames    func(context.Context) []string
 	memories    drepo.Memories
 	automations drepo.Automation
+	tickets     TicketSource
+	// feedbacks keeps the owner's ratings of replies; a deleted room
+	// must not leave them behind.
+	feedbacks drepo.MessageFeedbacks
 
 	// changed hears of a room changing outside a turn (a reply's
 	// delivery to a chat, a generated title), so open views reload it.
@@ -270,6 +274,12 @@ func WithSkills(skills drepo.Skills) Option {
 	return func(app *ConversationApp) { app.deps.Skills = skills }
 }
 
+// WithBoard registers the ticket store a send reads ticket bodies from
+// when it stamps a ticket reference's skill hints.
+func WithBoard(board drepo.Board) Option {
+	return func(app *ConversationApp) { app.deps.Board = board }
+}
+
 // WithToolOutputs lets a turn write the files a room owns beside its
 // record.
 func WithToolOutputs(outputs drepo.ToolOutput) Option {
@@ -284,6 +294,12 @@ func WithFusions(fusions drepo.Fusion) Option {
 // WithPersonas lets rooms run the persona the owner picked for them.
 func WithPersonas(personas drepo.Persona) Option {
 	return func(app *ConversationApp) { app.deps.Personas = personas }
+}
+
+// WithLearnedBlocks lets rooms receive the learned about/style blocks the
+// nightly pass maintains.
+func WithLearnedBlocks(blocks func(ctx context.Context) (about, style string, err error)) Option {
+	return func(app *ConversationApp) { app.deps.LearnedBlocks = blocks }
 }
 
 // WithMedia lets studio rooms generate through explicitly bound media

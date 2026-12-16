@@ -21,6 +21,36 @@ parts. There is **no video input** on OpenAI (`video_url` / `input_video` →
 (`text`, `image_url`, `input_audio`, `refusal`, `audio`, `file`) — use that
 list to see which modality failed.
 
+## Chat audio output
+
+Audio-capable chat models (`gpt-audio-*`, `*-audio-preview` — see
+[model-list.md](model-list.md)) can answer in a spoken voice on Chat
+Completions. NusaShell's completion adapter sends this on **every** turn
+for a model whose catalog declares `audio` output — there is no per-turn
+switch:
+
+```json
+{
+  "modalities": ["text", "audio"],
+  "audio": { "voice": "alloy", "format": "wav" }
+}
+```
+
+- `voice` and `format` are the implementation's constants (`alloy`, `wav`),
+  not request-time choices. `wav` keeps the payload self-describing — a
+  `pcm16` answer is headerless and needs a WAV header (provider sample
+  rate and channels) before it plays as a file.
+- The unary reply carries `message.audio.data` (base64) and
+  `message.audio.transcript`; `message.audio` is absent or null when the
+  model produced no audio. The transcript doubles as the message text
+  when no text part arrived.
+- With `stream: true` the same fields arrive as `delta.audio.data` /
+  `delta.audio.transcript` chunks — decode per the tolerant rule in
+  `../openrouter/audio.md` (per-chunk first, concatenated fallback).
+- Streaming is **not** required on this surface the way OpenRouter's is;
+  the adapter reads the unary `message.audio` when the provider does not
+  stream.
+
 ## Dedicated APIs (split refs)
 
 | Need | Read |

@@ -107,8 +107,8 @@ type SendOptions struct {
 	// Agent binds a new room to a configured external agent instead of a
 	// provider. "" keeps the room's runtime.
 	Agent string
-	// Studio opens a new room as a direct image, video, or speech generation
-	// room. An existing room ignores it.
+	// Studio opens a new room as a direct image, video, speech, or music
+	// generation room. An existing room ignores it.
 	Studio enum.ModelType
 	// StudioOptions replaces the room's capability-checked generation options
 	// for this send; nil keeps the room's current set.
@@ -637,6 +637,11 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 		// it too, and the commit happens once Save has minted the
 		// generation below.
 		inputID := j.InputID
+
+		// A deferred accept stamped its references against the workspace
+		// pick before the room existed; now that the room is bound, stamp
+		// them against the workspace the turn will actually use.
+		j.Opts.References = d.ResolveTicketSkills(ctx, convID, conv, "", j.Opts.References)
 
 		var user entity.Message
 		if j.Opts.AcceptedRecord != nil {

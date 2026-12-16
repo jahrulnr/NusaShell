@@ -20,6 +20,9 @@ type pricingDTO struct {
 	// present only when the card charges for something else, so a model
 	// that is not free for token reasons alone still says so.
 	OtherCharges bool `json:"otherCharges,omitempty"`
+	// RequestUsd is the per-request price in USD — present only when the
+	// card declares one (media models bill per item, not per token).
+	RequestUsd *float64 `json:"requestUsd,omitempty"`
 }
 
 // modelDTO is the readable catalog entry — optionalContent is
@@ -130,6 +133,7 @@ func toModel(aggregator enum.Aggregator, m entity.Model) modelDTO {
 			CacheReadPerMillionUsd:  p.CacheReadPerM(),
 			CacheWritePerMillionUsd: p.CacheWritePerM(),
 			OtherCharges:            p.HasOtherCharges(),
+			RequestUsd:              p.RequestRate(),
 		}
 	}
 	// "Unset ≠ zero": absent effort never serializes as a value — same
@@ -206,6 +210,16 @@ type providerDTO struct {
 	// on it; never derive it on the client.
 	Connection string     `json:"connection"`
 	Models     []modelDTO `json:"models"`
+	// BalanceThresholds is the owner's warn/bad balance levels — omitted
+	// when unset, like every other absent-when-empty projection.
+	BalanceThresholds *balanceThresholdsDTO `json:"balanceThresholds,omitempty"`
+}
+
+// balanceThresholdsDTO is the wire pair of decimal strings the domain
+// validated; both directions share the {warn, bad} shape.
+type balanceThresholdsDTO struct {
+	Warn string `json:"warn"`
+	Bad  string `json:"bad"`
 }
 
 // toCredential flattens the credential projection: the stored value's
@@ -278,6 +292,12 @@ func toProvider(i appprovider.ProviderInfo) providerDTO {
 		KeySignInSupported: i.KeySignInSupported,
 		Connection:         string(i.Connection),
 		Models:             make([]modelDTO, 0, len(i.Models)),
+	}
+	if !i.BalanceThresholds.Unset() {
+		out.BalanceThresholds = &balanceThresholdsDTO{
+			Warn: i.BalanceThresholds.Warn,
+			Bad:  i.BalanceThresholds.Bad,
+		}
 	}
 	for _, m := range i.Models {
 		out.Models = append(out.Models, toModel(i.Aggregator, m))

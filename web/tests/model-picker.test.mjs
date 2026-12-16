@@ -344,13 +344,13 @@ test('M12 the list root keeps its bounded height through the grid wrapper and cl
 });
 
 test('W6 an effort pick on a variant group stores the concrete member id and effort default', async () => {
-  // #193: the Opus variants are one picker row; choosing "low" in the
-  // Reasoning effort select must store the cursor member's concrete id —
-  // the id the turn already sends — not a group or effort suffix.
+  // #193/#258: the Opus variants are one picker row; choosing "low" in the
+  // Reasoning effort select must store the member id for (low, no fast,
+  // cu) — the id the turn already sends — not a group or effort suffix.
   state.providers = providers(provider('omni', 'OmniRoute', [
     model('cu/claude-opus-5-5-high', 'Opus 5.5', { canonical: 'claude-opus-5-5', variant: { route: 'cu', effort: 'high' } }),
+    model('cu/claude-opus-5-5-low', 'Opus 5.5', { canonical: 'claude-opus-5-5', variant: { route: 'cu', effort: 'low' } }),
     model('cu/claude-opus-5-5-high-fast', 'Opus 5.5', { canonical: 'claude-opus-5-5', variant: { route: 'cu', effort: 'high', fast: true } }),
-    model('cursor/claude-opus-5-5-low', 'Opus 5.5', { canonical: 'claude-opus-5-5', variant: { route: 'cursor', effort: 'low' } }),
   ]));
   const { host, dialog, r } = await mountPicker(room({ providerId: 'omni', modelId: '' }, { providerId: 'omni', modelId: '' }));
   try {
@@ -368,8 +368,257 @@ test('W6 an effort pick on a variant group stores the concrete member id and eff
     assert.ok(effort && effort._slim, 'the Reasoning effort select did not mount');
     effort._slim.events.afterChange([{ value: 'low' }]);
     await sleep(30);
-    assert.equal(chat.selection(r).modelId, 'cursor/claude-opus-5-5-low', 'the effort pick did not store the low member id');
+    assert.equal(chat.selection(r).modelId, 'cu/claude-opus-5-5-low', 'the effort pick did not store the low member id');
     assert.equal(chat.selection(r).effort, 'default', 'the effort pick left a non-default effort stored');
+  } finally {
+    closePicker({ host });
+  }
+});
+
+test('W7 route and fast picks on a variant group store member ids; a moved key is named', async () => {
+  // #258 fixture — the server list for one canonical group. Under the
+  // re-pick rule every control offers all the group's values, and a pick
+  // that is no exact member lands on the nearest one carrying the chosen
+  // value, naming the keys that moved.
+  state.providers = providers(provider('omni', 'OmniRoute', [
+    model('cu/claude-opus-5-5-high', 'Opus 5.5', { canonical: 'claude-opus-5-5', variant: { route: 'cu', effort: 'high' } }),
+    model('cu/claude-opus-5-5-high-fast', 'Opus 5.5', { canonical: 'claude-opus-5-5', variant: { route: 'cu', effort: 'high', fast: true } }),
+    model('cursor/claude-opus-5-5-high-fast', 'Opus 5.5', { canonical: 'claude-opus-5-5', variant: { route: 'cursor', effort: 'high', fast: true } }),
+    model('cursor/claude-opus-5-5-low', 'Opus 5.5', { canonical: 'claude-opus-5-5', variant: { route: 'cursor', effort: 'low' } }),
+  ]));
+  const { host, dialog, r } = await mountPicker(room({ providerId: 'omni', modelId: '' }, { providerId: 'omni', modelId: '' }));
+  try {
+    const opusRows = rows(dialog).filter((el) => el.textContent.includes('Opus'));
+    assert.equal(opusRows.length, 1, `the four variants rendered ${opusRows.length} rows`);
+    opusRows[0].click();
+    await sleep(30);
+    assert.equal(chat.selection(r).modelId, 'cu/claude-opus-5-5-high', 'the row pick did not store the default member id');
+
+    const live = () => doc.querySelector('[role="dialog"]');
+    const byLabel = (root, label) => [...root.querySelectorAll('select')].find((el) => el.getAttribute('aria-label') === label);
+    const fastToggle = (root) => [...root.querySelectorAll('button')]
+      .find((el) => el.getAttribute('role') === 'switch' && el.getAttribute('aria-label') === 'Fast');
+    const route = () => byLabel(live(), 'Route');
+    const fast = () => fastToggle(live());
+    const notice = () => live().textContent.includes('Pilihan lain ikut berubah');
+
+    // Every key offers all its values now — Route lists cu and cursor
+    // even though (high, fast-off, cursor) is no member, and Fast keeps
+    // both states.
+    assert.ok(route() && route()._slim, 'the Route select did not mount');
+    assert.deepEqual(route()._slim.data.map((o) => o.text), ['cu', 'cursor'],
+      'route options are not the group\'s own values');
+    assert.ok(fast(), 'the Fast toggle did not mount');
+    assert.equal(fast().getAttribute('aria-checked'), 'false');
+
+    // Route cursor at (high, false, cu) is no member: the repick lands on
+    // the nearest member carrying cursor — cursor/high-fast, tied on
+    // effort and ahead of cursor/low in advertised order — and names the
+    // fast value that moved.
+    route()._slim.events.afterChange([{ value: 'route:cursor' }]);
+    await sleep(30);
+    assert.equal(chat.selection(r).modelId, 'cursor/claude-opus-5-5-high-fast',
+      'the route repick did not store the nearest cursor member');
+    assert.equal(chat.selection(r).effort, 'default');
+    assert.ok(live().textContent.includes('Pilihan lain ikut berubah: Fast true'),
+      'the changed-keys notice did not name fast');
+
+    // Route cu at (high, true, cursor) is the exact cu/high-fast member —
+    // nothing else moves and the notice clears.
+    byLabel(live(), 'Route')._slim.events.afterChange([{ value: 'route:cu' }]);
+    await sleep(30);
+    assert.equal(chat.selection(r).modelId, 'cu/claude-opus-5-5-high-fast', 'the route pick did not store the cu fast member');
+    assert.equal(notice(), false, 'an exact repick left the notice up');
+
+    // Fast off at (high, true, cu) is the exact cu/high member.
+    fast().click();
+    await sleep(30);
+    assert.equal(chat.selection(r).modelId, 'cu/claude-opus-5-5-high', 'the fast pick did not store the cu member');
+    assert.equal(chat.selection(r).effort, 'default', 'the fast pick left a non-default effort stored');
+    assert.equal(notice(), false);
+  } finally {
+    closePicker({ host });
+  }
+});
+
+test('W8 a variant group whose members all use one route shows no Route select', async () => {
+  // #258 g: routes.length === 1 hides the Route select; the Fast toggle
+  // still offers the group's two fast values.
+  state.providers = providers(provider('omni', 'OmniRoute', [
+    model('cu/claude-opus-5-5-high', 'Opus 5.5', { canonical: 'claude-opus-5-5', variant: { route: 'cu', effort: 'high' } }),
+    model('cu/claude-opus-5-5-low', 'Opus 5.5', { canonical: 'claude-opus-5-5', variant: { route: 'cu', effort: 'low' } }),
+    model('cu/claude-opus-5-5-high-fast', 'Opus 5.5', { canonical: 'claude-opus-5-5', variant: { route: 'cu', effort: 'high', fast: true } }),
+  ]));
+  const { host, dialog } = await mountPicker(room({ providerId: 'omni', modelId: '' }, { providerId: 'omni', modelId: '' }));
+  try {
+    const opusRows = rows(dialog).filter((el) => el.textContent.includes('Opus'));
+    assert.equal(opusRows.length, 1);
+    opusRows[0].click();
+    await sleep(30);
+    const live = doc.querySelector('[role="dialog"]');
+    const labels = [...live.querySelectorAll('select')].map((el) => el.getAttribute('aria-label'));
+    assert.ok(labels.includes('Reasoning effort'), 'the Reasoning effort select did not mount');
+    assert.ok(!labels.includes('Route'), 'a single-route group still showed the Route select');
+    assert.ok([...live.querySelectorAll('button')].some((el) => el.getAttribute('role') === 'switch' && el.getAttribute('aria-label') === 'Fast'),
+      'the Fast toggle did not mount for a group with both fast values');
+  } finally {
+    closePicker({ host });
+  }
+});
+
+test('W9 a concrete, non-variant model shows no Route select and no Fast toggle', async () => {
+  // #258 h: a plain catalog row keeps the controls it had — Reasoning
+  // effort only, no aggregator knobs.
+  state.providers = providers(provider('or', 'OpenRouter', [model('plain-1', 'Plain One')]));
+  const { host, dialog } = await mountPicker(room({ providerId: 'or', modelId: '' }, { providerId: 'or', modelId: '' }));
+  try {
+    const plainRows = rows(dialog).filter((el) => el.textContent.includes('Plain One'));
+    assert.equal(plainRows.length, 1);
+    plainRows[0].click();
+    await sleep(30);
+    const live = doc.querySelector('[role="dialog"]');
+    const labels = [...live.querySelectorAll('select')].map((el) => el.getAttribute('aria-label'));
+    assert.ok(labels.includes('Reasoning effort'), 'the Reasoning effort select did not mount');
+    assert.ok(!labels.includes('Route'), 'a concrete model showed the Route select');
+    assert.ok(![...live.querySelectorAll('button')].some((el) => el.getAttribute('role') === 'switch' && el.getAttribute('aria-label') === 'Fast'),
+      'a concrete model showed the Fast toggle');
+  } finally {
+    closePicker({ host });
+  }
+});
+
+test('T3 an agent catalog group shows one control per key and stores the member id', async () => {
+  // #285 design B: the agent's catalog sends a group row whose members
+  // carry the advertised composite ids and their undeclared option
+  // picks. The picker draws one control per key — labelled per the
+  // shared map — offering every value the group carries, and a pick
+  // re-picks the member and stores its advertised id, never a built
+  // string; a value no member carries is not offered.
+  state.agents = { items: [{ id: 'cursor', name: 'Cursor' }], status: 'ready', error: null };
+  const member = (context, effort, fast) => ({
+    id: `claude-opus-5-5[context=${context},effort=${effort},fast=${fast}]`,
+    options: [
+      { id: 'context', value: context },
+      { id: 'effort', value: effort },
+      { id: 'fast', value: fast },
+    ],
+  });
+  state.agentModels = { cursor: { status: 'ready', report: 'known', error: null, list: [
+    { id: 'claude-opus-5-5', name: 'Claude Opus 5.5', members: [
+      member('300k', 'medium', 'false'),
+      member('300k', 'medium', 'true'),
+      member('300k', 'max', 'true'),
+      member('600k', 'max', 'true'),
+    ] },
+    { id: 'gpt-6.2-sol', name: 'GPT 6.2 Sol' },
+  ] } };
+  const r = room(
+    { runtime: 'agent', agentId: 'cursor', providerId: '', modelId: '' },
+    { runtime: 'agent', agentId: 'cursor', providerId: '', modelId: '' });
+  const { host, dialog } = await mountPicker(r);
+  try {
+    const opusRows = rows(dialog).filter((el) => el.textContent.includes('Opus'));
+    assert.equal(opusRows.length, 1, `the member group rendered ${opusRows.length} rows`);
+    opusRows[0].click();
+    await sleep(30);
+    assert.equal(chat.selection(r).modelId, 'claude-opus-5-5', 'the row pick did not store the group key');
+
+    const live = () => doc.querySelector('[role="dialog"]');
+    const byLabel = (root, label) => [...root.querySelectorAll('select')].find((el) => el.getAttribute('aria-label') === label);
+    const fastToggle = (root) => [...root.querySelectorAll('button')]
+      .find((el) => el.getAttribute('role') === 'switch' && el.getAttribute('aria-label') === 'Fast');
+
+    // The first member is the default: (300k, medium, false). Under the
+    // re-pick rule every key offers all its values, so all three controls
+    // mount — context 300k/600k, effort medium/max, the Fast toggle.
+    let root = live();
+    assert.ok(fastToggle(root), 'the Fast toggle did not mount');
+    assert.equal(fastToggle(root).getAttribute('aria-checked'), 'false');
+    const effort0 = byLabel(root, 'Reasoning effort');
+    assert.ok(effort0 && effort0._slim, 'the Reasoning effort select did not mount');
+    assert.deepEqual(effort0._slim.data.map((o) => o.text), ['medium', 'max']);
+    const context0 = byLabel(root, 'Context window');
+    assert.ok(context0 && context0._slim, 'the Context window select did not mount');
+    assert.deepEqual(context0._slim.data.map((o) => o.text), ['300k', '600k']);
+
+    // Fast on is an exact member — (300k, medium, true) — so nothing else
+    // moves and no notice shows; effort now offers medium and max.
+    fastToggle(live()).click();
+    await sleep(30);
+    assert.equal(chat.selection(r).modelId, 'claude-opus-5-5[context=300k,effort=medium,fast=true]');
+    assert.equal(chat.selection(r).effort, 'default');
+    assert.equal(live().textContent.includes('Pilihan lain ikut berubah'), false, 'an exact repick showed the notice');
+
+    root = live();
+    const effort = byLabel(root, 'Reasoning effort');
+    assert.ok(effort && effort._slim, 'the Reasoning effort select did not mount once max became reachable');
+    assert.deepEqual(effort._slim.data.map((o) => o.text), ['medium', 'max']);
+    effort._slim.events.afterChange([{ value: 'effort:max' }]);
+    await sleep(30);
+    assert.equal(chat.selection(r).modelId, 'claude-opus-5-5[context=300k,effort=max,fast=true]',
+      'the effort pick did not store the max member id');
+    assert.equal(chat.selection(r).effort, 'default');
+
+    // At (300k, max, true) context offers 300k and 600k — labelled
+    // Context window.
+    root = live();
+    const context = byLabel(root, 'Context window');
+    assert.ok(context && context._slim, 'the Context window select did not mount');
+    assert.deepEqual(context._slim.data.map((o) => o.text), ['300k', '600k']);
+    context._slim.events.afterChange([{ value: 'context:600k' }]);
+    await sleep(30);
+    assert.equal(chat.selection(r).modelId, 'claude-opus-5-5[context=600k,effort=max,fast=true]');
+    assert.equal(chat.selection(r).effort, 'default');
+  } finally {
+    closePicker({ host });
+  }
+});
+
+test('R5 a repick that moves another key stores the member id and names what changed', async () => {
+  // #285 re-pick: the Cursor-shaped diagonal — fast=true exists only with
+  // effort=max, so flipping Fast re-picks the nearest member and the
+  // notice says Reasoning effort moved to max.
+  state.agents = { items: [{ id: 'cursor', name: 'Cursor' }], status: 'ready', error: null };
+  const member = (context, effort, fast) => ({
+    id: `claude-opus-5-5[context=${context},effort=${effort},fast=${fast}]`,
+    options: [
+      { id: 'context', value: context },
+      { id: 'effort', value: effort },
+      { id: 'fast', value: fast },
+    ],
+  });
+  state.agentModels = { cursor: { status: 'ready', report: 'known', error: null, list: [
+    { id: 'claude-opus-5-5', name: 'Claude Opus 5.5', members: [
+      member('300k', 'medium', 'false'),
+      member('300k', 'max', 'true'),
+    ] },
+  ] } };
+  const r = room(
+    { runtime: 'agent', agentId: 'cursor', providerId: '', modelId: '' },
+    { runtime: 'agent', agentId: 'cursor', providerId: '', modelId: '' });
+  const { host, dialog } = await mountPicker(r);
+  try {
+    const opusRows = rows(dialog).filter((el) => el.textContent.includes('Opus'));
+    assert.equal(opusRows.length, 1, `the member group rendered ${opusRows.length} rows`);
+    opusRows[0].click();
+    await sleep(30);
+    assert.equal(chat.selection(r).modelId, 'claude-opus-5-5', 'the row pick did not store the group key');
+
+    const live = () => doc.querySelector('[role="dialog"]');
+    const fastToggle = (root) => [...root.querySelectorAll('button')]
+      .find((el) => el.getAttribute('role') === 'switch' && el.getAttribute('aria-label') === 'Fast');
+    // Context is single-valued across the group — no control for it.
+    assert.equal([...live().querySelectorAll('select')].find((el) => el.getAttribute('aria-label') === 'Context window'), undefined,
+      'a single-value key showed a control');
+
+    fastToggle(live()).click();
+    await sleep(30);
+    assert.equal(chat.selection(r).modelId, 'claude-opus-5-5[context=300k,effort=max,fast=true]',
+      'the repick did not store the nearest member id');
+    assert.equal(chat.selection(r).effort, 'default');
+    const text = live().textContent;
+    assert.ok(text.includes('Pilihan lain ikut berubah: Reasoning effort max'),
+      `the changed-keys notice missing; dialog has: ${text.slice(-400)}`);
   } finally {
     closePicker({ host });
   }

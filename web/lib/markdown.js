@@ -6,11 +6,12 @@
 import { Marked } from '/vendor/marked/marked.esm.js';
 import DOMPurify from '/vendor/dompurify/purify.es.mjs';
 import hljs from '/vendor/highlight/highlight.min.mjs';
-import { mountDiagram, validateDiagramSource } from './diagram.js';
+import { mountDiagram, validateDiagramSource, copyDiagramImage, DIAGRAM_COPY_OK, DIAGRAM_COPY_FALLBACK, DIAGRAM_SOURCE_FAIL, DIAGRAM_RENDER_FAIL } from './diagram.js';
 import { lexUser, userMarked, withRefSentinels, applyRefHighlights, literalTags } from './usermark.js';
 import { renderImage, localTarget, baseName } from './mdlinks.js';
 import { CHROME_ATTRS, CHROME_CLASSES, NONCE_ATTR, newNonce, stripForeignChrome, diagramParts } from './mdchrome.js';
-import { fileURL } from './api.js';
+import { fileURL, errorText } from './api.js';
+import { toast } from './store.js';
 import { mentionThread } from './mentions.js';
 import { linkTickets } from './tickets.js';
 
@@ -31,7 +32,9 @@ marked.use({
         // Every element that carries a chrome class carries the nonce with
         // it: the strip takes the class off anything else, including our own
         // canvas if it were left unmarked (lib/mdchrome.js).
-        return `<div class="diagram" data-diagram ${NONCE_ATTR}="${nonce}"><div class="canvas" ${NONCE_ATTR}="${nonce}"></div>`
+        return `<div class="diagram" data-diagram ${NONCE_ATTR}="${nonce}">`
+          + `<button type="button" class="copybtn diagram-copy" data-diagram-copy ${NONCE_ATTR}="${nonce}">Copy as image</button>`
+          + `<div class="canvas" ${NONCE_ATTR}="${nonce}"></div>`
           + `<details><summary>Diagram source</summary><pre>${esc(text)}</pre></details></div>`;
       }
       const label = DIAGRAM_LANGS.has(language) && !closed ? `${language} · streaming` : (language || 'text');
@@ -298,19 +301,29 @@ function decorate(wrap, reuse) {
     const parts = diagramParts(box);
     if (!parts) continue;
     const { canvas, source } = parts;
+    // The canvas opens the preview popup on click or Enter/Space; the
+    // attributes are set here because the sanitizer's allowlist stays tight.
+    canvas.tabIndex = 0;
+    canvas.setAttribute('role', 'button');
+    canvas.setAttribute('aria-label', 'Open diagram in preview');
+    // A diagram that cannot render gets no copy-as-image action: there is
+    // no rendered SVG to rasterise.
+    const dropCopy = () => box.querySelector('[data-diagram-copy]')?.remove();
     if (!validateDiagramSource(source)) {
-      canvas.textContent = 'Diagram uses unsupported features — showing source.';
+      canvas.textContent = DIAGRAM_SOURCE_FAIL;
       canvas.className = 'canvas text-xs text-muted';
+      dropCopy();
       if (parts.details) parts.details.open = true;
       continue;
     }
     try {
       box._pele = mountDiagram(canvas, source, {
-        onError: () => { canvas.dataset.error = '1'; },
+        onError: () => { canvas.dataset.error = '1'; box.querySelector('[data-diagram-copy]')?.remove(); },
       });
     } catch {
-      canvas.textContent = 'Diagram could not be rendered.';
+      canvas.textContent = DIAGRAM_RENDER_FAIL;
       canvas.className = 'canvas text-xs text-muted';
+      dropCopy();
       if (parts.details) parts.details.open = true;
     }
   }
@@ -418,8 +431,20 @@ function renderFootnotes(notes, links) {
 
 export function disposeTree(root) { dispose(root); }
 
-// Copy buttons are delegated so rendered HTML carries no handlers.
+// Copy buttons are delegated so rendered HTML carries no handlers. A
+// diagram's copy button rasterises its rendered SVG to PNG — clipboard
+// first, a diagram.png download when the browser refuses image writes.
 export function handleCopyClick(ev) {
+  const dcopy = ev.target.closest?.('[data-diagram-copy]');
+  if (dcopy) {
+    const svg = dcopy.closest('[data-diagram]')?.querySelector('.canvas svg');
+    if (!svg) return;
+    ev.preventDefault();
+    copyDiagramImage(svg).then(
+      (how) => toast(how === 'clipboard' ? DIAGRAM_COPY_OK : DIAGRAM_COPY_FALLBACK),
+      (e) => toast(errorText(e), 'error'));
+    return;
+  }
   const fn = ev.target.closest?.('[data-fn]');
   if (fn) {
     const def = [...(fn.closest('.md')?.querySelectorAll('[data-fn-def]') ?? [])].find((x) => x.dataset.fnDef === fn.dataset.fn);

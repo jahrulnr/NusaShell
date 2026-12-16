@@ -110,6 +110,10 @@ func (r *liveRoom) History(context.Context, string, int, int) ([]entity.Message,
 	return nil, nil
 }
 
+func (r *liveRoom) MessageFeedbacks(context.Context, string) (map[string]valueobject.MessageFeedback, error) {
+	return nil, nil
+}
+
 func (r *liveRoom) ContextFooterStats(context.Context, string, string, string) (appconversation.ContextFooterStats, error) {
 	return appconversation.ContextFooterStats{}, nil
 }

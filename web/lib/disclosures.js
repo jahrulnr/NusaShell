@@ -15,13 +15,14 @@ export const ACP_CONTACT_NOTICE = "For contacts other than the owner, NusaShell 
 export const ROLE_OFF = {
   utility: 'With Utility off, NusaShell skips automatic thread titles, Git commit message drafts, and memory suggestions after compaction. Skill improvement needs its own model under skills.review.model.',
   guard: 'Unassigned: every guarded checkpoint denies until you pick a decision model.',
-  embedding: 'With Embedding off, memory recall matches words only.',
+  embedding: 'With Embedding off, memory recall and thread search match words only.',
   rerank: 'With Rerank off, memory recall results stay in search order.',
   vision: 'With Vision off, read_media and read_file refuse image descriptions for models that cannot see images.',
   image: 'With Image off, the image generation tool turns the request away with a note to set it here.',
   video: 'With Video off, the video generation tool turns the request away with a note to set it here.',
   speech: 'With Speech off, the speak tool refuses requests to read text aloud.',
   transcription: 'With Speech to text off, voice input in the composer and transcripts of audio or video files are unavailable.',
+  music: 'With Music off, the music tool refuses and the music studio is unavailable.',
 };
 
 // What an agent-only install leaves closed (ticket #134): the Settings →
@@ -31,7 +32,7 @@ export const ROLE_OFF = {
 // worker spawn needs a provider runtime (application/control refuses the
 // agent runtime's unbounded tool set), so with no provider connected
 // neither can exist.
-export const STUDIO_NEEDS_PROVIDER = 'Bind provider image, video, and speech models, so none can be opened.';
+export const STUDIO_NEEDS_PROVIDER = 'Bind provider image, video, speech, and music models, so none can be opened.';
 export const WORKER_NEEDS_PROVIDER = 'Need a provider runtime (conversation_spawn with lifecycle: "worker"), so a thread cannot spawn one.';
 
 // What an access policy's grants reach, keyed by tool category

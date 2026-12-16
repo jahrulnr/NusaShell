@@ -23,7 +23,7 @@ const MemoryEvidenceMax = 500
 type MemoryProposal struct {
 	id              string
 	conversationID  string
-	messageID       string // the owner's message the evidence is from
+	messageID       string // the owner's message the evidence is from, or for a feedback suggestion, the reply the owner rated
 	op              enum.MemoryProposalOp
 	scope           valueobject.MemoryScope
 	mtype           enum.MemoryType

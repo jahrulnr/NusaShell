@@ -136,6 +136,17 @@ func main() {
 		values:  map[string]any{"mode": "ask", "model": "fake-fast"},
 		legacy:  os.Getenv("FAKE_ACP_MODES") == "legacy",
 	}
+	if os.Getenv("FAKE_ACP_GROUP_MODELS") == "1" {
+		// The #285 design-B surface: bracketed model ids whose keys the
+		// session options do not declare — the catalog groups them by base
+		// and the member id is the sendable value.
+		current := os.Getenv("FAKE_ACP_GROUP_CURRENT")
+		if current == "" {
+			current = "default[]"
+		}
+		s.values["model"] = current
+		s.values["reasoning_effort"] = "low"
+	}
 	if os.Getenv("FAKE_ACP_BOOL_WHEN_CAP") == "1" {
 		s.values["cap_bool"] = false
 	}
@@ -555,6 +566,22 @@ func (s *server) configOptions() []any {
 				map[string]any{"value": "low", "name": "Low"}, map[string]any{"value": "max", "name": "Max"},
 			}},
 		}
+	}
+	if os.Getenv("FAKE_ACP_GROUP_MODELS") == "1" {
+		options[0] = map[string]any{
+			"id": "model", "name": "Model", "category": "model", "type": "select",
+			"currentValue": s.values["model"], "options": []any{
+				map[string]any{"value": "default[]", "name": "Default"},
+				map[string]any{"value": "claude-opus-5-5[context=300k,effort=medium,fast=false]", "name": "Opus Medium"},
+				map[string]any{"value": "claude-opus-5-5[context=300k,effort=max,fast=true]", "name": "Opus Max"},
+				map[string]any{"value": "claude-opus-5-5-max-fast", "name": "Opus Max Fast"},
+				map[string]any{"value": "gpt-6.2-sol", "name": "Sol"},
+				map[string]any{"value": "gpt-6.2-sol[high]", "name": "Sol High"},
+			},
+		}
+		options = append(options, map[string]any{"id": "reasoning_effort", "name": "Reasoning effort", "category": "thought_level", "type": "select", "currentValue": s.values["reasoning_effort"], "options": []any{
+			map[string]any{"value": "low", "name": "Low"}, map[string]any{"value": "high", "name": "High"},
+		}})
 	}
 	if os.Getenv("FAKE_ACP_DYNAMIC_CONFIG") == "1" || os.Getenv("FAKE_ACP_MODEL_RESETS_EFFORT") == "1" || os.Getenv("FAKE_ACP_EFFORT_AFTER_MODEL") == "1" {
 		effort := []any{

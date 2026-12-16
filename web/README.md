@@ -14,6 +14,7 @@ under `vendor/` (see `vendor/README.md`).
   `styles/app.css`, which also owns rendered Markdown, syntax colors, and
   third-party widget styling.
 - **marked + DOMPurify + highlight.js** — Markdown rendering.
+- **Emoji** — Noto Color Emoji is bundled under `vendor/fonts/` and listed second in every font stack, so the same emoji looks the same on every OS. Each subset downloads only when a page shows a character in it.
 - **Pele** — Mermaid-syntax diagrams, rendered to SVG locally.
 - **slim-select** — styled `<select>` replacement (`components/ui.js` `Select`).
 
@@ -42,7 +43,9 @@ footer). A popover whose anchor can hide while open
 takes its open flag from `usePopoverOpen(show)`, which closes it when the anchor
 hides. Put a group of labelled controls in a two-column grid with the label above
 a `dense` `Select`. `FolderBrowser` names its scroll owner: `scroll="panel"` in a
-popover, `scroll="list"` in a dialog body; there is no default.
+popover, where the listing is a fixed `h-72` region that scrolls itself between
+the header and footer; `scroll="list"` in a dialog body, where the list has a
+height cap; there is no default.
 
 ## No native widgets
 
@@ -81,10 +84,12 @@ lib/
   tickets.js          a project's ticket index; links `#N` in prose
   telemetry.js        the Telemetry page's shared filters, loaders, and pure chart/metric rules
   leaderboard.js      the Leaderboard page's loaders and pure rules (basis labels, grouping, source state, refresh polling)
-  diagram.js          Pele seam: preflight gate, SVG scrubber, locked options
+  diagram.js          Pele seam: preflight gate, SVG scrubber, locked options, SVG→PNG copy
+  zoom.js             the preview overlay's zoom math: fit, 0.25–4 clamp, wheel anchor, pan
   providers.js        provider API styles, named once for every form
   settings.js         the settings document a page edits, and dotted reads
   tooltip.js          the app's own tooltips, taking over `title`
+  thread-avatar.js    a room row's avatar: animal label → icon name, letter fallback
   lru.js              bounded least-recently-used key store
   paged.js            keyed collection controller: offset/cursor paging, prepend place, refreshHead
   search.js           word-match search, pinned/recency ranking, per-item text cache
@@ -110,8 +115,11 @@ components/
   browser.js          thread's browser: live view, address bar with history, console, agent pointer, marks, recording
   fields.js           NumberField, DateTimeField, TimeField
   player.js           video/audio player for the preview overlay
+  zoom.js             the preview overlay's shared zoom view: buttons, keys, Ctrl+wheel, drag-pan
+  diagramview.js      the preview overlay's diagram: fresh Pele mount, copy-as-image, source
   windowed-list.js    the shared windowed list: bounded mounted rows, own scroll box, scroll/active restore
   ui.js, icons.js     primitives
+  avatar-icons.js     Coolicons animal glyphs for thread-row avatars (MIT, copied paths)
 ```
 
 Routes are hash-based: `#/` (new thread), `#/c/<id>`, `#/settings/<section>[/<arg>]`, `#/telemetry/<tab>`, `#/leaderboard/<tab>`.
@@ -139,11 +147,22 @@ not-found view (`MissingView`).
   from the tray. Recall and a terminal snapshot that confirms a steer was not
   consumed return its complete input to the draft, not to the queue. An
   unknown outcome is never resent automatically.
+- **Reference picker.** `@` offers the loaded threads and projects, `#`
+  offers board tickets once a digit follows the sigil (`#12`; `# Heading`
+  is prose), and `/` groups the room's command catalog and the server's
+  file, folder, skill, MCP, browser-tab, memory, and automation candidates
+  into tabs — Commands, Skills, MCP, Browser tabs, Memory, Automations,
+  Files — each with its count, dimmed and saying *No matches.* when empty.
+  Commands shows only at the message's start; `/` asks the default kinds
+  (never tickets) and `#` asks `kinds=ticket`. The picker opens on the
+  first tab with matches, keeps the owner's last pick for the session, and
+  Left/Right switch tabs while Up/Down walk rows. A picked ticket inserts
+  its `#N` ref, the same selection its board row drags.
 - **Native commands.** `/compact`, `/clear`, and `/fork` are NusaShell's own
   actions, not turns: a draft whose first line is one of those names runs it
   (`POST /api/conversations/:id/commands`) and never reaches the model or the
-  agent — a refusal keeps the draft, and only a 200 spends it. The "/" menu
-  lists them above the agent's commands and the file/skill/MCP matches, each
+  agent — a refusal keeps the draft, and only a 200 spends it. The "/" picker's
+  Commands tab lists them beside the agent's commands, each
   row naming its source (NusaShell, or the room's agent) and, when the room
   cannot use it, the server's reason (`/api/commands?conversationId=`), which
   the arrows step over. `/clear` asks with a danger dialog first; a fork opens
@@ -156,7 +175,8 @@ not-found view (`MissingView`).
   except in a studio room, where `lib/studio-intake.js` decides: the file
   kinds the medium takes attach as references, the rest are refused, and
   named selections still become mentions. A board ticket — its list row or
-  the ref chip in the ticket view — drags as `ticket`, and a browser tab in
+  the ref chip in the ticket view — drags as `ticket`, the selection the
+  "#" picker writes, and a browser tab in
   the strip as `browser_tab`, landing the same selections their menus write.
   In the transcript a message's file, image, or video that a stored `file:`
   URI points into the workspace drags as `file`, as does a studio room's
@@ -221,7 +241,14 @@ not-found view (`MissingView`).
 - **Media.** What a tool showed the model (a `read_media` file, a browser
   screenshot) shows in its card and as thumbnails under a folded run of
   tools; message attachments use the same component (`components/media.js`).
-  Anything clicked opens the preview overlay, never a new tab.
+  Anything clicked opens the preview overlay, never a new tab. The overlay
+  zooms pictures and diagrams through one control (`components/zoom.js`):
+  Zoom in/out/reset buttons, `+` `-` `0`, Ctrl+wheel centred on the pointer,
+  drag to pan above fit. A rendered diagram opens there too — a fresh
+  full-size mount with the source still reachable, and Copy as image (PNG
+  to the clipboard, a `diagram.png` download when the browser refuses). A
+  diagram that fails the preflight gate shows its source with no zoom and
+  no copy action, inline and in the overlay.
 - **Tool I/O** renders as escaped text, collapsed into "Used N tools"
   groups between prose. Each call expands to a terminal-style card
   (`components/toolcard.js`): shell commands show as highlighted bash

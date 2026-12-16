@@ -15,10 +15,12 @@ import (
 )
 
 // Live wire proof: the fake agent advertises fake-smart[max] but refuses any
-// composite id with -32602. The first send must normalize before select_model,
-// store the base plus its effort option, and a resend with no model override
-// must keep that room model instead of falling back to the agent default.
-func TestCompositeAgentModelNormalizesAndResendKeepsRoomModel(t *testing.T) {
+// composite id with -32602. Under #285 design B the room stores the id
+// verbatim — nothing splits it into picks here — and the runtime resolves it
+// against the advertised catalog: the base id selects the model and the
+// bracket parameter goes through the option path. A resend with no model
+// override keeps that room model instead of falling back to the agent default.
+func TestCompositeAgentModelStoredVerbatimAndResendKeepsRoomModel(t *testing.T) {
 	trace := t.TempDir() + "/trace.txt"
 	a, err := aggregate.NewAgent("fake", "Fake", liveFake(t), nil, enum.ApprovalPolicyAsk)
 	if err != nil {
@@ -49,11 +51,13 @@ func TestCompositeAgentModelNormalizesAndResendKeepsRoomModel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if conv.ModelID() != "fake-smart" {
-		t.Fatalf("stored model = %q, want base fake-smart", conv.ModelID())
+	// The stored id is the raw pick verbatim; the runtime splits it against
+	// the advertised catalog at send time, so no option pick is recorded.
+	if conv.ModelID() != "fake-smart[max]" {
+		t.Fatalf("stored model = %q, want the verbatim fake-smart[max]", conv.ModelID())
 	}
-	if got, ok := conv.AgentOptions().Value("reasoning_effort"); !ok || got != "max" {
-		t.Fatalf("reasoning_effort pick = %q/%v in %#v", got, ok, conv.AgentOptions())
+	if got, ok := conv.AgentOptions().Value("reasoning_effort"); ok {
+		t.Fatalf("reasoning_effort pick = %q stored, want none — the runtime owns the split", got)
 	}
 
 	// Start the resend on a fresh session whose current model is the agent

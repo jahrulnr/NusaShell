@@ -592,14 +592,41 @@ func TestProviderCatalogPricingSurvivesSaveAndRead(t *testing.T) {
 	models := readModels(t)
 	assertPricing(t, models)
 
+	// requestUsd is the read side of the stored per-request rate: the
+	// catalog's request charge projects it, a card without one omits it.
+	byID := map[string]map[string]any{}
+	for _, m := range models {
+		byID[m["id"].(string)] = m
+	}
+	ocPricing := byID["fixture/other-charge"]["pricing"].(map[string]any)
+	if ocPricing["requestUsd"] != 0.01 {
+		t.Fatalf("fixture/other-charge requestUsd = %v, want 0.01", ocPricing["requestUsd"])
+	}
+	for _, id := range []string{"fixture/free", "fixture/paid", "fixture/unknown"} {
+		m := byID[id]
+		if pr, ok := m["pricing"].(map[string]any); ok {
+			if _, present := pr["requestUsd"]; present {
+				t.Fatalf("%s requestUsd present without a catalog request rate", id)
+			}
+		}
+	}
+
 	// A read→write round-trip: each stored model goes back as id+pricing
 	// only, and every declared state — zero card, other charge, paid rate —
 	// must survive unchanged while the undeclared ones stay undeclared.
 	var writeModels []map[string]any
 	for _, m := range models {
 		wm := map[string]any{"id": m["id"]}
-		if pr, ok := m["pricing"]; ok {
-			wm["pricing"] = pr
+		if pr, ok := m["pricing"].(map[string]any); ok {
+			// requestUsd is read-only: the write schema rejects it, so a
+			// round-trip strips it the way the client does for free/listed.
+			pricing := map[string]any{}
+			for k, v := range pr {
+				if k != "requestUsd" {
+					pricing[k] = v
+				}
+			}
+			wm["pricing"] = pricing
 		}
 		writeModels = append(writeModels, wm)
 	}
@@ -667,5 +694,101 @@ func TestProviderRejectsIncompletePricingCard(t *testing.T) {
 	}
 	if len(w.lastInput.Models) != 2 || w.lastInput.Models[0].Pricing != nil || w.lastInput.Models[1].Pricing != nil {
 		t.Fatalf("undeclared pricing became a card: %+v", w.lastInput.Models)
+	}
+}
+
+// The provider projection carries the owner's warn/bad pair as
+// balanceThresholds:{warn,bad} when set and omits the key when unset.
+func TestMarshalProviderBalanceThresholds(t *testing.T) {
+	bt, err := valueobject.NewBalanceThresholds("5", "1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(toProvider(appprovider.ProviderInfo{ID: "or", BalanceThresholds: bt}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	pair, ok := doc["balanceThresholds"].(map[string]any)
+	if !ok || pair["warn"] != "5" || pair["bad"] != "1" {
+		t.Fatalf("balanceThresholds = %v in %s", doc["balanceThresholds"], raw)
+	}
+
+	raw, err = json.Marshal(toProvider(appprovider.ProviderInfo{ID: "or"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc = map[string]any{}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if _, present := doc["balanceThresholds"]; present {
+		t.Fatalf("unset thresholds must omit the key: %s", raw)
+	}
+}
+
+// The write side takes the same {warn,bad} shape: a valid pair stores and
+// projects, a document that omits the field keeps the stored pair, the
+// both-empty pair clears it, and a bad pair is the application's 400 with
+// the domain's exact refusal text.
+func TestProviderBalanceThresholdsValidation(t *testing.T) {
+	app := appprovider.New(repoprovider.NewProviderRepository(t.TempDir(), nil), nil, nil, nil, nil, nil, nil)
+	r := router(Deps{Reads: app, Writes: app})
+
+	put := func(thresholds string) *httptest.ResponseRecorder {
+		body := `{"name":"OR","style":"completion","endpoint":"https://openrouter.ai/api"`
+		if thresholds != "" {
+			body += `,"balanceThresholds":` + thresholds
+		}
+		return doJSON(r, "PUT", "/api/providers/or", body+`}`)
+	}
+	getPair := func(t *testing.T) (map[string]any, bool) {
+		t.Helper()
+		rec := do(r, "GET", "/api/providers/or")
+		if rec.Code != 200 {
+			t.Fatalf("get = %d: %s", rec.Code, rec.Body.String())
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+			t.Fatal(err)
+		}
+		pair, present := doc["balanceThresholds"].(map[string]any)
+		return pair, present
+	}
+
+	if rec := put(`{"warn":"5","bad":"1"}`); rec.Code != 200 {
+		t.Fatalf("valid pair = %d: %s", rec.Code, rec.Body.String())
+	}
+	if pair, present := getPair(t); !present || pair["warn"] != "5" || pair["bad"] != "1" {
+		t.Fatalf("stored pair = %v present=%v", pair, present)
+	}
+
+	// A bad pair is a 400 carrying the domain's refusal text.
+	rec := put(`{"warn":"1","bad":"5"}`)
+	if rec.Code != 400 || !strings.Contains(rec.Body.String(), "bad must be less than or equal to warn") {
+		t.Fatalf("bad pair = %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = put(`{"warn":"5"}`)
+	if rec.Code != 400 || !strings.Contains(rec.Body.String(), "set both warn and bad, or neither") {
+		t.Fatalf("half pair = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// A document that omits the field keeps the stored pair.
+	if rec := put(""); rec.Code != 200 {
+		t.Fatalf("omit = %d: %s", rec.Code, rec.Body.String())
+	}
+	if pair, present := getPair(t); !present || pair["warn"] != "5" || pair["bad"] != "1" {
+		t.Fatalf("omitted pair lost: %v present=%v", pair, present)
+	}
+
+	// {"warn":"","bad":""} is the unset spelling — the key leaves the wire.
+	if rec := put(`{"warn":"","bad":""}`); rec.Code != 200 {
+		t.Fatalf("clear = %d: %s", rec.Code, rec.Body.String())
+	}
+	if _, present := getPair(t); present {
+		t.Fatal("cleared pair still projects")
 	}
 }

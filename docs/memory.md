@@ -198,9 +198,107 @@ the memory tools answer 409, and its compactions are not consolidated.
 Nothing is deleted: memories it saved before stay, and the owner still
 sees them in Settings.
 
+**Feedback.** The owner can rate an assistant reply like or dislike, with
+an optional reason of at most 500 characters — the thumbs on the reply's
+footer. The rating is not a field on the message: `message_feedback`
+keeps it keyed by thread and reply, so replacing a rating resets its
+processing and deleting the thread removes its ratings. Ratings are kept
+even with memory off; only their processing is gated. A bare verdict has
+no owner words to quote, so only a rating with a reason is ever read.
+
+**Nightly pass.** `memory.maintain.at` — `03:00` in host-local time by
+default, or `off` — schedules a pass that turns pending reasons into
+suggestions. It is due once the local time reaches `at` and no attempt
+is recorded for that day; the server checks at start and every minute,
+so a missed time catches up at boot. The attempt is recorded before the
+pass runs, so a crash still counts the day and a failure waits for
+tomorrow — *Run now* in Settings → Memory is the owner's retry, and a
+second pass cannot overlap it. One row in `memory_maintenance` keeps the
+attempt day and the last outcome — `never`, `ok`, `skipped`, or `failed`;
+only an `ok` finish advances the last-run time.
+
+The pass's only step today reads the pending ratings — a non-empty
+reason not yet processed, oldest first, at most 200 — grouped by
+thread. Each group goes to the utility role under the `memory-feedback`
+prompt with the thread's memory index and, per rating, its verdict, its
+reason, and for context the owner line that prompted the reply and the
+reply text, each clipped to 600 characters and redacted. The ops it
+answers go through the same suggestion path as consolidation — the
+evidence must quote the reason exactly, credential-looking text is
+refused, the target must be visible to the thread — and land in
+Settings → Memory → Suggested, with the rated reply as the proposal's
+`message_id`. A group's rows are marked processed only after the model
+answers and the suggestions are stored, so a failed call leaves them for
+the next pass; a rating whose reply has left the history is marked
+processed without being sent.
+
+The pass skips cleanly. Memory off keeps it from coming due, and Run now
+records `skipped`; no utility model records `skipped` and touches no
+row; `memory.consolidation = off` leaves the rows pending and the pass
+still records `ok`. A thread that keeps memory out has its rows marked
+processed without being sent.
+
+**Short memory.** Beside the long memories the owner keeps a short
+memory: the topics they have been working on lately. Each topic is a
+label — a noun phrase of at most 60 characters — a one-line summary of
+at most 200, a weight, the days it was seen, and the date it last came
+up. It is global, one set for the owner, and it is not a memory: nothing
+here goes through the review queue and nothing here is a suggestion.
+One row per topic lives in `memory_short_topics` (migration `0060`).
+
+The nightly pass maintains it after the feedback step. The utility role
+reads the owner's messages since the last `ok` pass — at most 7 days
+back, and 24 hours on the first pass — in threads with memory on that
+have not kept it out, and reports which known topics came up and which
+are new. Each report quotes the owner's words exactly; an op whose quote
+is not an owner line, or a `seen` naming a topic the set does not hold,
+is dropped. Weights decay by half every 7 days — counted at most 14 days
+per pass — a topic the pass reports as seen gains 1 once per pass, and a
+new topic starts at 1. A topic under 0.25 is removed and at most 50 are
+kept. A window with no owner lines still decays and prunes.
+
+Every thread's index shows the top 8 under a "Short memory" header —
+most used first — as a note from earlier days, not an instruction.
+Consolidation and the feedback pass read the plain index: a topic there
+would look like a memory to update. The owner reads the set at
+`GET /api/memory/short` and forgets a topic at
+`DELETE /api/memory/short/topics/{id}`; forgetting is final — the topic
+comes back if the owner keeps talking about it — and a delete waits out
+a running pass, so the pass cannot save the topic back.
+
 **Agents.** ACP agents reach the same memory through the built-in `memory`
 MCP server (`save`, `recall`, `mark`, `forget`); `recall` with no name or
 query answers the index, and their session prompt tells them to start there.
+
+## Learned about you
+
+The pass's third step reads the same owner-message window as short memory
+and asks the utility model what the owner has shown about themselves and
+how they like to be answered. Every kept line carries the owner words it
+came from as its evidence; an op whose evidence is not an exact owner line
+is dropped, and learned text that looks like a credential is dropped too.
+
+Two kinds, kept in `memory_learned` (migration `0064`):
+
+- **about** — who the owner is. It rides every unconfined thread's context
+  as the `## Learned about the owner` block right after the owner profile,
+  identical in the harness head and the agent session.
+- **style** — how the owner likes to be answered. It is appended to the
+  room's persona section as `## Learned style` only when that persona's
+  `learnedStyle` is on — shipped on for `default`, off for the other
+  built-ins and owner-made personas.
+
+Nothing decays: a line stays until the owner forgets it, a later pass
+updates or drops it, or it is promoted into the profile. Each kind caps at
+12 lines and a pass applies at most 12 ops. Settings → Profile lists both
+kinds — Forget deletes a line, and the move action appends its text to
+`user.md` (about) or `soul.md` (style) through the profile write path,
+removing the learned line only after that write succeeds; a file past 8
+KiB refuses with the profile's own error and a profile that changed
+mid-move asks for a retry, both leaving the line. `memory.learn` — the
+card's checkbox, also under Settings → Memory — gates the step and the
+delivery: off skips the learn step and sends no block, while the stored
+lines stay either way.
 
 ## Where it lives
 
@@ -214,7 +312,11 @@ query answers the index, and their session prompt tells them to start there.
 | Rerank | `application/media.Rerank` on the rerank role, adapter `core/rerank`, gated by `memory.rerank`; a recall's shortlist is reordered only when both are set |
 | Model runtime | hydration tool `tool/memory` + the `memory_*` tools from the built-in MCP catalog |
 | Agents | the built-in `memory` MCP server through the relay; `agent-session.md` tells them to `recall` first |
-| Owner | `GET/POST /api/memories`, `PUT/DELETE /api/memories/:id`, `POST /api/memories/:id/actions` (`verify`, `stale`, `archive`, `restore`); `DELETE /api/memories?scope=…` + `GET /api/memories/reset-summary` (bulk reset); `GET /api/memory-suggestions?status=pending\|decided`, `POST /api/memory-suggestions/:id/actions` (`accept` with optional `edit`, `dismiss`); `PATCH /api/conversations/:id` `memoryOff`; Settings → Memory (Memories / Suggested) |
+| Feedback | `enum.FeedbackVerdict`, `valueobject.MessageFeedback`, port `repository.MessageFeedbacks`; `repository/messagefeedback` over `message_feedback` (migration `0058`); rating use case `application/conversation/feedback.go` |
+| Nightly pass | `valueobject.DailyTime`, `aggregate.MemoryMaintenance`, `enum.MaintenanceStatus`, port `repository.MemoryMaintenances`; `repository/memorymaintenance` over `memory_maintenance` (migration `0058`); pass `application/memory/maintenance.go`, checked at start and every minute beside the purge loop in `cmd/nusashell/serve.go`; prompt `prompt/system/memory-feedback.md` |
+| Short memory | `entity.ShortTopic`, `aggregate.ShortMemory` (decay, bump, prune, cap, top), port `repository.ShortMemories`; `repository/memoryshort` over `memory_short_topics` (migration `0060`); the pass's second step `application/memory/short.go`, its index section in `App.Index`; routes `GET /api/memory/short`, `DELETE /api/memory/short/topics/:id`; prompt `prompt/system/memory-short.md` |
+| Learned about you | `enum.LearnedKind`, `valueobject.LearnedLine`, `aggregate.LearnedProfile` (per-kind cap, dedupe, no decay), port `repository.LearnedLines`; `repository/learned` over `memory_learned` (migration `0064`); the pass's third step `application/memory/learn.go`; block renderers `aggregate.LearnedAboutBlock`/`LearnedStyleBlock` delivered through `application/memory.LearnedBlocks`; promote through `application/profile.Append`; persona flag `learnedStyle`; routes `GET /api/memory/learned`, `DELETE /api/memory/learned/:id`, `POST /api/memory/learned/:id/promote`; prompt `prompt/system/memory-learn.md` |
+| Owner | `GET/POST /api/memories`, `PUT/DELETE /api/memories/:id`, `POST /api/memories/:id/actions` (`verify`, `stale`, `archive`, `restore`); `DELETE /api/memories?scope=…` + `GET /api/memories/reset-summary` (bulk reset); `GET /api/memory-suggestions?status=pending\|decided`, `POST /api/memory-suggestions/:id/actions` (`accept` with optional `edit`, `dismiss`); `PATCH /api/conversations/:id` `memoryOff`; `PUT`/`DELETE /api/conversations/:id/messages/:messageId/feedback`; `GET /api/memory/maintenance`, `POST /api/memory/maintenance/run`; `GET /api/memory/short`, `DELETE /api/memory/short/topics/:id`; Settings → Memory (Memories / Suggested, the nightly pass's status and Run now) |
 
 ## Safety
 
@@ -231,6 +333,20 @@ query answers the index, and their session prompt tells them to start there.
   a provider+model, or its agent when it names an ACP agent. With no
   utility model assigned nothing is sent; `memory.consolidation = off`
   stops it.
+- **Egress (feedback pass).** Processing a rating sends the reason, the
+  owner line that prompted the reply, and the reply text — each clipped
+  to 600 characters, redacted — to the utility role for each rated reply
+  the pass reads. It runs only with memory on, consolidation set to
+  `suggest`, a utility model assigned, and a thread that has not kept
+  memory out.
+- **Egress (short memory).** The short-memory step sends the owner's
+  lines from threads with memory on — each clipped to 4 000 characters,
+  40 000 in all with the newest kept, redacted — to the utility role
+  once per pass. Lines of threads that keep memory out are never sent.
+- **Egress (learned lines).** The learn step sends the same owner-message
+  window — the same clips, budget, and redaction — plus the stored learned
+  lines (id, kind, text only) to the utility role, once per pass, and only
+  while `memory.learn` is on.
 - **Egress (rerank).** With the switch on and a rerank model assigned, a
   recall sends the query and the text of its shortlisted matches to that
   model's provider. Saved memories already passed the credential check, and

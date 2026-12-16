@@ -43,7 +43,9 @@ func (app *ConversationApp) Edit(
 	if strings.TrimSpace(in.Text) == "" && len(in.Attachments) == 0 && (keep == nil || len(*keep) == 0) {
 		return apperror.New(400, "empty edit", fmt.Errorf("edit has no replacement text, kept files, or uploads"))
 	}
-	in.References = app.depsSnapshot().ResolveBrowserTabReferences(convID, in.References)
+	deps := app.depsSnapshot()
+	in.References = deps.ResolveBrowserTabReferences(convID, in.References)
+	in.References = deps.ResolveTicketSkills(ctx, convID, nil, "", in.References)
 	if err := valueobject.CheckReferences(in.Text, in.References); err != nil {
 		return apperror.New(400, "invalid references", err)
 	}

@@ -26,6 +26,7 @@ type StudioMedia interface {
 	GenerateImageWith(ctx context.Context, providerID, modelID string, opts valueobject.MediaOptions, req dservice.ImageRequest) ([]dservice.Media, error)
 	GenerateVideoWith(ctx context.Context, providerID, modelID string, opts valueobject.MediaOptions, req dservice.VideoRequest, progress dservice.VideoProgress) (dservice.Media, error)
 	SpeakWith(ctx context.Context, providerID, modelID string, opts valueobject.MediaOptions, req dservice.SpeechRequest) (dservice.Media, error)
+	GenerateMusicWith(ctx context.Context, providerID, modelID string, opts valueobject.MediaOptions, req dservice.MusicRequest) (dservice.MusicResult, error)
 }
 
 type studioExec struct{}
@@ -238,6 +239,27 @@ func generateStudio(ctx context.Context, d Deps, conv *aggregate.Conversation, d
 			return nil, err
 		}
 		return []dservice.Media{audio}, nil
+	case enum.ModelTypeMusic:
+		req := dservice.MusicRequest{Prompt: user.Content()}
+		for _, a := range user.Attachments() {
+			if a.Modality() != enum.ModalityImage {
+				return nil, apperror.New(400, "a music studio takes image references only", nil)
+			}
+			if len(req.ReferenceImage) > 0 {
+				return nil, apperror.New(400, "a music studio takes at most one reference image", nil)
+			}
+			m, err := read(a)
+			if err != nil {
+				return nil, err
+			}
+			req.ReferenceImage = m.Data
+			req.ReferenceMediaType = m.MediaType
+		}
+		track, err := d.Media.GenerateMusicWith(ctx, rt.providerID, rt.modelID, opts, req)
+		if err != nil {
+			return nil, err
+		}
+		return []dservice.Media{{MediaType: track.MediaType, Data: track.Audio}}, nil
 	}
 	return nil, apperror.New(500, "unknown studio kind", fmt.Errorf("%s", kind))
 }

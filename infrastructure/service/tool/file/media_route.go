@@ -47,12 +47,16 @@ type Transcriber interface {
 
 // MediaDeps is what a file tool needs to route a payload the turn's model
 // cannot read: the vision bridge that describes an image, the transcription
-// role that reads audio, and the per-conversation cache their answers live
+// role that reads audio, the offline speech engine that transcribes when no
+// cloud role is set, and the per-conversation cache their answers live
 // in. A nil bridge or transcriber only matters when that branch is taken.
 type MediaDeps struct {
 	Descriptions dservice.MediaDescriptions
 	Vision       dservice.Vision
 	Transcriber  Transcriber
+	// Offline is the local speech engine — the audio ladder's second
+	// rung, reached only when no cloud transcription role is set.
+	Offline dservice.OfflineTranscriber
 }
 
 // mediaRoute is the path a file tool takes for a payload that cannot go back
@@ -262,19 +266,32 @@ func (r mediaRoute) describe(ctx context.Context, path, mediaType string, raw []
 	return dservice.ToolResult{Text: text}, nil
 }
 
-// transcribe reads audio with the transcription role. The switch is the same
-// one that gates descriptions — a transcript sends the file to a third party
-// exactly as a description does — and the role names who would read it. The
-// transcript is text, like a description, so it never counts toward an image
-// cap and never appears as a file.
+// transcribe reads audio through the ladder: the cloud transcription role
+// when one is set, then the offline engine when it and its model resolve,
+// then guidance. The cloud rung's send consent is the same switch that
+// gates descriptions — a transcript sends the file to a third party
+// exactly as a description does. The offline rung sends nothing, so it
+// needs no consent and no role.
 func (r mediaRoute) transcribe(ctx context.Context, path, mediaType string, raw []byte, reading dservice.VisionReading) (dservice.ToolResult, error) {
+	if r.media.Transcriber != nil {
+		if identity, err := r.media.Transcriber.Identity(ctx); err == nil && strings.TrimSpace(identity) != "" {
+			return r.transcribeCloud(ctx, mediaType, raw, reading, strings.TrimSpace(identity))
+		}
+	}
+	if r.media.Offline != nil && r.media.Offline.Available() {
+		return r.transcribeOffline(ctx, mediaType, raw)
+	}
+	return dservice.ToolResult{}, errors.New("the turn's model does not accept audio and nothing can transcribe it — set a speech-to-text model in Settings → Models or install offline speech-to-text")
+}
+
+// transcribeCloud is the first rung: the transcription role reads the
+// audio. The switch is checked here, inside the rung — an owner who never
+// set the role is not asked to consent to a send that cannot happen.
+func (r mediaRoute) transcribeCloud(ctx context.Context, mediaType string, raw []byte, reading dservice.VisionReading, identity string) (dservice.ToolResult, error) {
 	if !reading.Consent {
 		return dservice.ToolResult{}, errors.New("sending audio to the transcription model is off — turn on media.reading_consent in Settings → Models to let read_media or read_file transcribe it (the switch covers image descriptions and audio transcripts)")
 	}
-	if r.media.Transcriber == nil {
-		return dservice.ToolResult{}, errors.New("no transcription models are wired in this build — the audio cannot be transcribed")
-	}
-	key := transcriptionKey(raw, r.transcriberIdentity(ctx))
+	key := transcriptionKey(raw, identity)
 	if text, ok := r.cached(ctx, key); ok {
 		return dservice.ToolResult{Text: text}, nil
 	}
@@ -290,6 +307,37 @@ func (r mediaRoute) transcribe(ctx context.Context, path, mediaType string, raw 
 	text = strings.TrimSpace(text)
 	r.remember(ctx, key, text)
 	return dservice.ToolResult{Text: text}, nil
+}
+
+// transcribeOffline is the second rung: the local whisper engine reads the
+// audio. Its identity names engine, model, and language so a settings
+// change is a cache miss, never a stale transcript.
+func (r mediaRoute) transcribeOffline(ctx context.Context, mediaType string, raw []byte) (dservice.ToolResult, error) {
+	key := transcriptionKey(raw, r.offlineIdentity())
+	if text, ok := r.cached(ctx, key); ok {
+		return dservice.ToolResult{Text: text}, nil
+	}
+	text, err := r.media.Offline.Transcribe(ctx, dservice.OfflineTranscriptionRequest{
+		Audio: dservice.Media{MediaType: mediaType, Data: raw},
+	})
+	if err != nil {
+		return dservice.ToolResult{}, err
+	}
+	if strings.TrimSpace(text) == "" {
+		return dservice.ToolResult{Text: "(no speech was heard)"}, nil
+	}
+	text = strings.TrimSpace(text)
+	r.remember(ctx, key, text)
+	return dservice.ToolResult{Text: text}, nil
+}
+
+// offlineIdentity names the offline reader for the cache key; an
+// unnameable engine is the explicit unknown marker, like the cloud one.
+func (r mediaRoute) offlineIdentity() string {
+	if id := r.media.Offline.Identity(); strings.TrimSpace(id) != "" {
+		return strings.TrimSpace(id)
+	}
+	return unknownIdentity
 }
 
 // cached reads one room's stored answer. An unreadable entry is a cold
@@ -331,17 +379,6 @@ func transcriptionKey(content []byte, identity string) string {
 // the field. A plausible-looking sentinel ("unknown") would be a trap for the
 // next implementation: a model or provider may well be named that.
 const unknownIdentity = "\x00unknown"
-
-// transcriberIdentity names the reader the transcript will belong to. An
-// unreadable or unnamed role is the explicit unknown marker: the cache must be
-// able to tell one reader from another, and silence would hide a wiring gap.
-func (r mediaRoute) transcriberIdentity(ctx context.Context) string {
-	identity, err := r.media.Transcriber.Identity(ctx)
-	if err != nil || strings.TrimSpace(identity) == "" {
-		return unknownIdentity
-	}
-	return strings.TrimSpace(identity)
-}
 
 // descriptionKey fingerprints one description: the image bytes, the model
 // that read it, and the prompt version that asked. A changed model or prompt

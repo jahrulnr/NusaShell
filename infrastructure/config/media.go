@@ -1,5 +1,7 @@
 package config
 
+import "strings"
+
 // MediaConfig gates the media bridge. Assigning a vision or transcription
 // model says who would read a file; this switch says whether files may be
 // sent at all — two decisions the owner makes separately. It is off by
@@ -11,8 +13,22 @@ type MediaConfig struct {
 	// models.transcription for audio. Off: the tool refuses before it reads
 	// anything.
 	ReadingConsent bool `json:"reading_consent"`
+	// STTOfflineModel selects which installed whisper model the offline
+	// read_media rung uses — a catalog id such as "ggml-small".
+	STTOfflineModel string `json:"stt_offline_model" default:"ggml-small"`
+	// STTOfflineLanguage hints whisper's decoding language; "auto"
+	// detects it per clip.
+	STTOfflineLanguage string `json:"stt_offline_language" default:"auto"`
+	// TTSOfflineVoice selects which installed piper voice speaks for the
+	// offline rung — a catalog id such as "id_ID-news_tts-medium". A
+	// successful install writes it; remove clears it.
+	TTSOfflineVoice string `json:"tts_offline_voice"`
 }
 
-// Normalize leaves the switch as written; it has no default but false.
+// Normalize fills the offline speech defaults, then trims them.
 func (c *MediaConfig) Normalize() {
+	ApplyDefaults(c)
+	c.STTOfflineModel = strings.TrimSpace(c.STTOfflineModel)
+	c.STTOfflineLanguage = strings.TrimSpace(c.STTOfflineLanguage)
+	c.TTSOfflineVoice = strings.TrimSpace(c.TTSOfflineVoice)
 }

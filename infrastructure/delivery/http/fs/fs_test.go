@@ -1,6 +1,7 @@
 package fs
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -24,7 +26,7 @@ func TestBrowseTruncated(t *testing.T) {
 	}
 
 	r := gin.New()
-	Register(r.Group("/api"), repofiletree.NewLocal())
+	Register(r.Group("/api"), repofiletree.NewLocal(), nil)
 
 	req := httptest.NewRequest("GET", "/api/fs/browse?path="+root, nil)
 	rec := httptest.NewRecorder()
@@ -61,7 +63,7 @@ func TestBrowseUnreadableDirUsesCatalogCode(t *testing.T) {
 	defer func() { _ = os.Chmod(locked, 0o700) }() // let TempDir clean up
 
 	r := gin.New()
-	Register(r.Group("/api"), repofiletree.NewLocal())
+	Register(r.Group("/api"), repofiletree.NewLocal(), nil)
 	req := httptest.NewRequest("GET", "/api/fs/browse?path="+locked, nil)
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
@@ -89,7 +91,7 @@ func TestBrowseUnreadableDirUsesCatalogCode(t *testing.T) {
 func TestBrowseStatPermissionIsNotNotFound(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	Register(r.Group("/api"), permTree{})
+	Register(r.Group("/api"), permTree{}, nil)
 	req := httptest.NewRequest("GET", "/api/fs/browse?path=/locked", nil)
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
@@ -105,3 +107,87 @@ type permTree struct{}
 func (permTree) Stat(string) (fs.FileInfo, error)      { return nil, fs.ErrPermission }
 func (permTree) ReadDir(string) ([]fs.DirEntry, error) { return nil, fs.ErrPermission }
 func (permTree) HomeDir() (string, error)              { return "/home/x", nil }
+
+// fakeConsent is an in-memory ConsentService for the endpoint tests.
+type fakeConsent struct {
+	on    bool
+	calls []string
+}
+
+func (f *fakeConsent) Consent(_ context.Context, root string) (string, bool, error) {
+	f.calls = append(f.calls, "get:"+root)
+	return filepath.Clean(root), f.on, nil
+}
+
+func (f *fakeConsent) SetConsent(_ context.Context, root string, enabled bool) (string, bool, error) {
+	f.calls = append(f.calls, "put:"+root)
+	f.on = enabled
+	return filepath.Clean(root), enabled, nil
+}
+
+func TestMeaningConsentEndpoints(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	fc := &fakeConsent{}
+	r := gin.New()
+	Register(r.Group("/api"), repofiletree.NewLocal(), fc)
+
+	// GET missing row → enabled false
+	req := httptest.NewRequest("GET", "/api/fs/meaning-consent?path=/tmp", nil)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("GET status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var out consentDTO
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Path != "/tmp" || out.Enabled {
+		t.Fatalf("GET out = %+v", out)
+	}
+
+	// PUT enables → same shape back
+	body := `{"path":"/tmp","enabled":true}`
+	req = httptest.NewRequest("PUT", "/api/fs/meaning-consent", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("PUT status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	out = consentDTO{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Path != "/tmp" || !out.Enabled {
+		t.Fatalf("PUT out = %+v", out)
+	}
+	if !fc.on {
+		t.Fatal("service did not store enabled")
+	}
+}
+
+// A bad body is a 400; a service error maps through RespondError.
+func TestMeaningConsentBadRequests(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	fc := &fakeConsent{}
+	r := gin.New()
+	Register(r.Group("/api"), repofiletree.NewLocal(), fc)
+
+	req := httptest.NewRequest("PUT", "/api/fs/meaning-consent", strings.NewReader("not json"))
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != 400 {
+		t.Fatalf("bad body status = %d", rec.Code)
+	}
+
+	// nil consent → routes unregistered
+	r2 := gin.New()
+	Register(r2.Group("/api"), repofiletree.NewLocal(), nil)
+	req = httptest.NewRequest("GET", "/api/fs/meaning-consent?path=/tmp", nil)
+	rec = httptest.NewRecorder()
+	r2.ServeHTTP(rec, req)
+	if rec.Code != 404 {
+		t.Fatalf("nil consent status = %d, want 404", rec.Code)
+	}
+}

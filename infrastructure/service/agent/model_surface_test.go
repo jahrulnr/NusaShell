@@ -1,8 +1,12 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -149,4 +153,179 @@ func TestRefusedModelChangeIsAModelRefusal(t *testing.T) {
 	if !strings.Contains(err.Error(), "model refused") {
 		t.Fatalf("message = %q", err.Error())
 	}
+}
+
+// groupSetup opens a session on the fake agent's #285 design-B surface:
+// bracketed model ids whose keys the session options do not declare, so the
+// catalog groups them by base and the member id is the sendable value. It
+// returns the runtime, the prompt input, the live session, and the trace
+// file the agent writes its set_config_option calls to.
+func groupSetup(t *testing.T, current string) (*Runtime, dservice.AgentPrompt, *session, string) {
+	t.Helper()
+	trace := filepath.Join(t.TempDir(), "trace.txt")
+	t.Setenv("FAKE_ACP_GROUP_MODELS", "1")
+	t.Setenv("FAKE_ACP_GROUP_CURRENT", current)
+	t.Setenv("FAKE_ACP_TRACE", trace)
+	rt, in := setup(t, "hello")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := rt.Prompt(ctx, in, nil, nil); err != nil {
+		t.Fatalf("open the session: %v", err)
+	}
+	s := rt.sessions[in.Conversation.ID()]
+	if s == nil {
+		t.Fatal("no live session after the prompt")
+	}
+	return rt, in, s, trace
+}
+
+func traceLines(t *testing.T, path string) []string {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("trace: %v", err)
+	}
+	return strings.Split(strings.TrimSpace(string(raw)), "\n")
+}
+
+func countConfigModel(lines []string) int {
+	n := 0
+	for _, l := range lines {
+		if strings.HasPrefix(l, "config model ") {
+			n++
+		}
+	}
+	return n
+}
+
+// T1 (#285 design B): a bare group key resolves to a member — the session's
+// current member when it is one, else the first advertised. The session sits
+// on "default[]", which is no member of "claude-opus-5-5", so the first
+// member goes on the wire verbatim.
+func TestSelectModelGroupKeySendsFirstMember(t *testing.T) {
+	rt, _, s, trace := groupSetup(t, "default[]")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	if err := rt.selectModel(ctx, s, "claude-opus-5-5"); err != nil {
+		t.Fatalf("selectModel group key: %v", err)
+	}
+	lines := traceLines(t, trace)
+	if !slicesContains(lines, "config model claude-opus-5-5[context=300k,effort=medium,fast=false]") {
+		t.Fatalf("trace = %v, want the first member sent verbatim", lines)
+	}
+}
+
+// T2: the session already runs the max member, so the group key resolves to
+// it — DefaultAgentMember prefers the current member of the group.
+func TestSelectModelGroupKeyKeepsCurrentMember(t *testing.T) {
+	current := "claude-opus-5-5[context=300k,effort=max,fast=true]"
+	rt, _, s, trace := groupSetup(t, current)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	if err := rt.selectModel(ctx, s, "claude-opus-5-5"); err != nil {
+		t.Fatalf("selectModel group key: %v", err)
+	}
+	lines := traceLines(t, trace)
+	if !slicesContains(lines, "config model "+current) {
+		t.Fatalf("trace = %v, want the current member %q sent", lines, current)
+	}
+}
+
+// T3: an advertised member id is sent verbatim — no resolution, no picks.
+func TestSelectModelMemberIDSentVerbatim(t *testing.T) {
+	rt, _, s, trace := groupSetup(t, "default[]")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	member := "claude-opus-5-5[context=300k,effort=medium,fast=false]"
+	if err := rt.selectModel(ctx, s, member); err != nil {
+		t.Fatalf("selectModel member id: %v", err)
+	}
+	lines := traceLines(t, trace)
+	if !slicesContains(lines, "config model "+member) {
+		t.Fatalf("trace = %v, want %q sent verbatim", lines, member)
+	}
+}
+
+// T4: a bracket id the agent does not advertise is refused before the wire.
+func TestSelectModelUnadvertisedBracketIDRefused(t *testing.T) {
+	rt, _, s, trace := groupSetup(t, "default[]")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	before := countConfigModel(traceLines(t, trace))
+	err := rt.selectModel(ctx, s, "claude-opus-5-5[context=999k,effort=max,fast=true]")
+	if err == nil {
+		t.Fatal("an unadvertised bracket id was accepted")
+	}
+	if code := apperror.As(err).StatusCode(); code != 400 {
+		t.Fatalf("status = %d, want 400 (%v)", code, err)
+	}
+	if got := countConfigModel(traceLines(t, trace)); got != before {
+		t.Fatalf("config model calls = %d, want %d — nothing may reach the wire", got, before)
+	}
+}
+
+// T5: a split id applies its base as the model, then each bracket pick
+// through the option path — in that order.
+func TestSelectModelSplitIDAppliesBaseThenPicks(t *testing.T) {
+	rt, _, s, trace := groupSetup(t, "default[]")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	if err := rt.selectModel(ctx, s, "gpt-6.2-sol[high]"); err != nil {
+		t.Fatalf("selectModel split id: %v", err)
+	}
+	lines := traceLines(t, trace)
+	modelAt, effortAt := -1, -1
+	for i, l := range lines {
+		if l == "config model gpt-6.2-sol" {
+			modelAt = i
+		}
+		if l == "config reasoning_effort high" {
+			effortAt = i
+		}
+	}
+	if modelAt < 0 || effortAt < 0 || modelAt > effortAt {
+		t.Fatalf("trace = %v, want config model gpt-6.2-sol before config reasoning_effort high", lines)
+	}
+}
+
+// T6: a split pick the agent does not offer is skipped — no warning event,
+// a Debug log only, and the turn still runs.
+func TestSplitPickNotOfferedIsDebugOnly(t *testing.T) {
+	var logs bytes.Buffer
+	t.Setenv("FAKE_ACP_GROUP_MODELS", "1")
+	t.Setenv("FAKE_ACP_GROUP_CURRENT", "default[]")
+	rt, in := setupWith(t, "hello", Options{
+		ClientName: "nusashell-test", ClientVersion: "0",
+		Log: slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+	})
+	in.Model = "gpt-6.2-sol[medium]" // reasoning_effort=medium: the agent offers only low and high
+	rec := &recorder{}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	if err := rt.Prompt(ctx, in, rec.handle, nil); err != nil {
+		t.Fatalf("turn with an unoffered split pick: %v", err)
+	}
+	for _, ev := range rec.events {
+		if ev.Kind() == enum.TurnEventNotice && ev.NoticeSeverity() == enum.NoticeWarning {
+			t.Fatalf("a warning notice was emitted for the skipped pick: %q", ev.Delta())
+		}
+	}
+	if !strings.Contains(logs.String(), "reasoning_effort") {
+		t.Fatalf("debug log = %q, want the skipped pick named", logs.String())
+	}
+}
+
+func slicesContains(lines []string, want string) bool {
+	for _, l := range lines {
+		if l == want {
+			return true
+		}
+	}
+	return false
 }

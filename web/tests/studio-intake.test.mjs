@@ -10,6 +10,7 @@ const chatRoom = { id: 'c1', info: { runtime: 'harness', providerId: 'p', modelI
 const imageRoom = { id: 's1', info: { runtime: 'studio', studio: 'image' } };
 const videoRoom = { id: 's2', info: { runtime: 'studio', studio: 'video' } };
 const speechRoom = { id: 's3', info: { runtime: 'studio', studio: 'speech' } };
+const musicRoom = { id: 's4', info: { runtime: 'studio', studio: 'music' } };
 // A fresh room carries the composer's mode instead of server info.
 const freshImageRoom = { studio: 'image' };
 
@@ -74,6 +75,23 @@ test('a video studio refuses a video file', () => {
   assert.equal(verdict.message, 'A video studio takes image frames and audio only.');
 });
 
+test('a music studio attaches one reference image', () => {
+  assert.deepEqual(intakeFor(musicRoom, osFile('image/png', 'cover.png'), VISION), { action: 'attach' });
+  assert.deepEqual(intakeFor(musicRoom, paneRow('style.webp'), { inputs: VISION.inputs, held: 0 }), { action: 'attach' });
+});
+
+test('a music studio refuses a second image, a non-image, and a text-only model', () => {
+  const second = intakeFor(musicRoom, osFile('image/png', 'b.png'), { inputs: VISION.inputs, held: 1 });
+  assert.equal(second.action, 'refuse');
+  assert.equal(second.message, 'A music studio takes one reference image.');
+  const audio = intakeFor(musicRoom, osFile('audio/mpeg', 'loop.mp3'), VISION);
+  assert.equal(audio.action, 'refuse');
+  assert.equal(audio.message, 'A music studio takes an image file as a reference.');
+  const textOnly = intakeFor(musicRoom, osFile('image/png', 'a.png'), TEXT_ONLY);
+  assert.equal(textOnly.action, 'refuse');
+  assert.equal(textOnly.message, 'This music model makes music from text only.');
+});
+
 test('a speech studio refuses every file', () => {
   for (const item of [osFile('image/png', 'a.png'), paneRow('notes.txt'), osFile('', 'voice.mp3')]) {
     const verdict = intakeFor(speechRoom, item, VISION);
@@ -107,5 +125,5 @@ test('a saved studio room attaches a Files-pane row — intake has no id rule', 
 });
 
 test('STUDIO_ACCEPTS names each medium its file kinds', () => {
-  assert.deepEqual(STUDIO_ACCEPTS, { image: ['image'], video: ['image', 'audio'], speech: [] });
+  assert.deepEqual(STUDIO_ACCEPTS, { image: ['image'], video: ['image', 'audio'], speech: [], music: ['image'] });
 });

@@ -10,6 +10,7 @@ import (
 
 	apppersona "github.com/jahrulnr/nusashell/application/persona"
 	"github.com/jahrulnr/nusashell/infrastructure/config"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
 // storeSandbox gives a CLI command an isolated HOME + config + storage
@@ -267,5 +268,77 @@ func TestPersonaUsage(t *testing.T) {
 	code = Persona([]string{"--help"}, strings.NewReader(""), &out, &errs)
 	if code != 0 || !strings.Contains(out.String(), "usage: "+CLIName+" persona") {
 		t.Fatalf("--help: code=%d out=%q", code, out.String())
+	}
+}
+
+// A bracketed agent model id carries no session picks for the options check
+// — the runtime resolves split and member ids itself (#285 design B) — so
+// only the explicit option list is validated, for bracketed and plain model
+// ids alike.
+func TestPersonaOptionsTargetsValidateExplicitOptionsOnly(t *testing.T) {
+	in := apppersona.Input{
+		AgentID:      "claude",
+		ModelID:      "claude-opus-5-5[context=300k,effort=max,fast=true]",
+		AgentOptions: valueobject.ConfigSelections{{ID: "mode", Value: "plan"}},
+	}
+	targets := personaOptionsTargets(in, true)
+	if len(targets) != 1 {
+		t.Fatalf("targets = %d, want 1", len(targets))
+	}
+	got := targets[0].agent
+	if len(got) != 1 || got[0].ID != "mode" || got[0].Value != "plan" {
+		t.Fatalf("validated picks = %v, want only the explicit mode=plan", got)
+	}
+
+	in.ModelID = "claude-opus-5-5"
+	targets = personaOptionsTargets(in, true)
+	if len(targets) != 1 || len(targets[0].agent) != 1 || targets[0].agent[0].ID != "mode" {
+		t.Fatalf("plain id targets = %+v", targets)
+	}
+}
+
+// learnedStyle round-trips through create and edit; a builtin reset
+// restores the shipped value — true for default, false for the rest.
+func TestPersonaLearnedStyleFlag(t *testing.T) {
+	storeSandbox(t, "persona-cli-")
+
+	created := createPersona(t, "--name", "Style Scribe", "--learned-style")
+	if !created.LearnedStyle {
+		t.Fatalf("create --learned-style view = %+v", created)
+	}
+	code, _, errs := runPersona("edit", created.ID, "--no-learned-style")
+	if code != 0 {
+		t.Fatalf("edit --no-learned-style: code=%d stderr=%q", code, errs)
+	}
+	if got := showPersona(t, created.ID); got.LearnedStyle {
+		t.Fatalf("edit --no-learned-style kept the flag: %+v", got)
+	}
+	code, _, errs = runPersona("edit", created.ID, "--learned-style", "--no-learned-style")
+	if code != 2 || !strings.Contains(errs, "mutually exclusive") {
+		t.Fatalf("both flags: code=%d stderr=%q", code, errs)
+	}
+
+	// Owner-created personas default to off.
+	plain := createPersona(t, "--name", "Plain", "--description", "x")
+	if plain.LearnedStyle {
+		t.Fatalf("create without the flag defaulted on: %+v", plain)
+	}
+
+	// The shipped default opts in; editing it off and resetting restores.
+	def := showPersona(t, "default")
+	if !def.LearnedStyle {
+		t.Fatalf("shipped default learnedStyle = false, want true: %+v", def)
+	}
+	if code, _, errs := runPersona("edit", "default", "--no-learned-style"); code != 0 {
+		t.Fatalf("edit default --no-learned-style: code=%d stderr=%q", code, errs)
+	}
+	if got := showPersona(t, "default"); got.LearnedStyle {
+		t.Fatal("edit --no-learned-style did not land on the builtin")
+	}
+	if code, _, errs := runPersona("reset", "default"); code != 0 {
+		t.Fatalf("reset default: code=%d stderr=%q", code, errs)
+	}
+	if got := showPersona(t, "default"); !got.LearnedStyle {
+		t.Fatal("reset did not restore the shipped learnedStyle")
 	}
 }

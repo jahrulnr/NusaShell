@@ -22,7 +22,12 @@ before(() => {
     'GET /api/providers/or/upstreams': { data: [{ slug: 'up-a', name: 'Upstream A' }] },
     'GET /api/providers/or/media-capabilities': { media: 'image', status: 'unsupported', aggregated: false, endpoint: '', endpoints: [], options: [], providerOptions: [], unavailable: [], fetchedAt: '' },
     'GET /api/commands': { data: [] },
-    'GET /api/fs/browse': { path: '', parent: '', entries: [], roots: [] },
+    'GET /api/fs/browse': (call) => {
+      const p = new URL(call.url, 'http://localhost').searchParams.get('path') || '/ws';
+      if (p === '/gone') return [404, { code: 'not_found', detail: 'no such folder' }];
+      return { path: p, parent: '/', roots: [], truncated: false,
+        entries: p === '/ws' ? [{ name: 'sub', path: '/ws/sub', hidden: false }] : [] };
+    },
     'GET /api/approval-rules': { data: [] },
     'GET /api/conversations/c_ts/agent-options': { data: [MODE], status: 'ready' },
     'PATCH /api/conversations/c_ts': (call) => ({ id: 'c_ts', title: 'Room', workspace: '', ...call.body }),
@@ -166,8 +171,32 @@ test('T6 sections in order on an agent room', async () => {
   const dlg = panel();
   assert.ok(dlg, 'the popover opened');
   const got = headings(dlg).filter((h) => ['Model', 'Effort', 'Agent options', 'Persona', 'Workspace', 'Context'].includes(h));
-  const want = ['Model', 'Effort', 'Agent options', 'Persona', 'Workspace', 'Context'];
+  const want = ['Model', 'Workspace', 'Effort', 'Agent options', 'Persona', 'Context'];
   assert.deepEqual([...new Set(got)], want);
+  render(null, host);
+  host.remove();
+});
+
+// #277: the Workspace section leads the dialog's scrollable body — the
+// bounded scroller is the body the owner scrolls, so its first section is
+// the one visible on open. Model/Generation stays the primary region above
+// it, and every other section keeps its relative order behind Workspace.
+test('T6b Workspace section is first in the dialog body', async () => {
+  state.agentModels = { devin: { status: 'ready', report: 'ready', list: [{ id: 'devin-model[high]', name: 'Devin Model', current: true }] } };
+  const host = await mountChip(agentRoom());
+  chipButton(host).click();
+  await sleep(60);
+  const dlg = panel();
+  assert.ok(dlg, 'the popover opened');
+  const body = [...dlg.querySelectorAll('div')]
+    .find((el) => /\boverflow-y-auto\b/.test(el.className || '') && /\bmax-h-\[45%\]/.test(el.className || ''));
+  assert.ok(body, 'the bounded scroller is the dialog body');
+  const got = headings(body).filter((h) => ['Workspace', 'Effort', 'Agent options', 'Persona', 'Context', 'Output directory'].includes(h));
+  assert.deepEqual(got, ['Workspace', 'Effort', 'Agent options', 'Persona', 'Context'],
+    'Workspace leads the body; the others keep their order');
+  // Open by default: the folder browser is mounted, not collapsed behind a
+  // disclosure — no click is needed for the picker to be on screen.
+  assert.ok(body.querySelector('[role="tablist"]'), 'the picker renders open');
   render(null, host);
   host.remove();
 });
@@ -468,4 +497,108 @@ test('S2 studio image room names the image default', () => {
   assert.ok(host.textContent.includes('Default: NusaBoss workspace/image'), `fallback hint missing: ${host.textContent}`);
   render(null, host); host.remove();
   state.boss = null;
+});
+
+// #268: the Workspace picker's Recent tab shares the working-directory and
+// studio output lists — one localStorage key, newest first, removable rows,
+// and a pick that validates the folder before it binds.
+const RECENT_KEY = 'nusashell.recentFolders';
+const seedRecent = (paths) => localStorage.setItem(RECENT_KEY, JSON.stringify(paths));
+const recentStored = () => JSON.parse(localStorage.getItem(RECENT_KEY) || 'null');
+const drawWorkspacePick = (r, studio, onDone = () => {}) => {
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${WorkspaceBody} room=${r} studio=${studio} onDone=${onDone} />`, host);
+  return host;
+};
+const tab = (host, label) => [...host.querySelectorAll('button')].find((b) => b.getAttribute('role') === 'tab' && b.textContent.trim() === label);
+const removeButtons = (host) => [...host.querySelectorAll('button')].filter((b) => b.getAttribute('aria-label') === 'Remove from recent');
+
+test('W1 Recent tab lists stored folders newest-first with a remove button each', async () => {
+  seedRecent(['/one', '/two']);
+  const host = drawWorkspacePick(room());
+  await sleep(30);
+  tab(host, 'Recent').click();
+  await sleep(20);
+  const rows = [...host.querySelectorAll('button')].filter((b) => (b.getAttribute('title') || '').startsWith('/'));
+  assert.deepEqual(rows.map((b) => b.getAttribute('title')), ['/one', '/two'], 'rows show the full path in stored order');
+  assert.equal(removeButtons(host).length, 2, 'each row has a remove button');
+  localStorage.removeItem(RECENT_KEY);
+  render(null, host); host.remove();
+});
+
+test('W2 Recent tab empty state says exactly "No recent folders yet."', async () => {
+  localStorage.removeItem(RECENT_KEY);
+  const host = drawWorkspacePick(room());
+  await sleep(30);
+  tab(host, 'Recent').click();
+  await sleep(20);
+  assert.ok(host.textContent.includes('No recent folders yet.'), `empty state missing: ${host.textContent}`);
+  render(null, host); host.remove();
+});
+
+test('W3 removing a Recent row drops it from the list and from storage', async () => {
+  seedRecent(['/one', '/two']);
+  const host = drawWorkspacePick(room());
+  await sleep(30);
+  tab(host, 'Recent').click();
+  await sleep(20);
+  removeButtons(host)[0].click();
+  await sleep(20);
+  assert.deepEqual(recentStored(), ['/two'], 'storage dropped the removed path');
+  assert.equal(removeButtons(host).length, 1, 'the row is gone');
+  localStorage.removeItem(RECENT_KEY);
+  render(null, host); host.remove();
+});
+
+test('W4 picking a Recent folder validates it, binds the workspace, and closes', async () => {
+  seedRecent(['/ws/keep']);
+  const r = room();
+  let done = 0;
+  const host = drawWorkspacePick(r, undefined, () => { done++; });
+  await sleep(30);
+  tab(host, 'Recent').click();
+  await sleep(20);
+  const row = [...host.querySelectorAll('button')].find((b) => b.getAttribute('title') === '/ws/keep');
+  row.click();
+  await sleep(50);
+  assert.equal(r.sel.workspace, '/ws/keep', 'the workspace bound the picked path');
+  assert.equal(done, 1, 'the popover closed');
+  assert.deepEqual(recentStored(), ['/ws/keep'], 'the pick stayed recorded');
+  localStorage.removeItem(RECENT_KEY);
+  render(null, host); host.remove();
+});
+
+test('W5 a missing Recent folder shows the not-found error and the row stays', async () => {
+  seedRecent(['/gone']);
+  const r = room();
+  const host = drawWorkspacePick(r);
+  await sleep(30);
+  tab(host, 'Recent').click();
+  await sleep(20);
+  const row = [...host.querySelectorAll('button')].find((b) => b.getAttribute('title') === '/gone');
+  row.click();
+  await sleep(50);
+  assert.ok(host.textContent.includes('Folder not found'), `not-found error missing: ${host.textContent}`);
+  assert.equal(r.sel.workspace, '', 'nothing bound');
+  assert.equal(removeButtons(host).length, 1, 'the row stays removable');
+  localStorage.removeItem(RECENT_KEY);
+  render(null, host); host.remove();
+});
+
+test('W6 "Use this folder" records the pick into the shared recent list', async () => {
+  localStorage.removeItem(RECENT_KEY);
+  const r = room();
+  let done = 0;
+  const host = drawWorkspacePick(r, undefined, () => { done++; });
+  await sleep(50);
+  const use = [...host.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Use this folder');
+  assert.ok(use && !use.disabled, 'Use this folder is ready after the browse lands');
+  use.click();
+  await sleep(30);
+  assert.equal(r.sel.workspace, '/ws', 'the browsed folder bound');
+  assert.equal(done, 1, 'the popover closed');
+  assert.deepEqual(recentStored(), ['/ws'], 'the pick was recorded');
+  localStorage.removeItem(RECENT_KEY);
+  render(null, host); host.remove();
 });

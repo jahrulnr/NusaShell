@@ -123,6 +123,11 @@ export const api = {
   workers: async (parentId) => (await request('GET', '/api/conversations' + q({ workerOf: parentId })))?.data || [],
   conversation: (cid) => request('GET', `/api/conversations/${id(cid)}`),
   messages: (cid, start, limit = 60) => request('GET', `/api/conversations/${id(cid)}/messages` + q({ start, limit })),
+  // rateMessage stores the owner's verdict on an assistant reply — reason
+  // is the optional why, sent only when there are words for it. The answer
+  // is the rating as stored; unrateMessage clears it.
+  rateMessage: (cid, mid, verdict, reason) => request('PUT', `/api/conversations/${id(cid)}/messages/${id(mid)}/feedback`, { body: reason ? { verdict, reason } : { verdict } }),
+  unrateMessage: (cid, mid) => request('DELETE', `/api/conversations/${id(cid)}/messages/${id(mid)}/feedback`),
   // annotate sets any of { title, projectId ('' leaves the project), pinned }.
   // A room's metadata write is a job behind that room's turn: the answer takes as long as the turn.
   annotate: (cid, patch) => request('PATCH', `/api/conversations/${id(cid)}`, { body: patch, timeout: LONG_TIMEOUT_MS }),
@@ -251,6 +256,22 @@ export const api = {
   memoryResetSummary: () => request('GET', '/api/memories/reset-summary'),
   memorySuggestions: (f) => request('GET', '/api/memory-suggestions' + q(f || {})),
   decideMemorySuggestion: (sid, action, edit) => request('POST', `/api/memory-suggestions/${id(sid)}/actions`, { body: { action, edit } }),
+  // The nightly memory pass's state and its manual run — 202 starts it in
+  // the background, 409 while one already runs.
+  memoryMaintenance: () => request('GET', '/api/memory/maintenance'),
+  runMemoryMaintenance: () => request('POST', '/api/memory/maintenance/run'),
+  // Short memory — the topics the nightly pass keeps, at most 50 already
+  // in display order. Forget is final: the pass adds a topic back when
+  // the owner keeps talking about it.
+  memoryShort: () => request('GET', '/api/memory/short'),
+  forgetShortTopic: (tid) => request('DELETE', `/api/memory/short/topics/${id(tid)}`),
+  // Learned lines — what the nightly pass learned about the owner, split by
+  // kind; enabled is memory and learning both on. Forget deletes; promote
+  // moves the line into user.md (about) or soul.md (style) and answers the
+  // updated profile view, or the server's 409/413 text.
+  memoryLearned: () => request('GET', '/api/memory/learned'),
+  forgetLearned: (lid) => request('DELETE', `/api/memory/learned/${id(lid)}`),
+  promoteLearned: (lid) => request('POST', `/api/memory/learned/${id(lid)}/promote`),
   // skills reads one page of the Skills catalog for a workspace root (none:
   // the owner's roots only): q is the server-side search, group the
   // display-group filter, offset/limit the window. The answer carries the
@@ -347,6 +368,16 @@ export const api = {
     form.append('audio', audio, 'voice.' + ((audio.type.split(';')[0].split('/')[1]) || 'webm'));
     return request('POST', '/api/transcriptions', { body: form, timeout: LONG_TIMEOUT_MS, signal });
   },
+  // Offline speech: the install surface behind Settings → Models → Audio.
+  // Progress rides the offline.install socket frame; these are the reads
+  // and verbs around it.
+  offlineStatus: () => request('GET', '/api/media/offline'),
+  offlineSTTInstall: (model) => request('POST', '/api/media/offline/stt/install', { body: { model } }),
+  offlineSTTCancel: () => request('POST', '/api/media/offline/stt/cancel'),
+  offlineSTTRemove: () => request('DELETE', '/api/media/offline/stt'),
+  offlineTTSInstall: (voice, consent) => request('POST', '/api/media/offline/tts/install', { body: { voice, consent } }),
+  offlineTTSCancel: () => request('POST', '/api/media/offline/tts/cancel'),
+  offlineTTSRemove: () => request('DELETE', '/api/media/offline/tts'),
   references: (params, signal) => request('GET', `/api/references?${new URLSearchParams(params)}`, { signal, timeout: 20_000 }),
   // view is a thread's kept draft and side pane; no id is the composer of
   // a thread not started yet. keepalive lets a save outlive the page.
@@ -455,6 +486,10 @@ export const api = {
   deleteMcpServer: (sid) => request('DELETE', `/api/mcp-servers/${id(sid)}`),
   browse: (path) => request('GET', '/api/fs/browse' + q({ path })),
   list: (path) => request('GET', '/api/fs/list' + q({ path })),
+  // The working folder's meaning-search consent: the server's stored
+  // value only, a missing row reads as off.
+  meaningConsent: (path) => request('GET', '/api/fs/meaning-consent' + q({ path })),
+  putMeaningConsent: (path, enabled) => request('PUT', '/api/fs/meaning-consent', { body: { path, enabled } }),
   // Source control of a place's folders. Every path is relative to the
   // repository the selected root resolves to, and a mutation answers the
   // fresh status. Pull and push reach a remote; the server gives them two

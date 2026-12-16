@@ -45,3 +45,44 @@ func ParseAgentModelID(raw string) (string, ConfigSelections) {
 	}
 	return base, picks
 }
+
+// SplitAgentModelID parses one advertised agent model id against the option
+// ids the agent declares (declared: option id → true; never contains "model").
+// All bracket keys declared → split: base and the picks, as ParseAgentModelID does
+// today; member is false. Any bracket key not declared, or an unparseable bracket
+// → the whole id is a member of the group named by its base: picks is nil and
+// member is true when the bracket is parseable, false when the id has no usable
+// bracket (base is then the raw id, which stays its own group).
+func SplitAgentModelID(raw string, declared map[string]bool) (base string, picks ConfigSelections, member bool) {
+	base, picks = ParseAgentModelID(raw)
+	if picks == nil {
+		return base, nil, false
+	}
+	for _, p := range picks {
+		if !declared[p.ID] {
+			return base, nil, true
+		}
+	}
+	return base, picks, false
+}
+
+// DefaultAgentMember resolves a bare group key to one advertised member. It
+// returns current when current is a member of base (its group key equals base);
+// otherwise the first member in members whose group key equals base; otherwise
+// ("", false). It does not build an id string.
+func DefaultAgentMember(base, current string, members []string) (string, bool) {
+	if current != "" {
+		if gk, _, _ := SplitAgentModelID(current, nil); gk == base {
+			return current, true
+		}
+	}
+	for _, m := range members {
+		if m == "" {
+			continue
+		}
+		if gk, _, _ := SplitAgentModelID(m, nil); gk == base {
+			return m, true
+		}
+	}
+	return "", false
+}

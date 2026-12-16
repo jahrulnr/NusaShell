@@ -661,10 +661,10 @@ func (h *Hub) turnResume(c *conn, cmd command) {
 func studioSelection(c *conn, cmd command, studio string, options *mediacodec.Options, params *mediacodec.Params, opts *appjob.SendOptions) bool {
 	switch enum.ModelType(strings.TrimSpace(studio)) {
 	case "":
-	case enum.ModelTypeImage, enum.ModelTypeVideo, enum.ModelTypeSpeech:
+	case enum.ModelTypeImage, enum.ModelTypeVideo, enum.ModelTypeSpeech, enum.ModelTypeMusic:
 		opts.Studio = enum.ModelType(strings.TrimSpace(studio))
 	default:
-		c.push(errorFrame(cmd.RequestID, "invalid_argument", cmd.Type+" payload.studio must be image, video, or speech"))
+		c.push(errorFrame(cmd.RequestID, "invalid_argument", cmd.Type+" payload.studio must be image, video, speech, or music"))
 		return false
 	}
 	if options != nil {
@@ -1312,6 +1312,15 @@ func (h *Hub) ProvidersChanged(providerID string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.broadcastLocked(serverFrame{Type: "providers.changed", Payload: map[string]string{"providerId": providerID}})
+}
+
+// OfflineInstall tells every socket about an offline speech install's
+// progress — engine, model, verify — ending in a done or failed phase. It
+// belongs to no room, so the frame is unsequenced and unjournaled.
+func (h *Hub) OfflineInstall(payload any) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.broadcastLocked(serverFrame{Type: "offline.install", Payload: payload})
 }
 
 // broadcastLocked delivers one unsequenced, unjournaled room-level

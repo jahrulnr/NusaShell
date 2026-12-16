@@ -53,6 +53,10 @@ type Persona struct {
 	description  string
 	instructions string
 	builtin      bool
+	// learnedStyle opts the persona into the learned style block; the
+	// shipped default persona has it on, every other builtin and
+	// owner-made persona off.
+	learnedStyle bool
 	// binding is the model the persona suggests; zero = keep the room's.
 	binding valueobject.RuntimeBinding
 	// effort and upstream ride a provider binding only; unset = keep the
@@ -158,6 +162,10 @@ func (p *Persona) SetDefaults(b valueobject.RuntimeBinding, effort enum.Effort, 
 	return nil
 }
 
+// SetLearnedStyle opts the persona into or out of the learned style
+// block the nightly pass maintains.
+func (p *Persona) SetLearnedStyle(on bool) { p.learnedStyle = on }
+
 // Deletable answers whether the owner may remove the persona.
 func (p Persona) Deletable() error {
 	if p.builtin {
@@ -195,6 +203,7 @@ func (p Persona) Icon() string                               { return p.icon }
 func (p Persona) Description() string                        { return p.description }
 func (p Persona) Instructions() string                       { return p.instructions }
 func (p Persona) Builtin() bool                              { return p.builtin }
+func (p Persona) LearnedStyle() bool                         { return p.learnedStyle }
 func (p Persona) Binding() valueobject.RuntimeBinding        { return p.binding }
 func (p Persona) Effort() enum.Effort                        { return p.effort }
 func (p Persona) Upstream() string                           { return p.upstream }

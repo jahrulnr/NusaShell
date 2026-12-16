@@ -339,6 +339,34 @@ func TestValidateModelRoles(t *testing.T) {
 	}
 }
 
+// The music role is a provider and model pair like the other media
+// roles: off until assigned, and it takes no agent, effort, or fusion.
+func TestValidateModelRoleMusic(t *testing.T) {
+	c, err := Validate([]byte(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Models.Music.Assigned() {
+		t.Fatalf("music role must default off: %+v", c.Models.Music)
+	}
+	c, err = Validate([]byte(`{"models":{"music":{"provider":" or ","model":" google/lyria-3-pro-preview "}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Models.Music.Provider != "or" || c.Models.Music.Model != "google/lyria-3-pro-preview" || !c.Models.Music.Assigned() {
+		t.Fatalf("music role = %+v", c.Models.Music)
+	}
+	for _, raw := range []string{
+		`{"models":{"music":{"agent":"claude"}}}`,
+		`{"models":{"music":{"provider":"or","model":"m","effort":"high"}}}`,
+		`{"models":{"music":{"fusion":"pair"}}}`,
+	} {
+		if _, err := Validate([]byte(raw)); err == nil {
+			t.Fatalf("%s must fail validation", raw)
+		}
+	}
+}
+
 // Utility is the one app job an agent may serve: the agent alone, or the
 // agent with a model pick on the same leaf. Its provider pair stays the
 // alternative, and fusion and effort remain threads-only.

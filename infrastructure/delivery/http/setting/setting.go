@@ -90,8 +90,11 @@ var leaves = map[string]bool{
 	"notifications.events.test":            true,
 	"skills.improvement":                   true,
 	"memory.enabled":                       true,
+	"memory.learn":                         true,
 	"memory.consolidation":                 true,
 	"memory.rerank":                        true,
+	"memory.maintain.at":                   true,
+	"search.backfill":                      true,
 	"models.threads.agent":                 true,
 	"models.threads.provider":              true,
 	"models.threads.model":                 true,
@@ -118,6 +121,8 @@ var leaves = map[string]bool{
 	"models.video.model":            true,
 	"models.speech.provider":        true,
 	"models.speech.model":           true,
+	"models.music.provider":         true,
+	"models.music.model":            true,
 	// The vision role and the send switch behind read_media: the Models page
 	// assigns who reads an image the turn's model cannot, and the switch says
 	// whether a file may be sent at all. Both readings — an image description
@@ -129,6 +134,12 @@ var leaves = map[string]bool{
 	"models.guard.provider": true,
 	"models.guard.model":    true,
 	"media.reading_consent": true,
+	// The offline speech picker on the Audio tab: which catalog model
+	// read_media's offline rung transcribes with, its language hint, and
+	// which installed piper voice speaks.
+	"media.stt_offline_model":    true,
+	"media.stt_offline_language": true,
+	"media.tts_offline_voice":    true,
 	// NusaBoss's own folder and heartbeat. The workspace is a path the owner
 	// chooses for the assistant to work in, not a storage location.
 	"boss.enabled":            true,

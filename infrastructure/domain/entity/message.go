@@ -266,6 +266,12 @@ func EditableMessage(role enum.Role, userType enum.LLMUserType, channelInput boo
 	return role == enum.RoleUser && userType.OwnerInput() && !channelInput
 }
 
+// Rateable reports whether the owner can rate this line: an assistant
+// reply with text.
+func (m Message) Rateable() bool {
+	return m.role == enum.RoleAssistant && strings.TrimSpace(m.content) != ""
+}
+
 // SetContent replaces the message text — the edit primitive. Only the
 // aggregate decides which messages may be rewritten (user-role only).
 // Selections spanned the old text, so they go with it.

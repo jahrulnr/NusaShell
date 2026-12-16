@@ -28,8 +28,13 @@ type upsertBody struct {
 	// both it and apiKey.
 	Credential *credentialInputBody `json:"credential"`
 	// Aggregator absent or "" declares none — the document replaces.
-	Aggregator string           `json:"aggregator"`
-	Models     []modelInputBody `json:"models"`
+	Aggregator string `json:"aggregator"`
+	// BalanceThresholds carries the owner's warn/bad balance levels in the
+	// same {warn, bad} shape the read projection emits. Absent keeps the
+	// stored pair; {"warn":"","bad":""} clears it; a bad pair is the
+	// application's 400, not a transport guess.
+	BalanceThresholds *balanceThresholdsDTO `json:"balanceThresholds"`
+	Models            []modelInputBody      `json:"models"`
 }
 
 // credentialInputBody is the write-side cloud identity: which source
@@ -65,6 +70,12 @@ func (b *upsertBody) toInput(id string) (appprovider.ProviderInput, error) {
 		in.Credential = &appprovider.CloudIdentityInput{
 			Source:         valueobject.CloudIdentitySource(b.Credential.Source),
 			ServiceAccount: b.Credential.ServiceAccount,
+		}
+	}
+	if b.BalanceThresholds != nil {
+		in.BalanceThresholds = &valueobject.BalanceThresholds{
+			Warn: b.BalanceThresholds.Warn,
+			Bad:  b.BalanceThresholds.Bad,
 		}
 	}
 	for _, mb := range b.Models {

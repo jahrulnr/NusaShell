@@ -603,6 +603,29 @@ func TestPlanImportStudioUnbindsWithoutSameKindRole(t *testing.T) {
 	}
 }
 
+// A music studio falls back to the configured Music role the same way the
+// other media kinds fall back to theirs: the pair must really serve music.
+func TestPlanImportStudioMusicRoleFallback(t *testing.T) {
+	providers := &planProviders{snaps: []drepo.ProviderSnapshot{
+		planMediaProvider(t, "gw_mus", planMediaModel(t, "m_mus", enum.ModelTypeMusic, valueobject.MediaOptions{})),
+	}}
+	app := planApp(&planConvs{}, &planProjects{}, providers, &planAgents{}, config.ModelRole{})
+	app.deps.Models.Music = config.ModelRole{Provider: "gw_mus", Model: "m_mus"}
+
+	doc := planStudioDoc()
+	doc.Studio = enum.ModelTypeMusic
+	doc.ProviderID, doc.ModelID = "gw_gone", "m_gone"
+
+	plan, err := app.planImport(t.Context(), doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Document.Runtime != enum.RuntimeStudio || plan.Document.Studio != enum.ModelTypeMusic ||
+		plan.Document.ProviderID != "gw_mus" || plan.Document.ModelID != "m_mus" {
+		t.Fatalf("binding = %s kind %s %s/%s", plan.Document.Runtime, plan.Document.Studio, plan.Document.ProviderID, plan.Document.ModelID)
+	}
+}
+
 // A configured role only counts when its pair really serves the kind: a
 // role naming a video model cannot carry an image room.
 func TestPlanImportStudioRoleMustServeKind(t *testing.T) {

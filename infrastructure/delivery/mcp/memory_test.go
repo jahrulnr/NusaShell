@@ -6,8 +6,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	appmemory "github.com/jahrulnr/nusashell/application/memory"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/redact"
 	repomemory "github.com/jahrulnr/nusashell/infrastructure/repository/memory"
@@ -19,6 +21,14 @@ type oneRoom struct{}
 
 func (oneRoom) Info(_ context.Context, id string) (drepo.ConversationInfo, error) {
 	return drepo.ConversationInfo{ID: id}, nil
+}
+
+func (oneRoom) LoadAt(context.Context, string, int, int) ([]entity.Message, error) {
+	return nil, nil
+}
+
+func (oneRoom) UpdatedSince(context.Context, time.Time) ([]string, error) {
+	return nil, nil
 }
 
 // An agent reaches memory only through this server: save, read the index

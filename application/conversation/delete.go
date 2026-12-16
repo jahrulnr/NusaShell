@@ -135,7 +135,7 @@ func (app *ConversationApp) cleanupDeletedFiles(ctx context.Context, convID stri
 		_ = descriptions.Purge(convID)
 	}
 	app.mu.Lock()
-	picks, recordings, uploads := app.picks, app.recordings, app.uploads
+	picks, recordings, uploads, feedbacks := app.picks, app.recordings, app.uploads, app.feedbacks
 	app.mu.Unlock()
 	if picks != nil {
 		if removed, perr := picks.DeleteConversation(clean, convID); perr == nil {
@@ -156,6 +156,9 @@ func (app *ConversationApp) cleanupDeletedFiles(ctx context.Context, convID stri
 		if n, perr := recordings.DeleteConversation(clean, convID); perr == nil {
 			files.Recordings = n
 		}
+	}
+	if feedbacks != nil {
+		_, _ = feedbacks.DeleteConversation(clean, convID)
 	}
 	return files
 }

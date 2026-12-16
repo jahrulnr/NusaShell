@@ -2,7 +2,7 @@
 import { calls, mockApi, sleep } from './env.mjs';
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseCompositeModelId, shortModelName, groupCatalogModels, modelRowId, variantModelId } from '../lib/models.js';
+import { parseCompositeModelId, shortModelName, groupCatalogModels, modelRowId, variantModelId, variantOptions, variantRepick } from '../lib/models.js';
 import { installDOM, doc } from './dom.mjs';
 import { html, render } from '/vendor/preact/htm-preact.mjs';
 import { state } from '../lib/store.js';
@@ -410,7 +410,7 @@ const roleOffLine = (title) => [...(roleCard(title)?.querySelectorAll('p') || []
 
 test('every off-capable role has a consequence sentence; threads and chat stay automatic', () => {
   assert.deepEqual(Object.keys(ROLE_OFF).sort(),
-    ['embedding', 'guard', 'image', 'rerank', 'speech', 'transcription', 'utility', 'video', 'vision']);
+    ['embedding', 'guard', 'image', 'music', 'rerank', 'speech', 'transcription', 'utility', 'video', 'vision']);
   for (const [id, text] of Object.entries(ROLE_OFF)) assert.ok(text.trim(), `${id} has no off sentence`);
 });
 
@@ -639,14 +639,23 @@ test('a role line lands on its card: href names the tab and the click focuses ro
 });
 
 // #193: aggregator variant entries group by the server-sent canonical id;
-// memberIds maps each effort to the concrete member id the turn sends.
+// variants lists each member's (effort, fast, route) choice, and routes
+// and fasts are the distinct values the group offers.
 const opusVariants = () => [
   { id: 'cu/claude-opus-5-5-high', name: 'Opus 5.5', canonical: 'claude-opus-5-5', variant: { route: 'cu', effort: 'high' } },
   { id: 'cu/claude-opus-5-5-high-fast', name: 'Opus 5.5', canonical: 'claude-opus-5-5', variant: { route: 'cu', effort: 'high', fast: true } },
   { id: 'cursor/claude-opus-5-5-low', name: 'Opus 5.5', canonical: 'claude-opus-5-5', variant: { route: 'cursor', effort: 'low' } },
 ];
 
-test('W1 variant entries collapse to one group: default member id, sorted efforts, memberIds', () => {
+// #258: the route/fast fixture — the server list for one canonical group.
+const opusRouteVariants = () => [
+  { id: 'cu/claude-opus-5-5-high', name: 'Opus 5.5', canonical: 'claude-opus-5-5', variant: { route: 'cu', effort: 'high' } },
+  { id: 'cu/claude-opus-5-5-high-fast', name: 'Opus 5.5', canonical: 'claude-opus-5-5', variant: { route: 'cu', effort: 'high', fast: true } },
+  { id: 'cursor/claude-opus-5-5-high-fast', name: 'Opus 5.5', canonical: 'claude-opus-5-5', variant: { route: 'cursor', effort: 'high', fast: true } },
+  { id: 'cursor/claude-opus-5-5-low', name: 'Opus 5.5', canonical: 'claude-opus-5-5', variant: { route: 'cursor', effort: 'low' } },
+];
+
+test('W1 variant entries collapse to one group: default member id, sorted efforts, variants, routes, fasts', () => {
   const rows = groupCatalogModels(opusVariants(), { source: 'provider' });
   assert.equal(rows.length, 1);
   const g = rows[0];
@@ -654,17 +663,35 @@ test('W1 variant entries collapse to one group: default member id, sorted effort
   assert.equal(g.id, 'cu/claude-opus-5-5-high', 'no no-effort member, so the first non-fast member is the default');
   assert.equal(g.name, 'Opus 5.5');
   assert.deepEqual(g.efforts, ['low', 'high']);
-  assert.deepEqual(g.memberIds, {
-    high: 'cu/claude-opus-5-5-high',
-    low: 'cursor/claude-opus-5-5-low',
-  });
+  assert.deepEqual(g.variants, [
+    { id: 'cu/claude-opus-5-5-high', effort: 'high', fast: false, route: 'cu' },
+    { id: 'cu/claude-opus-5-5-high-fast', effort: 'high', fast: true, route: 'cu' },
+    { id: 'cursor/claude-opus-5-5-low', effort: 'low', fast: false, route: 'cursor' },
+  ]);
+  assert.deepEqual(g.routes, ['cu', 'cursor']);
+  assert.deepEqual(g.fasts, [false, true]);
 });
 
-test('W2 variantModelId resolves an effort to its member id and falls back to the group id', () => {
-  const [g] = groupCatalogModels(opusVariants(), { source: 'provider' });
-  assert.equal(variantModelId(g, 'low'), 'cursor/claude-opus-5-5-low');
-  assert.equal(variantModelId(g, 'xhigh'), g.id, 'an effort with no member falls back');
-  assert.equal(variantModelId(g, ''), g.id, 'no-effort falls back when no member has none');
+test('W2 variantModelId resolves only the (effort, fast, route) members the server listed', () => {
+  const [g] = groupCatalogModels(opusRouteVariants(), { source: 'provider' });
+  const pick = (effort, fast, route) => ({ effort, fast, route });
+  // a–e: the exact member each listed combination resolves to, and null
+  // for the combinations the list does not carry — no group-default
+  // fallback.
+  assert.equal(variantModelId(g, pick('high', true, 'cursor')), 'cursor/claude-opus-5-5-high-fast');
+  assert.equal(variantModelId(g, pick('high', false, 'cu')), 'cu/claude-opus-5-5-high');
+  assert.equal(variantModelId(g, pick('low', true, 'cu')), null);
+  assert.equal(variantModelId(g, pick('low', false, 'cursor')), 'cursor/claude-opus-5-5-low');
+  assert.equal(variantModelId(g, pick('high', false, 'cursor')), null);
+  // f: the route and fast values the selectors offer are exactly the
+  // group's own.
+  assert.deepEqual(g.routes, ['cu', 'cursor']);
+  assert.deepEqual(g.fasts, [false, true]);
+  // No group and no matching member both answer null — the picker never
+  // sends one.
+  assert.equal(variantModelId(null, pick('high', false, 'cu')), null);
+  const [plain] = groupCatalogModels([{ id: 'plain-1', name: 'Plain' }], { source: 'provider' });
+  assert.equal(variantModelId(plain, pick('high', false, 'cu')), null);
 });
 
 test('W3 an entry with canonical but no variant keeps its own row', () => {
@@ -699,5 +726,168 @@ test('W5 agent-style composite rows group exactly as before', () => {
   assert.equal(rows[0].name, '6 Luna');
   assert.deepEqual(rows[0].efforts, ['low', 'high']);
   assert.equal(rows[0].variantGroup, undefined);
-  assert.equal(rows[0].memberIds, undefined);
+  assert.equal(rows[0].variants, undefined);
+});
+
+// #285 re-pick: each control offers every value the group carries for its
+// key — variantOptions is selection-independent, and variantRepick moves
+// the other keys to the nearest member when no exact member exists.
+test('W10 variantOptions offers every value the group carries for each key', () => {
+  const [g] = groupCatalogModels(opusRouteVariants(), { source: 'provider' });
+  const o = variantOptions(g);
+  const vals = (key) => (o.keys.find((k) => k.key === key) || { values: [] }).values;
+  // efforts keep the canonical order ('' sorts last); routes and fasts
+  // follow member order.
+  assert.deepEqual(vals('effort'), ['low', 'high']);
+  assert.deepEqual(vals('route'), ['cu', 'cursor']);
+  assert.deepEqual(vals('fast'), [false, true]);
+  // variantOptions still lists a single-value key — the picker's one-value
+  // rule hides its control, the catalog function reports the group's truth.
+  const [one] = groupCatalogModels([
+    { id: 'cu/m-a', name: 'A', canonical: 'm', variant: { route: 'cu', effort: 'high' } },
+    { id: 'cu/m-b', name: 'B', canonical: 'm', variant: { route: 'cu', effort: 'high', fast: true } },
+  ], { source: 'provider' });
+  const o2 = variantOptions(one);
+  assert.deepEqual(o2.keys.map((k) => k.key), ['effort', 'route', 'fast']);
+  assert.deepEqual(o2.keys.find((k) => k.key === 'route').values, ['cu']);
+  assert.deepEqual(o2.keys.find((k) => k.key === 'fast').values, [false, true]);
+});
+
+test('W11 every value variantOptions offers repicks to a member', () => {
+  const [g] = groupCatalogModels(opusRouteVariants(), { source: 'provider' });
+  const sel = (effort, fast, route) => ({ effort, fast, route });
+  for (const m of g.variants) {
+    const base = sel(m.effort, m.fast, m.route);
+    const o = variantOptions(g);
+    for (const k of o.keys) {
+      for (const v of k.values) {
+        // P3: a value the group offers always finds a member — the repick
+        // never returns null for an offered value.
+        const r = variantRepick(g, base, k.key, v);
+        assert.ok(r, `${m.id}: ${k.key}=${v} repicked to nothing`);
+        assert.ok(g.variantMembers.some((mm) => mm.id === r.id), `${m.id}: ${k.key}=${v} named a non-member`);
+      }
+    }
+  }
+});
+
+test('W12 the absent effort value is offered only when a member lacks effort', () => {
+  // Two members, efforts "" and "high", both fast-off at route cu: the
+  // empty effort is a value the group carries, so it is offered.
+  const [g] = groupCatalogModels([
+    { id: 'cu/claude-opus-5-5', name: 'Opus 5.5', canonical: 'claude-opus-5-5', variant: { route: 'cu' } },
+    { id: 'cu/claude-opus-5-5-high', name: 'Opus 5.5', canonical: 'claude-opus-5-5', variant: { route: 'cu', effort: 'high' } },
+  ], { source: 'provider' });
+  const effortVals = (gg) => variantOptions(gg).keys.find((k) => k.key === 'effort').values;
+  assert.deepEqual(effortVals(g), ['high', '']);
+  // The #258 fixture has no no-effort member, so '' is never offered.
+  const [g2] = groupCatalogModels(opusRouteVariants(), { source: 'provider' });
+  assert.deepEqual(effortVals(g2), ['low', 'high']);
+});
+
+// #285 design B: a catalog row may carry server-sent members — the row id
+// is the group key and each member's options are its undeclared bracket
+// keys. The group resolves to the same internal shape the OmniRoute
+// variant markers produce, so variantModelId/variantOptions read one
+// key→value selection for both inputs.
+const opusMemberGroup = () => [{
+  id: 'claude-opus-5-5', name: 'Claude Opus 5.5', current: true,
+  members: [
+    { id: 'claude-opus-5-5[context=300k,effort=medium,fast=false]', options: [
+      { id: 'context', value: '300k' }, { id: 'effort', value: 'medium' }, { id: 'fast', value: 'false' }] },
+    { id: 'claude-opus-5-5[context=300k,effort=max,fast=true]', options: [
+      { id: 'context', value: '300k' }, { id: 'effort', value: 'max' }, { id: 'fast', value: 'true' }] },
+  ],
+}];
+
+test('T1 an ACP member group resolves selections to the advertised member ids', () => {
+  const [g] = groupCatalogModels(opusMemberGroup(), { source: 'agent' });
+  assert.equal(g.id, 'claude-opus-5-5');
+  assert.equal(g.variantGroup, true);
+  assert.equal(g.memberGroup, true);
+  // Keys are the option ids in order of first appearance; values are each
+  // member's options verbatim — the client never parses the member id.
+  assert.deepEqual(g.variantKeys, [{ key: 'context' }, { key: 'effort' }, { key: 'fast' }]);
+  assert.deepEqual(g.variantMembers, [
+    { id: 'claude-opus-5-5[context=300k,effort=medium,fast=false]', values: { context: '300k', effort: 'medium', fast: 'false' } },
+    { id: 'claude-opus-5-5[context=300k,effort=max,fast=true]', values: { context: '300k', effort: 'max', fast: 'true' } },
+  ]);
+  // Each member's own selection resolves to its advertised id.
+  assert.equal(variantModelId(g, { context: '300k', effort: 'medium', fast: 'false' }),
+    'claude-opus-5-5[context=300k,effort=medium,fast=false]');
+  assert.equal(variantModelId(g, { context: '300k', effort: 'max', fast: 'true' }),
+    'claude-opus-5-5[context=300k,effort=max,fast=true]');
+  // (max, false) is not a member — no fallback to another member.
+  assert.equal(variantModelId(g, { context: '300k', effort: 'max', fast: 'false' }), null);
+  // variantOptions is selection-independent under the re-pick rule: each
+  // key offers every value the group carries — context's single value,
+  // effort medium and max, fast false and true.
+  const o = variantOptions(g);
+  assert.deepEqual(o.keys, [
+    { key: 'context', values: ['300k'] },
+    { key: 'effort', values: ['medium', 'max'] },
+    { key: 'fast', values: ['false', 'true'] },
+  ]);
+});
+
+test('T2 a member group whose only member has no options resolves with an empty selection', () => {
+  const [g] = groupCatalogModels([{
+    id: 'solo', name: 'Solo', current: true,
+    members: [{ id: 'solo[fast=true]', options: [] }],
+  }], { source: 'agent' });
+  assert.equal(g.id, 'solo');
+  assert.equal(g.variantGroup, true);
+  assert.deepEqual(g.variantKeys, []);
+  assert.deepEqual(g.variantMembers, [{ id: 'solo[fast=true]', values: {} }]);
+  // An empty selection resolves to the only member; a selection naming
+  // keys the group does not have is ignored — only group keys compare.
+  assert.equal(variantModelId(g, {}), 'solo[fast=true]');
+  assert.equal(variantModelId(g, { fast: 'true' }), 'solo[fast=true]');
+  // No keys means no controls are offered.
+  assert.deepEqual(variantOptions(g).keys, []);
+});
+
+// #285 re-pick: a control change keeps the other values when the result is
+// a member; otherwise it moves to the nearest member carrying the chosen
+// value and reports which other keys moved.
+test('R1 repick fast=true from the first member lands on member 2 and reports effort', () => {
+  const [g] = groupCatalogModels(opusMemberGroup(), { source: 'agent' });
+  const sel = { context: '300k', effort: 'medium', fast: 'false' };
+  const r = variantRepick(g, sel, 'fast', 'true');
+  // (300k, medium, true) is no member — the nearest member carrying
+  // fast=true is member 2, whose effort moved medium → max.
+  assert.equal(r.id, 'claude-opus-5-5[context=300k,effort=max,fast=true]');
+  assert.deepEqual(r.changed, ['effort']);
+});
+
+test('R2 repick effort=medium from the second member lands on member 1 and reports fast', () => {
+  const [g] = groupCatalogModels(opusMemberGroup(), { source: 'agent' });
+  const sel = { context: '300k', effort: 'max', fast: 'true' };
+  const r = variantRepick(g, sel, 'effort', 'medium');
+  assert.equal(r.id, 'claude-opus-5-5[context=300k,effort=medium,fast=false]');
+  assert.deepEqual(r.changed, ['fast']);
+});
+
+test('R3 a change that keeps the other keys resolves exactly with no changed keys', () => {
+  const [g] = groupCatalogModels([{
+    id: 'm', name: 'M',
+    members: [
+      { id: 'm[a=1,b=x,c=on]', options: [{ id: 'a', value: '1' }, { id: 'b', value: 'x' }, { id: 'c', value: 'on' }] },
+      { id: 'm[a=1,b=y,c=on]', options: [{ id: 'a', value: '1' }, { id: 'b', value: 'y' }, { id: 'c', value: 'on' }] },
+      { id: 'm[a=1,b=x,c=off]', options: [{ id: 'a', value: '1' }, { id: 'b', value: 'x' }, { id: 'c', value: 'off' }] },
+    ],
+  }], { source: 'agent' });
+  const sel = { a: '1', b: 'x', c: 'on' };
+  const r = variantRepick(g, sel, 'b', 'y');
+  assert.equal(r.id, 'm[a=1,b=y,c=on]');
+  assert.deepEqual(r.changed, []);
+});
+
+test('R4 a value no member carries repicks to null and nothing is sent', () => {
+  const [g] = groupCatalogModels(opusMemberGroup(), { source: 'agent' });
+  const sel = { context: '300k', effort: 'medium', fast: 'false' };
+  // 'ultra' is carried by no member — unreachable through the controls,
+  // and the function refuses rather than building an id (P3).
+  assert.equal(variantRepick(g, sel, 'effort', 'ultra'), null);
+  assert.equal(variantRepick(g, sel, 'context', '600k'), null);
 });

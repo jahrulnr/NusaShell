@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sync"
 
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
@@ -17,9 +18,11 @@ import (
 
 // Store keeps the files in one folder. Each write is a rename of a whole
 // file, so a reader sees one file's old text or its new one, and writes of
-// different files never meet.
+// different files never meet. The mutex serializes this process's writes so
+// a compare-and-write cannot interleave with another write it observed.
 type Store struct {
 	dir string
+	mu  sync.Mutex
 }
 
 // New keeps the files in dir; the folder is made on the first write.
@@ -54,7 +57,28 @@ func (s *Store) Write(_ context.Context, name, text string) error {
 	if name != valueobject.OwnerUserFile && name != valueobject.OwnerSoulFile {
 		return fmt.Errorf("%q is not a profile file", name)
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return s.write(name, text)
+}
+
+// WriteIfUnchanged replaces one profile file only while it still holds
+// expected — the raw content a Read answered. A file that moved reports
+// false and is left alone.
+func (s *Store) WriteIfUnchanged(_ context.Context, name, expected, text string) (bool, error) {
+	if name != valueobject.OwnerUserFile && name != valueobject.OwnerSoulFile {
+		return false, fmt.Errorf("%q is not a profile file", name)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	current, err := s.read(name)
+	if err != nil {
+		return false, err
+	}
+	if current != expected {
+		return false, nil
+	}
+	return true, s.write(name, text)
 }
 
 func (s *Store) write(name, text string) error {

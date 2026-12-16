@@ -2,6 +2,7 @@ package repoprovider
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -552,6 +553,48 @@ func TestPricingRecordDeclaresZeroExplicitly(t *testing.T) {
 	}
 }
 
+// The per-request rate media calls bill survives the provider record:
+// records written before the field existed read it as undeclared (nil),
+// never as free, and a stored rate round-trips.
+func TestPricingRecordRequestRate(t *testing.T) {
+	dir := t.TempDir()
+	rec := `{"id":"g","style":"completion","endpoint":"https://x","stream":true,"models":[
+		{"id":"old","pricing":{"declared":true,"inputPerM":0,"outputPerM":0,"cacheReadPerM":0,"cacheWritePerM":0,"otherCharges":true}},
+		{"id":"priced","pricing":{"declared":true,"inputPerM":0,"outputPerM":0,"cacheReadPerM":0,"cacheWritePerM":0,"otherCharges":true,"requestRate":0.05}}
+	]}`
+	if err := os.WriteFile(filepath.Join(dir, "g.json"), []byte(rec), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g, err := NewProviderRepository(dir, nil).Load(t.Context(), "g")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, ok := g.Model("old")
+	if !ok {
+		t.Fatal("model old missing")
+	}
+	if rr := old.Pricing().RequestRate(); rr != nil {
+		t.Fatalf("old record RequestRate = %v, want nil", *rr)
+	}
+	priced, ok := g.Model("priced")
+	if !ok {
+		t.Fatal("model priced missing")
+	}
+	rr := priced.Pricing().RequestRate()
+	if rr == nil || *rr != 0.05 {
+		t.Fatalf("priced RequestRate = %v, want 0.05", rr)
+	}
+	enc := encodeProvider(g)
+	for _, mr := range enc.Models {
+		if mr.ID == "priced" && (mr.Pricing == nil || mr.Pricing.RequestRate == nil || *mr.Pricing.RequestRate != 0.05) {
+			t.Fatalf("requestRate did not round-trip: %+v", mr.Pricing)
+		}
+		if mr.ID == "old" && mr.Pricing != nil && mr.Pricing.RequestRate != nil {
+			t.Fatalf("old record gained a requestRate: %+v", mr.Pricing.RequestRate)
+		}
+	}
+}
+
 type failingSecretDelete struct{}
 
 func (failingSecretDelete) Get(context.Context, string) (string, error) { return "", nil }
@@ -860,5 +903,119 @@ func TestLoadNormalizesImpossibleUsableContextWindow(t *testing.T) {
 				t.Fatalf("budget window = %d, want the maximum", got)
 			}
 		})
+	}
+}
+
+// The balanceThresholds key is written only when the owner configured a
+// pair: a provider without them emits no key at all, and the pair
+// round-trips through Save/Load as the domain value.
+func TestBalanceThresholdsSavedOnlyWhenSet(t *testing.T) {
+	repo := newRepo(t)
+	g, _ := aggregate.NewProvider("or", "n", "https://openrouter.ai/api", enum.StyleCompletion)
+	if err := repo.Save(t.Context(), &g); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(repo.(*ProviderRepository).file("or"))
+	if strings.Contains(string(raw), "balanceThresholds") {
+		t.Fatalf("unset thresholds wrote a record key: %s", raw)
+	}
+
+	bt, err := valueobject.NewBalanceThresholds("5", "1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g = g.WithBalanceThresholds(bt)
+	if err := repo.Save(t.Context(), &g); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ = os.ReadFile(repo.(*ProviderRepository).file("or"))
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	pair, ok := doc["balanceThresholds"].(map[string]any)
+	if !ok || pair["warn"] != "5" || pair["bad"] != "1" {
+		t.Fatalf("set thresholds missing from record: %s", raw)
+	}
+	got, err := repo.Load(t.Context(), "or")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.BalanceThresholds() != bt {
+		t.Fatalf("loaded thresholds = %+v, want %+v", got.BalanceThresholds(), bt)
+	}
+}
+
+// A provider file written before the field existed loads with unset
+// thresholds and no error — the absent key is the unset spelling.
+func TestBalanceThresholdsLoadAbsentIsUnset(t *testing.T) {
+	dir := t.TempDir()
+	rec := `{"id":"g","style":"completion","endpoint":"https://x","stream":true}`
+	if err := os.WriteFile(filepath.Join(dir, "g.json"), []byte(rec), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g, err := NewProviderRepository(dir, nil).Load(t.Context(), "g")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !g.BalanceThresholds().Unset() {
+		t.Fatalf("pre-feature record thresholds = %+v, want unset", g.BalanceThresholds())
+	}
+}
+
+// typeSource round-trips with the model record: a catalog-set type keeps
+// its provenance across save/load, and a record written before the field
+// existed — a type with no typeSource — reads as owner, the conservative
+// provenance the refresh rule relies on.
+func TestModelTypeSourceRoundtrip(t *testing.T) {
+	repo := newRepo(t)
+	g, _ := aggregate.NewProvider("g", "n", "https://x", enum.StyleCompletion)
+	cat, _ := entity.NewModel("cat-model")
+	cat.SetModelType(enum.ModelTypeMusic)
+	cat.SetTypeSource(enum.TypeSourceCatalog)
+	own, _ := entity.NewModel("own-model")
+	own.SetModelType(enum.ModelTypeVideo)
+	own.SetTypeSource(enum.TypeSourceOwner)
+	g.SetModels([]entity.Model{cat, own})
+	if err := repo.Save(t.Context(), &g); err != nil {
+		t.Fatal(err)
+	}
+	got, err := repo.Load(t.Context(), "g")
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]entity.Model{}
+	for _, m := range got.Models() {
+		byID[m.ID()] = m
+	}
+	if byID["cat-model"].TypeSource() != enum.TypeSourceCatalog ||
+		byID["cat-model"].ModelType() != enum.ModelTypeMusic {
+		t.Fatalf("catalog provenance lost: %q/%q", byID["cat-model"].ModelType(), byID["cat-model"].TypeSource())
+	}
+	if byID["own-model"].TypeSource() != enum.TypeSourceOwner {
+		t.Fatalf("owner provenance lost: %q", byID["own-model"].TypeSource())
+	}
+}
+
+func TestModelTypeSourceAbsentReadsOwner(t *testing.T) {
+	dir := t.TempDir()
+	rec := `{"id":"g","style":"completion","endpoint":"https://x","stream":true,
+		"models":[{"id":"m","modelType":"music"},{"id":"n","modelType":"video","typeSource":"catalog"}]}`
+	if err := os.WriteFile(filepath.Join(dir, "g.json"), []byte(rec), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g, err := NewProviderRepository(dir, nil).Load(t.Context(), "g")
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]entity.Model{}
+	for _, m := range g.Models() {
+		byID[m.ID()] = m
+	}
+	if byID["m"].TypeSource() != enum.TypeSourceOwner {
+		t.Fatalf("pre-provenance record must read owner, got %q", byID["m"].TypeSource())
+	}
+	if byID["n"].TypeSource() != enum.TypeSourceCatalog {
+		t.Fatalf("explicit catalog source not decoded: %q", byID["n"].TypeSource())
 	}
 }

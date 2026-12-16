@@ -507,7 +507,19 @@ type messageDTO struct {
 	// DeliveryFailures are the chats that refused this reply: a lost
 	// message the room states rather than hides.
 	DeliveryFailures []deliveryFailureDTO `json:"deliveryFailures,omitempty"`
-	CreatedAt        time.Time            `json:"createdAt"`
+	// Feedback is the owner's rating of an assistant reply — the object
+	// when rated, null when not. It is present on every assistant message
+	// and absent on every other role: a typed nil marshals null, a nil
+	// interface omits the key.
+	Feedback  any       `json:"feedback,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+// feedbackDTO is the owner's rating of one reply.
+type feedbackDTO struct {
+	Verdict   string `json:"verdict"`
+	Reason    string `json:"reason"`
+	UpdatedAt int64  `json:"updatedAt"`
 }
 
 // deliveryFailureDTO is one chat that refused a reply.
@@ -542,13 +554,27 @@ type messagePartDTO struct {
 	SteerInput string `json:"steerInput,omitempty"`
 }
 
-func toMessage(m entity.Message) messageDTO {
+// toMessage projects one stored line. ratings is the room's feedback map
+// keyed by message id — nil where no rating context exists (the import
+// fingerprint), which reads every assistant line as unrated.
+func toMessage(m entity.Message, ratings map[string]valueobject.MessageFeedback) messageDTO {
 	out := messageDTO{
 		ID:        m.ID(),
 		Role:      m.Role().String(),
 		Content:   m.Content(),
 		Finish:    m.FinishReason().String(),
 		CreatedAt: m.CreatedAt(),
+	}
+	if m.Role() == enum.RoleAssistant {
+		if fb, ok := ratings[m.ID()]; ok {
+			out.Feedback = feedbackDTO{
+				Verdict:   fb.Verdict().String(),
+				Reason:    fb.Reason(),
+				UpdatedAt: fb.UpdatedAt().UnixMilli(),
+			}
+		} else {
+			out.Feedback = (*feedbackDTO)(nil)
+		}
 	}
 	if m.InterruptCause() != "" {
 		out.InterruptCause = m.InterruptCause().String()

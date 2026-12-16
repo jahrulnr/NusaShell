@@ -208,7 +208,7 @@ func importMessages(t *testing.T) []messageDTO {
 	assistant.RecordDelivery([]valueobject.Attachment{sent}, valueobject.ReceiptRead)
 	assistant.RecordDeliveryFailure(valueobject.DeliveryFailure{Channel: "telegram", Chat: "chat_9", Reason: "blocked"})
 
-	return []messageDTO{toMessage(user), toMessage(assistant)}
+	return []messageDTO{toMessage(user, nil), toMessage(assistant, nil)}
 }
 
 func TestDecodeImportDocumentCurrentShape(t *testing.T) {

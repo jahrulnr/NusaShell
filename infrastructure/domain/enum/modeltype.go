@@ -11,7 +11,8 @@ const (
 	ModelTypeImage         ModelType = "image"         // text/image to image
 	ModelTypeSpeech        ModelType = "speech"        // text to speech (TTS)
 	ModelTypeTranscription ModelType = "transcription" // speech/audio to text (STT)
-	ModelTypeAudio         ModelType = "audio"         // other audio (music, audio understanding)
+	ModelTypeAudio         ModelType = "audio"         // other audio (audio understanding)
+	ModelTypeMusic         ModelType = "music"         // a generated music track, priced per request
 	ModelTypeRerank        ModelType = "rerank"
 	ModelTypeDecision      ModelType = "decision" // answers only from caller-supplied choices
 	ModelTypeRealtime      ModelType = "realtime" // live bidirectional session (voice/text), not a request/response turn
@@ -24,7 +25,7 @@ func (t ModelType) String() string {
 func ParseModelType(v string) (ModelType, bool) {
 	switch t := ModelType(v); t {
 	case ModelTypeText, ModelTypeEmbedding, ModelTypeVideo, ModelTypeImage,
-		ModelTypeSpeech, ModelTypeTranscription, ModelTypeAudio,
+		ModelTypeSpeech, ModelTypeTranscription, ModelTypeAudio, ModelTypeMusic,
 		ModelTypeRerank, ModelTypeDecision, ModelTypeRealtime:
 		return t, true
 	}

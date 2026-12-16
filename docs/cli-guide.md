@@ -453,6 +453,8 @@ Rules that bite:
   than appending.
 - `set` refuses a *broken* record outright — repair it with a full `add`
   or `delete` it.
+- `nusashell provider set` keeps the warn and bad levels; they are set in
+  the provider settings dialog.
 - On a TTY, `nusashell provider add <id>` with missing fields drops into the
   same prompts the wizard uses, including a hidden API-key prompt.
   Piped stdin requires `--style` and `--endpoint`.
@@ -687,6 +689,20 @@ them), and `--policy ask|auto_safe|auto_all`:
 Log in with each agent's own CLI before first use. A running server picks
 up changes on the agent's next turn.
 
+## Managing personas: `nusashell persona`
+
+Personas — how a room's assistant approaches its work — live in local
+storage; no server needs to run. `list`/`show` read them, `create`/`edit`
+write the same fields the WebUI's editor does (name, icon, description,
+instructions, and one suggested model side), `delete` removes an
+owner-made one, and `reset` returns a built-in to how it ships.
+
+`create`/`edit` take `--learned-style` or `--no-learned-style` to set the
+persona's **Use learned style** toggle — whether the `## Learned style`
+block the nightly memory pass keeps reaches this persona's section. Only
+the flag given moves; a new persona defaults to off and a built-in reset
+returns the shipped value (`on` for `default`, off for the rest).
+
 ## Managing fusions: `nusashell fusion`
 
 Configure the per-Fusion sidekick wait in **Settings → Fusions**; the CLI shows these values and preserves them on edits but has no wait-setting flags. The target defaults to 5 minutes (270 seconds after the 30-second margin). Progress-capable clients may wait without periodic releases by default; the setting can be disabled. External timeouts and cache retention are not guaranteed. See [Pair two runtimes in a fusion](tutorials/fusions.md#configure-the-wait).
@@ -746,8 +762,10 @@ a write sets options for an agent side, the CLI first asks a running server
 what that agent declares — `--addr HOST:PORT`, then `$NUSASHELL_ADDR`, then
 the configured server port. The CLI does not start or probe the agent
 offline itself. The checked picks are the effective stored list: the
-repeatable option flags plus any session picks embedded in a composite agent
-model id such as `model[fast=true]`. On `create` every agent side with picks
+repeatable option flags. A bracket model id is either a split (a key the
+agent declares as an option is sent as that option) or a group member
+(an undeclared key; the advertised id is sent verbatim). Read `members`
+on the catalog row, not the id string. On `create` every agent side with picks
 is checked; on `edit` a side is checked only when its `--option`, `--agent`,
 or `--model` flag is given, so editing only a description does not
 revalidate unchanged picks.
@@ -916,6 +934,15 @@ locations, and `<storage>/chrome`) or lists the ways to install one;
 Testing's headless shell into `<storage>/chrome` (no root), `pkg:<manager>`
 installs `chromium` with the system package manager. Settings → Tools offers
 the same. No server needs to run.
+
+`nusashell browser login [profile]` sign-ins by hand. It opens the profile in a
+visible window with no automation attached (no DevTools channel, no headless
+mode), because Google and other sites refuse sign-ins from automated browsers.
+The window runs the same keyring flags as the server's launch, so the cookies
+it stores decrypt in the threads' sessions. It holds the storage lease
+exclusively: the server cannot start, and no other command can run, until the
+window closes. It needs a display. Enter the password yourself; the agent
+never sees it.
 
 Profile folders live under `<storage>/browser` unless `browser.dir` names
 another place — one folder per profile, each keeping its logins across
@@ -1090,7 +1117,8 @@ running server and does not start an agent process. `--json` prints
 the `ModelCatalog` object in [the API contract](api/contract.md#read-only-model-list).
 
 `known` lists each model (`id`, `name`, and `current` when it is the
-one in force). A known empty catalog prints `no models`. `unknown`
+one in force). A row with `members` prints its base id; its members
+are not printed. A known empty catalog prints `no models`. `unknown`
 prints `unknown`, the default that will apply, and the reason — it
 does not print an empty list. An agent that needs sign-in, or a
 provider that is missing, prints that cause and no catalog.
@@ -1120,6 +1148,19 @@ A window whose reset time has already passed is from the previous window;
 `--refresh` reads the new one. A named subject the server does not know,
 or whose refresh fails, exits 1.
 
+The ChatGPT sign-in provider shows the same 5-hour and weekly windows as
+the Codex agent, read with the sign-in NusaShell holds. The endpoint is
+not documented by OpenAI.
+
+The Antigravity agent shows its weekly Gemini quota, and any 5-hour
+window the CLI reports, read through the Antigravity CLI's own `usage`
+command. NusaShell never reads the sign-in token.
+
+A billing-based provider shows its balance and, when set, its warn and
+bad levels; `nusashell usage` prints `balance` and `spend` for these
+providers. The balance is read live from the provider with the key
+NusaShell holds. No window is shown for a key without a limit.
+
 ### `nusashell conversations`
 
 A terminal client for the built-in `conversation` MCP tools — useful for an
@@ -1148,7 +1189,10 @@ nusashell conversations export --project nusashell
 
 The commands mirror the tools: `list`, `projects`, `create-project`,
 `personas`, `search`, `export`, `read`, `wait`, `send`, `stop`, `spawn`, and
-`report`. `create-project` calls `create_project`: its positional folders must
+`report`. `search` finds messages by words first. When an embedding model
+is set, it also lists messages that match by meaning, with `match: "meaning"`
+and a `score`. Read around a meaning hit before you rely on it.
+`create-project` calls `create_project`: its positional folders must
 be absolute paths of existing directories, the first is primary, and the
 command does not move the calling thread into the project. `spawn --persona` runs the new thread on that persona,
 and on the model it brings when you name no `--agent` or `--provider`. With no runtime at all, it runs on the owner's default thread model (Settings → Models → New threads), which may be a fusion. `send`

@@ -185,6 +185,10 @@ type Deps struct {
 	// Personas resolves the persona each room runs; nil runs every room
 	// without one.
 	Personas drepo.Persona
+	// LearnedBlocks renders the learned about/style delivery blocks; the
+	// style block rides only a persona with learnedStyle on. Nil or an
+	// empty answer delivers no learned text.
+	LearnedBlocks func(ctx context.Context) (about, style string, err error)
 	// Fusions resolves the fusion a room leads; nil runs every room alone.
 	Fusions drepo.Fusion
 	// Sidekicks ends a lead's persistent sidekick when the fusion binding it
@@ -198,6 +202,9 @@ type Deps struct {
 	// Skills resolves the catalog the committed head's skills section
 	// renders and diffs; nil means no skills section joins the head.
 	Skills drepo.Skills
+	// Board reads ticket bodies for the skill hints a ticket reference
+	// stamps at send time; nil leaves every ticket reference board-only.
+	Board drepo.Board
 	// OnDeleted runs after a room is deleted, for state other use cases
 	// keep about it (chat links). Nil means nothing else to clean.
 	OnDeleted func(convID string)

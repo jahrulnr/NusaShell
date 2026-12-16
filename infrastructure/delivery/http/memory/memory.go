@@ -5,12 +5,18 @@ package memory
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"net/url"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
 	appmemory "github.com/jahrulnr/nusashell/application/memory"
+	appprofile "github.com/jahrulnr/nusashell/application/profile"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/internal/transport"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
 // Service is the memory use case. *appmemory.App satisfies it.
@@ -24,14 +30,32 @@ type Service interface {
 	DecideProposal(ctx context.Context, id, action string, edit *appmemory.ProposalEdit) (appmemory.ProposalView, error)
 	Reset(ctx context.Context, scope, project string) (appmemory.ResetResult, error)
 	ResetSummary(ctx context.Context) (appmemory.ResetSummary, error)
+	Maintenance(ctx context.Context, now time.Time) (appmemory.MaintenanceView, error)
+	StartMaintenance(ctx context.Context, now time.Time) error
+	ShortMemory(ctx context.Context) (*aggregate.ShortMemory, error)
+	ForgetTopic(ctx context.Context, id string) (bool, error)
+	Learned(ctx context.Context) (appmemory.LearnedView, error)
+	ForgetLearned(ctx context.Context, id string) (bool, error)
+	PromoteLearned(ctx context.Context, id string) (appprofile.View, error)
 }
 
-// Register mounts the routes under /api. A nil service registers nothing.
-func Register(api *gin.RouterGroup, svc Service) {
-	if svc == nil {
+// Deps wires the use case; a nil Service leaves the routes unregistered.
+// Jobs is the server-lifecycle context an accepted maintenance run
+// borrows, so a client disconnect cannot cancel it; nil means Background.
+type Deps struct {
+	Service Service
+	Jobs    context.Context
+}
+
+func Register(api *gin.RouterGroup, d Deps) {
+	if d.Service == nil {
 		return
 	}
-	s := &server{svc: svc}
+	jobs := d.Jobs
+	if jobs == nil {
+		jobs = context.Background()
+	}
+	s := &server{svc: d.Service, jobs: jobs}
 	api.GET("/memories", s.list)
 	api.POST("/memories", s.create)
 	api.PUT("/memories/:id", s.update)
@@ -41,9 +65,19 @@ func Register(api *gin.RouterGroup, svc Service) {
 	api.GET("/memories/reset-summary", s.resetSummary)
 	api.GET("/memory-suggestions", s.proposals)
 	api.POST("/memory-suggestions/:id/actions", s.decide)
+	api.GET("/memory/maintenance", s.maintenance)
+	api.POST("/memory/maintenance/run", s.maintenanceRun)
+	api.GET("/memory/short", s.short)
+	api.DELETE("/memory/short/topics/:id", s.forgetTopic)
+	api.GET("/memory/learned", s.learned)
+	api.DELETE("/memory/learned/:id", s.forgetLearned)
+	api.POST("/memory/learned/:id/promote", s.promoteLearned)
 }
 
-type server struct{ svc Service }
+type server struct {
+	svc  Service
+	jobs context.Context
+}
 
 // list answers one page of the memories matching the filter, newest
 // first — or most relevant first with q.
@@ -209,6 +243,151 @@ func (s *server) decide(c *gin.Context) {
 		return
 	}
 	v, err := s.svc.DecideProposal(c.Request.Context(), id, body.Action, body.Edit)
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(200, v)
+}
+
+// maintenanceDTO is the nightly pass's state: times in Unix ms, 0 when
+// never.
+type maintenanceDTO struct {
+	At            string `json:"at"`
+	LastRunAt     int64  `json:"lastRunAt"`
+	LastRunStatus string `json:"lastRunStatus"`
+	LastRunError  string `json:"lastRunError"`
+	NextRunAt     int64  `json:"nextRunAt"`
+}
+
+func unixMs(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.UnixMilli()
+}
+
+// maintenance answers the pass's schedule and last outcome; the time is
+// read once per request.
+func (s *server) maintenance(c *gin.Context) {
+	v, err := s.svc.Maintenance(c.Request.Context(), time.Now())
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(200, maintenanceDTO{
+		At:            v.At,
+		LastRunAt:     unixMs(v.LastRunAt),
+		LastRunStatus: v.LastRunStatus.String(),
+		LastRunError:  v.LastRunError,
+		NextRunAt:     unixMs(v.NextRunAt),
+	})
+}
+
+// maintenanceRun starts the pass in the background on the server's
+// lifecycle context: 202 when it started, 409 while one runs. Memory-off
+// or a missing utility model is a skipped run, not an error.
+func (s *server) maintenanceRun(c *gin.Context) {
+	err := s.svc.StartMaintenance(s.jobs, time.Now())
+	switch {
+	case err == nil:
+		c.Status(http.StatusAccepted)
+	case errors.Is(err, appmemory.ErrMaintenanceRunning):
+		transport.RespondError(c, apperror.New(http.StatusConflict, appmemory.ErrMaintenanceRunning.Error(), err))
+	default:
+		transport.RespondError(c, err)
+	}
+}
+
+// shortTopicDTO is one short-memory topic as the owner reads it: the
+// weight is the raw number the pass keeps, no rounding on the wire.
+type shortTopicDTO struct {
+	ID       string  `json:"id"`
+	Label    string  `json:"label"`
+	Summary  string  `json:"summary"`
+	Weight   float64 `json:"weight"`
+	DaysSeen int     `json:"daysSeen"`
+	LastSeen string  `json:"lastSeen"`
+}
+
+// short answers the owner's whole short memory in Top order — the set is
+// capped at ShortMemoryMaxTopics, so there is no paging and an empty set
+// is an empty array, never null.
+func (s *server) short(c *gin.Context) {
+	sm, err := s.svc.ShortMemory(c.Request.Context())
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	topics := sm.Top(aggregate.ShortMemoryMaxTopics)
+	out := make([]shortTopicDTO, len(topics))
+	for i, t := range topics {
+		out[i] = shortTopicDTO{
+			ID: t.ID(), Label: t.Label(), Summary: t.Summary(),
+			Weight: t.Weight(), DaysSeen: t.DaysSeen(), LastSeen: t.LastSeen(),
+		}
+	}
+	c.JSON(200, gin.H{"topics": out})
+}
+
+// forgetTopic deletes one short-memory topic. ForgetTopic waits out a
+// running pass, so the pass cannot save the topic back; a gone id is a
+// 404, a malformed one the path check's 400.
+func (s *server) forgetTopic(c *gin.Context) {
+	id, ok := transport.PathID(c)
+	if !ok {
+		return
+	}
+	removed, err := s.svc.ForgetTopic(c.Request.Context(), id)
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	if !removed {
+		transport.RespondError(c, apperror.New(http.StatusNotFound, "no such short-memory topic", nil))
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+// learned answers the owner's learned lines split by kind, with whether
+// learning is on; the stored lists answer either way.
+func (s *server) learned(c *gin.Context) {
+	v, err := s.svc.Learned(c.Request.Context())
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(200, v)
+}
+
+// forgetLearned deletes one learned line; a gone id is a 404.
+func (s *server) forgetLearned(c *gin.Context) {
+	id, ok := transport.PathID(c)
+	if !ok {
+		return
+	}
+	removed, err := s.svc.ForgetLearned(c.Request.Context(), id)
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	if !removed {
+		transport.RespondError(c, apperror.New(http.StatusNotFound, "no such learned line", nil))
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+// promoteLearned moves one learned line into the owner profile — user.md
+// for about, soul.md for style — and answers the updated profile view.
+// The use case owns the 413/409/404 mapping.
+func (s *server) promoteLearned(c *gin.Context) {
+	id, ok := transport.PathID(c)
+	if !ok {
+		return
+	}
+	v, err := s.svc.PromoteLearned(c.Request.Context(), id)
 	if err != nil {
 		transport.RespondError(c, err)
 		return

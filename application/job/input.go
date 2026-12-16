@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
@@ -61,10 +62,14 @@ type InputReference struct {
 	Kind  string `json:"kind"`
 	ID    string `json:"id"`
 	Label string `json:"label"`
-	URL   string `json:"url,omitempty"`
-	Live  bool   `json:"live,omitempty"`
-	Start int    `json:"start"`
-	End   int    `json:"end"`
+	// URL and Live are the browser_tab send-time resolution; Skills is
+	// the ticket send-time resolution. All stay absent on every other
+	// kind and on references accepted before the fields existed.
+	URL    string   `json:"url,omitempty"`
+	Live   bool     `json:"live,omitempty"`
+	Skills []string `json:"skills,omitempty"`
+	Start  int      `json:"start"`
+	End    int      `json:"end"`
 }
 
 func inputReferences(in []valueobject.Reference) []InputReference {
@@ -73,7 +78,7 @@ func inputReferences(in []valueobject.Reference) []InputReference {
 	}
 	out := make([]InputReference, 0, len(in))
 	for _, r := range in {
-		out = append(out, InputReference{Kind: r.Kind().String(), ID: r.ID(), Label: r.Label(), URL: r.URL(), Live: r.Live(), Start: r.Start(), End: r.End()})
+		out = append(out, InputReference{Kind: r.Kind().String(), ID: r.ID(), Label: r.Label(), URL: r.URL(), Live: r.Live(), Skills: r.Skills(), Start: r.Start(), End: r.End()})
 	}
 	return out
 }
@@ -91,6 +96,7 @@ func docReferences(in []InputReference) ([]valueobject.Reference, error) {
 		if ref.Kind() == enum.ReferenceBrowserTab {
 			ref = ref.WithBrowserTab(r.URL, r.Live)
 		}
+		ref = ref.WithSkills(r.Skills)
 		out = append(out, ref)
 	}
 	return out, nil
@@ -129,6 +135,70 @@ func (d Deps) ResolveBrowserTabReferences(convID string, refs []valueobject.Refe
 			}
 		}
 		refs[i] = r.WithBrowserTab(url, live)
+	}
+	return refs
+}
+
+// ResolveTicketSkills stamps each ticket selection with the skills its
+// body asks the model to read: the ticket's "## Relevant skills" names,
+// filtered to the room's catalog, behind "board". The catalog is the same
+// one the turn's skills hydration lists, resolved against the room's
+// workspace — conv is the room's live aggregate when the caller holds it
+// (a send binds the workspace before the message is written); nil loads
+// the stored room, and workspace — the send's workspace pick — covers a
+// room that does not exist yet (a deferred accept). A ticket that cannot
+// be read, a missing board, or a catalog that fails to list degrades to
+// board-only or nothing; the send is never refused.
+func (d Deps) ResolveTicketSkills(ctx context.Context, convID string, conv *aggregate.Conversation, workspace string, refs []valueobject.Reference) []valueobject.Reference {
+	tickets := false
+	for _, r := range refs {
+		if r.Kind() == enum.ReferenceTicket {
+			tickets = true
+			break
+		}
+	}
+	if !tickets {
+		return refs
+	}
+	dir := workspace
+	if conv == nil && d.Convs != nil {
+		conv, _ = d.Convs.Load(ctx, convID)
+	}
+	if conv != nil {
+		dir = conv.Workspace()
+		if driver, ok := d.Environments[conv.Environment()]; ok && driver != nil {
+			dir = TurnWorkspace(conv, driver)
+		}
+	}
+	available := func(string) bool { return false }
+	if d.Skills != nil {
+		if catalog, err := d.Skills.List(ctx, dir); err != nil {
+			if d.Log != nil {
+				d.Log.Warn("ticket skill hints: catalog read failed", "conversation", convID, "error", err)
+			}
+		} else {
+			names := make(map[string]bool, len(catalog.Skills))
+			for _, s := range catalog.Skills {
+				names[s.Name] = true
+			}
+			available = func(name string) bool { return names[name] }
+		}
+	}
+	for i, r := range refs {
+		if r.Kind() != enum.ReferenceTicket {
+			continue
+		}
+		var body string
+		if d.Board != nil {
+			if t, err := d.Board.GetTicket(ctx, r.ID()); err != nil {
+				if d.Log != nil {
+					d.Log.Debug("ticket skill hints: ticket read failed", "conversation", convID, "ticket", r.ID(), "error", err)
+				}
+			} else if t != nil {
+				body = t.Body()
+			}
+		}
+		refs[i] = r.WithSkills(dservice.TicketSkills(dservice.TicketRelevantSkills(body), available))
 	}
 	return refs
 }

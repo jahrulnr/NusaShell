@@ -391,7 +391,7 @@ adapter.
 | `FinishReason` | `stop`, `tool_calls`, `length`, `content_filter`, `interrupted` | Normalized turn end; `length` means tool arguments may be truncated and must not be executed; `interrupted` is a caller cancel, never a provider verdict |
 | `Effort` | `default`, `none`, `low`, `medium`, `high`, `xhigh`, `max` | `IsUnset()` = `""` or `default` → omit from the wire; `max` requires validating model support first |
 | `Modality` | `text`, `image`, `audio`, `video`, `file` | Content kinds for `AcceptsInput`/`AcceptsOutput` and `Attachment.Modality()` |
-| `ModelType` | `text`, `embedding`, `video`, `image`, `speech`, `transcription`, `audio`, `rerank`, `decision` | Catalog categorization matching OpenRouter's model categories |
+| `ModelType` | `text`, `embedding`, `video`, `image`, `speech`, `music`, `transcription`, `audio`, `rerank`, `decision` | Catalog categorization matching OpenRouter's model categories |
 | `TurnEventKind` | `delta`, `reasoning`, `tool_call`, `tool_output`, `finished`, `error` | Which payload a `TurnEvent` carries |
 
 Two extras live in the same package. `Provider` enumerates known provider

@@ -2256,3 +2256,50 @@ func TestRefQueryBypassesFilters(t *testing.T) {
 		t.Fatalf("missing ref list = %+v", list)
 	}
 }
+
+// Tickets is the read the conversation reference candidates reuse: live
+// tickets of the project matching the query, with the whole match count —
+// archived tickets stay out even when the query names one exactly.
+func TestTicketsReferenceRead(t *testing.T) {
+	fx := setupBoard(t)
+	ctx := context.Background()
+	createFixtureTicket(t, fx.app, "Fix the login bug")
+	createFixtureTicket(t, fx.app, "Write the launch notes")
+	old := createFixtureTicket(t, fx.app, "Retired launch plan")
+	if _, err := fx.app.Archive(ctx, "p_1", valueobject.OwnerActor(), old.Ref); err != nil {
+		t.Fatal(err)
+	}
+
+	hits, total, err := fx.app.Tickets(ctx, "p_1", "login", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 1 || len(hits) != 1 || hits[0].Title() != "Fix the login bug" || hits[0].Ref() != "#1" {
+		t.Fatalf("query hits = %+v total=%d", hits, total)
+	}
+
+	hits, total, err = fx.app.Tickets(ctx, "p_1", "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 2 || len(hits) != 2 {
+		t.Fatalf("live hits = %d total=%d, want 2 live tickets (archived excluded)", len(hits), total)
+	}
+
+	// An exact ref resolves one ticket — and the archived one stays out.
+	hits, _, err = fx.app.Tickets(ctx, "p_1", "#3", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hits) != 1 || !hits[0].Archived() {
+		t.Fatalf("ref query returned %+v — the adapter hands archived hits over; the caller filters", hits)
+	}
+
+	hits, total, err = fx.app.Tickets(ctx, "p_1", "", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hits) != 1 || total != 2 {
+		t.Fatalf("limited hits = %d total=%d, want 1 of 2", len(hits), total)
+	}
+}

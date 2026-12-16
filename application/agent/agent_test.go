@@ -113,6 +113,36 @@ func TestModelDefaultIsCheckedAgainstTheAgentModels(t *testing.T) {
 	}
 }
 
+func TestModelDefaultAcceptsAnAdvertisedGroupMember(t *testing.T) {
+	app, rt := fixture(t)
+	rt.models = []dservice.AgentModel{{
+		ID:   "claude-opus-5-5",
+		Name: "Claude Opus 5.5",
+		Members: []dservice.AgentModelMember{
+			{ID: "claude-opus-5-5[context=300k,effort=medium,fast=false]"},
+			{ID: "claude-opus-5-5[context=300k,effort=max,fast=true]"},
+		},
+	}}
+	if err := save(t, app, Input{}); err != nil {
+		t.Fatal(err)
+	}
+	// The group key and an advertised member id are both ids a send may
+	// name, so both are valid defaults (#285 design B).
+	for name, model := range map[string]string{
+		"group key": "claude-opus-5-5",
+		"member id": "claude-opus-5-5[context=300k,effort=max,fast=true]",
+	} {
+		if err := save(t, app, Input{Defaults: valueobject.ConfigSelections{{ID: "model", Value: model}}}); err != nil {
+			t.Errorf("%s: a model the agent advertises was refused: %v", name, err)
+		}
+	}
+	// A bracketed id the catalog does not advertise stays refused.
+	err := save(t, app, Input{Defaults: valueobject.ConfigSelections{{ID: "model", Value: "claude-opus-5-5[context=999k,effort=max,fast=true]"}}})
+	if err == nil || apperror.As(err).StatusCode() != 400 {
+		t.Fatalf("unlisted member err = %v, want a 400", err)
+	}
+}
+
 func TestDefaultsNeedTheAgentToAnswer(t *testing.T) {
 	app, rt := fixture(t)
 	if err := save(t, app, Input{}); err != nil {
@@ -210,5 +240,70 @@ func TestStatusProjectsTerminalEnvOnly(t *testing.T) {
 	}
 	if st.AuthMethods[2].Env == nil || (*st.AuthMethods[2].Env)["API_TOKEN"] != "***" || (*st.AuthMethods[2].Env)["PATH"] != "/auth/bin:/usr/bin" {
 		t.Fatalf("terminal env = %+v", st.AuthMethods[2].Env)
+	}
+}
+
+// A group catalog row carries its advertised member ids — verbatim, in
+// advertised order, with the undeclared bracket keys as options — to the
+// picker; a plain row stays memberless so the wire omits the key (#285).
+func TestAgentModelsProjectGroupMembers(t *testing.T) {
+	repo := repoagent.New(t.TempDir(), nil)
+	rt := &stubRuntime{}
+	app := New(repo, rt, nil, nil)
+	if err := save(t, app, Input{}); err != nil {
+		t.Fatal(err)
+	}
+	models := []dservice.AgentModel{
+		{
+			ID: "claude-opus-5-5", Name: "Claude Opus", Current: true,
+			Members: []dservice.AgentModelMember{
+				{ID: "claude-opus-5-5[context=300k,effort=medium]",
+					Options: valueobject.ConfigSelections{
+						{ID: "context", Value: "300k"},
+						{ID: "effort", Value: "medium"},
+					}},
+				{ID: "claude-opus-5-5[context=300k,effort=max]"},
+			},
+		},
+		{ID: "gpt-6.2-sol", Name: "GPT"},
+	}
+	rt.models = models
+	live, err := app.Models(context.Background(), "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertModelMembers(t, live)
+
+	if err := repo.SaveCatalog(context.Background(), "claude", drepo.AgentCatalog{ModelsReported: true, Models: models}); err != nil {
+		t.Fatal(err)
+	}
+	list, err := app.ModelList(context.Background(), "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertModelMembers(t, list.Models)
+}
+
+func assertModelMembers(t *testing.T, rows []Model) {
+	t.Helper()
+	if len(rows) != 2 {
+		t.Fatalf("rows = %d, want 2", len(rows))
+	}
+	group := rows[0]
+	if group.ID != "claude-opus-5-5" || len(group.Members) != 2 {
+		t.Fatalf("group row = %+v", group)
+	}
+	first := group.Members[0]
+	if first.ID != "claude-opus-5-5[context=300k,effort=medium]" || len(first.Options) != 2 ||
+		first.Options[0] != (ModelOption{ID: "context", Value: "300k"}) ||
+		first.Options[1] != (ModelOption{ID: "effort", Value: "medium"}) {
+		t.Fatalf("first member = %+v", first)
+	}
+	second := group.Members[1]
+	if second.ID != "claude-opus-5-5[context=300k,effort=max]" || second.Options == nil || len(second.Options) != 0 {
+		t.Fatalf("second member = %+v, want a non-nil empty options slice", second)
+	}
+	if rows[1].Members != nil {
+		t.Fatalf("plain row members = %v, want nil", rows[1].Members)
 	}
 }

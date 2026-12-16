@@ -380,16 +380,22 @@ func TestEditWithoutOptionFlagsDoesNotRevalidateStoredPicks(t *testing.T) {
 	}
 }
 
-func TestCompositeAgentModelPicksAreValidated(t *testing.T) {
+// A bracketed agent model id carries no session picks — the runtime resolves
+// split and member ids itself (#285 design B) — so persona and fusion writes
+// validate only the explicit option list.
+func TestBracketedModelIDsCarryNoSessionPicks(t *testing.T) {
 	f := newOptionsFakeServer()
 	srv := httptest.NewServer(f)
 	defer srv.Close()
 	addr := strings.TrimPrefix(srv.URL, "http://")
 
 	storeSandbox(t, "persona-options-cli-")
-	code, _, errOut := runPersona("create", "--name", "CompositeStrict", "--agent", "claude", "--model", "opus[fast=maybe]", "--addr", addr, "--require-options")
-	if code != 1 || !strings.Contains(errOut, "fast=maybe must be true or false") {
-		t.Fatalf("persona composite strict: code=%d stderr=%q", code, errOut)
+	// A bracketed model id carries no session picks — the runtime resolves
+	// split and member ids itself (#285 design B) — so the write validates
+	// only explicit options and a bracket id alone checks nothing.
+	code, _, errOut := runPersona("create", "--name", "CompositeStored", "--agent", "claude", "--model", "opus[fast=maybe]", "--addr", addr, "--require-options")
+	if code != 0 || strings.Contains(errOut, "options") {
+		t.Fatalf("persona bracketed model stores verbatim: code=%d stderr=%q", code, errOut)
 	}
 
 	storeSandbox(t, "fusion-options-cli-")

@@ -17,7 +17,7 @@ Create a conversation from the project in the sidebar, or move an existing conve
 
 The project folders become the workspace for conversations in that project. The primary folder is the working directory; additional folders provide more context to the agent and its file tools.
 
-You can also choose a project or working directory when starting a conversation. A conversation outside a project can still use its own working directory.
+You can also choose a project or working directory when starting a conversation. A conversation outside a project can still use its own working directory. The folder picker has a **Browse** tab for navigating folders and a **Recent** tab for folders you picked before (up to ten, shared with the studio's output-folder picker); you can type a path directly into the path field and press Enter, and each recent row can be removed. In the thread's Workspace settings, the **Search files by meaning** box is off by default and, when on, sends the folder's text to the embedding model.
 
 For a change requested by the owner, the resident NusaBoss thread can use `conversation_edit_project` to rename a project or replace its list of existing folders. It changes the binding, not files on disk. It can also delete a project with `conversation_delete_project`: only the project record goes, the folders on disk and the project's threads stay (the threads are released from the project), and the WebUI's Undo only covers a delete made in the WebUI.
 

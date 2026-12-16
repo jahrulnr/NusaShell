@@ -32,6 +32,14 @@ func (testCredentials) CredentialFor(_ context.Context, p *aggregate.Provider, _
 	return appprovider.Bearer{}, nil
 }
 
+// failCredentials stands in for a credential resolution that failed — a
+// revoked refresh answers the needs-sign-in refusal CredentialFor reports.
+type failCredentials struct{ err error }
+
+func (f failCredentials) CredentialFor(context.Context, *aggregate.Provider, string) (appprovider.Bearer, error) {
+	return appprovider.Bearer{}, f.err
+}
+
 type fakeAgents struct {
 	mu    sync.Mutex
 	rows  map[string]aggregate.Agent
@@ -139,14 +147,20 @@ func (f *fakeProviders) Delete(_ context.Context, id string) error {
 }
 
 type fakeSource struct {
-	mu      sync.Mutex
-	calls   int
-	agents  int
-	provs   int
-	usage   valueobject.PlanUsage
-	err     error
-	started chan struct{}
-	gate    chan struct{}
+	mu        sync.Mutex
+	calls     int
+	agents    int
+	provs     int
+	chatgpt   int
+	chatToken string
+	chatAcct  string
+	balances  int
+	balEpoch  string
+	balKey    string
+	usage     valueobject.PlanUsage
+	err       error
+	started   chan struct{}
+	gate      chan struct{}
 }
 
 func (f *fakeSource) ReadAgent(context.Context, *aggregate.Agent) (valueobject.PlanUsage, error) {
@@ -159,6 +173,22 @@ func (f *fakeSource) ReadAgent(context.Context, *aggregate.Agent) (valueobject.P
 func (f *fakeSource) ReadProvider(_ context.Context, _ *aggregate.Provider, _ string) (valueobject.PlanUsage, error) {
 	f.mu.Lock()
 	f.provs++
+	f.mu.Unlock()
+	return f.read()
+}
+
+func (f *fakeSource) ReadChatGPT(_ context.Context, token string, accountID string) (valueobject.PlanUsage, error) {
+	f.mu.Lock()
+	f.chatgpt++
+	f.chatToken, f.chatAcct = token, accountID
+	f.mu.Unlock()
+	return f.read()
+}
+
+func (f *fakeSource) ReadBalance(_ context.Context, endpoint, key string) (valueobject.PlanUsage, error) {
+	f.mu.Lock()
+	f.balances++
+	f.balEpoch, f.balKey = endpoint, key
 	f.mu.Unlock()
 	return f.read()
 }
@@ -196,6 +226,18 @@ func (f *fakeSource) kindCounts() (int, int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.agents, f.provs
+}
+
+func (f *fakeSource) chatGPTCall() (calls int, token, accountID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.chatgpt, f.chatToken, f.chatAcct
+}
+
+func (f *fakeSource) balanceCall() (calls int, endpoint, key string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.balances, f.balEpoch, f.balKey
 }
 
 func waitCount(t *testing.T, src *fakeSource, want int) {
@@ -468,6 +510,137 @@ func TestRefreshAllSkipsProvidersWhoseLoadFails(t *testing.T) {
 	}
 }
 
+func chatGPTProvider(t *testing.T, providers *fakeProviders) {
+	t.Helper()
+	p, err := aggregate.NewProvider("chatgpt", "ChatGPT", "https://chatgpt.com/backend-api/codex", enum.StyleResponses)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.SetCredential(valueobject.NewOAuthCredential(valueobject.OAuthToken{
+		AccessToken: "at-1",
+		Account:     valueobject.OAuthAccount{ID: "acct-1"},
+	}))
+	providers.mu.Lock()
+	providers.rows["chatgpt"] = p
+	providers.mu.Unlock()
+}
+
+func apiKeyProvider(t *testing.T, providers *fakeProviders, id, endpoint string) {
+	t.Helper()
+	p, err := aggregate.NewProvider(id, "Name "+id, endpoint, enum.StyleCompletion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.SetCredential(valueobject.NewAPIKeyCredential("sk-" + id))
+	providers.mu.Lock()
+	providers.rows[id] = p
+	providers.mu.Unlock()
+}
+
+func TestBalanceHostProviderReadsBalance(t *testing.T) {
+	providers := newFakeProviders("openrouter")
+	apiKeyProvider(t, providers, "openrouter", "https://openrouter.ai/api/v1")
+	src := &fakeSource{usage: valueobject.PlanUsage{Provider: "openrouter"}}
+	app := New(Deps{Credentials: testCredentials{}, Agents: newFakeAgents(), Providers: providers, Source: src})
+	if _, err := app.Refresh(context.Background(), KindProvider, "openrouter"); err != nil {
+		t.Fatal(err)
+	}
+	calls, endpoint, key := src.balanceCall()
+	if calls != 1 || endpoint != "https://openrouter.ai/api/v1" || key != "sk-openrouter" {
+		t.Fatalf("ReadBalance calls=%d endpoint=%q key=%q", calls, endpoint, key)
+	}
+	if _, provs := src.kindCounts(); provs != 0 {
+		t.Fatalf("ReadProvider ran %d times beside ReadBalance", provs)
+	}
+	if calls, _, _ := src.chatGPTCall(); calls != 0 {
+		t.Fatalf("ReadChatGPT ran %d times", calls)
+	}
+}
+
+func TestMoonshotCNProviderReadsBalance(t *testing.T) {
+	providers := newFakeProviders("kimi-cn")
+	apiKeyProvider(t, providers, "kimi-cn", "https://api.moonshot.cn/v1")
+	src := &fakeSource{usage: valueobject.PlanUsage{Provider: "kimi"}}
+	app := New(Deps{Credentials: testCredentials{}, Agents: newFakeAgents(), Providers: providers, Source: src})
+	if _, err := app.Refresh(context.Background(), KindProvider, "kimi-cn"); err != nil {
+		t.Fatal(err)
+	}
+	if calls, _, _ := src.balanceCall(); calls != 1 {
+		t.Fatalf("ReadBalance calls=%d, want 1", calls)
+	}
+	if _, provs := src.kindCounts(); provs != 0 {
+		t.Fatalf("ReadProvider ran %d times beside ReadBalance", provs)
+	}
+}
+
+func TestOpenCodeProviderStillReadsProvider(t *testing.T) {
+	providers := newFakeProviders("opencodego")
+	apiKeyProvider(t, providers, "opencodego", "https://opencode.ai/zen/go/v1")
+	src := &fakeSource{usage: goodUsage()}
+	app := New(Deps{Credentials: testCredentials{}, Agents: newFakeAgents(), Providers: providers, Source: src})
+	if _, err := app.Refresh(context.Background(), KindProvider, "opencodego"); err != nil {
+		t.Fatal(err)
+	}
+	if _, provs := src.kindCounts(); provs != 1 {
+		t.Fatalf("ReadProvider calls = %d, want 1", provs)
+	}
+	if calls, _, _ := src.balanceCall(); calls != 0 {
+		t.Fatalf("ReadBalance ran %d times", calls)
+	}
+}
+
+func TestChatGPTProviderReadsWithTheSignInBearer(t *testing.T) {
+	providers := newFakeProviders("chatgpt")
+	chatGPTProvider(t, providers)
+	src := &fakeSource{usage: valueobject.PlanUsage{Provider: "codex", Plan: "plus"}}
+	app := New(Deps{Credentials: testCredentials{}, Agents: newFakeAgents(), Providers: providers, Source: src})
+	reading, err := app.Refresh(context.Background(), KindProvider, "chatgpt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reading.Usage.Provider != "codex" || reading.Usage.Plan != "plus" {
+		t.Fatalf("usage = %+v", reading.Usage)
+	}
+	calls, token, accountID := src.chatGPTCall()
+	if calls != 1 || token != "at-1" || accountID != "acct-1" {
+		t.Fatalf("ReadChatGPT calls=%d token=%q account=%q", calls, token, accountID)
+	}
+	if _, provs := src.kindCounts(); provs != 0 {
+		t.Fatalf("ReadProvider ran %d times beside ReadChatGPT", provs)
+	}
+}
+
+func TestChatGPTProviderNeedsSignInIsSignedOut(t *testing.T) {
+	providers := newFakeProviders("chatgpt")
+	chatGPTProvider(t, providers)
+	src := &fakeSource{usage: goodUsage()}
+	app := New(Deps{
+		Credentials: failCredentials{err: apperror.NewCoded(401, appprovider.ErrCodeProviderNeedsSignIn, "sign in again to use this provider", nil)},
+		Agents:      newFakeAgents(), Providers: providers, Source: src,
+	})
+	_, err := app.Refresh(context.Background(), KindProvider, "chatgpt")
+	if !errors.Is(err, dservice.ErrPlanUsageSignedOut) {
+		t.Fatalf("err = %v, want ErrPlanUsageSignedOut", err)
+	}
+	if calls, _, _ := src.chatGPTCall(); calls != 0 {
+		t.Fatalf("ReadChatGPT ran %d times without a bearer", calls)
+	}
+}
+
+func TestProviderCredentialFailurePassesThroughUnmapped(t *testing.T) {
+	providers := newFakeProviders("chatgpt")
+	chatGPTProvider(t, providers)
+	src := &fakeSource{usage: goodUsage()}
+	app := New(Deps{
+		Credentials: failCredentials{err: errors.New("vault unavailable")},
+		Agents:      newFakeAgents(), Providers: providers, Source: src,
+	})
+	_, err := app.Refresh(context.Background(), KindProvider, "chatgpt")
+	if err == nil || errors.Is(err, dservice.ErrPlanUsageSignedOut) || err.Error() != "vault unavailable" {
+		t.Fatalf("err = %v, want the credential error itself", err)
+	}
+}
+
 type fakeFavicons struct {
 	mu      sync.Mutex
 	calls   int
@@ -597,5 +770,98 @@ func TestProviderIconMissingProviderIs404(t *testing.T) {
 	}
 	if favicons.count() != 0 {
 		t.Fatalf("missing provider fetched an icon")
+	}
+}
+
+// setProviderThresholds writes a warn/bad pair onto the fake provider row —
+// the same mutation an upsert performs, minus the storage.
+func setProviderThresholds(t *testing.T, providers *fakeProviders, id, warn, bad string) {
+	t.Helper()
+	bt, err := valueobject.NewBalanceThresholds(warn, bad)
+	if err != nil {
+		t.Fatal(err)
+	}
+	providers.mu.Lock()
+	providers.rows[id] = providers.rows[id].WithBalanceThresholds(bt)
+	providers.mu.Unlock()
+}
+
+// The tone is computed at return time against the provider's current
+// thresholds: a threshold edit shows on the next Readings or Refresh with
+// no source read in between, and the cached reading stays tone-less.
+func TestReadingCarriesToneFromCurrentThresholds(t *testing.T) {
+	providers := newFakeProviders("openrouter")
+	apiKeyProvider(t, providers, "openrouter", "https://openrouter.ai/api/v1")
+	balance, err := valueobject.NewBalance("0.50", "USD", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := &fakeSource{usage: valueobject.PlanUsage{Provider: "openrouter", Balance: balance}}
+	app := New(Deps{Credentials: testCredentials{}, Agents: newFakeAgents(), Providers: providers, Source: src})
+
+	reading, err := app.Refresh(context.Background(), KindProvider, "openrouter")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reading.Usage.Balance == nil || reading.Usage.Balance.Tone != valueobject.BalanceToneNeutral {
+		t.Fatalf("unset thresholds tone = %+v", reading.Usage.Balance)
+	}
+
+	// The owner sets warn/bad — no refresh runs; the next Readings call
+	// already carries the new verdict.
+	setProviderThresholds(t, providers, "openrouter", "5", "1")
+	readings, err := app.Readings(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if src.count() != 1 {
+		t.Fatalf("threshold change triggered a refresh: calls = %d", src.count())
+	}
+	if len(readings) != 1 || readings[0].Usage.Balance == nil ||
+		readings[0].Usage.Balance.Tone != valueobject.BalanceToneBad {
+		t.Fatalf("tone did not follow current thresholds: %+v", readings)
+	}
+
+	// A refresh return carries the same verdict — and because the cache
+	// stays tone-less, raising the thresholds flips the listing back with
+	// no refresh either.
+	reading, err = app.Refresh(context.Background(), KindProvider, "openrouter")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reading.Usage.Balance.Tone != valueobject.BalanceToneBad {
+		t.Fatalf("refresh tone = %q, want bad", reading.Usage.Balance.Tone)
+	}
+	setProviderThresholds(t, providers, "openrouter", "0.40", "0.10")
+	readings, err = app.Readings(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if readings[0].Usage.Balance.Tone != valueobject.BalanceToneNeutral {
+		t.Fatalf("raised thresholds tone = %q, want neutral", readings[0].Usage.Balance.Tone)
+	}
+}
+
+// A window reading has no balance, so there is no tone to attach — the
+// thresholds on the provider change nothing about it.
+func TestReadingWithoutBalanceHasNoTone(t *testing.T) {
+	providers := newFakeProviders("opencodego")
+	apiKeyProvider(t, providers, "opencodego", "https://opencode.ai/zen/go/v1")
+	setProviderThresholds(t, providers, "opencodego", "5", "1")
+	src := &fakeSource{usage: goodUsage()}
+	app := New(Deps{Credentials: testCredentials{}, Agents: newFakeAgents(), Providers: providers, Source: src})
+	reading, err := app.Refresh(context.Background(), KindProvider, "opencodego")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reading.Usage.Balance != nil || reading.Usage.Primary == nil {
+		t.Fatalf("window reading changed: %+v", reading.Usage)
+	}
+	readings, err := app.Readings(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(readings) != 1 || readings[0].Usage.Balance != nil {
+		t.Fatalf("listed reading gained a balance: %+v", readings)
 	}
 }

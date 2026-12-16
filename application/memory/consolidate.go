@@ -188,19 +188,8 @@ func (a *App) suggest(ctx context.Context, p place, owners map[string]string, s 
 	if quote == "" {
 		return nil, "no evidence"
 	}
-	messageID := ""
-	ids := make([]string, 0, len(owners))
-	for id := range owners {
-		ids = append(ids, id)
-	}
-	slices.Sort(ids)
-	for _, id := range ids {
-		if strings.Contains(strings.Join(strings.Fields(owners[id]), " "), quote) {
-			messageID = id
-			break
-		}
-	}
-	if messageID == "" {
+	messageID, ok := quotedOwnerLine(owners, quote)
+	if !ok {
 		return nil, "the evidence is not the owner's words"
 	}
 	in := aggregate.MemoryProposalInput{
@@ -266,6 +255,28 @@ func (a *App) suggest(ctx context.Context, p place, owners map[string]string, s 
 		}
 	}
 	return prop, ""
+}
+
+// quotedOwnerLine answers the owner message whose text contains the
+// evidence quote, whitespace aside — the only evidence suggestions and
+// the short-memory pass accept. Ids are checked in sorted order so the
+// answer does not depend on map order.
+func quotedOwnerLine(owners map[string]string, evidence string) (string, bool) {
+	quote := strings.Join(strings.Fields(evidence), " ")
+	if quote == "" {
+		return "", false
+	}
+	ids := make([]string, 0, len(owners))
+	for id := range owners {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	for _, id := range ids {
+		if strings.Contains(strings.Join(strings.Fields(owners[id]), " "), quote) {
+			return id, true
+		}
+	}
+	return "", false
 }
 
 // scrub is the text with credentials masked; text it changes held one.

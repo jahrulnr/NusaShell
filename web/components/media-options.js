@@ -37,6 +37,7 @@ const COPY = {
   video: { title: 'Video options', lead: 'Sent with every video this model makes.', group: 'Video settings' },
   speech: { title: 'Speech defaults', lead: 'Used when a thread does not choose its own.', group: 'Speech settings' },
   transcription: { title: 'Speech-to-text defaults', lead: 'Used when a thread does not choose its own.', group: 'Transcription settings' },
+  music: { title: 'Music defaults', lead: 'Used when a thread does not choose its own.', group: 'Music settings' },
 };
 
 // MediaOptions edits one model's saved options and writes each change at

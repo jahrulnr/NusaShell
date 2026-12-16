@@ -53,9 +53,9 @@ func NewStudioBinding(providerID, modelID string, studio enum.ModelType) (Runtim
 		return RuntimeBinding{}, errors.New("a studio binding needs both providerId and modelId")
 	}
 	switch studio {
-	case enum.ModelTypeImage, enum.ModelTypeVideo, enum.ModelTypeSpeech:
+	case enum.ModelTypeImage, enum.ModelTypeVideo, enum.ModelTypeSpeech, enum.ModelTypeMusic:
 	default:
-		return RuntimeBinding{}, errors.New("a studio binding needs an image, video, or speech kind")
+		return RuntimeBinding{}, errors.New("a studio binding needs an image, video, speech, or music kind")
 	}
 	return RuntimeBinding{kind: enum.RuntimeStudio, providerID: providerID, modelID: modelID, studio: studio}, nil
 }

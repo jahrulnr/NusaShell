@@ -82,6 +82,10 @@ func (r evalRooms) Info(_ context.Context, id string) (drepo.ConversationInfo, e
 	return drepo.ConversationInfo{ID: id, ProjectID: r[id]}, nil
 }
 
+func (r evalRooms) LoadAt(context.Context, string, int, int) ([]entity.Message, error) {
+	return nil, nil
+}
+
 func TestMemoryConsolidationEval(t *testing.T) {
 	cases, err := filepath.Abs(filepath.Join("testdata", "memory-eval"))
 	if err != nil {

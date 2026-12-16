@@ -13,7 +13,9 @@ import {
   RESET_ACTION, RESET_CANCEL, RESET_CONFIRM, RESET_EMPTY, RESET_LOADING, RESET_NO_PROJECTS, RESET_PROJECT_GONE,
   RESET_RELOAD, RESET_TITLE, RESET_ZONE, RESET_ZONE_DESC,
   memoryKey, memoryRowKey, memoryView, suggestionKey, suggestionRowKey,
-  resetBody, resetCountsLine, resetFailure, resetNotice,
+  resetBody, resetCountsLine, resetFailure, resetNotice, maintenanceLine,
+  shortSeenLine, shortEmptyText,
+  SHORT_FORGET_TITLE, SHORT_FORGET_BODY, SHORT_FORGET_CONFIRM, SHORT_FORGET_CANCEL, SHORT_FORGET_ERROR,
 } from '../lib/memory.js';
 import { WindowedList } from './windowed-list.js';
 import { Icon } from './icons.js';
@@ -223,6 +225,29 @@ export function Memory() {
   // Without a rerank model the box can only be cleared: it can never be turned on.
   const rerankLocked = !!enabled.busy || (!enabled.rerankModel && !enabled.rerank);
 
+  // The nightly pass's status line: read when the tab opens, and again
+  // after a Run now — the pass runs in the background, so the answer
+  // lands on the refetches the POST schedules, never on a poll.
+  const [maint, setMaint] = useState({ status: 'loading' });
+  const [maintBusy, setMaintBusy] = useState(false);
+  const loadMaint = () => api.memoryMaintenance().then(
+    (v) => setMaint({ status: 'ready', view: v }),
+    (e) => setMaint({ status: 'error', error: errorText(e) }),
+  );
+  useEffect(() => { void loadMaint(); }, []);
+  const runNow = async () => {
+    setMaintBusy(true);
+    try {
+      await api.runMemoryMaintenance();
+      setTimeout(() => void loadMaint(), 2000);
+      setTimeout(() => void loadMaint(), 10000);
+    } catch (e) {
+      if (e?.status === 409) void loadMaint();
+      else toast(errorText(e), 'error');
+    }
+    setMaintBusy(false);
+  };
+
   const filtered = f.q || f.type || f.scope || (f.status === 'active' ? '' : f.status);
   const scopeOptions = [{ value: '', text: 'Anywhere' }, { value: 'global', text: 'Everywhere (global)' },
     ...s.projects.items.map((p) => ({ value: 'project:' + p.id, text: p.name }))];
@@ -291,13 +316,23 @@ export function Memory() {
         </span>
         <input type="checkbox" class="size-4 shrink-0 accent-accent" aria-labelledby="memory-rerank-name" checked=${enabled.rerank} disabled=${rerankLocked} onChange=${setRerank} />
       </label>`}
+      <div class="px-4 py-3.5 flex items-center gap-4">
+        <div class="flex-1 min-w-0 flex items-center gap-2 text-[13px]">
+          ${maint.status === 'loading' && html`<${Spinner} size=${13} />`}
+          <span class="truncate">${maint.status === 'ready' ? maintenanceLine(maint.view) : maint.status === 'error' ? maint.error : ''}</span>
+        </div>
+        <${Button} kind="ghost" busy=${maintBusy} onClick=${runNow}>Run now</${Button}>
+      </div>
     </div>
 
     <div class="mb-4">
       <${Segmented} label="Show" value=${view} onChange=${setView} options=${[['memories', 'Memories'],
-        ['suggested', html`Suggested${pending > 0 && html`<span class="min-w-4 h-4 px-1 rounded-full bg-accent text-accent-fg text-[10px] leading-4 tabular-nums">${pending}</span>`}`]]} />
+        ['suggested', html`Suggested${pending > 0 && html`<span class="min-w-4 h-4 px-1 rounded-full bg-accent text-accent-fg text-[10px] leading-4 tabular-nums">${pending}</span>`}`],
+        ['short', 'Short']]} />
     </div>
-    ${view === 'suggested' ? html`<${Suggestions} onPending=${setPending} reloadKey=${suggestionsKey} onChanged=${refresh} />` : html`<div>
+    ${view === 'suggested' ? html`<${Suggestions} onPending=${setPending} reloadKey=${suggestionsKey} onChanged=${refresh} />`
+      : view === 'short' ? html`<${ShortTopics} />`
+      : html`<div>
 
     <div class="flex flex-col sm:flex-row gap-2 mb-3">
       <label class="relative flex-1 min-w-0">
@@ -710,6 +745,83 @@ function SuggestionCard({ p, onDecided }) {
         </div>`
         : html`<div class="text-xs text-faint">${p.status === 'accepted' ? 'Accepted' : 'Dismissed'} ${relTime(p.decidedAt)}</div>`}
     </div>
+  </div>`;
+}
+
+// ShortTopics is the Short tab: the topics the nightly pass keeps — what
+// the owner has been working on lately. The set is at most 50 rows in the
+// order the server sends, so there is no paging and no search; Forget
+// topic asks first, and forgetting is final — the pass adds a topic back
+// when the owner keeps talking about it. The empty state names when the
+// pass runs, read once from the maintenance status.
+function ShortTopics() {
+  const [st, setSt] = useState({ status: 'loading', topics: EMPTY, error: '' });
+  const [maintAt, setMaintAt] = useState(null);
+  const [forget, setForget] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [fault, setFault] = useState('');
+
+  const load = () => api.memoryShort().then(
+    (r) => setSt({ status: 'ready', topics: Array.isArray(r?.topics) ? r.topics : [], error: '' }),
+    (e) => setSt((x) => ({ ...x, status: 'error', error: errorText(e) })),
+  );
+  useEffect(() => {
+    void load();
+    // The schedule only feeds the empty state's sentence; the page's own
+    // status row owns the live maintenance read.
+    api.memoryMaintenance().then((v) => setMaintAt(v?.at || '03:00'), () => setMaintAt('03:00'));
+  }, []);
+
+  const items = useMemo(() => st.topics, [st.topics]);
+
+  const confirmForget = async () => {
+    if (!forget || busy) return;
+    setBusy(true); setFault('');
+    try {
+      await api.forgetShortTopic(forget.id);
+      setSt((x) => ({ ...x, topics: x.topics.filter((t) => t.id !== forget.id) }));
+      setForget(null);
+      void load();
+    } catch (e) {
+      // A gone topic is already forgotten — re-read and close quietly. Any
+      // other failure keeps the dialog open with its error line.
+      if (e?.status === 404) { setForget(null); void load(); }
+      else setFault(SHORT_FORGET_ERROR);
+    }
+    setBusy(false);
+  };
+
+  return html`<div>
+    ${st.status === 'loading' && html`<div class="flex flex-col gap-2">${[1, 2, 3].map((i) => html`<div key=${i} class="skeleton h-[64px] rounded-xl"></div>`)}</div>`}
+    ${st.status === 'error' && html`<${ErrorBlock} title="Could not load short memory" message=${st.error} onRetry=${load} />`}
+    ${st.status === 'ready' && st.topics.length === 0 && (maintAt === null
+      ? html`<div class="flex flex-col gap-2">${[1, 2].map((i) => html`<div key=${i} class="skeleton h-[64px] rounded-xl"></div>`)}</div>`
+      : html`<div class="rounded-xl border border-dashed border-line p-8 text-center">
+          <${Icon} name="layers" size=${22} class="text-faint mx-auto" />
+          <p class="text-muted text-[13px] mt-3 max-w-md mx-auto">${shortEmptyText(maintAt)}</p>
+        </div>`)}
+    ${st.status === 'ready' && st.topics.length > 0 && html`<div class="rounded-xl border border-line bg-panel divide-y divide-line">
+      ${items.map((t) => html`<${ShortRow} key=${t.id} t=${t} onForget=${() => setForget(t)} />`)}
+    </div>`}
+    ${forget && html`<${Dialog} open=${true} onClose=${() => !busy && setForget(null)} title=${SHORT_FORGET_TITLE}
+      footer=${html`<${Button} kind="ghost" disabled=${busy} onClick=${() => setForget(null)}>${SHORT_FORGET_CANCEL}</${Button}>
+        <${Button} kind="danger" busy=${busy} onClick=${confirmForget}>${SHORT_FORGET_CONFIRM}</${Button}>`}>
+      <div class="flex flex-col gap-3">
+        <p class="text-muted text-[13px]">${SHORT_FORGET_BODY}</p>
+        ${fault && html`<p role="alert" class="text-[13px] text-bad">${fault}</p>`}
+      </div>
+    </${Dialog}>`}
+  </div>`;
+}
+
+function ShortRow({ t, onForget }) {
+  return html`<div class="px-4 py-3 flex items-start gap-3">
+    <div class="flex-1 min-w-0">
+      <div class="text-[13px] font-medium">${t.label}</div>
+      <div class="text-[13px] text-muted mt-0.5 line-clamp-1">${t.summary}</div>
+      <div class="text-xs text-faint mt-1">${shortSeenLine(t.daysSeen)}</div>
+    </div>
+    <${Button} kind="ghost" class="shrink-0" onClick=${onForget}>Forget topic</${Button}>
   </div>`;
 }
 

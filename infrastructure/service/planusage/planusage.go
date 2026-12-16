@@ -10,43 +10,61 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+	serviceagent "github.com/jahrulnr/nusashell/infrastructure/service/agent"
 )
 
 const (
 	maxBody        = 1 << 20
 	requestTimeout = 15 * time.Second
 
-	defaultClaudeURL   = "https://api.anthropic.com"
-	defaultCodexURL    = "https://chatgpt.com"
-	defaultCursorURL   = "https://api2.cursor.sh"
-	defaultOpenCodeURL = "https://opencode.ai"
+	defaultClaudeURL     = "https://api.anthropic.com"
+	defaultCodexURL      = "https://chatgpt.com"
+	defaultCursorURL     = "https://api2.cursor.sh"
+	defaultOpenCodeURL   = "https://opencode.ai"
+	defaultOpenRouterURL = "https://openrouter.ai/api"
+	defaultDeepSeekURL   = "https://api.deepseek.com"
+	defaultMoonshotURL   = "https://api.moonshot.ai"
+	defaultMoonshotCNURL = "https://api.moonshot.cn"
+	defaultVercelURL     = "https://ai-gateway.vercel.sh"
 )
 
 // Options carries the adapter's endpoint overrides and process runner. The
 // zero values are the production endpoints and exec.CommandContext.
 type Options struct {
-	ClaudeURL   string
-	CodexURL    string
-	CursorURL   string
-	OpenCodeURL string
-	// Run executes a local keyring command. env entries overlay the process
-	// environment (the Linux secret-tool path uses it for the session bus).
-	Run func(ctx context.Context, env []string, name string, args ...string) ([]byte, error)
+	ClaudeURL     string
+	CodexURL      string
+	CursorURL     string
+	OpenCodeURL   string
+	OpenRouterURL string
+	DeepSeekURL   string
+	MoonshotURL   string
+	MoonshotCNURL string
+	VercelURL     string
+	// Run executes a local command. env entries overlay the process
+	// environment (the Linux secret-tool path uses it for the session bus);
+	// dir is the working directory ("" inherits). It returns what the
+	// command wrote to stdout and stderr, each kept to the first
+	// maxRunOutput bytes.
+	Run func(ctx context.Context, env []string, dir string, name string, args ...string) (stdout, stderr []byte, err error)
 }
 
 // Source is the provider plan-usage adapter.
@@ -73,9 +91,25 @@ func New(client *http.Client, files drepo.HostCredentials, opts Options) *Source
 	if opts.OpenCodeURL == "" {
 		opts.OpenCodeURL = defaultOpenCodeURL
 	}
+	if opts.OpenRouterURL == "" {
+		opts.OpenRouterURL = defaultOpenRouterURL
+	}
+	if opts.DeepSeekURL == "" {
+		opts.DeepSeekURL = defaultDeepSeekURL
+	}
+	if opts.MoonshotURL == "" {
+		opts.MoonshotURL = defaultMoonshotURL
+	}
+	if opts.MoonshotCNURL == "" {
+		opts.MoonshotCNURL = defaultMoonshotCNURL
+	}
+	if opts.VercelURL == "" {
+		opts.VercelURL = defaultVercelURL
+	}
 	if opts.Run == nil {
-		opts.Run = func(ctx context.Context, overlay []string, name string, args ...string) ([]byte, error) {
-			cmd := exec.CommandContext(ctx, name, args...)
+		opts.Run = func(ctx context.Context, overlay []string, dir string, name string, args ...string) ([]byte, []byte, error) {
+			cmd := exec.Command(name, args...)
+			cmd.Dir = dir
 			env := os.Environ()
 			for _, kv := range overlay {
 				key, _, _ := strings.Cut(kv, "=")
@@ -92,10 +126,76 @@ func New(client *http.Client, files drepo.HostCredentials, opts Options) *Source
 				}
 			}
 			cmd.Env = env
-			return cmd.Output()
+			// The child gets its own process group so a deadline kill reaches
+			// the whole tree; on Windows KillGroup falls back to taskkill /T.
+			startInOwnGroup(cmd)
+			out := &cappedOutput{limit: maxRunOutput, kill: func() { killGroup(cmd) }}
+			errOut := &cappedOutput{limit: maxRunOutput, kill: func() { killGroup(cmd) }}
+			if needles, ok := ctx.Value(killOnOutputKey{}).([]string); ok {
+				for _, needle := range needles {
+					out.needles = append(out.needles, []byte(needle))
+					errOut.needles = append(errOut.needles, []byte(needle))
+				}
+			}
+			cmd.Stdout, cmd.Stderr = out, errOut
+			if err := cmd.Start(); err != nil {
+				return nil, nil, err
+			}
+			wait := make(chan error, 1)
+			go func() { wait <- cmd.Wait() }()
+			select {
+			case err := <-wait:
+				return out.buf.Bytes(), errOut.buf.Bytes(), err
+			case <-ctx.Done():
+				killGroup(cmd)
+				<-wait
+				return out.buf.Bytes(), errOut.buf.Bytes(), ctx.Err()
+			}
 		}
 	}
 	return &Source{client: client, files: files, opts: opts}
+}
+
+// maxRunOutput bounds what the default Run keeps of each output stream; the
+// rest is drained and dropped so the child never blocks on a full pipe.
+const maxRunOutput = 512 << 10
+
+// cappedOutput keeps the first limit bytes of a stream. When the context
+// carries killOnOutput needles, the first stream that shows one kills the
+// child — the sign-in probe's early exit.
+type cappedOutput struct {
+	buf     bytes.Buffer
+	limit   int
+	needles [][]byte
+	kill    func()
+	fired   bool
+}
+
+func (c *cappedOutput) Write(p []byte) (int, error) {
+	if rem := c.limit - c.buf.Len(); rem > 0 {
+		if rem > len(p) {
+			rem = len(p)
+		}
+		c.buf.Write(p[:rem])
+	}
+	if !c.fired && c.kill != nil {
+		for _, needle := range c.needles {
+			if bytes.Contains(c.buf.Bytes(), needle) {
+				c.fired = true
+				c.kill()
+				break
+			}
+		}
+	}
+	return len(p), nil
+}
+
+// killOnOutputKey carries the output needles that make the default Run kill
+// the child as soon as a stream shows one.
+type killOnOutputKey struct{}
+
+func killOnOutput(ctx context.Context, needles ...string) context.Context {
+	return context.WithValue(ctx, killOnOutputKey{}, needles)
 }
 
 // agentBrand is the subject's product identity. It deliberately includes
@@ -191,6 +291,8 @@ func providerBrand(endpoint string) string {
 		return "grok"
 	case "api.moonshot.ai", "api.moonshot.cn":
 		return "kimi"
+	case "ai-gateway.vercel.sh":
+		return "vercel"
 	case "open.bigmodel.cn", "api.z.ai":
 		return "zhipu"
 	}
@@ -223,6 +325,8 @@ func (s *Source) ReadAgent(ctx context.Context, agent *aggregate.Agent) (valueob
 		usage, err = s.readCursor(ctx, env)
 	case "opencode":
 		usage, err = s.readOpenCodeAgent(ctx, env)
+	case "antigravity":
+		usage, err = s.readAntigravity(ctx, agent)
 	default:
 		return valueobject.PlanUsage{Provider: brand}, dservice.ErrPlanUsageUnsupported
 	}
@@ -344,7 +448,7 @@ func (s *Source) readClaude(ctx context.Context, env map[string]string) (valueob
 		if runtime.GOOS != "darwin" {
 			return valueobject.PlanUsage{}, dservice.ErrPlanUsageSignedOut
 		}
-		raw, err = s.opts.Run(ctx, nil, "security", "find-generic-password", "-s", "Claude Code-credentials", "-w")
+		raw, _, err = s.opts.Run(ctx, nil, "", "security", "find-generic-password", "-s", "Claude Code-credentials", "-w")
 		if err != nil {
 			return valueobject.PlanUsage{}, dservice.ErrPlanUsageSignedOut
 		}
@@ -421,7 +525,15 @@ func (s *Source) readCodex(ctx context.Context, env map[string]string) (valueobj
 	if cred.Tokens == nil || cred.Tokens.AccessToken == "" {
 		return valueobject.PlanUsage{}, dservice.ErrPlanUsageSignedOut
 	}
-	if cred.Tokens.AccountID == "" {
+	return s.fetchCodexWindows(ctx, cred.Tokens.AccessToken, cred.Tokens.AccountID)
+}
+
+// fetchCodexWindows reads the Codex backend's wham/usage rate-limit windows
+// with an already-resolved bearer token and account id. Both the ACP agent
+// reader (token from the CLI's auth.json) and the ChatGPT sign-in provider
+// reader (token from the provider's own sign-in) share this fetch.
+func (s *Source) fetchCodexWindows(ctx context.Context, token, accountID string) (valueobject.PlanUsage, error) {
+	if accountID == "" {
 		return valueobject.PlanUsage{}, fmt.Errorf("plan usage: Codex credential has no account id")
 	}
 	type codexWindow struct {
@@ -436,9 +548,9 @@ func (s *Source) readCodex(ctx context.Context, env map[string]string) (valueobj
 			Secondary *codexWindow `json:"secondary_window"`
 		} `json:"rate_limit"`
 	}
-	err = s.doJSON(ctx, "Codex", http.MethodGet, strings.TrimRight(s.opts.CodexURL, "/")+"/backend-api/wham/usage", nil, map[string]string{
-		"Authorization":      "Bearer " + cred.Tokens.AccessToken,
-		"ChatGPT-Account-Id": cred.Tokens.AccountID,
+	err := s.doJSON(ctx, "Codex", http.MethodGet, strings.TrimRight(s.opts.CodexURL, "/")+"/backend-api/wham/usage", nil, map[string]string{
+		"Authorization":      "Bearer " + token,
+		"ChatGPT-Account-Id": accountID,
 	}, &answer)
 	if err != nil {
 		return valueobject.PlanUsage{}, err
@@ -495,6 +607,168 @@ func (s *Source) ReadProvider(ctx context.Context, provider *aggregate.Provider,
 		usage.Provider = "opencode"
 	}
 	return usage, readErr
+}
+
+// ReadChatGPT reads plan usage for a provider signed in with a ChatGPT
+// account, through the same wham/usage endpoint and parser the Codex agent
+// reader uses. token and accountID are the bearer material the provider's
+// own sign-in holds; this path never reads the CLI's ~/.codex/auth.json.
+func (s *Source) ReadChatGPT(ctx context.Context, token string, accountID string) (valueobject.PlanUsage, error) {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return valueobject.PlanUsage{Provider: "codex"}, dservice.ErrPlanUsageSignedOut
+	}
+	usage, err := s.fetchCodexWindows(ctx, token, accountID)
+	if usage.Provider == "" {
+		usage.Provider = "codex"
+	}
+	return usage, err
+}
+
+// ReadBalance reads the billing balance of an API provider whose endpoint is
+// a billing host — OpenRouter, DeepSeek, Kimi (Moonshot), or the Vercel AI
+// Gateway. endpoint selects the provider's protocol; key is the resolved
+// credential, sent only as the bearer token and never logged.
+func (s *Source) ReadBalance(ctx context.Context, endpoint, key string) (valueobject.PlanUsage, error) {
+	var reader func(context.Context, string) (valueobject.PlanUsage, error)
+	switch {
+	case enum.OpenRouter.MatchesEndpoint(endpoint):
+		reader = s.readOpenRouterBalance
+	case enum.Deepseek.MatchesEndpoint(endpoint):
+		reader = s.readDeepSeekBalance
+	case enum.Moonshot.MatchesEndpoint(endpoint):
+		reader = func(ctx context.Context, key string) (valueobject.PlanUsage, error) {
+			return s.readMoonshotBalance(ctx, key, s.opts.MoonshotURL, "USD")
+		}
+	case enum.MoonshotCN.MatchesEndpoint(endpoint):
+		reader = func(ctx context.Context, key string) (valueobject.PlanUsage, error) {
+			return s.readMoonshotBalance(ctx, key, s.opts.MoonshotCNURL, "CNY")
+		}
+	case enum.Vercel.MatchesEndpoint(endpoint):
+		reader = s.readVercelBalance
+	default:
+		return valueobject.PlanUsage{Provider: providerBrand(endpoint)}, dservice.ErrPlanUsageUnsupported
+	}
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return valueobject.PlanUsage{Provider: providerBrand(endpoint)}, dservice.ErrPlanUsageSignedOut
+	}
+	usage, err := reader(ctx, key)
+	if usage.Provider == "" {
+		usage.Provider = providerBrand(endpoint)
+	}
+	return usage, err
+}
+
+func bearerHeader(key string) map[string]string {
+	return map[string]string{"Authorization": "Bearer " + key}
+}
+
+// readOpenRouterBalance reads GET /api/v1/key. A key with a limit reports
+// limit_remaining as the balance and the limit as a "Key limit" window; a
+// key without one reports only today's and the month's spend.
+func (s *Source) readOpenRouterBalance(ctx context.Context, key string) (valueobject.PlanUsage, error) {
+	var answer struct {
+		Data struct {
+			Limit          *json.Number `json:"limit"`
+			LimitRemaining *json.Number `json:"limit_remaining"`
+			UsageDaily     json.Number  `json:"usage_daily"`
+			UsageMonthly   json.Number  `json:"usage_monthly"`
+		} `json:"data"`
+	}
+	err := s.doJSON(ctx, "OpenRouter", http.MethodGet, strings.TrimRight(s.opts.OpenRouterURL, "/")+"/v1/key", nil, bearerHeader(key), &answer)
+	if err != nil {
+		return valueobject.PlanUsage{}, err
+	}
+	usage := valueobject.PlanUsage{Provider: "openrouter"}
+	if usage.Spend, err = valueobject.NewSpend(answer.Data.UsageDaily.String(), answer.Data.UsageMonthly.String(), "USD"); err != nil {
+		return valueobject.PlanUsage{}, err
+	}
+	if answer.Data.Limit == nil || answer.Data.LimitRemaining == nil {
+		return usage, nil
+	}
+	limit, err := answer.Data.Limit.Float64()
+	if err != nil {
+		return valueobject.PlanUsage{}, fmt.Errorf("plan usage: OpenRouter limit: %w", err)
+	}
+	remaining, err := answer.Data.LimitRemaining.Float64()
+	if err != nil {
+		return valueobject.PlanUsage{}, fmt.Errorf("plan usage: OpenRouter limit_remaining: %w", err)
+	}
+	if usage.Balance, err = valueobject.NewBalance(answer.Data.LimitRemaining.String(), "USD", time.Now()); err != nil {
+		return valueobject.PlanUsage{}, err
+	}
+	used := 0.0
+	if limit != 0 {
+		used = 100 * (limit - remaining) / limit
+	}
+	usage.Primary = &valueobject.UsageWindow{Label: "Key limit", UsedPercent: clampPercent(used)}
+	return usage, nil
+}
+
+// readDeepSeekBalance reads GET /user/balance and uses the first
+// balance_infos entry; the provider can hold more than one currency and they
+// are never summed.
+func (s *Source) readDeepSeekBalance(ctx context.Context, key string) (valueobject.PlanUsage, error) {
+	var answer struct {
+		BalanceInfos []struct {
+			Currency     string `json:"currency"`
+			TotalBalance string `json:"total_balance"`
+		} `json:"balance_infos"`
+	}
+	err := s.doJSON(ctx, "DeepSeek", http.MethodGet, strings.TrimRight(s.opts.DeepSeekURL, "/")+"/user/balance", nil, bearerHeader(key), &answer)
+	if err != nil {
+		return valueobject.PlanUsage{}, err
+	}
+	usage := valueobject.PlanUsage{Provider: "deepseek"}
+	if len(answer.BalanceInfos) == 0 {
+		return usage, nil
+	}
+	first := answer.BalanceInfos[0]
+	if usage.Balance, err = valueobject.NewBalance(first.TotalBalance, first.Currency, time.Now()); err != nil {
+		return valueobject.PlanUsage{}, err
+	}
+	return usage, nil
+}
+
+// readMoonshotBalance reads GET /v1/users/me/balance. The currency is the
+// site's own: USD on api.moonshot.ai, CNY on api.moonshot.cn; the answer
+// carries no currency field.
+func (s *Source) readMoonshotBalance(ctx context.Context, key, base, currency string) (valueobject.PlanUsage, error) {
+	var answer struct {
+		Data struct {
+			AvailableBalance json.Number `json:"available_balance"`
+			CashBalance      json.Number `json:"cash_balance"`
+			VoucherBalance   json.Number `json:"voucher_balance"`
+		} `json:"data"`
+	}
+	err := s.doJSON(ctx, "Kimi", http.MethodGet, strings.TrimRight(base, "/")+"/v1/users/me/balance", nil, bearerHeader(key), &answer)
+	if err != nil {
+		return valueobject.PlanUsage{}, err
+	}
+	usage := valueobject.PlanUsage{Provider: "kimi"}
+	if usage.Balance, err = valueobject.NewBalance(answer.Data.AvailableBalance.String(), currency, time.Now()); err != nil {
+		return valueobject.PlanUsage{}, err
+	}
+	return usage, nil
+}
+
+// readVercelBalance reads GET /v1/credits. The gateway reports no allowance,
+// so the balance stands alone with no window and no percentage.
+func (s *Source) readVercelBalance(ctx context.Context, key string) (valueobject.PlanUsage, error) {
+	var answer struct {
+		Balance   string `json:"balance"`
+		TotalUsed string `json:"total_used"`
+	}
+	err := s.doJSON(ctx, "Vercel", http.MethodGet, strings.TrimRight(s.opts.VercelURL, "/")+"/v1/credits", nil, bearerHeader(key), &answer)
+	if err != nil {
+		return valueobject.PlanUsage{}, err
+	}
+	usage := valueobject.PlanUsage{Provider: "vercel"}
+	if usage.Balance, err = valueobject.NewBalance(answer.Balance, "USD", time.Now()); err != nil {
+		return valueobject.PlanUsage{}, err
+	}
+	return usage, nil
 }
 
 func openCodeDatabasePath(env map[string]string) string {
@@ -677,7 +951,7 @@ func (s *Source) cursorToken(ctx context.Context, env map[string]string) (string
 				overlay = append(overlay, "DBUS_SESSION_BUS_ADDRESS=unix:path="+filepath.Join(runtimeDir, "bus"))
 			}
 		}
-		out, err := s.opts.Run(ctx, overlay, "secret-tool", "search", "service", "cursor-credentials", "account", "cursor-user")
+		out, _, err := s.opts.Run(ctx, overlay, "", "secret-tool", "search", "service", "cursor-credentials", "account", "cursor-user")
 		if err != nil {
 			return "", dservice.ErrPlanUsageSignedOut
 		}
@@ -699,7 +973,7 @@ func (s *Source) cursorToken(ctx context.Context, env map[string]string) (string
 		}
 		return stored.AccessToken, nil
 	case "darwin":
-		out, err := s.opts.Run(ctx, nil, "security", "find-generic-password", "-a", "cursor-user", "-s", "cursor-access-token", "-w")
+		out, _, err := s.opts.Run(ctx, nil, "", "security", "find-generic-password", "-a", "cursor-user", "-s", "cursor-access-token", "-w")
 		if err != nil {
 			return "", dservice.ErrPlanUsageSignedOut
 		}
@@ -787,6 +1061,295 @@ func (s *Source) readCursor(ctx context.Context, env map[string]string) (valueob
 		usage.Primary = window("", plan.TotalPercentUsed)
 	}
 	return usage, nil
+}
+
+// antigravityUsageTimeout bounds one `agy usage --json` run; the version
+// probe shares the caller's context.
+const antigravityUsageTimeout = 25 * time.Second
+
+var antigravitySignInNeedles = []string{"Authentication required", "Please sign in"}
+
+var antigravityVersionPattern = regexp.MustCompile(`(\d+)\.(\d+)\.(\d+)`)
+
+// antigravityVersionAtLeast reports whether a `--version` answer reaches the
+// first release whose `usage --json` prints the quota answer. An answer with
+// no semver at all fails the gate.
+func antigravityVersionAtLeast(version string) bool {
+	match := antigravityVersionPattern.FindStringSubmatch(version)
+	if match == nil {
+		return false
+	}
+	min := [3]int{1, 5, 22}
+	for i := range min {
+		part, err := strconv.Atoi(match[i+1])
+		if err != nil {
+			return false
+		}
+		if part != min[i] {
+			return part > min[i]
+		}
+	}
+	return true
+}
+
+// readAntigravity reads the Antigravity CLI's own plan usage by running
+// `<command> usage --json` in a scratch directory. NusaShell never reads the
+// vendor credential: the unmodified CLI holds its own sign-in (ADR-0017).
+func (s *Source) readAntigravity(ctx context.Context, a *aggregate.Agent) (valueobject.PlanUsage, error) {
+	command := a.Command()
+	version, err := serviceagent.AgentVersion(ctx, s.opts.Run, command)
+	if err != nil {
+		return valueobject.PlanUsage{}, fmt.Errorf("plan usage: Antigravity version probe: %w", err)
+	}
+	if !antigravityVersionAtLeast(version) {
+		return valueobject.PlanUsage{}, dservice.ErrPlanUsageUnsupported
+	}
+	dir, err := os.MkdirTemp("", "nusashell-agy-usage-")
+	if err != nil {
+		return valueobject.PlanUsage{}, fmt.Errorf("plan usage: Antigravity scratch dir: %w", err)
+	}
+	defer os.RemoveAll(dir)
+
+	env := make([]string, 0, len(a.Env()))
+	for key, value := range a.Env() {
+		env = append(env, key+"="+value)
+	}
+	usageCtx, cancel := context.WithTimeout(killOnOutput(ctx, antigravitySignInNeedles...), antigravityUsageTimeout)
+	stdout, stderr, runErr := s.opts.Run(usageCtx, env, dir, command, "usage", "--json")
+	runCtxErr := usageCtx.Err()
+	cancel()
+
+	output := strings.TrimSpace(string(stdout) + "\n" + string(stderr))
+	if asksAntigravitySignIn(output) {
+		return valueobject.PlanUsage{}, dservice.ErrPlanUsageSignedOut
+	}
+	if runCtxErr != nil {
+		return valueobject.PlanUsage{}, fmt.Errorf("plan usage: Antigravity usage read: %w", runCtxErr)
+	}
+	if antigravityAnswerRanPrompt(output) {
+		slog.Warn("plan usage: the Antigravity CLI answered with a billed prompt; its output is not a usage answer")
+		return valueobject.PlanUsage{}, errors.New("plan usage: the Antigravity CLI ran a prompt instead of reading usage")
+	}
+	if usage, ok := parseAntigravityUsage(output); ok {
+		return usage, nil
+	}
+	if runErr != nil {
+		return valueobject.PlanUsage{}, fmt.Errorf("plan usage: Antigravity CLI failed: %w: %s", runErr, truncateRunOutput(output))
+	}
+	return valueobject.PlanUsage{}, fmt.Errorf("plan usage: Antigravity CLI gave no usage answer: %s", truncateRunOutput(output))
+}
+
+func asksAntigravitySignIn(output string) bool {
+	for _, needle := range antigravitySignInNeedles {
+		if strings.Contains(output, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func truncateRunOutput(output string) string {
+	if len(output) <= maxRunOutput {
+		return output
+	}
+	return output[:maxRunOutput] + "…"
+}
+
+// antigravityJSONTexts yields the whole output and then each line that opens
+// like a JSON object: the CLI may print log lines around its answer, and a
+// pretty-printed answer still parses as one document.
+func antigravityJSONTexts(output string) []string {
+	texts := []string{output}
+	for _, line := range strings.Split(output, "\n") {
+		if line = strings.TrimSpace(line); strings.HasPrefix(line, "{") {
+			texts = append(texts, line)
+		}
+	}
+	return texts
+}
+
+// antigravityAnswerRanPrompt reports whether any JSON answer in the output is
+// a billed prompt's answer rather than the usage read. The usage answer
+// itself is exempt: it is the read this function exists to find.
+func antigravityAnswerRanPrompt(output string) bool {
+	for _, text := range antigravityJSONTexts(output) {
+		var answer struct {
+			Status  string `json:"status"`
+			Command struct {
+				Name string `json:"name"`
+			} `json:"command"`
+			NumTurns       *float64 `json:"num_turns"`
+			ConversationID string   `json:"conversation_id"`
+		}
+		if json.Unmarshal([]byte(text), &answer) != nil {
+			continue
+		}
+		if answer.Status == "SUCCESS" && answer.Command.Name == "usage" {
+			continue
+		}
+		if (answer.NumTurns != nil && *answer.NumTurns > 0) || strings.TrimSpace(answer.ConversationID) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+type antigravityBucket struct {
+	ID                string      `json:"id"`
+	Window            string      `json:"window"`
+	RemainingFraction json.Number `json:"remaining_fraction"`
+	ResetTime         string      `json:"reset_time"`
+	Description       string      `json:"description"`
+	Disabled          bool        `json:"disabled"`
+}
+
+type antigravityGroup struct {
+	Name    string              `json:"name"`
+	Buckets []antigravityBucket `json:"buckets"`
+}
+
+type antigravityUsageAnswer struct {
+	Status  string `json:"status"`
+	Command struct {
+		Name string `json:"name"`
+		Data struct {
+			Groups []antigravityGroup `json:"groups"`
+		} `json:"data"`
+	} `json:"command"`
+}
+
+func parseAntigravityUsage(output string) (valueobject.PlanUsage, bool) {
+	for _, text := range antigravityJSONTexts(output) {
+		var answer antigravityUsageAnswer
+		if json.Unmarshal([]byte(text), &answer) != nil || answer.Status != "SUCCESS" || answer.Command.Name != "usage" {
+			continue
+		}
+		return antigravityUsageFromGroups(answer.Command.Data.Groups), true
+	}
+	return valueobject.PlanUsage{}, false
+}
+
+// antigravityFamily names the quota family a bucket id belongs to, checked in
+// the CLI's documented prefix order; an unknown id falls back to the group
+// name the CLI reported.
+func antigravityFamily(id, groupName string) (key, label string) {
+	switch {
+	case strings.HasPrefix(id, "gemini-argon-"):
+		return "gemini-argon", "Gemini Argon"
+	case strings.HasPrefix(id, "gemini-carbon-"):
+		return "gemini-carbon", "Gemini Carbon"
+	case strings.HasPrefix(id, "gemini-"):
+		return "gemini", "Gemini"
+	case strings.HasPrefix(id, "3p-"):
+		return "3p", "Claude & GPT"
+	}
+	name := strings.TrimSpace(groupName)
+	if name == "" {
+		name = id
+	}
+	return "other:" + name, name
+}
+
+type antigravityFamilyUsage struct {
+	label     string
+	primary   *valueobject.UsageWindow
+	secondary *valueobject.UsageWindow
+}
+
+var antigravityEpoch = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+
+// antigravityBucketWindow maps one bucket to its family's window slot. It
+// returns nil for buckets the spec skips: disabled, no window, an unknown
+// window name, or a missing/non-finite remaining_fraction.
+func antigravityBucketWindow(bucket antigravityBucket) (*valueobject.UsageWindow, string) {
+	if bucket.Disabled || bucket.Window == "" || bucket.ID == "" {
+		return nil, ""
+	}
+	remaining, err := bucket.RemainingFraction.Float64()
+	if bucket.RemainingFraction == "" || err != nil || math.IsNaN(remaining) || math.IsInf(remaining, 0) {
+		return nil, ""
+	}
+	var slot string
+	var duration time.Duration
+	switch bucket.Window {
+	case "5h":
+		slot, duration = "primary", 5*time.Hour
+	case "weekly":
+		slot, duration = "secondary", 7*24*time.Hour
+	default:
+		return nil, ""
+	}
+	window := &valueobject.UsageWindow{
+		UsedPercent: clampPercent(100 - remaining*100),
+		Window:      duration,
+	}
+	if resets, err := parseResetRFC3339(bucket.ResetTime); err == nil && !resets.Before(antigravityEpoch) &&
+		!(remaining == 1 && strings.TrimSpace(bucket.Description) == "") {
+		window.ResetsAt = resets
+	}
+	return window, slot
+}
+
+func antigravityUsageFromGroups(groups []antigravityGroup) valueobject.PlanUsage {
+	families := map[string]*antigravityFamilyUsage{}
+	order := []string{}
+	for _, group := range groups {
+		for _, bucket := range group.Buckets {
+			window, slot := antigravityBucketWindow(bucket)
+			if window == nil {
+				continue
+			}
+			key, label := antigravityFamily(bucket.ID, group.Name)
+			family := families[key]
+			if family == nil {
+				family = &antigravityFamilyUsage{label: label}
+				families[key] = family
+				order = append(order, key)
+			}
+			window.Label = label
+			if slot == "primary" {
+				if family.primary == nil {
+					family.primary = window
+				}
+			} else if family.secondary == nil {
+				family.secondary = window
+			}
+		}
+	}
+
+	// The Gemini family headlines the reading when it has a window; without
+	// one the first family in CLI order that does.
+	var headline *antigravityFamilyUsage
+	for _, key := range order {
+		family := families[key]
+		if family.primary == nil && family.secondary == nil {
+			continue
+		}
+		if key == "gemini" {
+			headline = family
+			break
+		}
+		if headline == nil {
+			headline = family
+		}
+	}
+
+	usage := valueobject.PlanUsage{}
+	if headline != nil {
+		usage.Primary, usage.Secondary = headline.primary, headline.secondary
+	}
+	for _, key := range order {
+		family := families[key]
+		if family == headline {
+			continue
+		}
+		for _, window := range []*valueobject.UsageWindow{family.primary, family.secondary} {
+			if window != nil {
+				usage.Others = append(usage.Others, *window)
+			}
+		}
+	}
+	return usage
 }
 
 var _ dservice.PlanUsageSource = (*Source)(nil)

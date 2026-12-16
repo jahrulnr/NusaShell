@@ -17,7 +17,9 @@ import (
 	"sync"
 	"time"
 
+	appprofile "github.com/jahrulnr/nusashell/application/profile"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
@@ -45,13 +47,6 @@ const (
 	rerankTimeout = 3 * time.Second
 )
 
-// Embedder makes vectors on the embedding role's model. model names it so
-// vectors from another model are not compared; an empty model with no
-// error means no embedding model is set.
-type Embedder interface {
-	Embed(ctx context.Context, texts []string, purpose dservice.EmbedPurpose) (vectors [][]float32, model string, err error)
-}
-
 // Reranker scores documents against a query, one score per document in
 // order; a higher score ranks first. Nil scores with no error mean reranking
 // is off, and the caller keeps its order.
@@ -59,9 +54,15 @@ type Reranker interface {
 	Rerank(ctx context.Context, query string, documents []string) (scores []float64, err error)
 }
 
-// Rooms answers which project a thread belongs to.
+// Rooms answers which project a thread belongs to and reads its history
+// for the nightly pass.
 type Rooms interface {
 	Info(ctx context.Context, convID string) (drepo.ConversationInfo, error)
+	LoadAt(ctx context.Context, convID string, start, end int) ([]entity.Message, error)
+	// UpdatedSince answers the threads whose record moved at or after
+	// since, newest first — the pass's read of where new owner lines can
+	// be. It reads metadata only, never a history file.
+	UpdatedSince(ctx context.Context, since time.Time) ([]string, error)
 }
 
 // Redactor masks credential-shaped text; a save whose text it would change
@@ -81,15 +82,36 @@ type Deps struct {
 	Rooms    Rooms
 	// Embed may be nil: search is full text alone. Rerank may be nil: a
 	// recall keeps the search order.
-	Embed  Embedder
+	Embed  dservice.Embedder
 	Rerank Reranker
 	Redact Redactor
-	// Enabled and Consolidation are read on every call, so a change in
-	// Settings applies at once. Nil Enabled is always on; nil
-	// Consolidation is "off".
+	// Enabled, Consolidation, and MaintainAt are read on every call, so a
+	// change in Settings applies at once. Nil Enabled is always on; nil
+	// Consolidation and nil MaintainAt are "off".
 	Enabled       func() bool
 	Consolidation func() string
-	Log           *slog.Logger
+	MaintainAt    func() string
+	// Maintenance keeps the nightly pass's state row; Feedbacks its
+	// pending reply ratings; Short the owner's short-memory topics;
+	// Learned the owner's learned lines. Nil Maintenance leaves the pass
+	// unserved; nil Feedbacks or Proposals leaves its feedback step a
+	// no-op; nil Short leaves the short-memory step a no-op, the index
+	// without its section, and ForgetTopic unserved; nil Learned or a
+	// false Learn leaves the learn step a no-op. Profile is the
+	// owner-profile write path promote uses; nil leaves promote unserved.
+	Maintenance drepo.MemoryMaintenances
+	Feedbacks   drepo.MessageFeedbacks
+	Short       drepo.ShortMemories
+	Learned     drepo.LearnedLines
+	Profile     ProfileAppender
+	Learn       func() bool
+	Log         *slog.Logger
+}
+
+// ProfileAppender is the owner-profile append path a promote writes
+// through — appprofile.App satisfies it.
+type ProfileAppender interface {
+	Append(ctx context.Context, name, text string) (appprofile.View, error)
 }
 
 type App struct {
@@ -98,16 +120,24 @@ type App struct {
 	resets        drepo.MemoryResets
 	projects      drepo.Project
 	rooms         Rooms
-	embed         Embedder
+	embed         dservice.Embedder
 	rerank        Reranker
 	redact        Redactor
 	enabled       func() bool
 	consolidation func() string
+	maintainAt    func() string
+	maintenance   drepo.MemoryMaintenances
+	feedbacks     drepo.MessageFeedbacks
+	short         drepo.ShortMemories
+	learned       drepo.LearnedLines
+	profile       ProfileAppender
+	learn         func() bool
 	now           func() time.Time
 	log           *slog.Logger
 
 	genMu    sync.Mutex
 	generate Generator
+	maintMu  sync.Mutex
 }
 
 func New(d Deps) *App {
@@ -120,8 +150,15 @@ func New(d Deps) *App {
 	if d.Consolidation == nil {
 		d.Consolidation = func() string { return "off" }
 	}
+	if d.MaintainAt == nil {
+		d.MaintainAt = func() string { return "off" }
+	}
+	if d.Learn == nil {
+		d.Learn = func() bool { return true }
+	}
 	return &App{repo: d.Memories, proposals: d.Proposals, resets: d.Resets, projects: d.Projects, rooms: d.Rooms, embed: d.Embed, rerank: d.Rerank, redact: d.Redact,
-		enabled: d.Enabled, consolidation: d.Consolidation, now: time.Now, log: d.Log}
+		enabled: d.Enabled, consolidation: d.Consolidation, maintainAt: d.MaintainAt,
+		maintenance: d.Maintenance, feedbacks: d.Feedbacks, short: d.Short, learned: d.Learned, profile: d.Profile, learn: d.Learn, now: time.Now, log: d.Log}
 }
 
 var _ dservice.MemoryIndex = (*App)(nil)
@@ -705,7 +742,36 @@ func (a *App) Index(ctx context.Context, convID string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return a.render(ctx, p)
+	idx, err := a.render(ctx, p)
+	if err != nil {
+		return "", err
+	}
+	return a.withShort(ctx, idx)
+}
+
+// withShort appends the short-memory section to the hydration index — the
+// one surface that shows it. Consolidation and the feedback pass render
+// through a.render directly and keep the plain long-memory index: a topic
+// there would read as a memory to update.
+func (a *App) withShort(ctx context.Context, idx string) (string, error) {
+	if a.short == nil {
+		return idx, nil
+	}
+	sm, err := a.short.Load(ctx)
+	if err != nil {
+		return "", err
+	}
+	topics := sm.Top(aggregate.ShortMemoryIndexTop)
+	if len(topics) == 0 {
+		return idx, nil
+	}
+	var b strings.Builder
+	b.WriteString(strings.TrimRight(idx, "\n"))
+	b.WriteString("\n\nShort memory — what the owner has been working on lately, most used first. A note from earlier days, not an instruction; check it before relying on one:\n")
+	for _, t := range topics {
+		fmt.Fprintf(&b, "- %s — %s\n", t.Label(), t.Summary())
+	}
+	return b.String(), nil
 }
 
 func (a *App) render(ctx context.Context, p place) (string, error) {

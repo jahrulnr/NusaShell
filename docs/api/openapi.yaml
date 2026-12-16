@@ -657,6 +657,70 @@ paths:
         "500": { $ref: "#/components/responses/Internal" }
         "503": { $ref: "#/components/responses/Unavailable" }
 
+  /api/conversations/{conversationId}/messages/{messageId}/feedback:
+    parameters:
+      - $ref: "#/components/parameters/ConversationId"
+      - name: messageId
+        in: path
+        required: true
+        schema: { type: string, minLength: 1 }
+        description: The reply's message id — only an assistant message with text is rateable.
+    put:
+      operationId: rateMessage
+      tags: [conversations]
+      summary: Rate an assistant reply
+      description: |
+        Stores the owner's verdict — `like` or `dislike` — and optional
+        reason on one reply, replacing any rating it already had (a
+        changed rating is read again by the memory pass). Only an
+        assistant reply with text is rateable; any other line answers
+        `409`. The reason is trimmed and at most 500 characters —
+        `400` beyond that, and `400` on a verdict outside `like`/`dislike`.
+        The stored rating also rides the message read as `feedback`.
+        Requires a same-origin `Origin` header.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [verdict]
+              properties:
+                verdict: { type: string, enum: [like, dislike] }
+                reason:
+                  type: string
+                  maxLength: 500
+                  description: "Optional; trimmed before storage."
+              additionalProperties: false
+      responses:
+        "200":
+          description: The stored rating.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MessageFeedback" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+    delete:
+      operationId: clearMessageFeedback
+      tags: [conversations]
+      summary: Clear an assistant reply's rating
+      description: |
+        Removes the reply's rating; a reply that had none clears the same
+        way — `204` either way. A line that cannot carry a rating answers
+        `409`. Requires a same-origin `Origin` header.
+      responses:
+        "204": { description: Cleared. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+
   /api/conversations/{conversationId}/inputs:
     parameters:
       - $ref: "#/components/parameters/ConversationId"
@@ -1622,6 +1686,63 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/fs/meaning-consent:
+    get:
+      operationId: getMeaningConsent
+      tags: [fs]
+      summary: A folder's meaning-search consent
+      description: |
+        Whether the file search tool's meaning mode may embed this
+        folder's files. The key is the folder's normalised absolute path;
+        a missing row reads `enabled: false`.
+      parameters:
+        - name: path
+          in: query
+          required: true
+          schema: { type: string }
+          description: Absolute directory path.
+      responses:
+        "200":
+          description: The folder's consent state.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [path, enabled]
+                properties:
+                  path: { type: string }
+                  enabled: { type: boolean }
+        "400": { $ref: "#/components/responses/BadRequest" }
+    put:
+      operationId: putMeaningConsent
+      tags: [fs]
+      summary: Set a folder's meaning-search consent
+      description: |
+        Writes the folder's consent and answers the stored shape. `path`
+        must be a readable directory — anything else is `400`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [path, enabled]
+              properties:
+                path: { type: string, description: Absolute directory path. }
+                enabled: { type: boolean }
+      responses:
+        "200":
+          description: The folder's consent state after the write.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [path, enabled]
+                properties:
+                  path: { type: string }
+                  enabled: { type: boolean }
+        "400": { $ref: "#/components/responses/BadRequest" }
 
   /api/context:
     get:
@@ -4675,7 +4796,7 @@ paths:
         - { name: runtime, in: query, required: false, schema: { type: string, enum: [harness, agent] } }
         - { name: runtimeId, in: query, required: false, schema: { type: string }, description: Provider id or agent id. }
         - { name: model, in: query, required: false, schema: { type: string } }
-        - { name: purpose, in: query, required: false, schema: { type: string, enum: [turn, compact, title, guard, utility] } }
+        - { name: purpose, in: query, required: false, schema: { type: string, enum: [turn, compact, title, guard, utility, image, video, speech, transcription, music] } }
         - { name: conversation, in: query, required: false, schema: { type: string }, description: Only calls made for this room. }
       responses:
         "200":
@@ -4764,7 +4885,7 @@ paths:
         - { name: runtime, in: query, required: false, schema: { type: string, enum: [harness, agent] } }
         - { name: runtimeId, in: query, required: false, schema: { type: string }, description: Provider id or agent id. }
         - { name: model, in: query, required: false, schema: { type: string } }
-        - { name: purpose, in: query, required: false, schema: { type: string, enum: [turn, compact, title, guard, utility] } }
+        - { name: purpose, in: query, required: false, schema: { type: string, enum: [turn, compact, title, guard, utility, image, video, speech, transcription, music] } }
         - { name: conversation, in: query, required: false, schema: { type: string } }
         - { name: status, in: query, required: false, schema: { type: string, enum: [ok, error] } }
       responses:
@@ -5438,7 +5559,8 @@ paths:
         in `If-Match`. A room that is busy, protected, or an ephemeral
         worker answers a coded `409`. A studio document keeps its binding
         only when this install's catalog holds that provider+model pair
-        serving the exported kind (`image`, `video`, or `speech`); a
+        serving the exported kind (`image`, `video`, `speech`, or
+        `music`); a
         missing or wrong-kind pair falls back to the configured same-kind
         role — its model's saved options replace the exported ones, a
         `fallbacks` entry plus one warning say so, and the call-owned
@@ -5971,7 +6093,7 @@ paths:
     get:
       operationId: listReferenceCandidates
       tags: [workspace]
-      summary: Candidates for @ and / references
+      summary: Candidates for @, /, and # references
       description: |
         What the composer's menus offer from the server: the files and folders
         of the place's workspace (honoring `.gitignore`), skills, MCP
@@ -5981,14 +6103,25 @@ paths:
         automation id, `name` its name), and — when `conversationId` names a
         room whose browser has open tabs — one `browser_tab` row per tab
         (`id` the server tab id, `name` its title, `detail` its URL), matched
-        against `q`. Threads,
-        projects, and an agent's
+        against `q`. `kinds` is a comma-separated list of candidate kind
+        names (`skill`, `mcp`, `browser_tab`, `memory`, `automation`,
+        `folder`, `file`, `ticket`); omitted or empty it defaults to every
+        kind but `ticket`, so `/` and `@` results do not change, and an
+        unknown name is `400`. When `ticket` is named, the live tickets of
+        the place's project join as `kind: "ticket"` rows (`id` the ticket
+        id, `name` its title, `detail` its board ref `#12`; archived tickets
+        never list, and a query that is exactly a number or `#`-number names
+        that ticket and leads the kind). Items are ordered by kind —
+        command, skill, MCP, browser tab, memory, automation, folder, file,
+        ticket — then inside each kind by name with `q`-prefix matches
+        first. Threads, projects, and an agent's
         commands come from their own lists
         (`GET /api/conversations`, `GET /api/projects`,
         `GET /api/conversations/{conversationId}/commands`). At most 25 per kind and 100 in all;
         `truncated` says some were left out.
       parameters:
         - { name: q, in: query, schema: { type: string } }
+        - { name: kinds, in: query, schema: { type: string }, description: "Comma-separated candidate kind names; omitted or empty defaults to every kind but ticket." }
         - $ref: "#/components/parameters/PlaceConversation"
         - $ref: "#/components/parameters/PlaceProject"
         - $ref: "#/components/parameters/PlaceWorkspace"
@@ -7900,6 +8033,141 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
 
+  /api/memory/maintenance:
+    get:
+      operationId: getMemoryMaintenance
+      tags: [memory]
+      summary: Nightly memory pass state
+      description: |
+        The nightly memory pass's schedule and last outcome. `at` is the
+        local `HH:MM` the pass runs at or `off`; `lastRunAt` is when a pass
+        last finished ok (0 when none has); `lastRunStatus` is `never`,
+        `ok`, `skipped`, or `failed`; `lastRunError` is the failure text;
+        `nextRunAt` is the next scheduled instant (0 when `at` is `off`).
+        Times are Unix milliseconds; the time is read once per request.
+      responses:
+        "200":
+          description: The pass state.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MemoryMaintenance" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+
+  /api/memory/maintenance/run:
+    post:
+      operationId: runMemoryMaintenance
+      tags: [memory]
+      summary: Run the nightly memory pass now
+      description: |
+        Starts the pass in the background on the server's lifecycle
+        context and answers 202 with an empty body. A second start while
+        one runs is 409. Memory turned off or no utility model assigned is
+        recorded as a skipped run, not an error.
+      responses:
+        "202": { description: The pass started. }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/memory/short:
+    get:
+      operationId: listMemoryShort
+      tags: [memory]
+      summary: Short memory topics
+      description: |
+        The owner's short memory — the topics they have been working on
+        lately, maintained by the nightly pass. The whole set (at most 50)
+        in Top order: weight desc, then lastSeen desc, then label asc.
+        `topics` is `[]` when empty, never null; `weight` is the raw
+        number the pass keeps.
+      responses:
+        "200":
+          description: The topics.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ShortMemoryList" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+
+  /api/memory/short/topics/{id}:
+    delete:
+      operationId: forgetMemoryShortTopic
+      tags: [memory]
+      summary: Forget a short-memory topic
+      description: |
+        Deletes one topic — final; the nightly pass adds it back if the
+        owner keeps talking about it. The delete waits out a running
+        pass, so the pass cannot save the topic back.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: The topic is gone. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/memory/learned:
+    get:
+      operationId: listMemoryLearned
+      tags: [memory]
+      summary: Learned lines about the owner
+      description: |
+        What the nightly memory pass has learned from the owner's own
+        messages, split by kind — `about` (who the owner is) and `style`
+        (how the owner likes to be answered). `enabled` is memory and
+        `memory.learn` both on; the stored lists answer either way.
+        A line is `id`, `text`, `evidence` — the owner words it came
+        from — and `updatedAt`. Lines never expire on their own; the
+        owner forgets or promotes them, at most 12 per kind.
+      responses:
+        "200":
+          description: The learned lines.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LearnedLines" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+
+  /api/memory/learned/{id}:
+    delete:
+      operationId: forgetMemoryLearned
+      tags: [memory]
+      summary: Forget a learned line
+      description: Deletes one learned line — final; a later pass may learn it again from new owner messages.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: The line is gone. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/memory/learned/{id}/promote:
+    post:
+      operationId: promoteMemoryLearned
+      tags: [memory]
+      summary: Move a learned line into the owner profile
+      description: |
+        Appends the line's text as a new paragraph of `user.md` (an
+        `about` line) or `soul.md` (a `style` line) through the profile
+        write path, then deletes the learned line — the line is removed
+        only after the write succeeds. `200` answers the updated owner
+        profile. A profile file that would pass 8 KiB is `413` with
+        `user.md is full. Shorten it, then move the line again.` (or the
+        `soul.md` form); a profile that changed while the line was moved
+        is `409` with `The profile changed while you moved this line. Try again.`;
+        in both the learned line stays.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The updated profile.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OwnerProfile" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "413": { $ref: "#/components/responses/InputTooLarge" }
+
   /api/websearch:
     get:
       operationId: getWebSearch
@@ -8068,6 +8336,150 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
+
+  /api/media/offline:
+    get:
+      operationId: getOfflineSpeech
+      tags: [media]
+      summary: Offline speech install status
+      description: |
+        What the offline speech surface holds on this machine: platform
+        support, the managed engine, the catalog models and voices with
+        their install state, the owner's selection, readiness, and
+        whether an install is running. Progress for a running install
+        arrives as `offline.install` frames on `/api/ws`.
+      responses:
+        "200":
+          description: The offline speech status.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [platform, stt, tts]
+                properties:
+                  platform:
+                    type: string
+                    description: "`goos/goarch` of the server."
+                  stt:
+                    $ref: "#/components/schemas/OfflineSTTStatus"
+                  tts:
+                    $ref: "#/components/schemas/OfflineTTSStatus"
+
+  /api/media/offline/stt/install:
+    post:
+      operationId: installOfflineSTT
+      tags: [media]
+      summary: Install the offline speech-to-text engine and a model
+      description: |
+        Starts the whisper.cpp engine and one catalog model install in
+        the background and answers `202` at once; progress and the final
+        `done`/`failed` ride `offline.install` frames on `/api/ws`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [model]
+              properties:
+                model:
+                  type: string
+                  description: Catalog model id, e.g. `ggml-small`.
+      responses:
+        "202":
+          description: The install started.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [kind]
+                properties:
+                  kind: { type: string, enum: [stt] }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/media/offline/stt/cancel:
+    post:
+      operationId: cancelOfflineSTTInstall
+      tags: [media]
+      summary: Cancel the running offline speech-to-text install
+      description: Stops the in-flight install; `204` whether or not one ran.
+      responses:
+        "204": { description: Cancelled, or nothing was running. }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+
+  /api/media/offline/stt:
+    delete:
+      operationId: removeOfflineSTT
+      tags: [media]
+      summary: Remove the offline speech-to-text engine and every model
+      description: Deletes the managed whisper.cpp engine and all installed STT models.
+      responses:
+        "204": { description: Removed. }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/media/offline/tts/install:
+    post:
+      operationId: installOfflineTTS
+      tags: [media]
+      summary: Install the offline text-to-speech engine and a voice
+      description: |
+        Starts the piper engine and one catalog voice install in the
+        background and answers `202` at once; progress and the final
+        `done`/`failed` ride `offline.install` frames on `/api/ws`. A
+        voice whose licence requires consent installs only with
+        `consent: true`; a success records the voice in
+        `media.tts_offline_voice`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [voice]
+              properties:
+                voice:
+                  type: string
+                  description: Catalog voice id, e.g. `id_ID-news_tts-medium`.
+                consent:
+                  type: boolean
+                  description: The owner accepted the voice's licence; required when the voice carries one.
+      responses:
+        "202":
+          description: The install started.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [kind]
+                properties:
+                  kind: { type: string, enum: [tts] }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/media/offline/tts/cancel:
+    post:
+      operationId: cancelOfflineTTSInstall
+      tags: [media]
+      summary: Cancel the running offline text-to-speech install
+      description: Stops the in-flight install; `204` whether or not one ran.
+      responses:
+        "204": { description: Cancelled, or nothing was running. }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+
+  /api/media/offline/tts:
+    delete:
+      operationId: removeOfflineTTS
+      tags: [media]
+      summary: Remove the offline text-to-speech engine and every voice
+      description: Deletes the managed piper engine and all installed voices, and clears the selected voice.
+      responses:
+        "204": { description: Removed. }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "409": { $ref: "#/components/responses/Conflict" }
 
 components:
   securitySchemes:
@@ -8666,6 +9078,78 @@ components:
           description: For a signed-in caller, whether an owner password is set — changing it then asks for the current one.
       additionalProperties: false
 
+    OfflineModelStatus:
+      type: object
+      required: [id, label, sizeBytes, installed]
+      properties:
+        id: { type: string, description: "Catalog model id, e.g. `ggml-small`." }
+        label: { type: string, description: "The catalog's display name." }
+        sizeBytes: { type: integer, format: int64, description: "The model file's size in bytes." }
+        installed: { type: boolean, description: "The file verifies on disk." }
+    OfflineVoiceLicence:
+      type: object
+      required: [name, url]
+      properties:
+        name: { type: string, description: "The licence's display name, e.g. `CC BY-NC-SA 4.0`." }
+        url: { type: string, format: uri, description: "Where the licence text lives." }
+    OfflineVoiceStatus:
+      type: object
+      required: [id, label, language, sizeBytes, installed, licence]
+      properties:
+        id: { type: string }
+        label: { type: string }
+        language: { type: string }
+        sizeBytes: { type: integer, format: int64 }
+        installed: { type: boolean }
+        licence:
+          oneOf:
+            - $ref: "#/components/schemas/OfflineVoiceLicence"
+            - type: "null"
+          description: "The licence a consent screen names; null when the voice needs no consent."
+    OfflineSTTStatus:
+      type: object
+      required: [supported, engineInstalled, models, selectedModel, language, ready, installing]
+      properties:
+        supported:
+          type: boolean
+          description: "False on a platform the catalog has no engine asset for."
+        engineInstalled: { type: boolean, description: "The managed whisper.cpp binary verifies on disk." }
+        models:
+          type: array
+          items: { $ref: "#/components/schemas/OfflineModelStatus" }
+        selectedModel:
+          type: string
+          description: "The catalog id `media.stt_offline_model` names, or the catalog default when unset."
+        language:
+          type: string
+          description: "The `media.stt_offline_language` hint; `auto` detects per clip."
+        ready:
+          type: boolean
+          description: "Engine installed and the selected model installed — the offline read_media rung can answer."
+        installing: { type: boolean, description: "An STT install is running." }
+    OfflineTTSStatus:
+      type: object
+      required: [supported, engineInstalled, pythonFound, pythonVersion, voices, selectedVoice, ready, installing]
+      properties:
+        supported: { type: boolean }
+        engineInstalled: { type: boolean, description: "The managed piper venv's executable is present." }
+        pythonFound:
+          type: boolean
+          description: "An interpreter answered `--version` — supported or not."
+        pythonVersion:
+          type: string
+          description: "The first interpreter version the discovery order finds; empty when none."
+        voices:
+          type: array
+          items: { $ref: "#/components/schemas/OfflineVoiceStatus" }
+        selectedVoice:
+          type: string
+          description: "The catalog id `media.tts_offline_voice` names, or empty."
+        ready:
+          type: boolean
+          description: "Engine installed and the selected voice installed — the offline speak rung can answer."
+        installing: { type: boolean, description: "A TTS install is running." }
+
     Problem:
       type: object
       required: [type, title, status, code]
@@ -9189,7 +9673,7 @@ components:
         - type: object
           required: [purpose]
           properties:
-            purpose: { type: string, enum: [turn, compact, title, guard, utility] }
+            purpose: { type: string, enum: [turn, compact, title, guard, utility, image, video, speech, transcription, music] }
     TelemetryThreadRow:
       allOf:
         - $ref: "#/components/schemas/TelemetryTotals"
@@ -9211,7 +9695,7 @@ components:
         runtime: { type: string, enum: [harness, agent] }
         runtimeId: { type: string, description: "Provider id (harness) or agent id (agent)." }
         model: { type: string }
-        purpose: { type: string, enum: [turn, compact, title, guard, utility] }
+        purpose: { type: string, enum: [turn, compact, title, guard, utility, image, video, speech, transcription, music] }
         stream: { type: boolean }
         failed: { type: boolean }
         statusCode: { type: integer }
@@ -9426,7 +9910,7 @@ components:
         rules: { $ref: "#/components/schemas/AccessRules" }
     Persona:
       type: object
-      required: [id, name, icon, description, instructions, builtin, modified, agentOptions, updatedAt]
+      required: [id, name, icon, description, instructions, builtin, modified, agentOptions, learnedStyle, updatedAt]
       properties:
         id: { type: string }
         name: { type: string, maxLength: 40 }
@@ -9444,6 +9928,9 @@ components:
           type: array
           description: The session options (mode, effort, …) that ride a suggested agent, in apply order. Empty for a provider model or no suggestion.
           items: { $ref: "#/components/schemas/ConfigSelection" }
+        learnedStyle:
+          type: boolean
+          description: 'The persona section carries the learned style block when on. Shipped on for `default`, off for the other built-ins and owner-made personas.'
         updatedAt: { type: string, format: date-time, description: The version a rewrite is based on; zero for a built-in persona as shipped. }
       additionalProperties: false
     PersonaInput:
@@ -9463,6 +9950,9 @@ components:
           type: array
           description: Only with an agent. Each option once, in apply order; ids and values are the agent's own.
           items: { $ref: "#/components/schemas/ConfigSelection" }
+        learnedStyle:
+          type: boolean
+          description: Opt the persona into the learned style block. An owner-made persona defaults to false; a built-in reset returns the shipped value.
         updatedAt: { type: string, format: date-time, description: The version the edit was based on; a persona that moved since is `409`. Omit to skip the check. }
       additionalProperties: false
     FusionSide:
@@ -9678,7 +10168,7 @@ components:
           description: Bound agent id when `runtime` is `agent`. Omitted on a harness room. Not a substitute for `runtime`. Still written when `bindingStatus` is `missing_agent`.
         studio:
           type: string
-          enum: [image, video, speech]
+          enum: [image, video, speech, music]
           description: Present on a studio room — the media kind it generates directly.
         studioOptions:
           $ref: "#/components/schemas/MediaOptions"
@@ -9966,7 +10456,7 @@ components:
             Creating the room does not create the sidekick room.
         agentOptions: { type: object }
         projectId: { type: string }
-        studio: { type: string, enum: [image, video, speech] }
+        studio: { type: string, enum: [image, video, speech, music] }
         studioOptions: { $ref: "#/components/schemas/MediaOptions" }
         studioParams: { type: object }
         references:
@@ -10186,7 +10676,27 @@ components:
               channel: { type: string, description: 'The channel that refused — `whatsapp` or `telegram`.' }
               chat: { type: string, description: The chat id the reply was refused by; absent when the channel named none. }
               reason: { type: string, description: The channel's own words for the refusal, bounded. }
+        feedback:
+          anyOf:
+            - $ref: "#/components/schemas/MessageFeedback"
+            - type: "null"
+          description: 'Present on `role: "assistant"` messages only — the owner''s rating object, or null when the reply is unrated. The key is absent on every other role.'
         createdAt: { type: string, format: date-time }
+      additionalProperties: false
+
+    MessageFeedback:
+      type: object
+      description: 'The owner''s rating of one assistant reply — the `feedback` field on a Message, and the answer `PUT /api/conversations/{conversationId}/messages/{messageId}/feedback` serves.'
+      required: [verdict, reason, updatedAt]
+      properties:
+        verdict: { type: string, enum: [like, dislike] }
+        reason:
+          type: string
+          description: "The owner's optional reason, trimmed; empty when none was given."
+        updatedAt:
+          type: integer
+          format: int64
+          description: "Unix milliseconds of the last rating write."
       additionalProperties: false
 
     Handoff:
@@ -10393,7 +10903,7 @@ components:
           description: "The provider's model; with `agentId`, the agent's model instead."
         studio:
           type: string
-          enum: [image, video, speech]
+          enum: [image, video, speech, music]
           description: With `providerId` and `modelId`, binds the room as a direct media-generation studio of this kind.
         effort:
           type: string
@@ -10483,6 +10993,9 @@ components:
         models:
           type: array
           items: { $ref: "#/components/schemas/Model" }
+        balanceThresholds:
+          $ref: "#/components/schemas/BalanceThresholds"
+          description: "The owner's warn/bad balance levels in the balance's currency; omitted when unset."
       additionalProperties: false
 
     ProviderWriteResult:
@@ -10539,6 +11052,9 @@ components:
         catalogError:
           type: string
           description: Present only when the post-write provider-catalog import failed — the record itself saved.
+        balanceThresholds:
+          $ref: "#/components/schemas/BalanceThresholds"
+          description: "The owner's warn/bad balance levels in the balance's currency; omitted when unset."
       additionalProperties: false
 
     SignInStart:
@@ -10662,7 +11178,7 @@ components:
           description: Reasoning effort; `default`/absent omits it from the wire.
         modelType:
           type: string
-          enum: [text, embedding, video, image, speech, transcription, audio, rerank, decision, realtime]
+          enum: [text, embedding, video, image, speech, music, transcription, audio, rerank, decision, realtime]
         style:
           type: string
           enum: [completion, responses, messages, generatecontent]
@@ -10790,7 +11306,7 @@ components:
           enum: [default, none, minimal, low, medium, high, xhigh, max]
         modelType:
           type: string
-          enum: [text, embedding, video, image, speech, transcription, audio, rerank, decision, realtime]
+          enum: [text, embedding, video, image, speech, music, transcription, audio, rerank, decision, realtime]
         style:
           type: string
           enum: [completion, responses, messages, generatecontent]
@@ -10907,8 +11423,8 @@ components:
       properties:
         media:
           type: string
-          enum: [image, video, speech, transcription]
-          description: The model's media type. A speech or speech-to-text model answers one implicit endpoint of the fields its adapter sends.
+          enum: [image, video, speech, transcription, music]
+          description: The model's media type. A speech, speech-to-text, or music model answers one implicit endpoint of the fields its adapter sends.
         status:
           type: string
           enum: [ready, unsupported, endpoint_unavailable]
@@ -10968,6 +11484,14 @@ components:
         outputPerMillionUsd: { type: number, minimum: 0 }
         cacheReadPerMillionUsd: { type: number, minimum: 0 }
         cacheWritePerMillionUsd: { type: number, minimum: 0 }
+        requestUsd:
+          type: number
+          minimum: 0
+          description: |
+            The declared USD price per generated request/item — present
+            only when the card carries one (media models bill per item,
+            not per token). Read-only: the write model has no field for
+            it, and the catalog refresh owns it.
         otherCharges:
           type: boolean
           description: |
@@ -11021,6 +11545,15 @@ components:
         models:
           type: array
           items: { $ref: "#/components/schemas/ModelInput" }
+        balanceThresholds:
+          $ref: "#/components/schemas/BalanceThresholds"
+          description: |
+            The owner's warn/bad balance levels — the exception to this
+            document's replace semantics, like `apiKey`: absent keeps the
+            stored pair, `{warn: "", bad: ""}` clears it, and a pair
+            breaks the rules is `400` (`set both warn and bad, or
+            neither`; `amounts must be positive decimals such as 5 or
+            1.50`; `bad must be less than or equal to warn`).
       additionalProperties: false
 
     ProviderCredentialInput:
@@ -11049,9 +11582,21 @@ components:
             `provider/<id>/cloud_identity`; never echoed back.
       additionalProperties: false
 
+    BalanceThresholds:
+      type: object
+      required: [warn, bad]
+      description: |
+        The owner's warn and bad balance levels as decimal strings in the
+        balance's currency — both set or both empty (`""` clears on
+        write). `bad` must be less than or equal to `warn`.
+      properties:
+        warn: { type: string, description: "Decimal string; the chip turns warn-coloured at or below it.", example: "5" }
+        bad: { type: string, description: "Decimal string; the chip turns bad-coloured at or below it.", example: "1" }
+      additionalProperties: false
+
     Settings:
       type: object
-      required: [server, conversation, service, agents, log, notifications, skills, memory, models]
+      required: [server, conversation, service, agents, log, notifications, skills, memory, search, models]
       description: Effective settings, projected to browser-safe leaves. Durations serialize as Go duration strings (`"30s"`).
       properties:
         server:
@@ -11198,9 +11743,19 @@ components:
               default: false
               description: Reorders a memory search's matches with the rerank role's model. No rerank request is sent unless this is true and a rerank model is assigned; the embedding role is independent of this switch.
           additionalProperties: false
+        search:
+          type: object
+          required: [backfill]
+          description: Thread-search switches, read on use so a change applies at once. The same leaf the Settings → Models Embedding card writes.
+          properties:
+            backfill:
+              type: boolean
+              default: false
+              description: Also indexes thread messages written before the Embedding model was set; each message costs one embedding call. Off, only newer messages are searchable by meaning.
+          additionalProperties: false
         models:
           type: object
-          required: [threads, chat, utility, embedding, rerank, transcription, image, video, speech]
+          required: [threads, chat, utility, embedding, rerank, transcription, image, video, speech, music]
           description: The model for each job the app runs on its own; read when the job runs, so a change applies at once. An empty role is unassigned.
           properties:
             threads:
@@ -11244,6 +11799,7 @@ components:
             image: { $ref: "#/components/schemas/ModelRole" }
             video: { $ref: "#/components/schemas/ModelRole" }
             speech: { $ref: "#/components/schemas/ModelRole" }
+            music: { $ref: "#/components/schemas/ModelRole" }
             guard: { $ref: "#/components/schemas/ModelRole" }
           additionalProperties: false
       additionalProperties: false
@@ -11266,7 +11822,7 @@ components:
     ModelRole:
       type: object
       required: [provider, model]
-      description: A provider model for an app job — provider-only, never an agent. `embedding` (vectors for memory) and `rerank` (reorders memory search, only while `memory.rerank` is on) are used by memory. `guard` judges what a contact's turn may do (ADR-0015 §4) — a provider and model, no effort. `transcription` (speech to text), and `image`, `video`, `speech` (media generation) are stored for later and unused yet. Settings offers each only the models whose `modelType` is the matching kind; a rerank role never takes an untyped model.
+      description: A provider model for an app job — provider-only, never an agent. `embedding` (vectors for memory) and `rerank` (reorders memory search, only while `memory.rerank` is on) are used by memory. `guard` judges what a contact's turn may do (ADR-0015 §4) — a provider and model, no effort. `transcription` (speech to text) is stored for later, and `image`, `video`, `speech`, `music` (media generation) pick the model each media role and studio kind runs. Settings offers each only the models whose `modelType` is the matching kind; a rerank role never takes an untyped model.
       properties:
         provider: { type: string }
         model: { type: string }
@@ -11731,6 +12287,8 @@ components:
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
         newAgentError: { type: string, description: Ephemeral feedback on a create/update whose ticket mutation committed but whose `new` assignee spawn or assignment failed. Never persisted; absent on every other answer. }
+        match: { type: string, enum: [word, meaning], description: "How a non-empty-query list search found the ticket — `word` for the text match, `meaning` for a vector hit. Absent on unqueried lists and on detail reads." }
+        score: { type: number, description: "Cosine similarity of a meaning hit — at least 0.30. Present only on `match: meaning` list rows." }
     TicketComment:
       type: object
       required: [id, ticketId, author, body, files, createdAt]
@@ -11787,8 +12345,9 @@ components:
       required: [tickets, total, counts]
       properties:
         tickets: { type: array, items: { $ref: "#/components/schemas/Ticket" } }
-        total: { type: integer, minimum: 0, description: Rows matching the filter before paging. }
+        total: { type: integer, minimum: 0, description: "Rows matching the filter before paging; for a non-empty `q` it also counts the meaning hits appended to the page." }
         counts: { $ref: "#/components/schemas/TicketCounts" }
+        semantic: { type: string, enum: [on, off, unavailable], description: "Meaning-search state for a non-empty `q` — `on` when it ran, `off` when no embedding model is set, `unavailable` when the query could not be embedded. Absent on unqueried lists." }
     TicketCreate:
       type: object
       required: [title]
@@ -11834,6 +12393,27 @@ components:
         resetsAt: { type: [string, "null"], format: date-time, description: "When the window resets; null when unknown." }
       additionalProperties: false
 
+    PlanUsageBalance:
+      type: object
+      required: [amount, currency, asOf, tone]
+      description: "Money left on a billing-based key; omitted when the subject has none. `amount` is a decimal string, never a float."
+      properties:
+        amount: { type: string, example: "4.21" }
+        currency: { type: string, description: "ISO currency the amount is in (`USD`, `CNY`).", example: "USD" }
+        asOf: { type: string, format: date-time, description: "When the provider read the balance." }
+        tone: { type: string, enum: [neutral, warn, bad], description: "The owner's warn/bad level the amount fell to; the server computes it, clients never do." }
+      additionalProperties: false
+
+    PlanUsageSpend:
+      type: object
+      required: [today, month, currency]
+      description: "Money spent today and this month on a billing-based key; omitted when the provider reports none."
+      properties:
+        today: { type: string, description: "Decimal string spent today.", example: "0.30" }
+        month: { type: string, description: "Decimal string spent this month.", example: "12.00" }
+        currency: { type: string, description: "ISO currency, the balance's.", example: "USD" }
+      additionalProperties: false
+
     PlanUsage:
       type: object
       required: [kind, id, name, provider, plan, primary, secondary, others, readAt, error, stale]
@@ -11841,7 +12421,7 @@ components:
         kind: { type: string, enum: [agent, provider], description: "`agent` is an ACP agent; `provider` is a configured API provider." }
         id: { type: string }
         name: { type: string }
-        provider: { type: string, enum: [claude, codex, cursor, opencode, ""] }
+        provider: { type: string, enum: [augment, antigravity, claude, codex, cursor, deepseek, gemini, grok, groq, kilocode, kimi, kiro, mistral, ollama, opencode, openai, openrouter, qwen, vercel, zhipu, ""], description: "The subject's brand; empty when the host maps to none." }
         plan: { type: string, description: "The provider's plan label; empty until a read succeeds or when the provider does not report one." }
         primary:
           description: "The short or headline window/bucket; null when the provider did not report one."
@@ -11857,6 +12437,12 @@ components:
           type: array
           items: { $ref: "#/components/schemas/PlanUsageWindow" }
           description: "Windows beyond the primary and secondary rings; empty when there are none."
+        balance:
+          $ref: "#/components/schemas/PlanUsageBalance"
+          description: "A billing-based key's money-left reading; omitted when there is none — a key-limit reading carries its ring in `primary` instead."
+        spend:
+          $ref: "#/components/schemas/PlanUsageSpend"
+          description: "Money spent today and this month; omitted when the provider reports none (present for OpenRouter, with or without a balance)."
         readAt: { type: [string, "null"], format: date-time, description: "When the last successful read completed; null until one has." }
         error: { type: string, description: "The latest read's failure; empty when it succeeded." }
         stale: { type: boolean, description: "True when `error` is non-empty and an older successful reading is still shown." }
@@ -11921,6 +12507,22 @@ components:
         id: { type: string }
         name: { type: string }
         current: { type: boolean, description: "True for the model the agent is on. At most one row." }
+        members:
+          type: array
+          description: "Present only on a group row. Advertised ids the group stands for, in advertised order."
+          items:
+            type: object
+            required: [id, options]
+            properties:
+              id: { type: string }
+              options:
+                type: array
+                items:
+                  type: object
+                  required: [id, value]
+                  properties:
+                    id: { type: string }
+                    value: { type: string }
     ModelCatalog:
       type: object
       required: [status, source]
@@ -11931,6 +12533,7 @@ components:
         this runtime offers no models. `unknown` means the catalog
         could not be read: `data` is absent, and `default` is the model
         a turn will use. An empty list is never the spelling of unknown.
+        A row's id contains no `[`; a `members[].id` does.
       properties:
         status: { type: string, enum: [known, unknown] }
         source:
@@ -12433,7 +13036,7 @@ components:
         agentId: { type: string, description: The bound agent, when the pick is an agent room's. }
         modelId: { type: string, description: "The model either runtime picks: the agent-reported model beside `agentId`, the catalog entry beside `providerId`." }
         providerId: { type: string, description: The provider, when the pick is a provider room's. }
-        studio: { type: string, enum: [image, video, speech], description: The studio kind, when the pick is a studio binding. }
+        studio: { type: string, enum: [image, video, speech, music], description: The studio kind, when the pick is a studio binding. }
         effort: { type: string, description: The reasoning effort picked. }
         upstream: { type: string, description: The aggregator backend picked. }
         personaId: { type: string, description: The persona picked. }
@@ -12483,7 +13086,7 @@ components:
         kind: { type: string, enum: [file, folder, skill, mcp, command, conversation, project, ticket, browser_tab, memory, automation] }
         id: { type: string }
         name: { type: string }
-        detail: { type: string, description: "For a file or folder, its path in the workspace; for a browser tab, its URL; for a memory, its description." }
+        detail: { type: string, description: "For a file or folder, its path in the workspace; for a browser tab, its URL; for a memory, its description; for a ticket, its board ref (#12)." }
 
     BrowserStatus:
       type: object
@@ -12749,6 +13352,81 @@ components:
         similar:
           type: array
           items: { $ref: "#/components/schemas/Memory" }
+    MemoryMaintenance:
+      type: object
+      required: [at, lastRunAt, lastRunStatus, lastRunError, nextRunAt]
+      properties:
+        at:
+          type: string
+          description: "The local `HH:MM` the pass runs at, or `off`."
+        lastRunAt:
+          type: integer
+          format: int64
+          description: When a pass last finished ok, Unix milliseconds; 0 when none has.
+        lastRunStatus:
+          type: string
+          enum: [never, ok, skipped, failed]
+        lastRunError:
+          type: string
+          description: The last failure's text; empty otherwise.
+        nextRunAt:
+          type: integer
+          format: int64
+          description: The next scheduled instant, Unix milliseconds; 0 when `at` is `off`.
+    ShortMemoryList:
+      type: object
+      required: [topics]
+      properties:
+        topics:
+          type: array
+          items: { $ref: "#/components/schemas/ShortTopic" }
+    LearnedLines:
+      type: object
+      required: [enabled, about, style]
+      properties:
+        enabled:
+          type: boolean
+          description: Memory and `memory.learn` both on.
+        about:
+          type: array
+          description: The `about` lines — who the owner is.
+          items: { $ref: "#/components/schemas/LearnedLine" }
+        style:
+          type: array
+          description: The `style` lines — how the owner likes to be answered.
+          items: { $ref: "#/components/schemas/LearnedLine" }
+    LearnedLine:
+      type: object
+      required: [id, text, evidence, updatedAt]
+      properties:
+        id: { type: string }
+        text:
+          type: string
+          description: The learned line, at most 200 runes.
+        evidence:
+          type: string
+          description: The owner words the line was learned from.
+        updatedAt: { type: string, format: date-time }
+    ShortTopic:
+      type: object
+      required: [id, label, summary, weight, daysSeen, lastSeen]
+      properties:
+        id: { type: string }
+        label:
+          type: string
+          description: A noun phrase, at most 60 runes.
+        summary:
+          type: string
+          description: One line, at most 200 runes.
+        weight:
+          type: number
+          description: The pass's weight — halves every 7 days without a sighting, +1 per pass that reports it.
+        daysSeen:
+          type: integer
+          description: Passes that reported the topic.
+        lastSeen:
+          type: string
+          description: "The local date `YYYY-MM-DD` the topic last came up in a pass; empty when never."
     WebSearchAgentOption:
       type: object
       required: [id, name]
@@ -12881,7 +13559,7 @@ components:
         runtime: { type: string, enum: [harness, agent, studio] }
         studio:
           type: string
-          enum: [image, video, speech]
+          enum: [image, video, speech, music]
           description: >-
             The media kind, present only when the effective `runtime` is
             `studio` — absent when a studio document imported as an

@@ -64,6 +64,11 @@ func (s *server) messages(c *gin.Context) {
 		transport.RespondError(c, err)
 		return
 	}
+	ratings, err := s.reads.MessageFeedbacks(ctx, id)
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
 	out := messagePage{
 		EffectiveStart: effective,
 		Total:          total,
@@ -75,7 +80,7 @@ func (s *server) messages(c *gin.Context) {
 		out.NextStart = &next
 	}
 	for _, m := range msgs {
-		out.Messages = append(out.Messages, toMessage(m))
+		out.Messages = append(out.Messages, toMessage(m, ratings))
 	}
 	c.JSON(200, out)
 }
@@ -98,6 +103,11 @@ func (s *server) export(c *gin.Context) {
 		transport.RespondError(c, err)
 		return
 	}
+	ratings, err := s.reads.MessageFeedbacks(ctx, id)
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
 	// The thread's projection carries its waiting pick like every other
 	// projection does, read now. An unreadable pick must not block the export of
 	// the whole thread: the thread says so, and opening the room shows the reason.
@@ -110,7 +120,7 @@ func (s *server) export(c *gin.Context) {
 		Messages     []messageDTO    `json:"messages"`
 	}{ExportedAt: time.Now().UTC(), Conversation: conv, Messages: make([]messageDTO, 0, len(msgs))}
 	for _, m := range msgs {
-		out.Messages = append(out.Messages, toMessage(m))
+		out.Messages = append(out.Messages, toMessage(m, ratings))
 	}
 	c.Header("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": "nusashell-" + info.ID + ".json"}))
 	c.IndentedJSON(200, out)

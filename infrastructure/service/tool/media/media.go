@@ -1,6 +1,7 @@
 // Package toolmedia offers the media models the owner assigned in
-// Settings → Models as tools: generate_image, generate_video, speak, and
-// transcribe, with media_models to check them before a paid call. Which model runs is the application's decision
+// Settings → Models as tools: generate_image, generate_video, speak,
+// transcribe, and generate_music, with media_models to check them before
+// a paid call. Which model runs is the application's decision
 // (dservice.MediaModels); these tools read the files a call names, keep
 // what comes back as files of the thread, and attach them so the thread
 // shows them, chats receive them, and the model can see or reuse them.
@@ -77,9 +78,9 @@ func Tools(d Deps) ([]dservice.Tool, error) {
 		run                func(context.Context, Deps, entity.ToolCall, dservice.ToolEmitter) (dservice.ToolResult, error)
 	}{
 		{MediaModelsToolName,
-			"Check the media models before generating: which model each role (image, video, speech, speech-to-text) runs, or why it cannot run; what it reads besides text (an image model with image input takes references); the options the owner saved — an image or video request sends every one and a call cannot override them, while a speech or speech-to-text default (voice, delivery, speed, language, vocabulary) applies only when the call leaves that field empty; and the options its provider takes, with their allowed values — the values to use for aspect_ratio, size, resolution, and duration. Free and fast; call it before a first generation in a thread, or after a refusal.",
+			"Check the media models before generating: which model each role (image, video, speech, speech-to-text, music) runs, or why it cannot run; what it reads besides text (an image model with image input takes references); the options the owner saved — an image or video request sends every one and a call cannot override them, while a speech, speech-to-text, or music default (voice, delivery, speed, language, vocabulary, duration) applies only when the call leaves that field empty; and the options its provider takes, with their allowed values — the values to use for aspect_ratio, size, resolution, and duration. Free and fast; call it before a first generation in a thread, or after a refusal.",
 			`{"type":"object","properties":{
-"role":{"type":"string","enum":["image","video","speech","transcription"],"description":"Only this role; leave out for all"}}}`, mediaModels},
+"role":{"type":"string","enum":["image","video","speech","transcription","music"],"description":"Only this role; leave out for all"}}}`, mediaModels},
 		{"generate_image",
 			"Make images with the image model set in Settings → Models; check it with media_models first. Give references (paths of images) to edit them or draw from them. The images are attached to the result and saved; the result names each saved path, which works as a reference or a video frame in later calls and can be copied into the workspace with exec.",
 			`{"type":"object","properties":{
@@ -115,6 +116,14 @@ func Tools(d Deps) ([]dservice.Tool, error) {
 "language":{"type":"string","description":"ISO-639-1 code such as en or id; leave out to detect"},
 "prompt":{"type":"string","description":"Names, terms, or context that help spell the transcript"}},
 "required":["path"]}`, transcribe},
+		{"generate_music",
+			"Generate a music track from a prompt, with optional lyrics, a duration in seconds, and an optional reference image. The track is saved as a workspace file and shown inline. Needs the Music model set in Settings → Models; otherwise the tool refuses.",
+			`{"type":"object","properties":{
+"prompt":{"type":"string","description":"What the music should sound like: genre, mood, instruments, tempo."},
+"lyrics":{"type":"string","description":"Lyrics to sing. Leave out for an instrumental track."},
+"duration_seconds":{"type":"integer","minimum":1,"maximum":180,"description":"Length of the track in seconds. The model may return a shorter track."},
+"reference_image":{"type":"string","description":"Path of an image in the workspace that the music should follow."}},
+"required":["prompt"]}`, generateMusic},
 	}
 	tools := make([]dservice.Tool, 0, len(specs))
 	for _, s := range specs {
@@ -216,7 +225,7 @@ func mediaModels(ctx context.Context, d Deps, call entity.ToolCall, _ dservice.T
 		out = append(out, x)
 	}
 	if len(out) == 0 {
-		return dservice.ToolResult{}, fmt.Errorf("unknown media role %q; use image, video, speech, or transcription", in.Role)
+		return dservice.ToolResult{}, fmt.Errorf("unknown media role %q; use image, video, speech, transcription, or music", in.Role)
 	}
 	raw, err := json.MarshalIndent(out, "", " ")
 	if err != nil {
@@ -335,6 +344,38 @@ func speak(ctx context.Context, d Deps, call entity.ToolCall, _ dservice.ToolEmi
 		return dservice.ToolResult{}, err
 	}
 	return d.keep(ctx, call, []dservice.Media{audio}, "audio")
+}
+
+func generateMusic(ctx context.Context, d Deps, call entity.ToolCall, _ dservice.ToolEmitter) (dservice.ToolResult, error) {
+	var in struct {
+		Prompt          string `json:"prompt"`
+		Lyrics          string `json:"lyrics"`
+		DurationSeconds int    `json:"duration_seconds"`
+		ReferenceImage  string `json:"reference_image"`
+	}
+	if err := json.Unmarshal([]byte(call.Input()), &in); err != nil {
+		return dservice.ToolResult{}, fmt.Errorf("invalid generate_music input: %w", err)
+	}
+	if strings.TrimSpace(in.Prompt) == "" {
+		return dservice.ToolResult{}, errors.New("prompt is required")
+	}
+	if in.DurationSeconds != 0 && (in.DurationSeconds < 1 || in.DurationSeconds > 180) {
+		return dservice.ToolResult{}, errors.New("duration_seconds must be between 1 and 180")
+	}
+	req := dservice.MusicRequest{Prompt: in.Prompt, Lyrics: in.Lyrics, DurationSeconds: in.DurationSeconds}
+	if in.ReferenceImage != "" {
+		m, err := d.read(ctx, in.ReferenceImage, enum.ModalityImage)
+		if err != nil {
+			return dservice.ToolResult{}, err
+		}
+		req.ReferenceImage = m.Data
+		req.ReferenceMediaType = m.MediaType
+	}
+	track, err := d.Models.GenerateMusic(ctx, req)
+	if err != nil {
+		return dservice.ToolResult{}, err
+	}
+	return d.keep(ctx, call, []dservice.Media{{MediaType: track.MediaType, Data: track.Audio}}, "track")
 }
 
 func transcribe(ctx context.Context, d Deps, call entity.ToolCall, _ dservice.ToolEmitter) (dservice.ToolResult, error) {

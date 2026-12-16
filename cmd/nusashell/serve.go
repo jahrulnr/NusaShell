@@ -38,6 +38,8 @@ import (
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	appleaderboard "github.com/jahrulnr/nusashell/application/leaderboard"
 	appmcp "github.com/jahrulnr/nusashell/application/mcp"
+	appmedia "github.com/jahrulnr/nusashell/application/media"
+	appmemory "github.com/jahrulnr/nusashell/application/memory"
 	appnotify "github.com/jahrulnr/nusashell/application/notify"
 	appplanusage "github.com/jahrulnr/nusashell/application/planusage"
 	appprovider "github.com/jahrulnr/nusashell/application/provider"
@@ -259,6 +261,9 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	hub.UseAgentRoom(eng.conversations.AgentRoom)
 	eng.conversations.OnQueueChanged(hub.QueueChanged)
 	hub.UsePlanEvents(eng.planEvents)
+	// Offline speech install progress is a roomless broadcast — every
+	// socket sees the same engine/model/verify frames.
+	eng.offline.UseProgress(func(ev appmedia.OfflineInstallEvent) { hub.OfflineInstall(ev) })
 	planUsage := newPlanUsage(ctx, eng.agentRepo, eng.providerRepo, b.Providers(), hub.PlanUsage)
 	go planUsage.RefreshAll(ctx)
 	hub.OnFinished(func(convID, _ string, _ valueobject.TurnOrigin, _ bool, _ error, _ valueobject.TurnFact) {
@@ -446,6 +451,27 @@ func serve(args []string, svc system.Service) (serveErr error) {
 			}
 		}
 	}()
+	// The nightly memory pass reads the owner's reply ratings for memory
+	// suggestions: checked at start and every minute, the pass's own
+	// state row decides once a day is enough.
+	go func() {
+		for {
+			due, err := eng.memory.MaintenanceDue(ctx, time.Now())
+			switch {
+			case err != nil:
+				slog.Warn("could not read the memory pass schedule", "err", err)
+			case due:
+				if err := eng.memory.RunMaintenance(ctx, time.Now()); err != nil && !errors.Is(err, appmemory.ErrMaintenanceRunning) {
+					slog.Warn("could not run the memory pass", "err", err)
+				}
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Minute):
+			}
+		}
+	}()
 	eng.conversations.OnChanged(hub.RoomChanged)
 	b.Providers().OnChange(hub.ProvidersChanged)
 	// Model catalogs refresh on an hourly cadence, first pass at boot —
@@ -550,6 +576,9 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		r := c.Models.Threads
 		return appcontrol.ThreadDefault{Agent: r.Agent, Provider: r.Provider, Model: r.Model, Effort: r.Effort, Fusion: r.Fusion}, nil
 	})
+	control.UseThreadSearch(eng.threadSearch)
+	go eng.threadSearch.Run(ctx)
+	go eng.boardSearch.Run(ctx)
 	control.OnRoomChanged(hub.RoomChanged)
 	// The board needs the control app as its waker, so it is built here, and
 	// everything that calls it is registered only once it exists: a hook or
@@ -569,6 +598,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 			return appboard.ThreadRoute{Agent: r.Agent, Provider: r.Provider, Model: r.Model, Effort: r.Effort, Fusion: r.Fusion}, nil
 		},
 	})
+	boardApp.UseBoardSearch(eng.boardSearch)
 	boardApp.OnChange(hub.BoardChanged)
 	defer boardApp.Close()
 	// Source control reads the host's git through the place's own folders and
@@ -696,7 +726,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 			names = append(names, s.Name)
 		}
 		return names
-	}, eng.memoryRepo, automationRepo)
+	}, eng.memoryRepo, automationRepo, boardApp)
 	approvalRules := repoapprovalrule.New(eng.db)
 	eng.conversations.UseApprovalRules(approvalRules)
 	eng.conversations.OnDeleted(func(convID string) {
@@ -983,6 +1013,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		Memories:           eng.memory,
 		WebSearch:          eng.webSearch,
 		Media:              eng.media,
+		Offline:            eng.offline,
 		Channels:           chats,
 		Automations:        automations,
 		Hooks:              automations,
@@ -1011,11 +1042,13 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		Workspace:          eng.conversations,
 		Uploads:            eng.conversations,
 		Views:              eng.conversations,
+		Feedback:           eng.conversations,
 		Updates:            updates,
 		Backup:             backups,
 		Restore:            restores,
 		PlanUsage:          planUsage,
 		FileTree:           fileTree,
+		FileConsent:        eng.fileSearch,
 		Git:                httpgit.Deps{App: gitApp},
 		Skills:             learned.Page,
 		// Accepted delete/compaction jobs ride the server lifecycle —

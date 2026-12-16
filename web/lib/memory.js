@@ -83,3 +83,47 @@ export function resetNotice(res, projectName = '') {
   const removed = `${plural(res?.memoriesRemoved || 0, 'memory', 'memories')} and ${plural(res?.suggestionsCleared || 0, 'suggestion', 'suggestions')} removed`;
   return res?.scope === 'all' ? `Reset all memory: ${removed}.` : `Reset ${projectName || res?.scope || 'project'}: ${removed}.`;
 }
+
+// The nightly pass's one status line: the last result — or that it has
+// not run — then the next scheduled run while the schedule is on. Times
+// are the owner's local clock, like every other stamp the page shows.
+const MAINTENANCE_TIME = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+export function maintenanceTime(ms) {
+  return ms ? MAINTENANCE_TIME.format(new Date(ms)) : '';
+}
+
+// maintenanceLine is the sentence Settings → Memory shows for the pass.
+// An "off" schedule still allows a manual run, so it names that instead
+// of a next run.
+export function maintenanceLine(v) {
+  if (v?.at === 'off') return 'Nightly run is off';
+  const status = v?.lastRunStatus === 'ok' ? `Last run ${maintenanceTime(v.lastRunAt)}`
+    : v?.lastRunStatus === 'skipped' ? 'Skipped: memory is off or no utility model is set.'
+    : v?.lastRunStatus === 'failed' ? `Failed: ${v.lastRunError || ''}`.trimEnd()
+    : 'Has not run yet';
+  return v?.nextRunAt ? `${status} · Next run ${maintenanceTime(v.nextRunAt)}` : status;
+}
+
+// Short memory — the topics the nightly pass keeps: what the owner has
+// been working on lately. The owner reads the set and can forget a
+// topic; forgetting is final — the pass adds it back when the owner
+// keeps talking about it.
+
+// shortSeenLine is the row's "Seen on" count: the days the pass reported
+// the topic, singular for one.
+export function shortSeenLine(days) {
+  return days === 1 ? 'Seen on 1 day' : `Seen on ${days} days`;
+}
+
+// shortEmptyText is the empty state's sentence; at is the pass's schedule
+// from GET /api/memory/maintenance ('off' or 'HH:MM').
+export function shortEmptyText(at) {
+  if (at === 'off') return 'Nothing yet. Short memory is built from your messages once the nightly run is on.';
+  return `Nothing yet. Short memory is built from your messages each night at ${at}.`;
+}
+
+export const SHORT_FORGET_TITLE = 'Forget this topic?';
+export const SHORT_FORGET_BODY = 'It returns if you keep talking about it.';
+export const SHORT_FORGET_CONFIRM = 'Forget';
+export const SHORT_FORGET_CANCEL = 'Cancel';
+export const SHORT_FORGET_ERROR = 'Could not forget this topic. Try again.';

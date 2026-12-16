@@ -67,7 +67,7 @@ export function StudioReferences({ room, files, kind, onRemove }) {
   const audios = files.filter((f) => kindOf(f) === 'audio');
   const role = (f) => {
     const k = kindOf(f);
-    if (kind === 'image') { const i = images.indexOf(f); return i >= 0 ? 'Reference ' + (i + 1) : ''; }
+    if (kind === 'image' || kind === 'music') { const i = images.indexOf(f); return i >= 0 ? 'Reference ' + (i + 1) : ''; }
     if (k === 'image') return images.indexOf(f) === 0 ? 'First frame' : 'Last frame';
     if (k === 'audio') { const i = audios.indexOf(f); return i === 0 ? 'Audio' : 'Audio ' + (i + 1); }
     return '';

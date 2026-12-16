@@ -59,8 +59,11 @@ func Conversation(app *appcontrol.App) Catalog {
 				the model it brings (agent or provider, model, and the picks riding it), if any. Pass one to spawn as persona.`),
 				InputSchema: schema(map[string]any{"query": str("Match persona names and descriptions")})},
 			{Name: "search", ReadOnly: true, Description: oneLine(`Search message text across threads (the 300 most recently active,
-				or one thread, or one project) and return snippets with the thread id and seq, newest first. Pass kinds ["text","tool"]
-				to include tool calls. Use it to find the thread the user means, then read around the hit.`),
+				or one thread, or one project) and return snippets with the thread id and seq, newest first. Word matches come first.
+				When an embedding model is set, the most recent indexed messages are also matched by meaning: those hits follow
+				with match "meaning" and a score, and the search field says whether meaning search ran. Pass kinds ["text","tool"]
+				to include tool calls; tool output is matched by words only. Use it to find the thread the user means, then read
+				around the hit.`),
 				InputSchema: schema(map[string]any{"query": str("Text to find, case-insensitive"), "conversationId": thread,
 					"project": str("Project id or name"), "kinds": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 					"limit": num("At most this many hits (default 20)")}, "query")},

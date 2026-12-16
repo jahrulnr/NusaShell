@@ -185,10 +185,11 @@ test('"Reference in message" queues the tab reference and the composer lands the
   }
 });
 
-// ChoicesHarness renders what the "/" picker would list for the room.
+// ChoicesHarness renders what the "/" picker would list for the room: the
+// tab strip and every tab's rows, so a test sees the whole answer.
 function ChoicesHarness({ r }) {
   const choices = useReferenceChoices(r, { start: 0, end: 1, prefix: '/', query: '' }, []);
-  return html`<div data-choices>${choices.items.map((c) => html`<span key=${c.kind + c.id} data-kind=${c.kind} data-name=${c.name} data-detail=${c.detail || ''}></span>`)}</div>`;
+  return html`<div data-choices>${(choices.tabs || []).map((t) => html`<div key=${t.key} data-tab=${t.key}>${t.items.map((c) => html`<span key=${c.kind + c.id} data-kind=${c.kind} data-name=${c.name} data-detail=${c.detail || ''}></span>`)}</div>`)}</div>`;
 }
 
 test('the "/" menu lists browser_tab rows only when the server returns them', async () => {
@@ -205,10 +206,10 @@ test('the "/" menu lists browser_tab rows only when the server returns them', as
   const host = doc.createElement('div');
   doc.body.appendChild(host);
   render(html`<${ChoicesHarness} r=${r} />`, host);
-  await until('the reference rows', () => host.querySelectorAll('[data-kind="browser_tab"]').length === 2);
-  const names = [...host.querySelectorAll('[data-kind="browser_tab"]')].map((el) => el.getAttribute('data-name'));
+  await until('the browser tab rows', () => host.querySelectorAll('[data-tab="browser"] [data-kind="browser_tab"]').length === 2);
+  const names = [...host.querySelectorAll('[data-tab="browser"] [data-kind="browser_tab"]')].map((el) => el.getAttribute('data-name'));
   assert.deepEqual(names, ['Alpha', 'github.com'], 'a blank title falls back to the tab naming rule');
-  assert.equal(host.querySelectorAll('[data-kind="file"]').length, 1);
+  assert.equal(host.querySelectorAll('[data-tab="files"] [data-kind="file"]').length, 1);
   // The request named the room, so the server could offer its tabs.
   assert.ok(calls.some((c) => c.url.startsWith('/api/references') && c.url.includes('conversationId=c_tabmenu')), 'the place went with the query');
   render(null, host);
@@ -220,8 +221,8 @@ test('the "/" menu lists browser_tab rows only when the server returns them', as
   const host2 = doc.createElement('div');
   doc.body.appendChild(host2);
   render(html`<${ChoicesHarness} r=${r2} />`, host2);
-  await until('the file row', () => host2.querySelectorAll('[data-kind="file"]').length === 1);
-  assert.equal(host2.querySelectorAll('[data-kind="browser_tab"]').length, 0, 'no session rows, no tab rows');
+  await until('the file row', () => host2.querySelectorAll('[data-tab="files"] [data-kind="file"]').length === 1);
+  assert.equal(host2.querySelectorAll('[data-tab="browser"] [data-kind="browser_tab"]').length, 0, 'no session rows, no tab rows');
   render(null, host2);
   host2.remove();
 });

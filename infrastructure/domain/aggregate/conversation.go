@@ -1300,12 +1300,12 @@ var ErrStudioRoom = errors.New("a studio room generates media directly and canno
 
 // SetStudio marks the room as a media studio of kind. The choice is made
 // before the first message, while the room has no generated history whose
-// meaning would change. Only image, video, and speech are studios.
+// meaning would change. Only image, video, speech, and music are studios.
 func (c *Conversation) SetStudio(kind enum.ModelType) error {
 	switch kind {
-	case enum.ModelTypeImage, enum.ModelTypeVideo, enum.ModelTypeSpeech:
+	case enum.ModelTypeImage, enum.ModelTypeVideo, enum.ModelTypeSpeech, enum.ModelTypeMusic:
 	default:
-		return fmt.Errorf("studio kind must be image, video, or speech, got %q", kind)
+		return fmt.Errorf("studio kind must be image, video, speech, or music, got %q", kind)
 	}
 	if len(c.messages) > 0 {
 		return errors.New("a studio can only be chosen before the room's first message")

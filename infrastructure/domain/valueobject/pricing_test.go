@@ -91,3 +91,52 @@ func TestNewPricingRejectsNonFiniteRates(t *testing.T) {
 		})
 	}
 }
+
+// The catalog-refresh backfill teaches a stored card only the
+// per-request price it lacks: a card that already prices per request
+// keeps its own value, a catalog card without one fills nothing, and no
+// other field moves.
+func TestPricingWithCatalogRequestRate(t *testing.T) {
+	stored, err := NewPricing(3, 15, 0.3, 3.75, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalogWith, err := NewPricing(1, 2, 0, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalogWith = catalogWith.WithRequestRate(0.05)
+	catalogBare, err := NewPricing(9, 9, 0, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Declared card without a rate gains the catalog's, nothing else moves.
+	filled, ok := stored.WithCatalogRequestRate(catalogWith)
+	if !ok || filled.RequestRate() == nil || *filled.RequestRate() != 0.05 {
+		t.Fatalf("fill = %+v ok=%v", filled, ok)
+	}
+	if filled.InputPerM() != 3 || filled.OutputPerM() != 15 ||
+		filled.CacheReadPerM() != 0.3 || filled.CacheWritePerM() != 3.75 ||
+		!filled.Declared() || !filled.HasOtherCharges() {
+		t.Fatalf("fill disturbed the card: %+v", filled)
+	}
+
+	// A card that already prices per request keeps its own value.
+	own := stored.WithRequestRate(0.07)
+	if kept, ok := own.WithCatalogRequestRate(catalogWith); ok || *kept.RequestRate() != 0.07 {
+		t.Fatalf("existing rate overwritten: %+v ok=%v", kept, ok)
+	}
+
+	// A catalog card without a rate fills nothing.
+	if same, ok := stored.WithCatalogRequestRate(catalogBare); ok || same.RequestRate() != nil {
+		t.Fatalf("phantom rate filled: %+v ok=%v", same, ok)
+	}
+
+	// An undeclared stored card is not this rule's business — the merge
+	// replaces it wholesale; here it still fills (harmless, unreachable).
+	undeclared := Pricing{}
+	if filled, ok := undeclared.WithCatalogRequestRate(catalogWith); !ok || filled.RequestRate() == nil {
+		t.Fatalf("undeclared fill = %+v ok=%v", filled, ok)
+	}
+}

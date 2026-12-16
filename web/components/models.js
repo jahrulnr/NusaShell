@@ -11,6 +11,7 @@ import { ACP_CONTACT_NOTICE, ROLE_OFF, STUDIO_NEEDS_PROVIDER, WORKER_NEEDS_PROVI
 import { Icon } from './icons.js';
 import { Button, Checkbox, cx, ErrorBlock, Popover, Select, Spinner, TabIntro, Tabs, Toggle, usePopoverTrigger } from './ui.js';
 import { MediaOptions } from './media-options.js';
+import { OfflineSpeech, OfflineVoice } from './offline.js';
 
 // tab is the Models tab a role sits on; options marks a media role whose
 // model's saved options are edited on its card. kinds lists the model types
@@ -52,6 +53,8 @@ export const ROLES = [
   { id: 'transcription', options: true, tab: 'audio', icon: 'mic', title: 'Speech to text', kinds: ['transcription'],
     desc: 'Turns speech into text: voice input in the composer, and when a thread transcribes an audio or video file.',
     none: 'Off' },
+  { id: 'music', options: true, tab: 'audio', icon: 'music', title: 'Music', kinds: ['music'],
+    desc: 'Makes music from a prompt, with optional lyrics, a length, and a reference image.', none: 'Off' },
 ];
 
 // TABS are the Models page's tabs, one per medium. #/settings/models opens
@@ -66,7 +69,7 @@ const TABS = [
   { id: 'video', label: 'Video', icon: 'video', href: '#/settings/models/video',
     desc: 'Makes video when a thread asks for one. A thread’s model calls it through its media tools. ' + ROLE_OFF.video },
   { id: 'audio', label: 'Audio', icon: 'volume', href: '#/settings/models/audio',
-    desc: 'Speaks text aloud when a thread asks, and turns speech into text for voice input and audio files. ' + ROLE_OFF.speech + ' ' + ROLE_OFF.transcription },
+    desc: 'Speaks text aloud when a thread asks, turns speech into text for voice input and audio files, and makes music when a thread asks for a track. ' + ROLE_OFF.speech + ' ' + ROLE_OFF.transcription + ' ' + ROLE_OFF.music },
 ];
 
 // EFFORTS lists every level the harness can send. A model that declares its
@@ -117,8 +120,9 @@ export function Models({ arg }) {
     ${doc.status === 'error' && html`<${ErrorBlock} title="Could not load settings" message=${doc.error} onRetry=${reload} />`}
     ${doc.status === 'ready' && !lists && html`<div class="flex flex-col gap-3">
       ${roles.map((role) => html`<${RoleCard} key=${role.id} role=${role} value=${doc.d.models?.[role.id]}
-        onSaved=${saved} />`)}
+        d=${doc.d} onSaved=${saved} />`)}
       ${tab.id === 'text' && html`<${ReadingConsent} d=${doc.d} onSaved=${saved} />`}
+      ${tab.id === 'audio' && html`<${OfflineSpeech} onSaved=${saved} /><${OfflineVoice} />`}
     </div>`}
   </div>`;
 }
@@ -334,7 +338,7 @@ function RolePresets({ role }) {
   </div>`;
 }
 
-function RoleCard({ role, value, onSaved }) {
+function RoleCard({ role, value, d, onSaved }) {
   const s = useStore();
   const [busy, setBusy] = useState(false);
   const [freeOnly, setFreeOnly] = useState(false);
@@ -395,6 +399,24 @@ function RoleCard({ role, value, onSaved }) {
     setBusy(false);
   };
 
+  // The Embedding card's one setting leaf: whether meaning search may also
+  // embed messages older than the role's first run. It writes through the
+  // same single-key settings path the Memory page's rerank switch uses, and
+  // the answered document is what the box keeps showing.
+  const backfill = role.id === 'embedding' && d?.search?.backfill === true;
+  const saveBackfill = async (e) => {
+    const on = e.target.checked;
+    e.target.checked = backfill;
+    setBusy(true);
+    try {
+      const next = await api.setSetting('search.backfill', on);
+      applyModelSettings(next);
+      onSaved(next);
+      toast(on ? 'Older threads join meaning search too.' : 'Only newer messages join meaning search.');
+    } catch (err) { toast(errorText(err), 'error'); }
+    setBusy(false);
+  };
+
   // A media model's options are saved on the model in its provider; the
   // store's copy follows the stored answer, so every card and the
   // Providers page read the same values.
@@ -441,6 +463,13 @@ function RoleCard({ role, value, onSaved }) {
           ...(am?.list || []).map((m) => ({ value: m.id, text: m.name || m.id }))]}
         onChange=${(m) => save({ agent: agentId, provider: '', model: m }, (am?.list || []).find((x) => x.id === m)?.name || m || 'Agent’s default model')} />`}
     </div>
+    ${role.id === 'embedding' && html`<label class="sm:pl-11 flex items-center gap-4 min-h-11 cursor-pointer">
+      <span class="flex-1 min-w-0">
+        <span id="role-embedding-backfill" class="block text-[13px] font-medium">Search older threads by meaning</span>
+        <span class="block text-xs text-muted mt-0.5">Also embeds messages written before the Embedding model was set. Each message costs one embedding call. Off: only newer messages are searchable by meaning.</span>
+      </span>
+      <input type="checkbox" class="size-4 shrink-0 accent-accent" aria-labelledby="role-embedding-backfill" checked=${backfill} disabled=${busy} onChange=${saveBackfill} />
+    </label>`}
     ${hasProviders && html`<div class="sm:pl-11"><${Checkbox} checked=${freeOnly} onChange=${setFreeOnly} class="text-xs text-muted">Free models only</${Checkbox}></div>`}
     ${offerPresets && html`<${RolePresets} role=${role} />`}
     ${!cur && ROLE_OFF[role.id] && html`<p class="text-xs ${role.id === 'guard' ? 'text-warn' : 'text-faint'} sm:pl-11">${ROLE_OFF[role.id]}</p>`}

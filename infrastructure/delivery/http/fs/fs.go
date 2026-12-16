@@ -10,6 +10,8 @@
 package fs
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"net/http"
@@ -47,10 +49,51 @@ type entryDTO struct {
 	Hidden bool   `json:"hidden,omitempty"`
 }
 
+// ConsentService is the application use case behind the meaning-consent
+// endpoints; nil leaves them unregistered.
+type ConsentService interface {
+	Consent(ctx context.Context, root string) (path string, enabled bool, err error)
+	SetConsent(ctx context.Context, root string, enabled bool) (path string, enabledOut bool, err error)
+}
+
+type consentDTO struct {
+	Path    string `json:"path"`
+	Enabled bool   `json:"enabled"`
+}
+
 // Register mounts this boundary's routes under /api.
-func Register(api *gin.RouterGroup, tree drepo.FileTree) {
+func Register(api *gin.RouterGroup, tree drepo.FileTree, consent ConsentService) {
 	api.GET("/fs/browse", func(c *gin.Context) { browse(c, tree) })
 	api.GET("/fs/list", func(c *gin.Context) { list(c, tree) })
+	if consent != nil {
+		api.GET("/fs/meaning-consent", func(c *gin.Context) { getConsent(c, consent) })
+		api.PUT("/fs/meaning-consent", func(c *gin.Context) { putConsent(c, consent) })
+	}
+}
+
+// getConsent answers the folder's meaning-search consent.
+func getConsent(c *gin.Context, consent ConsentService) {
+	path, enabled, err := consent.Consent(c.Request.Context(), c.Query("path"))
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, consentDTO{Path: path, Enabled: enabled})
+}
+
+// putConsent writes the folder's meaning-search consent.
+func putConsent(c *gin.Context, consent ConsentService) {
+	var in consentDTO
+	if err := json.NewDecoder(c.Request.Body).Decode(&in); err != nil {
+		transport.WriteProblem(c, 400, "invalid_argument", "body must be {\"path\",\"enabled\"}")
+		return
+	}
+	path, enabled, err := consent.SetConsent(c.Request.Context(), in.Path, in.Enabled)
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, consentDTO{Path: path, Enabled: enabled})
 }
 
 type listDTO struct {

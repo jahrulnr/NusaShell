@@ -66,6 +66,27 @@ type VideoRequest struct {
 // live preview, never the result.
 type VideoProgress func(status string)
 
+// MusicRequest asks for one generated track. Lyrics ride with the
+// prompt — the surfaces that take music carry them as prompt text.
+// DurationSeconds is a target the model may undershoot; 0 leaves the
+// length to the model. ReferenceImage is one picture the track should
+// follow (image-to-music); ReferenceMediaType is its MIME type.
+type MusicRequest struct {
+	Prompt             string
+	Lyrics             string
+	DurationSeconds    int
+	ReferenceImage     []byte
+	ReferenceMediaType string
+}
+
+// MusicResult is the generated track: the encoded audio file's bytes
+// and its media type. Music surfaces answer encoded files (MP3, WAV),
+// never headerless PCM.
+type MusicResult struct {
+	Audio     []byte
+	MediaType string
+}
+
 // ImageModelService, SpeechModelService, TranscriptionModelService, and
 // VideoModelService are one-attempt translators for generation surfaces,
 // the media siblings of TextModelService: endpoint comes from prov per
@@ -94,6 +115,15 @@ type VideoModelService interface {
 	GenerateVideo(ctx context.Context, prov *aggregate.Provider, key string, model entity.Model, req VideoRequest, progress VideoProgress) (Media, error)
 }
 
+// MusicService.Generate makes one music track. The surface follows the
+// provider's API family: Gemini's generateContent with an audio response
+// modality, or the OpenAI-compatible chat completions stream the
+// OpenRouter music cookbook documents. Families with no music surface
+// refuse.
+type MusicService interface {
+	Generate(ctx context.Context, prov *aggregate.Provider, key string, model entity.Model, req MusicRequest) (MusicResult, error)
+}
+
 // MediaCapabilityService reports which options a provider's media model
 // takes: an image or video model's generation options, per upstream
 // endpoint, and a speech or speech-to-text model's defaults on one implicit
@@ -114,13 +144,14 @@ type MediaModels interface {
 	Speak(ctx context.Context, req SpeechRequest) (Media, error)
 	Transcribe(ctx context.Context, req TranscriptionRequest) (string, error)
 	GenerateVideo(ctx context.Context, req VideoRequest, progress VideoProgress) (Media, error)
+	GenerateMusic(ctx context.Context, req MusicRequest) (MusicResult, error)
 	Roster(ctx context.Context) ([]MediaRole, error)
 }
 
 // MediaRole is one media role as a request would find it: the model it
 // runs, or why it cannot run.
 type MediaRole struct {
-	Role enum.ModelType // image, video, speech, or transcription
+	Role enum.ModelType // image, video, speech, transcription, or music
 	// ProviderID and ModelID are the assignment; empty when none is set.
 	ProviderID, ModelID, Name string
 	// Problem says why a request on this role fails now; "" = it runs.
@@ -129,8 +160,8 @@ type MediaRole struct {
 	// takes references, a video model the frames and references it lists.
 	Inputs []enum.Modality
 	// Defaults are the options the owner saved on the model. An image or
-	// video request sends every one; a speech or speech-to-text request
-	// uses one only for a field the call left empty.
+	// video request sends every one; a speech, speech-to-text, or music
+	// request uses one only for a field the call left empty.
 	Defaults valueobject.MediaOptions
 	// Capabilities are the options the provider reports the model takes;
 	// nil when they were not read, and then

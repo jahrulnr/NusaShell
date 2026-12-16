@@ -13,7 +13,7 @@ import { onBoardChanged, ticketCandidate, filterQuery, refQuery, activeFilterChi
 import { neighbour, recentTickets, recordRecent } from '../lib/board-nav.js';
 import { renderInto, disposeTree, handleCopyClick } from '../lib/markdown.js';
 import { ReferenceSource, ReferenceMenuItem } from './reference-source.js';
-import { openPreview, openFileLink } from './preview.js';
+import { openPreview, openFileLink, openDiagramLink, openDiagramKey } from './preview.js';
 import { MdEditor } from './mdeditor.js';
 import { Icon } from './icons.js';
 import { cx, Button, IconButton, Spinner, ErrorBlock, Popover, Select, Checkbox, Toggle, ShowMoreBar, relTime } from './ui.js';
@@ -48,7 +48,7 @@ function Markdown({ text, class: cls }) {
   const conversationId = currentRoomId();
   useLayoutEffect(() => { if (ref.current) renderInto(ref.current, text || '', { conversationId }); }, [text, conversationId]);
   useEffect(() => () => ref.current && disposeTree(ref.current), []);
-  return html`<div ref=${ref} class=${cx('md', cls)} onClick=${(e) => { if (!openFileLink(e)) handleCopyClick(e); }}></div>`;
+  return html`<div ref=${ref} class=${cx('md', cls)} onClick=${(e) => { if (!openFileLink(e) && !openDiagramLink(e)) handleCopyClick(e); }} onKeyDown=${openDiagramKey}></div>`;
 }
 
 // useThreads makes sure the project's thread list is loaded (assignee

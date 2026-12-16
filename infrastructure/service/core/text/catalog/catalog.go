@@ -125,6 +125,7 @@ var catalogModelTypes = map[string]enum.ModelType{
 	"transcription": enum.ModelTypeTranscription,
 	"stt":           enum.ModelTypeTranscription,
 	"audio":         enum.ModelTypeAudio,
+	"music":         enum.ModelTypeMusic,
 	"rerank":        enum.ModelTypeRerank,
 	"decision":      enum.ModelTypeDecision,
 	"realtime":      enum.ModelTypeRealtime,
@@ -232,9 +233,12 @@ func (e catalogEntry) toCatalogModel() dservice.CatalogModel {
 			m.ModelType = t
 		}
 	}
+	m.Pricing = catalogPricing(e.Pricing)
 	// With no declared kind, what a model outputs says what it is: one that
-	// makes images, video, or sound is not a chat model even when it also
-	// answers in text (Gemini's image models do).
+	// makes images or video is not a chat model even when it also answers
+	// in text (Gemini's image models do). Audio output is the domain's
+	// call — music when the rate card bills per request, speech only as
+	// the sole output; beside text it is a chat model that also speaks.
 	if m.ModelType == "" && outDeclared {
 		switch {
 		case slices.Contains(m.OutputModalities, enum.ModalityImage):
@@ -242,7 +246,7 @@ func (e catalogEntry) toCatalogModel() dservice.CatalogModel {
 		case slices.Contains(m.OutputModalities, enum.ModalityVideo):
 			m.ModelType = enum.ModelTypeVideo
 		case slices.Contains(m.OutputModalities, enum.ModalityAudio):
-			m.ModelType = enum.ModelTypeSpeech
+			m.ModelType = dservice.MusicModelType(m.OutputModalities, perRequestPriced(e.Pricing), m.Pricing)
 		}
 	}
 	// A provider that lists a model with neither a kind nor modalities
@@ -262,7 +266,6 @@ func (e catalogEntry) toCatalogModel() dservice.CatalogModel {
 			m.SupportedEfforts = append(m.SupportedEfforts, eff)
 		}
 	}
-	m.Pricing = catalogPricing(e.Pricing)
 	// Zero token legs prove "free" only when they price the wire the
 	// model is served on. A model whose declared endpoints are all
 	// non-chat media wires (OpenRouter's /videos, /images, …) carries
@@ -322,10 +325,32 @@ func typeFromID(id string) enum.ModelType {
 	return ""
 }
 
+// perRequestPriced reports whether the raw rate map declares a positive
+// per-request price — the billing shape music-generation endpoints use.
+// catalogPricing folds every non-token rate into otherCharges, so the
+// request leg's identity survives only here, read off the raw map.
+func perRequestPriced(rates map[string]json.RawMessage) bool {
+	raw, ok := rates["request"]
+	if !ok || string(raw) == "null" {
+		return false
+	}
+	s := string(raw)
+	if len(raw) > 0 && raw[0] == '"' {
+		if err := json.Unmarshal(raw, &s); err != nil {
+			return false
+		}
+	}
+	if s == "" {
+		return false
+	}
+	rate, err := strconv.ParseFloat(s, 64)
+	return err == nil && rate > 0 && !math.IsNaN(rate) && !math.IsInf(rate, 0)
+}
+
 // catalogPricing keeps usable token rates even when an additional rate
 // cannot be read. An unknown additional rate blocks a free verdict.
 func catalogPricing(rates map[string]json.RawMessage) *valueobject.Pricing {
-	var input, output, cacheRead, cacheWrite float64
+	var input, output, cacheRead, cacheWrite, requestRate float64
 	var declared, otherCharges, unknownOtherRates bool
 	for name, raw := range rates {
 		if name == "discount" || string(raw) == "null" {
@@ -365,6 +390,11 @@ func catalogPricing(rates map[string]json.RawMessage) *valueobject.Pricing {
 			}
 			declared = true
 			otherCharges = otherCharges || rate > 0
+			// "request" is the per-item price media generation bills —
+			// kept as a value, unlike the other folded rates.
+			if name == "request" && rate > 0 {
+				requestRate = rate
+			}
 		}
 	}
 	if !declared || (unknownOtherRates && !otherCharges && input == 0 && output == 0 && cacheRead == 0 && cacheWrite == 0) {
@@ -374,6 +404,7 @@ func catalogPricing(rates map[string]json.RawMessage) *valueobject.Pricing {
 	if err != nil {
 		return nil
 	}
+	p = p.WithRequestRate(requestRate)
 	return &p
 }
 

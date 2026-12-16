@@ -204,7 +204,7 @@ func Usage(args []string, stdout, stderr io.Writer) int {
 			}
 		}
 		windows = append(windows, r.Others...)
-		if len(windows) == 0 && r.Error == "" {
+		if len(windows) == 0 && r.Error == "" && r.Balance == nil && r.Spend == nil {
 			fmt.Fprintln(stdout, "  no usage meter")
 			continue
 		}
@@ -240,6 +240,18 @@ func Usage(args []string, stdout, stderr io.Writer) int {
 			}
 			fmt.Fprintln(stdout, cliterm.Sanitize(line))
 		}
+		if r.Balance != nil {
+			line := "  balance " + moneyText(r.Balance.Amount, r.Balance.Currency)
+			if r.Balance.Tone == "warn" || r.Balance.Tone == "bad" {
+				line += " (" + r.Balance.Tone + ")"
+			}
+			fmt.Fprintln(stdout, cliterm.Sanitize(line))
+		}
+		if r.Spend != nil {
+			fmt.Fprintln(stdout, cliterm.Sanitize(
+				"  spend today "+moneyText(r.Spend.Today, r.Spend.Currency)+
+					" · this month "+moneyText(r.Spend.Month, r.Spend.Currency)))
+		}
 		if r.Error != "" {
 			note := "  error: " + r.Error
 			if r.Stale {
@@ -252,4 +264,30 @@ func Usage(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	return code
+}
+
+// moneySymbol prints the currency's display symbol: "$" for USD, "¥" for
+// CNY, the code plus a space for anything else, and nothing when the
+// reading carries no currency.
+func moneySymbol(currency string) string {
+	switch currency {
+	case "USD":
+		return "$"
+	case "CNY":
+		return "¥"
+	case "":
+		return ""
+	default:
+		return currency + " "
+	}
+}
+
+// moneyText prints the server's decimal string verbatim with the sign
+// ahead of the symbol: "-$0.50", never "$-0.50".
+func moneyText(amount, currency string) string {
+	sign := ""
+	if strings.HasPrefix(amount, "-") {
+		sign, amount = "-", strings.TrimPrefix(amount, "-")
+	}
+	return sign + moneySymbol(currency) + amount
 }

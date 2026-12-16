@@ -47,7 +47,9 @@ type View struct {
 	Effort       string                       `json:"effort,omitempty"`
 	Upstream     string                       `json:"upstream,omitempty"`
 	AgentOptions valueobject.ConfigSelections `json:"agentOptions"`
-	UpdatedAt    time.Time                    `json:"updatedAt"`
+	// LearnedStyle opts the persona into the learned style block.
+	LearnedStyle bool      `json:"learnedStyle"`
+	UpdatedAt    time.Time `json:"updatedAt"`
 }
 
 func view(p *aggregate.Persona) View {
@@ -63,7 +65,7 @@ func view(p *aggregate.Persona) View {
 	return View{ID: p.ID(), Name: p.Name(), Icon: p.Icon(), Description: p.Description(), Instructions: p.Instructions(),
 		Builtin: p.Builtin(), Modified: p.Builtin() && !p.UpdatedAt().IsZero(),
 		AgentID: b.AgentID(), ProviderID: b.ProviderID(), ModelID: model, Effort: string(p.Effort()),
-		Upstream: p.Upstream(), AgentOptions: options, UpdatedAt: p.UpdatedAt()}
+		Upstream: p.Upstream(), AgentOptions: options, LearnedStyle: p.LearnedStyle(), UpdatedAt: p.UpdatedAt()}
 }
 
 // Input is a whole persona as the editor submits it.
@@ -79,6 +81,8 @@ type Input struct {
 	Upstream     string `json:"upstream"`
 	// AgentOptions are the agent's session options in apply order.
 	AgentOptions valueobject.ConfigSelections `json:"agentOptions"`
+	// LearnedStyle opts the persona into the learned style block.
+	LearnedStyle bool `json:"learnedStyle"`
 	// UpdatedAt is the version the edit was based on; a stored persona that
 	// moved since is refused with 409. Zero skips the check.
 	UpdatedAt time.Time `json:"updatedAt"`
@@ -108,6 +112,7 @@ func apply(p *aggregate.Persona, in Input) error {
 	if err := errors.Join(p.Rename(in.Name), p.SetIcon(in.Icon), p.SetDescription(in.Description), p.SetInstructions(in.Instructions), p.SetDefaults(b, effort, in.Upstream, in.AgentOptions)); err != nil {
 		return apperror.New(400, err.Error(), err)
 	}
+	p.SetLearnedStyle(in.LearnedStyle)
 	return nil
 }
 

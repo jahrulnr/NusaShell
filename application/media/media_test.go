@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	appprovider "github.com/jahrulnr/nusashell/application/provider"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
@@ -80,6 +81,18 @@ func (v *videos) GenerateVideo(_ context.Context, _ *aggregate.Provider, _ strin
 	return dservice.Media{MediaType: "video/mp4"}, nil
 }
 
+type musician struct {
+	req   dservice.MusicRequest
+	key   string
+	model entity.Model
+	calls int
+}
+
+func (m *musician) Generate(_ context.Context, _ *aggregate.Provider, key string, model entity.Model, req dservice.MusicRequest) (dservice.MusicResult, error) {
+	m.req, m.key, m.model, m.calls = req, key, model, m.calls+1
+	return dservice.MusicResult{Audio: []byte("mp3"), MediaType: "audio/mpeg"}, nil
+}
+
 func catalog(t *testing.T) *aggregate.Provider {
 	t.Helper()
 	p, err := aggregate.NewProvider("or", "", "https://openrouter.ai/api/v1", enum.StyleResponses)
@@ -96,14 +109,18 @@ func catalog(t *testing.T) *aggregate.Provider {
 	veo, _ := entity.NewModel("veo")
 	veo.SetModelType(enum.ModelTypeVideo)
 	veo.SetInputModalities([]enum.Modality{enum.ModalityText, enum.ModalityImage})
-	p.SetModels([]entity.Model{textOnly, edit, chat, veo})
+	lyria, _ := entity.NewModel("lyria")
+	lyria.SetModelType(enum.ModelTypeMusic)
+	lyria.SetInputModalities([]enum.Modality{enum.ModalityText, enum.ModalityImage})
+	lyria.SetOutputModalities([]enum.Modality{enum.ModalityText, enum.ModalityAudio})
+	p.SetModels([]entity.Model{textOnly, edit, chat, veo, lyria})
 	return &p
 }
 
 func TestImageRoleResolution(t *testing.T) {
 	var roles Roles
 	img := &images{}
-	app := New(providers{prov: catalog(t)}, func() (Roles, error) { return roles, nil }, Adapters{Image: img}, testCredentials{})
+	app := New(providers{prov: catalog(t)}, func() (Roles, error) { return roles, nil }, Adapters{Image: img}, testCredentials{}, nil)
 	ctx := context.Background()
 	ref := dservice.Media{MediaType: "image/png", Data: []byte("x")}
 	status := func(err error) int {
@@ -148,7 +165,7 @@ func TestVideoChecksInputKinds(t *testing.T) {
 	vid := &videos{}
 	app := New(providers{prov: catalog(t)}, func() (Roles, error) {
 		return Roles{Video: Assignment{ProviderID: "or", ModelID: "veo"}}, nil
-	}, Adapters{Video: vid}, testCredentials{})
+	}, Adapters{Video: vid}, testCredentials{}, nil)
 	frame := &dservice.Media{MediaType: "image/png"}
 	if _, err := app.GenerateVideo(context.Background(), dservice.VideoRequest{Prompt: "p", FirstFrame: frame}, nil); err != nil {
 		t.Fatal(err)
@@ -202,7 +219,7 @@ func TestImageOptionsAreCheckedBeforeSpend(t *testing.T) {
 	model := "plain"
 	app := New(providers{prov: prov}, func() (Roles, error) {
 		return Roles{Image: Assignment{ProviderID: "or", ModelID: model}}, nil
-	}, Adapters{Image: img, Options: caps}, testCredentials{})
+	}, Adapters{Image: img, Options: caps}, testCredentials{}, nil)
 	ctx := context.Background()
 
 	if _, err := app.GenerateImage(ctx, dservice.ImageRequest{Prompt: "p"}); err != nil || caps.reads != 0 || !img.req.Options.IsZero() {
@@ -235,7 +252,7 @@ func TestImageOptionsAreCheckedBeforeSpend(t *testing.T) {
 
 	noCheck := New(providers{prov: prov}, func() (Roles, error) {
 		return Roles{Image: Assignment{ProviderID: "or", ModelID: model}}, nil
-	}, Adapters{Image: img}, testCredentials{})
+	}, Adapters{Image: img}, testCredentials{}, nil)
 	if _, err := noCheck.GenerateImage(ctx, dservice.ImageRequest{Prompt: "p"}); err == nil || img.calls != calls {
 		t.Errorf("options sent with no way to check them: %v", err)
 	}
@@ -243,7 +260,7 @@ func TestImageOptionsAreCheckedBeforeSpend(t *testing.T) {
 
 func TestCapabilitiesNamesTheMedia(t *testing.T) {
 	caps := &capabilities{}
-	app := New(providers{prov: catalog(t)}, func() (Roles, error) { return Roles{}, nil }, Adapters{Options: caps}, testCredentials{})
+	app := New(providers{prov: catalog(t)}, func() (Roles, error) { return Roles{}, nil }, Adapters{Options: caps}, testCredentials{}, nil)
 	ctx := context.Background()
 	if media, _, err := app.Capabilities(ctx, "or", "veo", false); err != nil || media != enum.ModelTypeVideo {
 		t.Errorf("veo: %q %v", media, err)
@@ -263,9 +280,9 @@ func TestRosterAnswersEachRole(t *testing.T) {
 	caps := &capabilities{caps: valueobject.MediaCapabilities{Endpoints: []valueobject.MediaEndpoint{{Options: []valueobject.MediaOptionDescriptor{{Key: "aspect_ratio", Kind: valueobject.MediaOptionEnum, Values: []string{"1:1"}}}}}}}
 	app := New(providers{prov: catalog(t)}, func() (Roles, error) {
 		return Roles{Image: Assignment{ProviderID: "or", ModelID: "nano"}, Video: Assignment{ProviderID: "or", ModelID: "gone"}}, nil
-	}, Adapters{Image: &images{}, Video: &videos{}, Options: caps}, testCredentials{})
+	}, Adapters{Image: &images{}, Video: &videos{}, Options: caps}, testCredentials{}, nil)
 	roster, err := app.Roster(context.Background())
-	if err != nil || len(roster) != 4 {
+	if err != nil || len(roster) != 5 {
 		t.Fatalf("roster = %+v, %v", roster, err)
 	}
 	img, vid, speech := roster[0], roster[1], roster[2]
@@ -280,6 +297,15 @@ func TestRosterAnswersEachRole(t *testing.T) {
 	}
 	if caps.reads != 1 {
 		t.Fatalf("capabilities read %d times, want once for the one ready model", caps.reads)
+	}
+
+	roster, err = app.Roster(context.Background())
+	if err != nil || len(roster) != 5 {
+		t.Fatalf("roster = %+v, %v", roster, err)
+	}
+	music := roster[4]
+	if !strings.Contains(music.Problem, "not available in this build") {
+		t.Fatalf("music = %+v, want the missing adapter named", music)
 	}
 
 	caps.err = apperror.New(502, "the provider did not answer", nil)
@@ -332,7 +358,7 @@ func TestAudioDefaultsFillWhatTheCallLeftEmpty(t *testing.T) {
 	sp, tr := &speaker{}, &transcriber{}
 	app := New(providers{prov: prov}, func() (Roles, error) {
 		return Roles{Speech: Assignment{ProviderID: "or", ModelID: "tts"}, Transcription: Assignment{ProviderID: "or", ModelID: "stt"}}, nil
-	}, Adapters{Speech: sp, Transcription: tr, Options: caps}, testCredentials{})
+	}, Adapters{Speech: sp, Transcription: tr, Options: caps}, testCredentials{}, nil)
 	ctx := context.Background()
 
 	if _, err := app.Speak(ctx, dservice.SpeechRequest{Text: "hi"}); err != nil {
@@ -368,7 +394,7 @@ func TestImageBearerReachesAdapter(t *testing.T) {
 	img := &images{}
 	app := New(providers{prov: catalog(t)}, func() (Roles, error) {
 		return Roles{Image: Assignment{ProviderID: "or", ModelID: "nano"}}, nil
-	}, Adapters{Image: img}, staticCredentials{bearer: appprovider.Bearer{Token: "t2", AccountID: "acct"}})
+	}, Adapters{Image: img}, staticCredentials{bearer: appprovider.Bearer{Token: "t2", AccountID: "acct"}}, nil)
 	if _, err := app.GenerateImage(context.Background(), dservice.ImageRequest{Prompt: "p"}); err != nil {
 		t.Fatal(err)
 	}
@@ -385,11 +411,11 @@ func TestImageRoleProblemWhenBearerFails(t *testing.T) {
 	creds := failingCredentials{err: apperror.New(401, "sign in again to use this provider", nil)}
 	app := New(providers{prov: catalog(t)}, func() (Roles, error) {
 		return Roles{Image: Assignment{ProviderID: "or", ModelID: "nano"}}, nil
-	}, Adapters{Image: img, Options: &capabilities{}}, creds)
+	}, Adapters{Image: img, Options: &capabilities{}}, creds, nil)
 	ctx := context.Background()
 
 	roster, err := app.Roster(ctx)
-	if err != nil || len(roster) != 4 {
+	if err != nil || len(roster) != 5 {
 		t.Fatalf("roster = %+v, %v", roster, err)
 	}
 	r := roster[0]
@@ -403,4 +429,418 @@ func TestImageRoleProblemWhenBearerFails(t *testing.T) {
 	if img.calls != 0 {
 		t.Fatalf("adapter called %d times without a credential", img.calls)
 	}
+}
+
+// The music role's refusal is its own copy: unassigned reads as off with
+// the Settings pointer, a wrong-type model fails the role check, and a
+// set role runs the request through the adapter.
+func TestMusicRoleResolution(t *testing.T) {
+	mus := &musician{}
+	var roles Roles
+	app := New(providers{prov: catalog(t)}, func() (Roles, error) { return roles, nil }, Adapters{Music: mus}, testCredentials{}, nil)
+	ctx := context.Background()
+
+	if _, err := app.GenerateMusic(ctx, dservice.MusicRequest{Prompt: "p"}); err == nil ||
+		apperror.As(err).Error() != "Music generation is off. Set the Music model in Settings → Models." {
+		t.Fatalf("unassigned: %v", err)
+	}
+	roles.Music = Assignment{ProviderID: "or", ModelID: "chat"}
+	if _, err := app.GenerateMusic(ctx, dservice.MusicRequest{Prompt: "p"}); apperror.As(err).StatusCode() != 400 {
+		t.Fatalf("chat model: %v", err)
+	}
+	roles.Music = Assignment{ProviderID: "or", ModelID: "lyria"}
+	got, err := app.GenerateMusic(ctx, dservice.MusicRequest{Prompt: "p", Lyrics: "la", DurationSeconds: 30})
+	if err != nil || got.MediaType != "audio/mpeg" || mus.calls != 1 {
+		t.Fatalf("generate: %v %+v calls %d", err, got, mus.calls)
+	}
+	if mus.req.Prompt != "p" || mus.req.Lyrics != "la" || mus.req.DurationSeconds != 30 || mus.model.ID() != "lyria" {
+		t.Fatalf("adapter saw %+v model %q", mus.req, mus.model.ID())
+	}
+
+	noAdapter := New(providers{prov: catalog(t)}, func() (Roles, error) { return roles, nil }, Adapters{}, testCredentials{}, nil)
+	if _, err := noAdapter.GenerateMusic(ctx, dservice.MusicRequest{Prompt: "p"}); apperror.As(err).StatusCode() != 501 {
+		t.Fatalf("missing adapter: %v", err)
+	}
+}
+
+// A music model's saved duration fills only a call that left it empty,
+// behind the same fail-closed capability check the other media options get.
+func TestMusicDurationDefaultFillsEmpty(t *testing.T) {
+	prov := catalog(t)
+	lyria, _ := prov.Model("lyria")
+	o, err := valueobject.NewMediaOptions("", map[string]any{"duration": 90}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lyria.SetMediaOptions(o)
+	prov.SetModels([]entity.Model{lyria})
+	caps := &capabilities{caps: valueobject.MediaCapabilities{Endpoints: []valueobject.MediaEndpoint{{Options: []valueobject.MediaOptionDescriptor{
+		{Key: "duration", Kind: valueobject.MediaOptionInteger, Min: new(float64(1)), Max: new(float64(180))},
+	}}}}}
+	mus := &musician{}
+	app := New(providers{prov: prov}, func() (Roles, error) {
+		return Roles{Music: Assignment{ProviderID: "or", ModelID: "lyria"}}, nil
+	}, Adapters{Music: mus, Options: caps}, testCredentials{}, nil)
+	ctx := context.Background()
+
+	if _, err := app.GenerateMusic(ctx, dservice.MusicRequest{Prompt: "p"}); err != nil {
+		t.Fatal(err)
+	}
+	if mus.req.DurationSeconds != 90 {
+		t.Fatalf("saved duration not applied: %+v", mus.req)
+	}
+	if _, err := app.GenerateMusic(ctx, dservice.MusicRequest{Prompt: "p", DurationSeconds: 30}); err != nil {
+		t.Fatal(err)
+	}
+	if mus.req.DurationSeconds != 30 {
+		t.Fatalf("the call's own duration must win: %+v", mus.req)
+	}
+}
+
+// A reference image needs a model that declares image input; one that
+// takes text only refuses before the paid call.
+func TestMusicReferenceImageNeedsImageInput(t *testing.T) {
+	prov := catalog(t)
+	textOnly, _ := entity.NewModel("lyria-text")
+	textOnly.SetModelType(enum.ModelTypeMusic)
+	textOnly.SetInputModalities([]enum.Modality{enum.ModalityText})
+	textOnly.SetOutputModalities([]enum.Modality{enum.ModalityAudio})
+	prov.SetModels([]entity.Model{textOnly})
+	mus := &musician{}
+	app := New(providers{prov: prov}, func() (Roles, error) {
+		return Roles{Music: Assignment{ProviderID: "or", ModelID: "lyria-text"}}, nil
+	}, Adapters{Music: mus}, testCredentials{}, nil)
+
+	if _, err := app.GenerateMusic(context.Background(), dservice.MusicRequest{Prompt: "p", ReferenceImage: []byte("png")}); apperror.As(err).StatusCode() != 400 {
+		t.Fatalf("reference image on a text-only model: %v", err)
+	}
+	if mus.calls != 0 {
+		t.Fatalf("adapter called %d times", mus.calls)
+	}
+}
+
+// recCalls is the telemetry fake: it keeps every model_calls row the
+// media use cases record, in order.
+type recCalls struct {
+	rows []valueobject.ModelCall
+	err  error
+}
+
+func (f *recCalls) Record(_ context.Context, c valueobject.ModelCall) error {
+	f.rows = append(f.rows, c)
+	return f.err
+}
+
+func (f *recCalls) List(context.Context, drepo.ModelCallQuery) ([]valueobject.ModelCall, error) {
+	return nil, nil
+}
+
+func (f *recCalls) Usage(context.Context, drepo.UsageQuery) (valueobject.UsageReport, error) {
+	return valueobject.UsageReport{}, nil
+}
+
+func (f *recCalls) Prune(context.Context, time.Time) (int64, error) { return 0, nil }
+
+// failImages is an image adapter whose call always fails.
+type failImages struct{ err error }
+
+func (f *failImages) GenerateImage(context.Context, *aggregate.Provider, string, string, entity.Model, dservice.ImageRequest) ([]dservice.Media, error) {
+	return nil, f.err
+}
+
+// multiImages returns n payloads so a test can see the item count reach
+// the cost rule.
+type multiImages struct{ n int }
+
+func (m *multiImages) GenerateImage(context.Context, *aggregate.Provider, string, string, entity.Model, dservice.ImageRequest) ([]dservice.Media, error) {
+	out := make([]dservice.Media, m.n)
+	for i := range out {
+		out[i] = dservice.Media{MediaType: "image/png", Data: []byte("png")}
+	}
+	return out, nil
+}
+
+// Every generation kind writes exactly one model_calls row on success:
+// the media kind as purpose, zero tokens, harness runtime, the resolved
+// provider and model, and nil cost while the card declares no request
+// rate.
+func TestMediaCallsRecordOneRowPerKind(t *testing.T) {
+	prov := catalog(t)
+	tts, _ := entity.NewModel("tts")
+	tts.SetModelType(enum.ModelTypeSpeech)
+	stt, _ := entity.NewModel("stt")
+	stt.SetModelType(enum.ModelTypeTranscription)
+	prov.SetModels(append(prov.Models(), tts, stt))
+
+	img, vid, sp, tr, mus := &images{}, &videos{}, &speaker{}, &transcriber{}, &musician{}
+	rec := &recCalls{}
+	app := New(providers{prov: prov}, func() (Roles, error) {
+		return Roles{
+			Image: Assignment{ProviderID: "or", ModelID: "nano"}, Video: Assignment{ProviderID: "or", ModelID: "veo"},
+			Speech: Assignment{ProviderID: "or", ModelID: "tts"}, Transcription: Assignment{ProviderID: "or", ModelID: "stt"},
+			Music: Assignment{ProviderID: "or", ModelID: "lyria"},
+		}, nil
+	}, Adapters{Image: img, Video: vid, Speech: sp, Transcription: tr, Music: mus}, testCredentials{}, rec)
+
+	ctx := dservice.WithConversationID(context.Background(), "conv-1")
+	calls := []struct {
+		purpose enum.CallPurpose
+		model   string
+		run     func() error
+	}{
+		{enum.CallPurposeImage, "nano", func() error { _, err := app.GenerateImage(ctx, dservice.ImageRequest{Prompt: "p"}); return err }},
+		{enum.CallPurposeVideo, "veo", func() error { _, err := app.GenerateVideo(ctx, dservice.VideoRequest{Prompt: "p"}, nil); return err }},
+		{enum.CallPurposeSpeech, "tts", func() error { _, err := app.Speak(ctx, dservice.SpeechRequest{Text: "hi"}); return err }},
+		{enum.CallPurposeTranscription, "stt", func() error {
+			_, err := app.Transcribe(ctx, dservice.TranscriptionRequest{Audio: dservice.Media{Data: []byte("a")}})
+			return err
+		}},
+		{enum.CallPurposeMusic, "lyria", func() error { _, err := app.GenerateMusic(ctx, dservice.MusicRequest{Prompt: "p"}); return err }},
+	}
+	for _, c := range calls {
+		if err := c.run(); err != nil {
+			t.Fatalf("%s: %v", c.purpose, err)
+		}
+	}
+	if len(rec.rows) != len(calls) {
+		t.Fatalf("rows = %d, want %d", len(rec.rows), len(calls))
+	}
+	for i, c := range calls {
+		row := rec.rows[i]
+		if row.Purpose != c.purpose || row.Model != c.model || row.RuntimeID != "or" ||
+			row.Runtime != enum.RuntimeHarness || row.ConversationID != "conv-1" || row.Failed ||
+			row.StatusCode != 200 || row.CostUSD != nil ||
+			row.Input != 0 || row.Output != 0 || row.CacheRead != 0 || row.CacheWrite != 0 {
+			t.Fatalf("row %d = %+v, want purpose %s model %s", i, row, c.purpose, c.model)
+		}
+	}
+}
+
+// Cost is the card's per-request rate times the items generated; a card
+// without one records nil — unknown, not free.
+func TestMediaCallCostIsRequestRateTimesItems(t *testing.T) {
+	prov := catalog(t)
+	priced, _ := entity.NewModel("img2")
+	priced.SetModelType(enum.ModelTypeImage)
+	card, err := valueobject.NewPricing(0, 0, 0, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	priced.SetPricing(card.WithRequestRate(0.04))
+	plain, _ := entity.NewModel("img3")
+	plain.SetModelType(enum.ModelTypeImage)
+	prov.SetModels([]entity.Model{priced, plain})
+
+	rec := &recCalls{}
+	app := New(providers{prov: prov}, func() (Roles, error) {
+		return Roles{Image: Assignment{ProviderID: "or", ModelID: "img2"}}, nil
+	}, Adapters{Image: &multiImages{n: 2}}, testCredentials{}, rec)
+	if _, err := app.GenerateImage(context.Background(), dservice.ImageRequest{Prompt: "p"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.rows) != 1 || rec.rows[0].CostUSD == nil || *rec.rows[0].CostUSD != 0.08 {
+		t.Fatalf("rows = %+v, want one row costing 0.04 x 2", rec.rows)
+	}
+
+	app.roles = func() (Roles, error) { return Roles{Image: Assignment{ProviderID: "or", ModelID: "img3"}}, nil }
+	if _, err := app.GenerateImage(context.Background(), dservice.ImageRequest{Prompt: "p"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.rows) != 2 || rec.rows[1].CostUSD != nil {
+		t.Fatalf("unpriced card must record nil cost, got %+v", rec.rows[1])
+	}
+}
+
+// A failed generation still records its row — nil cost, the same
+// purpose, the failure's status and kind.
+func TestMediaCallFailureRecordsNilCostSamePurpose(t *testing.T) {
+	prov := catalog(t)
+	priced, _ := entity.NewModel("img4")
+	priced.SetModelType(enum.ModelTypeImage)
+	card, err := valueobject.NewPricing(0, 0, 0, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	priced.SetPricing(card.WithRequestRate(0.04))
+	prov.SetModels([]entity.Model{priced})
+
+	rec := &recCalls{}
+	app := New(providers{prov: prov}, func() (Roles, error) {
+		return Roles{Image: Assignment{ProviderID: "or", ModelID: "img4"}}, nil
+	}, Adapters{Image: &failImages{err: apperror.New(502, "the provider did not answer", nil)}}, testCredentials{}, rec)
+
+	if _, err := app.GenerateImage(context.Background(), dservice.ImageRequest{Prompt: "p"}); err == nil {
+		t.Fatal("expected the provider failure")
+	}
+	if len(rec.rows) != 1 {
+		t.Fatalf("rows = %d, want 1", len(rec.rows))
+	}
+	row := rec.rows[0]
+	if !row.Failed || row.Purpose != enum.CallPurposeImage || row.CostUSD != nil ||
+		row.StatusCode != 502 || row.ErrorKind == "" || row.Error == "" {
+		t.Fatalf("failed row = %+v", row)
+	}
+}
+
+// speechAdapter is the cloud speech family, scripted per test.
+type speechAdapter struct {
+	calls  int
+	media  dservice.Media
+	err    error
+	gotReq dservice.SpeechRequest
+}
+
+func (s *speechAdapter) Speak(_ context.Context, _ *aggregate.Provider, _ string, _ entity.Model, req dservice.SpeechRequest) (dservice.Media, error) {
+	s.calls++
+	s.gotReq = req
+	if s.err != nil {
+		return dservice.Media{}, s.err
+	}
+	return s.media, nil
+}
+
+func speechCatalog(t *testing.T) *aggregate.Provider {
+	t.Helper()
+	p, err := aggregate.NewProvider("or", "", "https://openrouter.ai/api/v1", enum.StyleResponses)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tts, _ := entity.NewModel("tts-1")
+	tts.SetModelType(enum.ModelTypeSpeech)
+	p.SetModels([]entity.Model{tts})
+	return &p
+}
+
+// TestSpeakLadder walks the speak ladder: cloud first, the installed
+// offline voice when the cloud cannot answer, the cloud error when the
+// voice is not ready.
+func TestSpeakLadder(t *testing.T) {
+	voice := dservice.OfflineTTSVoices()[0].ID
+	cloudMedia := dservice.Media{MediaType: "audio/wav", Data: []byte("cloud")}
+	offlineMedia := dservice.Media{MediaType: "audio/wav", Data: []byte("offline")}
+	speakRoles := Roles{Speech: Assignment{ProviderID: "or", ModelID: "tts-1"}}
+
+	readyOffline := func(synth *fakeSynthesizer) *Offline {
+		inst := &fakeInstaller{piper: true, voices: map[string]bool{voice: true}}
+		return speakOfflineForTest(inst, voice, synth)
+	}
+	coldOffline := func(synth *fakeSynthesizer) *Offline {
+		inst := &fakeInstaller{piper: true}
+		return speakOfflineForTest(inst, voice, synth)
+	}
+	newApp := func(speech *speechAdapter, offline OfflineSpeaker, roles Roles) *App {
+		return New(providers{prov: speechCatalog(t)}, func() (Roles, error) { return roles, nil },
+			Adapters{Speech: speech, Offline: offline}, testCredentials{}, nil)
+	}
+
+	t.Run("cloud answers", func(t *testing.T) {
+		cloud := &speechAdapter{media: cloudMedia}
+		synth := &fakeSynthesizer{data: offlineMedia.Data}
+		app := newApp(cloud, readyOffline(synth), speakRoles)
+		out, err := app.Speak(context.Background(), dservice.SpeechRequest{Text: "halo"})
+		if err != nil || string(out.Data) != "cloud" {
+			t.Fatalf("out = %q, %v", out.Data, err)
+		}
+		if cloud.calls != 1 || synth.calls != 0 {
+			t.Fatalf("cloud calls %d, synth calls %d", cloud.calls, synth.calls)
+		}
+	})
+
+	t.Run("cloud fails, offline ready", func(t *testing.T) {
+		cloud := &speechAdapter{err: errors.New("cloud down")}
+		synth := &fakeSynthesizer{data: offlineMedia.Data}
+		app := newApp(cloud, readyOffline(synth), speakRoles)
+		out, err := app.Speak(context.Background(), dservice.SpeechRequest{Text: "halo"})
+		if err != nil || string(out.Data) != "offline" {
+			t.Fatalf("out = %q, %v", out.Data, err)
+		}
+		if cloud.calls != 1 || synth.calls != 1 || synth.req.VoiceID != voice {
+			t.Fatalf("cloud %d, synth %+v", cloud.calls, synth.req)
+		}
+	})
+
+	t.Run("cloud fails, offline not ready", func(t *testing.T) {
+		cloud := &speechAdapter{err: errors.New("cloud down")}
+		synth := &fakeSynthesizer{data: offlineMedia.Data}
+		app := newApp(cloud, coldOffline(synth), speakRoles)
+		_, err := app.Speak(context.Background(), dservice.SpeechRequest{Text: "halo"})
+		if err == nil || err.Error() != "cloud down" {
+			t.Fatalf("err = %v, want the cloud error", err)
+		}
+		if synth.calls != 0 {
+			t.Fatal("synthesizer ran while not ready")
+		}
+	})
+
+	t.Run("no model, offline ready", func(t *testing.T) {
+		cloud := &speechAdapter{media: cloudMedia}
+		synth := &fakeSynthesizer{data: offlineMedia.Data}
+		app := newApp(cloud, readyOffline(synth), Roles{})
+		out, err := app.Speak(context.Background(), dservice.SpeechRequest{Text: "halo"})
+		if err != nil || string(out.Data) != "offline" {
+			t.Fatalf("out = %q, %v", out.Data, err)
+		}
+		if cloud.calls != 0 || synth.calls != 1 || synth.req.VoiceID != voice {
+			t.Fatalf("cloud %d, synth %+v", cloud.calls, synth.req)
+		}
+	})
+
+	t.Run("no model, offline not ready", func(t *testing.T) {
+		cloud := &speechAdapter{media: cloudMedia}
+		synth := &fakeSynthesizer{data: offlineMedia.Data}
+		app := newApp(cloud, coldOffline(synth), Roles{})
+		_, err := app.Speak(context.Background(), dservice.SpeechRequest{Text: "halo"})
+		if err == nil || !strings.Contains(err.Error(), "no speech model is set") {
+			t.Fatalf("err = %v, want the no-model refusal", err)
+		}
+		if cloud.calls != 0 || synth.calls != 0 {
+			t.Fatalf("cloud %d, synth %d", cloud.calls, synth.calls)
+		}
+	})
+
+	t.Run("voice argument mismatch", func(t *testing.T) {
+		cloud := &speechAdapter{media: cloudMedia}
+		synth := &fakeSynthesizer{data: offlineMedia.Data}
+		app := newApp(cloud, readyOffline(synth), Roles{})
+		_, err := app.Speak(context.Background(), dservice.SpeechRequest{Text: "halo", Voice: "other-voice"})
+		want := "Offline voice \"other-voice\" is not installed. The installed offline voice is \"" + voice + "\"."
+		if err == nil || err.Error() != want {
+			t.Fatalf("err = %v, want %q", err, want)
+		}
+		if synth.calls != 0 {
+			t.Fatal("synthesizer ran for a mismatched voice")
+		}
+	})
+
+	t.Run("voice argument names the selected voice", func(t *testing.T) {
+		cloud := &speechAdapter{media: cloudMedia}
+		synth := &fakeSynthesizer{data: offlineMedia.Data}
+		app := newApp(cloud, readyOffline(synth), Roles{})
+		out, err := app.Speak(context.Background(), dservice.SpeechRequest{Text: "halo", Voice: voice})
+		if err != nil || string(out.Data) != "offline" {
+			t.Fatalf("out = %q, %v", out.Data, err)
+		}
+		if synth.calls != 1 {
+			t.Fatalf("synth calls = %d", synth.calls)
+		}
+	})
+
+	t.Run("no speech adapter, offline ready", func(t *testing.T) {
+		synth := &fakeSynthesizer{data: offlineMedia.Data}
+		app := New(providers{prov: speechCatalog(t)}, func() (Roles, error) { return Roles{}, nil },
+			Adapters{Offline: readyOffline(synth)}, testCredentials{}, nil)
+		out, err := app.Speak(context.Background(), dservice.SpeechRequest{Text: "halo"})
+		if err != nil || string(out.Data) != "offline" {
+			t.Fatalf("out = %q, %v", out.Data, err)
+		}
+	})
+
+	t.Run("no offline rung keeps the cloud error", func(t *testing.T) {
+		cloud := &speechAdapter{err: errors.New("cloud down")}
+		app := newApp(cloud, nil, speakRoles)
+		_, err := app.Speak(context.Background(), dservice.SpeechRequest{Text: "halo"})
+		if err == nil || err.Error() != "cloud down" {
+			t.Fatalf("err = %v", err)
+		}
+	})
 }

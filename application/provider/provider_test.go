@@ -8,6 +8,7 @@ import (
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	repoprovider "github.com/jahrulnr/nusashell/infrastructure/repository/provider"
@@ -1027,4 +1028,138 @@ func TestUpsertKeepsCloudIdentityDocument(t *testing.T) {
 	if !ok || ci.Source != valueobject.CloudSourceServiceAccount {
 		t.Fatalf("kept credential = %+v ok=%v", ci, ok)
 	}
+}
+
+// The owner's warn/bad balance levels are part of the provider document:
+// a valid pair stores and reads back through the projection, a bad pair
+// fails with the domain's exact refusal, and an update that omits the
+// field keeps the stored pair — the same keep-on-omit rule the credential
+// follows.
+func TestUpsertBalanceThresholds(t *testing.T) {
+	app, _, _ := newApp(t)
+	ctx := t.Context()
+	in := ProviderInput{ID: "or", Name: "n", Style: enum.StyleCompletion, Endpoint: "https://openrouter.ai/api"}
+
+	set, err := valueobject.NewBalanceThresholds("5", "1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.BalanceThresholds = &set
+	if _, err := app.Upsert(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	info, err := app.Get(ctx, "or")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.BalanceThresholds != set {
+		t.Fatalf("stored thresholds = %+v, want %+v", info.BalanceThresholds, set)
+	}
+	// The read-modify-write codec must carry the pair — a projection-based
+	// rewrite can never silently drop it.
+	if got := InputFromInfo(info).BalanceThresholds; got == nil || *got != set {
+		t.Fatalf("InputFromInfo dropped the thresholds: %+v", got)
+	}
+
+	// An update that does not mention thresholds keeps the stored pair.
+	in.BalanceThresholds = nil
+	in.Name = "renamed"
+	if _, err := app.Upsert(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	info, _ = app.Get(ctx, "or")
+	if info.BalanceThresholds != set {
+		t.Fatalf("omitted thresholds lost: %+v", info.BalanceThresholds)
+	}
+
+	// A bad pair fails with the domain's exact error text.
+	bad := valueobject.BalanceThresholds{Warn: "1", Bad: "5"}
+	in.BalanceThresholds = &bad
+	_, err = app.Upsert(ctx, in)
+	if ae := apperror.As(err); ae.StatusCode() != 400 || !strings.Contains(ae.Error(), "bad must be less than or equal to warn") {
+		t.Fatalf("bad pair = %v, want 400 with the domain refusal", err)
+	}
+
+	// Both empty is the unset spelling — it clears the pair.
+	unset := valueobject.BalanceThresholds{}
+	in.BalanceThresholds = &unset
+	if _, err := app.Upsert(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	info, _ = app.Get(ctx, "or")
+	if !info.BalanceThresholds.Unset() {
+		t.Fatalf("cleared thresholds = %+v", info.BalanceThresholds)
+	}
+}
+
+// A provider save resends the stored type unchanged keeps its provenance:
+// a catalog fill survives a routine save, a changed type becomes the
+// owner's, an emptied type clears both, and a new model's type is the
+// owner's from the start.
+func TestUpsertTypeSourceEchoRule(t *testing.T) {
+	ctx := t.Context()
+	newInput := func(models ...ModelInput) ProviderInput {
+		return ProviderInput{ID: "p", Style: enum.StyleCompletion, Endpoint: "https://x", Models: models}
+	}
+
+	t.Run("same type keeps catalog source", func(t *testing.T) {
+		app, _, _ := newApp(t)
+		app.catalog = fakeCatalog{list: []dservice.CatalogModel{{ID: "m", ModelType: enum.ModelTypeMusic}}}
+		if _, err := app.Upsert(ctx, newInput(ModelInput{ID: "m"})); err != nil {
+			t.Fatal(err)
+		}
+		// The document now carries the catalog-filled type back verbatim.
+		if _, err := app.Upsert(ctx, newInput(ModelInput{ID: "m", ModelType: enum.ModelTypeMusic})); err != nil {
+			t.Fatal(err)
+		}
+		info, _ := app.Get(ctx, "p")
+		if info.Models[0].ModelType() != enum.ModelTypeMusic || info.Models[0].TypeSource() != enum.TypeSourceCatalog {
+			t.Fatalf("echoed type = %q/%q, want music/catalog", info.Models[0].ModelType(), info.Models[0].TypeSource())
+		}
+	})
+
+	t.Run("changed type sets owner", func(t *testing.T) {
+		app, _, _ := newApp(t)
+		app.catalog = fakeCatalog{list: []dservice.CatalogModel{{ID: "m", ModelType: enum.ModelTypeMusic}}}
+		if _, err := app.Upsert(ctx, newInput(ModelInput{ID: "m"})); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := app.Upsert(ctx, newInput(ModelInput{ID: "m", ModelType: enum.ModelTypeVideo})); err != nil {
+			t.Fatal(err)
+		}
+		info, _ := app.Get(ctx, "p")
+		if info.Models[0].ModelType() != enum.ModelTypeVideo || info.Models[0].TypeSource() != enum.TypeSourceOwner {
+			t.Fatalf("changed type = %q/%q, want video/owner", info.Models[0].ModelType(), info.Models[0].TypeSource())
+		}
+	})
+
+	t.Run("cleared type clears source", func(t *testing.T) {
+		app, _, _ := newApp(t)
+		app.catalog = fakeCatalog{list: []dservice.CatalogModel{{ID: "m", ModelType: enum.ModelTypeMusic}}}
+		if _, err := app.Upsert(ctx, newInput(ModelInput{ID: "m"})); err != nil {
+			t.Fatal(err)
+		}
+		// No catalog on the second save: the merge would legitimately
+		// refill the cleared type, so the cleared state is only visible
+		// on the write half of Upsert.
+		app.catalog = nil
+		if _, err := app.Upsert(ctx, newInput(ModelInput{ID: "m"})); err != nil {
+			t.Fatal(err)
+		}
+		info, _ := app.Get(ctx, "p")
+		if info.Models[0].ModelType() != "" || info.Models[0].TypeSource() != "" {
+			t.Fatalf("cleared type = %q/%q, want empty", info.Models[0].ModelType(), info.Models[0].TypeSource())
+		}
+	})
+
+	t.Run("new model type is owner", func(t *testing.T) {
+		app, _, _ := newApp(t)
+		if _, err := app.Upsert(ctx, newInput(ModelInput{ID: "m", ModelType: enum.ModelTypeMusic})); err != nil {
+			t.Fatal(err)
+		}
+		info, _ := app.Get(ctx, "p")
+		if info.Models[0].ModelType() != enum.ModelTypeMusic || info.Models[0].TypeSource() != enum.TypeSourceOwner {
+			t.Fatalf("new model type = %q/%q, want music/owner", info.Models[0].ModelType(), info.Models[0].TypeSource())
+		}
+	})
 }

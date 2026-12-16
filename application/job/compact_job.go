@@ -175,13 +175,10 @@ func BindRuntime(ctx context.Context, d Deps, conv *aggregate.Conversation, b Ru
 			return apperror.New(400, "invalid agent", err)
 		}
 		if b.AgentModel() != "" {
-			base, picks := valueobject.ParseAgentModelID(b.AgentModel())
-			for _, pick := range picks {
-				if err := conv.SetAgentOption(pick.ID, pick.Value); err != nil {
-					return apperror.New(400, err.Error(), err)
-				}
-			}
-			conv.SetModelID(base)
+			// The id passes through verbatim — a bracketed id is a split or
+			// member id the runtime resolves (#285 design B); no picks are
+			// written to the room from it.
+			conv.SetModelID(strings.TrimSpace(b.AgentModel()))
 		}
 		return nil
 	case enum.RuntimeHarness:

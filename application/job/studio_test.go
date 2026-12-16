@@ -43,6 +43,13 @@ func (a *studioSpeechAdapter) Speak(_ context.Context, _ *aggregate.Provider, _ 
 	return dservice.Media{MediaType: "audio/mpeg", Data: []byte("mp3")}, nil
 }
 
+type studioMusicAdapter struct{ reqs []dservice.MusicRequest }
+
+func (a *studioMusicAdapter) Generate(_ context.Context, _ *aggregate.Provider, _ string, _ entity.Model, req dservice.MusicRequest) (dservice.MusicResult, error) {
+	a.reqs = append(a.reqs, req)
+	return dservice.MusicResult{MediaType: "audio/wav", Audio: []byte("wav")}, nil
+}
+
 type studioCaps struct{}
 
 func (studioCaps) MediaCapabilities(_ context.Context, _ *aggregate.Provider, _ string, _ entity.Model, _ enum.ModelType, _ bool) (valueobject.MediaCapabilities, error) {
@@ -57,6 +64,7 @@ type studioFixture struct {
 	images *studioImageAdapter
 	videos *studioVideoAdapter
 	speech *studioSpeechAdapter
+	music  *studioMusicAdapter
 	root   string
 }
 
@@ -102,6 +110,7 @@ func newStudioFixture(t *testing.T) studioFixture {
 		mediaModel(t, "img2", enum.ModelTypeImage, "auto"),
 		mediaModel(t, "vid", enum.ModelTypeVideo, ""),
 		mediaModel(t, "tts", enum.ModelTypeSpeech, ""),
+		mediaModel(t, "mus", enum.ModelTypeMusic, ""),
 	)
 	prov.SetModels(models)
 	if err := d.Providers.Save(t.Context(), prov); err != nil {
@@ -110,12 +119,13 @@ func newStudioFixture(t *testing.T) studioFixture {
 	images := &studioImageAdapter{}
 	videos := &studioVideoAdapter{}
 	speechAdapter := &studioSpeechAdapter{}
+	musicAdapter := &studioMusicAdapter{}
 	d.Media = appmedia.New(d.Providers, func() (appmedia.Roles, error) { return appmedia.Roles{}, nil }, appmedia.Adapters{
-		Image: images, Video: videos, Speech: speechAdapter, Options: studioCaps{},
-	}, testCredentials{})
+		Image: images, Video: videos, Speech: speechAdapter, Music: musicAdapter, Options: studioCaps{},
+	}, testCredentials{}, nil)
 	root := t.TempDir()
 	d.StudioRoot = func() (string, error) { return root, nil }
-	return studioFixture{deps: d, images: images, videos: videos, speech: speechAdapter, root: root}
+	return studioFixture{deps: d, images: images, videos: videos, speech: speechAdapter, music: musicAdapter, root: root}
 }
 
 func sendStudioModel(t *testing.T, d Deps, convID, modelID, message string, attachments []valueobject.Attachment, opts SendOptions) error {
@@ -250,6 +260,82 @@ func TestStudioVideoParamsFillTypedRequestFields(t *testing.T) {
 	req := f.videos.reqs[0]
 	if req.AspectRatio != "9:16" || req.Resolution != "1080p" || req.Duration != 8 || req.GenerateAudio == nil || !*req.GenerateAudio {
 		t.Fatalf("video typed fields = %+v", req)
+	}
+}
+
+func TestStudioMusicSendWritesTrackAndReferenceRules(t *testing.T) {
+	f := newStudioFixture(t)
+	if err := sendStudioModel(t, f.deps, "music", "mus", "a lo-fi beat", nil, SendOptions{Studio: enum.ModelTypeMusic}); err != nil {
+		t.Fatal(err)
+	}
+	conv, err := f.deps.Convs.Load(t.Context(), "music")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if conv.Runtime() != enum.RuntimeStudio || conv.Studio() != enum.ModelTypeMusic || conv.ModelID() != "mus" {
+		t.Fatalf("stored studio binding = runtime %s kind %s model %s", conv.Runtime(), conv.Studio(), conv.ModelID())
+	}
+	if conv.Workspace() != filepath.Join(f.root, "music") {
+		t.Fatalf("workspace = %q, want the default music root", conv.Workspace())
+	}
+	if len(f.music.reqs) != 1 {
+		t.Fatalf("music calls = %d", len(f.music.reqs))
+	}
+	req := f.music.reqs[0]
+	if req.Prompt != "a lo-fi beat" || req.DurationSeconds != 0 || len(req.ReferenceImage) != 0 {
+		t.Fatalf("music request = %+v", req)
+	}
+	files, err := os.ReadDir(conv.Workspace())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 1 || !strings.HasSuffix(files[0].Name(), ".wav") {
+		t.Fatalf("workspace files = %+v", files)
+	}
+	msgs := conv.Messages()
+	if len(msgs) != 2 || msgs[1].Role() != enum.RoleAssistant || len(msgs[1].Media()) != 1 {
+		t.Fatalf("history = %+v", msgs)
+	}
+	if media := msgs[1].Media()[0]; media.MediaType() != "audio/wav" || !strings.HasPrefix(media.URI(), "file://") {
+		t.Fatalf("assistant media = %+v", media)
+	}
+
+	im := image.NewRGBA(image.Rect(0, 0, 1, 1))
+	im.SetRGBA(0, 0, color.RGBA{R: 1, G: 2, B: 3, A: 255})
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, im); err != nil {
+		t.Fatal(err)
+	}
+	pngBytes := pngBuf.Bytes()
+	img, err := valueobject.NewAttachment("data:image/png;base64,"+base64.StdEncoding.EncodeToString(pngBytes), "image/png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sendStudioModel(t, f.deps, "music", "mus", "follow this cover", []valueobject.Attachment{img}, SendOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.music.reqs) != 2 {
+		t.Fatalf("music calls = %d", len(f.music.reqs))
+	}
+	if got := f.music.reqs[1]; !bytes.Equal(got.ReferenceImage, pngBytes) || got.ReferenceMediaType != "image/png" {
+		t.Fatalf("reference image = %d bytes %q", len(got.ReferenceImage), got.ReferenceMediaType)
+	}
+
+	audio, err := valueobject.NewAttachment("data:audio/mpeg;base64,AAA=", "audio/mpeg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := &Send{Deps: f.deps, Ctx: t.Context(), Receipt: NewPersistenceReceipt(), ProviderID: "gw1", ModelID: "mus", Message: "x", Attachments: []valueobject.Attachment{audio}, Opts: SendOptions{}}
+	j.Result = make(chan error, 1)
+	j.Bind("music", nil)
+	if err := j.Execute(t.Context()); apperror.As(err).StatusCode() != 400 {
+		t.Fatalf("audio attachment = %v, want 400", err)
+	}
+	j = &Send{Deps: f.deps, Ctx: t.Context(), Receipt: NewPersistenceReceipt(), ProviderID: "gw1", ModelID: "mus", Message: "x", Attachments: []valueobject.Attachment{img, img}, Opts: SendOptions{}}
+	j.Result = make(chan error, 1)
+	j.Bind("music", nil)
+	if err := j.Execute(t.Context()); apperror.As(err).StatusCode() != 400 {
+		t.Fatalf("two reference images = %v, want 400", err)
 	}
 }
 

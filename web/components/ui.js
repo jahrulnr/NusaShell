@@ -266,7 +266,9 @@ export function Popover({ open, onClose, children, class: cls = '', placement = 
   useEffect(() => {
     if (!open || useTop(layer)) return;
     const down = (e) => { if (e.target.closest?.('.ss-content')) return; if (ref.current && !ref.current.contains(e.target) && !ref.current.parentElement.contains(e.target)) onClose(); };
-    const key = (e) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } };
+    // Escape inside a text field belongs to the field (the folder picker's
+    // path input restores its text); it must not also dismiss the popover.
+    const key = (e) => { if (e.key === 'Escape' && !e.target.closest?.('input, textarea, [contenteditable="true"]')) { e.stopPropagation(); onClose(); } };
     document.addEventListener('pointerdown', down, true);
     document.addEventListener('keydown', key, true);
     return () => { document.removeEventListener('pointerdown', down, true); document.removeEventListener('keydown', key, true); };

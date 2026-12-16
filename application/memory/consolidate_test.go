@@ -13,6 +13,7 @@ import (
 // fakeModel answers a fixed reply and keeps what it was asked.
 type fakeModel struct {
 	reply string
+	err   error
 	calls int
 	input string
 }
@@ -20,7 +21,7 @@ type fakeModel struct {
 func (f *fakeModel) generate(_ context.Context, _, _, user string) (string, error) {
 	f.calls++
 	f.input = user
-	return f.reply, nil
+	return f.reply, f.err
 }
 
 func msg(t *testing.T, role enum.Role, id, text string) entity.Message {

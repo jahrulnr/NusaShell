@@ -21,6 +21,7 @@ import (
 	deliverymcp "github.com/jahrulnr/nusashell/infrastructure/delivery/mcp"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	repoboard "github.com/jahrulnr/nusashell/infrastructure/repository/board"
 	repoproject "github.com/jahrulnr/nusashell/infrastructure/repository/project"
@@ -782,5 +783,72 @@ func TestBoardHTTPRefQueryBypassesStatusFilter(t *testing.T) {
 	rec = doBoardRequest(t, fx.handler, "GET", base+"?q=%23999&status=todo", "", nil)
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"total":0`) {
 		t.Fatalf("missing ref %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// httpBoardSearch is a canned appboard.BoardIndexer for response-shape tests.
+type httpBoardSearch struct {
+	model string
+	hits  []dservice.BoardMeaningHit
+	err   error
+}
+
+func (f *httpBoardSearch) Reindex(context.Context, string) {}
+func (f *httpBoardSearch) Drop(context.Context, string)    {}
+func (f *httpBoardSearch) Meaning(context.Context, string, string) (string, []dservice.BoardMeaningHit, error) {
+	return f.model, f.hits, f.err
+}
+
+func TestBoardHTTPListSemanticFields(t *testing.T) {
+	fx := setupBoardHTTP(t)
+	base := "/api/projects/" + fx.projectID + "/tickets"
+	ctx := context.Background()
+	owner := valueobject.OwnerActor()
+	w1, err := fx.app.Create(ctx, fx.projectID, owner, appboard.CreateInput{Title: "alpha report"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m1, err := fx.app.Create(ctx, fx.projectID, owner, appboard.CreateInput{Title: "beta popup"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fx.app.UseBoardSearch(&httpBoardSearch{model: "prov/m1", hits: []dservice.BoardMeaningHit{
+		{TicketID: m1.ID, Score: 0.52},
+		{TicketID: w1.ID, Score: 0.9}, // word hit: deduplicated
+	}})
+
+	rec := doBoardRequest(t, fx.handler, "GET", base+"?q=alpha", "", nil)
+	if rec.Code != 200 {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Semantic string `json:"semantic"`
+		Tickets  []struct {
+			ID    string  `json:"id"`
+			Match string  `json:"match"`
+			Score float64 `json:"score"`
+		} `json:"tickets"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Semantic != "on" || len(out.Tickets) != 2 {
+		t.Fatalf("list = %s", rec.Body.String())
+	}
+	if out.Tickets[0].ID != w1.ID || out.Tickets[0].Match != "word" || out.Tickets[0].Score != 0 {
+		t.Fatalf("word row = %+v", out.Tickets[0])
+	}
+	if out.Tickets[1].ID != m1.ID || out.Tickets[1].Match != "meaning" || out.Tickets[1].Score != 0.52 {
+		t.Fatalf("meaning row = %+v", out.Tickets[1])
+	}
+
+	// Empty query: no semantic field at all.
+	rec = doBoardRequest(t, fx.handler, "GET", base, "", nil)
+	var raw map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := raw["semantic"]; ok {
+		t.Fatalf("empty query emitted semantic: %s", rec.Body.String())
 	}
 }

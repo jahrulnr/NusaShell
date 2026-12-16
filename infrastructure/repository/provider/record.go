@@ -17,8 +17,19 @@ type providerRecord struct {
 	ApiKey   string `json:"apiKey,omitempty"` // literal, "env:NAME", or "secret:<key>" ref
 	Stream   bool   `json:"stream"`
 	// Aggregator is the self-hosted aggregator software; absent = none.
-	Aggregator string        `json:"aggregator,omitempty"`
-	Models     []modelRecord `json:"models,omitempty"`
+	Aggregator string `json:"aggregator,omitempty"`
+	// BalanceThresholds is the owner's warn/bad balance levels; absent =
+	// unset. Written only when configured — a file without the key reads
+	// as unset, so no migration is owed.
+	BalanceThresholds *balanceThresholdsRecord `json:"balanceThresholds,omitempty"`
+	Models            []modelRecord            `json:"models,omitempty"`
+}
+
+// balanceThresholdsRecord stores the owner's warn/bad levels as the
+// canonical decimal strings the domain validated.
+type balanceThresholdsRecord struct {
+	Warn string `json:"warn"`
+	Bad  string `json:"bad"`
 }
 
 // modelRecord mirrors every Model field — request params and catalog
@@ -35,6 +46,7 @@ type modelRecord struct {
 	StopSequences    []string            `json:"stopSequences,omitempty"`
 	Effort           string              `json:"effort,omitempty"`
 	ModelType        string              `json:"modelType,omitempty"`
+	TypeSource       string              `json:"typeSource,omitempty"`
 	Style            string              `json:"style,omitempty"`
 	ContextWindow    int                 `json:"contextWindow,omitempty"`
 	Pricing          *pricingRecord      `json:"pricing,omitempty"`
@@ -84,6 +96,10 @@ type pricingRecord struct {
 	// OtherCharges marks a declared rate outside the four token fields —
 	// the amount is not kept, only that the card charges for something.
 	OtherCharges bool `json:"otherCharges,omitempty"`
+	// RequestRate is the per-request USD price media generation bills per
+	// item. Absent on records written before the field existed — those
+	// read as undeclared, never as free.
+	RequestRate *float64 `json:"requestRate,omitempty"`
 }
 
 func encodeProvider(g *aggregate.Provider) providerRecord {
@@ -94,6 +110,9 @@ func encodeProvider(g *aggregate.Provider) providerRecord {
 		Endpoint:   g.Endpoint(),
 		Stream:     g.StreamMode(),
 		Aggregator: g.Aggregator().String(),
+	}
+	if bt := g.BalanceThresholds(); !bt.Unset() {
+		rec.BalanceThresholds = &balanceThresholdsRecord{Warn: bt.Warn, Bad: bt.Bad}
 	}
 	for _, m := range g.Models() {
 		mr := modelRecord{
@@ -108,6 +127,7 @@ func encodeProvider(g *aggregate.Provider) providerRecord {
 			StopSequences:    m.StopSequences(),
 			Effort:           m.Effort().String(),
 			ModelType:        m.ModelType().String(),
+			TypeSource:       m.TypeSource().String(),
 			Style:            m.Style().String(),
 			ContextWindow:    m.ContextWindow(),
 			OptionalContent:  m.OptionalContent(),
@@ -140,6 +160,7 @@ func encodeProvider(g *aggregate.Provider) providerRecord {
 				CacheReadPerM:  p.CacheReadPerM(),
 				CacheWritePerM: p.CacheWritePerM(),
 				OtherCharges:   p.HasOtherCharges(),
+				RequestRate:    p.RequestRate(),
 			}
 		}
 		for _, mod := range m.InputModalities() {
@@ -178,6 +199,13 @@ func decodeProvider(rec providerRecord, resolved string) (*aggregate.Provider, e
 		g.EnableStream()
 	} else {
 		g.DisableStream()
+	}
+	if rec.BalanceThresholds != nil {
+		bt, err := valueobject.NewBalanceThresholds(rec.BalanceThresholds.Warn, rec.BalanceThresholds.Bad)
+		if err != nil {
+			return nil, fmt.Errorf("provider %q: balanceThresholds: %w", rec.ID, err)
+		}
+		g = g.WithBalanceThresholds(bt)
 	}
 	var models []entity.Model
 	seenIDs := map[string]bool{}
@@ -268,6 +296,13 @@ func decodeProvider(rec providerRecord, resolved string) (*aggregate.Provider, e
 			}
 			m.SetModelType(t)
 		}
+		if mr.TypeSource != "" {
+			ts, ok := enum.ParseTypeSource(mr.TypeSource)
+			if !ok {
+				return nil, fmt.Errorf("provider %q: model %q: unknown typeSource %q", rec.ID, mr.ID, mr.TypeSource)
+			}
+			m.SetTypeSource(ts)
+		}
 		if mr.Style != "" {
 			s, ok := enum.ParseStyle(mr.Style)
 			if !ok {
@@ -304,10 +339,13 @@ func decodeProvider(rec providerRecord, resolved string) (*aggregate.Provider, e
 		}
 		// Released writers omitted all-zero cards. An unmarked zero card is
 		// not a declaration; keep the nonzero rates older records did store.
-		if r := mr.Pricing; r != nil && (r.Declared || r.InputPerM != 0 || r.OutputPerM != 0 || r.CacheReadPerM != 0 || r.CacheWritePerM != 0) {
+		if r := mr.Pricing; r != nil && (r.Declared || r.InputPerM != 0 || r.OutputPerM != 0 || r.CacheReadPerM != 0 || r.CacheWritePerM != 0 || r.RequestRate != nil) {
 			p, err := valueobject.NewPricing(r.InputPerM, r.OutputPerM, r.CacheReadPerM, r.CacheWritePerM, r.OtherCharges)
 			if err != nil {
 				return nil, fmt.Errorf("provider %q: model %q pricing: %w", rec.ID, mr.ID, err)
+			}
+			if r.RequestRate != nil {
+				p = p.WithRequestRate(*r.RequestRate)
 			}
 			m.SetPricing(p)
 		}

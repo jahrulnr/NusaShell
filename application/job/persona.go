@@ -6,6 +6,7 @@ import (
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	"github.com/jahrulnr/nusashell/infrastructure/prompt"
@@ -32,6 +33,20 @@ func (d Deps) RoomPersona(ctx context.Context, conv *aggregate.Conversation) (st
 			return "", err
 		}
 		persona = p.Prompt()
+		// The learned style rides only a persona that opted in, and never
+		// a confined turn — the same audience the owner record keeps.
+		if p.LearnedStyle() && !dservice.ConfinedWorkspace(ctx) && d.LearnedBlocks != nil {
+			_, style, err := d.LearnedBlocks(ctx)
+			if err != nil {
+				return "", err
+			}
+			if style != "" {
+				if persona != "" {
+					persona += "\n\n"
+				}
+				persona += style
+			}
+		}
 	}
 	role, err := d.fusionRole(ctx, conv)
 	if err != nil {

@@ -23,7 +23,7 @@ import (
 // folders a room works in. *appconversation.ConversationApp satisfies it.
 type WorkspaceSurface interface {
 	Roots(ctx context.Context, p appconversation.Place) (drepo.Workspace, []string, error)
-	ReferenceCandidates(ctx context.Context, p appconversation.Place, query string) ([]appconversation.ReferenceCandidate, bool, error)
+	ReferenceCandidates(ctx context.Context, p appconversation.Place, query string, kinds []string) ([]appconversation.ReferenceCandidate, bool, error)
 	OpenFile(ctx context.Context, p appconversation.Place, path string) (io.ReadCloser, fs.FileInfo, string, error)
 }
 
@@ -42,7 +42,7 @@ func (w *workspace) references(c *gin.Context) {
 	if !ok {
 		return
 	}
-	items, truncated, err := w.svc.ReferenceCandidates(c.Request.Context(), p, c.Query("q"))
+	items, truncated, err := w.svc.ReferenceCandidates(c.Request.Context(), p, c.Query("q"), referenceKinds(c.Query("kinds")))
 	if err != nil {
 		transport.RespondError(c, err)
 		return
@@ -51,6 +51,19 @@ func (w *workspace) references(c *gin.Context) {
 		items = []appconversation.ReferenceCandidate{}
 	}
 	c.JSON(200, gin.H{"items": items, "truncated": truncated})
+}
+
+// referenceKinds decodes the kinds= filter — a comma-separated list of
+// candidate kind names; an empty value is the omitted default. Whether a
+// name is known is the application's call, not the transport's.
+func referenceKinds(raw string) []string {
+	var out []string
+	for _, k := range strings.Split(raw, ",") {
+		if k = strings.TrimSpace(k); k != "" {
+			out = append(out, k)
+		}
+	}
+	return out
 }
 
 func (w *workspace) roots(c *gin.Context) {

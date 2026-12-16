@@ -824,8 +824,8 @@ export function historyItems(messages) {
         // reply into a neighbouring one (user items keep their record on
         // msg instead).
         out.push(m.heartbeat
-          ? { id, kind: 'text', text: part.text, heartbeat: m.heartbeat, source: m.id }
-          : { id, kind: 'text', text: part.text, source: m.id, ...(withheld.has(m.id) ? { withheld: true } : {}) });
+          ? { id, kind: 'text', text: part.text, heartbeat: m.heartbeat, source: m.id, feedback: m.feedback ?? null }
+          : { id, kind: 'text', text: part.text, source: m.id, feedback: m.feedback ?? null, ...(withheld.has(m.id) ? { withheld: true } : {}) });
       }
       else if (part.kind === 'reasoning' && part.text) out.push({ id, kind: 'reasoning', text: part.text, done: true });
       else if (part.kind === 'plan') {
@@ -1275,21 +1275,25 @@ function placeTurn(turn, end) {
   return out;
 }
 
-// turnEnds finds where each assistant turn ends in a transcript list (as
-// group returns it) and what the turn said: a Map from the index of its
-// last item to its text items' Markdown, joined by a blank line. A turn
-// runs from one user message to the next; one that said nothing is left out.
-// A heartbeat report is its own response: it closes the turn before it and
-// opens nothing after, so "Copy response" never mixes the report with the
-// reply it sits beside.
-export function turnEnds(items) {
+// turnEndDetails is turnEnds' walk with the reply's identity kept: each
+// turn-end index maps to the Markdown the turn said, the stored message
+// the last contributing text came from (source — '' on live segments,
+// which carry none), and that message's rating as the items carry it
+// (feedback — null until the server says otherwise). A rating control
+// binds to source; a live turn has none, so it shows none until history
+// lands the stored messages.
+export function turnEndDetails(items) {
   const ends = new Map();
   let texts = [];
   let last = -1;
+  let source = '';
+  let feedback = null;
   const close = () => {
-    if (texts.length) ends.set(last, texts.join('\n\n'));
+    if (texts.length) ends.set(last, { md: texts.join('\n\n'), source, feedback });
     texts = [];
     last = -1;
+    source = '';
+    feedback = null;
   };
   items.forEach((it, i) => {
     if (it.kind === 'user' || it.kind === 'event' || it.kind === 'heartbeats' || it.kind === 'routineHeartbeats') { close(); return; }
@@ -1300,17 +1304,37 @@ export function turnEnds(items) {
       if (it.text?.trim() && it.heartbeat.routine !== true) {
         texts.push(it.text.trim());
         last = i;
+        source = it.source || '';
+        feedback = it.feedback ?? null;
         close();
       }
       return;
     }
     // The quiet all-clear is not an answer to copy.
-    if (it.kind === 'text' && it.text?.trim() && !isQuietReply(it.text)) texts.push(it.text.trim());
+    if (it.kind === 'text' && it.text?.trim() && !isQuietReply(it.text)) {
+      texts.push(it.text.trim());
+      if (it.source) { source = it.source; feedback = it.feedback ?? null; }
+    }
     last = i;
   });
   close();
   return ends;
 }
+
+// turnEnds finds where each assistant turn ends in a transcript list (as
+// group returns it) and what the turn said: a Map from the index of its
+// last item to its text items' Markdown, joined by a blank line. A turn
+// runs from one user message to the next; one that said nothing is left out.
+// A heartbeat report is its own response: it closes the turn before it and
+// opens nothing after, so "Copy response" never mixes the report with the
+// reply it sits beside.
+export function turnEnds(items) {
+  const out = new Map();
+  for (const [i, e] of turnEndDetails(items)) out.set(i, e.md);
+  return out;
+}
+
+
 
 // formatDuration is the coarse, stable label a tool row shows: whole seconds
 // while it runs, so the text changes once a second and never jitters.

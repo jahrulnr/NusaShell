@@ -29,6 +29,7 @@ the table.
 | Prompt caching | Automatic prefix; `prompt_cache_key` | Provider-dependent caching | Implicit/explicit caching (2.5 vs 3 differ) | `cache_control` breakpoints; 5m/1h TTL; min-token floors |
 | Image generation | `/v1/images/*` GPT Image | `POST /api/v1/images` | generateContent + `responseModalities` (Nano Banana) | — |
 | TTS | `/v1/audio/speech` raw bytes | `/audio/speech` raw bytes, timed JSON, SSE, signed URL, or async job | generateContent + `responseModalities: ["AUDIO"]` | — |
+| Music | — | Chat Completions `modalities` + `stream` → `delta.audio.data` SSE (Lyria preview ids, per-request pricing) | Lyria (`lyria-4`, `lyria-3.5`, `lyria-3-clip-preview`) on `generateContent` / Interactions, `v1beta` only | — |
 | STT | multipart `/v1/audio/transcriptions` | `/audio/transcriptions`: JSON base64, OpenAI-style multipart, or provider-fetched URL | multimodal input / Live | — |
 | Embeddings | `/v1/embeddings` | OpenAI-shaped `/embeddings` + multimodal/contextual inputs; `/rerank` alongside | `:embedContent` / `:batchEmbedContents` | — |
 | Realtime voice | OpenAI Realtime | No realtime socket; conversational audio over Chat Completions SSE | Gemini Live WebSocket | — |
@@ -57,6 +58,7 @@ universal shape.
 | Image generation | native (`/v1/images/*`) | native (`/images`, `/images/jobs`) | partial (`generateContent` `responseModalities`) | none |
 | Video generation | retired/deprecated per `../openai/video.md` | native async (`/videos`) | n/c | n/c |
 | Speech (TTS) | native (`/v1/audio/speech`) | native (`/audio/speech`, jobs) | partial (`generateContent` audio output) | none |
+| Music | none known | native (Chat Completions `audio` output — same modality as voice chat) | native (`generateContent` / Interactions, Lyria) | none |
 | Transcription (STT) | native (multipart) | native (multipart, base64, URL) | partial (audio input / Live) | none |
 | Embeddings | native | native (`/embeddings`) | native (`:embedContent`) | none |
 | Rerank | n/c | native (`/rerank`) | n/c | n/c |

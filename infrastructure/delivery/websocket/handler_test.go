@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -28,10 +29,13 @@ import (
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	repoconversation "github.com/jahrulnr/nusashell/infrastructure/repository/conversation"
+	repomessagefeedback "github.com/jahrulnr/nusashell/infrastructure/repository/messagefeedback"
 	repoprovider "github.com/jahrulnr/nusashell/infrastructure/repository/provider"
 	reposecret "github.com/jahrulnr/nusashell/infrastructure/repository/secret"
+	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
 	coretext "github.com/jahrulnr/nusashell/infrastructure/service/core/text"
 	textcompletion "github.com/jahrulnr/nusashell/infrastructure/service/core/text/completion"
+	"github.com/jahrulnr/nusashell/migration"
 )
 
 // testCredentials resolves bearer material the way the production seam
@@ -218,6 +222,11 @@ func TestTurnSendEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	convs := repoconversation.NewConversationRepository(t.TempDir())
+	feedbackDB, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "app.db"), migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer feedbackDB.Close()
 	app := appconversation.New(
 		convs,
 		providers,
@@ -228,7 +237,8 @@ func TestTurnSendEndToEnd(t *testing.T) {
 		nil,
 		"",
 		nil,
-		nil, appconversation.WithCredentials(testCredentials{}))
+		nil, appconversation.WithCredentials(testCredentials{}),
+		appconversation.WithMessageFeedbacks(repomessagefeedback.New(feedbackDB)))
 	defer func() { _ = app.Shutdown(context.Background()) }()
 
 	hub := wsconversation.NewHub(t.Context(), app)

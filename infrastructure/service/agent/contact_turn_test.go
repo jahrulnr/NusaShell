@@ -26,6 +26,10 @@ func (p *countingProfile) Read(context.Context) (string, string, error) {
 
 func (p *countingProfile) Write(context.Context, string, string) error { return nil }
 
+func (p *countingProfile) WriteIfUnchanged(context.Context, string, string, string) (bool, error) {
+	return true, nil
+}
+
 // A contact turn (AlwaysAsk) opens a fresh session that cannot resume the
 // owner's, pins the agent's advertised ask mode so permission callbacks
 // fire even when the room's picks say bypass, answers through the turn's

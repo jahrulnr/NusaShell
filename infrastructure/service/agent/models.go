@@ -29,6 +29,7 @@ func modelOption(raw json.RawMessage) (id, current string, models []dservice.Age
 		Value string `json:"value"`
 		Name  string `json:"name"`
 	}
+	declared := declaredOptionIDs(raw)
 	for _, o := range opts {
 		if o.Category != "model" {
 			continue
@@ -44,27 +45,109 @@ func modelOption(raw json.RawMessage) (id, current string, models []dservice.Age
 				flat = append(flat, g.Options...)
 			}
 		}
-		baseCurrent, _ := valueobject.ParseAgentModelID(current)
-		current = baseCurrent
-		seen := map[string]bool{}
+		advertised := make([]advertisedModel, 0, len(flat))
 		for _, c := range flat {
 			if c.Value == "" {
 				continue
 			}
-			base, _ := valueobject.ParseAgentModelID(c.Value)
-			if base == "" || seen[base] {
-				continue
-			}
-			seen[base] = true
-			name := c.Name
-			if name == "" || strings.Contains(c.Value, "[") {
-				name = base
-			}
-			models = append(models, dservice.AgentModel{ID: base, Name: name, Current: base == current})
+			advertised = append(advertised, advertisedModel{id: c.Value, name: c.Name})
 		}
+		models, current = catalogModelRows(advertised, current, declared)
 		return o.ID, current, models
 	}
 	return "", "", nil
+}
+
+// advertisedModel is one model id an agent offers, with the display name it
+// gave it.
+type advertisedModel struct {
+	id   string
+	name string
+}
+
+// declaredOptionIDs is the set of session-option ids an agent's config
+// declares, minus the model option itself — the bracket keys
+// SplitAgentModelID may treat as picks.
+func declaredOptionIDs(raw json.RawMessage) map[string]bool {
+	var opts []struct {
+		ID       string `json:"id"`
+		Category string `json:"category"`
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &opts) != nil {
+		return nil
+	}
+	declared := map[string]bool{}
+	for _, o := range opts {
+		if o.Category != "model" && o.ID != "" {
+			declared[o.ID] = true
+		}
+	}
+	return declared
+}
+
+// catalogModelRows folds the advertised ids into catalog rows in advertised
+// order. An id whose bracket keys are all declared session options splits to
+// its base, as before; an id carrying an undeclared key stays whole and
+// becomes a member of the base's group, so the row the picker shows is the
+// group key while the member id remains the sendable carrier (#285 design
+// B). A row is created once per id; a later id with the same row id appends
+// to its Members only when it is a member — a plain id and a group key with
+// the same string resolve to one row, and the group wins: its Members are
+// set and the row is named by the base. current is the advertised current
+// id; the row matching its group key is marked Current. It returns the rows
+// and that group key.
+func catalogModelRows(advertised []advertisedModel, current string, declared map[string]bool) ([]dservice.AgentModel, string) {
+	currentKey, _, _ := valueobject.SplitAgentModelID(current, declared)
+	var models []dservice.AgentModel
+	index := map[string]int{}
+	memberSeen := map[string]bool{}
+	for _, adv := range advertised {
+		raw := adv.id
+		if raw == "" {
+			continue
+		}
+		base, picks, member := valueobject.SplitAgentModelID(raw, declared)
+		key := raw
+		if member || picks != nil {
+			key = base
+		}
+		i, ok := index[key]
+		if !ok {
+			models = append(models, dservice.AgentModel{ID: key})
+			i = len(models) - 1
+			index[key] = i
+			if member || picks != nil {
+				models[i].Name = base
+			} else {
+				name := adv.name
+				if name == "" || strings.Contains(raw, "[") {
+					name = raw
+				}
+				models[i].Name = name
+			}
+		}
+		if member {
+			models[i].Name = base
+			if !memberSeen[raw] {
+				memberSeen[raw] = true
+				// Options carry only the keys the agent does not declare: a
+				// declared key is offered as the agent's own option, not as a
+				// control of the member.
+				_, pp := valueobject.ParseAgentModelID(raw)
+				var undeclared valueobject.ConfigSelections
+				for _, p := range pp {
+					if !declared[p.ID] {
+						undeclared = append(undeclared, p)
+					}
+				}
+				models[i].Members = append(models[i].Members, dservice.AgentModelMember{ID: raw, Options: undeclared})
+			}
+		}
+	}
+	for i := range models {
+		models[i].Current = models[i].ID == currentKey
+	}
+	return models, currentKey
 }
 
 // absorbConfigResponse folds a set_config_option response into the session's

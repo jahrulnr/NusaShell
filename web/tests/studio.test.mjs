@@ -26,9 +26,10 @@ const catalog = () => {
     imageModel,
     { id: 'vid-1', name: 'Video One', modelType: 'video', listed: false, inputModalities: ['text', 'image', 'audio'] },
     { id: 'tts-1', name: 'Speech One', modelType: 'speech', listed: false, inputModalities: ['text'] },
+    { id: 'mus-1', name: 'Music One', modelType: 'music', listed: false, inputModalities: ['text', 'image'], mediaOptions: { endpoint: '', options: { duration: 30 }, providerOptions: {} } },
   ] }] };
   state.agents = { status: 'ready', error: null, items: [] };
-  state.modelRoles = { image: { provider: 'p', model: 'img-1' }, video: { provider: 'p', model: 'vid-1' }, speech: {} };
+  state.modelRoles = { image: { provider: 'p', model: 'img-1' }, video: { provider: 'p', model: 'vid-1' }, speech: {}, music: { provider: 'p', model: 'mus-1' } };
 };
 
 before(() => {
@@ -69,6 +70,19 @@ test('the studio catalog filter keeps unlisted media models and drops other kind
   assert.deepEqual(groups[0].models.map((m) => m.id), ['img-1']);
   assert.equal(studioCatalogGroups(state.providers.items, 'video')[0].models[0].id, 'vid-1');
   assert.deepEqual(studioCatalogGroups(state.providers.items, 'speech')[0].models.map((m) => m.id), ['tts-1']);
+  assert.deepEqual(studioCatalogGroups(state.providers.items, 'music')[0].models.map((m) => m.id), ['mus-1']);
+});
+
+test('a fresh music studio send carries the kind and the role-seeded binding', () => {
+  const home = chat.freshRoom();
+  chat.setStudioMode(home, 'music');
+  assert.equal(chat.studioKind(home), 'music');
+  assert.equal(chat.submit(home, 'a chiptune loop'), true);
+  const sent = ws.sent.find((c) => c.type === 'turn.send');
+  assert.equal(sent.payload.studio, 'music');
+  assert.equal(sent.payload.providerId, 'p');
+  assert.equal(sent.payload.modelId, 'mus-1');
+  assert.deepEqual(sent.payload.studioOptions, { endpoint: '', options: { duration: 30 }, providerOptions: {} });
 });
 
 test('the studio composer hides persona and agent-only controls', () => {
@@ -106,6 +120,7 @@ test('the generation chip summary names params, options, and defaults', () => {
   assert.equal(generationSummary('video', { aspectRatio: '9:16', size: '', resolution: '1080p', count: 0, duration: 8, generateAudio: false }, null), '9:16 · 1080p · 8s · audio off');
   assert.equal(generationSummary('video', { aspectRatio: '', size: '', resolution: '', count: 0, duration: 0, generateAudio: true }, null), 'audio on');
   assert.equal(generationSummary('speech', { aspectRatio: '', size: '', resolution: '', count: 0, duration: 0, generateAudio: null }, { endpoint: '', options: { voice: 'alloy' }, providerOptions: {} }), 'alloy');
+  assert.equal(generationSummary('music', { aspectRatio: '', size: '', resolution: '', count: 0, duration: 0, generateAudio: null }, { endpoint: '', options: { duration: 30 }, providerOptions: {} }), '30');
   assert.equal(generationSummary('image', { aspectRatio: '', size: '', resolution: '', count: 0, duration: 0, generateAudio: null }, null), 'Default');
 });
 

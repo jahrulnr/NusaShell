@@ -90,7 +90,7 @@ so `""` on a persisted turn reliably means "never finished".
 ### What a style does not change
 
 A style chooses the text request path and nothing else. The provider's model
-list, its image, video, speech, transcription, embedding, rerank, and
+list, its image, video, speech, music, transcription, embedding, rerank, and
 decisions surfaces, and the credential header they carry all key on
 `Provider.APIFamily()` (`infrastructure/domain/aggregate/provider.go`) —
 `openai`, `anthropic`, or `gemini` — never on `style`. Only `api.anthropic.com`
@@ -98,7 +98,7 @@ is the Anthropic family and a `generateContent` base is the Gemini one; an
 OpenAI-compatible aggregator stays OpenAI-shaped whatever text wire its turns
 take. The catalog adapter (`core/text/catalog`), the media client
 (`core/media`), and every generation family (`core/image`, `core/video`,
-`core/speech`, `core/transcription`, `core/embedding`, `core/rerank`,
+`core/speech`, `core/music`, `core/transcription`, `core/embedding`, `core/rerank`,
 `core/decision`, `core/mediaoption`) read the family. The evidence that made
 the split necessary: OpenRouter's `GET /models` switches to an
 Anthropic-compatible view — `anthropic/openai/gpt-…` ids its own
@@ -540,8 +540,10 @@ these two shapes rather than inventing its own.
 
 **Model selection uses the same short ids.** `selectModel` accepts only an id
 from the session's model config option; the stored catalog and the picker must
-offer those ids. Composite wire forms (`gpt-6-luna[max]`) split into base model
-plus session options before anything is listed or sent — see
+offer those ids. A bracket model id is either a split (a key the agent
+declares as an option is sent as that option) or a group member (an
+undeclared key; the advertised id is sent verbatim). Read `members` on
+the catalog row, not the id string — see
 [Agent model ids](./api/contract.md#agent-model-ids).
 
 **One relay message, one agent-facing text.** A prompt that another thread
@@ -568,12 +570,14 @@ When an agent reports that it compacted its own context (`compaction_update` wit
 | `core/text/messages`, `core/text/responses`, `core/text/generatecontent` | **Implemented** — Anthropic Messages, OpenAI Responses, and Gemini generateContent surfaces; all four styles are wired in `cmd/nusashell/wire.go` |
 | `core/image` | **Implemented** — `ImageModelService`: OpenRouter `/images` (with `input_references` for edits), OpenAI-shaped `/images/generations` and multipart `/images/edits`, Gemini `generateContent` with image output |
 | `core/speech` | **Implemented** — `SpeechModelService`: `/audio/speech` (mp3 asked; PCM answers wrapped as WAV), Gemini `generateContent` audio output (L16 → WAV) |
+| `core/music` | **Implemented** — `MusicModelService`: Gemini `generateContent` with the audio response modality, and OpenAI-shaped chat completions with `modalities: ["audio","text"]` streamed and decoded through `coreaudio.DecodeChunks`; other families are refused |
 | `core/transcription` | **Implemented** — `TranscriptionModelService`: multipart `/audio/transcriptions`, Gemini `generateContent` reading audio |
 | `core/video` | **Implemented** — `VideoModelService`: submit → poll → fetch. OpenRouter-shaped JSON `/videos` (`frame_images`, `input_references`), xAI's `videos/generations` (keyed off its host), and Gemini Omni over the Interactions API with the file polled through the Files API |
 | `core/media` | Shared HTTP mechanics for the families above: credential header per wire style, capped idle-guarded reads, the status→`apperror` convention, downloads that send the key only to the provider's own host |
 | `core/embedding` | **Implemented** — `EmbeddingModelService`: `/embeddings` (float vectors, batches of 96, `input_type` search_query/search_document on OpenRouter only), Gemini `batchEmbedContents` (`RETRIEVAL_QUERY` / `RETRIEVAL_DOCUMENT`). Memory search is its consumer |
 | `core/rerank` | **Implemented** — `RerankModelService`: POST `rerank` on the provider endpoint, OpenRouter shape (`model`, `query`, `documents`, and `top_n` = every document). The answer must score each document once, by `index`, with a finite `relevance_score`; anything else is `502`. Completion and responses surfaces only: messages and generateContent are refused before any request. It runs only when the rerank role and `memory.rerank` are both set; memory recall is its consumer |
-| `core/audio`, `core/decision` | Scaffolded (`.gitkeep` only) — no port or adapter exists yet |
+| `core/audio` | Shared chunked-audio decoder (`DecodeChunks`) the completion and music adapters read streamed `delta.audio.data` parts through |
+| `core/decision` | **Implemented** — `DecisionModelService`: OpenRouter's Decisions API (`/api/alpha/decisions`), other hosts `{endpoint}/systemone`; the contact guard is its consumer |
 
 Modality *input* (images, audio, video, files attached to a conversation) is
 not a separate service: it rides the completion wire as content parts. The
@@ -614,6 +618,7 @@ backpressure the tool, and chunks are never persisted.
 | `generate_image` | `tool/media` | Text-to-image, or image-to-image from `references`; runs on the image role's model |
 | `generate_video` | `tool/media` | Text/first-frame/last-frame/reference-to-video; streams job status, waits up to 30 min |
 | `speak` | `tool/media` | Text-to-speech on the speech role's model |
+| `generate_music` | `tool/media` | Text-to-music with optional lyrics, duration, and a reference image on the music role's model |
 | `transcribe` | `tool/media` | Speech-to-text of an audio or video file on the speech-to-text role's model; answers text |
 | `web_search` | `tool/web` (`web.go`) | Searchwire metasearch across Brave/Startpage/Wikipedia/GitHub (+ keyed sources); ranked results with partial-failure reporting |
 | `web_fetch` | `tool/web` (`web.go`) | Searchwire fetch — one URL → readable text; truncated output spilled to a `tempFile` for follow-up `read_file` |
@@ -859,7 +864,7 @@ send-time cap is kept but not attached. `generate_video` streams job status
 through `emit` and stops waiting after 30 minutes, reporting the job id.
 
 A model's saved `mediaOptions` are edited in **Settings → Models**, on the
-role that runs the model (image, video, speech, speech-to-text); the provider
+role that runs the model (image, video, speech, speech-to-text, music); the provider
 page only points there, and `PUT /api/providers/{id}/media-options` writes
 them one model at a time. They ride every image and video request the model
 serves, and the tool schemas stay unchanged — the model cannot override them.

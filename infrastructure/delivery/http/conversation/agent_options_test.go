@@ -17,6 +17,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
 // roomReads serves one room to the detail route. The projection reads only
@@ -39,6 +40,10 @@ func (r roomReads) Workers(context.Context, string) ([]drepo.ConversationInfo, e
 }
 
 func (r roomReads) History(context.Context, string, int, int) ([]entity.Message, error) {
+	return nil, nil
+}
+
+func (r roomReads) MessageFeedbacks(context.Context, string) (map[string]valueobject.MessageFeedback, error) {
 	return nil, nil
 }
 

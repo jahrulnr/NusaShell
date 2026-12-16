@@ -17,6 +17,25 @@ type PlanUsageWindowPayload struct {
 	ResetsAt      *time.Time `json:"resetsAt"`
 }
 
+// PlanUsageBalancePayload is the money-left reading of a billing-based key.
+// Amount, Today-style decimals, and Currency are the provider's canonical
+// decimal strings; Tone is the owner's threshold verdict ("neutral",
+// "warn", "bad").
+type PlanUsageBalancePayload struct {
+	Amount   string    `json:"amount"`
+	Currency string    `json:"currency"`
+	AsOf     time.Time `json:"asOf"`
+	Tone     string    `json:"tone"`
+}
+
+// PlanUsageSpendPayload is money spent today and this month, in the
+// balance's currency.
+type PlanUsageSpendPayload struct {
+	Today    string `json:"today"`
+	Month    string `json:"month"`
+	Currency string `json:"currency"`
+}
+
 // PlanUsagePayload is the JSON shape shared by GET /api/usage,
 // POST /api/usage/{kind}/{id}/refresh, and the plan.usage socket frame.
 type PlanUsagePayload struct {
@@ -28,9 +47,13 @@ type PlanUsagePayload struct {
 	Primary   *PlanUsageWindowPayload  `json:"primary"`
 	Secondary *PlanUsageWindowPayload  `json:"secondary"`
 	Others    []PlanUsageWindowPayload `json:"others"`
-	ReadAt    *time.Time               `json:"readAt"`
-	Error     string                   `json:"error"`
-	Stale     bool                     `json:"stale"`
+	// Balance and Spend are the billing-key money reading — both omitted
+	// when the subject has none (every subscription reading).
+	Balance *PlanUsageBalancePayload `json:"balance,omitempty"`
+	Spend   *PlanUsageSpendPayload   `json:"spend,omitempty"`
+	ReadAt  *time.Time               `json:"readAt"`
+	Error   string                   `json:"error"`
+	Stale   bool                     `json:"stale"`
 }
 
 // MarshalPlanUsage projects one cached application reading onto the wire.
@@ -50,6 +73,21 @@ func MarshalPlanUsage(reading appplanusage.Reading) PlanUsagePayload {
 		w := window
 		if marshaled := marshalPlanWindow(&w); marshaled != nil {
 			out.Others = append(out.Others, *marshaled)
+		}
+	}
+	if b := reading.Usage.Balance; b != nil {
+		out.Balance = &PlanUsageBalancePayload{
+			Amount:   b.Amount,
+			Currency: b.Currency,
+			AsOf:     b.AsOf,
+			Tone:     string(b.Tone),
+		}
+	}
+	if s := reading.Usage.Spend; s != nil {
+		out.Spend = &PlanUsageSpendPayload{
+			Today:    s.Today,
+			Month:    s.Month,
+			Currency: s.Currency,
 		}
 	}
 	if !reading.ReadAt.IsZero() {

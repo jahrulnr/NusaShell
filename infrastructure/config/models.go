@@ -35,6 +35,9 @@ type ModelsConfig struct {
 	Video ModelRole `json:"video"`
 	// Speech reads text aloud.
 	Speech ModelRole `json:"speech"`
+	// Music generates a track from a description — a provider and model
+	// whose catalog type is music, priced per request.
+	Music ModelRole `json:"music"`
 	// Vision describes an image for a model that cannot see it — read_media's
 	// description branch. Assigning it is not consent to send files:
 	// media.reading_consent is the separate switch.
@@ -102,6 +105,7 @@ func (c *ModelsConfig) Normalize() {
 	c.Image.normalize()
 	c.Video.normalize()
 	c.Speech.normalize()
+	c.Music.normalize()
 	c.Vision.normalize()
 	c.Guard.normalize()
 }
@@ -164,7 +168,8 @@ func (c ModelsConfig) validate() error {
 	// them takes a reasoning effort.
 	for name, r := range map[string]ModelRole{
 		"embedding": c.Embedding, "rerank": c.Rerank, "transcription": c.Transcription,
-		"image": c.Image, "video": c.Video, "speech": c.Speech, "vision": c.Vision, "guard": c.Guard,
+		"image": c.Image, "video": c.Video, "speech": c.Speech, "music": c.Music,
+		"vision": c.Vision, "guard": c.Guard,
 	} {
 		if r.Fusion != "" {
 			return fmt.Errorf("models.%s.fusion is only valid for models.threads", name)

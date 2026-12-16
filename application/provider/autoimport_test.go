@@ -955,3 +955,183 @@ func TestRefreshModelsClearsPlaceholderFreeCardOnMediaKind(t *testing.T) {
 		})
 	}
 }
+
+// A declared stored card keeps every field on a refresh — the one thing
+// the catalog may still teach it is the per-request price it lacks.
+// Cards written before the field existed backfill on the next sync;
+// cards that already price per request, and catalogs that report none,
+// are untouched. An undeclared card still takes the catalog's card
+// wholesale, as before.
+func TestRefreshModelsBackfillsCatalogRequestRate(t *testing.T) {
+	zeroOther, err := valueobject.NewPricing(0, 0, 0, 0, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paidOther, err := valueobject.NewPricing(3, 15, 0.3, 3.75, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalogRated := paidOther.WithRequestRate(0.05)
+	catalogBare := paidOther    // a card with token rates and no request rate
+	ratelessStored := zeroOther // the pre-#283 shape: declared, zeros, no rate
+	ownRated := paidOther.WithRequestRate(0.07)
+
+	cases := []struct {
+		name     string
+		stored   *valueobject.Pricing
+		catalog  *valueobject.Pricing
+		wantRate *float64 // nil = card must carry no request rate
+		wantCard *valueobject.Pricing
+	}{
+		{
+			name:     "declared card without rate gains the catalog's",
+			stored:   &ratelessStored,
+			catalog:  &catalogRated,
+			wantRate: f64ptr(0.05),
+			wantCard: &zeroOther, // every other field stays the stored zeros
+		},
+		{
+			name:     "declared card with a rate keeps its own",
+			stored:   &ownRated,
+			catalog:  &catalogRated,
+			wantRate: f64ptr(0.07),
+			wantCard: &paidOther,
+		},
+		{
+			name:     "declared card keeps every other field",
+			stored:   &paidOther,
+			catalog:  &catalogRated,
+			wantRate: f64ptr(0.05),
+			wantCard: &paidOther,
+		},
+		{
+			name:     "undeclared card takes the catalog card wholesale",
+			stored:   nil, // no pricing on the model input = undeclared
+			catalog:  &catalogRated,
+			wantRate: f64ptr(0.05),
+			wantCard: &catalogRated,
+		},
+		{
+			name:     "catalog without a rate changes nothing",
+			stored:   &ratelessStored,
+			catalog:  &catalogBare,
+			wantRate: nil,
+			wantCard: &zeroOther,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			app, _, _ := newApp(t)
+			in := ProviderInput{
+				ID: "g", Name: "n", Style: enum.StyleCompletion, Endpoint: "https://x",
+				Models: []ModelInput{{
+					ID:        "m",
+					ModelType: enum.ModelTypeMusic,
+					Pricing:   tc.stored,
+				}},
+			}
+			if _, err := app.Upsert(t.Context(), in); err != nil {
+				t.Fatal(err)
+			}
+			app.catalog = fakeCatalog{list: []dservice.CatalogModel{{
+				ID: "m", ModelType: enum.ModelTypeMusic, Pricing: tc.catalog,
+			}}}
+			app.RefreshModels(t.Context())
+			info, err := app.Get(t.Context(), "g")
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := info.Models[0]
+			p := m.Pricing()
+			if tc.wantRate == nil {
+				if p.RequestRate() != nil {
+					t.Fatalf("rate filled from a catalog that declares none: %+v", p)
+				}
+			} else if p.RequestRate() == nil || *p.RequestRate() != *tc.wantRate {
+				t.Fatalf("request rate = %v, want %v", p.RequestRate(), *tc.wantRate)
+			}
+			if tc.wantCard != nil {
+				if p.InputPerM() != tc.wantCard.InputPerM() || p.OutputPerM() != tc.wantCard.OutputPerM() ||
+					p.CacheReadPerM() != tc.wantCard.CacheReadPerM() || p.CacheWritePerM() != tc.wantCard.CacheWritePerM() ||
+					p.Declared() != tc.wantCard.Declared() || p.HasOtherCharges() != tc.wantCard.HasOtherCharges() {
+					t.Fatalf("card fields disturbed: got %+v want %+v", p, *tc.wantCard)
+				}
+			}
+		})
+	}
+}
+
+// The refresh decides a stored model type by its provenance: a type the
+// catalog set is corrected when the catalog's answer changes, a type the
+// owner set is never rewritten, and a pre-provenance record — a type with
+// no typeSource — reads as owner and is kept the same way.
+func TestRefreshModelsModelTypeProvenance(t *testing.T) {
+	t.Run("catalog-set wrong type is corrected", func(t *testing.T) {
+		app, _, _ := newApp(t)
+		app.catalog = fakeCatalog{list: []dservice.CatalogModel{{ID: "m", ModelType: enum.ModelTypeSpeech}}}
+		in := ProviderInput{ID: "p", Style: enum.StyleCompletion, Endpoint: "https://x", Models: []ModelInput{{ID: "m"}}}
+		if _, err := app.Upsert(t.Context(), in); err != nil {
+			t.Fatal(err)
+		}
+		info, _ := app.Get(t.Context(), "p")
+		if info.Models[0].ModelType() != enum.ModelTypeSpeech || info.Models[0].TypeSource() != enum.TypeSourceCatalog {
+			t.Fatalf("first fill = %q/%q, want speech/catalog", info.Models[0].ModelType(), info.Models[0].TypeSource())
+		}
+		// The catalog now reports a different type for the same id.
+		app.catalog = fakeCatalog{list: []dservice.CatalogModel{{ID: "m", ModelType: enum.ModelTypeMusic}}}
+		app.RefreshModels(t.Context())
+		info, _ = app.Get(t.Context(), "p")
+		if info.Models[0].ModelType() != enum.ModelTypeMusic || info.Models[0].TypeSource() != enum.TypeSourceCatalog {
+			t.Fatalf("after refresh = %q/%q, want music/catalog", info.Models[0].ModelType(), info.Models[0].TypeSource())
+		}
+	})
+
+	t.Run("owner-set type survives a differing catalog", func(t *testing.T) {
+		app, _, _ := newApp(t)
+		app.catalog = fakeCatalog{list: []dservice.CatalogModel{{ID: "m", ModelType: enum.ModelTypeMusic}}}
+		in := ProviderInput{ID: "p", Style: enum.StyleCompletion, Endpoint: "https://x",
+			Models: []ModelInput{{ID: "m", ModelType: enum.ModelTypeVideo}}}
+		if _, err := app.Upsert(t.Context(), in); err != nil {
+			t.Fatal(err)
+		}
+		app.RefreshModels(t.Context())
+		info, _ := app.Get(t.Context(), "p")
+		if info.Models[0].ModelType() != enum.ModelTypeVideo || info.Models[0].TypeSource() != enum.TypeSourceOwner {
+			t.Fatalf("owner type overwritten: %q/%q", info.Models[0].ModelType(), info.Models[0].TypeSource())
+		}
+	})
+
+	t.Run("pre-provenance record is kept", func(t *testing.T) {
+		app, _, dir := newApp(t)
+		rec := `{"id":"old","style":"completion","endpoint":"https://x","stream":true,
+			"models":[{"id":"m","modelType":"video"}]}`
+		if err := os.WriteFile(dir+"/old.json", []byte(rec), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		app.catalog = fakeCatalog{list: []dservice.CatalogModel{{ID: "m", ModelType: enum.ModelTypeMusic}}}
+		app.RefreshModels(t.Context())
+		info, err := app.Get(t.Context(), "old")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Models[0].ModelType() != enum.ModelTypeVideo || info.Models[0].TypeSource() != enum.TypeSourceOwner {
+			t.Fatalf("unprovenanced type must read owner and be kept: %q/%q", info.Models[0].ModelType(), info.Models[0].TypeSource())
+		}
+	})
+
+	t.Run("empty stored type takes the catalog type", func(t *testing.T) {
+		app, _, _ := newApp(t)
+		in := ProviderInput{ID: "p", Style: enum.StyleCompletion, Endpoint: "https://x", Models: []ModelInput{{ID: "m"}}}
+		if _, err := app.Upsert(t.Context(), in); err != nil {
+			t.Fatal(err)
+		}
+		app.catalog = fakeCatalog{list: []dservice.CatalogModel{{ID: "m", ModelType: enum.ModelTypeMusic}}}
+		app.RefreshModels(t.Context())
+		info, _ := app.Get(t.Context(), "p")
+		if info.Models[0].ModelType() != enum.ModelTypeMusic || info.Models[0].TypeSource() != enum.TypeSourceCatalog {
+			t.Fatalf("empty type = %q/%q, want music/catalog", info.Models[0].ModelType(), info.Models[0].TypeSource())
+		}
+	})
+}
+
+func f64ptr(v float64) *float64 { return &v }

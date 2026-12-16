@@ -230,6 +230,38 @@ func TestCatalogPricing(t *testing.T) {
 	}
 }
 
+// The catalog's "request" rate is the per-item price media calls bill —
+// catalogPricing keeps its value on the card so the media use case can
+// price a generation; every other folded rate stays a boolean.
+func TestCatalogPricingRequestRate(t *testing.T) {
+	rates := func(kv map[string]any) map[string]json.RawMessage {
+		out := map[string]json.RawMessage{}
+		for k, v := range kv {
+			raw, err := json.Marshal(v)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out[k] = raw
+		}
+		return out
+	}
+	p := (catalogEntry{Pricing: rates(map[string]any{"request": "0.05"})}).toCatalogModel().Pricing
+	if p == nil || p.RequestRate() == nil || *p.RequestRate() != 0.05 {
+		t.Fatalf("request rate = %+v, want 0.05", p)
+	}
+	// Zero, negative, and absent request rates declare nothing.
+	for name, kv := range map[string]map[string]any{
+		"zero":     {"prompt": "0", "request": "0"},
+		"negative": {"prompt": "0", "request": "-1"},
+		"absent":   {"prompt": "0"},
+	} {
+		p := (catalogEntry{Pricing: rates(kv)}).toCatalogModel().Pricing
+		if p != nil && p.RequestRate() != nil {
+			t.Errorf("%s: RequestRate = %v, want nil", name, *p.RequestRate())
+		}
+	}
+}
+
 // opencode's zen/go catalogs use the models.dev shape: a model kind,
 // MIME-typed modality lists, token limits, and reasoning efforts under
 // capabilities. The kind and modalities are what keep decision, image,
@@ -455,8 +487,9 @@ func TestListUpstreamsRejectsTraversalModelID(t *testing.T) {
 }
 
 // A catalog with no kind field still says what a model makes: the media it
-// outputs. A model that makes images, video, or sound is not a chat model even
-// when it also answers in text.
+// outputs. Images and video are never chat models even when the model also
+// answers in text; audio is speech only as the sole output — beside text
+// it is a chat model that also speaks. A declared kind word still wins.
 func TestListModelsKindFromOutputModalities(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		arch := func(in, out []string) map[string]any {
@@ -472,6 +505,10 @@ func TestListModelsKindFromOutputModalities(t *testing.T) {
 			entry("vendor/picture", []string{"image", "text"}, []string{"image", "text"}),
 			entry("vendor/clip", []string{"text", "image", "audio"}, []string{"video"}),
 			entry("vendor/voice", []string{"text"}, []string{"text", "audio"}),
+			entry("vendor/tts", []string{"text"}, []string{"audio"}),
+			entry("openai/gpt-audio", []string{"text", "audio"}, []string{"text", "audio"}),
+			{"id": "openai/gpt-4o-audio-preview", "architecture": arch([]string{"text", "audio"}, []string{"text", "audio"})},
+			{"id": "vendor/realtime", "type": "audio", "architecture": arch([]string{"text", "audio"}, []string{"text", "audio"})},
 			{"id": "vendor/plain"},
 		}})
 	}))
@@ -482,7 +519,69 @@ func TestListModelsKindFromOutputModalities(t *testing.T) {
 	}
 	want := map[string]enum.ModelType{
 		"vendor/chat": "", "vendor/picture": enum.ModelTypeImage, "vendor/clip": enum.ModelTypeVideo,
-		"vendor/voice": enum.ModelTypeSpeech, "vendor/plain": "",
+		"vendor/voice": "", "vendor/tts": enum.ModelTypeSpeech, "vendor/plain": "",
+		"openai/gpt-audio": "", "vendor/realtime": enum.ModelTypeAudio,
+		// text+audio output is a chat model that also speaks — the speech
+		// wire cannot serve it, so it keeps the chat kind.
+		"openai/gpt-4o-audio-preview": "",
+	}
+	for _, m := range models {
+		if m.ModelType != want[m.ID] {
+			t.Errorf("%s type = %q, want %q", m.ID, m.ModelType, want[m.ID])
+		}
+	}
+}
+
+// Music is name-blind: audio output plus a rate card that bills per
+// request with no token price (OpenRouter's Lyria previews) classifies
+// as music. Token-priced audio chat stays chat, a zero request price is
+// not "priced", and no pricing declaration proves nothing.
+func TestListModelsMusicClassification(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		arch := func(in, out []string) map[string]any {
+			return map[string]any{"architecture": map[string]any{"input_modalities": in, "output_modalities": out}}
+		}
+		entry := func(id string, in, out []string, pricing map[string]any) map[string]any {
+			e := arch(in, out)
+			e["id"] = id
+			if pricing != nil {
+				e["pricing"] = pricing
+			}
+			return e
+		}
+		json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{
+			entry("google/lyria-3-pro-preview", []string{"text"}, []string{"text", "audio"},
+				map[string]any{"request": "0.08"}),
+			entry("google/lyria-3-clip-preview", []string{"text", "image"}, []string{"text", "audio"},
+				map[string]any{"request": "0.04"}),
+			entry("openai/gpt-audio", []string{"text", "audio"}, []string{"text", "audio"},
+				map[string]any{"prompt": "0.0000025", "completion": "0.00001", "audio": "0.0002"}),
+			entry("vendor/track", []string{"text"}, []string{"audio"},
+				map[string]any{"request": "0.05"}),
+			entry("vendor/free-track", []string{"text"}, []string{"text", "audio"},
+				map[string]any{"request": "0", "prompt": "0", "completion": "0"}),
+			entry("vendor/unpriced-audio", []string{"text"}, []string{"text", "audio"}, nil),
+			{"id": "vendor/plain"},
+		}})
+	}))
+	defer srv.Close()
+	models, err := New(nil).ListModels(t.Context(), newProvider(t, srv.URL, enum.StyleCompletion), "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]enum.ModelType{
+		"google/lyria-3-pro-preview":  enum.ModelTypeMusic,
+		"google/lyria-3-clip-preview": enum.ModelTypeMusic,
+		// Token-priced audio chat keeps the chat kind — the music rule
+		// needs a per-request price and no token legs.
+		"openai/gpt-audio": "",
+		// Audio alone priced per request is still music, not speech.
+		"vendor/track": enum.ModelTypeMusic,
+		// A zero request price is not a price; token+audio stays chat.
+		"vendor/free-track": "",
+		// No rate card at all: audio beside text is a chat model.
+		"vendor/unpriced-audio": "",
+		"vendor/plain":          "",
 	}
 	for _, m := range models {
 		if m.ModelType != want[m.ID] {
@@ -517,7 +616,7 @@ func TestTypeFromID(t *testing.T) {
 		"deepseek-v4.1-flash":         "",
 		"qwen3-coder-next:cloud":      "",
 		"mistral-small-latest":        "",
-		"gpt-4o-audio-preview":        "",
+		"gpt-4o-audio-preview":        "",                          // "audio" is no kind word; declared modalities decide (TestListModelsKindFromOutputModalities)
 		"vendor/stt-but-chat-no":      enum.ModelTypeTranscription, // a word of the id is enough
 		"o4-mini-deep-research":       "",
 		"text-moderation-latest":      "",

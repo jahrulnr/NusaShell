@@ -157,3 +157,31 @@ func TestBindRuntimeRefusesAgentOutsideLocalEnvironment(t *testing.T) {
 		t.Fatalf("agent bound in a non-local room: %q", conv.AgentID())
 	}
 }
+
+// A bracketed agent model id binds verbatim: the room stores the id the
+// picker chose and writes no option picks from its brackets — the runtime
+// resolves split and member ids against the agent's catalog at send time
+// (#285 design B). A plain id binds exactly as before.
+func TestBindRuntimeStoresBracketedAgentModelVerbatim(t *testing.T) {
+	d, conv := bindDeps(t)
+
+	if err := BindRuntime(t.Context(), d, conv, mustAgent(t, "claude", "claude-opus-5-5[context=300k,effort=max,fast=true]")); err != nil {
+		t.Fatal(err)
+	}
+	if conv.ModelID() != "claude-opus-5-5[context=300k,effort=max,fast=true]" {
+		t.Fatalf("model = %q, want the verbatim id", conv.ModelID())
+	}
+	if len(conv.AgentOptions()) != 0 {
+		t.Fatalf("agent options = %v, want none derived from the brackets", conv.AgentOptions())
+	}
+
+	if err := BindRuntime(t.Context(), d, conv, mustAgent(t, "claude", "opus")); err != nil {
+		t.Fatal(err)
+	}
+	if conv.ModelID() != "opus" {
+		t.Fatalf("plain model = %q, want opus", conv.ModelID())
+	}
+	if len(conv.AgentOptions()) != 0 {
+		t.Fatalf("agent options = %v, want none", conv.AgentOptions())
+	}
+}

@@ -19,6 +19,13 @@ const (
 	// CallPurposeUtility is everything else — the default when a call
 	// carries no purpose tag.
 	CallPurposeUtility CallPurpose = "utility"
+	// The media kinds: one generation call each — image, video, speech,
+	// transcription, music (migration 0063 widened the stored CHECK).
+	CallPurposeImage         CallPurpose = "image"
+	CallPurposeVideo         CallPurpose = "video"
+	CallPurposeSpeech        CallPurpose = "speech"
+	CallPurposeTranscription CallPurpose = "transcription"
+	CallPurposeMusic         CallPurpose = "music"
 )
 
 // String returns the stored purpose value.
@@ -27,7 +34,8 @@ func (p CallPurpose) String() string { return string(p) }
 // ParseCallPurpose validates a stored or input purpose.
 func ParseCallPurpose(v string) (CallPurpose, bool) {
 	switch p := CallPurpose(v); p {
-	case CallPurposeTurn, CallPurposeCompact, CallPurposeTitle, CallPurposeGuard, CallPurposeUtility:
+	case CallPurposeTurn, CallPurposeCompact, CallPurposeTitle, CallPurposeGuard, CallPurposeUtility,
+		CallPurposeImage, CallPurposeVideo, CallPurposeSpeech, CallPurposeTranscription, CallPurposeMusic:
 		return p, true
 	}
 	return "", false
