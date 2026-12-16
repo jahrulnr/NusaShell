@@ -66,8 +66,8 @@ export function Skills({ arg }) {
   const tab = SKILL_TABS.find((t) => t.id === arg) || SKILL_TABS[0];
   const [workspace, setWorkspace] = useState('');
   // The browse state the owner steers: the search text (debounced into the
-  // server query), the group filter ('' for all), the collapsed groups, and
-  // the selected skill the detail pane reads.
+  // server query), the group filter ('' for all), and the selected skill
+  // the detail pane reads.
   const collRef = useRef(null);
   if (!collRef.current || collRef.current.ws !== workspace) {
     const entry = { ws: workspace, ctl: null };
@@ -116,7 +116,6 @@ export function Skills({ arg }) {
   // revisit shows the same filter the owner left.
   const [query, setQuery] = useState(() => ctl.getState().params?.q || '');
   const [group, setGroup] = useState(() => ctl.getState().params?.group || '');
-  const [closed, setClosed] = useState({});
   const [sel, setSel] = useState('');
   // view is the narrow-pane pick: 'list' shows the catalog, 'detail' the
   // open skill. The pane's container query ignores it where catalog and
@@ -262,7 +261,6 @@ export function Skills({ arg }) {
     setUnknown(false);
     setQuery('');
     setGroup('');
-    setClosed({});
     setSel('');
     setView('list');
     setRefocus('');
@@ -372,8 +370,7 @@ export function Skills({ arg }) {
   const live = session ? rows.find((row) => row.name === session.name && !hiddenRef.current.has(row.name)) : null;
   const selRow = sel ? rows.find((row) => row.name === sel && !hiddenRef.current.has(row.name)) : null;
   // items is the list's row set: the loaded rows in the server's group
-  // order with a header item wherever row.group changes, minus the rows
-  // of a group still folded under its header.
+  // order with a header item wherever row.group changes.
   const items = useMemo(() => {
     const out = [];
     let prev = null;
@@ -384,24 +381,20 @@ export function Skills({ arg }) {
         if (g !== '') out.push({ header: true, group: g });
         prev = g;
       }
-      if (!(closed[g] ?? groupFoldedDefault(g, counts, group))) out.push(row);
+      out.push(row);
     }
     return out;
-  }, [rows, counts, closed, group]);
+  }, [rows]);
   // overview is the counted group index above the rows: every group the
   // server counted, plus the active filter even when its count is zero so
   // its clear control stays reachable.
   const overview = SKILL_GROUPS.filter(([key]) => group === key || (counts[key] ?? 0) > 0);
-  // tailFolded is the narrow pager's "nothing more to show" guard and the
-  // wide list's no-prefetch guard: the loaded tail ends on a folded
-  // group's header, so its rows exist but are not on screen.
-  const tailFolded = items.length > 0 && items[items.length - 1].header === true;
   // The narrow layout shows one bounded slice of items at a time; the
-  // slice index clamps when rows or folds shrink the list.
+  // slice index clamps when rows shrink the list.
   const pageCount = Math.max(1, Math.ceil(items.length / NARROW_PAGE));
   const curPage = Math.min(page, pageCount - 1);
   const pageItems = items.slice(curPage * NARROW_PAGE, (curPage + 1) * NARROW_PAGE);
-  const nextDisabled = narrowBusy || (curPage >= pageCount - 1 && (!snap?.hasMore || tailFolded));
+  const nextDisabled = narrowBusy || (curPage >= pageCount - 1 && !snap?.hasMore);
   // listResetKey is the wide list's "new filter is a new target" signal:
   // it names the params the last head read answered with, so a filter
   // change returns the scroll to the top once while a paging append or a
@@ -414,23 +407,9 @@ export function Skills({ arg }) {
     setAbsent(true);
   };
 
-  const toggleGroup = (key) => {
-    const effective = closed[key] ?? groupFoldedDefault(key, counts, group);
-    setClosed((c) => ({ ...c, [key]: !effective }));
-  };
-
-  // renderGroupHeader is the fold control both layouts share; the narrow
-  // pager inlines the same header inside its bounded slice.
-  const renderGroupHeader = (item) => {
-    const n = counts[item.group] ?? 0;
-    const isClosed = closed[item.group] ?? groupFoldedDefault(item.group, counts, group);
-    return html`<button type="button" class="flex w-full items-center gap-1.5 px-4 py-1.5 text-left text-xs font-medium text-muted hover:text-fg"
-      aria-expanded=${!isClosed} onClick=${() => toggleGroup(item.group)}>
-      <${Icon} name=${isClosed ? 'chevronRight' : 'chevronDown'} size=${12} class="shrink-0" />
-      ${skillGroupLabel(item.group) || item.group}
-      <span class="text-faint font-normal">${n}</span>
-    </button>`;
-  };
+  // renderGroupHeader is the plain group label both layouts share; the
+  // narrow pager inlines the same header inside its bounded slice.
+  const renderGroupHeader = (item) => html`<div class="flex w-full items-center px-4 py-1.5 text-xs font-medium text-muted" data-group-header=${item.group}>${skillGroupLabel(item.group) || item.group}</div>`;
 
   const renderItem = (item) => (item.header
     ? renderGroupHeader(item)
@@ -443,8 +422,8 @@ export function Skills({ arg }) {
     : html`<${SkillRow} row=${item} selected=${sel === item.name} onClick=${() => pick(item)} />`);
 
   // The narrow pager's moves are slice changes, never fetches: only Next
-  // on the last loaded slice can still need the next server page, and only
-  // while the loaded tail is not folded away. Previous never refetches.
+  // on the last loaded slice can still need the next server page.
+  // Previous never refetches.
   const focusNarrowTop = () => {
     requestAnimationFrame(() => narrowTopRef.current?.focus());
   };
@@ -461,7 +440,7 @@ export function Skills({ arg }) {
       return;
     }
     const c = collRef.current?.ctl;
-    if (!c || !snap?.hasMore || tailFolded) return;
+    if (!c || !snap?.hasMore) return;
     narrowBusyRef.current = true;
     setNarrowBusy(true);
     const before = c.getState().rows.length;
@@ -559,7 +538,7 @@ export function Skills({ arg }) {
                 key=${workspace} items=${items} keyOf=${skillItemKey} renderRow=${renderItem} height="36rem"
                 isSelectable=${skillItemSelectable} onActivate=${pick} activeKey=${sel}
                 restoreKey=${'skills:' + workspace} resetKey=${listResetKey} ariaLabel="Skills"
-                onEndReached=${() => { if (!tailFolded) void collRef.current?.ctl.loadNext(); }} />`
+                onEndReached=${() => void collRef.current?.ctl.loadNext()} />`
               : html`<div>
                 <div ref=${narrowTopRef} role="list" aria-label="Skills" tabIndex=${-1} class="skills-narrow-list outline-none">
                   ${pageItems.map((item) => html`<div key=${skillItemKey(item)} role="listitem">${renderNarrowItem(item)}</div>`)}
@@ -594,20 +573,14 @@ export function Skills({ arg }) {
 }
 
 // skillItemSelectable keeps group headers out of the windowed list's
-// keyboard and activation path; the header button toggles itself.
+// keyboard and activation path.
 const skillItemSelectable = (item) => !item?.header;
 
-// GROUP_FOLD is the fold rule's threshold and groupFoldedDefault its
-// default: a group whose server count is past it starts closed — except
-// the group the owner filtered to, which Show only opens even past the
-// fold. An explicit closed[key] still wins. NARROW_PAGE bounds the
-// document-flow slice a phone shows at once; skillRowKey is the
-// collection's row identity — the name the server guarantees unique.
-// skillItemKey keys the list items; a header borrows a '/'-prefixed key
-// no skill name can carry (a name is one path segment).
-const GROUP_FOLD = 20;
+// NARROW_PAGE bounds the document-flow slice a phone shows at once;
+// skillRowKey is the collection's row identity — the name the server
+// guarantees unique. skillItemKey keys the list items; a header borrows
+// a '/'-prefixed key no skill name can carry (a name is one path segment).
 const NARROW_PAGE = 20;
-const groupFoldedDefault = (key, counts, group) => (counts[key] ?? 0) > GROUP_FOLD && key !== group;
 const skillRowKey = (row) => row?.name || '';
 const skillItemKey = (item) => (item?.header ? '/' + item.group : skillRowKey(item));
 

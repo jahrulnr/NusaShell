@@ -394,11 +394,12 @@ test('the browse tab renders no count or budget summary lines', async () => {
     'GET /api/skills': page(rows, { budget: { limit: 32768, used: 12160, remaining: 20608 }, userSkills: 121 }),
   });
   mount();
-  // 165 learned rows fold the group past twenty; open it to reach a row.
-  const learnedHeader = () => [...doc.querySelectorAll('.windowed-list button[aria-expanded]')]
-    .find((el) => el.textContent.includes('Learned'));
-  await until(() => learnedHeader(), 'the learned group header did not render');
-  learnedHeader().click();
+  await until(() => doc.querySelector('.windowed-list'), 'the list did not render');
+  // The 165 learned rows are ordinary items — nothing folds — so the
+  // head of the window mounts the first skill directly.
+  const scroller = doc.querySelector('.windowed-list');
+  scroller.scrollTop = 0;
+  scroller.dispatchEvent(new Ev('scroll'));
   await until(() => rowOf('bulk-skill-000'), 'the first skill row did not mount');
 
   const body = doc.body.textContent;

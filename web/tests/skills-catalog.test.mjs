@@ -1,6 +1,6 @@
 // The Skills catalog's paged contract: the server owns the search, the
 // group filter, the order, and the counts; the page fetches one window at
-// a time, folds groups past twenty, windows the rows, and reads the
+// a time, labels each group once, windows the rows, and reads the
 // digest from the detail — never from a list row. Nothing here is a live
 // server.
 import { calls, mockApi, sleep } from './env.mjs';
@@ -101,8 +101,10 @@ const dialogButton = (text) => [...doc.querySelectorAll('dialog')].filter((d) =>
   .flatMap((d) => [...d.querySelectorAll('button')]).find((el) => el.textContent.trim() === text);
 const submitMove = () => doc.querySelector('form').dispatchEvent(new Ev('submit', { bubbles: true }));
 const rowOf = (name) => [...doc.querySelectorAll('[data-windowed-row]')].find((el) => el.dataset.key === name);
-const headerButton = (label) => [...doc.querySelectorAll('.windowed-list button[aria-expanded]')]
-  .find((el) => el.textContent.includes(label));
+// Group headers are plain labels now: a div marked data-group-header,
+// never a button, in both the windowed list and the narrow page slice.
+const groupHeaders = () => [...doc.querySelectorAll('[data-group-header]')];
+const groupHeader = (key) => groupHeaders().find((el) => el.getAttribute('data-group-header') === key);
 const listCalls = () => calls.filter((c) => c.method === 'GET' && c.url.startsWith('/api/skills?'));
 const searchBox = () => [...doc.querySelectorAll('input')].find((el) => el.getAttribute('aria-label') === 'Search skills');
 // The overview's controls carry their accessible name in aria-label; the
@@ -216,36 +218,49 @@ test('S1 a 5,000-skill catalog mounts a bounded window and never reads it all', 
   }));
   skillsApi({ 'GET /api/skills': serveCatalog(rows) });
   mount();
-  await until(() => headerButton('Learned'), 'the learned header did not render');
+  await until(() => groupHeader('learned'), 'the learned header did not render');
 
-  // The learned count is 5,000 — past the fold — so the group starts
-  // closed and only its header mounts.
-  const header = headerButton('Learned');
-  assert.equal(header.getAttribute('aria-expanded'), 'false');
-  assert.equal(mountedRowCount(doc), 1, 'a folded group still mounted its rows');
+  // Nothing folds: the learned group is 5,000 ordinary rows behind one
+  // label, and the window still mounts only its head slice — 8 rows in
+  // this shim (asserted bound: 16).
+  assert.ok(mountedRowCount(doc) <= 16, `mounted ${mountedRowCount(doc)} rows for a 5,000-skill catalog`);
+  assert.ok(rowOf('growth-skill-0000'), 'the first learned row did not mount');
 
-  header.click();
-  await until(() => rowOf('growth-skill-0000'), 'the opened group did not mount its rows');
-  assert.ok(mountedRowCount(doc) <= 40, `mounted ${mountedRowCount(doc)} rows for a 5,000-skill catalog`);
-
-  // The catalog is 50 pages deep; a folded tail does not page ahead, so
-  // the head read is the only request — never the whole collection.
+  // The catalog is 50 pages deep; only the head page is read until the
+  // owner reaches the end — never the whole collection.
   assert.equal(listCalls().length, 1, `the catalog fetched ${listCalls().length} pages without a scroll`);
   for (const c of listCalls()) assert.ok(c.url.includes('limit=100'), 'the page did not ask for the contract window');
+  assert.equal(new URL(listCalls()[0].url, 'http://x').searchParams.get('offset'), '0');
+
+  // Scrolling to the end asks for the next offset exactly once; no
+  // earlier offset is fetched again.
+  await scrollToEnd();
+  await until(() => listCalls().length === 2, 'the next page was not asked for');
+  await until(() => rowOf('growth-skill-0199'), 'page two did not mount');
+  await sleep(30);
+  assert.ok(mountedRowCount(doc) <= 16, `mounted ${mountedRowCount(doc)} rows after paging`);
+  const offsets = listCalls().map((c) => new URL(c.url, 'http://x').searchParams.get('offset'));
+  assert.deepEqual(offsets, ['0', '100'], 'the page walk was not one pass over the offsets');
+
+  // Leave the shared restore store at the top: the next mount must not
+  // inherit this test's far-edge scroll and page ahead on its own.
+  await scrollToTop();
 });
 
 test('S2 paging forward asks each offset once and never refetches the head', async () => {
   const rows = fixtureRows(250, (i) => skill({ name: `page-skill-${String(i).padStart(3, '0')}` }));
   skillsApi({ 'GET /api/skills': serveCatalog(rows) });
   mount();
-  await until(() => headerButton('Learned'), 'the learned header did not render');
-
-  // A folded tail does not page ahead on its own: the head read is the
-  // only request until the owner opens the group and reaches the end.
-  await sleep(30);
-  assert.equal(listCalls().length, 1, 'the folded catalog fetched ahead');
-  headerButton('Learned').click();
+  await until(() => doc.querySelector('.windowed-list'), 'the list did not render');
+  // S1 left the shared restore store at the far edge; the head keys this
+  // test reads sit at index 0 — walk back before paging.
+  await scrollToTop();
   await until(() => rowOf('page-skill-000'), 'page one did not mount');
+
+  // Nothing pages ahead on its own: the head read is the only request
+  // until the owner reaches the end of the loaded rows.
+  await sleep(30);
+  assert.equal(listCalls().length, 1, 'the catalog fetched ahead');
 
   await scrollToEnd();
   await until(() => listCalls().length === 2, 'page two was not asked for');
@@ -259,7 +274,7 @@ test('S2 paging forward asks each offset once and never refetches the head', asy
   assert.deepEqual(offsets, ['0', '100', '200'], 'the page walk was not one pass over the offsets');
 });
 
-test('S3 group headers sit exactly where row.group changes, with the server counts', async () => {
+test('S3 group headers sit exactly where row.group changes, as plain labels', async () => {
   skillsApi({
     'GET /api/skills': serveCatalog([
       skill({ name: 'l-2' }),
@@ -279,34 +294,49 @@ test('S3 group headers sit exactly where row.group changes, with the server coun
   // every header and all but the last row; the tail row mounts on scroll.
   const keys = [...doc.querySelectorAll('.windowed-list [data-windowed-row]')].map((el) => el.dataset.key);
   assert.deepEqual(keys, ['/learned', 'l-1', 'l-2', '/owner', 'o-1', '/builtin', 'b-1', '/plugin']);
-  const headerEl = (key) => [...doc.querySelectorAll('.windowed-list [data-windowed-row]')].find((w) => w.dataset.key === key);
-  for (const [key, label, n] of [['/learned', 'Learned', '2'], ['/owner', 'Owner', '1'], ['/builtin', 'Built in', '1'], ['/plugin', 'Plugin', '1']]) {
-    assert.ok(headerEl(key).textContent.includes(label), `${key} lost its label`);
-    assert.ok(headerEl(key).textContent.includes(n), `${key} did not carry the server count ${n}`);
+
+  // Each populated group has exactly one header: a plain div labelled
+  // with the group's name and no count — never a button, never folded.
+  const headers = groupHeaders();
+  assert.deepEqual(headers.map((el) => el.getAttribute('data-group-header')), ['learned', 'owner', 'builtin', 'plugin']);
+  for (const [key, label] of [['learned', 'Learned'], ['owner', 'Owner'], ['builtin', 'Built in'], ['plugin', 'Plugin']]) {
+    const el = groupHeader(key);
+    assert.equal(el.localName, 'div', `${key} header is not a plain label`);
+    assert.equal(el.querySelector('button'), null, `${key} header carries a control`);
+    assert.equal(el.textContent.trim(), label, `${key} header is not the bare group label`);
   }
+
+  // The catalog carries no fold control: nothing expands, and no button
+  // is named like a group.
+  assert.equal(doc.querySelectorAll('.skills-catalog [aria-expanded]').length, 0, 'a fold control survived');
+  for (const label of ['Learned', 'Owner', 'Built in', 'Plugin']) {
+    assert.equal(button(doc.querySelector('.skills-catalog'), label), undefined, `a group-label button survived: ${label}`);
+  }
+
   await scrollToEnd();
   await until(() => rowOf('p-1'), 'the plugin row never mounted');
 });
 
-test('S4 a group past twenty starts folded, and its toggle shows the loaded rows', async () => {
+test('S4 a group past twenty is not folded — its rows are ordinary items', async () => {
   const rows = fixtureRows(25, (i) => skill({ name: `fold-skill-${String(i).padStart(2, '0')}` }));
   rows.push(skill({ name: 'other-note', source: 'global', path: '/g/other-note/SKILL.md' }));
   skillsApi({ 'GET /api/skills': serveCatalog(rows) });
   mount();
-  await until(() => rowOf('other-note'), 'the list did not render');
-  // S2 and S3 scrolled the shared windowed list to its end; its restore
-  // store is module-level, so this mount opened at the far edge. The
-  // unfolded learned rows sit at the head — walk back before toggling.
+  await until(() => doc.querySelector('.windowed-list'), 'the list did not render');
+  // S3 left the shared restore store at the far edge; the learned rows
+  // this test reads sit at the head — walk back first.
   await scrollToTop();
+  await until(() => rowOf('fold-skill-00'), 'the first learned row did not mount');
 
-  assert.equal(rowOf('fold-skill-00'), undefined, 'a folded group mounted its rows anyway');
-  assert.equal(headerButton('Learned').getAttribute('aria-expanded'), 'false');
-  assert.equal(headerButton('Owner').getAttribute('aria-expanded'), 'true', 'a group under the fold started closed');
+  // Past twenty rows nothing folds: the learned header is a plain label
+  // and its rows mount inside the window like any other group's.
+  assert.equal(groupHeader('learned').localName, 'div');
+  assert.ok(mountedRowCount(doc) <= 16, `mounted ${mountedRowCount(doc)} rows`);
 
-  headerButton('Learned').click();
-  await until(() => rowOf('fold-skill-00'), 'the toggle did not mount the loaded rows');
-  assert.equal(headerButton('Learned').getAttribute('aria-expanded'), 'true');
-  assert.ok(mountedRowCount(doc) <= 40, 'the opened group mounted more than a window');
+  // The owner row sits at the list's tail — one scroll away, not hidden
+  // behind a fold.
+  await scrollToEnd();
+  await until(() => rowOf('other-note'), 'the tail row never mounted');
 });
 
 test('S5 a group overview entry sends group= once, and Show all groups clears it', async () => {
@@ -456,6 +486,39 @@ test('S10 a failed first read offers Retry, which reads the first page again', a
   await until(() => rowOf('release-notes'), 'the retried page did not render');
 });
 
+test('S11 group headers are labels: clicks and keys never activate them', async () => {
+  skillsApi({
+    'GET /api/skills': serveCatalog([
+      skill({ name: 'l-one' }),
+      skill({ name: 'l-two' }),
+      skill({ name: 'o-one', source: 'global', path: '/g/o-one/SKILL.md' }),
+    ]),
+  });
+  mount();
+  await until(() => rowOf('l-one') && rowOf('o-one'), 'the list did not render');
+  await scrollToTop();
+
+  const detailReads = () => calls.filter((c) => c.method === 'GET' && c.url.startsWith('/api/skills/')).length;
+  assert.equal(detailReads(), 0, 'a detail was read before any selection');
+
+  // Clicking a header's row selects nothing: the header item is not
+  // activatable.
+  doc.querySelector('[data-windowed-row][data-key="/learned"]').click();
+  await sleep(20);
+  assert.equal(detailReads(), 0, 'the group header activated a skill');
+
+  // Arrow keys and Enter cannot land on a header either: the list's
+  // selectable contract skips non-row items.
+  const list = doc.querySelector('.windowed-list');
+  for (const k of ['ArrowDown', 'ArrowDown', 'Enter']) {
+    const e = new Ev('keydown', { bubbles: true });
+    e.key = k;
+    list.dispatchEvent(e);
+    await sleep(10);
+  }
+  assert.equal(detailReads(), 0, 'the keyboard activated the group header');
+});
+
 test('N1 the group overview names every populated group and jumps to one', async () => {
   const rows = [
     ...fixtureRows(5000, (i) => skill({
@@ -484,14 +547,14 @@ test('N1 the group overview names every populated group and jumps to one', async
     assert.ok(entry(key).textContent.includes(n), `${key} did not carry the server count ${n}`);
   }
 
-  // The learned group is folded past the fold, so the head page is the
-  // only read — a folded tail does not page ahead on its own.
+  // Only the head page is read: the window mounts a bounded slice and
+  // nothing fetches ahead on its own.
   await sleep(30);
-  assert.equal(listCalls().length, 1, 'the folded catalog fetched ahead');
+  assert.equal(listCalls().length, 1, 'the catalog fetched ahead');
   assert.equal(new URL(listCalls()[0].url, 'http://x').searchParams.get('offset'), '0');
 
   // Show only Owner asks the server once for that group and shows its
-  // rows — the selected group opens even though it is past the fold.
+  // rows under a plain group label.
   showOnly('Owner').click();
   const ownerReads = () => listCalls().filter((c) => c.url.includes('group=owner'));
   await until(() => ownerReads().length === 1, 'Show only did not ask the server for the group');
@@ -501,39 +564,35 @@ test('N1 the group overview names every populated group and jumps to one', async
   assert.equal(url.searchParams.get('offset'), '0');
   await until(() => rowOf('own-00'), 'the owner rows did not mount');
   assert.equal(rowOf('growth-skill-0000'), undefined, 'learned rows stayed under the owner filter');
-  assert.equal(headerButton('Owner').getAttribute('aria-expanded'), 'true', 'the selected group stayed folded past twenty');
+  assert.equal(groupHeader('owner').textContent.trim(), 'Owner', 'the filtered group lost its label');
 });
 
 test('N2 a phone-width catalog pages the loaded rows instead of nesting a scroller', async () => {
   vp = viewport(false);
-  const rows = fixtureRows(5000, (i) => skill({
-    name: `growth-skill-${String(i).padStart(4, '0')}`,
-    path: `/data/skills/growth-skill-${i}/SKILL.md`,
-  }));
+  // 120 learned + 60 owner rows: the first page (100 rows) is all
+  // learned, so the owner header crosses into the slice the deep Next
+  // lands on after fetching offset 100.
+  const rows = [
+    ...fixtureRows(120, (i) => skill({ name: `nl-${String(i).padStart(3, '0')}` })),
+    ...fixtureRows(60, (i) => skill({ name: `no-${String(i).padStart(3, '0')}`, source: 'global', path: `/g/no-${i}/SKILL.md` })),
+  ];
   skillsApi({ 'GET /api/skills': serveCatalog(rows) });
   mount();
   await until(() => doc.querySelector('.skills-narrow-list'), 'the narrow list did not render');
   assert.equal(doc.querySelector('.windowed-list'), null, 'the windowed scroller mounted on a phone');
 
   const narrowRows = () => [...doc.querySelectorAll('.skills-narrow-list [data-catalog-row]')];
+  const narrowHeaders = () => [...doc.querySelectorAll('.skills-narrow-list [data-group-header]')];
   const pageLabel = () => (doc.body.textContent.match(/Page \d+/) || [])[0];
-  const groupReads = () => listCalls().filter((c) => c.url.includes('group=learned'));
-  const learnedOffsets = () => groupReads().map((c) => new URL(c.url, 'http://x').searchParams.get('offset'));
+  const offsets = () => listCalls().map((c) => new URL(c.url, 'http://x').searchParams.get('offset'));
 
-  // The folded learned group offers no rows to page: Next stays disabled
-  // and nothing fetches ahead.
-  assert.equal(narrowRows().length, 0, 'a folded group mounted its rows on a phone');
-  assert.equal(button(doc.body, 'Next').hasAttribute('disabled'), true, 'Next stayed live at a folded tail');
-  await sleep(30);
-  assert.equal(listCalls().length, 1, 'the folded catalog fetched ahead');
-
-  // Show only Learned opens the selected group past the fold; the first
-  // slice holds at most twenty rows.
-  showOnly('Learned').click();
-  await until(() => narrowRows().length > 0, 'the learned rows did not mount');
-  await until(() => groupReads().length === 1, 'Show only did not ask the server');
-  assert.ok(narrowRows().length <= 20, `the first slice mounted ${narrowRows().length} rows`);
+  // The first slice is one bounded page of items — the learned header
+  // label sits inside it with the first rows, taking one of the twenty.
+  assert.equal(narrowRows().length, 19, `the first slice mounted ${narrowRows().length} rows`);
+  assert.deepEqual(narrowHeaders().map((el) => el.getAttribute('data-group-header')), ['learned']);
   assert.equal(pageLabel(), 'Page 1');
+  await sleep(30);
+  assert.deepEqual(offsets(), ['0'], 'the first slice fetched ahead');
 
   // Slices inside the loaded page never fetch, and the page change moves
   // keyboard focus to the top of the list.
@@ -544,7 +603,7 @@ test('N2 a phone-width catalog pages the loaded rows instead of nesting a scroll
   assert.notEqual(narrowRows()[0].getAttribute('data-catalog-row'), first, 'Next showed the same rows');
   assert.ok(narrowRows().length <= 20, `a slice mounted ${narrowRows().length} rows`);
   await sleep(20);
-  assert.equal(groupReads().length, 1, 'an inner slice fetched ahead');
+  assert.deepEqual(offsets(), ['0'], 'an inner slice fetched ahead');
 
   // Previous never refetches.
   const before = listCalls().length;
@@ -560,18 +619,31 @@ test('N2 a phone-width catalog pages the loaded rows instead of nesting a scroll
     await until(() => pageLabel() === `Page ${want}`, `Page ${want} did not render`);
   }
   await sleep(20);
-  assert.deepEqual(learnedOffsets(), ['0'], 'paging inside the loaded page fetched ahead');
+  assert.deepEqual(offsets(), ['0'], 'paging inside the loaded page fetched ahead');
   button(doc.body, 'Next').click();
   await until(() => pageLabel() === 'Page 7', 'the deep Next did not fetch and advance');
-  await until(() => learnedOffsets().length === 2, 'offset 100 was not asked for once');
-  assert.deepEqual(learnedOffsets(), ['0', '100'], 'the deep read was not the next offset');
+  await until(() => offsets().length === 2, 'offset 100 was not asked for once');
+  assert.deepEqual(offsets(), ['0', '100'], 'the deep read was not the next offset');
   await sleep(20);
-  assert.equal(learnedOffsets().length, 2, 'the deep page fetched more than once');
+  assert.equal(offsets().length, 2, 'the deep page fetched more than once');
 
-  // Previous still does not fetch after the deep read.
+  // The slice the deep Next landed on walks across the group boundary:
+  // the last learned row, the owner header label, and the first owner
+  // rows share it — headers are items in the page, not a separate chrome.
+  assert.deepEqual(narrowHeaders().map((el) => el.getAttribute('data-group-header')), ['owner']);
+  const names = narrowRows().map((el) => el.getAttribute('data-catalog-row'));
+  assert.ok(names.includes('nl-119'), 'the learned tail left the boundary slice');
+  assert.ok(names.includes('no-000'), 'the owner head did not mount past the boundary');
+
+  // An inner slice past the boundary still does not fetch, and Previous
+  // does not either.
+  button(doc.body, 'Next').click();
+  await until(() => pageLabel() === 'Page 8', 'the slice past the boundary did not render');
+  await sleep(20);
+  assert.equal(offsets().length, 2, 'a slice past the boundary fetched');
   const settled = listCalls().length;
   button(doc.body, 'Previous').click();
-  await until(() => pageLabel() === 'Page 6', 'Previous did not step back');
+  await until(() => pageLabel() === 'Page 7', 'Previous did not step back');
   await sleep(20);
   assert.equal(listCalls().length, settled, 'Previous fetched after the deep read');
 
@@ -582,7 +654,7 @@ test('N2 a phone-width catalog pages the loaded rows instead of nesting a scroll
   assert.equal(doc.querySelector('.skills-narrow-list'), null);
   vp.set(false);
   await until(() => doc.querySelector('.skills-narrow-list'), 'the narrow list did not return');
-  assert.equal(pageLabel(), 'Page 6');
+  assert.equal(pageLabel(), 'Page 7');
 });
 
 test('the browse header shows no count or budget summary lines', async () => {
@@ -591,8 +663,10 @@ test('the browse header shows no count or budget summary lines', async () => {
     'GET /api/skills': () => page(rows, { budget: { limit: 32768, used: 12160, remaining: 20608 }, userSkills: 121 }),
   });
   mount();
-  await until(() => headerButton('Learned'), 'the learned group header did not render');
-  headerButton('Learned').click();
+  await until(() => doc.querySelector('.windowed-list'), 'the list did not render');
+  // N2 left the shared restore store mid-list; the first skill sits at
+  // the head — walk back before reading rows.
+  await scrollToTop();
   await until(() => rowOf('bulk-skill-000'), 'the first skill row did not mount');
 
   const body = doc.body.textContent;
