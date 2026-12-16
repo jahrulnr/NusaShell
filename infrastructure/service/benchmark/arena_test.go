@@ -56,10 +56,7 @@ func arenaServer(all []arenaRow, total int, seen *[]string) *httptest.Server {
 		q := r.URL.Query()
 		offset, _ := strconv.Atoi(q.Get("offset"))
 		length, _ := strconv.Atoi(q.Get("length"))
-		end := offset + length
-		if end > len(all) {
-			end = len(all)
-		}
+		end := min(offset+length, len(all))
 		var rows []arenaRow
 		if offset < len(all) {
 			rows = all[offset:end]

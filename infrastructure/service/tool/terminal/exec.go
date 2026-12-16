@@ -36,6 +36,9 @@ const (
 	waitDelay = 5 * time.Second
 )
 
+// errExecTimeout distinguishes the tool's deadline from an earlier caller deadline.
+var errExecTimeout = errors.New("exec timeout")
+
 // longRunHintAfter is how long a command may take before the result says that
 // exec_session is the tool for runs like it. A variable so a test can prove
 // the branch without sleeping twenty seconds.
@@ -116,7 +119,7 @@ func (tool *ExecTool) Execute(ctx context.Context, call entity.ToolCall, emit se
 		// and kill the command instantly.
 		timeout = time.Duration(min(input.TimeoutMS, int(maxExecTimeout.Milliseconds()))) * time.Millisecond
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	ctx, cancel := context.WithTimeoutCause(ctx, timeout, errExecTimeout)
 	defer cancel()
 
 	budget := call.OutputBudget()
@@ -215,9 +218,7 @@ func (tool *ExecTool) Execute(ctx context.Context, call entity.ToolCall, emit se
 	if exit.Code == 0 && !clean {
 		cause := context.Cause(ctx)
 		switch {
-		case errors.Is(cause, context.DeadlineExceeded) && elapsed >= timeout:
-			// The cap that fired must be ours: a caller's shorter deadline
-			// ends the run earlier, and naming our 120s there would be a lie.
+		case errors.Is(cause, errExecTimeout):
 			line = fmt.Sprintf("(timed out after %s — partial output above; rerun with exec_session if it needs longer)", waitText(timeout))
 		default:
 			if stopped := stopLine(cause, elapsed); stopped != "" {

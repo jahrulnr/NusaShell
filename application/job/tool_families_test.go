@@ -481,7 +481,7 @@ func TestRunTurnToolLoadDispatch(t *testing.T) {
 // builtin_inventory section text — "name: a, b, c" — or nil when the
 // family is not listed.
 func inventoryFamily(text, name string) []string {
-	for _, line := range strings.Split(text, "\n") {
+	for line := range strings.SplitSeq(text, "\n") {
 		if rest, ok := strings.CutPrefix(line, name+": "); ok {
 			return strings.Split(rest, ", ")
 		}
@@ -924,8 +924,8 @@ func TestBuiltinInventoryBoardFollowsProject(t *testing.T) {
 	}
 	// And no other family's member list carries a board_* name either.
 	text := builtinInventoryText(t.Context(), plain, driver)
-	for _, line := range strings.Split(text, "\n") {
-		for _, name := range strings.Split(strings.TrimPrefix(line[strings.Index(line, ":")+1:], " "), ", ") {
+	for line := range strings.SplitSeq(text, "\n") {
+		for name := range strings.SplitSeq(strings.TrimPrefix(line[strings.Index(line, ":")+1:], " "), ", ") {
 			if strings.HasPrefix(name, "board_") {
 				t.Fatalf("project-less inventory leaked %s in line %q", name, line)
 			}

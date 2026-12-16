@@ -291,10 +291,8 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	if err != nil {
 		return nil, err
 	}
-	// One workload supervisor bounds the memory of every local process the
-	// server launches — exec, sessions, owner shells, agent processes and
-	// agent terminals. New returns nil off linux, where launches stay
-	// unwrapped until those chapters land.
+	// Exec, sessions, and locally launched agents share a workload supervisor.
+	// Linux and Windows bound CPU and memory; other platforms launch unwrapped.
 	workloads := serviceworkload.New(cfg.Terminal.Memory.PerJobMax.Int64(), cfg.Terminal.Memory.AggregateFraction, slog.Default())
 	serviceworkload.SetDefault(workloads)
 	execTool, err := toolexec.NewExecTool(toolOutputs, toolexec.NewLocalRunner(commandEnv, workloads))
@@ -814,7 +812,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		convs:          convs,
 		projects:       appproject.New(projectRepo, workspaceStore, conversations),
 		projectRepo:    projectRepo,
-		personas:       apppersona.New(personaRepo),
+		personas:       apppersona.New(personaRepo, agentRepo),
 		personaRepo:    personaRepo,
 		fusions:        appfusion.New(fusionRepo),
 		fusionRepo:     fusionRepo,

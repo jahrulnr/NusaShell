@@ -85,7 +85,7 @@ func parseBackupCategories(raw string) ([]valueobject.BackupCategory, error) {
 		return valueobject.AllBackupCategories, nil
 	}
 	var out []valueobject.BackupCategory
-	for _, name := range strings.Split(raw, ",") {
+	for name := range strings.SplitSeq(raw, ",") {
 		cat, ok := valueobject.ParseBackupCategory(strings.TrimSpace(name))
 		if !ok {
 			return nil, fmt.Errorf("unknown backup category %q — want one of settings, chats, memory, uploads, credentials, logs", strings.TrimSpace(name))

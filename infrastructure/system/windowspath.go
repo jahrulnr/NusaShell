@@ -9,7 +9,7 @@ func windowsPathExtensions(value string) []string {
 		return []string{".com", ".exe", ".bat", ".cmd"}
 	}
 	var out []string
-	for _, ext := range strings.Split(value, ";") {
+	for ext := range strings.SplitSeq(value, ";") {
 		if ext == "" {
 			continue
 		}

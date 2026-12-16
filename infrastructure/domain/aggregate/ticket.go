@@ -459,12 +459,7 @@ func (t Ticket) IsBlocked(blockers []BlockerRef) bool {
 	if t.blocked {
 		return true
 	}
-	for _, b := range blockers {
-		if BlockerActive(b) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(blockers, BlockerActive)
 }
 
 // SetNumber hydrates the number the repository assigned at creation.

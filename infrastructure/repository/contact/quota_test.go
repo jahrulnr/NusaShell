@@ -26,12 +26,10 @@ func TestContactTurnQuota(t *testing.T) {
 	// Two parallel claims race for the last slot: exactly one wins it.
 	var wg sync.WaitGroup
 	won := make(chan bool, 4)
-	for i := 0; i < 4; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range 4 {
+		wg.Go(func() {
 			won <- claim("contact:c1", "2025-01-01", 2)
-		}()
+		})
 	}
 	wg.Wait()
 	close(won)
@@ -56,7 +54,7 @@ func TestContactTurnQuota(t *testing.T) {
 
 	// Unlimited claims always succeed but keep counting: lowering the
 	// limit mid-day binds the spend already made.
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		if !claim("contact:c3", "2025-01-03", 0) {
 			t.Fatalf("unlimited claim %d refused", i)
 		}
@@ -70,7 +68,7 @@ func TestContactTurnQuota(t *testing.T) {
 // still sees the true spend.
 func TestContactTurnQuotaRefusalDoesNotSpend(t *testing.T) {
 	r, ctx := open(t)
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		ok, err := r.ClaimTurn(ctx, "contact:c1", "2025-01-01", 2)
 		if err != nil || !ok {
 			t.Fatalf("claim %d = %v, %v", i, ok, err)

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -44,12 +45,7 @@ func TestOpenWindowUsesServerKeyringAndNoAutomation(t *testing.T) {
 	}
 	args := strings.Split(strings.TrimSpace(string(raw)), "\n")
 	has := func(want string) bool {
-		for _, a := range args {
-			if a == want {
-				return true
-			}
-		}
-		return false
+		return slices.Contains(args, want)
 	}
 	// The keyring flags must match the server's launch, or cookies stored
 	// here would not decrypt in its sessions.

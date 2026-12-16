@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"maps"
 	"net/http"
 	"strconv"
 	"strings"
@@ -255,10 +256,7 @@ func systemJSON(view apptelemetry.SystemView) map[string]any {
 	}
 	uptime := int64(0)
 	if !view.StartedAt.IsZero() {
-		uptime = int64(view.MeasuredAt.Sub(view.StartedAt).Seconds())
-		if uptime < 0 {
-			uptime = 0
-		}
+		uptime = max(int64(view.MeasuredAt.Sub(view.StartedAt).Seconds()), 0)
 	}
 	return map[string]any{
 		"version":      view.Version,
@@ -374,9 +372,7 @@ func totalsJSON(t valueobject.UsageTotals) map[string]any {
 }
 
 func withTotals(base map[string]any, t valueobject.UsageTotals) map[string]any {
-	for k, v := range totalsJSON(t) {
-		base[k] = v
-	}
+	maps.Copy(base, totalsJSON(t))
 	return base
 }
 

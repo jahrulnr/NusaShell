@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
@@ -250,6 +251,50 @@ func TestExecTimeoutKillsTree(t *testing.T) {
 	if strings.Contains(out, "signal:") {
 		t.Fatalf("a timeout must not read as a foreign kill: %q", out)
 	}
+}
+
+type slowExecOutput struct{ drepo.ToolOutput }
+
+func (r slowExecOutput) Reserve(ctx context.Context, conversationID, callID string) (drepo.ToolOutputSpill, error) {
+	time.Sleep(50 * time.Millisecond)
+	return r.ToolOutput.Reserve(ctx, conversationID, callID)
+}
+
+type killedAtDeadlineRunner struct{}
+
+func (killedAtDeadlineRunner) Run(ctx context.Context, _, _ string, _ io.Reader, _ io.Writer) (service.ProcessExit, error) {
+	<-ctx.Done()
+	return service.ProcessExit{Signal: "signal: killed"}, nil
+}
+
+func TestExecTimeoutIncludesOutputReservation(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "c1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tool, err := NewExecTool(slowExecOutput{mustOutputRepo(t, root)}, killedAtDeadlineRunner{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := mustCall(t, "timeout-origin", `{"command":"slow","timeout_ms":200}`, 0)
+	t.Run("tool deadline", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			res, err := tool.Execute(testContext(), call, nil)
+			if err != nil || !strings.Contains(res.Text, "(timed out after 200ms") {
+				t.Fatalf("tool deadline result = %q, err = %v", res.Text, err)
+			}
+		})
+	})
+	t.Run("caller deadline", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(testContext(), 100*time.Millisecond)
+			defer cancel()
+			res, err := tool.Execute(ctx, call, nil)
+			if err != nil || !strings.Contains(res.Text, "(signal: killed,") {
+				t.Fatalf("caller deadline result = %q, err = %v", res.Text, err)
+			}
+		})
+	})
 }
 
 // Every result carries how long the command took, in the status line that

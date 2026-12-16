@@ -11,14 +11,14 @@ import (
 
 // linuxBackend drives transient systemd --user scopes through
 // infrastructure/system's scope verbs.
-type linuxBackend struct{}
+type linuxBackend struct{ slice string }
 
-func newScopeBackend() scopeBackend { return linuxBackend{} }
+func newPlatformBackend() hostBackend { return linuxBackend{slice: system.WorkloadSlice} }
 
-func (linuxBackend) Probe() error { return system.ProbeWorkloadScope() }
+func (b linuxBackend) Probe() error { return system.ProbeWorkloadScope(b.slice) }
 
-func (linuxBackend) Argv(unit string, memoryMax int64, argv []string) []string {
-	return system.ScopeArgv(unit, memoryMax, argv)
+func (b linuxBackend) Argv(unit string, memoryMax int64, argv []string) []string {
+	return system.ScopeArgv(b.slice, unit, memoryMax, argv)
 }
 
 func (linuxBackend) Cgroup(unit string) (string, error) { return system.ScopeCgroup(unit) }

@@ -97,8 +97,8 @@ func sectionReminders(conv *aggregate.Conversation, name string) []string {
 	prefix := "Head section \"" + name + "\" changed:\n\n"
 	var out []string
 	for _, block := range reminderBlocks(conv) {
-		if strings.HasPrefix(block, prefix) {
-			out = append(out, strings.TrimPrefix(block, prefix))
+		if after, ok := strings.CutPrefix(block, prefix); ok {
+			out = append(out, after)
 		}
 	}
 	return out
@@ -1646,7 +1646,7 @@ func skillsNotice(t *testing.T, conv *aggregate.Conversation) (added, changed, r
 		t.Fatalf("reminder carries no skills delta notice: %q", body)
 	}
 	section := ""
-	for _, line := range strings.Split(body, "\n") {
+	for line := range strings.SplitSeq(body, "\n") {
 		switch {
 		case strings.HasPrefix(line, "Added:"):
 			section = "added"
@@ -1975,11 +1975,9 @@ func TestStepBoundaryBundlesSkillsAndMemoryChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	driver := &contextScript{
-		EnvironmentBundle: EnvironmentBundle{
-			DefaultRoot: "/ws",
-			Tools:       map[string]dservice.Tool{"skills": &skillDiscovery{schema: skillsSchema, text: "{}"}},
-		},
-		contexts: []ToolContext{{Name: "memory", Input: `{"path":"/ws"}`, Output: "mem-1"}},
+		DefaultRoot: "/ws",
+		Tools:       map[string]dservice.Tool{"skills": &skillDiscovery{schema: skillsSchema, text: "{}"}},
+		contexts:    []ToolContext{{Name: "memory", Input: `{"path":"/ws"}`, Output: "mem-1"}},
 	}
 	seedRoom(t, d.Convs, "bundle-room", "seed")
 	svc := &headRecordingSvc{}

@@ -1,6 +1,7 @@
 package appconversation
 
 import (
+	"slices"
 	"sync"
 
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
@@ -71,12 +72,7 @@ func (app *ConversationApp) reserveImportRooms(ids ...string) (func(), error) {
 func (app *ConversationApp) importAdmissionBusy(ids ...string) bool {
 	app.mu.Lock()
 	defer app.mu.Unlock()
-	for _, id := range ids {
-		if app.importRoomBusyLocked(id) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(ids, app.importRoomBusyLocked)
 }
 
 // importRoomBusyLocked is the per-room half of both the reservation

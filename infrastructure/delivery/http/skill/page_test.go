@@ -71,7 +71,7 @@ func equalStrings(a, b []string) bool {
 // real SKILL.md the catalog scan reads.
 func writeCatalogSkills(t *testing.T, root, prefix string, n int) {
 	t.Helper()
-	for i := 0; i < n; i++ {
+	for i := range n {
 		writeSkillFile(t, root, fmt.Sprintf("%s-%03d", prefix, i), "Use when testing", "## Steps")
 	}
 }

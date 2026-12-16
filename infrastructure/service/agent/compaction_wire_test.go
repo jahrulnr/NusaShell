@@ -3,8 +3,10 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -61,9 +63,7 @@ func compactionWireRoom(t *testing.T, extraEnv map[string]string) (*Runtime, dse
 		Persona: "PERSONA-WIRE-233", ProjectInstructions: "PROJECT-WIRE-233", ContactBrief: "BRIEF-WIRE-233"}
 	logPath := filepath.Join(t.TempDir(), "prompts.jsonl")
 	env := map[string]string{"FAKE_ACP_PROMPT_LOG": logPath}
-	for k, v := range extraEnv {
-		env[k] = v
-	}
+	maps.Copy(env, extraEnv)
 	traceTo(t, &a, env)
 	return rt, in, logPath
 }
@@ -83,7 +83,7 @@ func readWireLog(t *testing.T, path string) []wirePromptLine {
 		t.Fatalf("prompt log: %v", err)
 	}
 	var out []wirePromptLine
-	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+	for line := range strings.SplitSeq(strings.TrimSpace(string(raw)), "\n") {
 		if line == "" {
 			continue
 		}
@@ -136,12 +136,7 @@ func noticeTitles(rec *recorder) []string {
 }
 
 func hasTitle(titles []string, want string) bool {
-	for _, t := range titles {
-		if t == want {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(titles, want)
 }
 
 // W1 (T1 on the wire): initialize advertises session.compaction.

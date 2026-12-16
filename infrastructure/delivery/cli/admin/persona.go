@@ -16,6 +16,7 @@ import (
 	cliterm "github.com/jahrulnr/nusashell/infrastructure/delivery/cli/term"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	repoagent "github.com/jahrulnr/nusashell/infrastructure/repository/agent"
 	repopersona "github.com/jahrulnr/nusashell/infrastructure/repository/persona"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/storagelease"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
@@ -355,7 +356,10 @@ func openPersonas(stderr io.Writer) (*apppersona.App, func(), int) {
 		printErr(stderr, err)
 		return nil, nil, 1
 	}
-	return apppersona.New(repopersona.New(db)), func() {
+	// The agent catalog store is read-only here — a create's model check
+	// never writes one — so it opens without the secret store.
+	agentCatalogs := repoagent.New(filepath.Join(cfg.Storage.Dir, "agents"), nil)
+	return apppersona.New(repopersona.New(db), agentCatalogs), func() {
 		_ = db.Close()
 		_ = lease.Close()
 	}, 0

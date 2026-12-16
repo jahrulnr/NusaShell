@@ -201,7 +201,7 @@ func seedPages(t *testing.T, r *Repository, n int, prefix string) {
 	t.Helper()
 	ctx := context.Background()
 	base := time.UnixMilli(1_800_000_000_000)
-	for i := 0; i < n; i++ {
+	for i := range n {
 		m := memory(t, valueobject.GlobalMemoryScope(), enum.MemoryTypeUser,
 			fmt.Sprintf("%s-%05d", prefix, i), "desc", "body", base.Add(time.Duration(i)*time.Millisecond))
 		if err := r.Save(ctx, m); err != nil {
@@ -267,14 +267,14 @@ func TestListPagesEveryRow(t *testing.T) {
 func TestListCountMatchesEveryRow(t *testing.T) {
 	r, ctx := open(t), context.Background()
 	base := time.UnixMilli(1_800_000_000_000)
-	for i := 0; i < 1500; i++ {
+	for i := range 1500 {
 		m := memory(t, valueobject.GlobalMemoryScope(), enum.MemoryTypeUser,
 			fmt.Sprintf("needle-%04d", i), "desc", "body", base.Add(time.Duration(i)*time.Millisecond))
 		if err := r.Save(ctx, m); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for i := 0; i < 300; i++ {
+	for i := range 300 {
 		m := memory(t, valueobject.GlobalMemoryScope(), enum.MemoryTypeUser,
 			fmt.Sprintf("hay-%04d", i), "desc", "body", base.Add(time.Duration(2000+i)*time.Millisecond))
 		if err := r.Save(ctx, m); err != nil {
@@ -297,7 +297,7 @@ func TestListBreaksBm25Ties(t *testing.T) {
 	now := time.UnixMilli(1_800_000_000_000)
 	// Identical searchable text in different scopes: same bm25, unique
 	// names not needed since the live-name index is per scope.
-	for i := 0; i < 12; i++ {
+	for i := range 12 {
 		scope, err := valueobject.RoomMemoryScope(fmt.Sprintf("t%02d", i))
 		if err != nil {
 			t.Fatal(err)

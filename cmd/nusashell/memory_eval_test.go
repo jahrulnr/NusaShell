@@ -86,6 +86,10 @@ func (r evalRooms) LoadAt(context.Context, string, int, int) ([]entity.Message, 
 	return nil, nil
 }
 
+func (r evalRooms) UpdatedSince(context.Context, time.Time) ([]string, error) {
+	return nil, nil
+}
+
 func TestMemoryConsolidationEval(t *testing.T) {
 	cases, err := filepath.Abs(filepath.Join("testdata", "memory-eval"))
 	if err != nil {

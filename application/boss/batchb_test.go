@@ -118,7 +118,7 @@ func TestBootWhileOffSkipsUncleanAndClearsWaitingState(t *testing.T) {
 func TestOffGatesEventInputsAndWatchers(t *testing.T) {
 	r := newWatchRig(t)
 	ctx := context.Background()
-	if _, err := r.app.AddWatcher(ctx, WatcherInput{Name: ptr("api"), Check: ptr("tcp"), Target: ptr("127.0.0.1:9")}); err != nil {
+	if _, err := r.app.AddWatcher(ctx, WatcherInput{Name: new("api"), Check: new("tcp"), Target: new("127.0.0.1:9")}); err != nil {
 		t.Fatal(err)
 	}
 	r.cfg.Enabled = "off"
@@ -143,8 +143,6 @@ func TestOffGatesEventInputsAndWatchers(t *testing.T) {
 		t.Fatalf("off incidents = %+v", r.app.Status().Incidents)
 	}
 }
-
-func ptr[T any](v T) *T { return &v }
 
 func TestDismissDeliveryDropsOneRecord(t *testing.T) {
 	r := newRig(t, link(t))

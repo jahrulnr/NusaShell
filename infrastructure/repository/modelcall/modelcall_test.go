@@ -23,8 +23,6 @@ func newRepo(t *testing.T) *Repository {
 	return New(db)
 }
 
-func f64(v float64) *float64 { return &v }
-
 func record(t *testing.T, r *Repository, c valueobject.ModelCall) {
 	t.Helper()
 	if err := r.Record(t.Context(), c); err != nil {
@@ -37,7 +35,7 @@ func record(t *testing.T, r *Repository, c valueobject.ModelCall) {
 func TestRecordListOrderFilterCursor(t *testing.T) {
 	r := newRepo(t)
 	base := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		record(t, r, valueobject.ModelCall{
 			At:             base.Add(time.Duration(i) * time.Minute),
 			ConversationID: "room-a",
@@ -140,7 +138,7 @@ func TestUsageBucketsInZoneAndTotals(t *testing.T) {
 		At: lateLocal, ConversationID: "room-a", Runtime: enum.RuntimeHarness, RuntimeID: "prov-1",
 		Model: "m1", Purpose: enum.CallPurposeTurn,
 		Input: 100, CacheRead: 900, CacheWrite: 30, Output: 50,
-		CostUSD: f64(0.25), DurationMS: 1200, TTFTMS: 300,
+		CostUSD: new(0.25), DurationMS: 1200, TTFTMS: 300,
 	})
 	record(t, r, valueobject.ModelCall{
 		At: earlyLocal, ConversationID: "room-a", Runtime: enum.RuntimeHarness, RuntimeID: "prov-1",
@@ -232,7 +230,7 @@ func TestUsageBucketsInZoneAndTotals(t *testing.T) {
 func TestPrune(t *testing.T) {
 	r := newRepo(t)
 	base := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		record(t, r, valueobject.ModelCall{
 			At:      base.Add(time.Duration(i) * 24 * time.Hour),
 			Runtime: enum.RuntimeHarness, RuntimeID: "prov-1", Model: "m1",

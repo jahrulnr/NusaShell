@@ -32,20 +32,18 @@ func (r LocalRunner) Run(ctx context.Context, command, workspace string, stdin i
 	// Sharing the writer makes os/exec merge stdout and stderr in arrival order.
 	cmd.Stdout = output
 	cmd.Stderr = output
-	// The memory boundary wraps the whole argv — systemd-run execs the
-	// shell, so the process group, stdio and exit status are unchanged.
-	// A refused launch (unavailable boundary or spent aggregate budget)
-	// surfaces as the run's error.
+	// The workload boundary wraps the launch — a systemd scope on Linux,
+	// nested Job Objects on Windows — so pipes, process group and exit
+	// status are unchanged. A refused launch (unavailable boundary or
+	// spent aggregate budget) surfaces as the run's error.
 	lease, err := r.workloads.Lease()
 	if err != nil {
 		return dservice.ProcessExit{}, err
 	}
-	lease.Apply(cmd)
-	if err := cmd.Start(); err != nil {
+	if err := lease.Start(cmd); err != nil {
 		lease.Finish()
 		return dservice.ProcessExit{}, err
 	}
-	lease.Started()
 	err = cmd.Wait()
 	// The scope's oom counters are the only OOM-kill evidence; the flag
 	// rides every non-clean outcome so the status line can name it.

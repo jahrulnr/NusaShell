@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 
+	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
@@ -392,7 +394,15 @@ func TestBracketedModelIDsCarryNoSessionPicks(t *testing.T) {
 	storeSandbox(t, "persona-options-cli-")
 	// A bracketed model id carries no session picks — the runtime resolves
 	// split and member ids itself (#285 design B) — so the write validates
-	// only explicit options and a bracket id alone checks nothing.
+	// only explicit options and a bracket id alone checks nothing. The
+	// create-time catalog gate still applies: the id must be one the agent
+	// offers, here a member of the opus group.
+	seedAgentCatalog(t, "claude", drepo.AgentCatalog{
+		ModelsReported: true,
+		Models: []dservice.AgentModel{{ID: "opus", Name: "opus", Members: []dservice.AgentModelMember{
+			{ID: "opus[fast=maybe]"},
+		}}},
+	})
 	code, _, errOut := runPersona("create", "--name", "CompositeStored", "--agent", "claude", "--model", "opus[fast=maybe]", "--addr", addr, "--require-options")
 	if code != 0 || strings.Contains(errOut, "options") {
 		t.Fatalf("persona bracketed model stores verbatim: code=%d stderr=%q", code, errOut)

@@ -191,7 +191,7 @@ func TestContactAccessRepository(t *testing.T) {
 	if err != nil || len(reqs) != 1 || reqs[0].Count != 2 || reqs[0].Name != "New" || !reqs[0].LastAt.Equal(q.LastAt) {
 		t.Fatalf("requests %+v %v", reqs, err)
 	}
-	for i := 0; i < 210; i++ {
+	for i := range 210 {
 		q.ExternalID, q.ChatID, q.LastAt = fmt.Sprint(i), "", now.Add(time.Duration(i+2)*time.Minute)
 		if err := r.RecordRequest(ctx, q); err != nil {
 			t.Fatal(err)

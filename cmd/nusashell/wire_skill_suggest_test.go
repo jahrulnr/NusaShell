@@ -108,7 +108,7 @@ func TestSuggestMountsThePageAndSweepsTheRoot(t *testing.T) {
 	cfg := config.NewConfig()
 	cfg.Storage.Dir = t.TempDir()
 	cfg.Skills.Improvement = "suggest"
-	cfg.Skills.CatalogMaxBytes = intPtr(4096)
+	cfg.Skills.CatalogMaxBytes = new(4096)
 	configPath := writeConfigForTest(t, cfg)
 	skillDir := filepath.Join(cfg.Storage.Dir, "skills", "demo")
 	if err := os.MkdirAll(skillDir, 0o755); err != nil {

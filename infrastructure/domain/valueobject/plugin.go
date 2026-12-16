@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"path"
 	"regexp"
 	"strconv"
@@ -239,9 +240,7 @@ func (s PluginMCPServer) Launch(v PluginVars, environ []string) PluginMCPServer 
 	}
 	if out.NormalizedType() == "stdio" {
 		merged := v.Env()
-		for name, value := range out.Env {
-			merged[name] = value
-		}
+		maps.Copy(merged, out.Env)
 		out.Env = merged
 	}
 	return out

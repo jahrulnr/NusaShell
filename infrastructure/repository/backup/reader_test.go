@@ -236,7 +236,7 @@ func TestOpenArchiveNameInvalid(t *testing.T) {
 	zw2 := zip.NewWriter(&buf2)
 	w, _ := zw2.Create("manifest.json")
 	w.Write([]byte("{}"))
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		w, _ := zw2.Create("dup.txt")
 		w.Write([]byte("x"))
 	}

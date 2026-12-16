@@ -51,7 +51,7 @@ func TestLearnedProfileAddUpdateDrop(t *testing.T) {
 
 func TestLearnedProfileCapsPerKind(t *testing.T) {
 	p := NewLearnedProfile()
-	for i := 0; i < LearnedProfileMaxPerKind; i++ {
+	for i := range LearnedProfileMaxPerKind {
 		learnAdd(t, p, enum.LearnedKindAbout, fmt.Sprintf("about fact %d", i))
 	}
 	if err := p.Add(enum.LearnedKindAbout, "one more about", "ev", "", learnNow); !errors.Is(err, ErrLearnedFull) {

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"sort"
 	"strings"
@@ -40,9 +41,7 @@ func (r *Repository) Import(ctx context.Context, a *aggregate.Agent) error {
 	env := a.Env()
 	if len(env) > 0 {
 		rec.Env = make(map[string]string, len(env))
-		for name, v := range env {
-			rec.Env[name] = v
-		}
+		maps.Copy(rec.Env, env)
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()

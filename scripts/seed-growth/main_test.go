@@ -159,8 +159,7 @@ func TestOverlapsDataDirSpelling(t *testing.T) {
 
 func TestLeaseBusyErrorMapping(t *testing.T) {
 	// The busy path keys on the lease error code, not the message text.
-	var leaseErr *storagelease.Error
-	if !errors.As(&storagelease.Error{Code: storagelease.CodeBusy}, &leaseErr) {
+	if _, ok := errors.AsType[*storagelease.Error](&storagelease.Error{Code: storagelease.CodeBusy}); !ok {
 		t.Fatal("errors.As must unwrap *storagelease.Error")
 	}
 }

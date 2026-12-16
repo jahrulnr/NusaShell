@@ -167,11 +167,11 @@ func TestMergeToolActivity(t *testing.T) {
 	}
 
 	var bigHistory, bigLive []toolObservation
-	for i := 0; i < 10; i++ {
+	for i := range 10 {
 		id := fmt.Sprintf("h%d", i)
 		bigHistory = append(bigHistory, obs(id, entry("exec", id, "completed")))
 	}
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		id := fmt.Sprintf("l%d", i)
 		bigLive = append(bigLive, obs(id, entry("exec", id, "pending")))
 	}

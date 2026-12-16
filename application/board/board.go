@@ -549,8 +549,8 @@ func (a *App) resolveTicket(ctx context.Context, projectID, ref string) (*aggreg
 	var t *aggregate.Ticket
 	var err error
 	numberText := ref
-	if strings.HasPrefix(numberText, "#") {
-		numberText = strings.TrimPrefix(numberText, "#")
+	if after, ok := strings.CutPrefix(numberText, "#"); ok {
+		numberText = after
 	}
 	if numberText != "" && strings.IndexFunc(numberText, func(r rune) bool { return r < '0' || r > '9' }) < 0 {
 		number, convErr := strconv.Atoi(numberText)

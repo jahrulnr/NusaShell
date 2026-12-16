@@ -57,24 +57,22 @@ func (l Local) Open(ctx context.Context, sc dservice.ShellCommand, cols, rows in
 	// Later entries win, so the terminal's own settings come last.
 	cmd.Env = append(env, "TERM=xterm-256color", "COLORTERM=truecolor")
 	attach(cmd, slave)
-	// The process-wide supervisor wraps the shell in its memory scope —
-	// systemd-run execs it, so the pty, session leadership and process
-	// group are unchanged. A nil supervisor (non-serve commands, tests,
-	// non-linux) leaves the launch unwrapped.
+	// The process-wide supervisor wraps the shell in its workload
+	// boundary — a systemd scope on Linux — so the pty, session
+	// leadership and process group are unchanged. A nil supervisor
+	// (non-serve commands, tests) leaves the launch unwrapped.
 	lease, err := workload.Default().Lease()
 	if err != nil {
 		master.Close()
 		slave.Close()
 		return nil, err
 	}
-	lease.Apply(cmd)
-	if err := cmd.Start(); err != nil {
+	if err := lease.Start(cmd); err != nil {
 		lease.Finish()
 		master.Close()
 		slave.Close()
 		return nil, err
 	}
-	lease.Started()
 	// The child holds its own slave; the parent copy must close or master
 	// reads never see the end.
 	slave.Close()

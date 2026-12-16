@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -70,12 +71,7 @@ func fakeTTSRun(calls *[][]string) func(ctx context.Context, argv []string, stdi
 }
 
 func hasArg(argv []string, want string) bool {
-	for _, a := range argv {
-		if a == want {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(argv, want)
 }
 
 func isPiperExe(path string) bool {

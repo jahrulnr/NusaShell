@@ -280,7 +280,7 @@ func seed(ctx context.Context, dir string, n int, log io.Writer) error {
 // their storage shape.
 func seedProviders(ctx context.Context, repo drepo.Provider, n int) error {
 	const providerCount = 4
-	for p := 0; p < providerCount; p++ {
+	for p := range providerCount {
 		prov, err := aggregate.NewProvider(
 			fmt.Sprintf("prov_growth%02d", p),
 			fmt.Sprintf("Growth Provider %02d", p),
@@ -309,7 +309,7 @@ func seedProviders(ctx context.Context, repo drepo.Provider, n int) error {
 }
 
 func seedSkills(ctx context.Context, repo *reposkill.Local, n int) error {
-	for i := 0; i < n; i++ {
+	for i := range n {
 		_, err := repo.Write(ctx, enum.SkillRootNusashell, drepo.SkillDocument{
 			Name:        fmt.Sprintf("growth-skill-%05d", i),
 			Description: fmt.Sprintf("Growth skill %05d — deterministic seed row for the data-growth harness.", i),
@@ -333,7 +333,7 @@ catalog has enough rows to exercise windowed lists and paged collections.
 
 func seedMemories(ctx context.Context, repo *repomemory.Repository, n int, at func(int) time.Time) error {
 	types := []enum.MemoryType{enum.MemoryTypeUser, enum.MemoryTypeFeedback, enum.MemoryTypeProject, enum.MemoryTypeReference}
-	for i := 0; i < n; i++ {
+	for i := range n {
 		m, err := aggregate.NewMemory(
 			fmt.Sprintf("mem_growth%05d", i),
 			valueobject.GlobalMemoryScope(),
@@ -361,7 +361,7 @@ func seedMemories(ctx context.Context, repo *repomemory.Repository, n int, at fu
 func seedTickets(ctx context.Context, repo *repoboard.Repository, project *aggregate.Project, n int, at func(int) time.Time) error {
 	kinds := []enum.TicketKind{enum.TicketKindFeature, enum.TicketKindBug, enum.TicketKindTask}
 	priorities := []enum.TicketPriority{enum.TicketPriorityLow, enum.TicketPriorityMedium, enum.TicketPriorityHigh, enum.TicketPriorityUrgent}
-	for i := 0; i < n; i++ {
+	for i := range n {
 		t, err := aggregate.NewTicket(
 			fmt.Sprintf("tk_growth%05d", i),
 			project.ID(),
@@ -378,7 +378,7 @@ func seedTickets(ctx context.Context, repo *repoboard.Repository, project *aggre
 		if err := repo.CreateTicket(ctx, t, []entity.TicketActivity{t.NoteCreated()}, nil, valueobject.OwnerActor(), at(i)); err != nil {
 			return fmt.Errorf("ticket %d: %w", i, err)
 		}
-		for c := 0; c < 2; c++ {
+		for c := range 2 {
 			comment, err := entity.NewTicketComment("", t.ID(), valueobject.OwnerActor(),
 				fmt.Sprintf("Growth comment %05d.%d — seeded.", i, c), nil, at(i))
 			if err != nil {
@@ -393,7 +393,7 @@ func seedTickets(ctx context.Context, repo *repoboard.Repository, project *aggre
 }
 
 func seedThreads(ctx context.Context, repo *repoconversation.ConversationRepository, n int) error {
-	for i := 0; i < n; i++ {
+	for i := range n {
 		c, err := aggregate.NewConversation("")
 		if err != nil {
 			return fmt.Errorf("thread %d: %w", i, err)

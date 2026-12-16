@@ -1312,6 +1312,12 @@ delete or shutdown reaps them); `tty:true` upgrades the backend to a real
 pseudo-terminal (Linux) for programs that probe `isatty` — password
 prompts reading `/dev/tty`, REPLs. One-shot `exec` stays the right tool
 for commands that just run to completion.
+
+Native Linux commands and terminals — and Windows pipe-based sessions —
+share a workload CPU quota separate from the server, with a memory cap on
+each workload. See [the workload limits](./adapters.md#exec-terminal-execution)
+for the default and platform limits.
+
 On Linux, `serve install` deliberately does not copy the installer's shell
 `PATH` into the service unit; the daemon receives the service manager's normal
 environment instead of a frozen snapshot. Agent detection, agent launch, and

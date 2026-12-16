@@ -55,8 +55,7 @@ func (s *server) deliver(c *gin.Context) {
 	c.Request.Body = stdhttp.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
 	body, err := io.ReadAll(c.Request.Body)
 	if err != nil {
-		var tooLarge *stdhttp.MaxBytesError
-		if errors.As(err, &tooLarge) {
+		if _, ok := errors.AsType[*stdhttp.MaxBytesError](err); ok {
 			transport.WriteProblem(c, 413, "payload_too_large", "webhook payload exceeds 1 MiB")
 			return
 		}

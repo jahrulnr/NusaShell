@@ -88,7 +88,7 @@ func applyPendingRestore(cfg config.Config, configPath string, version string, l
 // and delay are parameters so tests do not wait on real seconds.
 func acquireRestorerLease(dir, version string, tries int, delay time.Duration) (*storagelease.Lease, error) {
 	var last error
-	for i := 0; i < tries; i++ {
+	for i := range tries {
 		lease, err := storagelease.Acquire(dir, storagelease.Exclusive, storagelease.Options{
 			Role:    storagelease.RoleRestorer,
 			Command: admin.CLIName,

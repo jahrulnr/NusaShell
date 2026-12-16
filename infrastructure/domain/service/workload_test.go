@@ -7,7 +7,7 @@ import (
 
 func TestWorkloadBudgetAdmitsWithinAggregate(t *testing.T) {
 	b := NewWorkloadBudget(WorkloadLimits{PerJob: 100, Aggregate: 250})
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		if err := b.Admit(); err != nil {
 			t.Fatalf("admit %d: %v", i, err)
 		}

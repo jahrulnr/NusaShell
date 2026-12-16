@@ -438,7 +438,7 @@ func TestCommentsAndActivityPageBySeqCursor(t *testing.T) {
 	owner := valueobject.OwnerActor()
 	tk := ticket(t, "p_1", "paged", "", owner)
 	create(t, r, tk)
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		c, err := entity.NewTicketComment("", tk.ID(), owner, "c"+string(rune('a'+i)), nil, repoNow.Add(time.Duration(i+1)*time.Second))
 		if err != nil {
 			t.Fatal(err)
@@ -504,7 +504,7 @@ func TestCommentsBeforePagesNewestWindow(t *testing.T) {
 	tk := ticket(t, "p_1", "paged back", "", owner)
 	create(t, r, tk)
 	seqs := make([]int64, 5)
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		c, err := entity.NewTicketComment("", tk.ID(), owner, "c"+string(rune('a'+i)), nil, repoNow.Add(time.Duration(i+1)*time.Second))
 		if err != nil {
 			t.Fatal(err)

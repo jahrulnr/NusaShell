@@ -419,13 +419,11 @@ func (r *Runtime) ensureProc(ctx context.Context, a *aggregate.Agent) (*proc, er
 		return nil, apperror.New(502, "agent failed to start", err)
 	}
 	client, err := acp.Start(ctx, acp.ClientConfig{
-		ProcessConfig: acp.ProcessConfig{
-			Command:   command,
-			Args:      a.Args(),
-			Env:       env,
-			Log:       r.log.With("agent", a.ID()),
-			Workloads: r.opts.Workloads,
-		},
+		Command:      command,
+		Args:         a.Args(),
+		Env:          env,
+		Log:          r.log.With("agent", a.ID()),
+		Workloads:    r.opts.Workloads,
 		ClientInfo:   acp.Implementation{Name: r.opts.ClientName, Title: r.opts.ClientTitle, Version: r.opts.ClientVersion},
 		Capabilities: clientCapabilities(),
 	}, &handler{runtime: r, proc: p})
@@ -1414,13 +1412,11 @@ func (r *Runtime) Probe(ctx context.Context, a *aggregate.Agent) (dservice.Agent
 		return dservice.AgentProbe{}, apperror.New(502, "agent failed to start", err)
 	}
 	client, err := acp.Start(ctx, acp.ClientConfig{
-		ProcessConfig: acp.ProcessConfig{
-			Command:   command,
-			Args:      a.Args(),
-			Env:       env,
-			Log:       r.log.With("agent", a.ID(), "probe", true),
-			Workloads: r.opts.Workloads,
-		},
+		Command:      command,
+		Args:         a.Args(),
+		Env:          env,
+		Log:          r.log.With("agent", a.ID(), "probe", true),
+		Workloads:    r.opts.Workloads,
 		ClientInfo:   acp.Implementation{Name: r.opts.ClientName, Title: r.opts.ClientTitle, Version: r.opts.ClientVersion},
 		Capabilities: clientCapabilities(),
 	}, &handler{runtime: r, proc: p})

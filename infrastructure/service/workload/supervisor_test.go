@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -68,14 +69,15 @@ func TestLeaseNilSupervisorIsNoOp(t *testing.T) {
 		t.Fatalf("nil supervisor lease = %v, %v", l, err)
 	}
 	var lease *Lease
-	cmd := exec.Command("echo", "hi")
-	lease.Apply(cmd)
-	lease.Started()
+	cmd := exec.Command(os.Args[0], "-test.run=^$")
+	if err := lease.Start(cmd); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatal(err)
+	}
 	if lease.Finish() || lease.OOMKilled() {
 		t.Fatal("nil lease reported an OOM kill")
-	}
-	if cmd.Args[0] != "echo" {
-		t.Fatalf("nil lease rewrote argv: %v", cmd.Args)
 	}
 }
 
@@ -123,7 +125,7 @@ func TestLeaseApplyWrapsArgvAndEnv(t *testing.T) {
 	defer l.Finish()
 	cmd := exec.Command("sh", "-c", "echo hi")
 	cmd.Env = []string{"PATH=/usr/bin"}
-	l.Apply(cmd)
+	l.applyScope(cmd, b)
 	if len(cmd.Args) < 4 || cmd.Args[0] != "fake-scope" {
 		t.Fatalf("argv not wrapped: %v", cmd.Args)
 	}
@@ -151,7 +153,7 @@ func TestLeaseOOMKilledConfirmedByEvents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l.Started()
+	l.startScopeWatch(b)
 	deadline := time.Now().Add(2 * time.Second)
 	for !l.OOMKilled() && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
@@ -171,7 +173,7 @@ func TestLeaseNormalExitNotOOM(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l.Started()
+	l.startScopeWatch(b)
 	time.Sleep(120 * time.Millisecond) // let the poller read at least once
 	if l.Finish() {
 		t.Fatal("clean run must not report a memory-limit kill")
@@ -186,7 +188,7 @@ func TestLeaseEventsFailureIsNotOOM(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l.Started()
+	l.startScopeWatch(b)
 	time.Sleep(120 * time.Millisecond)
 	if l.Finish() {
 		t.Fatal("unreadable events must not report a memory-limit kill")
@@ -200,7 +202,7 @@ func TestCloseStopsLiveScopesAndRefusesNewLeases(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l.Started()
+	l.startScopeWatch(b)
 	s.Close()
 	if len(b.stopped) != 1 {
 		t.Fatalf("Close stopped %d scopes, want 1", len(b.stopped))

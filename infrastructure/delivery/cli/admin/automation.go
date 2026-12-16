@@ -389,7 +389,7 @@ func Automation(args []string, stdout, stderr io.Writer) int {
 		}
 		if given["events"] {
 			list := []string{}
-			for _, event := range strings.Split(events, ",") {
+			for event := range strings.SplitSeq(events, ",") {
 				if event = strings.TrimSpace(event); event != "" {
 					list = append(list, event)
 				}

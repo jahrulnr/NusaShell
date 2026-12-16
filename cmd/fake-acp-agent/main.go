@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -727,8 +728,8 @@ func (s *server) prompt(id json.RawMessage, sessionID string, prompt []struct {
 	// The owner's own block is the last text-bearing one: standing-context
 	// blocks the harness prepends must not hide the command.
 	ownerText := ""
-	for i := len(prompt) - 1; i >= 0; i-- {
-		if t := strings.TrimSpace(prompt[i].Text); t != "" {
+	for _, p := range slices.Backward(prompt) {
+		if t := strings.TrimSpace(p.Text); t != "" {
 			ownerText = t
 			break
 		}
@@ -938,7 +939,7 @@ func (s *server) prompt(id json.RawMessage, sessionID string, prompt []struct {
 // noUsageDemo streams a chunked answer and answers the prompt without usage —
 // what an agent like Claude Code does, and what the telemetry estimate covers.
 func (s *server) noUsageDemo(id json.RawMessage) {
-	for _, word := range strings.Fields("The quick brown fox jumps over the lazy dog and keeps running until the very end of this short sentence") {
+	for word := range strings.FieldsSeq("The quick brown fox jumps over the lazy dog and keeps running until the very end of this short sentence") {
 		time.Sleep(20 * time.Millisecond)
 		s.chunk(word + " ")
 	}

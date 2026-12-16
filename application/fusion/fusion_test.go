@@ -36,8 +36,6 @@ func pairInput() Input {
 	}
 }
 
-func ptr[T any](v T) *T { return &v }
-
 // A created fusion round-trips through the store with each side's
 // runtime-specific settings intact: the agent side keeps its session
 // options, the provider side keeps its effort.
@@ -139,8 +137,8 @@ func TestWaitSettingsDefaultExplicitAndReset(t *testing.T) {
 	}
 
 	in := pairInput()
-	in.WaitTargetMinutes = ptr(30)
-	in.WaitUnlimitedWithProgress = ptr(false)
+	in.WaitTargetMinutes = new(30)
+	in.WaitUnlimitedWithProgress = new(false)
 	updated, err := app.Update(ctx, v.ID, in)
 	if err != nil {
 		t.Fatal(err)
@@ -179,7 +177,7 @@ func TestWaitSettingsRejectOutOfRange(t *testing.T) {
 
 	for _, target := range []int{0, 1441} {
 		in := pairInput()
-		in.WaitTargetMinutes = ptr(target)
+		in.WaitTargetMinutes = new(target)
 		if _, err := app.Create(ctx, in); apperror.As(err).StatusCode() != 400 {
 			t.Fatalf("create target %d err = %v, want 400", target, err)
 		}
@@ -194,7 +192,7 @@ func TestWaitSettingsRejectOutOfRange(t *testing.T) {
 	}
 	bad := pairInput()
 	bad.Name = "Renamed"
-	bad.WaitTargetMinutes = ptr(1441)
+	bad.WaitTargetMinutes = new(1441)
 	if _, err := app.Update(ctx, v.ID, bad); apperror.As(err).StatusCode() != 400 {
 		t.Fatalf("update target 1441 err = %v, want 400", err)
 	}

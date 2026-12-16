@@ -118,7 +118,7 @@ func TestFoldScratchEstimateCountsTheRoomCatalog(t *testing.T) {
 	conv := seedRoom(t, convs, "room", "go")
 
 	tools := map[string]dservice.Tool{}
-	for i := 0; i < 4; i++ {
+	for i := range 4 {
 		params := fmt.Sprintf(`{"type":"object","properties":{"arg%d":{"type":"string","description":"%s"}},"required":["arg%d"]}`,
 			i, strings.Repeat("p", 400), i)
 		schema, err := valueobject.NewToolSchema(fmt.Sprintf("tool_%d", i), fmt.Sprintf("estimate tool %d", i), json.RawMessage(params), true, enum.ToolPermissionAgent)

@@ -197,7 +197,7 @@ func TestResetLearnedWipesTheRootAndEveryRow(t *testing.T) {
 func TestResetLearnedIsIdempotentOnAnEmptyLibrary(t *testing.T) {
 	_, d := resetWorld(t)
 	// nusashell root deliberately never created.
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		result, err := d.ResetLearned(context.Background())
 		if err != nil {
 			t.Fatalf("reset %d: %v", i, err)

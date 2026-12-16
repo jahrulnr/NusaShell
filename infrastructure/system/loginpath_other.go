@@ -3,6 +3,7 @@
 package system
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -93,15 +94,13 @@ func unixEnvironmentDValues(systemDirs []string, home, xdgConfig string, vars ma
 	}
 	sort.Strings(names)
 	out := make(map[string]string, len(vars))
-	for key, value := range vars {
-		out[key] = value
-	}
+	maps.Copy(out, vars)
 	for _, name := range names {
 		raw, err := os.ReadFile(files[name])
 		if err != nil {
 			continue
 		}
-		for _, line := range strings.Split(string(raw), "\n") {
+		for line := range strings.SplitSeq(string(raw), "\n") {
 			line = strings.TrimSpace(line)
 			if line == "" || strings.HasPrefix(line, "#") {
 				continue
@@ -163,10 +162,10 @@ func expandUnixEnvironmentDValue(value string, vars map[string]string) string {
 			}
 			body := value[i+2 : i+2+end]
 			name, op, operand := body, "", ""
-			if at := strings.Index(body, ":-"); at >= 0 {
-				name, op, operand = body[:at], ":-", body[at+2:]
-			} else if at := strings.Index(body, ":+"); at >= 0 {
-				name, op, operand = body[:at], ":+", body[at+2:]
+			if before, after, ok := strings.Cut(body, ":-"); ok {
+				name, op, operand = before, ":-", after
+			} else if before, after, ok := strings.Cut(body, ":+"); ok {
+				name, op, operand = before, ":+", after
 			}
 			if !validUnixEnvName(name) {
 				b.WriteString(value[i : i+3+end])
@@ -214,7 +213,7 @@ func joinUnixPathLists(home string, lists ...string) string {
 	cwd := unixCurrentWorkDir()
 	var out []string
 	for _, list := range lists {
-		for _, entry := range strings.Split(list, ":") {
+		for entry := range strings.SplitSeq(list, ":") {
 			if entry == "" {
 				continue
 			}

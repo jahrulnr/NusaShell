@@ -22,7 +22,7 @@ import (
 func catalogReader(t *testing.T, models int) *fakeReader {
 	t.Helper()
 	ms := make([]entity.Model, 0, models)
-	for i := 0; i < models; i++ {
+	for i := range models {
 		m, err := entity.NewModel(fmt.Sprintf("growth-model-%05d", i))
 		if err != nil {
 			t.Fatal(err)

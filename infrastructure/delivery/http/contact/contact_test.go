@@ -747,7 +747,7 @@ func TestContactListPagingRoute(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	Register(r.Group("/api"), app)
-	for i := 0; i < 120; i++ {
+	for i := range 120 {
 		if _, err := app.Create(t.Context(), appcontact.CreateInput{
 			Name: fmt.Sprintf("Contact %03d", i), Policy: "trusted",
 		}); err != nil {

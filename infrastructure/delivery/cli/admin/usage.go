@@ -286,8 +286,8 @@ func moneySymbol(currency string) string {
 // ahead of the symbol: "-$0.50", never "$-0.50".
 func moneyText(amount, currency string) string {
 	sign := ""
-	if strings.HasPrefix(amount, "-") {
-		sign, amount = "-", strings.TrimPrefix(amount, "-")
+	if after, ok := strings.CutPrefix(amount, "-"); ok {
+		sign, amount = "-", after
 	}
 	return sign + moneySymbol(currency) + amount
 }

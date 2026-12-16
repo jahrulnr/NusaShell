@@ -14,6 +14,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"log/slog"
+	"maps"
 	"runtime"
 	"slices"
 	"strings"
@@ -217,9 +218,7 @@ func (app *AgentApp) checkDefaults(ctx context.Context, candidate *aggregate.Age
 		}
 	}
 	probeEnv := make(map[string]string, len(inputEnv))
-	for name, v := range inputEnv {
-		probeEnv[name] = v
-	}
+	maps.Copy(probeEnv, inputEnv)
 	if needsResolved {
 		resolved, err := app.agents.Load(ctx, candidate.ID())
 		if err != nil {

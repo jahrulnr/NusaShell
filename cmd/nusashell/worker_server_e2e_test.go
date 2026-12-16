@@ -591,7 +591,7 @@ func TestWorkerServerCapsEndToEnd(t *testing.T) {
 	release := make(chan struct{})
 	spawnCalls := func(n int) []e2eCall {
 		var calls []e2eCall
-		for i := 0; i < n; i++ {
+		for i := range n {
 			args, _ := json.Marshal(map[string]any{
 				"prompt":    fmt.Sprintf("E2E-CAPW-%d: hold until released then report", i+1),
 				"lifecycle": "worker",

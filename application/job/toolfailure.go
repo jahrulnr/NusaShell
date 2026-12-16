@@ -16,8 +16,7 @@ import (
 // The raw error stays in diagnostics; this text says what the failure means
 // without Go type or package noise. The first matching class wins.
 func ToolFailureText(err error) string {
-	var timeout *dservice.ToolTimeout
-	if errors.As(err, &timeout) {
+	if timeout, ok := errors.AsType[*dservice.ToolTimeout](err); ok {
 		return fmt.Sprintf("timed out: waited %s for %s to answer. The target or this host may be busy; try again, or give it more time first.", timeout.Wait, timeout.What)
 	}
 	if errors.Is(err, context.DeadlineExceeded) {

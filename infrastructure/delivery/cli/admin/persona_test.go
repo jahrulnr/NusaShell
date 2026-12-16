@@ -10,6 +10,8 @@ import (
 
 	apppersona "github.com/jahrulnr/nusashell/application/persona"
 	"github.com/jahrulnr/nusashell/infrastructure/config"
+	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
@@ -223,8 +225,33 @@ func TestPersonaResetRestoresBuiltin(t *testing.T) {
 // renders agent:<id>[/<model>], a provider one <provider>/<model>, and no
 // binding an em dash. The kind comes from the domain's binding derivation,
 // not from testing the agent id for emptiness.
+// seedAgentCatalog writes the negotiated catalog openPersonas reads for the
+// create-time model check: <storage>/agents/<id>.catalog.json.
+func seedAgentCatalog(t *testing.T, agentID string, cat drepo.AgentCatalog) {
+	t.Helper()
+	cfg, _, err := LoadConfig(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(cfg.Storage.Dir, "agents")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(cat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, agentID+".catalog.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestPersonaShowRendersSuggestedBinding(t *testing.T) {
 	storeSandbox(t, "persona-cli-")
+	seedAgentCatalog(t, "claude", drepo.AgentCatalog{
+		ModelsReported: true,
+		Models:         []dservice.AgentModel{{ID: "opus", Name: "opus"}},
+	})
 
 	agent := createPersona(t, "--name", "Agent Scribe", "--agent", "claude", "--model", "opus")
 	code, out, errs := runPersona("show", agent.ID)

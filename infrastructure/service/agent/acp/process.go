@@ -200,9 +200,10 @@ func (p *Process) Start(ctx context.Context) error {
 	cmd.Stdin = stdinR
 	cmd.Stdout = stdoutW
 	cmd.Stderr = stderrW
-	// The memory boundary wraps the argv — systemd-run execs the agent,
-	// so pipes, pid and exit status are unchanged. A refused launch
-	// (unavailable boundary or spent aggregate budget) fails the start.
+	// The workload boundary wraps the launch — a systemd scope on Linux,
+	// Job Objects on Windows — so pipes, pid and exit status are
+	// unchanged. A refused launch (unavailable boundary or spent
+	// aggregate budget) fails the start.
 	lease, err := p.cfg.Workloads.Lease()
 	if err != nil {
 		_ = stdinR.Close()
@@ -213,8 +214,7 @@ func (p *Process) Start(ctx context.Context) error {
 		_ = stderrW.Close()
 		return err
 	}
-	lease.Apply(cmd)
-	if err := cmd.Start(); err != nil {
+	if err := lease.Start(cmd); err != nil {
 		lease.Finish()
 		_ = stdinR.Close()
 		_ = stdinW.Close()
@@ -224,7 +224,6 @@ func (p *Process) Start(ctx context.Context) error {
 		_ = stderrW.Close()
 		return fmt.Errorf("start ACP agent: %w", err)
 	}
-	lease.Started()
 	p.lease = lease
 	// The child inherited its side of each pipe; closing the parent's copies
 	// is what lets the readers see EOF once the process exits.

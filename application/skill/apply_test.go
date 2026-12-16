@@ -3,6 +3,7 @@ package skill
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -528,12 +529,8 @@ func (d decideWriter) Write(ctx context.Context, root enum.SkillRoot, doc reposi
 func (d decideWriter) writeManifestCore(root enum.SkillRoot, name, content string, files map[string]string, remove map[string]string, expectDigest string) (repository.SkillWritten, error) {
 	key := string(root) + "/" + name
 	result := map[string]string{}
-	for p, c := range d.w.support[key] {
-		result[p] = c
-	}
-	for p, c := range files {
-		result[p] = c
-	}
+	maps.Copy(result, d.w.support[key])
+	maps.Copy(result, files)
 	for rel, want := range remove {
 		if _, keep := files[rel]; !keep && d.w.support[key][rel] == want {
 			delete(result, rel)
@@ -604,9 +601,7 @@ func (d decideWriter) RemoveManifestFiles(ctx context.Context, root enum.SkillRo
 
 func (d decideWriter) ReadFiles(ctx context.Context, root enum.SkillRoot, name string) (map[string]string, error) {
 	out := map[string]string{}
-	for p, c := range d.w.support[string(root)+"/"+name] {
-		out[p] = c
-	}
+	maps.Copy(out, d.w.support[string(root)+"/"+name])
 	return out, nil
 }
 
@@ -656,9 +651,7 @@ func (d decideWriter) WriteFile(ctx context.Context, root enum.SkillRoot, file s
 	// Like the real writer: the manifest is the new SKILL.md plus the
 	// supporting files the directory already holds.
 	files := map[string]string{}
-	for p, c := range d.w.support[key] {
-		files[p] = c
-	}
+	maps.Copy(files, d.w.support[key])
 	return d.writeManifestCore(root, doc.Name, file, files, nil, expectDigest)
 }
 
@@ -720,9 +713,7 @@ func (d decideWriter) PrepareDelete(ctx context.Context, root enum.SkillRoot, na
 	var support map[string]string
 	if s, ok := d.w.support[key]; ok {
 		support = map[string]string{}
-		for p, c := range s {
-			support[p] = c
-		}
+		maps.Copy(support, s)
 	}
 	delete(d.w.files, key)
 	delete(d.w.support, key)
@@ -1724,14 +1715,10 @@ func TestRevertMergeRestoresEverySource(t *testing.T) {
 	decideMergeWorld(t, w)
 	survBefore := w.files["nusashell/release-notes"]
 	survSupport := map[string]string{}
-	for k, v := range w.support["nusashell/release-notes"] {
-		survSupport[k] = v
-	}
+	maps.Copy(survSupport, w.support["nusashell/release-notes"])
 	srcBefore := w.files["nusashell/release-digest"]
 	srcSupport := map[string]string{}
-	for k, v := range w.support["nusashell/release-digest"] {
-		srcSupport[k] = v
-	}
+	maps.Copy(srcSupport, w.support["nusashell/release-digest"])
 	srcDigest := w.rows["nusashell/release-digest"].Digest()
 	if err := applyStored(context.Background(), deps, "sprop_merge"); err != nil {
 		t.Fatalf("apply merge: %v", err)
@@ -1787,9 +1774,7 @@ func TestApplyDeleteThenRevertRecreatesTheSkill(t *testing.T) {
 	w.proposals[p.ID()] = p
 	before := w.files["nusashell/stale-log"]
 	supportBefore := map[string]string{}
-	for k, v := range w.support["nusashell/stale-log"] {
-		supportBefore[k] = v
-	}
+	maps.Copy(supportBefore, w.support["nusashell/stale-log"])
 	if err := applyStored(context.Background(), deps, p.ID()); err != nil {
 		t.Fatalf("apply delete: %v", err)
 	}

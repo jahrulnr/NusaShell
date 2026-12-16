@@ -118,7 +118,7 @@ func TestContactsMigrationFrom019(t *testing.T) {
 		if err := db.QueryRowContext(ctx, `SELECT document FROM channel_settings WHERE channel=?`, channel).Scan(&doc); err != nil {
 			t.Fatal(err)
 		}
-		for _, k := range strings.Split(keys, ",") {
+		for k := range strings.SplitSeq(keys, ",") {
 			if strings.Contains(doc, k) {
 				t.Errorf("%s keeps %s: %s", channel, k, doc)
 			}

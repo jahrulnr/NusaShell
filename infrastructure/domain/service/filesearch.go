@@ -54,10 +54,7 @@ func FileChunks(content string) []FileChunk {
 			off += len([]rune(ln)) + 1
 		}
 		lineAt := func(runeOff int) int {
-			k := sort.Search(len(lineStart), func(j int) bool { return lineStart[j] > runeOff }) - 1
-			if k < 0 {
-				k = 0
-			}
+			k := max(sort.Search(len(lineStart), func(j int) bool { return lineStart[j] > runeOff })-1, 0)
 			return k
 		}
 		for a := 0; a < len(r); a += ThreadVectorRunes {

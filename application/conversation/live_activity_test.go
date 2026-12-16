@@ -75,10 +75,10 @@ func TestLiveActivityFollowsAnAgentTurn(t *testing.T) {
 // askOwnerSvc asks one non-blocking ask_owner question on the first provider
 // call — announced the way a completion adapter announces a call — then
 // answers final text once the question carries its result.
-type askOwnerSvc struct{ calls int32 }
+type askOwnerSvc struct{ calls atomic.Int32 }
 
 func (s *askOwnerSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, onEvent event.TurnEventHandler) error {
-	if atomic.AddInt32(&s.calls, 1) == 1 {
+	if s.calls.Add(1) == 1 {
 		m, err := entity.NewMessage(enum.RoleAssistant, "asking the owner")
 		if err != nil {
 			return err

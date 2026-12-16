@@ -13,18 +13,9 @@ import (
 // Load rebuilds meta + the active segment only — the live context the
 // model sees. Sealed archives are reached via LoadAt.
 func (r *ConversationRepository) Load(ctx context.Context, convID string) (*aggregate.Conversation, error) {
-	if err := validID(convID); err != nil {
-		return nil, err
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	unlock, err := r.lockStore()
-	if err != nil {
-		return nil, err
-	}
-	defer unlock()
-
-	meta, err := r.readMeta(convID)
+	r.historyMu.Lock()
+	defer r.historyMu.Unlock()
+	meta, lines, err := r.snapshotHistory(convID, false)
 	if err != nil {
 		return nil, err
 	}
@@ -181,7 +172,7 @@ func (r *ConversationRepository) Load(ctx context.Context, convID string) (*aggr
 	// stored set — sorted, deduplicated — the same way tool_load writes it.
 	c.ActivateToolFamilies(meta.ToolFamilies...)
 
-	msgs, err := r.loadMessages(convID, 0)
+	msgs, err := messagesFromLines(lines)
 	if err != nil {
 		return nil, err
 	}
@@ -200,22 +191,13 @@ func (r *ConversationRepository) Load(ctx context.Context, convID string) (*aggr
 // LoadAt slices the global logical history — sealed segments first, then
 // active — with clamped indexes and negative-from-end semantics.
 func (r *ConversationRepository) LoadAt(ctx context.Context, convID string, start, end int) ([]entity.Message, error) {
-	if err := validID(convID); err != nil {
-		return nil, err
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	unlock, err := r.lockStore()
+	r.historyMu.Lock()
+	defer r.historyMu.Unlock()
+	_, lines, err := r.snapshotHistory(convID, true)
 	if err != nil {
 		return nil, err
 	}
-	defer unlock()
-
-	meta, err := r.readMeta(convID)
-	if err != nil {
-		return nil, err
-	}
-	msgs, err := r.loadMessages(convID, meta.SealedSegments)
+	msgs, err := messagesFromLines(lines)
 	if err != nil {
 		return nil, err
 	}
@@ -236,4 +218,30 @@ func (r *ConversationRepository) LoadAt(ctx context.Context, convID string, star
 		return nil, nil
 	}
 	return msgs[start:end], nil
+}
+
+// snapshotHistory captures one committed view across metadata and the segments.
+// Decoding the copied lines does not need either store lock.
+func (r *ConversationRepository) snapshotHistory(convID string, includeSealed bool) (metaRecord, [][]byte, error) {
+	if err := validID(convID); err != nil {
+		return metaRecord{}, nil, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	unlock, err := r.lockStore()
+	if err != nil {
+		return metaRecord{}, nil, err
+	}
+	defer unlock()
+
+	meta, err := r.readMeta(convID)
+	if err != nil {
+		return metaRecord{}, nil, err
+	}
+	sealedCount := 0
+	if includeSealed {
+		sealedCount = meta.SealedSegments
+	}
+	lines, err := r.readMessageLines(convID, sealedCount)
+	return meta, lines, err
 }

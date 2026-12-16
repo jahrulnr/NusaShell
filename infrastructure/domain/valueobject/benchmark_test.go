@@ -35,8 +35,6 @@ func TestNameKey(t *testing.T) {
 	}
 }
 
-func f64p(v float64) *float64 { return &v }
-
 func arenaEntry(key string, effort enum.Effort, score float64) BenchmarkEntry {
 	return BenchmarkEntry{Source: SourceArena, ModelDisplay: "M", Key: key, Score: score, Effort: effort}
 }
@@ -51,7 +49,7 @@ func arenaInput(entries []BenchmarkEntry, fetched time.Time, th Thresholds) Sour
 
 func TestDecide(t *testing.T) {
 	now := time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)
-	th := Thresholds{FrontierMin: f64p(1400), MidMin: f64p(1200)}
+	th := Thresholds{FrontierMin: new(1400.0), MidMin: new(1200.0)}
 
 	t.Run("override wins without any score", func(t *testing.T) {
 		tier := TierFrontier
@@ -276,7 +274,7 @@ func TestMatchEntries(t *testing.T) {
 
 func TestDecideEffortAware(t *testing.T) {
 	now := time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)
-	arenaTh := Thresholds{FrontierMin: f64p(1400), MidMin: f64p(1200)}
+	arenaTh := Thresholds{FrontierMin: new(1400.0), MidMin: new(1200.0)}
 	arenaRows := []BenchmarkEntry{
 		arenaEntry("k", "", 1300),
 		arenaEntry("k", enum.EffortHigh, 1500),
@@ -360,7 +358,7 @@ func TestDecideEffortAware(t *testing.T) {
 
 func TestDecideArenaAlias(t *testing.T) {
 	now := time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)
-	arenaTh := Thresholds{FrontierMin: f64p(1400), MidMin: f64p(1200)}
+	arenaTh := Thresholds{FrontierMin: new(1400.0), MidMin: new(1200.0)}
 	pin := func(s string) *string { return &s }
 
 	// The key lookup would find the 1300 mid row; the pin names a
@@ -431,7 +429,7 @@ func TestDecideArenaAlias(t *testing.T) {
 
 func TestDecidePlusKey(t *testing.T) {
 	now := time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)
-	arenaTh := Thresholds{FrontierMin: f64p(1400), MidMin: f64p(1200)}
+	arenaTh := Thresholds{FrontierMin: new(1400.0), MidMin: new(1200.0)}
 	// The upstream pair that used to collide: "+" is the token "plus",
 	// so the two rows key differently and each resolves alone.
 	rows := []BenchmarkEntry{

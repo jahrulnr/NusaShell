@@ -161,7 +161,7 @@ func TestSaveConcurrent(t *testing.T) {
 	done := make(chan error, 2)
 	go func() { done <- store.Save(ctx, snap(1, time.Now())) }()
 	go func() { done <- store.Save(ctx, snap(2, time.Now())) }()
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		if err := <-done; err != nil {
 			t.Fatalf("Save: %v", err)
 		}

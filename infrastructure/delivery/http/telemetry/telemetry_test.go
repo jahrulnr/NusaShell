@@ -244,7 +244,7 @@ func capRouter(t *testing.T) *gin.Engine {
 	t.Helper()
 	now := time.Now()
 	calls := make([]valueobject.ModelCall, 0, 60)
-	for i := 0; i < 60; i++ {
+	for i := range 60 {
 		calls = append(calls, valueobject.ModelCall{
 			At: now.Add(-time.Hour), ConversationID: "room-cap",
 			Runtime: enum.RuntimeHarness, RuntimeID: "prov-cap",

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math/rand/v2"
 	"os"
+	"slices"
 	"sync"
 	"time"
 
@@ -291,12 +292,7 @@ func extendCategories(req []valueobject.BackupCategory, declared []valueobject.B
 }
 
 func hasCategory(cats []valueobject.BackupCategory, c valueobject.BackupCategory) bool {
-	for _, x := range cats {
-		if x == c {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(cats, c)
 }
 
 // runConfirm is the confirm job: stage the archive, write the marker,

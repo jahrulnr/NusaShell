@@ -18,7 +18,7 @@ import (
 func chunkFor(path string, lines int) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "diff --git a/%s b/%s\nindex 0000000..1111111 100644\n--- a/%s\n+++ b/%s\n@@ -0,0 +1,%d @@\n", path, path, path, path, lines)
-	for i := 0; i < lines; i++ {
+	for i := range lines {
 		fmt.Fprintf(&b, "+line %d of %s\n", i, path)
 	}
 	return b.String()
@@ -32,11 +32,11 @@ func statFor(path string, added int) dservice.GitStat {
 // diffSection returns the text after the "Staged diff:" header.
 func diffSection(t *testing.T, user string) string {
 	t.Helper()
-	i := strings.Index(user, "Staged diff:\n")
-	if i < 0 {
+	_, after, ok := strings.Cut(user, "Staged diff:\n")
+	if !ok {
 		t.Fatalf("user text has no Staged diff section: %q", user)
 	}
-	return user[i+len("Staged diff:\n"):]
+	return after
 }
 
 // excerptCount counts the per-file excerpts in a diff section: each starts
@@ -110,7 +110,7 @@ func TestMessageInputSections(t *testing.T) {
 			t.Fatal("cut body lacks the ellipsis")
 		}
 		// The rendered body line stays within the bound.
-		for _, line := range strings.Split(user, "\n") {
+		for line := range strings.SplitSeq(user, "\n") {
 			if strings.HasPrefix(line, "  ") && len(line) > messageCommitBody+8 {
 				t.Fatalf("body line is %d bytes, over the %d bound", len(line)-2, messageCommitBody)
 			}
@@ -119,7 +119,7 @@ func TestMessageInputSections(t *testing.T) {
 
 	t.Run("the commits section is bounded", func(t *testing.T) {
 		var commits []dservice.GitCommitText
-		for i := 0; i < 8; i++ {
+		for i := range 8 {
 			commits = append(commits, dservice.GitCommitText{Subject: fmt.Sprintf("commit %d", i), Body: strings.Repeat("x", 3000)})
 		}
 		// A tight budget shrinks the section below its 6 KiB cap: 40 KB of
@@ -135,7 +135,7 @@ func TestMessageInputSections(t *testing.T) {
 func TestMessageInputFilesList(t *testing.T) {
 	stats := make([]dservice.GitStat, 0, 30)
 	var diff strings.Builder
-	for i := 0; i < 30; i++ {
+	for i := range 30 {
 		p := fmt.Sprintf("f%02d.go", i)
 		stats = append(stats, statFor(p, i+1))
 		diff.WriteString(chunkFor(p, i+1))
@@ -239,7 +239,7 @@ func TestMessageInputExcerpts(t *testing.T) {
 	t.Run("a share under 512 bytes stops allocation with a counted note", func(t *testing.T) {
 		var stats []dservice.GitStat
 		var diff strings.Builder
-		for i := 0; i < 20; i++ {
+		for i := range 20 {
 			p := fmt.Sprintf("f%02d.go", i)
 			stats = append(stats, statFor(p, 100))
 			diff.WriteString(chunkFor(p, 100))
@@ -285,8 +285,8 @@ func excerptOf(t *testing.T, section, path string) string {
 		t.Fatalf("no excerpt for %s", path)
 	}
 	rest := section[start+1:]
-	if i := strings.Index(rest, "\ndiff --git a/"); i >= 0 {
-		return rest[:i]
+	if before, _, ok := strings.Cut(rest, "\ndiff --git a/"); ok {
+		return before
 	}
 	return rest
 }
@@ -303,7 +303,7 @@ func abs(n int) int {
 func fixture250() ([]dservice.GitStat, string) {
 	var stats []dservice.GitStat
 	var diff strings.Builder
-	for i := 0; i < 246; i++ {
+	for i := range 246 {
 		p := fmt.Sprintf("pkg/f%03d.go", i)
 		lines := 5 + (i*37)%60
 		stats = append(stats, statFor(p, lines))

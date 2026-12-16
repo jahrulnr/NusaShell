@@ -2,8 +2,6 @@ package control
 
 import "slices"
 
-import "strings"
-
 // SurfaceID includes selectable and policy-excluded receipt surfaces.
 type SurfaceID string
 
@@ -52,11 +50,6 @@ var excludedSurfaces = []SurfaceID{
 	SurfaceExecutablesCache,
 }
 
-// SelectableSurfaces returns the canonical catalog in contract order.
-func SelectableSurfaces() []SurfaceID {
-	return append([]SurfaceID(nil), selectableSurfaces...)
-}
-
 // ExcludedSurfaces returns policy exclusions, which cannot be requested.
 func ExcludedSurfaces() []SurfaceID {
 	return append([]SurfaceID(nil), excludedSurfaces...)
@@ -80,17 +73,4 @@ func IsKnownSurface(surface SurfaceID) bool {
 
 func isExcluded(surface SurfaceID) bool {
 	return slices.Contains(excludedSurfaces, surface)
-}
-
-func ParseSurfaceID(value string) (SurfaceID, bool) {
-	surface := SurfaceID(value)
-	return surface, IsKnownSurface(surface)
-}
-
-func JoinSurfaces(surfaces []SurfaceID) string {
-	parts := make([]string, len(surfaces))
-	for i, surface := range surfaces {
-		parts[i] = string(surface)
-	}
-	return strings.Join(parts, ", ")
 }

@@ -58,7 +58,7 @@ func TestThreadVectorsScopesAndWindow(t *testing.T) {
 	ctx := context.Background()
 	base := time.UnixMilli(1700000000000)
 	var rows []drepo.ThreadVector
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		rows = append(rows, drepo.ThreadVector{
 			ConversationID: "c1", Seq: i, Model: "prov/m1",
 			Vector: []float32{float32(i)}, CreatedAt: base.Add(time.Duration(i) * time.Second),

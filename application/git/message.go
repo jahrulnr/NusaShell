@@ -96,7 +96,7 @@ func commitsText(commits []dservice.GitCommitText, cap int) string {
 		if body := cutCommitBody(c.Body); body != "" {
 			var b strings.Builder
 			b.WriteString(block)
-			for _, line := range strings.Split(body, "\n") {
+			for line := range strings.SplitSeq(body, "\n") {
 				if line == "" {
 					b.WriteString("\n")
 				} else {

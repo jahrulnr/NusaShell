@@ -156,8 +156,7 @@ func TestSweepIndexesEveryLiveTicketOnce(t *testing.T) {
 	embed := &fakeEmbedder{model: "prov/m1"}
 	x := New(store, embed, nil)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	x.Run(ctx)
 
 	if got := store.count(); got != 3 {
@@ -299,7 +298,7 @@ func TestRetrySweepIndexesOnlyMissing(t *testing.T) {
 
 func TestSweepEmbedsEachPendingTicketOnce(t *testing.T) {
 	store := newFakeStore()
-	for i := 0; i < 40; i++ {
+	for i := range 40 {
 		id := fmt.Sprintf("t%02d", i)
 		store.tickets[id] = drepo.BoardTicketRef{ID: id, ProjectID: "p1", Title: "title " + id, Body: "body " + id}
 	}

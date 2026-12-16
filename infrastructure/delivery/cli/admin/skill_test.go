@@ -65,10 +65,7 @@ func (f *skillFakeServer) serve(w http.ResponseWriter, r *http.Request) {
 		if offset > len(all) {
 			offset = len(all)
 		}
-		end := offset + limit
-		if end > len(all) {
-			end = len(all)
-		}
+		end := min(offset+limit, len(all))
 		payload, _ := json.Marshal(map[string]any{
 			"data":        all[offset:end],
 			"total":       len(all),

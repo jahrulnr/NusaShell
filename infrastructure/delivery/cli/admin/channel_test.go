@@ -249,7 +249,7 @@ func TestChannelWhatsAppGroupAndPicture(t *testing.T) {
 			return
 		}
 		gotQuery = r.URL.RawQuery
-		user := strings.SplitN(r.URL.Query().Get("chat"), "@", 2)[0]
+		user, _, _ := strings.Cut(r.URL.Query().Get("chat"), "@")
 		name := "avatar-" + user + ".png"
 		if r.URL.Query().Get("full") == "1" {
 			name = "avatar-" + user + "-full.png"

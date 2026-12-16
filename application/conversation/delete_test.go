@@ -629,6 +629,8 @@ func TestDeleteReportIdleRefusesBusyRoom(t *testing.T) {
 			t.Fatal("send did not finish after release")
 		}
 	}
+	// Send replies before the worker clears its running slot.
+	waitIdle(t, app, "r1")
 	if _, err := app.DeleteReport(ctx, "r1", true); err != nil {
 		t.Fatalf("idle delete once quiet: %v", err)
 	}

@@ -333,8 +333,6 @@ func newGuardE2E(t *testing.T, decide func(checkpoint, subject string) stubAnswe
 	return &guardE2E{app: app, ch: ch, rooms: rooms, guard: guardApp, convs: convs, providers: providers, svc: svc, stub: stub, runner: runner, contacts: contacts}
 }
 
-func confE2E(f float64) *float64 { return &f }
-
 // auditByCheckpoint reads the guard log back, one row per checkpoint the
 // test expects, newest first.
 func (e *guardE2E) auditByCheckpoint(t *testing.T) map[enum.GuardCheckpoint][]valueobject.GuardRecord {
@@ -358,9 +356,9 @@ func TestGuardE2ELowConfidenceAllowDelivers(t *testing.T) {
 	e := newGuardE2E(t, func(checkpoint, subject string) stubAnswer {
 		switch checkpoint {
 		case "input":
-			return stubAnswer{choice: "allow", confidence: confE2E(0.16)}
+			return stubAnswer{choice: "allow", confidence: new(0.16)}
 		case "reply":
-			return stubAnswer{choice: "allow", confidence: confE2E(0.26)}
+			return stubAnswer{choice: "allow", confidence: new(0.26)}
 		}
 		return stubAnswer{choice: "deny"}
 	}, "Hey! How can I help you today?")
@@ -436,7 +434,7 @@ func TestGuardE2EReplyDenyWithholds(t *testing.T) {
 	e := newGuardE2E(t, func(checkpoint, subject string) stubAnswer {
 		switch checkpoint {
 		case "input":
-			return stubAnswer{choice: "allow", confidence: confE2E(0.62)}
+			return stubAnswer{choice: "allow", confidence: new(0.62)}
 		case "reply":
 			return stubAnswer{choice: "deny"}
 		}

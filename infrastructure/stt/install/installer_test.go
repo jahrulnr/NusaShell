@@ -173,7 +173,7 @@ func TestInstallCancelLeavesNoFile(t *testing.T) {
 		w.Header().Set("Content-Length", "1000000")
 		w.WriteHeader(200)
 		fl, _ := w.(http.Flusher)
-		for i := 0; i < 50; i++ {
+		for range 50 {
 			select {
 			case <-r.Context().Done():
 				return

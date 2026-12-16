@@ -54,32 +54,12 @@ func (e *Error) Unwrap() []error {
 	return []error{e.Sentinel, e.Cause}
 }
 
-func NewError(code, message string, exitCode int) *Error {
-	return &Error{Code: code, Message: message, ExitCode: exitCode}
-}
-
-func Usage(message string) *Error {
-	return NewError("MIGRATION_USAGE", message, 2)
-}
-
-func Operational(code, message string) *Error {
-	return NewError(code, message, 1)
-}
-
 // ErrorCode returns the stable identifier for an error chain.
 func ErrorCode(err error) string {
 	if migrationErr, ok := errors.AsType[*Error](err); ok {
 		return migrationErr.Code
 	}
 	return ""
-}
-
-// ExitCode returns the CLI exit code for an error chain.
-func ExitCode(err error) int {
-	if migrationErr, ok := errors.AsType[*Error](err); ok {
-		return migrationErr.ExitCode
-	}
-	return 1
 }
 
 func validationError(code, artifact string, cause error) error {

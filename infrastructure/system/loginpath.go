@@ -18,7 +18,7 @@ func mergeWindowsPathLists(lists ...string) string {
 	seen := map[string]bool{}
 	var out []string
 	for _, list := range lists {
-		for _, entry := range strings.Split(list, ";") {
+		for entry := range strings.SplitSeq(list, ";") {
 			if entry == "" {
 				continue
 			}

@@ -27,7 +27,7 @@ func TestFinishedHooksReadSkillModeLiveThroughOneHub(t *testing.T) {
 	cfg := config.NewConfig()
 	cfg.Storage.Dir = t.TempDir()
 	cfg.Skills.Improvement = "off"
-	cfg.Skills.Review.Cadence = intPtr(1)
+	cfg.Skills.Review.Cadence = new(1)
 	cfg.Skills.Review.Model.Agent = "fixture"
 	configPath := writeConfigForTest(t, cfg)
 	eng, err := compose(cfg, nil, configPath, t.TempDir(), testCredentials{})
@@ -168,7 +168,7 @@ func TestSkillManageReadsCatalogBudgetAfterSettingsChange(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	cfg := config.NewConfig()
 	cfg.Storage.Dir = t.TempDir()
-	cfg.Skills.CatalogMaxBytes = intPtr(4096)
+	cfg.Skills.CatalogMaxBytes = new(4096)
 	configPath := writeConfigForTest(t, cfg)
 	eng, err := compose(cfg, nil, configPath, t.TempDir(), testCredentials{})
 	if err != nil {

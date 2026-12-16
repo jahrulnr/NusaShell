@@ -342,7 +342,7 @@ func TestPrepareExtendWorkOwnerPassword(t *testing.T) {
 			if err := repoauth.New(db).SetOwnerPassword(ctx, hash, generated); err != nil {
 				t.Fatal(err)
 			}
-			for i := 0; i < sessions; i++ {
+			for i := range sessions {
 				if _, err := db.ExecContext(ctx, `INSERT INTO sessions (token_hash, csrf_token, created_at, last_seen_at, expires_at)
 					VALUES (?, 'csrf', 1, 1, 4102444800)`, "src-sess-"+string(rune('a'+i))); err != nil {
 					t.Fatal(err)

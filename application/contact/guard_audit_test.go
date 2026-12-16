@@ -44,13 +44,9 @@ var (
 	guardInputOnly = valueobject.GuardCheckpoints{Input: true}
 )
 
-func guardPtr(c valueobject.GuardCheckpoints) *valueobject.GuardCheckpoints { return &c }
-
 func guardRules(c valueobject.GuardCheckpoints) *valueobject.GuardRules {
 	return &valueobject.GuardRules{GuardCheckpoints: c, Prompt: "be kind"}
 }
-
-func strPtr(s string) *string { return &s }
 
 func TestContactGuardOverrideChangeIsAuditedOnce(t *testing.T) {
 	a, audit, ctx := setupAudit(t)
@@ -87,7 +83,7 @@ func TestContactGuardOverrideChangeIsAuditedOnce(t *testing.T) {
 		t.Fatal("no guard model was assigned but the row says one was")
 	}
 	// The same save again changes nothing effective: no second row.
-	if _, err := a.Update(ctx, v.ID, UpdateInput{Name: strPtr("Ana Two")}); err != nil {
+	if _, err := a.Update(ctx, v.ID, UpdateInput{Name: new("Ana Two")}); err != nil {
 		t.Fatal(err)
 	}
 	if rows := auditList(t, audit, ctx, enum.GuardScopeContact); len(rows) != 1 {
@@ -135,7 +131,7 @@ func TestContactPolicySwapAndGuardAssigned(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.Update(ctx, v.ID, UpdateInput{Policy: strPtr("input-only")}); err != nil {
+	if _, err := a.Update(ctx, v.ID, UpdateInput{Policy: new("input-only")}); err != nil {
 		t.Fatal(err)
 	}
 	rows := auditList(t, audit, ctx, enum.GuardScopeContact)
@@ -152,7 +148,7 @@ func TestContactPolicySwapAndGuardAssigned(t *testing.T) {
 	if rows := auditList(t, audit, ctx, enum.GuardScopeContact); len(rows) != 2 {
 		t.Fatalf("override save rows = %d", len(rows))
 	}
-	if _, err := a.Update(ctx, v.ID, UpdateInput{Policy: strPtr("trusted")}); err != nil {
+	if _, err := a.Update(ctx, v.ID, UpdateInput{Policy: new("trusted")}); err != nil {
 		t.Fatal(err)
 	}
 	if rows := auditList(t, audit, ctx, enum.GuardScopeContact); len(rows) != 2 {
@@ -185,7 +181,7 @@ func TestGroupGuardChangesAudited(t *testing.T) {
 	// A new group starts all-off (#127), so an explicit all-on save is a
 	// change from the off baseline.
 	if _, err := a.SaveGroup(ctx, GroupView{Channel: "whatsapp", ChatID: "g@g.us", Name: "G", Ceiling: "trusted",
-		MemberDefault: "refuse", Guard: guardPtr(valueobject.AllGuardCheckpoints), Enabled: on}); err != nil {
+		MemberDefault: "refuse", Guard: new(valueobject.AllGuardCheckpoints), Enabled: on}); err != nil {
 		t.Fatal(err)
 	}
 	rows := auditList(t, audit, ctx, enum.GuardScopeGroup)
@@ -195,7 +191,7 @@ func TestGroupGuardChangesAudited(t *testing.T) {
 	}
 	// Saving the same toggles again records nothing.
 	if _, err := a.SaveGroup(ctx, GroupView{Channel: "whatsapp", ChatID: "g@g.us", Name: "G", Ceiling: "trusted",
-		MemberDefault: "refuse", Guard: guardPtr(valueobject.AllGuardCheckpoints), Enabled: on}); err != nil {
+		MemberDefault: "refuse", Guard: new(valueobject.AllGuardCheckpoints), Enabled: on}); err != nil {
 		t.Fatal(err)
 	}
 	if rows := auditList(t, audit, ctx, enum.GuardScopeGroup); len(rows) != 1 {
@@ -203,7 +199,7 @@ func TestGroupGuardChangesAudited(t *testing.T) {
 	}
 	// All checkpoints back off is a second change.
 	if _, err := a.SaveGroup(ctx, GroupView{Channel: "whatsapp", ChatID: "g@g.us", Name: "G", Ceiling: "trusted",
-		MemberDefault: "refuse", Guard: guardPtr(guardAllOff), Enabled: on}); err != nil {
+		MemberDefault: "refuse", Guard: new(guardAllOff), Enabled: on}); err != nil {
 		t.Fatal(err)
 	}
 	rows = auditList(t, audit, ctx, enum.GuardScopeGroup)
@@ -238,7 +234,7 @@ func TestGroupGuardChangeWithPaddedKeysUsesCanonicalScope(t *testing.T) {
 	// The same group addressed with padded keys, one checkpoint on: one
 	// change, scoped by the canonical id.
 	if _, err := a.SaveGroup(ctx, GroupView{Channel: " whatsapp ", ChatID: " g@g.us ", Name: "G", Ceiling: "trusted",
-		MemberDefault: "refuse", Guard: guardPtr(guardInputOnly), Enabled: on}); err != nil {
+		MemberDefault: "refuse", Guard: new(guardInputOnly), Enabled: on}); err != nil {
 		t.Fatal(err)
 	}
 	rows := auditList(t, audit, ctx, enum.GuardScopeGroup)
@@ -256,7 +252,7 @@ func TestGroupGuardChangeWithPaddedKeysUsesCanonicalScope(t *testing.T) {
 	}
 	// The identical padded save again changes nothing: no second row.
 	if _, err := a.SaveGroup(ctx, GroupView{Channel: " whatsapp ", ChatID: " g@g.us ", Name: "G", Ceiling: "trusted",
-		MemberDefault: "refuse", Guard: guardPtr(guardInputOnly), Enabled: on}); err != nil {
+		MemberDefault: "refuse", Guard: new(guardInputOnly), Enabled: on}); err != nil {
 		t.Fatal(err)
 	}
 	if rows := auditList(t, audit, ctx, enum.GuardScopeGroup); len(rows) != 1 {

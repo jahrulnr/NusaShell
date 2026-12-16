@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	appagent "github.com/jahrulnr/nusashell/application/agent"
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	appproject "github.com/jahrulnr/nusashell/application/project"
@@ -25,7 +26,6 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
-	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
@@ -1103,41 +1103,11 @@ func unadmitted(t Thread) bool {
 	return t.Runtime == "none" && !t.Busy && t.Messages == 0
 }
 
-// offeredModel accepts an empty model — the agent keeps its own default —
-// and a model id the catalog the server negotiated offers: a row id, plain
-// or group, or a member id inside a group row's Members (#285 design B — a
-// group key resolves to a member at send time, a member id is sent
-// verbatim). Anything else is refused before a room exists, and the refusal
-// names the ids that catalog actually offers.
+// offeredModel is the spawn gate's name for the shared offered-model rule;
+// the check itself lives in appagent so a persona's suggested model passes
+// the same gate before it is stored.
 func (a *App) offeredModel(ctx context.Context, agent, model string) error {
-	model = strings.TrimSpace(model)
-	if agent == "" || model == "" {
-		return nil
-	}
-	if a.models == nil {
-		return apperror.New(503, "agent model catalog is unavailable", nil)
-	}
-	cat, err := a.models.Catalog(ctx, agent)
-	if err != nil {
-		return err
-	}
-	ids := make([]string, 0, len(cat.Models))
-	for _, m := range cat.Models {
-		if m.ID == "" {
-			continue
-		}
-		if m.ID == model || slices.ContainsFunc(m.Members, func(mm dservice.AgentModelMember) bool { return mm.ID == model }) {
-			return nil
-		}
-		ids = append(ids, m.ID)
-		for _, mm := range m.Members {
-			ids = append(ids, mm.ID)
-		}
-	}
-	if len(ids) == 0 {
-		return apperror.New(400, "this agent's model catalog has not been negotiated; omit model to use its default", nil)
-	}
-	return apperror.New(400, fmt.Sprintf("the agent does not offer model %q; it offers %s", model, strings.Join(ids, ", ")), nil)
+	return appagent.OfferedModel(ctx, a.models, agent, model)
 }
 
 // start runs one turn in the background. A title rides the send's

@@ -186,7 +186,7 @@ func TestAgentV2MessageLiveTurnStoresTheLatestUpsert(t *testing.T) {
 		t.Fatal(err)
 	}
 	var wireLines []string
-	for _, line := range strings.Split(string(traceBytes), "\n") {
+	for line := range strings.SplitSeq(string(traceBytes), "\n") {
 		if strings.HasPrefix(line, "v2_update ") {
 			wireLines = append(wireLines, line)
 		}

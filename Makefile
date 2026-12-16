@@ -71,11 +71,15 @@ lint-go: deadcode
 deadcode:
 	go tool deadcode -test -filter=github.com/jahrulnr/nusashell ./...
 
+# Limit concurrent Node test files so a large suite does not starve the
+# render timers it is exercising on a shared development machine.
+WEB_TEST_CONCURRENCY ?= 4
+
 # Syntax-checks the WebUI sources (vendored files excluded), then runs the
 # controller and projection tests under Node's built-in runner.
 test-web:
 	@for f in web/app.js web/lib/*.js web/components/*.js; do node --check "$$f" || exit 1; done
-	node --import ./web/tests/register.mjs --test web/tests/*.test.mjs
+	node --import ./web/tests/register.mjs --test --test-concurrency=$(WEB_TEST_CONCURRENCY) web/tests/*.test.mjs
 
 # Biome unused-import/var lint + Knip module-graph dead code. DevDependencies
 # live under web/ only — runtime still has no npm/build step (see web/README.md).

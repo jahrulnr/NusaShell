@@ -127,7 +127,7 @@ func int64Query(c *gin.Context, key string) (int64, error) {
 
 func csv(c *gin.Context, key string) []string {
 	var out []string
-	for _, part := range strings.Split(c.Query(key), ",") {
+	for part := range strings.SplitSeq(c.Query(key), ",") {
 		if part = strings.TrimSpace(part); part != "" {
 			out = append(out, part)
 		}

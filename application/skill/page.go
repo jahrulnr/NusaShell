@@ -77,10 +77,7 @@ func ListPage(ctx context.Context, deps ListDeps, workspace string, query SkillQ
 		Offset:      query.Offset,
 		Limit:       query.Limit,
 	}
-	start := query.Offset
-	if start > len(matched) {
-		start = len(matched)
-	}
+	start := min(query.Offset, len(matched))
 	end := len(matched)
 	if query.Limit <= len(matched)-start {
 		end = start + query.Limit

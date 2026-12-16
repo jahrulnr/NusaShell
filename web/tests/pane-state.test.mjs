@@ -177,7 +177,7 @@ test('F2 a missing restored folder shows the note and the nearest parent', async
   const r = filesRoom({ files: { path: '/a/gone/deep', hidden: false } });
   const host = mountFiles(r, filesRoots(['/a']));
   await until(() => host.textContent.includes('That folder is gone. Showing its nearest parent.'), 'the gone note never showed');
-  assert.ok(host.textContent.includes('keep'), 'the parent listing never rendered');
+  await until(() => host.querySelector('[data-file-row="/a/keep"]'), 'the parent listing never rendered');
   assert.equal(r.panes.files.path, '/a');
   host.remove();
 });

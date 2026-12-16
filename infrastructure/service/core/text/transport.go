@@ -117,13 +117,11 @@ func DoRequest(ctx context.Context, client *http.Client, req *http.Request) (*ht
 
 func transportFailure(phase requestPhase, err error) (kind, message string) {
 	connectTimedOut := false
-	var phaseErr *transportPhaseError
-	if errors.As(err, &phaseErr) {
+	if phaseErr, ok := errors.AsType[*transportPhaseError](err); ok {
 		phase = phaseErr.phase
 		connectTimedOut = phaseErr.timeout
 	}
-	var dnsErr *net.DNSError
-	if errors.As(err, &dnsErr) {
+	if dnsErr, ok := errors.AsType[*net.DNSError](err); ok {
 		if dnsErr.IsNotFound {
 			return "dns_not_found", "provider DNS name does not exist"
 		}

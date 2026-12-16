@@ -239,10 +239,7 @@ func (a *App) List(ctx context.Context, q ListQuery) (ListPage, error) {
 		return strings.Compare(x.ID(), y.ID())
 	})
 	page := ListPage{Items: []View{}, Total: len(matched)}
-	start := max(q.Offset, 0)
-	if start > len(matched) {
-		start = len(matched)
-	}
+	start := min(max(q.Offset, 0), len(matched))
 	end := len(matched)
 	if q.Limit > 0 && q.Limit < end-start {
 		end = start + q.Limit

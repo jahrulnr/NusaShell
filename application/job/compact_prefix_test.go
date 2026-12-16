@@ -117,7 +117,7 @@ func TestCompactionRequestKeepsTheTurnPrefix(t *testing.T) {
 	// Enough tool schemas to make the turn's tools block realistic; the
 	// handoff's single summary tool is a known, separate divergence.
 	tools := map[string]dservice.Tool{}
-	for i := 0; i < 24; i++ {
+	for i := range 24 {
 		params := fmt.Sprintf(`{"type":"object","properties":{"arg%d":{"type":"string","description":"%s"}},"required":["arg%d"]}`,
 			i, strings.Repeat("p", 2200), i)
 		schema, err := valueobject.NewToolSchema(fmt.Sprintf("tool_%02d", i), fmt.Sprintf("prefix test tool %d", i), json.RawMessage(params), true, enum.ToolPermissionAgent)
@@ -139,7 +139,7 @@ func TestCompactionRequestKeepsTheTurnPrefix(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for i := 0; i < 80; i++ {
+	for i := range 80 {
 		u, err := entity.NewMessage(enum.RoleUser, fmt.Sprintf("user step %d: %s", i, strings.Repeat("u", 200)))
 		if err != nil {
 			t.Fatal(err)

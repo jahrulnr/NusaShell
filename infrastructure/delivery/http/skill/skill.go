@@ -308,7 +308,7 @@ func skillGroupParams(c *gin.Context) ([]enum.SkillGroup, bool) {
 	}
 	var groups []enum.SkillGroup
 	seen := map[enum.SkillGroup]bool{}
-	for _, v := range strings.Split(raw, ",") {
+	for v := range strings.SplitSeq(raw, ",") {
 		v = strings.TrimSpace(v)
 		if v == "" {
 			continue

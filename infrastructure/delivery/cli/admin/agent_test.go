@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -55,8 +56,8 @@ func (f *fakeAgentServer) recorded() []string {
 func (f *fakeAgentServer) bodyFor(call string) map[string]any {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	for i := len(f.calls) - 1; i >= 0; i-- {
-		if f.calls[i] == call {
+	for i, v := range slices.Backward(f.calls) {
+		if v == call {
 			return f.bodies[i]
 		}
 	}
@@ -179,7 +180,7 @@ func TestAgentRestartPrintsBeforeAndAfter(t *testing.T) {
 		!strings.Contains(out, "the next turn starts it again") {
 		t.Fatalf("output = %q", out)
 	}
-	for _, line := range strings.Split(strings.TrimRight(out, "\n"), "\n") {
+	for line := range strings.SplitSeq(strings.TrimRight(out, "\n"), "\n") {
 		if strings.HasPrefix(line, "after:") && strings.Contains(line, "pid") {
 			t.Fatalf("after line kept the stale pid: %q", line)
 		}
@@ -360,7 +361,7 @@ func TestAgentLogoutPrintsBeforeAndAfter(t *testing.T) {
 	if !strings.Contains(out, "before: running (pid 7)\n") || !strings.Contains(out, "after: stopped\n") {
 		t.Fatalf("output = %q", out)
 	}
-	for _, line := range strings.Split(strings.TrimRight(out, "\n"), "\n") {
+	for line := range strings.SplitSeq(strings.TrimRight(out, "\n"), "\n") {
 		if strings.HasPrefix(line, "after:") && strings.Contains(line, "pid") {
 			t.Fatalf("after line kept the stale pid: %q", line)
 		}

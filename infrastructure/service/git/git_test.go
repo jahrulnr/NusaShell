@@ -1023,9 +1023,8 @@ func run(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	out, err := gitOutput(dir, args...)
 	if err != nil {
-		var exit *exec.ExitError
 		stderr := ""
-		if errors.As(err, &exit) {
+		if exit, ok := errors.AsType[*exec.ExitError](err); ok {
 			stderr = string(exit.Stderr)
 		}
 		t.Fatalf("git %s (in %s): %v\n%s", strings.Join(args, " "), dir, err, stderr)

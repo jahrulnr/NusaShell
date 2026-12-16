@@ -186,8 +186,7 @@ func (c *Channel) PairPhone(ctx context.Context, phone string) error {
 		// An IQError can carry the request stanza — and with it the phone
 		// number — in its nodes; the cause chain keeps only the status.
 		cause := err
-		var iqe *whatsmeow.IQError
-		if errors.As(err, &iqe) {
+		if iqe, ok := errors.AsType[*whatsmeow.IQError](err); ok {
 			cause = fmt.Errorf("info query returned status %d: %s", iqe.Code, iqe.Text)
 		}
 		return fail(apperror.New(502, "WhatsApp refused the pairing request", cause))

@@ -357,8 +357,8 @@ func (m Message) Closing() string {
 	if len(tail) > 0 {
 		return strings.TrimSpace(strings.Join(tail, "\n\n"))
 	}
-	for i := len(m.parts) - 1; i >= 0; i-- {
-		if p := m.parts[i]; p.Kind == MessagePartText && strings.TrimSpace(p.Text) != "" {
+	for _, p := range slices.Backward(m.parts) {
+		if p.Kind == MessagePartText && strings.TrimSpace(p.Text) != "" {
 			return strings.TrimSpace(p.Text)
 		}
 	}

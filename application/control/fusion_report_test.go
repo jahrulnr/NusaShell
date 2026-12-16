@@ -88,7 +88,7 @@ func TestHandoffReportIsTheClosingTextOfAnACPReply(t *testing.T) {
 	side := sidekickRoom(t, rooms)
 	progress := strings.Repeat("Now the next step of the work, in detail. ", 20)
 	var parts []entity.MessagePart
-	for i := 0; i < 20; i++ {
+	for i := range 20 {
 		parts = append(parts, entity.MessagePart{Kind: entity.MessagePartText, Text: progress})
 		parts = append(parts, entity.MessagePart{Kind: entity.MessagePartToolCall, ToolCallID: "c" + string(rune('a'+i))})
 	}

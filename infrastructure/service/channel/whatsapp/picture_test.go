@@ -177,7 +177,7 @@ func TestPictureFileCommunityRetry(t *testing.T) {
 	srv := pictureServer(t, []byte("commimg"), "image/jpeg", nil)
 	defer srv.Close()
 	lc := &fakeLookup{loggedIn: true,
-		groupInfo: &types.GroupInfo{GroupParent: types.GroupParent{IsParent: true}},
+		groupInfo: &types.GroupInfo{IsParent: true},
 		picFn: func(_ types.JID, params *whatsmeow.GetProfilePictureParams) (*types.ProfilePictureInfo, error) {
 			if !params.IsCommunity {
 				return nil, whatsmeow.ErrProfilePictureUnauthorized
@@ -204,7 +204,7 @@ func TestPictureFileCommunityRetry(t *testing.T) {
 
 	// A second unauthorized stays 403 — no third attempt.
 	lc2 := &fakeLookup{loggedIn: true,
-		groupInfo: &types.GroupInfo{GroupParent: types.GroupParent{IsParent: true}},
+		groupInfo: &types.GroupInfo{IsParent: true},
 		picFn: func(types.JID, *whatsmeow.GetProfilePictureParams) (*types.ProfilePictureInfo, error) {
 			return nil, whatsmeow.ErrProfilePictureUnauthorized
 		}}

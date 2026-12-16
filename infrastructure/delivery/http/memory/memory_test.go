@@ -106,7 +106,7 @@ func TestListPagesJSON(t *testing.T) {
 	r, db := routerWithDB(t)
 	repo := repomemory.New(db)
 	ctx := context.Background()
-	for i := 0; i < 120; i++ {
+	for i := range 120 {
 		desc := "desc"
 		if i >= 110 {
 			desc = "special desc"
@@ -183,10 +183,10 @@ func TestSuggestionsPageJSON(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for i := 0; i < 1150; i++ {
+	for i := range 1150 {
 		add("c_new", fmt.Sprintf("fresh-%04d", i))
 	}
-	for i := 0; i < 50; i++ {
+	for i := range 50 {
 		add("c_old", fmt.Sprintf("stale-%04d", i))
 	}
 	if n, err := props.DismissFrom(ctx, "c_old", time.Now()); err != nil || n != 50 {

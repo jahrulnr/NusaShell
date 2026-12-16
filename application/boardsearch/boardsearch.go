@@ -224,7 +224,6 @@ func (x *Indexer) loop() {
 	for {
 		x.mu.Lock()
 		done := x.done
-		ctx := x.runCtx
 		x.mu.Unlock()
 
 		// The worker sleeps on wake, not on an empty dirty set: tickets
@@ -243,7 +242,7 @@ func (x *Indexer) loop() {
 		}
 		batch := x.dirty
 		x.dirty = map[string]struct{}{}
-		ctx = x.runCtx
+		ctx := x.runCtx
 		x.mu.Unlock()
 		if ctx == nil {
 			ctx = context.Background()

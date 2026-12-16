@@ -30,11 +30,3 @@ const (
 )
 
 func (k PluginSourceKind) String() string { return string(k) }
-
-func ParsePluginSourceKind(v string) (PluginSourceKind, bool) {
-	switch k := PluginSourceKind(v); k {
-	case PluginSourcePath, PluginSourceGit:
-		return k, true
-	}
-	return "", false
-}

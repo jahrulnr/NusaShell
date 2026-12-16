@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -255,18 +254,19 @@ func TestUploadUploadingState(t *testing.T) {
 	app := newApp(t, storage, nil, false)
 
 	pr, pw := io.Pipe()
-	var received atomic.Int64
+	defer pr.Close()
+	finishUpload := make(chan struct{})
 	go func() {
-		// Feed the archive in chunks so the upload stays in "uploading".
-		for off := 0; off < len(archive); off += 4096 {
-			end := off + 4096
-			if end > len(archive) {
-				end = len(archive)
-			}
-			pw.Write(archive[off:end])
-			time.Sleep(time.Millisecond)
+		defer pw.Close()
+		split := min(4096, len(archive))
+		if _, err := pw.Write(archive[:split]); err != nil {
+			return
 		}
-		pw.Close()
+		select {
+		case <-finishUpload:
+			_, _ = pw.Write(archive[split:])
+		case <-t.Context().Done():
+		}
 	}()
 
 	type result struct {
@@ -288,11 +288,8 @@ func TestUploadUploadingState(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if intake.State == StateUploading {
+		if intake.State == StateUploading && intake.BytesReceived > 0 {
 			sawUploading = true
-			if intake.BytesReceived > 0 {
-				received.Store(intake.BytesReceived)
-			}
 			// Second upload / unlock / confirm during upload → busy.
 			if _, err := app.Upload(context.Background(), "x", strings.NewReader("y")); !isErr(err, ErrBusy) {
 				t.Fatalf("second upload: want ErrBusy got %v", err)
@@ -308,8 +305,9 @@ func TestUploadUploadingState(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	if !sawUploading {
-		t.Fatal("never observed uploading state")
+		t.Fatal("never observed upload progress")
 	}
+	close(finishUpload)
 
 	res := <-done
 	if res.err != nil {
@@ -317,9 +315,6 @@ func TestUploadUploadingState(t *testing.T) {
 	}
 	if res.intake.State != StateReady {
 		t.Fatalf("final state %s", res.intake.State)
-	}
-	if received.Load() == 0 {
-		t.Fatal("bytesReceived never reported")
 	}
 }
 

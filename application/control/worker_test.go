@@ -21,7 +21,7 @@ func spawnWorker(t *testing.T, app *App, in SpawnInput) (map[string]any, error) 
 
 func TestSpawnWorkerMarksTheRoomAndItsTurn(t *testing.T) {
 	app, rooms, turns := setup(t)
-	out, err := spawnWorker(t, app, SpawnInput{Prompt: "scan the repo", Group: "audit", Notify: boolPtr(true)})
+	out, err := spawnWorker(t, app, SpawnInput{Prompt: "scan the repo", Group: "audit", Notify: new(true)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -333,5 +333,3 @@ func TestWorkerSettledContinuationStillWaitsWhenOwed(t *testing.T) {
 		t.Fatalf("a still-owed continuation settled early: %v", q.enqueued)
 	}
 }
-
-func boolPtr(v bool) *bool { return &v }

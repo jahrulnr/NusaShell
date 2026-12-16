@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"unicode/utf8"
@@ -51,10 +52,8 @@ func (s *Local) ReadResource(ctx context.Context, workspace, name, path string) 
 	if strings.HasPrefix(path, "/") || strings.HasPrefix(path, `\`) || filepath.IsAbs(path) || (len(path) >= 2 && path[1] == ':') {
 		return "", fmt.Errorf("skill resource path %q must be relative", path)
 	}
-	for _, seg := range strings.FieldsFunc(path, func(r rune) bool { return r == '/' || r == '\\' }) {
-		if seg == ".." {
-			return "", fmt.Errorf("skill resource path %q must not contain ..", path)
-		}
+	if slices.Contains(strings.FieldsFunc(path, func(r rune) bool { return r == '/' || r == '\\' }), "..") {
+		return "", fmt.Errorf("skill resource path %q must not contain ..", path)
 	}
 	skill, _, err := s.Read(ctx, workspace, name)
 	if err != nil {

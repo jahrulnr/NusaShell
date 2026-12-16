@@ -58,7 +58,7 @@ func TestSnapshotDB(t *testing.T) {
 		<-writerDone
 	}()
 
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		dst := filepath.Join(dir, "snap-"+strconv.Itoa(i)+".db")
 		if err := SnapshotDB(ctx, src, dst); err != nil {
 			t.Fatalf("SnapshotDB #%d: %v", i, err)

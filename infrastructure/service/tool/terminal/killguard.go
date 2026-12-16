@@ -402,8 +402,8 @@ var sudoLongOptions = []struct {
 // neither consumes a following word.
 func sudoFlagNeedsSeparateValue(flag string) bool {
 	flag = unquote(flag)
-	if strings.HasPrefix(flag, "--") {
-		name, _, attached := strings.Cut(strings.TrimPrefix(flag, "--"), "=")
+	if after, ok := strings.CutPrefix(flag, "--"); ok {
+		name, _, attached := strings.Cut(after, "=")
 		if attached {
 			return false // --user=root carries its value inside this token
 		}

@@ -137,7 +137,7 @@ func (s *server) preflight(c *gin.Context) {
 		return
 	}
 	var cats []valueobject.BackupCategory
-	for _, name := range strings.Split(raw, ",") {
+	for name := range strings.SplitSeq(raw, ",") {
 		name = strings.TrimSpace(name)
 		cat, ok := valueobject.ParseBackupCategory(name)
 		if !ok {

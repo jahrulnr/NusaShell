@@ -191,7 +191,7 @@ func appRouter(app *appchannel.App) *gin.Engine {
 
 func TestMediaEndpointHeadersAndBody(t *testing.T) {
 	body := []byte("archived media")
-	ch := &testMediaChannel{testChannel: testChannel{name: "whatsapp"},
+	ch := &testMediaChannel{name: "whatsapp",
 		file: dservice.ChannelFile{Name: "photo.jpg", MediaType: "image/jpeg", Data: body}}
 	rec := testGet(appRouter(mediaApp(t, ch)), "/api/channels/whatsapp/media?chat=6281%40s.whatsapp.net&id=M1")
 	if rec.Code != 200 || rec.Body.String() != string(body) {
@@ -230,7 +230,7 @@ func TestMediaEndpointErrors(t *testing.T) {
 		t.Fatalf("unknown channel status = %d", rec.Code)
 	}
 	// A channel failure keeps its own status through RespondError.
-	ch := &testMediaChannel{testChannel: testChannel{name: "whatsapp"},
+	ch := &testMediaChannel{name: "whatsapp",
 		err: apperror.New(410, "the media has expired on WhatsApp's servers", errors.New("gone"))}
 	if rec := testGet(appRouter(mediaApp(t, ch)), "/api/channels/whatsapp/media?chat=6281%40s.whatsapp.net&id=M1"); rec.Code != 410 {
 		t.Fatalf("error status = %d body %s", rec.Code, rec.Body.String())
@@ -331,7 +331,7 @@ func TestMessagesEndpointKindAndMedia(t *testing.T) {
 
 func TestPictureEndpointHeadersAndBody(t *testing.T) {
 	body := []byte("avatar bytes")
-	ch := &testPictureChannel{testChannel: testChannel{name: "whatsapp"},
+	ch := &testPictureChannel{name: "whatsapp",
 		file: dservice.ChannelFile{Name: "avatar-6281.jpg", MediaType: "image/jpeg", Data: body}}
 	r := testRouter(ch)
 	rec := testGet(r, "/api/channels/whatsapp/picture?chat=6281%40s.whatsapp.net")
@@ -365,7 +365,7 @@ func TestPictureEndpointHeadersAndBody(t *testing.T) {
 }
 
 func TestPictureEndpointErrors(t *testing.T) {
-	r := testRouter(&testPictureChannel{testChannel: testChannel{name: "whatsapp"}})
+	r := testRouter(&testPictureChannel{name: "whatsapp"})
 	if rec := testGet(r, "/api/channels/whatsapp/picture"); rec.Code != 400 {
 		t.Fatalf("missing chat status = %d", rec.Code)
 	}
@@ -375,7 +375,7 @@ func TestPictureEndpointErrors(t *testing.T) {
 	}{
 		{400, 400}, {403, 403}, {404, 404}, {413, 413}, {502, 502}, {503, 503},
 	} {
-		ch := &testPictureChannel{testChannel: testChannel{name: "whatsapp"},
+		ch := &testPictureChannel{name: "whatsapp",
 			err: apperror.New(tc.status, "the picture answer", errors.New("cause"))}
 		rec := testGet(testRouter(ch), "/api/channels/whatsapp/picture?chat=6281%40s.whatsapp.net")
 		if rec.Code != tc.want {
@@ -383,7 +383,7 @@ func TestPictureEndpointErrors(t *testing.T) {
 		}
 	}
 	// The privacy-hidden answer keeps its own 403 instead of folding into 502.
-	hidden := &testPictureChannel{testChannel: testChannel{name: "whatsapp"},
+	hidden := &testPictureChannel{name: "whatsapp",
 		err: apperror.New(403, "the profile picture is hidden by privacy settings", nil)}
 	rec := testGet(testRouter(hidden), "/api/channels/whatsapp/picture?chat=6281%40s.whatsapp.net")
 	if rec.Code != 403 || !strings.Contains(rec.Body.String(), "hidden by privacy") {
@@ -397,7 +397,7 @@ func TestPictureEndpointErrors(t *testing.T) {
 
 func TestGroupEndpoint(t *testing.T) {
 	out := json.RawMessage(`{"jid":"120363@g.us","name":"Family","topic":"","participants":3}`)
-	ch := &testGroupChannel{testChannel: testChannel{name: "whatsapp"}, out: out}
+	ch := &testGroupChannel{name: "whatsapp", out: out}
 	r := testRouter(ch)
 	rec := testGet(r, "/api/channels/whatsapp/group?id=120363%40g.us")
 	if rec.Code != 200 || rec.Body.String() != string(out) {
@@ -419,7 +419,7 @@ func TestGroupEndpoint(t *testing.T) {
 	}{
 		{400, 400}, {502, 502}, {503, 503},
 	} {
-		bad := &testGroupChannel{testChannel: testChannel{name: "whatsapp"},
+		bad := &testGroupChannel{name: "whatsapp",
 			err: apperror.New(tc.status, "the group answer", errors.New("cause"))}
 		if rec := testGet(testRouter(bad), "/api/channels/whatsapp/group?id=120363%40g.us"); rec.Code != tc.want {
 			t.Fatalf("service %d -> http %d, want %d", tc.status, rec.Code, tc.want)
@@ -442,7 +442,7 @@ func testDelete(r *gin.Engine, path string) *httptest.ResponseRecorder {
 }
 
 func TestPairPhoneEndpoint(t *testing.T) {
-	ch := &testPairChannel{testChannel: testChannel{name: "whatsapp"}}
+	ch := &testPairChannel{name: "whatsapp"}
 	r := testRouter(ch)
 
 	rec := testPost(r, "/api/channels/whatsapp/pair-phone", `{"phone":"+62 812-3456-7890"}`)
@@ -474,7 +474,7 @@ func TestPairPhoneCapabilityAndCancel(t *testing.T) {
 		t.Fatalf("unsupported DELETE status = %d", rec.Code)
 	}
 
-	ch := &testPairChannel{testChannel: testChannel{name: "whatsapp"}}
+	ch := &testPairChannel{name: "whatsapp"}
 	r = testRouter(ch)
 	if rec := testDelete(r, "/api/channels/whatsapp/pair-phone"); rec.Code != 200 || !ch.cancelCalled {
 		t.Fatalf("cancel status = %d called=%v", rec.Code, ch.cancelCalled)
@@ -491,7 +491,7 @@ func TestPairPhoneCapabilityAndCancel(t *testing.T) {
 func TestLogoutEndpointGoesThroughTheService(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	svc := &recordingService{testService: testService{ch: &testChannel{name: "whatsapp"}}}
+	svc := &recordingService{ch: &testChannel{name: "whatsapp"}}
 	Register(r.Group("/api"), svc)
 
 	rec := testPost(r, "/api/channels/whatsapp/logout", "")
@@ -519,7 +519,7 @@ func TestUpdateSettingsEndpointGoesThroughTheService(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	ch := &testChannel{name: "telegram", settingsDoc: []byte(`{"tokenSet":true}`)}
-	svc := &recordingService{testService: testService{ch: ch}}
+	svc := &recordingService{ch: ch}
 	Register(r.Group("/api"), svc)
 
 	put := func(path, body string) *httptest.ResponseRecorder {

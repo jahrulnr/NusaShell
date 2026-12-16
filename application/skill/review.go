@@ -861,7 +861,7 @@ func segmentOf(m entity.Message, segs []reviewActor) int {
 // reviewChangeID pulls the applied change's id out of a manage answer's
 // `change:` line; "" when the output does not carry one.
 func reviewChangeID(out string) string {
-	for _, line := range strings.Split(out, "\n") {
+	for line := range strings.SplitSeq(out, "\n") {
 		if id, ok := strings.CutPrefix(strings.TrimSpace(line), "change: "); ok {
 			return strings.TrimSpace(id)
 		}
@@ -873,10 +873,10 @@ func reviewChangeID(out string) string {
 // the reason the Skills page shows.
 func reviewRefusal(out string) string {
 	var lines []string
-	for _, line := range strings.Split(out, "\n") {
+	for line := range strings.SplitSeq(out, "\n") {
 		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "-") {
-			lines = append(lines, strings.TrimSpace(strings.TrimPrefix(line, "-")))
+		if after, ok := strings.CutPrefix(line, "-"); ok {
+			lines = append(lines, strings.TrimSpace(after))
 		}
 	}
 	text := strings.Join(lines, "; ")

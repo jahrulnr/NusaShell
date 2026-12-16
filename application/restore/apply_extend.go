@@ -5,8 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -146,9 +148,7 @@ func ApplyExtend(ctx context.Context, d ApplyDeps) Outcome {
 	r.res.Counts = map[string]int{}
 	// The domain merge's own totals ride beside the per-category item
 	// counts — distinct keys, never conflated with files placed.
-	for k, v := range work.Counts {
-		r.res.Counts[k] = v
-	}
+	maps.Copy(r.res.Counts, work.Counts)
 	for _, item := range items {
 		if err := r.hook("item:" + item.rel); err != nil {
 			return r.stepFailedExtend(err)
@@ -743,8 +743,8 @@ func (r *applyRun) rollbackExtend(cause error) Outcome {
 		rolledBack = false
 		r.d.Log.Error("restore rollback: cannot read journal; keeping staging for retry", "error", err)
 	}
-	for i := len(ops) - 1; i >= 0; i-- {
-		if !r.undoExtendOp(ops[i]) {
+	for _, op := range slices.Backward(ops) {
+		if !r.undoExtendOp(op) {
 			rolledBack = false
 			break
 		}

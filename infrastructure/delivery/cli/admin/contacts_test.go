@@ -107,10 +107,7 @@ func (p *pagedContacts) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	offset, _ := strconv.Atoi(q.Get("offset"))
 	limit, _ := strconv.Atoi(q.Get("limit"))
-	end := offset + limit
-	if end > p.total {
-		end = p.total
-	}
+	end := min(offset+limit, p.total)
 	items := make([]map[string]string, 0, end-offset)
 	for i := offset; i < end; i++ {
 		items = append(items, map[string]string{"id": fmt.Sprintf("contact_%d", i), "name": fmt.Sprintf("Contact %03d", i)})

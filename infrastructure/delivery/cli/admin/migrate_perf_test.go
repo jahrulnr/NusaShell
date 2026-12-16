@@ -31,7 +31,7 @@ func TestMigrateChannelHistoryScale(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 5000; i++ {
+	for i := range 5000 {
 		if _, err := stmt.Exec(fmt.Sprintf("msg-%d", i), 1700000000000+int64(i), fmt.Sprintf("scale message %d", i)); err != nil {
 			t.Fatal(err)
 		}

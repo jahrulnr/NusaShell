@@ -263,12 +263,10 @@ func TestConcurrentRefreshCoalesces(t *testing.T) {
 	var wg sync.WaitGroup
 	results := make(chan error, 2)
 	for range 2 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			_, err := app.Refresh(context.Background(), KindAgent, "claude")
 			results <- err
-		}()
+		})
 	}
 	<-src.started
 	// Give the second caller time to reach the in-flight wait before the first
@@ -739,12 +737,10 @@ func TestProviderIconCoalescesConcurrentFetches(t *testing.T) {
 	var wg sync.WaitGroup
 	errs := make(chan error, 2)
 	for _, id := range []string{"one", "two"} {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			_, err := app.ProviderIcon(context.Background(), id)
 			errs <- err
-		}()
+		})
 	}
 	<-favicons.started
 	time.Sleep(20 * time.Millisecond)

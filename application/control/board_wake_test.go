@@ -16,7 +16,7 @@ func TestSendEventSteersIntoABusyRoom(t *testing.T) {
 	q := &fakeQueue{}
 	app, _, turns := setupSteer(t, q, nil, steers)
 	turns.setBusy("c_other")
-	for i := 0; i < 5; i++ {
+	for range 5 {
 		out, err := app.SendEvent(t.Context(), EventInput{Thread: "c_other", Text: "Board: tickets you watch changed.", Title: "Tickets you watch changed"})
 		if err != nil {
 			t.Fatal(err)

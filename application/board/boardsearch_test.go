@@ -3,6 +3,7 @@ package appboard
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
@@ -45,23 +46,13 @@ func (f *fakeBoardSearch) Meaning(_ context.Context, _, _ string) (string, []dse
 func (f *fakeBoardSearch) hasReindexed(id string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	for _, x := range f.reindexed {
-		if x == id {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(f.reindexed, id)
 }
 
 func (f *fakeBoardSearch) hasDropped(id string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	for _, x := range f.dropped {
-		if x == id {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(f.dropped, id)
 }
 
 func mkTicket(t *testing.T, fx boardFixture, title, body string) TicketView {
@@ -194,7 +185,7 @@ func TestWriteHooksReindexAndDrop(t *testing.T) {
 	if !fake.hasReindexed(v.ID) {
 		t.Fatal("create did not reindex")
 	}
-	if _, err := fx.app.Update(ctx, "p_1", valueobject.OwnerActor(), "#"+strconv.Itoa(v.Number), UpdateInput{Title: ptr("hooked ticket v2")}); err != nil {
+	if _, err := fx.app.Update(ctx, "p_1", valueobject.OwnerActor(), "#"+strconv.Itoa(v.Number), UpdateInput{Title: new("hooked ticket v2")}); err != nil {
 		t.Fatal(err)
 	}
 	if got := countReindexed(fake, v.ID); got != 2 {

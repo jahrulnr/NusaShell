@@ -167,14 +167,12 @@ func (s *terminalSession) spawnPipes(command string) error {
 	}
 	cmd.Stdout = w
 	cmd.Stderr = w
-	s.lease.Apply(cmd)
-	if err := cmd.Start(); err != nil {
+	if err := s.lease.Start(cmd); err != nil {
 		s.lease.Finish()
 		r.Close()
 		w.Close()
 		return err
 	}
-	s.lease.Started()
 	// The child holds its own copy of the write end — the parent copy
 	// must close or reads never see EOF after the child exits.
 	w.Close()
@@ -219,14 +217,12 @@ func (s *terminalSession) spawnPTY(command string) error {
 	}
 	cmd.Dir = s.dir
 	cmd.Env = s.env
-	s.lease.Apply(cmd)
-	if err := cmd.Start(); err != nil {
+	if err := s.lease.Start(cmd); err != nil {
 		s.lease.Finish()
 		master.Close()
 		slave.Close()
 		return err
 	}
-	s.lease.Started()
 	// The child holds its own slave descriptors — the parent copy must
 	// close or master reads never see EOF after the child exits.
 	slave.Close()

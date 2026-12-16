@@ -134,10 +134,7 @@ func (r *Repository) List(ctx context.Context, f drepo.MemoryFilter) ([]drepo.Me
 	if limit < 1 || limit > 200 {
 		limit = 200
 	}
-	offset := f.Offset
-	if offset < 0 {
-		offset = 0
-	}
+	offset := max(f.Offset, 0)
 	var where []string
 	var args []any
 	if len(f.Scopes) > 0 {

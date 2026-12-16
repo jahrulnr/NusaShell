@@ -45,7 +45,6 @@ func mediaFixture(t *testing.T) ([]dservice.Tool, *map[string]any) {
 	seen := map[string]any{}
 	tools := []dservice.Tool{}
 	for _, name := range []string{"media_models", "generate_image", "generate_video", "speak", "transcribe", "generate_music"} {
-		name := name
 		tools = append(tools, &fakeMediaTool{
 			schema: mediaSchema(t, name),
 			fn: func(ctx context.Context, call entity.ToolCall, emit dservice.ToolEmitter) (dservice.ToolResult, error) {

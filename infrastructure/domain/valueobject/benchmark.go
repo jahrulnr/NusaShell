@@ -121,7 +121,7 @@ type SourceSnapshot struct {
 	FetchedAt    time.Time        `json:"fetchedAt"`
 	UpstreamDate string           `json:"upstreamDate,omitempty"`
 	LastError    string           `json:"lastError,omitempty"`
-	LastErrorAt  time.Time        `json:"lastErrorAt,omitempty"`
+	LastErrorAt  time.Time        `json:"lastErrorAt"`
 }
 
 // SourceInput is what Decide needs from one source: its deduplicated
@@ -205,7 +205,7 @@ func ArenaKey(raw string) (key string, effort enum.Effort) {
 	}
 	base, group := raw[:open], raw[open+1:len(raw)-1]
 	var effortTokens, other []string
-	for _, tok := range strings.Split(group, ",") {
+	for tok := range strings.SplitSeq(group, ",") {
 		tok = strings.ToLower(strings.TrimSpace(tok))
 		if tok == "" {
 			continue

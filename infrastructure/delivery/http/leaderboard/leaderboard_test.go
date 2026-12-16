@@ -142,15 +142,13 @@ func modelRow(t *testing.T, body map[string]any, modelID string) map[string]any 
 	return nil
 }
 
-func f64p(v float64) *float64 { return &v }
-
 var arenaEntry = valueobject.BenchmarkEntry{
 	Source: valueobject.SourceArena, ModelDisplay: "GPT-5",
 	Key: "5 gpt", Score: 1500, Submitted: "2026-11-22",
 }
 
 func arenaThresholds() valueobject.Thresholds {
-	return valueobject.Thresholds{FrontierMin: f64p(1400), MidMin: f64p(1200)}
+	return valueobject.Thresholds{FrontierMin: new(1400.0), MidMin: new(1200.0)}
 }
 
 func TestGetEmptySnapshot(t *testing.T) {
@@ -673,7 +671,7 @@ func TestGetPageBadParams(t *testing.T) {
 
 func TestGetPagePagingAndHasMore(t *testing.T) {
 	ids := make([]string, 0, 60)
-	for i := 0; i < 60; i++ {
+	for i := range 60 {
 		ids = append(ids, "prov_a/m"+string(rune('a'+i%26))+string(rune('a'+i/26)))
 	}
 	providers := fakeProviders{list: []aggregate.Provider{

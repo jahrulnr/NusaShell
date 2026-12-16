@@ -270,7 +270,7 @@ func TestDeleteCredentialOAuth(t *testing.T) {
 func TestDeleteCredentialTwice(t *testing.T) {
 	f := newCredentialFixture(t)
 	f.seedProvider(t, "g", "sk-live-abc123")
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		rec := do(f.r, "DELETE", "/api/providers/g/credential")
 		if rec.Code != 200 {
 			t.Fatalf("delete %d = %d: %s", i+1, rec.Code, rec.Body.String())

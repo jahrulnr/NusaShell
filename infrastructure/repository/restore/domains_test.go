@@ -79,7 +79,7 @@ func mustAutomation(t *testing.T, repo *repoautomation.Repository, id, name, pro
 	if err := repo.Create(context.Background(), a); err != nil {
 		t.Fatal(err)
 	}
-	for i := int64(0); i < version; i++ {
+	for range version {
 		if err := repo.Update(context.Background(), a, a.UpdatedAt()); err != nil {
 			t.Fatal(err)
 		}

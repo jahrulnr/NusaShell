@@ -16,7 +16,7 @@ func ringSize(r *TerminalScrollback) int {
 func TestTerminalScrollbackKeepsNewestWithinCap(t *testing.T) {
 	r := NewTerminalScrollback()
 	chunk := bytes.Repeat([]byte("x"), 64<<10)
-	for i := 0; i < 8; i++ { // 512 KiB written, cap is 256 KiB
+	for range 8 { // 512 KiB written, cap is 256 KiB
 		r.Write(chunk)
 	}
 	if got := ringSize(r); got > OwnerTerminalScrollbackSize {

@@ -2,6 +2,7 @@ package browser
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
 	"sort"
 	"strings"
@@ -57,9 +58,7 @@ func headerOpsFor(rules []headerRule, rawURL string, response bool) []valueobjec
 // rest with ", ") or creates it, remove drops every variant.
 func applyRequestHeaders(h map[string]string, ops []valueobject.BrowserHeaderOp) map[string]string {
 	out := make(map[string]string, len(h)+len(ops))
-	for k, v := range h {
-		out[k] = v
-	}
+	maps.Copy(out, h)
 	for _, op := range ops {
 		key, found := "", false
 		for k := range out {

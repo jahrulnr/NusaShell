@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
@@ -174,8 +175,8 @@ func (s *Local) PrepareDelete(ctx context.Context, root enum.SkillRoot, name, ex
 	// Anything moved is put back if a later step refuses.
 	var classes []string
 	rollback := func(cause error) (drepo.SkillFileDelete, error) {
-		for i := len(classes) - 1; i >= 0; i-- {
-			_ = os.Rename(filepath.Join(dir, ".delete-"+classes[i]), filepath.Join(dir, classes[i]))
+		for _, classe := range slices.Backward(classes) {
+			_ = os.Rename(filepath.Join(dir, ".delete-"+classe), filepath.Join(dir, classe))
 		}
 		_ = os.Rename(quarantine, live)
 		return nil, cause

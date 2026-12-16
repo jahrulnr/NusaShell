@@ -23,14 +23,6 @@ const (
 
 func (r TurnFactResolution) String() string { return string(r) }
 
-func ParseTurnFactResolution(v string) (TurnFactResolution, bool) {
-	switch r := TurnFactResolution(v); r {
-	case TurnFactNoneBeforeLoad, TurnFactIntended, TurnFactResolved, TurnFactFallback:
-		return r, true
-	}
-	return "", false
-}
-
 // TurnBindingSource says where a turn's effective binding came from: the
 // room's stored binding, or a pick this turn carried.
 type TurnBindingSource string
@@ -41,11 +33,3 @@ const (
 )
 
 func (s TurnBindingSource) String() string { return string(s) }
-
-func ParseTurnBindingSource(v string) (TurnBindingSource, bool) {
-	switch s := TurnBindingSource(v); s {
-	case TurnBindingStored, TurnBindingOverride:
-		return s, true
-	}
-	return "", false
-}

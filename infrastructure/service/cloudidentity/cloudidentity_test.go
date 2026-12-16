@@ -64,7 +64,7 @@ func TestServiceAccountMintsToken(t *testing.T) {
 
 	svc := New()
 	saJSON := testServiceAccount(t, srv.URL+"/token")
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		tok, err := svc.AccessToken(context.Background(), valueobject.CloudSourceServiceAccount, saJSON)
 		if err != nil {
 			t.Fatal(err)

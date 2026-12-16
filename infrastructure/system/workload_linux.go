@@ -10,25 +10,31 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
 )
 
-// Workload scope mechanics: transient systemd --user scopes carrying a
-// cgroup v2 memory limit. The scope's main process is the workload
-// itself — systemd-run execs it — so pid, process groups, stdio, cwd,
-// env and signal semantics pass through unchanged. Manager vocabulary
-// (systemd-run, systemctl, memory.events) stays inside this file.
+// WorkloadSlice is shared by NusaShell workloads in one systemd user manager.
+const WorkloadSlice = "nusashellworkloads.slice"
 
-// ScopeArgv wraps argv in a transient user scope enforcing memoryMax
-// bytes of memory with swap disabled and a group OOM kill — a workload
-// that exceeds its budget is killed by the kernel OOM killer instead of
-// thrashing in swap. unit must be a valid transient unit name; --collect
-// garbage-collects the unit once it dies.
-func ScopeArgv(unit string, memoryMax int64, argv []string) []string {
+// Workload scope mechanics: transient systemd --user scopes inside a
+// shared CPU-capped slice, each carrying a cgroup v2 memory limit. The
+// scope's main process is the workload itself — systemd-run execs it —
+// so pid, process groups, stdio, cwd, env and signal semantics pass
+// through unchanged. Manager vocabulary (systemd-run, systemctl,
+// memory.events) stays inside this file.
+
+// ScopeArgv wraps argv in a transient user scope inside slice, enforcing
+// memoryMax bytes of memory with swap disabled and a group OOM kill — a
+// workload that exceeds its budget is killed by the kernel OOM killer
+// instead of thrashing in swap. unit must be a valid transient unit name;
+// --collect garbage-collects the unit once it dies.
+func ScopeArgv(slice, unit string, memoryMax int64, argv []string) []string {
 	return append([]string{
 		"systemd-run", "--user", "--scope",
+		"--slice=" + slice,
 		"--unit=" + unit + ".scope",
 		"--collect", "--quiet",
 		"-p", "MemoryMax=" + strconv.FormatInt(memoryMax, 10),
@@ -42,24 +48,61 @@ func ScopeArgv(unit string, memoryMax int64, argv []string) []string {
 // not stall a workload's exit path, which reads these results inline.
 const scopeExecTimeout = 10 * time.Second
 
-// ProbeWorkloadScope verifies the user manager accepts a transient scope
-// carrying memory properties — the same call every launch makes.
-func ProbeWorkloadScope() error {
-	unit := "nswork-probe-" + randHex(6)
-	argv := ScopeArgv(unit, 1<<20, []string{"/bin/true"})
-	ctx, cancel := context.WithTimeout(context.Background(), scopeExecTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	cmd.Env = scopeEnv()
-	out, err := cmd.CombinedOutput()
+// ProbeWorkloadScope configures a shared CPU cap when the operator has not set
+// one and checks the actual cgroup limits through the workload launch path.
+func ProbeWorkloadScope(slice string) error {
+	out, code, err := scopeExec("systemctl", "--user", "show", "--property=CPUQuotaPerSecUSec", "--value", slice)
 	if err != nil {
-		return fmt.Errorf("systemd-run --user --scope failed: %w (%s)", err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("read CPU quota for %s: %w", slice, err)
+	}
+	if code != 0 {
+		return fmt.Errorf("read CPU quota for %s (exit %d): %s", slice, code, strings.TrimSpace(string(out)))
+	}
+	quota := strings.TrimSpace(string(out))
+	if quota == "" || quota == "infinity" {
+		// systemd expresses CPUQuota as a percentage of one logical CPU.
+		quota = strconv.Itoa(runtime.NumCPU()*50) + "%"
+		out, code, err = scopeExec("systemctl", "--user", "set-property", "--runtime", slice, "CPUQuota="+quota)
+		if err != nil {
+			return fmt.Errorf("set CPU quota for %s: %w", slice, err)
+		}
+		if code != 0 {
+			return fmt.Errorf("set CPU quota for %s (exit %d): %s", slice, code, strings.TrimSpace(string(out)))
+		}
+	}
+	// A setting accepted by the manager is not proof the controllers were
+	// delegated. Check the parent CPU quota and the scope's own memory cap.
+	const capBytes = 16 << 20
+	const probe = `
+IFS=: read -r hierarchy controllers cgroup < /proc/self/cgroup || exit 1
+parent=${cgroup%/*}
+if [ "$hierarchy" != 0 ] || [ "${parent##*/}" != "$1" ]; then
+    echo 'workload is not in its cgroup v2 slice' >&2
+    exit 1
+fi
+if ! IFS=' ' read -r quota period < "/sys/fs/cgroup$parent/cpu.max" || [ "$quota" = max ] || [ -z "$quota" ]; then
+    echo 'workload slice has no effective CPU quota; check CPU controller delegation' >&2
+    exit 1
+fi
+if ! IFS= read -r limit < "/sys/fs/cgroup$cgroup/memory.max" || [ "$limit" != "$2" ]; then
+    echo 'workload scope has no effective memory limit; check memory controller delegation' >&2
+    exit 1
+fi
+`
+	unit := "nswork-probe-" + randHex(6)
+	argv := ScopeArgv(slice, unit, capBytes, []string{"/bin/sh", "-c", probe, "probe", slice, strconv.Itoa(capBytes)})
+	out, code, err = scopeExec(argv[0], argv[1:]...)
+	if err != nil {
+		return fmt.Errorf("launch workload scope in %s: %w", slice, err)
+	}
+	if code != 0 {
+		return fmt.Errorf("probe workload scope in %s (exit %d): %s", slice, code, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
 
 // ScopeCgroup resolves a live scope unit's cgroup path —
-// "/user.slice/.../nswork-x.scope" — by walking the user manager's
+// "/user.slice/.../nusashellworkloads.slice/nswork-x.scope" — by walking the user manager's
 // cgroupfs subtree for the unit's directory. The filesystem is the same
 // source memory.events is read from, and it appears with the scope
 // rather than after a bus round-trip, so resolution keeps pace with
@@ -112,7 +155,7 @@ func MemoryEvents(cgroup string) (oomKill, oomGroupKill uint64, err error) {
 	if err != nil {
 		return 0, 0, err
 	}
-	for _, line := range strings.Split(string(raw), "\n") {
+	for line := range strings.SplitSeq(string(raw), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) != 2 {
 			continue
@@ -137,7 +180,7 @@ func HostMemoryBytes() int64 {
 	if err != nil {
 		return 0
 	}
-	for _, line := range strings.Split(string(raw), "\n") {
+	for line := range strings.SplitSeq(string(raw), "\n") {
 		if !strings.HasPrefix(line, "MemTotal:") {
 			continue
 		}

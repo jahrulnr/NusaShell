@@ -539,7 +539,7 @@ func fakeNotifySend(t *testing.T, dir, help, id string) {
 	t.Helper()
 	var b strings.Builder
 	b.WriteString("if [ \"$1\" = \"--help\" ]; then\n:\n")
-	for _, line := range strings.Split(strings.TrimSuffix(help, "\n"), "\n") {
+	for line := range strings.SplitSeq(strings.TrimSuffix(help, "\n"), "\n") {
 		if line != "" {
 			b.WriteString("echo '" + line + "'\n")
 		}

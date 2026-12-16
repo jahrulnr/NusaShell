@@ -206,7 +206,7 @@ func mcpSelectSchemas(deferred []valueobject.ToolSchema, list string) (string, b
 	byName := deferredNameSet(deferred)
 	items := []map[string]any{}
 	seen := map[string]bool{}
-	for _, ref := range strings.Split(list, ",") {
+	for ref := range strings.SplitSeq(list, ",") {
 		ref = strings.TrimSpace(ref)
 		if ref == "" || seen[ref] {
 			continue

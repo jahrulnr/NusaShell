@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -107,12 +108,12 @@ type e2eRequest struct {
 // be mistaken for the worker's own room. Harness reminders are user-role
 // lines too, but they announce standing context — never the turn's input.
 func (q e2eRequest) lastUserText() string {
-	for i := len(q.Messages) - 1; i >= 0; i-- {
-		if q.Messages[i].Role != "user" {
+	for _, v := range slices.Backward(q.Messages) {
+		if v.Role != "user" {
 			continue
 		}
 		var s string
-		if err := json.Unmarshal(q.Messages[i].Content, &s); err == nil {
+		if err := json.Unmarshal(v.Content, &s); err == nil {
 			if !strings.HasPrefix(s, "<system-reminder>") {
 				return s
 			}
@@ -122,7 +123,7 @@ func (q e2eRequest) lastUserText() string {
 		var parts []struct {
 			Text string `json:"text"`
 		}
-		if err := json.Unmarshal(q.Messages[i].Content, &parts); err == nil {
+		if err := json.Unmarshal(v.Content, &parts); err == nil {
 			var b strings.Builder
 			for _, p := range parts {
 				b.WriteString(p.Text)
@@ -439,7 +440,7 @@ func (e *workerE2E) history(convID string) string {
 // each lands as a user line whose text opens with the Worker header.
 func settlementLines(history string) []string {
 	var out []string
-	for _, line := range strings.Split(history, "\n") {
+	for line := range strings.SplitSeq(history, "\n") {
 		if strings.Contains(line, "Worker \"") && strings.Contains(line, "lifecycle worker") && strings.Contains(line, "settled:") {
 			out = append(out, strings.TrimSpace(line))
 		}
@@ -683,7 +684,7 @@ func TestWorkerCapsEndToEnd(t *testing.T) {
 	release := make(chan struct{})
 	spawnCalls := func(n int) []e2eCall {
 		var calls []e2eCall
-		for i := 0; i < n; i++ {
+		for i := range n {
 			args, _ := json.Marshal(map[string]any{
 				"prompt":    fmt.Sprintf("E2E-CAPW-%d: hold until released then report", i+1),
 				"lifecycle": "worker",

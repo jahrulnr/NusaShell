@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -29,13 +31,7 @@ func manifestFileOK(p string) bool {
 	if len(parts) < 2 {
 		return false
 	}
-	cls := false
-	for _, c := range manifestClasses {
-		if parts[0] == c {
-			cls = true
-			break
-		}
-	}
+	cls := slices.Contains(manifestClasses, parts[0])
 	if !cls {
 		return false
 	}
@@ -299,9 +295,9 @@ func applyManifestRemovals(dir string, keep map[string]bool, remove map[string]s
 			}
 			return err
 		}
-		for i := len(dirs) - 1; i >= 0; i-- {
-			if entries, err := os.ReadDir(dirs[i]); err == nil && len(entries) == 0 {
-				_ = os.Remove(dirs[i])
+		for _, dir := range slices.Backward(dirs) {
+			if entries, err := os.ReadDir(dir); err == nil && len(entries) == 0 {
+				_ = os.Remove(dir)
 			}
 		}
 		// The class directory itself goes only when nothing remains — the
@@ -340,9 +336,7 @@ func (s *Local) writeManifestCAS(ctx context.Context, name, skillMD string, file
 	}
 	keep := map[string]bool{}
 	result := make(map[string]string, len(diskFiles)+len(files))
-	for p, c := range diskFiles {
-		result[p] = c
-	}
+	maps.Copy(result, diskFiles)
 	for _, f := range files {
 		keep[f.Path] = true
 		result[f.Path] = f.Content

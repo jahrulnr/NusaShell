@@ -208,7 +208,7 @@ func bannerURL(line string) string {
 	if !strings.Contains(line, verifyURLHost) {
 		return ""
 	}
-	for _, f := range strings.Fields(line) {
+	for f := range strings.FieldsSeq(line) {
 		if strings.Contains(f, verifyURLHost) {
 			return strings.Trim(f, ".,;:!?)]}\"'")
 		}
@@ -306,8 +306,7 @@ func (r *loginRun) redactedTail() []string {
 // exitCode is the process's exit status, or -1 when Wait failed without one
 // (a signal, for example).
 func exitCode(err error) int {
-	var ee *exec.ExitError
-	if errors.As(err, &ee) {
+	if ee, ok := errors.AsType[*exec.ExitError](err); ok {
 		return ee.ExitCode()
 	}
 	return -1

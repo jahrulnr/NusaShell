@@ -99,7 +99,7 @@ func TestAcceptDedupesSamePayloadAndConflictsDifferent(t *testing.T) {
 
 func TestAcceptRefusesThe129thItem(t *testing.T) {
 	r := open(t)
-	for i := 0; i < entity.MaxQueuedInputs; i++ {
+	for i := range entity.MaxQueuedInputs {
 		accept(t, r, input(t, fmt.Sprintf("in_%d", i), "c_1", "g_1", "x"))
 	}
 	_, created, err := r.Accept(context.Background(), input(t, "in_over", "c_1", "g_1", "x"))

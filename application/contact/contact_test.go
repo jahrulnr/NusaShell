@@ -916,7 +916,7 @@ func TestGroupEnabledNilKeepsTheStoredState(t *testing.T) {
 // break on id.
 func TestListPagesAndOrders(t *testing.T) {
 	a, _, ctx := setup(t)
-	for i := 0; i < 120; i++ {
+	for i := range 120 {
 		if _, err := a.Create(ctx, CreateInput{Name: fmt.Sprintf("Contact %03d", i), Policy: "trusted"}); err != nil {
 			t.Fatal(err)
 		}

@@ -335,7 +335,7 @@ func workRoom(t *testing.T, convID string, projectID string, calls int, at time.
 		newMsg(t, "m1", enum.RoleUser, "work the method"),
 		originRecord(t, "o1", "web"),
 	}
-	for i := 0; i < calls; i++ {
+	for i := range calls {
 		msgs = append(msgs, callRound(t, fmt.Sprintf("a%d", i), "search", "hits", false))
 	}
 	msgs = append(msgs, finalReply(t, "z", "done"))
@@ -476,7 +476,7 @@ func TestReviewTriggerCountsOnlyTheFinishedTurnsCalls(t *testing.T) {
 	}
 
 	conv.Append(newMsg(t, "m9", enum.RoleUser, "more work"))
-	for i := 0; i < 10; i++ {
+	for i := range 10 {
 		m := callRound(t, fmt.Sprintf("b%d", i), "search", "hits", false)
 		m.SetCreatedAt(now.Add(time.Minute))
 		conv.Append(m)
@@ -507,7 +507,7 @@ func TestReviewTriggerEvidenceStartsAtTheRoomsOwnMark(t *testing.T) {
 	owner := newMsg(t, "m9", enum.RoleUser, "second stretch")
 	owner.SetCreatedAt(t1)
 	conv.Append(owner)
-	for i := 0; i < 15; i++ {
+	for i := range 15 {
 		m := callRound(t, fmt.Sprintf("b%d", i), "search", fmt.Sprintf("hits %d", i), false)
 		m.SetCreatedAt(t1)
 		conv.Append(m)
@@ -582,7 +582,7 @@ func TestReviewTriggerMultiRoomCadenceIsPerRoom(t *testing.T) {
 	owner := newMsg(t, "m9", enum.RoleUser, "keep going")
 	owner.SetCreatedAt(now.Add(time.Minute))
 	roomB.Append(owner)
-	for i := 0; i < 8; i++ {
+	for i := range 8 {
 		m := callRound(t, fmt.Sprintf("b%d", i), "search", "hits", false)
 		m.SetCreatedAt(now.Add(time.Minute))
 		roomB.Append(m)
@@ -651,7 +651,7 @@ func TestReviewTriggerFinishDuringAPassStillAccrues(t *testing.T) {
 	owner := newMsg(t, "m9", enum.RoleUser, "keep going")
 	owner.SetCreatedAt(now.Add(time.Minute))
 	roomB.Append(owner)
-	for i := 0; i < 8; i++ {
+	for i := range 8 {
 		m := callRound(t, fmt.Sprintf("b%d", i), "search", "hits", false)
 		m.SetCreatedAt(now.Add(time.Minute))
 		roomB.Append(m)
@@ -1248,7 +1248,7 @@ func TestReviewPassProjectScopeNamesProjectAndTitle(t *testing.T) {
 
 func TestReviewDigestDropsOldestRoundsUnderCap(t *testing.T) {
 	var msgs []entity.Message
-	for i := 0; i < 30; i++ {
+	for i := range 30 {
 		msgs = append(msgs, callRound(t, fmt.Sprintf("a%d", i), "search", strings.Repeat("x", 2000), false))
 	}
 	msgs = append(msgs, newMsg(t, "m1", enum.RoleUser, "keep me"))
@@ -1269,7 +1269,7 @@ func TestReviewDigestDropsOldestRoundsUnderCap(t *testing.T) {
 func TestReviewDigestDropsCallsNotWholeMessages(t *testing.T) {
 	m := newMsg(t, "big", enum.RoleAssistant, "working")
 	m.SetFinishReason(enum.FinishReasonToolCalls)
-	for i := 0; i < 30; i++ {
+	for i := range 30 {
 		id := fmt.Sprintf("call-%02d", i)
 		tc, err := entity.NewToolCall(id, "search", `{"q":"x"}`, enum.TooltypeOrigin)
 		if err != nil {
@@ -1356,7 +1356,7 @@ func TestReviewTriggerSkipsNonConversationalRooms(t *testing.T) {
 		// conversation the review pass reads.
 		c.Append(newMsg(t, "m1", enum.RoleUser, "make an image"))
 		c.Append(finalReply(t, "a1", "done"))
-		for i := 0; i < 15; i++ {
+		for i := range 15 {
 			c.Append(callRound(t, fmt.Sprintf("a%d", i), "search", "hits", false))
 		}
 		convs.add(c)
@@ -1380,7 +1380,7 @@ func TestReviewPassWorkspacePrefersProjectThenRoomThenFallback(t *testing.T) {
 	room.SetWorkspace("/work/room")
 	room.Append(newMsg(t, "m1", enum.RoleUser, "work"))
 	room.Append(finalReply(t, "a1", "done"))
-	for i := 0; i < 15; i++ {
+	for i := range 15 {
 		room.Append(callRound(t, fmt.Sprintf("a%d", i), "search", "hits", false))
 	}
 	convs.add(room)
@@ -1485,7 +1485,7 @@ func TestReviewTriggerModeGatePrecedesCounting(t *testing.T) {
 	owner := newMsg(t, "m9", enum.RoleUser, "more work")
 	owner.SetCreatedAt(now.Add(time.Minute))
 	conv.Append(owner)
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		m := callRound(t, fmt.Sprintf("b%d", i), "search", "hits", false)
 		m.SetCreatedAt(now.Add(time.Minute))
 		conv.Append(m)
@@ -1770,7 +1770,7 @@ func TestReviewDigestHandoffSurvivesTheDropPolicy(t *testing.T) {
 	msgs := []entity.Message{
 		toolRound(t, "h1", "sidekick_wait", enum.TooltypeOrigin, `{"report":"settled fine"}`, false),
 	}
-	for i := 0; i < 30; i++ {
+	for i := range 30 {
 		msgs = append(msgs, callRound(t, fmt.Sprintf("a%d", i), "search", strings.Repeat("x", 2000), false))
 	}
 	out := reviewDigest(msgs, nil, 8000)

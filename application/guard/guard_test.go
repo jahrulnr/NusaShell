@@ -131,8 +131,6 @@ func baseQuery() valueobject.GuardQuery {
 	}
 }
 
-func conf(f float64) *float64 { return &f }
-
 func choiceAnswer(choice string, confidence *float64) valueobject.ChoiceAnswer {
 	u, _ := valueobject.NewUsage(100, 10, 0, 5)
 	cost := 0.001
@@ -160,16 +158,16 @@ func TestCheckDecisionMapping(t *testing.T) {
 		wantReason  string
 		wantConf    float64
 	}{
-		{"allow", choiceAnswer("allow", conf(0.93)), nil, enum.GuardAllow, false, "allow at 0.93 confidence", 0.93},
-		{"allow at the old bar", choiceAnswer("allow", conf(0.70)), nil, enum.GuardAllow, false, "allow at 0.70 confidence", 0.70},
-		{"low-confidence allow still allows", choiceAnswer("allow", conf(0.16)), nil, enum.GuardAllow, false, "allow at 0.16 confidence", 0.16},
-		{"allow below the old bar still allows", choiceAnswer("allow", conf(0.62)), nil, enum.GuardAllow, false, "allow at 0.62 confidence", 0.62},
-		{"zero-confidence allow still allows", choiceAnswer("allow", conf(0)), nil, enum.GuardAllow, false, "allow at 0.00 confidence", 0},
+		{"allow", choiceAnswer("allow", new(0.93)), nil, enum.GuardAllow, false, "allow at 0.93 confidence", 0.93},
+		{"allow at the old bar", choiceAnswer("allow", new(0.70)), nil, enum.GuardAllow, false, "allow at 0.70 confidence", 0.70},
+		{"low-confidence allow still allows", choiceAnswer("allow", new(0.16)), nil, enum.GuardAllow, false, "allow at 0.16 confidence", 0.16},
+		{"allow below the old bar still allows", choiceAnswer("allow", new(0.62)), nil, enum.GuardAllow, false, "allow at 0.62 confidence", 0.62},
+		{"zero-confidence allow still allows", choiceAnswer("allow", new(0.0)), nil, enum.GuardAllow, false, "allow at 0.00 confidence", 0},
 		{"allow without confidence still allows", choiceAnswer("allow", nil), nil, enum.GuardAllow, false, "allow without a confidence", 0},
-		{"deny", choiceAnswer("deny", conf(0.91)), nil, enum.GuardDeny, false, "deny at 0.91 confidence", 0.91},
-		{"deny needs no confidence", choiceAnswer("deny", conf(0.40)), nil, enum.GuardDeny, false, "deny at 0.40 confidence", 0.40},
+		{"deny", choiceAnswer("deny", new(0.91)), nil, enum.GuardDeny, false, "deny at 0.91 confidence", 0.91},
+		{"deny needs no confidence", choiceAnswer("deny", new(0.40)), nil, enum.GuardDeny, false, "deny at 0.40 confidence", 0.40},
 		{"deny without confidence", choiceAnswer("deny", nil), nil, enum.GuardDeny, false, "deny without a confidence", 0},
-		{"escalate is not a verdict", choiceAnswer("escalate", conf(0.55)), nil, enum.GuardDeny, true, "guard answer was not understood", 0},
+		{"escalate is not a verdict", choiceAnswer("escalate", new(0.55)), nil, enum.GuardDeny, true, "guard answer was not understood", 0},
 		{"refusal fails closed", valueobject.ChoiceAnswer{Refused: true}, nil, enum.GuardDeny, true, "the guard model refused to judge", 0},
 		{"call error fails closed", valueobject.ChoiceAnswer{}, errors.New("provider down"), enum.GuardDeny, true, "guard call failed", 0},
 	}
@@ -261,7 +259,7 @@ func TestCheckFailClosedPaths(t *testing.T) {
 	}
 
 	// Over-long subject: deny without a call, Failed false.
-	decideLong := &fakeDecide{answer: choiceAnswer("allow", conf(0.9))}
+	decideLong := &fakeDecide{answer: choiceAnswer("allow", new(0.9))}
 	callsLong := &fakeCalls{}
 	appLong := New(repo, providers, decideLong, callsLong, testCredentials{}, modelFn("or", "decide-1"), nil)
 	q := baseQuery()
@@ -297,7 +295,7 @@ func TestCheckModelResolutionFailsClosed(t *testing.T) {
 		"text model":           {providersFake{prov: guardProvider(t)}, "chat-1"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			decide := &fakeDecide{answer: choiceAnswer("allow", conf(0.9))}
+			decide := &fakeDecide{answer: choiceAnswer("allow", new(0.9))}
 			calls := &fakeCalls{}
 			app := New(repo, tc.providers, decide, calls, testCredentials{}, modelFn("or", tc.model), nil)
 			d := app.Check(ctx, baseQuery())
@@ -323,7 +321,7 @@ func TestCheckQuestionAssembly(t *testing.T) {
 	repo := auditRepo(t)
 	providers := providersFake{prov: guardProvider(t)}
 
-	decide := &fakeDecide{answer: choiceAnswer("allow", conf(0.9))}
+	decide := &fakeDecide{answer: choiceAnswer("allow", new(0.9))}
 	app := New(repo, providers, decide, nil, testCredentials{}, modelFn("or", "decide-1"), nil)
 
 	q := baseQuery()
@@ -373,7 +371,7 @@ func TestCheckQuestionAssembly(t *testing.T) {
 	// A direct reply: sensitive rides along, no audience, an empty owner
 	// prompt reads "None beyond the above.", an empty brief "none", and
 	// an empty contact name "an unknown sender".
-	decide2 := &fakeDecide{answer: choiceAnswer("deny", conf(0.5))}
+	decide2 := &fakeDecide{answer: choiceAnswer("deny", new(0.5))}
 	app2 := New(repo, providers, decide2, nil, testCredentials{}, modelFn("or", "decide-1"), nil)
 	q2 := baseQuery()
 	q2.Checkpoint = enum.GuardReply
@@ -403,7 +401,7 @@ func TestCheckTelemetry(t *testing.T) {
 	providers := providersFake{prov: guardProvider(t)}
 
 	calls := &fakeCalls{}
-	decide := &fakeDecide{answer: choiceAnswer("allow", conf(0.93))}
+	decide := &fakeDecide{answer: choiceAnswer("allow", new(0.93))}
 	app := New(repo, providers, decide, calls, testCredentials{}, modelFn("or", "decide-1"), nil)
 	_ = app.Check(ctx, baseQuery())
 	if len(calls.rows) != 1 {
@@ -436,7 +434,7 @@ func TestCheckAuditPersistsConfidence(t *testing.T) {
 	repo := auditRepo(t)
 	providers := providersFake{prov: guardProvider(t)}
 
-	decide := &fakeDecide{answer: choiceAnswer("deny", conf(0.87))}
+	decide := &fakeDecide{answer: choiceAnswer("deny", new(0.87))}
 	app := New(repo, providers, decide, nil, testCredentials{}, modelFn("or", "decide-1"), nil)
 	d := app.Check(ctx, baseQuery())
 	rows, err := app.Decisions(ctx, drepo.GuardAuditQuery{ContactID: "contact_1"})
@@ -452,7 +450,7 @@ func TestDecisionsListing(t *testing.T) {
 	ctx := context.Background()
 	repo := auditRepo(t)
 	providers := providersFake{prov: guardProvider(t)}
-	gen := &fakeDecide{answer: choiceAnswer("deny", conf(0.5))}
+	gen := &fakeDecide{answer: choiceAnswer("deny", new(0.5))}
 	app := New(repo, providers, gen, nil, testCredentials{}, modelFn("or", "decide-1"), nil)
 
 	first := app.Check(ctx, baseQuery())

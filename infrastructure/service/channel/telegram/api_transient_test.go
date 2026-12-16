@@ -30,8 +30,7 @@ func TestAPIErrorTransient(t *testing.T) {
 			t.Fatalf("Transient(%v) = %v, want %v", tc.err, te.Transient(), tc.want)
 		}
 	}
-	var te dservice.TransientError
-	if errors.As(errors.New("dial tcp: connection refused"), &te) {
+	if _, ok := errors.AsType[dservice.TransientError](errors.New("dial tcp: connection refused")); ok {
 		t.Fatal("a transport error must not read as a transient refusal")
 	}
 }

@@ -10,9 +10,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -461,9 +463,7 @@ func (r *Repository) Read(ctx context.Context, dir, fallbackName string) (valueo
 	if len(raw.MCPServers) > 0 {
 		var inline map[string]valueobject.PluginMCPServer
 		if err := json.Unmarshal(raw.MCPServers, &inline); err == nil && inline != nil {
-			for name, server := range inline {
-				mcpServers[name] = server
-			}
+			maps.Copy(mcpServers, inline)
 		} else {
 			var rel string
 			if err := json.Unmarshal(raw.MCPServers, &rel); err != nil {
@@ -477,9 +477,7 @@ func (r *Repository) Read(ctx context.Context, dir, fallbackName string) (valueo
 			if err != nil {
 				return m, fmt.Errorf("mcpServers: %w", err)
 			}
-			for name, server := range declared {
-				mcpServers[name] = server
-			}
+			maps.Copy(mcpServers, declared)
 		}
 	}
 	m.Components.MCPServers = mcpServers
@@ -741,9 +739,7 @@ func readDefaultMCP(root string) (map[string]valueobject.PluginMCPServer, error)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
-		for serverName, server := range servers {
-			out[serverName] = server
-		}
+		maps.Copy(out, servers)
 	}
 	return out, nil
 }
@@ -776,12 +772,7 @@ func isFile(path string) bool {
 }
 
 func containsString(list []string, want string) bool {
-	for _, v := range list {
-		if v == want {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(list, want)
 }
 
 func sortUniqueStrings(list *[]string) {
@@ -1099,8 +1090,8 @@ func resolveMarketplaceEntrySource(dir string, market valueobject.PluginSource, 
 
 func marketplacePathSource(dir string, market valueobject.PluginSource, pluginRoot, rel string) (valueobject.PluginSource, bool, string) {
 	rel = strings.TrimSpace(rel)
-	if strings.HasPrefix(rel, "./") {
-		rel = strings.TrimPrefix(rel, "./")
+	if after, ok := strings.CutPrefix(rel, "./"); ok {
+		rel = after
 	} else if pluginRoot != "" {
 		root, ok := marketplaceRelativeSubdir(pluginRoot)
 		if !ok {

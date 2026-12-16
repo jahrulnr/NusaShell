@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -189,9 +190,9 @@ func (a *App) workerClosing(ctx context.Context, convID string) string {
 		return ""
 	}
 	closing := ""
-	for i := len(hist) - 1; i >= 0; i-- {
-		if hist[i].Role() == enum.RoleAssistant {
-			if text := hist[i].Closing(); text != "" {
+	for _, h := range slices.Backward(hist) {
+		if h.Role() == enum.RoleAssistant {
+			if text := h.Closing(); text != "" {
 				closing = text
 			}
 			break

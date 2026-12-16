@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -178,10 +179,10 @@ func renderRecap(msgs []entity.Message, inputID string, file dservice.ThreadTran
 	// the oldest stretch, never a hole in the middle.
 	var kept []string
 	first, used := len(entries), 0
-	for i := len(entries) - 1; i >= 0; i-- {
-		text := render(entries[i], recapEntryMax)
+	for i, entrie := range slices.Backward(entries) {
+		text := render(entrie, recapEntryMax)
 		if i+1 < len(entries) {
-			if gap := entries[i+1].at.Sub(entries[i].at); gap >= recapGap {
+			if gap := entries[i+1].at.Sub(entrie.at); gap >= recapGap {
 				text += "\n\n— " + spell(gap) + " passed —"
 			}
 		}
@@ -216,8 +217,8 @@ func renderRecap(msgs []entity.Message, inputID string, file dservice.ThreadTran
 	}
 	if len(kept) > 0 {
 		b.WriteString("\n\nEarlier messages, oldest first:")
-		for i := len(kept) - 1; i >= 0; i-- {
-			b.WriteString("\n\n" + kept[i])
+		for _, k := range slices.Backward(kept) {
+			b.WriteString("\n\n" + k)
 		}
 	}
 	last := checkpoint

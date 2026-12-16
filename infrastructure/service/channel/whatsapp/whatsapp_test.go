@@ -614,10 +614,9 @@ func TestGroupNameMissAndLearn(t *testing.T) {
 
 	// A JoinedGroup event learns its title the same way.
 	joined := types.NewJID("120364", types.GroupServer)
-	ch.handleEvent(&events.JoinedGroup{GroupInfo: types.GroupInfo{
-		JID:       joined,
-		GroupName: types.GroupName{Name: "Fresh Group"},
-	}})
+	ch.handleEvent(&events.JoinedGroup{
+		JID:  joined,
+		Name: "Fresh Group"})
 	waitFor(t, func() bool { return len(inbox.groupNames()) == 2 })
 	if n := inbox.groupNames()[1]; n.ChatID != joined.ToNonAD().String() || n.Name != "Fresh Group" {
 		t.Fatalf("joined push = %+v", n)
@@ -647,11 +646,11 @@ func TestGroupJSON(t *testing.T) {
 	ctx := context.Background()
 	setAt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	lc := &fakeLookup{loggedIn: true, groupInfo: &types.GroupInfo{
-		JID:              types.NewJID("120363", types.GroupServer),
-		OwnerJID:         types.NewJID("628111", types.DefaultUserServer),
-		OwnerPN:          types.NewJID("628999", types.DefaultUserServer),
-		GroupName:        types.GroupName{Name: "Family"},
-		GroupTopic:       types.GroupTopic{Topic: "Weekly dinner", TopicSetAt: setAt},
+		JID:      types.NewJID("120363", types.GroupServer),
+		OwnerJID: types.NewJID("628111", types.DefaultUserServer),
+		OwnerPN:  types.NewJID("628999", types.DefaultUserServer),
+		Name:     "Family",
+		Topic:    "Weekly dinner", TopicSetAt: setAt,
 		ParticipantCount: 12,
 	}}
 	c := New("", "test", nil, nil, FakeServer{}, nil)
@@ -688,7 +687,7 @@ func TestGroupJSON(t *testing.T) {
 // are omitted when WhatsApp has none.
 func TestGroupJSONMinimal(t *testing.T) {
 	lc := &fakeLookup{loggedIn: true, groupInfo: &types.GroupInfo{
-		GroupName:        types.GroupName{Name: "Quiet"},
+		Name:             "Quiet",
 		ParticipantCount: 3,
 	}}
 	raw, err := groupDetail(context.Background(), lc, "120364@g.us")
@@ -711,7 +710,7 @@ func TestGroupJSONMinimal(t *testing.T) {
 
 func TestGroupJSONFailures(t *testing.T) {
 	ctx := context.Background()
-	lc := &fakeLookup{loggedIn: true, groupInfo: &types.GroupInfo{GroupName: types.GroupName{Name: "G"}}}
+	lc := &fakeLookup{loggedIn: true, groupInfo: &types.GroupInfo{Name: "G"}}
 	for _, id := range []string{"", "not-a-jid", "6281@s.whatsapp.net", "120363@lid", "a@b@g.us", "@g.us", "120363@broadcast"} {
 		if _, err := groupDetail(ctx, lc, id); apperror.As(err).StatusCode() != 400 {
 			t.Fatalf("%q status = %d err = %v", id, apperror.As(err).StatusCode(), err)

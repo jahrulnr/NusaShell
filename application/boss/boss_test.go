@@ -1031,7 +1031,7 @@ func TestHeartbeatBodyTailIsBoundedAndTextOnly(t *testing.T) {
 	conv := r.rooms.convs[boss]
 	// Ten owner exchanges, each with tool noise in between; the tail keeps
 	// the newest six, text only.
-	for i := 0; i < 10; i++ {
+	for i := range 10 {
 		u, _ := entity.NewUserMessage(valueobject.UserInput{Text: fmt.Sprintf("owner line %d", i)})
 		u.SetUserType(enum.LLMUserTypeOrigin)
 		conv.Append(u)

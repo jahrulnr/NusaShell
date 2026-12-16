@@ -47,7 +47,7 @@ func cacheWarmRoom(t *testing.T, cfg config.ConversationConfig, seeds int) (Deps
 	if err := d.Convs.Save(t.Context(), conv); err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < seeds; i++ {
+	for range seeds {
 		m, _ := entity.NewMessage(enum.RoleUser, "seed")
 		conv.Append(m)
 		if _, err := d.Convs.AppendMessage(t.Context(), "room", m); err != nil {

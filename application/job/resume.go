@@ -199,8 +199,8 @@ func (j *Resume) Execute(execCtx context.Context) (err error) {
 			// when the message first ran.
 			if scope := guardScopeFrom(ctx); scope != nil {
 				msgs := conv.Messages()
-				for i := len(msgs) - 1; i >= 0; i-- {
-					m := msgs[i]
+				for i, m := range slices.Backward(msgs) {
+
 					if m.Role() != enum.RoleUser || !m.UserType().OwnerInput() {
 						continue
 					}

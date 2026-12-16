@@ -123,8 +123,6 @@ func providerWithSpecs(t *testing.T, id string, specs ...effortModelSpec) aggreg
 	return p
 }
 
-func f64p(v float64) *float64 { return &v }
-
 func arenaBench(display, key string, score float64) valueobject.BenchmarkEntry {
 	return valueobject.BenchmarkEntry{
 		Source: valueobject.SourceArena, ModelDisplay: display, Key: key, Score: score,
@@ -132,7 +130,7 @@ func arenaBench(display, key string, score float64) valueobject.BenchmarkEntry {
 }
 
 func arenaThresholds() valueobject.Thresholds {
-	return valueobject.Thresholds{FrontierMin: f64p(1400), MidMin: f64p(1200)}
+	return valueobject.Thresholds{FrontierMin: new(1400.0), MidMin: new(1200.0)}
 }
 
 func TestVerdictParityWithDecide(t *testing.T) {
@@ -976,7 +974,7 @@ func TestPageArenaSortRating(t *testing.T) {
 	now := time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)
 	cache := &fakeCache{}
 	entries := make([]valueobject.BenchmarkEntry, 0, 105)
-	for i := 0; i < 104; i++ {
+	for i := range 104 {
 		key := fmt.Sprintf("k%03d", i)
 		entries = append(entries, arenaBench("Model "+key, key, 1000))
 	}
@@ -1018,7 +1016,7 @@ func TestPageArenaSortRating(t *testing.T) {
 	// Ties keep cache order across the page boundary: the full sorted
 	// order is ktop then k000..k103.
 	want := []string{"ktop"}
-	for i := 0; i < 104; i++ {
+	for i := range 104 {
 		want = append(want, fmt.Sprintf("k%03d", i))
 	}
 	got := make([]string, 0, 105)
@@ -1061,7 +1059,7 @@ func TestPageArenaSortRatingAsc(t *testing.T) {
 	entries := make([]valueobject.BenchmarkEntry, 0, 105)
 	// Scores fall with the key order, so cache order is the exact reverse
 	// of ascending score order — a missing sort cannot pass for one.
-	for i := 0; i < 104; i++ {
+	for i := range 104 {
 		key := fmt.Sprintf("k%03d", i)
 		entries = append(entries, arenaBench("Model "+key, key, float64(2000-i)))
 	}

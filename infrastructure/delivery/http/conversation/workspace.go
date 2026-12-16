@@ -58,7 +58,7 @@ func (w *workspace) references(c *gin.Context) {
 // name is known is the application's call, not the transport's.
 func referenceKinds(raw string) []string {
 	var out []string
-	for _, k := range strings.Split(raw, ",") {
+	for k := range strings.SplitSeq(raw, ",") {
 		if k = strings.TrimSpace(k); k != "" {
 			out = append(out, k)
 		}

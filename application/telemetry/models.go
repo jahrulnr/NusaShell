@@ -188,10 +188,7 @@ func (a *App) ModelsPage(ctx context.Context, rangeName, q string, offset, limit
 	if offset > len(matched) {
 		offset = len(matched)
 	}
-	end := offset + limit
-	if end > len(matched) {
-		end = len(matched)
-	}
+	end := min(offset+limit, len(matched))
 	return ModelsPageView{
 		Models: matched[offset:end],
 		Total:  len(matched),

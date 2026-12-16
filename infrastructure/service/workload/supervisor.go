@@ -1,14 +1,16 @@
 // Package workload supervises local child processes inside per-job
-// memory boundaries. One Supervisor serves every launch path — exec,
-// exec sessions, owner shells, agent terminals and agent processes —
-// so an over-budget workload is killed by the kernel OOM killer while
-// the NusaShell server keeps serving.
+// memory boundaries and a shared CPU budget. One Supervisor serves every
+// launch path — exec, exec sessions, owner shells, agent terminals and
+// agent processes — so the kernel enforces the limits without including
+// the NusaShell server. Linux scopes live in a shared systemd user slice;
+// Windows enrolls each process in nested Job Objects.
 //
 // The domain rule (mode, limits, aggregate admission) lives in
 // infrastructure/domain/service; the host mechanics (systemd-run scopes,
-// cgroup memory.events) live in infrastructure/system. This package is
-// the lease lifecycle between them: admit, wrap the exec.Cmd, watch the
-// scope's OOM counters while it runs, confirm or clear the kill, release.
+// cgroup memory.events, Job Objects) live in infrastructure/system. This
+// package is the lease lifecycle between them: admit, wrap the launch,
+// watch for a memory-limit kill while it runs, confirm or clear it,
+// release.
 package workload
 
 import (
@@ -37,13 +39,29 @@ const scopeResolveInterval = 5 * time.Millisecond
 // orders of magnitude longer.
 const eventsPollInterval = time.Millisecond
 
-// scopeBackend is the platform mechanism the supervisor drives — probed
-// once at construction, then one call per launch lifecycle step. The
-// linux implementation wraps infrastructure/system's scope verbs; tests
+// hostBackend is the platform mechanism's host surface — probed once at
+// construction, then read for the aggregate budget's memory base.
+type hostBackend interface {
+	// Probe verifies the host can apply the workload's CPU and memory bounds.
+	Probe() error
+	// HostMemory is the aggregate budget's base — MemTotal in bytes.
+	HostMemory() int64
+}
+
+// nativeBackend is a hostBackend that enrolls each launched process in the
+// workload boundary itself — Windows Job Objects suspend, assign, resume.
+type nativeBackend interface {
+	hostBackend
+	// Start launches cmd inside the boundary and returns the stop that
+	// reaps its descendants.
+	Start(cmd *exec.Cmd, perJob int64) (stop func(), err error)
+}
+
+// scopeBackend is the linux platform mechanism the supervisor drives —
+// transient systemd scopes over infrastructure/system's scope verbs; tests
 // substitute a fake.
 type scopeBackend interface {
-	// Probe verifies the host can create memory-bounded scopes.
-	Probe() error
+	hostBackend
 	// Argv wraps a workload argv in its scope launch.
 	Argv(unit string, memoryMax int64, argv []string) []string
 	// Cgroup resolves a running scope's cgroup path; "" once it is gone.
@@ -53,8 +71,6 @@ type scopeBackend interface {
 	Events(cgroup string) (oomKill, oomGroupKill uint64, err error)
 	// Stop asks the manager to stop a scope unit; best-effort.
 	Stop(unit string)
-	// HostMemory is the aggregate budget's base — MemTotal in bytes.
-	HostMemory() int64
 	// RuntimeDir is the user runtime dir systemd-run --user resolves
 	// the bus through; injected into scrubbed workload environments.
 	RuntimeDir() string
@@ -62,12 +78,12 @@ type scopeBackend interface {
 
 // Supervisor owns the workload memory policy for one process. New
 // returns nil on platforms without workload isolation — callers then
-// launch unwrapped, exactly the pre-boundary behavior. On linux it
-// always returns a supervisor: mode hard, or unavailable with launches
-// refused.
+// launch unwrapped, exactly the pre-boundary behavior. On linux and
+// windows it always returns a supervisor: mode hard, or unavailable
+// with launches refused.
 type Supervisor struct {
 	log        *slog.Logger
-	backend    scopeBackend
+	backend    hostBackend
 	limits     dservice.WorkloadLimits
 	budget     *dservice.WorkloadBudget
 	mode       dservice.WorkloadMode
@@ -84,36 +100,41 @@ type Supervisor struct {
 // memory caps their sum. A nil return means this platform has no
 // workload boundary and callers must not consult one.
 func New(perJobBytes int64, aggregateFraction float64, log *slog.Logger) *Supervisor {
+	return newSupervisor(newPlatformBackend(), perJobBytes, aggregateFraction, log)
+}
+
+// newSupervisor is New with the platform backend injected, so tests can
+// drive a scratch slice or a fake.
+func newSupervisor(backend hostBackend, perJobBytes int64, aggregateFraction float64, log *slog.Logger) *Supervisor {
 	if log == nil {
 		log = slog.Default()
 	}
-	backend := newScopeBackend()
 	if backend == nil {
 		return nil
 	}
-	aggregate := int64(float64(backend.HostMemory()) * aggregateFraction)
-	if aggregate < perJobBytes {
+	aggregate := max(int64(float64(backend.HostMemory())*aggregateFraction),
 		// An aggregate smaller than one job would refuse everything;
 		// one job always fits — the per-job cap is the real bound.
-		aggregate = perJobBytes
-	}
+		perJobBytes)
 	limits := dservice.WorkloadLimits{PerJob: perJobBytes, Aggregate: aggregate}
 	s := &Supervisor{
-		log:        log,
-		backend:    backend,
-		limits:     limits,
-		budget:     dservice.NewWorkloadBudget(limits),
-		mode:       dservice.WorkloadHard,
-		runtimeDir: backend.RuntimeDir(),
-		leases:     map[*Lease]struct{}{},
+		log:     log,
+		backend: backend,
+		limits:  limits,
+		budget:  dservice.NewWorkloadBudget(limits),
+		mode:    dservice.WorkloadHard,
+		leases:  map[*Lease]struct{}{},
+	}
+	if b, ok := backend.(scopeBackend); ok {
+		s.runtimeDir = b.RuntimeDir()
 	}
 	if err := backend.Probe(); err != nil {
 		s.mode = dservice.WorkloadUnavailable
 		s.probeErr = err
-		log.Warn("workload memory isolation unavailable — local workloads will be refused",
+		log.Warn("workload isolation unavailable — local workloads will be refused",
 			"per_job", perJobBytes, "error", err)
 	} else {
-		log.Info("workload memory isolation", "mode", string(dservice.WorkloadHard),
+		log.Info("workload isolation", "mode", string(dservice.WorkloadHard),
 			"per_job", perJobBytes, "aggregate", aggregate)
 	}
 	return s
@@ -187,8 +208,7 @@ func (s *Supervisor) Close() {
 	}
 	s.mu.Unlock()
 	for _, l := range leases {
-		s.backend.Stop(l.unit)
-		l.Finish()
+		l.finish(true)
 	}
 }
 
@@ -206,20 +226,55 @@ type Lease struct {
 	finishOnce sync.Once
 	started    atomic.Bool
 
+	// startMu serializes launch and finish — a Start in flight and a
+	// Finish (or Close's finish(true)) cannot interleave.
+	startMu    sync.Mutex
+	finished   bool
+	launched   bool
+	nativeStop func()
+
 	mu      sync.Mutex
 	oomSeen bool
 }
 
-// Apply rewrites cmd to launch inside the scope — the systemd-run
+// Start launches cmd inside the lease's boundary. A nil lease starts it
+// directly on platforms without native workload isolation.
+func (l *Lease) Start(cmd *exec.Cmd) error {
+	if l == nil {
+		return cmd.Start()
+	}
+	l.startMu.Lock()
+	defer l.startMu.Unlock()
+	if l.finished {
+		return fmt.Errorf("%w: workload lease already finished", dservice.ErrWorkloadUnavailable)
+	}
+	if l.launched {
+		return fmt.Errorf("%w: workload lease already started", dservice.ErrWorkloadUnavailable)
+	}
+	l.launched = true
+	switch b := l.sup.backend.(type) {
+	case nativeBackend:
+		var err error
+		l.nativeStop, err = b.Start(cmd, l.perJob)
+		return err
+	case scopeBackend:
+		l.applyScope(cmd, b)
+		if err := cmd.Start(); err != nil {
+			return err
+		}
+		l.startScopeWatch(b)
+		return nil
+	default:
+		return dservice.ErrWorkloadUnavailable
+	}
+}
+
+// applyScope rewrites cmd to launch inside the scope — the systemd-run
 // prefix, the memory properties, and the user-bus environment variable
 // systemd-run --user needs. exec.Cmd runs Path, not Args[0], so both are
 // set: Path resolves the launcher, Args carries the full wrapped argv.
-// Call before cmd.Start. Nil lease: no-op.
-func (l *Lease) Apply(cmd *exec.Cmd) {
-	if l == nil || cmd == nil {
-		return
-	}
-	argv := l.sup.backend.Argv(l.unit, l.perJob, cmd.Args)
+func (l *Lease) applyScope(cmd *exec.Cmd, b scopeBackend) {
+	argv := b.Argv(l.unit, l.perJob, cmd.Args)
 	if path, err := exec.LookPath(argv[0]); err == nil {
 		cmd.Path = path
 	} else {
@@ -229,16 +284,13 @@ func (l *Lease) Apply(cmd *exec.Cmd) {
 	cmd.Env = withRuntimeDir(cmd.Env, l.sup.runtimeDir)
 }
 
-// Started begins watching the scope's memory.events. Call once, right
-// after cmd.Start succeeds. Nil lease or a second call: no-op.
-func (l *Lease) Started() {
-	if l == nil {
-		return
-	}
+// startScopeWatch begins watching the scope's memory.events. Call once,
+// right after cmd.Start succeeds.
+func (l *Lease) startScopeWatch(b scopeBackend) {
 	if !l.started.CompareAndSwap(false, true) {
 		return
 	}
-	go l.poll()
+	go l.poll(b)
 }
 
 // Finish ends the watch, confirms or clears a memory-limit kill from
@@ -246,13 +298,29 @@ func (l *Lease) Started() {
 // lease. It returns whether the kernel OOM killer is confirmed to have
 // killed this workload — never inferred from a signal. Idempotent; nil
 // lease returns false. Call after cmd.Wait, or after a failed Start.
-func (l *Lease) Finish() bool {
+func (l *Lease) Finish() bool { return l.finish(false) }
+
+func (l *Lease) finish(stop bool) bool {
 	if l == nil {
 		return false
 	}
 	l.finishOnce.Do(func() {
-		if l.started.Load() {
+		l.startMu.Lock()
+		l.finished = true
+		if stop {
+			if b, ok := l.sup.backend.(scopeBackend); ok {
+				b.Stop(l.unit)
+			}
+		}
+		if l.nativeStop != nil {
+			l.nativeStop()
+		}
+		watching := l.started.Load()
+		if watching {
 			close(l.done)
+		}
+		l.startMu.Unlock()
+		if watching {
 			<-l.pollDone
 		}
 		l.sup.mu.Lock()
@@ -280,7 +348,7 @@ func (l *Lease) OOMKilled() bool {
 // the lease finishes. The cgroup vanishes when the scope dies, so the
 // last good read is the evidence; a read that fails is "unknown", not
 // "no kill".
-func (l *Lease) poll() {
+func (l *Lease) poll(b scopeBackend) {
 	defer close(l.pollDone)
 	// The scope registers asynchronously after systemd-run starts — a
 	// fast command can finish before the first lookup lands, so retry
@@ -288,7 +356,7 @@ func (l *Lease) poll() {
 	var cgroup string
 	for cgroup == "" {
 		var err error
-		cgroup, err = l.sup.backend.Cgroup(l.unit)
+		cgroup, err = b.Cgroup(l.unit)
 		if err != nil {
 			l.sup.log.Debug("workload scope cgroup lookup failed", "unit", l.unit, "error", err)
 		}
@@ -303,24 +371,24 @@ func (l *Lease) poll() {
 		case <-time.After(scopeResolveInterval):
 		}
 	}
-	l.readEvents(cgroup)
+	l.readEvents(b, cgroup)
 	tick := time.NewTicker(eventsPollInterval)
 	defer tick.Stop()
 	for {
 		select {
 		case <-l.done:
-			l.readEvents(cgroup)
+			l.readEvents(b, cgroup)
 			return
 		case <-tick.C:
-			l.readEvents(cgroup)
+			l.readEvents(b, cgroup)
 		}
 	}
 }
 
 // readEvents folds the latest oom counters into the lease. Counter
 // values are cumulative per scope, so the last successful read wins.
-func (l *Lease) readEvents(cgroup string) {
-	oomKill, oomGroup, err := l.sup.backend.Events(cgroup)
+func (l *Lease) readEvents(b scopeBackend, cgroup string) {
+	oomKill, oomGroup, err := b.Events(cgroup)
 	if err != nil {
 		return
 	}

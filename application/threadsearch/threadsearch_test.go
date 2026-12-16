@@ -3,6 +3,7 @@ package threadsearch
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -167,13 +168,7 @@ func (f *fakeVectors) ThreadVectors(_ context.Context, model string, conversatio
 			continue
 		}
 		if len(conversationIDs) > 0 {
-			found := false
-			for _, id := range conversationIDs {
-				if row.ConversationID == id {
-					found = true
-					break
-				}
-			}
+			found := slices.Contains(conversationIDs, row.ConversationID)
 			if !found {
 				continue
 			}
@@ -475,8 +470,7 @@ func TestBackfillFlipIndexesOldMessages(t *testing.T) {
 	old := msg(t, enum.RoleUser, "written before the role", time.Now().Add(-24*time.Hour))
 	convs.put("c1", old)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	x.Run(ctx)
 	if n := vecs.count("c1"); n != 0 {
 		t.Fatalf("vectors after sweep = %d, want 0: the message predates the floor", n)
@@ -494,8 +488,7 @@ func TestBackfillOffNeverRelists(t *testing.T) {
 	x.poll = 5 * time.Millisecond
 	convs.put("c1", msg(t, enum.RoleUser, "hello", time.Now()))
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	x.Run(ctx)
 	lists := convs.listCalls()
 	// Dozens of ticks pass; an unchanged flag must not reach List.
@@ -511,8 +504,7 @@ func TestBackfillOnAtStartupDoesNotRelist(t *testing.T) {
 	x.poll = 5 * time.Millisecond
 	convs.put("c1", msg(t, enum.RoleUser, "hello", time.Now()))
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	x.Run(ctx)
 	lists := convs.listCalls()
 	// The sweep already ran under backfill on, so the first ticks are

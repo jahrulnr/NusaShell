@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -106,11 +107,11 @@ func (l *Logger) Kinds(ctx context.Context) ([]drepo.LogKindCount, error) {
 		return nil, err
 	}
 	countKinds(active, counts)
-	for i := len(segs) - 1; i >= 0; i-- {
+	for _, seg := range slices.Backward(segs) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		lines, err := readAllLines(filepath.Join(l.dir, strconv.Itoa(segs[i])+".jsonl.gz"), true)
+		lines, err := readAllLines(filepath.Join(l.dir, strconv.Itoa(seg)+".jsonl.gz"), true)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				continue

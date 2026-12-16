@@ -208,7 +208,7 @@ func (s *chatServer) runConversation(ctx context.Context, session *chatSession, 
 	var total tokenUsage
 	var toolCalls []string
 
-	for round := 0; round < maxToolRounds; round++ {
+	for range maxToolRounds {
 		request := buildResponseRequest(s.model, session.cacheKey, history)
 		response, err := callResponses(ctx, s.client, s.baseURL, s.apiKey, request)
 		if err != nil {

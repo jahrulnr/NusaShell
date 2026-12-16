@@ -383,7 +383,7 @@ func pluginCommandFile(raw []byte, fallbackName string) (string, string, string,
 }
 
 func commandDescription(body string) string {
-	for _, line := range strings.Split(body, "\n") {
+	for line := range strings.SplitSeq(body, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
 			continue

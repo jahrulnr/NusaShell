@@ -384,13 +384,11 @@ func TestContinueClaimIsOnce(t *testing.T) {
 
 	var wg sync.WaitGroup
 	start := make(chan struct{})
-	for i := 0; i < 2; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range 2 {
+		wg.Go(func() {
 			<-start
 			app.continueIfEligible("c_race", nil)
-		}()
+		})
 	}
 	close(start)
 	wg.Wait()

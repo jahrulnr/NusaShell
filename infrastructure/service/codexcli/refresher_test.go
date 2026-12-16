@@ -27,13 +27,13 @@ func refreshInput() valueobject.OAuthToken {
 
 func TestRefreshSendsExactBodyAndReplacesFields(t *testing.T) {
 	var gotBody map[string]string
-	var hits int32
+	var hits atomic.Int32
 	exp := time.Now().Add(90 * time.Minute).Unix()
 	newAccess := testJWT(t, map[string]any{"exp": float64(exp)})
 	newID := testJWT(t, map[string]any{"email": "new@example.com", "name": "New Name"})
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		atomic.AddInt32(&hits, 1)
+		hits.Add(1)
 		raw, _ := io.ReadAll(r.Body)
 		_ = json.Unmarshal(raw, &gotBody)
 		w.Header().Set("Content-Type", "application/json")

@@ -242,16 +242,14 @@ func TestCredentialForConcurrentRefresh(t *testing.T) {
 
 	var wg sync.WaitGroup
 	errs := make(chan error, 20)
-	for i := 0; i < 20; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range 20 {
+		wg.Go(func() {
 			b, err := app.CredentialFor(context.Background(), p, "")
 			if err == nil && b.Token != freshToken().AccessToken {
 				t.Errorf("bearer token = %q, want the refreshed one", b.Token)
 			}
 			errs <- err
-		}()
+		})
 	}
 	wg.Wait()
 	close(errs)

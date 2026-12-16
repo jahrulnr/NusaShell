@@ -200,7 +200,7 @@ func (l Local) StagedStat(ctx context.Context, root string) ([]dservice.GitStat,
 	}
 	var stats []dservice.GitStat
 	pending := -1
-	for _, rec := range bytes.Split(data, []byte{0}) {
+	for rec := range bytes.SplitSeq(data, []byte{0}) {
 		fields := strings.SplitN(string(rec), "\t", 3)
 		if len(fields) == 3 && statCount(fields[0]) && statCount(fields[1]) {
 			stats = append(stats, dservice.GitStat{Path: fields[2]})
@@ -254,7 +254,7 @@ func (l Local) RecentCommits(ctx context.Context, root string, n int) ([]dservic
 		return nil, err
 	}
 	var commits []dservice.GitCommitText
-	for _, rec := range bytes.Split(data, []byte{0x1e}) {
+	for rec := range bytes.SplitSeq(data, []byte{0x1e}) {
 		rec = bytes.TrimSpace(rec)
 		if len(rec) == 0 {
 			continue
@@ -581,7 +581,7 @@ func side(b byte) string {
 // subject is the commit's first non-blank line, which is what git keeps as
 // the subject once it has cleaned the message.
 func subject(message string) string {
-	for _, line := range strings.Split(message, "\n") {
+	for line := range strings.SplitSeq(message, "\n") {
 		if text := strings.TrimSpace(line); text != "" {
 			return text
 		}

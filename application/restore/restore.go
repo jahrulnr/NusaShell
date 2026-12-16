@@ -620,8 +620,7 @@ func (a *App) markInvalid(name string, size int64, sealed bool, p *Problem) Inta
 }
 
 func problemOf(err error) *Problem {
-	var ae *repobackup.ArchiveError
-	if errors.As(err, &ae) {
+	if ae, ok := errors.AsType[*repobackup.ArchiveError](err); ok {
 		return &Problem{Code: ae.Code, Detail: ae.Detail}
 	}
 	return &Problem{Code: "invalid_archive", Detail: err.Error()}

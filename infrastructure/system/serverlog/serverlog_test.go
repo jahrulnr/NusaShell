@@ -64,7 +64,7 @@ func attrMap(e Entry) map[string]string {
 // are unaffected by the overwrite.
 func TestRingWrapsKeepingNewestAndCounts(t *testing.T) {
 	ring, _, log := newLogger(3, true)
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		log.Info("tick", "i", i)
 	}
 	if ring.Capacity() != 3 {

@@ -203,7 +203,7 @@ type firefoxIniProfile struct {
 func parseProfilesINI(text string) []firefoxIniProfile {
 	var out []firefoxIniProfile
 	var cur *firefoxIniProfile
-	for _, line := range strings.Split(text, "\n") {
+	for line := range strings.SplitSeq(text, "\n") {
 		line = strings.TrimSpace(line)
 		switch {
 		case strings.HasPrefix(line, "["):

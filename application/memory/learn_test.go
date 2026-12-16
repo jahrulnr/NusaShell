@@ -190,7 +190,7 @@ func TestLearnStepDropsBadOps(t *testing.T) {
 func TestLearnStepOpsCapped(t *testing.T) {
 	f := learnSetup(t, learnRooms(t))
 	var list []string
-	for i := 0; i < aggregate.LearnedOpsMax+3; i++ {
+	for i := range aggregate.LearnedOpsMax + 3 {
 		list = append(list, `{"op":"add","kind":"about","text":"fact number `+string(rune('a'+i))+`","evidence":"deploy on Fridays"}`)
 	}
 	f.model.learnReply = ops(list...)

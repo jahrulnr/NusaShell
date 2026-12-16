@@ -117,7 +117,7 @@ func TestShortMemoryPrune(t *testing.T) {
 
 func TestShortMemoryCap(t *testing.T) {
 	s := NewShortMemory()
-	for i := 0; i < ShortMemoryMaxTopics+5; i++ {
+	for i := range ShortMemoryMaxTopics + 5 {
 		topic := shortTopic(t, "topic")
 		topic.SetWeight(float64(ShortMemoryMaxTopics + 5 - i)) // descending weights
 		s.Hydrate(topic)

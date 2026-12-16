@@ -76,8 +76,7 @@ func decodeImportDocument(r io.Reader) (appconversation.ImportDocument, error) {
 	// or trailing garbage is not part of one export document. A size-cap
 	// failure surfaces as the caller's 413 instead.
 	_, err = dec.Token()
-	var tooBig *http.MaxBytesError
-	if errors.As(err, &tooBig) {
+	if tooBig, ok := errors.AsType[*http.MaxBytesError](err); ok {
 		return appconversation.ImportDocument{}, tooBig
 	}
 	if err == nil || !errors.Is(err, io.EOF) {
@@ -506,8 +505,7 @@ func importAttachment(dto attachmentDTO) (valueobject.Attachment, error) {
 // verbatim, which is content the public error must not carry. Other
 // unmarshal errors name Go types and struct fields only.
 func importUnmarshalError(field string, err error) error {
-	var pe *time.ParseError
-	if errors.As(err, &pe) {
+	if _, ok := errors.AsType[*time.ParseError](err); ok {
 		return fmt.Errorf("import document: %s: invalid timestamp", field)
 	}
 	return fmt.Errorf("import document: %s: %w", field, err)

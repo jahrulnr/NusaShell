@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -463,10 +464,5 @@ func TestNilAppRegistersNothing(t *testing.T) {
 }
 
 func contains(calls []string, want string) bool {
-	for _, call := range calls {
-		if call == want {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(calls, want)
 }

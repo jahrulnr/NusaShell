@@ -6,6 +6,7 @@ package appchannel
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"strings"
 
@@ -28,9 +29,7 @@ var _ appcontact.DirectorySources = (*App)(nil)
 func (a *App) Discover(ctx context.Context) []appcontact.ChannelDiscovery {
 	a.mu.Lock()
 	channels := make(map[string]dservice.Channel, len(a.channels))
-	for name, ch := range a.channels {
-		channels[name] = ch
-	}
+	maps.Copy(channels, a.channels)
 	index := a.index
 	a.mu.Unlock()
 	out := make([]appcontact.ChannelDiscovery, 0, len(channels))

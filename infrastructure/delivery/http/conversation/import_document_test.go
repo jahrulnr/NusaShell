@@ -63,7 +63,7 @@ func importConvDTO() conversationDTO {
 		MessageCount:    99,
 		ActiveCount:     98,
 		SealedSegments:  7,
-		CanCompact:      boolPtr(true),
+		CanCompact:      new(true),
 		Pending:         &pendingDTO{Runtime: "harness", AcceptedAt: importTestTime},
 		Resident:        true,
 		MemoryOff:       true,
@@ -76,7 +76,7 @@ func importConvDTO() conversationDTO {
 		AgentOptions:    &agentOptionsDTO{Status: "ready", Source: "agent", Data: []agentOptionDTO{{ID: "o", Name: "n", Value: "v"}}},
 		AgentClass:      "rate-limit",
 		Retry:           "auto",
-		RetryAt:         int64Ptr(123),
+		RetryAt:         new(int64(123)),
 		AgentMessage:    "agent said",
 		Continuing:      true,
 		Failure:         &failureDTO{Status: 500, Code: "boom", Message: "failed", At: importTestTime},
@@ -88,9 +88,6 @@ func importConvDTO() conversationDTO {
 		UpdatedAt:       importTestTime.Add(time.Hour),
 	}
 }
-
-func boolPtr(b bool) *bool    { return &b }
-func int64Ptr(v int64) *int64 { return &v }
 
 // importMessages builds the wire DTOs for a rich two-message thread through
 // the same toMessage projection the export handler uses.

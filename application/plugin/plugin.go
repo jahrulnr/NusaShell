@@ -7,6 +7,7 @@ import (
 	"crypto/sha1"
 	"encoding/hex"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -591,9 +592,7 @@ func (a *App) Configure(ctx context.Context, id valueobject.PluginID, set map[st
 		}
 	}
 	merged := valueobject.PluginConfigValues{}
-	for key, value := range p.Config() {
-		merged[key] = value
-	}
+	maps.Copy(merged, p.Config())
 	for _, entry := range p.Manifest().Components.UserConfig {
 		if !entry.Sensitive {
 			continue
@@ -608,9 +607,7 @@ func (a *App) Configure(ctx context.Context, id valueobject.PluginID, set map[st
 			return View{}, err
 		}
 	}
-	for key, value := range set {
-		merged[key] = value
-	}
+	maps.Copy(merged, set)
 	for _, key := range unset {
 		delete(merged, key)
 	}

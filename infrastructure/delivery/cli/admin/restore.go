@@ -197,7 +197,7 @@ func restoreConfirm(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	var cats []string
-	for _, c := range strings.Split(*catsRaw, ",") {
+	for c := range strings.SplitSeq(*catsRaw, ",") {
 		if c = strings.TrimSpace(c); c != "" {
 			cats = append(cats, c)
 		}

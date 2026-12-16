@@ -2,6 +2,7 @@ package appconversation
 
 import (
 	"context"
+	"maps"
 	"sort"
 
 	appjob "github.com/jahrulnr/nusashell/application/job"
@@ -164,9 +165,7 @@ func (app *ConversationApp) notifyQueue(convID string) {
 func (app *ConversationApp) BusyThreads(ctx context.Context) ([]valueobject.BusyThread, error) {
 	app.mu.Lock()
 	workers := make(map[string]*worker.Worker, len(app.workers))
-	for id, w := range app.workers {
-		workers[id] = w
-	}
+	maps.Copy(workers, app.workers)
 	app.mu.Unlock()
 
 	ids := make([]string, 0, len(workers))

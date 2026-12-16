@@ -49,7 +49,7 @@ func TestGuardRulesIntersectValidateAndJSON(t *testing.T) {
 
 	// An override's guard block replaces the whole block; absent inherits.
 	rules := AccessRules{Guard: GuardRules{GuardCheckpoints: AllGuardCheckpoints, Prompt: "policy"}}
-	replacement := GuardRules{GuardCheckpoints: GuardCheckpoints{Reply: true}, Prompt: "contact"}
+	replacement := GuardRules{Reply: true, Prompt: "contact"}
 	applied := AccessOverride{Guard: &replacement}.Apply(rules)
 	if applied.Guard.Prompt != "contact" || applied.Guard.Input || !applied.Guard.Reply {
 		t.Fatalf("override guard %+v", applied.Guard)

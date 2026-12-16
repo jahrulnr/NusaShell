@@ -274,7 +274,7 @@ func TestS4PollInsideIntervalSkipsVendor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		res, err := app.PollSignIn(context.Background(), "g", start.SessionID)
 		if err != nil {
 			t.Fatal(err)
@@ -526,7 +526,7 @@ func TestS11ConcurrentPollsCallVendorOnce(t *testing.T) {
 	var wg sync.WaitGroup
 	statuses := make([]SignInStatus, 20)
 	errs := make([]error, 20)
-	for i := 0; i < 20; i++ {
+	for i := range 20 {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()

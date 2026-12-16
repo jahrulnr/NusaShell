@@ -999,6 +999,25 @@ supervisor reports mode `unavailable` and local launches are refused with the
 probe's cause rather than running unprotected. The boundary never contains
 the server itself and never needs root.
 
+These scopes share the top-level user slice `nusashellworkloads.slice`,
+separate from the server service. If the slice has no CPU quota, NusaShell
+sets a runtime systemd quota equal to half the logical CPUs visible at
+startup (for example, `600%` for twelve CPUs). An existing finite quota is
+kept. The startup probe checks the effective Linux cgroup limits; the user
+manager needs both CPU and memory controllers.
+
+On Windows, local commands, pipe-based sessions and locally launched agents
+use nested Job Objects. One parent job caps their combined CPU at half the
+available capacity; each child job uses the configured memory limit and
+rejects allocations beyond its commit budget. When a leader exits, its
+remaining descendants are terminated; this is not reported as a Linux OOM
+kill. A host that refuses Job Objects does not launch these workloads
+unprotected. Windows PTY support and macOS workload isolation remain
+unavailable.
+
+Neither platform caps disk I/O or processes started outside its workload
+boundary.
+
 ### `exec_session` / `write_stdin` — terminal sessions
 
 `exec_session` opens a persistent terminal session through the

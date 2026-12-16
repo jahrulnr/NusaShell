@@ -153,7 +153,7 @@ func TestSnapshotRoomConcurrentAppends(t *testing.T) {
 	}()
 
 	snapRoot := t.TempDir()
-	for i := 0; i < 10; i++ {
+	for i := range 10 {
 		base := filepath.Join(snapRoot, strconv.Itoa(i))
 		dst := filepath.Join(base, "c1")
 		if err := repo.SnapshotRoom(ctx, "c1", dst); err != nil {

@@ -62,7 +62,7 @@ func (s *turnSurface) last(t *testing.T) valueobject.TurnFact {
 func retryRoom(t *testing.T, channel string) (*guardE2E, *fakeChannel) {
 	t.Helper()
 	e := newGuardE2E(t, func(checkpoint, subject string) stubAnswer {
-		return stubAnswer{choice: "allow", confidence: confE2E(0.9)}
+		return stubAnswer{choice: "allow", confidence: new(0.9)}
 	}, "first answer")
 	ch := e.ch
 	if channel != "telegram" {
@@ -291,10 +291,10 @@ func TestWebRetryReplyDenyDeliversFixedRefusal(t *testing.T) {
 	e := newGuardE2E(t, func(checkpoint, subject string) stubAnswer {
 		switch checkpoint {
 		case "input":
-			return stubAnswer{choice: "allow", confidence: confE2E(0.9)}
+			return stubAnswer{choice: "allow", confidence: new(0.9)}
 		case "reply":
 			if subject == "first answer" {
-				return stubAnswer{choice: "allow", confidence: confE2E(0.9)}
+				return stubAnswer{choice: "allow", confidence: new(0.9)}
 			}
 			return stubAnswer{choice: "deny"}
 		}

@@ -36,7 +36,7 @@ func mustRender(t *testing.T, catalog repository.SkillCatalog) string {
 func noticeGroups(t *testing.T, notice string) (added, changed, removed []string) {
 	t.Helper()
 	section := ""
-	for _, line := range strings.Split(notice, "\n") {
+	for line := range strings.SplitSeq(notice, "\n") {
 		switch {
 		case strings.HasPrefix(line, "Added:"):
 			section = "added"
@@ -243,7 +243,7 @@ func TestCatalogDeltaLoonReplay(t *testing.T) {
 		return reported
 	}
 
-	for i := 0; i < 46; i++ {
+	for range 46 {
 		add(1)
 	}
 	// The first render is the baseline itself — no delta against it.

@@ -121,7 +121,7 @@ func TestChooseConfidenceFallbackAndUsage(t *testing.T) {
 		wantConf  *float64
 		wantInput int
 	}{
-		"probabilities": {`{"type":"choice","choice":"deny","probabilities":{"allow":0.1,"deny":0.9}}`, ptr(0.9), 90},
+		"probabilities": {`{"type":"choice","choice":"deny","probabilities":{"allow":0.1,"deny":0.9}}`, new(0.9), 90},
 		"neither":       {`{"type":"choice","choice":"escalate"}`, nil, 90},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -146,8 +146,6 @@ func TestChooseConfidenceFallbackAndUsage(t *testing.T) {
 		})
 	}
 }
-
-func ptr(f float64) *float64 { return &f }
 
 // A refusal is an answer, not an error: Refused is set and no choice is
 // claimed. The model id falls back to the requested one when the response

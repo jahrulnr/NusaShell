@@ -382,7 +382,7 @@ func TestWakeBurstDeliversOneBatchedEvent(t *testing.T) {
 	fx := setupBoardOptions(t, Options{Log: slog.New(slog.NewTextHandler(logs, nil))})
 	ctx := context.Background()
 	refs := make([]string, 0, 5)
-	for i := 0; i < 5; i++ {
+	for range 5 {
 		v := createFixtureTicket(t, fx.app, "Burst ticket")
 		if err := fx.app.Watch(ctx, "p_1", "c_a", v.Ref); err != nil {
 			t.Fatal(err)
@@ -1221,20 +1221,20 @@ func TestUpdateRejectsEmptyValues(t *testing.T) {
 		name string
 		in   UpdateInput
 	}{
-		{"empty title", UpdateInput{Title: ptrStr("")}},
-		{"blank title", UpdateInput{Title: ptrStr("   ")}},
-		{"empty body", UpdateInput{Body: ptrStr("")}},
+		{"empty title", UpdateInput{Title: new("")}},
+		{"blank title", UpdateInput{Title: new("   ")}},
+		{"empty body", UpdateInput{Body: new("")}},
 		{"empty labels", UpdateInput{Labels: &[]string{}}},
 		{"blank-only labels", UpdateInput{Labels: &[]string{"", "  "}}},
-		{"empty blockedReason", UpdateInput{BlockedReason: ptrStr("")}},
-		{"empty assignee", UpdateInput{Assignee: ptrStr("")}},
-		{"empty kind", UpdateInput{Kind: ptrStr("")}},
-		{"empty status", UpdateInput{Status: ptrStr("")}},
-		{"empty priority", UpdateInput{Priority: ptrStr("")}},
+		{"empty blockedReason", UpdateInput{BlockedReason: new("")}},
+		{"empty assignee", UpdateInput{Assignee: new("")}},
+		{"empty kind", UpdateInput{Kind: new("")}},
+		{"empty status", UpdateInput{Status: new("")}},
+		{"empty priority", UpdateInput{Priority: new("")}},
 		{"bogus clear", UpdateInput{Clear: []string{"bogus"}}},
-		{"clear plus body", UpdateInput{Clear: []string{"body"}, Body: ptrStr("x")}},
+		{"clear plus body", UpdateInput{Clear: []string{"body"}, Body: new("x")}},
 		{"clear plus labels", UpdateInput{Clear: []string{"labels"}, Labels: &[]string{"x"}}},
-		{"empty title beside a real change", UpdateInput{Title: ptrStr(""), Status: &review}},
+		{"empty title beside a real change", UpdateInput{Title: new(""), Status: &review}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1726,8 +1726,6 @@ func TestStaleWakeCallbackLeavesNewBatchPending(t *testing.T) {
 	}
 }
 
-func ptrStr(s string) *string { return &s }
-
 // Paging: 250 comments walk three newest-first pages of 100/100/50 — the
 // first with no cursor, the rest through commentsBefore. Rows come back
 // ascending within each page and PageInfo names the older remainder.
@@ -1735,7 +1733,7 @@ func TestGetPagesCommentsBySeqCursor(t *testing.T) {
 	fx := setupBoard(t)
 	ctx := context.Background()
 	v := createFixtureTicket(t, fx.app, "Paged comments")
-	for i := 0; i < 250; i++ {
+	for i := range 250 {
 		if _, err := fx.app.Comment(ctx, "p_1", valueobject.OwnerActor(), v.Ref, CommentInput{Body: "comment " + string(rune('a'+i/26)) + string(rune('a'+i%26))}); err != nil {
 			t.Fatal(err)
 		}
@@ -1744,7 +1742,7 @@ func TestGetPagesCommentsBySeqCursor(t *testing.T) {
 		return int(body[len("comment ")]-'a')*26 + int(body[len("comment ")+1]-'a')
 	}
 	var cursor int64
-	for page := 0; page < 3; page++ {
+	for page := range 3 {
 		q := DetailQuery{Limit: 100}
 		if page > 0 {
 			q.CommentsBefore = cursor
@@ -1789,7 +1787,7 @@ func TestGetCommentsCursorDirections(t *testing.T) {
 	fx := setupBoard(t)
 	ctx := context.Background()
 	v := createFixtureTicket(t, fx.app, "Cursor comments")
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		if _, err := fx.app.Comment(ctx, "p_1", valueobject.OwnerActor(), v.Ref, CommentInput{Body: "c" + string(rune('a'+i))}); err != nil {
 			t.Fatal(err)
 		}
@@ -2066,14 +2064,14 @@ func TestBlockedByRefusals(t *testing.T) {
 		t.Fatalf("duplicate err = %v, want 400", err)
 	}
 	// A done blocker cannot be newly linked.
-	if _, err := fx.app.Update(ctx, "p_1", owner, b.Ref, UpdateInput{Status: ptr("done")}); err != nil {
+	if _, err := fx.app.Update(ctx, "p_1", owner, b.Ref, UpdateInput{Status: new("done")}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := fx.app.Update(ctx, "p_1", owner, a.Ref, UpdateInput{BlockedBy: &[]string{b.Ref}}); status(err) != 400 {
 		t.Fatalf("done blocker err = %v, want 400", err)
 	}
 	// Direct cycle refused with the chain named.
-	if _, err := fx.app.Update(ctx, "p_1", owner, b.Ref, UpdateInput{BlockedBy: &[]string{a.Ref}, Status: ptr("todo")}); err != nil {
+	if _, err := fx.app.Update(ctx, "p_1", owner, b.Ref, UpdateInput{BlockedBy: &[]string{a.Ref}, Status: new("todo")}); err != nil {
 		t.Fatal(err)
 	}
 	_, err := fx.app.Update(ctx, "p_1", owner, a.Ref, UpdateInput{BlockedBy: &[]string{b.Ref}})
@@ -2090,8 +2088,6 @@ func TestBlockedByRefusals(t *testing.T) {
 		t.Fatalf("transitive cycle err = %v, want chain #1 -> #3 -> #2 -> #1", err)
 	}
 }
-
-func ptr[T any](v T) *T { return &v }
 
 func TestBlockedByAutoUnblockAndReopen(t *testing.T) {
 	fx := setupBoard(t)
@@ -2111,7 +2107,7 @@ func TestBlockedByAutoUnblockAndReopen(t *testing.T) {
 	fx.waker.clear()
 
 	// Finishing one blocker keeps the wait.
-	if _, err := fx.app.Update(ctx, "p_1", owner, a.Ref, UpdateInput{Status: ptr("done")}); err != nil {
+	if _, err := fx.app.Update(ctx, "p_1", owner, a.Ref, UpdateInput{Status: new("done")}); err != nil {
 		t.Fatal(err)
 	}
 	d, err := fx.app.Get(ctx, "p_1", w.Ref, false, DetailQuery{})
@@ -2128,7 +2124,7 @@ func TestBlockedByAutoUnblockAndReopen(t *testing.T) {
 	}
 
 	// Finishing the last blocker lifts it: activity line plus a wake.
-	if _, err := fx.app.Update(ctx, "p_1", owner, b.Ref, UpdateInput{Status: ptr("done")}); err != nil {
+	if _, err := fx.app.Update(ctx, "p_1", owner, b.Ref, UpdateInput{Status: new("done")}); err != nil {
 		t.Fatal(err)
 	}
 	d, err = fx.app.Get(ctx, "p_1", w.Ref, false, DetailQuery{})
@@ -2157,7 +2153,7 @@ func TestBlockedByAutoUnblockAndReopen(t *testing.T) {
 	})
 
 	// Reopening the blocker blocks the waiter again.
-	if _, err := fx.app.Update(ctx, "p_1", owner, b.Ref, UpdateInput{Status: ptr("todo")}); err != nil {
+	if _, err := fx.app.Update(ctx, "p_1", owner, b.Ref, UpdateInput{Status: new("todo")}); err != nil {
 		t.Fatal(err)
 	}
 	d, err = fx.app.Get(ctx, "p_1", w.Ref, false, DetailQuery{})
@@ -2178,7 +2174,7 @@ func TestBlockedByAutoUnblockAndReopen(t *testing.T) {
 	}
 
 	// A manual block survives the link set being cleared entirely.
-	if _, err := fx.app.Update(ctx, "p_1", owner, w.Ref, UpdateInput{Blocked: ptr(true), BlockedBy: &[]string{}}); err != nil {
+	if _, err := fx.app.Update(ctx, "p_1", owner, w.Ref, UpdateInput{Blocked: new(true), BlockedBy: &[]string{}}); err != nil {
 		t.Fatal(err)
 	}
 	d, err = fx.app.Get(ctx, "p_1", w.Ref, false, DetailQuery{})
@@ -2218,7 +2214,7 @@ func TestBlockedSurfacesAgree(t *testing.T) {
 	if item == nil || !item.Blocked || len(item.BlockedBy) != 1 {
 		t.Fatalf("list item = %+v", item)
 	}
-	u, err := fx.app.Update(ctx, "p_1", owner, waiting.Ref, UpdateInput{Title: ptr("waiter renamed")})
+	u, err := fx.app.Update(ctx, "p_1", owner, waiting.Ref, UpdateInput{Title: new("waiter renamed")})
 	if err != nil {
 		t.Fatal(err)
 	}

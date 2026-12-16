@@ -55,27 +55,31 @@ func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv 
 	timer := time.NewTimer(s.idle)
 	defer timer.Stop()
 
+	commitCanceled := func() error {
+		s.logAppend(ctx, "provider.stream", logged)
+		// Keep text and reasoning that already arrived. A tool call
+		// stays only when its argument delta is valid JSON; a call
+		// still streaming arguments is dropped.
+		kept := completeToolCalls(calls, false)
+		if content.Len() > 0 || reasoning.Len() > 0 || reasoningContent.Len() > 0 || len(kept) > 0 || audio != nil {
+			// Details are deliberately dropped on cancel: a partially
+			// streamed signature/encrypted blob is not replayable.
+			if err := s.commitStream(ctx, conv, onEvent, content.String(), reasoning.String(), reasoningContent.String(), nil, kept, "", usage, logged, audio); err != nil {
+				return err
+			}
+		}
+		return wire.ContextError(ctx)
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
-			s.logAppend(ctx, "provider.stream", logged)
-			// Keep text and reasoning that already arrived. A tool call
-			// stays only when its argument delta is valid JSON; a call
-			// still streaming arguments is dropped.
-			kept := completeToolCalls(calls, false)
-			if content.Len() > 0 || reasoning.Len() > 0 || reasoningContent.Len() > 0 || len(kept) > 0 || audio != nil {
-				// Details are deliberately dropped on cancel: a partially
-				// streamed signature/encrypted blob is not replayable.
-				if err := s.commitStream(ctx, conv, onEvent, content.String(), reasoning.String(), reasoningContent.String(), nil, kept, "", usage, logged, audio); err != nil {
-					return err
-				}
-			}
-			return wire.ContextError(ctx)
+			return commitCanceled()
 		case <-timer.C:
-			s.logAppend(ctx, "provider.stream", logged)
 			if ctx.Err() != nil {
-				return wire.ContextError(ctx)
+				return commitCanceled()
 			}
+			s.logAppend(ctx, "provider.stream", logged)
 			// finish_reason/[DONE] already proved the turn ended — a
 			// stalled tail after the verdict is data loss only if we
 			// discard it, so the idle path commits like stream EOF.
@@ -87,10 +91,10 @@ func (s *Service) streamResponse(ctx context.Context, resp *http.Response, conv 
 			}
 			return s.commitStream(ctx, conv, onEvent, content.String(), reasoning.String(), reasoningContent.String(), details, completeToolCalls(calls, true), finish, usage, logged, audio)
 		case err := <-errs:
-			s.logAppend(ctx, "provider.stream", logged)
 			if ctx.Err() != nil {
-				return wire.ContextError(ctx)
+				return commitCanceled()
 			}
+			s.logAppend(ctx, "provider.stream", logged)
 			// stream closed — only commit when a real terminal marker was
 			// seen; EOF or a transport error without one means a
 			// truncated upstream stream. A reset in the tail gap after

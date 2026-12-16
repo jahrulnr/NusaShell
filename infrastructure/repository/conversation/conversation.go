@@ -48,14 +48,14 @@ const (
 	toolOutputDir = "tool-output"
 )
 
-// ConversationRepository is a JSONL-backed Conversation store. A single
-// process owns the directory; the mutex serializes writes. The store
-// additionally holds an advisory file lock for the span of every
-// operation, so a second instance or process pointing at the same root
-// serializes instead of losing meta updates or tearing staged files.
+// ConversationRepository is a JSONL-backed Conversation store. The mutex
+// serializes access to the files. The store additionally holds an advisory
+// file lock while it accesses storage, so a second instance or process pointing
+// at the same root serializes instead of losing meta updates or tearing staged files.
 type ConversationRepository struct {
-	path string
-	mu   sync.Mutex
+	path      string
+	mu        sync.Mutex
+	historyMu sync.Mutex // limits concurrent history hydration without blocking metadata reads or writes
 
 	lockFile *os.File // opened lazily under r.mu; nil until the first op
 }
@@ -667,14 +667,24 @@ func sealedArchiveMismatch(id string, segs []string, committed int) error {
 	return nil
 }
 
-// loadMessages reads the live tail, optionally prefixed by the first
+// loadMessages replays a history inside a caller's write transaction.
+func (r *ConversationRepository) loadMessages(convID string, sealedCount int) ([]entity.Message, error) {
+	lines, err := r.readMessageLines(convID, sealedCount)
+	if err != nil {
+		return nil, err
+	}
+	return messagesFromLines(lines)
+}
+
+// readMessageLines copies the live tail, optionally prefixed by the first
 // sealedCount archive segments in numeric order — the global logical
 // history. The caller supplies the count (usually meta's) so surgery can
 // recount against the files it just wrote rather than stale meta. Only
 // committed segments qualify: Compact writes the file before bumping the
 // count, so a crash mid-write leaves an orphan a glob would count —
 // replaying a prefix the intact active copy still holds.
-func (r *ConversationRepository) loadMessages(convID string, sealedCount int) ([]entity.Message, error) {
+// The caller holds the store lock.
+func (r *ConversationRepository) readMessageLines(convID string, sealedCount int) ([][]byte, error) {
 	dir := r.convDir(convID)
 	var files []string
 	if sealedCount > 0 {
@@ -707,5 +717,5 @@ func (r *ConversationRepository) loadMessages(convID string, sealedCount int) ([
 		}
 		lines = append(lines, l...)
 	}
-	return messagesFromLines(lines)
+	return lines, nil
 }

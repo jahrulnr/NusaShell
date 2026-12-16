@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -661,12 +662,7 @@ func normalizeCategories(in []valueobject.BackupCategory) (cats []valueobject.Ba
 }
 
 func contains(cats []valueobject.BackupCategory, c valueobject.BackupCategory) bool {
-	for _, x := range cats {
-		if x == c {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(cats, c)
 }
 
 func categoryNames(cats []valueobject.BackupCategory) []string {

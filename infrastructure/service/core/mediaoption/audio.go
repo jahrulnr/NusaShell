@@ -19,7 +19,7 @@ func audio(prov *aggregate.Provider, media enum.ModelType) valueobject.MediaCapa
 	}
 	if media == enum.ModelTypeMusic {
 		return valueobject.MediaCapabilities{Endpoints: []valueobject.MediaEndpoint{{Options: []valueobject.MediaOptionDescriptor{
-			{Key: "duration", Label: "Duration (seconds)", Kind: valueobject.MediaOptionInteger, Min: ptr(1), Max: ptr(180),
+			{Key: "duration", Label: "Duration (seconds)", Kind: valueobject.MediaOptionInteger, Min: new(1.0), Max: new(180.0),
 				Description: "Target length of the track in seconds; the model may return a shorter one."},
 		}}}}
 	}
@@ -45,11 +45,9 @@ func audio(prov *aggregate.Provider, media enum.ModelType) valueobject.MediaCapa
 				Description: "A voice id the provider takes, such as alloy or nova on OpenAI. Empty uses the provider's default (alloy on OpenAI)."},
 			{Key: "instructions", Label: "Delivery", Kind: valueobject.MediaOptionString,
 				Description: "Tone and pace guidance, for models that take it."},
-			{Key: "speed", Label: "Speed", Kind: valueobject.MediaOptionNumber, Min: ptr(0.25), Max: ptr(4),
+			{Key: "speed", Label: "Speed", Kind: valueobject.MediaOptionNumber, Min: new(0.25), Max: new(4.0),
 				Description: "1 is normal."},
 		}
 	}
 	return valueobject.MediaCapabilities{Endpoints: []valueobject.MediaEndpoint{{Options: opts}}}
 }
-
-func ptr(f float64) *float64 { return &f }

@@ -388,7 +388,7 @@ func TestIsBlockedEffectiveState(t *testing.T) {
 	}
 	// The manual flag blocks on its own and survives an emptied link set.
 	manual := newTestTicket(t, valueobject.OwnerActor())
-	if _, err := manual.Apply(TicketPatch{Blocked: ptrBool(true)}, valueobject.OwnerActor(), ticketNow); err != nil {
+	if _, err := manual.Apply(TicketPatch{Blocked: new(true)}, valueobject.OwnerActor(), ticketNow); err != nil {
 		t.Fatal(err)
 	}
 	if !manual.IsBlocked(nil) || !manual.IsBlocked([]BlockerRef{done}) {
@@ -398,8 +398,6 @@ func TestIsBlockedEffectiveState(t *testing.T) {
 		t.Fatal("combined state wrong")
 	}
 }
-
-func ptrBool(v bool) *bool { return &v }
 
 func TestLinkActivityFields(t *testing.T) {
 	tk := newTestTicket(t, valueobject.OwnerActor())

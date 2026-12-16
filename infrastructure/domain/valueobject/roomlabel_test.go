@@ -2,6 +2,7 @@ package valueobject
 
 import (
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -22,10 +23,8 @@ func familyOf(t *testing.T, name string) int {
 		}
 	}
 	for fi, fam := range animalFamilies {
-		for _, n := range fam {
-			if n == base {
-				return fi
-			}
+		if slices.Contains(fam, base) {
+			return fi
 		}
 	}
 	t.Fatalf("%s has no family", name)
@@ -36,7 +35,7 @@ func TestPickLabelKeepsFamiliesDistinctWhileAnyAreFree(t *testing.T) {
 	rng := rand.New(rand.NewPCG(1, 2))
 	used := map[string]bool{}
 	seen := map[int]bool{}
-	for i := 0; i < len(animalFamilies); i++ {
+	for i := range animalFamilies {
 		label := PickLabel(used, rng.IntN)
 		fam := familyOf(t, label)
 		if seen[fam] {
@@ -53,7 +52,7 @@ func TestPickLabelKeepsFamiliesDistinctWhileAnyAreFree(t *testing.T) {
 func TestPickLabelNeverRepeatsAUsedFamily(t *testing.T) {
 	for _, intn := range []func(int) int{func(int) int { return 0 }, rand.New(rand.NewPCG(3, 4)).IntN} {
 		used := map[string]bool{"cat": true}
-		for i := 0; i < 40; i++ {
+		for range 40 {
 			label := PickLabel(used, intn)
 			for _, relative := range []string{"cougar", "lynx", "bobcat"} {
 				if label == relative {
@@ -80,7 +79,7 @@ func TestPickLabelNumbersExhaustedAnimals(t *testing.T) {
 
 func TestPickLabelCountsNumberedLabelsTowardTheirFamily(t *testing.T) {
 	used := map[string]bool{"cat-2": true}
-	for i := 0; i < 30; i++ {
+	for range 30 {
 		label := PickLabel(used, rand.New(rand.NewPCG(5, 6)).IntN)
 		for _, relative := range []string{"cat", "cougar", "lynx", "bobcat"} {
 			if label == relative {

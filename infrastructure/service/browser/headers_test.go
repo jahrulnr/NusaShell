@@ -91,7 +91,7 @@ func TestHeaderOpsFor(t *testing.T) {
 		{BrowserHeaderOp: op("set", "X-All", "1")},
 		{BrowserHeaderOp: op("set", "X-API", "2"), Pattern: "https://api.example/**"},
 		{BrowserHeaderOp: op("set", "X-Off", "3"), Disabled: true},
-		{BrowserHeaderOp: valueobject.BrowserHeaderOp{Op: "set", Name: "X-Resp", Value: "4", Response: true}, Pattern: "https://api.example/*"},
+		{Op: "set", Name: "X-Resp", Value: "4", Response: true, Pattern: "https://api.example/*"},
 	})
 	if err != nil {
 		t.Fatal(err)

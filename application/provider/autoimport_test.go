@@ -987,28 +987,28 @@ func TestRefreshModelsBackfillsCatalogRequestRate(t *testing.T) {
 			name:     "declared card without rate gains the catalog's",
 			stored:   &ratelessStored,
 			catalog:  &catalogRated,
-			wantRate: f64ptr(0.05),
+			wantRate: new(0.05),
 			wantCard: &zeroOther, // every other field stays the stored zeros
 		},
 		{
 			name:     "declared card with a rate keeps its own",
 			stored:   &ownRated,
 			catalog:  &catalogRated,
-			wantRate: f64ptr(0.07),
+			wantRate: new(0.07),
 			wantCard: &paidOther,
 		},
 		{
 			name:     "declared card keeps every other field",
 			stored:   &paidOther,
 			catalog:  &catalogRated,
-			wantRate: f64ptr(0.05),
+			wantRate: new(0.05),
 			wantCard: &paidOther,
 		},
 		{
 			name:     "undeclared card takes the catalog card wholesale",
 			stored:   nil, // no pricing on the model input = undeclared
 			catalog:  &catalogRated,
-			wantRate: f64ptr(0.05),
+			wantRate: new(0.05),
 			wantCard: &catalogRated,
 		},
 		{
@@ -1133,5 +1133,3 @@ func TestRefreshModelsModelTypeProvenance(t *testing.T) {
 		}
 	})
 }
-
-func f64ptr(v float64) *float64 { return &v }

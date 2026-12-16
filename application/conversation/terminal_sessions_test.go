@@ -239,7 +239,7 @@ func TestOwnerTerminalCaps(t *testing.T) {
 	p := Place{Workspace: dir}
 
 	var first string
-	for i := 0; i < dservice.OwnerTerminalMaxPerPlace; i++ {
+	for i := range dservice.OwnerTerminalMaxPerPlace {
 		v, err := app.OpenTerminal(ctx, p, "", 80, 24, "")
 		if err != nil {
 			t.Fatalf("open %d: %v", i, err)
@@ -274,7 +274,7 @@ func TestOwnerTerminalInstallCap(t *testing.T) {
 	// Drive the registry directly: one session per distinct place fills
 	// the install cap without tripping the per-place cap of 8.
 	reg := app.terms()
-	for i := 0; i < dservice.OwnerTerminalMaxTotal; i++ {
+	for i := range dservice.OwnerTerminalMaxTotal {
 		place := "w:/tmp/place-" + string(rune('a'+i/26)) + string(rune('a'+i%26))
 		if _, err := reg.open(place, "/tmp", newFakeTermShell()); err != nil {
 			t.Fatalf("open %d: %v", i, err)
@@ -390,7 +390,7 @@ func TestOwnerTerminalViewerDropOnFullBuffer(t *testing.T) {
 	// Flood the viewer's 64-chunk buffer without reading.
 	shell := shells.last()
 	big := bytes.Repeat([]byte("y"), 1024)
-	for i := 0; i < 200; i++ {
+	for range 200 {
 		shell.emit(big)
 	}
 	select {

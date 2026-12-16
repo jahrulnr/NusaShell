@@ -267,8 +267,7 @@ func fetchMediaOptions(ctx context.Context, client *serverClient, key mediaOptio
 }
 
 func optionsSkipReason(err error) string {
-	var noServer *noServerError
-	if errors.As(err, &noServer) {
+	if noServer, ok := errors.AsType[*noServerError](err); ok {
 		return "no server at " + noServer.addr
 	}
 	return err.Error()

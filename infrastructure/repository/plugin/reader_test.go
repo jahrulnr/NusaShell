@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -180,12 +181,7 @@ func assertStrings(t *testing.T, what string, got, want []string) {
 }
 
 func inStrings(list []string, want string) bool {
-	for _, v := range list {
-		if v == want {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(list, want)
 }
 
 func inError(err error, text string) bool { return err != nil && strings.Contains(err.Error(), text) }

@@ -2,6 +2,7 @@ package skill
 
 import (
 	"context"
+	"maps"
 	"strings"
 	"testing"
 
@@ -190,9 +191,7 @@ func TestRecoverManifestsLeavesAnUnknownStateUntouched(t *testing.T) {
 		"references/keep.md": "owner notes",
 	}
 	beforeFiles := map[string]string{}
-	for p, c := range w.support[key] {
-		beforeFiles[p] = c
-	}
+	maps.Copy(beforeFiles, w.support[key])
 
 	diagnostics, err := RecoverManifests(ctx, recoverDeps(w))
 	if err != nil {
@@ -588,14 +587,10 @@ func TestRecoverManifestsFinishesAnApplyingMerge(t *testing.T) {
 		map[string]string{"references/digest.md": "digest notes"})
 	survPreimage := w.files["nusashell/release-notes"]
 	survSupport := map[string]string{}
-	for k, v := range w.support["nusashell/release-notes"] {
-		survSupport[k] = v
-	}
+	maps.Copy(survSupport, w.support["nusashell/release-notes"])
 	srcPreimage := w.files["nusashell/release-digest"]
 	srcSupport := map[string]string{}
-	for k, v := range w.support["nusashell/release-digest"] {
-		srcSupport[k] = v
-	}
+	maps.Copy(srcSupport, w.support["nusashell/release-digest"])
 
 	merge := applyingChange(t, w, "sprop_merge", aggregate.SkillProposalInput{
 		Op: enum.SkillProposalMerge, Kind: enum.SkillKindMethod,
@@ -651,14 +646,10 @@ func TestRecoverManifestsRollsBackAnApplyingMerge(t *testing.T) {
 		map[string]string{"references/digest.md": "digest notes"})
 	survPreimage := w.files["nusashell/release-notes"]
 	survSupport := map[string]string{}
-	for k, v := range w.support["nusashell/release-notes"] {
-		survSupport[k] = v
-	}
+	maps.Copy(survSupport, w.support["nusashell/release-notes"])
 	srcPreimage := w.files["nusashell/release-digest"]
 	srcSupport := map[string]string{}
-	for k, v := range w.support["nusashell/release-digest"] {
-		srcSupport[k] = v
-	}
+	maps.Copy(srcSupport, w.support["nusashell/release-digest"])
 
 	applyingChange(t, w, "sprop_merge", aggregate.SkillProposalInput{
 		Op: enum.SkillProposalMerge, Kind: enum.SkillKindMethod,
@@ -713,9 +704,7 @@ func TestRecoverManifestsRollsBackAnApplyingDelete(t *testing.T) {
 		map[string]string{"references/old.md": "stale notes"})
 	preimage := w.files["nusashell/stale-log"]
 	preimageFiles := map[string]string{}
-	for k, v := range w.support["nusashell/stale-log"] {
-		preimageFiles[k] = v
-	}
+	maps.Copy(preimageFiles, w.support["nusashell/stale-log"])
 
 	applyingChange(t, w, "sprop_delete", aggregate.SkillProposalInput{
 		Op: enum.SkillProposalDelete, Kind: enum.SkillKindMethod,

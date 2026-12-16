@@ -51,21 +51,11 @@ func keysOf(rows []DirectoryEntry) []string {
 }
 
 func hasHealth(e DirectoryEntry, word string) bool {
-	for _, h := range e.Health {
-		if h == word {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(e.Health, word)
 }
 
 func hasSource(e DirectoryEntry, src string) bool {
-	for _, s := range e.Sources {
-		if s == src {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(e.Sources, src)
 }
 
 // One entry per person: a record and the live address book naming the same

@@ -519,7 +519,7 @@ func TestBoardHTTPDetailPaging(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &ticket); err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 120; i++ {
+	for range 120 {
 		if _, err := fx.app.Comment(ctx, fx.projectID, valueobject.OwnerActor(), ticket.Ref, appboard.CommentInput{Body: "c"}); err != nil {
 			t.Fatal(err)
 		}
@@ -712,7 +712,7 @@ func TestBoardBlockedConsistencyAcrossSurfaces(t *testing.T) {
 		t.Fatalf("mcp list: %v", err)
 	}
 	var line2 string
-	for _, line := range strings.Split(res.Content[0].Text, "\n") {
+	for line := range strings.SplitSeq(res.Content[0].Text, "\n") {
 		if strings.Contains(line, "#2") {
 			line2 = line
 		}

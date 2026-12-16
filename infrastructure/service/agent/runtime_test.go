@@ -1324,7 +1324,7 @@ func (b *syncBuffer) String() string {
 // journalPicks keeps the journal lines at one level that talk about option picks.
 func journalPicks(journal, level string) string {
 	var out []string
-	for _, line := range strings.Split(journal, "\n") {
+	for line := range strings.SplitSeq(journal, "\n") {
 		if strings.Contains(line, "level="+level) && strings.Contains(line, "agent option picks") {
 			out = append(out, line)
 		}

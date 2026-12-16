@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 	"testing"
@@ -464,9 +465,7 @@ func (f *skillWriter) writeManifestCore(root enum.SkillRoot, name, content strin
 	key := skillKey(root, name)
 	keep := map[string]bool{}
 	result := map[string]string{}
-	for p, c := range f.db.support[key] {
-		result[p] = c
-	}
+	maps.Copy(result, f.db.support[key])
 	for p := range files {
 		keep[p] = true
 	}
@@ -476,9 +475,7 @@ func (f *skillWriter) writeManifestCore(root enum.SkillRoot, name, content strin
 		}
 		delete(result, rel)
 	}
-	for p, c := range files {
-		result[p] = c
-	}
+	maps.Copy(result, files)
 	digest := valueobject.SkillManifestDigest(content, manifestSliceOf(result))
 	written.Digest = digest
 	cur, exists := f.db.files[key]
@@ -550,9 +547,7 @@ func (f *skillWriter) ReadFiles(_ context.Context, root enum.SkillRoot, name str
 		return nil, err
 	}
 	out := map[string]string{}
-	for p, c := range f.db.support[skillKey(root, name)] {
-		out[p] = c
-	}
+	maps.Copy(out, f.db.support[skillKey(root, name)])
 	return out, nil
 }
 
@@ -589,9 +584,7 @@ func (f *skillWriter) WriteFile(_ context.Context, root enum.SkillRoot, file str
 	// supporting files the directory already holds.
 	key := skillKey(root, doc.Name)
 	files := map[string]string{}
-	for p, c := range f.db.support[key] {
-		files[p] = c
-	}
+	maps.Copy(files, f.db.support[key])
 	return f.writeManifestCore(root, doc.Name, file, files, nil, expectDigest)
 }
 
@@ -653,9 +646,7 @@ func (f *skillWriter) PrepareDelete(_ context.Context, root enum.SkillRoot, name
 	var support map[string]string
 	if s, ok := f.db.support[key]; ok {
 		support = map[string]string{}
-		for p, c := range s {
-			support[p] = c
-		}
+		maps.Copy(support, s)
 	}
 	delete(f.db.files, key)
 	delete(f.db.support, key)

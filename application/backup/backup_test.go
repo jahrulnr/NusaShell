@@ -924,7 +924,7 @@ func TestSealStreamWriterFails(t *testing.T) {
 // deferred cleanup must leave no job dir behind however the goroutine
 // loses the race.
 func TestStartThenDiscard(t *testing.T) {
-	for i := 0; i < 50; i++ {
+	for range 50 {
 		tmp := t.TempDir()
 		t.Setenv("TMPDIR", tmp)
 		release := make(chan struct{})

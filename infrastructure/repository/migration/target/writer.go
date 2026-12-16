@@ -8,8 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -645,9 +647,7 @@ func (r *Repository) FinishRun(ctx context.Context, outcome domain.RunOutcome) e
 		r.secrets = nil
 	}
 	receipt := r.run.receipt
-	for surface, result := range outcome.Surfaces {
-		receipt.Surfaces[surface] = result
-	}
+	maps.Copy(receipt.Surfaces, outcome.Surfaces)
 	receipt.Status = status
 	receipt.Verify = verify
 	receipt.Warnings = append([]string(nil), outcome.Warnings...)
@@ -1009,7 +1009,7 @@ func (r *Repository) VerifyRun(ctx context.Context, storageRoot string) (domain.
 				break
 			}
 			count := int64(0)
-			for _, line := range strings.Split(strings.TrimSpace(string(activeRaw)), "\n") {
+			for line := range strings.SplitSeq(strings.TrimSpace(string(activeRaw)), "\n") {
 				if strings.Contains(line, `"type":"message"`) {
 					count++
 				}
@@ -1174,12 +1174,7 @@ func newMigrationID() (string, error) {
 }
 
 func containsRevision(revisions []int64, revision int64) bool {
-	for _, existing := range revisions {
-		if existing == revision {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(revisions, revision)
 }
 
 func sameSurfaceSlice(a, b []domain.SurfaceID) bool {

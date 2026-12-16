@@ -175,7 +175,7 @@ var (
 // answer to one rule.
 func skillTodoLine(body string) string {
 	fence := ""
-	for _, line := range strings.Split(body, "\n") {
+	for line := range strings.SplitSeq(body, "\n") {
 		if m := fenceLine.FindStringSubmatch(line); m != nil {
 			switch {
 			case fence == "":

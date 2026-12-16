@@ -17,11 +17,9 @@ func usageGroup(model, runtimeID string, tokens int64) valueobject.UsageGroup {
 		Runtime:   enum.RuntimeHarness,
 		RuntimeID: runtimeID,
 		Model:     model,
-		UsageTotals: valueobject.UsageTotals{
-			Requests: 1,
-			Input:    tokens,
-			Output:   tokens,
-		},
+		Requests:  1,
+		Input:     tokens,
+		Output:    tokens,
 	}
 }
 
@@ -35,7 +33,7 @@ func TestUsageCapsModelGroups(t *testing.T) {
 	// T1: 60 groups, tokens descending by index — the 50 largest stay,
 	// the 10 smallest fold into modelsOther.
 	groups := make([]valueobject.UsageGroup, 0, 60)
-	for i := 0; i < 60; i++ {
+	for i := range 60 {
 		groups = append(groups, usageGroup(fmt.Sprintf("model-%03d", i), "prov-a", int64(60-i)))
 	}
 	calls := &fakeCalls{delay: func(drepo.UsageQuery) valueobject.UsageReport {
@@ -72,7 +70,7 @@ func TestUsageCapsModelGroups(t *testing.T) {
 func TestUsageNoFoldUnderCap(t *testing.T) {
 	// T2: 12 groups fit under the cap — no modelsOther.
 	groups := make([]valueobject.UsageGroup, 0, 12)
-	for i := 0; i < 12; i++ {
+	for i := range 12 {
 		groups = append(groups, usageGroup(fmt.Sprintf("model-%02d", i), "prov-a", int64(12-i)))
 	}
 	calls := &fakeCalls{delay: func(drepo.UsageQuery) valueobject.UsageReport {
@@ -170,14 +168,12 @@ func TestModelsPagePagingAndClamp(t *testing.T) {
 func seriesFixture(starts []time.Time, n int) []valueobject.UsageBucket {
 	series := []valueobject.UsageBucket{}
 	for _, st := range starts {
-		for i := 0; i < n; i++ {
+		for i := range n {
 			tok := int64(n - i)
 			series = append(series, valueobject.UsageBucket{
 				Start: st, Runtime: enum.RuntimeHarness, RuntimeID: "prov-a",
-				Model: fmt.Sprintf("model-%03d", i),
-				UsageTotals: valueobject.UsageTotals{
-					Requests: 1, Input: tok, Output: tok,
-				},
+				Model:    fmt.Sprintf("model-%03d", i),
+				Requests: 1, Input: tok, Output: tok,
 			})
 		}
 	}
@@ -186,7 +182,7 @@ func seriesFixture(starts []time.Time, n int) []valueobject.UsageBucket {
 
 func modelGroups(n int) []valueobject.UsageGroup {
 	groups := make([]valueobject.UsageGroup, 0, n)
-	for i := 0; i < n; i++ {
+	for i := range n {
 		groups = append(groups, usageGroup(fmt.Sprintf("model-%03d", i), "prov-a", int64(n-i)))
 	}
 	return groups

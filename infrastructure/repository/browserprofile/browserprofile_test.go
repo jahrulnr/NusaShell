@@ -21,7 +21,7 @@ func TestSettingsRoundTrip(t *testing.T) {
 	when := time.Date(2026, 12, 1, 3, 0, 0, 0, time.UTC)
 	in := valueobject.BrowserProfileSettings{
 		Window: true, Locale: "id-ID", Timezone: "Asia/Jakarta", Args: []string{"--mute-audio"},
-		Headers: []valueobject.BrowserHeaderRule{{BrowserHeaderOp: valueobject.BrowserHeaderOp{Op: "set", Name: "X-Nusa", Value: "one"}, Pattern: "https://api.example/**"}},
+		Headers: []valueobject.BrowserHeaderRule{{Op: "set", Name: "X-Nusa", Value: "one", Pattern: "https://api.example/**"}},
 		Source:  &valueobject.BrowserProfileSource{Kind: "chromium", Browser: "brave", UserDataDir: "/x", Profile: "Default", ImportedAt: when},
 	}
 	if err := r.Put("work", in); err != nil {

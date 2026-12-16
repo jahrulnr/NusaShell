@@ -967,7 +967,7 @@ func TestWriterCrashWindowResumeReplaysLedger(t *testing.T) {
 			return w.chatMessageDigest(ctx, record)
 		})
 	}
-	for i := 0; i < 300; i++ {
+	for i := range 300 {
 		if _, err := importOne(writer, i); err != nil {
 			t.Fatalf("object %d: %v", i, err)
 		}

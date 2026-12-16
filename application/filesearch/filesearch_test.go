@@ -388,7 +388,7 @@ func TestMeaningIncludeFilter(t *testing.T) {
 func TestMeaningFileCapPartial(t *testing.T) {
 	root := t.TempDir()
 	// indexFileCap+1 changed files → the last one is not embedded
-	for i := 0; i < indexFileCap+1; i++ {
+	for i := range indexFileCap + 1 {
 		writeFile(t, root, fmt.Sprintf("f%04d.txt", i), retryDoc)
 	}
 	store := newMemStore()

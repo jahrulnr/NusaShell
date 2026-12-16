@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	appagent "github.com/jahrulnr/nusashell/application/agent"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
@@ -20,13 +21,18 @@ import (
 
 // App is the persona management use case.
 type App struct {
-	store drepo.Persona
-	now   func() time.Time
-	mu    sync.Mutex // serializes read-modify-write per process
+	store    drepo.Persona
+	catalogs appagent.Catalogs
+	now      func() time.Time
+	mu       sync.Mutex // serializes read-modify-write per process
 }
 
-// New wires the use case.
-func New(store drepo.Persona) *App { return &App{store: store, now: time.Now} }
+// New wires the use case. catalogs is the negotiated agent catalog a
+// persona's suggested agent model is checked against at create; nil refuses
+// any create that names one.
+func New(store drepo.Persona, catalogs appagent.Catalogs) *App {
+	return &App{store: store, catalogs: catalogs, now: time.Now}
+}
 
 // View is the persona projection.
 type View struct {
@@ -138,6 +144,11 @@ func (a *App) Create(ctx context.Context, in Input) (View, error) {
 		return View{}, apperror.New(400, err.Error(), err)
 	}
 	if err := apply(p, in); err != nil {
+		return View{}, err
+	}
+	// A suggested agent model must be one the agent's catalog offers — the
+	// same gate a room's spawn passes, refused here rather than at the turn.
+	if err := appagent.OfferedModel(ctx, a.catalogs, strings.TrimSpace(in.AgentID), in.ModelID); err != nil {
 		return View{}, err
 	}
 	if err := a.store.Save(ctx, p, time.Time{}); err != nil {

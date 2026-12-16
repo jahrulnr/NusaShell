@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -165,9 +166,7 @@ func Skill(args []string, stdout, stderr io.Writer) int {
 		// name so a catalog past one page still finds it, paging until the
 		// exact name turns up or the matching rows run out.
 		lq := url.Values{}
-		for k, vs := range q {
-			lq[k] = vs
-		}
+		maps.Copy(lq, q)
 		lq.Set("q", pos[0])
 		lq.Set("limit", "200")
 		var row *skillRowWire

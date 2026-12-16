@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -681,8 +682,8 @@ func (a *App) report(ctx context.Context, self, sideID string, done bool) (map[s
 	// after it is the sidekick's work on it. Server payloads — reminders,
 	// nudges, checkpoints — are user-role lines too but never the lead's.
 	from := 0
-	for i := len(hist) - 1; i >= 0; i-- {
-		if hist[i].Role() == enum.RoleUser && !hist[i].UserType().SystemPayload() {
+	for i, h := range slices.Backward(hist) {
+		if h.Role() == enum.RoleUser && !h.UserType().SystemPayload() {
 			from = i + 1
 			break
 		}

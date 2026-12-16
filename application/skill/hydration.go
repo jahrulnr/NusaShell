@@ -41,8 +41,8 @@ func RenderCatalog(catalog repository.SkillCatalog) string {
 // "- " up to the first space.
 func catalogLineName(line string) string {
 	body := strings.TrimPrefix(line, "- ")
-	if i := strings.IndexByte(body, ' '); i >= 0 {
-		return body[:i]
+	if before, _, ok := strings.Cut(body, " "); ok {
+		return before
 	}
 	return body
 }
@@ -62,7 +62,7 @@ func catalogLines(text string) (map[string]string, bool) {
 	if !strings.HasPrefix(rest, "\n") {
 		return nil, false
 	}
-	for _, line := range strings.Split(rest[1:], "\n") {
+	for line := range strings.SplitSeq(rest[1:], "\n") {
 		if !strings.HasPrefix(line, "- ") {
 			return nil, false
 		}

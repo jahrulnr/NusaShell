@@ -67,13 +67,6 @@ func IsSelectable(surface SurfaceID) bool {
 	return slices.Contains(selectableSurfaces, surface)
 }
 
-func IsKnownSurface(surface SurfaceID) bool {
-	if IsSelectable(surface) {
-		return true
-	}
-	return slices.Contains(excludedSurfaces, surface)
-}
-
 func JoinSurfaces(surfaces []SurfaceID) string {
 	parts := make([]string, len(surfaces))
 	for i, surface := range surfaces {

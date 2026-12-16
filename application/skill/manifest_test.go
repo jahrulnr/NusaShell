@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"maps"
 	"testing"
 	"time"
 
@@ -254,9 +255,7 @@ func TestRevertOfChangeWithEmptyRecordedManifestDeletesNothing(t *testing.T) {
 	}
 	w.files[key] = current
 	w.supportMap()[key] = map[string]string{}
-	for p, c := range support {
-		w.support[key][p] = c
-	}
+	maps.Copy(w.support[key], support)
 	digest := decideManifestDigest(current, support)
 	moveRow(t, w, "release-notes", enum.SkillLevelAgent, digest)
 

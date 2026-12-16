@@ -956,9 +956,9 @@ func (s *Source) cursorToken(ctx context.Context, env map[string]string) (string
 			return "", dservice.ErrPlanUsageSignedOut
 		}
 		secret := ""
-		for _, line := range strings.Split(string(out), "\n") {
-			if strings.HasPrefix(line, "secret = ") {
-				secret = strings.TrimSpace(strings.TrimPrefix(line, "secret = "))
+		for line := range strings.SplitSeq(string(out), "\n") {
+			if after, ok := strings.CutPrefix(line, "secret = "); ok {
+				secret = strings.TrimSpace(after)
 				break
 			}
 		}
@@ -1160,7 +1160,7 @@ func truncateRunOutput(output string) string {
 // pretty-printed answer still parses as one document.
 func antigravityJSONTexts(output string) []string {
 	texts := []string{output}
-	for _, line := range strings.Split(output, "\n") {
+	for line := range strings.SplitSeq(output, "\n") {
 		if line = strings.TrimSpace(line); strings.HasPrefix(line, "{") {
 			texts = append(texts, line)
 		}

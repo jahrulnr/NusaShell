@@ -36,11 +36,3 @@ const (
 )
 
 func (s CredentialState) String() string { return string(s) }
-
-func ParseCredentialState(v string) (CredentialState, bool) {
-	switch s := CredentialState(v); s {
-	case CredentialUnset, CredentialAPIKeySet, CredentialSignedIn, CredentialNeedsSignIn:
-		return s, true
-	}
-	return "", false
-}

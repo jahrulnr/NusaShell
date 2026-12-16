@@ -139,8 +139,6 @@ func TestComposeInstallsAndRegistersSkills(t *testing.T) {
 	}
 }
 
-func intPtr(n int) *int { return &n }
-
 // An explicit catalog_max_bytes of 0 is the owner's "no budget": the
 // normalizer must not rewrite it to the absent-leaf default, and the zero
 // must reach both the engine and the admin surface unchanged.

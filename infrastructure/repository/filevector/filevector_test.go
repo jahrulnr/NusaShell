@@ -167,7 +167,7 @@ func TestFileChunkWindow(t *testing.T) {
 	defer done()
 	ctx := context.Background()
 	var rows []drepo.FileChunkVector
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		rows = append(rows, chunk("/w", "f.txt", i+1, i+1, "h", "m1", []float32{float32(i)}))
 	}
 	if err := r.PutFileChunks(ctx, rows); err != nil {

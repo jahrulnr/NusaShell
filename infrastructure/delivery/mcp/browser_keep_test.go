@@ -105,7 +105,7 @@ func keptImageMeta(t *testing.T, res mcp.Result) *mcp.KeptImage {
 
 func savedPathLine(t *testing.T, res mcp.Result) string {
 	t.Helper()
-	for _, line := range strings.Split(res.Text(), "\n") {
+	for line := range strings.SplitSeq(res.Text(), "\n") {
 		if p, ok := strings.CutPrefix(line, "Saved image: "); ok {
 			return p
 		}

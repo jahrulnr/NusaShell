@@ -70,12 +70,12 @@ func TestConfigPathFieldsClassified(t *testing.T) {
 	const configPkg = "github.com/jahrulnr/nusashell/infrastructure/config"
 	var walk func(t reflect.Type, prefix string)
 	walk = func(rt reflect.Type, prefix string) {
-		for i := 0; i < rt.NumField(); i++ {
-			f := rt.Field(i)
+		for f := range rt.Fields() {
+			f := f
 			if f.PkgPath != "" {
 				continue // unexported
 			}
-			name := strings.Split(f.Tag.Get("json"), ",")[0]
+			name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
 			if name == "-" {
 				continue
 			}
@@ -103,7 +103,7 @@ func TestConfigPathFieldsClassified(t *testing.T) {
 			}
 		}
 	}
-	walk(reflect.TypeOf(config.Config{}), "")
+	walk(reflect.TypeFor[config.Config](), "")
 }
 
 func pathLike(goName, jsonName string) bool {

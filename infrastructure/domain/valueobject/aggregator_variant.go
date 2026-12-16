@@ -1,6 +1,7 @@
 package valueobject
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
@@ -43,8 +44,8 @@ func ParseAggregatorVariant(id string) (ModelVariant, bool) {
 		return ModelVariant{}, false
 	}
 	route, rest := "", id
-	if i := strings.IndexByte(id, '/'); i >= 0 {
-		route, rest = id[:i], id[i+1:]
+	if before, after, ok := strings.Cut(id, "/"); ok {
+		route, rest = before, after
 	}
 	tokens := strings.Split(rest, "-")
 	variant := ModelVariant{Route: route}
@@ -61,10 +62,8 @@ func ParseAggregatorVariant(id string) (ModelVariant, bool) {
 	if len(tokens) == 0 {
 		return ModelVariant{}, false
 	}
-	for _, token := range tokens {
-		if token == "" {
-			return ModelVariant{}, false
-		}
+	if slices.Contains(tokens, "") {
+		return ModelVariant{}, false
 	}
 	last := tokens[len(tokens)-1]
 	if last == "fast" {

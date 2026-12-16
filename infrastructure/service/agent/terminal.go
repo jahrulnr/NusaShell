@@ -169,20 +169,18 @@ func (tm *TerminalManager) create(_ context.Context, raw json.RawMessage, roots 
 		lastUsed:  time.Now(),
 		notify:    notify,
 	}
-	// The memory boundary wraps the argv — systemd-run execs the command,
-	// so pipes, process group and exit status are unchanged. A refused
-	// launch (unavailable boundary or spent aggregate budget) answers an
-	// RPC error naming the cause.
+	// The workload boundary wraps the launch — a systemd scope on Linux,
+	// Job Objects on Windows — so pipes, process group and exit status
+	// are unchanged. A refused launch (unavailable boundary or spent
+	// aggregate budget) answers an RPC error naming the cause.
 	lease, err := tm.workloads.Lease()
 	if err != nil {
 		return nil, &acp.RPCError{Code: acp.CodeInternalError, Message: err.Error()}
 	}
-	lease.Apply(cmd)
-	if err := cmd.Start(); err != nil {
+	if err := lease.Start(cmd); err != nil {
 		lease.Finish()
 		return nil, &acp.RPCError{Code: acp.CodeInternalError, Message: err.Error()}
 	}
-	lease.Started()
 	tm.mu.Lock()
 	tm.terms[t.id] = t
 	tm.mu.Unlock()

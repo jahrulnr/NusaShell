@@ -28,7 +28,7 @@ func (s *inputSession) PasteFiles(_ context.Context, files []dservice.PastedFile
 // Reload, stop, and file paste are viewer inputs like back/forward: the
 // driver reaches the session, everyone else gets the same refusal.
 func TestDriveReloadStopAndPasteFilesNeedTheLease(t *testing.T) {
-	s := &inputSession{fitSession: fitSession{lease: dservice.BrowserLease{Controller: "v1"}}}
+	s := &inputSession{lease: dservice.BrowserLease{Controller: "v1"}}
 	app := &App{}
 	files := []dservice.PastedFile{{Name: "a.png", Mime: "image/png", Data: []byte{1}}}
 	for _, in := range []Input{{Type: "reload"}, {Type: "stop"}, {Type: "paste_files", Files: files}} {

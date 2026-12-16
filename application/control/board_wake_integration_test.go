@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -47,7 +48,7 @@ func TestBoardBurstSteersOneEventIntoABusyRoom(t *testing.T) {
 	queue := &fakeQueue{}
 	steers := &fakeSteers{taken: true, record: &record}
 
-	var logs bytes.Buffer
+	var logs syncBuffer
 	log := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	ctl := New(ctx, rooms, turns, nil, queue, steers, nil, nil, nil, nil, nil, log, nil, nil)
 
@@ -60,7 +61,7 @@ func TestBoardBurstSteersOneEventIntoABusyRoom(t *testing.T) {
 
 	owner := valueobject.OwnerActor()
 	tickets := make([]appboard.TicketView, 0, 5)
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		v, err := board.Create(ctx, "p_1", owner, appboard.CreateInput{Title: "Watched " + string(rune('A'+i))})
 		if err != nil {
 			t.Fatal(err)
@@ -74,7 +75,7 @@ func TestBoardBurstSteersOneEventIntoABusyRoom(t *testing.T) {
 
 	// Five real mutations while the room runs one turn.
 	for _, v := range tickets {
-		if _, err := board.Update(ctx, "p_1", owner, v.Ref, appboard.UpdateInput{Status: ptr("in_progress")}); err != nil {
+		if _, err := board.Update(ctx, "p_1", owner, v.Ref, appboard.UpdateInput{Status: new("in_progress")}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -116,7 +117,16 @@ func TestBoardBurstSteersOneEventIntoABusyRoom(t *testing.T) {
 			t.Fatalf("steered text does not name %s: %q", v.Ref, got[0].Text)
 		}
 	}
-	text := logs.String()
+	// The wake log line is written by the board worker after the steer
+	// lands, so poll for it rather than reading the buffer once.
+	var text string
+	for deadline := time.Now().Add(2 * time.Second); ; {
+		text = logs.String()
+		if strings.Contains(text, "delivery=steer") || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	if !strings.Contains(text, "delivery=steer") {
 		t.Fatalf("log has no delivery=steer: %s", text)
 	}
@@ -127,13 +137,30 @@ func TestBoardBurstSteersOneEventIntoABusyRoom(t *testing.T) {
 	t.Logf("delivery log line: %s", lineWith(text, "wake delivered"))
 }
 
-func ptr[T any](v T) *T { return &v }
-
 func lineWith(text, needle string) string {
-	for _, line := range strings.Split(text, "\n") {
+	for line := range strings.SplitSeq(text, "\n") {
 		if strings.Contains(line, needle) {
 			return line
 		}
 	}
 	return ""
+}
+
+// syncBuffer is a bytes.Buffer that the board worker can write while the
+// test reads it: slog calls Write from the worker goroutine.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
 }

@@ -411,8 +411,8 @@ func (c *Conversation) Last() *entity.Message {
 // count). Text means non-empty content after TrimSpace, or a text part with
 // non-empty text.
 func (c *Conversation) AnsweredSinceInput() bool {
-	for i := len(c.messages) - 1; i >= 0; i-- {
-		m := c.messages[i]
+	for i, m := range slices.Backward(c.messages) {
+
 		if m.Role() != enum.RoleUser {
 			continue
 		}
@@ -1199,8 +1199,8 @@ func (c Conversation) ReplayWindow() []entity.Message {
 		// and everything after it. Earlier runs stay stored for the owner
 		// to inspect, but they are never replayed — each heartbeat starts
 		// with fresh context.
-		for k := len(c.messages) - 1; k >= 0; k-- {
-			m := c.messages[k]
+		for k, m := range slices.Backward(c.messages) {
+
 			if m.Role() == enum.RoleUser && m.UserType() == enum.LLMUserTypeEvent && m.Event().Source == valueobject.EventSourceHeartbeat {
 				start = k
 				break
