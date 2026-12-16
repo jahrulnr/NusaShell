@@ -250,6 +250,88 @@ test('T8 project room shows Edit project instead of the folder browser', async (
   host.remove();
 });
 
+// The project branch's folder list: read-only rows under the header bar,
+// the first folder marked Primary. The shim's selector split cannot hold
+// a quoted attribute value with a space, so the list is found by its
+// aria-label through getAttribute.
+const foldersList = (root) => [...root.querySelectorAll('ul')]
+  .find((el) => el.getAttribute('aria-label') === 'Project folders');
+const folderPaths = (ul) => [...ul.querySelectorAll('li')]
+  .map((li) => [...li.querySelectorAll('span')].find((s) => s.getAttribute('title'))?.getAttribute('title'));
+const openWorkspaceTab = async (host) => {
+  chipButton(host).click();
+  await sleep(60);
+  const dlg = panel();
+  await clickTab(dlg, 'Workspace');
+  return dlg;
+};
+
+test('T8b a project room lists its folders in order, primary first', async () => {
+  state.projects = { items: [{ id: 'prj1', name: 'Proj One', folders: ['/work/alpha', '/work/beta'] }] };
+  const host = await mountChip(providerRoom({}, { projectId: 'prj1' }));
+  const dlg = await openWorkspaceTab(host);
+  const list = foldersList(dlg);
+  assert.ok(list, 'the project folders list did not render');
+  assert.deepEqual(folderPaths(list), ['/work/alpha', '/work/beta']);
+  const primaries = [...list.querySelectorAll('li')].filter((li) => li.textContent.includes('Primary'));
+  assert.equal(primaries.length, 1, 'Primary is not shown exactly once');
+  assert.ok(primaries[0].textContent.includes('/work/alpha'), 'Primary is not next to the first folder');
+  render(null, host);
+  host.remove();
+});
+
+test('T8c the folders list holds no button, input, or link', async () => {
+  state.projects = { items: [{ id: 'prj1', name: 'Proj One', folders: ['/work/alpha', '/work/beta'] }] };
+  const host = await mountChip(providerRoom({}, { projectId: 'prj1' }));
+  const dlg = await openWorkspaceTab(host);
+  const list = foldersList(dlg);
+  assert.ok(list, 'the project folders list did not render');
+  assert.equal(list.querySelectorAll('button, input, a, select, textarea').length, 0, 'the list carries a control');
+  const edit = [...dlg.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Edit project');
+  assert.ok(edit && !list.contains(edit), 'Edit project is missing or sits inside the list');
+  render(null, host);
+  host.remove();
+});
+
+test('T8d a one-folder project shows its path with Primary', async () => {
+  state.projects = { items: [{ id: 'prj1', name: 'Proj One', folders: ['/work/alpha'] }] };
+  const host = await mountChip(providerRoom({}, { projectId: 'prj1' }));
+  const dlg = await openWorkspaceTab(host);
+  const list = foldersList(dlg);
+  assert.ok(list, 'the project folders list did not render');
+  assert.deepEqual(folderPaths(list), ['/work/alpha']);
+  const li = list.querySelector('li');
+  assert.ok(li.textContent.includes('/work/alpha') && li.textContent.includes('Primary'), 'the single folder lost its path or Primary mark');
+  render(null, host);
+  host.remove();
+});
+
+test('T8e an empty folders list renders no list; the header bar stays', async () => {
+  state.projects = { items: [{ id: 'prj1', name: 'Proj One', folders: [] }] };
+  const host = await mountChip(providerRoom({}, { projectId: 'prj1' }));
+  const dlg = await openWorkspaceTab(host);
+  assert.equal(foldersList(dlg), undefined, 'an empty folders list still rendered');
+  assert.ok(dlg.textContent.includes('Proj One'), 'the project name is missing');
+  assert.ok([...dlg.querySelectorAll('button')].some((el) => el.textContent.trim() === 'Edit project'), 'Edit project is missing');
+  render(null, host);
+  host.remove();
+});
+
+test('T8f Edit project still opens the project editor', async () => {
+  state.projects = { items: [{ id: 'prj1', name: 'Proj One', folders: ['/work/alpha'] }] };
+  state.projectEdit = null;
+  const host = await mountChip(providerRoom({}, { projectId: 'prj1' }));
+  const dlg = await openWorkspaceTab(host);
+  const edit = [...dlg.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Edit project');
+  assert.ok(edit, 'the Edit project button is present');
+  edit.click();
+  await sleep(20);
+  assert.equal(state.projectEdit?.id, 'prj1', 'the editor did not open on the project');
+  state.projectEdit = null;
+  render(null, host);
+  host.remove();
+});
+
 test('T9 warn dot on agent options error', async () => {
   const r = agentRoom({}, {}, { status: 'error', error: 'the agent is not answering', list: [MODE] });
   const host = await mountChip(r);

@@ -11,12 +11,12 @@ import { dismissToast, state } from '../lib/store.js';
 import { ConfirmHost } from '../components/ui.js';
 import { Skills } from '../components/skills.js';
 import {
-  CATALOG_FULL, CATALOG_NO_BUDGET, CHANGES_EMPTY, CHANGES_HEADING, CHANGE_AFTER, CHANGE_BEFORE, CHANGE_REVERTED,
+  CHANGES_EMPTY, CHANGES_HEADING, CHANGE_AFTER, CHANGE_BEFORE, CHANGE_REVERTED,
   DELETE_GONE, DELETE_UNKNOWN, MODE_NO_MODEL, MODE_READ_FAILED, MODE_UPDATED, MODE_SENTENCE, MOVE_UNKNOWN,
   RESET_ACTION, RESET_EMPTY, RESET_TITLE, RESET_UNKNOWN,
   REVERT_UNKNOWN, REVIEW_HEADING, REVIEW_NEVER, REVIEW_OPEN_THREAD, REVIEW_RUNNING, REVIEW_SINCE,
   REVIEW_VIEW_CHANGE, SKILL_GONE, SKILL_GROUPS, SKILL_TREE_TRUNCATED, UNTRACKED_REASON,
-  buildSkillTree, catalogBudgetLine, userSkillsLine, changeTitle, defaultSkillFile, deleteConfirmBody, deleteConfirmTitle, deleteFailure, deletedNotice,
+  buildSkillTree, changeTitle, defaultSkillFile, deleteConfirmBody, deleteConfirmTitle, deleteFailure, deletedNotice,
   findSkillNode, frontmatterRows, modeSentence, previewKind, resetConfirmBody, resetFailure, resetNotice,
   resetSkillsRoute, resetStripNote, resetSummaryReady, resetUnknown, reviewLine, reviewResultText,
   revertBody, revertFailure, revertTitle, revertedNotice, savedImprovement, skillBodyText, skillGroupLabel,
@@ -62,6 +62,7 @@ const page = (items, extra = {}) => {
     limit: extra.limit ?? 100,
     diagnostics: extra.diagnostics ?? [],
     ...(extra.budget !== undefined ? { budget: extra.budget } : {}),
+    ...(extra.userSkills !== undefined ? { userSkills: extra.userSkills } : {}),
     ...(extra.review !== undefined ? { review: extra.review } : {}),
     ...(extra.reset !== undefined ? { reset: extra.reset } : {}),
   };
@@ -387,34 +388,25 @@ test('a slow list must not replace the workspace the owner picked', async () => 
   assert.match(doc.body.textContent, /ws-skill/);
 });
 
-test('the catalog budget line is the server\'s numbers, and absent without a budget', async () => {
-  assert.equal(catalogBudgetLine(null), '');
-  assert.equal(catalogBudgetLine({ limit: 'x', used: 1, remaining: 1 }), '');
-  assert.equal(catalogBudgetLine({ limit: 0, used: 0, remaining: 0 }), CATALOG_NO_BUDGET);
-  assert.equal(catalogBudgetLine({ limit: 10, used: 10, remaining: 0 }), CATALOG_FULL);
-  assert.equal(catalogBudgetLine({ limit: 10, used: 4, remaining: 6 }), 'Learned skills: 4 of 10 bytes used, 6 left for the loop to learn with.');
-  assert.equal(userSkillsLine(0), '');
-  assert.equal(userSkillsLine(1), 'Your 1 skill is not counted against the budget.');
-  assert.equal(userSkillsLine(3), 'Your 3 skills are not counted against the budget.');
+test('the browse tab renders no count or budget summary lines', async () => {
+  const rows = Array.from({ length: 165 }, (_, i) => skill({ name: `bulk-skill-${String(i).padStart(3, '0')}` }));
+  skillsApi({
+    'GET /api/skills': page(rows, { budget: { limit: 32768, used: 12160, remaining: 20608 }, userSkills: 121 }),
+  });
+  mount();
+  // 165 learned rows fold the group past twenty; open it to reach a row.
+  const learnedHeader = () => [...doc.querySelectorAll('.windowed-list button[aria-expanded]')]
+    .find((el) => el.textContent.includes('Learned'));
+  await until(() => learnedHeader(), 'the learned group header did not render');
+  learnedHeader().click();
+  await until(() => rowOf('bulk-skill-000'), 'the first skill row did not mount');
 
-  const show = async (extra, want) => {
-    if (host) render(null, host);
-    skillsApi({ 'GET /api/skills': page([skill()], extra) });
-    mount();
-    await until(() => doc.body.textContent.includes('release-notes'), 'the list did not render');
-    if (want) {
-      await until(() => [...doc.querySelectorAll('p')].some((p) => p.textContent === want), `the budget line did not render: ${want}`);
-    } else {
-      await sleep(30);
-      assert.equal(doc.body.textContent.includes('Catalog:'), false);
-      assert.equal(doc.body.textContent.includes(CATALOG_NO_BUDGET), false);
-      assert.equal(doc.body.textContent.includes(CATALOG_FULL), false);
-    }
-  };
-  await show({ budget: { limit: 4096, used: 120, remaining: 3976 } }, 'Learned skills: 120 of 4096 bytes used, 3976 left for the loop to learn with.');
-  await show({ budget: { limit: 4096, used: 4096, remaining: 0 } }, CATALOG_FULL);
-  await show({ budget: { limit: 0, used: 0, remaining: 0 } }, CATALOG_NO_BUDGET);
-  await show({}, null);
+  const body = doc.body.textContent;
+  assert.equal(body.includes('165 skills'), false, 'the skill count rendered');
+  assert.equal(body.includes('Learned skills:'), false, 'the budget line rendered');
+  assert.equal(body.includes('not counted against the budget'), false, 'the not-counted line rendered');
+  assert.ok(searchBox(), 'the search box did not render');
+  assert.ok(rowOf('bulk-skill-000'), 'the first skill row did not render');
 });
 
 test('an empty catalog and a failed read stay different', async () => {
@@ -985,10 +977,9 @@ test('the review result words render as the page\'s sentences', () => {
   assert.equal(reviewLine({}), REVIEW_NEVER);
 });
 
-test('the review section renders every pass state from the contract, with the budget line', async () => {
+test('the review section renders every pass state from the contract', async () => {
   skillsApi({
     'GET /api/skills': page([skill()], {
-      budget: { limit: 0, used: 0, remaining: 0 },
       review: [
         reviewPass({
           scope: 'p1', label: 'NusaShell', lastResult: 'applied', lastChangeId: 'sprop_patch',
@@ -1032,10 +1023,6 @@ test('the review section renders every pass state from the contract, with the bu
   const fresh = reviewRowEl('fresh room');
   assert.match(fresh.textContent, new RegExp(REVIEW_NEVER));
   assert.match(fresh.textContent, new RegExp(REVIEW_RUNNING));
-
-  // Budget 0 rides the same contract answer — the catalog line still renders.
-  showTab();
-  await until(() => [...doc.querySelectorAll('p')].some((p) => p.textContent === CATALOG_NO_BUDGET), 'the zero budget line did not render');
 });
 
 test('an empty review list says no pass has run yet', async () => {

@@ -162,11 +162,21 @@ export function ThreadSettingsChip({ room, fresh = false, studio = '', onClosed 
   const view = contextRing(room);
   const ctxText = view ? view.text : sel.runtime === 'agent' ? '' : 'Context not reported yet.';
   // The folder half of the Workspace (or studio Output) tab: a project
-  // room only names its project — its folders live in project settings.
+  // room names its project and lists its folders read-only — edits live
+  // in project settings.
   const folderPanel = project
-    ? html`<div class="flex items-center gap-2 px-3 pt-2.5 pb-1.5">
-        <span class="flex-1 min-w-0 truncate text-xs text-muted">${project.name}</span>
-        <button type="button" onClick=${() => editProject(project)} class="text-xs text-accent hover:underline shrink-0">Edit project</button>
+    ? html`<div>
+        <div class="flex items-center gap-2 px-3 pt-2.5 pb-1.5">
+          <span class="flex-1 min-w-0 truncate text-xs text-muted">${project.name}</span>
+          <button type="button" onClick=${() => editProject(project)} class="text-xs text-accent hover:underline shrink-0">Edit project</button>
+        </div>
+        ${project.folders?.length > 0 && html`<ul aria-label="Project folders" class="flex flex-col gap-1 px-3 pb-3">
+          ${project.folders.map((f, i) => html`<li key=${f} class="flex items-center gap-2 min-w-0 text-[13px]">
+            <${Icon} name="folder" size=${14} class="shrink-0 text-faint" />
+            <span class="min-w-0 flex-1 truncate text-muted" title=${f}>${f}</span>
+            ${i === 0 && html`<span class="shrink-0 text-[11px] text-faint">Primary</span>`}
+          </li>`)}
+        </ul>`}
       </div>`
     : html`<${WorkspaceBody} room=${room} studio=${kind} onDone=${close} />`;
 

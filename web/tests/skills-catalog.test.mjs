@@ -47,6 +47,7 @@ const page = (items, extra = {}) => {
     limit: extra.limit ?? 100,
     diagnostics: extra.diagnostics ?? [],
     ...(extra.budget !== undefined ? { budget: extra.budget } : {}),
+    ...(extra.userSkills !== undefined ? { userSkills: extra.userSkills } : {}),
     ...(extra.review !== undefined ? { review: extra.review } : {}),
     ...(extra.reset !== undefined ? { reset: extra.reset } : {}),
   };
@@ -582,4 +583,22 @@ test('N2 a phone-width catalog pages the loaded rows instead of nesting a scroll
   vp.set(false);
   await until(() => doc.querySelector('.skills-narrow-list'), 'the narrow list did not return');
   assert.equal(pageLabel(), 'Page 6');
+});
+
+test('the browse header shows no count or budget summary lines', async () => {
+  const rows = fixtureRows(165, (i) => skill({ name: `bulk-skill-${String(i).padStart(3, '0')}` }));
+  skillsApi({
+    'GET /api/skills': () => page(rows, { budget: { limit: 32768, used: 12160, remaining: 20608 }, userSkills: 121 }),
+  });
+  mount();
+  await until(() => headerButton('Learned'), 'the learned group header did not render');
+  headerButton('Learned').click();
+  await until(() => rowOf('bulk-skill-000'), 'the first skill row did not mount');
+
+  const body = doc.body.textContent;
+  assert.equal(body.includes('165 skills'), false, 'the skill count rendered');
+  assert.equal(body.includes('Learned skills:'), false, 'the budget line rendered');
+  assert.equal(body.includes('not counted against the budget'), false, 'the not-counted line rendered');
+  assert.ok(searchBox(), 'the search box did not render');
+  assert.ok(rowOf('bulk-skill-000'), 'the first skill row did not render');
 });

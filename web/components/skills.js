@@ -26,7 +26,7 @@ import {
   SKILL_RAW, SKILL_SELECT_HINT, SKILL_TREE_EMPTY, SKILL_TREE_TRUNCATED,
   SKILLS_CLEAR_FILTER, SKILLS_NO_MATCH, SKILLS_SEARCH, SKILLS_SEARCH_PLACEHOLDER,
   buildSkillTree, changeTitle, defaultSkillFile, deleteConfirmBody, deleteConfirmTitle, deleteFailure, deleteWaitNote, deletedNotice,
-  catalogBudgetLine, userSkillsLine, findSkillNode, frontmatterRows, modeSaveNote, modeSentence, noteSkillsRoute, previewKind, resetConfirmBody,
+  findSkillNode, frontmatterRows, modeSaveNote, modeSentence, noteSkillsRoute, previewKind, resetConfirmBody,
   resetFailure, resetNotice, resetStripNote, resetSummaryReady, resetWaitNote, reviewLine, skillGroupLabel,
   revertBody, revertFailure, revertTitle, revertedNotice, savedImprovement, skillBodyText,
   skillDeletable, skillLabel, skillMovable, skillMoveFailure, skillMoveUnknown, skillRouteMissing, sourceLabel, utilityAssigned, workspaceChoices,
@@ -103,8 +103,6 @@ export function Skills({ arg }) {
           catalog: typeof r?.catalog === 'number' ? r.catalog : 0,
           total: typeof r?.total === 'number' ? r.total : 0,
           diagnostics: Array.isArray(r?.diagnostics) ? r.diagnostics : [],
-          budget: r?.budget ?? null,
-          userSkills: typeof r?.userSkills === 'number' ? r.userSkills : 0,
           review: Array.isArray(r?.review) ? r.review : [],
           reset: r?.reset ?? null,
         };
@@ -154,12 +152,12 @@ export function Skills({ arg }) {
   const [absent, setAbsent] = useState(false);
   const [snap, setSnap] = useState(null);
   // metaRef holds the catalog-level fields every page answer carries —
-  // counts, catalog, total, diagnostics, budget, review, reset — written by
+  // counts, catalog, total, diagnostics, review, reset — written by
   // the fetch above and read at render. sentRef is the last params the
   // collection was asked for, so a filter change can tell a real change
   // from a re-render. hiddenRef hides rows a delete or a 404 already
   // retired until the next head read drops them for good.
-  const metaRef = useRef({ answered: false, counts: {}, catalog: 0, total: 0, diagnostics: [], budget: null, userSkills: 0, review: [], reset: null });
+  const metaRef = useRef({ answered: false, counts: {}, catalog: 0, total: 0, diagnostics: [], review: [], reset: null });
   const sentRef = useRef(null);
   const hiddenRef = useRef(new Set());
   const lastErrToast = useRef('');
@@ -409,11 +407,6 @@ export function Skills({ arg }) {
   // change returns the scroll to the top once while a paging append or a
   // same-filter reload keeps it.
   const listResetKey = snap?.params ? JSON.stringify([snap.params.q, snap.params.group]) : undefined;
-  const budgetLine = catalogBudgetLine(meta.budget);
-  const userLine = userSkillsLine(meta.userSkills);
-  const countText = filtered
-    ? `${total} of ${catalog} ${catalog === 1 ? 'skill' : 'skills'}`
-    : `${catalog} ${catalog === 1 ? 'skill' : 'skills'}`;
   if (absent) return null;
 
   const hidePage = (err) => {
@@ -526,12 +519,7 @@ export function Skills({ arg }) {
       <div class="skills-split">
       <div class="skills-catalog">
         <div class="mb-3">
-          <p class="text-xs text-faint flex items-center gap-1.5 mb-2">
-            ${(status === 'loading' || status === 'more') && html`<${Spinner} size=${11} />`}
-            ${countText}
-          </p>
-          ${budgetLine && html`<p class="text-xs text-faint mb-2">${budgetLine}</p>`}
-          ${userLine && html`<p class="text-xs text-faint mb-2">${userLine}</p>`}
+          ${(status === 'loading' || status === 'more') && html`<div class="mb-2 h-4 flex items-center"><${Spinner} size=${11} /></div>`}
           <div class="relative">
             <${Icon} name="search" size=${13} class="absolute left-2.5 top-1/2 -translate-y-1/2 text-faint pointer-events-none" />
             <input ref=${searchRef} class=${cx(inputCls, 'pl-7')} placeholder=${SKILLS_SEARCH_PLACEHOLDER} aria-label=${SKILLS_SEARCH}
