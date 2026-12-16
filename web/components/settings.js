@@ -418,7 +418,8 @@ function SignInView({ view }) {
 }
 
 function stripModel(m) {
-  const { listed, free, ...rest } = m;
+  // variant is derived from the model id on read; the write schema refuses it.
+  const { listed, free, variant, ...rest } = m;
   // An empty or unknown token is not a declaration. Absent clears it.
   if (rest.promptCacheTtl !== '5m' && rest.promptCacheTtl !== '1h') delete rest.promptCacheTtl;
   // requestUsd is server-owned like free/listed: the write schema is
@@ -792,7 +793,8 @@ function ModelRow({ model: m, providerStyle, onChange, onRemove }) {
   };
   const num = (k, int) => (e) => {
     const t = e.target.value.trim();
-    put(k, t === '' ? '' : int ? parseInt(t, 10) : parseFloat(t));
+    // A comma decimal (0,7) is read as 0.7; parseFloat alone would give 0.
+    put(k, t === '' ? '' : int ? parseInt(t, 10) : parseFloat(t.replace(',', '.')));
   };
   const field = (label, k, opts = {}) => html`<label class="flex flex-col gap-1">
     <span class="text-xs text-muted">${label}</span>

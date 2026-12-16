@@ -914,7 +914,16 @@ function VariantControls({ room, group, modelId }) {
     // A value no member carries is not reachable through the controls;
     // when the repick still finds nothing, nothing is sent.
     if (!r) return;
-    setSelection(room, { modelId: r.id, effort: 'default' });
+    // The pick rebinds the room, so it carries the whole binding
+    // selection(room) resolves — the kind, the agent or provider, the
+    // pins — not a bare modelId: a room whose binding came from the
+    // server has no runtime staged, and a partial patch is invisible to
+    // selection(), which would re-send the old model instead.
+    const s = selection(room);
+    setSelection(room, {
+      runtime: s.runtime, agentId: s.agentId, providerId: s.providerId,
+      modelId: r.id, effort: 'default', upstream: s.upstream, fusionId: s.fusionId,
+    });
     setNotice(r.changed.length
       ? {
           id: r.id,

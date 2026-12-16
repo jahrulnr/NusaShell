@@ -2,7 +2,7 @@
 // the windowed mount, the memo seam, keyboard picks, and pins — all over the
 // growth fixtures, with the DOM shim's zero layout (the window mounts its
 // overscan plus one row).
-import { mockApi, sleep, sockets } from './env.mjs';
+import { calls, mockApi, sleep, sockets } from './env.mjs';
 import { installDOM, doc, Ev } from './dom.mjs';
 
 installDOM();
@@ -619,6 +619,98 @@ test('R5 a repick that moves another key stores the member id and names what cha
     const text = live().textContent;
     assert.ok(text.includes('Pilihan lain ikut berubah: Reasoning effort max'),
       `the changed-keys notice missing; dialog has: ${text.slice(-400)}`);
+  } finally {
+    closePicker({ host });
+  }
+});
+
+test('T1 a server-bound room keeps the member pick: the staged binding carries runtime, agent, provider', async () => {
+  // #285: a room whose binding came from the server (or prefs) has no
+  // runtime staged in r.sel — selection() resolves it from info. A
+  // variant pick that sends only { modelId, effort } is invisible to
+  // knownKind, so the old model is re-sent and the pick is dropped. The
+  // pick must carry the whole binding selection(room) resolves.
+  state.agents = { items: [{ id: 'cursor', name: 'Cursor' }], status: 'ready', error: null };
+  const member = (context, effort, fast) => ({
+    id: `claude-opus-5-5[context=${context},effort=${effort},fast=${fast}]`,
+    options: [
+      { id: 'context', value: context },
+      { id: 'effort', value: effort },
+      { id: 'fast', value: fast },
+    ],
+  });
+  state.agentModels = { cursor: { status: 'ready', report: 'known', error: null, list: [
+    { id: 'claude-opus-5-5', name: 'Claude Opus 5.5', members: [
+      member('300k', 'medium', 'false'),
+      member('300k', 'medium', 'true'),
+      member('300k', 'max', 'true'),
+      member('600k', 'max', 'true'),
+    ] },
+  ] } };
+  // The server bound the room: info names the agent and the group key,
+  // and nothing is staged in the room's own selection.
+  const r = room({}, { runtime: 'agent', agentId: 'cursor', providerId: '', modelId: 'claude-opus-5-5' });
+  r.sel = {};
+  const { host, dialog } = await mountPicker(r);
+  try {
+    const fastToggle = (root) => [...root.querySelectorAll('button')]
+      .find((el) => el.getAttribute('role') === 'switch' && el.getAttribute('aria-label') === 'Fast');
+    assert.ok(fastToggle(dialog), 'the Fast toggle did not mount for the server-bound room');
+    calls.length = 0;
+    fastToggle(doc.querySelector('[role="dialog"]')).click();
+    await sleep(60);
+
+    const memberId = 'claude-opus-5-5[context=300k,effort=medium,fast=true]';
+    assert.equal(chat.selection(r).modelId, memberId, 'the member pick did not become the selection');
+    assert.equal(chat.selection(r).effort, 'default');
+    // The staged patch is the full binding, not a bare modelId.
+    assert.equal(r.sel.runtime, 'agent', 'the pick did not stage the runtime');
+    assert.equal(r.sel.agentId, 'cursor', 'the pick did not stage the agentId');
+    assert.equal(r.sel.providerId, '', 'the pick did not stage the providerId');
+    // And the bind the room persisted names the member, not the group key.
+    const patch = calls.filter((c) => c.method === 'PATCH').at(-1);
+    assert.ok(patch, 'the pick never reached the annotate call');
+    assert.equal(patch.body.agentId, 'cursor');
+    assert.equal(patch.body.modelId, memberId, 'the persisted bind still names the old model');
+  } finally {
+    closePicker({ host });
+  }
+});
+
+test('T2 a server-bound room on the diagonal fixture repicks to the member the rule selects', async () => {
+  // The evidence fixture: two members that differ on effort and fast
+  // together. Fast on from the medium member repicks to the max member —
+  // on a room the server bound, where the old partial pick was dropped.
+  state.agents = { items: [{ id: 'cursor', name: 'Cursor' }], status: 'ready', error: null };
+  const member = (context, effort, fast) => ({
+    id: `claude-opus-5-5[context=${context},effort=${effort},fast=${fast}]`,
+    options: [
+      { id: 'context', value: context },
+      { id: 'effort', value: effort },
+      { id: 'fast', value: fast },
+    ],
+  });
+  state.agentModels = { cursor: { status: 'ready', report: 'known', error: null, list: [
+    { id: 'claude-opus-5-5', name: 'Claude Opus 5.5', members: [
+      member('300k', 'medium', 'false'),
+      member('300k', 'max', 'true'),
+    ] },
+  ] } };
+  const r = room({}, { runtime: 'agent', agentId: 'cursor', providerId: '', modelId: 'claude-opus-5-5' });
+  r.sel = {};
+  const { host, dialog } = await mountPicker(r);
+  try {
+    const live = () => doc.querySelector('[role="dialog"]');
+    const fastToggle = (root) => [...root.querySelectorAll('button')]
+      .find((el) => el.getAttribute('role') === 'switch' && el.getAttribute('aria-label') === 'Fast');
+    assert.ok(fastToggle(dialog), 'the Fast toggle did not mount for the server-bound room');
+    fastToggle(live()).click();
+    await sleep(60);
+    assert.equal(chat.selection(r).modelId, 'claude-opus-5-5[context=300k,effort=max,fast=true]',
+      'the repick did not store the nearest member id');
+    assert.equal(chat.selection(r).effort, 'default');
+    assert.ok(live().textContent.includes('Pilihan lain ikut berubah: Reasoning effort max'),
+      'the changed-keys notice missing on the server-bound room');
   } finally {
     closePicker({ host });
   }

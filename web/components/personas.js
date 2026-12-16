@@ -65,6 +65,9 @@ export function PersonaList({ room, onPicked }) {
   const s = useStore();
   const cur = selection(room).personaId;
   const ps = s.personas;
+  // Reloaded each time the switcher opens, so a persona made or deleted
+  // elsewhere shows here without a page reload.
+  useEffect(() => { loadPersonas(); }, []);
   return html`<div class="flex flex-col">
     <div class="sticky top-0 z-[1] flex items-center justify-end gap-2 px-3 pt-2.5 pb-1.5 bg-raised">
       <a href="#/settings/personas" onClick=${onPicked} class="text-xs text-accent hover:underline">Manage personas</a>
@@ -105,6 +108,9 @@ export function PersonaChips({ room }) {
   const s = useStore();
   const cur = selection(room).personaId;
   const row = useRef();
+  // Reloaded each time a new thread's chips show, so a persona made or
+  // deleted elsewhere is current before the owner picks one.
+  useEffect(() => { loadPersonas(); }, []);
   // Keep the picked chip in view when the row scrolls.
   useEffect(() => {
     const el = row.current?.querySelector('[aria-checked="true"]');
