@@ -10,6 +10,10 @@ import { beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as chat from '../lib/chat.js';
 
+// fmtStamp renders in the machine's zone; the fixtures below are +07:00, so
+// the file pins the zone — the stamps the tests assert hold on any runner.
+process.env.TZ = 'Asia/Jakarta';
+
 installDOM();
 const { html, render } = await import('/vendor/preact/htm-preact.mjs');
 const { LeaderboardView } = await import('../components/leaderboard.js');

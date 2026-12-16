@@ -289,6 +289,7 @@ func TestConcurrentChannelInputsOnOneRoom(t *testing.T) {
 		var wg sync.WaitGroup
 		var mu sync.Mutex
 		var refused []string
+		steered := make(chan struct{}, 5)
 		for i := 1; i <= 5; i++ {
 			wg.Add(1)
 			go func(i int) {
@@ -299,6 +300,9 @@ func TestConcurrentChannelInputsOnOneRoom(t *testing.T) {
 				}
 				text := fmt.Sprintf("message %d", i)
 				taken, _, err := app.SteerInput(t.Context(), "room", valueobject.UserInput{Text: text, Chat: channelSender(ext, name)})
+				// The attempt is done either way: a steer that lands after the
+				// turn seals reads as a refusal the gate never made.
+				steered <- struct{}{}
 				if err != nil {
 					t.Errorf("steer %d: %v", i, err)
 					return
@@ -316,8 +320,11 @@ func TestConcurrentChannelInputsOnOneRoom(t *testing.T) {
 				}
 			}(i)
 		}
-		// Let the fold land before the turn ends.
-		time.Sleep(50 * time.Millisecond)
+		// Every steer attempt reaches the mailbox while the gated tool still
+		// holds the turn open — no sleep races the turn's seal.
+		for i := 0; i < 5; i++ {
+			<-steered
+		}
 		close(tool.release)
 		if err := <-sent; err != nil {
 			t.Fatal(err)

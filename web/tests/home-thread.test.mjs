@@ -10,6 +10,17 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 
 installDOM();
+
+// The DOM harness has no sessionStorage; HomeView takes a parked key
+// sign-in result once on mount, so the test gets a Map-backed one.
+const sessionStore = new Map();
+globalThis.sessionStorage = {
+  getItem: (k) => (sessionStore.has(k) ? sessionStore.get(k) : null),
+  setItem: (k, v) => { sessionStore.set(k, String(v)); },
+  removeItem: (k) => { sessionStore.delete(k); },
+  clear: () => sessionStore.clear(),
+};
+
 class FakeObserver {
   constructor() { this.targets = new Set(); }
   observe(el) { this.targets.add(el); }
