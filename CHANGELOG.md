@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-18
+
 ### Added
 
 - **The server writes its own log to a daily file, kept 7 days.** Every server log record and the startup address lines go to `<storage.dir>/logs/server-YYYY-MM-DD.log` (mode `0600`, local date) beside standard error, so a Windows install whose logon launcher discards stderr keeps its log and boot failures stay traceable. A restart on the same day appends to the day's file, the file changes at local midnight, and files older than today plus the six previous days are deleted; other files in `logs/` are untouched. The Telemetry server-log view is unchanged and no stored data changes; no migration.
