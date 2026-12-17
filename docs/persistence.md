@@ -49,7 +49,8 @@ conventions:
 │                               and transcript.jsonl — the snapshot a fresh agent session is pointed at
 ├── logs/
 │   ├── active.jsonl            current diagnostic log
-│   └── 0.jsonl.gz, 1.jsonl.gz … compressed rotated archives
+│   ├── 0.jsonl.gz, 1.jsonl.gz … compressed rotated archives
+│   └── server-YYYY-MM-DD.log   the server's own log, one file per local day, last 7 kept
 ├── nusashell.db                application database (SQLite, WAL) — file 0600
 ├── backups/file-migrations/    pre-write copies a file step took before rewriting
 │   └── <version>_<name>/<convID>/<file>   conversation files, by step
@@ -776,6 +777,14 @@ provider traffic, kept deliberately separate from conversation history.
 `active.jsonl` (mode `0600`) plus numbered compressed archives `0.jsonl.gz`,
 `1.jsonl.gz`, ….
 
+The same directory holds the server's own log, `server-YYYY-MM-DD.log`
+(mode `0600`): `cmd/nusashell/serve.go` tees the default slog output and the
+startup address lines there beside standard error, one file per local day.
+A restart on the same day appends to the day's file; the file changes at
+local midnight, and files older than today plus the six previous days are
+deleted. Only names matching `server-YYYY-MM-DD.log` are pruned —
+`active.jsonl` and any other file are left alone.
+
 ### Entry shape
 
 Each line is a `record{ts, kind, data}` envelope — timestamp, a grep tag,
@@ -973,6 +982,7 @@ written outside the storage lease.
 | `conversations/<id>/tool-output/*.log` | `0600` | conversation-owned full tool output |
 | `conversations/<id>/tool-output/transcript.jsonl` | `0600` | the thread's history with tool outputs, replaced whole on each write |
 | `logs/active.jsonl` | `0600` | may carry opted-in payloads |
+| `logs/server-YYYY-MM-DD.log` | `0600` | server's own log, one file per local day |
 | `secrets.db` | `0600` under `0700` parent | key material, sealed |
 | `secrets.key` | `0600` | the sealing key |
 

@@ -90,6 +90,7 @@ import (
 	toolmcp "github.com/jahrulnr/nusashell/infrastructure/service/tool/mcp"
 	"github.com/jahrulnr/nusashell/infrastructure/service/watch"
 	"github.com/jahrulnr/nusashell/infrastructure/system"
+	"github.com/jahrulnr/nusashell/infrastructure/system/serverlog"
 	"github.com/jahrulnr/nusashell/migration"
 	"github.com/jahrulnr/nusashell/web"
 )
@@ -129,6 +130,27 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		if err != nil {
 			return err
 		}
+	}
+	// The server's own log goes to stderr and to a daily file under the
+	// storage dir — rotated at local midnight and kept seven days — so a
+	// Windows install whose launcher discards stderr still keeps its log,
+	// and any later look back can read it. Installed before the lease so
+	// a refused second process records why it stopped.
+	serveOut := io.Writer(os.Stderr)
+	if logFile, logErr := serverlog.OpenDailyFile(filepath.Join(cfg.Storage.Dir, "logs"), serverlog.DefaultKeepDays, nil); logErr != nil {
+		slog.Warn("server log file unavailable; logging to stderr only", "error", logErr)
+	} else {
+		serveOut = fanoutWriter{os.Stderr, logFile}
+		configureServerLog(serveOut)
+		defer func() {
+			if serveErr != nil {
+				slog.Error("serve failed", "error", serveErr)
+			}
+			configureServerLog(os.Stderr)
+			if closeErr := logFile.Close(); serveErr == nil {
+				serveErr = closeErr
+			}
+		}()
 	}
 	lease, err := admin.AcquireStorageLease(&cfg, storagelease.RoleServer)
 	if err != nil {
@@ -1095,12 +1117,12 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	if eng.auth.Required() {
 		login = "login required"
 	}
-	fmt.Fprintf(os.Stderr, "%s: listening on %s (%s)\n", admin.CLIName, listenAuthority, login)
+	fmt.Fprintf(serveOut, "%s: listening on %s (%s)\n", admin.CLIName, listenAuthority, login)
 	for _, host := range srvCfg.Hosts {
-		fmt.Fprintf(os.Stderr, "%s: WebUI available at http://%s\n", admin.CLIName, net.JoinHostPort(host, portText))
+		fmt.Fprintf(serveOut, "%s: WebUI available at http://%s\n", admin.CLIName, net.JoinHostPort(host, portText))
 	}
 	if srvCfg.PublicURL != "" {
-		fmt.Fprintf(os.Stderr, "%s: public URL %s\n", admin.CLIName, srvCfg.PublicURL)
+		fmt.Fprintf(serveOut, "%s: public URL %s\n", admin.CLIName, srvCfg.PublicURL)
 	}
 	if open {
 		openBrowser(openTargetURL(srvCfg, port))

@@ -268,7 +268,7 @@ The client locates one config file and one data directory.
 | `secrets.db` | SQLite secret store for vaulted API keys, sealed (mode `0600`) |
 | `secrets.key` | the AES-256 key that seals `secrets.db` (mode `0600`) |
 | `conversations/<id>/` | `meta.json` plus `active.jsonl` and sealed `N.jsonl` segments |
-| `logs/` | provider diagnostics: `active.jsonl` plus rotated segments |
+| `logs/` | the server's own log `server-YYYY-MM-DD.log` (one file per local day, last 7 kept) and provider diagnostics: `active.jsonl` plus rotated segments |
 
 The provider files store credential *references* (`env:VAR` or
 `secret:provider/<id>/api_key`), never key material. Vaulted keys sit in
@@ -1473,6 +1473,11 @@ rotates every 2000 records into numbered `.jsonl.gz` archives, with at most
 9 archives retained by default (10 log files total). Request, response, error, and stream bodies
 are omitted; metadata and event counts remain without duplicating conversation
 content in logs.
+
+The server's own log is written beside them to
+`storage.dir/logs/server-YYYY-MM-DD.log` (local date; rotated daily, the last
+7 days kept) and still to standard error. On Windows the logon launcher has no
+console and discards standard error, so read the file there.
 
 ## Exit codes and errors
 

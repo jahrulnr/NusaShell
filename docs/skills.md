@@ -113,7 +113,7 @@ nusashell skill change revert <id> [--reason TEXT] [--workspace PATH]
 
 This section describes `observe`. `suggest` writes no `skill_observe` lines. `off` writes none.
 
-A line is written only when a turn passes the gate below and at least one signal fires. It goes to the server's standard error, with its other log lines, and not to the `logs/` directory. Under systemd, read it with `journalctl --user -u nusashell`; when run in a terminal, it appears where `nusashell serve` runs.
+A line is written only when a turn passes the gate below and at least one signal fires. It goes to the server's log with its other log lines — standard error and the daily server log file `<storage>/logs/server-YYYY-MM-DD.log` (last 7 days kept) — and not to the provider diagnostics `logs/active.jsonl`. Under systemd, read it with `journalctl --user -u nusashell`; when run in a terminal, it appears where `nusashell serve` runs.
 
 ```text
 skill_observe conv=c_example kind=send signals=long,recovered window_msgs=5 window_runes=1840 owner="fix the parser in the lexer" elapsed_ms=12

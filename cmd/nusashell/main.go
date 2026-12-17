@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -34,8 +35,34 @@ var version = "dev"
 // and handed to the telemetry app by the composition root in wire.go.
 var serverLogRing = serverlog.New(serverlog.DefaultCapacity)
 
+// configureServerLog installs the default slog handler: the Telemetry
+// ring over a text sink. main starts with stderr; serve rebuilds it with
+// stderr and the daily server log file once the storage directory is
+// known.
+func configureServerLog(sink io.Writer) {
+	slog.SetDefault(slog.New(apperror.LogHandler(serverLogRing.Handler(slog.NewTextHandler(sink, &slog.HandlerOptions{Level: slog.LevelInfo})))))
+}
+
+// fanoutWriter writes each record to every sink even when one fails: on
+// Windows the launcher's child may hold no usable stderr, and a failed
+// file write must not silence the terminal either.
+type fanoutWriter []io.Writer
+
+func (w fanoutWriter) Write(p []byte) (int, error) {
+	var firstErr error
+	for _, sink := range w {
+		if _, err := sink.Write(p); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	if firstErr != nil {
+		return 0, firstErr
+	}
+	return len(p), nil
+}
+
 func main() {
-	slog.SetDefault(slog.New(apperror.LogHandler(serverLogRing.Handler(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})))))
+	configureServerLog(os.Stderr)
 	// automaxprocs sizes GOMAXPROCS from the container's CPU quota. Its
 	// default logger announces the outcome on every start ("Leaving
 	// GOMAXPROCS=12: CPU quota undefined"), which is noise for a local
