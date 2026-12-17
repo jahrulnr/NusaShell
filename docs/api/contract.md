@@ -1405,6 +1405,20 @@ dropped regardless of policy; the same command suffixed with this bot's
 username counts as addressed. A timestamped message older than two hours is
 dropped whoever sent it.
 
+**Reply mentions.** In a WhatsApp group, a reply whose text marks someone as
+`@<digits>` — a participant's phone number or LID user as the group's messages
+or `GET /api/contacts/directory` show them — goes out as an extended text
+message whose `ContextInfo.MentionedJID` names every participant the text
+marks, with the marker rewritten to that group's addressing mode: the LID user
+in a lid-addressed group, the phone number otherwise. A marker no participant
+answers to stays plain text, and so does a reply in a direct chat and a reply
+to a group whose participant list cannot be read — a mention never fails or
+holds up the send. A participant of a lid-addressed group who has no LID
+cannot be mentioned, and the linked account's own address is never a mention.
+The participant list is cached for two minutes, a failed lookup included, so an
+unreadable group is not asked again on every reply. Media captions and polls
+carry no mention.
+
 ## Read-only model list
 
 `nusashell model list` answers what a runtime can use, through the

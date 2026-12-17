@@ -89,6 +89,11 @@ type Channel struct {
 	// so votes read back as names.
 	pollMu sync.Mutex
 	polls  map[string][]string
+
+	// mentionIdx caches each group's participant lookup for mentionCacheTTL
+	// (mention.go).
+	mentionMu  sync.Mutex
+	mentionIdx map[string]mentionIndex
 }
 
 // New builds the channel. dbPath is the device store file; appName is how
@@ -942,7 +947,8 @@ func parseJID(chat valueobject.ChatRef) (types.JID, error) {
 	return types.ParseJID(raw)
 }
 
-// Send renders Markdown as WhatsApp markup and sends it.
+// Send renders Markdown as WhatsApp markup and sends it. In a group, text
+// marking a participant "@<digits>" goes out as a mention (mention.go).
 func (c *Channel) Send(ctx context.Context, chat valueobject.ChatRef, md string) ([]string, error) {
 	jid, err := parseJID(chat)
 	if err != nil {
@@ -959,7 +965,7 @@ func (c *Channel) Send(ctx context.Context, chat valueobject.ChatRef, md string)
 	if text == "" {
 		text = "Done."
 	}
-	msg := &waE2E.Message{Conversation: &text}
+	msg := c.replyMessage(ctx, c.lookup(), jid, text)
 	var ids []string
 	err = c.paced(ctx, jid.String(), func(sendCtx context.Context) error {
 		resp, err := client.SendMessage(sendCtx, jid, msg)
