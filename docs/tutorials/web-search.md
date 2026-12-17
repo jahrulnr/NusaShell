@@ -15,7 +15,7 @@ Three tools do the work: **`web_search`** finds pages, **`web_fetch`** reads one
 
 ## Sources and limits
 
-Under **Sources**, the built-in metasearch asks every active source at once and merges what they find. Each source has a toggle; some are always on and need no key, others need a key before they can be switched on. The media sources follow the same rule: Openverse, Wikimedia Commons, and Internet Archive are always on and need no key, while Pixabay, Pexels, and YouTube need a key — storing one switches them on. Keys live in the vault — the page shows whether a key is set, never the key.
+Under **Sources**, the built-in metasearch asks every active source at once and merges what they find. Each source has a toggle; some are always on and need no key, others need a key before they can be switched on. The media sources follow the same rule: Openverse, Wikimedia Commons, and Internet Archive are always on and need no key, while Pixabay, Pexels, and YouTube need a key — storing one switches them on. Keys live in the vault — the page shows whether a key is set, never the key. Every keyed source links to the provider's page that creates or manages its key.
 
 **Limits** holds the numbers a search lives within: results per search, timeout per source, how much page text a fetch keeps, the largest download it accepts, and the user agent it presents. For media search the results limit applies per kind — image, audio, and video each get up to that many.
 

@@ -724,7 +724,8 @@ reference (`secret:websearch/<source>/api_key`, set from Settings → Web
 search); a literal key in the file fails validation. With no reference the
 library reads its own variable (`BRAVE_SEARCH_API_KEY`, `SERPER_API_KEY`,
 `TAVILY_API_KEY`, `GITHUB_TOKEN`, `PIXABAY_API_KEY`, `PEXELS_API_KEY`,
-`YOUTUBE_API_KEY`). Resolved settings are cached for two
+`YOUTUBE_API_KEY`). Settings → Web search links each source to the provider's
+page that creates or manages its key. Resolved settings are cached for two
 seconds; the app's own writes drop the cache, so an edit reaches the next
 call and an edit made with `config set` within two seconds. The searcher is
 rebuilt only when the settings that shape it change. With the switch off,

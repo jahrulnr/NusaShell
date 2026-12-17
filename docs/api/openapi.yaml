@@ -13525,6 +13525,7 @@ components:
               keyState: { type: string, enum: [unset, env, vaulted, missing] }
               saved: { type: boolean }
               keyEnv: { type: string }
+              keyUrl: { type: string }
               active: { type: boolean }
               media: { type: boolean }
               note: { type: string }

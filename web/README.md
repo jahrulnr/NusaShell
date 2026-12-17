@@ -295,7 +295,9 @@ not-found view (`MissingView`).
   before/after diff that says which two versions it compares (HEAD→index for
   a staged row, index→working tree otherwise, HEAD→working tree for a
   conflict). Text rows stay aligned with blank space where one side has no
-  line, and scrolling either side moves both vertically. Images (SVG
+  line; scrolling either side moves both panels vertically and horizontally
+  (a panel stops at its own edge without pulling the other back), and a
+  changed row's tint spans the full scrollable width. Images (SVG
   included), audio, video, and PDFs load from the selected revision into the
   two panels; each media side is bounded to 25 MiB. Discarding asks first and names the file; discarding an
   untracked path deletes it, and the question says so. The message box is

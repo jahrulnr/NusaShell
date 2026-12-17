@@ -446,9 +446,11 @@ function DiffDialog({ place, root, target, onClose }) {
   const path = target?.change?.path || '';
   const key = target ? JSON.stringify([root, path, target.staged]) : '';
   const gen = useRef(0);
+  const echoed = useRef({ el: null, top: 0, left: 0 });
   const load = async () => {
     if (!target) return;
     const n = ++gen.current;
+    echoed.current = { el: null, top: 0, left: 0 };
     setGot({ status: 'loading', key, data: null, error: null });
     try {
       const data = await api.gitDiff(place, root, path, target.staged);
@@ -463,22 +465,32 @@ function DiffDialog({ place, root, target, onClose }) {
   const sides = view.data ? diffSides(view.data.before?.text || '', view.data.after?.text || '') : null;
   const beforeScroll = useRef(null);
   const afterScroll = useRef(null);
+  // follow copies both axes to the other panel. The write's own scroll event
+  // comes back as an echo: it is recognised by the recorded element and its
+  // post-write position (read after assignment, so a clamp is recorded
+  // truthfully) and dropped instead of bouncing the first panel back.
+  const follow = (from, to) => {
+    const a = from.current, b = to.current;
+    if (!a || !b) return;
+    const last = echoed.current;
+    if (last.el === a && last.top === a.scrollTop && last.left === a.scrollLeft) {
+      echoed.current = { el: null, top: 0, left: 0 };
+      return;
+    }
+    b.scrollTop = a.scrollTop;
+    b.scrollLeft = a.scrollLeft;
+    echoed.current = { el: b, top: b.scrollTop, left: b.scrollLeft };
+  };
   return html`<${Dialog} open=${!!target} onClose=${onClose} size="wide" title=${path || 'Diff'}
     footer=${html`<${Button} onClick=${onClose}>Close<//>`}>
     <p class="text-[12px] text-muted mb-3">${baseline(target)}</p>
     ${view.status === 'loading' && html`<div class="flex items-center gap-2 py-6 text-muted text-[13px]" role="status"><${Spinner} size=${12} /> Loading the diff…</div>`}
     ${view.status === 'error' && html`<${ErrorBlock} title="Could not read the diff" message=${view.error} onRetry=${() => load()} />`}
     ${view.status === 'ready' && sides && html`<div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-      <${DiffPanel} title="Before" side=${view.data.before} rows=${sides.left} tone="del" place=${place} root=${root} path=${path} staged=${target.staged} scrollRef=${beforeScroll} onScroll=${() => syncVerticalScroll(beforeScroll, afterScroll)} />
-      <${DiffPanel} title="After" side=${view.data.after} rows=${sides.right} tone="add" place=${place} root=${root} path=${path} staged=${target.staged} scrollRef=${afterScroll} onScroll=${() => syncVerticalScroll(afterScroll, beforeScroll)} />
+      <${DiffPanel} title="Before" side=${view.data.before} rows=${sides.left} tone="del" place=${place} root=${root} path=${path} staged=${target.staged} scrollRef=${beforeScroll} onScroll=${() => follow(beforeScroll, afterScroll)} />
+      <${DiffPanel} title="After" side=${view.data.after} rows=${sides.right} tone="add" place=${place} root=${root} path=${path} staged=${target.staged} scrollRef=${afterScroll} onScroll=${() => follow(afterScroll, beforeScroll)} />
     </div>`}
   <//>`;
-}
-
-function syncVerticalScroll(source, target) {
-  if (source.current && target.current && source.current.scrollTop !== target.current.scrollTop) {
-    target.current.scrollTop = source.current.scrollTop;
-  }
 }
 
 function mediaKind(type = '') {
@@ -495,7 +507,7 @@ function DiffPanel({ title, side, rows, tone, place, root, path, staged, scrollR
   if (side?.missing) body = html`<p class="px-3 py-6 text-[13px] text-muted italic">No file</p>`;
   else if (kind) body = html`<${DiffMediaPanel} place=${place} root=${root} path=${path} staged=${staged} side=${title.toLowerCase()} name=${baseName(path)} kind=${kind} />`;
   else if (side?.binary) body = html`<p class="px-3 py-6 text-[13px] text-muted">Binary file — nothing to show.</p>`;
-  else body = html`<pre ref=${scrollRef} onScroll=${onScroll} class="max-h-[55vh] overflow-auto px-0 py-1 text-[12px] leading-5 font-mono"><code>${rows.map((row, i) => html`<span key=${i}
+  else body = html`<pre ref=${scrollRef} onScroll=${onScroll} class="max-h-[55vh] overflow-auto px-0 py-1 text-[12px] leading-5 font-mono"><code class="block w-max min-w-full">${rows.map((row, i) => html`<span key=${i}
     class=${cx('flex', row.kind === changed && (tone === 'del' ? 'bg-bad/10' : 'bg-ok/10'))}><span class="w-9 shrink-0 pr-2 text-right text-faint select-none">${row.line || ''}</span><span class="whitespace-pre min-w-0">${row.text === '' ? ' ' : row.text}</span></span>`)}</code></pre>`;
   return html`<section class="min-w-0 rounded-lg border border-line overflow-hidden">
     <header class="flex items-center justify-between gap-2 px-2.5 h-7 border-b border-line bg-raised text-[11px] uppercase tracking-wide text-faint">

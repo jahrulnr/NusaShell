@@ -133,6 +133,40 @@ func TestDefaultsWithoutKeys(t *testing.T) {
 	}
 }
 
+func TestKeyedSourcesCarryKeyURL(t *testing.T) {
+	app, _, _ := newApp(t)
+	st, err := app.Status(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"brave":   "https://api-dashboard.search.brave.com/app/keys",
+		"serper":  "https://serper.dev/dashboard",
+		"tavily":  "https://app.tavily.com/home",
+		"github":  "https://github.com/settings/tokens",
+		"pixabay": "https://pixabay.com/api/docs/",
+		"pexels":  "https://www.pexels.com/api/",
+		"youtube": "https://console.cloud.google.com/apis/credentials",
+	}
+	for id, url := range want {
+		if s := sourceIn(t, st, id); !s.Keyed || s.KeyURL != url {
+			t.Fatalf("%s = %+v", id, s)
+		}
+	}
+	for _, s := range st.Sources {
+		if s.Fixed && s.KeyURL != "" {
+			t.Fatalf("fixed source %s carries keyUrl %q", s.ID, s.KeyURL)
+		}
+	}
+	out, err := json.Marshal(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), `"keyUrl"`) {
+		t.Fatalf("status JSON lacks keyUrl: %s", out)
+	}
+}
+
 func TestSetKeyVaultsAndNeverAnswersIt(t *testing.T) {
 	t.Setenv("SERPER_API_KEY", "")
 	app, secrets, path := newApp(t)

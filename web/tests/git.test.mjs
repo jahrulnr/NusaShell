@@ -946,3 +946,63 @@ test('a diff side cut at its bound says so under its own text', async () => {
   assert.equal(host.textContent.includes('Showing the first 256 KiB.'), true);
   host.remove();
 });
+
+test('scrolling one diff panel moves the other on both axes without echoing back', async () => {
+  mockApi({
+    'GET /api/git?workspace=%2Fw': served,
+    'GET /api/git/status?workspace=%2Fw&root=%2Fw%2Frepo': reading([change('wide.txt', { worktree: 'M' })]),
+    'GET /api/git/diff?workspace=%2Fw&root=%2Fw%2Frepo&path=wide.txt': {
+      path: 'wide.txt', staged: false,
+      before: { text: 'a'.repeat(200) + '\nshort\n' },
+      after: { text: 'b'.repeat(200) + '\nshort\n' },
+    },
+  });
+  const host = mountPane();
+  await until(() => labelled(host, 'Open the diff of wide.txt'));
+  labelled(host, 'Open the diff of wide.txt').click();
+  await until(() => host.querySelectorAll('pre').length === 2, 'the two panels did not render');
+  const [before, after] = host.querySelectorAll('pre');
+
+  before.scrollLeft = 120;
+  before.scrollTop = 40;
+  before.dispatchEvent(new Ev('scroll'));
+  assert.equal(after.scrollLeft, 120, 'horizontal scroll did not follow');
+  assert.equal(after.scrollTop, 40, 'vertical scroll did not follow');
+
+  // The write's own scroll event comes back on the other panel; it must not
+  // pull the panel the owner scrolled back to where it was.
+  after.dispatchEvent(new Ev('scroll'));
+  assert.equal(before.scrollLeft, 120, 'the echo pulled Before back horizontally');
+  assert.equal(before.scrollTop, 40, 'the echo pulled Before back vertically');
+
+  after.scrollLeft = 60;
+  after.scrollTop = 10;
+  after.dispatchEvent(new Ev('scroll'));
+  assert.equal(before.scrollLeft, 60, 'the other direction did not follow horizontally');
+  assert.equal(before.scrollTop, 10, 'the other direction did not follow vertically');
+  host.remove();
+});
+
+test('diff rows make the code block span the full scroll width so markers cover it', async () => {
+  mockApi({
+    'GET /api/git?workspace=%2Fw': served,
+    'GET /api/git/status?workspace=%2Fw&root=%2Fw%2Frepo': reading([change('a.txt', { worktree: 'M' })]),
+    'GET /api/git/diff?workspace=%2Fw&root=%2Fw%2Frepo&path=a.txt': {
+      path: 'a.txt', staged: false, before: { text: 'a\nb\n' }, after: { text: 'a\nc\n' },
+    },
+  });
+  const host = mountPane();
+  await until(() => labelled(host, 'Open the diff of a.txt'));
+  labelled(host, 'Open the diff of a.txt').click();
+  await until(() => host.querySelectorAll('pre code').length === 2, 'the two panels did not render');
+  const [before, after] = host.querySelectorAll('pre code');
+  for (const code of [before, after]) {
+    assert.ok(code.classList.contains('block'), 'the code block is not block-level');
+    assert.ok(code.classList.contains('w-max'), 'the code block does not size to the widest row');
+    assert.ok(code.classList.contains('min-w-full'), 'the code block does not cover the panel width');
+  }
+  const toned = (code, cls) => [...code.querySelectorAll('span')].some((s) => s.classList.contains(cls));
+  assert.ok(toned(before, 'bg-bad/10'), 'the before block lost its deleted-row tint');
+  assert.ok(toned(after, 'bg-ok/10'), 'the after block lost its added-row tint');
+  host.remove();
+});

@@ -224,9 +224,10 @@ function Sources({ d, busy, change, setSt }) {
               ${x.note && html`<p class="text-xs text-muted mt-0.5">${x.note}</p>`}
               ${x.id === 'github' && html`<${Checkbox} class="text-xs text-muted mt-1.5" checked=${d.searchIssues}
                 onChange=${(v) => change('issues', { 'github.search_issues': v ? 'on' : 'off' })}>Also search issues and pull requests</${Checkbox}>`}
-              ${x.keyed && keying !== x.id && html`<div class="flex items-center gap-3 mt-1.5 text-xs">
+              ${x.keyed && keying !== x.id && html`<div class="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1.5 text-xs">
                 <button type="button" class="text-accent hover:underline disabled:opacity-50" disabled=${!!saving}
                   onClick=${() => { setKeying(x.id); setValue(''); }}>${hasKey && !fromEnvDefault ? 'Replace key' : x.id === 'github' ? 'Add token' : 'Add key'}</button>
+                ${x.keyUrl && html`<a href=${x.keyUrl} target="_blank" rel="noopener noreferrer" class="text-muted hover:text-fg inline-flex items-center gap-1">${x.id === 'github' ? 'Get token' : 'Get API key'}<${Icon} name="external" size=${11} /></a>`}
                 ${hasKey && !fromEnvDefault && (saving === x.id ? html`<${Spinner} size=${11} />`
                   : html`<button type="button" class="text-muted hover:text-bad disabled:opacity-50" disabled=${!!saving} onClick=${() => clearKey(x.id)}>Remove</button>`)}
               </div>`}

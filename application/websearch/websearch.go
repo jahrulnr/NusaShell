@@ -185,27 +185,27 @@ func (a *App) AgentWebSearch(ctx context.Context, query string, limit int) (dser
 
 // source is one keyed search source as the config and the vault know it.
 type source struct {
-	id, label, env string
-	needsKey       bool
-	media          bool // serves web_search_media, not web_search
-	cfg            func(config.WebSearchConfig) (enabled, ref string)
-	leaf           string // the config key of its reference
+	id, label, env, keyURL string
+	needsKey               bool
+	media                  bool // serves web_search_media, not web_search
+	cfg                    func(config.WebSearchConfig) (enabled, ref string)
+	leaf                   string // the config key of its reference
 }
 
 var sources = []source{
-	{id: "brave", label: "Brave", env: "BRAVE_SEARCH_API_KEY", leaf: "websearch.brave.key_ref",
+	{id: "brave", label: "Brave", env: "BRAVE_SEARCH_API_KEY", keyURL: "https://api-dashboard.search.brave.com/app/keys", leaf: "websearch.brave.key_ref",
 		cfg: func(c config.WebSearchConfig) (string, string) { return c.Brave.Enabled, c.Brave.KeyRef }},
-	{id: "serper", label: "Serper (Google)", env: "SERPER_API_KEY", needsKey: true, leaf: "websearch.serper.key_ref",
+	{id: "serper", label: "Serper (Google)", env: "SERPER_API_KEY", needsKey: true, keyURL: "https://serper.dev/dashboard", leaf: "websearch.serper.key_ref",
 		cfg: func(c config.WebSearchConfig) (string, string) { return c.Serper.Enabled, c.Serper.KeyRef }},
-	{id: "tavily", label: "Tavily", env: "TAVILY_API_KEY", needsKey: true, leaf: "websearch.tavily.key_ref",
+	{id: "tavily", label: "Tavily", env: "TAVILY_API_KEY", needsKey: true, keyURL: "https://app.tavily.com/home", leaf: "websearch.tavily.key_ref",
 		cfg: func(c config.WebSearchConfig) (string, string) { return c.Tavily.Enabled, c.Tavily.KeyRef }},
-	{id: "github", label: "GitHub", env: "GITHUB_TOKEN", leaf: "websearch.github.token_ref",
+	{id: "github", label: "GitHub", env: "GITHUB_TOKEN", keyURL: "https://github.com/settings/tokens", leaf: "websearch.github.token_ref",
 		cfg: func(c config.WebSearchConfig) (string, string) { return c.GitHub.Enabled, c.GitHub.TokenRef }},
-	{id: "pixabay", label: "Pixabay", env: "PIXABAY_API_KEY", needsKey: true, media: true, leaf: "websearch.pixabay.key_ref",
+	{id: "pixabay", label: "Pixabay", env: "PIXABAY_API_KEY", needsKey: true, media: true, keyURL: "https://pixabay.com/api/docs/", leaf: "websearch.pixabay.key_ref",
 		cfg: func(c config.WebSearchConfig) (string, string) { return c.Pixabay.Enabled, c.Pixabay.KeyRef }},
-	{id: "pexels", label: "Pexels", env: "PEXELS_API_KEY", needsKey: true, media: true, leaf: "websearch.pexels.key_ref",
+	{id: "pexels", label: "Pexels", env: "PEXELS_API_KEY", needsKey: true, media: true, keyURL: "https://www.pexels.com/api/", leaf: "websearch.pexels.key_ref",
 		cfg: func(c config.WebSearchConfig) (string, string) { return c.Pexels.Enabled, c.Pexels.KeyRef }},
-	{id: "youtube", label: "YouTube", env: "YOUTUBE_API_KEY", needsKey: true, media: true, leaf: "websearch.youtube.key_ref",
+	{id: "youtube", label: "YouTube", env: "YOUTUBE_API_KEY", needsKey: true, media: true, keyURL: "https://console.cloud.google.com/apis/credentials", leaf: "websearch.youtube.key_ref",
 		cfg: func(c config.WebSearchConfig) (string, string) { return c.YouTube.Enabled, c.YouTube.KeyRef }},
 }
 
@@ -332,6 +332,8 @@ type SourceView struct {
 	// reads KeyEnv itself.
 	Saved  bool   `json:"saved,omitempty"`
 	KeyEnv string `json:"keyEnv,omitempty"`
+	// KeyURL is the provider's page to create or manage its key.
+	KeyURL string `json:"keyUrl,omitempty"`
 	// Active says whether the source takes part in a search now.
 	Active bool `json:"active"`
 	// Media marks the sources web_search_media asks.
@@ -412,7 +414,7 @@ func (a *App) Status(ctx context.Context) (Status, error) {
 		v, state := a.key(ctx, s, ref)
 		has := v != "" || state == "env"
 		view := SourceView{ID: s.id, Label: s.label, Enabled: enabled == "on", Keyed: true, NeedsKey: s.needsKey,
-			KeyState: state, KeyEnv: s.env, Saved: ref != "", Media: s.media}
+			KeyState: state, KeyEnv: s.env, KeyURL: s.keyURL, Saved: ref != "", Media: s.media}
 		view.Active = view.Enabled && (!s.needsKey || has)
 		switch {
 		case state == "missing":
