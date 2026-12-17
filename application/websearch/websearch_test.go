@@ -101,7 +101,8 @@ func sourceIn(t *testing.T, st Status, id string) SourceView {
 }
 
 func TestDefaultsWithoutKeys(t *testing.T) {
-	for _, env := range []string{"BRAVE_SEARCH_API_KEY", "SERPER_API_KEY", "TAVILY_API_KEY", "GITHUB_TOKEN"} {
+	for _, env := range []string{"BRAVE_SEARCH_API_KEY", "SERPER_API_KEY", "TAVILY_API_KEY", "GITHUB_TOKEN",
+		"PIXABAY_API_KEY", "PEXELS_API_KEY", "YOUTUBE_API_KEY"} {
 		t.Setenv(env, "")
 	}
 	app, _, _ := newApp(t)
@@ -115,6 +116,17 @@ func TestDefaultsWithoutKeys(t *testing.T) {
 	brave, serper := sourceIn(t, st, "brave"), sourceIn(t, st, "serper")
 	if !brave.Active || brave.KeyState != "unset" || serper.Enabled || serper.Active || !serper.NeedsKey {
 		t.Fatalf("brave=%+v serper=%+v", brave, serper)
+	}
+	for _, id := range []string{"pixabay", "pexels", "youtube"} {
+		s := sourceIn(t, st, id)
+		if !s.Keyed || !s.NeedsKey || !s.Media || s.Enabled || s.Active || s.KeyState != "unset" {
+			t.Fatalf("%s = %+v", id, s)
+		}
+	}
+	for _, id := range []string{"openverse", "commons", "internetarchive"} {
+		if s := sourceIn(t, st, id); !s.Fixed || !s.Media || !s.Enabled || !s.Active {
+			t.Fatalf("%s = %+v", id, s)
+		}
 	}
 	if sp := sourceIn(t, st, "startpage"); !sp.Fixed || !sp.Active {
 		t.Fatalf("startpage = %+v", sp)
@@ -215,6 +227,50 @@ func TestLiteralReferenceRefused(t *testing.T) {
 	}
 	if _, err := app.SetKey(context.Background(), "bing", "k"); apperror.As(err).StatusCode() != 404 {
 		t.Fatalf("unknown source: %v", err)
+	}
+}
+
+// A keyed media source behaves like the keyed text sources: SetKey vaults
+// the key, turns the source on, and the resolved settings carry both; the
+// media toggle is editable and ClearKey forgets the vault entry.
+func TestMediaSourceKeyLifecycle(t *testing.T) {
+	t.Setenv("PIXABAY_API_KEY", "")
+	app, secrets, _ := newApp(t)
+	ctx := context.Background()
+
+	st, err := app.SetKey(ctx, "pixabay", "px-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	px := sourceIn(t, st, "pixabay")
+	if !px.Keyed || !px.NeedsKey || !px.Media || !px.Enabled || !px.Active || px.KeyState != "vaulted" {
+		t.Fatalf("pixabay = %+v", px)
+	}
+	if secrets[drepo.WebSearchSecretKey("pixabay")] != "px-1" {
+		t.Fatalf("vault = %v", secrets)
+	}
+	resolved, err := app.WebSearchSettings(ctx)
+	if err != nil || resolved.Pixabay.Key != "px-1" || !resolved.Pixabay.Enabled {
+		t.Fatalf("resolved = %+v %v", resolved.Pixabay, err)
+	}
+
+	st, err = app.Update(ctx, map[string]json.RawMessage{"pixabay.enabled": json.RawMessage(`"off"`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if px := sourceIn(t, st, "pixabay"); px.Enabled || px.Active {
+		t.Fatalf("pixabay after off = %+v", px)
+	}
+
+	st, err = app.ClearKey(ctx, "pixabay")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if px := sourceIn(t, st, "pixabay"); px.KeyState != "unset" || px.Active {
+		t.Fatalf("pixabay after clear = %+v", px)
+	}
+	if _, ok := secrets[drepo.WebSearchSecretKey("pixabay")]; ok {
+		t.Fatal("the vault still holds the key")
 	}
 }
 
@@ -324,7 +380,8 @@ func TestRunsTheRealTool(t *testing.T) {
 	app, _, _ := newApp(t)
 	search := &stubTool{name: "web_search", text: `{"results":[{"title":"x"}],"backend":"searchwire"}`}
 	fetch := &stubTool{name: "web_fetch", err: apperror.New(502, "brave: 429 too many requests", nil)}
-	app.UseTools(search, fetch)
+	media := &stubTool{name: "web_search_media", text: `{"results":[{"title":"cat"}]}`}
+	app.UseTools(search, fetch, media)
 	ctx := context.Background()
 
 	res, err := app.Test(ctx, TestInput{Tool: "search", Query: "golang", Limit: 3})
@@ -338,8 +395,18 @@ func TestRunsTheRealTool(t *testing.T) {
 	if err != nil || res.Error != "brave: 429 too many requests" {
 		t.Fatalf("fetch = %+v %v", res, err)
 	}
+	res, err = app.Test(ctx, TestInput{Tool: "media", Query: "cats", Limit: 2})
+	if err != nil || !strings.Contains(string(res.Output), `"cat"`) {
+		t.Fatalf("media = %+v %v", res, err)
+	}
+	if !strings.Contains(media.got, `"query":"cats"`) || !strings.Contains(media.got, `"limit":2`) {
+		t.Fatalf("media input = %s", media.got)
+	}
 	if _, err := app.Test(ctx, TestInput{Tool: "search"}); err == nil {
 		t.Fatal("an empty query was run")
+	}
+	if _, err := app.Test(ctx, TestInput{Tool: "media"}); err == nil {
+		t.Fatal("an empty media query was run")
 	}
 	if _, err := app.Test(ctx, TestInput{Tool: "answer", Query: "x"}); err == nil {
 		t.Fatal("an unknown tool was run")
@@ -379,7 +446,7 @@ func TestTryItDeadlineAnswersTimedOutText(t *testing.T) {
 	t.Cleanup(func() { toolCallDeadline = old })
 
 	app, _, _ := newApp(t)
-	app.UseTools(newHangingSearch(t), nil)
+	app.UseTools(newHangingSearch(t), nil, nil)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()

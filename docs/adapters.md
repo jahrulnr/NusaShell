@@ -622,6 +622,7 @@ backpressure the tool, and chunks are never persisted.
 | `transcribe` | `tool/media` | Speech-to-text of an audio or video file on the speech-to-text role's model; answers text |
 | `web_search` | `tool/web` (`web.go`) | Searchwire metasearch across Brave/Startpage/Wikipedia/GitHub (+ keyed sources); ranked results with partial-failure reporting |
 | `web_fetch` | `tool/web` (`web.go`) | Searchwire fetch — one URL → readable text; truncated output spilled to a `tempFile` for follow-up `read_file` |
+| `web_search_media` | `tool/web` (`web.go`) | Searchwire media search — licensed media metadata (images, audio, video) from Openverse, Wikimedia Commons, and Internet Archive plus keyed Pixabay, Pexels, and YouTube; links, thumbnails, and attribution only, no downloads |
 | `workspace` | `tool/workspace` | Harness-side hydration record — `ToolPermissionSystem`, pins the turn's working directory into history as a completed call |
 | `skills` | `tool/skill` | `ToolPermissionGeneral`: the full catalog is recorded as hydration at a conversation's start, after compaction, or on a workspace rebind; later changes land as `skills_changed` notices, and the agent can call it when that catalog is missing from context |
 | `read_skill` | `tool/skill` | Agent-callable full SKILL.md read by catalog name, using the turn's selected workspace |
@@ -722,15 +723,20 @@ source's switch and key reference. A key reference is `env:NAME` or a vault
 reference (`secret:websearch/<source>/api_key`, set from Settings → Web
 search); a literal key in the file fails validation. With no reference the
 library reads its own variable (`BRAVE_SEARCH_API_KEY`, `SERPER_API_KEY`,
-`TAVILY_API_KEY`, `GITHUB_TOKEN`). Resolved settings are cached for two
+`TAVILY_API_KEY`, `GITHUB_TOKEN`, `PIXABAY_API_KEY`, `PEXELS_API_KEY`,
+`YOUTUBE_API_KEY`). Resolved settings are cached for two
 seconds; the app's own writes drop the cache, so an edit reaches the next
 call and an edit made with `config set` within two seconds. The searcher is
 rebuilt only when the settings that shape it change. With the switch off,
 `Schema()` answers the disabled schema, so the next step's tool list leaves
-both tools out, and `Execute` refuses with 409. The tool masks every
+the web tools out, and `Execute` refuses with 409. The tool masks every
 source key in its document and errors before they reach the model.
 Startpage and Wikipedia are always part of the metasearch: the library has
-no switch for them.
+no switch for them. `web_search_media` always runs the metasearch — it has
+no provider or agent path — over the media sources: `openverse`, `commons`,
+and `internetarchive` are always on with no key, while `pixabay`, `pexels`,
+and `youtube` join once the owner stores a key; the settings surface marks
+the media sources with `media: true`.
 
 The `web_*` tools stay one stable surface while their backend is chosen
 by the owner's policy (`websearch.backend`): `searchwire` always runs the
@@ -767,7 +773,7 @@ With `backend=acp`, `web_search` instead asks the configured agent for one
 fresh constrained session and normalizes its cited Markdown answer as
 `resultType: "grounded_answer"` with `backend: "acp"`; failure or zero
 citations falls back to searchwire with an `acp failed:` note, while
-`web_fetch` always remains searchwire.
+`web_fetch` and `web_search_media` always remain searchwire.
 
 Every document carries a `backend` field (`omniroute`/`opencode`/`acp`/
 `searchwire`) plus a bounded `backendFallback` note when the preferred

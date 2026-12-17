@@ -76,7 +76,7 @@ export function WebSearch() {
       <div class="flex-1 min-w-0">
         <div class="text-[13px] font-medium">Let threads use the web</div>
         <div class="text-xs text-muted mt-0.5">${d.enabled
-          ? html`Models are offered <code class="text-[12px]">web_search</code> and <code class="text-[12px]">web_fetch</code>.`
+          ? html`Models are offered <code class="text-[12px]">web_search</code>, <code class="text-[12px]">web_fetch</code>, and <code class="text-[12px]">web_search_media</code>.`
           : 'Off: models are not offered the web tools. Agents keep their own.'}</div>
       </div>
       ${busy === 'enabled' ? html`<${Spinner} size=${14} />` : html`<${Toggle} label="Let threads use the web" checked=${d.enabled}
@@ -203,7 +203,7 @@ function Sources({ d, busy, change, setSt }) {
   };
   const active = d.sources.filter((x) => x.active).length;
 
-  return html`<${Section} title="Sources" desc="The built-in metasearch asks every active source at once and merges what they find."
+  return html`<${Section} title="Sources" desc="The built-in metasearch asks every active source at once and merges what they find. Media sources serve web_search_media."
     aside=${html`<span class="text-xs text-faint shrink-0">${active} of ${d.sources.length} active</span>`}>
     <ul class=${cx(card, 'divide-y divide-line')}>
       ${d.sources.map((x) => {
@@ -217,6 +217,7 @@ function Sources({ d, busy, change, setSt }) {
               <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
                 <span class="text-[13px] font-medium">${x.label}</span>
                 ${x.fixed && html`<span class="text-[11px] text-faint">Always on · no key</span>`}
+                ${x.media && html`<span class="text-[11px] px-1.5 rounded bg-raised text-muted">Media search</span>`}
                 ${x.needsKey && !hasKey && html`<span class="text-[11px] px-1.5 rounded bg-raised text-muted">Needs a key</span>`}
                 ${ks && html`<span class=${cx('text-[11px] px-1.5 rounded', ks.cls)}>${ks.text}</span>`}
               </div>
@@ -335,29 +336,29 @@ function TryIt({ enabled }) {
     e.preventDefault();
     setRun({ status: 'running', tool });
     try {
-      const body = tool === 'search' ? { tool, query: query.trim() } : { tool, url: url.trim() };
+      const body = tool === 'fetch' ? { tool, url: url.trim() } : { tool, query: query.trim() };
       setRun({ status: 'done', tool, res: await api.testWebSearch(body) });
     } catch (err) { setRun({ status: 'failed', tool, error: errorText(err) }); }
   };
-  const ready = tool === 'search' ? query.trim() : url.trim();
+  const ready = tool === 'fetch' ? url.trim() : query.trim();
 
   return html`<${Section} title="Try it" desc="Runs the real tool with the settings above — what a thread would get.">
     <div class=${cx(card, 'p-4')}>
       <form class="flex flex-col sm:flex-row gap-2" onSubmit=${go}>
         <div class="flex gap-1 p-0.5 rounded-lg bg-raised border border-line w-fit text-[13px] shrink-0" role="radiogroup" aria-label="Tool">
-          ${[['search', 'Search'], ['fetch', 'Fetch']].map(([v, t]) => html`<button key=${v} type="button" role="radio" aria-checked=${tool === v}
+          ${[['search', 'Search'], ['fetch', 'Fetch'], ['media', 'Media']].map(([v, t]) => html`<button key=${v} type="button" role="radio" aria-checked=${tool === v}
             class=${cx('px-3 h-7 rounded-md', tool === v ? 'bg-panel text-fg shadow-sm' : 'text-muted hover:text-fg')}
             onClick=${() => { setTool(v); setRun({ status: 'idle' }); }}>${t}</button>`)}
         </div>
-        ${tool === 'search'
-          ? html`<input class=${inputCls} type="search" aria-label="Search query" placeholder="What to search for" value=${query} onInput=${(e) => setQuery(e.target.value)} />`
-          : html`<input class=${inputCls} type="url" aria-label="URL to fetch" placeholder="https://example.com/page" value=${url} onInput=${(e) => setURL(e.target.value)} />`}
+        ${tool === 'fetch'
+          ? html`<input class=${inputCls} type="url" aria-label="URL to fetch" placeholder="https://example.com/page" value=${url} onInput=${(e) => setURL(e.target.value)} />`
+          : html`<input class=${inputCls} type="search" aria-label=${tool === 'media' ? 'Media search query' : 'Search query'} placeholder=${tool === 'media' ? 'What media to search for' : 'What to search for'} value=${query} onInput=${(e) => setQuery(e.target.value)} />`}
         <${Button} kind="primary" type="submit" class="shrink-0" busy=${run.status === 'running'} disabled=${!ready || !enabled}>
-          ${tool === 'search' ? 'Search' : 'Fetch'}</${Button}>
+          ${tool === 'media' ? 'Search media' : tool === 'search' ? 'Search' : 'Fetch'}</${Button}>
       </form>
       ${!enabled && html`<p class="text-xs text-muted mt-2">Turn the web tools on to try them.</p>`}
       ${run.status === 'running' && html`<div class="mt-4 flex items-center gap-2 text-xs text-muted"><${Spinner} size=${12} />
-        ${run.tool === 'search' ? 'Asking every active source…' : 'Fetching the page…'} This can take up to the timeout.</div>`}
+        ${run.tool === 'search' ? 'Asking every active source…' : run.tool === 'media' ? 'Searching media sources…' : 'Fetching the page…'} This can take up to the timeout.</div>`}
       ${run.status === 'failed' && html`<${ErrorBlock} class="mt-4" title="Could not run the test" message=${run.error} />`}
       ${run.status === 'done' && html`<${TestResult} tool=${run.tool} res=${run.res} />`}
     </div>
@@ -373,14 +374,16 @@ function TestResult({ tool, res }) {
   </div>`;
   const results = pick(out, 'results', 'Results') || [];
   const errors = pick(out, 'errors', 'Errors') || [];
+  const warnings = pick(out, 'warnings', 'Warnings') || [];
   const backend = out.backend;
   return html`<div class="mt-4">
     <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted mb-2">
-      <span>${tool === 'search' ? `${results.length} result${results.length === 1 ? '' : 's'}` : `HTTP ${pick(out, 'statusCode') ?? '?'}`} in ${secs}</span>
+      <span>${tool === 'fetch' ? `HTTP ${pick(out, 'statusCode') ?? '?'}` : `${results.length} result${results.length === 1 ? '' : 's'}`} in ${secs}</span>
       ${backend && html`<span>via <span class="text-fg">${backend === 'searchwire' ? 'built-in metasearch' : backend}</span></span>`}
       <button type="button" class="ml-auto hover:text-fg" onClick=${() => setRaw(!raw)}>${raw ? 'Show summary' : 'Show what the model reads'}</button>
     </div>
     ${out.backendFallback && html`<p class="text-xs text-warn mb-2">Provider search was not used: ${out.backendFallback}</p>`}
+    ${warnings.length > 0 && html`<div class="mb-2 flex flex-col gap-1">${warnings.map((w, i) => html`<p key=${i} class="text-xs text-warn flex gap-1.5"><${Icon} name="alert" size=${14} class="shrink-0 mt-px" />${w}</p>`)}</div>`}
     ${errors.length > 0 && html`<ul class="mb-2 flex flex-col gap-1">${errors.map((e, i) => html`<li key=${i} class="text-xs rounded-lg bg-warn/10 text-warn px-2.5 py-1.5 break-words">
       <span class="font-medium">${pick(e, 'source', 'Source')}</span>: ${pick(e, 'error', 'Error')}</li>`)}</ul>`}
     ${raw ? html`<pre class="text-[11px] leading-4 bg-raised rounded-lg p-3 max-h-80 overflow-auto whitespace-pre-wrap break-words">${res.text || JSON.stringify(out, null, 2)}</pre>`
@@ -392,6 +395,24 @@ function TestResult({ tool, res }) {
               <a href=${link} target="_blank" rel="noopener noreferrer" class="text-[13px] text-accent hover:underline break-words">${pick(r, 'title', 'Title') || link}</a>
               <div class="text-[11px] text-faint truncate">${link}${srcs.length ? ' · ' + srcs.join(', ') : ''}</div>
               ${pick(r, 'snippet', 'Snippet') && html`<p class="text-xs text-muted mt-0.5 line-clamp-2">${pick(r, 'snippet', 'Snippet')}</p>`}
+            </li>`;
+          })}</ol>`
+        : html`<p class="text-[13px] text-muted">No results. ${errors.length ? 'Every source above failed.' : 'Try other words.'}</p>`)
+      : tool === 'media' ? (results.length
+        ? html`<ol class="flex flex-col gap-2.5">${results.map((r, i) => {
+            const link = pick(r, 'pageUrl', 'PageURL', 'PageUrl', 'url', 'URL', 'link');
+            const href = typeof link === 'string' && (link.startsWith('https://') || link.startsWith('http://')) ? link : '';
+            const kind = pick(r, 'kind', 'Kind');
+            const license = pick(r, 'licenseKind', 'LicenseKind');
+            const srcs = pick(r, 'sources', 'Sources') || [];
+            const meta = [kind, license, srcs.length ? srcs.join(', ') : ''].filter(Boolean).join(' · ');
+            const attribution = pick(r, 'attribution', 'Attribution');
+            return html`<li key=${i} class="min-w-0">
+              ${href
+                ? html`<a href=${href} target="_blank" rel="noopener noreferrer" class="text-[13px] text-accent hover:underline break-words">${pick(r, 'title', 'Title') || link}</a>`
+                : html`<span class="text-[13px]">${pick(r, 'title', 'Title') || link || 'Untitled'}</span>`}
+              ${meta && html`<div class="text-[11px] text-faint truncate">${meta}</div>`}
+              ${attribution && html`<div class="text-[11px] text-faint">${attribution}</div>`}
             </li>`;
           })}</ol>`
         : html`<p class="text-[13px] text-muted">No results. ${errors.length ? 'Every source above failed.' : 'Try other words.'}</p>`)

@@ -222,6 +222,9 @@ func searcherConfig(st service.WebSearchSettings) searchwire.Config {
 		Brave:               searchwire.BraveConfig{Enabled: &st.Brave.Enabled, APIKey: st.Brave.Key},
 		Serper:              searchwire.SerperConfig{Enabled: &st.Serper.Enabled, APIKey: st.Serper.Key},
 		Tavily:              searchwire.TavilyConfig{Enabled: &st.Tavily.Enabled, APIKey: st.Tavily.Key},
+		Pixabay:             searchwire.PixabayConfig{Enabled: &st.Pixabay.Enabled, APIKey: st.Pixabay.Key},
+		Pexels:              searchwire.PexelsConfig{Enabled: &st.Pexels.Enabled, APIKey: st.Pexels.Key},
+		YouTube:             searchwire.YouTubeConfig{Enabled: &st.YouTube.Enabled, APIKey: st.YouTube.Key},
 		GitHub:              searchwire.GitHubConfig{Enabled: &st.GitHub.Enabled, Token: st.GitHub.Token, SearchIssues: &st.GitHub.SearchIssues},
 	}
 }
@@ -355,7 +358,7 @@ func (t *Tool) Execute(ctx context.Context, call entity.ToolCall, _ service.Tool
 // scrubKeys masks the sources' keys: a source's error can echo its
 // request, and both the error and the document reach the model.
 func scrubKeys(s string, st service.WebSearchSettings) string {
-	for _, k := range []string{st.Brave.Key, st.Serper.Key, st.Tavily.Key, st.GitHub.Token} {
+	for _, k := range []string{st.Brave.Key, st.Serper.Key, st.Tavily.Key, st.Pixabay.Key, st.Pexels.Key, st.YouTube.Key, st.GitHub.Token} {
 		if len(k) >= 4 {
 			s = strings.ReplaceAll(s, k, "[api key]")
 		}

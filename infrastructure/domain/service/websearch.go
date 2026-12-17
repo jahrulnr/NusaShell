@@ -41,6 +41,9 @@ type WebSearchSettings struct {
 	Brave            WebSearchSource
 	Serper           WebSearchSource
 	Tavily           WebSearchSource
+	Pixabay          WebSearchSource
+	Pexels           WebSearchSource
+	YouTube          WebSearchSource
 	GitHub           WebSearchGitHub
 }
 

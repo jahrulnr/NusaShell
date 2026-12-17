@@ -360,14 +360,18 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		},
 		Log: slog.Default(),
 	})
-	webTools, err := toolweb.Tools(toolOutputs, webSearch, webSearch, searchwire.ToolSearch, searchwire.ToolFetch)
+	webTools, err := toolweb.Tools(toolOutputs, webSearch, webSearch, searchwire.ToolSearch, searchwire.ToolFetch, searchwire.ToolSearchMedia)
 	if err != nil {
 		return nil, err
 	}
 	for _, tool := range webTools {
 		tools[tool.Schema().Name()] = tool
 	}
-	webSearch.UseTools(tools["web_"+searchwire.ToolSearch], tools["web_"+searchwire.ToolFetch])
+	webSearch.UseTools(
+		tools["web_"+searchwire.ToolSearch],
+		tools["web_"+searchwire.ToolFetch],
+		tools["web_"+searchwire.ToolSearchMedia],
+	)
 
 	// The application database holds relational state (accounts and
 	// sessions today). Opened before the logger so a failure leaks nothing.

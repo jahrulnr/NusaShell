@@ -117,7 +117,7 @@ func restrictedToolAllowed(ctx context.Context, schema valueobject.ToolSchema) b
 		return workspace && has(valueobject.AccessReadWorkspace)
 	case "write_file", "apply_patch":
 		return workspace && has(valueobject.AccessWriteWorkspace)
-	case "web_search", "web_fetch", "web_answer":
+	case "web_search", "web_fetch", "web_answer", "web_search_media":
 		return has(valueobject.AccessNetwork)
 	case "memory", "owner":
 		return rules.AllowsOwnerMemory()
@@ -151,7 +151,7 @@ func guardSensitive(ctx context.Context, schema valueobject.ToolSchema, guard va
 	switch schema.Name() {
 	case "exec", "exec_session", "write_stdin":
 		return "exec", true
-	case "web_search", "web_fetch", "web_answer":
+	case "web_search", "web_fetch", "web_answer", "web_search_media":
 		return "network_egress", true
 	case "memory", "owner":
 		return "memory", true

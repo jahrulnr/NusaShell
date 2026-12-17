@@ -156,6 +156,8 @@ func (t ToolCall) Activity() string {
 			d = activityLine("Searched ", value, false)
 		case "web_search":
 			d = activityLine("Searched web ", args.Query, false)
+		case "web_search_media":
+			d = activityLine("Searched media ", args.Query, false)
 		case "web_fetch":
 			d = activityLine("Fetched ", args.URL, false)
 		case "read_skill":

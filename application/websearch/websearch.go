@@ -74,9 +74,9 @@ type Deps struct {
 
 type App struct {
 	d Deps
-	// search and fetch are the real tools, for Test. They read their
+	// search, fetch, and media are the real tools, for Test. They read their
 	// settings from this app, so they arrive after it is built.
-	search, fetch dservice.Tool
+	search, fetch, media dservice.Tool
 	// agents, agentRuntime, and agentWorkspace serve the acp backend. They
 	// bind late because the runtime is composed after the web tools.
 	agents         drepo.Agent
@@ -101,7 +101,9 @@ var _ dservice.WebAgentSearcher = (*App)(nil)
 
 // UseTools hands over the web tools Test runs. Call it once, before
 // serving.
-func (a *App) UseTools(search, fetch dservice.Tool) { a.search, a.fetch = search, fetch }
+func (a *App) UseTools(search, fetch, media dservice.Tool) {
+	a.search, a.fetch, a.media = search, fetch, media
+}
 
 // UseAgents hands over the agent store and runtime the acp backend searches
 // through, plus the throwaway workspace their sessions open in. Call it once,
@@ -185,6 +187,7 @@ func (a *App) AgentWebSearch(ctx context.Context, query string, limit int) (dser
 type source struct {
 	id, label, env string
 	needsKey       bool
+	media          bool // serves web_search_media, not web_search
 	cfg            func(config.WebSearchConfig) (enabled, ref string)
 	leaf           string // the config key of its reference
 }
@@ -198,6 +201,12 @@ var sources = []source{
 		cfg: func(c config.WebSearchConfig) (string, string) { return c.Tavily.Enabled, c.Tavily.KeyRef }},
 	{id: "github", label: "GitHub", env: "GITHUB_TOKEN", leaf: "websearch.github.token_ref",
 		cfg: func(c config.WebSearchConfig) (string, string) { return c.GitHub.Enabled, c.GitHub.TokenRef }},
+	{id: "pixabay", label: "Pixabay", env: "PIXABAY_API_KEY", needsKey: true, media: true, leaf: "websearch.pixabay.key_ref",
+		cfg: func(c config.WebSearchConfig) (string, string) { return c.Pixabay.Enabled, c.Pixabay.KeyRef }},
+	{id: "pexels", label: "Pexels", env: "PEXELS_API_KEY", needsKey: true, media: true, leaf: "websearch.pexels.key_ref",
+		cfg: func(c config.WebSearchConfig) (string, string) { return c.Pexels.Enabled, c.Pexels.KeyRef }},
+	{id: "youtube", label: "YouTube", env: "YOUTUBE_API_KEY", needsKey: true, media: true, leaf: "websearch.youtube.key_ref",
+		cfg: func(c config.WebSearchConfig) (string, string) { return c.YouTube.Enabled, c.YouTube.KeyRef }},
 }
 
 func sourceByID(id string) (source, bool) {
@@ -270,6 +279,9 @@ func (a *App) WebSearchSettings(ctx context.Context) (dservice.WebSearchSettings
 		Brave:            dservice.WebSearchSource{Enabled: c.Brave.Enabled == "on", Key: keys["brave"]},
 		Serper:           dservice.WebSearchSource{Enabled: c.Serper.Enabled == "on", Key: keys["serper"]},
 		Tavily:           dservice.WebSearchSource{Enabled: c.Tavily.Enabled == "on", Key: keys["tavily"]},
+		Pixabay:          dservice.WebSearchSource{Enabled: c.Pixabay.Enabled == "on", Key: keys["pixabay"]},
+		Pexels:           dservice.WebSearchSource{Enabled: c.Pexels.Enabled == "on", Key: keys["pexels"]},
+		YouTube:          dservice.WebSearchSource{Enabled: c.YouTube.Enabled == "on", Key: keys["youtube"]},
 		GitHub: dservice.WebSearchGitHub{Enabled: c.GitHub.Enabled == "on", SearchIssues: c.GitHub.SearchIssues == "on",
 			Token: keys["github"]},
 	}
@@ -321,8 +333,10 @@ type SourceView struct {
 	Saved  bool   `json:"saved,omitempty"`
 	KeyEnv string `json:"keyEnv,omitempty"`
 	// Active says whether the source takes part in a search now.
-	Active bool   `json:"active"`
-	Note   string `json:"note,omitempty"`
+	Active bool `json:"active"`
+	// Media marks the sources web_search_media asks.
+	Media bool   `json:"media,omitempty"`
+	Note  string `json:"note,omitempty"`
 }
 
 // Status is the web tools' settings, effective values included.
@@ -398,7 +412,7 @@ func (a *App) Status(ctx context.Context) (Status, error) {
 		v, state := a.key(ctx, s, ref)
 		has := v != "" || state == "env"
 		view := SourceView{ID: s.id, Label: s.label, Enabled: enabled == "on", Keyed: true, NeedsKey: s.needsKey,
-			KeyState: state, KeyEnv: s.env, Saved: ref != ""}
+			KeyState: state, KeyEnv: s.env, Saved: ref != "", Media: s.media}
 		view.Active = view.Enabled && (!s.needsKey || has)
 		switch {
 		case state == "missing":
@@ -414,7 +428,10 @@ func (a *App) Status(ctx context.Context) (Status, error) {
 	}
 	out.Sources = append(out.Sources,
 		SourceView{ID: "startpage", Label: "Startpage", Enabled: true, Fixed: true, Active: true},
-		SourceView{ID: "wikipedia", Label: "Wikipedia", Enabled: true, Fixed: true, Active: true})
+		SourceView{ID: "wikipedia", Label: "Wikipedia", Enabled: true, Fixed: true, Active: true},
+		SourceView{ID: "openverse", Label: "Openverse", Enabled: true, Fixed: true, Active: true, Media: true},
+		SourceView{ID: "commons", Label: "Wikimedia Commons", Enabled: true, Fixed: true, Active: true, Media: true},
+		SourceView{ID: "internetarchive", Label: "Internet Archive", Enabled: true, Fixed: true, Active: true, Media: true})
 	out.Providers = []ProviderOption{}
 	if a.d.Providers != nil {
 		list, err := a.d.Providers.InspectList(ctx)
@@ -489,6 +506,7 @@ var editable = map[string]bool{
 	"enabled": true, "backend": true, "provider": true, "model": true, "agent": true, "agent_options": true, "limit": true, "timeout": true,
 	"max_response_bytes": true, "max_raw_bytes": true, "user_agent": true,
 	"brave.enabled": true, "serper.enabled": true, "tavily.enabled": true,
+	"pixabay.enabled": true, "pexels.enabled": true, "youtube.enabled": true,
 	"github.enabled": true, "github.search_issues": true,
 }
 
@@ -580,9 +598,9 @@ func (a *App) ClearKey(ctx context.Context, id string) (Status, error) {
 
 // ---- test ----
 
-// TestInput asks for one real search or fetch.
+// TestInput asks for one real search, fetch, or media search.
 type TestInput struct {
-	Tool     string `json:"tool"` // "search" or "fetch"
+	Tool     string `json:"tool"` // "search", "fetch", or "media"
 	Query    string `json:"query"`
 	Limit    int    `json:"limit"`
 	URL      string `json:"url"`
@@ -617,8 +635,13 @@ func (a *App) Test(ctx context.Context, in TestInput) (TestResult, error) {
 			return TestResult{}, apperror.New(400, "give a URL to fetch", nil)
 		}
 		tool, input = a.fetch, map[string]any{"url": in.URL, "max_bytes": in.MaxBytes}
+	case "media":
+		if strings.TrimSpace(in.Query) == "" {
+			return TestResult{}, apperror.New(400, "type something to search for", nil)
+		}
+		tool, input = a.media, map[string]any{"query": in.Query, "limit": in.Limit}
 	default:
-		return TestResult{}, apperror.New(400, "tool must be search or fetch", nil)
+		return TestResult{}, apperror.New(400, "tool must be search, fetch, or media", nil)
 	}
 	if tool == nil {
 		return TestResult{}, apperror.New(409, "that tool is not available", nil)

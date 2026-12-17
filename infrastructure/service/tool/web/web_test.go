@@ -92,7 +92,7 @@ func TestExecuteSurfacesRunErrorAsToolError(t *testing.T) {
 }
 
 func TestToolsFiltersNamedCapabilities(t *testing.T) {
-	tools, err := Tools(nil, nil, nil, searchwire.ToolSearch, searchwire.ToolFetch)
+	tools, err := Tools(nil, nil, nil, searchwire.ToolSearch, searchwire.ToolFetch, searchwire.ToolSearchMedia)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,8 +100,60 @@ func TestToolsFiltersNamedCapabilities(t *testing.T) {
 	for _, tool := range tools {
 		names[tool.Schema().Name()] = true
 	}
-	if !names["web_search"] || !names["web_fetch"] || names["web_answer"] {
+	if !names["web_search"] || !names["web_fetch"] || !names["web_search_media"] || names["web_answer"] {
 		t.Fatalf("names = %#v", names)
+	}
+}
+
+// web_search_media has no provider-native path: even with the provider
+// backend naming an OmniRoute aggregator the call lands on searchwire,
+// and the provider endpoint is never touched.
+func TestSearchMediaRunsOnSearchwire(t *testing.T) {
+	var providerHits atomic.Int32
+	mediaBody := `{"results":[{"title":"Cat","foreign_landing_url":"https://example.com/cat","source":"flickr","url":"https://img.example.com/cat.jpg","thumbnail":"https://img.example.com/cat_t.jpg","creator":"ana","license":"by","license_version":"4.0","license_url":"https://creativecommons.org/licenses/by/4.0/","width":100,"height":100}]}`
+	client := &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		if strings.HasPrefix(r.URL.Host, "router.local") {
+			providerHits.Add(1)
+		}
+		return omniResponse(mediaBody), nil
+	})}
+	st := defaults
+	st.Backend = service.WebBackendProvider
+	st.Provider = service.WebProvider{Aggregator: enum.AggregatorOmniRoute, Endpoint: "http://router.local:20128/v1", APIKey: "k"}
+	tools, err := toolsWithHTTPClient(nil, &fixedSettings{st: st}, nil, client,
+		searchwire.ToolSearch, searchwire.ToolFetch, searchwire.ToolSearchMedia)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var media service.Tool
+	for _, tool := range tools {
+		if tool.Schema().Name() == "web_search_media" {
+			media = tool
+		}
+	}
+	if media == nil {
+		t.Fatal("web_search_media was not built")
+	}
+	call, err := entity.NewToolCall("c1", "web_search_media", `{"query":"cats","limit":5}`, enum.TooltypeOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := media.Execute(context.Background(), call, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(res.Text), &doc); err != nil {
+		t.Fatalf("text = %q: %v", res.Text, err)
+	}
+	if doc["backend"] != "searchwire" {
+		t.Fatalf("backend = %#v", doc["backend"])
+	}
+	if !strings.Contains(res.Text, "Cat") {
+		t.Fatalf("media results missing: %s", res.Text)
+	}
+	if got := providerHits.Load(); got != 0 {
+		t.Fatalf("provider endpoint hits = %d, want 0", got)
 	}
 }
 

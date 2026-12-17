@@ -131,6 +131,11 @@ func TestToolCallActivity(t *testing.T) {
 			want: "Searched web acp session/update title",
 		},
 		{
+			name: "web_search_media names the media it searched",
+			call: callWith(t, "web_search_media", `{"query":"surreal cat photos"}`, enum.TooltypeOrigin),
+			want: "Searched media surreal cat photos",
+		},
+		{
 			name: "web_fetch names the url it fetched",
 			call: callWith(t, "web_fetch", `{"url":"https://agentclientprotocol.com/protocol"}`, enum.TooltypeOrigin),
 			want: "Fetched https://agentclientprotocol.com/protocol",
@@ -263,6 +268,7 @@ func TestToolCallActivityBoundIncludesTheVerb(t *testing.T) {
 		{"multiline at the cap", callWith(t, "exec", `{"command":"`+strings.Repeat("a", ToolActivityMax-len("Ran "))+`\nsecond"}`, enum.TooltypeOrigin), "Ran "},
 		{"read_file", callWith(t, "read_file", `{"path":"/`+strings.Repeat("y", 400)+`"}`, enum.TooltypeOrigin), "Read "},
 		{"web_search", callWith(t, "web_search", `{"query":"`+strings.Repeat("z", 400)+`"}`, enum.TooltypeOrigin), "Searched web "},
+		{"web_search_media", callWith(t, "web_search_media", `{"query":"`+strings.Repeat("z", 400)+`"}`, enum.TooltypeOrigin), "Searched media "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := tc.call.Activity()

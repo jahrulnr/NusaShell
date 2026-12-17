@@ -1381,6 +1381,7 @@ export function toolSummary(name, input) {
     case 'list_dir': case 'ls': case 'glob': return { verb: 'Listed', detail: pick('path', 'pattern') };
     case 'grep': case 'search': return { verb: 'Searched', detail: pick('pattern', 'glob', 'query') };
     case 'web_search': return { verb: 'Searched web', detail: pick('query') };
+    case 'web_search_media': return { verb: 'Searched media', detail: pick('query') };
     case 'web_fetch': case 'fetch': return { verb: 'Fetched', detail: pick('url') };
     default: {
       const detail = args ? pick(...Object.keys(args)) : '';

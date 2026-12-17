@@ -172,6 +172,7 @@ test('toolSummary names the action and its subject', () => {
   assert.deepEqual(toolSummary('exec', '{"command":"ls -la\\nmore"}'), { verb: 'Ran', detail: 'ls -la' });
   assert.deepEqual(toolSummary('read_file', '{"path":"a.go"}'), { verb: 'Read', detail: 'a.go' });
   assert.deepEqual(toolSummary('web_search', '{"query":"x"}'), { verb: 'Searched web', detail: 'x' });
+  assert.deepEqual(toolSummary('web_search_media', '{"query":"cats"}'), { verb: 'Searched media', detail: 'cats' });
   // Input still streaming is not JSON yet.
   assert.deepEqual(toolSummary('exec', '{"comm'), { verb: 'Ran', detail: '' });
   assert.deepEqual(toolSummary('custom_tool', '{"thing":"v"}'), { verb: 'custom_tool', detail: 'v' });

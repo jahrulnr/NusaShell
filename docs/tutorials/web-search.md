@@ -1,6 +1,6 @@
 # Let threads use the web
 
-Two tools do the work: **`web_search`** finds pages, **`web_fetch`** reads one. Both are offered to every thread when web search is on, and where they get their answers is a single choice in **Settings → Web search**.
+Three tools do the work: **`web_search`** finds pages, **`web_fetch`** reads one, and **`web_search_media`** finds licensed media — images, audio, and video — returning links and metadata, never the files themselves. All are offered to every thread when web search is on; where `web_search` and `web_fetch` get their answers is a single choice in **Settings → Web search**, while `web_search_media` always uses the built-in metasearch.
 
 ## Choose who searches
 
@@ -11,15 +11,15 @@ Two tools do the work: **`web_search`** finds pages, **`web_fetch`** reads one. 
 - **One provider** — every thread searches through the provider you pick, when it has web search; otherwise the metasearch answers.
 - **An agent** — every thread asks the ACP agent you pick to search with its own web tools and answer with a cited summary. Details below.
 
-**Let threads use the web** turns the whole thing off for new turns; existing threads stop receiving the two tools.
+**Let threads use the web** turns the whole thing off for new turns; existing threads stop receiving the web tools.
 
 ## Sources and limits
 
-Under **Sources**, the built-in metasearch asks every active source at once and merges what they find. Each source has a toggle; some are always on and need no key, others need a key before they can be switched on. Keys live in the vault — the page shows whether a key is set, never the key.
+Under **Sources**, the built-in metasearch asks every active source at once and merges what they find. Each source has a toggle; some are always on and need no key, others need a key before they can be switched on. The media sources follow the same rule: Openverse, Wikimedia Commons, and Internet Archive are always on and need no key, while Pixabay, Pexels, and YouTube need a key — storing one switches them on. Keys live in the vault — the page shows whether a key is set, never the key.
 
-**Limits** holds the numbers a search lives within: results per search, timeout per source, how much page text a fetch keeps, the largest download it accepts, and the user agent it presents.
+**Limits** holds the numbers a search lives within: results per search, timeout per source, how much page text a fetch keeps, the largest download it accepts, and the user agent it presents. For media search the results limit applies per kind — image, audio, and video each get up to that many.
 
-**Try it** runs one search and one fetch with the current settings, so you can check a new key or a new backend without opening a thread.
+**Try it** runs one search, fetch, or media search with the current settings, so you can check a new key or a new backend without opening a thread.
 
 ## The agent backend
 
@@ -29,9 +29,13 @@ With **An agent**, each search opens a fresh session of the agent you choose —
 - Each search runs in an empty `<storage>/websearch` folder, with no MCP servers, no thread history, and no owner profile — an agent answering a search sees the question, not your work.
 - Permission requests are allowed only for reading, searching, and fetching, whatever the agent's own policy says.
 - An answer that cites no page, an agent failure, or a timeout falls back to the built-in metasearch, and the result says so: `backendFallback` names the reason.
-- `web_fetch` always stays on the metasearch, even on this backend.
+- `web_fetch` and `web_search_media` always stay on the metasearch, even on this backend.
 
 The agent backend costs an agent turn per search. It pays off when the provider you run has no web tool of its own and you want answers rather than links — or when the agent's own search is better than the sources you have keys for.
+
+## Media search
+
+`web_search_media` asks the licensed-media sources — Openverse, Wikimedia Commons, and Internet Archive always; Pixabay, Pexels, and YouTube once keyed — for images, audio, and video matching a query, and a thread can narrow the ask to one or more kinds or named sources. It returns metadata only: each result links to the page the media lives on, names its kind, lists the sources that found it, and carries ready-made `attribution` plus `licenseKind`/`licenseRaw`/`licenseUrl` fields. Show the attribution with any use of the media and check the licence before reuse — the tool itself never downloads the file, and a YouTube result is openly licensed only when its `licenseKind` is `cc-by`.
 
 ## Related guides
 

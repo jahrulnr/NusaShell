@@ -558,7 +558,7 @@ The config file holds tunables — never credentials — under these sections:
 | `leaderboard.aliases` | map | `{}` | `"<providerId>:<modelId>:<effort>"` (effort = `default` or an effort level) → the exact upstream Arena display name; pins the Arena row for that provider row, and a pinned name absent from the cache reports `alias_not_found` |
 | `skills.improvement` | `"off"`/`"observe"`/`"suggest"` | `"suggest"` | Mode for the finished-turn loop only (D-37): `off` neither observes nor learns; `observe` logs one `skill_observe` line per eligible finished turn that shows a signal; `suggest` (the default, labelled *Learn* on the Skills page) applies what the loop learns at once, and the owner reverts. Skills admin routes and the Skills page stay up in every mode — choosing `off` does not hide them. Projected and writable through `GET`/`PATCH /api/settings`; an illegal value is `400` naming the key. The hooks read the mode on each finished turn, so changes apply without a restart. See [Skill improvement](skills.md) |
 | `skills.catalog_max_bytes` | int | `32768` | the learned-skill byte budget: the sum of `len(name)+len(description)` over learned skills only. Read live for each `skill_manage` call. A draft or an apply that would take the learned skills over it is refused. The owner's own skills are not counted. An absent leaf takes the default; an explicit `0` means no budget — the loop cannot learn a skill, and `skill list` says so. Negative is refused |
-| `websearch.enabled` | `"on"`/`"off"` | `"on"` | offer `web_search` and `web_fetch` to models; read live |
+| `websearch.enabled` | `"on"`/`"off"` | `"on"` | offer `web_search`, `web_fetch`, and `web_search_media` to models; read live |
 | `websearch.backend` | string | `"auto"` | who serves searches: `auto` (the thread's provider when it has web search, else the metasearch), `searchwire` (always the metasearch), `provider` (the provider in `websearch.provider`), `acp` (the agent in `websearch.agent`; fetch stays on the metasearch) |
 | `websearch.provider` / `websearch.model` | string | `""` | the provider for `backend: provider`, and the model it searches through (OpenCode and a ChatGPT plan need one) |
 | `websearch.agent` | string | `""` | configured agent for `backend: acp` |
@@ -568,16 +568,18 @@ The config file holds tunables — never credentials — under these sections:
 | `websearch.max_response_bytes` | int | `0` | page text a fetch keeps; `0` is 20000 |
 | `websearch.max_raw_bytes` | int | `0` | largest download a fetch reads; `0` is 10 MiB |
 | `websearch.user_agent` | string | `""` | User-Agent of every request; empty is the library's |
-| `websearch.<brave\|serper\|tavily>.enabled` | `"on"`/`"off"` | Brave `"on"`, others `"off"` | use the source; Serper and Tavily do nothing without a key |
-| `websearch.<source>.key_ref`, `websearch.github.token_ref` | string | `""` | `env:NAME` or a vault reference — never the key itself; empty reads the source's usual variable |
+| `websearch.<brave\|serper\|tavily\|pixabay\|pexels\|youtube>.enabled` | `"on"`/`"off"` | Brave `"on"`, others `"off"` | use the source; Serper, Tavily, Pixabay, Pexels, and YouTube do nothing without a key |
+| `websearch.<source>.key_ref`, `websearch.github.token_ref` | string | `""` | `env:NAME` or a vault reference — never the key itself; empty reads the source's usual variable (`BRAVE_SEARCH_API_KEY`, `SERPER_API_KEY`, `TAVILY_API_KEY`, `GITHUB_TOKEN`, `PIXABAY_API_KEY`, `PEXELS_API_KEY`, `YOUTUBE_API_KEY`) |
 | `websearch.github.enabled` / `websearch.github.search_issues` | `"on"`/`"off"` | `"on"` | search GitHub repositories, and issues and pull requests too |
 
 A source's key is stored from Settings → Web search, which keeps a pasted
 key in the vault and writes only its reference; `config set
 websearch.brave.key_ref env:MY_BRAVE_KEY` points at a variable instead.
-Startpage and Wikipedia are always searched and take no key. The
-`websearch` section is read on every tool call, so its changes need no
-restart.
+Startpage and Wikipedia are always searched and take no key. Openverse,
+Wikimedia Commons, and Internet Archive are always part of media search and
+take no key; the keyed media sources — Pixabay, Pexels, and YouTube —
+default off and turn on when a key is stored. The `websearch` section is
+read on every tool call, so its changes need no restart.
 
 Durations decode with `time.ParseDuration` — `"30s"`, `"5m"`, `"1m30s"`
 are all valid; a bare number is raw nanoseconds, which nobody wants, so
@@ -1279,6 +1281,7 @@ model. The current wiring (`cmd/nusashell/wire.go`) registers:
 | `read_skill` | `agent` | read the full `SKILL.md` of a listed skill by name |
 | `web_search` | `agent` | search the web: the metasearch (Brave, Startpage, Wikipedia, GitHub, and Serper or Tavily with a key) or the provider's own search; see `websearch.*` |
 | `web_fetch` | `agent` | fetch one URL and return its readable text |
+| `web_search_media` | `agent` | search licensed media (images, audio, video) metadata — Openverse, Wikimedia Commons, and Internet Archive, plus keyed Pixabay, Pexels, and YouTube; always the built-in metasearch; see `websearch.*` |
 | `workspace` | `system` | harness-side record that pins the turn's working directory into history |
 
 `summary` (`agent`) is offered only to the compaction request, so ordinary
