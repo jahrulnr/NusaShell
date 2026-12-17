@@ -5,7 +5,7 @@
 // the NusaShell server. Linux scopes live in a shared systemd user slice;
 // Windows enrolls each process in nested Job Objects.
 //
-// The domain rule (mode, limits, aggregate admission) lives in
+// The domain rule (mode, limits, slot admission) lives in
 // infrastructure/domain/service; the host mechanics (systemd-run scopes,
 // cgroup memory.events, Job Objects) live in infrastructure/system. This
 // package is the lease lifecycle between them: admit, wrap the launch,
@@ -39,12 +39,23 @@ const scopeResolveInterval = 5 * time.Millisecond
 // orders of magnitude longer.
 const eventsPollInterval = time.Millisecond
 
+const (
+	// autoPerJobFraction is the share of host RAM one workload may reach
+	// when terminal.memory.per_job_max is left automatic (0) — the hard
+	// cap, swap excluded.
+	autoPerJobFraction = 0.8
+	// fallbackPerJobBytes sizes the hard cap when an automatic limit meets
+	// an unreadable host-memory probe, so the kernel still gets a finite
+	// boundary instead of a zero-byte one.
+	fallbackPerJobBytes = 2 << 30
+)
+
 // hostBackend is the platform mechanism's host surface — probed once at
-// construction, then read for the aggregate budget's memory base.
+// construction, then read for the automatic per-job cap's memory base.
 type hostBackend interface {
 	// Probe verifies the host can apply the workload's CPU and memory bounds.
 	Probe() error
-	// HostMemory is the aggregate budget's base — MemTotal in bytes.
+	// HostMemory is the base of the automatic per-job cap — MemTotal in bytes.
 	HostMemory() int64
 }
 
@@ -96,32 +107,38 @@ type Supervisor struct {
 }
 
 // New probes the host once and returns the process's workload
-// supervisor. perJobBytes caps one workload; aggregateFraction of host
-// memory caps their sum. A nil return means this platform has no
-// workload boundary and callers must not consult one.
-func New(perJobBytes int64, aggregateFraction float64, log *slog.Logger) *Supervisor {
-	return newSupervisor(newPlatformBackend(), perJobBytes, aggregateFraction, log)
+// supervisor. perJobBytes caps one workload — zero derives it from host
+// memory (autoPerJobFraction of RAM); maxWorkloads bounds how many may be
+// live at once. A nil return means this platform has no workload boundary
+// and callers must not consult one.
+func New(perJobBytes int64, maxWorkloads int, log *slog.Logger) *Supervisor {
+	return newSupervisor(newPlatformBackend(), perJobBytes, maxWorkloads, log)
 }
 
 // newSupervisor is New with the platform backend injected, so tests can
 // drive a scratch slice or a fake.
-func newSupervisor(backend hostBackend, perJobBytes int64, aggregateFraction float64, log *slog.Logger) *Supervisor {
+func newSupervisor(backend hostBackend, perJobBytes int64, maxWorkloads int, log *slog.Logger) *Supervisor {
 	if log == nil {
 		log = slog.Default()
 	}
 	if backend == nil {
 		return nil
 	}
-	aggregate := max(int64(float64(backend.HostMemory())*aggregateFraction),
-		// An aggregate smaller than one job would refuse everything;
-		// one job always fits — the per-job cap is the real bound.
-		perJobBytes)
-	limits := dservice.WorkloadLimits{PerJob: perJobBytes, Aggregate: aggregate}
+	perJob := perJobBytes
+	if perJob <= 0 {
+		perJob = int64(float64(backend.HostMemory()) * autoPerJobFraction)
+		if perJob <= 0 {
+			log.Warn("host memory unknown — using the fallback per-job memory cap",
+				"per_job", fallbackPerJobBytes)
+			perJob = fallbackPerJobBytes
+		}
+	}
+	limits := dservice.WorkloadLimits{PerJob: perJob, MaxWorkloads: maxWorkloads}
 	s := &Supervisor{
 		log:     log,
 		backend: backend,
 		limits:  limits,
-		budget:  dservice.NewWorkloadBudget(limits),
+		budget:  dservice.NewWorkloadBudget(maxWorkloads),
 		mode:    dservice.WorkloadHard,
 		leases:  map[*Lease]struct{}{},
 	}
@@ -132,10 +149,10 @@ func newSupervisor(backend hostBackend, perJobBytes int64, aggregateFraction flo
 		s.mode = dservice.WorkloadUnavailable
 		s.probeErr = err
 		log.Warn("workload isolation unavailable — local workloads will be refused",
-			"per_job", perJobBytes, "error", err)
+			"per_job", perJob, "error", err)
 	} else {
 		log.Info("workload isolation", "mode", string(dservice.WorkloadHard),
-			"per_job", perJobBytes, "aggregate", aggregate)
+			"per_job", perJob, "max_workloads", maxWorkloads)
 	}
 	return s
 }
@@ -164,7 +181,7 @@ func Default() *Supervisor { return defaultSupervisor.Load() }
 
 // Lease admits one workload under the memory budget and returns its
 // boundary handle. A nil supervisor answers a nil lease — the caller's
-// unwrapped legacy path. Mode unavailable and a spent aggregate budget
+// unwrapped legacy path. Mode unavailable and every workload slot taken
 // refuse with errors naming the cause.
 func (s *Supervisor) Lease() (*Lease, error) {
 	if s == nil {
@@ -179,8 +196,8 @@ func (s *Supervisor) Lease() (*Lease, error) {
 		return nil, fmt.Errorf("%w: %v", dservice.ErrWorkloadUnavailable, s.probeErr)
 	}
 	if err := s.budget.Admit(); err != nil {
-		return nil, fmt.Errorf("%w: per-job limit %d bytes, aggregate %d bytes",
-			dservice.ErrWorkloadBudgetExhausted, s.limits.PerJob, s.limits.Aggregate)
+		return nil, fmt.Errorf("%w: %d workloads live (max %d), per-job memory cap %d bytes",
+			dservice.ErrWorkloadBudgetExhausted, s.budget.Used(), s.limits.MaxWorkloads, s.limits.PerJob)
 	}
 	l := &Lease{
 		sup:      s,
@@ -294,7 +311,7 @@ func (l *Lease) startScopeWatch(b scopeBackend) {
 }
 
 // Finish ends the watch, confirms or clears a memory-limit kill from
-// the scope's oom counters, releases the aggregate slot and forgets the
+// the scope's oom counters, releases the workload slot and forgets the
 // lease. It returns whether the kernel OOM killer is confirmed to have
 // killed this workload — never inferred from a signal. Idempotent; nil
 // lease returns false. Call after cmd.Wait, or after a failed Start.

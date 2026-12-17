@@ -17,8 +17,10 @@ let ws;
 
 const MODE = { id: 'mode', name: 'Mode', type: 'boolean', current: 'false', choices: [{ value: 'plan', name: 'Plan' }, { value: 'code', name: 'Code' }] };
 
-before(() => {
-  mockApi({
+// The base routes every test in this file answers from. A test that needs a
+// route the base does not carry calls mockApi itself, naming its own keys
+// first — routes match by path prefix in key order — and restores API after.
+const API = {
     'GET /api/providers/or/upstreams': { data: [{ slug: 'up-a', name: 'Upstream A' }] },
     'GET /api/providers/or/media-capabilities': { media: 'image', status: 'unsupported', aggregated: false, endpoint: '', endpoints: [], options: [], providerOptions: [], unavailable: [], fetchedAt: '' },
     'GET /api/commands': { data: [] },
@@ -36,7 +38,10 @@ before(() => {
     'GET /api/providers': { data: [] },
     'GET /api/agents': { data: [] },
     'GET /api/context': { estimate: 0, total: 0 },
-  });
+};
+
+before(() => {
+  mockApi(API);
   chat.start();
   ws = sockets[0];
   ws.open();
@@ -517,6 +522,81 @@ test('T21 Effort, Agent options, and Context sit inside the Model panel only', a
   }
   render(null, host);
   host.remove();
+});
+
+// A thread that does not exist yet has no room id, so its Model panel asks
+// the agent for its own option list (GET /api/agents/:id/options) — the same
+// probe an existing room reads, keyed by the agent instead of the thread. A
+// pick stages on the draft and rides the first message. The section used to
+// be gated on a room id, so a fresh ACP thread showed no Agent options at all.
+test('T21b a fresh agent thread shows the options its probe answers', async () => {
+  mockApi({
+    'GET /api/agents/devin/options': { data: [MODE], status: 'ready' },
+    'GET /api/agents/devin/models': { status: 'known', data: [{ id: 'devin-model', name: 'Devin Model', current: true }] },
+    ...API,
+  });
+  try {
+    const fresh = {
+      id: '', sel: { runtime: 'agent', agentId: 'devin', providerId: '', modelId: 'devin-model' }, info: {},
+      agentOptions: { status: 'idle', list: [], report: 'ready', error: null, at: 0, key: '', failures: 0, toastId: null },
+      ctx: {},
+    };
+    const host = await mountChip(fresh, { fresh: true });
+    chipButton(host).click();
+    await sleep(100);
+    const dlg = panel();
+    assert.ok(dlg, 'the popover opened');
+    const model = tabpanel(dlg, 'Model');
+    assert.ok(headings(model).includes('Agent options'), 'a fresh agent thread hid its Agent options section');
+    assert.ok(calls.some((c) => c.url === '/api/agents/devin/options'), 'the panel did not ask the agent for its options');
+    assert.ok(!calls.some((c) => c.url.startsWith('/api/conversations/')), 'a fresh thread read a conversation endpoint');
+    assert.ok(!calls.some((c) => c.url.startsWith('/api/approval-rules')), 'a fresh thread read thread approval rules');
+    assert.match(dlg.textContent, /Applies to the thread this message starts\./,
+      'the footer does not say the pick rides the first message');
+    const toggle = model.querySelector('button[role="switch"]');
+    assert.ok(toggle, 'the probed option control is missing');
+    toggle.click();
+    await sleep(60);
+    assert.equal(fresh.sel.agentOptions?.mode, 'true', 'the pick was not staged on the draft');
+    assert.ok(panel(), 'the popover closed on a staged pick');
+    assert.ok(!calls.some((c) => c.method === 'PUT' || c.method === 'POST'), 'a staged pick wrote to the server');
+    render(null, host);
+    host.remove();
+  } finally {
+    mockApi(API);
+  }
+});
+
+// A fusion owns its room's agent options (Settings → Fusions), so the Model
+// panel's Agent options section stays hidden for a fusion-owned thread. The
+// gate reads the effective fusion id: a fresh thread stages its pick in
+// sel.fusionId before any room info exists, and an existing room's pick sits
+// there until the annotate write lands.
+test('T21c a fusion-owned agent thread hides Agent options before the server echoes the fusion', async () => {
+  state.fusions = { items: [{ id: 'fusion_agent', name: 'Agent pair',
+    lead: { agentId: 'devin', providerId: '', modelId: 'devin-model' }, sidekick: {} }], status: 'ready', error: null };
+  const fresh = {
+    id: '', sel: { runtime: 'agent', agentId: 'devin', providerId: '', modelId: 'devin-model', fusionId: 'fusion_agent' }, info: {},
+    agentOptions: { status: 'ready', list: [MODE], report: 'ready', error: null, at: 0, key: '', failures: 0, toastId: null },
+    ctx: {},
+  };
+  const host = await mountChip(fresh, { fresh: true });
+  chipButton(host).click();
+  await sleep(60);
+  assert.ok(!headings(tabpanel(panel(), 'Model')).includes('Agent options'),
+    'a fresh fusion-owned thread showed Agent options');
+  render(null, host);
+  host.remove();
+
+  // The same gate for an existing room with a fusion pick still in flight.
+  const r = agentRoom({ fusionId: 'fusion_agent' });
+  const host2 = await mountChip(r);
+  chipButton(host2).click();
+  await sleep(60);
+  assert.ok(!headings(tabpanel(panel(), 'Model')).includes('Agent options'),
+    'a fusion pick in flight showed Agent options');
+  render(null, host2);
+  host2.remove();
 });
 
 test('T22 room.pickAgents lands on the Model tab', async () => {

@@ -20,59 +20,59 @@ var (
 	// ErrWorkloadUnavailable refuses a launch because the host cannot
 	// enforce a memory boundary — the error text names the cause.
 	ErrWorkloadUnavailable = errors.New("workload memory isolation unavailable")
-	// ErrWorkloadBudgetExhausted refuses a launch because the aggregate
-	// memory budget across live workloads is spent.
-	ErrWorkloadBudgetExhausted = errors.New("workload memory budget exhausted")
+	// ErrWorkloadBudgetExhausted refuses a launch because every workload
+	// slot is in use — the error text names the limit.
+	ErrWorkloadBudgetExhausted = errors.New("workload budget exhausted")
 )
 
-// WorkloadLimits are the memory budgets one supervisor enforces: PerJob is
-// the hard cap of a single workload, Aggregate the summed cap across all
-// live workloads.
+// WorkloadLimits are the bounds one supervisor enforces: PerJob is the
+// hard memory cap of a single workload, MaxWorkloads how many local
+// workloads may be live at once. The kernel enforces PerJob; admission
+// enforces MaxWorkloads.
 type WorkloadLimits struct {
-	PerJob    int64
-	Aggregate int64
+	PerJob       int64
+	MaxWorkloads int
 }
 
-// WorkloadBudget admits workload launches while their committed per-job
-// limits fit the aggregate. It is the only place the admission arithmetic
-// lives; callers reserve on launch and release on exit.
+// WorkloadBudget admits workload launches while a slot is free. It is
+// the only place the admission arithmetic lives; callers take a slot on
+// launch and release it on exit.
 type WorkloadBudget struct {
-	mu        sync.Mutex
-	perJob    int64
-	aggregate int64
-	used      int64
+	mu           sync.Mutex
+	maxWorkloads int
+	live         int
 }
 
-func NewWorkloadBudget(l WorkloadLimits) *WorkloadBudget {
-	return &WorkloadBudget{perJob: l.PerJob, aggregate: l.Aggregate}
+func NewWorkloadBudget(maxWorkloads int) *WorkloadBudget {
+	return &WorkloadBudget{maxWorkloads: maxWorkloads}
 }
 
-// Admit reserves one per-job slot or fails with
+// Admit takes one workload slot or fails with
 // ErrWorkloadBudgetExhausted. Every successful Admit must be paired with
 // exactly one Release.
 func (b *WorkloadBudget) Admit() error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.used+b.perJob > b.aggregate {
+	if b.live >= b.maxWorkloads {
 		return ErrWorkloadBudgetExhausted
 	}
-	b.used += b.perJob
+	b.live++
 	return nil
 }
 
-// Release returns one per-job slot. It is safe to call for a lease that
+// Release returns one workload slot. It is safe to call for a lease that
 // was never admitted only through the supervisor, which pairs them.
 func (b *WorkloadBudget) Release() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.used >= b.perJob {
-		b.used -= b.perJob
+	if b.live > 0 {
+		b.live--
 	}
 }
 
-// Used reports the committed budget in bytes — for status surfaces.
-func (b *WorkloadBudget) Used() int64 {
+// Used reports the live workload count — for status surfaces.
+func (b *WorkloadBudget) Used() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.used
+	return b.live
 }

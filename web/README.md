@@ -100,7 +100,7 @@ components/
   selectionbar.js     card over selected message text: reply as a quote, dictate, side chat
   toolcard.js         tool call row + terminal-style input/output card
   composer.js         draft, send/steer/queue/stop, pending tray, voice input; the control row is attach, the thread-settings chip, the context bar, dictate, stop, send. The stack above the draft scrolls itself past 20vh (30vh from sm), and the draft's auto-grow measure is unchanged
-  threadsettings.js   the thread-settings chip and its popover (tabs Model, Workspace, Persona, or Generation and Output for a studio room; Effort, Agent options, and Context sit under Model), and the context bar
+  threadsettings.js   the thread-settings chip and its popover (tabs Model, Workspace, Persona, or Generation and Output for a studio room; Effort, Agent options, and Context sit under Model, and a fresh agent thread reads the agent's own option list until the thread exists), and the context bar
   pickers.js          model picker and its body, workspace browser, folder switcher
   settings.js         providers, general settings (account, password), tools, about/update
   backup.js           the Backup & restore settings page: category pick, preflight sizes, job progress, download

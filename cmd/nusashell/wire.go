@@ -293,7 +293,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	}
 	// Exec, sessions, and locally launched agents share a workload supervisor.
 	// Linux and Windows bound CPU and memory; other platforms launch unwrapped.
-	workloads := serviceworkload.New(cfg.Terminal.Memory.PerJobMax.Int64(), cfg.Terminal.Memory.AggregateFraction, slog.Default())
+	workloads := serviceworkload.New(cfg.Terminal.Memory.PerJobMax.Int64(), cfg.Terminal.Memory.MaxWorkloads, slog.Default())
 	serviceworkload.SetDefault(workloads)
 	execTool, err := toolexec.NewExecTool(toolOutputs, toolexec.NewLocalRunner(commandEnv, workloads))
 	if err != nil {

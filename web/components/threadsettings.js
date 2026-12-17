@@ -150,10 +150,16 @@ export function ThreadSettingsChip({ room, fresh = false, studio = '', onClosed 
   }, [open, sidekickOf]);
 
   const opts = room.agentOptions;
-  // The same gate AgentOptions applies: an existing agent room that is not
-  // fusion-owned and whose option list is not a definitive empty.
-  const runsFusion = !!room.info?.sidekickOf || (!!room.info?.fusionId && s.fusions.items.some((f) => f.id === room.info.fusionId));
-  const agentSection = !!room.id && !!sel.agentId && !runsFusion && agentChipVisible(opts);
+  // The same gate AgentOptions applies: an agent selected that is not
+  // fusion-owned and whose option list is not a definitive empty. A fresh
+  // thread has no id yet — its options are the agent's own list
+  // (`GET /api/agents/:id/options`), the same probe an existing room reads,
+  // and a pick stages on the draft until the first message creates the room.
+  // Effective fusion id, the same gate effortVisible and ModelBody's owned
+  // read: a fresh thread's pick lives in sel.fusionId before any room info
+  // exists, and an existing room's pick is staged there until annotate lands.
+  const runsFusion = !!room.info?.sidekickOf || (!!sel.fusionId && s.fusions.items.some((f) => f.id === sel.fusionId));
+  const agentSection = !!sel.agentId && !runsFusion && agentChipVisible(opts);
   const warn = !!opts?.error && agentSection;
 
   const projectId = room.id ? room.info?.projectId : s.newProjectId;

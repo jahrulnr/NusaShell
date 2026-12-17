@@ -5,27 +5,27 @@ import (
 	"testing"
 )
 
-func TestWorkloadBudgetAdmitsWithinAggregate(t *testing.T) {
-	b := NewWorkloadBudget(WorkloadLimits{PerJob: 100, Aggregate: 250})
-	for i := range 2 {
-		if err := b.Admit(); err != nil {
-			t.Fatalf("admit %d: %v", i, err)
-		}
+func TestWorkloadBudgetAdmitsUpToMax(t *testing.T) {
+	b := NewWorkloadBudget(2)
+	if err := b.Admit(); err != nil {
+		t.Fatalf("admit 1: %v", err)
 	}
-	if b.Used() != 200 {
-		t.Fatalf("used = %d, want 200", b.Used())
+	if b.Used() != 1 {
+		t.Fatalf("used = %d, want 1", b.Used())
+	}
+	if err := b.Admit(); err != nil {
+		t.Fatalf("admit 2: %v", err)
 	}
 }
 
-func TestWorkloadBudgetRefusesPastAggregate(t *testing.T) {
-	b := NewWorkloadBudget(WorkloadLimits{PerJob: 100, Aggregate: 250})
+func TestWorkloadBudgetRefusesPastMax(t *testing.T) {
+	b := NewWorkloadBudget(2)
 	if err := b.Admit(); err != nil {
 		t.Fatal(err)
 	}
 	if err := b.Admit(); err != nil {
 		t.Fatal(err)
 	}
-	// 200 used + 100 per job > 250 aggregate.
 	if err := b.Admit(); !errors.Is(err, ErrWorkloadBudgetExhausted) {
 		t.Fatalf("third admit = %v, want ErrWorkloadBudgetExhausted", err)
 	}
@@ -33,10 +33,13 @@ func TestWorkloadBudgetRefusesPastAggregate(t *testing.T) {
 	if err := b.Admit(); err != nil {
 		t.Fatalf("admit after release: %v", err)
 	}
+	if b.Used() != 2 {
+		t.Fatalf("used = %d, want 2", b.Used())
+	}
 }
 
 func TestWorkloadBudgetReleaseNeverGoesNegative(t *testing.T) {
-	b := NewWorkloadBudget(WorkloadLimits{PerJob: 100, Aggregate: 100})
+	b := NewWorkloadBudget(1)
 	b.Release()
 	if b.Used() != 0 {
 		t.Fatalf("used = %d after stray release, want 0", b.Used())

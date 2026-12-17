@@ -421,7 +421,7 @@ func (c *Catalog) ListModels(ctx context.Context, provider *aggregate.Provider, 
 		if err != nil {
 			return nil, err
 		}
-		return mapCodexModels(infos), nil
+		return mapCodexModels(infos, c.codexImageModels(ctx)), nil
 	}
 	family := provider.APIFamily()
 	base := strings.TrimRight(provider.Endpoint(), "/") + "/models"
@@ -619,12 +619,97 @@ func codexPlanEndpoint(endpoint string) bool {
 	return enum.ChatGPT.MatchesEndpoint(endpoint)
 }
 
+// codexImageCatalogURL is OpenRouter's public model list — readable without
+// a key — narrowed to models whose output is an image. The ChatGPT plan's
+// own model list names chat models only, so the plan's gpt-image variants
+// are discovered here instead of spelled out in code.
+var codexImageCatalogURL = "https://openrouter.ai/api/v1/models?output_modalities=image"
+
+// codexImageBase are the plan's image models that discovery does not supply:
+// gpt-image-2 is the id upstream codex-rs sends for the plan (`IMAGE_MODEL`
+// in ext/image-generation/src/tool.rs), and gpt-image-1.5 its documented
+// transparent-background fallback, which OpenRouter does not list. Every
+// image model edits from reference images, so each takes text and image
+// input.
+var codexImageBase = []dservice.CatalogModel{
+	{ID: "gpt-image-2", Name: "GPT Image 2", ModelType: enum.ModelTypeImage, InputModalities: codexImageInputs},
+	{ID: "gpt-image-1.5", Name: "GPT Image 1.5", ModelType: enum.ModelTypeImage, InputModalities: codexImageInputs},
+}
+
+// codexImageModels returns the seeds for the ChatGPT plan's image models:
+// the base pair, then every OpenAI gpt-image model OpenRouter's public
+// image-only list names — vendor prefix stripped, any `:suffix` folded (the
+// list's `:batch` twins share their base model's id) — minus ids already
+// seeded. The read is best-effort: any failure keeps the base and never
+// fails the plan's catalog.
+func (c *Catalog) codexImageModels(ctx context.Context) []dservice.CatalogModel {
+	out := slices.Clone(codexImageBase)
+	seen := make(map[string]bool, len(out))
+	for _, m := range out {
+		seen[m.ID] = true
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, codexImageCatalogURL, nil)
+	if err != nil {
+		return out
+	}
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return out
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return out
+	}
+	var body struct {
+		Data []struct {
+			ID           string `json:"id"`
+			Name         string `json:"name"`
+			Architecture *struct {
+				OutputModalities []string `json:"output_modalities"`
+			} `json:"architecture"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		return out
+	}
+	for _, e := range body.Data {
+		// OpenAI's own image family only: the plan serves OpenAI models,
+		// and another vendor's image model has no place on this provider.
+		id, ok := strings.CutPrefix(e.ID, "openai/")
+		if !ok {
+			continue
+		}
+		if i := strings.IndexByte(id, ':'); i > 0 {
+			id = id[:i]
+		}
+		if !strings.HasPrefix(id, "gpt-image-") || seen[id] {
+			continue
+		}
+		if e.Architecture == nil || !slices.Contains(e.Architecture.OutputModalities, string(enum.ModalityImage)) {
+			continue
+		}
+		name := strings.TrimSuffix(strings.TrimPrefix(e.Name, "OpenAI: "), " (batch)")
+		if name == "" {
+			name = id
+		}
+		seen[id] = true
+		out = append(out, dservice.CatalogModel{ID: id, Name: name, ModelType: enum.ModelTypeImage, InputModalities: codexImageInputs})
+	}
+	return out
+}
+
+// codexImageInputs is what every seeded image model takes: the prompt and,
+// for the edits endpoint, reference images.
+var codexImageInputs = []enum.Modality{enum.ModalityText, enum.ModalityImage}
+
 // mapCodexModels converts the Codex backend's model entries into catalog
 // models, keeping only entries the backend marks API-visible — that
-// visibility policy belongs to the catalog, not the wire decode. It is a
-// separately testable algorithm: the /models fetch stays in codexcli.
-func mapCodexModels(infos []codexcli.ModelInfo) []dservice.CatalogModel {
-	out := make([]dservice.CatalogModel, 0, len(infos))
+// visibility policy belongs to the catalog, not the wire decode. The
+// plan's image seeds come after them. It is a separately testable
+// algorithm: the /models fetch stays in codexcli.
+func mapCodexModels(infos []codexcli.ModelInfo, seeds []dservice.CatalogModel) []dservice.CatalogModel {
+	out := make([]dservice.CatalogModel, 0, len(infos)+len(seeds))
+	index := make(map[string]int, len(infos))
 	for _, mi := range infos {
 		if !mi.SupportedInAPI {
 			continue
@@ -637,7 +722,18 @@ func mapCodexModels(infos []codexcli.ModelInfo) []dservice.CatalogModel {
 		if window == 0 {
 			window = mi.MaxContextWindow
 		}
+		index[mi.Slug] = len(out)
 		out = append(out, dservice.CatalogModel{ID: mi.Slug, Name: name, ContextWindow: window})
+	}
+	for _, seed := range seeds {
+		// A seed the list itself names keeps its own name and window; the
+		// kind and input modalities the list never declares are filled.
+		if i, ok := index[seed.ID]; ok {
+			out[i].ModelType = seed.ModelType
+			out[i].InputModalities = seed.InputModalities
+			continue
+		}
+		out = append(out, seed)
 	}
 	return out
 }

@@ -36,24 +36,19 @@ func (f *fakeBackend) Events(cgroup string) (uint64, uint64, error) {
 	}
 	return f.events()
 }
-func (f *fakeBackend) Stop(unit string) { f.stopped = append(f.stopped, unit) }
-func (f *fakeBackend) HostMemory() int64 {
-	if f.hostMem != 0 {
-		return f.hostMem
-	}
-	return 64 << 30
-}
+func (f *fakeBackend) Stop(unit string)   { f.stopped = append(f.stopped, unit) }
+func (f *fakeBackend) HostMemory() int64  { return f.hostMem }
 func (f *fakeBackend) RuntimeDir() string { return "/run/user/1000" }
 
 // newTestSupervisor builds a supervisor directly — bypassing New's probe
 // — with the given mode.
-func newTestSupervisor(t *testing.T, b scopeBackend, perJob, aggregate int64, mode dservice.WorkloadMode) *Supervisor {
+func newTestSupervisor(t *testing.T, b scopeBackend, perJob int64, maxWorkloads int, mode dservice.WorkloadMode) *Supervisor {
 	t.Helper()
 	return &Supervisor{
 		log:        testLogger(),
 		backend:    b,
-		limits:     dservice.WorkloadLimits{PerJob: perJob, Aggregate: aggregate},
-		budget:     dservice.NewWorkloadBudget(dservice.WorkloadLimits{PerJob: perJob, Aggregate: aggregate}),
+		limits:     dservice.WorkloadLimits{PerJob: perJob, MaxWorkloads: maxWorkloads},
+		budget:     dservice.NewWorkloadBudget(maxWorkloads),
 		mode:       mode,
 		runtimeDir: "/run/user/1000",
 		leases:     map[*Lease]struct{}{},
@@ -61,6 +56,51 @@ func newTestSupervisor(t *testing.T, b scopeBackend, perJob, aggregate int64, mo
 }
 
 func testLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
+
+func TestNewAutoPerJobFollowsHostMemory(t *testing.T) {
+	b := &fakeBackend{hostMem: 10 << 30}
+	s := newSupervisor(b, 0, 4, testLogger())
+	if s == nil || s.Mode() != dservice.WorkloadHard {
+		t.Fatalf("supervisor mode = %v, want hard", s.Mode())
+	}
+	want := int64(float64(10<<30) * autoPerJobFraction)
+	if s.limits.PerJob != want || s.limits.MaxWorkloads != 4 {
+		t.Fatalf("limits = %+v, want per-job %d and 4 workloads", s.limits, want)
+	}
+	// The derived cap is what the kernel gets as the scope's memory.max.
+	l, err := s.Lease()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Finish()
+	cmd := exec.Command("sh", "-c", "true")
+	l.applyScope(cmd, b)
+	if len(cmd.Args) < 3 || cmd.Args[2] != strconv.FormatInt(want, 10) {
+		t.Fatalf("scope argv = %v, want memory cap %d", cmd.Args, want)
+	}
+}
+
+func TestNewExplicitPerJobIsKept(t *testing.T) {
+	b := &fakeBackend{hostMem: 10 << 30}
+	s := newSupervisor(b, 3<<30, 4, testLogger())
+	if s.limits.PerJob != 3<<30 {
+		t.Fatalf("per-job = %d, want the configured 3GiB", s.limits.PerJob)
+	}
+}
+
+func TestNewAutoPerJobFallsBackWhenHostMemoryUnknown(t *testing.T) {
+	b := &fakeBackend{}
+	s := newSupervisor(b, 0, 4, testLogger())
+	if s.limits.PerJob != fallbackPerJobBytes {
+		t.Fatalf("per-job = %d, want fallback %d", s.limits.PerJob, fallbackPerJobBytes)
+	}
+}
+
+func TestNewNilBackendHasNoSupervisor(t *testing.T) {
+	if s := newSupervisor(nil, 0, 4, testLogger()); s != nil {
+		t.Fatal("a platform without a boundary must return a nil supervisor")
+	}
+}
 
 func TestLeaseNilSupervisorIsNoOp(t *testing.T) {
 	var s *Supervisor
@@ -83,7 +123,7 @@ func TestLeaseNilSupervisorIsNoOp(t *testing.T) {
 
 func TestLeaseRefusedWhenUnavailable(t *testing.T) {
 	b := &fakeBackend{probeErr: errors.New("no user bus")}
-	s := newTestSupervisor(t, b, 100, 1000, dservice.WorkloadUnavailable)
+	s := newTestSupervisor(t, b, 100, 10, dservice.WorkloadUnavailable)
 	s.probeErr = b.probeErr
 	_, err := s.Lease()
 	if !errors.Is(err, dservice.ErrWorkloadUnavailable) {
@@ -96,7 +136,7 @@ func TestLeaseRefusedWhenUnavailable(t *testing.T) {
 
 func TestLeaseBudgetExhaustedAndReleased(t *testing.T) {
 	b := &fakeBackend{}
-	s := newTestSupervisor(t, b, 100, 250, dservice.WorkloadHard)
+	s := newTestSupervisor(t, b, 100, 2, dservice.WorkloadHard)
 	l1, err := s.Lease()
 	if err != nil {
 		t.Fatal(err)
@@ -117,7 +157,7 @@ func TestLeaseBudgetExhaustedAndReleased(t *testing.T) {
 
 func TestLeaseApplyWrapsArgvAndEnv(t *testing.T) {
 	b := &fakeBackend{}
-	s := newTestSupervisor(t, b, 1<<20, 1<<30, dservice.WorkloadHard)
+	s := newTestSupervisor(t, b, 1<<20, 10, dservice.WorkloadHard)
 	l, err := s.Lease()
 	if err != nil {
 		t.Fatal(err)
@@ -148,7 +188,7 @@ func TestLeaseOOMKilledConfirmedByEvents(t *testing.T) {
 		cgroup: "/user.slice/x.scope",
 		events: func() (uint64, uint64, error) { return 1, 0, nil },
 	}
-	s := newTestSupervisor(t, b, 100, 1000, dservice.WorkloadHard)
+	s := newTestSupervisor(t, b, 100, 10, dservice.WorkloadHard)
 	l, err := s.Lease()
 	if err != nil {
 		t.Fatal(err)
@@ -168,7 +208,7 @@ func TestLeaseNormalExitNotOOM(t *testing.T) {
 		cgroup: "/user.slice/x.scope",
 		events: func() (uint64, uint64, error) { return 0, 0, nil },
 	}
-	s := newTestSupervisor(t, b, 100, 1000, dservice.WorkloadHard)
+	s := newTestSupervisor(t, b, 100, 10, dservice.WorkloadHard)
 	l, err := s.Lease()
 	if err != nil {
 		t.Fatal(err)
@@ -183,7 +223,7 @@ func TestLeaseNormalExitNotOOM(t *testing.T) {
 func TestLeaseEventsFailureIsNotOOM(t *testing.T) {
 	// The cgroup vanishing before any read means "unknown" — never a kill.
 	b := &fakeBackend{cgroupErr: errors.New("unit gone")}
-	s := newTestSupervisor(t, b, 100, 1000, dservice.WorkloadHard)
+	s := newTestSupervisor(t, b, 100, 10, dservice.WorkloadHard)
 	l, err := s.Lease()
 	if err != nil {
 		t.Fatal(err)
@@ -197,7 +237,7 @@ func TestLeaseEventsFailureIsNotOOM(t *testing.T) {
 
 func TestCloseStopsLiveScopesAndRefusesNewLeases(t *testing.T) {
 	b := &fakeBackend{}
-	s := newTestSupervisor(t, b, 100, 1000, dservice.WorkloadHard)
+	s := newTestSupervisor(t, b, 100, 10, dservice.WorkloadHard)
 	l, err := s.Lease()
 	if err != nil {
 		t.Fatal(err)

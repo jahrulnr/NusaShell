@@ -29,7 +29,7 @@ func newRealScopeSupervisor(t *testing.T, capBytes int64, existingQuota string) 
 			t.Skipf("test slice unavailable: %v (%s)", err, out)
 		}
 	}
-	sup := newSupervisor(linuxBackend{slice: slice}, capBytes, 0.5, nil)
+	sup := newSupervisor(linuxBackend{slice: slice}, capBytes, 10, nil)
 	t.Cleanup(sup.Close)
 	if sup.Mode() != dservice.WorkloadHard {
 		t.Skipf("workload scopes unavailable on this host: %v", sup.probeErr)

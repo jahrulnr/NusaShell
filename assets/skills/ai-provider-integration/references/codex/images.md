@@ -111,11 +111,45 @@ or multipart `mask`.
 - **Edits without `images`** or with bare paths (not data URLs) — wrong contract; do not fall back to platform multipart on the Codex base.
 - Switching base URL (ChatGPT ↔ `api.openai.com/v1`) keeps the same path suffix but **must** switch auth accordingly (`chatgpt-backend.md`).
 
+## How upstream codex-rs gets the image model
+
+Checked against `openai/codex` main `cb5b4d837b` (2026-12-17):
+
+- The model list never names an image model, and a `ModelInfo` entry has no
+  kind/type field — only `input_modalities` (text/image/audio, i.e. what the
+  model accepts as input, not what it generates). Image generation is not a
+  model there.
+- It is a tool of the `image_gen` extension
+  (`codex-rs/ext/image-generation`): tool `image_gen.imagegen`, offered when
+  the provider is OpenAI, requires OpenAI auth, or uses OpenAI actor
+  authorization, and gated by the provider capability `image_generation`
+  (default true, `model-provider/src/capabilities.rs`; reported by
+  `modelProviderCapabilities/read` as `{imageGeneration, webSearch}`) and the
+  `image_generation` / `defer_image_generation` feature flags.
+- The model id is a constant, not configuration: `const IMAGE_MODEL: &str =
+  "gpt-image-2"` in `ext/image-generation/src/tool.rs`. Requests send
+  `model: gpt-image-2`, `quality: auto`, `size: "auto"`, no `n`, and
+  `background` from the tool argument (opaque, or transparent when the owner
+  asks for a cutout). Edits take up to 5 images (`MAX_EDIT_IMAGES`); a
+  32 MiB generated-image cap is enforced client-side.
+- `gpt-image-1.5` appears only in the bundled `imagegen` sample skill
+  (`codex-rs/skills/src/assets/samples/imagegen/scripts/image_gen.py`), the
+  fallback CLI: `DEFAULT_MODEL = "gpt-image-2"`, any `gpt-image-*` id
+  accepted, and `gpt-image-1.5` named for true transparent backgrounds
+  (`gpt-image-2` rejects transparent). It also lists `gpt-image-1`,
+  `gpt-image-1-mini`, gpt-image-2's flexible size rules, `input_fidelity`,
+  `output_format`, `output_compression`, and `moderation`.
+- The DTOs (`codex-api/src/images.rs`) take optional `output_format: "gif"`
+  with sibling `gif_options {frame_count, frame_duration_ms}` (the flattened
+  `ImageOutput`), and each `data[]` item may carry `generation_id` and
+  `image_metadata`.
+
 ## NusaShell
 
 - A provider on host `chatgpt.com` takes this surface in `coreimage`. It sends no `n`, refuses `count > 1`, and sends edits as JSON `images[].image_url` data URLs. It adds `originator: codex_cli_rs` and `ChatGPT-Account-ID` from the sign-in. It accepts only `b64_json`, capped at 32 MiB + 4 MiB of base64.
 - The options it advertises are `quality` and `background`; `size` comes from the call. A `usage_limit_reached` 429 maps to the coded `provider_plan_limit_reached`, with `resets_at` in the message. A 401 asks the owner to sign in again.
-- Checked on 2026-12-15 only for request routing, with an invalid token (see board #224). A real signed-in generation and the image model ids the plan accepts today are not verified yet.
+- NusaShell serves images as a media role, not a tool on a chat model, so the ChatGPT-plan provider's catalog seeds the plan's image models itself (`core/text/catalog` `codexImageBase` plus `codexImageModels`): `gpt-image-2` and `gpt-image-1.5` fixed, then every OpenAI `gpt-image-*` id on OpenRouter's public image-only model list (`https://openrouter.ai/api/v1/models?output_modalities=image`, no key — `gpt-image-2.5-flare` … `gpt-image-2.6-sunburst` today), vendor prefix stripped and any `:suffix` folded (the `:batch` twins share their base id), kind `image` with text + image input so edits take references. The Codex model list names none of them, so without the seed the Image role has nothing on this provider. Only `gpt-image-2` and `gpt-image-1.5` are proven on the plan (the ids upstream uses); the discovered ids are seeded ahead of the plan accepting them, and a failed discovery read keeps the pair. `gif` output is not offered.
+- Checked on 2026-12-15 only for request routing, with an invalid token (see board #224). A real signed-in generation and which image model ids the plan accepts are still unverified.
 
 ## Related
 

@@ -994,11 +994,13 @@ On Linux every local workload — `exec`, `exec_session`, owner shells, agent
 terminals, and locally launched agent processes — starts inside a transient
 systemd `--user` scope carrying a cgroup v2 memory limit
 (`infrastructure/service/workload` over `infrastructure/system`'s scope
-verbs). `terminal.memory.per_job_max` (default `2GiB`) caps one workload with
-swap disabled, so an over-budget run is killed by the kernel OOM killer
-instead of thrashing; `terminal.memory.aggregate_fraction` (default `0.5`)
-caps the summed per-job budgets of live workloads at that share of host
-memory. A kill is confirmed only by the scope's `memory.events` oom counters —
+verbs). `terminal.memory.per_job_max` caps one workload with swap disabled,
+so an over-budget run is killed by the kernel OOM killer instead of
+thrashing; left out (or `0`) the cap is automatic — 80% of host RAM.
+`terminal.memory.max_workloads` (default `10`) is how many local workloads
+may be live at once: a launch past it is refused with
+`workload budget exhausted`, naming the live count, the limit and the
+per-job cap. A kill is confirmed only by the scope's `memory.events` oom counters —
 never inferred from the bare signal — and the status line then reads
 `(killed by memory limit, …)`; ordinary exit, timeout, interrupt, and launch
 failure keep their own markers. When the host cannot create scopes the
@@ -1015,8 +1017,9 @@ manager needs both CPU and memory controllers.
 
 On Windows, local commands, pipe-based sessions and locally launched agents
 use nested Job Objects. One parent job caps their combined CPU at half the
-available capacity; each child job uses the configured memory limit and
-rejects allocations beyond its commit budget. When a leader exits, its
+available capacity; each child job uses the per-job memory cap —
+`terminal.memory.per_job_max`, or automatic (80% of physical memory) when
+left out — and rejects allocations beyond its commit budget. When a leader exits, its
 remaining descendants are terminated; this is not reported as a Linux OOM
 kill. A host that refuses Job Objects does not launch these workloads
 unprotected. Windows PTY support and macOS workload isolation remain

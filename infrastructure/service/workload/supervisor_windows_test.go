@@ -82,7 +82,7 @@ func TestWindowsWorkloadMemoryAndIO(t *testing.T) {
 	// The limit must fit the harness's own commit — leader plus child are
 	// two test binaries — while staying below their baseline plus the
 	// child's 128 MiB probe, which is therefore always denied.
-	s := New(128<<20, 0.5, nil)
+	s := New(128<<20, 10, nil)
 	t.Cleanup(s.Close)
 	if s.Mode() != dservice.WorkloadHard {
 		t.Skipf("Windows Job Objects unavailable: %v", s.probeErr)
@@ -117,7 +117,7 @@ func TestWindowsWorkloadMemoryAndIO(t *testing.T) {
 // leader's own Wait returns while the job watcher still holds the job
 // open, and canceling the context kills the whole tree.
 func TestWindowsWorkloadCancelReapsDescendant(t *testing.T) {
-	s := New(128<<20, 0.5, nil)
+	s := New(128<<20, 10, nil)
 	t.Cleanup(s.Close)
 	if s.Mode() != dservice.WorkloadHard {
 		t.Skipf("Windows Job Objects unavailable: %v", s.probeErr)

@@ -204,9 +204,12 @@ func validate(raw []byte, strict bool) (Config, error) {
 // conversation.max_turn_steps. "symbols" is the same story for the
 // symbol_map hydration record: released builds wrote the section and
 // owners' files still carry it, but the feature is gone and nothing
-// reads the key. Dropping the keys before the strict decode keeps every
-// other unknown key rejected.
-var retiredKeys = []string{"tools", "skills.review.max_iterations", "symbols"}
+// reads the key. "terminal.memory.aggregate_fraction" is the same rolling
+// development build story: it named the memory pool one workload's cap was
+// reserved against, and the admission rule became the workload slot count
+// terminal.memory.max_workloads. Dropping the keys before the strict
+// decode keeps every other unknown key rejected.
+var retiredKeys = []string{"tools", "skills.review.max_iterations", "symbols", "terminal.memory.aggregate_fraction"}
 
 // dropRetiredKeys removes retired keys from a config document ahead of
 // strict decoding. A document that does not unmarshal as a JSON object is

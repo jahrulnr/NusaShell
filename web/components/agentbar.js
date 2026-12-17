@@ -49,7 +49,7 @@ export function AgentOptions({ room: r }) {
   const s = useStore(); // the room's list is mutated in place, then announced
   // A room that runs a fusion takes its options from the fusion's side
   // (Settings → Fusions), so the composer offers no session options for it.
-  const runsFusion = !!r.info?.sidekickOf || (!!r.info?.fusionId && s.fusions.items.some((f) => f.id === r.info.fusionId));
+  const runsFusion = !!r.info?.sidekickOf || (!!sel.fusionId && s.fusions.items.some((f) => f.id === sel.fusionId));
   const visible = !!r.id && !!sel.agentId && !runsFusion && agentChipVisible(r.agentOptions);
   const [open, setOpen] = usePopoverOpen(visible);
   const press = usePopoverTrigger(open, setOpen);
@@ -87,8 +87,13 @@ export function SessionOptionsBody({ room: r }) {
   const busyTurn = isBusy(r);
   const opts = r.agentOptions;
   const load = async () => {
-    if (!r.id || !sel.agentId) return;
+    // A fresh thread has no id to ask for approval rules or thread-scoped
+    // options; the agent's own option list (loadAgentOptions reads
+    // /api/agents/:id/options for a room without an id) is what the
+    // controls edit, and a pick stages on the draft.
+    if (!sel.agentId) return;
     loadAgentOptions(r);
+    if (!r.id) { setRules([]); return; }
     api.approvalRules(r.id).then((res) => setRules(res.data || []), () => setRules([]));
   };
   const forget = async (rule) => {
@@ -142,6 +147,6 @@ export function SessionOptionsBody({ room: r }) {
           </span>`)}
         </div>
       </div>`}
-      ${opts.list.length > 0 && html`<p class="shrink-0 border-t border-line px-3 py-2 text-xs text-faint">${hint || 'Kept for this thread and applied before each turn.'}</p>`}`;
+      ${opts.list.length > 0 && html`<p class="shrink-0 border-t border-line px-3 py-2 text-xs text-faint">${hint || (r.id ? 'Kept for this thread and applied before each turn.' : 'Applies to the thread this message starts.')}</p>`}`;
 }
 
