@@ -77,7 +77,10 @@ export const BROWSER_IDENTITY = 'A profile is your own signed-in identity: its c
 
 // What one auto-continue attempt buys a cut provider turn — the sentence the
 // interruption card and the conversation.auto_continue setting share (#139).
-export const AUTO_CONTINUE_LIMIT = 'One automatic try within 60 minutes after a restart or network cut, provider rooms only.';
+// The window is the conversation.auto_continue_window setting named beside
+// the switch in Settings, so the sentence never repeats a value the owner can
+// change.
+export const AUTO_CONTINUE_LIMIT = 'One automatic try within the auto-continue window after a restart or network cut, provider rooms only.';
 
 // What an off guard checkpoint costs (ticket #160). Rendered under the three
 // checkpoints whenever none of them is on: the turn proceeds and nothing

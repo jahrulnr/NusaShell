@@ -579,3 +579,36 @@ func TestIdleCompactDefaultsAndValidation(t *testing.T) {
 		t.Fatalf("a negative floor must take the default, got %d", got)
 	}
 }
+
+// conversation.auto_continue_window bounds how long after a cut a room may
+// still continue by itself: five minutes by default, a value under a minute
+// raised to the one-minute floor, and a bad duration string refused.
+func TestAutoContinueWindowDefaultsAndFloor(t *testing.T) {
+	cfg, err := Validate([]byte(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Conversation.AutoContinueWindow; got != Duration(5*time.Minute) {
+		t.Fatalf("zero config auto_continue_window = %v, want 5m", time.Duration(got))
+	}
+
+	cfg, err = Validate([]byte(`{"conversation":{"auto_continue_window":"30s"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Conversation.AutoContinueWindow; got != Duration(time.Minute) {
+		t.Fatalf("a 30s window must rise to the 1m floor, got %v", time.Duration(got))
+	}
+
+	cfg, err = Validate([]byte(`{"conversation":{"auto_continue_window":"30m"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Conversation.AutoContinueWindow; got != Duration(30*time.Minute) {
+		t.Fatalf("an explicit window must be kept, got %v", time.Duration(got))
+	}
+
+	if _, err := Validate([]byte(`{"conversation":{"auto_continue_window":"soon"}}`)); err == nil {
+		t.Fatal("a non-duration window must be refused")
+	}
+}

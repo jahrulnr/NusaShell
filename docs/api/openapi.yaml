@@ -11660,6 +11660,13 @@ components:
               type: integer
               minimum: 0
               description: Smallest estimated context, in tokens, an idle compaction runs for (default 32000).
+            auto_continue:
+              type: boolean
+              description: Server default a room's inherit pick follows for resuming interrupted turns (default false); a room overrides it with its own autoContinue pick — inherit, on, or off.
+            auto_continue_window:
+              type: string
+              description: How long after a restart or network cut an interrupted turn may resume on its own; a value under `1m` is raised to `1m`. Default `5m`.
+              example: "5m"
             workers_max_concurrent:
               type: integer
               minimum: 0

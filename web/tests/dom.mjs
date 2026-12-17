@@ -144,7 +144,7 @@ export class Element extends Node {
     for (const o of observerQueue) if (o._opts.attributes && matchesObserved(o, this)) { o._records.push({ type: 'attributes', target: this, attributeName: name, addedNodes: [], removedNodes: [] }); queueMicrotask(flushObservers); }
   }
   getAttribute(name) { return name in this.attributes ? this.attributes[name] : null; }
-  removeAttribute(name) { delete this.attributes[name]; }
+  removeAttribute(name) { delete this.attributes[name]; if (name === 'class') this.className = ''; }
   hasAttribute(name) { return name in this.attributes; }
   focus() { doc.activeElement = this; }
   // Text controls keep a selection the way the browser does, so an editor

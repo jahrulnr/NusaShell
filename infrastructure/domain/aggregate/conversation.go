@@ -696,18 +696,14 @@ type ContinueVerdict struct {
 	Reason string
 }
 
-// continueWindow bounds how long after the cut an automatic continuation
-// may still run — measured from the interruption's own stamp. The window
-// itself is the interruption record's, shared with every layer that asks
-// whether a cut turn is still owed a resume.
-const continueWindow = valueobject.ContinueWindow
-
 // ContinueEligibility is the aggregate's half of the auto-continue
 // predicate (ADR-0005 decision 6): the room kind, the stored interruption,
-// its cause and age, the permission resolved against the caller's global,
-// and the tail's shape. The gates only the application can see — a live
-// worker, a non-empty queue, a bound provider — are the engine's.
-func (c *Conversation) ContinueEligibility(now time.Time, globalOn bool) ContinueVerdict {
+// its cause and age against the caller's window, the permission resolved
+// against the caller's global, and the tail's shape. The gates only the
+// application can see — a live worker, a non-empty queue, a bound
+// provider — are the engine's, and the window is the configured
+// conversation.auto_continue_window the application read.
+func (c *Conversation) ContinueEligibility(now time.Time, globalOn bool, window time.Duration) ContinueVerdict {
 	no := func(reason string) ContinueVerdict { return ContinueVerdict{Reason: reason} }
 	if c.Runtime() != enum.RuntimeHarness {
 		return no(ContinueReasonRuntime)
@@ -722,7 +718,7 @@ func (c *Conversation) ContinueEligibility(now time.Time, globalOn bool) Continu
 	if i.Cause != enum.InterruptCauseRestart && i.Cause != enum.InterruptCauseTransient {
 		return no(ContinueReasonCause)
 	}
-	if now.Sub(i.At) > continueWindow {
+	if now.Sub(i.At) > window {
 		return no(ContinueReasonWindow)
 	}
 	if !c.AutoContinueOn(globalOn) {

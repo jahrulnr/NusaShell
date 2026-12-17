@@ -886,6 +886,7 @@ export const FIELDS = [
     { key: 'conversation.idle_compact_lead', label: 'Idle compaction lead', desc: 'How long before the cache expires the compaction starts, e.g. 60s. At least 30s.', type: 'duration' },
     { key: 'conversation.idle_compact_min_tokens', label: 'Idle compaction minimum', desc: 'Smallest context, in tokens, worth compacting when idle.', type: 'int' },
     { key: 'conversation.auto_continue', label: 'Auto continue interrupted turns', desc: `${AUTO_CONTINUE_LIMIT} Off by default. Each room can override it from its interruption card.`, type: 'bool' },
+    { key: 'conversation.auto_continue_window', label: 'Auto continue window', desc: 'How long after a restart or network cut an interrupted turn may resume on its own, e.g. 5m (the default). At least 1m.', type: 'duration' },
   ] },
   { group: 'Agents', note: 'Checked every minute.', items: [
     { key: 'agents.idle_timeout', label: 'Stop idle agents after', desc: 'How long an agent may run no turn before it stops; the next message starts it again. At least 1m, e.g. 5m. Agents set to start with the server stay.', type: 'duration' },

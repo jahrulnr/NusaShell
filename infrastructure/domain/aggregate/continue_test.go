@@ -71,6 +71,7 @@ func TestContinueEligibility(t *testing.T) {
 		name     string
 		setup    func(t *testing.T, c *Conversation)
 		globalOn bool
+		window   time.Duration
 		ok       bool
 		nudge    bool
 		reason   string
@@ -152,11 +153,19 @@ func TestContinueEligibility(t *testing.T) {
 		{name: "window edge inside", setup: func(t *testing.T, c *Conversation) {
 			continueInterrupted(t, c, enum.InterruptCauseRestart, now.Add(-60*time.Minute))
 			continueReplyTail(t, c)
-		}, globalOn: true, ok: true, nudge: true},
+		}, globalOn: true, window: time.Hour, ok: true, nudge: true},
 		{name: "window passed", setup: func(t *testing.T, c *Conversation) {
 			continueInterrupted(t, c, enum.InterruptCauseRestart, now.Add(-61*time.Minute))
 			continueReplyTail(t, c)
-		}, globalOn: true, reason: ContinueReasonWindow},
+		}, globalOn: true, window: time.Hour, reason: ContinueReasonWindow},
+		{name: "shorter window refuses an older cut", setup: func(t *testing.T, c *Conversation) {
+			continueInterrupted(t, c, enum.InterruptCauseRestart, now.Add(-6*time.Minute))
+			continueReplyTail(t, c)
+		}, globalOn: true, window: 5 * time.Minute, reason: ContinueReasonWindow},
+		{name: "longer window keeps a cut that passed the default", setup: func(t *testing.T, c *Conversation) {
+			continueInterrupted(t, c, enum.InterruptCauseTransient, now.Add(-20*time.Minute))
+			continueReplyTail(t, c)
+		}, globalOn: true, window: 30 * time.Minute, ok: true, nudge: true},
 		{name: "permission off", setup: func(t *testing.T, c *Conversation) {
 			continueInterrupted(t, c, enum.InterruptCauseRestart, at)
 			continueReplyTail(t, c)
@@ -180,7 +189,11 @@ func TestContinueEligibility(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c := continueRoom(t)
 			tc.setup(t, c)
-			v := c.ContinueEligibility(now, tc.globalOn)
+			window := tc.window
+			if window == 0 {
+				window = time.Hour
+			}
+			v := c.ContinueEligibility(now, tc.globalOn, window)
 			if v.OK != tc.ok || v.Nudge != tc.nudge || (!tc.ok && v.Reason != tc.reason) {
 				t.Fatalf("verdict = %+v, want ok=%v nudge=%v reason=%q", v, tc.ok, tc.nudge, tc.reason)
 			}
@@ -202,7 +215,7 @@ func TestContinueEligibilityRuntime(t *testing.T) {
 	}
 	continueInterrupted(t, agent, enum.InterruptCauseRestart, at)
 	continueReplyTail(t, agent)
-	if v := agent.ContinueEligibility(now, true); v.OK || v.Reason != ContinueReasonRuntime {
+	if v := agent.ContinueEligibility(now, true, time.Hour); v.OK || v.Reason != ContinueReasonRuntime {
 		t.Fatalf("agent room verdict = %+v", v)
 	}
 
@@ -215,7 +228,7 @@ func TestContinueEligibilityRuntime(t *testing.T) {
 	}
 	continueInterrupted(t, studio, enum.InterruptCauseRestart, at)
 	continueReplyTail(t, studio)
-	if v := studio.ContinueEligibility(now, true); v.OK || v.Reason != ContinueReasonRuntime {
+	if v := studio.ContinueEligibility(now, true, time.Hour); v.OK || v.Reason != ContinueReasonRuntime {
 		t.Fatalf("studio room verdict = %+v", v)
 	}
 }
@@ -230,7 +243,7 @@ func TestMarkContinueAttempted(t *testing.T) {
 	if !ok || !i.Attempted {
 		t.Fatalf("interruption = %+v ok=%v", i, ok)
 	}
-	if v := c.ContinueEligibility(time.Now(), true); v.OK || v.Reason != ContinueReasonAttempted {
+	if v := c.ContinueEligibility(time.Now(), true, time.Hour); v.OK || v.Reason != ContinueReasonAttempted {
 		t.Fatalf("verdict after attempt = %+v", v)
 	}
 	// No interruption: marking is a no-op, not a panic.

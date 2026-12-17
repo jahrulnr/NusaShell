@@ -19,10 +19,11 @@ const continueCap = 2
 
 // continueInfoEligible is the cheap half of the predicate — everything a
 // room projection carries without parsing history: the runtime kind, the
-// interruption record, its cause and age, and the permission resolved
-// against the global. A pass only means the room is worth a Load; the
-// aggregate's ContinueEligibility still decides the tail.
-func continueInfoEligible(info drepo.ConversationInfo, globalOn bool, now time.Time) bool {
+// interruption record, its cause and age against the configured window,
+// and the permission resolved against the global. A pass only means the
+// room is worth a Load; the aggregate's ContinueEligibility still decides
+// the tail.
+func continueInfoEligible(info drepo.ConversationInfo, globalOn bool, now time.Time, window time.Duration) bool {
 	if info.Kind() != enum.RuntimeHarness {
 		return false
 	}
@@ -33,7 +34,7 @@ func continueInfoEligible(info drepo.ConversationInfo, globalOn bool, now time.T
 	if i.Cause != enum.InterruptCauseRestart && i.Cause != enum.InterruptCauseTransient {
 		return false
 	}
-	if now.Sub(i.At) > valueobject.ContinueWindow {
+	if now.Sub(i.At) > window {
 		return false
 	}
 	switch info.AutoContinue {
@@ -52,6 +53,14 @@ func (app *ConversationApp) globalAutoContinue() bool {
 	return app.cfg.AutoContinue
 }
 
+// autoContinueWindow is the configured bound on how long after the cut a
+// room still owes its automatic continuation.
+func (app *ConversationApp) autoContinueWindow() time.Duration {
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	return time.Duration(app.cfg.AutoContinueWindow)
+}
+
 // Continuing reports whether the room has an automatic continuation
 // outstanding — waiting on a gate or cap, or its Resume already running.
 // The room projection carries it so the card can say the harness is on it.
@@ -68,7 +77,7 @@ func (app *ConversationApp) Continuing(convID string) bool {
 // genuinely due and goes false the moment the attempt is spent, however
 // long claim and cleanup bookkeeping takes to settle.
 func (app *ConversationApp) ContinuationOwed(info drepo.ConversationInfo) bool {
-	return continueInfoEligible(info, app.globalAutoContinue(), time.Now())
+	return continueInfoEligible(info, app.globalAutoContinue(), time.Now(), app.autoContinueWindow())
 }
 
 // dropContinuePending cancels a room's pending mark — an owner input or an
@@ -98,8 +107,9 @@ func (app *ConversationApp) continueIfEligible(convID string, idle *worker.Worke
 	ctx := context.Background()
 	deps := app.depsSnapshot()
 	globalOn := app.globalAutoContinue()
+	window := app.autoContinueWindow()
 	info, err := deps.Convs.Info(ctx, convID)
-	if err != nil || !continueInfoEligible(info, globalOn, time.Now()) {
+	if err != nil || !continueInfoEligible(info, globalOn, time.Now(), window) {
 		app.dropContinuePending(convID)
 		return
 	}
@@ -108,7 +118,7 @@ func (app *ConversationApp) continueIfEligible(convID string, idle *worker.Worke
 		app.dropContinuePending(convID)
 		return
 	}
-	verdict := conv.ContinueEligibility(time.Now(), globalOn)
+	verdict := conv.ContinueEligibility(time.Now(), globalOn, window)
 	if !verdict.OK {
 		app.dropContinuePending(convID)
 		return
@@ -158,7 +168,7 @@ func (app *ConversationApp) continueIfEligible(convID string, idle *worker.Worke
 	// and a loser that read stale state could otherwise still win after
 	// the winner released. A failed re-check spends the claim, nothing more.
 	conv, err = deps.Convs.Load(ctx, convID)
-	if err != nil || !conv.ContinueEligibility(time.Now(), globalOn).OK {
+	if err != nil || !conv.ContinueEligibility(time.Now(), globalOn, window).OK {
 		app.releaseContinue(convID)
 		return
 	}
@@ -247,13 +257,14 @@ func (app *ConversationApp) continueSweep() {
 func (app *ConversationApp) ContinueSweep(ctx context.Context) {
 	app.refreshConfig()
 	globalOn := app.globalAutoContinue()
+	window := app.autoContinueWindow()
 	infos, err := app.depsSnapshot().Convs.List(ctx)
 	if err != nil {
 		return
 	}
 	now := time.Now()
 	for _, info := range infos {
-		if continueInfoEligible(info, globalOn, now) {
+		if continueInfoEligible(info, globalOn, now, window) {
 			app.continueIfEligible(info.ID, nil)
 		}
 	}

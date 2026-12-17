@@ -546,6 +546,8 @@ The config file holds tunables — never credentials — under these sections:
 | `conversation.idle_compact` | `"on"`/`"off"` | `"on"` | compacts a provider room shortly before the prompt cache its last turn warmed expires, so the next message does not cache the whole history again. Applies to the next turn that ends. See [Idle compaction](api/contract.md#idle-compaction) |
 | `conversation.idle_compact_lead` | duration | `"60s"` | how long before the cache expires the idle compaction starts; a value under `30s` is raised to `30s` |
 | `conversation.idle_compact_min_tokens` | int | `32000` | smallest estimated context an idle compaction runs for |
+| `conversation.auto_continue` | bool | `false` | server default for resuming an interrupted turn by itself; a room's own `autoContinue` pick (`inherit`, `on`, `off`) follows or overrides it |
+| `conversation.auto_continue_window` | duration | `"5m"` | how long after a restart or network cut an interrupted turn may still resume on its own; a value under `1m` is raised to `1m` |
 | `service.connect_timeout` | duration | `"15s"` | deadline for DNS lookup and TCP connection; the same bound applies to the TLS handshake; read at startup, so changes require a restart |
 | `service.header_timeout` | duration | `"2m0s"` | deadline for the provider's response headers; read at startup, so changes require a restart |
 | `service.idle_timeout` | duration | `"90s"` | per-progress deadline on streaming and unary response bodies; read at startup, so changes require a restart |

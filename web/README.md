@@ -77,6 +77,7 @@ lib/
   views.js            a thread's draft and side pane, kept on the server
   turn.js             frames/history → transcript items; tool summaries
   markdown.js         block-incremental Markdown → sanitized DOM
+  frontmatter.js      a document's YAML header: validated as a mapping before it becomes a table
   mdedit.js           markdown editing as selection transforms (toolbar, list Enter)
   board.js            board filters, labels, and the `board.changed` fan-out
   git.js              which folders git serves (per place), the two-list split, row letters, commit gate reasons

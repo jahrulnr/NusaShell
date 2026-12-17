@@ -38,6 +38,10 @@ type ConversationConfig struct {
 	// AutoContinue is the server default for resuming a turn the harness
 	// cut: a room on inherit follows it, on/off override it per room.
 	AutoContinue bool `json:"auto_continue"`
+	// AutoContinueWindow bounds how long after the cut an automatic
+	// continuation may still run — measured from the interruption's own
+	// stamp. A window under a minute is raised to a minute.
+	AutoContinueWindow Duration `json:"auto_continue_window" default:"5m"`
 	// WorkersMaxConcurrent caps how many of one room's ephemeral workers
 	// may be live — running or queued — at once.
 	WorkersMaxConcurrent int `json:"workers_max_concurrent" default:"3"`
@@ -76,6 +80,9 @@ func (c *ConversationConfig) Normalize() {
 	ApplyDefaults(c)
 	if c.IdleCompactLead < Duration(30*time.Second) {
 		c.IdleCompactLead = Duration(30 * time.Second)
+	}
+	if c.AutoContinueWindow < Duration(time.Minute) {
+		c.AutoContinueWindow = Duration(time.Minute)
 	}
 }
 

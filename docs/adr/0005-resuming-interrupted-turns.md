@@ -13,6 +13,12 @@ owner: whether the `off` default should also cover rooms an agent spawns. It
 supersedes nothing and depends on ADR-0004 for the restart path and on
 `turn-retry` for what a retry may not do.
 
+**Amended — 2026-12-17:** decision 7's fixed 60-minute window is replaced by
+the `conversation.auto_continue_window` setting — 5 minutes by default and
+exposed in Settings → General → Conversation (a value under 1 minute is
+raised to 1 minute) — so the owner tunes the window without a code change.
+The one-attempt bound (`attempted`, `continueCap`) is unchanged.
+
 ## Context
 
 A turn can stop without finishing for four different reasons, and today all

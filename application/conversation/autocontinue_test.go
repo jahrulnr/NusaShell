@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,6 +18,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	repoconfig "github.com/jahrulnr/nusashell/infrastructure/repository/config"
 )
 
 // countingHandler answers every turn request and counts them — a posted
@@ -121,6 +124,34 @@ func TestContinueSweepContinuesWithNudge(t *testing.T) {
 	if got := hits.Load(); got != 1 {
 		t.Fatalf("second sweep posted %d more turns", got-1)
 	}
+}
+
+// The window the predicate reads is conversation.auto_continue_window from
+// the config file: a cut older than a short configured window is refused,
+// and a reloaded wider window lets the same room continue.
+func TestContinueWindowFollowsConfig(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"conversation":{"auto_continue_window":"2m"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var hits atomic.Int32
+	app, _ := fixture(t, countingHandler(&hits))
+	app.configPath = cfgPath
+	app.configStore = repoconfig.NewLocal()
+
+	seedInterruptedRoom(t, app, "c_win", enum.InterruptCauseRestart, time.Now().Add(-3*time.Minute), "reply")
+	app.ContinueSweep(t.Context())
+	time.Sleep(300 * time.Millisecond)
+	if got := hits.Load(); got != 0 {
+		t.Fatalf("a 3-minute-old cut continued under a 2m window (%d turns)", got)
+	}
+
+	if err := os.WriteFile(cfgPath, []byte(`{"conversation":{"auto_continue_window":"30m"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	app.ContinueSweep(t.Context())
+	waitFor(t, "the continuation under the wider window", func() bool { return hits.Load() == 1 })
 }
 
 // An unanswered-input tail resumes without the nudge — the model has
@@ -282,8 +313,8 @@ func TestContinueSweepSkips(t *testing.T) {
 
 	// User cause.
 	seedInterruptedRoom(t, app, "c_user", enum.InterruptCauseUser, old, "reply")
-	// Stale window.
-	seedInterruptedRoom(t, app, "c_old", enum.InterruptCauseRestart, time.Now().Add(-61*time.Minute), "reply")
+	// Stale window — past the 5m default.
+	seedInterruptedRoom(t, app, "c_old", enum.InterruptCauseRestart, time.Now().Add(-6*time.Minute), "reply")
 	// Permission off.
 	conv, err := aggregate.NewConversation("c_off")
 	if err != nil {

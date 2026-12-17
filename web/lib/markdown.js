@@ -8,6 +8,7 @@ import DOMPurify from '/vendor/dompurify/purify.es.mjs';
 import hljs from '/vendor/highlight/highlight.min.mjs';
 import { mountDiagram, validateDiagramSource, copyDiagramImage, DIAGRAM_COPY_OK, DIAGRAM_COPY_FALLBACK, DIAGRAM_SOURCE_FAIL, DIAGRAM_RENDER_FAIL } from './diagram.js';
 import { lexUser, userMarked, withRefSentinels, applyRefHighlights, literalTags } from './usermark.js';
+import { splitFrontmatter } from './frontmatter.js';
 import { renderImage, localTarget, baseName } from './mdlinks.js';
 import { CHROME_ATTRS, CHROME_CLASSES, NONCE_ATTR, newNonce, stripForeignChrome, diagramParts } from './mdchrome.js';
 import { fileURL, errorText } from './api.js';
@@ -174,16 +175,21 @@ DOMPurify.addHook('afterSanitizeAttributes', (node) => {
 });
 const PURIFY = { ALLOWED_TAGS: TAGS, ALLOWED_ATTR: ATTRS, ALLOW_DATA_ATTR: false };
 
-function renderBlock(token, links, inst = marked) {
-  const list = [token];
-  list.links = links;
-  const html = inst.parser(list);
+// sanitized wraps one block's HTML in the node the reconciler keeps: the
+// markup passes DOMPurify, and chrome the renderer did not build is stripped.
+function sanitized(html) {
   const wrap = document.createElement('div');
   wrap.className = 'contents';
   wrap.style.display = 'contents';
   wrap.innerHTML = DOMPurify.sanitize(html, PURIFY);
   stripForeignChrome(wrap, nonce);
   return wrap;
+}
+
+function renderBlock(token, links, inst = marked) {
+  const list = [token];
+  list.links = links;
+  return sanitized(inst.parser(list));
 }
 
 const svg = (d) => `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`;
@@ -377,7 +383,11 @@ export function renderInto(root, source, { conversationId = '', mention = null, 
   fileHref = fileHrefFor(conversationId);
   mentionHref = mention?.href ?? null;
   ticketIdx = ticket;
-  const { src, notes } = extractFootnotes(cleanFences(source));
+  // A document's YAML header is not Markdown: it is cut off before the lexer
+  // sees it and drawn as a table of its own (lib/frontmatter.js).
+  const clean = cleanFences(source);
+  const fm = splitFrontmatter(clean);
+  const { src, notes } = extractFootnotes(fm ? fm.body : clean);
   footnotes = notes;
   // Blocks re-render when the footnote set, the mention index, or the ticket
   // index changes, since references in them resolve against it.
@@ -385,8 +395,11 @@ export function renderInto(root, source, { conversationId = '', mention = null, 
     + [...notes].map(([id, v]) => id + '\u0001' + v.n + '\u0001' + v.text).join('\u0002');
   try { tokens = marked.lexer(src); } catch { tokens = [{ type: 'paragraph', raw: src, text: src, tokens: [{ type: 'text', raw: src, text: src }] }]; }
   const blocks = tokens.filter((t) => t.type !== 'space');
+  if (fm) blocks.unshift({ type: 'frontmatter', raw: fm.raw, rows: fm.rows });
   if (notes.size) blocks.push({ type: 'footnotes', raw: '\u0000footnotes' });
-  reconcile(root, blocks, sig, (t) => (t.type === 'footnotes' ? renderFootnotes(notes, tokens.links) : renderBlock(t, tokens.links)));
+  reconcile(root, blocks, sig, (t) => (t.type === 'footnotes' ? renderFootnotes(notes, tokens.links)
+    : t.type === 'frontmatter' ? renderFrontmatter(t.rows)
+      : renderBlock(t, tokens.links)));
 }
 
 // renderUserInto is the owner-typed profile from lib/usermark.js: single
@@ -414,6 +427,15 @@ export function renderUserInto(root, source, refs, { conversationId = '', mentio
   if (ticket) linkTickets(root, ticket);
 }
 
+function renderFrontmatter(rows) {
+  // The header is a document's own metadata, not prose: its keys read in the
+  // row header column and its values as written, never as Markdown.
+  let html = `<table class="md-frontmatter" ${NONCE_ATTR}="${nonce}"><tbody>`;
+  for (const r of rows) html += `<tr><th>${esc(r.key)}</th><td>${esc(r.value)}</td></tr>`;
+  html += '</tbody></table>';
+  return sanitized(html);
+}
+
 function renderFootnotes(notes, links) {
   let html = `<section class="md-footnotes" ${NONCE_ATTR}="${nonce}"><hr><ol>`;
   for (const [id, v] of notes) {
@@ -422,11 +444,7 @@ function renderFootnotes(notes, links) {
     html += `<li data-fn-def="${esc(id)}" ${NONCE_ATTR}="${nonce}">${marked.parser(body)}</li>`;
   }
   html += '</ol></section>';
-  const wrap = document.createElement('div');
-  wrap.style.display = 'contents';
-  wrap.innerHTML = DOMPurify.sanitize(html, PURIFY);
-  stripForeignChrome(wrap, nonce);
-  return wrap;
+  return sanitized(html);
 }
 
 export function disposeTree(root) { dispose(root); }

@@ -206,6 +206,13 @@
 /* A mention opens its thread: no underline at rest, a pointer, and one on hover. */
 .md .mention { text-decoration: none; cursor: pointer; }
 .md .mention:hover { text-decoration: underline; }
+/* A document's YAML header (a SKILL.md, a note's frontmatter) reads as a
+   two-column table: the key in a monospace row header, its value wrapping
+   beside it. The value is prose, so the table fits its box instead of
+   scrolling sideways the way a data table does. */
+.md .md-frontmatter { width: 100%; }
+.md .md-frontmatter th { white-space: normal; font-family: var(--font-mono); font-size: .84em; font-weight: 500; color: var(--muted); min-width: 10ch; max-width: 28ch; }
+.md .md-frontmatter td { white-space: pre-wrap; max-width: 68ch; }
 .md .md-footnotes { font-size: .9em; color: var(--muted); }
 .md .md-footnotes ol { padding-left: 1.4em; }
 .md .md-footnotes li:target, .md .md-footnotes li { scroll-margin: 80px; }
