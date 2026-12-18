@@ -25,6 +25,9 @@ type ConsoleEntry struct {
 // PageConsole is what the thread's open page logged since it loaded,
 // oldest first. The owner's console reads it; it never opens a browser.
 func (a *App) PageConsole(ctx context.Context, convID string) ([]ConsoleEntry, error) {
+	if a.nativeBound(convID) {
+		return nil, errNativeUnsupported
+	}
 	s, ok := a.browser.Session(convID)
 	if !ok {
 		return nil, apperror.New(404, "the thread's browser is not open", nil)
@@ -44,6 +47,9 @@ func (a *App) PageConsole(ctx context.Context, convID string) ([]ConsoleEntry, e
 // value as JSON, awaiting a promise. Like the console, it needs the
 // thread's browser open already.
 func (a *App) RunScript(ctx context.Context, convID, expression string) (json.RawMessage, error) {
+	if a.nativeBound(convID) {
+		return nil, errNativeUnsupported
+	}
 	expr := strings.TrimSpace(expression)
 	if expr == "" {
 		return nil, apperror.New(400, "type something to run", nil)

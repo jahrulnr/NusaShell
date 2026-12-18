@@ -1,8 +1,9 @@
 // referenceInMessage is the one path behind the "Reference in message"
 // action and the drag wrapper's R key: the candidate lands where the
-// composer takes it — the open room, the room the route last opened, or
-// the new-thread draft. The composer inserts each queued candidate where a
-// drop would put it, once, so the action and the drop write the same chip.
+// composer takes it — the open room, the home draft, the room the route
+// last opened from a global page, or the new-thread draft when none was.
+// The composer inserts each queued candidate where a drop would put it,
+// once, so the action and the drop write the same chip.
 // It never sends a message and never spends a draft.
 import { state, emit, toast, currentRoomId } from './store.js';
 import { navigate, room, freshRoom, attachWorkspaceFile, studioModel } from './chat.js';
@@ -40,6 +41,14 @@ export function referenceInMessage(candidate) {
   if (here) {
     key = here;
     r = room(key);
+  } else if (state.route.view === 'home') {
+    // Home's composer is the visible draft: the fresh room — a studio
+    // mode included — or the room a first send just minted while its
+    // address is still one task away. The owner is already there, so
+    // nothing navigates; only the global pages below fall back to the
+    // last opened room.
+    r = state.mintingRoom || freshRoom();
+    key = r.key;
   } else if (state.lastRoomId) {
     key = state.lastRoomId;
     r = room(key);

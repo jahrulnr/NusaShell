@@ -40,6 +40,19 @@ the WebSocket upgrade — see [WebUI API contract](./api/contract.md).
 when a NusaShell already holds the port, it just opens that server's URL
 instead of failing on the bind.
 
+`serve` also reads the private browser-bridge pair the Desktop app sets
+when it launches its own Core: `NUSASHELL_NATIVE_BROWSER_ENDPOINT` (the
+bridge's `/mcp` URL) and `NUSASHELL_NATIVE_BROWSER_TOKEN` (a per-launch
+secret). They are set together or not at all; exactly one, a token that is
+not 64 lowercase hex characters, an endpoint that is not
+`http://127.0.0.1:<port>/mcp`, or a bridge that fails the startup
+handshake stops `serve` before it listens, with an error naming the
+variable — never the token value. With both set, a WebSocket client
+presenting the token in `X-NusaShell-Desktop-Token` is admitted as a
+desktop client and its thread browser rooms use the shell's native windows
+instead of Chrome — see
+[Desktop-native browser rooms](./api/contract.md#desktop-native-browser-rooms).
+
 ### Logging in
 
 `server.auth` decides when the WebUI asks for the owner password:
@@ -546,8 +559,7 @@ The config file holds tunables — never credentials — under these sections:
 | `conversation.idle_compact` | `"on"`/`"off"` | `"on"` | compacts a provider room shortly before the prompt cache its last turn warmed expires, so the next message does not cache the whole history again. Applies to the next turn that ends. See [Idle compaction](api/contract.md#idle-compaction) |
 | `conversation.idle_compact_lead` | duration | `"60s"` | how long before the cache expires the idle compaction starts; a value under `30s` is raised to `30s` |
 | `conversation.idle_compact_min_tokens` | int | `32000` | smallest estimated context an idle compaction runs for |
-| `conversation.auto_continue` | bool | `false` | server default for resuming an interrupted turn by itself; a room's own `autoContinue` pick (`inherit`, `on`, `off`) follows or overrides it |
-| `conversation.auto_continue_window` | duration | `"5m"` | how long after a restart or network cut an interrupted turn may still resume on its own; a value under `1m` is raised to `1m` |
+| `conversation.auto_continue` | bool | `false` | server default for resuming an interrupted turn by itself; a room's own `autoContinue` pick (`inherit`, `on`, `off`) follows or overrides it. A tool call without terminal output never resumes automatically because the harness would have to run it again |
 | `service.connect_timeout` | duration | `"15s"` | deadline for DNS lookup and TCP connection; the same bound applies to the TLS handshake; read at startup, so changes require a restart |
 | `service.header_timeout` | duration | `"2m0s"` | deadline for the provider's response headers; read at startup, so changes require a restart |
 | `service.idle_timeout` | duration | `"90s"` | per-progress deadline on streaming and unary response bodies; read at startup, so changes require a restart |
@@ -960,6 +972,14 @@ it can host everything else.
 ```json
 "browser": { "dir": "~/.local/share/nusashell/browser" }
 ```
+
+These commands operate on the Core browser's Chrome profiles. Threads
+admitted through a Desktop-spawned Core instead drive the shell's native
+windows — in-memory tabs with no profile or saved logins; see
+[Desktop-native browser rooms](./api/contract.md#desktop-native-browser-rooms)
+and the [Electron README](../desktop/electron/README.md). The opt-in
+[developer MCP preview](../desktop/electron/README.md#native-browser-developer-preview)
+is a separate server and does not use Core's Chrome executable or profiles.
 
 ## Chat channels: `nusashell channel`
 

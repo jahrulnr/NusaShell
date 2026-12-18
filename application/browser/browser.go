@@ -38,11 +38,13 @@ type App struct {
 	installer  dservice.BrowserInstaller
 	history    drepo.BrowserHistory
 	profiles   drepo.BrowserProfiles
+	native     dservice.NativeBrowser
 
-	mu      sync.Mutex
-	live    map[string]drepo.RecordingWriter // thread → its live recording
-	masks   map[string]map[string]string     // thread → typed secret → its tag
-	pending map[string]*pendingLogin         // thread → login waiting for the owner
+	mu          sync.Mutex
+	live        map[string]drepo.RecordingWriter // thread → its live recording
+	masks       map[string]map[string]string     // thread → typed secret → its tag
+	pending     map[string]*pendingLogin         // thread → login waiting for the owner
+	nativeRooms map[string]*nativeRoom           // thread → remembered native tabs
 }
 
 // New wires the use case. secrets may be nil (references are refused);
@@ -118,6 +120,9 @@ func (a *App) KeepImage(ctx context.Context, convID string, r Result) (Result, e
 
 // Navigate opens url; a bare host gets https://.
 func (a *App) Navigate(ctx context.Context, convID, raw string) (Result, error) {
+	if a.nativeBound(convID) {
+		return a.nativeNavigate(ctx, convID, raw)
+	}
 	target, err := normalizeURL(raw)
 	if err != nil {
 		return Result{}, err
@@ -136,6 +141,9 @@ func (a *App) Navigate(ctx context.Context, convID, raw string) (Result, error) 
 // before any agent does. It goes to url when one is given, and otherwise
 // leaves the new tab blank.
 func (a *App) Start(ctx context.Context, convID, raw string) error {
+	if a.nativeBound(convID) {
+		return a.nativeStart(ctx, convID, raw)
+	}
 	target := ""
 	if strings.TrimSpace(raw) != "" {
 		var err error
@@ -173,6 +181,9 @@ func normalizeURL(raw string) (string, error) {
 
 // History goes back (-1) or forward (+1).
 func (a *App) History(ctx context.Context, convID string, step int) (Result, error) {
+	if a.nativeBound(convID) {
+		return Result{}, errNativeUnsupported
+	}
 	s, err := a.session(ctx, convID)
 	if err != nil {
 		return Result{}, err
@@ -185,6 +196,9 @@ func (a *App) History(ctx context.Context, convID string, step int) (Result, err
 
 // Snapshot returns the page tree with element refs.
 func (a *App) Snapshot(ctx context.Context, convID string) (Result, error) {
+	if a.nativeBound(convID) {
+		return a.nativeSnapshot(ctx, convID)
+	}
 	s, err := a.session(ctx, convID)
 	if err != nil {
 		return Result{}, err
@@ -198,6 +212,9 @@ func (a *App) Snapshot(ctx context.Context, convID string) (Result, error) {
 
 // Screenshot returns the viewport as a JPEG.
 func (a *App) Screenshot(ctx context.Context, convID string) (Result, error) {
+	if a.nativeBound(convID) {
+		return a.nativeScreenshot(ctx, convID)
+	}
 	s, err := a.session(ctx, convID)
 	if err != nil {
 		return Result{}, err
@@ -237,6 +254,9 @@ type ClickInput struct {
 
 // Click clicks an element or a spot.
 func (a *App) Click(ctx context.Context, convID string, in ClickInput) (Result, error) {
+	if a.nativeBound(convID) {
+		return Result{}, errNativeUnsupported
+	}
 	s, err := a.session(ctx, convID)
 	if err != nil {
 		return Result{}, err
@@ -258,6 +278,9 @@ func (a *App) Click(ctx context.Context, convID string, in ClickInput) (Result, 
 
 // Hover moves the pointer onto an element or a spot.
 func (a *App) Hover(ctx context.Context, convID string, p Point) (Result, error) {
+	if a.nativeBound(convID) {
+		return Result{}, errNativeUnsupported
+	}
 	s, err := a.session(ctx, convID)
 	if err != nil {
 		return Result{}, err
@@ -283,6 +306,9 @@ type TypeInput struct {
 // Type focuses the ref'd element — clicking it when focus does not land —
 // inserts the text, and presses Enter when asked.
 func (a *App) Type(ctx context.Context, convID string, in TypeInput) (Result, error) {
+	if a.nativeBound(convID) {
+		return Result{}, errNativeUnsupported
+	}
 	if in.Text == "" && !in.Submit {
 		return Result{}, apperror.New(400, "text is required", nil)
 	}
@@ -343,6 +369,9 @@ func (a *App) Type(ctx context.Context, convID string, in TypeInput) (Result, er
 
 // Key presses one key.
 func (a *App) Key(ctx context.Context, convID, key string) (Result, error) {
+	if a.nativeBound(convID) {
+		return Result{}, errNativeUnsupported
+	}
 	if strings.TrimSpace(key) == "" {
 		return Result{}, apperror.New(400, "key is required", nil)
 	}
@@ -366,6 +395,9 @@ type ScrollInput struct {
 
 // Scroll scrolls the page.
 func (a *App) Scroll(ctx context.Context, convID string, in ScrollInput) (Result, error) {
+	if a.nativeBound(convID) {
+		return Result{}, errNativeUnsupported
+	}
 	s, err := a.session(ctx, convID)
 	if err != nil {
 		return Result{}, err
@@ -391,6 +423,9 @@ func (a *App) Scroll(ctx context.Context, convID string, in ScrollInput) (Result
 
 // Select picks options of a <select>.
 func (a *App) Select(ctx context.Context, convID, ref string, values []string) (Result, error) {
+	if a.nativeBound(convID) {
+		return Result{}, errNativeUnsupported
+	}
 	if ref == "" || len(values) == 0 {
 		return Result{}, apperror.New(400, "ref and values are required", nil)
 	}
@@ -407,6 +442,9 @@ func (a *App) Select(ctx context.Context, convID, ref string, values []string) (
 
 // Fill sets several form fields at once.
 func (a *App) Fill(ctx context.Context, convID string, fields []dservice.BrowserField) (Result, error) {
+	if a.nativeBound(convID) {
+		return Result{}, errNativeUnsupported
+	}
 	if len(fields) == 0 {
 		return Result{}, apperror.New(400, "fields are required", nil)
 	}
@@ -439,6 +477,9 @@ type WaitInput struct {
 
 // WaitFor waits on the page.
 func (a *App) WaitFor(ctx context.Context, convID string, in WaitInput) (Result, error) {
+	if a.nativeBound(convID) {
+		return Result{}, errNativeUnsupported
+	}
 	set := 0
 	for _, on := range []bool{in.Time > 0, in.Text != "", in.TextGone != ""} {
 		if on {
@@ -473,6 +514,9 @@ func (a *App) WaitFor(ctx context.Context, convID string, in WaitInput) (Result,
 // Evaluate runs JavaScript: an expression, or a function called with no
 // arguments.
 func (a *App) Evaluate(ctx context.Context, convID, expression, function string) (Result, error) {
+	if a.nativeBound(convID) {
+		return Result{}, errNativeUnsupported
+	}
 	expr := strings.TrimSpace(expression)
 	if fn := strings.TrimSpace(function); fn != "" {
 		expr = "(" + fn + ")()"
@@ -493,6 +537,9 @@ func (a *App) Evaluate(ctx context.Context, convID, expression, function string)
 
 // Console returns the page's console messages.
 func (a *App) Console(ctx context.Context, convID string) (Result, error) {
+	if a.nativeBound(convID) {
+		return Result{}, errNativeUnsupported
+	}
 	s, err := a.session(ctx, convID)
 	if err != nil {
 		return Result{}, err
@@ -518,6 +565,9 @@ func (a *App) Console(ctx context.Context, convID string) (Result, error) {
 
 // Resize sets the viewport size, keeping the rest of the device.
 func (a *App) Resize(ctx context.Context, convID string, width, height int) (Result, error) {
+	if a.nativeBound(convID) {
+		return Result{}, errNativeUnsupported
+	}
 	if width <= 0 || height <= 0 {
 		return Result{}, apperror.New(400, "width and height are required", nil)
 	}
@@ -609,6 +659,9 @@ func applyDevicePatch(ctx context.Context, s dservice.BrowserSession, p DevicePa
 // Emulate applies a preset and/or changes to the current device. Turning
 // mobile on or off without saying touch moves touch with it.
 func (a *App) Emulate(ctx context.Context, convID string, p DevicePatch) (Result, error) {
+	if a.nativeBound(convID) {
+		return Result{}, errNativeUnsupported
+	}
 	s, err := a.session(ctx, convID)
 	if err != nil {
 		return Result{}, err
@@ -622,6 +675,9 @@ func (a *App) Emulate(ctx context.Context, convID string, p DevicePatch) (Result
 // Profile moves the thread's tab to a profile ("" or default for the
 // default one); the page reloads there.
 func (a *App) Profile(ctx context.Context, convID, profile string) (Result, error) {
+	if a.nativeBound(convID) {
+		return Result{}, errNativeUnsupported
+	}
 	if _, err := a.session(ctx, convID); err != nil {
 		return Result{}, err
 	}
@@ -635,6 +691,9 @@ func (a *App) Profile(ctx context.Context, convID, profile string) (Result, erro
 // Lock takes (on) or releases the input lease for the agent: while held,
 // viewers watch but cannot drive, until one takes over.
 func (a *App) Lock(ctx context.Context, convID string, on bool) (Result, error) {
+	if a.nativeBound(convID) {
+		return Result{}, errNativeUnsupported
+	}
 	s, err := a.session(ctx, convID)
 	if err != nil {
 		return Result{}, err
@@ -782,6 +841,9 @@ func (a *App) drive(ctx context.Context, convID string, s dservice.BrowserSessio
 
 // Status is the thread's browser, if one runs.
 func (a *App) Status(convID string) (dservice.BrowserState, bool) {
+	if a.nativeBound(convID) {
+		return a.nativeStatus(convID)
+	}
 	s, ok := a.browser.Session(convID)
 	if !ok {
 		return dservice.BrowserState{}, false
@@ -795,6 +857,9 @@ func (a *App) Status(convID string) (dservice.BrowserState, bool) {
 // acts on the tab being watched at the time of the input. It needs a running
 // session; watching never starts one.
 func (a *App) Watch(ctx context.Context, convID string) (<-chan dservice.BrowserFrame, ViewerDrive, error) {
+	if a.nativeBound(convID) {
+		return nil, nil, errNativeUnsupported
+	}
 	s, ok := a.browser.Session(convID)
 	if !ok {
 		return nil, nil, apperror.NewNotFoundError("browser session", nil)
@@ -848,6 +913,9 @@ func (a *App) followTabs(ctx context.Context, convID string, cur *atomic.Pointer
 // Close ends the thread's browser session, finishing its recording, and
 // forgets its secrets.
 func (a *App) Close(convID string) {
+	if a.nativeBound(convID) {
+		a.nativeClose(convID)
+	}
 	if _, err := a.liveRecording(convID); err == nil {
 		_, _ = a.StopRecording(convID)
 	}

@@ -8,6 +8,7 @@
 package websocket
 
 import (
+	"crypto/subtle"
 	"net/http"
 	"strings"
 
@@ -18,19 +19,29 @@ import (
 	wsconversation "github.com/jahrulnr/nusashell/infrastructure/delivery/websocket/conversation"
 )
 
+// HeaderDesktopToken is the optional upgrade header the desktop shell
+// presents to admit its socket as a desktop client. Its value is the
+// per-spawn secret shared with the native browser bridge — proof of
+// local control, never logged or echoed.
+const HeaderDesktopToken = "X-NusaShell-Desktop-Token"
+
 // Handler adapts GET /api/ws onto the conversation hub.
 type Handler struct {
-	hub         *wsconversation.Hub
-	authorities []string
-	upgrader    websocket.Upgrader
+	hub          *wsconversation.Hub
+	authorities  []string
+	desktopToken string
+	upgrader     websocket.Upgrader
 }
 
 // NewHandler wires the upgrade adapter: Origin must match one configured
 // authority — checked twice deliberately: once here so a rejection renders
 // the contract's problem+json, and once inside Gorilla's own CheckOrigin so
-// the upgrader fails closed on its own too.
-func NewHandler(hub *wsconversation.Hub, authorities []string) *Handler {
-	h := &Handler{hub: hub, authorities: append([]string(nil), authorities...)}
+// the upgrader fails closed on its own too. desktopToken is the optional
+// secret a socket must present in HeaderDesktopToken to attach as a
+// desktop client; empty leaves desktop admission off — any presented
+// header is then rejected.
+func NewHandler(hub *wsconversation.Hub, authorities []string, desktopToken string) *Handler {
+	h := &Handler{hub: hub, authorities: append([]string(nil), authorities...), desktopToken: desktopToken}
 	h.upgrader = websocket.Upgrader{
 		CheckOrigin: func(r *http.Request) bool {
 			return h.originAllowed(r.Header.Get("Origin"))
@@ -44,6 +55,15 @@ func (h *Handler) Serve(c *gin.Context) {
 	if !h.originAllowed(c.Request.Header.Get("Origin")) {
 		p := dtransport.NewProblem(http.StatusForbidden, "forbidden_origin",
 			"websocket upgrade requires an exact Origin")
+		c.Header("Content-Type", "application/problem+json")
+		c.Abort()
+		c.JSON(http.StatusForbidden, p)
+		return
+	}
+	client, ok := h.admitClient(c.Request)
+	if !ok {
+		p := dtransport.NewProblem(http.StatusForbidden, "forbidden_client",
+			"websocket upgrade client token is not accepted")
 		c.Header("Content-Type", "application/problem+json")
 		c.Abort()
 		c.JSON(http.StatusForbidden, p)
@@ -65,7 +85,24 @@ func (h *Handler) Serve(c *gin.Context) {
 		// Gorilla already wrote the rejection response.
 		return
 	}
-	h.hub.Attach(ws)
+	h.hub.Attach(ws, client)
+}
+
+// admitClient decides the socket's kind from the optional desktop
+// header. Absent header is the ordinary web socket; a presented header
+// must be the single configured token, compared in constant time.
+func (h *Handler) admitClient(r *http.Request) (wsconversation.Client, bool) {
+	values := r.Header.Values(HeaderDesktopToken)
+	if len(values) == 0 {
+		return wsconversation.ClientWeb, true
+	}
+	if len(values) != 1 || h.desktopToken == "" {
+		return wsconversation.ClientWeb, false
+	}
+	if subtle.ConstantTimeCompare([]byte(values[0]), []byte(h.desktopToken)) != 1 {
+		return wsconversation.ClientWeb, false
+	}
+	return wsconversation.ClientDesktop, true
 }
 
 func (h *Handler) originAllowed(origin string) bool {

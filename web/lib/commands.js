@@ -72,7 +72,7 @@ function agentName(r) {
 
 // firstEnabled and stepRow keep the menu's keyboard selection on rows that can
 // run. A disabled command stays visible with its reason, but the arrows pass
-// it over: Enter always has something it is allowed to pick.
+// it over: Tab always has something it is allowed to pick.
 export const firstEnabled = (items) => Math.max(0, items.findIndex((c) => c.enabled !== false));
 
 export function stepRow(items, from, step) {

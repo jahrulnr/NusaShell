@@ -44,9 +44,10 @@ export const state = {
   modelRoles: null,              // settings models document: role assignments such as image/video/speech
   rooms: {},                   // conversationId (or fresh key) -> Room
   // lastRoomId is the chat room the route last opened — where a
-  // "Reference in message" lands when the owner is not on a chat room.
-  // pendingReferences queues reference candidates per room key until that
-  // room's composer consumes them once.
+  // "Reference in message" lands from a global page; the home draft
+  // takes it directly instead. pendingReferences queues reference
+  // candidates per room key until that room's composer consumes them
+  // once.
   lastRoomId: '',
   pendingReferences: {},
   update: null,

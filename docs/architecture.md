@@ -471,7 +471,19 @@ working between prompts — background tasks it launched finish and wake
 it — and those wakes arrive as `session/update` notifications with no
 prompt in flight.
 
-The runtime holds them rather than dropping them
+Restoration has a sharper boundary. When a replacement process opens the
+room's stored agent session, ACP v1 `session/load` streams the retained
+history as `session/update` notifications before its response. Those
+frames are synchronization noise, not new work: the room's own transcript
+is authoritative. The runtime therefore drops agent activity whose wire
+position predates the session-open response, while control updates that
+describe the live session surface (commands, config, modes) still apply
+in wire order. Only agent activity after that boundary may open a held
+run. A v1 `session/resume` is different: it reattaches without history
+replay, so activity it synchronizes before answering remains live session
+state and is not dropped.
+
+Post-boundary wakes are held rather than dropped
 (`infrastructure/service/agent/follow.go`). Content updates arriving
 while no turn is claimed open a **held run**: decoded updates buffered
 in order, capped at 2000 per run and 16 runs per session. A run closes

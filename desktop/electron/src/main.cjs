@@ -1,25 +1,25 @@
 'use strict';
 
-const { app, BrowserWindow, Menu, clipboard, dialog, shell } = require('electron');
-const { spawn } = require('node:child_process');
+const { app, BrowserWindow, Menu, clipboard, dialog, session, shell } = require('electron');
 const path = require('node:path');
 const { buildContextMenuTemplate } = require('./context-menu.cjs');
+const { startBrowserMCP, TOKEN_ENV } = require('./browser-mcp.cjs');
+const { NativeBrowser } = require('./native-browser.cjs');
+const { launchCoreBackend } = require('./backend-launch.cjs');
+const { desktopRequestHeaders } = require('./desktop-admission.cjs');
+
+// Only main consumes this development credential; don't pass it to the Core
+// child or put it in renderer configuration, preload, or logs.
+const browserMCPToken = process.env[TOKEN_ENV];
+delete process.env[TOKEN_ENV];
 
 const {
-  buildBackendEnvironment,
-  defaultCoreURL,
   installCommand,
   installDocsURL,
   isExternalHTTPURL,
   isSameOriginURL,
-  normalizeLoopbackURL,
-  probeCoreURL,
-  resolveBackendPath,
-  waitForCoreURL,
-  waitForURL,
 } = require('./runtime.cjs');
 
-const STARTUP_TIMEOUT_MS = 30000;
 const repositoryRoot = path.resolve(__dirname, '..', '..', '..');
 
 if (process.env.NUSASHELL_ELECTRON_USER_DATA) {
@@ -28,9 +28,18 @@ if (process.env.NUSASHELL_ELECTRON_USER_DATA) {
 
 let mainWindow = null;
 let backendProcess = null;
+let backendReady = false;
 let backendStopping = false;
 let applicationQuitting = false;
 let applicationURL = null;
+let nativeBrowser = null;
+let devBrowserMCP = null;
+// coreDesktop is the private bridge + admission secret of the Core this
+// Electron spawned — null whenever an existing Core is used instead.
+let coreDesktop = null;
+let desktopToken = null;
+let desktopCoreOrigin = null;
+let desktopAdmissionInstalled = false;
 
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
 
@@ -55,6 +64,7 @@ if (!hasSingleInstanceLock) {
 
   app.on('before-quit', () => {
     applicationQuitting = true;
+    stopDesktopBridges();
     stopBackend();
   });
 
@@ -79,93 +89,97 @@ async function startApplication() {
   }
   configureWebContentsPolicy();
   mainWindow = createMainWindow(applicationURL);
+  if (browserMCPToken !== undefined) {
+    // The opt-in developer MCP is a separate server with its own token —
+    // it never shares the spawned Core's bridge credential.
+    nativeBrowser = new NativeBrowser();
+    devBrowserMCP = await startBrowserMCP(nativeBrowser, browserMCPToken);
+    if (!mainWindow || applicationQuitting) {
+      stopDesktopBridges();
+      return;
+    }
+    console.info(`[nusashell-desktop] native browser MCP: ${devBrowserMCP.url}`);
+  }
+}
+
+// stopDesktopBridges releases every native-browser server this process
+// runs — the opt-in dev MCP and the spawned Core's private bridge — plus
+// the WebSocket admission listener and secret. Idempotent.
+function stopDesktopBridges() {
+  devBrowserMCP?.close();
+  devBrowserMCP = null;
+  coreDesktop?.close();
+  coreDesktop = null;
+  nativeBrowser?.stop();
+  nativeBrowser = null;
+  desktopToken = null;
+  desktopCoreOrigin = null;
+  removeDesktopAdmission();
+}
+
+// installDesktopAdmission adds the spawned Core's /api/ws upgrade header —
+// once, from this one place, and only while a spawned Core is in use. The
+// listener always answers callback() and preserves request headers; the
+// token itself never reaches the renderer, preload, or logs.
+function installDesktopAdmission() {
+  if (desktopAdmissionInstalled) return;
+  session.defaultSession.webRequest.onBeforeSendHeaders((details, callback) => {
+    callback({
+      requestHeaders: desktopRequestHeaders(details.requestHeaders, details, {
+        token: desktopToken,
+        coreOrigin: desktopCoreOrigin,
+      }),
+    });
+  });
+  desktopAdmissionInstalled = true;
+}
+
+function removeDesktopAdmission() {
+  if (!desktopAdmissionInstalled) return;
+  session.defaultSession.webRequest.onBeforeSendHeaders(null);
+  desktopAdmissionInstalled = false;
 }
 
 async function startBackendOrUseConfiguredURL() {
-  const configuredURL = process.env.NUSASHELL_ELECTRON_URL;
-  if (configuredURL) {
-    const url = normalizeLoopbackURL(configuredURL);
-    await waitForURL(url, { timeoutMs: STARTUP_TIMEOUT_MS });
-    return url;
-  }
-
-  const defaultURL = defaultCoreURL();
-  try {
-    await probeCoreURL(defaultURL);
-    return defaultURL;
-  } catch {
-    // The installed core (or its service) is not running. Electron may own a
-    // fallback core, but only when the core binary exists — otherwise the
-    // install dialog tells the owner how to get it.
-  }
-  const backendPath = resolveBackendPath({
-    explicitPath: process.env.NUSASHELL_ELECTRON_BACKEND,
-    packaged: app.isPackaged,
+  const result = await launchCoreBackend({
+    env: process.env,
+    isPackaged: app.isPackaged,
     repositoryRoot,
-  });
-  if (!backendPath) {
-    const error = new Error(
-      'NusaShell Go core was not found. Install the NusaShell core release first.',
-    );
-    error.code = 'core_not_installed';
-    throw error;
-  }
-
-  const spawnOptions = {
-    cwd: app.isPackaged ? path.dirname(backendPath) : repositoryRoot,
-    env: buildBackendEnvironment(process.env, { packaged: app.isPackaged }),
-    stdio: ['ignore', 'pipe', 'pipe'],
-    windowsHide: true,
-  };
-  // Windows user-local installs expose a .cmd launcher beside the versioned
-  // binary. Node needs a shell to execute that launcher; direct .exe paths do
-  // not use this branch.
-  if (process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(backendPath)) {
-    spawnOptions.shell = true;
-  }
-
-  const child = spawn(backendPath, ['serve', '--port', String(defaultURL.port)], spawnOptions);
-  backendProcess = child;
-  attachBackendLogging(child);
-  let backendLaunchError = null;
-  let backendReady = false;
-  child.once('error', (error) => {
-    backendLaunchError = error;
-    if (!backendStopping) console.error('[nusashell] backend process error:', error);
-  });
-  child.once('exit', (code, signal) => {
-    if (!backendReady || backendStopping || applicationQuitting) return;
-    const reason = signal ? `signal ${signal}` : `exit code ${code}`;
-    console.error(`[nusashell] backend stopped unexpectedly (${reason})`);
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      dialog.showErrorBox('NusaShell stopped', `The local NusaShell backend stopped (${reason}).`);
-    }
-    app.quit();
-  });
-
-  try {
-    await waitForCoreURL(defaultURL, {
-      timeoutMs: STARTUP_TIMEOUT_MS,
-      isStopped: () => {
-        if (backendLaunchError) throw backendLaunchError;
-        return child.exitCode !== null || child.signalCode !== null;
+    createNativeBrowser: () => new NativeBrowser(),
+    hooks: {
+      spawned(child) {
+        backendProcess = child;
+        backendReady = false;
+        attachBackendLogging(child);
+        child.once('error', (error) => {
+          if (!backendStopping) console.error('[nusashell] backend process error:', error);
+        });
+        child.once('exit', (code, signal) => {
+          if (!backendReady || backendStopping || applicationQuitting) return;
+          const reason = signal ? `signal ${signal}` : `exit code ${code}`;
+          console.error(`[nusashell] backend stopped unexpectedly (${reason})`);
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            dialog.showErrorBox('NusaShell stopped', `The local NusaShell backend stopped (${reason}).`);
+          }
+          app.quit();
+        });
       },
-    });
-  } catch (error) {
-    // An installed service may have won the bind race while it was starting.
-    // Prefer attaching to a valid core rather than treating EADDRINUSE as a
-    // fatal startup error.
-    try {
-      await waitForCoreURL(defaultURL, { timeoutMs: 3000 });
-      backendProcess = null;
-      return defaultURL;
-    } catch {
-      stopBackend();
-      throw error;
-    }
+      onReady() {
+        backendReady = true;
+      },
+    },
+  });
+  if (result.desktop) {
+    coreDesktop = result.desktop;
+    desktopToken = result.desktop.token;
+    desktopCoreOrigin = result.url.origin;
+    installDesktopAdmission();
+  } else {
+    // An existing Core — configured URL, healthy install, or the
+    // EADDRINUSE attach race — gets no bridge and no admission header.
+    backendProcess = null;
   }
-  backendReady = true;
-  return defaultURL;
+  return result.url;
 }
 
 async function showCoreInstallDialog(error) {
@@ -224,7 +238,10 @@ function createMainWindow(url) {
 
   window.once('ready-to-show', () => window.show());
   window.on('closed', () => {
-    if (mainWindow === window) mainWindow = null;
+    if (mainWindow === window) {
+      mainWindow = null;
+      stopDesktopBridges();
+    }
   });
   window.loadURL(url.toString()).catch((error) => {
     failStartup(error);
@@ -244,6 +261,8 @@ function secureWebPreferences() {
 
 function configureWebContentsPolicy() {
   app.on('web-contents-created', (_event, contents) => {
+    // Native tabs use their own partitions and install their own policy.
+    if (contents.session !== session.defaultSession) return;
     contents.setWindowOpenHandler(({ url }) => {
       if (isSameOriginURL(url, applicationURL)) {
         return {

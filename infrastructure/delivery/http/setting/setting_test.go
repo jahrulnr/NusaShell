@@ -498,53 +498,6 @@ func TestAutoContinueLeafRoundTrips(t *testing.T) {
 	}
 }
 
-// The auto-continue window is a duration leaf beside the switch: readable
-// with its 5m default, writable as a duration string, raised to the
-// one-minute floor when shorter, and refused when it is not a duration.
-func TestAutoContinueWindowLeafRoundTrips(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.json")
-	app := appsetting.New(repoconfig.NewLocal(), path)
-	r := router(Deps{Reads: app, Writes: app})
-
-	conv := func() map[string]any {
-		t.Helper()
-		rec := do(r, "GET", "/api/settings")
-		if rec.Code != 200 {
-			t.Fatalf("GET = %d: %s", rec.Code, rec.Body.String())
-		}
-		var doc map[string]any
-		if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
-			t.Fatal(err)
-		}
-		section, _ := doc["conversation"].(map[string]any)
-		return section
-	}
-	if got := conv()["auto_continue_window"]; got != "5m0s" {
-		t.Fatalf("GET conversation.auto_continue_window = %v, want the 5m0s default", got)
-	}
-
-	rec := doBody(t, r, "PATCH", "/api/settings", `{"values":{"conversation.auto_continue_window":"30m"}}`)
-	if rec.Code != 200 {
-		t.Fatalf("PATCH = %d: %s", rec.Code, rec.Body.String())
-	}
-	if got := conv()["auto_continue_window"]; got != "30m0s" {
-		t.Fatalf("auto_continue_window after PATCH = %v, want 30m0s", got)
-	}
-
-	rec = doBody(t, r, "PATCH", "/api/settings", `{"values":{"conversation.auto_continue_window":"10s"}}`)
-	if rec.Code != 200 {
-		t.Fatalf("PATCH 10s = %d: %s", rec.Code, rec.Body.String())
-	}
-	if got := conv()["auto_continue_window"]; got != "1m0s" {
-		t.Fatalf("a 10s window must read back at the 1m floor, got %v", got)
-	}
-
-	rec = doBody(t, r, "PATCH", "/api/settings", `{"values":{"conversation.auto_continue_window":"soon"}}`)
-	if rec.Code != 400 {
-		t.Fatalf("non-duration window = %d, want 400", rec.Code)
-	}
-}
-
 // The chat workspace root is an ordinary path leaf, beside the resident
 // assistant's: readable with its default, writable, and refused when the
 // value is not an absolute path.

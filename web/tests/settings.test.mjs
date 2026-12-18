@@ -557,8 +557,6 @@ test('the idle-compaction leaves sit after prompt_cache_ttl in contract order', 
   ]);
   assert.equal(items[at + 4].key, 'conversation.auto_continue', 'auto-continue no longer follows the new leaves');
   assert.equal(items[at + 4].type, 'bool');
-  assert.equal(items[at + 5].key, 'conversation.auto_continue_window', 'the auto-continue window no longer follows the switch');
-  assert.equal(items[at + 5].type, 'duration');
   assert.equal(items[at + 1].type, 'onoff');
   assert.equal(items[at + 2].type, 'duration');
   assert.equal(items[at + 3].type, 'int');

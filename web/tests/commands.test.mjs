@@ -146,7 +146,7 @@ test('an agent-reported compact is a turn, and a hardcoded compact would send it
   assert.equal(sentTurns().at(-1).payload.content, '/compact');
 });
 
-test('Enter on /compact runs the command and never sends a turn', async () => {
+test('submitting /compact runs the command and never sends a turn', async () => {
   const r = await openThread('c_1', {
     'POST /api/conversations/c_1/commands': () => ({ command: 'compact', conversation: { id: 'c_1', title: 'Thread', providerId: 'p', modelId: 'm' } }),
   });

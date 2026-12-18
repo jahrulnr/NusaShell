@@ -6832,10 +6832,13 @@ paths:
         files), keys, navigation, reload/stop, and a device preset. State
         carries `page.loading` for the main frame. The agent can lock input
         (`browser_lock`); a takeover ends the lock. Same-origin rule as `/api/ws`.
+        A desktop-native room has no live view — the upgrade answers `501
+        not_implemented` before it starts.
       responses:
         "101": { description: Switching protocols. }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
 
   /api/conversations/{conversationId}/browser:
     parameters:
@@ -6930,6 +6933,7 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
 
   /api/conversations/{conversationId}/browser/annotate/preview:
     parameters:
@@ -6965,6 +6969,7 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
 
   /api/conversations/{conversationId}/browser/annotate/clear:
     parameters:
@@ -6997,6 +7002,7 @@ paths:
                   data: { type: array, items: { $ref: "#/components/schemas/BrowserLogin" } }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
 
   /api/conversations/{conversationId}/recordings:
     parameters:
@@ -7127,6 +7133,7 @@ paths:
                         ts: { type: integer, format: int64, description: Unix ms. }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
 
   /api/conversations/{conversationId}/browser/eval:
     parameters:
@@ -7163,6 +7170,7 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
 
   /api/conversations/{conversationId}/browser/tabs:
     parameters:
@@ -7389,6 +7397,7 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
 
   /api/browser/logins:
     get:
@@ -7492,15 +7501,34 @@ paths:
         `Origin` must match that host origin. Violations are rejected `403`
         before upgrade.
 
+        An optional `X-NusaShell-Desktop-Token` header admits the socket as
+        a desktop client when it carries the per-spawn token the desktop
+        shell launched Core with; its admitted turns bind their rooms to
+        the shell's own browser (see contract.md, Desktop-native browser
+        rooms). A presented token that does not match — a wrong value,
+        repeated header lines, or any token when none is configured — is
+        rejected `403 forbidden_client` before upgrade; the token is never
+        echoed.
+
         **The frame protocol is defined normatively in `websocket.md`
         (docs/api/websocket.md) — this spec describes only the HTTP
         upgrade; Swagger/OpenAPI does not model WebSocket frames.** There
         is no SSE endpoint anywhere on this API.
+      parameters:
+        - name: X-NusaShell-Desktop-Token
+          in: header
+          required: false
+          schema: { type: string }
+          description: Optional desktop-admission token — the per-spawn secret Core was launched with. A matching value attaches the socket as a desktop client; any other presented value is `403 forbidden_client` before upgrade.
       responses:
         "101":
           description: Switching Protocols — the socket is open; frames per websocket.md.
         "400": { $ref: "#/components/responses/BadRequest" }
-        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "403":
+          description: '`forbidden_origin` when the Host/Origin rule fails; `forbidden_client` when `X-NusaShell-Desktop-Token` is presented but is not the configured desktop token.'
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
 
   /api/skills:
     get:
@@ -9181,7 +9209,7 @@ components:
         status: { type: integer, example: 404 }
         code:
           type: string
-          enum: [invalid_argument, agent_unavailable, nothing_to_compact, nothing_to_clear, nothing_to_fork, forbidden_origin, unauthenticated, csrf, too_many_attempts, not_found, route_not_mounted, interrupted, busy, confirmation_required, conflict, gone, input_too_large, queue_full, internal, upstream_error, quota_exhausted, agent_credential, unavailable, upstream_timeout, owner_password_required]
+          enum: [invalid_argument, agent_unavailable, nothing_to_compact, nothing_to_clear, nothing_to_fork, forbidden_origin, forbidden_client, unauthenticated, csrf, too_many_attempts, not_found, route_not_mounted, interrupted, busy, confirmation_required, conflict, gone, input_too_large, queue_full, internal, upstream_error, quota_exhausted, agent_credential, unavailable, upstream_timeout, not_implemented, owner_password_required]
           description: Stable machine code for programmatic routing.
         detail:
           type: string
@@ -11671,11 +11699,7 @@ components:
               description: Smallest estimated context, in tokens, an idle compaction runs for (default 32000).
             auto_continue:
               type: boolean
-              description: Server default a room's inherit pick follows for resuming interrupted turns (default false); a room overrides it with its own autoContinue pick — inherit, on, or off.
-            auto_continue_window:
-              type: string
-              description: How long after a restart or network cut an interrupted turn may resume on its own; a value under `1m` is raised to `1m`. Default `5m`.
-              example: "5m"
+              description: Server default a room's inherit pick follows for resuming interrupted turns (default false); a room overrides it with its own autoContinue pick — inherit, on, or off. Automatic continuation requires a safe tail — an interrupted reply, an unanswered input, or a tool-call step whose origin calls all have terminal output; a call without output is never re-run.
             workers_max_concurrent:
               type: integer
               minimum: 0
@@ -13758,6 +13782,17 @@ components:
             status: 500
             code: "internal"
             detail: "job failed"
+    NotImplemented:
+      description: The room's desktop-native browser preview does not support this operation.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+          example:
+            type: "urn:nusashell:problem:not_implemented"
+            title: "Not Implemented"
+            status: 501
+            code: "not_implemented"
+            detail: "the desktop browser preview does not support this operation"
     UpstreamError:
       description: The provider call failed at the wire — including dead credentials (upstream 401/403) and truncated streams. Detail is display-safe.
       content:

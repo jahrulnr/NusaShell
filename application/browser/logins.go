@@ -72,6 +72,9 @@ func (a *App) CaptureLogin(c dservice.BrowserLoginCapture) {
 
 // DecideLogin saves (with optional edits) or dismisses the offer shown.
 func (a *App) DecideLogin(ctx context.Context, convID, id string, save bool, username, password *string) error {
+	if a.nativeBound(convID) {
+		return errNativeUnsupported
+	}
 	a.mu.Lock()
 	p := a.pending[convID]
 	if p == nil || p.offer.ID != id {
@@ -103,6 +106,9 @@ func (a *App) DecideLogin(ctx context.Context, convID, id string, save bool, use
 
 // PageLogins lists the saved logins for the page the thread's tab is on.
 func (a *App) PageLogins(ctx context.Context, convID string) ([]LoginView, error) {
+	if a.nativeBound(convID) {
+		return nil, errNativeUnsupported
+	}
 	s, ok := a.browser.Session(convID)
 	if !ok || a.logins == nil {
 		return []LoginView{}, nil
@@ -137,6 +143,9 @@ func (a *App) fill(ctx context.Context, convID string, s dservice.BrowserSession
 
 // Autofill fills the saved login the owner picked for this page.
 func (a *App) Autofill(ctx context.Context, convID, id string) (bool, error) {
+	if a.nativeBound(convID) {
+		return false, errNativeUnsupported
+	}
 	s, ok := a.browser.Session(convID)
 	if !ok || a.logins == nil {
 		return false, apperror.NewNotFoundError("browser session", nil)
@@ -156,6 +165,9 @@ func (a *App) Autofill(ctx context.Context, convID, id string) (bool, error) {
 // origin — the one for username, or the most recent. The caller learns
 // only whether a login was filled.
 func (a *App) VaultFill(ctx context.Context, convID, username string) (Result, error) {
+	if a.nativeBound(convID) {
+		return Result{}, errNativeUnsupported
+	}
 	s, err := a.session(ctx, convID)
 	if err != nil {
 		return Result{}, err

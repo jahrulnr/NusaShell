@@ -42,7 +42,7 @@ func TestSaveOutcomeWritesOnlyTheOutcome(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The stored word stays running — Info reports it verbatim — while
-	// Load reads it the way a dead turn reads: interrupted by restart.
+	// Load reads it the way a dead turn reads: interrupted by the death.
 	info, err := r.Info(ctx, "c_out")
 	if err != nil || info.Terminal != "running" {
 		t.Fatalf("info terminal = %q (%v), want the stored running", info.Terminal, err)
@@ -51,8 +51,8 @@ func TestSaveOutcomeWritesOnlyTheOutcome(t *testing.T) {
 	if err != nil || loaded.Terminal() != "interrupted" {
 		t.Fatalf("loaded terminal = %q (%v), want the synthesized interrupted", loaded.Terminal(), err)
 	}
-	if i, ok := loaded.Interruption(); !ok || i.Cause != enum.InterruptCauseRestart {
-		t.Fatalf("loaded interruption = %+v %v, want restart", i, ok)
+	if i, ok := loaded.Interruption(); !ok || i.Cause != enum.InterruptCauseDied {
+		t.Fatalf("loaded interruption = %+v %v, want died", i, ok)
 	}
 	if _, ok := loaded.Failure(); ok {
 		t.Fatal("a running outcome kept the old failure")

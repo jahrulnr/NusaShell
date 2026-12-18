@@ -311,6 +311,16 @@ test('a heartbeat cut off by a restart is one heartbeatCut row with reason resta
   assert.equal(items[0].run.items.length, 1);
 });
 
+test('a heartbeat cut by the server dying is a heartbeatCut row with reason died', () => {
+  const messages = [
+    hbEvent(1, '2026-11-29T09:48:00Z'), hbTools(1, 'interrupted — nusashell died before this tool finished'),
+    ...hbQuiet(2, '2026-11-29T10:18:00Z'),
+  ];
+  const items = foldHeartbeats(group(historyItems(messages)));
+  assert.deepEqual(items.map((x) => x.kind), ['heartbeatCut', 'heartbeats']);
+  assert.equal(items[0].reason, 'died');
+});
+
 test('a heartbeat with tools and no reply before an owner prompt is a noreply cut', () => {
   const messages = [
     hbEvent(1, '2026-11-29T09:48:00Z'), hbTools(1, 'ok\n(exit 0, 1.2s)'),

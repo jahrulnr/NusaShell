@@ -2,7 +2,6 @@ package appconversation
 
 import (
 	"context"
-	"time"
 
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
@@ -19,11 +18,12 @@ const continueCap = 2
 
 // continueInfoEligible is the cheap half of the predicate — everything a
 // room projection carries without parsing history: the runtime kind, the
-// interruption record, its cause and age against the configured window,
-// and the permission resolved against the global. A pass only means the
-// room is worth a Load; the aggregate's ContinueEligibility still decides
-// the tail.
-func continueInfoEligible(info drepo.ConversationInfo, globalOn bool, now time.Time, window time.Duration) bool {
+// interruption record and its cause, and the permission resolved against
+// the global. A pass only means the room is worth a Load; the aggregate's
+// ContinueEligibility still decides the tail and the budget. No clock
+// reads here either: how long the machine stayed off says nothing about
+// whether the turn is still owed.
+func continueInfoEligible(info drepo.ConversationInfo, globalOn bool) bool {
 	if info.Kind() != enum.RuntimeHarness {
 		return false
 	}
@@ -31,10 +31,7 @@ func continueInfoEligible(info drepo.ConversationInfo, globalOn bool, now time.T
 	if i == nil || i.Attempted {
 		return false
 	}
-	if i.Cause != enum.InterruptCauseRestart && i.Cause != enum.InterruptCauseTransient {
-		return false
-	}
-	if now.Sub(i.At) > window {
+	if i.Cause != enum.InterruptCauseRestart && i.Cause != enum.InterruptCauseDied && i.Cause != enum.InterruptCauseTransient {
 		return false
 	}
 	switch info.AutoContinue {
@@ -53,14 +50,6 @@ func (app *ConversationApp) globalAutoContinue() bool {
 	return app.cfg.AutoContinue
 }
 
-// autoContinueWindow is the configured bound on how long after the cut a
-// room still owes its automatic continuation.
-func (app *ConversationApp) autoContinueWindow() time.Duration {
-	app.mu.Lock()
-	defer app.mu.Unlock()
-	return time.Duration(app.cfg.AutoContinueWindow)
-}
-
 // Continuing reports whether the room has an automatic continuation
 // outstanding — waiting on a gate or cap, or its Resume already running.
 // The room projection carries it so the card can say the harness is on it.
@@ -77,7 +66,7 @@ func (app *ConversationApp) Continuing(convID string) bool {
 // genuinely due and goes false the moment the attempt is spent, however
 // long claim and cleanup bookkeeping takes to settle.
 func (app *ConversationApp) ContinuationOwed(info drepo.ConversationInfo) bool {
-	return continueInfoEligible(info, app.globalAutoContinue(), time.Now(), app.autoContinueWindow())
+	return continueInfoEligible(info, app.globalAutoContinue())
 }
 
 // dropContinuePending cancels a room's pending mark — an owner input or an
@@ -107,9 +96,8 @@ func (app *ConversationApp) continueIfEligible(convID string, idle *worker.Worke
 	ctx := context.Background()
 	deps := app.depsSnapshot()
 	globalOn := app.globalAutoContinue()
-	window := app.autoContinueWindow()
 	info, err := deps.Convs.Info(ctx, convID)
-	if err != nil || !continueInfoEligible(info, globalOn, time.Now(), window) {
+	if err != nil || !continueInfoEligible(info, globalOn) {
 		app.dropContinuePending(convID)
 		return
 	}
@@ -118,7 +106,7 @@ func (app *ConversationApp) continueIfEligible(convID string, idle *worker.Worke
 		app.dropContinuePending(convID)
 		return
 	}
-	verdict := conv.ContinueEligibility(time.Now(), globalOn, window)
+	verdict := conv.ContinueEligibility(globalOn)
 	if !verdict.OK {
 		app.dropContinuePending(convID)
 		return
@@ -168,7 +156,7 @@ func (app *ConversationApp) continueIfEligible(convID string, idle *worker.Worke
 	// and a loser that read stale state could otherwise still win after
 	// the winner released. A failed re-check spends the claim, nothing more.
 	conv, err = deps.Convs.Load(ctx, convID)
-	if err != nil || !conv.ContinueEligibility(time.Now(), globalOn, window).OK {
+	if err != nil || !conv.ContinueEligibility(globalOn).OK {
 		app.releaseContinue(convID)
 		return
 	}
@@ -182,8 +170,16 @@ func (app *ConversationApp) continueIfEligible(convID string, idle *worker.Worke
 	}
 	if verdict.Nudge {
 		phrase := "a network drop"
-		if i, ok := conv.Interruption(); ok && i.Cause == enum.InterruptCauseRestart {
-			phrase = "a restart"
+		if i, ok := conv.Interruption(); ok {
+			switch i.Cause {
+			case enum.InterruptCauseRestart:
+				phrase = "a restart"
+			case enum.InterruptCauseDied:
+				// The same word the tool stamps carry, so the model reads one
+				// vocabulary — and the honest one: power loss, a kill, and a
+				// crash share the signature, and "crash" would pretend to know.
+				phrase = "the server died"
+			}
 		}
 		nudge, err := entity.NewMessage(enum.RoleUser, "[Continued by NusaShell after "+phrase+" — the turn was cut mid-answer. Continue from where you stopped; do not start over.]")
 		if err != nil {
@@ -257,14 +253,27 @@ func (app *ConversationApp) continueSweep() {
 func (app *ConversationApp) ContinueSweep(ctx context.Context) {
 	app.refreshConfig()
 	globalOn := app.globalAutoContinue()
-	window := app.autoContinueWindow()
-	infos, err := app.depsSnapshot().Convs.List(ctx)
+	deps := app.depsSnapshot()
+	infos, err := deps.Convs.List(ctx)
 	if err != nil {
 		return
 	}
-	now := time.Now()
+	// Death reconciliation comes before eligibility: a room the previous
+	// process died under may still carry tool calls with no output, and
+	// stamping them is what makes the tail continuable at all — the same
+	// truth the graceful teardown writes, written here because nothing
+	// else survived to write it (ADR-0005 decision 6 as amended). The
+	// liveness guard is structural insurance: the sweep runs before any
+	// input is accepted, so nothing is live — but if a future caller
+	// invokes it later, a live turn's unstored calls must never be
+	// stamped dead underneath it.
 	for _, info := range infos {
-		if continueInfoEligible(info, globalOn, now, window) {
+		if info.Terminal == TerminalRunning && !app.running(info.ID) {
+			app.settleDeadTurn(ctx, deps, info.ID)
+		}
+	}
+	for _, info := range infos {
+		if continueInfoEligible(info, globalOn) {
 			app.continueIfEligible(info.ID, nil)
 		}
 	}

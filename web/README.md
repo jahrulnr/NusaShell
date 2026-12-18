@@ -131,10 +131,11 @@ not-found view (`MissingView`).
 
 ## Behavior
 
-- **Send, steer, queue, stop.** Idle: Enter sends. While a send turn runs,
-  Enter steers that exact turn (`turn.steer`) and Ctrl/⌘+Enter queues for
-  after it; while anything else keeps the room busy — or its queue already
-  holds inputs — Enter queues too. Stop cancels the room's turn. Send,
+- **Send, steer, queue, stop.** Enter inserts a newline on desktop and mobile.
+  Alt+Enter does the same thing as the composer’s primary button: send in an
+  idle room, steer the exact turn when it accepts steering (`turn.steer`),
+  or queue when the room is otherwise busy or already has queued inputs.
+  Ctrl/⌘+Enter explicitly queues a message. Stop cancels the room's turn. Send,
   Queue, and Steer carry the same text, selected references, and
   attachments. The queue is the server's durable acceptance queue
   (`POST /api/conversations/:id/inputs`, ADR-0006): it survives a restart,
@@ -157,12 +158,14 @@ not-found view (`MissingView`).
   Commands shows only at the message's start; `/` asks the default kinds
   (never tickets) and `#` asks `kinds=ticket`. The picker opens on the
   first tab with matches, keeps the owner's last pick for the session, and
-  Left/Right switch tabs while Up/Down walk rows. A picked ticket inserts
+  Left/Right switch tabs while Up/Down walk rows. Use Tab or tap to pick;
+  Enter still inserts a newline. A picked ticket inserts
   its `#N` ref, the same selection its board row drags.
 - **Native commands.** `/compact`, `/clear`, and `/fork` are NusaShell's own
-  actions, not turns: a draft whose first line is one of those names runs it
-  (`POST /api/conversations/:id/commands`) and never reaches the model or the
-  agent — a refusal keeps the draft, and only a 200 spends it. The "/" picker's
+  actions, not turns. With one of those names on the draft's first line,
+  Alt+Enter or the Run button executes the command
+  (`POST /api/conversations/:id/commands`) instead of sending it to a model
+  or agent. A refusal keeps the draft; only a 200 spends it. The "/" picker's
   Commands tab lists them beside the agent's commands, each
   row naming its source (NusaShell, or the room's agent) and, when the room
   cannot use it, the server's reason (`/api/commands?conversationId=`), which

@@ -1018,12 +1018,27 @@ export function foldHeartbeats(items, { running = false } = {}) {
   // event, or the owner's own prompt. (historyItems emits 'event' for event
   // lines and 'user' for prompts.)
   const NEXT_EXCHANGE = ['event', 'user'];
-  const restartInRun = (runItems) => {
-    const scan = (list) => list.some((x) => {
-      const close = typeof x.output === 'string' ? closeStatus(x.output)?.close : null;
-      if (close?.kind === 'interrupted' && close?.by === 'server') return true;
-      return Array.isArray(x.items) && scan(x.items);
-    });
+  // cutInRun names the server cut a run carries, if any: the restart close
+  // line the runner itself writes, or the died stamp the boot settle leaves
+  // on a call the dead process never settled — the stamp is the call's whole
+  // output, written in exactly these words (application/conversation/
+  // deathsettle.go), so equality is the honest read.
+  const DIED_TOOL_MARK = 'interrupted — nusashell died before this tool finished';
+  const cutInRun = (runItems) => {
+    const scan = (list) => {
+      for (const x of list) {
+        if (typeof x.output === 'string') {
+          if (x.output.trim() === DIED_TOOL_MARK) return 'died';
+          const close = closeStatus(x.output)?.close;
+          if (close?.kind === 'interrupted' && close?.by === 'server') return 'restart';
+        }
+        if (Array.isArray(x.items)) {
+          const nested = scan(x.items);
+          if (nested) return nested;
+        }
+      }
+      return null;
+    };
     return scan(runItems);
   };
   const out = [];
@@ -1057,7 +1072,7 @@ export function foldHeartbeats(items, { running = false } = {}) {
       const nextOpens = j < items.length && NEXT_EXCHANGE.includes(items[j].kind);
       const endSilent = j === items.length && !running;
       if (nextOpens || endSilent) {
-        const reason = restartInRun(runItems) ? 'restart' : 'noreply';
+        const reason = cutInRun(runItems) || 'noreply';
         out.push({ id: 'hbcut:' + it.id, kind: 'heartbeatCut', reason, run: { id: it.id, at: it.msg?.createdAt || '', event: it, items: runItems } });
         fold = null;
         i = j - 1;

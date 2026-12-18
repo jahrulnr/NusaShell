@@ -10,6 +10,11 @@ const path = require('node:path');
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1', '[::1]', 'localhost']);
 const DEFAULT_CORE_HOST = '127.0.0.1';
 const DEFAULT_CORE_PORT = 10994;
+// NUSASHELL_ELECTRON_CORE_PORT is a development/test override: it moves the
+// default Core URL (probe, spawned --port, and the desktop-token header's
+// origin match) off the well-known port so an isolated run never touches a
+// live install. Malformed values fail startup.
+const CORE_PORT_ENV = 'NUSASHELL_ELECTRON_CORE_PORT';
 const INSTALL_DOCS_URL = 'https://github.com/jahrulnr/NusaShell#install-a-release';
 const INSTALL_SCRIPT_URL = 'https://raw.githubusercontent.com/jahrulnr/NusaShell/master/scripts/install.sh';
 const INSTALL_SCRIPT_PS1_URL = 'https://raw.githubusercontent.com/jahrulnr/NusaShell/master/scripts/install.ps1';
@@ -41,8 +46,18 @@ function normalizeLoopbackURL(rawValue) {
   return url;
 }
 
-function defaultCoreURL() {
-  return normalizeLoopbackURL(`http://${DEFAULT_CORE_HOST}:${DEFAULT_CORE_PORT}/`);
+function corePort(environment = process.env) {
+  const raw = String(environment[CORE_PORT_ENV] ?? '').trim();
+  if (raw === '') return DEFAULT_CORE_PORT;
+  const port = Number(raw);
+  if (!Number.isInteger(port) || port < 1 || port > 65535 || String(port) !== raw) {
+    throw new Error(`${CORE_PORT_ENV} must be an integer between 1 and 65535.`);
+  }
+  return port;
+}
+
+function defaultCoreURL(environment = process.env) {
+  return normalizeLoopbackURL(`http://${DEFAULT_CORE_HOST}:${corePort(environment)}/`);
 }
 
 function coreHealthURL(rawValue) {
@@ -358,7 +373,9 @@ async function waitForURL(rawURL, { timeoutMs = 30000, intervalMs = 100, probeTi
 module.exports = {
   bootstrapElectronRuntime,
   buildBackendEnvironment,
+  CORE_PORT_ENV,
   coreHealthURL,
+  corePort,
   defaultCoreURL,
   electronDevArgs,
   firstExistingFile,

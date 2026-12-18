@@ -39,9 +39,10 @@ func infoForMeta(meta metaRecord) drepo.ConversationInfo {
 	switch {
 	case meta.Terminal == "running":
 		// The same synthesis Load makes: a stored running read with no
-		// live turn is a restart interruption. Consumers gate on liveness —
-		// a live turn's own running word must not read as one.
-		interruption = &valueobject.TurnInterruption{Cause: enum.InterruptCauseRestart, At: meta.UpdatedAt}
+		// live turn is an interruption by the process's death. Consumers
+		// gate on liveness — a live turn's own running word must not read
+		// as one.
+		interruption = &valueobject.TurnInterruption{Cause: enum.InterruptCauseDied, At: meta.UpdatedAt}
 	case meta.Terminal == "interrupted" && meta.Interruption != nil:
 		if cause, ok := enum.ParseInterruptCause(meta.Interruption.Cause); ok {
 			interruption = &valueobject.TurnInterruption{Cause: cause, At: meta.Interruption.At, Attempted: meta.Interruption.Attempted}

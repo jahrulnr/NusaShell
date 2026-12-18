@@ -580,35 +580,20 @@ func TestIdleCompactDefaultsAndValidation(t *testing.T) {
 	}
 }
 
-// conversation.auto_continue_window bounds how long after a cut a room may
-// still continue by itself: five minutes by default, a value under a minute
-// raised to the one-minute floor, and a bad duration string refused.
-func TestAutoContinueWindowDefaultsAndFloor(t *testing.T) {
-	cfg, err := Validate([]byte(`{}`))
+// conversation.auto_continue_window shipped in 0.2.0 and was removed when
+// the crash-loop budget replaced the window: a released install's file may
+// still carry the key, and strict decoding must drop it rather than refuse
+// to boot — while a typo'd key still is.
+func TestAutoContinueWindowRetired(t *testing.T) {
+	cfg, err := Validate([]byte(`{"conversation":{"auto_continue_window":"30m","auto_continue":true}}`))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("the retired window key must be dropped, not refused: %v", err)
 	}
-	if got := cfg.Conversation.AutoContinueWindow; got != Duration(5*time.Minute) {
-		t.Fatalf("zero config auto_continue_window = %v, want 5m", time.Duration(got))
+	if !cfg.Conversation.AutoContinue {
+		t.Fatal("dropping the retired key must not disturb its neighbours")
 	}
 
-	cfg, err = Validate([]byte(`{"conversation":{"auto_continue_window":"30s"}}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := cfg.Conversation.AutoContinueWindow; got != Duration(time.Minute) {
-		t.Fatalf("a 30s window must rise to the 1m floor, got %v", time.Duration(got))
-	}
-
-	cfg, err = Validate([]byte(`{"conversation":{"auto_continue_window":"30m"}}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := cfg.Conversation.AutoContinueWindow; got != Duration(30*time.Minute) {
-		t.Fatalf("an explicit window must be kept, got %v", time.Duration(got))
-	}
-
-	if _, err := Validate([]byte(`{"conversation":{"auto_continue_window":"soon"}}`)); err == nil {
-		t.Fatal("a non-duration window must be refused")
+	if _, err := Validate([]byte(`{"conversation":{"auto_continue_windoo":"30m"}}`)); err == nil {
+		t.Fatal("an unknown key that is not the retired one must still be refused")
 	}
 }

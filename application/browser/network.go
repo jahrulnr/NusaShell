@@ -39,6 +39,9 @@ func invalid(err error) error {
 
 // Route intercepts requests matching a rule.
 func (a *App) Route(ctx context.Context, convID string, rule dservice.BrowserRouteRule) (Result, error) {
+	if a.nativeBound(convID) {
+		return Result{}, errNativeUnsupported
+	}
 	s, err := a.session(ctx, convID)
 	if err != nil {
 		return Result{}, err
@@ -52,6 +55,9 @@ func (a *App) Route(ctx context.Context, convID string, rule dservice.BrowserRou
 
 // Routes lists the request rules, WebSocket rules, and init scripts.
 func (a *App) Routes(ctx context.Context, convID string) (Result, error) {
+	if a.nativeBound(convID) {
+		return Result{}, errNativeUnsupported
+	}
 	s, err := a.session(ctx, convID)
 	if err != nil {
 		return Result{}, err
@@ -61,6 +67,9 @@ func (a *App) Routes(ctx context.Context, convID string) (Result, error) {
 
 // ClearRoutes removes one rule, or every one when id is empty.
 func (a *App) ClearRoutes(ctx context.Context, convID, id string) (Result, error) {
+	if a.nativeBound(convID) {
+		return Result{}, errNativeUnsupported
+	}
 	s, err := a.session(ctx, convID)
 	if err != nil {
 		return Result{}, err
@@ -72,6 +81,9 @@ func (a *App) ClearRoutes(ctx context.Context, convID, id string) (Result, error
 // RouteWS points WebSockets the page opens at another endpoint. reload
 // (default true) reloads the page to catch sockets opened at boot.
 func (a *App) RouteWS(ctx context.Context, convID string, rule dservice.BrowserWSRouteRule, reload *bool) (Result, error) {
+	if a.nativeBound(convID) {
+		return Result{}, errNativeUnsupported
+	}
 	s, err := a.session(ctx, convID)
 	if err != nil {
 		return Result{}, err
@@ -86,6 +98,9 @@ func (a *App) RouteWS(ctx context.Context, convID string, rule dservice.BrowserW
 
 // ClearWSRoutes removes every WebSocket route.
 func (a *App) ClearWSRoutes(ctx context.Context, convID string, reload *bool) (Result, error) {
+	if a.nativeBound(convID) {
+		return Result{}, errNativeUnsupported
+	}
 	s, err := a.session(ctx, convID)
 	if err != nil {
 		return Result{}, err
@@ -100,6 +115,9 @@ func (a *App) ClearWSRoutes(ctx context.Context, convID string, reload *bool) (R
 
 // AddInitScript installs a script that runs before page scripts.
 func (a *App) AddInitScript(ctx context.Context, convID, source, id string, runImmediately bool) (Result, error) {
+	if a.nativeBound(convID) {
+		return Result{}, errNativeUnsupported
+	}
 	s, err := a.session(ctx, convID)
 	if err != nil {
 		return Result{}, err
@@ -113,6 +131,9 @@ func (a *App) AddInitScript(ctx context.Context, convID, source, id string, runI
 
 // RemoveInitScript uninstalls one.
 func (a *App) RemoveInitScript(ctx context.Context, convID, id string) (Result, error) {
+	if a.nativeBound(convID) {
+		return Result{}, errNativeUnsupported
+	}
 	if strings.TrimSpace(id) == "" {
 		return Result{}, apperror.New(400, "id is required", nil)
 	}
@@ -162,6 +183,9 @@ func (f NetFilter) matcher() (func(dservice.BrowserNetEntry) bool, error) {
 // NetworkLog returns the newest matching entries after the cursor, oldest
 // first, and the cursor for the next call.
 func (a *App) NetworkLog(ctx context.Context, convID string, f NetFilter) (Result, error) {
+	if a.nativeBound(convID) {
+		return Result{}, errNativeUnsupported
+	}
 	if f.Limit < 0 || f.Limit > netMaxLimit || f.After < 0 {
 		return Result{}, apperror.New(400, "limit must be 0-300 and after 0 or more", nil)
 	}
@@ -196,6 +220,9 @@ func (a *App) NetworkLog(ctx context.Context, convID string, f NetFilter) (Resul
 // WaitForResponse returns the newest matching entry already logged after
 // the cursor, or waits for one up to the timeout (10 s, at most 30 s).
 func (a *App) WaitForResponse(ctx context.Context, convID string, f NetFilter) (Result, error) {
+	if a.nativeBound(convID) {
+		return Result{}, errNativeUnsupported
+	}
 	if f.Timeout < 0 || f.Timeout > 30 || f.After < 0 {
 		return Result{}, apperror.New(400, "timeout must be 0-30 seconds and after 0 or more", nil)
 	}

@@ -401,6 +401,23 @@ func (s *server) handle(msg message) {
 		}
 		id := s.current
 		s.mu.Unlock()
+		if msg.Method == "session/resume" && os.Getenv("FAKE_ACP_RESUME_SYNC") == "1" {
+			// A v1 resume does not replay history. Early activity here models
+			// live session synchronization, which the client must not mistake
+			// for load replay.
+			s.update(map[string]any{"sessionUpdate": "agent_message_chunk", "messageId": "resume-sync", "content": map[string]any{"type": "text", "text": "live resume sync must survive"}})
+		}
+		if msg.Method == "session/load" && os.Getenv("FAKE_ACP_LOAD_REPLAY") == "1" {
+			// ACP v1 replays the retained conversation before answering load.
+			// The runtime must treat these frames as restoration noise, not as
+			// agent-started work.
+			s.update(map[string]any{"sessionUpdate": "agent_message_chunk", "messageId": "replayed-message", "content": map[string]any{"type": "text", "text": "replayed history must not come back"}})
+			s.update(map[string]any{"sessionUpdate": "tool_call", "toolCallId": "replayed-tool", "title": "Replayed tool", "name": "read", "kind": "read", "status": "in_progress"})
+			s.update(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "replayed-tool", "status": "completed"})
+			s.update(map[string]any{"sessionUpdate": "available_commands_update", "availableCommands": []any{
+				map[string]any{"name": "replay-control", "description": "Proves replay reached the client"},
+			}})
+		}
 		s.respond(msg.ID, s.sessionResult(id))
 	case "session/set_config_option":
 		var req struct {

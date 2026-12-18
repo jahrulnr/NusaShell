@@ -26,10 +26,10 @@ type Service interface {
 	Start(ctx context.Context, convID, url string) error
 	Status(convID string) (dservice.BrowserState, bool)
 	Profile(ctx context.Context, convID, profile string) (appbrowser.Result, error)
-	Tabs(convID string) []dservice.BrowserTab
+	Tabs(ctx context.Context, convID string) ([]dservice.BrowserTab, error)
 	NewTab(ctx context.Context, convID, url string) (appbrowser.Result, error)
 	SelectTab(ctx context.Context, convID, id string) (appbrowser.Result, error)
-	CloseTab(convID, id string) error
+	CloseTab(ctx context.Context, convID, id string) error
 	Profiles() []dservice.BrowserProfile
 	SaveProfile(ctx context.Context, name string, s valueobject.BrowserProfileSettings) (dservice.BrowserProfile, error)
 	RestartProfile(name string) error
@@ -169,7 +169,11 @@ func (s *server) importProfile(c *gin.Context) {
 
 // tabs lists the thread's tabs in open order.
 func (s *server) tabs(c *gin.Context) {
-	list := s.svc.Tabs(c.Param("id"))
+	list, err := s.svc.Tabs(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
 	if list == nil {
 		list = []dservice.BrowserTab{}
 	}
@@ -202,7 +206,7 @@ func (s *server) selectTab(c *gin.Context) {
 }
 
 func (s *server) closeTab(c *gin.Context) {
-	if err := s.svc.CloseTab(c.Param("id"), c.Param("tab")); err != nil {
+	if err := s.svc.CloseTab(c.Request.Context(), c.Param("id"), c.Param("tab")); err != nil {
 		transport.RespondError(c, err)
 		return
 	}

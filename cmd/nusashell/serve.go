@@ -252,6 +252,17 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 
+	// The desktop shell's private browser bridge connects before serving:
+	// a malformed env pair or a dead bridge fails startup rather than
+	// degrading to chromedp. Unset, the browser stays chromedp-only.
+	nativeClient, desktopToken, err := connectNativeBrowser(ctx)
+	if err != nil {
+		return err
+	}
+	if nativeClient != nil {
+		defer nativeClient.Shutdown()
+	}
+
 	gin.SetMode(gin.ReleaseMode)
 	portText := strconv.Itoa(port)
 	listenAuthority := net.JoinHostPort(srvCfg.Bind, portText)
@@ -585,6 +596,12 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	browsers.UseInstaller(browserMgr)
 	browsers.UseHistory(repobrowserhistory.New(eng.db))
 	browsers.UseToolOutputs(eng.toolOutputs)
+	if nativeClient != nil {
+		browsers.UseNative(nativeClient)
+		// A desktop client's admitted turn binds its room to the native
+		// browser before the turn runs.
+		hub.UseDesktopRoom(browsers.BindNative)
+	}
 	control := appcontrol.New(context.WithoutCancel(ctx), eng.conversations, hub, eng.conversations, eng.conversations, eng.conversations, eng.uploads, eng.projectRepo, eng.projects, chats, eng.toolOutputs, slog.Default(), eng.agentCatalog, eng.personaRepo,
 		appcontrol.WorkerCaps{MaxConcurrent: b.Config().Conversation.WorkersMaxConcurrent, MaxPerTurn: b.Config().Conversation.WorkersMaxPerTurn})
 	control.UseFusions(eng.fusionRepo, eng.conversations)
@@ -754,6 +771,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	eng.conversations.OnDeleted(func(convID string) {
 		_ = approvalRules.DeleteByConversation(context.Background(), convID)
 		browsers.Close(convID)
+		browsers.ForgetNative(convID)
 		mcpPool.Release(convID)
 		grants.Revoke(convID)
 	})
@@ -1082,7 +1100,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		TurnActive:  eng.conversations,
 		Continuing:  eng.conversations,
 		Inputs:      eng.conversations,
-		WS:          wsdelivery.NewHandler(hub, authorities).Serve,
+		WS:          wsdelivery.NewHandler(hub, authorities, desktopToken).Serve,
 		Authorities: authorities,
 		WebAssets:   webAssets(),
 	})

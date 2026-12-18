@@ -34,7 +34,10 @@ Package notes:
   (terminal word, failure, interruption) is one triple written by
   `SaveOutcome`; a new outcome field goes into that triple. A stored
   `running` with no live turn hydrates as an interruption with cause
-  `restart` — reads synthesize it, boot writes nothing.
+  `died` — reads synthesize the outcome. The boot-time death settle writes
+  only the tool stamps (`interrupted — nusashell died before this tool
+  finished`) into JSONL history so the tail becomes continuable; the
+  outcome itself stays read-synthesized.
 - `provider/` stores provider/model records, resolves key references for live
   loads, and offers raw-ref inspection for management. Keep key material out
   of read projections.

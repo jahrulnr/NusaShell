@@ -273,13 +273,20 @@ func newHub(t *testing.T, sender Sender) *Hub {
 // read loop only sees it after Attach registered the conn.
 func dial(t *testing.T, h *Hub) *websocket.Conn {
 	t.Helper()
+	return dialClient(t, h, ClientWeb)
+}
+
+// dialClient is dial with an explicit client kind — desktop sockets are
+// what the upgrade edge admits with the desktop token.
+func dialClient(t *testing.T, h *Hub, client Client) *websocket.Conn {
+	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		up := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 		ws, err := up.Upgrade(w, r, nil)
 		if err != nil {
 			return
 		}
-		h.Attach(ws)
+		h.Attach(ws, client)
 	}))
 	t.Cleanup(srv.Close)
 	before := socketSet(h)
@@ -767,7 +774,7 @@ func TestDisconnectDoesNotCancelTurn(t *testing.T) {
 		if err != nil {
 			return
 		}
-		h.Attach(ws)
+		h.Attach(ws, ClientWeb)
 	}))
 	defer srv.Close()
 	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
@@ -1010,7 +1017,7 @@ func TestSlowSubscriberNeverStallsTurn(t *testing.T) {
 		if err != nil {
 			return
 		}
-		h.Attach(ws)
+		h.Attach(ws, ClientWeb)
 	}))
 	defer srv.Close()
 	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)

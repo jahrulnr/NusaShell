@@ -118,8 +118,8 @@ test('an agent room gets no checkbox and no Continue now', () => {
   } finally { unmount(host); }
 });
 
-test('a restart or network cut with its try unspent states the shared limit', () => {
-  for (const cause of ['restart', 'transient']) {
+test('a restart, death, or network cut with its try unspent states the shared limit', () => {
+  for (const cause of ['restart', 'died', 'transient']) {
     const r = chat.room('c_' + cause);
     Object.assign(r, interruptedRoom({
       id: 'c_' + cause,
@@ -191,7 +191,7 @@ test('continuing says the harness is on it', () => {
   } finally { unmount(host); }
 });
 
-test('the settings page carries the global auto-continue toggle and window', () => {
+test('the settings page carries the global auto-continue toggle', () => {
   const convo = FIELDS.find((g) => g.group === 'Conversation');
   const leaf = convo.items.find((f) => f.key === 'conversation.auto_continue');
   assert.ok(leaf, 'conversation.auto_continue missing from settings');
@@ -199,9 +199,5 @@ test('the settings page carries the global auto-continue toggle and window', () 
   assert.match(leaf.desc, /Off by default/);
   assert.ok(leaf.desc.includes(AUTO_CONTINUE_LIMIT), 'setting lost the shared limit sentence');
   assert.match(leaf.desc, /Each room can override it from its interruption card/);
-  const win = convo.items.find((f) => f.key === 'conversation.auto_continue_window');
-  assert.ok(win, 'conversation.auto_continue_window missing from settings');
-  assert.equal(win.type, 'duration');
-  assert.match(win.desc, /5m \(the default\)/);
-  assert.match(win.desc, /At least 1m/);
+  assert.equal(convo.items.some((f) => f.key === 'conversation.auto_continue_window'), false, 'the retired window setting still renders');
 });

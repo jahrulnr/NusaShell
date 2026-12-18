@@ -779,6 +779,23 @@ function AddModel({ models, onAdd }) {
 
 const EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 
+// DraftInput is one typed model value. The raw text lives in its own state
+// and is parsed into the model when the field is left: the provider dialog
+// re-renders on every store tick (a running room streams frames into the
+// store), and Preact writes a controlled input's value back on each render —
+// bound straight to the saved number, the field wiped what was being typed.
+function DraftInput({ label, value, placeholder, inputmode, hint, parse, onCommit }) {
+  const show = (v) => (v === undefined || v === null ? '' : String(v));
+  const [text, setText] = useState(() => show(value));
+  useEffect(() => setText(show(value)), [value]);
+  return html`<label class="flex flex-col gap-1">
+    <span class="text-xs text-muted">${label}</span>
+    <input class=${inputCls} inputmode=${inputmode} value=${text} placeholder=${placeholder}
+      onInput=${(e) => setText(e.target.value)} onChange=${(e) => onCommit(parse(e.target.value))} />
+    ${hint && html`<span class="text-xs text-faint">${hint}</span>`}
+  </label>`;
+}
+
 // ModelRow: one catalog entry with an inline editor for the per-model
 // overrides the provider document carries (API style pin, defaults, limits).
 function ModelRow({ model: m, providerStyle, onChange, onRemove }) {
@@ -791,17 +808,14 @@ function ModelRow({ model: m, providerStyle, onChange, onRemove }) {
     if (v === '' || v === undefined || v === null || Number.isNaN(v)) delete next[k]; else next[k] = v;
     onChange(next);
   };
-  const num = (k, int) => (e) => {
-    const t = e.target.value.trim();
+  const parseNum = (int) => (raw) => {
+    const t = raw.trim();
     // A comma decimal (0,7) is read as 0.7; parseFloat alone would give 0.
-    put(k, t === '' ? '' : int ? parseInt(t, 10) : parseFloat(t.replace(',', '.')));
+    return t === '' ? '' : int ? parseInt(t, 10) : parseFloat(t.replace(',', '.'));
   };
-  const field = (label, k, opts = {}) => html`<label class="flex flex-col gap-1">
-    <span class="text-xs text-muted">${label}</span>
-    <input class=${inputCls} inputmode=${opts.int ? 'numeric' : 'decimal'} value=${m[k] ?? ''} placeholder=${opts.ph || 'Provider default'}
-      onChange=${num(k, opts.int)} />
-    ${opts.hint && html`<span class="text-xs text-faint">${opts.hint}</span>`}
-  </label>`;
+  const field = (label, k, opts = {}) => html`<${DraftInput} label=${label} value=${m[k]}
+    inputmode=${opts.int ? 'numeric' : 'decimal'} placeholder=${opts.ph || 'Provider default'} hint=${opts.hint}
+    parse=${parseNum(opts.int)} onCommit=${(v) => put(k, v)} />`;
   return html`<div class=${cx(m.listed === false && !open && 'opacity-50')}>
     <div class="flex items-center gap-2 px-3 h-9">
       <button type="button" data-model-toggle onClick=${() => setOpen(!open)} aria-expanded=${open} class="flex-1 min-w-0 flex items-center gap-2 text-left">
@@ -835,10 +849,8 @@ function ModelRow({ model: m, providerStyle, onChange, onRemove }) {
         <span class="text-xs text-faint">Imported from the provider's catalog when it declares one. The type decides where a model can be used — a type no role uses yet appears in no picker.</span>
         ${UNUSED_MODEL_TYPES.has(m.modelType) && html`<span class="text-xs text-faint">A model with this type stays out of every picker.</span>`}
       </label>
-      <label class="flex flex-col gap-1">
-        <span class="text-xs text-muted">Display name</span>
-        <input class=${inputCls} value=${m.name ?? ''} placeholder=${m.id} onChange=${(e) => put('name', e.target.value.trim())} />
-      </label>
+      <${DraftInput} label="Display name" value=${m.name} placeholder=${m.id}
+        parse=${(raw) => raw.trim()} onCommit=${(v) => put('name', v)} />
       ${kind && html`<p class="sm:col-span-2 text-xs text-muted border-t border-line pt-3">
         ${set > 0 ? `${set} option${set === 1 ? '' : 's'} saved. ` : ''}${media ? 'Generation options' : 'Voice and language defaults'} are set where the model is used:
         <a class="underline" href=${'#/settings/models/' + MEDIA_TAB[kind]}>Models → ${MEDIA_TAB[kind][0].toUpperCase() + MEDIA_TAB[kind].slice(1)}</a>.
@@ -886,7 +898,6 @@ export const FIELDS = [
     { key: 'conversation.idle_compact_lead', label: 'Idle compaction lead', desc: 'How long before the cache expires the compaction starts, e.g. 60s. At least 30s.', type: 'duration' },
     { key: 'conversation.idle_compact_min_tokens', label: 'Idle compaction minimum', desc: 'Smallest context, in tokens, worth compacting when idle.', type: 'int' },
     { key: 'conversation.auto_continue', label: 'Auto continue interrupted turns', desc: `${AUTO_CONTINUE_LIMIT} Off by default. Each room can override it from its interruption card.`, type: 'bool' },
-    { key: 'conversation.auto_continue_window', label: 'Auto continue window', desc: 'How long after a restart or network cut an interrupted turn may resume on its own, e.g. 5m (the default). At least 1m.', type: 'duration' },
   ] },
   { group: 'Agents', note: 'Checked every minute.', items: [
     { key: 'agents.idle_timeout', label: 'Stop idle agents after', desc: 'How long an agent may run no turn before it stops; the next message starts it again. At least 1m, e.g. 5m. Agents set to start with the server stay.', type: 'duration' },

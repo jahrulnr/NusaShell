@@ -108,14 +108,145 @@ test('a finished first turn reads the thread and settles', async () => {
   assert.equal(location.hash, '#/c/c_1');
 });
 
-test('the first read racing the server\'s save retries instead of showing "not found"', async () => {
-  serveThread('c_1', { infoFails: 1 });
+// infoReads counts the room-record GETs — the read a stream frame or the
+// terminal owes is told apart from the ones the open itself made.
+const infoReads = (id) => calls.filter((c) => c.method === 'GET' && c.url === `/api/conversations/${id}`).length;
+
+// unsavedThread answers every info read 404 until persisted flips — the
+// record the worker has not written yet, however many reads race it.
+function unsavedThread(id) {
+  const gate = { persisted: false };
+  mockApi({
+    [`POST /api/conversations/${id}/inputs`]: [201, { data: { inputId: 'in_q', position: 1 } }],
+    [`GET /api/conversations/${id}/messages`]: () => [200, { messages: [], effectiveStart: 0, total: 0 }],
+    [`GET /api/conversations/${id}`]: () => gate.persisted
+      ? { id, title: 'Thread', workspace: '' }
+      : [404, { code: 'not_found', detail: 'no such thread' }],
+  });
+  return gate;
+}
+
+const deferred = () => {
+  let resolve;
+  const promise = new Promise((res) => { resolve = res; });
+  return { promise, resolve };
+};
+
+test('a minted room whose record is still saving never reports itself missing', async () => {
+  const gate = unsavedThread('c_1');
+  const cmd = firstSend('hello');
+  opened(cmd, 'c_1');
+  await sleep(20);
+  assert.equal(state.rooms.c_1.infoStatus, 'loading');
+  assert.notEqual(state.rooms.c_1.infoStatus, 'notfound');
+  // The first streamed frame owes a fresh info read; the record still is
+  // not there, so the room stays loading rather than reporting missing.
+  const before = infoReads('c_1');
+  ws.serve({ type: 'turn.delta', conversationId: 'c_1', turnId: 't1', seq: 1, payload: { text: 'Hi' } });
+  await sleep(20);
+  assert.ok(infoReads('c_1') > before, 'the first stream frame did not re-read the room');
+  assert.equal(state.rooms.c_1.infoStatus, 'loading');
+  // Once the record lands, the terminal refresh resolves it. The delta
+  // took seq 1, so the terminal carries seq 2 — applyFrame drops a replay.
+  gate.persisted = true;
+  ws.serve({ type: 'turn.completed', requestId: cmd.requestId, conversationId: 'c_1', turnId: 't1', seq: 2, payload: { userMessagePersisted: true } });
+  await sleep(40);
+  assert.equal(state.rooms.c_1.infoStatus, 'ready');
+  assert.equal(state.rooms.c_1.infoPending, false);
+});
+
+test('a first send whose record never lands reports the room missing at terminal', async () => {
+  unsavedThread('c_1');
+  const cmd = firstSend('hello');
+  opened(cmd, 'c_1');
+  await sleep(20);
+  assert.equal(state.rooms.c_1.infoStatus, 'loading');
+  terminal(cmd, 'turn.completed', 'c_1', { userMessagePersisted: true });
+  await sleep(40);
+  assert.equal(state.rooms.c_1.infoStatus, 'notfound');
+  assert.equal(state.rooms.c_1.infoPending, false);
+});
+
+test('a directly opened room that answers 404 still reports itself missing', async () => {
+  serveThread('c_gone', { infoFails: 99 });
+  chat.navigate('#/c/c_gone');
+  await sleep(30);
+  assert.equal(state.rooms.c_gone.infoStatus, 'notfound');
+});
+
+test('a pending first send does not leak its missing answer into the next room', async () => {
+  serveThread('c_1', { infoFails: 99 });
   const cmd = firstSend('hello');
   opened(cmd, 'c_1');
   await sleep(10);
-  assert.notEqual(state.rooms.c_1.infoStatus, 'notfound');
-  await sleep(300);
-  assert.equal(state.rooms.c_1.infoStatus, 'ready');
+  assert.equal(state.rooms.c_1.infoStatus, 'loading');
+  // Leave mid-admission, then open a room that is really gone: its own
+  // read knows nothing of the pending one.
+  chat.navigate('#/');
+  serveThread('c_gone', { infoFails: 99 });
+  chat.navigate('#/c/c_gone');
+  await sleep(30);
+  assert.equal(state.rooms.c_gone.infoStatus, 'notfound');
+});
+
+// lateReadThread holds the first info GET until released, then answers it
+// 404; every read after that is the route's own answer.
+function lateReadThread(id, after) {
+  const held = deferred();
+  let infoCalls = 0;
+  mockApi({
+    [`POST /api/conversations/${id}/inputs`]: [201, { data: { inputId: 'in_q', position: 1 } }],
+    [`GET /api/conversations/${id}/messages`]: () => [200, { messages: [], effectiveStart: 0, total: 0 }],
+    [`GET /api/conversations/${id}`]: async () => {
+      if (++infoCalls === 1) {
+        await held.promise;
+        return [404, { code: 'not_found', detail: 'no such thread' }];
+      }
+      return typeof after === 'function' ? after() : after;
+    },
+  });
+  return held;
+}
+
+test('a late 404 from an admission-started info read never marks the minted room missing', async () => {
+  const held = lateReadThread('c_1', { id: 'c_1', title: 'Thread', workspace: '' });
+  const cmd = firstSend('hello');
+  opened(cmd, 'c_1');
+  await sleep(20);
+  const r = state.rooms.c_1;
+  // Record every infoStatus the room takes from here on: the held read's
+  // 404 lands after the terminal already cleared the pending flag, and it
+  // must still read as pending because the request started during admission.
+  const seen = [];
+  let cur = r.infoStatus;
+  Object.defineProperty(r, 'infoStatus', {
+    configurable: true, enumerable: true,
+    get: () => cur,
+    set: (v) => { seen.push(v); cur = v; },
+  });
+  terminal(cmd, 'turn.completed', 'c_1', { userMessagePersisted: true });
+  await sleep(20);
+  held.resolve();
+  await sleep(60);
+  assert.ok(!seen.includes('notfound'), `infoStatus took notfound: ${seen}`);
+  assert.equal(r.infoStatus, 'ready');
+  assert.equal(r.infoPending, false);
+  assert.equal(r.live, null);
+});
+
+test('a post-terminal 404 is still authoritative even when the admission read was late', async () => {
+  const held = lateReadThread('c_1', () => [404, { code: 'not_found', detail: 'no such thread' }]);
+  const cmd = firstSend('hello');
+  opened(cmd, 'c_1');
+  await sleep(20);
+  terminal(cmd, 'turn.completed', 'c_1', { userMessagePersisted: true });
+  await sleep(20);
+  held.resolve();
+  await sleep(60);
+  // The retry the terminal's refresh queued started after the flag cleared,
+  // so its 404 is the authoritative missing answer.
+  assert.equal(state.rooms.c_1.infoStatus, 'notfound');
+  assert.equal(state.rooms.c_1.infoPending, false);
 });
 
 test('a first message the server never saved returns to the home composer', async () => {

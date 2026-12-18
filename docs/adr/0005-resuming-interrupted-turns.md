@@ -19,6 +19,51 @@ exposed in Settings → General → Conversation (a value under 1 minute is
 raised to 1 minute) — so the owner tunes the window without a code change.
 The one-attempt bound (`attempted`, `continueCap`) is unchanged.
 
+**Amended — 2026-12-18:** decision 6's tail rule now names the third safe
+shape a restart actually leaves: an assistant `tool_calls` step whose origin
+calls all have terminal output. The harness still never re-runs those calls;
+the already-persisted outputs are evidence the resumed model reads. A call
+with no output remains forbidden, and this tail takes no nudge because the
+model has not answered after the tool evidence. Recorded on ticket #298.
+
+**Amended — 2026-12-18 (evening, ticket #301):** decision 7's window is
+removed entirely, the cause vocabulary gains `died`, and the bound becomes a
+durable per-chain budget of 10 — the shape opencode v2 proved, which the
+owner chose after reviewing both designs:
+
+- **The window measured the wrong dimension.** It counted downtime the
+  harness was dead for as staleness, so a machine off longer than the
+  window silently forfeited every owed continuation — the exact case the
+  feature exists for ("we don't know how long the user's machine will be
+  off"). An unfinished turn is an obligation; it does not decay. The
+  `conversation.auto_continue_window` setting leaves with the window (a
+  retired key, dropped on strict decode).
+- **`died` covers ungraceful death.** A stored `running` with no live turn
+  already hydrates as an interruption; the cause of that synthesis is now
+  `died` rather than `restart` — a planned shutdown's teardown records its
+  own outcome, so the word left behind can only mean power loss, a kill,
+  or a crash, and the cause does not pretend to know which. What reads
+  cannot synthesize, the boot settle writes: origin tool calls the dead
+  process never settled are stamped `interrupted — nusashell died before
+  this tool finished` with the failed verdict, the same truth the graceful
+  teardown writes (owner-approved wording). The stamp means the outcome
+  was never recorded — a hard-died tool's side effect may or may not have
+  happened — and stamping is precisely what keeps decision 8 standing: a
+  call with terminal output is never re-executed, and the model decides
+  with the honest evidence. This uncertainty is the one the graceful path
+  already accepts, strictly milder than opencode's at-least-once
+  re-execution.
+- **The crash-loop budget replaces the window as the cost bound.** A
+  durable counter on the conversation increments atomically with the spent
+  attempt — before the continuation posts, so a death inside the continued
+  turn is counted by the next boot and the budget cannot be dodged. It
+  survives the interruption record's replacement (a crash-loop writes a
+  fresh record each boot), and resets when the chain breaks: a completed
+  or failed outcome, or a cut the owner or a leaving caller caused. At 10
+  the eligibility refuses; manual retries are the owner's and never count.
+  The one-attempt-per-interruption bound (`attempted`) and the two-at-once
+  cap are unchanged.
+
 ## Context
 
 A turn can stop without finishing for four different reasons, and today all
@@ -133,8 +178,11 @@ the continuation.
    truncated text; continuing without a nudge invites it to treat the answer as
    complete. After a **user message with no reply at all**, the model has
    nothing to conclude from — a plain resume is correct and a nudge would be
-   noise. After a **tool call with no result**, automatic continuation is
-   forbidden outright (decision 8), so the question does not arise.
+   noise. After an assistant `tool_calls` step whose calls all have terminal
+   output, a plain resume is likewise correct: the model has not answered after
+   the tool evidence it can already read. After a **tool call with no result**,
+   automatic continuation is forbidden outright (decision 8), so the question
+   does not arise.
 
 6. **Eligibility is a predicate, not a mood.** An automatic continuation runs
    only when all of these hold:
@@ -142,19 +190,21 @@ the continuation.
    | condition | why |
    |---|---|
    | the room is a provider room | an agent keeps its own dialogue; `Resume` already refuses a partial agent turn |
-   | the tail is an interrupted assistant reply, or a user message with no reply | anything else is not an interruption |
+   | the tail is an interrupted assistant reply, a user message with no reply, or an assistant `tool_calls` step | anything else is not an interruption |
    | no origin tool call is left without a result | `Resume` would run it again |
-   | the interruption cause is `restart` or a transient transport failure | an owner's Stop is final |
+   | the interruption cause is `restart`, `died`, or a transient transport failure | an owner's Stop is final |
    | the room's worker queue is empty | `Resume` is preemptive and would cut an accepted cross-thread message |
-   | the interruption is inside the window and under the attempt budget | see decision 7 |
+   | the continuation chain is under the crash-loop budget | see decision 7 |
    | the room permission resolves to `on` | decision 2 |
 
-7. **Bounds: one attempt, sixty minutes, and the permission never loosens
-   them.** One automatic continuation per interruption, only when the
-   interruption happened within the last 60 minutes, and never twice for the
-   same tail. These are numbers, not ranges: `60 minutes` and `one attempt`.
-   Raising the window is a new decision that must arrive with measured token
-   consumption, not an estimate. The attempt stops immediately on: a 4xx from the provider
+7. **Bounds: one attempt per interruption, ten per chain, and the
+   permission never loosens them.** One automatic continuation per
+   interruption, never twice for the same tail, and at most ten chained
+   automatic continuations before the turn is left for the owner — the
+   durable budget the 2026-12-18 evening amendment describes. There is no
+   clock in the predicate: the interruption's age is irrelevant because the
+   harness being dead is exactly when it could not have run. The attempt
+   stops immediately on: a 4xx from the provider
    (auth, invalid request, 413), the owner cancelling, the owner writing in the
    room after the interruption, a tool call left without a result, a non-empty
    queue, an unbound or deleted provider, a deleted room. Ticking **Auto
@@ -164,10 +214,11 @@ the continuation.
 8. **A tool is never re-run automatically.** No tool declares idempotency, and
    `exec` is an arbitrary shell — repeating it can commit twice, deploy twice,
    or delete twice. The harness reports what ran and who stopped it; deciding
-   to run it again belongs to the model on a later turn, or to the owner. This
-   is also why decision 6 forbids a tail with unanswered calls: `Resume` runs
-   them, so an automatic resume there would be exactly the repetition this
-   decision rules out.
+   to run it again belongs to the model on a later turn, or to the owner. An
+   interrupted output is still a terminal output for this gate: it is evidence
+   of a stopped call, not a successful side effect. This is also why decision 6
+   forbids a tail with unanswered calls: `Resume` runs them, so an automatic
+   resume there would be exactly the repetition this decision rules out.
 
 9. **The interruption's cause is persisted per message.** The card must be able
    to name why the turn stopped, and `finish=interrupted` cannot: it is the same
@@ -178,8 +229,8 @@ the continuation.
    be evaluated at all.
 
 10. **A manual retry always wins and cancels what has not run.** If the owner
-    presses Retry while an automatic continuation is still pending (inside the
-    window, queue busy, waiting for a condition to clear), the automatic one is
+    presses Retry while an automatic continuation is still pending (queue
+    busy, waiting for a condition to clear), the automatic one is
     dropped, not duplicated. If the owner writes in the room, the same applies.
 
 11. **No automatic failover.** If the room's provider or model is gone, the
@@ -204,8 +255,8 @@ the continuation.
 
 - Each automatic continuation re-sends the room's whole history; six rooms
   resuming at boot is six full contexts the owner did not ask for in that
-  moment. The window and the one-attempt budget bound it, they do not make it
-  free.
+  moment. The crash-loop budget and the one-attempt bound bound it, they
+  do not make it free.
 - A new `LLMUserType` value touches a shared predicate (`EditableMessage`) and
   three call sites; getting one of them wrong either lets a nudge be edited or
   counts it as an owner message.
@@ -221,8 +272,6 @@ the continuation.
 - Re-running interrupted tools, or any tool-idempotency metadata.
 - Automatic failover to another provider or model.
 - Continuing agent rooms, whose runtime owns its own dialogue.
-- Catching up a continuation for a room interrupted days ago; the window is
-  deliberate.
 - A per-turn permission — the permission is per room, and a single attempt is
   the **Continue now** button's job.
 

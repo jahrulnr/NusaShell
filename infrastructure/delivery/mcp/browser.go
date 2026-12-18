@@ -162,7 +162,7 @@ func Browser(app *appbrowser.App) Catalog {
 			// Every browser tool's answer names the tabs when there are several,
 			// so the agent sees which one the next call acts on. This is the one
 			// place a result is sent out.
-			if tabs := app.Tabs(convID); len(tabs) > 1 {
+			if tabs, err := app.Tabs(ctx, convID); err == nil && len(tabs) > 1 {
 				if res.Text != "" {
 					res.Text += "\n"
 				}
@@ -358,7 +358,10 @@ func callBrowser(ctx context.Context, app *appbrowser.App, convID, tool string, 
 func callTabs(ctx context.Context, app *appbrowser.App, convID, action, id, url string) (appbrowser.Result, error) {
 	switch action {
 	case "list":
-		tabs := app.Tabs(convID)
+		tabs, err := app.Tabs(ctx, convID)
+		if err != nil {
+			return appbrowser.Result{}, err
+		}
 		if len(tabs) == 0 {
 			return appbrowser.Result{Text: "no browser tabs open"}, nil
 		}
@@ -385,7 +388,7 @@ func callTabs(ctx context.Context, app *appbrowser.App, convID, action, id, url 
 		if id == "" {
 			return appbrowser.Result{}, fmt.Errorf("id is required to close a tab")
 		}
-		if err := app.CloseTab(convID, id); err != nil {
+		if err := app.CloseTab(ctx, convID, id); err != nil {
 			return appbrowser.Result{}, err
 		}
 		return appbrowser.Result{Text: "closed " + id}, nil

@@ -24,3 +24,9 @@ The Browser pane shows the conversation's page. Use it to watch navigation and p
 - **The page fails to load:** try opening the URL in the browser pane first and inspect the browser console for page errors.
 
 See [adapters and tools](../adapters.md) for the built-in tool catalog.
+
+## Desktop app
+
+When the NusaShell Desktop app starts its own Core, a thread opened in the app drives the app's own Chromium windows instead of the Chrome profile described above. The browser tools work the same way — open, navigate, snapshot, screenshot, and tab management — and screenshots arrive as PNG images. Each thread keeps its own set of windows, separate from other threads and from the Core browser used by the web interface and CLI on the same Core.
+
+The Desktop browser is lighter: there is no Browser side-pane live view, and page input, console and eval, recordings, annotations, network routes, and login autofill are unavailable — those calls report "not implemented" for a Desktop-bound thread. Addresses must be absolute `http`/`https` URLs without credentials. Tabs live in memory and close with the app, so nothing persists between launches. When Desktop attaches to an already-running Core instead of starting one, threads keep using the Core browser.

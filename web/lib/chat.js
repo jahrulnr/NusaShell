@@ -58,6 +58,10 @@ function blankRoom(key, id) {
   return {
     key, id,
     info: null, infoStatus: id ? 'loading' : 'ready', infoError: null,
+    // infoPending marks a first-send admission whose room record has not
+    // landed yet: a 404 on its info read means "not persisted", not
+    // "missing". It clears when the record arrives or the turn ends.
+    infoPending: false,
     sidekick: null, lead: null,
     messages: [], hist: { status: id ? 'loading' : 'ready', error: null, start: 0, total: 0, more: false },
     // scrollAnchor is where the reader left the transcript — { bottom:
@@ -155,7 +159,7 @@ export const isBusy = (r) => !!(r.live || r.pendingOpen || r.settling);
 
 // roomBusy is what a composer answers to: the room is working, or a native
 // command it started is still running. A command is not a turn — it has no
-// live turn to hold — so Enter during one queues instead of sending into a
+// live turn to hold — so Alt+Enter during one queues instead of sending into a
 // refusal. isBusy stays the narrower question (a turn is running), which edit,
 // retry, and the header's Compact button ask.
 export const roomBusy = (r) => isBusy(r) || !!r.command;
@@ -1134,6 +1138,10 @@ const fresh = (at) => at && Date.now() - at < ROOM_TTL;
 // one fetch) and TTL-gated: a fresh, un-staled read skips the request
 // entirely. force and a marked stale both defeat the TTL.
 export async function loadInfo(r, { force = false, created = false } = {}) {
+  // A read started for a locally admitted first send marks the room's
+  // info pending before it flies, so a 404 that lands while the worker
+  // is still persisting the record reads as pending, not missing.
+  if (created) r.infoPending = true;
   if (r.infoFlight) {
     // A need that lands mid-flight must not be answered by the older
     // data it returns — queue one follow-up behind the running fetch.
@@ -1146,8 +1154,12 @@ export async function loadInfo(r, { force = false, created = false } = {}) {
     do {
       r.infoAgain = false;
       const shown = [r.info, r.infoStatus, r.infoError, r.queueState];
-      for (let attempt = 0; ; attempt++) {
+      for (;;) {
         const seen = writes;
+        // The pending mark belongs to the request: a read started while the
+        // first send's admission was open classifies its 404 as pending even
+        // when the answer lands after the terminal already cleared the flag.
+        const pending = r.infoPending;
         try {
           const info = await api.conversation(r.id);
           // A change applied here while this read was in flight outranks the
@@ -1171,18 +1183,24 @@ export async function loadInfo(r, { force = false, created = false } = {}) {
           r.infoError = null;
           r.infoAt = Date.now();
           r.infoStale = false;
+          r.infoPending = false;
         } catch (err) {
           // turn.opened mints the room before the worker persists it, so
-          // a first read of a brand-new room can race ahead of that write
-          // and answer 404. One short retry turns the race into a loading
-          // header instead of a "thread not found" screen; a room deleted
-          // in the same window still falls through to notfound.
-          if (created && err.status === 404 && !r.info && attempt === 0) {
-            await new Promise((resolve) => setTimeout(resolve, 200));
-            continue;
+          // reads of a brand-new room can race ahead of that write and
+          // answer 404. A read started during the first send's admission
+          // treats that 404 as pending, not missing — even when it lands
+          // after the terminal cleared the flag — because the record may
+          // still be landing; the refresh the terminal queued reads again
+          // and is the authoritative one. A read started after the clear,
+          // and a room the route opened directly, was already persisted,
+          // so its 404 still means gone.
+          if (err.status === 404 && !r.info && pending) {
+            r.infoStatus = 'loading';
+            r.infoError = null;
+          } else {
+            r.infoStatus = err.status === 404 ? 'notfound' : 'error';
+            r.infoError = errorText(err);
           }
-          r.infoStatus = err.status === 404 ? 'notfound' : 'error';
-          r.infoError = errorText(err);
         }
         break;
       }
@@ -2101,7 +2119,7 @@ function prependDraft(r, text, refs, files) {
   r.refs = [...liveReferences(text, refs), ...kept];
 }
 
-// CATALOG_HOLD_MS is how long Enter waits when the first line is a name this
+// CATALOG_HOLD_MS is how long Alt+Enter waits when the first line is a name this
 // room has not classified yet. Past that, the text stays and the owner is told.
 const CATALOG_HOLD_MS = 1000;
 
@@ -2118,7 +2136,7 @@ function commandDecided(r, name) {
 }
 
 // holdForCatalog keeps the draft and dispatches once the catalog answers,
-// with the same rules as a catalog that was already here. A second Enter
+// with the same rules as a catalog that was already here. A second Alt+Enter
 // while this wait is open does nothing. A catalog that fails, or that is
 // still out when the bound ends, is said; the text is not sent and not cleared.
 function holdForCatalog(r, text, refs, files, steerTurnId, queue) {
@@ -2154,7 +2172,7 @@ function holdForCatalog(r, text, refs, files, steerTurnId, queue) {
   });
 }
 
-// submit is the composer's Enter: steer a turn the server declared
+// submit is the composer's Alt+Enter: steer a turn the server declared
 // steerable, queue behind a busy room, or send now. refs are the draft's
 // selections (editor offsets); files are the uploads attached to the draft.
 // All three modes carry the same message — they differ only in timing.
@@ -2893,6 +2911,10 @@ function onFrame(f) {
   if (f.type !== 'turn.opened' && !r.live.promptRead) {
     r.live.promptRead = true;
     readLivePrompt(r);
+    // The minted record lands around the turn's first streamed frame, so
+    // a pending info read tries again through the ordinary path. The
+    // terminal refresh remains the authoritative read.
+    if (r.infoPending) loadInfo(r);
   }
   const compacting = r.live.phase?.phase === 'compacting';
   if (!applyFrame(r.live, f)) return;
@@ -3031,7 +3053,7 @@ function onError(f) {
     })) return;
     if (s) restoreDraft(r, s.text, s.references, s.files, s.recording);
   } else if (req.kind === 'watch') {
-    if (r.live && !r.live.terminal) { r.live = null; loadHistory(r); }
+    if (r.live && !r.live.terminal) { r.live = null; r.infoPending = false; loadHistory(r); }
   }
   toast(f.message || 'The server rejected the command.', 'error');
   emit();
@@ -3083,6 +3105,7 @@ function onResync(f) {
     onTerminal(r, terminal);
   } else {
     r.live = null;
+    r.infoPending = false;
     for (const s of r.steers) if (s.turnId === f.turnId) s.state = 'unknown';
     loadInfo(r);
     loadHistory(r);
@@ -3206,6 +3229,9 @@ async function onTerminal(r, f) {
     return;
   }
   r.minted = null;
+  // The admission is over: the refresh below reads authoritatively, so a
+  // 404 now means the record is really gone rather than still landing.
+  r.infoPending = false;
   if (f.type === 'turn.failed') {
     // Never started: the server took no user line for this turn.
     const unstarted = p.userMessagePersisted === false;

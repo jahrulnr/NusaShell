@@ -396,10 +396,13 @@ function HeartbeatFold({ room, item, renderItem }) {
 function HeartbeatCut({ room, item, renderItem }) {
   const [open, setOpen] = useOpen(item.id);
   const run = item.run;
-  const restart = item.reason === 'restart';
-  const label = restart ? 'cut off by a NusaShell restart' : 'ended without a reply';
-  const title = restart
+  const label = item.reason === 'restart' ? 'cut off by a NusaShell restart'
+    : item.reason === 'died' ? 'cut off — the server died'
+    : 'ended without a reply';
+  const title = item.reason === 'restart'
     ? 'NusaShell restarted during this heartbeat, so it never replied — its checks are inside'
+    : item.reason === 'died'
+    ? 'The server died during this heartbeat, so it never replied — its checks are inside'
     : 'This heartbeat ended without a reply';
   return html`<div data-heartbeat-cut=${item.reason}>
     <button type="button" onClick=${() => setOpen(!open)} aria-expanded=${open}
@@ -979,6 +982,7 @@ function dismissInterruption(room) {
 
 const INTERRUPTION_TITLES = {
   restart: 'Interrupted by a restart',
+  died: 'Interrupted — the server died',
   transient: 'Interrupted by a network drop',
   user: 'You stopped this turn',
   'caller-gone': 'The turn was cut off',
@@ -1010,7 +1014,7 @@ export function InterruptedCard({ room }) {
       toast(errorText(e));
     }
   };
-  const cut = i.cause === 'restart' || i.cause === 'transient';
+  const cut = i.cause === 'restart' || i.cause === 'died' || i.cause === 'transient';
   let note = '';
   if (room.info?.continuing) note = 'Continuing automatically…';
   else if (provider && cut && !i.attempted) note = `${AUTO_CONTINUE_LIMIT} Sending a message or Continue now cancels a pending attempt.`;

@@ -6,7 +6,6 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
@@ -84,6 +83,13 @@ type Conversation struct {
 	// turn was cut and when. Like failure it is room state, not a message:
 	// a turn cut before its reply has no assistant line to carry the cause.
 	interruption *valueobject.TurnInterruption
+	// continueChain counts the automatic continuations this turn chain has
+	// already spent, across every interruption record replacement — the
+	// crash-loop budget (ADR-0005 decision 7 as amended). It survives a
+	// continuable interruption overwriting the last and resets when the
+	// chain breaks: a completed or failed outcome, or a cut the owner or
+	// a leaving caller caused.
+	continueChain int
 	// autoContinue is the room's pick for resuming an interrupted turn;
 	// "" inherits the server default.
 	autoContinue enum.AutoContinue
@@ -606,6 +612,9 @@ func (c *Conversation) SetTerminal(v string) {
 	if v != "interrupted" {
 		c.interruption = nil
 	}
+	if v == "completed" {
+		c.continueChain = 0
+	}
 }
 
 // Fail records the turn's failed outcome and the public failure behind it.
@@ -613,6 +622,7 @@ func (c *Conversation) Fail(f valueobject.TurnFailure) {
 	c.terminal = "failed"
 	c.failure = &f
 	c.interruption = nil
+	c.continueChain = 0
 }
 
 // Interrupt records the turn's interrupted outcome and what cut it. The
@@ -621,6 +631,9 @@ func (c *Conversation) Interrupt(v valueobject.TurnInterruption) {
 	c.terminal = "interrupted"
 	c.interruption = &v
 	c.failure = nil
+	if v.Cause == enum.InterruptCauseUser || v.Cause == enum.InterruptCauseCallerGone {
+		c.continueChain = 0
+	}
 }
 
 // Failure is the stored outcome behind a failed terminal. ok is false when
@@ -642,6 +655,13 @@ func (c *Conversation) Interruption() (valueobject.TurnInterruption, bool) {
 	}
 	return *c.interruption, true
 }
+
+// ContinueChain is the crash-loop budget already spent on this turn chain —
+// how many automatic continuations have run without the chain breaking.
+func (c *Conversation) ContinueChain() int { return c.continueChain }
+
+// SetContinueChain restores the stored budget on hydration.
+func (c *Conversation) SetContinueChain(n int) { c.continueChain = n }
 
 // SetAutoContinue records the room's pick for resuming an interrupted
 // turn; the empty value inherits the server default.
@@ -684,7 +704,15 @@ const (
 	ContinueReasonWindow         = "window"
 	ContinueReasonPermission     = "permission"
 	ContinueReasonTail           = "tail"
+	ContinueReasonBudget         = "budget"
 )
+
+// ContinueChainLimit is the most automatic continuations one turn chain may
+// spend — opencode's durable-attempt shape (ADR-0005 decision 7 as amended):
+// a turn that keeps dying is terminalized by refusal instead of burning a
+// full context on every boot forever. Manual retries are the owner's and
+// never count.
+const ContinueChainLimit = 10
 
 // ContinueVerdict says whether the harness may continue an interrupted
 // turn by itself, and whether the continuation needs the harness nudge:
@@ -698,12 +726,12 @@ type ContinueVerdict struct {
 
 // ContinueEligibility is the aggregate's half of the auto-continue
 // predicate (ADR-0005 decision 6): the room kind, the stored interruption,
-// its cause and age against the caller's window, the permission resolved
-// against the caller's global, and the tail's shape. The gates only the
-// application can see — a live worker, a non-empty queue, a bound
-// provider — are the engine's, and the window is the configured
-// conversation.auto_continue_window the application read.
-func (c *Conversation) ContinueEligibility(now time.Time, globalOn bool, window time.Duration) ContinueVerdict {
+// its cause, the crash-loop budget, the permission resolved against the
+// caller's global, and the tail's shape. The gates only the application
+// can see — a live worker, a non-empty queue, a bound provider — are the
+// engine's. No clock reads here: an unfinished turn is an obligation that
+// does not decay, however long the machine stayed off.
+func (c *Conversation) ContinueEligibility(globalOn bool) ContinueVerdict {
 	no := func(reason string) ContinueVerdict { return ContinueVerdict{Reason: reason} }
 	if c.Runtime() != enum.RuntimeHarness {
 		return no(ContinueReasonRuntime)
@@ -715,11 +743,11 @@ func (c *Conversation) ContinueEligibility(now time.Time, globalOn bool, window 
 	if i.Attempted {
 		return no(ContinueReasonAttempted)
 	}
-	if i.Cause != enum.InterruptCauseRestart && i.Cause != enum.InterruptCauseTransient {
+	if i.Cause != enum.InterruptCauseRestart && i.Cause != enum.InterruptCauseDied && i.Cause != enum.InterruptCauseTransient {
 		return no(ContinueReasonCause)
 	}
-	if now.Sub(i.At) > window {
-		return no(ContinueReasonWindow)
+	if c.continueChain >= ContinueChainLimit {
+		return no(ContinueReasonBudget)
 	}
 	if !c.AutoContinueOn(globalOn) {
 		return no(ContinueReasonPermission)
@@ -748,6 +776,27 @@ func (c *Conversation) ContinueEligibility(now time.Time, globalOn bool, window 
 			}
 		}
 		return ContinueVerdict{OK: true, Nudge: true}
+	case m.Role() == enum.RoleAssistant && m.FinishReason() == enum.FinishReasonToolCalls:
+		// A cut can land after the provider's tool-call step but before the
+		// next model call. That tail is resumable only when every origin call
+		// already has a terminal output: a missing one is exactly what Resume
+		// would execute again, which decision 8 forbids. The model has not
+		// answered after the tool evidence it can read, so this tail resumes
+		// plain rather than with a nudge.
+		origin := 0
+		for _, call := range m.ToolCalls() {
+			if call.Type() != enum.TooltypeOrigin {
+				continue
+			}
+			origin++
+			if !call.HasOutput() {
+				return no(ContinueReasonTail)
+			}
+		}
+		if origin == 0 {
+			return no(ContinueReasonTail)
+		}
+		return ContinueVerdict{OK: true}
 	case m.Role() == enum.RoleUser && continueTailInput(m.UserType()):
 		// A prompt with no reply: the model has nothing to conclude from,
 		// so a plain resume is correct.
@@ -763,9 +812,10 @@ func continueTailInput(t enum.LLMUserType) bool {
 	return t.OwnerInput() || t == enum.LLMUserTypeRelay || t == enum.LLMUserTypeEvent
 }
 
-// MarkContinueAttempted spends the interruption's one automatic attempt:
-// persisted before the continuation posts, so a crash can never run it
-// twice.
+// MarkContinueAttempted spends the interruption's one automatic attempt and
+// counts it against the chain budget: persisted before the continuation
+// posts, so a crash can neither run it twice nor dodge the budget — a death
+// inside the continued turn is counted by the next boot's read.
 func (c *Conversation) MarkContinueAttempted() {
 	if c.interruption == nil {
 		return
@@ -773,6 +823,7 @@ func (c *Conversation) MarkContinueAttempted() {
 	v := *c.interruption
 	v.Attempted = true
 	c.interruption = &v
+	c.continueChain++
 }
 
 // SetPersona names the persona the room runs. The default one is stored as

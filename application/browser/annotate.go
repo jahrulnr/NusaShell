@@ -46,6 +46,9 @@ func (a *App) running(convID string) (dservice.BrowserSession, error) {
 
 // Annotate marks the live page and keeps the mark for the composer.
 func (a *App) Annotate(ctx context.Context, convID string, in AnnotateInput) (AnnotationPick, error) {
+	if a.nativeBound(convID) {
+		return AnnotationPick{}, errNativeUnsupported
+	}
 	if a.uploads == nil || a.picks == nil {
 		return AnnotationPick{}, apperror.New(503, "annotations unavailable", nil)
 	}
@@ -115,6 +118,9 @@ func (a *App) Annotation(ctx context.Context, convID, id string) (Result, error)
 
 // PreviewAnnotate is the element under a hover point.
 func (a *App) PreviewAnnotate(ctx context.Context, convID string, x, y float64) (dservice.BrowserMarkPreview, error) {
+	if a.nativeBound(convID) {
+		return dservice.BrowserMarkPreview{}, errNativeUnsupported
+	}
 	s, err := a.running(convID)
 	if err != nil {
 		return dservice.BrowserMarkPreview{}, err

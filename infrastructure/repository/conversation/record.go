@@ -67,6 +67,10 @@ type metaRecord struct {
 	// Interruption is the outcome behind an interrupted terminal; omitted
 	// otherwise — including rooms interrupted before causes were recorded.
 	Interruption *turnInterruptionRecord `json:"interruption,omitempty"`
+	// ContinueChain is the crash-loop budget the turn chain already spent —
+	// outcome state like the triple itself: it survives an interruption
+	// record replacing the last, so it cannot sit inside the record.
+	ContinueChain int `json:"continueChain,omitempty"`
 	// AutoContinue is the room's resume pick; absent = inherit the server
 	// default, so on/off are the only words ever stored.
 	AutoContinue string `json:"autoContinue,omitempty"`
@@ -166,6 +170,7 @@ func metaFor(conv *aggregate.Conversation) metaRecord {
 	if i, ok := conv.Interruption(); ok {
 		m.Interruption = &turnInterruptionRecord{Cause: i.Cause.String(), At: i.At, Attempted: i.Attempted}
 	}
+	m.ContinueChain = conv.ContinueChain()
 	if v := conv.AutoContinue(); v != enum.AutoContinueInherit {
 		m.AutoContinue = v.String()
 	}

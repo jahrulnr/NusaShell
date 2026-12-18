@@ -24,6 +24,9 @@ const (
 
 // StartRecording records the thread's tab.
 func (a *App) StartRecording(ctx context.Context, convID, env string) (drepo.RecordingMeta, error) {
+	if a.nativeBound(convID) {
+		return drepo.RecordingMeta{}, errNativeUnsupported
+	}
 	if a.recordings == nil {
 		return drepo.RecordingMeta{}, apperror.New(503, "recordings are not available", nil)
 	}
@@ -61,8 +64,18 @@ func (a *App) liveRecording(convID string) (drepo.RecordingWriter, error) {
 }
 
 // PauseRecording and ResumeRecording hold and continue the live recording.
-func (a *App) PauseRecording(convID string) error  { return a.recordingStep(convID, true) }
-func (a *App) ResumeRecording(convID string) error { return a.recordingStep(convID, false) }
+func (a *App) PauseRecording(convID string) error {
+	if a.nativeBound(convID) {
+		return errNativeUnsupported
+	}
+	return a.recordingStep(convID, true)
+}
+func (a *App) ResumeRecording(convID string) error {
+	if a.nativeBound(convID) {
+		return errNativeUnsupported
+	}
+	return a.recordingStep(convID, false)
+}
 func (a *App) recordingStep(convID string, pause bool) error {
 	w, err := a.liveRecording(convID)
 	if err != nil {
@@ -85,6 +98,9 @@ func (a *App) recordingStep(convID string, pause bool) error {
 
 // StopRecording finalizes the live recording, summary included.
 func (a *App) StopRecording(convID string) (drepo.RecordingMeta, error) {
+	if a.nativeBound(convID) {
+		return drepo.RecordingMeta{}, errNativeUnsupported
+	}
 	w, err := a.liveRecording(convID)
 	if err != nil {
 		return drepo.RecordingMeta{}, err

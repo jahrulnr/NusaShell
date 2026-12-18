@@ -1,6 +1,7 @@
-// Composer: per-room draft, Enter to send. While the live turn declares
-// steerable, Enter steers that exact turn and Ctrl/⌘+Enter queues for after
-// it; all three carry the same draft — text, selections, and attachments.
+// Composer: per-room draft — Enter stays the textarea's own newline;
+// Alt+Enter delivers. While the live turn declares steerable, Alt+Enter
+// steers that exact turn and Ctrl/⌘+Enter queues for after it; all three
+// carry the same draft — text, selections, and attachments.
 // A turn that does not declare it, and anything else that keeps the room
 // busy, queues — except an agent Yield path, whose words wait for tools
 // then the next prompt, not the ordinary queue. Stop is always its own control.
@@ -397,8 +398,8 @@ export function Composer({ room }) {
   // a command line; only the draft's own first line can be a command.
   const native = !r.quotes.length && typed && isNativeCommand(r, typed.name) ? typed.name : '';
   const canSend = (hasText || readyFiles.length > 0 || r.quotes.length > 0 || r.recording) && !uploading;
-  // "@" and "/" open the reference picker at the caret; Tab or Enter
-  // picks, Escape closes it until the caret leaves that word.
+  // "@" and "/" open the reference picker at the caret; Tab picks, Escape
+  // closes it until the caret leaves that word.
   const cmds = useCommands(r);
   const [caret, setCaret] = useState(null);
   const [dismissed, setDismissed] = useState('');
@@ -598,43 +599,39 @@ export function Composer({ room }) {
     e.preventDefault();
     attachFiles(r, files);
   };
-  // Enter steers when this turn declared it — attachments included — and
-  // queues otherwise.
+  // The primary action — Alt+Enter or the button — steers when this turn
+  // declared it, attachments included, and takes the room's own routing
+  // otherwise.
   const primary = () => deliver(steerTurnId);
 
   const onKey = (e) => {
-    if (open && e.key === 'Escape' && !e.isComposing) {
+    // An IME's own keys — composition Enter included, and Safari's 229
+    // fallback — are never the composer's shortcuts.
+    if (e.isComposing || e.keyCode === 229) return;
+    if (open && e.key === 'Escape') {
       e.preventDefault();
       setDismissed(triggerKey);
       return;
     }
     const option = open && matches.length ? matches[Math.min(active, matches.length - 1)] : null;
-    // A native command spelled out on the draft's first line runs on Enter:
-    // completing its name again would only add a space, and a command is an
-    // action, not a selection.
-    if (native && e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
-      e.preventDefault();
-      setDismissed(triggerKey);
-      primary();
-      return;
-    }
     // On the "/" tabs Left and Right move between tabs — including onto an
     // empty one, whose body says there is nothing — while Up and Down walk
     // the active tab's rows.
-    if (open && choices.tabs && !e.isComposing && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+    if (open && choices.tabs && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
       e.preventDefault();
       choices.setTab(stepSlashTab(choices.tabs, choices.tab, e.key === 'ArrowRight' ? 1 : -1));
       return;
     }
     // With the menu open, the arrows walk the rows (skipping the ones that
-    // cannot run) and Tab or Enter takes the selected one.
-    if (matches.length && !e.isComposing) {
+    // cannot run) and Tab takes the selected one. Enter is never a pick —
+    // it stays the textarea's newline.
+    if (matches.length) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault();
         setActive((a) => stepRow(matches, a, e.key === 'ArrowDown' ? 1 : -1));
         return;
       }
-      if ((e.key === 'Tab' || e.key === 'Enter') && !e.shiftKey) {
+      if (e.key === 'Tab' && !e.shiftKey) {
         e.preventDefault();
         pick(option);
         return;
@@ -645,27 +642,40 @@ export function Composer({ room }) {
       voice.discard();
       return;
     }
-    if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
-    if (e.shiftKey) return;
+    if (e.key !== 'Enter') return;
+    // Only a lone chord is a shortcut: bare Enter and Shift+Enter stay the
+    // textarea's newline, and a mixed chord — Alt+Ctrl, Alt+Shift, … — is
+    // not one either.
+    const alt = e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey;
+    const queue = (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey;
+    if (!alt && !queue) return;
     e.preventDefault();
-    // Ctrl/⌘+Enter always queues — into the durable queue, behind whatever
-    // the room already holds; plain Enter steers a steerable turn and
-    // otherwise takes the room's own routing.
-    if (e.ctrlKey || e.metaKey) deliver('', true);
-    else primary();
+    // Alt+Enter is the primary button's own path — steer a declared turn,
+    // run a native command, or send — and it retires an open picker
+    // without picking from it.
+    if (alt) {
+      if (open) setDismissed(triggerKey);
+      primary();
+      return;
+    }
+    // Ctrl/⌘+Enter queues into the durable queue, behind whatever the room
+    // already holds — except a native command line, which runs directly:
+    // a command is an action, never a queued message.
+    if (native) primary();
+    else deliver('', true);
   };
 
-  // Words follow the path Enter takes: steer when declared, ordinary queue
-  // when the turn is busy and not steerable. Queue copy never covers a
+  // Words follow the path Alt+Enter takes: steer when declared, ordinary
+  // queue when the turn is busy and not steerable. Queue copy never covers a
   // steerable turn — that path is Cmd/Ctrl+Enter only (menu below).
   const studioPlaceholder = studio === 'image' ? 'Describe the image…' : studio === 'video' ? 'Describe the video…' : studio === 'speech' ? 'Text to read aloud…' : '';
-  // The send control names where Enter puts the draft: steer into a turn
-  // that declared it, queue behind a busy room or one already holding
+  // The send control names where Alt+Enter puts the draft: steer into a
+  // turn that declared it, queue behind a busy room or one already holding
   // inputs, send only into an idle room with an empty queue.
   const queues = busy || hasOpenInputs(r);
   const placeholder = steering ? 'Steer this turn…' : queues ? 'Queue a follow-up…' : studioPlaceholder || (fresh ? 'What should we work on?' : 'Reply…');
   const primaryLabel = native ? `Run /${native}` : steering ? 'Steer' : queues ? 'Add to queue' : 'Send';
-  const primaryTitle = primaryLabel + ' (Enter)';
+  const primaryTitle = primaryLabel + ' (Alt+Enter)';
   // The stack above the textarea scrolls inside its own cap, so a room with
   // many quotes, files, refs or tray notes cannot push the field off screen.
   // It wraps only what it holds — no empty scroll box — and never the
@@ -731,9 +741,9 @@ export function Composer({ room }) {
       ${r.command && (r.command.phase === 'failed'
         ? html`<${CommandFailure} room=${r} field=${ta} />`
         : html`<${CommandReceipt} command=${r.command} />`)}
-      ${studioHint && html`<p class="px-3 pb-1 text-xs text-faint">${studioHint}</p>`}
+      ${studioHint && html`<p class="px-3 pb-1 text-xs text-faint pointer-coarse:hidden">${studioHint}</p>`}
       </div>`}
-      <textarea ref=${ta} rows=${1} value=${r.draft} placeholder=${placeholder} aria-label="Message"
+      <textarea ref=${ta} rows=${1} value=${r.draft} placeholder=${placeholder} aria-label="Message" enterkeyhint="enter"
         role="combobox" aria-autocomplete="list" aria-expanded=${!!(open && (matches.length || choices.message))}
         aria-controls="reference-menu" aria-activedescendant=${open && matches.length ? 'ref-opt-' + Math.min(active, matches.length - 1) : undefined}
         onBeforeInput=${(e) => { edit.current = { start: e.target.selectionStart, end: e.target.selectionEnd, type: e.inputType || '' }; }}
@@ -797,7 +807,7 @@ export function Composer({ room }) {
           ${r.live.canceling ? html`<${Spinner} size=${13} />` : html`<${Icon} name="stop" size=${12} stroke=${3} />`}
         </button>`}
         <div class="relative flex items-center">
-          <button type="button" onClick=${primary} disabled=${!canSend} title=${primaryTitle} aria-label=${primaryLabel}
+          <button type="button" onClick=${primary} disabled=${!canSend} title=${primaryTitle} aria-label=${primaryLabel} aria-keyshortcuts="Alt+Enter"
             class=${cx('h-10 w-10 sm:h-8 sm:w-8 shrink-0 inline-flex items-center justify-center transition',
               steering ? 'rounded-l-full pl-1' : 'rounded-full',
               canSend ? 'bg-fg text-bg hover:opacity-90' : 'bg-panel text-faint border border-line')}>
@@ -811,7 +821,7 @@ export function Composer({ room }) {
           <${Popover} open=${menu} onClose=${() => setMenu(false)} placement="top-end" label="Send options" class="sm:w-60 py-1">
             <button type="button" onClick=${() => { setMenu(false); deliver(steerTurnId); }} disabled=${!canSend}
               class="w-full flex items-center justify-between gap-3 px-3 h-9 hover:bg-hover disabled:opacity-50">
-              <span>Steer this turn</span><${Kbd}>↵</${Kbd}>
+              <span>Steer this turn</span><span class="flex gap-1"><${Kbd}>Alt</${Kbd}><${Kbd}>↵</${Kbd}></span>
             </button>
             <button type="button" onClick=${() => { setMenu(false); deliver('', true); }} disabled=${!canSend}
               class="w-full flex items-center justify-between gap-3 px-3 h-9 hover:bg-hover disabled:opacity-50">

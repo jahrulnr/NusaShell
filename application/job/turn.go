@@ -1388,7 +1388,6 @@ func interruptedReply(parts []entity.MessagePart) (entity.Message, bool, error) 
 // the writes ride a detached ctx — cancellation must not take the
 // cleanup down with it.
 func (d Deps) persistInterrupted(ctx context.Context, convID string, msg *entity.Message) error {
-	ctx = context.WithoutCancel(ctx)
 	if msg == nil {
 		return nil
 	}
@@ -1396,6 +1395,9 @@ func (d Deps) persistInterrupted(ctx context.Context, convID string, msg *entity
 	if err := stampInterrupted(ctx, msg); err != nil {
 		return err
 	}
+	// Storage must outlive the cancel that made this stamp; the marker above
+	// reads the live cause first because WithoutCancel erases it by design.
+	ctx = context.WithoutCancel(ctx)
 	for _, pc := range pending {
 		for _, cur := range msg.ToolCalls() {
 			if cur.ID() == pc.ID() {

@@ -9,6 +9,7 @@ import test from 'node:test';
 import {
   bootstrapElectronRuntime,
   buildBackendEnvironment,
+  corePort,
   defaultCoreURL,
   electronDevArgs,
   installCommand,
@@ -88,6 +89,16 @@ test('default core URL and install commands are platform-specific', () => {
   assert.match(installCommand('linux'), /install\.sh.*\| bash$/);
   assert.match(installCommand('win32'), /install\.ps1 \| iex$/);
   assert.match(installDocsURL(), /github\.com\/jahrulnr\/NusaShell#install-a-release$/);
+});
+
+test('NUSASHELL_ELECTRON_CORE_PORT overrides the default Core port for dev and tests', () => {
+  assert.equal(corePort({}), 10994);
+  assert.equal(corePort({ NUSASHELL_ELECTRON_CORE_PORT: '' }), 10994);
+  assert.equal(corePort({ NUSASHELL_ELECTRON_CORE_PORT: ' 23194 ' }), 23194);
+  assert.equal(defaultCoreURL({ NUSASHELL_ELECTRON_CORE_PORT: '23194' }).toString(), 'http://127.0.0.1:23194/');
+  for (const bad of ['0', '65536', '-1', 'abc', '12.5', '0x10', '080', '10994x']) {
+    assert.throws(() => corePort({ NUSASHELL_ELECTRON_CORE_PORT: bad }), /NUSASHELL_ELECTRON_CORE_PORT/, bad);
+  }
 });
 
 test('core health probe reads /api/health and accepts the ok status', async () => {
@@ -287,13 +298,14 @@ test('bootstrapElectronRuntime surfaces a signal-terminated bootstrap without an
 test('the shell wraps the web UI without an application menu, preload bridge, or embedded core', async () => {
   const electronRoot = resolve(import.meta.dirname, '..');
   const mainSource = await readFile(join(electronRoot, 'src', 'main.cjs'), 'utf8');
+  const launchSource = await readFile(join(electronRoot, 'src', 'backend-launch.cjs'), 'utf8');
   const packageJSON = JSON.parse(await readFile(join(electronRoot, 'package.json'), 'utf8'));
   const repoVersion = (await readFile(join(repoRoot, 'VERSION'), 'utf8')).trim();
 
   assert.match(mainSource, /Menu\.setApplicationMenu\(null\)/);
   assert.match(mainSource, /autoHideMenuBar:\s*true/);
-  assert.match(mainSource, /spawn\(backendPath, \['serve', '--port', String\(defaultURL\.port\)\]/);
-  assert.doesNotMatch(mainSource, /preload/);
+  assert.match(launchSource, /spawnImpl\(backendPath, \['serve', '--port', String\(url\.port\)\]/);
+  assert.doesNotMatch(mainSource, /\bpreload\s*:/);
   assert.equal(existsSync(join(electronRoot, 'src', 'preload.cjs')), false);
 
   assert.equal(packageJSON.version, repoVersion);

@@ -177,6 +177,12 @@ type session struct {
 	convID string
 	acpID  string
 	proc   *proc
+	// replaySeq is a session/load response's position on the agent stream,
+	// zero for a fresh session or a no-replay resume. Agent activity before
+	// it is history replay. A same-process reopen cannot distinguish that
+	// replay from work the old attachment still had in flight, so the
+	// boundary conservatively drops both rather than inventing a held run.
+	replaySeq uint64
 	// folders is the working directory followed by extra directories the
 	// session was opened with; a change reopens the session.
 	folders []string
@@ -622,16 +628,20 @@ func (r *Runtime) ensureSession(ctx context.Context, p *proc, conv *aggregate.Co
 		// so nothing the owner said or allowed reaches it.
 		stored = conv.AgentSession()
 	}
-	restored := false
+	restored, loadRestore := false, false
 	if stored != "" {
 		switch {
 		case client.SupportsResume():
+			// A v1 resume reattaches without replaying conversation history,
+			// so its pre-response updates are live synchronization, not noise.
 			state, err = client.ResumeSession(ctx, acp.ResumeSessionRequest{SessionID: stored, Cwd: cwd, AdditionalDirectories: extra, MCPServers: mcp, SystemPrompt: system})
 		case client.SupportsLoad():
-			// session/load replays history as session/update notifications.
-			// No turn is attached yet, so the replay is dropped: this
-			// conversation's record is already the source of truth.
+			// session/load replays history as session/update notifications
+			// before this response. The response's wire position becomes the
+			// session's restoration boundary: replayed activity before it is
+			// dropped because this conversation's record is the source of truth.
 			state, err = client.LoadSession(ctx, acp.LoadSessionRequest{SessionID: stored, Cwd: cwd, AdditionalDirectories: extra, MCPServers: mcp, SystemPrompt: system})
+			loadRestore = err == nil
 		default:
 			err = errors.New("agent cannot restore sessions")
 		}
@@ -682,12 +692,16 @@ func (r *Runtime) ensureSession(ctx context.Context, p *proc, conv *aggregate.Co
 	if state.Modes != nil {
 		modesSeq = state.WireSeq
 	}
+	replaySeq := uint64(0)
+	if restored && loadRestore {
+		replaySeq = state.WireSeq
+	}
 	catalogModels, catalogCurrent, catalogModelsKnown := sessionCatalogModels(&state)
 	catalogCurrentRaw := ""
 	if state.Models != nil {
 		catalogCurrentRaw = state.Models.CurrentModelID
 	}
-	s = &session{convID: conv.ID(), acpID: state.SessionID, proc: p, folders: folders, tools: tools, alwaysAsk: alwaysAsk, configs: state.ConfigOptions, modes: state.Modes,
+	s = &session{convID: conv.ID(), acpID: state.SessionID, proc: p, replaySeq: replaySeq, folders: folders, tools: tools, alwaysAsk: alwaysAsk, configs: state.ConfigOptions, modes: state.Modes,
 		configSeq: configSeq, modesSeq: modesSeq, catalogModels: catalogModels, catalogModelsKnown: catalogModelsKnown, catalogCurrent: catalogCurrent, catalogCurrentRaw: catalogCurrentRaw,
 		cost:         agentCost{baseline: !restored},
 		instructions: instructions, instructionsByPreamble: !takesSystemPrompt, warned: map[string]bool{}, preamble: preamble{recap: !restored, instructions: !takesSystemPrompt && (!restored || replaced)},
@@ -2149,8 +2163,15 @@ func (h *handler) OnNotification(method, sessionID string, raw json.RawMessage, 
 		return
 	}
 	s := h.session(sessionID)
+	var u acp.SessionUpdate
+	if err := json.Unmarshal(raw, &u); err != nil {
+		return
+	}
 	if s == nil {
-		// Not registered yet: keep a few for when it is.
+		// Not registered yet: keep a few for when it is. Their wire
+		// positions decide below which ones predate a replaying load
+		// response; handler processing can lag behind that response even
+		// when the notifications preceded it on the stream.
 		h.proc.mu.Lock()
 		if list := h.proc.early[sessionID]; len(list) < 20 && len(h.proc.early) < 16 {
 			h.proc.early[sessionID] = append(list, earlyUpdate{raw: append(json.RawMessage(nil), raw...), seq: seq})
@@ -2158,8 +2179,11 @@ func (h *handler) OnNotification(method, sessionID string, raw json.RawMessage, 
 		h.proc.mu.Unlock()
 		return
 	}
-	var u acp.SessionUpdate
-	if err := json.Unmarshal(raw, &u); err != nil {
+	if seq < s.replaySeq && agentUpdateKind(u.SessionUpdate) {
+		// session/load replays the retained conversation before answering.
+		// That restoration stream is not agent-started work: dropping it here
+		// keeps it out of held runs while control updates still apply in
+		// wire order.
 		return
 	}
 	switch u.SessionUpdate {

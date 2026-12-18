@@ -8,12 +8,39 @@ import (
 )
 
 // Tabs lists the thread's tabs in open order; nil when no browser runs.
-func (a *App) Tabs(convID string) []dservice.BrowserTab { return a.browser.Tabs(convID) }
+func (a *App) Tabs(ctx context.Context, convID string) ([]dservice.BrowserTab, error) {
+	if a.nativeBound(convID) {
+		tabs, cur, err := a.nativeTabs(ctx, convID)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]dservice.BrowserTab, 0, len(tabs))
+		for _, t := range tabs {
+			out = append(out, dservice.BrowserTab{
+				ID: t.TabID, URL: t.URL, Title: t.Title, Active: t.TabID == cur.TabID,
+			})
+		}
+		return out, nil
+	}
+	return a.browser.Tabs(convID), nil
+}
 
 // NewTab opens a tab in the thread's profile, carrying the active tab's device,
 // routes, and scripts. It becomes active, and loads raw when given. A live
 // recording stays on the tab it started on.
 func (a *App) NewTab(ctx context.Context, convID, raw string) (Result, error) {
+	if a.nativeBound(convID) {
+		target, err := nativeTarget(raw)
+		if err != nil {
+			return Result{}, err
+		}
+		tab, err := a.native.Open(ctx, convID, target)
+		if err != nil {
+			return Result{}, a.nativeDo(convID, "", err)
+		}
+		a.noteNativeTab(convID, tab)
+		return a.nativeShot(ctx, convID, tab)
+	}
 	target := ""
 	if strings.TrimSpace(raw) != "" {
 		var err error
@@ -31,6 +58,14 @@ func (a *App) NewTab(ctx context.Context, convID, raw string) (Result, error) {
 // SelectTab makes a tab active and reports its page. A live recording stays on
 // the tab it started on: switching tabs does not move it.
 func (a *App) SelectTab(ctx context.Context, convID, id string) (Result, error) {
+	if a.nativeBound(convID) {
+		tab, err := a.native.Show(ctx, convID, id)
+		if err != nil {
+			return Result{}, a.nativeDo(convID, id, err)
+		}
+		a.noteNativeTab(convID, tab)
+		return a.nativeShot(ctx, convID, tab)
+	}
 	s, err := a.browser.SelectTab(convID, id)
 	if err != nil {
 		return Result{}, err
@@ -40,4 +75,13 @@ func (a *App) SelectTab(ctx context.Context, convID, id string) (Result, error) 
 
 // CloseTab closes one tab. Closing the tab a recording runs on ends that
 // recording's events: stop the recording before closing its tab.
-func (a *App) CloseTab(convID, id string) error { return a.browser.CloseTab(convID, id) }
+func (a *App) CloseTab(ctx context.Context, convID, id string) error {
+	if a.nativeBound(convID) {
+		if err := a.native.Close(ctx, convID, id); err != nil {
+			return a.nativeDo(convID, id, err)
+		}
+		a.forgetNativeTab(convID, id)
+		return nil
+	}
+	return a.browser.CloseTab(convID, id)
+}

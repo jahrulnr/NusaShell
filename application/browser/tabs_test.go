@@ -67,8 +67,12 @@ func TestWatchFollowsActiveTab(t *testing.T) {
 	if _, err := drive(wctx, "viewer", Input{Type: "navigate", URL: srv.URL + "/next"}); err != nil {
 		t.Fatal(err)
 	}
+	tabs, err := app.Tabs(ctx, "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
 	var t1URL, t2URL string
-	for _, tab := range app.Tabs("c1") {
+	for _, tab := range tabs {
 		if tab.ID == "t1" {
 			t1URL = tab.URL
 		} else {

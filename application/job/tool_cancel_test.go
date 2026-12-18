@@ -156,6 +156,55 @@ func TestCanceledToolCallKeepsItsCapturedOutput(t *testing.T) {
 	}
 }
 
+// A restart that cuts a running tool persists the restart marker, not the
+// neutral cause-not-named fallback. persistInterrupted detaches the dead ctx
+// for storage, but the marker still has to read the cause before detaching —
+// shutdown evidence is the record the continuation's model sees.
+func TestRestartedToolCallStoresTheRestartMarker(t *testing.T) {
+	d := Deps{Credentials: testCredentials{},
+		SummaryTool: mustSummaryTool(t),
+		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
+		Config:      config.ConversationConfig{MaxTurnStep: 4},
+	}
+	schema, err := valueobject.NewToolSchema("exec", "run a command",
+		json.RawMessage(`{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}`),
+		true, enum.ToolPermissionAgent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancelCause(t.Context())
+	defer stop(nil)
+	bundle := EnvironmentBundle{Tools: map[string]dservice.Tool{
+		"exec": cancelingTool{schema: schema, do: func() { stop(dservice.ErrServerRestarted) }},
+	}}
+	d.Environments = map[enum.Environment]EnvironmentDriver{enum.EnvironmentLocal: bundle}
+	conv := seedRoom(t, d.Convs, "room", "hi")
+
+	runErr := d.runTurn(ctx, "room", conv, bundle, nil, entity.Model{}, &toolCallSvc{}, nil, nil, valueobject.TurnOrigin{})
+	if code := apperror.As(runErr).StatusCode(); code != 408 {
+		t.Fatalf("restart-cut turn → %v (status %d), want 408", runErr, code)
+	}
+	loaded, lerr := d.Convs.Load(t.Context(), "room")
+	if lerr != nil {
+		t.Fatal(lerr)
+	}
+	last := loaded.Last()
+	if last == nil || len(last.ToolCalls()) != 1 {
+		t.Fatalf("last = %+v, want the one tool call", last)
+	}
+	call := last.ToolCalls()[0]
+	if got, want := call.Output(), "interrupted by a nusashell restart"; got != want {
+		t.Fatalf("persisted interrupted output = %q, want %q", got, want)
+	}
+	if !call.Failed() {
+		t.Fatal("the interrupted call was not marked failed")
+	}
+	interruption, ok := loaded.Interruption()
+	if !ok || interruption.Cause != enum.InterruptCauseRestart {
+		t.Fatalf("interruption = %+v, %v; want restart", interruption, ok)
+	}
+}
+
 // The owner's Stop carries its name onto the job's ctx, which is how a tool
 // reports "interrupted by user" instead of a bare signal.
 func TestInterruptNamesTheOwnerAsCause(t *testing.T) {

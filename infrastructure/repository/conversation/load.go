@@ -123,9 +123,10 @@ func (r *ConversationRepository) Load(ctx context.Context, convID string) (*aggr
 	switch {
 	case meta.Terminal == "running":
 		// A stored running with no live turn is a turn the process died
-		// under — the same read Lifecycle makes of the word, with the
-		// cause named. Synthesized here so no boot-time write is needed.
-		c.Interrupt(valueobject.TurnInterruption{Cause: enum.InterruptCauseRestart, At: meta.UpdatedAt})
+		// under without its teardown — a planned shutdown records its own
+		// interrupted outcome, so the word left behind names the died
+		// cause. Synthesized here so no boot-time write is needed.
+		c.Interrupt(valueobject.TurnInterruption{Cause: enum.InterruptCauseDied, At: meta.UpdatedAt})
 	case meta.Terminal == "interrupted" && meta.Interruption != nil:
 		cause, ok := enum.ParseInterruptCause(meta.Interruption.Cause)
 		if !ok {
@@ -133,6 +134,9 @@ func (r *ConversationRepository) Load(ctx context.Context, convID string) (*aggr
 		}
 		c.Interrupt(valueobject.TurnInterruption{Cause: cause, At: meta.Interruption.At, Attempted: meta.Interruption.Attempted})
 	}
+	// The stored chain restores after the outcome methods above: their
+	// resets are live-transition semantics, hydration replays the record.
+	c.SetContinueChain(meta.ContinueChain)
 	if meta.AutoContinue != "" {
 		ac, ok := enum.ParseAutoContinue(meta.AutoContinue)
 		if !ok {
