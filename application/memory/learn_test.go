@@ -77,6 +77,7 @@ func learnSetup(t *testing.T, rooms *shortRooms) *learnFixture {
 	}
 	f.app = New(Deps{
 		Memories:      repomemory.New(db),
+		Projects:      testProjects{},
 		Proposals:     repomemory.NewProposals(db),
 		Rooms:         rooms,
 		Redact:        redact.String,

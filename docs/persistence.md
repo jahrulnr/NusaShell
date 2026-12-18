@@ -662,7 +662,7 @@ admin CLIs that open the store directly never run them.
 |---|---|
 | `owner` | one row: the bcrypt hash of the owner password |
 | `sessions` | login sessions: SHA-256 of the cookie token, the CSRF token, created / last-seen / expiry times (unix seconds) |
-| `projects` | projects: id, name, `folders` (JSON array of absolute paths, first = primary), pinned, created / updated times (unix nanoseconds, compared exactly to refuse stale edits) |
+| `projects` | projects: id, name, `folders` (JSON array of absolute paths, first = primary), pinned, instructions, `memory_global_enabled` / `memory_project_enabled` (integer booleans gating agent memory reach; migration `0065_project_memory_access.sql` defaults existing rows to enabled), created / updated times (unix nanoseconds, compared exactly to refuse stale edits) |
 | `channel_links` | which room a chat talks to: key (`channel`, `chat_id`, `thread_id`) → `conversation_id`, display name, group flag. A chat has one room; a room may have many chats |
 | `channel_inbound` | (`channel`, `message_id`) of messages already taken, so a redelivered message runs once; pruned after a week |
 | `channel_settings` | one JSON document per key: each channel's settings (group policy, receipts, pacing) and the Telegram update offset (`telegram.offset`). Who may talk is not here; it is the contact tables below |
@@ -883,8 +883,10 @@ under `settings`, `memories.json` under `memory`. Each is a
 `valueobject.Exported*` defines; MCP env/header values appear only when
 `credentials` is in the selection, otherwise the documents carry key
 names alone, and automation run history, memory embeddings, and
-proposals are never exported. `hasOwnerPassword` stays false for a
-partial selection because no `nusashell.db` rides along.
+proposals are never exported. Project records carry
+`memoryGlobalEnabled` and `memoryProjectEnabled`; a document written
+before those fields existed restores them as enabled. `hasOwnerPassword`
+stays false for a partial selection because no `nusashell.db` rides along.
 
 A `.nsbak` is the zip sealed in the envelope
 `infrastructure/repository/backup/seal.go` defines: magic `NSBAK\x00`,

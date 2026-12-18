@@ -10,16 +10,14 @@ import (
 )
 
 type fakeProjectCreator struct {
-	name         string
-	folders      []string
-	instructions string
-	pinned       bool
-	view         appproject.View
-	err          error
+	input appproject.CreateInput
+	view  appproject.View
+	err   error
 }
 
-func (f *fakeProjectCreator) Create(_ context.Context, name string, folders []string, instructions string, pinned bool) (appproject.View, error) {
-	f.name, f.folders, f.instructions, f.pinned = name, append([]string(nil), folders...), instructions, pinned
+func (f *fakeProjectCreator) Create(_ context.Context, in appproject.CreateInput) (appproject.View, error) {
+	f.input = in
+	f.input.Folders = append([]string(nil), in.Folders...)
 	return f.view, f.err
 }
 
@@ -57,8 +55,11 @@ func TestCreateProjectDelegatesAndRecordsActivity(t *testing.T) {
 	if out.ID != "p_new" || out.Name != "Site" || len(out.Folders) != 1 || out.Folders[0] != "/tmp/site" || !out.Pinned {
 		t.Fatalf("project = %+v", out)
 	}
-	if creator.name != "Site" || len(creator.folders) != 1 || creator.folders[0] != "/tmp/site" || !creator.pinned {
-		t.Fatalf("delegated input = %q %v pinned %v", creator.name, creator.folders, creator.pinned)
+	if creator.input.Name != "Site" || len(creator.input.Folders) != 1 || creator.input.Folders[0] != "/tmp/site" || !creator.input.Pinned {
+		t.Fatalf("delegated input = %+v", creator.input)
+	}
+	if creator.input.MemoryGlobalEnabled != nil || creator.input.MemoryProjectEnabled != nil {
+		t.Fatalf("agent-facing create chose owner memory gates: %+v", creator.input)
 	}
 	entries := app.Activity(ActivityFilter{Caller: "c_self", Limit: 1})
 	if len(entries) != 1 || entries[0].Tool != "create_project" || entries[0].Target != "p_new" || entries[0].Outcome != "ok" {

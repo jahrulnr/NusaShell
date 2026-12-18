@@ -16,13 +16,15 @@ import (
 
 // ExportedProject is one project record.
 type ExportedProject struct {
-	ID           string    `json:"id"`
-	Name         string    `json:"name"`
-	Folders      []string  `json:"folders"`
-	Instructions string    `json:"instructions"`
-	Pinned       bool      `json:"pinned"`
-	CreatedAt    time.Time `json:"createdAt"`
-	UpdatedAt    time.Time `json:"updatedAt"`
+	ID                   string    `json:"id"`
+	Name                 string    `json:"name"`
+	Folders              []string  `json:"folders"`
+	Instructions         string    `json:"instructions"`
+	Pinned               bool      `json:"pinned"`
+	MemoryGlobalEnabled  *bool     `json:"memoryGlobalEnabled"`
+	MemoryProjectEnabled *bool     `json:"memoryProjectEnabled"`
+	CreatedAt            time.Time `json:"createdAt"`
+	UpdatedAt            time.Time `json:"updatedAt"`
 }
 
 // ExportedSchedule is an automation's firing rule. At is set for a

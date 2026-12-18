@@ -4,6 +4,8 @@
 // blocks an over-cap save, a full edit that always sends the text — leaving it
 // out would clear it, and an undo that brings the instructions back — plus a
 // conflict that keeps the draft while the editor re-reads the stored project.
+// The memory switches default on, write both scopes independently, and undo
+// brings back the values the deleted project had.
 import { calls, mockApi, sleep } from './env.mjs';
 import { installDOM, doc, Ev } from './dom.mjs';
 installDOM();
@@ -26,9 +28,12 @@ const fieldValue = (el) => el?.value ?? el?.getAttribute?.('value');
 const type = (el, text) => { el.value = text; fire(el, 'input'); };
 const counter = (root) => [...root.querySelectorAll('span')].find((el) => el.textContent.includes('/ 16 KB'));
 const saveButton = (root) => byText(root, 'button', 'Save');
+const switchFor = (root, label) => [...root.querySelectorAll('button')]
+  .find((el) => el.getAttribute('role') === 'switch' && el.getAttribute('aria-label') === label);
 
 const project = (over = {}) => ({
   id: 'p_1', name: 'Site', folders: ['/work/site'], pinned: false, instructions: '',
+  memoryGlobalEnabled: true, memoryProjectEnabled: true,
   threads: 2, createdAt: '2026-11-01T09:00:00Z', updatedAt: '2026-12-01T09:00:00Z', ...over,
 });
 
@@ -83,6 +88,49 @@ test('a new project carries the instructions field and sends the text exactly as
   const write = calls.find((c) => c.method === 'POST' && c.url === '/api/projects');
   assert.ok(write, 'the dialog created the project');
   assert.equal(write.body.instructions, '  Answer in Indonesian.\n', 'the text is sent as written, whitespace included');
+  render(null, host);
+  host.remove();
+});
+
+test('the memory switches default on for a new project and write each scope independently', async () => {
+  const host = mount({ isNew: true, name: '', folders: ['/work/site'] });
+  await sleep(30);
+  const globalSwitch = switchFor(host, 'Enable global memory');
+  const projectSwitch = switchFor(host, 'Enable project memory');
+  assert.ok(globalSwitch && projectSwitch, 'both memory switches render');
+  assert.equal(globalSwitch.getAttribute('aria-checked'), 'true', 'global memory starts on');
+  assert.equal(projectSwitch.getAttribute('aria-checked'), 'true', 'project memory starts on');
+  assert.ok(host.textContent.includes('Turning a scope off does not delete its saved memories'),
+    'the switches say saved memories are kept');
+
+  fire(projectSwitch, 'click', { detail: 0 });
+  await sleep(10);
+  assert.equal(switchFor(host, 'Enable project memory').getAttribute('aria-checked'), 'false', 'the project scope toggles alone');
+  fire(byText(host, 'button', 'Create project'), 'click', { detail: 0 });
+  await sleep(30);
+  const write = calls.find((c) => c.method === 'POST' && c.url === '/api/projects');
+  assert.equal(write.body.memoryGlobalEnabled, true, 'the global scope stayed on');
+  assert.equal(write.body.memoryProjectEnabled, false, 'the project scope wrote off');
+  render(null, host);
+  host.remove();
+});
+
+test('an edit reads the stored memory switches, marks a toggle unsaved, and writes both booleans', async () => {
+  const stored = project({ memoryGlobalEnabled: false, memoryProjectEnabled: true });
+  const host = mount(stored);
+  await sleep(30);
+  assert.equal(switchFor(host, 'Enable global memory').getAttribute('aria-checked'), 'false');
+  assert.equal(switchFor(host, 'Enable project memory').getAttribute('aria-checked'), 'true');
+  assert.equal(host.textContent.includes('Unsaved changes'), false, 'stored memory switches are not dirty');
+
+  fire(switchFor(host, 'Enable global memory'), 'click', { detail: 0 });
+  await sleep(10);
+  assert.equal(host.textContent.includes('Unsaved changes'), true, 'a memory toggle marks the draft');
+  fire(saveButton(host), 'click', { detail: 0 });
+  await sleep(30);
+  const write = calls.find((c) => c.method === 'PUT' && c.url === '/api/projects/p_1');
+  assert.equal(write.body.memoryGlobalEnabled, true, 'the toggled global scope wrote on');
+  assert.equal(write.body.memoryProjectEnabled, true, 'the untouched project scope stayed explicit');
   render(null, host);
   host.remove();
 });
@@ -202,7 +250,7 @@ test('any other failure keeps the draft and keeps saying Could not save', async 
   host.remove();
 });
 
-test('while the save runs the field and Cancel are disabled', async () => {
+test('while the save runs the field, memory/pin switches, and Cancel are disabled', async () => {
   let release;
   serve({
     'PUT /api/projects/p_1': () => new Promise((resolve) => {
@@ -216,6 +264,9 @@ test('while the save runs the field and Cancel are disabled', async () => {
   fire(saveButton(host), 'click', { detail: 0 });
   await sleep(20);
   assert.equal(field(host).hasAttribute('disabled'), true, 'the field cannot be edited mid-save');
+  assert.equal(switchFor(host, 'Enable global memory').hasAttribute('disabled'), true, 'the global memory switch cannot change mid-save');
+  assert.equal(switchFor(host, 'Enable project memory').hasAttribute('disabled'), true, 'the project memory switch cannot change mid-save');
+  assert.equal(switchFor(host, 'Pin project').hasAttribute('disabled'), true, 'the pin switch cannot change mid-save');
   assert.equal(byText(host, 'button', 'Cancel').hasAttribute('disabled'), true, 'and the dialog cannot be closed under it');
   release();
   await sleep(40);
@@ -223,8 +274,8 @@ test('while the save runs the field and Cancel are disabled', async () => {
   host.remove();
 });
 
-test('undoing a delete restores the project with its instructions', async () => {
-  const stored = project({ instructions: 'Answer in Indonesian.' });
+test('undoing a delete restores the project with its instructions and memory switches', async () => {
+  const stored = project({ instructions: 'Answer in Indonesian.', memoryGlobalEnabled: false, memoryProjectEnabled: true });
   state.projects = { status: 'ready', error: null, items: [stored] };
   const host = doc.createElement('div');
   doc.body.appendChild(host);
@@ -241,6 +292,8 @@ test('undoing a delete restores the project with its instructions', async () => 
   const restore = calls.find((c) => c.method === 'POST' && c.url === '/api/projects/p_1/restore');
   assert.ok(restore, 'the undo restored the project');
   assert.equal(restore.body.instructions, 'Answer in Indonesian.', 'the undo brings the instructions back');
+  assert.equal(restore.body.memoryGlobalEnabled, false, 'and the stored global-memory switch');
+  assert.equal(restore.body.memoryProjectEnabled, true, 'and the stored project-memory switch');
   assert.deepEqual(restore.body.released, ['c_1']);
   render(null, host);
   host.remove();

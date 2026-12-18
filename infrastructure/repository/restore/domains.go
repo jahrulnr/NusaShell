@@ -384,6 +384,12 @@ func exportedProject(e valueobject.ExportedProject) (aggregate.Project, error) {
 		return aggregate.Project{}, err
 	}
 	p.SetPinned(e.Pinned)
+	if e.MemoryGlobalEnabled != nil {
+		p.SetMemoryGlobalEnabled(*e.MemoryGlobalEnabled)
+	}
+	if e.MemoryProjectEnabled != nil {
+		p.SetMemoryProjectEnabled(*e.MemoryProjectEnabled)
+	}
 	p.Restore(e.CreatedAt, e.UpdatedAt)
 	return *p, nil
 }

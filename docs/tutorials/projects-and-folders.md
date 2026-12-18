@@ -13,6 +13,12 @@ A project groups related conversations and the folders they should work in. Use 
 
 Create a conversation from the project in the sidebar, or move an existing conversation into it from that conversation's menu. You can also ask an agent to create a project for existing folders; the agent can then start a new conversation in that project.
 
+## Control project memory
+
+The project editor's **Enable global memory** and **Enable project memory** switches are both on by default. Turn one off when agents in this project should not use that memory scope: global memory is shared across projects, while project memory is shared by this project's threads. Thread-only memory is unaffected.
+
+Turning a switch off does not delete stored memories or hide them from you in **Settings → Memory**. Agents in the project cannot use that scope while it is off, including memories saved before; turning it back on makes them available again. Agents cannot change these switches themselves.
+
 ## Work across folders
 
 The project folders become the workspace for conversations in that project. The primary folder is the working directory; additional folders provide more context to the agent and its file tools.

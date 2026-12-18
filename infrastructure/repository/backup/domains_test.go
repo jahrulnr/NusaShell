@@ -38,6 +38,8 @@ func seedDomains(t *testing.T, l *testLayout) {
 	if err := p.SetInstructions("project instructions"); err != nil {
 		t.Fatal(err)
 	}
+	p.SetMemoryGlobalEnabled(false)
+	p.SetMemoryProjectEnabled(true)
 	if err := repoproject.New(l.appDB).Create(ctx, p); err != nil {
 		t.Fatal(err)
 	}
@@ -405,6 +407,9 @@ func TestDomainDocRoundTrip(t *testing.T) {
 	pr := projects.Projects[0]
 	if pr.Name != "Backup Project" || pr.Instructions != "project instructions" || len(pr.Folders) != 1 || pr.Folders[0] != "/tmp/ws" {
 		t.Fatalf("project = %+v", pr)
+	}
+	if pr.MemoryGlobalEnabled == nil || *pr.MemoryGlobalEnabled || pr.MemoryProjectEnabled == nil || !*pr.MemoryProjectEnabled {
+		t.Fatalf("project memory gates = %+v/%+v, want false/true", pr.MemoryGlobalEnabled, pr.MemoryProjectEnabled)
 	}
 	if pr.CreatedAt.Location() != time.UTC || pr.UpdatedAt.IsZero() {
 		t.Fatalf("project times = %+v", pr)

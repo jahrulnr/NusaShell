@@ -63,6 +63,9 @@ func TestMemoryCatalogRoundTrip(t *testing.T) {
 	if out := call("recall", `{"names":["tabs","nope"]}`); !strings.Contains(out, `"body": "gofmt."`) || !strings.Contains(out, `"nope"`) {
 		t.Fatalf("by name: %s", out)
 	}
+	if out := call("recall", `{"names":["tabs"],"scope":"global"}`); !strings.Contains(out, `"body": "gofmt."`) {
+		t.Fatalf("scoped recall: %s", out)
+	}
 	if out := call("mark", `{"name":"tabs","state":"stale","reason":"owner switched to spaces?"}`); !strings.Contains(out, `"status": "stale"`) {
 		t.Fatalf("mark: %s", out)
 	}

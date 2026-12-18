@@ -351,7 +351,7 @@ MigrationPlan
 
 **MCP.** Only `stdio`, `http`, and `sse` map. Names must satisfy target lowercase/reserved-name rules; invalid/colliding names block that server. Target repository seals canonical `mcp/<id>` values.
 
-**Project.** Paths must be absolute on the target OS. Missing external paths are preserved and reported, never redirected. Paths inside source `workspace/` map to the selected target workspace child.
+**Project.** Paths must be absolute on the target OS. Missing external paths are preserved and reported, never redirected. Paths inside source `workspace/` map to the selected target workspace child. Imported projects start with both memory gates enabled — the only state a source or a pre-gate NusaShell row could have. The project object digest encodes that enabled/default state exactly as the released pre-gate digest did, so receipt/ID-map/ledger control data written before migration `0065` remains valid for resume and verify; a non-default gate state is part of the digest and is still detected as an object change.
 
 **Workspace.** Destination is `<effective boss.workspace>/<source-directory-name>/<relativePath>`. The source basename must be one safe component: no separators/control characters, not `.`/`..`, no Windows reserved device name, trailing dot, or trailing space. Invalid names fail `WORKSPACE_NAME_INVALID`; they are not silently renamed. The child is absent or receipt-owned; workspace root is never overwritten. Browser state, generated docs/logs, executable/install cache, and denied paths are excluded. Symlinks/junctions are not followed.
 

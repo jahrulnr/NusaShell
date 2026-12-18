@@ -15,11 +15,13 @@ import (
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	appmemory "github.com/jahrulnr/nusashell/application/memory"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/cli/admin"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/redact"
 	repomemory "github.com/jahrulnr/nusashell/infrastructure/repository/memory"
+	repoproject "github.com/jahrulnr/nusashell/infrastructure/repository/project"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
 	"github.com/jahrulnr/nusashell/migration"
 )
@@ -188,8 +190,18 @@ func runEvalCase(t *testing.T, generate appmemory.Generator, c evalCase) ([]appm
 	}
 	defer db.Close()
 	const conv = "c_eval"
+	projects := repoproject.New(db)
+	if c.Project != "" {
+		project, err := aggregate.NewProject(c.Project, c.Project, []string{t.TempDir()}, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := projects.Create(ctx, project); err != nil {
+			t.Fatal(err)
+		}
+	}
 	app := appmemory.New(appmemory.Deps{
-		Memories: repomemory.New(db), Proposals: repomemory.NewProposals(db), Rooms: evalRooms{conv: c.Project},
+		Memories: repomemory.New(db), Proposals: repomemory.NewProposals(db), Projects: projects, Rooms: evalRooms{conv: c.Project},
 		Redact: redact.String, Enabled: func() bool { return true }, Consolidation: func() string { return "suggest" },
 	})
 	for _, m := range c.Index {

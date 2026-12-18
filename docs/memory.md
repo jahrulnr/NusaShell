@@ -55,7 +55,9 @@ that already do this learned.
    system prompt, or what the workspace shows now.
 8. **Scoped.** Global memory follows the owner everywhere; project memory
    only the project's threads; thread memory only that thread (a chat's
-   standing facts, notes that must survive compaction).
+   standing facts, notes that must survive compaction). The owner can close
+   the global or project scope for agents in one project without deleting
+   what is already stored.
 9. **The owner sees and controls everything.** Settings → Memory lists,
    searches, edits, verifies, archives, restores, and deletes memories,
    and turns memory off.
@@ -87,7 +89,9 @@ Rules on the aggregate, not in callers:
 - **Revise** replaces description and body, verifies, and clears a stale mark.
 - **Verify** confirms without changing content.
 - **Archive / Restore**; **Purgeable** after 30 days archived.
-- **Visibility**: a thread sees global memories, its project's, and its own.
+- **Visibility**: a thread sees global memories, its project's, and its own,
+  except that the project's **Enable global memory** and **Enable project
+  memory** settings close those two scopes for agents while they are off.
 
 ## Lifecycle
 
@@ -102,10 +106,16 @@ approach, or a decision worth keeping. The application:
    forget the overlap in the same turn.
 
 The default scope is `global` for `user` and `feedback`, the thread's
-project (else global) for `project` and `reference`.
+project (else global) for `project` and `reference`. When that target scope
+is disabled for the thread's project, the write is refused instead of being
+silently retargeted; an explicit `global` or `project` scope is refused the
+same way.
 
 **Recall.** The `memory` hydration record carries the index into every
-model turn, re-recorded only when it changes. `memory_recall` reads bodies
+model turn, re-recorded only when it changes. The index and search contain
+only scopes currently enabled for the thread's project, so a memory stored
+before its scope was turned off leaves the agent-visible index without being
+deleted. `memory_recall` reads bodies
 by name, or searches: full-text (FTS5, BM25) always, blended with cosine
 similarity when an embedding model is set, and a small boost for recently
 used memories. Reading a body records the recall. A memory past its
@@ -197,6 +207,23 @@ memory out of here", `memoryOff` on the thread). Its model sees no index,
 the memory tools answer 409, and its compactions are not consolidated.
 Nothing is deleted: memories it saved before stay, and the owner still
 sees them in Settings.
+
+**Project scope gates.** The project editor has two owner controls,
+**Enable global memory** and **Enable project memory**, both on by default.
+They gate agent-facing memory reach in that project's threads: while one is
+off, that scope is absent from the memory index/search and saves, recalls,
+marks, and forgets cannot use it; a recall may name `scope` explicitly with
+names or a query, and a disabled explicit scope is refused rather than
+answered as missing. A default write that would land there is refused rather
+than moved to another scope. Thread-scope memory is not
+controlled by these switches. The gates cover saved rows in the global and
+project memory scopes only: short-memory topics and learned owner-profile
+lines are separate memory-derived context, not rows in those scopes. Stored
+memories remain in Settings → Memory and become reachable in the project
+again when the switch returns on. Memory reference candidates in the
+composer follow the same gates. Consolidation still runs where thread memory
+remains valid, but suggestions targeting a disabled global or project scope
+are skipped.
 
 **Feedback.** The owner can rate an assistant reply like or dislike, with
 an optional reason of at most 500 characters — the thumbs on the reply's
@@ -306,7 +333,7 @@ lines stay either way.
 |---|---|
 | Domain | `aggregate.Memory`, `enum` memory types/statuses/scopes, `valueobject.MemoryScope`, port `repository.Memories`, `service.MemoryIndex` / `EmbeddingModelService` |
 | Storage | `repository/memory` — SQLite table `memories` (migration `0009`) with an FTS5 index kept by triggers and an optional float32 embedding per memory; `memory_proposals` (migration `0010`), its target a foreign key that cascades |
-| Use case | `application/memory` — save, recall, mark, forget, index, the owner's list/create/update/act/delete, purge, thread/project hooks; `consolidate.go` reads a sealed segment and decides suggestions |
+| Use case | `application/memory` — save, recall, mark, forget, index, project memory-scope gates, the owner's list/create/update/act/delete, purge, thread/project hooks; `consolidate.go` reads a sealed segment and decides suggestions |
 | Suggestions | `aggregate.MemoryProposal`, port `repository.MemoryProposals`; the compaction job's `OnCompacted` hook starts a pass beside the turn (`cmd/nusashell/serve.go`), on `ConversationApp.Utility`; prompt `prompt/system/memory-consolidate.md` |
 | Embedding | `application/media.Embed` on the embedding role, adapter `core/embedding`; no role assigned = full text only |
 | Rerank | `application/media.Rerank` on the rerank role, adapter `core/rerank`, gated by `memory.rerank`; a recall's shortlist is reordered only when both are set |

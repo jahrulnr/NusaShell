@@ -137,9 +137,11 @@ func exportProjects(ctx context.Context, repo drepo.Project) (string, any, error
 	}
 	records := make([]valueobject.ExportedProject, 0, len(list))
 	for _, p := range list {
+		memoryGlobal, memoryProject := p.MemoryGlobalEnabled(), p.MemoryProjectEnabled()
 		records = append(records, valueobject.ExportedProject{
 			ID: p.ID(), Name: p.Name(), Folders: p.Folders(), Instructions: p.Instructions(),
-			Pinned: p.Pinned(), CreatedAt: p.CreatedAt().UTC(), UpdatedAt: p.UpdatedAt().UTC(),
+			Pinned: p.Pinned(), MemoryGlobalEnabled: &memoryGlobal, MemoryProjectEnabled: &memoryProject,
+			CreatedAt: p.CreatedAt().UTC(), UpdatedAt: p.UpdatedAt().UTC(),
 		})
 	}
 	return docProjects, projectsDocument{Projects: records}, nil

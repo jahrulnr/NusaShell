@@ -82,7 +82,7 @@ type Turns interface {
 // the room release; control only coordinates the cross-thread call and its
 // activity record.
 type ProjectWriter interface {
-	Create(ctx context.Context, name string, folders []string, instructions string, pinned bool) (appproject.View, error)
+	Create(ctx context.Context, in appproject.CreateInput) (appproject.View, error)
 	Edit(ctx context.Context, id string, patch appproject.EditPatch) (appproject.View, error)
 	Delete(ctx context.Context, id string) ([]string, error)
 }
@@ -402,7 +402,7 @@ func (a *App) CreateProject(ctx context.Context, self string, in CreateProjectIn
 	if a.projectWriter == nil {
 		return appproject.View{}, apperror.New(503, "project creation is unavailable", nil)
 	}
-	out, err = a.projectWriter.Create(ctx, in.Name, in.Folders, "", in.Pinned)
+	out, err = a.projectWriter.Create(ctx, appproject.CreateInput{Name: in.Name, Folders: in.Folders, Pinned: in.Pinned})
 	if err != nil {
 		return appproject.View{}, err
 	}

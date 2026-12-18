@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Project memory gates keep agents out of the scopes the owner turns off.** The create/edit project dialog gains **Enable global memory** and **Enable project memory**, both on by default and carried on the project API as `memoryGlobalEnabled` / `memoryProjectEnabled`. While one is off, agents in that project's threads cannot see or use that scope through memory save/recall/mark/forget or composer memory references, with no silent retargeting; thread memory is unaffected, stored memories are not deleted, and the owner can still manage them in Settings → Memory. The gates cover saved global/project scope rows, not the separate short-memory topics or learned profile lines. A full project edit now requires both booleans so a missing Go zero-value cannot silently disable memory. `migration/0065_project_memory_access.sql` defaults existing projects, backups, and imported projects to enabled; the default enabled state keeps the released NusaMation project digest encoding, so pre-upgrade migration receipts remain resumable and verifiable.
+
 ## [0.2.0] - 2026-12-18
 
 ### Added

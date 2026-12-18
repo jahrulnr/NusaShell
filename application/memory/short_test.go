@@ -25,14 +25,16 @@ import (
 // UpdatedSince reports (newest first), the ones kept out of memory, and
 // each thread's history. It records the since it was asked with.
 type shortRooms struct {
-	updated []string
-	off     map[string]bool
-	msgs    map[string][]entity.Message
-	since   []time.Time
+	updated  []string
+	off      map[string]bool
+	projects map[string]string
+	gates    map[string][2]bool
+	msgs     map[string][]entity.Message
+	since    []time.Time
 }
 
 func (r *shortRooms) Info(_ context.Context, id string) (drepo.ConversationInfo, error) {
-	return drepo.ConversationInfo{ID: id, MemoryOff: r.off[id]}, nil
+	return drepo.ConversationInfo{ID: id, ProjectID: r.projects[id], MemoryOff: r.off[id]}, nil
 }
 
 func (r *shortRooms) LoadAt(_ context.Context, convID string, _, _ int) ([]entity.Message, error) {
@@ -72,6 +74,7 @@ func shortSetup(t *testing.T, rooms *shortRooms) *shortFixture {
 	}
 	f.app = New(Deps{
 		Memories:      repomemory.New(db),
+		Projects:      testProjects{gates: rooms.gates},
 		Proposals:     repomemory.NewProposals(db),
 		Rooms:         rooms,
 		Redact:        redact.String,
@@ -334,7 +337,12 @@ func TestForgetTopicWaitsForPass(t *testing.T) {
 }
 
 func TestShortIndexSectionOnlyInHydration(t *testing.T) {
-	rooms := &shortRooms{updated: nil, msgs: map[string][]entity.Message{}}
+	rooms := &shortRooms{
+		updated:  nil,
+		projects: map[string]string{"c_web": "p_web"},
+		gates:    map[string][2]bool{"p_web": {false, true}},
+		msgs:     map[string][]entity.Message{},
+	}
 	f := shortSetup(t, rooms)
 	f.seed(t, map[string]string{"deploys": "ship days"})
 
@@ -342,6 +350,9 @@ func TestShortIndexSectionOnlyInHydration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Short memory is not a global-scope memory row. The project gate for
+	// global scope removes those rows, while this separate owner-activity
+	// section remains part of hydration.
 	if !strings.Contains(idx, "Short memory — what the owner has been working on lately") ||
 		!strings.Contains(idx, "- deploys — ship days") {
 		t.Fatalf("the hydration index lacks the section:\n%s", idx)

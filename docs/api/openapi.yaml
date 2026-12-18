@@ -2175,7 +2175,7 @@ paths:
         content:
           application/json:
             schema: { $ref: "#/components/schemas/ProjectWrite" }
-            example: { name: "web", folders: ["/home/me/web"], pinned: false }
+            example: { name: "web", folders: ["/home/me/web"], pinned: false, memoryGlobalEnabled: true, memoryProjectEnabled: true }
       responses:
         "201":
           description: The new project.
@@ -2206,12 +2206,14 @@ paths:
     put:
       operationId: updateProject
       tags: [projects]
-      summary: Replace a project's name, folders, instructions, and pin
+      summary: Replace a project's name, folders, instructions, memory gates, and pin
       description: |
         A full edit. `updatedAt` must be the value of the project the edit
         started from; a project saved since is refused `409`, so a stale tab
         cannot overwrite a newer folder list. The body is the whole of the
-        project, so an omitted or empty `instructions` clears them.
+        project, so an omitted or empty `instructions` clears them. Both
+        memory booleans are required; omitting either is `400` rather than
+        an accidental memory disable.
       requestBody:
         required: true
         content:
@@ -2284,7 +2286,7 @@ paths:
       summary: Undo a project's deletion
       description: |
         Recreates the project under its old id with the name, folders,
-        instructions, and pin sent — a restore carries the instructions back.
+        instructions, memory gates, and pin sent — a restore carries them back.
         The threads in `released` rejoin it while they are still outside any
         project; one that joined another project meanwhile stays there. A
         project with that id existing again is `409`.
@@ -2304,6 +2306,12 @@ paths:
                     The project's standing guidance, restored with it; omitted
                     or empty means none. At most 16384 UTF-8 bytes; over-cap is
                     `400`, never truncated.
+                memoryGlobalEnabled:
+                  type: boolean
+                  description: Restored agent access to global-scope memory in this project; omitted defaults to true.
+                memoryProjectEnabled:
+                  type: boolean
+                  description: Restored agent access to project-scope memory in this project; omitted defaults to true.
                 released: { type: array, items: { type: string }, description: The ids the delete answered with. }
               additionalProperties: false
       responses:
@@ -6097,8 +6105,9 @@ paths:
       description: |
         What the composer's menus offer from the server: the files and folders
         of the place's workspace (honoring `.gitignore`), skills, MCP
-        servers, the memories the place's scopes see (`kind: "memory"`,
-        `id` the memory id, `name` its name, `detail` its description), the
+        servers, the memories the place's enabled scopes see (`kind: "memory"`,
+        `id` the memory id, `name` its name, `detail` its description; a
+        project's memory gates close their scopes here too), the
         automations whose name matches (`kind: "automation"`, `id` the
         automation id, `name` its name), and — when `conversationId` names a
         room whose browser has open tabs — one `browser_tab` row per tab
@@ -12199,7 +12208,7 @@ components:
 
     Project:
       type: object
-      required: [id, name, folders, pinned, instructions, threads, createdAt, updatedAt]
+      required: [id, name, folders, pinned, instructions, memoryGlobalEnabled, memoryProjectEnabled, threads, createdAt, updatedAt]
       properties:
         id: { type: string, example: "p_ITVTPFHGKREMTNTBZ76CAX34BV" }
         name: { type: string }
@@ -12215,6 +12224,12 @@ components:
             when cleared. It is owner context, never a grant — the owner's
             current message and NusaShell's safety and access rules take
             precedence, and it widens no tool, contact, or folder access.
+        memoryGlobalEnabled:
+          type: boolean
+          description: Whether agents in this project's threads may reach global-scope memories. Off does not delete owner-visible memories.
+        memoryProjectEnabled:
+          type: boolean
+          description: Whether agents in this project's threads may reach memories scoped to this project. Thread-scope memory is unaffected.
         threads: { type: integer, minimum: 0, description: Threads in the project; filled by the list. }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time, description: The conflict token of a full edit. }
@@ -12232,10 +12247,16 @@ components:
             never truncated. It is owner context, not an access grant: the
             owner's current message and NusaShell's safety and access rules
             take precedence.
+        memoryGlobalEnabled:
+          type: boolean
+          description: Whether agents in this project may reach global-scope memories; omitted defaults to true.
+        memoryProjectEnabled:
+          type: boolean
+          description: Whether agents in this project may reach project-scope memories; omitted defaults to true.
       additionalProperties: false
     ProjectUpdate:
       type: object
-      required: [updatedAt]
+      required: [memoryGlobalEnabled, memoryProjectEnabled, updatedAt]
       properties:
         name: { type: string }
         folders: { type: array, items: { type: string } }
@@ -12246,6 +12267,12 @@ components:
             Replaces the project's standing guidance; omitted or empty clears
             it. At most 16384 UTF-8 bytes; over-cap is `400`, never truncated.
             It is owner context, not an access grant.
+        memoryGlobalEnabled:
+          type: boolean
+          description: Required in a full edit. Whether agents in this project may reach global-scope memories.
+        memoryProjectEnabled:
+          type: boolean
+          description: Required in a full edit. Whether agents in this project may reach project-scope memories.
         updatedAt: { type: string, format: date-time, description: "The `updatedAt` of the project the edit started from." }
       additionalProperties: false
 

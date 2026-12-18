@@ -1335,3 +1335,44 @@ func TestMigration0064AddsMemoryLearned(t *testing.T) {
 		t.Fatalf("user_version = %d, want %d", version, want)
 	}
 }
+
+// Migration 0065 applies on a database at 0064: project rows written by a
+// released install keep both memory scope gates enabled, and the columns
+// are non-null so a project cannot read as an unknown third state.
+func TestMigration0065AddsProjectMemoryAccess(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.db")
+	ctx := context.Background()
+	db, err := store.Open(ctx, path, fsUpTo(t, 64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO projects(id,name,folders,pinned,created_at,updated_at,instructions)
+		VALUES('p_old','Old','["/work/old"]',1,100,200,'')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db2, err := store.Open(ctx, path, migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	var memoryGlobal, memoryProject, pinned int
+	var instructions string
+	if err := db2.QueryRowContext(ctx, `SELECT memory_global_enabled, memory_project_enabled, pinned, instructions FROM projects WHERE id='p_old'`).
+		Scan(&memoryGlobal, &memoryProject, &pinned, &instructions); err != nil {
+		t.Fatal(err)
+	}
+	if memoryGlobal != 1 || memoryProject != 1 || pinned != 1 || instructions != "" {
+		t.Fatalf("migrated project memory gates = %d/%d pinned=%d instructions=%q, want 1/1 pinned=1 empty", memoryGlobal, memoryProject, pinned, instructions)
+	}
+	var version int
+	if err := db2.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if want := newestVersion(t); version != want {
+		t.Fatalf("user_version = %d, want %d", version, want)
+	}
+}

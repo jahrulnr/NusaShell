@@ -1,7 +1,12 @@
 package target
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
@@ -107,6 +112,35 @@ func projectTargetIDFor(t *testing.T, sourceID string) string {
 	return domain.DeterministicID(domain.TargetPrefix("project"), append([]byte(string(domain.SurfaceProjects)+"|"), canonical...))
 }
 
+// legacyProjectDigestForTest reproduces the released project import digest:
+// it ends at instructions because the memory-gate columns did not exist yet.
+func legacyProjectDigestForTest(t *testing.T, record domain.ProjectRecord, targetID string) string {
+	t.Helper()
+	foldersJSON, err := json.Marshal(record.RootPaths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	writeString := func(value string) {
+		var size [4]byte
+		binary.BigEndian.PutUint32(size[:], uint32(len(value)))
+		out.Write(size[:])
+		out.WriteString(value)
+	}
+	writeString(targetID)
+	writeString(record.Name)
+	writeString(string(foldersJSON))
+	out.WriteByte(0) // imported projects start unpinned
+	var number [8]byte
+	binary.BigEndian.PutUint64(number[:], uint64(time.UnixMilli(record.CreatedAtMs).UTC().UnixNano()))
+	out.Write(number[:])
+	binary.BigEndian.PutUint64(number[:], uint64(time.UnixMilli(record.UpdatedAtMs).UTC().UnixNano()))
+	out.Write(number[:])
+	writeString("")
+	sum := sha256.Sum256(out.Bytes())
+	return hex.EncodeToString(sum[:])
+}
+
 func TestWriterImportsProjectsAndClosesLifecycle(t *testing.T) {
 	ctx := context.Background()
 	root := scratchDir(t)
@@ -165,10 +199,16 @@ func TestWriterImportsProjectsAndClosesLifecycle(t *testing.T) {
 	if !got.UpdatedAt().Equal(time.UnixMilli(1700000000101).UTC()) {
 		t.Fatalf("updated = %v", got.UpdatedAt())
 	}
+	if !got.MemoryGlobalEnabled() || !got.MemoryProjectEnabled() {
+		t.Fatalf("imported project memory gates = %v/%v, want both on", got.MemoryGlobalEnabled(), got.MemoryProjectEnabled())
+	}
 	id2 := projectTargetIDFor(t, "p2")
 	got2, err := projects.Get(ctx, id2)
 	if err != nil || len(got2.Folders()) != 1 || got2.Folders()[0] != "/elsewhere/beta" {
 		t.Fatalf("non-workspace path mapping = %v err %v", got2.Folders(), err)
+	}
+	if !got2.MemoryGlobalEnabled() || !got2.MemoryProjectEnabled() {
+		t.Fatalf("second imported project memory gates = %v/%v, want both on", got2.MemoryGlobalEnabled(), got2.MemoryProjectEnabled())
 	}
 
 	store := control.NewStore(root)
@@ -251,7 +291,49 @@ func TestWriterResumeReconcilesReservedPresentObject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	target1 := domain.TargetRef{Kind: "project", ID: projectTargetIDFor(t, "p1")}
 	target2 := domain.TargetRef{Kind: "project", ID: projectTargetIDFor(t, "p2")}
+	// A receipt written by the released importer carries the released project
+	// digest, which ended before the memory-gate columns existed. The default
+	// enabled gates are the same object state, so resume must not conflict.
+	legacyDigest := legacyProjectDigestForTest(t, first, target1.ID)
+	rewritten := false
+	for i := range idMap.Bindings {
+		if idMap.Bindings[i].Target == target1 {
+			idMap.Bindings[i].ObjectDigest = legacyDigest
+			rewritten = true
+		}
+	}
+	if !rewritten {
+		t.Fatal("first project binding missing; released-digest resume is not being tested")
+	}
+	// The ledger is authoritative on resume, so the released-format fixture
+	// rewrites its commit digest too — not only the materialized ID map.
+	ledgerEntries, _, err := store.ReadLedger()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rewritten = false
+	for i := range ledgerEntries {
+		if ledgerEntries[i].Target == target1 && ledgerEntries[i].Operation == domain.OperationCommit {
+			ledgerEntries[i].ObjectDigest = legacyDigest
+			rewritten = true
+		}
+	}
+	if !rewritten {
+		t.Fatal("first project commit missing; released-digest resume is not being tested")
+	}
+	var rawLedger bytes.Buffer
+	for _, entry := range ledgerEntries {
+		line, err := control.MarshalLedgerLine(control.ControlLedgerEntry(entry))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rawLedger.Write(line)
+	}
+	if err := os.WriteFile(filepath.Join(root, "migrations", "nusamation", "ledger.jsonl"), rawLedger.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	seq := int64(3)
 	if err := store.AppendLedger(domain.LedgerEntry{
 		FormatVersion: domain.FormatVersion, MigrationID: receipt.MigrationID, Seq: seq, At: time.Now().UTC(),
@@ -314,6 +396,13 @@ func TestWriterResumeReconcilesReservedPresentObject(t *testing.T) {
 	surfaces[domain.SurfaceProjects] = domain.SurfaceResult{State: domain.SurfaceComplete, Counts: domain.Counts{Source: 2, Imported: 2}, Issues: []domain.Issue{}}
 	if err := resume.FinishRun(ctx, domain.RunOutcome{Status: domain.ReceiptComplete, Surfaces: surfaces, Warnings: []string{}}); err != nil {
 		t.Fatalf("FinishRun: %v", err)
+	}
+	verify, err := NewRepository().VerifyRun(ctx, root)
+	if err != nil {
+		t.Fatalf("read-only VerifyRun with a released project digest: %v", err)
+	}
+	if verify.Status != domain.VerifyPass {
+		t.Fatalf("read-only verify status = %q, want pass: %+v", verify.Status, verify)
 	}
 }
 

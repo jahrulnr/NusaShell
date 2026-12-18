@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
@@ -19,6 +20,34 @@ import (
 )
 
 type rooms map[string]string // conversation → project; "off" keeps memory out
+
+// testProjects answers every project with both memory gates on unless gates
+// overrides one. The owner-reset tests use the real repository; the memory
+// reach tests only need the project aggregate's gate decision.
+type testProjects struct {
+	drepo.Project
+	gates map[string][2]bool
+}
+
+func (r testProjects) Get(_ context.Context, id string) (*aggregate.Project, error) {
+	p, err := aggregate.NewProject(id, id, []string{"/tmp/" + id}, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	if gates, ok := r.gates[id]; ok {
+		p.SetMemoryGlobalEnabled(gates[0])
+		p.SetMemoryProjectEnabled(gates[1])
+	}
+	return p, nil
+}
+
+// missingProjects models the short window after a project row is deleted
+// while a room still carries its binding.
+type missingProjects struct{ drepo.Project }
+
+func (missingProjects) Get(_ context.Context, id string) (*aggregate.Project, error) {
+	return nil, apperror.NewNotFoundError("project "+id, nil)
+}
 
 func (r rooms) Info(_ context.Context, id string) (drepo.ConversationInfo, error) {
 	p, ok := r[id]
@@ -58,6 +87,11 @@ func (e *embedder) Embed(_ context.Context, texts []string, _ dservice.EmbedPurp
 
 func setup(t *testing.T, emb dservice.Embedder) (*App, *time.Time, *bool) {
 	t.Helper()
+	return setupWithProjects(t, emb, testProjects{})
+}
+
+func setupWithProjects(t *testing.T, emb dservice.Embedder, projects drepo.Project) (*App, *time.Time, *bool) {
+	t.Helper()
 	db, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "n.db"), migration.Files)
 	if err != nil {
 		t.Fatal(err)
@@ -67,7 +101,7 @@ func setup(t *testing.T, emb dservice.Embedder) (*App, *time.Time, *bool) {
 	mode := "suggest"
 	app := New(Deps{
 		Memories: repomemory.New(db), Proposals: repomemory.NewProposals(db),
-		Rooms: rooms{"c_web": "", "c_proj": "p_1", "c_other": "p_2", "c_off": "off"}, Embed: emb, Redact: redact.String,
+		Projects: projects, Rooms: rooms{"c_web": "", "c_proj": "p_1", "c_other": "p_2", "c_off": "off"}, Embed: emb, Redact: redact.String,
 		Enabled: func() bool { return on }, Consolidation: func() string { return mode },
 	})
 	now := time.Date(2026, 11, 23, 10, 0, 0, 0, time.UTC)
@@ -176,6 +210,158 @@ func TestVisibilityAndIndex(t *testing.T) {
 	}
 	if _, err := app.Save(ctx, "c_proj", SaveInput{Name: "z", Type: "user", Description: "d", Body: "b"}); code(err) != 409 {
 		t.Fatalf("memory off still saves: %v", err)
+	}
+}
+
+// Project memory gates are read live on every memory entry point. Existing
+// memories stay stored for the owner, but while a gate is off the project's
+// threads cannot read, write, mark, or forget that scope; thread memory is
+// outside these two gates.
+func TestProjectMemoryGatesBlockDisabledScopes(t *testing.T) {
+	gates := map[string][2]bool{"p_1": {true, true}}
+	app, _, _ := setupWithProjects(t, nil, testProjects{gates: gates})
+	ctx := context.Background()
+	mustSave := func(in SaveInput) {
+		t.Helper()
+		if _, err := app.Save(ctx, "c_proj", in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustSave(SaveInput{Name: "who", Type: "feedback", Description: "Owner wants short replies", Body: "b"})
+	mustSave(SaveInput{Name: "stack", Type: "project", Description: "Service runs on Postgres", Body: "b"})
+	mustSave(SaveInput{Name: "note", Type: "project", Scope: "thread", Description: "Thread-only note", Body: "b"})
+
+	gates["p_1"] = [2]bool{false, false}
+	idx, err := app.Index(ctx, "c_proj")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, blocked := range []string{"who [global]", "stack [project]"} {
+		if strings.Contains(idx, blocked) {
+			t.Errorf("disabled scope still indexed %q:\n%s", blocked, idx)
+		}
+	}
+	if !strings.Contains(idx, "note [thread]") {
+		t.Errorf("thread memory lost with project gates:\n%s", idx)
+	}
+	for _, name := range []string{"who", "stack"} {
+		res, err := app.Recall(ctx, "c_proj", RecallInput{Names: []string{name}})
+		if err != nil || len(res.Missing) != 1 || len(res.Memories) != 0 {
+			t.Fatalf("disabled memory %q recall = %+v, %v", name, res, err)
+		}
+	}
+	if res, err := app.Recall(ctx, "c_proj", RecallInput{Query: "Postgres short replies"}); err != nil || len(res.Memories) != 0 {
+		t.Fatalf("disabled scopes still searched: %+v, %v", res, err)
+	}
+
+	for _, in := range []SaveInput{
+		{Name: "who", Type: "feedback", Description: "d", Body: "b"},
+		{Name: "who", Type: "feedback", Scope: "global", Description: "d", Body: "b"},
+		{Name: "stack", Type: "project", Description: "d", Body: "b"},
+		{Name: "stack", Type: "project", Scope: "project", Description: "d", Body: "b"},
+		{Name: "new-global", Type: "feedback", Description: "d", Body: "b"},
+		{Name: "new-global-explicit", Type: "feedback", Scope: "global", Description: "d", Body: "b"},
+		{Name: "new-project", Type: "project", Description: "d", Body: "b"},
+		{Name: "new-project-explicit", Type: "project", Scope: "project", Description: "d", Body: "b"},
+		{Name: "new-project-ref", Type: "reference", Description: "d", Body: "b"},
+		{Name: "new-project-ref-explicit", Type: "reference", Scope: "project", Description: "d", Body: "b"},
+	} {
+		if _, err := app.Save(ctx, "c_proj", in); code(err) != 409 {
+			t.Fatalf("save %+v reached a disabled scope: %v", in, err)
+		}
+	}
+	for _, name := range []string{"who", "stack"} {
+		if _, err := app.Mark(ctx, "c_proj", name, "", "verified", ""); code(err) != 404 {
+			t.Fatalf("default mark reached disabled memory %q: %v", name, err)
+		}
+		if _, err := app.Forget(ctx, "c_proj", name, "", "test"); code(err) != 404 {
+			t.Fatalf("default forget reached disabled memory %q: %v", name, err)
+		}
+	}
+	for _, scope := range []string{"global", "project"} {
+		if _, err := app.Recall(ctx, "c_proj", RecallInput{Names: []string{"who"}, Scope: scope}); code(err) != 409 {
+			t.Fatalf("explicit recall in disabled %s = %v, want 409", scope, err)
+		}
+		if _, err := app.Recall(ctx, "c_proj", RecallInput{Query: "Postgres", Scope: scope}); code(err) != 409 {
+			t.Fatalf("scoped search in disabled %s = %v, want 409", scope, err)
+		}
+		if _, err := app.Mark(ctx, "c_proj", "who", scope, "verified", ""); code(err) != 409 {
+			t.Fatalf("mark in disabled %s = %v, want 409", scope, err)
+		}
+		if _, err := app.Forget(ctx, "c_proj", "who", scope, "test"); code(err) != 409 {
+			t.Fatalf("forget in disabled %s = %v, want 409", scope, err)
+		}
+	}
+	if _, err := app.Save(ctx, "c_proj", SaveInput{Name: "thread-note", Type: "project", Scope: "thread", Description: "d", Body: "b"}); err != nil {
+		t.Fatalf("thread memory blocked with project gates: %v", err)
+	}
+	if list, total, err := app.List(ctx, Filter{}); err != nil || total != 4 || len(list) != 4 {
+		t.Fatalf("owner-facing memory list changed by agent gates: total %d list %+v err %v", total, list, err)
+	}
+
+	gates["p_1"] = [2]bool{true, true}
+	res, err := app.Recall(ctx, "c_proj", RecallInput{Names: []string{"who", "stack"}})
+	if err != nil || len(res.Memories) != 2 {
+		t.Fatalf("memories did not return when gates reopened: %+v, %v", res, err)
+	}
+	res, err = app.Recall(ctx, "c_proj", RecallInput{Names: []string{"who"}, Scope: "global"})
+	if err != nil || len(res.Memories) != 1 || res.Memories[0].Name != "who" {
+		t.Fatalf("enabled scoped recall = %+v, %v", res, err)
+	}
+	if _, err := app.Recall(ctx, "c_proj", RecallInput{Scope: "global"}); code(err) != 400 {
+		t.Fatalf("scope without names or query = %v, want 400", err)
+	}
+}
+
+// A room can briefly still name a project whose row was deleted: project
+// deletion releases rooms lazily. Memory treats it as outside any project
+// instead of locking even global/thread memory behind the missing row.
+func TestMissingProjectLeavesGlobalAndThreadMemoryReachable(t *testing.T) {
+	app, _, _ := setupWithProjects(t, nil, missingProjects{})
+	ctx := context.Background()
+	if _, err := app.Save(ctx, "c_proj", SaveInput{Name: "who", Type: "feedback", Description: "d", Body: "b"}); err != nil {
+		t.Fatalf("global save blocked by missing project: %v", err)
+	}
+	if _, err := app.Save(ctx, "c_proj", SaveInput{Name: "note", Type: "project", Scope: "thread", Description: "d", Body: "b"}); err != nil {
+		t.Fatalf("thread save blocked by missing project: %v", err)
+	}
+	if _, err := app.Save(ctx, "c_proj", SaveInput{Name: "stack", Type: "project", Scope: "project", Description: "d", Body: "b"}); code(err) != 400 {
+		t.Fatalf("explicit project save without a project = %v, want 400", err)
+	}
+	idx, err := app.Index(ctx, "c_proj")
+	if err != nil || !strings.Contains(idx, "who [global]") || !strings.Contains(idx, "note [thread]") {
+		t.Fatalf("missing-project index = %q, %v", idx, err)
+	}
+}
+
+// Each gate is independent: global memory can stay reachable while project
+// memory is closed, and project memory can stay reachable while global is
+// closed. A default save never retargets itself around a closed scope.
+func TestProjectMemoryGatesAreIndependent(t *testing.T) {
+	gates := map[string][2]bool{"p_1": {true, false}}
+	app, _, _ := setupWithProjects(t, nil, testProjects{gates: gates})
+	ctx := context.Background()
+	if _, err := app.Save(ctx, "c_proj", SaveInput{Name: "who", Type: "feedback", Description: "d", Body: "b"}); err != nil {
+		t.Fatalf("global save blocked while global gate is on: %v", err)
+	}
+	if _, err := app.Save(ctx, "c_proj", SaveInput{Name: "stack", Type: "project", Description: "d", Body: "b"}); code(err) != 409 {
+		t.Fatalf("project default save retargeted while project gate is off: %v", err)
+	}
+	idx, _ := app.Index(ctx, "c_proj")
+	if !strings.Contains(idx, "who [global]") || strings.Contains(idx, "stack") {
+		t.Fatalf("project-off index:\n%s", idx)
+	}
+
+	gates["p_1"] = [2]bool{false, true}
+	if _, err := app.Save(ctx, "c_proj", SaveInput{Name: "stack", Type: "project", Description: "d", Body: "b"}); err != nil {
+		t.Fatalf("project save blocked while project gate is on: %v", err)
+	}
+	if _, err := app.Save(ctx, "c_proj", SaveInput{Name: "another", Type: "feedback", Description: "d", Body: "b"}); code(err) != 409 {
+		t.Fatalf("global default save retargeted while global gate is off: %v", err)
+	}
+	idx, _ = app.Index(ctx, "c_proj")
+	if strings.Contains(idx, "who [global]") || !strings.Contains(idx, "stack [project]") {
+		t.Fatalf("global-off index:\n%s", idx)
 	}
 }
 

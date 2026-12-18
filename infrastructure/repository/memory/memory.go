@@ -130,6 +130,9 @@ func (r *Repository) FindByName(ctx context.Context, scope valueobject.MemorySco
 // an empty page. Limit is the page size; a value outside 1–200 reads as
 // 200, and a caller that wants more pages with Offset.
 func (r *Repository) List(ctx context.Context, f drepo.MemoryFilter) ([]drepo.MemoryHit, int, error) {
+	if f.Scopes != nil && len(f.Scopes) == 0 {
+		return []drepo.MemoryHit{}, 0, nil
+	}
 	limit := f.Limit
 	if limit < 1 || limit > 200 {
 		limit = 200
@@ -246,6 +249,9 @@ func (r *Repository) SetEmbedding(ctx context.Context, id, model string, vector 
 }
 
 func (r *Repository) Embeddings(ctx context.Context, model string, scopes []valueobject.MemoryScope) (map[string][]float32, error) {
+	if scopes != nil && len(scopes) == 0 {
+		return map[string][]float32{}, nil
+	}
 	query := `SELECT id, embedding FROM memories WHERE embedding IS NOT NULL AND embedding_model = ? AND status <> 'archived'`
 	args := []any{model}
 	if len(scopes) > 0 {

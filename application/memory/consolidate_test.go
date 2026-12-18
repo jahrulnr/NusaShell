@@ -114,6 +114,24 @@ func TestConsolidateTargetsByScope(t *testing.T) {
 	}
 }
 
+// Consolidation reaches memory through the same scope gates as the memory
+// tools: a project-scope suggestion is skipped while that project's memory
+// gate is off, and stored once the owner turns it back on.
+func TestConsolidateSkipsDisabledProjectScope(t *testing.T) {
+	gates := map[string][2]bool{"p_1": {true, false}}
+	app, _, _ := setupWithProjects(t, nil, testProjects{gates: gates})
+	model := &fakeModel{reply: ops(`{"op":"add","type":"project","scope":"project","name":"deploy-day","description":"Owner deploys on Fridays","body":"Fridays, never Mondays.","evidence":"I always deploy on Fridays"}`)}
+	app.UseGenerator(model.generate)
+	ctx := context.Background()
+	if n, err := app.Consolidate(ctx, "c_proj", sealed(t)); err != nil || n != 0 {
+		t.Fatalf("disabled project scope stored suggestions: %d, %v", n, err)
+	}
+	gates["p_1"] = [2]bool{true, true}
+	if n, err := app.Consolidate(ctx, "c_proj", sealed(t)); err != nil || n != 1 {
+		t.Fatalf("re-enabled project scope stored %d, %v", n, err)
+	}
+}
+
 func TestConsolidateRefusesCredentialsAndRedactsInput(t *testing.T) {
 	app, _, _ := setup(t, nil)
 	key := "sk-proj-" + strings.Repeat("a1B2", 10)

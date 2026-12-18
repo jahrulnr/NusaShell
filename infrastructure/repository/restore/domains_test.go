@@ -345,10 +345,18 @@ func TestMergeDomainsScopedDocuments(t *testing.T) {
 	nextRun := updated.Add(24 * time.Hour)
 	expires := updated.Add(365 * 24 * time.Hour)
 
-	projectsDoc := map[string]any{"projects": []valueobject.ExportedProject{{
-		ID: "p_d1", Name: "doc project", Folders: []string{"/doc/p_d1"}, Instructions: "doc instructions",
-		Pinned: true, CreatedAt: created, UpdatedAt: updated,
-	}}}
+	memoryGlobalOff, memoryProjectOn := false, true
+	projectsDoc := map[string]any{"projects": []valueobject.ExportedProject{
+		{
+			ID: "p_d1", Name: "doc project", Folders: []string{"/doc/p_d1"}, Instructions: "doc instructions",
+			Pinned: true, CreatedAt: created, UpdatedAt: updated,
+		},
+		{
+			ID: "p_d2", Name: "doc gated project", Folders: []string{"/doc/p_d2"}, Instructions: "doc instructions",
+			Pinned: false, MemoryGlobalEnabled: &memoryGlobalOff, MemoryProjectEnabled: &memoryProjectOn,
+			CreatedAt: created, UpdatedAt: updated,
+		},
+	}}
 	automationsDoc := map[string]any{"automations": []valueobject.ExportedAutomation{{
 		ID: "au_d1", Name: "doc auto", Prompt: "doc prompt",
 		ProviderID: "prov-d", ModelID: "model-d",
@@ -418,7 +426,7 @@ func TestMergeDomainsScopedDocuments(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantCounts := map[string]int{
-		"projects": 1, "automations": 1, "mcp_servers": 2, "channel_settings": 1, "memories": 1,
+		"projects": 2, "automations": 1, "mcp_servers": 2, "channel_settings": 1, "memories": 1,
 	}
 	for k, want := range wantCounts {
 		if counts[k] != want {
@@ -431,6 +439,13 @@ func TestMergeDomainsScopedDocuments(t *testing.T) {
 	p, err := gotProjects.Get(ctx, "p_d1")
 	if err != nil || p.Name() != "doc project" || !p.Pinned() || p.Instructions() != "doc instructions" {
 		t.Fatalf("doc project = %+v err %v", p, err)
+	}
+	if !p.MemoryGlobalEnabled() || !p.MemoryProjectEnabled() {
+		t.Fatalf("old project document memory gates = %v/%v, want both on", p.MemoryGlobalEnabled(), p.MemoryProjectEnabled())
+	}
+	p2, err := gotProjects.Get(ctx, "p_d2")
+	if err != nil || p2.MemoryGlobalEnabled() || !p2.MemoryProjectEnabled() {
+		t.Fatalf("new project document memory gates = %v/%v, err %v", p2.MemoryGlobalEnabled(), p2.MemoryProjectEnabled(), err)
 	}
 	gotAuto := repoautomation.New(tgtDB)
 	a, err := gotAuto.Get(ctx, "au_d1")

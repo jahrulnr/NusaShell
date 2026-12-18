@@ -211,3 +211,88 @@ func TestProjectInstructionsRoundTripAndImportDigest(t *testing.T) {
 		t.Fatalf("a refused import changed the stored digest: %q vs %q (%v)", again, digest, err)
 	}
 }
+
+// The memory-gate columns did not exist when NusaMation import digests first
+// shipped. Their default enabled state is the only meaning a released row
+// could have, so it must keep the released digest byte-for-byte; only an
+// owner-changed gate extends the canonical encoding.
+func TestImportDigestKeepsReleasedDefaultMemoryGateEncoding(t *testing.T) {
+	const releasedDefault = "1be996feabd0313d6e01598c5875654916fa60ca8bc8ffe2f74dfa3f8f602499"
+	created := int64(1712345678901000000)
+	foldersJSON := `["/var/tmp/imported-memory"]`
+	base := digestProjectValues("p_imp_memory", "Imported", foldersJSON, false, created, created, "", true, true)
+	if base != releasedDefault {
+		t.Fatalf("default memory gates changed the released project digest: %q, want %q", base, releasedDefault)
+	}
+	seen := map[string]bool{}
+	for _, gates := range [][2]bool{{false, true}, {true, false}, {false, false}} {
+		got := digestProjectValues("p_imp_memory", "Imported", foldersJSON, false, created, created, "", gates[0], gates[1])
+		if got == releasedDefault {
+			t.Fatalf("memory gates %v collided with the released default digest", gates)
+		}
+		if seen[got] {
+			t.Fatalf("memory gates %v collided with another non-default digest", gates)
+		}
+		seen[got] = true
+	}
+}
+
+// Memory gates default on for a new project, survive create/update/list as
+// independent values, and participate in the import digest: a same-id import
+// whose gate differs is a conflict, never a silent overwrite.
+func TestProjectMemoryGatesRoundTripAndImportDigest(t *testing.T) {
+	db, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "app.db"), migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	repo := New(db)
+	p, err := aggregate.NewProject("p_memory", "Memory", []string{"/var/tmp/memory"}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p.MemoryGlobalEnabled() || !p.MemoryProjectEnabled() {
+		t.Fatalf("new project memory gates = %v/%v, want both on", p.MemoryGlobalEnabled(), p.MemoryProjectEnabled())
+	}
+	if err := repo.Create(t.Context(), p); err != nil {
+		t.Fatal(err)
+	}
+	got, err := repo.Get(t.Context(), p.ID())
+	if err != nil || !got.MemoryGlobalEnabled() || !got.MemoryProjectEnabled() {
+		t.Fatalf("stored gates = %v/%v, %v", got.MemoryGlobalEnabled(), got.MemoryProjectEnabled(), err)
+	}
+	readAt := got.UpdatedAt()
+	got.SetMemoryGlobalEnabled(false)
+	got.SetMemoryProjectEnabled(true)
+	got.Touch(readAt.Add(time.Minute))
+	if err := repo.Update(t.Context(), got, readAt); err != nil {
+		t.Fatal(err)
+	}
+	listed, err := repo.List(t.Context())
+	if err != nil || len(listed) != 1 || listed[0].MemoryGlobalEnabled() || !listed[0].MemoryProjectEnabled() {
+		t.Fatalf("listed gates = %+v, %v", listed, err)
+	}
+
+	created := time.UnixMilli(1712345678901).UTC()
+	imported, err := aggregate.NewProject("p_imp_memory", "Imported", []string{"/var/tmp/imported-memory"}, created)
+	if err != nil {
+		t.Fatal(err)
+	}
+	imported.SetMemoryGlobalEnabled(false)
+	imported.SetMemoryProjectEnabled(true)
+	if err := repo.Import(t.Context(), imported, created, created); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Import(t.Context(), imported, created, created); err != nil {
+		t.Fatalf("identical re-import must be a no-op: %v", err)
+	}
+	differs, err := aggregate.NewProject(imported.ID(), "Imported", []string{"/var/tmp/imported-memory"}, created)
+	if err != nil {
+		t.Fatal(err)
+	}
+	differs.SetMemoryGlobalEnabled(true)
+	differs.SetMemoryProjectEnabled(true)
+	if err := repo.Import(t.Context(), differs, created, created); !errors.Is(err, ErrProjectImportConflict) {
+		t.Fatalf("re-import of different memory gates = %v, want import conflict", err)
+	}
+}

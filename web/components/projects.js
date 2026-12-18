@@ -47,6 +47,8 @@ export function ProjectDialog({ project, onClose }) {
   const [folders, setFolders] = useState(project?.folders || []);
   const [instructions, setInstructions] = useState(project?.instructions || '');
   const [pinned, setPinned] = useState(!!project?.pinned);
+  const [memoryGlobal, setMemoryGlobal] = useState(project?.memoryGlobalEnabled !== false);
+  const [memoryProject, setMemoryProject] = useState(project?.memoryProjectEnabled !== false);
   const [browsing, setBrowsing] = useState(isNew);
   const [busy, setBusy] = useState('');
   const [err, setErr] = useState('');
@@ -63,14 +65,19 @@ export function ProjectDialog({ project, onClose }) {
   const dirty = !isNew && (name.trim() !== (project?.name || '')
     || folders.join('\n') !== (project?.folders || []).join('\n')
     || pinned !== !!project?.pinned
-    || instructions !== (project?.instructions || ''));
+    || instructions !== (project?.instructions || '')
+    || memoryGlobal !== (project?.memoryGlobalEnabled !== false)
+    || memoryProject !== (project?.memoryProjectEnabled !== false));
 
   const save = async () => {
     setBusy('save'); setErr(''); setConflict(false);
     try {
       // A full edit always carries the instructions: the field is the whole
       // of them, so leaving it out of the document would clear them.
-      const doc = { name: name.trim(), folders, pinned, instructions };
+      const doc = {
+        name: name.trim(), folders, pinned, instructions,
+        memoryGlobalEnabled: memoryGlobal, memoryProjectEnabled: memoryProject,
+      };
       const saved = isNew ? await api.createProject(doc) : await api.updateProject(project.id, { ...doc, updatedAt: project.updatedAt });
       await loadProjects();
       toast(`Saved ${saved.name}.`);
@@ -147,9 +154,20 @@ export function ProjectDialog({ project, onClose }) {
         <span class="text-xs text-muted">Every thread in this project follows these from its next turn. Your message in a thread and NusaShell's access rules still come first.</span>
         ${nearCap && html`<span class=${cx('text-xs text-right tabular-nums', over ? 'text-bad' : 'text-faint')}>${fmtKB(size)} / 16 KB${over ? ' · Too long — trim to 16 KB to save.' : ''}</span>`}
       </label>
+      <div class="flex flex-col gap-3 text-[13px]">
+        <div class="flex items-center justify-between gap-3">
+          <div><div>Enable global memory</div><div class="text-xs text-muted">Agents in this project can use global-scope memories shared across projects.</div></div>
+          <${Toggle} checked=${memoryGlobal} onChange=${setMemoryGlobal} label="Enable global memory" disabled=${!!busy} />
+        </div>
+        <div class="flex items-center justify-between gap-3">
+          <div><div>Enable project memory</div><div class="text-xs text-muted">Agents in this project can use project-scope memories shared by its threads.</div></div>
+          <${Toggle} checked=${memoryProject} onChange=${setMemoryProject} label="Enable project memory" disabled=${!!busy} />
+        </div>
+        <p class="text-xs text-muted -mt-1">Turning a scope off does not delete its saved memories; agents cannot use that scope here until it is on again.</p>
+      </div>
       <div class="flex items-center justify-between text-[13px]">
         <div><div>Pin to the top</div><div class="text-xs text-muted">Pinned projects lead the sidebar.</div></div>
-        <${Toggle} checked=${pinned} onChange=${setPinned} label="Pin project" />
+        <${Toggle} checked=${pinned} onChange=${setPinned} label="Pin project" disabled=${!!busy} />
       </div>
     </form>
   </${Dialog}>`;
@@ -159,7 +177,10 @@ export function ProjectDialog({ project, onClose }) {
 // the threads the delete released, except ones moved or deleted since.
 async function restoreProject(project, released) {
   try {
-    const r = await api.restoreProject(project.id, { name: project.name, folders: project.folders, instructions: project.instructions || '', pinned: !!project.pinned, released });
+    const r = await api.restoreProject(project.id, {
+      name: project.name, folders: project.folders, instructions: project.instructions || '', pinned: !!project.pinned,
+      memoryGlobalEnabled: project.memoryGlobalEnabled !== false, memoryProjectEnabled: project.memoryProjectEnabled !== false, released,
+    });
     await Promise.all([loadProjects(), loadConversations()]);
     const left = released.length - r.rejoined.length;
     toast(left ? `Restored ${project.name}. ${left} ${left === 1 ? 'thread' : 'threads'} had moved and stayed put.` : `Restored ${project.name}.`);

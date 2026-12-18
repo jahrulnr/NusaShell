@@ -1205,6 +1205,9 @@ the calling thread's tool-output folder and prints the path. `read` cuts long te
 `read --seq N` answers that one message whole, with each tool call's input
 and output. Project edit and delete are available through the resident conversation's
 MCP `edit_project` and `delete_project` tools; there is no corresponding CLI command.
+The owner-only **Enable global memory** and **Enable project memory** gates are
+edited in the WebUI project dialog, not through the CLI or the agent-facing
+project tools; agent-created projects keep both gates enabled.
 
 ## Conversations
 

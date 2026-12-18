@@ -17,6 +17,7 @@ import (
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
@@ -251,6 +252,52 @@ func referenceStores(t *testing.T) (*repomemory.Repository, *repoautomation.Repo
 	return repomemory.New(db), repoautomation.New(db)
 }
 
+// referenceProjects answers project memory gates for candidate filtering;
+// a missing entry keeps both gates on, matching a project written before
+// this state existed.
+type referenceProjects map[string][2]bool
+
+var _ drepo.Project = referenceProjects{}
+
+func (r referenceProjects) Get(_ context.Context, id string) (*aggregate.Project, error) {
+	p, err := aggregate.NewProject(id, id, []string{"/tmp/" + id}, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	if gates, ok := r[id]; ok {
+		p.SetMemoryGlobalEnabled(gates[0])
+		p.SetMemoryProjectEnabled(gates[1])
+	}
+	return p, nil
+}
+
+// referenceProjectFolders is referenceProjects with real roots for tests
+// that exercise file/folder candidates.
+type referenceProjectFolders struct {
+	referenceProjects
+	folders map[string][]string
+}
+
+func (r referenceProjectFolders) Get(ctx context.Context, id string) (*aggregate.Project, error) {
+	p, err := r.referenceProjects.Get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if folders, ok := r.folders[id]; ok {
+		if err := p.SetFolders(folders); err != nil {
+			return nil, err
+		}
+	}
+	return p, nil
+}
+
+func (r referenceProjects) Create(context.Context, *aggregate.Project) error { return nil }
+func (r referenceProjects) Update(context.Context, *aggregate.Project, time.Time) error {
+	return nil
+}
+func (r referenceProjects) List(context.Context) ([]aggregate.Project, error) { return nil, nil }
+func (r referenceProjects) Delete(context.Context, string) error              { return nil }
+
 func saveReferenceMemory(t *testing.T, repo *repomemory.Repository, scope valueobject.MemoryScope, name, desc string, now time.Time) *aggregate.Memory {
 	t.Helper()
 	m, err := aggregate.NewMemory("", scope, enum.MemoryTypeProject, name, desc, "body of "+name, enum.MemorySourceOwner, "", now)
@@ -330,8 +377,9 @@ func TestReferenceCandidatesListsMemoryAndAutomation(t *testing.T) {
 	deploy := saveReferenceAutomation(t, automations, "Deploy Bot", now)
 	saveReferenceAutomation(t, automations, "Morning Sync", now)
 
+	app.deps.Projects = referenceProjects{}
 	app.UseReferenceSources(nil, nil, memories, automations, nil)
-	items, _, err := app.ReferenceCandidates(t.Context(), Place{ConversationID: "mem-room"}, "deploy", nil)
+	items, _, err := app.ReferenceCandidates(t.Context(), Place{ConversationID: "mem-room"}, "deploy", []string{"memory", "automation"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -368,6 +416,96 @@ func TestReferenceCandidatesListsMemoryAndAutomation(t *testing.T) {
 	}
 }
 
+// Memory candidates follow the same project gates as the memory tools:
+// a disabled global or project scope stops being selectable in that
+// project's composer, while the thread's own scope always remains.
+func TestReferenceCandidatesFilterDisabledProjectMemoryScopes(t *testing.T) {
+	app, _ := fixture(t, okHandler)
+	memories, automations := referenceStores(t)
+	gates := referenceProjects{"p_gated": {false, false}}
+	app.deps.Projects = gates
+
+	conv, err := aggregate.NewConversation("gated-mem-room")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conv.SetProject("p_gated"); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.deps.Convs.Save(t.Context(), conv); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	projectScope, _ := valueobject.ProjectMemoryScope("p_gated")
+	roomScope, _ := valueobject.RoomMemoryScope("gated-mem-room")
+	project := saveReferenceMemory(t, memories, projectScope, "gate-project", "project note", now)
+	global := saveReferenceMemory(t, memories, valueobject.GlobalMemoryScope(), "gate-global", "global note", now)
+	room := saveReferenceMemory(t, memories, roomScope, "gate-room", "room note", now)
+	automation := saveReferenceAutomation(t, automations, "gate auto", now)
+	app.UseReferenceSources(nil, nil, memories, automations, nil)
+
+	memoryIDs := func() map[string]bool {
+		t.Helper()
+		items, _, err := app.ReferenceCandidates(t.Context(), Place{ConversationID: "gated-mem-room"}, "gate-", []string{"memory"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]bool{}
+		for _, it := range items {
+			out[it.ID] = true
+		}
+		return out
+	}
+	got := memoryIDs()
+	if len(got) != 1 || !got[room.ID()] {
+		t.Fatalf("both gates off candidates = %+v, want only room memory %s", got, room.ID())
+	}
+	gates["p_gated"] = [2]bool{true, false}
+	got = memoryIDs()
+	if len(got) != 2 || !got[room.ID()] || !got[global.ID()] || got[project.ID()] {
+		t.Fatalf("global on/project off candidates = %+v", got)
+	}
+	gates["p_gated"] = [2]bool{false, true}
+	got = memoryIDs()
+	if len(got) != 2 || !got[room.ID()] || !got[project.ID()] || got[global.ID()] {
+		t.Fatalf("global off/project on candidates = %+v", got)
+	}
+
+	// A draft in the project has no room scope of its own. With both gates
+	// off there is no visible memory scope at all — not an unfiltered read.
+	draftIDs := func() map[string]bool {
+		t.Helper()
+		items, _, err := app.ReferenceCandidates(t.Context(), Place{ProjectID: "p_gated"}, "gate-", []string{"memory"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]bool{}
+		for _, it := range items {
+			out[it.ID] = true
+		}
+		return out
+	}
+	gates["p_gated"] = [2]bool{false, false}
+	if got := draftIDs(); len(got) != 0 {
+		t.Fatalf("draft with both gates off leaked memory candidates = %+v", got)
+	}
+	mixed, _, err := app.ReferenceCandidates(t.Context(), Place{ProjectID: "p_gated"}, "gate", []string{"memory", "automation"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mixed) != 1 || mixed[0].ID != automation.ID() || mixed[0].Kind != enum.ReferenceAutomation.String() {
+		t.Fatalf("gated memory stopped other draft candidate kinds: %+v, want automation %s", mixed, automation.ID())
+	}
+	gates["p_gated"] = [2]bool{true, false}
+	if got := draftIDs(); len(got) != 1 || !got[global.ID()] {
+		t.Fatalf("draft global on/project off candidates = %+v", got)
+	}
+	gates["p_gated"] = [2]bool{false, true}
+	if got := draftIDs(); len(got) != 1 || !got[project.ID()] {
+		t.Fatalf("draft global off/project on candidates = %+v", got)
+	}
+}
+
 // The per-kind cap holds for memories: 30 matches come back as 25 and
 // the answer says more were left out.
 func TestReferenceCandidatesCapsMemoryKind(t *testing.T) {
@@ -393,8 +531,9 @@ func TestReferenceCandidatesCapsMemoryKind(t *testing.T) {
 		saveReferenceMemory(t, memories, scope, fmt.Sprintf("bulk-mem-%02d", i), "bulk note", now)
 	}
 
+	app.deps.Projects = referenceProjects{}
 	app.UseReferenceSources(nil, nil, memories, automations, nil)
-	items, truncated, err := app.ReferenceCandidates(t.Context(), Place{ConversationID: "bulk-room"}, "bulk", nil)
+	items, truncated, err := app.ReferenceCandidates(t.Context(), Place{ConversationID: "bulk-room"}, "bulk", []string{"memory"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -446,6 +585,9 @@ func referenceTicket(t *testing.T, projectID string, number int, title string) a
 
 func referenceTicketRoom(t *testing.T, app *ConversationApp, convID, projectID string) {
 	t.Helper()
+	if app.deps.Projects == nil {
+		app.deps.Projects = referenceProjects{}
+	}
 	conv, err := aggregate.NewConversation(convID)
 	if err != nil {
 		t.Fatal(err)
@@ -490,6 +632,7 @@ func TestReferenceCandidatesOrdersByKindRank(t *testing.T) {
 	tickets := &fakeTicketSource{tickets: []aggregate.Ticket{
 		referenceTicket(t, "p_rank", 7, "Rank Ticket"),
 	}}
+	app.deps.Projects = referenceProjectFolders{referenceProjects: referenceProjects{}, folders: map[string][]string{"p_rank": {root}}}
 	app.UseReferenceSources(nil, func(context.Context) []string { return []string{"rank-mcp"} }, memories, automations, tickets)
 
 	items, _, err := app.ReferenceCandidates(t.Context(), Place{ConversationID: "rank-room"}, "", []string{
@@ -520,12 +663,35 @@ func TestReferenceCandidatesOrdersByKindRank(t *testing.T) {
 	}
 }
 
+func TestReferenceCandidatesProjectStoreUnavailable(t *testing.T) {
+	app, _ := fixture(t, okHandler)
+	conv, err := aggregate.NewConversation("no-project-store")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conv.SetProject("p_missing_store"); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.deps.Convs.Save(t.Context(), conv); err != nil {
+		t.Fatal(err)
+	}
+	app.deps.Projects = nil
+
+	_, _, err = app.ReferenceCandidates(t.Context(), Place{ConversationID: conv.ID()}, "", []string{"memory"})
+	if err == nil || apperror.As(err).StatusCode() != 503 {
+		t.Fatalf("project-store-missing references err = %v, want 503", err)
+	}
+}
+
 // kinds omitted is the default set — every kind but ticket — so the "/" and
 // "@" callers see exactly the candidates they saw before tickets existed,
 // and the ticket source is never even queried.
 func TestReferenceCandidatesDefaultOmitsTickets(t *testing.T) {
 	app, _ := fixture(t, okHandler)
+	root := t.TempDir()
+	app.deps.Environments[enum.EnvironmentLocal] = appjob.EnvironmentBundle{WorkspaceStore: repoworkspace.NewLocal(), DefaultRoot: root}
 	referenceTicketRoom(t, app, "default-room", "p_default")
+	app.deps.Projects = referenceProjectFolders{referenceProjects: referenceProjects{}, folders: map[string][]string{"p_default": {root}}}
 	tickets := &fakeTicketSource{tickets: []aggregate.Ticket{
 		referenceTicket(t, "p_default", 3, "Default Ticket"),
 	}}

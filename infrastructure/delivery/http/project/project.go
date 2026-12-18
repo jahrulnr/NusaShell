@@ -17,10 +17,10 @@ import (
 type Service interface {
 	List(ctx context.Context) ([]appproject.View, error)
 	Get(ctx context.Context, id string) (appproject.View, error)
-	Create(ctx context.Context, name string, folders []string, instructions string, pinned bool) (appproject.View, error)
+	Create(ctx context.Context, in appproject.CreateInput) (appproject.View, error)
 	Edit(ctx context.Context, id string, patch appproject.EditPatch) (appproject.View, error)
 	Delete(ctx context.Context, id string) ([]string, error)
-	Restore(ctx context.Context, id, name string, folders []string, instructions string, pinned bool, roomIDs []string) (appproject.View, []string, error)
+	Restore(ctx context.Context, id string, in appproject.CreateInput, roomIDs []string) (appproject.View, []string, error)
 }
 
 // Register mounts the routes under /api. A nil service registers nothing.
@@ -63,10 +63,12 @@ func (s *server) get(c *gin.Context) {
 }
 
 type createBody struct {
-	Name         string   `json:"name"`
-	Folders      []string `json:"folders"`
-	Instructions string   `json:"instructions"`
-	Pinned       bool     `json:"pinned"`
+	Name                 string   `json:"name"`
+	Folders              []string `json:"folders"`
+	Instructions         string   `json:"instructions"`
+	Pinned               bool     `json:"pinned"`
+	MemoryGlobalEnabled  *bool    `json:"memoryGlobalEnabled"`
+	MemoryProjectEnabled *bool    `json:"memoryProjectEnabled"`
 }
 
 func (s *server) create(c *gin.Context) {
@@ -74,7 +76,10 @@ func (s *server) create(c *gin.Context) {
 	if !transport.DecodeJSON(c, &body) {
 		return
 	}
-	v, err := s.svc.Create(c.Request.Context(), body.Name, body.Folders, body.Instructions, body.Pinned)
+	v, err := s.svc.Create(c.Request.Context(), appproject.CreateInput{
+		Name: body.Name, Folders: body.Folders, Instructions: body.Instructions, Pinned: body.Pinned,
+		MemoryGlobalEnabled: body.MemoryGlobalEnabled, MemoryProjectEnabled: body.MemoryProjectEnabled,
+	})
 	if err != nil {
 		transport.RespondError(c, err)
 		return
@@ -83,11 +88,13 @@ func (s *server) create(c *gin.Context) {
 }
 
 type updateBody struct {
-	Name         string     `json:"name"`
-	Folders      []string   `json:"folders"`
-	Instructions string     `json:"instructions"`
-	Pinned       bool       `json:"pinned"`
-	UpdatedAt    *time.Time `json:"updatedAt"`
+	Name                 string     `json:"name"`
+	Folders              []string   `json:"folders"`
+	Instructions         string     `json:"instructions"`
+	Pinned               bool       `json:"pinned"`
+	MemoryGlobalEnabled  *bool      `json:"memoryGlobalEnabled"`
+	MemoryProjectEnabled *bool      `json:"memoryProjectEnabled"`
+	UpdatedAt            *time.Time `json:"updatedAt"`
 }
 
 func (s *server) update(c *gin.Context) {
@@ -103,12 +110,18 @@ func (s *server) update(c *gin.Context) {
 		transport.WriteProblem(c, 400, "invalid_argument", "updatedAt from the project you edited is required")
 		return
 	}
+	if body.MemoryGlobalEnabled == nil || body.MemoryProjectEnabled == nil {
+		transport.WriteProblem(c, 400, "invalid_argument", "memoryGlobalEnabled and memoryProjectEnabled are required in a full edit")
+		return
+	}
 	v, err := s.svc.Edit(c.Request.Context(), id, appproject.EditPatch{
-		Name:         &body.Name,
-		Folders:      &body.Folders,
-		Instructions: &body.Instructions,
-		Pinned:       &body.Pinned,
-		ReadAt:       body.UpdatedAt,
+		Name:                 &body.Name,
+		Folders:              &body.Folders,
+		Instructions:         &body.Instructions,
+		Pinned:               &body.Pinned,
+		MemoryGlobalEnabled:  body.MemoryGlobalEnabled,
+		MemoryProjectEnabled: body.MemoryProjectEnabled,
+		ReadAt:               body.UpdatedAt,
 	})
 	if err != nil {
 		transport.RespondError(c, err)
@@ -157,10 +170,12 @@ func (s *server) delete(c *gin.Context) {
 }
 
 type restoreBody struct {
-	Name         string   `json:"name"`
-	Folders      []string `json:"folders"`
-	Instructions string   `json:"instructions"`
-	Pinned       bool     `json:"pinned"`
+	Name                 string   `json:"name"`
+	Folders              []string `json:"folders"`
+	Instructions         string   `json:"instructions"`
+	Pinned               bool     `json:"pinned"`
+	MemoryGlobalEnabled  *bool    `json:"memoryGlobalEnabled"`
+	MemoryProjectEnabled *bool    `json:"memoryProjectEnabled"`
 	// Released are the thread ids the delete answered with.
 	Released []string `json:"released"`
 }
@@ -174,7 +189,10 @@ func (s *server) restore(c *gin.Context) {
 	if !transport.DecodeJSON(c, &body) {
 		return
 	}
-	v, rejoined, err := s.svc.Restore(c.Request.Context(), id, body.Name, body.Folders, body.Instructions, body.Pinned, body.Released)
+	v, rejoined, err := s.svc.Restore(c.Request.Context(), id, appproject.CreateInput{
+		Name: body.Name, Folders: body.Folders, Instructions: body.Instructions, Pinned: body.Pinned,
+		MemoryGlobalEnabled: body.MemoryGlobalEnabled, MemoryProjectEnabled: body.MemoryProjectEnabled,
+	}, body.Released)
 	if err != nil {
 		transport.RespondError(c, err)
 		return

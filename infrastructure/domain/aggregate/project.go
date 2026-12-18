@@ -24,13 +24,15 @@ const ProjectInstructionsMax = 16 * 1024
 // conversation belongs to at most one project, and removing a project
 // removes no conversation.
 type Project struct {
-	id           string
-	name         string
-	folders      []string
-	instructions string
-	pinned       bool
-	createdAt    time.Time
-	updatedAt    time.Time
+	id                   string
+	name                 string
+	folders              []string
+	instructions         string
+	pinned               bool
+	memoryGlobalEnabled  bool
+	memoryProjectEnabled bool
+	createdAt            time.Time
+	updatedAt            time.Time
 }
 
 // NewProject builds a project from already-resolved absolute folders. An
@@ -40,7 +42,7 @@ func NewProject(id, name string, folders []string, now time.Time) (*Project, err
 	if err != nil {
 		return nil, err
 	}
-	p := &Project{id: vo.String(), createdAt: now, updatedAt: now}
+	p := &Project{id: vo.String(), memoryGlobalEnabled: true, memoryProjectEnabled: true, createdAt: now, updatedAt: now}
 	if err := p.SetFolders(folders); err != nil {
 		return nil, err
 	}
@@ -82,6 +84,14 @@ func (p *Project) Rename(name string) {
 // SetPinned keeps the project at the top of the list.
 func (p *Project) SetPinned(pinned bool) { p.pinned = pinned }
 
+// SetMemoryGlobalEnabled decides whether threads in this project may reach
+// global-scope memories. It defaults on; the owner turns it off per project.
+func (p *Project) SetMemoryGlobalEnabled(enabled bool) { p.memoryGlobalEnabled = enabled }
+
+// SetMemoryProjectEnabled decides whether threads in this project may reach
+// memories scoped to the project itself. It defaults on.
+func (p *Project) SetMemoryProjectEnabled(enabled bool) { p.memoryProjectEnabled = enabled }
+
 // SetInstructions sets the owner's standing instructions for the project's
 // threads. Text is kept as written; text that is only whitespace is stored
 // empty. Over ProjectInstructionsMax bytes is refused, never truncated.
@@ -105,14 +115,16 @@ func (p *Project) Restore(createdAt, updatedAt time.Time) {
 	p.createdAt, p.updatedAt = createdAt, updatedAt
 }
 
-func (p Project) ID() string           { return p.id }
-func (p Project) Name() string         { return p.name }
-func (p Project) Folders() []string    { return slices.Clone(p.folders) }
-func (p Project) Instructions() string { return p.instructions }
-func (p Project) Primary() string      { return p.folders[0] }
-func (p Project) Pinned() bool         { return p.pinned }
-func (p Project) CreatedAt() time.Time { return p.createdAt }
-func (p Project) UpdatedAt() time.Time { return p.updatedAt }
+func (p Project) ID() string                 { return p.id }
+func (p Project) Name() string               { return p.name }
+func (p Project) Folders() []string          { return slices.Clone(p.folders) }
+func (p Project) Instructions() string       { return p.instructions }
+func (p Project) Primary() string            { return p.folders[0] }
+func (p Project) Pinned() bool               { return p.pinned }
+func (p Project) MemoryGlobalEnabled() bool  { return p.memoryGlobalEnabled }
+func (p Project) MemoryProjectEnabled() bool { return p.memoryProjectEnabled }
+func (p Project) CreatedAt() time.Time       { return p.createdAt }
+func (p Project) UpdatedAt() time.Time       { return p.updatedAt }
 
 // Extra lists the folders after the primary one.
 func (p Project) Extra() []string { return slices.Clone(p.folders[1:]) }

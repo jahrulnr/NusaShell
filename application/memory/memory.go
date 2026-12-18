@@ -73,10 +73,12 @@ type Redactor func(string) string
 type Deps struct {
 	Memories  drepo.Memories
 	Proposals drepo.MemoryProposals
-	// Resets and Projects serve the owner's reset: Resets clears scopes,
-	// Projects validates and names them. Nil Resets leaves Reset and
-	// ResetSummary unserved; nil Projects refuses a project reset, and a
-	// summary holding project-scoped rows fails rather than guess names.
+	// Resets and Projects serve the owner's reset and the per-project memory
+	// gates: Resets clears scopes, Projects validates/names them and carries
+	// whether agent-facing global/project memory is enabled. Nil Resets leaves
+	// Reset and ResetSummary unserved; nil Projects refuses a project reset,
+	// a summary holding project-scoped rows fails rather than guess names, and
+	// a thread inside a project cannot resolve its memory gates.
 	Resets   drepo.MemoryResets
 	Projects drepo.Project
 	Rooms    Rooms
@@ -209,9 +211,11 @@ const threadOffIndex = "Memory is off for this thread: the owner keeps it out of
 
 // place is what a thread sees: its scopes nearest first, and its project.
 type place struct {
-	convID  string
-	project string
-	scopes  []valueobject.MemoryScope
+	convID        string
+	project       string
+	memoryGlobal  bool
+	memoryProject bool
+	scopes        []valueobject.MemoryScope
 }
 
 func (a *App) place(ctx context.Context, convID string) (place, error) {
@@ -228,7 +232,31 @@ func (a *App) place(ctx context.Context, convID string) (place, error) {
 	if info.MemoryOff {
 		return place{}, errThreadOff
 	}
-	return place{convID: convID, project: info.ProjectID, scopes: valueobject.MemoryScopes(convID, info.ProjectID)}, nil
+	p := place{convID: convID, project: info.ProjectID, memoryGlobal: true, memoryProject: true}
+	if info.ProjectID != "" {
+		if a.projects == nil {
+			return place{}, apperror.New(503, "memory project settings are unavailable", nil)
+		}
+		project, err := a.projects.Get(ctx, info.ProjectID)
+		if err != nil {
+			if apperror.As(err).StatusCode() != apperror.StatusNotFound {
+				return place{}, err
+			}
+			// A deleted project releases its rooms lazily. Until the room's
+			// binding catches up it is outside any project for memory reach,
+			// so its global and thread memory keep working.
+			p.project = ""
+		} else {
+			p.memoryGlobal = project.MemoryGlobalEnabled()
+			p.memoryProject = project.MemoryProjectEnabled()
+		}
+	}
+	p.scopes = valueobject.EnabledMemoryScopes(convID, p.project, p.memoryGlobal, p.memoryProject)
+	return p, nil
+}
+
+func memoryScopeOff(scope string) error {
+	return apperror.New(409, scope+" memory is off for this project — the owner turns it back on in the project editor", nil)
 }
 
 // scope reads a thread's word for a scope: "global", "project" (the
@@ -239,14 +267,26 @@ func (p place) scope(word string, t enum.MemoryType) (valueobject.MemoryScope, e
 	switch word {
 	case "":
 		if (t == enum.MemoryTypeProject || t == enum.MemoryTypeReference) && p.project != "" {
+			if !p.memoryProject {
+				return valueobject.MemoryScope{}, memoryScopeOff("project")
+			}
 			return valueobject.ProjectMemoryScope(p.project)
+		}
+		if !p.memoryGlobal {
+			return valueobject.MemoryScope{}, memoryScopeOff("global")
 		}
 		return valueobject.GlobalMemoryScope(), nil
 	case "global":
+		if !p.memoryGlobal {
+			return valueobject.MemoryScope{}, memoryScopeOff("global")
+		}
 		return valueobject.GlobalMemoryScope(), nil
 	case "project":
 		if p.project == "" {
 			return valueobject.MemoryScope{}, apperror.New(400, `this thread is in no project; use "global" or "thread"`, nil)
+		}
+		if !p.memoryProject {
+			return valueobject.MemoryScope{}, memoryScopeOff("project")
 		}
 		return valueobject.ProjectMemoryScope(p.project)
 	case "thread":
@@ -419,6 +459,7 @@ type RecallInput struct {
 	Names        []string `json:"names"`
 	Query        string   `json:"query"`
 	Type         string   `json:"type"`
+	Scope        string   `json:"scope"` // optional explicit scope for names or query
 	IncludeStale bool     `json:"includeStale"`
 }
 
@@ -446,10 +487,21 @@ func (a *App) Recall(ctx context.Context, convID string, in RecallInput) (Recall
 		return RecallResult{}, err
 	}
 	var res RecallResult
+	scopes := p.scopes
+	if in.Scope != "" {
+		if len(in.Names) == 0 && strings.TrimSpace(in.Query) == "" {
+			return RecallResult{}, apperror.New(400, `scope needs names or a query; recall with neither already answers this thread's index`, nil)
+		}
+		scope, err := p.scope(in.Scope, "")
+		if err != nil {
+			return RecallResult{}, err
+		}
+		scopes = []valueobject.MemoryScope{scope}
+	}
 	switch {
 	case len(in.Names) > 0:
 		for _, name := range in.Names {
-			m, err := a.find(ctx, p, strings.TrimSpace(name), "")
+			m, err := a.find(ctx, p, strings.TrimSpace(name), in.Scope)
 			if apperror.As(err).StatusCode() == 404 {
 				res.Missing = append(res.Missing, name)
 				continue
@@ -460,7 +512,7 @@ func (a *App) Recall(ctx context.Context, convID string, in RecallInput) (Recall
 			res.Memories = append(res.Memories, Recalled{View: a.recalled(ctx, m)})
 		}
 	case strings.TrimSpace(in.Query) != "":
-		hits, err := a.search(ctx, p.scopes, in.Query, searchLimit*2)
+		hits, err := a.search(ctx, scopes, in.Query, searchLimit*2)
 		if err != nil {
 			return RecallResult{}, err
 		}

@@ -33,7 +33,7 @@ func TestContextFooterCountsProjectInstructions(t *testing.T) {
 	// ~4 KB of instructions: a fifth of the cap, and plainly visible in an
 	// estimate of the next request.
 	const text = "Always run the tests before you report, in full sentences. "
-	p, err := pa.Create(ctx, "Site", []string{t.TempDir()}, strings.Repeat(text, 64), false)
+	p, err := pa.Create(ctx, appproject.CreateInput{Name: "Site", Folders: []string{t.TempDir()}, Instructions: strings.Repeat(text, 64)})
 	if err != nil {
 		t.Fatal(err)
 	}
