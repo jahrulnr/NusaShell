@@ -76,16 +76,18 @@ func (e *Error) Error() string { return e.Message }
 func (e *Error) Unwrap() error { return e.Cause }
 
 // Lease is one process's held storage lease. Close releases the holder record
-// before the main sidecar lock, and never unlinks the main sidecar.
+// and the server sidecar before the main sidecar lock, and never unlinks or
+// renames a sidecar.
 type Lease struct {
-	path       string
-	identity   Identity
-	mode       Mode
-	sidecar    *os.File
-	holder     *os.File
-	holderPath string
-	closeOnce  sync.Once
-	closeErr   error
+	path          string
+	identity      Identity
+	mode          Mode
+	sidecar       *os.File
+	serverSidecar *os.File
+	holder        *os.File
+	holderPath    string
+	closeOnce     sync.Once
+	closeErr      error
 }
 
 // Path is the canonical storage directory this lease protects.
@@ -112,8 +114,9 @@ var processStartedAt = time.Now().UTC()
 
 // Acquire resolves storageDir, certifies local locking support, registers a
 // process holder, and takes the requested nonblocking lock on the permanent
-// sidecar. It creates only the parent needed for coordination and never opens
-// or creates the storage root itself.
+// sidecar. A server also takes a nonblocking exclusive lock on the server
+// sidecar, so one storage runs one server. It creates only the parent needed
+// for coordination and never opens or creates the storage root itself.
 func Acquire(storageDir string, mode Mode, opts Options) (*Lease, error) {
 	if mode != Shared && mode != Exclusive {
 		return nil, leasePathError("validate lease mode", storageDir, fmt.Errorf("unknown mode %d", mode))
@@ -141,6 +144,7 @@ func Acquire(storageDir string, mode Mode, opts Options) (*Lease, error) {
 		return nil, leasePathError("create storage parent", parent, err)
 	}
 	sidecarPath := filepath.Join(parent, "."+leaf+".nusashell.lock")
+	serverSidecarPath := filepath.Join(parent, "."+leaf+".nusashell.server.lock")
 	holderDir := sidecarPath + ".holders"
 	if err := validateHolderDir(holderDir); err != nil {
 		return nil, err
@@ -168,15 +172,40 @@ func Acquire(storageDir string, mode Mode, opts Options) (*Lease, error) {
 	if mode == Exclusive {
 		removeStaleHolders(holderDir, filepath.Base(holderPath))
 	}
+	var serverSidecar *os.File
+	if opts.Role == RoleServer && mode == Shared {
+		f, _, err := openMainSidecar(serverSidecarPath, canonical)
+		if err != nil {
+			cleanupFailedAcquisition(holder, holderPath, sidecar)
+			return nil, err
+		}
+		if err := lockFile(f, true); err != nil {
+			_ = f.Close()
+			var holders []holderInfo
+			for _, h := range collectActiveHolders(holderDir, filepath.Base(holderPath)) {
+				if h.Role == RoleServer {
+					holders = append(holders, h)
+				}
+			}
+			cleanupFailedAcquisition(holder, holderPath, sidecar)
+			if isLockContention(err) {
+				return nil, busyError(canonical, holders)
+			}
+			return nil, unsupportedError(canonical, filesystemNameForError(canonical), err)
+		}
+		serverSidecar = f
+	}
 	return &Lease{
 		path: canonical, identity: identity, mode: mode,
-		sidecar: sidecar, holder: holder, holderPath: holderPath,
+		sidecar: sidecar, serverSidecar: serverSidecar,
+		holder: holder, holderPath: holderPath,
 	}, nil
 }
 
-// Close releases the process holder while the main lease is still held,
-// deletes only that holder record, then releases the main sidecar lock last.
-// It is idempotent and never deletes or renames the permanent sidecar.
+// Close releases the process holder while the lease is still held, deletes
+// only that holder record, releases the server sidecar, then releases the
+// main sidecar lock last. It is idempotent and never deletes or renames a
+// sidecar.
 func (l *Lease) Close() error {
 	l.closeOnce.Do(func() {
 		var errs []error
@@ -191,6 +220,14 @@ func (l *Lease) Close() error {
 		if l.holderPath != "" {
 			if err := os.Remove(l.holderPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 				errs = append(errs, fmt.Errorf("remove holder record: %w", err))
+			}
+		}
+		if l.serverSidecar != nil {
+			if err := unlockFile(l.serverSidecar); err != nil {
+				errs = append(errs, fmt.Errorf("release server lease: %w", err))
+			}
+			if err := l.serverSidecar.Close(); err != nil {
+				errs = append(errs, fmt.Errorf("close server lease sidecar: %w", err))
 			}
 		}
 		if l.sidecar != nil {

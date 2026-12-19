@@ -43,6 +43,7 @@ conventions:
 │       ├── meta.json           record + counters
 │       ├── 0.jsonl, 1.jsonl …  sealed archive segments (only after Compact)
 │       ├── active.jsonl        the live tail
+│       ├── stream.jsonl        pre-publication crash evidence for a streaming turn (absent when nothing is pending)
 │       ├── pending-selection.json  a pick parked for the next turn (absent when nothing waits)
 │       ├── completions.json    async finishes no turn has read yet, plus the keys already read
 │       └── tool-output/        created on exec; full-output files only when result exceeds budget,
@@ -70,6 +71,7 @@ from the canonical `<parent>/<leaf>` of `storage.dir`:
 
 ```text
 <parent>/.<leaf>.nusashell.lock
+<parent>/.<leaf>.nusashell.server.lock
 <parent>/.<leaf>.nusashell.lock.holders/<holder-id>.json
 ```
 
@@ -78,6 +80,11 @@ shutdown never unlink or rename it. Its kernel lock — not the file's
 existence or contents — is authoritative. Each participating process also
 creates and locks one holder record for diagnostics; that record is removed
 on orderly release while the main lease is still held.
+
+`serve` also holds the server sidecar exclusively for its whole life, so a
+second server on the same storage fails with `STORAGE_LEASE_BUSY` before
+opening secrets, SQLite, or any repository. The server sidecar is permanent
+too.
 
 `serve` and every CLI path that opens storage take a nonblocking shared
 lease before opening secrets, SQLite, or any repository, then check the
@@ -338,6 +345,64 @@ entity, and rewriting `active.jsonl` atomically; the `deliveryFailures`
 field it writes is part of `messageRecord`, so a rewrite that keeps the
 message re-encodes it too, and a message that is gone from the live tail
 reports not found.
+
+### `stream.jsonl` — streaming crash evidence
+
+`stream.jsonl` is the per-room journal introduced by ADR-0018. It exists
+only while streamed transcript output is ahead of its canonical commit;
+on a healthy finish it is removed. It is **not** a second history:
+projection, export, search, compaction, edit, and provider replay read
+only the canonical message stream. The file is there so a hard death
+cannot erase output the client already watched merely because the turn
+had not reached a model-step boundary.
+
+Each line is one compact JSON object, written with the same append +
+`fsync` discipline as history. The first line carries a header plus the
+first transcript piece. In reply mode the header reserves the assistant
+message ID, author, and start time shared by the interrupted projection
+and the final canonical reply. Pieces then carry only facts that become
+transcript data — text/reasoning fragments, media, plan replacements,
+resolved approval/elicitation/steer parts, tool-call introductions, and
+agent call activity — never transient clock, status, usage, telemetry,
+notice, title, or unresolved request events. A provider tool preview uses
+the second mode: the header names the already canonical owner message and
+origin call, and pieces carry only that call's streamed output. The
+terminal tool result is canonical-only: `UpdateToolCallOutput` lands,
+the journal clears, and only then may the terminal result publish.
+
+The ordering is the contract. Every journaled record is synced before
+its event may publish; a storage failure suppresses the event, latches
+the stream, prevents retrying over an already published reply partial,
+and leaves the durable prefix for recovery. A tool-preview failure also
+refuses the canonical output patch — even when the failed write was the
+settled output chunk emitted after the executor returned — because that
+result was never watched and must not settle ahead of the terminal
+publication path. Direct cards that persist as canonical part patches
+rather than stream pieces follow the same rule in the stronger form: the
+part patch succeeds before resolution publication, or the publication is
+withheld.
+
+Append validation is linear in the hot path. The repository validates a
+journal fully on first use or after any detectable file mutation, then
+uses the validated file stat under the room store lock to append one
+record and advance the cursor. A torn final line is crash debris under
+the same tail rules as history; damage on an earlier line is corruption
+and fails closed instead of being truncated away. Recovery always reads
+the complete journal afresh. Journal creation and removal fsync the room
+directory on Unix-like platforms; Windows currently skips directory
+fsync, so creation/removal power-loss durability is not established there
+even though record contents are file-fsynced.
+
+Canonical success is commit first, outcome save second, journal clear
+last. Startup recovery runs before death-settle, continuation, input
+drain, or request serving. A reply journal materializes one interrupted
+assistant message under the reserved ID; a preview journal patches the
+exact canonical call as failed output with the died marker, unless a
+canonical output patch already won. Both paths are idempotent, neither
+re-executes tools, and unreconciled corruption refuses startup rather
+than silently dropping evidence. Backup snapshots copy the journal under
+the same store lock as the rest of the room, so a restored room can run
+the same recovery.
 
 ### `Compact` — sealing history
 

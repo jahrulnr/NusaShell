@@ -541,8 +541,12 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	)
 	// Rooms an interruption left behind find their continuation here —
 	// the sweep evaluates each stored interruption once, under the same
-	// predicate the idle path runs (ADR-0005 decision 6).
-	eng.conversations.ContinueSweep(ctx)
+	// predicate the idle path runs (ADR-0005 decision 6). It also
+	// materializes pending reply journals before anything reads history;
+	// a failure must stop boot rather than serve over unreconciled rooms.
+	if err := eng.conversations.ContinueSweep(ctx); err != nil {
+		return fmt.Errorf("continue sweep: %w", err)
+	}
 	// Durable owner inputs an interrupted run left behind drain here —
 	// tombstones pruned, orphaned claims recovered, each room's waiting
 	// head offered under the same idle discipline (ADR-0006 §3).
@@ -614,6 +618,16 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		}
 		r := c.Models.Threads
 		return appcontrol.ThreadDefault{Agent: r.Agent, Provider: r.Provider, Model: r.Model, Effort: r.Effort, Fusion: r.Fusion}, nil
+	})
+	// A worker spawn that names no runtime resolves from the live
+	// models.worker role; unassigned, the spawn is refused.
+	control.UseWorkerDefault(func() (appcontrol.WorkerDefault, error) {
+		c, err := liveConfig()
+		if err != nil {
+			return appcontrol.WorkerDefault{}, err
+		}
+		r := c.Models.Worker
+		return appcontrol.WorkerDefault{Provider: r.Provider, Model: r.Model, Effort: r.Effort}, nil
 	})
 	control.UseThreadSearch(eng.threadSearch)
 	go eng.threadSearch.Run(ctx)

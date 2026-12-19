@@ -519,6 +519,287 @@ func TestMusicReferenceImageNeedsImageInput(t *testing.T) {
 	}
 }
 
+// studioProvider carries one model per studio kind, each declaring the
+// input modalities its references need.
+func studioProvider(t *testing.T) *aggregate.Provider {
+	t.Helper()
+	p, err := aggregate.NewProvider("or", "", "https://openrouter.ai/api/v1", enum.StyleResponses)
+	if err != nil {
+		t.Fatal(err)
+	}
+	img, _ := entity.NewModel("img")
+	img.SetModelType(enum.ModelTypeImage)
+	img.SetInputModalities([]enum.Modality{enum.ModalityText, enum.ModalityImage})
+	vid, _ := entity.NewModel("vid")
+	vid.SetModelType(enum.ModelTypeVideo)
+	vid.SetInputModalities([]enum.Modality{enum.ModalityText, enum.ModalityImage, enum.ModalityAudio})
+	mus, _ := entity.NewModel("mus")
+	mus.SetModelType(enum.ModelTypeMusic)
+	mus.SetInputModalities([]enum.Modality{enum.ModalityText, enum.ModalityImage})
+	p.SetModels([]entity.Model{img, vid, mus})
+	return &p
+}
+
+// studioReport supports every call-owned field and reference the studio
+// tests send — the documented evidence a *With call is checked against.
+func studioReport() valueobject.StudioCapabilities {
+	one, four, maxDur := 1.0, 4.0, 600.0
+	return valueobject.StudioCapabilities{
+		Parameters: map[string]valueobject.StudioParameterCapability{
+			"aspectRatio": {Status: valueobject.StudioCapabilitySupported, Descriptor: valueobject.MediaOptionDescriptor{
+				Key: "aspect_ratio", Kind: valueobject.MediaOptionEnum, Values: []string{"16:9", "1:1"},
+			}},
+			"size": {Status: valueobject.StudioCapabilitySupported, Descriptor: valueobject.MediaOptionDescriptor{
+				Key: "size", Kind: valueobject.MediaOptionEnum, Values: []string{"1024x1024", "512x512"},
+			}},
+			"resolution": {Status: valueobject.StudioCapabilitySupported, Descriptor: valueobject.MediaOptionDescriptor{
+				Key: "resolution", Kind: valueobject.MediaOptionString,
+			}},
+			"count": {Status: valueobject.StudioCapabilitySupported, Descriptor: valueobject.MediaOptionDescriptor{
+				Key: "n", Kind: valueobject.MediaOptionInteger, Min: &one, Max: &four,
+			}},
+			"duration": {Status: valueobject.StudioCapabilitySupported, Descriptor: valueobject.MediaOptionDescriptor{
+				Key: "duration", Kind: valueobject.MediaOptionInteger, Min: &one, Max: &maxDur,
+			}},
+			"generateAudio": {Status: valueobject.StudioCapabilitySupported, Descriptor: valueobject.MediaOptionDescriptor{
+				Key: "generate_audio", Kind: valueobject.MediaOptionBoolean,
+			}},
+		},
+		References: map[string]valueobject.StudioReferenceCapability{
+			"image":      {Status: valueobject.StudioCapabilitySupported, MaxCount: 16},
+			"firstFrame": {Status: valueobject.StudioCapabilitySupported, MaxCount: 1},
+			"lastFrame":  {Status: valueobject.StudioCapabilitySupported, MaxCount: 1},
+			"audio":      {Status: valueobject.StudioCapabilitySupported, MaxCount: 4},
+		},
+	}
+}
+
+func studioCapsValue(report valueobject.StudioCapabilities) valueobject.MediaCapabilities {
+	return valueobject.MediaCapabilities{
+		Endpoints: []valueobject.MediaEndpoint{{Name: "Direct", Studio: report}}, // the implicit empty-slug endpoint
+	}
+}
+
+func imageRefs(n int) []dservice.Media {
+	refs := make([]dservice.Media, n)
+	for i := range refs {
+		refs[i] = dservice.Media{MediaType: "image/png", Data: []byte("x")}
+	}
+	return refs
+}
+
+// An explicitly bound image call revalidates its call-owned fields and
+// references against fresh capability evidence before the paid call:
+// documented values pass, anything else refuses without reaching the
+// adapter — while a request asking only for defaults never reads
+// capabilities at all, and the role path is untouched.
+func TestStudioImageWithCapabilityGate(t *testing.T) {
+	prov := studioProvider(t)
+	img := &images{}
+	caps := &capabilities{caps: studioCapsValue(studioReport())}
+	app := New(providers{prov: prov}, func() (Roles, error) { return Roles{}, nil },
+		Adapters{Image: img, Options: caps}, testCredentials{}, nil)
+	ctx := context.Background()
+	status := func(err error) int { return apperror.As(err).StatusCode() }
+
+	// Documented size, count, and the full sixteen references pass.
+	if _, err := app.GenerateImageWith(ctx, "or", "img", valueobject.MediaOptions{},
+		dservice.ImageRequest{Prompt: "p", AspectRatio: "16:9", Size: "1024x1024", Count: 2, References: imageRefs(16)}); err != nil {
+		t.Fatalf("documented request: %v", err)
+	}
+	if img.calls != 1 {
+		t.Fatalf("image calls = %d", img.calls)
+	}
+
+	// An out-of-enum size and a seventeenth reference both refuse before
+	// the adapter — the capability read happens per call, so a report
+	// that changed since the picker read it cannot slip through.
+	for name, req := range map[string]dservice.ImageRequest{
+		"size outside the enum": {Prompt: "p", Size: "2048x2048"},
+		"seventeen references":  {Prompt: "p", References: imageRefs(17)},
+		"unknown aspect ratio":  {Prompt: "p", AspectRatio: "21:9"},
+	} {
+		calls := img.calls
+		_, err := app.GenerateImageWith(ctx, "or", "img", valueobject.MediaOptions{}, req)
+		if status(err) != 400 || !strings.Contains(err.Error(), "studio capabilities do not permit this request") || img.calls != calls {
+			t.Errorf("%s: err %v, calls %d→%d", name, err, calls, img.calls)
+		}
+	}
+
+	// Unsupported evidence refuses with its own text; unknown — an
+	// absent report or a missing key — is unverified, not denied, so the
+	// explicitly supplied values reach the provider unchanged.
+	noSize := studioReport()
+	noSize.Parameters["size"] = valueobject.StudioParameterCapability{Status: valueobject.StudioCapabilityUnsupported}
+	caps.caps = studioCapsValue(noSize)
+	calls := img.calls
+	if _, err := app.GenerateImageWith(ctx, "or", "img", valueobject.MediaOptions{},
+		dservice.ImageRequest{Prompt: "p", Size: "1024x1024"}); status(err) != 400 ||
+		!strings.Contains(err.Error(), "studio parameter size is unsupported") || img.calls != calls {
+		t.Errorf("unsupported size: %v, calls %d→%d", err, calls, img.calls)
+	}
+	caps.caps = studioCapsValue(valueobject.StudioCapabilities{})
+	calls = img.calls
+	if _, err := app.GenerateImageWith(ctx, "or", "img", valueobject.MediaOptions{},
+		dservice.ImageRequest{Prompt: "p", Size: "2048x2048", AspectRatio: "21:9", References: imageRefs(3)}); err != nil || img.calls != calls+1 {
+		t.Errorf("unknown evidence: %v, calls %d→%d", err, calls, img.calls)
+	}
+	caps.caps = studioCapsValue(studioReport())
+
+	// A parameter the constructor itself refuses maps to its own error.
+	if _, err := app.GenerateImageWith(ctx, "or", "img", valueobject.MediaOptions{},
+		dservice.ImageRequest{Prompt: "p", Count: 9}); status(err) != 400 ||
+		!strings.Contains(err.Error(), "invalid studio parameters") {
+		t.Errorf("invalid params: %v", err)
+	}
+
+	// An endpoint the report does not serve is not a capability
+	// question: capability validation lets the values through as
+	// unverified, and the pin itself fails the saved-options check
+	// before the adapter.
+	pinned, err := valueobject.NewMediaOptions("bedrock", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls = img.calls
+	if _, err := app.GenerateImageWith(ctx, "or", "img", pinned,
+		dservice.ImageRequest{Prompt: "p", Size: "1024x1024"}); status(err) != 409 ||
+		!strings.Contains(err.Error(), "endpoint bedrock no longer serves this model") || img.calls != calls {
+		t.Errorf("unserved endpoint: %v, calls %d→%d", err, calls, img.calls)
+	}
+
+	// A capability read that fails propagates; nothing is dispatched.
+	caps.err = apperror.New(502, "the provider did not answer", nil)
+	calls = img.calls
+	if _, err := app.GenerateImageWith(ctx, "or", "img", valueobject.MediaOptions{},
+		dservice.ImageRequest{Prompt: "p", Size: "1024x1024"}); status(err) != 502 || img.calls != calls {
+		t.Errorf("read failure: %v, calls %d→%d", err, calls, img.calls)
+	}
+	caps.err = nil
+
+	// An unknown binding fails before any capability work.
+	if _, err := app.GenerateImageWith(ctx, "gone", "img", valueobject.MediaOptions{},
+		dservice.ImageRequest{Prompt: "p", Size: "1024x1024"}); status(err) != 404 {
+		t.Errorf("unknown provider: %v", err)
+	}
+
+	// Defaults skip the capability read entirely — even with no Options
+	// adapter at all — and the role path never sees the studio check.
+	bare := New(providers{prov: prov}, func() (Roles, error) {
+		return Roles{Image: Assignment{ProviderID: "or", ModelID: "img"}}, nil
+	}, Adapters{Image: img}, testCredentials{}, nil)
+	if _, err := bare.GenerateImageWith(ctx, "or", "img", valueobject.MediaOptions{},
+		dservice.ImageRequest{Prompt: "p"}); err != nil {
+		t.Fatalf("defaults without a capability service: %v", err)
+	}
+	reads := caps.reads
+	if _, err := bare.GenerateImage(ctx, dservice.ImageRequest{Prompt: "p", Size: "not-an-option"}); err != nil {
+		t.Fatalf("role path: %v", err)
+	}
+	if caps.reads != reads {
+		t.Fatalf("role path read capabilities %d extra times", caps.reads-reads)
+	}
+}
+
+// The video call maps its typed fields and references onto the same
+// gate: frames count as references, audio references are the only ones
+// req.References may carry, and an explicit false generateAudio counts
+// as a set value.
+func TestStudioVideoWithCapabilityGate(t *testing.T) {
+	prov := studioProvider(t)
+	vid := &videos{}
+	caps := &capabilities{caps: studioCapsValue(studioReport())}
+	app := New(providers{prov: prov}, func() (Roles, error) { return Roles{}, nil },
+		Adapters{Video: vid, Options: caps}, testCredentials{}, nil)
+	ctx := context.Background()
+
+	off := false
+	frame := &dservice.Media{MediaType: "image/png", Data: []byte("x")}
+	audioRef := dservice.Media{MediaType: "audio/mpeg", Data: []byte("x")}
+	if _, err := app.GenerateVideoWith(ctx, "or", "vid", valueobject.MediaOptions{},
+		dservice.VideoRequest{Prompt: "p", AspectRatio: "16:9", Resolution: "1080p", Duration: 8,
+			GenerateAudio: &off, FirstFrame: frame, LastFrame: frame,
+			References: []dservice.Media{audioRef, audioRef}}, nil); err != nil {
+		t.Fatalf("documented video request: %v", err)
+	}
+	if vid.calls != 1 {
+		t.Fatalf("video calls = %d", vid.calls)
+	}
+
+	// A non-audio entry in References refuses before the capability read
+	// and before the adapter, with its own exact error.
+	reads := caps.reads
+	calls := vid.calls
+	_, err := app.GenerateVideoWith(ctx, "or", "vid", valueobject.MediaOptions{},
+		dservice.VideoRequest{Prompt: "p", References: []dservice.Media{{MediaType: "image/png", Data: []byte("x")}}}, nil)
+	if err == nil || err.Error() != "studio video references must be audio" || vid.calls != calls || caps.reads != reads {
+		t.Fatalf("non-audio reference: %v (calls %d→%d, reads %d→%d)", err, calls, vid.calls, reads, caps.reads)
+	}
+
+	// An absent capability is unverified, not denied: explicit false
+	// reaches the provider like any staged value. Unsupported refuses,
+	// and an unset field never asks.
+	noAudio := studioReport()
+	delete(noAudio.Parameters, "generateAudio")
+	caps.caps = studioCapsValue(noAudio)
+	calls = vid.calls
+	if _, err := app.GenerateVideoWith(ctx, "or", "vid", valueobject.MediaOptions{},
+		dservice.VideoRequest{Prompt: "p", GenerateAudio: &off}, nil); err != nil || vid.calls != calls+1 {
+		t.Errorf("explicit false without evidence: %v, calls %d→%d", err, calls, vid.calls)
+	}
+	noAudio.Parameters["generateAudio"] = valueobject.StudioParameterCapability{Status: valueobject.StudioCapabilityUnsupported}
+	caps.caps = studioCapsValue(noAudio)
+	calls = vid.calls
+	if _, err := app.GenerateVideoWith(ctx, "or", "vid", valueobject.MediaOptions{},
+		dservice.VideoRequest{Prompt: "p", GenerateAudio: &off}, nil); apperror.As(err).StatusCode() != 400 ||
+		!strings.Contains(err.Error(), "studio parameter generateAudio is unsupported") || vid.calls != calls {
+		t.Errorf("unsupported generateAudio: %v, calls %d→%d", err, calls, vid.calls)
+	}
+	if _, err := app.GenerateVideoWith(ctx, "or", "vid", valueobject.MediaOptions{},
+		dservice.VideoRequest{Prompt: "p"}, nil); err != nil {
+		t.Errorf("unset generateAudio: %v", err)
+	}
+	caps.caps = studioCapsValue(studioReport())
+}
+
+// Music carries no call-owned parameters; its one reference image is the
+// only input the gate checks.
+func TestStudioMusicWithCapabilityGate(t *testing.T) {
+	prov := studioProvider(t)
+	mus := &musician{}
+	caps := &capabilities{caps: studioCapsValue(studioReport())}
+	app := New(providers{prov: prov}, func() (Roles, error) { return Roles{}, nil },
+		Adapters{Music: mus, Options: caps}, testCredentials{}, nil)
+	ctx := context.Background()
+
+	if _, err := app.GenerateMusicWith(ctx, "or", "mus", valueobject.MediaOptions{},
+		dservice.MusicRequest{Prompt: "p", ReferenceImage: []byte("png"), ReferenceMediaType: "image/png"}); err != nil {
+		t.Fatalf("reference image: %v", err)
+	}
+	if mus.calls != 1 {
+		t.Fatalf("music calls = %d", mus.calls)
+	}
+
+	noImage := studioReport()
+	noImage.References["image"] = valueobject.StudioReferenceCapability{Status: valueobject.StudioCapabilityUnsupported}
+	caps.caps = studioCapsValue(noImage)
+	calls := mus.calls
+	if _, err := app.GenerateMusicWith(ctx, "or", "mus", valueobject.MediaOptions{},
+		dservice.MusicRequest{Prompt: "p", ReferenceImage: []byte("png"), ReferenceMediaType: "image/png"}); apperror.As(err).StatusCode() != 400 ||
+		!strings.Contains(err.Error(), "studio reference image is unsupported") || mus.calls != calls {
+		t.Errorf("unsupported image reference: %v, calls %d→%d", err, calls, mus.calls)
+	}
+
+	// An absent reference capability is unverified: the image reaches
+	// the provider unchanged.
+	delete(noImage.References, "image")
+	caps.caps = studioCapsValue(noImage)
+	if _, err := app.GenerateMusicWith(ctx, "or", "mus", valueobject.MediaOptions{},
+		dservice.MusicRequest{Prompt: "p", ReferenceImage: []byte("png"), ReferenceMediaType: "image/png"}); err != nil || mus.calls != calls+1 {
+		t.Errorf("unknown image reference: %v, calls %d→%d", err, calls, mus.calls)
+	}
+}
+
 // recCalls is the telemetry fake: it keeps every model_calls row the
 // media use cases record, in order.
 type recCalls struct {

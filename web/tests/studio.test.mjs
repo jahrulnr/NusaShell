@@ -13,6 +13,7 @@ const chat = await import('../lib/chat.js');
 const { Composer } = await import('../components/composer.js');
 const { studioCatalogGroups, ModelPicker } = await import('../components/pickers.js');
 const { GenerationPicker, generationSummary } = await import('../components/studio.js');
+const studioCaps = await import('../lib/studio-capabilities.js');
 
 let ws;
 const imageModel = {
@@ -32,6 +33,12 @@ const catalog = () => {
   state.modelRoles = { image: { provider: 'p', model: 'img-1' }, video: { provider: 'p', model: 'vid-1' }, speech: {}, music: { provider: 'p', model: 'mus-1' } };
 };
 
+const studioCapsReport = (media, parameters, references = {}) => ({
+  media, status: 'ready', aggregated: false, endpoint: '', endpoints: [],
+  options: [], providerOptions: [], unavailable: [], fetchedAt: '',
+  studio: { parameters, references },
+});
+
 before(() => {
   mockApi();
   chat.start();
@@ -46,6 +53,7 @@ beforeEach(() => {
   ws.sent.length = 0;
   chat.navigate('#/');
   catalog();
+  studioCaps.clearStudioCaps();
 });
 
 test('a fresh studio send carries kind, binding, params, and options', () => {
@@ -62,6 +70,113 @@ test('a fresh studio send carries kind, binding, params, and options', () => {
   assert.equal(sent.payload.agentId, undefined);
   assert.equal(sent.payload.effort, undefined);
   assert.equal(sent.payload.upstream, undefined);
+});
+
+
+test('a blocked staged param refuses the send before the wire; an unverified one may send', async () => {
+  mockApi({
+    'GET /api/providers/p/media-capabilities': (req) => new URL(req.url, 'http://x').searchParams.get('model') === 'vid-1'
+      ? studioCapsReport('video', { duration: { status: 'unsupported' } })
+      : studioCapsReport('image', {}),
+  });
+  const room = chat.freshRoom();
+  chat.setStudioMode(room, 'video');
+  chat.setSelection(room, { studioParams: { aspectRatio: '', size: '', resolution: '', count: 0, duration: 8, generateAudio: null } });
+  studioCaps.ensureStudioCaps('p', 'vid-1', '');
+  await sleep(30);
+  assert.equal(chat.submit(room, 'animate the lighthouse'), false, 'explicit unsupported evidence blocks before send');
+  assert.ok(state.toasts.some((t) => t.message === 'Not supported by this model: Duration. Reset them before sending.' && t.kind === 'error'),
+    JSON.stringify(state.toasts));
+  assert.equal(ws.sent.filter((c) => c.type === 'turn.send').length, 0, 'the refused send never reached the socket');
+  assert.equal(chat.studioParams(room).duration, 8, 'the refused send keeps the staged value');
+
+  state.toasts = [];
+  mockApi({
+    'GET /api/providers/p/media-capabilities': studioCapsReport('video', { duration: { status: 'unknown' } }),
+  });
+  studioCaps.clearStudioCaps();
+  studioCaps.ensureStudioCaps('p', 'vid-1', '');
+  await sleep(30);
+  assert.equal(chat.submit(room, 'animate the lighthouse'), true, 'unknown evidence is unverified, not blocked');
+  assert.equal(ws.sent.filter((c) => c.type === 'turn.send').length, 1, 'the unverified send went out');
+  assert.equal(state.toasts.some((t) => t.message.includes('Not supported by this model:')), false, 'unknown evidence raises no send refusal');
+});
+
+test('blocked and over-maximum references refuse the send; unknown references may send', async () => {
+  mockApi({
+    'GET /api/providers/p/media-capabilities': studioCapsReport('video', {}, {
+      firstFrame: { status: 'unsupported' },
+    }),
+  });
+  const room = chat.freshRoom();
+  chat.setStudioMode(room, 'video');
+  const frame = { key: 'f1', status: 'ready', id: 'u1', mediaType: 'image/png', name: 'frame.png' };
+  studioCaps.ensureStudioCaps('p', 'vid-1', '');
+  await sleep(30);
+
+  assert.equal(chat.submit(room, 'animate this frame', [], [frame]), false, 'positive reference refusal blocks before send');
+  assert.ok(state.toasts.some((t) => t.message === 'Not supported by this model: First frame. Remove them before sending.' && t.kind === 'error'),
+    JSON.stringify(state.toasts));
+  assert.equal(ws.sent.filter((c) => c.type === 'turn.send').length, 0, 'the refused send never reached the socket');
+
+  state.toasts = [];
+  mockApi({
+    'GET /api/providers/p/media-capabilities': studioCapsReport('video', {}, {
+      audio: { status: 'supported', maxCount: 1 },
+    }),
+  });
+  studioCaps.clearStudioCaps();
+  studioCaps.ensureStudioCaps('p', 'vid-1', '');
+  await sleep(30);
+  const audio = (key, id, name) => ({ key, status: 'ready', id, mediaType: 'audio/mpeg', name });
+  assert.equal(chat.submit(room, 'use both scores', [], [audio('a', 'u1', 'one.mp3'), audio('b', 'u2', 'two.mp3')]), false,
+    'a count outside positive endpoint evidence blocks before send');
+  assert.ok(state.toasts.some((t) => t.message === 'Too many for this model: Audio references (2 attached; at most 1). Remove the extra references before sending.' && t.kind === 'error'),
+    JSON.stringify(state.toasts));
+  assert.equal(ws.sent.filter((c) => c.type === 'turn.send').length, 0, 'the over-maximum send never reached the socket');
+
+  state.toasts = [];
+  mockApi({ 'GET /api/providers/p/media-capabilities': studioCapsReport('video', {}, {}) });
+  studioCaps.clearStudioCaps();
+  studioCaps.ensureStudioCaps('p', 'vid-1', '');
+  await sleep(30);
+  assert.equal(chat.submit(room, 'animate this frame', [], [frame]), true, 'unknown reference evidence is unverified, not blocked');
+  assert.equal(ws.sent.filter((c) => c.type === 'turn.send').length, 1, 'the unverified reference send went out');
+});
+
+test('studio edit regeneration applies the same parameter and reference gates', async () => {
+  mockApi({
+    'GET /api/providers/p/media-capabilities': studioCapsReport('video', {
+      duration: { status: 'unsupported' },
+    }, {
+      firstFrame: { status: 'unsupported' },
+    }),
+  });
+  studioCaps.ensureStudioCaps('p', 'vid-1', '');
+  await sleep(30);
+  const r = chat.room('c_edit_gate');
+  r.info = {
+    runtime: 'studio', studio: 'video', providerId: 'p', modelId: 'vid-1',
+    studioParams: { aspectRatio: '', size: '', resolution: '', count: 0, duration: 8, generateAudio: null },
+    studioOptions: { endpoint: '', options: {}, providerOptions: {} },
+  };
+  const msg = { id: 'u1', role: 'user', content: 'animate it' };
+  assert.equal(chat.editMessage(r, msg, chat.storedEditBody(msg)), false, 'a blocked staged parameter refuses regeneration');
+  assert.ok(state.toasts.some((t) => t.message === 'Not supported by this model: Duration. Reset them before sending.' && t.kind === 'error'),
+    JSON.stringify(state.toasts));
+  assert.equal(ws.sent.filter((c) => c.type === 'turn.edit').length, 0, 'the refused edit never reached the socket');
+
+  r.info.studioParams = { ...r.info.studioParams, duration: 0 };
+  state.toasts = [];
+  const withFrame = {
+    ...msg,
+    attachments: [{ mediaType: 'image/png', modality: 'image', name: 'frame.png', uri: 'file:///frame.png' }],
+  };
+  assert.equal(chat.editMessage(r, withFrame, chat.storedEditBody(withFrame), chat.fileAttachments(withFrame)), false,
+    'a positively refused kept reference blocks regeneration');
+  assert.ok(state.toasts.some((t) => t.message === 'Not supported by this model: First frame. Remove them before sending.' && t.kind === 'error'),
+    JSON.stringify(state.toasts));
+  assert.equal(ws.sent.filter((c) => c.type === 'turn.edit').length, 0, 'the reference refusal never reached the socket');
 });
 
 test('the studio catalog filter keeps unlisted media models and drops other kinds', () => {
@@ -98,7 +213,8 @@ test('the studio composer hides persona and agent-only controls', () => {
     assert.equal(host.querySelector('textarea').getAttribute('placeholder'), 'Describe the image…');
     const attach = host.querySelector('input[type="file"]');
     assert.equal(attach.getAttribute('accept'), 'image/*');
-    assert.equal(labels.includes('Add reference images'), true, 'an image-input model keeps reference images');
+    assert.equal(labels.includes('Attach files'), true, 'unknown reference evidence keeps the neutral attachment path');
+    assert.equal(labels.includes('Add reference images'), false, 'unknown evidence does not claim reference support');
 
     chat.setStudioMode(room, 'speech');
     render(html`<${Composer} room=${room} />`, host);
@@ -111,6 +227,73 @@ test('the studio composer hides persona and agent-only controls', () => {
     render(null, host);
     host.remove();
   }
+});
+
+test('the studio attachment affordance follows positive reference evidence', async () => {
+  let reports = {};
+  mockApi({
+    'GET /api/providers/p/media-capabilities': (req) => {
+      const model = new URL(req.url, 'http://x').searchParams.get('model');
+      return studioCapsReport(model === 'vid-1' ? 'video' : 'image', {}, reports[model] || {});
+    },
+  });
+  const prime = async (model, endpoint = '') => {
+    const entry = studioCaps.ensureStudioCaps('p', model, endpoint);
+    await entry.flight;
+  };
+  const mountComposer = (room) => {
+    const host = doc.createElement('div');
+    doc.body.appendChild(host);
+    render(html`<${Composer} room=${room} />`, host);
+    return host;
+  };
+  const unmount = (host) => { render(null, host); host.remove(); };
+  const labels = (host) => [...host.querySelectorAll('button')].map((b) => b.getAttribute('aria-label') || '');
+
+  reports = { 'img-1': { image: { status: 'supported', maxCount: 0 } } };
+  const imageRoom = chat.freshRoom();
+  chat.setStudioMode(imageRoom, 'image');
+  await prime('img-1', 'fast');
+  let host = mountComposer(imageRoom);
+  try {
+    assert.equal(labels(host).includes('Add reference images'), true, 'positive image evidence keeps the specific reference action');
+  } finally { unmount(host); }
+
+  reports = { 'img-1': { image: { status: 'unsupported' } } };
+  studioCaps.clearStudioCaps();
+  await prime('img-1', 'fast');
+  host = mountComposer(imageRoom);
+  try {
+    assert.equal(labels(host).includes('Attach files'), false, 'positive refusal of every reference hides the generic action');
+    assert.equal(labels(host).includes('Add reference images'), false, 'positive refusal keeps no affirmative reference action');
+  } finally { unmount(host); }
+
+  reports = { 'vid-1': { firstFrame: { status: 'supported', maxCount: 1 } } };
+  const videoRoom = chat.freshRoom();
+  chat.setStudioMode(videoRoom, 'video');
+  studioCaps.clearStudioCaps();
+  await prime('vid-1');
+  host = mountComposer(videoRoom);
+  try {
+    assert.equal(labels(host).includes('Attach files'), true, 'partial or unknown evidence keeps the neutral action');
+    assert.equal(labels(host).includes('Add a first frame, a last frame, or audio'), false,
+      'partial evidence must not claim every video reference kind');
+  } finally { unmount(host); }
+
+  reports = {
+    'vid-1': {
+      firstFrame: { status: 'supported', maxCount: 1 },
+      lastFrame: { status: 'supported', maxCount: 1 },
+      audio: { status: 'supported', maxCount: 0 },
+    },
+  };
+  studioCaps.clearStudioCaps();
+  await prime('vid-1');
+  host = mountComposer(videoRoom);
+  try {
+    assert.equal(labels(host).includes('Add a first frame, a last frame, or audio'), true,
+      'complete positive video evidence earns the specific action');
+  } finally { unmount(host); }
 });
 
 test('the generation chip summary names params, options, and defaults', () => {
@@ -183,8 +366,8 @@ test('the generation chip carries the summary and stays for optionless speech', 
 
 // A catalog wide enough to tell role order from array order: 'Zed' sits
 // first in the array but last by name, 'Alpha'/'Beta' carry image, video,
-// and speech models, and 'img-b2' is never typed so only an exact id can
-// find it.
+// and speech models, and 'img-b2' is untyped with no modalities — positive
+// evidence it cannot serve, so neither a role nor the fallback may take it.
 const mediaCatalog = () => {
   state.providers = { status: 'ready', error: null, items: [
     { id: 'pz', name: 'Zed', models: [
@@ -232,17 +415,19 @@ test('the role wins even when its provider is not first in the catalog', () => {
   assert.equal(sel.modelId, 'img-b1');
 });
 
-test('a role model without a declared type resolves by exact id', () => {
+test('a role model without declared type or modalities does not resolve', () => {
   mediaCatalog();
   state.modelRoles = { image: { provider: 'pb', model: 'img-b2' } };
   const room = chat.freshRoom();
   chat.setStudioMode(room, 'image');
   const sel = chat.selection(room);
-  assert.equal(sel.providerId, 'pb');
-  assert.equal(sel.modelId, 'img-b2');
+  // Untyped with no positive modalities is no evidence: the role is
+  // wrong_type and the seed falls back like any unresolved role.
+  assert.equal(sel.providerId, 'pa');
+  assert.equal(sel.modelId, 'img-a1');
   const seed = chat.studioSeed(room, 'image');
-  assert.equal(seed.role.resolved, true);
-  assert.equal(seed.role.problem, '');
+  assert.equal(seed.role.resolved, false);
+  assert.equal(seed.role.problem, 'wrong_type');
 });
 
 test('a role model declared as another type stays unresolved', () => {
@@ -406,7 +591,7 @@ test('the notice says wrong type and no fallback in its own words', () => {
   chat.setStudioMode(room, 'video');
   const notice2 = chat.studioSeedNotice(room);
   assert.ok(notice2.includes('Settings → Models → Video points at ghost / vid-x'), notice2);
-  assert.ok(notice2.includes('No fallback video model is available.'), notice2);
+  assert.ok(notice2.includes('No fallback video model is available. Configure one in Settings → Models.'), notice2);
 });
 
 test('the composer shows the seed notice in the binding line slot', () => {
@@ -437,6 +622,116 @@ test('applying a settings document updates the roles a fresh seed reads', () => 
   chat.setStudioMode(room, 'image');
   assert.equal(chat.selection(room).providerId, 'pb');
   assert.equal(chat.selection(room).modelId, 'img-b1');
+});
+
+test('untyped models serve only through declared output modalities', () => {
+  const serves = studioCaps.studioModelServes;
+  const bare = { id: 'u0' };
+  const imgOut = { id: 'u1', outputModalities: ['image'] };
+  const vidOut = { id: 'u2', outputModalities: ['video'] };
+  const audioOut = { id: 'u3', outputModalities: ['audio', 'text'] };
+  const wrongType = { id: 'u4', modelType: 'video', outputModalities: ['image'] };
+  assert.equal(serves(bare, 'image'), false, 'no type and no modalities is no evidence');
+  assert.equal(serves(imgOut, 'image'), true);
+  assert.equal(serves(imgOut, 'video'), false, 'image output does not serve video');
+  assert.equal(serves(vidOut, 'video'), true);
+  assert.equal(serves(vidOut, 'image'), false);
+  assert.equal(serves(audioOut, 'image'), false, 'audio output implies no image');
+  assert.equal(serves(audioOut, 'speech'), false, 'audio output never implies speech');
+  assert.equal(serves(audioOut, 'music'), false, 'audio output never implies music');
+  assert.equal(serves(imgOut, 'speech'), false);
+  assert.equal(serves(imgOut, 'music'), false);
+  assert.equal(serves(wrongType, 'image'), false, 'a declared wrong type vetoes even promising modalities');
+  assert.equal(serves(wrongType, 'video'), true);
+  assert.equal(serves(null, 'image'), false);
+  assert.equal(serves(imgOut, 'bogus'), false);
+});
+
+test('an untyped model with image modalities is listed and seeded for image only', () => {
+  state.providers = { status: 'ready', error: null, items: [{ id: 'p', name: 'Provider', models: [
+    { id: 'a-none', name: 'A Untyped Nothing' },
+    { id: 'u-img', name: 'Untyped Image', outputModalities: ['image'] },
+    { id: 't-img', name: 'Typed Image', modelType: 'image' },
+  ] }] };
+  state.agents = { status: 'ready', error: null, items: [] };
+  state.modelRoles = {};
+  // 'A Untyped Nothing' sorts first by name; only positive evidence may
+  // win the seed, so the typed model takes it.
+  const room = chat.freshRoom();
+  chat.setStudioMode(room, 'image');
+  assert.equal(chat.selection(room).modelId, 't-img');
+  const listed = studioCatalogGroups(state.providers.items, 'image').flatMap((g) => g.models.map((m) => m.id));
+  assert.deepEqual(listed.sort(), ['t-img', 'u-img'], 'the modality-positive untyped model is listed, the bare one is not');
+  assert.deepEqual(studioCatalogGroups(state.providers.items, 'video'), [], 'image modalities never serve video');
+  assert.deepEqual(studioCatalogGroups(state.providers.items, 'speech'), [], 'nothing here serves speech');
+  assert.deepEqual(studioCatalogGroups(state.providers.items, 'music'), [], 'nothing here serves music');
+});
+
+test('a broken provider is no fresh fallback and its role names the break', () => {
+  state.providers = { status: 'ready', error: null, items: [
+    { id: 'pb', name: 'Beta', broken: true, models: [{ id: 'img-b1', name: 'B Image', modelType: 'image' }] },
+    { id: 'pa', name: 'Alpha', models: [{ id: 'img-a1', name: 'A Image', modelType: 'image' }] },
+  ] };
+  state.agents = { status: 'ready', error: null, items: [] };
+  state.modelRoles = { image: { provider: 'pb', model: 'img-b1' } };
+  const room = chat.freshRoom();
+  chat.setStudioMode(room, 'image');
+  const sel = chat.selection(room);
+  assert.equal(sel.providerId, 'pa', 'the broken provider is skipped for the fallback');
+  assert.equal(sel.modelId, 'img-a1');
+  const seed = chat.studioSeed(room, 'image');
+  assert.equal(seed.role.problem, 'broken_provider');
+  assert.equal(seed.role.resolved, false);
+  const notice = chat.studioSeedNotice(room);
+  assert.ok(notice.includes('points at Beta / B Image, which is unavailable because the provider is broken'), notice);
+  assert.ok(notice.includes('This thread will use A Image unless you choose another model'), notice);
+
+  // With nothing else to fall back to, the same role reports the break and
+  // the exact no-fallback tail.
+  state.providers.items = [{ id: 'pb', name: 'Beta', broken: true, models: [{ id: 'img-b1', name: 'B Image', modelType: 'image' }] }];
+  chat.setStudioMode(room, 'image');
+  const notice2 = chat.studioSeedNotice(room);
+  assert.ok(notice2.includes('is unavailable because the provider is broken'), notice2);
+  assert.ok(notice2.includes('No fallback image model is available. Configure one in Settings → Models.'), notice2);
+});
+
+test('a fresh agent draft pick survives the studio round trip', () => {
+  mediaCatalog();
+  state.modelRoles = {};
+  const room = chat.freshRoom();
+  room.draft = 'keep this draft';
+  room.refs = [{ kind: 'file', name: 'a.png' }];
+  chat.setSelection(room, { runtime: 'harness', providerId: 'pa', modelId: 'chat-a', effort: 'high', upstream: 'u-1', personaId: 'p1', fusionId: '' });
+  chat.setStudioMode(room, 'image');
+  assert.equal(chat.selection(room).runtime, 'studio');
+  chat.setStudioMode(room, '');
+  const sel = chat.selection(room);
+  assert.equal(sel.runtime, 'harness');
+  assert.equal(sel.providerId, 'pa');
+  assert.equal(sel.modelId, 'chat-a');
+  assert.equal(sel.effort, 'high');
+  assert.equal(sel.upstream, 'u-1');
+  assert.equal(sel.personaId, 'p1');
+  assert.equal(room.draft, 'keep this draft', 'the draft text is untouched');
+  assert.equal(room.refs.length, 1, 'references are untouched');
+});
+
+test('a fresh agent-runtime pick and its staged options survive the round trip', () => {
+  mediaCatalog();
+  state.agents = { status: 'ready', error: null, items: [{ id: 'devin', name: 'Devin' }] };
+  state.modelRoles = {};
+  const room = chat.freshRoom();
+  chat.setSelection(room, { runtime: 'agent', agentId: 'devin', modelId: '', effort: 'low', upstream: '', personaId: 'p1',
+    agentOptions: { mode: 'plan' } });
+  chat.setStudioMode(room, 'image');
+  assert.equal(chat.selection(room).runtime, 'studio');
+  chat.setStudioMode(room, '');
+  const sel = chat.selection(room);
+  assert.equal(sel.runtime, 'agent');
+  assert.equal(sel.agentId, 'devin');
+  assert.equal(sel.effort, 'low');
+  assert.equal(sel.personaId, 'p1');
+  assert.deepEqual(room.sel.agentOptions, { mode: 'plan' }, 'the staged agent options came back with the pick');
 });
 
 // Every composer mounts the generation chip, so the media read it makes must be

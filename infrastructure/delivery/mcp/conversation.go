@@ -120,9 +120,10 @@ func Conversation(app *appcontrol.App) Catalog {
 				"worker" opens an ephemeral task-scoped worker of this thread instead: read-only tools, a settlement
 				report delivered back here when its turn ends — use it for bounded fan-out, not conversation. group labels
 				the worker set; notify also sends the settlement to this thread's origin chat. Returns its id;
-				use wait to follow it. ` + workerRuntime + ` A worker is refused if its runtime resolves to an agent
-				named explicitly, set by its persona, or inherited from the caller. Pass provider and model to use
-				a provider from an agent-bound room.`),
+				use wait to follow it. ` + workerRuntime + ` A worker with no provider and model named, and none from its persona,
+				runs on the owner's Worker model (Settings → Models, Workers) and is refused when none is assigned; it never
+				runs on this thread's model. A worker is refused if its runtime resolves to an agent, named explicitly or set
+				by its persona.`),
 				InputSchema: schema(map[string]any{"prompt": str("The first prompt"), "title": str("Thread title"),
 					"agent": str("Agent id"), "provider": str("Provider id"), "model": str("Model id"),
 					"project": str("Project id or name"), "persona": str("Persona id or name, from personas"),

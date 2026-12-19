@@ -112,8 +112,10 @@ func (b *Elicitations) ask(ctx context.Context, convID string, req valueobject.E
 // room's inbox in settle order; the turn drains it at its next safe
 // point, possibly a later turn. record persists the resolution's card —
 // it runs outside the broker lock on the waiter's goroutine, so it must
-// not touch the room's aggregate, only repository state.
-func (b *Elicitations) offer(ctx context.Context, convID string, req valueobject.Elicitation, emit event.TurnEventHandler, record func(elicitationResolution)) {
+// not touch the room's aggregate, only repository state — and a non-nil
+// error withholds the resolved event's publication: nothing publishes
+// transcript data the journal never kept.
+func (b *Elicitations) offer(ctx context.Context, convID string, req valueobject.Elicitation, emit event.TurnEventHandler, record func(elicitationResolution) error) {
 	req = req.WithDeadline(time.Now().Add(b.timeout))
 	p := &pendingElicitation{
 		convID: convID, req: req,
@@ -133,7 +135,7 @@ func (b *Elicitations) offer(ctx context.Context, convID string, req valueobject
 // still loses to a withdrawal already committed. Owner answers and the
 // deadline enqueue for injection; a dead turn context or a withdrawn
 // question settles recorded and evented but never injected.
-func (b *Elicitations) waitOffer(ctx context.Context, convID string, p *pendingElicitation, emit event.TurnEventHandler, record func(elicitationResolution)) {
+func (b *Elicitations) waitOffer(ctx context.Context, convID string, p *pendingElicitation, emit event.TurnEventHandler, record func(elicitationResolution) error) {
 	timer := time.NewTimer(b.timeout)
 	defer timer.Stop()
 	var res elicitationResolution
@@ -189,8 +191,13 @@ func (b *Elicitations) waitOffer(ctx context.Context, convID string, p *pendingE
 		b.inbox[convID] = append(b.inbox[convID], res)
 	}
 	b.mu.Unlock()
+	// The card lands before its event may publish: a record failure
+	// withholds the resolution — the turn already moved on, so nothing
+	// else can honestly report it.
 	if record != nil {
-		record(res)
+		if err := record(res); err != nil {
+			return
+		}
 	}
 	var content json.RawMessage
 	if res.wire == "accept" {

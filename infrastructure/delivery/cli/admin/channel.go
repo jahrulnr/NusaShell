@@ -65,6 +65,9 @@ WhatsApp send request (JSON on stdin): {"target": number or JID, "type": …}
   contact {name, vcard}; event {name, startTime, endTime?, description?, joinLink?};
   poll {text: question, options: [2-12], maxSelectable?: 0 = any}
 A path is read here and sent as data. The answer is {"messageId": …}.
+In a group text or reply, @<digits> (a participant's phone number or LID)
+becomes a person mention and a standalone lowercase @all becomes the native
+group mention. Media captions and polls carry no mention.
 `
 
 // Channel is the `nusashell channel` handler.

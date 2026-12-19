@@ -228,6 +228,33 @@ func TestSetManyThreadsFusionSwapsRuntimeAtomically(t *testing.T) {
 	}
 }
 
+// models.worker.{provider,model,effort} are schema leaves like the other
+// roles': Set writes them and the stored document round-trips them. The
+// role's agent and fusion leaves exist in the defaults document but fail
+// validation on write — a worker runs on a provider runtime only.
+func TestSetWorkerModelLeaves(t *testing.T) {
+	app, path := newApp(t)
+	if _, err := app.SetMany(map[string]string{
+		"models.worker.provider": `"wp"`,
+		"models.worker.model":    `"wm"`,
+		"models.worker.effort":   `"low"`,
+	}); err != nil {
+		t.Fatalf("set worker role: %v", err)
+	}
+	var cfg config.Config
+	if err := cfg.Load(repoconfig.NewLocal(), path); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Models.Worker.Provider != "wp" || cfg.Models.Worker.Model != "wm" || cfg.Models.Worker.Effort != "low" {
+		t.Fatalf("worker role = %+v", cfg.Models.Worker)
+	}
+	for _, leaf := range []string{"models.worker.agent", "models.worker.fusion"} {
+		if _, err := app.Set(leaf, `"x"`); err == nil {
+			t.Fatalf("set %s must be refused — a worker runs on a provider runtime", leaf)
+		}
+	}
+}
+
 func TestSetWithoutFileFails(t *testing.T) {
 	if _, err := New(repoconfig.NewLocal(), "").Set("log.max_files", "5"); err == nil {
 		t.Fatal("set without a config path should fail")

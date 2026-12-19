@@ -466,6 +466,11 @@ type Conversation interface {
 	// Info, List, and Load never find a half-copied thread. The source is
 	// read, never modified.
 	Fork(ctx context.Context, srcID string, dst *aggregate.Conversation) error
+
+	// ReplyStreams is the per-room reply journal (#302): the durable shadow
+	// of an in-flight assistant reply, committed to canonical history by
+	// PersistStreamMessage and cleared once it lands.
+	ReplyStreams
 }
 
 // RepairAction selects how RepairOrphan resolves an uncommitted sealed

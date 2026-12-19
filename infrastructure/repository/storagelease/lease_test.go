@@ -83,6 +83,11 @@ func sidecarPath(storage string) string {
 	return filepath.Join(parent, "."+leaf+".nusashell.lock")
 }
 
+func serverSidecarPath(storage string) string {
+	parent, leaf := filepath.Dir(storage), filepath.Base(storage)
+	return filepath.Join(parent, "."+leaf+".nusashell.server.lock")
+}
+
 func TestSharedLeaseLifecycle(t *testing.T) {
 	base := certifiedTempDir(t)
 	storage := filepath.Join(base, "missing parent", "data with spaces")
@@ -187,6 +192,155 @@ func TestExclusiveLeaseRejectedWhileSharedLeaseHeld(t *testing.T) {
 	}
 	if err := child.Wait(); err != nil {
 		t.Fatalf("helper exit: %v", err)
+	}
+}
+
+func TestServerLeaseRejectsSecondServer(t *testing.T) {
+	base := certifiedTempDir(t)
+	storage := filepath.Join(base, "data")
+	server, err := Acquire(storage, Shared, testOptions(RoleServer))
+	if err != nil {
+		t.Fatalf("first server acquire: %v", err)
+	}
+	contender, err := Acquire(storage, Shared, testOptions(RoleServer))
+	if contender != nil {
+		_ = contender.Close()
+	}
+	if err == nil {
+		t.Fatal("second server acquired the storage lease")
+	}
+	var leaseErr *Error
+	if !errors.As(err, &leaseErr) || leaseErr.Code != CodeBusy {
+		t.Fatalf("second server error = %v, want STORAGE_LEASE_BUSY", err)
+	}
+	if !strings.Contains(err.Error(), `role "server"`) {
+		t.Fatalf("busy error %q does not name the serving holder", err)
+	}
+	if err := server.Close(); err != nil {
+		t.Fatalf("first server close: %v", err)
+	}
+}
+
+func TestServerLeaseSharesMainSidecarWithStorageCLI(t *testing.T) {
+	base := certifiedTempDir(t)
+	storage := filepath.Join(base, "data")
+	server, err := Acquire(storage, Shared, testOptions(RoleServer))
+	if err != nil {
+		t.Fatalf("server acquire: %v", err)
+	}
+	cli, err := Acquire(storage, Shared, testOptions(RoleStorageCLI))
+	if err != nil {
+		_ = server.Close()
+		t.Fatalf("storage-cli acquire beside server: %v", err)
+	}
+	if err := server.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := cli.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestServerLeaseReacquiresAfterClose(t *testing.T) {
+	base := certifiedTempDir(t)
+	storage := filepath.Join(base, "data")
+	first, err := Acquire(storage, Shared, testOptions(RoleServer))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	second, err := Acquire(storage, Shared, testOptions(RoleServer))
+	if err != nil {
+		t.Fatalf("server reacquire after close: %v", err)
+	}
+	if err := second.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLeaseCloseNeverRemovesEitherSidecar(t *testing.T) {
+	base := certifiedTempDir(t)
+	storage := filepath.Join(base, "data")
+	server, err := Acquire(storage, Shared, testOptions(RoleServer))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cli, err := Acquire(storage, Shared, testOptions(RoleStorageCLI))
+	if err != nil {
+		_ = server.Close()
+		t.Fatal(err)
+	}
+	if err := server.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{sidecarPath(storage), serverSidecarPath(storage)} {
+		if fi, err := os.Lstat(path); err != nil || !fi.Mode().IsRegular() {
+			t.Fatalf("sidecar %s missing or not regular after server close: fi=%v err=%v", path, fi, err)
+		}
+	}
+	if err := cli.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{sidecarPath(storage), serverSidecarPath(storage)} {
+		if _, err := os.Lstat(path); err != nil {
+			t.Fatalf("sidecar %s missing after cli close: %v", path, err)
+		}
+	}
+}
+
+func TestServerLeaseStillExcludesExclusiveMigrator(t *testing.T) {
+	base := certifiedTempDir(t)
+	storage := filepath.Join(base, "data")
+	server, err := Acquire(storage, Shared, testOptions(RoleServer))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	migrator, err := Acquire(storage, Exclusive, testOptions(RoleMigrator))
+	if migrator != nil {
+		_ = migrator.Close()
+	}
+	if err == nil {
+		t.Fatal("exclusive migrator lease succeeded while a server held shared")
+	}
+	var leaseErr *Error
+	if !errors.As(err, &leaseErr) || leaseErr.Code != CodeBusy {
+		t.Fatalf("migrator contention error = %v, want STORAGE_LEASE_BUSY", err)
+	}
+}
+
+func TestSecondServerBusyErrorListsOnlyServerHolders(t *testing.T) {
+	base := certifiedTempDir(t)
+	storage := filepath.Join(base, "data")
+	server, err := Acquire(storage, Shared, testOptions(RoleServer))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	cli, err := Acquire(storage, Shared, testOptions(RoleStorageCLI))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cli.Close()
+	contender, err := Acquire(storage, Shared, testOptions(RoleServer))
+	if contender != nil {
+		_ = contender.Close()
+	}
+	if err == nil {
+		t.Fatal("second server acquired while a server and a storage-cli held the storage")
+	}
+	var leaseErr *Error
+	if !errors.As(err, &leaseErr) || leaseErr.Code != CodeBusy {
+		t.Fatalf("second server error = %v, want STORAGE_LEASE_BUSY", err)
+	}
+	message := err.Error()
+	if !strings.Contains(message, `role "server"`) {
+		t.Fatalf("busy error %q does not name the serving holder", message)
+	}
+	if strings.Contains(message, "storage-cli") || strings.Count(message, "pid ") != 1 {
+		t.Fatalf("busy error %q lists a non-server holder", message)
 	}
 }
 

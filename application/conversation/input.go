@@ -542,6 +542,9 @@ func (app *ConversationApp) RecallAcceptedInput(ctx context.Context, convID, inp
 		return err
 	}
 	app.notifyQueue(convID)
+	// A cancelled head unblocks the following sequence, so the drain is
+	// offered now — the same as a resume (ADR-0006 §5).
+	app.drainIfPending(convID)
 	return nil
 }
 

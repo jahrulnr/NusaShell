@@ -125,6 +125,22 @@ type parameter struct {
 	Max    *float64          `json:"max"`
 }
 
+// inputModality is one entry of an endpoint's or model's
+// input_modalities: the input type and the parameters that shape takes,
+// each in the same shape supported_parameters uses.
+type inputModality struct {
+	Type            string               `json:"type"`
+	SupportedInputs map[string]parameter `json:"supported_inputs"`
+}
+
+// outputModality is one entry of a video model's output_modalities: the
+// output type and the request parameters it accepts, each in the same
+// shape supported_parameters uses.
+type outputModality struct {
+	Type                string               `json:"type"`
+	SupportedParameters map[string]parameter `json:"supported_parameters"`
+}
+
 func (s *Service) image(ctx context.Context, prov *aggregate.Provider, key string, id string) (valueobject.MediaCapabilities, error) {
 	path, err := modelPath(id)
 	if err != nil {
@@ -136,6 +152,7 @@ func (s *Service) image(ctx context.Context, prov *aggregate.Provider, key strin
 			Slug        string               `json:"provider_slug"`
 			Tag         *string              `json:"provider_tag"`
 			Supported   map[string]parameter `json:"supported_parameters"`
+			Inputs      []inputModality      `json:"input_modalities"`
 			Passthrough []string             `json:"allowed_passthrough_parameters"`
 		} `json:"endpoints"`
 	}
@@ -162,6 +179,7 @@ func (s *Service) image(ctx context.Context, prov *aggregate.Provider, key strin
 				ep.Unavailable = append(ep.Unavailable, valueobject.UnavailableMediaOption{Key: k, Reason: untyped})
 			}
 		}
+		ep.Studio = imageStudio(e.Supported, e.Inputs)
 		passthrough(&ep, enum.ModelTypeImage, id, e.Passthrough)
 		caps.Endpoints = append(caps.Endpoints, ep)
 	}
@@ -171,11 +189,21 @@ func (s *Service) image(ctx context.Context, prov *aggregate.Provider, key strin
 	return caps, nil
 }
 
-// videoModel is one entry of OpenRouter's video model list.
+// videoModel is one entry of OpenRouter's video model list. The studio
+// evidence fields are per model — the endpoint list only names upstreams —
+// and a null or absent list decodes nil while an explicit empty array
+// stays a non-nil empty slice, which the report reads as unsupported.
 type videoModel struct {
-	ID          string   `json:"id"`
-	Seed        *bool    `json:"seed"`
-	Passthrough []string `json:"allowed_passthrough_parameters"`
+	ID                    string           `json:"id"`
+	Seed                  *bool            `json:"seed"`
+	Passthrough           []string         `json:"allowed_passthrough_parameters"`
+	SupportedResolutions  []string         `json:"supported_resolutions"`
+	SupportedAspectRatios []string         `json:"supported_aspect_ratios"`
+	SupportedDurations    []float64        `json:"supported_durations"`
+	SupportedFrameImages  []string         `json:"supported_frame_images"`
+	GenerateAudio         *bool            `json:"generate_audio"`
+	InputModalities       []inputModality  `json:"input_modalities"`
+	OutputModalities      []outputModality `json:"output_modalities"`
 }
 
 func (s *Service) video(ctx context.Context, prov *aggregate.Provider, key string, id string, refresh bool) (valueobject.MediaCapabilities, error) {
@@ -208,12 +236,13 @@ func (s *Service) video(ctx context.Context, prov *aggregate.Provider, key strin
 	if vm.Seed != nil && *vm.Seed {
 		std = append(std, seed)
 	}
+	studio := videoStudio(vm)
 	var caps valueobject.MediaCapabilities
 	for _, e := range body.Data.Endpoints[:min(len(body.Data.Endpoints), maxEndpoints)] {
 		if e.Tag == "" || slices.ContainsFunc(caps.Endpoints, func(x valueobject.MediaEndpoint) bool { return x.Slug == e.Tag }) {
 			continue
 		}
-		ep := valueobject.MediaEndpoint{Slug: e.Tag, Tag: e.Tag, Name: e.Name, Options: std}
+		ep := valueobject.MediaEndpoint{Slug: e.Tag, Tag: e.Tag, Name: e.Name, Options: std, Studio: studio}
 		passthrough(&ep, enum.ModelTypeVideo, id, vm.Passthrough)
 		caps.Endpoints = append(caps.Endpoints, ep)
 	}

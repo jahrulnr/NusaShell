@@ -11,6 +11,15 @@ import { Ev } from './dom.mjs';
 installDOM();
 globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} };
 
+// A browser gives every textarea a value property; the shim keeps Preact's
+// value as an attribute until a script assigns the property. Model the
+// property, so the commit box reads its text the way the owner sees it.
+Object.defineProperty(Object.getPrototypeOf(doc.createElement('div')), 'value', {
+  configurable: true,
+  get() { return this._value ?? this.getAttribute('value') ?? ''; },
+  set(v) { this._value = v == null ? '' : String(v); },
+});
+
 const { html, render } = await import('/vendor/preact/htm-preact.mjs');
 const { state, emit } = await import('../lib/store.js');
 const { splitChanges, changeBadge, changeName, changeTone, changeDeleted, commitBlock, repoChoices, gitPlaceKey } = await import('../lib/git.js');
@@ -675,6 +684,38 @@ test('a disabled Commit carries its reason on the wrapper', async () => {
   }
 });
 
+test('the commit message grows with its text, restored or typed, up to 40% of the window', async () => {
+  const prevHeight = globalThis.innerHeight;
+  const proto = Object.getPrototypeOf(doc.createElement('div'));
+  const prevScroll = Object.getOwnPropertyDescriptor(proto, 'scrollHeight');
+  // The shim lays nothing out: a textarea measures 20px a line of its value.
+  Object.defineProperty(proto, 'scrollHeight', { configurable: true, get() { return this.tagName === 'TEXTAREA' ? 20 * String(this.value).split('\n').length : 0; } });
+  globalThis.innerHeight = 1000;
+  mockApi({
+    'GET /api/git?workspace=%2Fw': served,
+    'GET /api/git/status?workspace=%2Fw&root=%2Fw%2Frepo': reading([change('a.go', { index: 'M' })]),
+  });
+  const room = { id: 'c_grow', panes: { git: { root: '', message: 'one\ntwo\nthree\nfour\nfive' } } };
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${GitPane} place=${{ workspace: '/w' }} room=${room} />`, host);
+  try {
+    const box = await until(() => host.querySelector('textarea'), 'the commit box did not render');
+    await until(() => box.style.height === '100px', 'a restored five-line message did not grow the box');
+    box.value = 'one\ntwo\nthree\nfour\nfive\nsix\nseven';
+    fire(box, 'input');
+    await until(() => box.style.height === '140px', 'typing seven lines did not grow the box');
+    box.value = Array.from({ length: 60 }, (_, i) => 'line ' + i).join('\n');
+    fire(box, 'input');
+    await until(() => box.style.height === '400px', 'the box did not stop at 40% of the window');
+  } finally {
+    globalThis.innerHeight = prevHeight;
+    Object.defineProperty(proto, 'scrollHeight', prevScroll);
+    render(null, host);
+    host.remove();
+  }
+});
+
 // ---------- the diff dialog ----------
 
 test('a row opens the two panels of its diff, named by the baseline it shows', async () => {
@@ -714,6 +755,8 @@ test('an untracked file’s dialog says there is no file before it', async () =>
   await until(() => host.textContent.includes('TODO') && host.textContent.includes('No file → working tree (untracked)'), 'the untracked diff did not render');
   assert.ok(host.textContent.includes('No file → working tree (untracked)'));
   assert.ok(host.textContent.includes('TODO'));
+  assert.equal(host.querySelectorAll('pre').length, 1, 'a new file still draws two boxes');
+  assert.equal(host.textContent.includes('Before'), false, 'the missing side still has a column');
   host.remove();
 });
 
@@ -947,7 +990,7 @@ test('a diff side cut at its bound says so under its own text', async () => {
   host.remove();
 });
 
-test('scrolling one diff panel moves the other on both axes without echoing back', async () => {
+test('the two sides of a diff share one grid, so each row pairs its own sides', async () => {
   mockApi({
     'GET /api/git?workspace=%2Fw': served,
     'GET /api/git/status?workspace=%2Fw&root=%2Fw%2Frepo': reading([change('wide.txt', { worktree: 'M' })]),
@@ -960,49 +1003,85 @@ test('scrolling one diff panel moves the other on both axes without echoing back
   const host = mountPane();
   await until(() => labelled(host, 'Open the diff of wide.txt'));
   labelled(host, 'Open the diff of wide.txt').click();
-  await until(() => host.querySelectorAll('pre').length === 2, 'the two panels did not render');
-  const [before, after] = host.querySelectorAll('pre');
-
-  before.scrollLeft = 120;
-  before.scrollTop = 40;
-  before.dispatchEvent(new Ev('scroll'));
-  assert.equal(after.scrollLeft, 120, 'horizontal scroll did not follow');
-  assert.equal(after.scrollTop, 40, 'vertical scroll did not follow');
-
-  // The write's own scroll event comes back on the other panel; it must not
-  // pull the panel the owner scrolled back to where it was.
-  after.dispatchEvent(new Ev('scroll'));
-  assert.equal(before.scrollLeft, 120, 'the echo pulled Before back horizontally');
-  assert.equal(before.scrollTop, 40, 'the echo pulled Before back vertically');
-
-  after.scrollLeft = 60;
-  after.scrollTop = 10;
-  after.dispatchEvent(new Ev('scroll'));
-  assert.equal(before.scrollLeft, 60, 'the other direction did not follow horizontally');
-  assert.equal(before.scrollTop, 10, 'the other direction did not follow vertically');
+  const code = await until(() => host.querySelector('pre code'), 'the diff did not render');
+  assert.equal(host.querySelectorAll('pre').length, 1, 'the two sides do not share one scroll box');
+  assert.equal(code.style.gridTemplateColumns, 'repeat(2, minmax(max-content, 1fr))', 'the sides are not two columns of one grid');
+  assert.ok(code.classList.contains('w-max') && code.classList.contains('min-w-full'), 'the grid does not size to its widest line');
+  const rows = [...code.children].filter((c) => c.classList.contains('contents'));
+  assert.equal(rows.length, 2, 'one row per line');
+  for (const row of rows) assert.equal(row.children.length, 2, 'a row holds one cell per side');
+  assert.ok(rows[0].children[0].classList.contains('bg-bad/10'), 'the before side lost its removed-row tint');
+  assert.ok(rows[0].children[1].classList.contains('bg-ok/10'), 'the after side lost its added-row tint');
   host.remove();
 });
 
-test('diff rows make the code block span the full scroll width so markers cover it', async () => {
+test('the Wrap control wraps long lines and keeps the sides in one grid', async () => {
   mockApi({
     'GET /api/git?workspace=%2Fw': served,
-    'GET /api/git/status?workspace=%2Fw&root=%2Fw%2Frepo': reading([change('a.txt', { worktree: 'M' })]),
-    'GET /api/git/diff?workspace=%2Fw&root=%2Fw%2Frepo&path=a.txt': {
-      path: 'a.txt', staged: false, before: { text: 'a\nb\n' }, after: { text: 'a\nc\n' },
+    'GET /api/git/status?workspace=%2Fw&root=%2Fw%2Frepo': reading([change('wide.txt', { worktree: 'M' })]),
+    'GET /api/git/diff?workspace=%2Fw&root=%2Fw%2Frepo&path=wide.txt': {
+      path: 'wide.txt', staged: false,
+      before: { text: 'a'.repeat(200) + '\nshort\n' },
+      after: { text: 'b'.repeat(200) + '\nshort\n' },
     },
   });
   const host = mountPane();
-  await until(() => labelled(host, 'Open the diff of a.txt'));
-  labelled(host, 'Open the diff of a.txt').click();
-  await until(() => host.querySelectorAll('pre code').length === 2, 'the two panels did not render');
-  const [before, after] = host.querySelectorAll('pre code');
-  for (const code of [before, after]) {
-    assert.ok(code.classList.contains('block'), 'the code block is not block-level');
-    assert.ok(code.classList.contains('w-max'), 'the code block does not size to the widest row');
-    assert.ok(code.classList.contains('min-w-full'), 'the code block does not cover the panel width');
-  }
-  const toned = (code, cls) => [...code.querySelectorAll('span')].some((s) => s.classList.contains(cls));
-  assert.ok(toned(before, 'bg-bad/10'), 'the before block lost its deleted-row tint');
-  assert.ok(toned(after, 'bg-ok/10'), 'the after block lost its added-row tint');
+  await until(() => labelled(host, 'Open the diff of wide.txt'));
+  labelled(host, 'Open the diff of wide.txt').click();
+  const wrap = await until(() => labelled(host, 'Wrap long lines'), 'the Wrap control did not render');
+  const code = host.querySelector('pre code');
+  const longCell = () => [...code.querySelectorAll('span')].find((s) => s.textContent === 'a'.repeat(200));
+  assert.equal(wrap.getAttribute('aria-pressed'), 'false', 'wrap starts off');
+  assert.ok(longCell().classList.contains('whitespace-pre'), 'long lines start on one row');
+  wrap.click();
+  await until(() => wrap.getAttribute('aria-pressed') === 'true', 'Wrap did not press');
+  assert.ok(longCell().classList.contains('whitespace-pre-wrap'), 'long lines did not wrap');
+  assert.equal(code.classList.contains('w-max'), false, 'the grid still sizes to its widest line');
+  assert.equal(code.style.gridTemplateColumns, 'repeat(2, minmax(0, 1fr))', 'wrapped columns do not split the width');
+  assert.equal(host.querySelectorAll('pre').length, 1, 'wrapping split the sides');
   host.remove();
 });
+
+test('a deleted file shows its Before side alone, at full width', async () => {
+  mockApi({
+    'GET /api/git?workspace=%2Fw': served,
+    'GET /api/git/status?workspace=%2Fw&root=%2Fw%2Frepo': reading([change('old.txt', { worktree: 'D' })]),
+    'GET /api/git/diff?workspace=%2Fw&root=%2Fw%2Frepo&path=old.txt': {
+      path: 'old.txt', staged: false, before: { text: 'gone\n' }, after: { text: '', missing: true },
+    },
+  });
+  const host = mountPane();
+  await until(() => labelled(host, 'Open the diff of old.txt'));
+  labelled(host, 'Open the diff of old.txt').click();
+  await until(() => host.textContent.includes('gone'), 'the deleted file did not render');
+  assert.equal(host.querySelectorAll('pre').length, 1, 'a deleted file still draws two boxes');
+  assert.equal(host.querySelector('pre code').style.gridTemplateColumns, 'repeat(1, minmax(max-content, 1fr))', 'the one side does not take the full width');
+  assert.equal(host.textContent.includes('After'), false, 'the missing side still has a column');
+  host.remove();
+});
+
+test('below md each side of a text diff is its own box, stacked', async () => {
+  mockApi({
+    'GET /api/git?workspace=%2Fw': served,
+    'GET /api/git/status?workspace=%2Fw&root=%2Fw%2Frepo': reading([change('README.md', { worktree: 'M' })]),
+    'GET /api/git/diff?workspace=%2Fw&root=%2Fw%2Frepo&path=README.md': {
+      path: 'README.md', staged: false,
+      before: { text: '# Sample\n' },
+      after: { text: '# Sample\n\nMore notes.\n' },
+    },
+  });
+  const prevMatch = globalThis.matchMedia;
+  globalThis.matchMedia = () => ({ matches: false });
+  const host = mountPane();
+  try {
+    await until(() => labelled(host, 'Open the diff of README.md'));
+    labelled(host, 'Open the diff of README.md').click();
+    await until(() => host.querySelectorAll('pre').length === 2, 'the narrow diff did not stack two boxes');
+    for (const code of host.querySelectorAll('pre code')) assert.equal(code.style.gridTemplateColumns, 'repeat(1, minmax(max-content, 1fr))');
+    assert.ok(host.textContent.includes('More notes.'), 'the after side did not render');
+  } finally {
+    globalThis.matchMedia = prevMatch;
+    host.remove();
+  }
+});
+

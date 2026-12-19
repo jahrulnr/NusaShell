@@ -33,11 +33,11 @@ A conversation is the shared workspace. Choose a provider and model, or an ACP a
 
 ## Studio rooms
 
-A new conversation can run as **Agent**, **Image**, **Video**, or **Speech**. Agent is the ordinary conversation runtime. Image, video, and speech are studio rooms: they call the selected media model directly, without an LLM step, tools, a persona, memory, or workspace-context assembly.
+A new conversation can run as **Agent** or as a **Studio** room — image, video, speech, or music. Agent is the ordinary conversation runtime. A studio room calls the selected media model directly, without an LLM step, tools, a persona, memory, or workspace-context assembly.
 
-The model picker filters media models by their declared type. Beside it, the generation chip carries everything else the request needs: request parameters (aspect ratio, size, count, video duration and audio) and the model's capability-checked options, which start from the model's saved options in Settings → Models. Changing the model resets the options to the new model's saved ones; parameters stay unchanged.
+Inside Studio, each creation task names the model that would serve it, filtered by the models' declared types. The generation chip carries everything else the request needs: the model pick, request parameters (aspect ratio, size, count, video duration and audio), and the model's capability-checked options, which start from the model's saved options in Settings → Models. Changing the model resets the options to the new model's saved ones; parameters stay unchanged.
 
-Generated files are written under the boss workspace in `image/`, `video/`, or `audio/` when the room has no workspace of its own. The assistant answer embeds the generated media in the transcript. The [studio tutorial](tutorials/studio.md) walks through a room from the first prompt to regeneration.
+Generated files are written under the boss workspace in `image/`, `video/`, `music/`, or `audio/` after the room's kind — speech lands in `audio/` — when the room has no workspace of its own. The assistant answer embeds the generated media in the transcript. The [studio tutorial](tutorials/studio.md) walks through a room from the first prompt to regeneration.
 
 The [reference guides](cli-guide.md) explain setup and the command line. If you want to understand or extend the implementation, start with [architecture](architecture.md).
 

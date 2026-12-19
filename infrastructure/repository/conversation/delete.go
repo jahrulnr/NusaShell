@@ -24,6 +24,9 @@ func (r *ConversationRepository) Delete(ctx context.Context, convID string) erro
 	}
 	defer unlock()
 
+	// Deleting the room retires any journal stat the stream cache still
+	// holds for it; a later room id must never inherit that proof.
+	delete(r.streamJournalValidated, convID)
 	if err := r.dropStaging(convID); err != nil {
 		return err
 	}

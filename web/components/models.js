@@ -7,7 +7,7 @@ import { api, errorText } from '../lib/api.js';
 import { readingConsent, rolePatch, setReadingConsent, setRoleEffort, useSettingsDoc } from '../lib/settings.js';
 import { applyModelSettings, loadAgentModels, loadFusions, setProviderModelOptions, navigate } from '../lib/chat.js';
 import { modelPresets, presetHref } from '../lib/modelpresets.js';
-import { ACP_CONTACT_NOTICE, ROLE_OFF, STUDIO_NEEDS_PROVIDER, WORKER_NEEDS_PROVIDER } from '../lib/disclosures.js';
+import { ACP_CONTACT_NOTICE, ROLE_OFF, STUDIO_NEEDS_PROVIDER } from '../lib/disclosures.js';
 import { Icon } from './icons.js';
 import { Button, Checkbox, cx, ErrorBlock, Popover, Select, Spinner, TabIntro, Tabs, Toggle, usePopoverTrigger } from './ui.js';
 import { MediaOptions } from './media-options.js';
@@ -26,6 +26,9 @@ export const ROLES = [
   { id: 'chat', tab: 'text', icon: 'message', title: 'Chat channels', agents: true, effort: true, kinds: ['text'],
     desc: 'Answers the threads WhatsApp and Telegram start. An agent or a model, so replies come from the one you chose.',
     none: 'Automatic · first agent, then first provider' },
+  { id: 'worker', tab: 'text', icon: 'bot', title: 'Workers', effort: true, kinds: ['text'],
+    desc: 'Runs the read-only workers a thread spawns to research in parallel. A model only, not an agent. A cheap model or a low effort keeps the fan-out affordable.',
+    none: 'Off · threads cannot spawn workers' },
   { id: 'utility', tab: 'text', icon: 'spark', title: 'Utility', agents: true, kinds: ['text'],
     desc: 'Small jobs for the app: names a thread after its first reply. An agent or a fast, cheap model is enough.',
     none: 'Off' },
@@ -128,8 +131,8 @@ export function Models({ arg }) {
 }
 
 // NoProviderSummary is the one install-wide answer an agent-only install
-// gets on Models: every role a provider alone can serve, plus the two
-// provider-bound jobs a thread cannot do without one. Each row pairs a
+// gets on Models: every role a provider alone can serve, plus studio rooms,
+// which cannot open without one. Each row pairs a
 // short label — the only link, named for the role — with the consequence
 // sentence beside it, so the list scans by name instead of reading eleven
 // accent sentences. The rows derive from ROLES and ROLE_OFF so the list
@@ -153,7 +156,6 @@ function NoProviderSummary({ utilityAgent }) {
   const items = [
     ...rows.map((role) => ({ key: role.id, label: role.title, text: ROLE_OFF[role.id], href: tabHref(role), onClick: jump(role) })),
     { key: 'studio', label: 'Studio rooms', text: STUDIO_NEEDS_PROVIDER, href: '#/settings/providers' },
-    { key: 'workers', label: 'Ephemeral workers', text: WORKER_NEEDS_PROVIDER, href: '#/settings/providers' },
   ];
   return html`<section aria-label="No API provider connected" class="rounded-xl border border-line bg-panel px-4 py-3.5 mb-5">
     <p class="text-[13px] font-medium">No API provider is connected</p>

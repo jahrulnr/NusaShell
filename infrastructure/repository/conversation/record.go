@@ -451,31 +451,7 @@ func encodeMessage(m entity.Message) messageRecord {
 		r.Parts = append(r.Parts, encodeMessagePart(part))
 	}
 	for _, tc := range m.ToolCalls() {
-		rec := toolCallRecord{
-			ID:              tc.ID(),
-			Name:            tc.Name(),
-			Title:           tc.Title(),
-			Kind:            tc.Kind(),
-			Input:           tc.Input(),
-			Output:          tc.Output(),
-			OutputSet:       tc.HasOutput(),
-			Failed:          tc.Failed(),
-			OutputLatency:   tc.OutputLatency(),
-			OutputBudget:    tc.OutputBudget(),
-			SpillRef:        tc.SpillRef(),
-			Type:            tc.Type().String(),
-			CallAt:          tc.CallAt(),
-			OptionalContent: tc.OptionalContent(),
-		}
-		for _, a := range tc.OutputAttachments() {
-			rec.OutputAttachments = append(rec.OutputAttachments, attachmentRecord{
-				URI:       a.URI(),
-				MediaType: a.MediaType(),
-				Name:      a.Name(),
-				SHA256:    a.SHA256(),
-			})
-		}
-		r.ToolCalls = append(r.ToolCalls, rec)
+		r.ToolCalls = append(r.ToolCalls, encodeToolCall(tc))
 	}
 	for _, a := range m.Attachments() {
 		r.Attachments = append(r.Attachments, attachmentRecord{
@@ -498,6 +474,36 @@ func encodeMessage(m entity.Message) messageRecord {
 		r.DeliveryFailures = append(r.DeliveryFailures, deliveryFailureRecord{Channel: f.Channel, Chat: f.Chat, Reason: f.Reason})
 	}
 	return r
+}
+
+// encodeToolCall is the one record shape a tool call takes — inside a
+// message envelope and inside a reply-stream piece alike.
+func encodeToolCall(tc entity.ToolCall) toolCallRecord {
+	rec := toolCallRecord{
+		ID:              tc.ID(),
+		Name:            tc.Name(),
+		Title:           tc.Title(),
+		Kind:            tc.Kind(),
+		Input:           tc.Input(),
+		Output:          tc.Output(),
+		OutputSet:       tc.HasOutput(),
+		Failed:          tc.Failed(),
+		OutputLatency:   tc.OutputLatency(),
+		OutputBudget:    tc.OutputBudget(),
+		SpillRef:        tc.SpillRef(),
+		Type:            tc.Type().String(),
+		CallAt:          tc.CallAt(),
+		OptionalContent: tc.OptionalContent(),
+	}
+	for _, a := range tc.OutputAttachments() {
+		rec.OutputAttachments = append(rec.OutputAttachments, attachmentRecord{
+			URI:       a.URI(),
+			MediaType: a.MediaType(),
+			Name:      a.Name(),
+			SHA256:    a.SHA256(),
+		})
+	}
+	return rec
 }
 
 func encodeReferences(refs []valueobject.Reference) []referenceRecord {
@@ -563,6 +569,7 @@ func decodeMessage(r messageRecord) (entity.Message, error) {
 	if r.Relay != nil {
 		relay := valueobject.NewRelay(r.Relay.ID, r.Relay.Label, r.Relay.Title)
 		relay.Worker = r.Relay.Worker
+		relay.Resident = r.Relay.Resident
 		m.SetRelay(relay)
 	}
 	if r.Event != nil {

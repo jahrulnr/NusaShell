@@ -12,6 +12,7 @@
 import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore } from '../lib/store.js';
 import { errorText } from '../lib/api.js';
+import { useWide } from '../lib/breakpoint.js';
 import {
   TABS, TAB_IDS, DEFAULT_TAB, POLL_INTERVAL_MS,
   startLeaderboardRefresh, neverFetched,
@@ -66,23 +67,6 @@ function Skeleton({ class: cls = '' }) {
   return html`<div class=${cx('skeleton rounded-xl', cls)}></div>`;
 }
 
-// ---------- width ----------
-
-// WIDE picks the dense grid at md and up; below it the cards render.
-// One layout mounts at a time — the other is never in the DOM.
-const WIDE = '(min-width: 768px)';
-function useWide() {
-  const [wide, setWide] = useState(() => matchMedia(WIDE).matches);
-  useEffect(() => {
-    const mq = matchMedia(WIDE);
-    if (typeof mq.addEventListener !== 'function') return;
-    const on = () => setWide(mq.matches);
-    mq.addEventListener('change', on);
-    return () => mq.removeEventListener('change', on);
-  }, []);
-  return wide;
-}
-
 // ---------- windowed items ----------
 
 const EMPTY = [];
@@ -108,6 +92,7 @@ const ARENA_GRID = 'grid grid-cols-[minmax(0,1fr)_5.5rem]';
 
 export function LeaderboardView() {
   const s = useStore();
+  // WIDE picks the dense grid at md and up; below it the cards render.
   const wide = useWide();
   const saved = useRef(null);
   if (!saved.current) saved.current = leaderboardView();

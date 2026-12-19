@@ -237,7 +237,7 @@ test('Edit recalls, then restores text, references, chips, recording — and say
 
 test('the banner names the held count and the rule that parked them', async () => {
   const held = (id, reason) => item({ inputId: id, status: 'held', text: 'held ' + id, holdReason: reason });
-  for (const [reason, line] of [['failed', 'Held because the last turn failed or was stopped.'], ['aged', 'Held because it waited more than 12 hours.']]) {
+  for (const [reason, line] of [['failed', 'Held because the last turn failed, was stopped, or could not start.'], ['aged', 'Held because it waited more than 12 hours.']]) {
     const r = chat.room('c_banner_' + reason);
     r.id = r.key;
     r.inputItems = [held('in_1', reason)];

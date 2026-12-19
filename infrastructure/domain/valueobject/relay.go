@@ -10,8 +10,7 @@ import (
 // its own record — never as text inside the body — so the body stays exactly
 // what the sender wrote and a reader draws the header from data.
 //
-// Every field is a plain string, empty when unknown: nothing here is a pointer,
-// so no consumer guards a null. The snapshot is taken from the live source when
+// The snapshot is taken from the live source when
 // the message is written; rendering reads this record alone, so no request path
 // reads another room.
 type Relay struct {
@@ -21,6 +20,8 @@ type Relay struct {
 	// Worker marks a prompt from the recipient worker room's own parent:
 	// the worker's task, whose answer returns through the settlement.
 	Worker bool `json:"worker,omitempty"`
+	// Resident marks a relay from the actual resident NusaBoss room.
+	Resident bool `json:"resident,omitempty"`
 }
 
 // relayNameRunes bounds the sender's name inside the head — the display bound a
@@ -29,7 +30,7 @@ const relayNameRunes = 80
 
 // relayMarkers are the head's own bracket markers. A title carrying one was
 // itself relayed; it must not travel another hop.
-var relayMarkers = []string{"[From thread", "[From another thread", "[Your answer here", "[Task from parent thread", "[You are this thread's worker"}
+var relayMarkers = []string{"[From thread", "[From another thread", "[From resident NusaBoss", "[Your answer here", "[Task from parent thread", "[You are this thread's worker"}
 
 // NewRelay takes the sender's identity at write time and normalizes it: a title
 // that was itself a relayed head sheds those blocks, every newline folds into
@@ -93,6 +94,10 @@ func (r Relay) Head() string {
 		return "[Task from parent thread " + r.Display() + " (" + r.ID + ")]\n" +
 			"[You are this thread's worker: this prompt is your task, to carry out with the tools this room has. Your final reply reaches that thread automatically when your turn ends — do not send it.]\n\n"
 	}
-	return "[From thread " + r.Display() + " (" + r.ID + ")]\n" +
+	sender := "[From thread " + r.Display() + " (" + r.ID + ")]\n"
+	if r.Resident {
+		sender = "[From resident NusaBoss (" + r.ID + ")]\n"
+	}
+	return sender +
 		"[Your answer here does not reach that thread. If it needs a reply, send one to " + r.ID + " with the conversation MCP tool send.]\n\n"
 }

@@ -8,7 +8,7 @@ import { html, render } from '/vendor/preact/htm-preact.mjs';
 import { state } from '../lib/store.js';
 import { Models, ROLES } from '../components/models.js';
 import { resetModelPresets } from '../lib/modelpresets.js';
-import { ACP_CONTACT_NOTICE, ROLE_OFF, STUDIO_NEEDS_PROVIDER, WORKER_NEEDS_PROVIDER } from '../lib/disclosures.js';
+import { ACP_CONTACT_NOTICE, ROLE_OFF, STUDIO_NEEDS_PROVIDER } from '../lib/disclosures.js';
 
 installDOM();
 
@@ -96,6 +96,103 @@ test('the utility role offers an agent with its model pick, and no effort or fus
   assert.deepEqual(roleLeaves(utility), ['models.utility.provider', 'models.utility.model', 'models.utility.agent']);
   assert.deepEqual(rolePatch(utility, { agent: 'claude', provider: '', model: 'sonnet' }),
     { 'models.utility.provider': '', 'models.utility.model': 'sonnet', 'models.utility.agent': 'claude' });
+});
+
+// ---------- the Workers role (#315) ----------
+
+test('the Workers role sits after Chat channels on the text tab, model-only with effort', async () => {
+  const { ROLES } = await import('../components/models.js');
+  const i = ROLES.findIndex((r) => r.id === 'worker');
+  assert.ok(i > 0, 'worker role missing');
+  assert.equal(ROLES[i - 1].id, 'chat', 'worker must follow chat');
+  const worker = ROLES[i];
+  assert.equal(worker.tab, 'text');
+  assert.equal(worker.title, 'Workers');
+  assert.equal(worker.effort, true);
+  assert.ok(!worker.agents, 'worker must not take an agent');
+  assert.ok(!worker.fusions, 'worker must not take a fusion');
+});
+
+test('the Workers picker offers provider text models only, even with agents connected', async () => {
+  const { ROLES, rolePicker } = await import('../components/models.js');
+  const { roleLeaves, rolePatch } = await import('../lib/settings.js');
+  const worker = ROLES.find((r) => r.id === 'worker');
+  const providers = [{ id: 'or', name: 'OpenRouter', models: [
+    { id: 'cheap', name: 'Cheap', modelType: 'text' }, { id: 'embed', name: 'Embed', modelType: 'embedding' }] }];
+  const agents = [{ id: 'claude', name: 'Claude' }];
+  const flat = rolePicker(worker, providers, agents, null).flatMap((o) => o.options || [o]);
+  assert.ok(flat.some((o) => o.value === 'p:or\ncheap'), 'a provider model was not offered');
+  assert.ok(!flat.some((o) => o.value === 'p:or\nembed'), 'a non-text model was offered to the worker role');
+  assert.ok(!flat.some((o) => String(o.value).startsWith('a:')), 'an agent was offered to the worker role');
+  assert.ok(!flat.some((o) => String(o.value).startsWith('f:')), 'a fusion was offered to the worker role');
+  // The writable leaves are provider, model, and effort — never agent or fusion.
+  assert.deepEqual(roleLeaves(worker),
+    ['models.worker.provider', 'models.worker.model', 'models.worker.effort']);
+  assert.deepEqual(rolePatch(worker, { agent: '', provider: 'or', model: 'cheap', fusion: '' }),
+    { 'models.worker.provider': 'or', 'models.worker.model': 'cheap' });
+});
+
+test('an unassigned Workers card states what stops and leads with its none option', async () => {
+  mockApi({ 'GET /api/settings': { models: {} }, 'GET /api/model-presets': { data: [] } });
+  state.providers = {
+    items: [{ id: 'or', name: 'OpenRouter', models: [{ id: 'm1', name: 'Model One', modelType: 'text' }] }],
+    status: 'ready', error: null,
+  };
+  mountModels();
+  await until(() => roleCard('Workers'), 'the workers card never rendered');
+
+  assert.equal(roleOffLine('Workers')?.textContent.trim(), ROLE_OFF.worker);
+  let picker;
+  await until(() => {
+    picker = [...roleCard('Workers').querySelectorAll('select')]
+      .find((el) => el.getAttribute('aria-label') === 'Workers');
+    return picker?._slim;
+  }, 'the workers picker mounted');
+  const worker = ROLES.find((r) => r.id === 'worker');
+  assert.equal(picker._slim.data[0].text, worker.none, 'the none option lost its off label');
+});
+
+test('picking a Workers model and effort PATCHes only models.worker leaves', async () => {
+  mockApi({
+    'GET /api/settings': { models: {} },
+    'GET /api/model-presets': { data: [] },
+    'PATCH /api/settings': { models: { worker: { provider: 'or', model: 'm1' } } },
+  });
+  state.providers = {
+    items: [{ id: 'or', name: 'OpenRouter', models: [{ id: 'm1', name: 'Model One', modelType: 'text' }] }],
+    status: 'ready', error: null,
+  };
+  mountModels();
+  await until(() => roleCard('Workers'), 'the workers card never rendered');
+
+  const cardSelect = (label) => [...roleCard('Workers').querySelectorAll('select')]
+    .find((el) => el.getAttribute('aria-label') === label);
+  let picker;
+  await until(() => {
+    picker = cardSelect('Workers');
+    return picker?._slim;
+  }, 'the workers picker mounted');
+  picker._slim.events.afterChange([{ value: 'p:or\nm1' }]);
+  await until(() => calls.some((c) => c.method === 'PATCH' && c.url === '/api/settings'),
+    'the model pick never saved');
+
+  const patches = () => calls.filter((c) => c.method === 'PATCH' && c.url === '/api/settings');
+  assert.deepEqual(Object.keys(patches()[0].body.values).sort(),
+    ['models.worker.model', 'models.worker.provider']);
+
+  const effort = cardSelect('Workers effort');
+  assert.ok(effort?._slim, 'the workers effort select mounted');
+  effort._slim.events.afterChange([{ value: 'low' }]);
+  await until(() => patches().length === 2, 'the effort pick never saved');
+  assert.deepEqual(patches()[1].body.values, { 'models.worker.effort': 'low' });
+
+  for (const c of patches()) {
+    for (const key of Object.keys(c.body.values)) {
+      assert.ok(['models.worker.provider', 'models.worker.model', 'models.worker.effort'].includes(key),
+        `the workers save wrote ${key}`);
+      assert.ok(!key.endsWith('.agent') && !key.endsWith('.fusion'), `the workers save wrote ${key}`);
+    }
+  }
 });
 
 // A declared zero rate card is the only thing the picker calls free:
@@ -214,8 +311,8 @@ test('a fresh install offers free or local connections on every role nothing can
   await until(() => doc.body.textContent.includes('Free or local provider connections'), 'the preset offer never rendered');
 
   // Every unassigned role on the text tab can be served by nothing: agents,
-  // chat, utility, guard, embedding, rerank, and vision all show the offer.
-  for (const title of ['New threads', 'Chat channels', 'Utility', 'Guard', 'Embedding', 'Rerank', 'Vision']) {
+  // chat, worker, utility, guard, embedding, rerank, and vision all show the offer.
+  for (const title of ['New threads', 'Chat channels', 'Workers', 'Utility', 'Guard', 'Embedding', 'Rerank', 'Vision']) {
     assert.ok(roleCard(title)?.textContent.includes('Free or local provider connections'), `${title} does not offer the presets`);
   }
   assert.ok(roleCard('Utility').textContent.includes('a text model'), 'the utility line names its kind');
@@ -257,7 +354,7 @@ test('a provider that fits a role hides its offer; roles it cannot fill keep it'
   mountModels();
   await until(() => roleCard('Embedding')?.textContent.includes('Free or local provider connections'), 'the offer never rendered on an unfilled role');
 
-  for (const title of ['New threads', 'Chat channels', 'Utility']) {
+  for (const title of ['New threads', 'Chat channels', 'Workers', 'Utility']) {
     assert.ok(!roleCard(title)?.textContent.includes('Free or local provider connections'), `${title} is served by the provider and must not offer`);
   }
   for (const title of ['Guard', 'Embedding', 'Rerank', 'Vision']) {
@@ -274,7 +371,7 @@ test('an agent-only install still offers presets to the provider-only roles', as
   mountModels();
   await until(() => roleCard('Guard')?.textContent.includes('Free or local provider connections'), 'the offer never rendered without a provider');
 
-  for (const title of ['Guard', 'Embedding', 'Rerank', 'Vision']) {
+  for (const title of ['Workers', 'Guard', 'Embedding', 'Rerank', 'Vision']) {
     assert.ok(roleCard(title)?.textContent.includes('Free or local provider connections'), `${title} cannot be served by the agent`);
   }
   for (const title of ['New threads', 'Chat channels', 'Utility']) {
@@ -410,7 +507,7 @@ const roleOffLine = (title) => [...(roleCard(title)?.querySelectorAll('p') || []
 
 test('every off-capable role has a consequence sentence; threads and chat stay automatic', () => {
   assert.deepEqual(Object.keys(ROLE_OFF).sort(),
-    ['embedding', 'guard', 'image', 'music', 'rerank', 'speech', 'transcription', 'utility', 'video', 'vision']);
+    ['embedding', 'guard', 'image', 'music', 'rerank', 'speech', 'transcription', 'utility', 'video', 'vision', 'worker']);
   for (const [id, text] of Object.entries(ROLE_OFF)) assert.ok(text.trim(), `${id} has no off sentence`);
 });
 
@@ -519,18 +616,18 @@ const noProviderSummary = () => [...doc.querySelectorAll('section')]
 const oneAgent = () => { state.agents = { items: [{ id: 'claude', name: 'Claude' }], status: 'ready', error: null }; };
 const TAB_HREF = { text: '#/settings/models', image: '#/settings/models/image', video: '#/settings/models/video', audio: '#/settings/models/audio' };
 
-test('zero providers and one agent lists every provider-only role, utility, studio, and workers', async () => {
+test('zero providers and one agent lists every provider-only role, utility, workers, and studio', async () => {
   modelsApi({ data: [] });
   oneAgent();
   mountModels();
   await until(() => noProviderSummary(), 'the agent-only summary never rendered');
 
   const text = noProviderSummary().textContent;
-  for (const id of ['guard', 'embedding', 'rerank', 'vision', 'image', 'video', 'speech', 'transcription', 'utility']) {
+  for (const id of ['guard', 'embedding', 'rerank', 'vision', 'image', 'video', 'speech', 'transcription', 'utility', 'worker']) {
     assert.ok(text.includes(ROLE_OFF[id]), `the summary misses the ${id} line`);
   }
   assert.ok(text.includes(STUDIO_NEEDS_PROVIDER), 'the studio line is missing');
-  assert.ok(text.includes(WORKER_NEEDS_PROVIDER), 'the workers line is missing');
+  assert.ok(!text.includes('Ephemeral'), 'the retired provider-bound workers row is still listed');
   assert.ok(text.includes('Settings → Providers'), 'the closing pointer is missing');
   // threads and chat run on agents — they are never listed as unavailable.
   for (const title of ['New threads', 'Chat channels']) {
@@ -585,7 +682,7 @@ test('the summary rows map to ROLES: provider-only roles always, utility only wh
 
   const expected = ROLES.filter((r) => !r.agents || r.id === 'utility');
   const links = [...noProviderSummary().querySelectorAll('ul a')];
-  assert.equal(links.length, expected.length + 2, 'the summary rows drifted from ROLES');
+  assert.equal(links.length, expected.length + 1, 'the summary rows drifted from ROLES');
   for (const role of expected) {
     const a = links.find((x) => x.textContent.trim() === role.title);
     assert.ok(a, `no summary row labelled ${role.title}`);
@@ -593,13 +690,12 @@ test('the summary rows map to ROLES: provider-only roles always, utility only wh
     assert.ok(a.closest('li').querySelector('span')?.textContent.includes(ROLE_OFF[role.id]),
       `${role.id} lost its consequence sentence`);
   }
-  // Studio and workers have no role card: both point at the providers page.
-  for (const [label, text] of [['Studio rooms', STUDIO_NEEDS_PROVIDER], ['Ephemeral workers', WORKER_NEEDS_PROVIDER]]) {
-    const a = links.find((x) => x.textContent.trim() === label);
-    assert.ok(a, `no summary row labelled ${label}`);
-    assert.equal(a.getAttribute('href'), '#/settings/providers', `${label} does not link to providers`);
-    assert.ok(a.closest('li').textContent.includes(text), `${label} lost its sentence`);
-  }
+  // Studio has no role card: it points at the providers page. Workers is a
+  // role like the rest, so its row came from the ROLES loop above.
+  const a = links.find((x) => x.textContent.trim() === 'Studio rooms');
+  assert.ok(a, 'no summary row labelled Studio rooms');
+  assert.equal(a.getAttribute('href'), '#/settings/providers', 'Studio rooms does not link to providers');
+  assert.ok(a.closest('li').textContent.includes(STUDIO_NEEDS_PROVIDER), 'Studio rooms lost its sentence');
 
   // models.utility naming an agent retires only the utility line.
   mockApi({

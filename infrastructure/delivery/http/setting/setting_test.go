@@ -280,6 +280,73 @@ func TestMusicRoleLeaves(t *testing.T) {
 	}
 }
 
+// models.worker is the ephemeral worker role: provider, model, and effort
+// are writable leaves like the other roles', while agent and fusion stay
+// out of the projection and out of the whitelist — a worker runs on a
+// provider runtime only.
+func TestWorkerRoleLeaves(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	app := appsetting.New(repoconfig.NewLocal(), path)
+	r := router(Deps{Reads: app, Writes: app})
+
+	get := func() map[string]any {
+		t.Helper()
+		rec := do(r, "GET", "/api/settings")
+		if rec.Code != 200 {
+			t.Fatalf("GET /api/settings = %d: %s", rec.Code, rec.Body.String())
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+			t.Fatal(err)
+		}
+		return doc
+	}
+	patch := func(body string) *httptest.ResponseRecorder {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest("PATCH", "/api/settings", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Readable before anything is set: the empty role the page shows, with
+	// no agent or fusion keys — those are not projected leaves.
+	doc := get()
+	worker, _ := doc["models"].(map[string]any)["worker"].(map[string]any)
+	if worker["provider"] != "" || worker["model"] != "" {
+		t.Fatalf("GET models.worker = %v, want the empty role", worker)
+	}
+	if _, ok := worker["agent"]; ok {
+		t.Fatalf("GET models.worker.agent crossed the boundary: %v", worker)
+	}
+	if _, ok := worker["fusion"]; ok {
+		t.Fatalf("GET models.worker.fusion crossed the boundary: %v", worker)
+	}
+
+	// Writable in one atomic PATCH, effort included.
+	rec := patch(`{"values":{"models.worker.provider":"openrouter","models.worker.model":"google/gemini-2.5-flash","models.worker.effort":"low"}}`)
+	if rec.Code != 200 {
+		t.Fatalf("PATCH = %d: %s", rec.Code, rec.Body.String())
+	}
+	doc = get()
+	worker, _ = doc["models"].(map[string]any)["worker"].(map[string]any)
+	if worker["provider"] != "openrouter" || worker["model"] != "google/gemini-2.5-flash" || worker["effort"] != "low" {
+		t.Fatalf("doc after PATCH: models.worker = %v", worker)
+	}
+
+	// Agent and fusion are not writable leaves for this role.
+	for _, body := range []string{
+		`{"values":{"models.worker.agent":"claude"}}`,
+		`{"values":{"models.worker.fusion":"pair"}}`,
+	} {
+		if rec := patch(body); rec.Code != 400 {
+			t.Fatalf("%s: want 400, got %d", body, rec.Code)
+		}
+	}
+}
+
 // A wrong-typed leaf must say which leaf and which type in the wire's detail:
 // the public message travels, the cause does not.
 func TestPatchNamesTheLeafAndItsType(t *testing.T) {

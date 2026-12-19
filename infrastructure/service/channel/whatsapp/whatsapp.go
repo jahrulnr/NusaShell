@@ -965,7 +965,7 @@ func (c *Channel) Send(ctx context.Context, chat valueobject.ChatRef, md string)
 	if text == "" {
 		text = "Done."
 	}
-	msg := c.replyMessage(ctx, c.lookup(), jid, text)
+	msg := c.textMessage(ctx, c.lookup(), jid, text)
 	var ids []string
 	err = c.paced(ctx, jid.String(), func(sendCtx context.Context) error {
 		resp, err := client.SendMessage(sendCtx, jid, msg)

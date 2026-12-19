@@ -2,6 +2,7 @@ package appconversation
 
 import (
 	"context"
+	"fmt"
 
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
@@ -249,14 +250,31 @@ func (app *ConversationApp) continueSweep() {
 // ContinueSweep is the boot trigger: once the app is started and restored,
 // every room whose stored interruption could still be continued is
 // evaluated — the same predicate the idle path runs, so a restart finds
-// exactly what a live idle event would have found.
-func (app *ConversationApp) ContinueSweep(ctx context.Context) {
+// exactly what a live idle event would have found. A recovery or list
+// failure is returned to the caller: serving requests over unreconciled
+// journals or unevaluated rooms would silently drop watched output.
+func (app *ConversationApp) ContinueSweep(ctx context.Context) error {
 	app.refreshConfig()
 	globalOn := app.globalAutoContinue()
 	deps := app.depsSnapshot()
 	infos, err := deps.Convs.List(ctx)
 	if err != nil {
-		return
+		return err
+	}
+	// Stream-journal recovery precedes death-settle and eligibility
+	// (#302): a room the previous process died under may hold a pending
+	// reply the canonical history never saw, and materializing it is what
+	// lets the interruption tail below read the truth. Live rooms are
+	// skipped — their turns own their journals. A failure aborts the
+	// whole sweep before any continuation launches, leaving the journal
+	// evidence for the next boot.
+	for _, info := range infos {
+		if app.running(info.ID) {
+			continue
+		}
+		if _, err := appjob.RecoverReplyStream(ctx, deps.Convs, info.ID, enum.InterruptCauseDied); err != nil {
+			return fmt.Errorf("conversation %s: reply stream recovery: %w", info.ID, err)
+		}
 	}
 	// Death reconciliation comes before eligibility: a room the previous
 	// process died under may still carry tool calls with no output, and
@@ -273,10 +291,14 @@ func (app *ConversationApp) ContinueSweep(ctx context.Context) {
 		}
 	}
 	for _, info := range infos {
+		if app.running(info.ID) {
+			continue
+		}
 		if continueInfoEligible(info, globalOn) {
 			app.continueIfEligible(info.ID, nil)
 		}
 	}
+	return nil
 }
 
 func (app *ConversationApp) logContinue(convID, gate string) {

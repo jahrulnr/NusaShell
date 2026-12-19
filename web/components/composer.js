@@ -7,7 +7,7 @@
 // then the next prompt, not the ordinary queue. Stop is always its own control.
 import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, emit, toast } from '../lib/store.js';
-import { submit, cancel, roomBusy, canSteer, hasOpenInputs, selection, retryCommand, dismissCommand, recallSteer, recallQueuedInput, editQueuedInput, resumeHeldInputs, cancelHeldInputs, attachFiles, attachWorkspaceFile, removeFile, navigate, quotedDraft, removeQuote, loadSidekick, loadLead, fusionPeerState, studioKind, studioModel, studioSeedNotice } from '../lib/chat.js';
+import { submit, cancel, roomBusy, canSteer, hasOpenInputs, selection, retryCommand, dismissCommand, recallSteer, recallQueuedInput, editQueuedInput, resumeHeldInputs, cancelHeldInputs, attachFiles, attachWorkspaceFile, removeFile, navigate, quotedDraft, removeQuote, loadSidekick, loadLead, fusionPeerState, studioKind, studioSeedNotice, studioSeedMissing, studioEvidence, studioIntakeState } from '../lib/chat.js';
 import { openPreview } from './preview.js';
 import { api, errorText } from '../lib/api.js';
 import { Icon } from './icons.js';
@@ -17,10 +17,11 @@ import { useReferenceChoices, ReferenceMenu, stepSlashTab } from './references.j
 import { StudioReferences } from './studio-references.js';
 import { placeParams } from '../lib/place.js';
 import { referenceTrigger, reconcileReferences, liveReferences, referenceLabel, referenceURL, insertReference } from '../lib/references.js';
-import { intakeFor, mediaKindOf } from '../lib/studio-intake.js';
+import { intakeFileBatch, intakeFor, referenceEvidence, studioReferenceAvailable } from '../lib/studio-intake.js';
 import { readDrag, dragKind, DRAG_KINDS } from '../lib/dnd.js';
 import { useCommands, parseCommand, isNativeCommand, commandBusyLabel, firstEnabled, stepRow } from '../lib/commands.js';
 import { bindingSentence, catalogChecked, isAgentGone, isBindingBroken } from '../lib/binding.js';
+import { useAutoGrow } from '../lib/autogrow.js';
 
 const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
 
@@ -39,11 +40,31 @@ const dropLine = (room, kind) => {
     return DROP_LINE[kind] || '';
   }
   const studio = studioKind(room);
-  if (studio === 'image') return 'Drop images to use as references';
-  if (studio === 'video') return 'Drop a frame, or audio for the soundtrack';
   if (studio === 'speech') return 'Speech takes text only';
+  if (studio) {
+    const evidence = studioEvidence(room) || {};
+    if (!studioReferenceAvailable(studio, evidence)) return 'This model takes no reference files';
+    // Unknown references may attach, but the overlay does not claim the
+    // provider will take them; only positive evidence earns the specific hint.
+    return 'Drop files to attach';
+  }
   return DROP_LINE[kind] || '';
 };
+
+// studioHint is the composer's affirmative reference hint. It appears only
+// for positive supported evidence: image and music have one reference kind,
+// while video's broad hint is true only when both frame roles and audio are
+// supported. Unknown state stays silent rather than implying acceptance.
+function studioHint(room, kind) {
+  const evidence = studioEvidence(room) || {};
+  if ((kind === 'image' || kind === 'music') && referenceEvidence('image', evidence).status === 'supported') {
+    return kind === 'image' ? 'Drop images here to use them as references.' : 'Drop an image here to use it as a reference.';
+  }
+  if (kind === 'video' && ['firstFrame', 'lastFrame', 'audio'].every((key) => referenceEvidence(key, evidence).status === 'supported')) {
+    return 'Drop a first frame, a last frame, or audio for the soundtrack.';
+  }
+  return '';
+}
 
 // CommandReceipt is the command as it runs: what it is doing, and — after two
 // seconds — how long it has been doing it. The raw line is not echoed: the
@@ -204,7 +225,7 @@ export function Tray({ room }) {
   // The held banner heads the tray whenever the server list holds records
   // the owner must decide on — Resume returns them to waiting in order,
   // Cancel recalls each. The reason line names the rule that held them.
-  const heldReason = { failed: 'Held because the last turn failed or was stopped.', aged: 'Held because it waited more than 12 hours.' }[heldItems[0]?.holdReason] || '';
+  const heldReason = { failed: 'Held because the last turn failed, was stopped, or could not start.', aged: 'Held because it waited more than 12 hours.' }[heldItems[0]?.holdReason] || '';
   const heldBanner = heldItems.length > 0 && html`<div data-tray-row="held" class="flex flex-col gap-1.5 rounded-lg border border-warn/40 bg-warn/5 px-2.5 py-2">
     <div class="text-[13px]">${heldItems.length === 1 ? '1 message is waiting for your decision' : `${heldItems.length} messages are waiting for your decision`}</div>
     ${heldReason && html`<div class="text-xs text-muted">${heldReason}</div>`}
@@ -329,18 +350,17 @@ export function Composer({ room }) {
   // before and after the route change.
   const fresh = !r.id;
   const studio = studioKind(r);
-  const mediaModel = studio ? studioModel(r) : null;
-  const mediaInputs = mediaModel?.inputModalities || [];
+  const evidence = studio ? studioEvidence(r) : null;
   // A studio room's files are references, not chips: they render in the
   // StudioReferences strip, and the chip row keeps only marks and a
-  // recording. held counts the image files already in the draft — the
-  // video studio's two-frame cap reads it.
+  // recording. Unknown evidence keeps the generic attachment path available;
+  // only positive refusal of every possible reference kind hides it.
   const studioFiles = studio ? r.files.filter((f) => !f.pickId) : [];
   const chipFiles = studio ? r.files.filter((f) => f.pickId) : r.files;
-  const canAttach = !studio || (studio === 'image' && mediaInputs.includes('image')) || studio === 'video';
-  const intakeState = () => ({ inputs: mediaInputs, held: r.files.filter((f) => !f.pickId && mediaKindOf(f.mediaType || f.name) === 'image').length });
-  const studioHint = studio && canAttach && !studioFiles.length && (studio === 'image' || studio === 'video')
-    ? (studio === 'image' ? 'Drop images here to use them as references.' : 'Drop a first frame, a last frame, or audio for the soundtrack.') : '';
+  const canAttach = !studio || studioReferenceAvailable(studio, evidence || {});
+  const intakeState = () => studioIntakeState(r);
+  const positiveHint = studio ? studioHint(r, studio) : '';
+  const hint = studio && canAttach && !studioFiles.length ? positiveHint : '';
   const ta = useRef();
   const measure = useRef();
   const [, bump] = useState(0);
@@ -381,7 +401,9 @@ export function Composer({ room }) {
   // A fresh studio room seeded off an unresolvable Settings → Models role
   // says so in the same slot, before generate — never for a real room's
   // broken binding, which bindingLine already covers.
-  const seedLine = studioSeedNotice(r);
+  // The no-model seed state is the home Studio entry's own linked notice;
+  // the composer does not repeat that one sentence without the link.
+  const seedLine = studioSeedMissing(r) ? '' : studioSeedNotice(r);
   // What the composer answers to: a turn, or a command it started.
   const busy = roomBusy(r);
   const hasText = !!r.draft.trim();
@@ -397,7 +419,13 @@ export function Composer({ room }) {
   // A quote rides above the draft, so a draft carrying one is a message, not
   // a command line; only the draft's own first line can be a command.
   const native = !r.quotes.length && typed && isNativeCommand(r, typed.name) ? typed.name : '';
-  const canSend = (hasText || readyFiles.length > 0 || r.quotes.length > 0 || r.recording) && !uploading;
+  // A fresh studio room with no model behind it cannot start generation at
+  // all: the send control stays off rather than promising a paid call that
+  // must fail — the entry's linked notice is the way out. Native commands
+  // answer to their own path, not the model's.
+  const selNow = selection(r);
+  const studioMissing = fresh && studio && !(selNow.providerId && selNow.modelId);
+  const canSend = (hasText || readyFiles.length > 0 || r.quotes.length > 0 || r.recording) && !uploading && !(studioMissing && !native);
   // "@" and "/" open the reference picker at the caret; Tab picks, Escape
   // closes it until the caret leaves that word.
   const cmds = useCommands(r);
@@ -465,40 +493,8 @@ export function Composer({ room }) {
   };
   const unselect = (ref) => { r.refs = refs.filter((x) => x !== ref); bump((n) => n + 1); };
 
-  // Grow with the draft up to a cap; the textarea scrolls past it. The
-  // mirror measures scrollHeight so the editor's own height is never reset
-  // mid-keystroke: a transient collapse clamps the transcript scroller and
-  // nothing repins until the next render.
-  const resizeDraft = () => {
-    const el = ta.current, sample = measure.current;
-    if (!el || !sample) return;
-    if (sample.value !== el.value) sample.value = el.value;
-    const next = Math.min(sample.scrollHeight, Math.round(window.innerHeight * 0.4)) + 'px';
-    if (el.style.height !== next) el.style.height = next;
-  };
-  useLayoutEffect(() => { resizeDraft(); }, [r.draft, r.key]);
-  useEffect(() => {
-    const sample = measure.current;
-    if (!sample || typeof ResizeObserver === 'undefined') return;
-    // The mirror's width tracks the editor's (same box, same typography);
-    // its box height is fixed by rows=1 while scrollHeight carries the
-    // content, so observing it cannot loop on the height written here.
-    // RO callbacks run during layout — defer the measure to a frame so it
-    // does not update an ancestor's geometry mid-notification.
-    let frame = 0;
-    const onSample = () => {
-      if (frame) return;
-      frame = requestAnimationFrame(() => { frame = 0; resizeDraft(); });
-    };
-    const ro = new ResizeObserver(onSample);
-    ro.observe(sample);
-    window.addEventListener('resize', resizeDraft);
-    return () => {
-      ro.disconnect();
-      window.removeEventListener('resize', resizeDraft);
-      if (frame) cancelAnimationFrame(frame);
-    };
-  }, [r.key]);
+  // Grow with the draft up to a cap; the textarea scrolls past it (lib/autogrow.js).
+  useAutoGrow(ta, measure, r.draft, r.key);
   useEffect(() => { if (window.matchMedia('(pointer:fine)').matches) ta.current?.focus(); }, [r.key]);
   // A draft changed from outside — a quote from the transcript — asks for
   // the caret at r.caret; r.dictate asks for voice input after it.
@@ -587,17 +583,15 @@ export function Composer({ room }) {
     e.preventDefault();
     // One intake verdict per file, recomputed as chips land: a video
     // studio's two-image cap counts the files this same drop attached.
-    for (const file of files) {
-      const verdict = intakeFor(r, { kind: 'files', mediaType: file.type, name: file.name }, intakeState());
-      if (verdict.action === 'attach') attachFiles(r, [file]);
-      else if (verdict.action === 'refuse') toast(verdict.message, 'info');
-    }
+    intakeFileBatch(r, files, intakeState, (file) => attachFiles(r, [file]));
   };
   const onPaste = (e) => {
     const files = [...(e.clipboardData?.files || [])];
     if (!files.length) return;
     e.preventDefault();
-    attachFiles(r, files);
+    // Paste answers to the same intake as a drop before bytes upload; the
+    // upload's sniffed type still gets the final client-side check.
+    intakeFileBatch(r, files, intakeState, (file) => attachFiles(r, [file]));
   };
   // The primary action — Alt+Enter or the button — steers when this turn
   // declared it, attachments included, and takes the room's own routing
@@ -668,7 +662,7 @@ export function Composer({ room }) {
   // Words follow the path Alt+Enter takes: steer when declared, ordinary
   // queue when the turn is busy and not steerable. Queue copy never covers a
   // steerable turn — that path is Cmd/Ctrl+Enter only (menu below).
-  const studioPlaceholder = studio === 'image' ? 'Describe the image…' : studio === 'video' ? 'Describe the video…' : studio === 'speech' ? 'Text to read aloud…' : '';
+  const studioPlaceholder = studio === 'image' ? 'Describe the image…' : studio === 'video' ? 'Describe the video…' : studio === 'speech' ? 'Text to read aloud…' : studio === 'music' ? 'Describe the music…' : '';
   // The send control names where Alt+Enter puts the draft: steer into a
   // turn that declared it, queue behind a busy room or one already holding
   // inputs, send only into an idle room with an empty queue.
@@ -681,13 +675,31 @@ export function Composer({ room }) {
   // It wraps only what it holds — no empty scroll box — and never the
   // textarea or its measure mirror, which must stay in the measured flow.
   const stack = r.quotes.length > 0 || studioFiles.length > 0 || chipFiles.length > 0 || !!r.recording
-    || refs.length > 0 || !!r.command || !!studioHint;
+    || refs.length > 0 || !!r.command || !!hint;
+  // placeLine names where the first send lands, read from the same fields
+  // submit uses: the project the home composer was opened for — its name
+  // once the catalog knows it, the id until then — else the draft's
+  // workspace. Only a thread not started yet shows it.
+  const projectId = s.newProjectId || '';
+  const workspace = selection(r).workspace || '';
+  const placeText = projectId
+    ? 'Project: ' + ((s.projects?.items || []).find((p) => p.id === projectId)?.name || projectId)
+    : 'No project' + (workspace ? ' · ' + workspace : '');
+  const attachLabel = !studio ? 'Attach files'
+    : positiveHint && studio === 'image' ? 'Add reference images'
+      : positiveHint && studio === 'video' ? 'Add a first frame, a last frame, or audio'
+        : positiveHint && studio === 'music' ? 'Add a reference image'
+          : 'Attach files';
 
   return html`<div class="w-full pb-[max(12px,env(safe-area-inset-bottom))]">
     ${(bindingLine || seedLine) && html`<p data-binding-line class="mb-1.5 px-1 text-[13px] text-muted break-words">${bindingLine || seedLine}</p>`}
     <${Tray} room=${r} />
     ${open && html`<${ReferenceMenu} prefix=${open.prefix} items=${matches} message=${choices.message} loading=${choices.loading} active=${active} onPick=${pick}
       tabs=${choices.tabs} tab=${choices.tab} onTab=${choices.setTab} />`}
+    ${fresh && html`<p data-place-line class="mb-1.5 px-1 flex items-start gap-1.5 text-xs text-muted min-w-0">
+      <${Icon} name="folder" size=${13} class="shrink-0 mt-0.5" />
+      <span class="min-w-0 break-words">${placeText}</span>
+    </p>`}
     <div onDragOver=${onDragOver}
       onDragLeave=${(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setDrop(''); }}
       onDrop=${onDrop}
@@ -741,7 +753,7 @@ export function Composer({ room }) {
       ${r.command && (r.command.phase === 'failed'
         ? html`<${CommandFailure} room=${r} field=${ta} />`
         : html`<${CommandReceipt} command=${r.command} />`)}
-      ${studioHint && html`<p class="px-3 pb-1 text-xs text-faint pointer-coarse:hidden">${studioHint}</p>`}
+      ${hint && html`<p class="px-3 pt-2.5 pb-1 text-xs text-faint pointer-coarse:hidden">${hint}</p>`}
       </div>`}
       <textarea ref=${ta} rows=${1} value=${r.draft} placeholder=${placeholder} aria-label="Message" enterkeyhint="enter"
         role="combobox" aria-autocomplete="list" aria-expanded=${!!(open && (matches.length || choices.message))}
@@ -761,13 +773,18 @@ export function Composer({ room }) {
       <textarea ref=${measure} rows=${1} aria-hidden="true" tabIndex=${-1} readOnly
         class="composer-input composer-measure"></textarea>
       <div class="flex items-center gap-1 px-2 pb-2 pt-1">
-        <input ref=${fileInput} type="file" multiple class="hidden" accept=${studio === 'image' ? 'image/*' : studio === 'video' ? 'image/*,audio/*' : undefined}
-          onChange=${(e) => { attachFiles(r, [...e.target.files]); e.target.value = ''; }} />
+        <input ref=${fileInput} type="file" multiple class="hidden" accept=${studio === 'image' || studio === 'music' ? 'image/*' : studio === 'video' ? 'image/*,audio/*' : undefined}
+          onChange=${(e) => {
+            // accept= is only a picker hint; the same intake a drop answers
+            // decides before any bytes upload.
+            intakeFileBatch(r, [...e.target.files], intakeState, (file) => attachFiles(r, [file]));
+            e.target.value = '';
+          }} />
         ${canAttach && !dictating && html`
         <div class="relative">
           <button type="button" onClick=${steering ? () => setAttachMenu(!attachMenu) : () => fileInput.current?.click()}
-            title=${studio === 'image' ? 'Add reference images' : studio === 'video' ? 'Add a first frame, a last frame, or audio' : 'Attach files'}
-            aria-label=${studio === 'image' ? 'Add reference images' : studio === 'video' ? 'Add a first frame, a last frame, or audio' : 'Attach files'}
+            title=${attachLabel}
+            aria-label=${attachLabel}
             aria-expanded=${steering ? attachMenu : undefined}
             class="size-10 sm:size-8 shrink-0 inline-flex items-center justify-center rounded-lg text-muted hover:text-fg hover:bg-hover"><${Icon} name="paperclip" size=${16} /></button>
           ${steering && html`<${Popover} open=${attachMenu} onClose=${() => setAttachMenu(false)} placement="top-start" label="Attach menu" class="py-1">

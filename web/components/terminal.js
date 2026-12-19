@@ -71,6 +71,7 @@ export function useXterm(box, path, params, gen, failed, enabled = true) {
       ws.binaryType = 'arraybuffer';
       const send = (m) => { if (ws.readyState === 1) ws.send(JSON.stringify(m)); };
       ws.onmessage = (e) => {
+        if (closed) return;
         if (typeof e.data !== 'string') { t.write(new Uint8Array(e.data)); return; }
         const m = JSON.parse(e.data);
         if (m.type === 'ready') { setSt({ status: 'open', cwd: m.cwd, session: m.session, state: m.state }); t.focus(); }
@@ -220,6 +221,17 @@ export function TerminalPane({ room: r, place, roots, active }) {
   };
 
   const where = st.cwd || cwd || roots.list?.[0] || '';
+  // A folder pick is a new terminal in that folder: the socket drops the
+  // session id so the server starts a shell there, and the old session
+  // stays on the roster. The folder already in use is a no-op.
+  const pickFolder = (p) => {
+    if (!p || p === where) return;
+    if (capMsg) { setNotice(capMsg); return; }
+    setNotice('');
+    setCwd(p);
+    pick(null);
+    setGen((n) => n + 1);
+  };
   return html`
     <div class="flex items-center gap-1 h-9 px-2 border-b border-line shrink-0">
       <div class="flex items-center gap-0.5 flex-1 min-w-0 overflow-x-auto">
@@ -233,7 +245,7 @@ export function TerminalPane({ room: r, place, roots, active }) {
         <${IconButton} icon="plus" size=${14} label="New terminal" onClick=${create} class="size-7 shrink-0" />
       </div>
       <span class=${cx('size-1.5 rounded-full shrink-0 ml-1', st.status === 'open' ? 'bg-ok' : st.status === 'connecting' ? 'bg-warn' : 'bg-faint')}></span>
-      <div class="min-w-0 max-w-[45%]"><${RootPicker} roots=${roots} path=${where} onPick=${(p) => setCwd(p)} /></div>
+      <div class="min-w-0 max-w-[45%]"><${RootPicker} roots=${roots} path=${where} onPick=${pickFolder} /></div>
       <${IconButton} icon="refresh" size=${14} label="Reconnect the terminal" onClick=${() => setGen((n) => n + 1)} class="size-7" />
     </div>
     <p class="px-2 py-1 text-[11px] text-faint border-b border-line shrink-0">Terminals stop when NusaShell restarts.</p>

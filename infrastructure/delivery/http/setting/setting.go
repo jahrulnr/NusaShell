@@ -104,11 +104,18 @@ var leaves = map[string]bool{
 	"models.chat.provider":                 true,
 	"models.chat.model":                    true,
 	"models.chat.effort":                   true,
-	"models.utility.agent":                 true,
-	"models.utility.provider":              true,
-	"models.utility.model":                 true,
-	"models.embedding.provider":            true,
-	"models.embedding.model":               true,
+	// The worker role is what an ephemeral worker spawn resolves to when it
+	// names no runtime: a provider and model with an optional effort — never
+	// an agent or a fusion, so those keys stay unwritable like the other
+	// provider-only roles' agent leaf.
+	"models.worker.provider":    true,
+	"models.worker.model":       true,
+	"models.worker.effort":      true,
+	"models.utility.agent":      true,
+	"models.utility.provider":   true,
+	"models.utility.model":      true,
+	"models.embedding.provider": true,
+	"models.embedding.model":    true,
 	// The rerank role orders memory recall; memory.rerank is the owner's switch
 	// for it. Like the other non-agent roles, it is a provider and a model.
 	"models.rerank.provider":        true,

@@ -171,6 +171,12 @@ export function useFollow(ref, { threshold = 80, key, enabled = true, startAway 
       if (e.target === el && el.offsetWidth - el.clientWidth > 1 && e.offsetX >= el.clientWidth) release();
     };
     const onUp = () => { followHeld(f, false); pin(); };
+    // A disclosure the reader opens or closes is their own gesture away from the
+    // newest content: what it reveals grows below the row they chose, so the pin
+    // yields until the reader comes back to the bottom or asks for it.
+    const onToggle = (e) => {
+      if (e.target.closest?.('[aria-expanded]')) sync(followAway(f));
+    };
     const ro = new ResizeObserver((entries) => {
       // The contact area moving under the reader (a keyboard, a shorter
       // window) is not the reader coming back to the bottom.
@@ -186,6 +192,7 @@ export function useFollow(ref, { threshold = 80, key, enabled = true, startAway 
     el.addEventListener('touchend', onTouchEnd, { passive: true });
     el.addEventListener('touchcancel', onTouchEnd, { passive: true });
     el.addEventListener('pointerdown', onDown);
+    el.addEventListener('click', onToggle);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
     window.addEventListener('keydown', onKey);
@@ -198,6 +205,7 @@ export function useFollow(ref, { threshold = 80, key, enabled = true, startAway 
       el.removeEventListener('touchend', onTouchEnd);
       el.removeEventListener('touchcancel', onTouchEnd);
       el.removeEventListener('pointerdown', onDown);
+      el.removeEventListener('click', onToggle);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
       window.removeEventListener('keydown', onKey);

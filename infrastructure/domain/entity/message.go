@@ -175,6 +175,50 @@ func NewElicitationPart(e valueobject.Elicitation, a valueobject.ElicitationAnsw
 	return MessagePart{Kind: MessagePartElicitation, Text: string(raw)}
 }
 
+// NewApprovalPart records a permission question and its answer — optionID
+// is the chosen option, "" when the request was withdrawn unanswered — as
+// one assistant-message part. The JSON shape is the transcript contract:
+// {id, callId, title, action, input, options, optionId} with the input
+// bounded at 2000 bytes.
+func NewApprovalPart(req valueobject.ApprovalRequest, optionID string) MessagePart {
+	type option struct {
+		ID     string `json:"id"`
+		Name   string `json:"name"`
+		Choice string `json:"choice"`
+	}
+	opts := []option{}
+	for _, o := range req.Options() {
+		opts = append(opts, option{ID: o.ID, Name: o.Name, Choice: o.Choice.String()})
+	}
+	input := req.Input()
+	if len(input) > 2000 {
+		input = strings.ToValidUTF8(input[:2000], "") + "…"
+	}
+	raw, _ := json.Marshal(map[string]any{"id": req.ID(), "callId": req.CallID(), "title": req.Title(), "action": req.Action().String(),
+		"input": input, "options": opts, "optionId": optionID})
+	return MessagePart{Kind: MessagePartApproval, Text: string(raw)}
+}
+
+// NewPlanPart records an agent's current plan: Text holds its JSON entries.
+func NewPlanPart(entries string) MessagePart {
+	return MessagePart{Kind: MessagePartPlan, Text: entries}
+}
+
+// NewSteerPart records input folded into a running turn at the point the
+// turn took it: the text and uploads it carried, its rendered reference
+// and annotation context (replayed to a model, never shown as text), and
+// the stored user line's message id as the join key — "" when the fold
+// has no stored line.
+func NewSteerPart(input valueobject.UserInput, steerRecordID string) MessagePart {
+	return MessagePart{
+		Kind:             MessagePartSteer,
+		Text:             input.Text,
+		SteerAttachments: input.Attachments,
+		SteerContext:     strings.TrimSpace(valueobject.ReferenceNote(input.References) + "\n\n" + valueobject.AnnotationNote(input.Annotations)),
+		SteerInput:       steerRecordID,
+	}
+}
+
 // Media reads the file a media part records; ok is false for any other
 // part or a record that no longer reads.
 func (p MessagePart) Media() (valueobject.Attachment, bool) {

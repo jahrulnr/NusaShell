@@ -220,10 +220,11 @@ func mergeSelection(stored, next repo.PendingSelection) repo.PendingSelection {
 // relayRecord is the stored provenance of a relayed prompt: the sender, and the
 // name it held when the prompt was written. Plain strings, empty when unknown.
 type relayRecord struct {
-	ID     string `json:"id"`
-	Label  string `json:"label,omitempty"`
-	Title  string `json:"title,omitempty"`
-	Worker bool   `json:"worker,omitempty"`
+	ID       string `json:"id"`
+	Label    string `json:"label,omitempty"`
+	Title    string `json:"title,omitempty"`
+	Worker   bool   `json:"worker,omitempty"`
+	Resident bool   `json:"resident,omitempty"`
 }
 
 // relayOf answers the record for a message's provenance, nil when it carries
@@ -232,7 +233,7 @@ func relayOf(r valueobject.Relay) *relayRecord {
 	if r.ID == "" {
 		return nil
 	}
-	return &relayRecord{ID: r.ID, Label: r.Label, Title: r.Title, Worker: r.Worker}
+	return &relayRecord{ID: r.ID, Label: r.Label, Title: r.Title, Worker: r.Worker, Resident: r.Resident}
 }
 
 // eventRecord is the stored provenance of a system event line.

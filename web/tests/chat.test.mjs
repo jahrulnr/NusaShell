@@ -3,10 +3,10 @@
 import { calls, mockApi, sleep, sockets, fireEvent } from './env.mjs';
 import { before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { dismissToast, emitCount, state } from '../lib/store.js';
+import { dismissToast, emitCount, state, subscribe } from '../lib/store.js';
 import * as chat from '../lib/chat.js';
 import { queuedFor, queuedNote } from '../lib/queued.js';
-import { historyItems, liveHistory, liveSegments } from '../lib/turn.js';
+import { historyItems, liveHistory, liveSegments, newTurn } from '../lib/turn.js';
 
 let ws;
 const sentTurns = () => ws.sent.filter((c) => c.type === 'turn.send');
@@ -20,10 +20,12 @@ const inputCalls = () => calls.filter((c) => c.method === 'POST' && /\/inputs$/.
 function serveThread(id, { infoFails = 0, messages = [], info = {} } = {}, extra = {}) {
   let infoCalls = 0;
   mockApi({
-    ...extra,
+    // Built-ins first: routes match by prefix, so a generic extra like
+    // 'GET /api/conversations' must not shadow this room's own reads.
     [`POST /api/conversations/${id}/inputs`]: [201, { data: { inputId: 'in_q', position: 1 } }],
     [`GET /api/conversations/${id}/messages`]: () => [200, { messages, effectiveStart: 0, total: messages.length }],
     [`GET /api/conversations/${id}`]: () => (++infoCalls <= infoFails ? [404, { code: 'not_found', detail: 'no such thread' }] : { id, title: 'Thread', workspace: '', ...info }),
+    ...extra,
   });
 }
 
@@ -106,6 +108,153 @@ test('a finished first turn reads the thread and settles', async () => {
   assert.equal(r.infoStatus, 'ready');
   assert.equal(r.messages.length, 1);
   assert.equal(location.hash, '#/c/c_1');
+});
+
+// drawnCopies counts how many times the transcript would draw a text —
+// history rows through liveHistory, the live turn's own bubble and segments
+// through liveSegments: the same merge Transcript runs before it renders.
+const drawnCopies = (r, text) => {
+  const hist = liveHistory(historyItems(r.messages), r.live);
+  const liveItems = liveSegments(r.live, hist);
+  const moved = new Set(liveItems.filter((x) => x.kind === 'user' || x.kind === 'event').map((x) => x.id));
+  let n = r.live?.userText === text ? 1 : 0;
+  for (const x of hist) {
+    if (x.kind === 'user' && moved.has(x.id)) continue;
+    if ((x.kind === 'user' && x.msg?.content === text) || (x.kind === 'text' && x.text === text)) n++;
+  }
+  for (const x of liveItems) if (x.kind === 'text' && x.text === text) n++;
+  return n;
+};
+
+const settledPage = {
+  messages: [
+    { id: 'u1', role: 'user', content: 'hello' },
+    { id: 'a1', role: 'assistant', content: 'hi there' },
+  ],
+  effectiveStart: 0, total: 2,
+};
+
+test('a terminal refresh never paints the finished turn in live and history at once', async () => {
+  const held = deferred();
+  let infoCalls = 0;
+  mockApi({
+    'POST /api/conversations/c_1/inputs': [201, { data: { inputId: 'in_q', position: 1 } }],
+    'GET /api/conversations/c_1/messages': () => [200, settledPage],
+    'GET /api/conversations/c_1': async () => {
+      if (++infoCalls === 1) return { id: 'c_1', title: 'Thread', workspace: '' };
+      await held.promise;
+      return { id: 'c_1', title: 'Thread', workspace: '' };
+    },
+  });
+  const cmd = firstSend('hello');
+  opened(cmd, 'c_1');
+  await sleep(20);
+  const r = state.rooms.c_1;
+  ws.serve({ type: 'turn.delta', conversationId: 'c_1', turnId: 't1', seq: 1, payload: { text: 'hi there' } });
+  await sleep(10);
+  // The room-record read is the slow half of the terminal refresh: history
+  // lands and emits while it is still held. Every flush in that window must
+  // already show the turn once — the live copy retires with the history
+  // publish, not after the whole refresh settles.
+  let user = 0; let asst = 0;
+  const stop = subscribe(() => {
+    user = Math.max(user, drawnCopies(r, 'hello'));
+    asst = Math.max(asst, drawnCopies(r, 'hi there'));
+  });
+  ws.serve({ type: 'turn.completed', requestId: cmd.requestId, conversationId: 'c_1', turnId: 't1', seq: 2, payload: { userMessagePersisted: true } });
+  await sleep(60);
+  stop();
+  held.resolve();
+  await sleep(60);
+  assert.equal(user, 1, 'the user line painted twice while history refreshed');
+  assert.equal(asst, 1, 'the reply painted twice while history refreshed');
+  assert.equal(r.live, null);
+  assert.equal(r.settling, false);
+  assert.equal(drawnCopies(r, 'hello'), 1);
+  assert.equal(drawnCopies(r, 'hi there'), 1);
+});
+
+test('a delayed history refresh keeps the live pair until the page lands', async () => {
+  const held = deferred();
+  mockApi({
+    'POST /api/conversations/c_1/inputs': [201, { data: { inputId: 'in_q', position: 1 } }],
+    'GET /api/conversations/c_1/messages': async () => {
+      await held.promise;
+      return [200, settledPage];
+    },
+    'GET /api/conversations/c_1': { id: 'c_1', title: 'Thread', workspace: '' },
+  });
+  const cmd = firstSend('hello');
+  opened(cmd, 'c_1');
+  await sleep(20);
+  const r = state.rooms.c_1;
+  ws.serve({ type: 'turn.delta', conversationId: 'c_1', turnId: 't1', seq: 1, payload: { text: 'hi there' } });
+  ws.serve({ type: 'turn.completed', requestId: cmd.requestId, conversationId: 'c_1', turnId: 't1', seq: 2, payload: { userMessagePersisted: true } });
+  await sleep(50);
+  assert.ok(r.live?.terminal, 'the live turn must stay mounted while history is held');
+  assert.equal(r.messages.length, 0);
+  assert.equal(drawnCopies(r, 'hello'), 1, 'the live pair is the only copy before history lands');
+  assert.equal(drawnCopies(r, 'hi there'), 1);
+  held.resolve();
+  await sleep(80);
+  assert.equal(r.live, null);
+  assert.equal(drawnCopies(r, 'hello'), 1);
+  assert.equal(drawnCopies(r, 'hi there'), 1);
+});
+
+test('a failed history refresh keeps the terminal live transcript', async () => {
+  let fail = true;
+  mockApi({
+    'POST /api/conversations/c_1/inputs': [201, { data: { inputId: 'in_q', position: 1 } }],
+    'GET /api/conversations/c_1/messages': () => fail
+      ? [500, { code: 'internal', detail: 'boom' }]
+      : [200, settledPage],
+    'GET /api/conversations/c_1': { id: 'c_1', title: 'Thread', workspace: '' },
+  });
+  const cmd = firstSend('hello');
+  opened(cmd, 'c_1');
+  await sleep(20);
+  const r = state.rooms.c_1;
+  ws.serve({ type: 'turn.delta', conversationId: 'c_1', turnId: 't1', seq: 1, payload: { text: 'hi there' } });
+  ws.serve({ type: 'turn.completed', requestId: cmd.requestId, conversationId: 'c_1', turnId: 't1', seq: 2, payload: { userMessagePersisted: true } });
+  await sleep(60);
+  assert.ok(r.live?.terminal, 'the live transcript is retained when history cannot be read');
+  assert.equal(r.hist.status, 'error');
+  assert.ok(r.hist.error);
+  assert.equal(drawnCopies(r, 'hello'), 1);
+  assert.equal(drawnCopies(r, 'hi there'), 1);
+  // A later successful refresh still retires it — history then holds the turn.
+  fail = false;
+  await chat.loadHistory(r, { force: true });
+  assert.equal(r.live, null);
+  assert.equal(drawnCopies(r, 'hello'), 1);
+  assert.equal(drawnCopies(r, 'hi there'), 1);
+});
+
+test('a newer live turn is not retired by the settling refresh', async () => {
+  const held = deferred();
+  mockApi({
+    'POST /api/conversations/c_1/inputs': [201, { data: { inputId: 'in_q', position: 1 } }],
+    'GET /api/conversations/c_1/messages': async () => {
+      await held.promise;
+      return [200, settledPage];
+    },
+    'GET /api/conversations/c_1': { id: 'c_1', title: 'Thread', workspace: '' },
+  });
+  const cmd = firstSend('hello');
+  opened(cmd, 'c_1');
+  await sleep(20);
+  const r = state.rooms.c_1;
+  ws.serve({ type: 'turn.completed', requestId: cmd.requestId, conversationId: 'c_1', turnId: 't1', seq: 1, payload: { userMessagePersisted: true } });
+  await sleep(30);
+  assert.ok(r.live, 'the settling turn is still mounted while history is held');
+  // A newer turn opened before the refresh landed is a different live turn:
+  // neither the history publish nor the refresh tail may clear it.
+  r.live = newTurn({ turnId: 't2', conversationId: 'c_1', kind: 'send' });
+  held.resolve();
+  await sleep(80);
+  assert.equal(r.live?.turnId, 't2', 'the settling refresh cleared a newer live turn');
+  assert.equal(r.settleLive, null);
 });
 
 // infoReads counts the room-record GETs — the read a stream frame or the
@@ -1553,6 +1702,369 @@ test('a fusion default with no client runtime still sends', () => {
   } finally {
     state.threadDefault = savedDefault;
     state.fusions = savedFusions;
+    state.prefs.lastModel = savedLast;
+  }
+});
+
+// A fresh draft's own pick — or the browser's last model — can name a
+// provider or model the catalog no longer holds, and it outranks the
+// configured New threads default. Once the catalog has answered, the
+// stale choice is ignored: the default takes over only while its own
+// provider+model pair is live, and otherwise the draft shows no model so
+// the send refuses rather than carrying dead ids. A started thread keeps
+// its binding — the server owns its fallback.
+const liveCatalog = () => ({ status: 'ready', error: null, items: [
+  { id: 'por', name: 'Provider', models: [{ id: 'gpt', name: 'GPT' }] },
+  { id: 'px', name: 'Extra', models: [{ id: 'mx', name: 'MX' }] },
+] });
+
+test('a fresh pick on a deleted provider resolves the live threads default', () => {
+  const savedProviders = state.providers;
+  const savedDefault = state.threadDefault;
+  const savedLast = state.prefs.lastModel;
+  try {
+    state.providers = liveCatalog();
+    state.threadDefault = { agent: '', provider: 'por', model: 'gpt', effort: 'high' };
+    state.prefs.lastModel = undefined;
+    const home = chat.freshRoom();
+    home.draft = 'keep me';
+    home.sel = { runtime: 'harness', providerId: 'gone-p', modelId: 'gone-m', workspace: '/w' };
+    const sel = chat.selection(home);
+    assert.deepEqual([sel.providerId, sel.modelId], ['por', 'gpt'], 'the dead pick did not resolve to the default');
+    assert.equal(sel.workspace, '/w', 'the draft workspace is untouched');
+    assert.equal(home.draft, 'keep me');
+    assert.equal(chat.submit(home, 'hello'), true);
+    const cmd = sentTurns().at(-1);
+    assert.deepEqual([cmd.payload.providerId, cmd.payload.modelId], ['por', 'gpt'], 'the send carried the dead ids');
+    assert.equal(cmd.payload.workspace, '/w');
+  } finally {
+    state.providers = savedProviders;
+    state.threadDefault = savedDefault;
+    state.prefs.lastModel = savedLast;
+  }
+});
+
+test('a fresh pick on a deleted model resolves the live threads default', () => {
+  const savedProviders = state.providers;
+  const savedDefault = state.threadDefault;
+  const savedLast = state.prefs.lastModel;
+  try {
+    state.providers = liveCatalog();
+    state.threadDefault = { agent: '', provider: 'por', model: 'gpt' };
+    state.prefs.lastModel = undefined;
+    const home = chat.freshRoom();
+    home.draft = '';
+    home.sel = { runtime: 'harness', providerId: 'por', modelId: 'gone-m' };
+    const sel = chat.selection(home);
+    assert.deepEqual([sel.providerId, sel.modelId], ['por', 'gpt'], 'the dead model did not resolve to the default');
+    assert.equal(chat.submit(home, 'hello'), true);
+    const cmd = sentTurns().at(-1);
+    assert.deepEqual([cmd.payload.providerId, cmd.payload.modelId], ['por', 'gpt'], 'the send carried the dead model id');
+  } finally {
+    state.providers = savedProviders;
+    state.threadDefault = savedDefault;
+    state.prefs.lastModel = savedLast;
+  }
+});
+
+test('a valid fresh pick still wins over the default once the catalog answers', () => {
+  const savedProviders = state.providers;
+  const savedDefault = state.threadDefault;
+  const savedLast = state.prefs.lastModel;
+  try {
+    state.providers = liveCatalog();
+    state.threadDefault = { agent: '', provider: 'por', model: 'gpt' };
+    state.prefs.lastModel = undefined;
+    const home = chat.freshRoom();
+    home.draft = '';
+    home.sel = { runtime: 'harness', providerId: 'px', modelId: 'mx' };
+    const sel = chat.selection(home);
+    assert.deepEqual([sel.providerId, sel.modelId], ['px', 'mx'], 'a live pick was overridden');
+    assert.equal(chat.submit(home, 'hello'), true);
+    const cmd = sentTurns().at(-1);
+    assert.deepEqual([cmd.payload.providerId, cmd.payload.modelId], ['px', 'mx']);
+  } finally {
+    state.providers = savedProviders;
+    state.threadDefault = savedDefault;
+    state.prefs.lastModel = savedLast;
+  }
+});
+
+test('an unanswered catalog keeps the fresh pick as it was', () => {
+  const savedProviders = state.providers;
+  const savedDefault = state.threadDefault;
+  const savedLast = state.prefs.lastModel;
+  try {
+    state.threadDefault = { agent: '', provider: 'por', model: 'gpt' };
+    state.prefs.lastModel = undefined;
+    const home = chat.freshRoom();
+    home.draft = '';
+    home.sel = { runtime: 'harness', providerId: 'gone-p', modelId: 'gone-m' };
+    for (const status of ['loading', 'error']) {
+      state.providers = { status, error: status === 'error' ? 'nope' : null, items: [] };
+      const sel = chat.selection(home);
+      assert.deepEqual([sel.providerId, sel.modelId], ['gone-p', 'gone-m'],
+        `a ${status} catalog must not rewrite the pick`);
+    }
+    state.providers = { status: 'error', error: 'nope', items: [] };
+    assert.equal(chat.submit(home, 'hello'), true, 'the retained pick still sends while the catalog is unread');
+    const cmd = sentTurns().at(-1);
+    assert.deepEqual([cmd.payload.providerId, cmd.payload.modelId], ['gone-p', 'gone-m']);
+  } finally {
+    state.providers = savedProviders;
+    state.threadDefault = savedDefault;
+    state.prefs.lastModel = savedLast;
+  }
+});
+
+test('a stale pick with no live default refuses and keeps the draft', () => {
+  const savedProviders = state.providers;
+  const savedDefault = state.threadDefault;
+  const savedLast = state.prefs.lastModel;
+  try {
+    state.providers = liveCatalog();
+    const home = chat.freshRoom();
+    home.draft = 'keep me';
+    home.sel = { runtime: 'harness', providerId: 'gone-p', modelId: 'gone-m', effort: 'low', upstream: 'u-stale' };
+    // No threads default at all.
+    state.threadDefault = null;
+    state.prefs.lastModel = undefined;
+    let sel = chat.selection(home);
+    assert.deepEqual([sel.runtime, sel.providerId, sel.modelId], ['', '', ''], 'the dead pick still showed');
+    assert.deepEqual([sel.effort, sel.upstream], ['default', ''], 'the dead pick\'s options leaked into the empty selection');
+    const before = sentTurns().length;
+    assert.equal(chat.submit(home, 'hello'), false, 'the dead pick sent anyway');
+    assert.equal(sentTurns().length, before, 'a turn.send went out');
+    assert.equal(state.toasts.at(-1).message, 'Choose a model before sending.');
+    assert.equal(home.draft, 'keep me', 'the refused send lost the draft');
+    // A default whose own pair is gone is no default either.
+    state.threadDefault = { agent: '', provider: 'gone-d', model: 'x' };
+    sel = chat.selection(home);
+    assert.deepEqual([sel.runtime, sel.providerId, sel.modelId], ['', '', ''], 'the dead default still showed');
+    assert.deepEqual([sel.effort, sel.upstream], ['default', '']);
+    assert.equal(chat.submit(home, 'hello'), false);
+    assert.equal(sentTurns().length, before);
+    assert.equal(home.draft, 'keep me');
+    // The browser's last model is the same stale preference.
+    state.threadDefault = null;
+    state.prefs.lastModel = { runtime: 'harness', providerId: 'gone-l', modelId: 'm' };
+    home.sel = {};
+    sel = chat.selection(home);
+    assert.deepEqual([sel.runtime, sel.providerId, sel.modelId], ['', '', ''], 'the dead last pick still showed');
+    assert.equal(chat.submit(home, 'hello'), false);
+    assert.equal(sentTurns().length, before);
+  } finally {
+    state.providers = savedProviders;
+    state.threadDefault = savedDefault;
+    state.prefs.lastModel = savedLast;
+  }
+});
+
+test('a started thread keeps its stored binding when the catalog answers', () => {
+  const savedProviders = state.providers;
+  const savedDefault = state.threadDefault;
+  const savedLast = state.prefs.lastModel;
+  try {
+    state.providers = liveCatalog();
+    state.threadDefault = { agent: '', provider: 'por', model: 'gpt' };
+    state.prefs.lastModel = undefined;
+    const r = chat.room('c_gone');
+    r.info = { id: 'c_gone', runtime: 'harness', providerId: 'gone-p', modelId: 'gone-m' };
+    const sel = chat.selection(r);
+    assert.deepEqual([sel.providerId, sel.modelId], ['gone-p', 'gone-m'], 'the room binding was rewritten');
+    r.draft = '';
+    assert.equal(chat.submit(r, 'hello'), true);
+    const cmd = sentTurns().at(-1);
+    assert.deepEqual([cmd.payload.providerId, cmd.payload.modelId], ['gone-p', 'gone-m'],
+      'the send did not carry the room\'s own binding for the server fallback');
+  } finally {
+    state.providers = savedProviders;
+    state.threadDefault = savedDefault;
+    state.prefs.lastModel = savedLast;
+  }
+});
+
+test('a stale pick\'s effort and upstream do not leak onto the default', () => {
+  const savedProviders = state.providers;
+  const savedDefault = state.threadDefault;
+  const savedLast = state.prefs.lastModel;
+  try {
+    state.providers = liveCatalog();
+    state.threadDefault = { agent: '', provider: 'por', model: 'gpt', effort: 'max' };
+    state.prefs.lastModel = undefined;
+    const home = chat.freshRoom();
+    home.draft = '';
+    home.sel = { runtime: 'harness', providerId: 'gone-p', modelId: 'gone-m', effort: 'low', upstream: 'u-stale' };
+    const sel = chat.selection(home);
+    assert.deepEqual([sel.providerId, sel.modelId, sel.effort, sel.upstream], ['por', 'gpt', 'max', ''],
+      'the replacement kept the deleted choice\'s options');
+    assert.equal(chat.submit(home, 'hello'), true);
+    const cmd = sentTurns().at(-1);
+    assert.equal(cmd.payload.effort, 'max', 'the send did not carry the default\'s effort');
+    assert.equal(cmd.payload.upstream, undefined, 'the deleted upstream pin rode the send');
+  } finally {
+    state.providers = savedProviders;
+    state.threadDefault = savedDefault;
+    state.prefs.lastModel = savedLast;
+  }
+});
+
+test('a fusion on the draft or the default keeps the stale choice untouched', () => {
+  const savedProviders = state.providers;
+  const savedDefault = state.threadDefault;
+  const savedLast = state.prefs.lastModel;
+  const savedFusions = state.fusions;
+  try {
+    state.providers = liveCatalog();
+    state.threadDefault = { agent: '', provider: 'por', model: 'gpt' };
+    state.prefs.lastModel = undefined;
+    state.fusions = { items: [{ id: 'fp', name: 'Pair',
+      lead: { agentId: '', providerId: 'pf', modelId: 'mf' }, sidekick: {} }], status: 'ready', error: null };
+    const home = chat.freshRoom();
+    home.draft = '';
+    // A fusion staged on the draft: the correction does not run.
+    home.sel = { runtime: 'harness', providerId: 'gone-p', modelId: 'gone-m', fusionId: 'f1' };
+    let sel = chat.selection(home);
+    assert.deepEqual([sel.providerId, sel.modelId, sel.fusionId], ['gone-p', 'gone-m', 'f1'],
+      'a draft fusion pick was rewritten');
+    assert.equal(chat.submit(home, 'hello'), true);
+    let cmd = sentTurns().at(-1);
+    assert.deepEqual([cmd.payload.providerId, cmd.payload.modelId, cmd.payload.fusionId], ['gone-p', 'gone-m', 'f1']);
+    // A fusion as the configured default: same — the fusion resolution is untouched.
+    home.sel = { runtime: 'harness', providerId: 'gone-p', modelId: 'gone-m' };
+    state.threadDefault = { agent: '', provider: '', model: '', fusion: 'fp' };
+    sel = chat.selection(home);
+    assert.deepEqual([sel.providerId, sel.modelId, sel.fusionId], ['gone-p', 'gone-m', 'fp'],
+      'a fusion default was rewritten');
+    assert.equal(chat.submit(home, 'hello'), true);
+    cmd = sentTurns().at(-1);
+    assert.deepEqual([cmd.payload.providerId, cmd.payload.modelId, cmd.payload.fusionId], ['gone-p', 'gone-m', 'fp']);
+  } finally {
+    state.providers = savedProviders;
+    state.threadDefault = savedDefault;
+    state.prefs.lastModel = savedLast;
+    state.fusions = savedFusions;
+  }
+});
+
+// A corrected first send opens the room on the default, but the draft's sel
+// still holds the dead pick — the minted room must not keep showing or
+// sending it. The reconcile fires only while the inherited pick is still
+// exactly the stale binding captured at send.
+test('a corrected first send leaves the minted room on the default binding', async () => {
+  const savedProviders = state.providers;
+  const savedDefault = state.threadDefault;
+  const savedLast = state.prefs.lastModel;
+  try {
+    state.providers = liveCatalog();
+    state.threadDefault = { agent: '', provider: 'por', model: 'gpt', effort: 'high' };
+    state.prefs.lastModel = undefined;
+    serveThread('c_minted', { info: { runtime: 'harness', providerId: 'por', modelId: 'gpt' } });
+    const home = chat.freshRoom();
+    home.draft = '';
+    home.sel = { runtime: 'harness', providerId: 'gone-p', modelId: 'gone-m', effort: 'low', upstream: 'u-stale', workspace: '/w', personaId: 'author' };
+    assert.equal(chat.submit(home, 'hello'), true);
+    const cmd = sentTurns().at(-1);
+    assert.deepEqual([cmd.payload.providerId, cmd.payload.modelId], ['por', 'gpt'], 'the first send did not carry the default');
+    opened(cmd, 'c_minted');
+    await sleep(20);
+    const r = state.rooms.c_minted;
+    const sel = chat.selection(r);
+    assert.deepEqual([sel.providerId, sel.modelId], ['por', 'gpt'], 'the minted room kept the dead pick');
+    assert.deepEqual([sel.effort, sel.upstream], ['high', ''], 'the minted room kept the dead pick\'s options');
+    assert.equal(sel.workspace, '/w', 'the reconcile dropped the workspace');
+    assert.equal(sel.personaId, 'author', 'the reconcile dropped the persona');
+    terminal(cmd, 'turn.completed', 'c_minted', { userMessagePersisted: true });
+    await sleep(30);
+    r.draft = '';
+    assert.equal(chat.submit(r, 'again'), true);
+    const follow = sentTurns().at(-1);
+    assert.deepEqual([follow.payload.providerId, follow.payload.modelId], ['por', 'gpt'], 'the follow-up send carried the dead provider');
+    assert.equal(follow.payload.effort, 'high');
+  } finally {
+    state.providers = savedProviders;
+    state.threadDefault = savedDefault;
+    state.prefs.lastModel = savedLast;
+  }
+});
+
+test('a pick changed after send but before turn.opened is not reconciled away', async () => {
+  const savedProviders = state.providers;
+  const savedDefault = state.threadDefault;
+  const savedLast = state.prefs.lastModel;
+  try {
+    state.providers = liveCatalog();
+    state.threadDefault = { agent: '', provider: 'por', model: 'gpt' };
+    state.prefs.lastModel = undefined;
+    serveThread('c_newer', { info: { runtime: 'harness', providerId: 'px', modelId: 'mx' } });
+    const home = chat.freshRoom();
+    home.draft = '';
+    home.sel = { runtime: 'harness', providerId: 'gone-p', modelId: 'gone-m' };
+    assert.equal(chat.submit(home, 'hello'), true);
+    const cmd = sentTurns().at(-1);
+    chat.setSelection(home, { runtime: 'harness', agentId: '', providerId: 'px', modelId: 'mx', effort: 'default', upstream: '', fusionId: '' });
+    opened(cmd, 'c_newer');
+    await sleep(20);
+    const sel = chat.selection(state.rooms.c_newer);
+    assert.deepEqual([sel.providerId, sel.modelId], ['px', 'mx'], 'the reconcile overwrote the newer pick');
+  } finally {
+    state.providers = savedProviders;
+    state.threadDefault = savedDefault;
+    state.prefs.lastModel = savedLast;
+  }
+});
+
+test('a workspace change after send keeps the reconcile on the binding', async () => {
+  const savedProviders = state.providers;
+  const savedDefault = state.threadDefault;
+  const savedLast = state.prefs.lastModel;
+  try {
+    state.providers = liveCatalog();
+    state.threadDefault = { agent: '', provider: 'por', model: 'gpt' };
+    state.prefs.lastModel = undefined;
+    serveThread('c_ws', { info: { runtime: 'harness', providerId: 'por', modelId: 'gpt' } });
+    const home = chat.freshRoom();
+    home.draft = '';
+    home.sel = { runtime: 'harness', providerId: 'gone-p', modelId: 'gone-m', workspace: '/w', personaId: 'author' };
+    assert.equal(chat.submit(home, 'hello'), true);
+    const cmd = sentTurns().at(-1);
+    chat.setSelection(home, { workspace: '/other' });
+    opened(cmd, 'c_ws');
+    await sleep(20);
+    const sel = chat.selection(state.rooms.c_ws);
+    assert.deepEqual([sel.providerId, sel.modelId], ['por', 'gpt'], 'the reconcile skipped a sel that only moved workspace');
+    assert.equal(sel.workspace, '/other', 'the reconcile restored the stale workspace');
+    assert.equal(sel.personaId, 'author');
+  } finally {
+    state.providers = savedProviders;
+    state.threadDefault = savedDefault;
+    state.prefs.lastModel = savedLast;
+  }
+});
+
+test('a refused corrected send keeps the draft and a newer pick still sends', () => {
+  const savedProviders = state.providers;
+  const savedDefault = state.threadDefault;
+  const savedLast = state.prefs.lastModel;
+  try {
+    state.providers = liveCatalog();
+    state.threadDefault = null;
+    state.prefs.lastModel = undefined;
+    const home = chat.freshRoom();
+    home.draft = 'keep me';
+    home.sel = { runtime: 'harness', providerId: 'gone-p', modelId: 'gone-m' };
+    const before = sentTurns().length;
+    assert.equal(chat.submit(home, 'hello'), false, 'the dead pick sent anyway');
+    assert.equal(sentTurns().length, before);
+    assert.equal(home.draft, 'keep me', 'the refused send lost the draft');
+    assert.equal(home.sel.providerId, 'gone-p', 'the refusal rewrote the pick');
+    chat.setSelection(home, { runtime: 'harness', agentId: '', providerId: 'px', modelId: 'mx', effort: 'default', upstream: '', fusionId: '' });
+    assert.equal(chat.submit(home, 'hello'), true, 'the newer pick did not send');
+    const cmd = sentTurns().at(-1);
+    assert.deepEqual([cmd.payload.providerId, cmd.payload.modelId], ['px', 'mx']);
+  } finally {
+    state.providers = savedProviders;
+    state.threadDefault = savedDefault;
     state.prefs.lastModel = savedLast;
   }
 });

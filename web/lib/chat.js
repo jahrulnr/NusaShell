@@ -12,7 +12,8 @@ import { loadView, startViews } from './views.js';
 import { boardChanged } from './board.js';
 import { TAB_IDS } from './telemetry.js';
 import { TAB_IDS as LB_TAB_IDS, DEFAULT_TAB as LB_DEFAULT_TAB } from './leaderboard.js';
-import { intakeFor, mediaKindOf, studioKind } from './studio-intake.js';
+import { classifyStudioReferences, intakeFor, mediaKindOf, studioKind, studioMediumRefusal, studioReferenceNoticeLines } from './studio-intake.js';
+import { classifyStudioParams, clearStudioCaps, peekStudioCaps, studioModelServes, studioParamNoticeText } from './studio-capabilities.js';
 import { placeParams } from './place.js';
 import { recordRecentModel } from './model-prefs.js';
 import { offlineInstallFrame } from './offline.js';
@@ -71,6 +72,11 @@ function blankRoom(key, id) {
     // the pages it points into are dropped.
     scrollAnchor: null,
     live: null, pendingOpen: null, settling: false,
+    // settleLive is the terminal turn onTerminal is landing: the history
+    // publish that carries it retires the live copy in the same update, so
+    // the turn never paints in both places. A failed read keeps it for the
+    // next successful refresh.
+    settleLive: null,
     failed: null, steers: [],
     // The durable input queue (ADR-0006) is the server's, not the tab's:
     // queueState mirrors the room record's inputs projection — the waiting
@@ -805,6 +811,9 @@ export async function loadProviders() {
     const page = await api.providers();
     if (g.status === 'ready' && g.error === null && same(g.items, page.data)) return;
     Object.assign(g, { items: page.data, status: 'ready', error: null });
+    // A replaced catalog can change what a model serves: kept capability
+    // answers belong to the old one and are dropped with it.
+    clearStudioCaps();
   } catch (err) {
     const msg = errorText(err);
     if (g.status === 'error' && g.error === msg) return;
@@ -1330,6 +1339,10 @@ export async function loadHistory(r, { force = false } = {}) {
       r.histAgain = false;
       r.hist.status = r.messages.length ? 'refreshing' : 'loading';
       emit();
+      // A settle registered after this fetch started does not apply to it:
+      // the page it returns may predate the turn, so only a fetch begun
+      // afterwards may retire the live copy.
+      const settle = r.settleLive;
       try {
         const page = await api.messages(r.id, -HISTORY_PAGE, HISTORY_PAGE);
         if (state.rooms[r.id] !== r) return;
@@ -1370,6 +1383,13 @@ export async function loadHistory(r, { force = false } = {}) {
         r.histAt = Date.now();
         r.histStale = false;
         touchDeep(r);
+        // The page that just landed holds the settled turn, so its live
+        // copy retires in this same update — the exact turn only, never a
+        // newer one, and never on a read that failed.
+        if (settle) {
+          if (r.settleLive === settle) r.settleLive = null;
+          if (r.live === settle) r.live = null;
+        }
       } catch (err) {
         if (err.status === 404) { r.infoStatus = 'notfound'; r.hist.status = 'ready'; }
         else Object.assign(r.hist, { status: r.messages.length ? 'ready' : 'error', error: errorText(err) });
@@ -1377,6 +1397,10 @@ export async function loadHistory(r, { force = false } = {}) {
       }
       emit();
     } while (r.histAgain);
+    // Cleared here, inside the flight, the moment the loop decides it is
+    // done: a need that lands before the caller's finally runs must start
+    // a new fetch, not join one that will never iterate again.
+    if (r.histFlight === flight) r.histFlight = null;
   })();
   r.histFlight = flight;
   try { await flight; } finally { if (r.histFlight === flight) r.histFlight = null; }
@@ -1458,7 +1482,12 @@ export async function fetchContext(r, { keepLive = false, force = false } = {}) 
 // modelId. upstream pins the backend behind an aggregator provider.
 const knownKind = (x) => (x?.runtime === 'agent' || x?.runtime === 'harness' || x?.runtime === 'studio' ? x.runtime : '');
 
-export function selection(r) {
+// resolveSelection is selection() plus what a first send needs to know: when
+// the stale-pick correction replaced the draft's choice, the binding it
+// replaced (from) and the binding the turn actually opens with (to). sendNow
+// carries the pair on the request so turn.opened can point the minted room's
+// inherited sel at the effective binding instead of the dead one.
+function resolveSelection(r) {
   const studio = studioKind(r);
   const p = studio ? {} : state.prefs.lastModel || {};
   // A room carries its own model, effort, and upstream pin: they are stored
@@ -1501,15 +1530,43 @@ export function selection(r) {
     : t?.agent ? { runtime: 'agent', agentId: t.agent, modelId: t.model }
     : t?.provider && t?.model ? { runtime: 'harness', providerId: t.provider, modelId: t.model, effort: t.effort || 'default' } : null;
   const picked = knownKind(r.sel) ? r.sel : null;
-  const base = picked || stored || fallback || (knownKind(p) ? p : {});
+  let base = picked || stored || fallback || (knownKind(p) ? p : {});
+  // A fresh draft's pick — its own sel or the browser's last model — can
+  // name a provider or model the catalog no longer holds, and it outranks
+  // the configured New threads default. Once the catalog has answered, a
+  // stale harness choice is ignored: an explicit provider+model default
+  // takes over while its own pair is live, else the draft shows no model
+  // and the send refuses rather than carrying dead ids. A fusion on the
+  // draft or in the default keeps its own resolution, and a started
+  // thread keeps its binding — the server owns its fallback.
+  const catalogLive = (providerId, modelId) => {
+    const prov = (state.providers.items || []).find((x) => x.id === providerId);
+    return !!prov && (prov.models || []).some((m) => m.id === modelId);
+  };
+  const providerDefault = t?.provider && t?.model
+    ? { runtime: 'harness', providerId: t.provider, modelId: t.model, effort: t.effort || 'default' } : null;
+  const stalePick = !r.id && !studio && state.providers.status === 'ready'
+    && !r.sel.fusionId && !t?.fusion
+    && base.runtime === 'harness' && !catalogLive(base.providerId, base.modelId);
+  const staleFrom = stalePick ? {
+    runtime: base.runtime,
+    agentId: base.agentId,
+    providerId: base.providerId,
+    modelId: base.modelId,
+    effort: base.effort,
+    upstream: base.upstream,
+  } : null;
+  if (stalePick) {
+    base = providerDefault && catalogLive(providerDefault.providerId, providerDefault.modelId) ? providerDefault : {};
+  }
   const agent = base.runtime === 'agent';
-  return {
+  const sel = {
     runtime: agent ? 'agent' : base.runtime === 'harness' ? 'harness' : base.runtime === 'studio' ? 'studio' : '',
     agentId: agent ? (base.agentId || '') : '',
     providerId: agent ? '' : (base.providerId || ''),
     modelId: base.modelId || '',
-    effort: r.sel.effort ?? (stored ? stored.effort || 'default' : fallback ? (fallback.effort || 'default') : p.effort) ?? 'default',
-    upstream: r.sel.upstream ?? (stored ? stored.upstream || '' : fallback ? '' : p.upstream) ?? '',
+    effort: stalePick ? (base.effort || 'default') : r.sel.effort ?? (stored ? stored.effort || 'default' : fallback ? (fallback.effort || 'default') : p.effort) ?? 'default',
+    upstream: stalePick ? '' : r.sel.upstream ?? (stored ? stored.upstream || '' : fallback ? '' : p.upstream) ?? '',
     workspace: r.sel.workspace ?? r.info?.workspace ?? '',
     // The persona: a switch in flight, else one parked for the next turn,
     // else the room's own; a thread not started yet takes the last one the
@@ -1521,6 +1578,24 @@ export function selection(r) {
     // server resolves authoritatively on the first send.
     fusionId: r.sel.fusionId ?? pend?.fusionId ?? info?.fusionId ?? (!r.id && t?.fusion ? t.fusion : ''),
   };
+  return {
+    sel,
+    reconcile: staleFrom ? {
+      from: staleFrom,
+      to: {
+        runtime: sel.runtime,
+        agentId: sel.agentId,
+        providerId: sel.providerId,
+        modelId: sel.modelId,
+        effort: sel.effort,
+        upstream: sel.upstream,
+      },
+    } : null,
+  };
+}
+
+export function selection(r) {
+  return resolveSelection(r).sel;
 }
 
 // studioModel resolves the provider catalog entry the studio selection names.
@@ -1546,6 +1621,52 @@ export function studioOptions(r) {
   return cloneMediaOptions(studioModel(r)?.mediaOptions);
 }
 
+// studioEvidence is the selected model/endpoint's Studio report plus the
+// catalog input modality list. The read keeps the entry's last good answer
+// through a revalidation or a failed refresh — evidence the owner saw does
+// not flash unknown mid-session — while a selection the cache has never
+// answered leaves the report fields absent: unknown evidence, never a
+// positive claim. An endpoint change keys a different read and cannot
+// inherit stale evidence.
+export function studioEvidence(r) {
+  const kind = studioKind(r);
+  if (!kind) return null;
+  const sel = selection(r);
+  const entry = peekStudioCaps(sel.providerId, sel.modelId, studioOptions(r).endpoint || '');
+  const report = entry?.caps?.studio || null;
+  return {
+    kind,
+    inputs: studioModel(r)?.inputModalities || [],
+    parameters: report?.parameters,
+    references: report?.references,
+  };
+}
+
+// studioIntakeState is the state object every reference drop/pick/upload
+// passes to intakeFor: the ordered files already in the draft plus the same
+// evidence send gating later reads.
+export function studioIntakeState(r, files = r.files || []) {
+  const evidence = studioEvidence(r) || {};
+  return { files, inputs: evidence.inputs || [], references: evidence.references };
+}
+
+// studioSendBlock is the local positive-evidence refusal for a studio send
+// or regeneration: blocked parameters first, then blocked references in the
+// exact order the wire would carry them. Unknown state never appears here;
+// it warns beside the staged value but remains sendable, with the server as
+// final validator.
+export function studioSendBlock(r, files = []) {
+  const evidence = studioEvidence(r);
+  if (!evidence) return '';
+  const lines = [];
+  const params = classifyStudioParams(studioParams(r), evidence.parameters, evidence.kind).blocked;
+  const paramText = studioParamNoticeText('blocked', params);
+  if (paramText) lines.push(paramText);
+  const references = classifyStudioReferences(evidence.kind, files, evidence);
+  for (const line of studioReferenceNoticeLines(references)) if (line.type === 'blocked') lines.push(line.text);
+  return lines.join(' ');
+}
+
 // studioParams is the room's current call-owned request fields. They are not
 // reseeded by a model change; zero/absent values mean the model's defaults.
 export function studioParams(r) {
@@ -1568,14 +1689,16 @@ export const studioByName = (a, b) => {
 };
 
 // studioSeed resolves the model a studio room of `kind` runs. The role
-// assigned in Settings → Models is always resolved first — matched by exact
-// provider and model id, where a declared modelType only vetoes (absent
-// accepts, a different one rejects) — so role reports its own outcome even
-// when it does not win the seed. An existing studio room of that kind then
-// keeps the model it is bound to; anything else — a fresh room's mode pill
-// above all — takes the role's pick. A role that is unset or no longer
-// resolves falls back to the first catalog model of exactly that type in
-// studioByName order — never an untyped model guessed to be a media one.
+// assigned in Settings → Models is always resolved first — matched by
+// exact provider and model id, and only when the catalog entry positively
+// serves the kind (studioModelServes: a declared modelType decides, an
+// undeclared one needs declared output modalities) — so role reports its
+// own outcome even when it does not win the seed. An existing studio room
+// of that kind then keeps the model it is bound to; anything else — a
+// fresh room's mode pill above all — takes the role's pick. A role that
+// is unset, broken, or no longer resolves falls back to the first catalog
+// model that serves the kind in studioByName order, skipping broken
+// providers — never an untyped model guessed to be a media one.
 export function studioSeed(r, kind) {
   const providers = state.providers.items || [];
   const role = state.modelRoles?.[kind] || null;
@@ -1594,7 +1717,8 @@ export function studioSeed(r, kind) {
     seed.role.model = model;
     if (!provider) seed.role.problem = 'missing_provider';
     else if (!model) seed.role.problem = 'missing_model';
-    else if (model.modelType && model.modelType !== kind) seed.role.problem = 'wrong_type';
+    else if (provider.broken) seed.role.problem = 'broken_provider';
+    else if (!studioModelServes(model, kind)) seed.role.problem = 'wrong_type';
     else seed.role.resolved = true;
   }
   const info = r?.info;
@@ -1610,23 +1734,55 @@ export function studioSeed(r, kind) {
     return seed;
   }
   for (const p of [...providers].sort(studioByName)) {
-    const m = (p.models || []).filter((x) => x.modelType === kind).sort(studioByName)[0];
+    if (p.broken) continue;
+    const m = (p.models || []).filter((x) => studioModelServes(x, kind)).sort(studioByName)[0];
     if (m) { seed.providerId = p.id; seed.modelId = m.id; seed.model = m; break; }
   }
   return seed;
 }
 
+// AGENT_DRAFT_KEYS are the selection fields an agent draft owns. Entering
+// Studio on a fresh room snapshots them so leaving Studio restores the
+// pick the owner had staged — the studio seed must not eat it.
+// workspace, studioOptions, studioParams, draft text, quotes, references,
+// and files are not part of the snapshot.
+const AGENT_DRAFT_KEYS = ['runtime', 'agentId', 'providerId', 'modelId', 'effort', 'upstream', 'fusionId', 'personaId', 'agentOptions'];
+
 // setStudioMode switches the fresh room's medium and seeds its model from
 // studioSeed: the Settings role first, a deterministic catalog fallback
 // when the role is unset or no longer resolves. Params survive a mode
-// switch; options follow the chosen model.
+// switch; options follow the chosen model. On a fresh room the agent
+// pick staged before Studio is kept and restored on the way back.
 export function setStudioMode(r, kind) {
   kind = ['image', 'video', 'speech', 'music'].includes(kind) ? kind : '';
+  const fresh = !r.id;
+  const prevKind = studioKind(r);
   r.studio = kind;
+  // The Studio entry reopens on the task the room last ran: leaving Studio
+  // for the Agent path is not a reason to forget which task the owner was
+  // composing.
+  if (kind) r.studioLastKind = kind;
   if (!kind) {
-    r.sel = { ...r.sel, runtime: undefined, agentId: undefined, providerId: undefined, modelId: undefined, studioOptions: undefined };
-    emit();
+    if (fresh && prevKind && r.agentDraftSel) {
+      // Leaving Studio restores the agent pick it replaced: every draft
+      // key clears through one patch, then the snapshot's own values go
+      // back through the ordinary selection path.
+      const draft = r.agentDraftSel;
+      delete r.agentDraftSel;
+      const clear = { studioOptions: undefined };
+      for (const k of AGENT_DRAFT_KEYS) clear[k] = undefined;
+      setSelection(r, clear);
+      setSelection(r, draft);
+    } else {
+      r.sel = { ...r.sel, runtime: undefined, agentId: undefined, providerId: undefined, modelId: undefined, studioOptions: undefined };
+      emit();
+    }
     return;
+  }
+  if (fresh && !prevKind) {
+    const draft = {};
+    for (const k of AGENT_DRAFT_KEYS) if (r.sel[k] !== undefined) draft[k] = r.sel[k];
+    r.agentDraftSel = draft;
   }
   const seed = studioSeed(r, kind);
   setSelection(r, {
@@ -1663,6 +1819,68 @@ export function setStudioKindDraft(r, prevKind, nextKind) {
     : 'Files from the Agent draft were cleared.';
 }
 
+// STUDIO_TASKS is the fixed creation-task order inside Studio — the order
+// the task choices render and the order the Studio entry walks for its
+// first available task.
+export const STUDIO_TASKS = ['image', 'video', 'speech', 'music'];
+
+// studioEntryKind names the task the Studio entry opens on: the one this
+// room last ran, else the first whose seed resolves a usable model, else
+// the first task — an empty catalog still lands inside Studio, where the
+// task's unavailable state explains itself, rather than refusing the entry.
+export function studioEntryKind(r) {
+  if (STUDIO_TASKS.includes(r.studioLastKind)) return r.studioLastKind;
+  for (const kind of STUDIO_TASKS) if (studioSeed(r, kind).model) return kind;
+  return 'image';
+}
+
+// studioTaskState is the Studio entry's read of one creation task: which
+// model serves it and whether generation can start, derived from declared
+// capability data alone — the role/catalog seed resolution, never a name.
+// The active task reads the room's effective selection, because a manual
+// pick is what a send would carry; every other task previews the seed it
+// would switch to. checking holds while the first catalog read is in
+// flight so tasks never flash unavailable before evidence exists.
+export function studioTaskState(r, kind) {
+  const items = state.providers.items || [];
+  const checking = state.providers.status === 'loading' && !items.length;
+  if (studioKind(r) === kind) {
+    const sel = selection(r);
+    const provider = items.find((p) => p.id === sel.providerId) || null;
+    const model = provider ? (provider.models || []).find((m) => m.id === sel.modelId) || null : null;
+    return {
+      kind, active: true, checking,
+      available: !!(sel.providerId && sel.modelId),
+      provider, model, providerId: sel.providerId, modelId: sel.modelId,
+      roleProblem: '',
+    };
+  }
+  const seed = studioSeed(r, kind);
+  return {
+    kind, active: false, checking,
+    available: !!seed.model,
+    provider: seed.model ? items.find((p) => p.id === seed.providerId) || null : null,
+    model: seed.model, providerId: seed.providerId, modelId: seed.modelId,
+    roleProblem: seed.role.assigned && !seed.role.resolved ? seed.role.problem : '',
+  };
+}
+
+// studioSeedMissing reports the one seed state the Studio entry's own
+// linked notice explains — a fresh studio room still on its seed, with no
+// model the seed or a manual pick could name — so the composer does not
+// repeat the same sentence without the link. Every other seed notice
+// (a broken role with a working fallback) stays the composer's line.
+export function studioSeedMissing(room) {
+  const kind = studioKind(room);
+  if (!kind || room.id) return false;
+  const seed = studioSeed(room, kind);
+  if (seed.model) return false;
+  const sel = room.sel || {};
+  if ((sel.providerId || '') !== seed.providerId || (sel.modelId || '') !== seed.modelId) return false;
+  const cur = selection(room);
+  return !(cur.providerId && cur.modelId);
+}
+
 // setStudioModel is the one writer for an explicit studio model pick: the
 // binding and, when the pick actually moves onto that binding, the new
 // model's own media options ride one patch, so a stale endpoint or option
@@ -1692,19 +1910,24 @@ export function studioSeedNotice(room) {
   if (!room || room.id || !kind) return '';
   const seed = studioSeed(room, kind);
   const role = seed.role;
-  if (!role.assigned || role.resolved) return '';
   const sel = room.sel || {};
   if ((sel.providerId || '') !== seed.providerId || (sel.modelId || '') !== seed.modelId) return '';
   const title = kind === 'image' ? 'Image' : kind === 'video' ? 'Video' : kind === 'music' ? 'Music' : 'Speech';
+  if (!role.assigned) {
+    return seed.model ? '' : `No ${kind} model is available. Configure one in Settings → Models.`;
+  }
+  if (role.resolved) return '';
   const providerName = role.provider ? role.provider.name || role.provider.id : role.providerId;
   const modelName = role.model ? role.model.name || role.model.id : role.modelId;
   const pointed = modelName ? `${providerName} / ${modelName}` : providerName;
   const problem = role.problem === 'wrong_type'
     ? `is not ${kind === 'image' ? 'an image' : `a ${kind}`} model`
-    : 'is no longer in the catalog';
+    : role.problem === 'broken_provider'
+      ? 'is unavailable because the provider is broken'
+      : 'is no longer in the catalog';
   const tail = seed.model
     ? ` This thread will use ${seed.model.name || seed.modelId} unless you choose another model.`
-    : ` No fallback ${kind} model is available.`;
+    : ` No fallback ${kind} model is available. Configure one in Settings → Models.`;
   return `Settings → Models → ${title} points at ${pointed}, which ${problem}.${tail}`;
 }
 
@@ -2086,14 +2309,14 @@ function turnPayload(r, extra, resend = false) {
 
 // ---------- commands ----------
 
-function command(r, kind, cmd, text) {
+function command(r, kind, cmd, text, meta) {
   const requestId = newRequestId();
   if (!socket.send({ ...cmd, requestId })) {
     toast(text ? 'Not connected — your message was kept. Try again when the connection is back.'
       : 'Not connected — try again when the connection is back.', 'error');
     return null;
   }
-  requests.set(requestId, { key: r.key, kind, text, turnId: cmd.turnId });
+  requests.set(requestId, { key: r.key, kind, text, turnId: cmd.turnId, ...(meta || {}) });
   return requestId;
 }
 
@@ -2215,6 +2438,15 @@ export function submit(r, text, refs = [], files = [], steerTurnId = '', queue =
   const references = referencesForSend(text, refs);
   text = text.trim();
   if (!text && !files.length && !r.recording) return false;
+  // Capability evidence gates only positive refusals. A missing, loading,
+  // failed, or unknown report stays unverified and may send; the server
+  // remains the final validator, and a stale answer whose refresh failed is
+  // no evidence at all.
+  const studioBlock = studioSendBlock(r, files);
+  if (studioBlock) {
+    toast(studioBlock, 'error');
+    return false;
+  }
   const message = { text, references, files, recording: r.recording };
   const target = steerTurnId && r.live?.turnId === steerTurnId && !r.live.terminal ? r.live : null;
   // Only the declaration sends turn.steer. A live turn whose flag is false
@@ -2300,7 +2532,8 @@ function messagePayload({ text, references = [], files = [], recording = null })
 // picker's provider/model/workspace selections.
 function sendNow(r, message) {
   const { text } = message;
-  const s = selection(r);
+  const resolved = resolveSelection(r);
+  const s = resolved.sel;
   // A fresh room needs no complete runtime when it carries a fusion: the
   // server resolves the fusion's lead itself, and whatever runtime the
   // client could name rides along as the fallback.
@@ -2314,7 +2547,7 @@ function sendNow(r, message) {
     type: 'turn.send',
     conversationId: r.id || r.draftBrowserId || null,
     payload: turnPayload(r, extra),
-  }, text);
+  }, text, resolved.reconcile ? { reconcile: resolved.reconcile } : null);
   if (!requestId) return false;
   r.pendingOpen = { requestId, text, references: message.references || [], files: message.files || [], recording: message.recording || null, kind: 'send', modelId: s.modelId };
   r.failed = null;
@@ -2353,14 +2586,14 @@ export function uploadInto(list, f, send, receipt = () => ({}), onReady) {
 // settles to ready with the stored id, or to an error, and f.abort cancels it.
 function queueUpload(r, f, send, receipt = () => ({})) {
   uploadInto(r.files, f, send, receipt, (file) => {
-    // A studio room keeps only the references its medium accepts. The
-    // server's sniffed mediaType is the authority — the name and the
-    // browser's guess were only the first check — so a file the draft
-    // cannot use leaves as soon as the upload answers.
-    if (!studioKind(r)) return;
-    const verdict = intakeFor(r, { kind: 'files', mediaType: file.mediaType, name: file.name },
-      { inputs: studioModel(r)?.inputModalities || [], held: r.files.filter((x) => x !== file && !x.pickId && mediaKindOf(x.mediaType || x.name) === 'image').length });
-    if (verdict.action === 'refuse') { removeFile(r, file.key); toast(verdict.message, 'info'); }
+    // A studio room corrects only the structural fact the server sniffed:
+    // a file that cannot occupy any reference role in this medium leaves.
+    // Capability evidence current at settle time must not delete a file the
+    // owner already staged; the strip and send gate explain that state.
+    const medium = studioKind(r);
+    if (!medium) return;
+    const message = studioMediumRefusal(medium, mediaKindOf(file.mediaType || file.name));
+    if (message) { removeFile(r, file.key); toast(message, 'info'); }
   });
 }
 
@@ -2393,17 +2626,26 @@ export function attachWorkspaceFile(r, file, place) {
 
 // referenceAction is the offer a studio reply's media makes when its
 // stored file can feed the room's draft: { label, path } for the local
-// file behind a file:// URI, or null. An image studio offers it only to
-// a model that reads images; a video studio only for an image result —
-// the first frame.
+// file behind a file:// URI, or null. The shared intake rule decides —
+// image references for image/music, positional frames or audio for video —
+// so positive refusal evidence hides the action while unknown stays usable.
 export function referenceAction(room, a) {
   const kind = studioKind(room);
-  if (kind !== 'image' && kind !== 'video') return null;
+  if (kind !== 'image' && kind !== 'video' && kind !== 'music') return null;
   const uri = a?.uri || '';
   if (!uri.startsWith('file://')) return null;
-  if (kind === 'image' && !(studioModel(room)?.inputModalities || []).includes('image')) return null;
-  if (kind === 'video' && mediaKindOf(a.mediaType || a.name || uri) !== 'image') return null;
-  return { label: kind === 'image' ? 'Use as reference' : 'Use as first frame', path: uri.slice('file://'.length) };
+  const path = uri.slice('file://'.length);
+  const name = path.split('/').pop() || a.name || 'file';
+  const medium = mediaKindOf(a.mediaType || a.name || uri);
+  if (studioMediumRefusal(kind, medium)) return null;
+  const verdict = intakeFor(room, { kind: 'file', mediaType: a.mediaType, name, path }, studioIntakeState(room));
+  if (verdict.action !== 'attach') return null;
+  let label = 'Use as reference';
+  if (kind === 'video') {
+    const frames = (room.files || []).filter((f) => !f.pickId && mediaKindOf(f.mediaType || f.name) === 'image').length;
+    label = medium === 'audio' ? 'Use as audio reference' : frames === 0 ? 'Use as first frame' : 'Use as last frame';
+  }
+  return { label, path };
 }
 
 // useAsReference adds a studio result's stored file to the room's draft
@@ -2415,13 +2657,16 @@ export function useAsReference(r, a) {
   if (!uri.startsWith('file://')) { toast('This result has no local file to reuse.', 'error'); return; }
   const path = uri.slice('file://'.length);
   const name = path.split('/').pop() || a.name || 'file';
-  const held = r.files.filter((x) => !x.pickId && mediaKindOf(x.mediaType || x.name) === 'image').length;
-  const verdict = intakeFor(r, { kind: 'files', mediaType: a.mediaType, name },
-    { inputs: studioModel(r)?.inputModalities || [], held });
+  const verdict = intakeFor(r, { kind: 'files', mediaType: a.mediaType, name }, studioIntakeState(r));
   if (verdict.action === 'refuse') { toast(verdict.message, 'info'); return; }
   if (verdict.action !== 'attach') return;
   if (attachWorkspaceFile(r, { name, path, size: 0 }, placeParams(r))) {
-    toast(studioKind(r) === 'video' ? 'Added as first frame.' : 'Added as reference.', 'info');
+    const kind = studioKind(r);
+    const medium = mediaKindOf(a.mediaType || name);
+    const frames = (r.files || []).filter((f) => !f.pickId && mediaKindOf(f.mediaType || f.name) === 'image').length;
+    toast(kind === 'video'
+      ? medium === 'audio' ? 'Added as audio reference.' : frames <= 1 ? 'Added as first frame.' : 'Added as last frame.'
+      : 'Added as reference.', 'info');
   }
 }
 
@@ -2557,7 +2802,7 @@ export function retry(r) {
   if (studioKind(r)) {
     const prompt = waitingPrompt(r);
     if (!prompt) return;
-    editMessage(r, prompt, storedEditBody(prompt));
+    editMessage(r, prompt, storedEditBody(prompt), fileAttachments(prompt));
     return;
   }
   const requestId = command(r, 'resume', { type: 'turn.resume', conversationId: r.id, payload: resumeBody(r) });
@@ -2570,13 +2815,20 @@ export function retry(r) {
 // edit carries the whole replacement: text (trimmed; empty only when kept
 // files or uploads give the message a body), references by byte offset,
 // the file indexes keepAttachments keeps — always sent, [] drops them
-// all — and new upload ids. Annotations and the recording stay with the
-// message; the payload never names them.
-export function editMessage(r, msg, edit) {
+// all — and new upload ids. files is those references in wire order (kept
+// stored files then additions), so a studio regeneration faces the same
+// positive-evidence gate as a new send. Annotations and the recording stay
+// with the message; the payload never names them.
+export function editMessage(r, msg, edit, files = []) {
   const text = (edit.text || '').trim();
   const keep = edit.keep || [];
   const uploads = edit.uploads || [];
   if (!text && !keep.length && !uploads.length) return false;
+  const studioBlock = studioSendBlock(r, files);
+  if (studioBlock) {
+    toast(studioBlock, 'error');
+    return false;
+  }
   const extra = { messageId: msg.id, content: text, keepAttachments: keep };
   if (edit.references?.length) extra.references = edit.references;
   if (uploads.length) extra.uploads = uploads;
@@ -2983,6 +3235,19 @@ function onOpened(f) {
     // A fresh view just got its server-minted id: move it under that key.
     // minted keeps what a failed first send must hand back to the home view.
     const moved = { ...r, key: f.conversationId, id: f.conversationId, info: null, infoStatus: 'loading', draftBrowserId: '', minted: { projectId: state.newProjectId, browserId: r.draftBrowserId || '' } };
+    // A first send the stale-pick correction rewrote opens on the default,
+    // but the spread above hands the minted room the draft's sel — the dead
+    // pick — which would keep showing and sending it. While the inherited
+    // pick still holds exactly the stale binding captured at send, point it
+    // at the binding the turn opened with; workspace, persona, and any pick
+    // the owner made since all fail or survive the field match untouched.
+    const rec = req.reconcile;
+    const b = moved.sel;
+    if (rec && b && b.runtime === rec.from.runtime && b.agentId === rec.from.agentId
+      && b.providerId === rec.from.providerId && b.modelId === rec.from.modelId
+      && b.effort === rec.from.effort && b.upstream === rec.from.upstream) {
+      moved.sel = { ...b, providerId: rec.to.providerId, modelId: rec.to.modelId, effort: rec.to.effort, upstream: rec.to.upstream };
+    }
     state.rooms[f.conversationId] = moved;
     noteRooms([f.conversationId]);
     state.rooms[FRESH] = blankRoom(FRESH, null);
@@ -3289,8 +3554,15 @@ async function onTerminal(r, f) {
   r.ctxStale = true;
   const wroteNothing = f.type === 'turn.failed' && p.userMessagePersisted === false;
   emit();
+  // The history refresh owns retiring the live turn: its publish drops the
+  // live copy in the same update that lands the persisted one, so the turn
+  // never paints twice. A read that fails keeps the live transcript so the
+  // watched output is not lost; a send that wrote nothing has no history
+  // to wait for and still clears here — the exact turn only, so a newer
+  // live turn that opened during the refresh is never touched.
+  if (!wroteNothing) r.settleLive = live && live.turnId === f.turnId ? live : null;
   await (wroteNothing ? loadInfo(r) : Promise.all([loadInfo(r), loadHistory(r)]));
-  r.live = null;
+  if (wroteNothing && r.live === live) r.live = null;
   r.settling = false;
   if (!wroteNothing) fetchContext(r, { keepLive: true, force: true });
   // The room is idle again: its native commands come back on.

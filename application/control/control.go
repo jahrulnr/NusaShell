@@ -166,6 +166,8 @@ type App struct {
 	// threadDefault is the owner's live default thread runtime
 	// (models.threads); nil refuses a spawn that names no runtime.
 	threadDefault func() (ThreadDefault, error)
+	// workerDefault is the owner's live models.worker role (UseWorkerDefault).
+	workerDefault func() (WorkerDefault, error)
 	// workers carries the spawn caps; zero fields are uncapped.
 	workers WorkerCaps
 	// roomChanged hears of a room change the conversation broker did not
@@ -858,8 +860,9 @@ func (a *App) Stop(ctx context.Context, self string, in StopInput) (result map[s
 }
 
 // SpawnInput opens a thread. Agent or Provider+Model pick its runtime; with
-// neither it runs on the model its Persona brings, else on the caller's
-// runtime. Persona is an id or a name; empty runs the default one.
+// neither it runs on the model its Persona brings, else on the owner's
+// default thread model, or for a worker the owner's Worker model. Persona is
+// an id or a name; empty runs the default one.
 type SpawnInput struct {
 	Prompt   string `json:"prompt"`
 	Title    string `json:"title"`
@@ -931,17 +934,27 @@ func (a *App) Spawn(ctx context.Context, self string, in SpawnInput) (result map
 	}
 	// With no runtime named — agent, provider and model, a persona-brought
 	// binding, or a fusion — a thread spawn resolves from the owner's
-	// default thread model, read live on each call; a worker inherits its
-	// caller's runtime instead, the binding its envelope was spawned
-	// under. A fusion is itself the spawn's runtime: the first send
-	// resolves the lead, so an incomplete runtime is no refusal.
+	// default thread model and a worker from the owner's Worker model, each
+	// read live on each call. A worker never runs on its caller's runtime:
+	// fan-out on the parent's model would multiply its cost unseen. A fusion
+	// is itself the spawn's runtime: the first send resolves the lead, so an
+	// incomplete runtime is no refusal.
 	if agent == "" && provider == "" && in.Fusion == "" {
 		if isWorker {
-			caller, err := a.rooms.Info(ctx, self)
+			if a.workerDefault == nil {
+				return nil, apperror.New(503, "worker default route is unavailable", nil)
+			}
+			d, err := a.workerDefault()
 			if err != nil {
 				return nil, err
 			}
-			agent, provider, model = caller.AgentID, caller.ProviderID, caller.ModelID
+			if d.Provider == "" || d.Model == "" {
+				return nil, apperror.New(409, "assign a Worker model in Settings → Models before spawning a worker", nil)
+			}
+			provider, model = d.Provider, d.Model
+			if in.Effort == "" {
+				opts.Effort = d.Effort
+			}
 		} else {
 			if a.threadDefault == nil {
 				return nil, apperror.New(503, "thread default route is unavailable", nil)
@@ -1145,6 +1158,7 @@ func (a *App) relayOrigin(ctx context.Context, self string) *valueobject.Relay {
 		return &r
 	}
 	r := valueobject.NewRelay(self, info.Label, info.Title)
+	r.Resident = info.Resident && info.WatchOf == ""
 	return &r
 }
 

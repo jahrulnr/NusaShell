@@ -78,8 +78,10 @@ export function AgentOptions({ room: r }) {
 // heading, the loading line, the notice, the empty/Refresh line, the options
 // grid, the approval rules, and the hint footer, with the same loads and
 // effects the panel ran inline. The chip keeps the visible gate, the open
-// state, and the trigger.
-export function SessionOptionsBody({ room: r }) {
+// state, and the trigger. showHeading draws the "Agent session" title — the
+// standalone popover needs it; the thread-settings panel already names the
+// section "Agent options" and passes false.
+export function SessionOptionsBody({ room: r, showHeading = true }) {
   const sel = selection(r);
   useStore(); // the room's list is mutated in place, then announced
   const [busy, setBusy] = useState('');
@@ -117,7 +119,7 @@ export function SessionOptionsBody({ room: r }) {
   const pendOpts = agentOptionMap(r.info?.pending?.options);
   const hint = Object.keys(pendOpts).length ? 'Applies to the next turn' : '';
   return html`
-      <div class="shrink-0 px-3 pt-2.5 pb-1 text-xs text-faint">Agent session</div>
+      ${showHeading && html`<div class="shrink-0 px-3 pt-2.5 pb-1 text-xs text-faint">Agent session</div>`}
       ${opts.status === 'loading' && html`<div class="flex items-center gap-2 px-3 py-3 text-muted"><${Spinner} size=${12} /> Asking the agent…</div>`}
       <${AgentOptionsNotice} room=${r} class="mx-3 my-2.5" />
       ${empty && opts.report === 'empty' && html`<div class="flex items-center gap-2 px-3 py-2 text-faint text-xs">

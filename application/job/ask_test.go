@@ -3,6 +3,7 @@ package job
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -58,6 +59,35 @@ func askDeps(t *testing.T, timeout time.Duration) (Deps, drepo.Conversation, *El
 		Config:       config.ConversationConfig{MaxTurnStep: 8},
 		Elicitations: broker,
 	}, repo, broker
+}
+
+// appendPartGateRepo blocks the first canonical resolution-card patch
+// until the test releases it. The block is the deterministic ordering
+// probe: if a resolved event reaches subscribers while the patch is
+// still inside AppendMessagePart, publication did not wait for durable
+// persistence.
+type appendPartGateRepo struct {
+	drepo.Conversation
+	entered chan struct{}
+	release <-chan struct{}
+	once    sync.Once
+}
+
+func (r *appendPartGateRepo) AppendMessagePart(ctx context.Context, convID, msgID string, part entity.MessagePart) error {
+	r.once.Do(func() { close(r.entered) })
+	<-r.release
+	return r.Conversation.AppendMessagePart(ctx, convID, msgID, part)
+}
+
+// appendPartFailRepo refuses the canonical resolution-card patch before
+// anything is written, so the publication failure path is observable.
+type appendPartFailRepo struct {
+	drepo.Conversation
+	err error
+}
+
+func (r *appendPartFailRepo) AppendMessagePart(context.Context, string, string, entity.MessagePart) error {
+	return r.err
 }
 
 func findCall(t *testing.T, msgs []entity.Message, id string) entity.ToolCall {
@@ -829,7 +859,10 @@ func TestOfferExpiresIntoInbox(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	broker.offer(t.Context(), "room", req, emit, func(res elicitationResolution) { recorded = append(recorded, res) })
+	broker.offer(t.Context(), "room", req, emit, func(res elicitationResolution) error {
+		recorded = append(recorded, res)
+		return nil
+	})
 	<-events // the initial elicitation event
 	waitEvent(t, events, "elicitation_resolved")
 	deadline := time.Now().Add(2 * time.Second)
@@ -922,10 +955,332 @@ func TestAskOwnerPersistsElicitationPart(t *testing.T) {
 	}
 }
 
+// A blocking resolution publishes only after its canonical card patch has
+// left AppendMessagePart. Blocking that patch inside the repository is the
+// deterministic proof: while it is blocked no resolved event may exist, and
+// once it is released the event arrives with the part already durable.
+func TestAskOwnerResolutionPersistsBeforePublish(t *testing.T) {
+	d, baseRepo, broker := askDeps(t, time.Minute)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	repo := &appendPartGateRepo{Conversation: baseRepo, entered: entered, release: release}
+	d.Convs = repo
+	conv := seedRoom(t, baseRepo, "room", "hi")
+	svc := &askSvc{input: validAskInput}
+	resolved := make(chan struct{})
+	var resolvedOnce sync.Once
+	onEvent := func(ev event.TurnEvent) {
+		if ev.Kind() == enum.TurnEventElicitationResolved {
+			resolvedOnce.Do(func() { close(resolved) })
+		}
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- d.runTurn(t.Context(), "room", conv, EnvironmentBundle{}, nil, entity.Model{}, svc, onEvent, nil, valueobject.TurnOrigin{})
+	}()
+	pending := waitPendingAsk(t, broker, "room")
+	if err := broker.Answer("room", pending.ID(), valueobject.ElicitationAnswer{
+		Action: "accept", Content: json.RawMessage(`{"selected":["a"]}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("resolution never reached AppendMessagePart")
+	}
+	select {
+	case <-resolved:
+		t.Fatal("resolution published while the canonical part patch was still blocked")
+	default:
+	}
+	close(release)
+	select {
+	case <-resolved:
+	case <-time.After(5 * time.Second):
+		t.Fatal("resolution never published after the canonical part patch")
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := baseRepo.Load(t.Context(), "room")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, m := range loaded.Messages() {
+		for _, part := range m.Parts() {
+			if part.Kind == entity.MessagePartElicitation {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatal("resolved event published without a durable elicitation part")
+	}
+}
+
+// When the canonical resolution-card patch fails, the resolution event is
+// withheld and the turn fails on the storage error. The broker may know the
+// answer, but no subscriber is told that transcript data landed when it did
+// not.
+func TestAskOwnerResolutionStorageFailureSuppressesEvent(t *testing.T) {
+	d, baseRepo, broker := askDeps(t, time.Minute)
+	storeErr := errors.New("resolution store full")
+	repo := &appendPartFailRepo{Conversation: baseRepo, err: storeErr}
+	d.Convs = repo
+	conv := seedRoom(t, baseRepo, "room", "hi")
+	svc := &askSvc{input: validAskInput}
+	resolved := make(chan struct{})
+	var resolvedOnce sync.Once
+	onEvent := func(ev event.TurnEvent) {
+		if ev.Kind() == enum.TurnEventElicitationResolved {
+			resolvedOnce.Do(func() { close(resolved) })
+		}
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- d.runTurn(t.Context(), "room", conv, EnvironmentBundle{}, nil, entity.Model{}, svc, onEvent, nil, valueobject.TurnOrigin{})
+	}()
+	pending := waitPendingAsk(t, broker, "room")
+	if err := broker.Answer("room", pending.ID(), valueobject.ElicitationAnswer{
+		Action: "accept", Content: json.RawMessage(`{"selected":["a"]}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	err := <-done
+	if !errors.Is(err, storeErr) {
+		t.Fatalf("turn error = %v, want the resolution storage failure", err)
+	}
+	select {
+	case <-resolved:
+		t.Fatal("resolution event published although its canonical part never persisted")
+	default:
+	}
+}
+
 // ask_owner rides the same exemption the fusion wait does: the ceiling
 // asks Unbounded, and the name is on the list.
 func TestUnboundedAskOwner(t *testing.T) {
 	if !dservice.Unbounded(dservice.ToolAskOwner) {
 		t.Fatal("ask_owner must be exempt from the tool-call deadline")
+	}
+}
+
+// partRecorder wraps the conversation repo and records every successful
+// AppendMessagePart — the durable-before-publish witness — with an
+// optional injected failure and a signal for the first attempt.
+type partRecorder struct {
+	drepo.Conversation
+	mu     sync.Mutex
+	parts  []entity.MessagePart
+	msgIDs []string
+	fail   error
+	called chan struct{}
+}
+
+func (r *partRecorder) AppendMessagePart(ctx context.Context, convID, msgID string, part entity.MessagePart) error {
+	select {
+	case r.called <- struct{}{}:
+	default:
+	}
+	if r.fail != nil {
+		return r.fail
+	}
+	if err := r.Conversation.AppendMessagePart(ctx, convID, msgID, part); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	r.parts = append(r.parts, part)
+	r.msgIDs = append(r.msgIDs, msgID)
+	r.mu.Unlock()
+	return nil
+}
+
+func (r *partRecorder) count() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.parts)
+}
+
+// The blocking path's ordering contract: the broker's resolved event may
+// publish only after askCard built the canonical part, AppendMessagePart
+// persisted it, and the in-memory asking message reflects it — all
+// observed from inside the event itself.
+func TestAskOwnerBlockingResolutionDurableBeforePublish(t *testing.T) {
+	inner := repoconversation.NewConversationRepository(t.TempDir())
+	repo := &partRecorder{Conversation: inner, called: make(chan struct{}, 1)}
+	broker := NewElicitations(time.Minute)
+	d := Deps{Credentials: testCredentials{},
+		SummaryTool:  mustSummaryTool(t),
+		Convs:        repo,
+		Config:       config.ConversationConfig{MaxTurnStep: 8},
+		Elicitations: broker,
+	}
+	conv := seedRoom(t, repo, "room", "hi")
+	svc := &askSvc{input: validAskInput}
+	var resolvedAtPersist int
+	var resolvedInMemory bool
+	onEvent := func(ev event.TurnEvent) {
+		if ev.Kind() != enum.TurnEventElicitationResolved {
+			return
+		}
+		resolvedAtPersist = repo.count()
+		for _, p := range conv.Last().Parts() {
+			if p.Kind == entity.MessagePartElicitation {
+				resolvedInMemory = true
+			}
+		}
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- d.runTurn(t.Context(), "room", conv, EnvironmentBundle{}, nil, entity.Model{}, svc, onEvent, nil, valueobject.TurnOrigin{})
+	}()
+	pending := waitPendingAsk(t, broker, "room")
+	if err := broker.Answer("room", pending.ID(), valueobject.ElicitationAnswer{
+		Action: "accept", Content: json.RawMessage(`{"selected":["a"]}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if resolvedAtPersist != 1 {
+		t.Fatalf("resolved event observed %d persisted parts, want the card already landed", resolvedAtPersist)
+	}
+	if !resolvedInMemory {
+		t.Fatal("resolved event published before the in-memory message reflected the part")
+	}
+	// And the stored history carries exactly one elicitation part on the
+	// asking message — no double persistence after ask returned.
+	loaded, err := inner.Load(t.Context(), "room")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cards := 0
+	for _, m := range loaded.Messages() {
+		for _, p := range m.Parts() {
+			if p.Kind == entity.MessagePartElicitation {
+				cards++
+			}
+		}
+	}
+	if cards != 1 {
+		t.Fatalf("persisted elicitation parts = %d, want exactly 1", cards)
+	}
+}
+
+// A persistence failure on the blocking path suppresses the resolution's
+// publication and fails the turn honestly — nothing publishes transcript
+// data the store never kept.
+func TestAskOwnerBlockingPersistenceFailureWithholdsResolved(t *testing.T) {
+	inner := repoconversation.NewConversationRepository(t.TempDir())
+	repo := &partRecorder{Conversation: inner, fail: errors.New("disk full"), called: make(chan struct{}, 1)}
+	broker := NewElicitations(time.Minute)
+	d := Deps{Credentials: testCredentials{},
+		SummaryTool:  mustSummaryTool(t),
+		Convs:        repo,
+		Config:       config.ConversationConfig{MaxTurnStep: 8},
+		Elicitations: broker,
+	}
+	conv := seedRoom(t, repo, "room", "hi")
+	svc := &askSvc{input: validAskInput}
+	var kinds []string
+	onEvent := func(ev event.TurnEvent) {
+		if ev.Kind() == enum.TurnEventElicitation || ev.Kind() == enum.TurnEventElicitationResolved {
+			kinds = append(kinds, ev.Kind().String())
+		}
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- d.runTurn(t.Context(), "room", conv, EnvironmentBundle{}, nil, entity.Model{}, svc, onEvent, nil, valueobject.TurnOrigin{})
+	}()
+	pending := waitPendingAsk(t, broker, "room")
+	if err := broker.Answer("room", pending.ID(), valueobject.ElicitationAnswer{
+		Action: "accept", Content: json.RawMessage(`{"selected":["a"]}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	<-repo.called
+	if err := <-done; err == nil {
+		t.Fatal("the storage failure must fail the turn")
+	}
+	if len(kinds) != 1 || kinds[0] != "elicitation" {
+		t.Fatalf("elicitation events = %v, want the request only — resolved suppressed", kinds)
+	}
+}
+
+// The non-blocking offer path holds the same rule: the record callback's
+// failure withholds elicitation_resolved while the inbox injection —
+// already committed under the broker lock — still reaches the next
+// boundary unchanged.
+func TestAskOwnerNonBlockingPersistenceFailureWithholdsResolved(t *testing.T) {
+	inner := repoconversation.NewConversationRepository(t.TempDir())
+	repo := &partRecorder{Conversation: inner, fail: errors.New("disk full"), called: make(chan struct{}, 1)}
+	broker := NewElicitations(time.Minute)
+	d := Deps{Credentials: testCredentials{},
+		SummaryTool:  mustSummaryTool(t),
+		Convs:        repo,
+		Config:       config.ConversationConfig{MaxTurnStep: 8},
+		Elicitations: broker,
+	}
+	conv := seedRoom(t, repo, "room", "hi")
+	release := make(chan struct{})
+	svc := &askFlowSvc{
+		respond: []func(*aggregate.Conversation){
+			func(conv *aggregate.Conversation) {
+				conv.Append(assistantWith(t, "asking", mustCall(t, "call_1", dservice.ToolAskOwner, nonBlockAskInput)))
+			},
+			func(conv *aggregate.Conversation) {
+				conv.Append(assistantWith(t, "working", mustCall(t, "call_2", "ping", `{}`)))
+			},
+		},
+		gates: map[int]chan struct{}{1: release},
+	}
+	kinds := make(chan string, 64)
+	onEvent := func(ev event.TurnEvent) {
+		if ev.Kind() == enum.TurnEventElicitation || ev.Kind() == enum.TurnEventElicitationResolved {
+			kinds <- ev.Kind().String()
+		}
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- d.runTurn(t.Context(), "room", conv, pingDriver(t), nil, entity.Model{}, svc, onEvent, NewSteeringInput(), valueobject.TurnOrigin{})
+	}()
+	pending := waitPendingAsk(t, broker, "room")
+	if err := broker.Answer("room", pending.ID(), valueobject.ElicitationAnswer{
+		Action: "accept", Content: json.RawMessage(`{"selected":["a"]}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// The record attempt ran and failed; the resolved event must never
+	// have published.
+	<-repo.called
+	deadline := time.Now().Add(100 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		select {
+		case got := <-kinds:
+			if got == "elicitation_resolved" {
+				t.Fatal("resolved event published despite the persistence failure")
+			}
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	// Injection semantics are unchanged: the resolution still reached the
+	// next provider call as the harness line.
+	lines := harnessLines(svc.snapshot(2))
+	if len(lines) != 1 {
+		t.Fatalf("harness lines = %v, want the injected resolution", lines)
+	}
+	var line ownerResolutionLine
+	if err := json.Unmarshal([]byte(lines[0]), &line); err != nil {
+		t.Fatalf("injected line is not JSON: %q", lines[0])
+	}
+	if line.QuestionID != pending.ID() || line.Outcome != "answered" {
+		t.Fatalf("injected line = %+v", line)
 	}
 }

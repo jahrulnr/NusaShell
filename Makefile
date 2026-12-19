@@ -75,11 +75,22 @@ deadcode:
 # render timers it is exercising on a shared development machine.
 WEB_TEST_CONCURRENCY ?= 4
 
+# Bound the test runner's own memory and runtime so a runaway test fails
+# bounded instead of OOM-killing the host. NODE_OPTIONS reaches each
+# test-file child --test spawns: worst-case V8 heap is
+# WEB_TEST_CONCURRENCY x WEB_TEST_HEAP_MB (4 GiB at the defaults).
+# --test-timeout fails a hung test; Node does not allow it in NODE_OPTIONS,
+# so it stays on the command line. Both are soft V8 heap limits, not a
+# process RSS cap.
+WEB_TEST_HEAP_MB ?= 1024
+WEB_TEST_TIMEOUT_MS ?= 60000
+
 # Syntax-checks the WebUI sources (vendored files excluded), then runs the
 # controller and projection tests under Node's built-in runner.
 test-web:
 	@for f in web/app.js web/lib/*.js web/components/*.js; do node --check "$$f" || exit 1; done
-	node --import ./web/tests/register.mjs --test --test-concurrency=$(WEB_TEST_CONCURRENCY) web/tests/*.test.mjs
+	NODE_OPTIONS="--max-old-space-size=$(WEB_TEST_HEAP_MB)$${NODE_OPTIONS:+ $${NODE_OPTIONS}}" \
+		node --import ./web/tests/register.mjs --test --test-timeout=$(WEB_TEST_TIMEOUT_MS) --test-concurrency=$(WEB_TEST_CONCURRENCY) web/tests/*.test.mjs
 
 # Biome unused-import/var lint + Knip module-graph dead code. DevDependencies
 # live under web/ only — runtime still has no npm/build step (see web/README.md).

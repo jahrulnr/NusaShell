@@ -80,9 +80,10 @@ func TestCreateProjectToolSchema(t *testing.T) {
 
 // The spawn tool is where a caller learns the worker rule: its description
 // must state that a worker runs on a provider runtime only, that an
-// agent-resolved runtime is refused however it was inherited, and that
-// provider+model is the way out of an agent-bound room; the envelope field
-// repeats the same reason at the boundary it names.
+// agent-resolved runtime is refused however it was named, that a worker
+// with no runtime of its own runs on the owner's Worker model or is
+// refused — never this thread's model — and the envelope field repeats
+// the same reason at the boundary it names.
 func TestSpawnToolDisclosesWorkerRuntimeRule(t *testing.T) {
 	cat := Conversation(nil)
 	for _, tool := range cat.Tools {
@@ -94,7 +95,7 @@ func TestSpawnToolDisclosesWorkerRuntimeRule(t *testing.T) {
 				t.Fatalf("spawn description misses %q: %q", want, tool.Description)
 			}
 		}
-		for _, want := range []string{"resolves to an agent", "named explicitly", "set by its persona", "inherited from the caller", "Pass provider and model"} {
+		for _, want := range []string{"resolves to an agent", "named explicitly", "set by its persona", "Worker model", "never runs on this thread's model"} {
 			if !strings.Contains(tool.Description, want) {
 				t.Fatalf("spawn description misses the resolved-runtime guidance %q: %q", want, tool.Description)
 			}

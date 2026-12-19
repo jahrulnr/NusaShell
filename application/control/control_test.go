@@ -459,6 +459,12 @@ func setupSteer(t *testing.T, queue Queue, uploads drepo.Uploads, steers Steers)
 	app.UseThreadDefault(func() (ThreadDefault, error) {
 		return ThreadDefault{Provider: "prov", Model: "m1"}, nil
 	})
+	// The Worker model is wired the same way: the fixture mirrors c_self's
+	// runtime, so a worker spawn that names none resolves as the old
+	// parent-inherit did for these callers.
+	app.UseWorkerDefault(func() (WorkerDefault, error) {
+		return WorkerDefault{Provider: "prov", Model: "m1"}, nil
+	})
 	return app, rooms, turns
 }
 
@@ -580,6 +586,31 @@ func TestListAndRead(t *testing.T) {
 	}
 	if _, err := app.Read(ctx, "c_self", ReadInput{Thread: "@nobody"}); apperror.As(err).StatusCode() != 404 {
 		t.Fatalf("unknown thread = %v", err)
+	}
+}
+
+func TestSendIdentifiesOnlyResidentNusaBoss(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		resident bool
+		watchOf  string
+		wantBoss bool
+	}{
+		{name: "resident", resident: true, wantBoss: true},
+		{name: "same label without resident status"},
+		{name: "watch room", resident: true, watchOf: "c_boss"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, rooms, turns := setup(t)
+			rooms.infos = append(rooms.infos, drepo.ConversationInfo{ID: "c_sender", Label: "nusaboss", Title: "NusaBoss", Resident: tc.resident, WatchOf: tc.watchOf})
+			if _, err := app.Send(t.Context(), "c_sender", SendInput{Thread: "c_other", Text: "Sanity-check the feature"}); err != nil {
+				t.Fatal(err)
+			}
+			r := <-turns.runs
+			if r.relay == nil || strings.HasPrefix(r.relay.Head(), "[From resident NusaBoss (c_sender)]\n") != tc.wantBoss || r.text != "Sanity-check the feature" {
+				t.Fatalf("relay = %+v, text = %q, want resident header %t", r.relay, r.text, tc.wantBoss)
+			}
+		})
 	}
 }
 

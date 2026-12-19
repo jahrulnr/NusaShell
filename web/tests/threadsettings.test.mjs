@@ -11,6 +11,7 @@ import { html, render } from '/vendor/preact/htm-preact.mjs';
 import { state } from '../lib/store.js';
 import * as chat from '../lib/chat.js';
 import { threadSettingsLabel, ThreadSettingsChip, ContextBar } from '../components/threadsettings.js';
+import { AgentOptions } from '../components/agentbar.js';
 import { WorkspaceBody } from '../components/pickers.js';
 
 let ws;
@@ -505,7 +506,9 @@ test('T20 ArrowRight and ArrowLeft move the selected tab; Home and End jump to t
 
 test('T21 Effort, Agent options, and Context sit inside the Model panel only', async () => {
   state.agentModels = { devin: { status: 'ready', report: 'ready', list: [{ id: 'devin-model[high]', name: 'Devin Model', current: true }] } };
-  const host = await mountChip(agentRoom());
+  const counted = agentRoom();
+  counted.ctx = { live: 50_000, total: 200_000 };
+  const host = await mountChip(counted);
   chipButton(host).click();
   await sleep(60);
   const dlg = panel();
@@ -615,6 +618,74 @@ test('T22 room.pickAgents lands on the Model tab', async () => {
     'pickAgents did not land on the Model tab');
   render(null, host);
   host.remove();
+});
+
+// #306: the Context subsection is a report, not a placeholder. An agent
+// room whose figures never arrived and a provider room with no window both
+// drop the whole section — the hollow sentence belongs to the footer bar.
+test('T23 an agent room with no context report shows no Context section', async () => {
+  const host = await mountChip(agentRoom());
+  chipButton(host).click();
+  await sleep(60);
+  const model = tabpanel(panel(), 'Model');
+  assert.ok(model, 'the Model panel is missing');
+  assert.ok(!headings(model).includes('Context'), 'the Context heading rendered for an unreported room');
+  assert.ok(!model.textContent.includes('Context not reported'), 'the hollow sentence leaked into settings');
+  render(null, host);
+  host.remove();
+});
+
+test('T24 a provider room with no context window shows no Context section', async () => {
+  const host = await mountChip(providerRoom());
+  chipButton(host).click();
+  await sleep(60);
+  const model = tabpanel(panel(), 'Model');
+  assert.ok(model, 'the Model panel is missing');
+  assert.ok(!headings(model).includes('Context'), 'the Context heading rendered with nothing reported');
+  assert.ok(!model.textContent.includes('Context not reported yet'), 'the placeholder sentence rendered');
+  render(null, host);
+  host.remove();
+});
+
+test('T25 a reported context still renders its figures', async () => {
+  const r = agentRoom();
+  r.ctx = { live: 50_000, total: 200_000 };
+  const host = await mountChip(r);
+  chipButton(host).click();
+  await sleep(60);
+  const model = tabpanel(panel(), 'Model');
+  assert.ok(headings(model).includes('Context'), 'a reported context lost its heading');
+  assert.ok(model.textContent.includes('25% (50K / 200K) context used · live'), 'the reported figures did not render');
+  render(null, host);
+  host.remove();
+});
+
+// #306: the embedded options keep the panel's own "Agent options" heading —
+// the body's "Agent session" title belongs to the standalone popover alone.
+test('T26 the embedded options drop the duplicate heading; the standalone popover keeps it', async () => {
+  const r = agentRoom();
+  const host = await mountChip(r);
+  chipButton(host).click();
+  await sleep(60);
+  const model = tabpanel(panel(), 'Model');
+  assert.ok(headings(model).includes('Agent options'), 'the Agent options heading is missing');
+  assert.ok(!headings(model).includes('Agent session'), 'the embedded body repeated its own heading');
+  render(null, host);
+  host.remove();
+
+  const standalone = doc.createElement('div');
+  doc.body.appendChild(standalone);
+  render(html`<${AgentOptions} room=${r} />`, standalone);
+  await sleep(60);
+  const chip = standalone.querySelector('button[aria-expanded]');
+  assert.ok(chip, 'the standalone options chip is missing');
+  chip.click();
+  await sleep(60);
+  const dlg = panel();
+  assert.ok(dlg, 'the standalone popover did not open');
+  assert.ok(headings(dlg).includes('Agent session'), 'the standalone popover lost its heading');
+  render(null, standalone);
+  standalone.remove();
 });
 
 // T14–T18 cover the stay-open contract (#188 ch.2d): model, effort,

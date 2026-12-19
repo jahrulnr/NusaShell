@@ -53,6 +53,13 @@ type TurnEvent struct {
 	clock        string
 	promptedAt   int64
 	lastUpdateAt int64
+	// transcriptPart is the canonical message part this event becomes
+	// when it lands in history — the exact bytes finish assembly would
+	// append. Process-internal only: the durable journal reads it, no
+	// wire shape carries it. hasTranscriptPart distinguishes "no part"
+	// from a part that happens to be zero-valued.
+	transcriptPart    entity.MessagePart
+	hasTranscriptPart bool
 }
 
 // NewStatusEvent reports a harness-side wait while no provider output is
@@ -107,7 +114,9 @@ func NewToolResultEvent(call entity.ToolCall, failed bool) TurnEvent {
 // position rather than at submit time. The text rides in Delta(); any
 // uploads it carried ride in SteerAttachments().
 func NewSteerEvent(text string, attachments ...valueobject.Attachment) TurnEvent {
-	return TurnEvent{kind: enum.TurnEventSteer, delta: text, steerAttachments: attachments}
+	in := valueobject.UserInput{Text: text, Attachments: attachments}
+	return TurnEvent{kind: enum.TurnEventSteer, delta: text, steerAttachments: attachments,
+		transcriptPart: entity.NewSteerPart(in, ""), hasTranscriptPart: true}
 }
 
 // NewInputSteerEvent reports an input folded into the turn that has no line
@@ -116,7 +125,8 @@ func NewSteerEvent(text string, attachments ...valueobject.Attachment) TurnEvent
 // such a fold has: there is nothing to join, so a client draws the live
 // bubble as the only copy.
 func NewInputSteerEvent(in valueobject.UserInput) TurnEvent {
-	ev := TurnEvent{kind: enum.TurnEventSteer, delta: in.Text, steerAttachments: in.Attachments, steerInputID: in.InputID}
+	ev := TurnEvent{kind: enum.TurnEventSteer, delta: in.Text, steerAttachments: in.Attachments, steerInputID: in.InputID,
+		transcriptPart: entity.NewSteerPart(in, ""), hasTranscriptPart: true}
 	if in.Chat != nil {
 		ev.steerChat = *in.Chat
 	}
@@ -128,11 +138,16 @@ func NewInputSteerEvent(in valueobject.UserInput) TurnEvent {
 // a transcript joins the fold position to, and the request/acceptance id it
 // was submitted under.
 func NewSteerRecordEvent(record entity.Message) TurnEvent {
+	in := valueobject.UserInput{
+		Text: record.Content(), Attachments: record.Attachments(),
+		References: record.References(), Annotations: record.Annotations(),
+	}
 	return TurnEvent{
 		kind: enum.TurnEventSteer, delta: record.Content(), steerAttachments: record.Attachments(),
 		steerInputID: record.InputID(), steerRecordID: record.ID(),
 		steerUserType: record.UserType(), steerRelay: record.Relay(), steerEvent: record.Event(),
 		steerHandoff: record.Handoff(), steerChat: record.Chat(),
+		transcriptPart: entity.NewSteerPart(in, record.ID()), hasTranscriptPart: true,
 	}
 }
 
@@ -162,7 +177,8 @@ func NewApprovalEvent(req valueobject.ApprovalRequest) TurnEvent {
 // NewApprovalResolvedEvent reports how an approval request ended. optionID
 // is the chosen option, "" when the request was withdrawn unanswered.
 func NewApprovalResolvedEvent(req valueobject.ApprovalRequest, optionID string) TurnEvent {
-	return TurnEvent{kind: enum.TurnEventApprovalResolved, approval: req, delta: optionID}
+	return TurnEvent{kind: enum.TurnEventApprovalResolved, approval: req, delta: optionID,
+		transcriptPart: entity.NewApprovalPart(req, optionID), hasTranscriptPart: true}
 }
 
 // NewElicitationEvent asks the owner for input.
@@ -175,7 +191,20 @@ func NewElicitationEvent(e valueobject.Elicitation) TurnEvent {
 // accepted answer's content — nil for decline, cancel, and machine
 // resolutions.
 func NewElicitationResolvedEvent(e valueobject.Elicitation, action, resolvedBy string, content json.RawMessage) TurnEvent {
-	return TurnEvent{kind: enum.TurnEventElicitationResolved, elicitation: e, delta: action, resolvedBy: resolvedBy, elicitationAnswer: content}
+	// The wire marks machine resolutions by action ("expired",
+	// "unanswered"); the transcript part records them as the canonical
+	// cancel with the same source, matching what the turn's own record
+	// path persists.
+	canonical := action
+	if canonical == "expired" || canonical == "unanswered" {
+		canonical = "cancel"
+	}
+	answer := valueobject.ElicitationAnswer{Action: canonical, ResolvedBy: resolvedBy}
+	if canonical == "accept" {
+		answer.Content = content
+	}
+	return TurnEvent{kind: enum.TurnEventElicitationResolved, elicitation: e, delta: action, resolvedBy: resolvedBy, elicitationAnswer: content,
+		transcriptPart: entity.NewElicitationPart(e, answer), hasTranscriptPart: true}
 }
 
 // Elicitation is the request of an elicitation event.
@@ -191,7 +220,8 @@ func (e TurnEvent) ResolvedBy() string { return e.resolvedBy }
 
 // NewPlanEvent carries an agent's current plan as JSON entries.
 func NewPlanEvent(entries string) TurnEvent {
-	return TurnEvent{kind: enum.TurnEventPlan, delta: entries}
+	return TurnEvent{kind: enum.TurnEventPlan, delta: entries,
+		transcriptPart: entity.NewPlanPart(entries), hasTranscriptPart: true}
 }
 
 // NewContextEvent carries an agent's latest report about its session's
@@ -214,7 +244,8 @@ func NewTitleEvent(title string) TurnEvent {
 
 // NewMediaEvent carries a file the agent put in its reply.
 func NewMediaEvent(a valueobject.Attachment) TurnEvent {
-	return TurnEvent{kind: enum.TurnEventMedia, media: a}
+	return TurnEvent{kind: enum.TurnEventMedia, media: a,
+		transcriptPart: entity.NewMediaPart(a), hasTranscriptPart: true}
 }
 
 // NoticeSeverity and NoticeTitle describe a notice event.
@@ -229,6 +260,15 @@ func (e TurnEvent) AgentContext() valueobject.AgentContext { return e.agentConte
 
 func (e TurnEvent) Kind() enum.TurnEventKind { return e.kind }
 func (e TurnEvent) Delta() string            { return e.delta }
+
+// TranscriptPart is the canonical message part this event becomes in
+// history, when it carries one — media, plan, and the resolved
+// interaction and steer folds. ok is false for control and request
+// events, which never become transcript data. Process-internal: the
+// durable journal reads it; no wire shape carries it.
+func (e TurnEvent) TranscriptPart() (entity.MessagePart, bool) {
+	return e.transcriptPart, e.hasTranscriptPart
+}
 
 // SteerAttachments lists the uploads a steering input carried; empty
 // for any other event or a text-only steer.

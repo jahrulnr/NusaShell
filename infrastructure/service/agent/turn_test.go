@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -252,6 +253,12 @@ func TestSteerReleaseStampsTheFoldedInputID(t *testing.T) {
 	if len(got) != 2 || got[0].SteerInputID() != "req-1" || got[0].SteerRecordID() != record.ID() ||
 		got[1].SteerInputID() != "req-2" || got[1].SteerRecordID() != "" {
 		t.Fatalf("steer events = %+v, want record ids req-1's line and input-only req-2", got)
+	}
+	for i, ev := range got {
+		part, ok := ev.TranscriptPart()
+		if !ok || !reflect.DeepEqual(part, sink.parts[i]) {
+			t.Fatalf("steer %d event part = %+v, %v; assembly part = %+v", i, part, ok, sink.parts[i])
+		}
 	}
 
 	if !sink.gate() {

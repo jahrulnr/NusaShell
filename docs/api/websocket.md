@@ -903,13 +903,15 @@ One turn's frames, in order. Every stream frame carries `conversationId`,
 model produces reasoning: one marker per reasoning stretch, no matter how
 many chunks the provider streams. It is `"retry_wait"` while the harness
 pauses before retrying a transient provider failure (rate limit or upstream
-5xx), and the same `"retry_wait"` while an agent room retries `rate_limited`
-before the first agent update (Agent honesty). It is `"offline"` while a
-provider-unreachable turn waits for this host's network to return; that
-wait does not spend retry attempts. It is `"compacting"` while
-the harness folds history to fit the context window before a model call,
-and `"clock"` when an agent turn's `clock` word changes (payload also
-carries `clock`, and `promptedAt` once the prompt is written). A
+5xx) that produced no transcript output; once output has streamed, the
+failure ends the turn with that partial rather than discarding it for a
+retry. The same `"retry_wait"` applies while an agent room retries
+`rate_limited` before the first agent update (Agent honesty). It is
+`"offline"` while a provider-unreachable turn waits for this host's
+network to return; that wait does not spend retry attempts. It is
+`"compacting"` while the harness folds history to fit the context window
+before a model call, and `"clock"` when an agent turn's `clock` word
+changes (payload also carries `clock`, and `promptedAt` once the prompt is written). A
 `retry_wait` marker carries `retryAfterMs`, the pause length; the other
 phases carry none of that. Any stream frame that follows ends the wait.
 

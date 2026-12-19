@@ -121,10 +121,20 @@ func (a *App) GenerateImage(ctx context.Context, req dservice.ImageRequest) ([]d
 
 // GenerateImageWith runs one image request on an explicitly bound model —
 // a studio room's binding. The room's options replace the model's saved
-// options for this request; empty options send none.
+// options for this request; empty options send none. The call-owned fields
+// and references are revalidated against the model's reported studio
+// capabilities before the paid call.
 func (a *App) GenerateImageWith(ctx context.Context, providerID, modelID string, opts valueobject.MediaOptions, req dservice.ImageRequest) ([]dservice.Media, error) {
 	prov, model, err := a.resolveExplicit(ctx, providerID, modelID, enum.ModelTypeImage)
 	if err != nil {
+		return nil, err
+	}
+	params, err := valueobject.NewStudioParams(req.AspectRatio, req.Size, "", req.Count, 0, nil)
+	if err != nil {
+		return nil, apperror.New(400, "invalid studio parameters", err)
+	}
+	if err := a.studioCheck(ctx, providerID, modelID, enum.ModelTypeImage, opts, params,
+		map[string]int{"image": len(req.References)}); err != nil {
 		return nil, err
 	}
 	return a.generateImage(ctx, prov, model, opts, req)
@@ -269,9 +279,33 @@ func (a *App) GenerateVideo(ctx context.Context, req dservice.VideoRequest, prog
 }
 
 // GenerateVideoWith runs one video request on an explicitly bound model.
+// References carry audio only — image frames ride FirstFrame and
+// LastFrame — and the call-owned fields face the same studio capability
+// check the image path does.
 func (a *App) GenerateVideoWith(ctx context.Context, providerID, modelID string, opts valueobject.MediaOptions, req dservice.VideoRequest, progress dservice.VideoProgress) (dservice.Media, error) {
 	prov, model, err := a.resolveExplicit(ctx, providerID, modelID, enum.ModelTypeVideo)
 	if err != nil {
+		return dservice.Media{}, err
+	}
+	params, err := valueobject.NewStudioParams(req.AspectRatio, "", req.Resolution, 0, req.Duration, req.GenerateAudio)
+	if err != nil {
+		return dservice.Media{}, apperror.New(400, "invalid studio parameters", err)
+	}
+	audio := 0
+	for _, m := range req.References {
+		if modality(m.MediaType) != enum.ModalityAudio {
+			return dservice.Media{}, apperror.New(400, "studio video references must be audio", nil)
+		}
+		audio++
+	}
+	references := map[string]int{"audio": audio}
+	if req.FirstFrame != nil {
+		references["firstFrame"] = 1
+	}
+	if req.LastFrame != nil {
+		references["lastFrame"] = 1
+	}
+	if err := a.studioCheck(ctx, providerID, modelID, enum.ModelTypeVideo, opts, params, references); err != nil {
 		return dservice.Media{}, err
 	}
 	return a.generateVideo(ctx, prov, model, opts, req, progress)
@@ -325,10 +359,18 @@ func (a *App) GenerateMusic(ctx context.Context, req dservice.MusicRequest) (dse
 }
 
 // GenerateMusicWith runs one music request on an explicitly bound model —
-// a studio room's binding.
+// a studio room's binding. Music takes no call-owned parameters; a
+// reference image is the only capability-checked input.
 func (a *App) GenerateMusicWith(ctx context.Context, providerID, modelID string, opts valueobject.MediaOptions, req dservice.MusicRequest) (dservice.MusicResult, error) {
 	prov, model, err := a.resolveExplicit(ctx, providerID, modelID, enum.ModelTypeMusic)
 	if err != nil {
+		return dservice.MusicResult{}, err
+	}
+	references := map[string]int{}
+	if len(req.ReferenceImage) > 0 {
+		references["image"] = 1
+	}
+	if err := a.studioCheck(ctx, providerID, modelID, enum.ModelTypeMusic, opts, valueobject.StudioParams{}, references); err != nil {
 		return dservice.MusicResult{}, err
 	}
 	return a.music(ctx, prov, model, opts, req)
@@ -473,6 +515,33 @@ func (a *App) options(ctx context.Context, prov *aggregate.Provider, key string,
 			fmt.Sprintf("the %s model %s has saved options that cannot be sent — fix them in Settings → Models → %s: %v", media, model.ID(), modelsTab(media), err), nil)
 	}
 	return out, nil
+}
+
+// studioCheck enforces the bound model's reported studio capabilities on
+// an explicitly bound media call — a studio room's request. A request
+// asking only for defaults reads nothing and generates as before; any set
+// field or reference count is revalidated against fresh evidence before
+// the paid call, so a capability that changed since the picker read it
+// refuses rather than guesses.
+func (a *App) studioCheck(ctx context.Context, providerID, modelID string, kind enum.ModelType, opts valueobject.MediaOptions, params valueobject.StudioParams, references map[string]int) error {
+	asked := !params.IsZero()
+	for _, n := range references {
+		asked = asked || n != 0
+	}
+	if !asked {
+		return nil
+	}
+	media, caps, err := a.Capabilities(ctx, providerID, modelID, false)
+	if err != nil {
+		return err
+	}
+	if media != kind {
+		return apperror.New(400, "studio model type does not match the requested media", nil)
+	}
+	if err := caps.StudioForEndpoint(opts.Endpoint()).Validate(params, references); err != nil {
+		return apperror.New(400, "studio capabilities do not permit this request: "+err.Error(), err)
+	}
+	return nil
 }
 
 // modelsTab names the Settings → Models tab a media role sits on.

@@ -9,6 +9,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
@@ -415,8 +416,24 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 			author.ProviderID = prov.ID()
 		}
 		before := len(conv.Messages())
+		// One durable shadow per provider step (#302): every
+		// client-visible transcript event is journaled — synced — before
+		// it may publish, so a hard death mid-stream never loses what the
+		// owner watched. Each Send attempt gets a child ctx so a journal
+		// failure can cut that call promptly; it is a child of the turn
+		// ctx, so the parent's cancellation classification is unchanged.
+		// The recorder itself spans the step: a retried attempt only runs
+		// when nothing durable was journaled, so the journal can only
+		// ever hold one attempt's output.
+		rs := newReplyStream(d.Convs, convID, author)
+		var streamCtx context.Context
+		var streamCancel context.CancelFunc
 		var parts []entity.MessagePart
 		captureEvent := func(ev event.TurnEvent) {
+			if !rs.record(streamCtx, ev) {
+				streamCancel()
+				return
+			}
 			switch ev.Kind() {
 			case enum.TurnEventDelta, enum.TurnEventReasoning, enum.TurnEventReasoningSummary:
 				kind := entity.MessagePartText
@@ -443,15 +460,14 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 		}
 		// Provider call — one attempt plus bounded retries for
 		// transient upstream failures (rate limit, 5xx, transport).
-		// A retry is judged by what the attempt *persisted*, not by what
-		// the client already watched: streamed deltas are rebuilt per
-		// attempt from that attempt's own stream, and a failed attempt
-		// commits nothing, so retrying it adds no second copy to history.
-		// Anti-duplication therefore has two owners — this loop persists
-		// only the attempt that succeeds, and the client drops the failed
-		// attempt's rendered segment when it sees the retry_wait status.
-		// A client cancel, a non-transient status, or a call that already
-		// appended a message still ends the retries.
+		// Retry is safe only before the attempt made anything client-visible
+		// durable: once the journal has started, watched output can no longer
+		// be discarded and regenerated, so the failure path preserves that
+		// partial instead. Before the first durable piece the old anti-
+		// duplication rule still stands: the loop persists only the successful
+		// attempt, and the client drops a failed pre-output segment when it
+		// sees retry_wait. A client cancel, a non-transient status, or a
+		// call that already appended a message also ends the retries.
 		var added []entity.Message
 		var err error
 		var canceled bool
@@ -470,11 +486,25 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 			// parts from its own stream, so nothing the failed attempt
 			// showed can splice into the answer this one commits.
 			parts = nil
-			err = svc.Send(valueobject.WithCallPurpose(ctx, enum.CallPurposeTurn), conv, prov, bearerToken, bearerAccountID, wireModel, captureEvent)
+			streamCtx, streamCancel = context.WithCancel(ctx)
+			err = svc.Send(valueobject.WithCallPurpose(streamCtx, enum.CallPurposeTurn), conv, prov, bearerToken, bearerAccountID, wireModel, captureEvent)
+			// The stream is over — journal writes already rode their own
+			// detached ctx, so the child can die with the call.
+			streamCancel()
 			// Every attempt re-arms the idle fold's clock: the last call's
 			// end plus the cache lifetime it declared is what stays warm.
 			cacheExpiresAt = time.Now().Add(wireModel.PromptCacheLifetime(wireStyle, conv.PromptCacheRejected()))
 			added = conv.Messages()[before:]
+			if rs.err != nil {
+				// The journal refused mid-stream: the latch wins over
+				// whatever the adapter returned. Any suffix it appended
+				// is uncommitted — no domain rollback exists, so it
+				// stays in memory only and the storage error ends the
+				// turn before AppendMessage, Save, or tool execution.
+				// The durable journal prefix remains for startup
+				// recovery; it is deliberately not cleared here.
+				return rs.err
+			}
 			callError := apperror.As(err)
 			canceled = err != nil && (ctx.Err() != nil || (callError.StatusCode() == 408 && !callError.IsUpstream()))
 			if err == nil || canceled {
@@ -485,10 +515,13 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 			if callError.Code() == "dns_not_found" {
 				transient = false
 			}
-			// Only a message the call already appended blocks the retry:
-			// streamed output alone is not persistence, and the client
-			// discards its segment on the retry_wait this loop announces.
-			if !transient || len(added) > 0 {
+			// Only an attempt that produced no durable reply may retry:
+			// the client still discards that empty segment on retry_wait.
+			// Once output has journaled, the durable shadow already holds
+			// what the owner watched, so replaying the call would double it;
+			// the failure surfaces with the partial instead. A message the
+			// call already appended blocks the retry the same way.
+			if !transient || len(added) > 0 || rs.started {
 				break
 			}
 			// A provider that cannot be reached while the host itself is
@@ -497,7 +530,7 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 			// the failure is the provider's even when the network then drops.
 			networkFailure := !callError.IsUpstream() && status >= 502 && status <= 504
 			dnsFailure := callError.Code() == "dns_timeout" || callError.Code() == "dns_failure"
-			if (networkFailure || dnsFailure) && len(parts) == 0 && d.Network != nil {
+			if (networkFailure || dnsFailure) && !rs.started && d.Network != nil {
 				endpoint := ""
 				if prov != nil {
 					endpoint = prov.Endpoint()
@@ -574,7 +607,7 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 		// reasoning that arrived, plus tool calls whose argument deltas
 		// finished. Persist that partial message and mark those calls
 		// interrupted instead of dropping the turn from history.
-		if err != nil && !canceled && apperror.As(err).StatusCode() == 413 && len(added) == 0 && len(parts) == 0 && canFold() {
+		if err != nil && !canceled && apperror.As(err).StatusCode() == 413 && len(added) == 0 && len(parts) == 0 && !rs.started && canFold() {
 			// The provider says overflow even though our estimate
 			// disagreed — believe the provider once: compact and retry.
 			// The fold-and-retry needs a call that left nothing behind:
@@ -588,32 +621,29 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 		}
 		if err != nil && !canceled {
 			// A cancel landing mid-body-read can surface as an upstream
-			// error from the adapter — normalize before it misroutes.
+			// error from the adapter — normalize before it misroutes. A
+			// cancel that lands after the stream but before this
+			// classification still owes the journaled partial its
+			// commit: storage rides a detached ctx so the dead turn ctx
+			// cannot drop what the owner watched.
 			if ctx.Err() != nil {
+				if rs.started {
+					cause := interruptCause(ctx, err)
+					if perr := d.persistStreamPartial(context.WithoutCancel(ctx), convID, conv, rs, cause, nil); perr != nil {
+						return perr
+					}
+				}
 				return apperror.New(408, "turn canceled", ctx.Err())
 			}
 			// The failed call committed nothing, but the owner already
-			// watched its text stream in. Keep that output as an
-			// interrupted reply so the failure does not erase it, and so
-			// a Retry (turn.resume) continues from it instead of
-			// regenerating the answer from scratch.
-			if len(added) == 0 {
-				partial, ok, perr := interruptedReply(parts)
-				if perr != nil {
+			// watched its stream in. The journal holds that output as an
+			// interrupted reply — stable id, honest call stamps — so the
+			// failure does not erase it, and a Retry (turn.resume)
+			// continues from it instead of regenerating from scratch.
+			if len(added) == 0 && rs.started {
+				cause := interruptCause(ctx, err)
+				if perr := d.persistStreamPartial(ctx, convID, conv, rs, cause, nil); perr != nil {
 					return perr
-				}
-				if ok {
-					cause := interruptCause(ctx, err)
-					partial.SetAuthor(author)
-					partial.SetInterruptCause(cause)
-					conv.Append(partial)
-					conv.Interrupt(valueobject.TurnInterruption{Cause: cause, At: time.Now()})
-					if _, perr := d.Convs.AppendMessage(ctx, convID, partial); perr != nil {
-						return perr
-					}
-					if perr := d.Convs.Save(ctx, conv); perr != nil {
-						return perr
-					}
 				}
 			}
 			if conv.Terminal() != "interrupted" {
@@ -624,31 +654,31 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 		}
 		if canceled && len(added) == 0 {
 			if ctx.Err() != nil {
-				// The reply the owner watched stream is still history: keep it
-				// as an interrupted message before the turn reports the cancel,
-				// sealed with the cause that cut it. A restart that erased the
-				// partial would make the owner's last screen a lie.
+				// The reply the owner watched stream is still history:
+				// keep it as an interrupted message before the turn
+				// reports the cancel, sealed with the cause that cut
+				// it. A restart that erased the partial would make the
+				// owner's last screen a lie.
 				cause := interruptCause(ctx, err)
-				if partial, ok, perr := interruptedReply(parts); perr != nil {
-					return perr
-				} else if ok {
-					partial.SetAuthor(author)
-					partial.SetInterruptCause(cause)
-					if perr := stampInterrupted(ctx, &partial); perr != nil {
-						return perr
-					}
-					conv.Interrupt(valueobject.TurnInterruption{Cause: cause, At: time.Now()})
-					if _, perr := d.Convs.AppendMessage(context.WithoutCancel(ctx), convID, partial); perr != nil {
-						return perr
-					}
-					if perr := d.Convs.Save(context.WithoutCancel(ctx), conv); perr != nil {
+				jctx := context.WithoutCancel(ctx)
+				if rs.started {
+					if perr := d.persistStreamPartial(jctx, convID, conv, rs, cause, nil); perr != nil {
 						return perr
 					}
 				} else {
 					conv.Interrupt(valueobject.TurnInterruption{Cause: cause, At: time.Now()})
-					_ = d.Convs.Save(context.WithoutCancel(ctx), conv)
+					_ = d.Convs.Save(jctx, conv)
 				}
 				return apperror.New(408, "turn canceled", ctx.Err())
+			}
+			// The adapter surfaced the cancel itself — a non-upstream
+			// 408 — while the turn ctx still lives. Same graceful-cancel
+			// outcome: the journaled partial commits, then the error.
+			if rs.started {
+				cause := interruptCause(ctx, err)
+				if perr := d.persistStreamPartial(ctx, convID, conv, rs, cause, nil); perr != nil {
+					return perr
+				}
 			}
 			return err
 		}
@@ -656,7 +686,16 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 		// instead of trusting conv.Last(), so a misbehaving adapter can't
 		// duplicate the user line or silently drop output.
 		if len(added) == 0 {
-			return apperror.New(500, "adapter produced no message", fmt.Errorf("service appended 0 messages"))
+			adapterErr := apperror.New(500, "adapter produced no message", fmt.Errorf("service appended 0 messages"))
+			if rs.started {
+				// The owner watched a reply stream in but the adapter
+				// committed nothing — the journal's ordered partial is
+				// still history; keep it, then fail the turn honestly.
+				if perr := d.persistStreamPartial(ctx, convID, conv, rs, interruptCause(ctx, adapterErr), adapterErr); perr != nil {
+					return perr
+				}
+			}
+			return adapterErr
 		}
 		if len(parts) > 0 {
 			conv.Last().SetParts(parts)
@@ -686,14 +725,36 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 		} else {
 			conv.SetTerminal("completed")
 		}
-		for _, m := range added {
-			if _, err := d.Convs.AppendMessage(persistCtx, convID, m); err != nil {
+		// The step's reply — its last assistant append — adopts the
+		// journal's reserved id through the recorder, so the canonical
+		// commit reconciles by identity. Every other appended message
+		// keeps the ordinary path; the id is never stamped twice.
+		stampIdx := -1
+		for i := range added {
+			if added[i].Role() == enum.RoleAssistant {
+				stampIdx = i
+			}
+		}
+		for i := range added {
+			if i == stampIdx {
+				if err := rs.persist(persistCtx, &added[i]); err != nil {
+					return err
+				}
+				continue
+			}
+			if _, err := d.Convs.AppendMessage(persistCtx, convID, added[i]); err != nil {
 				return err
 			}
 		}
 		// Meta (usage counters) travels with each step — a crash mid-loop
 		// leaves messages and accounting consistent.
 		if err := d.Convs.Save(persistCtx, conv); err != nil {
+			return err
+		}
+		// Canonical commit landed — the journal's work is done until the
+		// next step's recorder begins a new one. This runs before any
+		// tool execution, compaction, or next step.
+		if err := rs.clear(persistCtx); err != nil {
 			return err
 		}
 		if canceled || ctx.Err() != nil {
@@ -855,7 +916,26 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 		// restores it). Executor failures become tool output — the
 		// model deserves honest results — while context
 		// cancellation aborts the whole turn.
-		err := func() error {
+		//
+		// The call's streamed preview is journaled before it may
+		// publish (#302): a hard death mid-tool leaves recoverable
+		// evidence on this message's pending call instead of a blank
+		// row. One recorder and one execution child context per call;
+		// pmu serializes the recorder, the streamed-prefix bookkeeping,
+		// and publication so executor callbacks stay ordered and never
+		// touch the aggregate. The parent ctx still owns outcome
+		// classification — only the storage latch reads tr.err.
+		tr := newToolReplyStream(d.Convs, convID, *last, call.ID())
+		execCtx, execCancel := context.WithCancel(ctx)
+		var pmu sync.Mutex
+		err := func() (retErr error) {
+			defer func() {
+				pmu.Lock()
+				if tr.err != nil {
+					retErr = tr.err
+				}
+				pmu.Unlock()
+			}()
 			var out string
 			failed := false
 			spilled := false
@@ -891,10 +971,11 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 					break
 				}
 			}
-			// Live chunks flow to the frontend scoped by call id —
-			// they are a preview, never history; only the Execute
-			// result lands in output. What the client already saw is
-			// kept as a bounded head, so the settled tail can be sent
+			// Live chunks flow to the frontend scoped by call id. On a
+			// healthy finish they remain a preview and only the Execute
+			// result lands in canonical output; the journal is crash
+			// evidence, not a second result. What the client already saw
+			// is kept as a bounded head, so the settled tail can be sent
 			// as the rest instead of a second copy — and a command that
 			// streams a hundred megabytes does not sit in this turn's
 			// memory twice.
@@ -902,6 +983,8 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 			streamedOver := false
 			var streamed strings.Builder
 			emit := func(chunk string) {
+				pmu.Lock()
+				defer pmu.Unlock()
 				emitted = true
 				if !streamedOver {
 					if streamed.Len()+len(chunk) > streamedHeadBytes {
@@ -913,9 +996,20 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 						streamed.WriteString(chunk)
 					}
 				}
-				if onEvent != nil {
-					onEvent(event.NewToolOutputEvent(call, chunk))
+				if onEvent == nil {
+					return
 				}
+				ev := event.NewToolOutputEvent(call, chunk)
+				// The preview is durable before it may publish: with no
+				// subscriber there is nothing to journal, an empty
+				// chunk carries nothing, and a journal refusal
+				// suppresses this chunk and every later one while
+				// cutting the executor's own context.
+				if chunk != "" && !tr.record(execCtx, ev) {
+					execCancel()
+					return
+				}
+				onEvent(ev)
 			}
 			tool, registered := driver.Tool(call.Name())
 			// The registered executor's own schema is the last word: an
@@ -1001,7 +1095,7 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 				// tools: ref resolution, argument validation, the same
 				// guard/deadline/result path a declared call gets.
 				var aerr error
-				out, outAtts, failed, aerr = d.mcpCall(ctx, driver, call, emit)
+				out, outAtts, failed, aerr = d.mcpCall(execCtx, driver, call, emit)
 				if aerr != nil {
 					return aerr
 				}
@@ -1031,9 +1125,9 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 				// recorded as its own timed-out outcome and the turn
 				// continues; only the parent ctx dying takes the cancel
 				// path below.
-				deadlineCtx, deadlineStop := ctx, context.CancelFunc(func() {})
+				deadlineCtx, deadlineStop := execCtx, context.CancelFunc(func() {})
 				if !dservice.Unbounded(call.Name()) {
-					deadlineCtx, deadlineStop = context.WithTimeout(ctx, toolCallDeadline)
+					deadlineCtx, deadlineStop = context.WithTimeout(execCtx, toolCallDeadline)
 				}
 				// The recover boundary for a tool's own bug: a panic becomes
 				// the call's failed result — the model reads an honest error
@@ -1117,6 +1211,17 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 			if emitted && !streamedOver && len(out) > streamed.Len() && strings.HasPrefix(out, streamed.String()) {
 				emit(out[streamed.Len():])
 			}
+			// Every preview write is complete now. A journal refusal at
+			// any point — including the settled tail emitted above — is
+			// the call's outcome before canonical settlement: the result
+			// never settles canonical, the terminal event never publishes,
+			// and the durable prefix stays for boot recovery.
+			pmu.Lock()
+			jerr := tr.err
+			pmu.Unlock()
+			if jerr != nil {
+				return jerr
+			}
 			// Every result the model will see clipped owes a complete
 			// copy: a tool that spilled its own output says so in
 			// res.Spilled and is left alone; anything else over the
@@ -1175,21 +1280,66 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 			// The media the call produced rides the event, so the owner sees
 			// what the model is shown without waiting for the turn to end.
 			call.SetOutputAttachments(outAtts)
-			if onEvent != nil {
-				onEvent(event.NewToolResultEvent(call, failed))
-			}
 			for _, tc := range last.ToolCalls() {
 				if tc.ID() == call.ID() {
-					// The result is already computed. A ctx that died between
-					// the in-memory record and this patch must not drop
-					// it: persistInterrupted skips calls that HasOutput.
-					return d.Convs.UpdateToolCallOutput(context.WithoutCancel(ctx), convID, tc)
+					// Canonical patch first: the recorded result is
+					// history before the terminal event may claim it
+					// settled — and the event publishes only after the
+					// journal cleared, so a client never sees a settled
+					// row whose preview evidence could still be lost. A
+					// ctx that died between the in-memory record and
+					// this patch must not drop it: the write rides
+					// detached, and persistInterrupted skips calls
+					// that HasOutput.
+					if uerr := d.Convs.UpdateToolCallOutput(context.WithoutCancel(ctx), convID, tc); uerr != nil {
+						return uerr
+					}
+					pmu.Lock()
+					jerr := tr.err
+					pmu.Unlock()
+					if jerr != nil {
+						return jerr
+					}
+					if cerr := tr.clear(context.WithoutCancel(ctx)); cerr != nil {
+						return cerr
+					}
+					if onEvent != nil {
+						onEvent(event.NewToolResultEvent(call, failed))
+					}
+					return nil
 				}
 			}
 			return apperror.New(500, "tool output lost", fmt.Errorf("call %s vanished after update", call.ID()))
 		}()
+		execCancel()
 		if err != nil {
+			pmu.Lock()
+			jerr := tr.err
+			pmu.Unlock()
+			if jerr != nil {
+				// The storage latch is the call's outcome — it must
+				// never be masked by the shared ctx.Err() branches,
+				// and no later pending call may execute.
+				failConversation(conv, jerr)
+				_ = d.Convs.Save(context.WithoutCancel(ctx), conv)
+				return hitMediaLimit, jerr
+			}
 			if ctx.Err() != nil {
+				// A cancel inside the executor with a started journal
+				// owes the preview its evidence: patch the canonical
+				// call from the journal and reflect it on the
+				// in-memory message before persistInterrupted would
+				// stamp this call with a blank marker over it.
+				pmu.Lock()
+				started := tr.started
+				pmu.Unlock()
+				if started {
+					if perr := d.preserveToolPreview(ctx, convID, last, call.ID(), tr); perr != nil {
+						failConversation(conv, perr)
+						_ = d.Convs.Save(context.WithoutCancel(ctx), conv)
+						return hitMediaLimit, perr
+					}
+				}
 				cause := interruptCause(ctx, err)
 				last.SetInterruptCause(cause)
 				conv.Interrupt(valueobject.TurnInterruption{Cause: cause, At: time.Now()})
@@ -1354,32 +1504,36 @@ func stampInterrupted(ctx context.Context, msg *entity.Message) error {
 // output budget, applied to the turn's own copy.
 const streamedHeadBytes = 64 << 10
 
-// interruptedReply is the reply a failed call streamed before it broke:
-// the text and reasoning the owner already saw, in arrival order. Tool-call
-// parts are dropped — their calls never reached history. Without answer
-// text there is nothing for a Retry to replay, so no reply is kept (ok=false).
-func interruptedReply(parts []entity.MessagePart) (entity.Message, bool, error) {
-	var text strings.Builder
-	kept := make([]entity.MessagePart, 0, len(parts))
-	for _, p := range parts {
-		switch p.Kind {
-		case entity.MessagePartText:
-			text.WriteString(p.Text)
-		case entity.MessagePartToolCall:
-			continue
-		}
-		kept = append(kept, p)
-	}
-	if text.Len() == 0 {
-		return entity.Message{}, false, nil
-	}
-	msg, err := entity.NewMessage(enum.RoleAssistant, text.String())
+// persistStreamPartial commits the step journal's interrupted projection
+// as the turn's canonical partial reply: the message keeps the head's
+// reserved id, author, and start time with every journaled call closed
+// honestly, appended on the turn owner beside the recorded outcome —
+// interruption by default, failure when the caller passes one (the
+// adapter-contract violation). Persisted through the recorder so the
+// idempotent commit reconciles by identity, saved, then the journal
+// clears: canonical first, evidence second. A journal that projects to
+// nothing reports ok inside readInterruptedReply and this is a no-op.
+func (d Deps) persistStreamPartial(ctx context.Context, convID string, conv *aggregate.Conversation, rs *replyStream, cause enum.InterruptCause, fail error) error {
+	partial, ok, err := readInterruptedReply(ctx, d.Convs, convID, cause)
 	if err != nil {
-		return entity.Message{}, false, err
+		return err
 	}
-	msg.SetParts(kept)
-	msg.SetFinishReason(enum.FinishReasonInterrupted)
-	return msg, true, nil
+	if !ok {
+		return nil
+	}
+	conv.Append(partial)
+	if fail != nil {
+		failConversation(conv, fail)
+	} else {
+		conv.Interrupt(valueobject.TurnInterruption{Cause: cause, At: time.Now()})
+	}
+	if err := rs.persist(ctx, &partial); err != nil {
+		return err
+	}
+	if err := d.Convs.Save(ctx, conv); err != nil {
+		return err
+	}
+	return rs.clear(ctx)
 }
 
 // persistInterrupted writes the interrupted marker for calls that are
@@ -1409,6 +1563,34 @@ func (d Deps) persistInterrupted(ctx context.Context, convID string, msg *entity
 		}
 	}
 	return nil
+}
+
+// preserveToolPreview commits a canceled call's journaled preview as its
+// canonical failed evidence before the turn's cancel stamping runs:
+// recoverToolStream patches the stored call, the in-memory message
+// reflects the returned call so persistInterrupted skips it, and the
+// journal clears only after the patch landed. A storage failure here is
+// the caller's to surface — the journal stays for boot recovery.
+func (d Deps) preserveToolPreview(ctx context.Context, convID string, last *entity.Message, callID string, tr *replyStream) error {
+	jctx := context.WithoutCancel(ctx)
+	head, pieces, err := d.Convs.ReadReplyStream(jctx, convID)
+	if err != nil {
+		return err
+	}
+	if len(pieces) == 0 {
+		return tr.clear(jctx)
+	}
+	call, err := recoverToolStream(jctx, d.Convs, convID, head, pieces, interruptCause(ctx, nil))
+	if err != nil {
+		return err
+	}
+	if err := last.SetToolOutput(callID, call.Output()); err != nil {
+		return err
+	}
+	if err := last.SetToolFailed(callID, call.Failed()); err != nil {
+		return err
+	}
+	return tr.clear(jctx)
 }
 
 // hasMessage reports whether the turn's own view already carries a message id —

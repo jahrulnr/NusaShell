@@ -73,6 +73,7 @@ func NewConfig() Config {
 	// own default, then the provider's.
 	c.Models.Threads.Effort = enum.EffortDefault
 	c.Models.Chat.Effort = enum.EffortDefault
+	c.Models.Worker.Effort = enum.EffortDefault
 	// The events leaves are per-category switches that only exist once the
 	// owner turns one off; the schema document still carries every category
 	// so `config set notifications.events.<category>` resolves. A file

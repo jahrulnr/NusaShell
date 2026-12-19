@@ -39,8 +39,9 @@ func Skill(runtime SkillRuntime) Catalog {
 				InputSchema: schema(map[string]any{})},
 			{Name: "read", ReadOnly: true, Description: oneLine(`Read one named skill exactly as this catalog resolves it. The JSON answer
 				carries name, path, directory, source, digest, and file — the full SKILL.md text with plugin
-				variables expanded. A workspace or global name answers as unknown. Read only the skill you
-				mean to apply.`),
+				variables expanded. A workspace or global skill name answers as unknown; that is expected, not an
+				error: such a skill lives in the agent harness's own catalog, so use the harness's own skill tool
+				or carry on without it. Read only the skill you mean to apply.`),
 				InputSchema: schema(map[string]any{
 					"name": str("The skill name exactly as list shows it"),
 				}, "name")},

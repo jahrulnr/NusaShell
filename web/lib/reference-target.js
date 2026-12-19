@@ -6,9 +6,9 @@
 // once, so the action and the drop write the same chip.
 // It never sends a message and never spends a draft.
 import { state, emit, toast, currentRoomId } from './store.js';
-import { navigate, room, freshRoom, attachWorkspaceFile, studioModel } from './chat.js';
+import { navigate, room, freshRoom, attachWorkspaceFile, studioIntakeState } from './chat.js';
 import { placeParams } from './place.js';
-import { intakeFor, studioKind, mediaKindOf } from './studio-intake.js';
+import { intakeFor } from './studio-intake.js';
 
 // closeForComposer clears what would cover the composer on a phone-width
 // layout — the side pane and the overlays are full-screen there — before
@@ -19,16 +19,6 @@ function closeForComposer() {
   for (const r of Object.values(state.rooms)) if (r.pane != null) r.pane = null;
   if (state.preview) state.preview = null;
   if (state.sidebarOpen) state.sidebarOpen = false;
-}
-
-// intakeStateFor is the state a drop's intakeFor call carries, read off the
-// target room the same way the composer reads its own.
-function intakeStateFor(r) {
-  const model = studioKind(r) ? studioModel(r) : null;
-  return {
-    inputs: model?.inputModalities || [],
-    held: (r.files || []).filter((f) => !f.pickId && mediaKindOf(f.mediaType || f.name) === 'image').length,
-  };
 }
 
 export function referenceInMessage(candidate) {
@@ -61,7 +51,7 @@ export function referenceInMessage(candidate) {
   // The same verdict a drop gets: a studio room attaches the file kinds its
   // medium takes, refuses the rest, and still takes mentions. A refusal
   // toasts its reason and queues nothing.
-  const verdict = intakeFor(r, { kind: c.kind, name: c.name, path: c.id }, intakeStateFor(r));
+  const verdict = intakeFor(r, { kind: c.kind, name: c.name, path: c.id }, studioIntakeState(r));
   if (verdict.action === 'refuse') { toast(verdict.message, 'info'); return false; }
   closeForComposer();
   if (verdict.action === 'attach') {

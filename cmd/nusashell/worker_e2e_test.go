@@ -146,9 +146,10 @@ func (q e2eRequest) toolNames() []string {
 
 // scriptAnswer is what the fake provider writes for one request.
 type scriptAnswer struct {
-	content   string
-	toolCalls []e2eCall
-	gate      <-chan struct{} // when non-nil the handler waits before answering
+	content      string
+	toolCalls    []e2eCall
+	streamChunks []string        // when non-empty, answer as SSE content deltas before the terminal chunk
+	gate         <-chan struct{} // when non-nil the handler waits before the terminal answer
 }
 
 type e2eCall struct {
@@ -162,6 +163,8 @@ type e2eCall struct {
 var e2eMarkers = []string{
 	"settled:",
 	"E2E-RESTART-WORKER",
+	"E2E-STREAM-CRASH",
+	"E2E-TOOL-CRASH",
 	"E2E-WORKER-1", "E2E-WORKER-2", "E2E-WORKER-3",
 	"E2E-CAPW-1", "E2E-CAPW-2", "E2E-CAPW-3",
 	"E2E-CAPS-A", "E2E-CAPS-B",
@@ -197,6 +200,69 @@ func workerE2EProvider(rec *e2eRecorder, script func(marker, userText string, st
 		stage := stages[marker]
 		stageMu.Unlock()
 		ans := script(marker, userText, stage, tools)
+		if len(ans.streamChunks) > 0 {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.Header().Set("Cache-Control", "no-cache")
+			flusher, ok := w.(http.Flusher)
+			if !ok {
+				http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+				return
+			}
+			writeSSE := func(payload any) bool {
+				raw, err := json.Marshal(payload)
+				if err != nil {
+					return false
+				}
+				if _, err := fmt.Fprintf(w, "data: %s\n\n", raw); err != nil {
+					return false
+				}
+				flusher.Flush()
+				return true
+			}
+			for _, chunk := range ans.streamChunks {
+				if !writeSSE(map[string]any{
+					"id": "chatcmpl-e2e", "object": "chat.completion.chunk", "created": 0, "model": "m1",
+					"choices": []map[string]any{{"index": 0, "delta": map[string]any{"content": chunk}}},
+				}) {
+					return
+				}
+			}
+			if ans.gate != nil {
+				select {
+				case <-ans.gate:
+				case <-r.Context().Done():
+					return
+				}
+			}
+			delta := map[string]any{}
+			reason := "stop"
+			if len(ans.toolCalls) > 0 {
+				reason = "tool_calls"
+				calls := make([]map[string]any, 0, len(ans.toolCalls))
+				for i, c := range ans.toolCalls {
+					calls = append(calls, map[string]any{
+						"index": i,
+						"id":    fmt.Sprintf("call_%d_%d", stage, i),
+						"type":  "function",
+						"function": map[string]any{
+							"name":      c.name,
+							"arguments": c.args,
+						},
+					})
+				}
+				delta["tool_calls"] = calls
+			}
+			if !writeSSE(map[string]any{
+				"id": "chatcmpl-e2e", "object": "chat.completion.chunk", "created": 0, "model": "m1",
+				"choices": []map[string]any{{"index": 0, "delta": delta, "finish_reason": reason}},
+				"usage":   map[string]any{"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+			}) {
+				return
+			}
+			_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+			flusher.Flush()
+			return
+		}
 		if ans.gate != nil {
 			select {
 			case <-ans.gate:
@@ -299,6 +365,11 @@ func newWorkerE2E(t *testing.T, caps appcontrol.WorkerCaps, script func(marker, 
 
 	control := appcontrol.New(context.Background(), app, hub, app, app, app, uploads,
 		nil, nil, nil, nil, slog.Default(), nil, nil, caps)
+	// Mirror serve.go: a worker spawn that names no runtime resolves from
+	// the Worker model; here the e2e provider's m1 plays that role.
+	control.UseWorkerDefault(func() (appcontrol.WorkerDefault, error) {
+		return appcontrol.WorkerDefault{Provider: prov.ID(), Model: model.ID()}, nil
+	})
 
 	boardApp := appboard.New(repoboard.New(db), app, uploads, control, appboard.Options{Log: slog.Default(), Spawner: control})
 
@@ -854,6 +925,9 @@ func TestWorkerRestartSettlesOnce(t *testing.T) {
 	hub2 := wsconv.NewHub(context.Background(), app2)
 	control2 := appcontrol.New(context.Background(), app2, hub2, app2, app2, app2, uploads,
 		nil, nil, nil, nil, slog.Default(), nil, nil, appcontrol.WorkerCaps{MaxConcurrent: 3, MaxPerTurn: 4})
+	control2.UseWorkerDefault(func() (appcontrol.WorkerDefault, error) {
+		return appcontrol.WorkerDefault{Provider: fx.prov.ID(), Model: fx.model.ID()}, nil
+	})
 	boardApp2 := appboard.New(repoboard.New(db), app2, uploads, control2, appboard.Options{Log: slog.Default(), Spawner: control2})
 	pool2 := toolmcp.NewPool()
 	t.Cleanup(pool2.Close)

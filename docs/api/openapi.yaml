@@ -1056,13 +1056,17 @@ paths:
     get:
       operationId: getMediaCapabilities
       tags: [providers]
-      summary: Generation options an image or video model takes
+      summary: Generation options a media model takes
       description: |
         Reads which generation options the provider publishes for one
-        image or video model, for the Settings editor of `mediaOptions`.
-        OpenRouter is read live — `/images/models/{id}/endpoints` for
-        images; `/videos/models` with `/models/{id}/endpoints` for video —
-        and cached in memory for 15 minutes. An option is offered only
+        media model — image, video, speech, speech-to-text, or music —
+        for the Settings editor of `mediaOptions`. A speech,
+        speech-to-text, or music model answers the fields its adapter
+        sends on one implicit endpoint, typed from the adapter, with no
+        read. OpenRouter is read live for image and video —
+        `/images/models/{id}/endpoints` for images; `/videos/models`
+        with `/models/{id}/endpoints` for video — and cached in memory
+        for 15 minutes. An option is offered only
         with a value type: enum and range options come typed from the
         metadata; a provider-specific option needs a type NusaShell
         verified for that model and upstream, and is otherwise listed in
@@ -1079,7 +1083,7 @@ paths:
           in: query
           required: true
           schema: { type: string }
-          description: Model id in the provider's catalog; it must be an image or video model (else `400`).
+          description: Model id in the provider's catalog; it must be an image, video, speech, speech-to-text, or music model (else `400`).
         - name: endpoint
           in: query
           required: false
@@ -3659,10 +3663,12 @@ paths:
       description: |
         For channels that send on request (WhatsApp): text, a reply, an
         edit, a revoke, a reaction, media, a sticker, a location, a contact,
-        an event, or a poll, as `nusashell channel whatsapp send` does. The
-        body is one JSON object whose keys depend on the kind; its size is
-        bounded by the channel's file limit. A failure to send is `502
-        send_failed`.
+        an event, or a poll, as `nusashell channel whatsapp send` does. In a
+        WhatsApp group, text/reply `@<digits>` person markers and the
+        standalone lowercase `@all` token become native mentions; see
+        `contract.md`. The body is one JSON object whose keys depend on the
+        kind; its size is bounded by the channel's file limit. A failure to
+        send is `502 send_failed`.
       requestBody:
         required: true
         content:
@@ -10372,7 +10378,8 @@ components:
         carries open records only, so `status` is `waiting` or `held`;
         `holdReason` names the rule that held it — `aged` (past the hold
         window) or `failed` (the room's last turn ended failed or
-        owner-stopped). `targetTurnId` names the turn a steer targeted
+        owner-stopped, or a queued send failed before dispatch).
+        `targetTurnId` names the turn a steer targeted
         when it was accepted; a record is not listed while that turn is still live in this process, `origin` is the acceptance's provenance
         kind. `input` carries the restorable submission resolved for the
         draft — references, live upload refs, annotation notes, the
@@ -11408,17 +11415,19 @@ components:
     MediaOptions:
       type: object
       description: |
-        Generation defaults for an image or video model, and the voice and
-        language defaults for a speech or speech-to-text model. An image or
+        Generation defaults for an image or video model, the voice and
+        language defaults for a speech or speech-to-text model, and the
+        duration default for a music model. An image or
         video request carries every saved value after a check against the
         provider's live capabilities; a value that cannot be checked, or
         that the selected upstream does not take, stops the request before
         any paid call rather than being dropped, and `generate_image` /
-        `generate_video` cannot override them. A speech-to-text or speech
-        request uses a saved value only for a field the call left empty
-        (`voice`, `instructions`, `speed`, `language`, `prompt`), so a
-        caller's own choice wins. An absent key is the provider default; a
-        present value — `false`, `0`, `"auto"` — is sent.
+        `generate_video` cannot override them. A speech-to-text, speech,
+        or music request uses a saved value only for a field the call
+        left empty (`voice`, `instructions`, `speed`, `language`,
+        `prompt`, `duration`), so a caller's own choice wins. An absent
+        key is the provider default; a present value — `false`, `0`,
+        `"auto"` — is sent.
       properties:
         endpoint:
           type: string
@@ -11457,7 +11466,7 @@ components:
         description: { type: string }
         warning: { type: string }
         type: { type: string, enum: [enum, integer, number, boolean, string] }
-        values: { type: array, items: { type: string }, description: enum members }
+        values: { type: array, items: { type: string }, description: "enum members; on integer/number a closed allowlist of decimal strings — min/max alone describe a continuous range only when values is empty" }
         min: { type: number }
         max: { type: number }
         maxLength: { type: integer, description: string bytes }
@@ -11465,7 +11474,7 @@ components:
 
     MediaCapabilities:
       type: object
-      required: [media, status, aggregated, endpoint, endpoints, options, providerOptions, unavailable, fetchedAt]
+      required: [media, status, aggregated, endpoint, endpoints, options, providerOptions, unavailable, fetchedAt, studio]
       properties:
         media:
           type: string
@@ -11510,6 +11519,68 @@ components:
             additionalProperties: false
           description: Options the selected upstream lists that NusaShell never sends, with the reason.
         fetchedAt: { type: string, format: date-time }
+        studio: { $ref: "#/components/schemas/StudioCapabilities" }
+      additionalProperties: false
+
+    StudioCapabilities:
+      type: object
+      required: [parameters, references]
+      description: |
+        Studio capabilities report verified support for exposing
+        call-owned controls. An unknown capability is not evidence for
+        exposing a new control, but it is not a denial either: an
+        explicitly supplied value is passed to the provider, while an
+        unsupported capability or a value outside a supported
+        descriptor/maxCount is rejected before the paid call. maxCount 0
+        means the supported reference has no declared maximum.
+      properties:
+        parameters:
+          type: object
+          required: [aspectRatio, size, resolution, count, duration, generateAudio]
+          properties:
+            aspectRatio: { $ref: "#/components/schemas/StudioParameterCapability" }
+            size: { $ref: "#/components/schemas/StudioParameterCapability" }
+            resolution: { $ref: "#/components/schemas/StudioParameterCapability" }
+            count: { $ref: "#/components/schemas/StudioParameterCapability" }
+            duration: { $ref: "#/components/schemas/StudioParameterCapability" }
+            generateAudio: { $ref: "#/components/schemas/StudioParameterCapability" }
+          additionalProperties: false
+        references:
+          type: object
+          required: [image, firstFrame, lastFrame, audio]
+          properties:
+            image: { $ref: "#/components/schemas/StudioReferenceCapability" }
+            firstFrame: { $ref: "#/components/schemas/StudioReferenceCapability" }
+            lastFrame: { $ref: "#/components/schemas/StudioReferenceCapability" }
+            audio: { $ref: "#/components/schemas/StudioReferenceCapability" }
+          additionalProperties: false
+      additionalProperties: false
+
+    StudioParameterCapability:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [unknown, supported, unsupported]
+        descriptor:
+          $ref: "#/components/schemas/MediaOptionDescriptor"
+          description: Present only on a supported parameter.
+      additionalProperties: false
+
+    StudioReferenceCapability:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [unknown, supported, unsupported]
+        maxCount:
+          type: integer
+          minimum: 0
+          description: |
+            Declared upper bound, present only on a supported reference;
+            0 means the supported reference has no declared maximum.
       additionalProperties: false
 
     Modality:
@@ -11804,7 +11875,7 @@ components:
           additionalProperties: false
         models:
           type: object
-          required: [threads, chat, utility, embedding, rerank, transcription, image, video, speech, music]
+          required: [threads, chat, worker, utility, embedding, rerank, transcription, image, video, speech, music]
           description: The model for each job the app runs on its own; read when the job runs, so a change applies at once. An empty role is unassigned.
           properties:
             threads:
@@ -11840,6 +11911,18 @@ components:
                   type: string
                   enum: ["", default, none, minimal, low, medium, high, xhigh, max]
                   description: Reasoning effort the chat role starts on; only with a provider+model binding — an agent carries its own.
+              additionalProperties: false
+            worker:
+              type: object
+              required: [provider, model]
+              description: What an ephemeral worker runs on when its spawn names no provider and model and its persona brings none — a provider and model with an optional effort. No `agent` or `fusion` (a worker's read envelope bounds only the harness tool surface); unassigned, a worker spawn is refused `409` and never falls back to `threads` or the parent room's model.
+              properties:
+                provider: { type: string }
+                model: { type: string }
+                effort:
+                  type: string
+                  enum: ["", default, none, minimal, low, medium, high, xhigh, max]
+                  description: Reasoning effort a worker starts on; needs a provider and model.
               additionalProperties: false
             utility: { $ref: "#/components/schemas/UtilityModelRole" }
             embedding: { $ref: "#/components/schemas/ModelRole" }

@@ -4,12 +4,14 @@
 // answers and never guesses a state. A path is only operable while the reading
 // holds it, so a move the pane did not see is refused by the server, not by a
 // rule copied here.
-import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
+import { html, useEffect, useMemo, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { api, errorText } from '../lib/api.js';
 import { askConfirm, toast, emit } from '../lib/store.js';
 import { changeBadge, changeDeleted, changeName, changeTone, commitBlock, repoChoices, splitChanges, useGitRepos } from '../lib/git.js';
 import { generateKey, pendingGenerate, startGenerate, subscribeGenerate, takeSettled } from '../lib/git-generate.js';
 import { diffSides } from '../lib/gitdiff.js';
+import { useAutoGrow } from '../lib/autogrow.js';
+import { useWide } from '../lib/breakpoint.js';
 import { Icon } from './icons.js';
 import { cx, Button, IconButton, Spinner, ErrorBlock, Dialog, Popover } from './ui.js';
 import { RootPicker } from './pickers.js';
@@ -22,6 +24,9 @@ import { ReferenceSource, ReferenceMenuItem } from './reference-source.js';
 // actions simply stay visible. The rule is in styles/app.css because this
 // build's Tailwind emits no pointer-* variant.
 const revealCls = 'git-row-actions';
+
+// boxCls is the commit message's editor; its measure mirror shares the box and type.
+const boxCls = 'block w-full resize-none bg-transparent border-0 outline-none px-2.5 pt-1.5 pb-1.5 text-[13px] placeholder:text-faint disabled:opacity-60';
 
 const baseName = (path) => String(path || '').replace(/\/+$/, '').split('/').pop() || path;
 
@@ -70,6 +75,7 @@ export function GitPane({ place, room: r, roots }) {
   const [note, setNote] = useState(null);
   const [diff, setDiff] = useState(null);
   const box = useRef(null);
+  const mirror = useRef(null);
   const noteBox = useRef(null);
   const gen = useRef(0);
   const keyRef = useRef('');
@@ -101,16 +107,6 @@ export function GitPane({ place, room: r, roots }) {
   useEffect(() => {
     if (noteBox.current) noteBox.current.scrollTop = noteBox.current.scrollHeight;
   }, [note]);
-
-  // grow keeps the message box as tall as its text, up to six lines: a
-  // generated message usually carries a body, and clipping it would hide the
-  // very thing the owner is asked to review.
-  const grow = () => {
-    const el = box.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    el.style.height = Math.min(el.scrollHeight || 0, 132) + 'px';
-  };
 
   // The default repository is the place's primary folder when git serves it,
   // else the first one that is served — the server lists roots primary first.
@@ -162,14 +158,7 @@ export function GitPane({ place, room: r, roots }) {
     }
     // A done settle wrote the room's message draft; show it unless the
     // owner has typed since — typing marks touched and wins.
-    if (!touched.current.message) {
-      const text = r?.panes?.git?.message || '';
-      setMessage(text);
-      if (box.current) {
-        box.current.value = text;
-        grow();
-      }
-    }
+    if (!touched.current.message) setMessage(r?.panes?.git?.message || '');
   }), []);
 
   // The kept view's git slice can land after this pane mounted: apply it
@@ -194,6 +183,11 @@ export function GitPane({ place, room: r, roots }) {
   // block is the reason Commit cannot run, for the tooltip a disabled button
   // cannot show itself; '' while the gate is open.
   const block = commitBlock(status, groups, message);
+  // The message box grows with its text, as the composer draft does: a
+  // generated message usually carries a body, and clipping it would hide the
+  // very thing the owner is asked to review. It is mounted only while the pane
+  // has a folder to write for, so that mount is its key.
+  useAutoGrow(box, mirror, message, repos.status === 'error' || !available.length ? '' : key);
 
   // apply takes the reading a mutation answered: the server already re-read
   // the repository after acting, so the pane shows that, not a local guess. A
@@ -256,8 +250,6 @@ export function GitPane({ place, room: r, roots }) {
     const res = await act('commit', '', () => api.gitCommit(place, { root: active, message }));
     if (!res) return;
     writeMessage('');
-    if (box.current) box.current.value = '';
-    grow();
     toast('Committed ' + (res.hash || '') + (res.subject ? ' — ' + res.subject : ''));
   };
 
@@ -267,11 +259,7 @@ export function GitPane({ place, room: r, roots }) {
     // room, and a remount reads pendingGenerate/takeSettled for the state.
     const job = startGenerate(genKeyRef.current, () => api.gitMessage(place, { root: active }), (text) => keepGit(r, { message: text }));
     const text = await job.promise;
-    if (typeof text === 'string') {
-      setMessage(text);
-      if (box.current) box.current.value = text;
-      grow();
-    }
+    if (typeof text === 'string') setMessage(text);
     return null;
   });
 
@@ -318,13 +306,14 @@ export function GitPane({ place, room: r, roots }) {
     </div>
 
     <div class="px-2 pt-2 pb-2 shrink-0">
-      <div class="rounded-lg border border-line bg-raised focus-within:border-accent">
-        <textarea ref=${box} rows="2" aria-label="Commit message" placeholder="Message (Ctrl+Enter to commit)" class="block w-full resize-none bg-transparent border-0 outline-none px-2.5 pt-1.5 pb-1.5 text-[13px] placeholder:text-faint disabled:opacity-60"
+      <div class="relative rounded-lg border border-line bg-raised focus-within:border-accent">
+        <textarea ref=${box} rows="2" aria-label="Commit message" placeholder="Message (Ctrl+Enter to commit)" class=${boxCls}
           value=${message} disabled=${generating}
-          onInput=${(e) => { writeMessage(e.target.value); grow(); }}
+          onInput=${(e) => writeMessage(e.target.value)}
           onKeyDown=${(e) => {
             if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing) { e.preventDefault(); commit(); }
           }}></textarea>
+        <textarea ref=${mirror} rows="2" aria-hidden="true" tabIndex=${-1} readOnly class=${cx(boxCls, 'absolute left-0 top-0 invisible pointer-events-none overflow-hidden')}></textarea>
         <div class="flex justify-end px-1.5 pb-1.5">
           <span class="inline-flex" title=${genTip}>
             <button type="button" aria-label=${genLabel} onClick=${generate} disabled=${busy || !groups.staged.length}
@@ -443,14 +432,14 @@ function baseline(target) {
 
 function DiffDialog({ place, root, target, onClose }) {
   const [got, setGot] = useState({ status: 'idle', key: '', data: null, error: null });
+  const [wrap, setWrap] = useState(false);
+  const wide = useWide();
   const path = target?.change?.path || '';
   const key = target ? JSON.stringify([root, path, target.staged]) : '';
   const gen = useRef(0);
-  const echoed = useRef({ el: null, top: 0, left: 0 });
   const load = async () => {
     if (!target) return;
     const n = ++gen.current;
-    echoed.current = { el: null, top: 0, left: 0 };
     setGot({ status: 'loading', key, data: null, error: null });
     try {
       const data = await api.gitDiff(place, root, path, target.staged);
@@ -462,33 +451,31 @@ function DiffDialog({ place, root, target, onClose }) {
   useEffect(() => { if (target) load(); }, [key]);
   useEffect(() => () => { gen.current++; }, []);
   const view = got.key === key ? got : { status: target ? 'loading' : 'idle', key, data: null, error: null };
-  const sides = view.data ? diffSides(view.data.before?.text || '', view.data.after?.text || '') : null;
-  const beforeScroll = useRef(null);
-  const afterScroll = useRef(null);
-  // follow copies both axes to the other panel. The write's own scroll event
-  // comes back as an echo: it is recognised by the recorded element and its
-  // post-write position (read after assignment, so a clamp is recorded
-  // truthfully) and dropped instead of bouncing the first panel back.
-  const follow = (from, to) => {
-    const a = from.current, b = to.current;
-    if (!a || !b) return;
-    const last = echoed.current;
-    if (last.el === a && last.top === a.scrollTop && last.left === a.scrollLeft) {
-      echoed.current = { el: null, top: 0, left: 0 };
-      return;
-    }
-    b.scrollTop = a.scrollTop;
-    b.scrollLeft = a.scrollLeft;
-    echoed.current = { el: b, top: b.scrollTop, left: b.scrollLeft };
-  };
+  const d = view.data;
+  const sides = useMemo(() => (d ? diffSides(d.before?.text || '', d.after?.text || '') : null), [d]);
+  // A side the other one lacks is not drawn: a new file's Before and a deleted
+  // file's After would only say "No file" beside the text that exists.
+  const panels = d ? [
+    !(d.before?.missing && !d.after?.missing) && { title: 'Before', side: d.before, rows: sides.left, tone: 'del' },
+    !(d.after?.missing && !d.before?.missing) && { title: 'After', side: d.after, rows: sides.right, tone: 'add' },
+  ].filter(Boolean) : [];
+  const textual = panels.some(textSide);
+  // From md up the text sides share one box, so their rows stay level when a
+  // wrapped line makes one side taller; below md each side is its own box.
+  const boxes = wide && panels.every(textSide) ? [panels] : panels.map((p) => [p]);
   return html`<${Dialog} open=${!!target} onClose=${onClose} size="wide" title=${path || 'Diff'}
     footer=${html`<${Button} onClick=${onClose}>Close<//>`}>
-    <p class="text-[12px] text-muted mb-3">${baseline(target)}</p>
+    <div class="flex items-center justify-between gap-3 mb-3">
+      <p class="text-[12px] text-muted">${baseline(target)}</p>
+      ${textual && html`<button type="button" aria-pressed=${wrap} aria-label="Wrap long lines" title="Wrap long lines" onClick=${() => setWrap(!wrap)}
+        class=${cx('h-6 px-2 shrink-0 rounded-md text-[11.5px] transition-colors', wrap ? 'bg-hover text-fg' : 'text-muted hover:bg-hover hover:text-fg')}>Wrap</button>`}
+    </div>
     ${view.status === 'loading' && html`<div class="flex items-center gap-2 py-6 text-muted text-[13px]" role="status"><${Spinner} size=${12} /> Loading the diff…</div>`}
     ${view.status === 'error' && html`<${ErrorBlock} title="Could not read the diff" message=${view.error} onRetry=${() => load()} />`}
-    ${view.status === 'ready' && sides && html`<div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-      <${DiffPanel} title="Before" side=${view.data.before} rows=${sides.left} tone="del" place=${place} root=${root} path=${path} staged=${target.staged} scrollRef=${beforeScroll} onScroll=${() => follow(beforeScroll, afterScroll)} />
-      <${DiffPanel} title="After" side=${view.data.after} rows=${sides.right} tone="add" place=${place} root=${root} path=${path} staged=${target.staged} scrollRef=${afterScroll} onScroll=${() => follow(afterScroll, beforeScroll)} />
+    ${view.status === 'ready' && sides && html`<div class=${cx('grid gap-3', wide && boxes.length > 1 && 'grid-cols-2')}>
+      ${boxes.map((box) => textSide(box[0])
+        ? html`<${DiffText} key=${box[0].title} columns=${box} wrap=${wrap} />`
+        : html`<${DiffPanel} key=${box[0].title} title=${box[0].title} side=${box[0].side} place=${place} root=${root} path=${path} staged=${target.staged} />`)}
     </div>`}
   <//>`;
 }
@@ -500,15 +487,34 @@ function mediaKind(type = '') {
   return type === 'application/pdf' ? 'pdf' : '';
 }
 
-function DiffPanel({ title, side, rows, tone, place, root, path, staged, scrollRef, onScroll }) {
-  const changed = tone === 'del' ? 'del' : 'add';
+// textSide is a side drawn as lines: present, and neither media nor binary.
+const textSide = (p) => !p.side?.missing && !mediaKind(p.side?.mediaType) && !p.side?.binary;
+
+// diffTint marks a changed row on its side: removed lines red, added green.
+const diffTint = { del: 'bg-bad/10', add: 'bg-ok/10' };
+
+// DiffText draws the text sides as one grid of rows, so a row's sides sit side
+// by side and share a height however many lines wrap. Without wrap each column
+// sizes to its widest line and the box scrolls sideways; with wrap the columns
+// split the width.
+function DiffText({ columns, wrap }) {
+  return html`<section class="min-w-0 rounded-lg border border-line overflow-hidden">
+    <pre class="max-h-[55vh] overflow-auto text-[12px] leading-5 font-mono"><code class=${cx('grid', !wrap && 'w-max min-w-full')}
+      style=${{ gridTemplateColumns: `repeat(${columns.length}, ${wrap ? 'minmax(0, 1fr)' : 'minmax(max-content, 1fr)'})` }}>${columns.map((c, j) => html`<span key=${'h' + j}
+      class=${cx('sticky top-0 z-10 flex items-center h-7 px-2.5 bg-raised border-b border-line font-sans text-[11px] uppercase tracking-wide text-faint', j && 'border-l')}>${c.title}</span>`)}${columns[0].rows.map((_, i) => html`<span key=${i} class="contents">${columns.map((c, j) => html`<span key=${j}
+      class=${cx('flex min-w-0', j && 'border-l border-line', c.rows[i].kind === c.tone && diffTint[c.tone])}><span class="w-9 shrink-0 pr-2 text-right text-faint select-none">${c.rows[i].line || ''}</span><span class=${cx('min-w-0', wrap ? 'whitespace-pre-wrap break-words' : 'whitespace-pre')}>${c.rows[i].text === '' ? ' ' : c.rows[i].text}</span></span>`)}</span>`)}</code></pre>
+    ${columns.some((c) => c.side.truncated) && html`<p class="px-3 py-2 text-[11px] text-faint">Showing the first 256 KiB.</p>`}
+  </section>`;
+}
+
+// DiffPanel draws a side that is not lines: a media preview, a binary note, or
+// "No file" when the revision holds no path at all.
+function DiffPanel({ title, side, place, root, path, staged }) {
   const kind = mediaKind(side?.mediaType);
   let body;
   if (side?.missing) body = html`<p class="px-3 py-6 text-[13px] text-muted italic">No file</p>`;
   else if (kind) body = html`<${DiffMediaPanel} place=${place} root=${root} path=${path} staged=${staged} side=${title.toLowerCase()} name=${baseName(path)} kind=${kind} />`;
-  else if (side?.binary) body = html`<p class="px-3 py-6 text-[13px] text-muted">Binary file — nothing to show.</p>`;
-  else body = html`<pre ref=${scrollRef} onScroll=${onScroll} class="max-h-[55vh] overflow-auto px-0 py-1 text-[12px] leading-5 font-mono"><code class="block w-max min-w-full">${rows.map((row, i) => html`<span key=${i}
-    class=${cx('flex', row.kind === changed && (tone === 'del' ? 'bg-bad/10' : 'bg-ok/10'))}><span class="w-9 shrink-0 pr-2 text-right text-faint select-none">${row.line || ''}</span><span class="whitespace-pre min-w-0">${row.text === '' ? ' ' : row.text}</span></span>`)}</code></pre>`;
+  else body = html`<p class="px-3 py-6 text-[13px] text-muted">Binary file — nothing to show.</p>`;
   return html`<section class="min-w-0 rounded-lg border border-line overflow-hidden">
     <header class="flex items-center justify-between gap-2 px-2.5 h-7 border-b border-line bg-raised text-[11px] uppercase tracking-wide text-faint">
       <span>${title}</span>

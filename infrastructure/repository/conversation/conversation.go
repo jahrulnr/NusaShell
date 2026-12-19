@@ -57,6 +57,14 @@ type ConversationRepository struct {
 	mu        sync.Mutex
 	historyMu sync.Mutex // limits concurrent history hydration without blocking metadata reads or writes
 
+	// streamJournalValidated is the advisory journal-validation cache:
+	// convID -> the file stat proven valid by the last Begin/Append,
+	// consulted only under r.mu while the store lock is held. A hit means
+	// the journal is byte-identical to the state that append left, so the
+	// hot path can skip the full revalidation; any detectable change —
+	// inode, size, or mtime — misses and revalidates.
+	streamJournalValidated map[string]os.FileInfo
+
 	lockFile *os.File // opened lazily under r.mu; nil until the first op
 }
 

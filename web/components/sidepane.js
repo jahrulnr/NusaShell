@@ -20,8 +20,8 @@ import { openPreview } from './preview.js';
 import { placeParams, rootOf } from '../lib/place.js';
 import { fileCandidate } from '../lib/references.js';
 import { ReferenceSource, ReferenceMenuItem } from './reference-source.js';
-import { attachWorkspaceFile, studioModel } from '../lib/chat.js';
-import { intakeFor, mediaKindOf } from '../lib/studio-intake.js';
+import { attachWorkspaceFile, studioIntakeState } from '../lib/chat.js';
+import { intakeFor } from '../lib/studio-intake.js';
 
 const TABS = [
   { id: 'browser', icon: 'globe', label: 'Browser' },
@@ -208,7 +208,7 @@ export function FilesPane({ room: r, place, roots }) {
   // The Attach button asks the shared intake rule: a studio room takes the
   // file kinds its medium accepts — saved rooms included — and a chat room
   // takes none, its files being references instead.
-  const intake = { inputs: studioModel(r)?.inputModalities || [], held: r.files.filter((x) => !x.pickId && mediaKindOf(x.mediaType || x.name) === 'image').length };
+  const intake = studioIntakeState(r);
   const canAttachFile = (f) => intakeFor(r, { kind: 'file', name: f.name, path: f.path }, intake).action === 'attach';
   const visible = (x) => hidden || !x.name.startsWith('.');
   if (roots.status === 'loading' && !path) return html`<div class="flex items-center gap-2 p-4 text-muted text-[13px]"><${Spinner} size=${12} /> Finding the thread's folders…</div>`;

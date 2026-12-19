@@ -94,13 +94,15 @@ lib/
   lru.js              bounded least-recently-used key store
   paged.js            keyed collection controller: offset/cursor paging, prepend place, refreshHead
   search.js           word-match search, pinned/recency ranking, per-item text cache
+  autogrow.js         the textarea auto-grow rule: as tall as its text, up to 40% of the window, measured on a mirror
+  breakpoint.js       useWide, the phone-shell breakpoint (md): a component mounts one layout by it
 components/
   sidebar.js          thread list (paged), new thread, settings
   chat.js             thread header/actions, ChatView, HomeView
   transcript.js       messages, thoughts, tool groups, status, failure card
   selectionbar.js     card over selected message text: reply as a quote, dictate, side chat
   toolcard.js         tool call row + terminal-style input/output card
-  composer.js         draft, send/steer/queue/stop, pending tray, voice input; the control row is attach, the thread-settings chip, the context bar, dictate, stop, send. The stack above the draft scrolls itself past 20vh (30vh from sm), and the draft's auto-grow measure is unchanged
+  composer.js         draft, send/steer/queue/stop, pending tray, voice input; the control row is attach, the thread-settings chip, the context bar, dictate, stop, send. The stack above the draft scrolls itself past 20vh (30vh from sm), and the draft grows through `lib/autogrow.js`
   threadsettings.js   the thread-settings chip and its popover (tabs Model, Workspace, Persona, or Generation and Output for a studio room; Effort, Agent options, and Context sit under Model, and a fresh agent thread reads the agent's own option list until the thread exists), and the context bar
   pickers.js          model picker and its body, workspace browser, folder switcher
   settings.js         providers, general settings (account, password), tools, about/update
@@ -241,7 +243,10 @@ not-found view (`MissingView`).
   knows is a chip that opens it: a mention the owner selected opens by its id,
   so it survives a label the list no longer holds, and typed or agent prose
   opens by label. Code spans, existing links, and unknown labels stay text
-  (`lib/mentions.js`).
+  (`lib/mentions.js`). A prompt taller than 11rem folds behind a fade and a
+  *Show more* bar (`PromptText` in `components/transcript.js`); the fold is
+  measured on the rendered text, so it follows the wrap at any width, and an
+  opened prompt stays open when its row is recycled.
 - **Media.** What a tool showed the model (a `read_media` file, a browser
   screenshot) shows in its card and as thumbnails under a folded run of
   tools; message attachments use the same component (`components/media.js`).
@@ -258,11 +263,15 @@ not-found view (`MissingView`).
   (`components/toolcard.js`): shell commands show as highlighted bash
   "Command in <workspace>", other tools as pretty JSON; long input shows its
   head and long output its tail behind a fade, each expandable in place.
+  An open group is a bounded scroll box: it draws its newest 40 steps, and
+  *Show earlier steps* pages in 40 more, so a run of hundreds of calls never
+  grows the transcript by every step (`Activity` in `components/transcript.js`).
   The result's trailing status line — `(exit N, 4.4s)`, `(no output, exit 0, …)`,
   `(signal: killed, …)`, `(timed out …)`, `(interrupted by user|agent …)`,
   `(nusashell restarted …)`, `(canceled …)` — becomes the card footer and the
   row's own word (`exit 1`, `killed`, `timed out`, `stopped`), with the wall
   time on the row.
+- **Expanding is the reader's gesture.** Opening or closing a disclosure (Thinking, a tool call, a work group, a long prompt's *Show more*) releases the transcript's follow, and an open work group's box stops following its newest step, so what the reader opened stays where it was. *Follow latest* (or *Jump to latest*), or scrolling back to the bottom, resumes follow.
 - **History paging.** A thread opens on its newest 60 messages; older pages
   load automatically as the reader nears the top (skeleton placeholder,
   inline retry on failure) while the line being read stays in place.
@@ -298,14 +307,19 @@ not-found view (`MissingView`).
   reading taken after it, so the pane never guesses a move. A row opens a
   before/after diff that says which two versions it compares (HEAD→index for
   a staged row, index→working tree otherwise, HEAD→working tree for a
-  conflict). Text rows stay aligned with blank space where one side has no
-  line; scrolling either side moves both panels vertically and horizontally
-  (a panel stops at its own edge without pulling the other back), and a
-  changed row's tint spans the full scrollable width. Images (SVG
-  included), audio, video, and PDFs load from the selected revision into the
-  two panels; each media side is bounded to 25 MiB. Discarding asks first and names the file; discarding an
-  untracked path deletes it, and the question says so. The message box is
-  one rounded field with **Generate** as an icon inside it — it asks the
+  conflict). A side the revision does not hold (a new file's before, a
+  deleted file's after) is not drawn: the side that exists takes the full
+  width. From md up, text sides share one scroll box as one grid, so a row's
+  sides sit side by side at one height and a wrapped line on one side never
+  pushes the other out of line; a changed row's tint spans its side's full
+  width. **Wrap** wraps long lines instead of scrolling them sideways, and it
+  stays on while the pane is open. Below md each side is its own box. Images
+  (SVG included), audio, video, and PDFs load from the selected revision into
+  their own panels; each media side is bounded to 25 MiB. Discarding asks
+  first and names the file; discarding an untracked path deletes it, and the
+  question says so. The message box is one rounded field with **Generate** as
+  an icon inside it, and it grows with its text like the composer draft
+  (`lib/autogrow.js`, up to 40% of the window) — it asks the
   utility model for a message from the staged diff and only fills the box
   (its `409` names Settings → Models when none is assigned); Ctrl/⌘+Enter
   commits through the same gate as the button. **Commit** is disabled
@@ -446,3 +460,12 @@ assert what Markdown rendering and its passes produce in Node
 (`mentions.test.mjs`, `usermark.test.mjs`). What needs a DOM — components and
 `follow.js` — is checked in the browser, and so are geometry, CSS, and the click
 paths, which the shim cannot draw.
+
+Each spawned test-file process is bounded so a runaway test fails instead of
+OOM-killing the host: `WEB_TEST_HEAP_MB` (default 1024) caps the V8 heap
+through `NODE_OPTIONS`, which reaches every child `--test` spawns — worst case
+`WEB_TEST_CONCURRENCY` × heap is 4 GiB at the defaults — and
+`WEB_TEST_TIMEOUT_MS` (default 60000) fails a hung test. Override with
+`make test-web WEB_TEST_HEAP_MB=... WEB_TEST_TIMEOUT_MS=...` (and
+`WEB_TEST_CONCURRENCY=...` for the file count). These are soft limits on the
+V8 heap, not a process RSS limit.

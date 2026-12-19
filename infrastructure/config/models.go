@@ -19,6 +19,12 @@ type ModelsConfig struct {
 	// Chat answers threads a chat channel (WhatsApp, Telegram) starts: an
 	// agent, or a provider and model.
 	Chat ModelRole `json:"chat"`
+	// Worker is what an ephemeral worker room runs on when its spawn names
+	// no provider and model and its persona brings none: a provider and
+	// model, with an optional effort — never an agent or a fusion, because a
+	// worker's read envelope bounds only the harness tool surface. Unassigned
+	// refuses worker spawns; it never falls back to Threads or the parent.
+	Worker ModelRole `json:"worker"`
 	// Utility does small text tasks for the app, such as naming threads:
 	// an agent (with an optional model pick) or a provider and model.
 	Utility ModelRole `json:"utility"`
@@ -60,7 +66,7 @@ type ModelRole struct {
 	// be written.
 	Fusion string `json:"fusion"`
 	// Effort is the reasoning effort a thread of this role starts on —
-	// Threads and Chat only, and only when the role names a model: an
+	// Threads, Chat, and Worker only, and only when the role names a model: an
 	// agent carries its own effort among its session options. Empty keeps
 	// the model's configured effort, then the provider default.
 	Effort enum.Effort `json:"effort,omitempty"`
@@ -98,6 +104,7 @@ func (r *ModelRole) normalize() {
 func (c *ModelsConfig) Normalize() {
 	c.Threads.normalize()
 	c.Chat.normalize()
+	c.Worker.normalize()
 	c.Utility.normalize()
 	c.Embedding.normalize()
 	c.Rerank.normalize()
@@ -161,6 +168,24 @@ func (c ModelsConfig) validate() error {
 	}
 	if u.Effort != "" && !u.Effort.IsUnset() {
 		return fmt.Errorf("models.utility does not take a reasoning effort")
+	}
+	// Worker runs ephemeral read-bounded workers. The read envelope filters
+	// the harness tool surface, which an agent session does not use, so the
+	// role is provider-only; its effort is the worker's starting effort.
+	w := c.Worker
+	if w.Fusion != "" {
+		return fmt.Errorf("models.worker.fusion is only valid for models.threads")
+	}
+	if w.Agent != "" {
+		return fmt.Errorf("models.worker takes a provider and model, not an agent; a worker runs on a provider runtime")
+	}
+	if w.Effort != "" {
+		if _, ok := enum.ParseEffort(w.Effort.String()); !ok {
+			return fmt.Errorf("models.worker.effort %q is not a known effort", w.Effort)
+		}
+		if !w.Effort.IsUnset() && (w.Provider == "" || w.Model == "") {
+			return fmt.Errorf("models.worker.effort needs a provider and model")
+		}
 	}
 	// The remaining roles call a model directly through a dialect-specific
 	// API — decisions for the guard, media adapters for image/video/audio,

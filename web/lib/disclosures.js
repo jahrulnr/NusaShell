@@ -14,6 +14,7 @@ export const ACP_CONTACT_NOTICE = "For contacts other than the owner, NusaShell 
 // automatic pick, not off.
 export const ROLE_OFF = {
   utility: 'With Utility off, NusaShell skips automatic thread titles, Git commit message drafts, and memory suggestions after compaction. Skill improvement needs its own model under skills.review.model.',
+  worker: 'With Workers off, a thread’s request to spawn a worker is refused until you pick a model here.',
   guard: 'Unassigned: every guarded checkpoint denies until you pick a decision model.',
   embedding: 'With Embedding off, memory recall and thread search match words only.',
   rerank: 'With Rerank off, memory recall results stay in search order.',
@@ -28,12 +29,10 @@ export const ROLE_OFF = {
 // What an agent-only install leaves closed (ticket #134): the Settings →
 // Models summary lists these beside the ROLE_OFF sentences, each under a
 // label that already names the subject — so they read as fragments, not
-// standalone sentences. A studio room binds provider media models, and a
-// worker spawn needs a provider runtime (application/control refuses the
-// agent runtime's unbounded tool set), so with no provider connected
-// neither can exist.
+// standalone sentences. A studio room binds provider media models, so with
+// no provider connected it cannot exist; the Workers role row covers
+// worker spawns.
 export const STUDIO_NEEDS_PROVIDER = 'Bind provider image, video, speech, and music models, so none can be opened.';
-export const WORKER_NEEDS_PROVIDER = 'Need a provider runtime (conversation_spawn with lifecycle: "worker"), so a thread cannot spawn one.';
 
 // What an access policy's grants reach, keyed by tool category
 // (server: infrastructure/domain/valueobject/accesspolicy.go AccessCategory).

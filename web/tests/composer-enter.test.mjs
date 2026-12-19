@@ -158,7 +158,7 @@ test('K4 Alt+Enter with the picker open sends and dismisses without picking', as
     assert.equal(sentTurns().length, 1, 'no turn.send went out');
     assert.equal(sentTurns()[0].payload.content, 'hi @wol', 'the draft sent something else');
     assert.equal(r.refs.length, 0, 'a reference was picked by the shortcut');
-    assert.equal(menu(host), null, 'the picker stayed open after Alt+Enter');
+    assert.ok(!menu(host), 'the picker stayed open after Alt+Enter');
     assert.equal(r.draft, '', 'a spent draft stayed in the box');
   } finally { unmount(host); }
 });

@@ -345,13 +345,19 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 		fact.fact.Channel = &valueobject.ChannelTurnFact{Source: *j.Opts.Chat}
 	}
 	defer fact.publish()
-	// A pre-dispatch policy or quota refusal holds only this acceptance —
-	// never a silent redrain — and keeps its text for the owner's retry
-	// or cancel. The hold runs before the Live seal like the fact does.
+	// Any failure before the claim holds this acceptance failed — a
+	// deleted route, a refused bind, a storage error — so the queue
+	// never redrains a permanent refusal on every idle; the owner's
+	// resume or cancel decides (ADR-0006 §5 as amended). A cancel,
+	// restart, or caller-gone stays waiting for the boot or idle drain
+	// (ADR-0005). The hold runs before the Live seal like the fact does.
 	var claimID string
-	var accessRefused bool
+	var claimed bool
 	defer func() {
-		if !accessRefused || j.InputID == "" || d.Inputs == nil {
+		if err == nil || claimed || j.InputID == "" || d.Inputs == nil || j.Deferred {
+			return
+		}
+		if interruptedTurn(err) || ctx.Err() != nil {
 			return
 		}
 		err := d.Inputs.HoldInput(context.WithoutCancel(ctx), j.InputID, claimID, time.Now())
@@ -589,8 +595,7 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 			bound, adm, err = d.bindContactAccess(ctx, conv, driver, source, extra)
 			if err != nil {
 				// Any bind failure — policy or storage — would redrain
-				// forever; hold the acceptance instead.
-				accessRefused = true
+				// forever; the pre-claim hold keeps it once.
 				return err
 			}
 			ctx = bound
@@ -624,11 +629,6 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 		// folders opened, anchors resolved) before authorization refuses.
 		rt, err := ex.resolve(ctx, d, convID, conv, driver, j.ProviderID, j.ModelID, &j.Opts)
 		if err != nil {
-			if channelTurn && apperror.As(err).Code() == "channel_access" {
-				// A scoped refusal holds like a bind refusal — never a
-				// silent redrain of the same denied acceptance.
-				accessRefused = true
-			}
 			return err
 		}
 
@@ -788,6 +788,7 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 				}
 				return apperror.New(409, "accepted input is no longer pending", err)
 			}
+			claimed = true
 		}
 		// A room whose stored agent is gone cannot run this prompt. Refuse it
 		// before the user line commits; runAgentTurn checks again because the
@@ -806,7 +807,6 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 		// so the durable queue never refills an unauthorized input.
 		if channelTurn {
 			if err := d.Contacts.ClaimTurn(ctx, source, adm); err != nil {
-				accessRefused = true
 				return err
 			}
 			// The guard's input checkpoint (ADR-0015 §4) judges the

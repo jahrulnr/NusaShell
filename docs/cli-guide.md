@@ -217,7 +217,10 @@ The restart depends on how the WebUI runs:
 - Under a service manager (`nusashell serve install`), the manager restarts the
   unit.
 - In a foreground `nusashell serve`, the process replaces itself with the new
-  binary, which cuts off any turn still streaming.
+  binary, which cuts off any turn still streaming. Output already published
+  to the client is durable through the room's stream journal and is recovered
+  as interrupted history on the next boot; whether the turn continues is the
+  ordinary restart/auto-continue decision.
 
 There is no rollback. If the new binary does not start, install the previous
 release's binary from its GitHub release page with `nusashell serve install`.
@@ -1019,7 +1022,11 @@ included — is not a channel setting; it is `nusashell contacts` below.
 `revoke`, `reaction`, `image`/`video`/`audio`/`document`, `sticker` (WebP),
 `location`, `contact`, `event`, or `poll` (`nusashell channel --help` lists
 each type's fields). A `path` is read by the command and sent as data.
-Sends to one chat are paced like a room's replies. Votes on a poll sent
+Sends to one chat are paced like a room's replies. In a WhatsApp group, a
+`text` or `reply` that writes `@<digits>` — a participant's phone number or
+LID — becomes a real person mention, and a standalone lowercase `@all`
+becomes the native group mention; unknown digits and other spellings stay
+plain text. Media captions and polls carry no mention. Votes on a poll sent
 this way reach the chat's room as text (`[Poll vote: …]`), not as an
 answer to a room's question.
 
@@ -1259,9 +1266,13 @@ which the agent searches with its own tools when it needs the evidence.
 
 Conversations persist under `storage.dir/conversations/<id>/` — a
 `meta.json` (title, provider or agent, model, usage counters) plus
-append-only JSONL history. Persistence is per-message, so a crash or
-restart loses nothing already streamed. See [Persistence](./persistence.md) for the segment format
-compaction produces.
+append-only JSONL history. While a turn streams, transcript-bearing events
+are also appended to `stream.jsonl` and synced before the client may see
+them; healthy completion clears that file after the canonical commit. A
+crash or restart therefore recovers output already watched as interrupted
+history instead of dropping it. Canonical readers still use the ordinary
+history alone. See [Persistence](./persistence.md) for the journal contract
+and the segment format compaction produces.
 
 If an interrupted compaction leaves one extra sealed segment, stop the app,
 back up the affected conversation directory, then use

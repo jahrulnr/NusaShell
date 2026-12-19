@@ -10,6 +10,7 @@ import { renderInto, disposeTree, handleCopyClick } from '../lib/markdown.js';
 import { openFileLink, openDiagramLink, openDiagramKey } from './preview.js';
 import { bytesText } from '../lib/browserprofiles.js';
 import { createPagedCollection } from '../lib/paged.js';
+import { useWide } from '../lib/breakpoint.js';
 import { WindowedList } from './windowed-list.js';
 import { Icon } from './icons.js';
 import { Button, Dialog, ErrorBlock, IconButton, Popover, Select, Spinner, Tabs, cx, relTime } from './ui.js';
@@ -35,22 +36,6 @@ import {
 
 const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full';
 
-// WIDE is the app's phone-shell breakpoint: below it the catalog pages its
-// loaded rows in document flow instead of nesting the windowed list's own
-// scroller inside the Settings scroll. One layout mounts at a time.
-const WIDE = '(min-width: 768px)';
-function useWide() {
-  const [wide, setWide] = useState(() => matchMedia(WIDE).matches);
-  useEffect(() => {
-    const mq = matchMedia(WIDE);
-    if (typeof mq.addEventListener !== 'function') return;
-    const on = () => setWide(mq.matches);
-    mq.addEventListener('change', on);
-    return () => mq.removeEventListener('change', on);
-  }, []);
-  return wide;
-}
-
 // SKILL_TABS are the Skills page's tabs, one per route arg: a bare
 // #/settings/skills and an unknown arg open Browse; the others sit at
 // #/settings/skills/<id>.
@@ -62,6 +47,8 @@ const SKILL_TABS = [
 
 export function Skills({ arg }) {
   const s = useStore();
+  // Below md the catalog pages its loaded rows in document flow instead of
+  // nesting the windowed list's own scroller inside the Settings scroll.
   const wide = useWide();
   const tab = SKILL_TABS.find((t) => t.id === arg) || SKILL_TABS[0];
   const [workspace, setWorkspace] = useState('');

@@ -141,9 +141,20 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 	var lastUpdate int64
 	var rateAttempts int
 	var reports turnReports
-	emit := func(ev event.TurnEvent) {
-		mu.Lock()
-		defer mu.Unlock()
+	// stream is the running Prompt/Follow attempt's durable shadow (#302),
+	// nil between attempts. While it is set, emit journals every durable
+	// transcript event before it may publish — the runtime's stream and
+	// the broker callbacks (approvals, elicitations, steer folds) share
+	// this one path, so a resolution the owner watches land mid-prompt is
+	// durable first. streamCancel cuts only the attempt's context, never
+	// the turn's.
+	var stream *replyStream
+	var streamCtx context.Context
+	var streamCancel context.CancelFunc
+	// emitLocked is the mutex-held body every callback shares: record the
+	// events that would write the room, track the last update stamp, then
+	// publish.
+	emitLocked := func(ev event.TurnEvent) {
 		reports.record(ev)
 		switch ev.Kind() {
 		case enum.TurnEventClock:
@@ -154,6 +165,15 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 		if onEvent != nil {
 			onEvent(ev)
 		}
+	}
+	emit := func(ev event.TurnEvent) {
+		mu.Lock()
+		defer mu.Unlock()
+		if stream != nil && !stream.record(streamCtx, ev) {
+			streamCancel()
+			return
+		}
+		emitLocked(ev)
 	}
 	approve := func(actx context.Context, req valueobject.ApprovalRequest) (string, error) {
 		if restricted {
@@ -376,6 +396,18 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 			})
 		}
 		attempted := conv.ModelID()
+		// One durable shadow per Prompt/Follow attempt (#302): the agent's
+		// streamed transcript events are journaled — synced — before they
+		// may publish, so a hard death mid-prompt never loses what the
+		// owner watched. Arming stream under the shared mutex makes emit
+		// itself the journaling path for every callback source; a journal
+		// refusal suppresses the event and cuts the attempt's own context
+		// — the turn's ctx is never canceled for storage.
+		rs := newReplyStream(d.Convs, convID, valueobject.Author{AgentID: agent.ID(), ModelID: attempted})
+		promptCtx, promptCancel := context.WithCancel(ctx)
+		mu.Lock()
+		stream, streamCtx, streamCancel = rs, promptCtx, promptCancel
+		mu.Unlock()
 		var writeTranscript func(context.Context) (dservice.ThreadTranscript, error)
 		if !follow && !restricted && d.ToolOutputs != nil {
 			inputID := input.ID()
@@ -395,16 +427,25 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 			}
 		}
 		if follow {
-			err = d.AgentRuntime.Follow(ctx, dservice.AgentFollow{Agent: agent, Conversation: conv, Workspace: dir, Elicit: elicit}, emit, approve)
+			err = d.AgentRuntime.Follow(promptCtx, dservice.AgentFollow{Agent: agent, Conversation: conv, Workspace: dir, Elicit: elicit}, emit, approve)
 		} else {
-			err = d.AgentRuntime.Prompt(ctx, dservice.AgentPrompt{Agent: agent, Conversation: conv, Transcript: writeTranscript, Workspace: dir, Input: input, Model: attempted, Persona: persona, ProjectInstructions: projectInstructions, ContactBrief: contactBrief, ExtraFolders: extra, MCPServers: servers, Options: agent.SessionOptions(picks), Elicit: elicit, OnStarted: started, Origin: origin, AlwaysAsk: restricted, GuardFeedback: guardFeedback}, emit, approve)
+			err = d.AgentRuntime.Prompt(promptCtx, dservice.AgentPrompt{Agent: agent, Conversation: conv, Transcript: writeTranscript, Workspace: dir, Input: input, Model: attempted, Persona: persona, ProjectInstructions: projectInstructions, ContactBrief: contactBrief, ExtraFolders: extra, MCPServers: servers, Options: agent.SessionOptions(picks), Elicit: elicit, OnStarted: started, Origin: origin, AlwaysAsk: restricted, GuardFeedback: guardFeedback}, emit, approve)
 		}
+		promptCancel()
+		// The attempt is over: disarm the shadow before the turn's own
+		// events resume, so the bottom-of-turn steering announcements —
+		// which carry transcript parts — can never journal into a reply
+		// that no longer exists.
+		mu.Lock()
+		stream, streamCtx, streamCancel = nil, nil, nil
+		mu.Unlock()
 		stopLive()
 		steering.Wait()
 		mu.Lock()
 		pending := reports.drain()
+		streamErr := rs.err
 		mu.Unlock()
-		if follow && err == nil && len(conv.Messages()) == before {
+		if follow && err == nil && len(conv.Messages()) == before && !rs.started {
 			// The runtime found no held run: it appended nothing, so the
 			// turn owes no outcome, no telemetry row, and no fact. Give
 			// back the outcome triple startOutcome borrowed and leave —
@@ -482,6 +523,38 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 			d.Log.Debug("agent turn return applied", "conversation", convID, "reports", len(pending),
 				"contextUsed", applied.Used(), "contextSize", applied.Size(), "sessionInvalidated", invalidated)
 		}
+		if streamErr != nil {
+			// The journal refused mid-prompt: the storage error ends the
+			// attempt before any suffix it streamed can persist, before a
+			// retry branch can fire, and before the journal clears. The
+			// durable prefix stays for startup recovery. The reports above
+			// already replayed under the runtime's real error — ADR-0008
+			// ordering is unchanged.
+			return streamErr
+		}
+		// The runtime published transcript events but appended no assistant
+		// — the invalid no-message shape. The journal still holds what the
+		// owner watched: materialize it as the interrupted reply before the
+		// terminal word is read, so the partial is history either way. A
+		// nil error becomes the same adapter-contract failure the provider
+		// path reports.
+		if !assistantSince(conv, before) && rs.started {
+			if err == nil {
+				err = apperror.New(500, "adapter produced no message", errors.New("agent appended 0 messages"))
+			}
+			cause := interruptCause(ctx, err)
+			jctx := ctx
+			if ctx.Err() != nil {
+				jctx = context.WithoutCancel(ctx)
+			}
+			partial, ok, perr := readInterruptedReply(jctx, d.Convs, convID, cause)
+			if perr != nil {
+				return perr
+			}
+			if ok {
+				conv.Append(partial)
+			}
+		}
 		if !follow && err != nil && modelNotOffered(err) {
 			if model != "" && priorModel != model {
 				conv.SetModelID(priorModel)
@@ -509,7 +582,10 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 			}
 			wait, retry := rateLimitWait(delay, rateAttempts, lastUpdate != 0)
 			pauseAgent(agent.ID(), attempted, conv.Upstream(), wait)
-			if retry {
+			// A journaled reply already holds what the owner watched —
+			// replaying the prompt would double it, so the failure
+			// surfaces with the partial instead of retrying.
+			if retry && !rs.started {
 				rateAttempts++
 				hold, _ := HoldFrom(err)
 				hold.Retry = "auto"
@@ -542,17 +618,37 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 			conv.SetTerminal(terminal)
 		}
 		// The runtime appends the reply even when the turn broke off —
-		// partial output is history the owner already watched stream.
+		// partial output is history the owner already watched stream. The
+		// step's last assistant append adopts the journal's reserved id
+		// through the recorder; every other appended message keeps the
+		// ordinary path, so the id is never stamped twice. The journal
+		// clears only after the canonical commit and outcome save landed.
 		persistCtx := ctx
 		if ctx.Err() != nil {
 			persistCtx = context.WithoutCancel(ctx)
 		}
-		for _, m := range conv.Messages()[before:] {
-			if _, perr := d.Convs.AppendMessage(persistCtx, convID, m); perr != nil {
+		added := conv.Messages()[before:]
+		stampIdx := -1
+		for i := range added {
+			if added[i].Role() == enum.RoleAssistant {
+				stampIdx = i
+			}
+		}
+		for i := range added {
+			if i == stampIdx {
+				if perr := rs.persist(persistCtx, &added[i]); perr != nil {
+					return perr
+				}
+				continue
+			}
+			if _, perr := d.Convs.AppendMessage(persistCtx, convID, added[i]); perr != nil {
 				return perr
 			}
 		}
 		if perr := d.Convs.Save(persistCtx, conv); perr != nil {
+			return perr
+		}
+		if perr := rs.clear(persistCtx); perr != nil {
 			return perr
 		}
 		if err != nil {

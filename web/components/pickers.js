@@ -8,6 +8,7 @@ import { html, useEffect, useMemo, useRef, useState } from '/vendor/preact/htm-p
 import { state, useStore, toast } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
 import { selection, setSelection, setFusion, loadProviders, loadAgents, loadAgentModels, isBusy, loadAgentOptions, sessionOptionValue, setSessionOption, agentOptionMap, setStudioModel, studioKind } from '../lib/chat.js';
+import { studioModelServes } from '../lib/studio-capabilities.js';
 import { groupCatalogModels, modelRowId, normalizeSearch, rankModels, shortModelName, variantOptions, variantRepick } from '../lib/models.js';
 import { pinnedModelIds, recentModelIds, togglePinnedModel } from '../lib/model-prefs.js';
 import { readRecentFolders, recordRecentFolder, removeRecentFolder } from '../lib/recent-folders.js';
@@ -100,11 +101,12 @@ const pickerItemSelectable = (item) => item.t === 'model' || item.t === 'fusion'
 const PICKER_GROUP_VISIBLE = 5;
 
 // studioCatalogGroups is the studio picker's catalog read: exactly the
-// models of the room's medium, including entries hidden from chat pickers.
+// models that positively serve the room's medium, broken providers out —
+// the same set a fresh studio seed may pick from.
 export function studioCatalogGroups(providers, kind, needle = '') {
   const hit = (...xs) => !needle || xs.some((x) => String(x || '').toLowerCase().includes(needle));
-  return (providers || []).map((g) => {
-    const models = groupCatalogModels((g.models || []).filter((m) => m.modelType === kind), { source: 'provider' })
+  return (providers || []).filter((g) => !g.broken).map((g) => {
+    const models = groupCatalogModels((g.models || []).filter((m) => studioModelServes(m, kind)), { source: 'provider' })
       .filter((m) => hit(m.name, m.id, g.id, g.name));
     return { kind: 'provider', id: g.id, name: g.name || g.id, broken: g.broken, models };
   }).filter((x) => x.models.length);
@@ -324,7 +326,7 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
     const flat = [];
     for (const g of provs.items) {
       const pool = studio
-        ? (g.models || []).filter((m) => m.modelType === studio)
+        ? (g.models || []).filter((m) => studioModelServes(m, studio))
         : (g.models || []).filter((m) => m.listed !== false);
       const rows = groupCatalogModels(pool, { source: 'provider' })
         .map((m) => ({ ...m, providerId: g.id, providerName: g.name || g.id, kind: 'provider', agentId: '' }));

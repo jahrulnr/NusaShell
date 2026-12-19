@@ -214,26 +214,18 @@ func (t *turnSink) release(input valueobject.UserInput, record *entity.Message, 
 		if delivered != nil {
 			delivered()
 		}
-		// The part names the folded input by its message id — the
-		// accepted record's — so a reloaded transcript can place it
-		// where the turn took it; a fold with no stored line leaves
-		// the join key empty.
-		steerInput := ""
+		// The event carries the part finish assembly stores — for an
+		// accepted record that is the record's own input and message id —
+		// so the live journal and the final transcript cannot diverge.
+		var ev event.TurnEvent
 		if record != nil {
-			steerInput = record.ID()
-		}
-		t.parts = append(t.parts, entity.MessagePart{
-			Kind:             entity.MessagePartSteer,
-			Text:             input.Text,
-			SteerAttachments: input.Attachments,
-			SteerContext:     strings.TrimSpace(valueobject.ReferenceNote(input.References) + "\n\n" + valueobject.AnnotationNote(input.Annotations)),
-			SteerInput:       steerInput,
-		})
-		if record != nil {
-			t.emit(event.NewSteerRecordEvent(*record))
+			ev = event.NewSteerRecordEvent(*record)
 		} else {
-			t.emit(event.NewInputSteerEvent(input))
+			ev = event.NewInputSteerEvent(input)
 		}
+		part, _ := ev.TranscriptPart()
+		t.parts = append(t.parts, part)
+		t.emit(ev)
 	}
 	held := t.held
 	t.held = nil
@@ -408,9 +400,9 @@ func (t *turnSink) apply(u acp.SessionUpdate) {
 		// A plan update replaces the plan: one plan part per turn, kept
 		// where it first appeared.
 		if i := slices.IndexFunc(t.parts, func(p entity.MessagePart) bool { return p.Kind == entity.MessagePartPlan }); i >= 0 {
-			t.parts[i].Text = entries
+			t.parts[i] = entity.NewPlanPart(entries)
 		} else {
-			t.parts = append(t.parts, entity.MessagePart{Kind: entity.MessagePartPlan, Text: entries})
+			t.parts = append(t.parts, entity.NewPlanPart(entries))
 		}
 		t.emit(event.NewPlanEvent(entries))
 	case "usage_update":
@@ -1433,28 +1425,10 @@ func (t *turnSink) terminal(u TerminalUpdate) {
 // recordApproval keeps the question and its answer ("" withdrawn) in the
 // message, so the transcript shows the decision after a reload.
 func (t *turnSink) recordApproval(r valueobject.ApprovalRequest, optionID string) {
-	type option struct {
-		ID     string `json:"id"`
-		Name   string `json:"name"`
-		Choice string `json:"choice"`
-	}
-	opts := []option{}
-	for _, o := range r.Options() {
-		opts = append(opts, option{ID: o.ID, Name: o.Name, Choice: o.Choice.String()})
-	}
-	input := r.Input()
-	if len(input) > 2000 {
-		input = strings.ToValidUTF8(input[:2000], "") + "…"
-	}
-	raw, err := json.Marshal(map[string]any{"id": r.ID(), "callId": r.CallID(), "title": r.Title(), "action": r.Action().String(),
-		"input": input, "options": opts, "optionId": optionID})
-	if err != nil {
-		return
-	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if !t.done {
-		t.parts = append(t.parts, entity.MessagePart{Kind: entity.MessagePartApproval, Text: string(raw)})
+		t.parts = append(t.parts, entity.NewApprovalPart(r, optionID))
 	}
 }
 

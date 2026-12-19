@@ -1,6 +1,6 @@
 import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, state, emit, toast } from '../lib/store.js';
-import { room, freshRoom, rename, removeRoom, runCommand, isBusy, openRoom, navigate, annotateRoom, watching, rowWorkTitle, rowStatus, isBossRoom, personaOf, setStudioMode, setStudioKindDraft, studioKind } from '../lib/chat.js';
+import { room, freshRoom, rename, removeRoom, runCommand, isBusy, openRoom, navigate, annotateRoom, watching, rowWorkTitle, rowStatus, isBossRoom, personaOf, setStudioMode, setStudioKindDraft, studioKind, studioEntryKind, studioSeedMissing, studioTaskState, STUDIO_TASKS } from '../lib/chat.js';
 import { BossStrip } from './boss.js';
 import { useCommands } from '../lib/commands.js';
 import { Icon, Logo } from './icons.js';
@@ -228,6 +228,62 @@ export function MissingView({ path }) {
   </div>`;
 }
 
+// STUDIO_TASK_META is the presentation half of the four creation tasks;
+// availability and model facts come from studioTaskState, never from here.
+const STUDIO_TASK_META = {
+  image: { label: 'Image', icon: 'image' },
+  video: { label: 'Video', icon: 'video' },
+  speech: { label: 'Speech', icon: 'volume' },
+  music: { label: 'Music', icon: 'music' },
+};
+const STUDIO_SETTINGS_HREF = { image: '#/settings/models/image', video: '#/settings/models/video', speech: '#/settings/models/audio', music: '#/settings/models/audio' };
+
+// StudioTasks is the creation-task choice inside the Studio entry: one
+// radio per task, each naming the model that would serve it right now —
+// the room's effective selection for the active task, the seed preview
+// for the rest — so a task never implies generation its declared
+// capability data cannot back. A task with no usable model stays
+// selectable: choosing it surfaces the linked next step here and the
+// composer simply cannot send, which is clearer than hiding the task.
+function StudioTasks({ room }) {
+  const kind = studioKind(room);
+  const states = STUDIO_TASKS.map((task) => studioTaskState(room, task));
+  const active = states.find((t) => t.active);
+  const pick = (task) => {
+    if (task === kind) return;
+    const cleared = setStudioKindDraft(room, kind, task);
+    setStudioMode(room, task);
+    if (cleared) toast(cleared, 'info');
+  };
+  return html`<div class="mb-5 px-1">
+    <div role="radiogroup" aria-label="Studio task" class="grid grid-cols-2 gap-2 sm:grid-cols-4">
+      ${states.map((t) => {
+        const meta = STUDIO_TASK_META[t.kind];
+        const on = t.active;
+        const line = t.checking ? 'Checking…'
+          : t.available ? (t.model?.name || t.modelId)
+          : 'No model';
+        const detail = t.available && t.provider ? `${t.provider.name || t.provider.id} / ${t.model?.name || t.modelId}` : line;
+        return html`<button key=${t.kind} type="button" role="radio" aria-checked=${on} onClick=${() => pick(t.kind)}
+          title=${detail}
+          class=${cx('min-w-0 rounded-xl border px-3 py-2 text-left transition-colors',
+            on ? 'border-[color-mix(in_srgb,var(--accent)_55%,var(--line))] bg-[color-mix(in_srgb,var(--accent)_12%,transparent)]'
+              : 'border-line hover:bg-hover',
+            !t.available && !t.checking && !on && 'opacity-60')}>
+          <span class="flex items-center gap-1.5 text-[13px] font-medium">
+            <${Icon} name=${meta.icon} size=${15} class=${on ? 'text-accent' : 'text-muted'} />
+            <span class="truncate">${meta.label}</span>
+          </span>
+          <span class=${cx('mt-0.5 block truncate text-[11px]', on ? 'text-muted' : 'text-faint')}>${line}</span>
+        </button>`;
+      })}
+    </div>
+    ${active && studioSeedMissing(room) && !active.checking && html`<p class="mt-2 text-[12px] text-muted">
+      No ${active.kind} model is available. <a href=${STUDIO_SETTINGS_HREF[active.kind]} class="text-accent hover:underline">Configure one in Settings → Models</a>.
+    </p>`}
+  </div>`;
+}
+
 export function HomeView() {
   const s = useStore();
   const r = freshRoom();
@@ -252,11 +308,9 @@ export function HomeView() {
   const follow = useFollow(scroller, { key: r.key, enabled: controls });
   const kind = studioKind(r);
   const headings = { image: 'What should we draw?', video: 'What should we film?', speech: 'What should it say?', music: 'What should it sound like?' };
-  const modes = [
-    { id: '', label: 'Agent' }, { id: 'image', label: 'Image' },
-    { id: 'video', label: 'Video' }, { id: 'speech', label: 'Speech' },
-    { id: 'music', label: 'Music' },
-  ];
+  // The top-level choice is the path, not the medium: Agent stays its own
+  // mode; the four media tasks live inside the Studio entry.
+  const modes = [{ id: '', label: 'Agent' }, { id: 'studio', label: 'Studio' }];
   // shown: the room the home draws as a conversation. It is the fresh room
   // once its first message is on its way, and for the one frame after the
   // server mints the id it is the room itself — the address change has not
@@ -285,15 +339,28 @@ export function HomeView() {
           <div data-home-empty class="flex-1 flex flex-col justify-center py-10">
             ${!r.sideOf && html`<div class="flex justify-center mb-5">
               <div role="radiogroup" aria-label="Thread type" class="inline-flex items-center rounded-full border border-line bg-raised p-0.5 shadow-sm">
-                ${modes.map((m) => html`<button key=${m.id || 'agent'} type="button" role="radio" aria-checked=${kind === m.id}
+                ${modes.map((m) => {
+                  const on = m.id === 'studio' ? !!kind : !kind;
+                  return html`<button key=${m.id || 'agent'} type="button" role="radio" aria-checked=${on}
                   onClick=${() => {
-                    const cleared = setStudioKindDraft(r, studioKind(r), m.id);
-                    setStudioMode(r, m.id);
-                    if (cleared) toast(cleared, 'info');
+                    if (m.id === 'studio') {
+                      if (kind) return;
+                      const task = studioEntryKind(r);
+                      const cleared = setStudioKindDraft(r, '', task);
+                      setStudioMode(r, task);
+                      if (cleared) toast(cleared, 'info');
+                    } else {
+                      if (!kind) return;
+                      const cleared = setStudioKindDraft(r, kind, '');
+                      setStudioMode(r, '');
+                      if (cleared) toast(cleared, 'info');
+                    }
                   }}
-                  class=${'h-7 px-3.5 rounded-full text-[13px] transition-colors ' + (kind === m.id ? 'bg-accent text-accent-fg font-medium' : 'text-muted hover:text-fg')}>${m.label}</button>`)}
+                  class=${'h-7 px-3.5 rounded-full text-[13px] transition-colors ' + (on ? 'bg-accent text-accent-fg font-medium' : 'text-muted hover:text-fg')}>${m.label}</button>`;
+                })}
               </div>
             </div>`}
+            ${!r.sideOf && kind && html`<${StudioTasks} room=${r} />`}
             <div class="flex items-center gap-2.5 mb-5 px-1">
               <${Logo} size=${28} />
               <h1 class="text-xl font-semibold tracking-tight">${r.sideOf ? 'Side chat' : headings[kind] || personaHeading(personaOf(r))}</h1>

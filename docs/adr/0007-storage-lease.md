@@ -34,10 +34,13 @@ For a canonical storage directory `<parent>/<leaf>`, use these stable coordinati
 
 ```text
 <parent>/.<leaf>.nusashell.lock
+<parent>/.<leaf>.nusashell.server.lock
 <parent>/.<leaf>.nusashell.lock.holders/<holder-id>.json
 ```
 
 The main sidecar is a permanent regular file. It is opened/created without truncation, validated not to be a symlink or directory, and **never unlinked or renamed** by server, CLI, migration lifecycle, or shutdown. Native path resolution makes case-only spellings reach the same sidecar on case-insensitive filesystems and remain distinct on case-sensitive filesystems. Resolving the storage path before deriving the sibling path makes existing symlink/junction aliases share the same sidecar. If the sidecar or holder directory cannot be safely opened/created, report a lease-path error and do not access storage.
+
+The server sidecar `<parent>/.<leaf>.nusashell.server.lock` is a second permanent regular file with the same creation and validation rules as the main sidecar. Only `serve` locks it, exclusively.
 
 The sidecar's contents do not encode whether a process is alive and are not a lock token. The kernel lock on the sidecar is authoritative. Its file identity must remain stable; never delete it to “clear” a lock.
 
@@ -58,7 +61,7 @@ All file locking is nonblocking. Contention returns a readable error; it never w
 
 | Participant | Main sidecar lock | Lifetime |
 |---|---|---|
-| `serve` process | Shared | From before `LoadBoot` through shutdown, after every repository/database is closed and the final storage flush has completed |
+| `serve` process | Shared on the main sidecar, plus Exclusive on the server sidecar | From before `LoadBoot` through shutdown, after every repository/database is closed and the final storage flush has completed |
 | Any CLI command that opens or reads storage | Shared | Before the first storage open through the last close; includes admin commands and conversation repair, not only mutators |
 | Any CLI command that writes/replaces/removes storage | Shared while it uses normal repositories; an operation replacing the whole storage root uses exclusive | Through its last durable write and close |
 | Read-only migration preflight | Exclusive, nonblocking | From target preflight through its last read-only check |
@@ -66,13 +69,15 @@ All file locking is nonblocking. Contention returns a readable error; it never w
 
 All nested repository opens in one process/storage use one lease instance/handle; they must not independently convert or release the process's lock. A regular server/CLI lease is shared so ordinary work may continue under existing repository/SQLite concurrency rules. A migrator's exclusive lease excludes every participating shared holder and every other migration.
 
+The server sidecar keeps one server per storage. SQLite treats a closing connection as the last one when it wins the WAL dead-man-switch lock, and a second server whose shutdown wins it unlinks `-wal` and `-shm` under the first (ticket #317). A second `serve` therefore fails with `STORAGE_LEASE_BUSY`, listing the serving holder, before it opens secrets, SQLite, or any repository; its only write is the refusal line appended to the server log. CLI commands take only the shared main lease.
+
 #### Registration and release ordering
 
 1. Resolve the canonical path and verify the local filesystem support described below.
 2. Ensure only the parent needed for the sibling sidecars exists; do not create or open the storage root/data files yet.
-3. Create and lock the process holder record, then attempt the appropriate nonblocking lock on the permanent main sidecar.
+3. Create and lock the process holder record, then attempt the appropriate nonblocking lock on the permanent main sidecar. A server then takes the server sidecar exclusively, nonblocking.
 4. Only after the main lock succeeds may the process open storage. On failure, collect verified holder diagnostics, remove its own holder record, and return.
-5. On normal shutdown, stop admitting storage work, flush and close all storage handles, release and delete this process's holder record while still holding the main lease, then release the main lease last. The record file may be deleted after its own handle is closed; the main sidecar may not.
+5. On normal shutdown, stop admitting storage work, flush and close all storage handles, release and delete this process's holder record while still holding the main lease, then release the main lease last. The record file may be deleted after its own handle is closed; the main sidecar may not. A server releases the server sidecar immediately before the main lease.
 
 On Unix the adapter may use whole-file `flock` shared/exclusive locks; on Windows use a shared/exclusive `LockFileEx` range on the permanent sidecar. The primitive may differ, but all supported adapters must provide the same nonblocking shared/exclusive behavior. A platform adapter that currently implements locking as a no-op is unsupported for this lease and must return an error instead of claiming success.
 
@@ -81,7 +86,7 @@ On Unix the adapter may use whole-file `flock` shared/exclusive locks; on Window
 The server startup sequence is:
 
 1. Read and resolve config without opening storage data; derive canonical `storage.dir`.
-2. Acquire the shared lease.
+2. Acquire the shared lease and the exclusive server lock. Only the server log file opens earlier, so a refused server can record why it stopped.
 3. Inspect `<storage.dir>/migrations/in-progress.json` before `LoadBoot`, secret-store creation, SQLite open/migration, seeding, or repository construction.
 4. If an incomplete marker exists or is malformed, release the lease and fail startup with `MIGRATION_INCOMPLETE` or `MIGRATION_MARKER_CORRUPT`. Do not open or repair the application store.
 5. Otherwise call `LoadBoot`, initialize and serve while holding the lease.
