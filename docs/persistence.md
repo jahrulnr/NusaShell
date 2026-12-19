@@ -113,13 +113,9 @@ Only the originating validated migration lifecycle may complete or recover
 that target; there is no force-clear path in ordinary server or CLI startup.
 A malformed marker fails closed as corrupt.
 
-The lease is certified only for local NTFS on Windows, ext4/xfs/btrfs/f2fs on
-Linux, and APFS/HFS+ on macOS. NFS/SMB network shares, FAT/exFAT, tmpfs,
-FUSE, ReFS unless separately verified, unknown filesystems, and platforms
-whose lock adapter is a no-op are rejected before storage opens. tmpfs is
-rejected even when its locks work because RAM-backed storage and migration
-markers disappear at reboot, so it cannot satisfy the durable-storage and
-interrupted-migration recovery contract. The protocol
+Storage may live on any filesystem where the OS file lock works. On tmpfs
+it is lost at reboot, and on a network share two machines can open it at
+once if the share does not enforce locks. The protocol
 cannot detect an older lock-unaware NusaShell binary, a direct SQLite
 client, a backup/restore tool, or another external writer that ignores the
 sidecar; those are outside its guarantee and are never inferred by probing

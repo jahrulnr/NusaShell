@@ -3,7 +3,6 @@
 package sandbox
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -36,28 +35,6 @@ func Probe() Capabilities {
 		ABI:             abi,
 		NetworkConfined: abi >= 4,
 	}
-}
-
-// Command returns a command that runs name with args under policy. self is
-// the NusaShell binary; the command starts as `self sandbox-exec -- name
-// args...`. It returns ErrUnavailable when Probe reports the host cannot
-// confine, and an error wrapping ErrPolicy for a relative path or a policy
-// with no ReadWrite directory. It never returns an unconfined command.
-func Command(ctx context.Context, self string, policy Policy, name string, args ...string) (*exec.Cmd, error) {
-	if err := validatePolicy(policy); err != nil {
-		return nil, err
-	}
-	if !Probe().Available {
-		return nil, ErrUnavailable
-	}
-	env, err := childEnv(policy)
-	if err != nil {
-		return nil, err
-	}
-	argv := append([]string{"sandbox-exec", "--", name}, args...)
-	cmd := exec.CommandContext(ctx, self, argv...)
-	cmd.Env = env
-	return cmd, nil
 }
 
 // Main is the `nusashell sandbox-exec` entry point. It reads PolicyEnv,

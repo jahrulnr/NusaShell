@@ -476,6 +476,34 @@ export function elicitationOutcome(action, by) {
   return 'cancelled';
 }
 
+const ANSWERED = new Set(['answered', 'declined']);
+const dismissedAsks = new Set();
+
+export function dismissAsk(id) { dismissedAsks.add(id); }
+
+// askInline says whether a question draws in the transcript: answered or
+// declined ones are a record there; a closed question nobody answered draws
+// there only once the owner dismissed it from the dock.
+export function askInline(seg) {
+  return ANSWERED.has(seg.status) || (seg.status !== 'pending' && dismissedAsks.has(seg.request?.id));
+}
+
+// openAsks lists the room's questions the owner has not answered, live
+// turn first, then the loaded history, one per request id. A pending
+// question waits; a closed one stays until dismissed.
+export function openAsks(room) {
+  const seen = new Set();
+  const out = [];
+  const history = historyItems(room.messages || []).flatMap((m) => m.segments || [m]);
+  for (const s of [...(room.live?.segments || []), ...history]) {
+    const id = s.request?.id;
+    if (s.kind !== 'elicitation' || seen.has(id)) continue;
+    seen.add(id);
+    if (!askInline(s)) out.push(s);
+  }
+  return out;
+}
+
 // ownerResolution reads the one harness line the server injects when a
 // non-blocking owner question resolves: a compact JSON object tagged
 // type "owner_question_resolution". Anything else — owner text that

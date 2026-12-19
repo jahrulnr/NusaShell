@@ -113,7 +113,7 @@ components/
   agents.js           agents: edit, process status, sign-in (in a terminal here)
   terminal.js         xterm terminals: a thread's shell, an agent's sign-in
   board.js            project board pane: list, ticket view, timeline, new ticket
-  git.js              Git tab: status, stage/unstage/discard (+ all), commit message, diff dialog
+  git.js              Git tab: repository picker over the server's discovered repositories (nested ones too; a scan the server cut short or failed is named), status, stage/unstage/discard (+ all), commit message, diff dialog
   mdeditor.js         markdown editor: toolbar, Write/Preview, file intake
   browser.js          thread's browser: live view, address bar with history, console, agent pointer, marks, recording
   fields.js           NumberField, DateTimeField, TimeField
@@ -226,6 +226,13 @@ not-found view (`MissingView`).
   An unconfirmed retry keeps its earlier error unless a replayed terminal
   frame confirms the retry ran. Every terminal frame re-reads history over
   HTTP.
+- **Questions.** Every question the agent asked that the owner has not
+  answered waits in the dock above the composer (`QuestionDock` in
+  `components/elicitation.js`), so a long turn cannot scroll it out of sight. A
+  pending one answers there; a closed one (expired, withdrawn, unattended,
+  cancelled) stays until *Dismiss*. A multi-select question draws checkboxes and
+  *Next* while more questions wait. Answered and declined questions are a record
+  in the transcript only, and a dismissed closed one moves there too.
 - **Rendering.** Assistant prose is GFM Markdown plus GitHub-style footnotes
   (`[^id]`), sanitized by DOMPurify against a tag allowlist: inline HTML
   such as `<kbd>`, `<del>`, `<dl>`, `<details>` renders, while images are
@@ -437,8 +444,8 @@ Guards run before any write: `-data-dir` is required and must not equal,
 sit inside, or contain the owner's configured storage dir (exit 2); the
 storage lease must be free, so a running serve makes it exit 1; and an
 existing non-empty dir is refused so a seed stays deterministic. Point it
-at a scratch dir on a durable filesystem — the lease refuses tmpfs, so
-`/tmp` does not qualify and `/var/tmp/nusashell-growth-<name>` is the
+at a scratch dir on a durable filesystem —
+`/var/tmp/nusashell-growth-<name>` is the
 pattern the growth evidence uses — then serve it with
 `CONFIG_PATH=<dir>/config.json` and count the collections through the
 list APIs.

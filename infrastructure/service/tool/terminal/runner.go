@@ -30,10 +30,11 @@ func (r LocalRunner) Run(ctx context.Context, command, workspace string, stdin i
 		// is no unconfined fallback — a host that cannot confine refuses.
 		sandboxed = true
 		var err error
+		name, args := sandboxShell(command)
 		cmd, err = sandbox.Command(ctx, r.self, sandbox.Policy{
 			ReadOnly:  scope.ReadOnly,
 			ReadWrite: scope.ReadWrite,
-		}, "sh", "-c", command)
+		}, name, args...)
 		if err != nil {
 			return dservice.ProcessExit{}, fmt.Errorf("sandboxed exec is unavailable on this host: %w", err)
 		}

@@ -33,3 +33,9 @@ func ownProcessGroup(cmd *exec.Cmd) {
 		return nil
 	}
 }
+
+// sandboxShell is the shell a sandboxed exec runs under (ADR-0019 §3), the
+// same one the unconfined path uses.
+func sandboxShell(command string) (string, []string) {
+	return "sh", []string{"-c", command}
+}

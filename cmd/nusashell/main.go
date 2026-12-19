@@ -20,7 +20,6 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/system/sandbox"
 	"github.com/jahrulnr/nusashell/infrastructure/system/serverlog"
 
-	"go.uber.org/automaxprocs/maxprocs"
 	// Automation schedules name IANA zones; embed the database so hosts
 	// without one (Windows, slim containers) still resolve them.
 	_ "time/tzdata"
@@ -64,11 +63,6 @@ func (w fanoutWriter) Write(p []byte) (int, error) {
 
 func main() {
 	configureServerLog(os.Stderr)
-	// automaxprocs sizes GOMAXPROCS from the container's CPU quota. Its
-	// default logger announces the outcome on every start ("Leaving
-	// GOMAXPROCS=12: CPU quota undefined"), which is noise for a local
-	// harness; the adjustment still applies, the chatter does not.
-	_, _ = maxprocs.Set(maxprocs.Logger(func(string, ...any) {}))
 	admin.UseBuildVersion(version)
 	fileTree := repofiletree.NewLocal()
 	args := os.Args[1:]

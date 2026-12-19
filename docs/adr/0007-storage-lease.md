@@ -4,6 +4,8 @@
 
 Implemented — the shared/exclusive lease, holder records, and migration marker protocol below are in force in `infrastructure/repository/storagelease`; `serve` and every storage-opening CLI command acquire the lease before opening storage.
 
+Revised 2026-12-20: the filesystem allowlist is removed (see §7, Filesystem support and fail-closed errors).
+
 ## Context
 
 NusaShell has locks around individual conversation files, not around the whole storage root. The Unix implementation uses `flock`; Windows uses `LockFileEx`; the fallback build can be a no-op. That does not prevent a migration from racing with `serve`, another storage-opening CLI command, or initialization of `secrets.db`.
@@ -120,16 +122,16 @@ The read-only migration preflight acquires the same exclusive lease, holds it wh
 
 A successful preflight proves only that, **during the interval in which it held the exclusive lease**, no lock-aware NusaShell process had the shared lease for that canonical path on a supported filesystem. After preflight releases the lock, a server or CLI may start. Therefore the actual migration lifecycle must acquire exclusive again and repeat all target/live-state checks immediately before its first write. Preflight does not reserve the storage, prove that an external writer is absent, or detect an older NusaShell binary that does not implement this protocol.
 
-If exclusive acquisition fails, preflight returns `STORAGE_LEASE_BUSY` and does not describe the target as offline. If filesystem support cannot be established, it returns `STORAGE_LEASE_UNSUPPORTED` and does not continue. An incomplete marker is reported as `MIGRATION_INCOMPLETE`; the source migrator owns any further validation or recovery behavior.
+If exclusive acquisition fails, preflight returns `STORAGE_LEASE_BUSY` and does not describe the target as offline. If the OS lock call fails for a reason other than contention, it returns `STORAGE_LEASE_UNSUPPORTED` and does not continue. An incomplete marker is reported as `MIGRATION_INCOMPLETE`; the source migrator owns any further validation or recovery behavior.
 
 ### 7. Filesystem support and fail-closed errors
 
-The lease is supported only when the platform adapter and filesystem provide reliable cross-process shared/exclusive file locking. The initial allowlist is local NTFS on Windows; local ext4, xfs, btrfs, f2fs on Linux; and local APFS or HFS+ on macOS. Add another filesystem only after cross-process contention has been verified on that platform. f2fs was verified on Android 11 `/data` (ASUS ROG Phone 2, cross-process contention through the lease tests). Android mounts it with `fsync_mode=nobarrier`, so a power loss can drop writes the device cache had not flushed; this is accepted because it is the filesystem Android gives app data. NFS/NFSv4, SMB/CIFS/network shares, FAT/exFAT, **tmpfs**, FUSE/unknown filesystems, ReFS until separately verified, and builds whose lock adapter is a no-op are rejected. `tmpfs` is rejected even if its locks work: its RAM-backed contents, including user storage and migration markers, disappear at reboot, so it cannot satisfy NusaShell's durable-storage and interrupted-migration recovery contract. A successful `open` alone is not proof of locking support. An OS lock call failure or unknown filesystem type fails closed; no panic and no storage access.
+The lease works on any filesystem where the OS lock call succeeds; NusaShell does not check the filesystem type. The owner removed the earlier allowlist on 2026-12-20: it refused tmpfs, network shares, FUSE, and overlay storage that users run on purpose, and it protected durability and lock reliability, not security. Two consequences are accepted: storage on tmpfs disappears at reboot, and a network filesystem that does not enforce locks across machines cannot stop two hosts from opening the same storage. An OS lock call failure, or a build whose lock adapter is a no-op, still fails closed with no storage access.
 
 Stable stderr error identifiers and messages:
 
 - `STORAGE_LEASE_BUSY`: `nusashell: STORAGE_LEASE_BUSY: storage "<canonical-path>" is in use by <verified active holder list>; stop the listed NusaShell server/command normally and retry. Do not delete the lock sidecar.` Holder entries show PID, process start time, command, version, and role; holder liveness is established by the OS lock on that holder file, not PID alone. If no verifiable NusaShell holder exists: say an unknown/old NusaShell process or external writer may hold the lock; stop all users of the storage and retry.
-- `STORAGE_LEASE_UNSUPPORTED`: `nusashell: STORAGE_LEASE_UNSUPPORTED: storage "<canonical-path>" is on <filesystem>, which does not meet NusaShell's durable-storage and certified cross-process locking requirements. Move storage to a persistent local filesystem supported for storage leases; no storage was opened.`
+- `STORAGE_LEASE_UNSUPPORTED`: `nusashell: STORAGE_LEASE_UNSUPPORTED: storage "<canonical-path>" could not be locked: <cause>. NusaShell needs a cross-process file lock on its storage directory; no storage was opened.`
 - `STORAGE_LEASE_PATH`: sidecar/holder path is inaccessible, a symlink, non-regular, or cannot be canonicalized. Explain the path/operation and stop without opening storage.
 - `MIGRATION_INCOMPLETE`: `storage opening refused because migration marker <id> remains; this command did not open storage. The migrator that created it must complete or recover it through its validated lifecycle. Do not remove the marker manually.`
 - `MIGRATION_MARKER_CORRUPT`: marker cannot be parsed/validated; server remains stopped. Only the originating migrator's validated recovery lifecycle may handle the target. Do not edit or remove the marker manually.
@@ -144,7 +146,7 @@ The lease covers NusaShell processes that have adopted the shared protocol and p
 
 - an older NusaShell binary that opens storage without acquiring the lease;
 - third-party programs, direct SQLite clients, backup/restore tools, or external writers that ignore the sidecar;
-- another host using a filesystem whose lock semantics are not certified.
+- another host on a filesystem that does not enforce locks across machines.
 
 These are limitations, not cases to infer from PID lists or a port probe. BL-34 must require the lock-aware NusaShell build for a reliable live-target refusal and must re-acquire the exclusive lease for the actual write even after a successful read-only preflight.
 
@@ -152,7 +154,7 @@ This contract is local process coordination only. It adds no HTTP, WebSocket, MC
 
 ## Acceptance criteria for implementation
 
-1. On a certified filesystem, with no holder and no marker, startup succeeds without waiting; new behavior appears only for lease conflict, an incomplete marker, or an unsupported filesystem/path.
+1. On any filesystem, with no holder and no marker, startup succeeds without waiting; new behavior appears only for lease conflict, an incomplete marker, or a storage-lease path/lock failure.
 2. A lock-aware server holds shared lease before `LoadBoot`; shutdown releases it after every storage handle closes.
 3. Every storage-opening CLI path holds shared lease for its full access interval; a validated migration lifecycle holds exclusive lease.
 4. Main sidecar name/path resolves consistently for relative/absolute, dot segments, Windows drive-letter/case variants, existing symlink/junction aliases, and paths containing spaces; the file is never unlinked.
@@ -160,7 +162,7 @@ This contract is local process coordination only. It adds no HTTP, WebSocket, MC
 6. Read-only preflight never creates target data/marker/receipt and reports “offline” only while it owns the exclusive lease; the actual migration lifecycle rechecks.
 7. Server refuses before `LoadBoot` when an incomplete marker exists, including after the migrator process crashed and OS locks were released.
 8. A marker is never cleared by a general storage open or force path; only a validated migrator lifecycle may close it.
-9. Unsupported/no-op lock adapters and NFS, SMB/CIFS, FAT/exFAT, tmpfs, and unknown filesystems fail with a readable error, not a panic or false success.
+9. A build whose lock adapter is a no-op, or an OS lock call failure, fails with a readable error, not a panic or false success.
 10. A legacy binary or external writer is documented as undetected; no port is probed.
 
 ## Non-goals

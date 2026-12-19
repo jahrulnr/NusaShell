@@ -18,18 +18,21 @@ import (
 // permanent — edit/regenerate features address messages by it, never by
 // position (compaction shifts indexes).
 type Message struct {
-	id              string
-	role            enum.Role
-	content         string
-	userType        enum.LLMUserType
-	relay           valueobject.Relay                  // who relayed this prompt; empty id = not relayed
-	event           valueobject.SystemEvent            // the system event this line delivers; unset = none
-	handoff         valueobject.Handoff                // the fusion lead's brief this line carries; unset = none
-	heartbeat       valueobject.HeartbeatRef           // the heartbeat run this assistant line reports; unset = none
-	chat            valueobject.ChatSource             // the linked chat that delivered this line; unset = none
-	bindingFallback *valueobject.BindingFallbackNotice // fallback routing provenance; nil = none
-	guard           *valueobject.GuardFeedback         // guard denial this line records; nil = none
-	finishReason    enum.FinishReason
+	id       string
+	role     enum.Role
+	content  string
+	userType enum.LLMUserType
+	relay    valueobject.Relay       // who relayed this prompt; empty id = not relayed
+	event    valueobject.SystemEvent // the system event this line delivers; unset = none
+	handoff  valueobject.Handoff     // the fusion lead's brief this line carries; unset = none
+	// checkpointAnchor is what this checkpoint carries forward by code;
+	// unset = none.
+	checkpointAnchor valueobject.CheckpointAnchor
+	heartbeat        valueobject.HeartbeatRef           // the heartbeat run this assistant line reports; unset = none
+	chat             valueobject.ChatSource             // the linked chat that delivered this line; unset = none
+	bindingFallback  *valueobject.BindingFallbackNotice // fallback routing provenance; nil = none
+	guard            *valueobject.GuardFeedback         // guard denial this line records; nil = none
+	finishReason     enum.FinishReason
 	// interruptCause is why the harness cut this reply, when it did; unset
 	// on every message a turn finished or never started.
 	interruptCause enum.InterruptCause
@@ -347,10 +350,13 @@ func (m *Message) SetRecording(ref *valueobject.RecordingRef) { m.recording = re
 
 func (m Message) Recording() *valueobject.RecordingRef { return m.recording }
 
-func (m Message) UserType() enum.LLMUserType      { return m.userType }
-func (m Message) Relay() valueobject.Relay        { return m.relay }
-func (m Message) Event() valueobject.SystemEvent  { return m.event }
-func (m Message) Handoff() valueobject.Handoff    { return m.handoff }
+func (m Message) UserType() enum.LLMUserType     { return m.userType }
+func (m Message) Relay() valueobject.Relay       { return m.relay }
+func (m Message) Event() valueobject.SystemEvent { return m.event }
+func (m Message) Handoff() valueobject.Handoff   { return m.handoff }
+func (m Message) CheckpointAnchor() valueobject.CheckpointAnchor {
+	return m.checkpointAnchor
+}
 func (m Message) Chat() valueobject.ChatSource    { return m.chat }
 func (m Message) FinishReason() enum.FinishReason { return m.finishReason }
 
@@ -502,6 +508,13 @@ func (m Message) Heartbeat() valueobject.HeartbeatRef { return m.heartbeat }
 // the brief; the frame a model reads around it is rendered from this record.
 func (m *Message) SetHandoff(h valueobject.Handoff) {
 	m.handoff = h
+}
+
+// SetCheckpointAnchor records what this checkpoint carries forward by code —
+// the requests the room was given and the last open plan, copied fold after
+// fold without passing through the model's summary.
+func (m *Message) SetCheckpointAnchor(a valueobject.CheckpointAnchor) {
+	m.checkpointAnchor = a
 }
 
 // SetChat records the linked chat that delivered this line. The body is what

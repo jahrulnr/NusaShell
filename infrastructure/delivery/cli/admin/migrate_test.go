@@ -44,11 +44,7 @@ type migrationFixture struct {
 
 func newMigrationFixture(t *testing.T) migrationFixture {
 	t.Helper()
-	base, err := os.MkdirTemp("/var/tmp", "bl34-cli-")
-	if err != nil {
-		t.Skipf("certified /var/tmp is unavailable: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	base := t.TempDir()
 	fixture := migrationFixture{
 		base: base, home: filepath.Join(base, "home"), source: filepath.Join(base, "source"),
 		target: filepath.Join(base, "target"), workspaceRoot: filepath.Join(base, "home", "nusashell", "workspace"),

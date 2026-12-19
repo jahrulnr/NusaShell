@@ -283,6 +283,32 @@ func handoffOf(h valueobject.Handoff) *handoffRecord {
 	return &handoffRecord{Kind: h.Kind.String()}
 }
 
+// checkpointAnchorRecord is what a compaction checkpoint carries forward by
+// code: the requests the room was given and the last open plan.
+type checkpointAnchorRecord struct {
+	Requests []string         `json:"requests,omitempty"`
+	Omitted  int              `json:"omitted,omitempty"`
+	Plan     []planStepRecord `json:"plan,omitempty"`
+}
+
+type planStepRecord struct {
+	Step   string `json:"step"`
+	Status string `json:"status"`
+}
+
+// checkpointAnchorOf answers the record for a message's checkpoint anchor,
+// nil when it carries none.
+func checkpointAnchorOf(a valueobject.CheckpointAnchor) *checkpointAnchorRecord {
+	if !a.Set() {
+		return nil
+	}
+	rec := &checkpointAnchorRecord{Requests: a.Requests, Omitted: a.Omitted}
+	for _, s := range a.Plan {
+		rec.Plan = append(rec.Plan, planStepRecord{Step: s.Step, Status: s.Status})
+	}
+	return rec
+}
+
 // chatRecord is the stored provenance of a line a linked chat delivered.
 type chatRecord struct {
 	Channel string `json:"channel"`

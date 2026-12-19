@@ -3,7 +3,7 @@
 // calls fold into collapsible "work" groups between prose.
 import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { renderInto, renderUserInto, disposeTree, handleCopyClick } from '../lib/markdown.js';
-import { historyItems, liveHistory, liveSegments, joinText, group, thoughtRuns, foldGhosts, placeSubagents, applyLiveEnd, toolEnding, userLayout, relayName, chatOrigin, handoffTitle, provenance, turnEndDetails, turnSeconds, isQuietReply, foldHeartbeats, ownerResolution, reminderBody, reminderBodies, COMPACTING } from '../lib/turn.js';
+import { historyItems, liveHistory, liveSegments, joinText, group, thoughtRuns, foldGhosts, placeSubagents, applyLiveEnd, toolEnding, userLayout, relayName, chatOrigin, handoffTitle, provenance, turnEndDetails, turnSeconds, isQuietReply, foldHeartbeats, ownerResolution, reminderBody, reminderBodies, COMPACTING, askInline } from '../lib/turn.js';
 import { queuedFor, watchQueued } from '../lib/queued.js';
 import { ToolRow, SubagentCard, DelegatedRow } from './toolcard.js';
 import { Attachments, ToolMedia } from './media.js';
@@ -1391,7 +1391,7 @@ export function Transcript({ room, scroller, onAnchorLost }) {
       case 'ghosts': return html`<p key=${it.id} class="text-xs text-faint">${it.text}</p>`;
       case 'resync': return html`<div key=${it.id} class="text-xs text-faint">${it.text}</div>`;
       case 'approval': return html`<${ApprovalCard} key=${it.id} room=${r} seg=${it} />`;
-      case 'elicitation': return html`<${ElicitationCard} key=${it.id} room=${r} seg=${it} />`;
+      case 'elicitation': return askInline(it) ? html`<${ElicitationCard} key=${it.id} room=${r} seg=${it} />` : null;
       case 'plan': return html`<${PlanCard} key=${it.id} entries=${it.entries} />`;
       case 'media': return html`<${Attachments} key=${it.id} room=${r} list=${it.attachments} start actions=${mediaAction(r)} player />`;
       case 'delivery': return html`<${Delivery} key=${it.id} room=${r} item=${it} />`;

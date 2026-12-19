@@ -217,6 +217,24 @@ test('paneTabs offers Git only when the server serves a folder, and Board only i
   assert.deepEqual(ids('', undefined), ['browser', 'files', 'terminal']);
 });
 
+test('five nested repositories are five choices, and Git stays offered', () => {
+  const nested = ['repo1', 'repo2', 'repo3', 'repo4', 'repo5'].map((n) => ({ path: `/w/${n}`, available: true, repoRoot: `/w/${n}` }));
+  const roots = [{ path: '/w', available: true, repoRoot: '/w' }, ...nested];
+  assert.deepEqual(repoChoices(roots).map((r) => r.path), ['/w', '/w/repo1', '/w/repo2', '/w/repo3', '/w/repo4', '/w/repo5']);
+  assert.ok(paneTabs('', { roots }).some((t) => t.id === 'git'));
+});
+
+test('a scan the server cut short or failed is named in the pane', async () => {
+  state.gitRepos = {};
+  mockApi({ 'GET /api/git?workspace=%2Fw': { roots: [{ path: '/w', available: true, repoRoot: '/w', scan: { truncated: true } }] } });
+  const host = mountPane();
+  assert.ok(await until(() => host.textContent.includes('some nested repositories may be missing')), 'a truncated scan says so');
+  state.gitRepos = {};
+  mockApi({ 'GET /api/git?workspace=%2Fw': { roots: [{ path: '/w', available: true, repoRoot: '/w', scan: { detail: 'too many ignored paths' } }] } });
+  const failed = mountPane();
+  assert.ok(await until(() => failed.textContent.includes('too many ignored paths')), 'a failed scan names its reason');
+});
+
 test('the pane buttons show Git only when a folder is served', async () => {
   mockApi({ 'GET /api/git?workspace=%2Fw': served });
   const withRepo = doc.createElement('div');

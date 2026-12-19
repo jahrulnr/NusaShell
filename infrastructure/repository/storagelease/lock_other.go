@@ -7,7 +7,7 @@ import (
 	"os"
 )
 
-var errNoLeaseLocking = errors.New("this platform has no certified shared/exclusive file-lock adapter")
+var errNoLeaseLocking = errors.New("this platform has no shared/exclusive file-lock adapter")
 
 func lockFile(f *os.File, exclusive bool) error { return errNoLeaseLocking }
 func unlockFile(f *os.File) error               { return errNoLeaseLocking }

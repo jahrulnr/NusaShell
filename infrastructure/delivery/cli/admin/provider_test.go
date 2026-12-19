@@ -14,11 +14,11 @@ import (
 )
 
 // providerEnv points CONFIG_PATH at a config whose storage.dir is a fresh
-// dir on a lease-certified filesystem — the same isolation the other
-// store-backed admin tests get from storageTempDir.
+// dir — the same isolation the other store-backed admin tests get from
+// t.TempDir.
 func providerEnv(t *testing.T) string {
 	t.Helper()
-	storageDir := storageTempDir(t)
+	storageDir := t.TempDir()
 	cfgPath := filepath.Join(t.TempDir(), "config.json")
 	raw, err := json.Marshal(map[string]any{
 		"storage": map[string]string{"dir": storageDir},

@@ -9,6 +9,7 @@ import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/prea
 import { useStore, emit, toast } from '../lib/store.js';
 import { submit, cancel, roomBusy, canSteer, hasOpenInputs, selection, retryCommand, dismissCommand, recallSteer, recallQueuedInput, editQueuedInput, resumeHeldInputs, cancelHeldInputs, attachFiles, attachWorkspaceFile, removeFile, navigate, quotedDraft, removeQuote, loadSidekick, loadLead, fusionPeerState, studioKind, studioSeedNotice, studioSeedMissing, studioEvidence, studioIntakeState } from '../lib/chat.js';
 import { openPreview } from './preview.js';
+import { QuestionDock } from './elicitation.js';
 import { api, errorText } from '../lib/api.js';
 import { Icon } from './icons.js';
 import { cx, Popover, Kbd, Spinner, Marker, usePopoverOpen } from './ui.js';
@@ -684,6 +685,7 @@ export function Composer({ room }) {
 
   return html`<div class="w-full pb-[max(12px,env(safe-area-inset-bottom))]">
     ${(bindingLine || seedLine) && html`<p data-binding-line class="mb-1.5 px-1 text-[13px] text-muted break-words">${bindingLine || seedLine}</p>`}
+    <${QuestionDock} room=${r} />
     <${Tray} room=${r} />
     ${open && html`<${ReferenceMenu} prefix=${open.prefix} items=${matches} message=${choices.message} loading=${choices.loading} active=${active} onPick=${pick}
       tabs=${choices.tabs} tab=${choices.tab} onTab=${choices.setTab} />`}

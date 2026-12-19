@@ -10,6 +10,11 @@ type Git interface {
 	// Locate answers the repository that serves dir, or a *GitUnavailable
 	// explaining why the host's git cannot serve it.
 	Locate(ctx context.Context, dir string) (GitRepo, error)
+	// Discover lists the repositories under root: root itself when it holds
+	// its own .git, and each nested one. A folder ignored by the repository
+	// that holds it is not entered. Truncated reports that a scan limit
+	// stopped the walk.
+	Discover(ctx context.Context, root string) (GitDiscovery, error)
 	// Status reads the repository's branch, its upstream position, and every
 	// changed path.
 	Status(ctx context.Context, root string) (GitStatus, error)
@@ -51,6 +56,13 @@ type Git interface {
 
 // GitRepo is the repository git reports for a folder.
 type GitRepo struct{ Root string }
+
+// GitDiscovery is the repositories a scan found, as canonical work-tree roots
+// in walk order.
+type GitDiscovery struct {
+	Repos     []string
+	Truncated bool
+}
 
 // GitStatus is one reading of a repository. Branch is empty when HEAD is
 // detached; Upstream, Ahead, and Behind are empty/zero without one.

@@ -84,11 +84,20 @@ const (
 )
 
 // RepoView is one of the place's folders and whether the host's git serves it.
+// A discovered nested repository is a RepoView of its own, with Path equal to
+// its root. Scan reports a folder whose nested search was cut short or failed.
 type RepoView struct {
-	Path      string `json:"path"`
-	Available bool   `json:"available"`
-	RepoRoot  string `json:"repoRoot,omitempty"`
-	Reason    string `json:"reason,omitempty"`
+	Path      string    `json:"path"`
+	Available bool      `json:"available"`
+	RepoRoot  string    `json:"repoRoot,omitempty"`
+	Reason    string    `json:"reason,omitempty"`
+	Detail    string    `json:"detail,omitempty"`
+	Scan      *ScanView `json:"scan,omitempty"`
+}
+
+// ScanView is the state of a folder's nested-repository scan.
+type ScanView struct {
+	Truncated bool   `json:"truncated,omitempty"`
 	Detail    string `json:"detail,omitempty"`
 }
 
@@ -143,9 +152,10 @@ type OpView struct {
 	Status StatusView `json:"status"`
 }
 
-// Repos answers one RepoView per folder of the place, primary first. A folder
-// git does not serve is an answer, not a failure: only the request's own
-// cancellation or deadline fails the list.
+// Repos answers one RepoView per folder of the place, primary first, each
+// followed by the nested repositories found under it. A folder git does not
+// serve is an answer, not a failure: only the request's own cancellation or
+// deadline fails the list.
 func (a *App) Repos(ctx context.Context, p appconversation.Place) ([]RepoView, error) {
 	ctx, cancel := context.WithTimeout(ctx, localTimeout)
 	defer cancel()
@@ -154,18 +164,38 @@ func (a *App) Repos(ctx context.Context, p appconversation.Place) ([]RepoView, e
 		return nil, err
 	}
 	out := make([]RepoView, 0, len(roots))
+	seen := map[string]bool{}
 	for _, root := range roots {
 		view := RepoView{Path: root}
 		repo, err := a.git.Locate(ctx, root)
 		switch {
 		case err == nil:
 			view.Available, view.RepoRoot = true, repo.Root
+			seen[filepath.Clean(repo.Root)] = true
 		case isContextEnd(err):
 			return nil, gitError(err)
 		default:
 			view.Reason, view.Detail = locateReason(err)
 		}
+		found, err := a.git.Discover(ctx, root)
+		var unavailable *dservice.GitUnavailable
+		switch {
+		case isContextEnd(err):
+			return nil, gitError(err)
+		case errors.As(err, &unavailable) && unavailable.Reason == dservice.GitMissingDir:
+		case err != nil:
+			view.Scan = &ScanView{Detail: err.Error()}
+		case found.Truncated:
+			view.Scan = &ScanView{Truncated: true}
+		}
 		out = append(out, view)
+		for _, nested := range found.Repos {
+			if seen[filepath.Clean(nested)] {
+				continue
+			}
+			seen[filepath.Clean(nested)] = true
+			out = append(out, RepoView{Path: nested, Available: true, RepoRoot: nested})
+		}
 	}
 	return out, nil
 }
@@ -476,7 +506,23 @@ func (a *App) placeFolder(ctx context.Context, p appconversation.Place, root str
 			return listed, nil
 		}
 	}
+	for _, listed := range roots {
+		if !within(listed, want) {
+			continue
+		}
+		if repo, err := a.git.Locate(ctx, want); err == nil && filepath.Clean(repo.Root) == want {
+			return want, nil
+		}
+	}
 	return "", notPlaceFolder()
+}
+
+// within reports whether path lies under folder, by its spelling. A nested
+// repository is accepted only when git reports the path as its own root, so
+// a subfolder of another repository or a symlink out of the folder is refused.
+func within(folder, path string) bool {
+	rel, err := filepath.Rel(filepath.Clean(folder), path)
+	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 func notPlaceFolder() error {

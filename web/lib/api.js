@@ -308,6 +308,11 @@ export const api = {
   skillChange: (cid, workspace = '') => request('GET', `/api/skill-changes/${id(cid)}` + q({ workspace })),
   revertSkillChange: (cid, { workspace = '', reason = '' } = {}) =>
     request('POST', `/api/skill-changes/${id(cid)}/revert` + q({ workspace }), { body: { reason } }),
+  // startSkillBuild opens a skill builder room for one class of task and
+  // answers 202 {conversationId} at once; the build runs in the room's
+  // background. brief and project are sent only when set.
+  startSkillBuild: ({ topic, brief = '', project = '' } = {}) =>
+    request('POST', '/api/skill-builds', { body: { topic, ...(brief ? { brief } : {}), ...(project ? { project } : {}) } }),
   plugins: () => request('GET', '/api/plugins'),
   plugin: (pid) => request('GET', `/api/plugins/${id(pid)}`),
   installPlugin: (body) => request('POST', '/api/plugins', { body, timeout: 5 * 60_000 }),

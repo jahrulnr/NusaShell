@@ -117,14 +117,7 @@ func newStreamingWorkerServerFixture(t *testing.T, perTurn, concurrent int, scri
 func newWorkerServerFixtureMode(t *testing.T, perTurn, concurrent int, streaming bool, script func(marker, userText string, stage int, tools []string) scriptAnswer) *workerServerFixture {
 	t.Helper()
 	f := &workerServerFixture{t: t, rec: &e2eRecorder{}}
-	// The storage lease refuses tmpfs, so the fixture cannot live under
-	// t.TempDir's /tmp — /var/tmp sits on the root filesystem here.
-	base, err := os.MkdirTemp("/var/tmp", "nusashell-worker-e2e-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(base) })
-	f.base = base
+	f.base = t.TempDir()
 	f.storage = filepath.Join(f.base, "data")
 	f.home = filepath.Join(f.base, "home")
 	f.config = filepath.Join(f.base, "config.json")

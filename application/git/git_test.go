@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -24,6 +25,9 @@ type fakeGit struct {
 
 	located   map[string]dservice.GitRepo
 	locateErr map[string]error
+
+	discovered  map[string]dservice.GitDiscovery
+	discoverErr map[string]error
 
 	// statuses answers Status in order; the last one repeats.
 	statuses   []dservice.GitStatus
@@ -57,6 +61,14 @@ type fakeGit struct {
 
 func (f *fakeGit) record(name string, args ...string) {
 	f.calls = append(f.calls, strings.Join(append([]string{name}, args...), " "))
+}
+
+func (f *fakeGit) Discover(_ context.Context, root string) (dservice.GitDiscovery, error) {
+	f.record("Discover", root)
+	if err := f.discoverErr[root]; err != nil {
+		return dservice.GitDiscovery{}, err
+	}
+	return f.discovered[root], nil
 }
 
 func (f *fakeGit) Locate(_ context.Context, dir string) (dservice.GitRepo, error) {
@@ -251,6 +263,22 @@ func called(call, name string) bool {
 	return verb == name
 }
 
+func TestNestedRepoIsAuthorizedOnlyAsItsOwnRoot(t *testing.T) {
+	ctx := context.Background()
+	r := newRig("/w/ws")
+	r.git.located["/w/ws/repo1"] = dservice.GitRepo{Root: "/w/ws/repo1"}
+	r.git.located["/w/ws/plain/sub"] = dservice.GitRepo{Root: "/w/ws/plain"}
+	r.git.statuses = []dservice.GitStatus{{Root: "/w/ws/repo1", Branch: "main"}}
+	if _, err := r.app.Status(ctx, thread, "/w/ws/repo1"); err != nil {
+		t.Fatalf("a nested repository root is refused: %v", err)
+	}
+	for _, root := range []string{"/w/ws/plain/sub", "/elsewhere/repo"} {
+		if _, err := r.app.Status(ctx, thread, root); apperror.As(err).StatusCode() != 400 {
+			t.Fatalf("Status(%s) err = %v, want not a place folder", root, err)
+		}
+	}
+}
+
 func TestRepos(t *testing.T) {
 	ctx := context.Background()
 
@@ -269,6 +297,67 @@ func TestRepos(t *testing.T) {
 		}
 		if fmt.Sprint(got) != fmt.Sprint(want) {
 			t.Fatalf("repos\n got: %+v\nwant: %+v", got, want)
+		}
+	})
+
+	t.Run("nested repositories follow their folder once, and a cut scan says so", func(t *testing.T) {
+		r := newRig("/w/a", "/w/b")
+		r.git.discovered = map[string]dservice.GitDiscovery{
+			"/w/a": {Repos: []string{"/w/a", "/w/a/src/x", "/w/a/src/y"}},
+			"/w/b": {Repos: []string{"/w/b/z"}, Truncated: true},
+		}
+		got, err := r.app.Repos(ctx, thread)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []RepoView{
+			{Path: "/w/a", Available: true, RepoRoot: "/w/a"},
+			{Path: "/w/a/src/x", Available: true, RepoRoot: "/w/a/src/x"},
+			{Path: "/w/a/src/y", Available: true, RepoRoot: "/w/a/src/y"},
+			{Path: "/w/b", Available: true, RepoRoot: "/w/b", Scan: &ScanView{Truncated: true}},
+			{Path: "/w/b/z", Available: true, RepoRoot: "/w/b/z"},
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("repos\n got: %+v\nwant: %+v", got, want)
+		}
+	})
+
+	t.Run("a folder that is not a repository still scans for nested ones", func(t *testing.T) {
+		r := newRig("/w/a")
+		r.git.discovered = map[string]dservice.GitDiscovery{"/w/ws": {Repos: []string{"/w/ws/repo1"}}}
+		r.places.roots = []string{"/w/ws"}
+		got, err := r.app.Repos(ctx, thread)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 2 || got[0].Available || got[0].Reason != dservice.GitNotRepo || got[1].Path != "/w/ws/repo1" || !got[1].Available {
+			t.Fatalf("repos = %+v", got)
+		}
+	})
+
+	t.Run("a missing folder is reported once, not as a failed scan", func(t *testing.T) {
+		r := newRig()
+		r.places.roots = []string{"/w/gone"}
+		r.git.locateErr = map[string]error{"/w/gone": &dservice.GitUnavailable{Reason: dservice.GitMissingDir}}
+		r.git.discoverErr = map[string]error{"/w/gone": &dservice.GitUnavailable{Reason: dservice.GitMissingDir}}
+		got, err := r.app.Repos(ctx, thread)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || got[0].Reason != dservice.GitMissingDir || got[0].Scan != nil {
+			t.Fatalf("repos = %+v", got)
+		}
+	})
+
+	t.Run("a failed nested scan keeps the folder and names the failure", func(t *testing.T) {
+		r := newRig("/w/a")
+		r.git.discoverErr = map[string]error{"/w/a": &dservice.GitUnavailable{Reason: dservice.GitFailed, Detail: "too many ignored paths"}}
+		got, err := r.app.Repos(ctx, thread)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || !got[0].Available || got[0].Scan == nil || got[0].Scan.Detail != "too many ignored paths" {
+			t.Fatalf("repos = %+v", got)
 		}
 	})
 

@@ -165,7 +165,7 @@ Before any target data write, the orchestrator proves:
    older schema is refused here, before any target write, with a message naming both versions.
 3. Every selected source file is confined to its declared root; no traversal, symlink, or junction escape.
 4. Source key exists when any selected encrypted value exists, decodes as exactly 32 Base64 bytes, and opens successfully. Plaintext legacy values may migrate without a key but are still sealed by the target.
-5. Target lease is exclusive and nonblocking on a certified local filesystem.
+5. Target lease is exclusive and nonblocking; the OS lock call must succeed on the target filesystem.
 6. Target is absent/empty or has a matching valid receipt and target identity.
 7. Any generic migration marker is absent or belongs to the same validated resumable lifecycle.
 8. Selected dependency closure has no unresolved required parent.
@@ -238,7 +238,7 @@ SIGINT/SIGTERM stop at a durable object boundary, close target handles, release 
 | `SOURCE_FILE_MISSING` | 3 | Selected upload/workspace/recording file absent; item partial |
 | `SOURCE_PATH_ESCAPE` | 1 | Traversal/symlink/junction leaves source root |
 | `STORAGE_LEASE_BUSY` | 1 | BL-36 active holder; no storage open |
-| `STORAGE_LEASE_UNSUPPORTED` | 1 | BL-36 unsupported filesystem/adapter |
+| `STORAGE_LEASE_UNSUPPORTED` | 1 | storage directory could not be locked |
 | `STORAGE_LEASE_PATH` | 1 | BL-36 sidecar/path failure |
 | `TARGET_NOT_EMPTY` | 1 | Populated target without matching receipt |
 | `TARGET_CONFIG_INVALID` | 1 | Effective target config/workspace cannot resolve safely |
@@ -540,7 +540,7 @@ All edges resolve through the ID map. Missing required parent blocks dependent w
 
 ### Isolation and sample
 
-Use scratch source/target outside repo. Set/verify `CONFIG_PATH`, `HOME`, port, and `storage.dir`; never inherit owner config. Target is certified persistent local filesystem, not `/tmp` tmpfs. Hash source before/after. Keep guest credentials out of all artifacts.
+Use scratch source/target outside repo. Set/verify `CONFIG_PATH`, `HOME`, port, and `storage.dir`; never inherit owner config. Target is a persistent filesystem (tmpfs is lost at reboot). Hash source before/after. Keep guest credentials out of all artifacts.
 
 Real sample includes: two agents with encrypted env; MCP with encrypted env/header; two projects/workspace tree; two conversations with text/thought/tool/error/notice/labels/refs; two referenced uploads; Telegram token/browser password; repeating automation + terminal run + exact and non-equivalent approval; WhatsApp history; browser row with `visits>1`; recording; unknown field/enum; device DB excluded by default. Use synthetic canary secrets never printed.
 

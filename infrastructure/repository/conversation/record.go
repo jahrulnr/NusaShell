@@ -271,6 +271,10 @@ type messageRecord struct {
 	// Handoff is a fusion lead's brief on a sidekick line. Its own record,
 	// never the brief's frame inside Content.
 	Handoff *handoffRecord `json:"handoff,omitempty"`
+	// CheckpointAnchor is what a compaction checkpoint carries forward by
+	// code — the requests and plan the next fold reads without a summary's
+	// paraphrase. Its own record, never text inside Content.
+	CheckpointAnchor *checkpointAnchorRecord `json:"checkpointAnchor,omitempty"`
 	// Chat is the linked chat that delivered the line: sender, owner, quote.
 	// Its own record, never text inside Content.
 	Chat *chatRecord `json:"chat,omitempty"`
@@ -437,23 +441,24 @@ func messageEnvelope(m entity.Message) *messageRecord {
 
 func encodeMessage(m entity.Message) messageRecord {
 	r := messageRecord{
-		ID:              m.ID(),
-		Role:            m.Role().String(),
-		Content:         m.Content(),
-		UserType:        m.UserType().String(),
-		Relay:           relayOf(m.Relay()),
-		Event:           eventOf(m.Event()),
-		Handoff:         handoffOf(m.Handoff()),
-		Heartbeat:       heartbeatOf(m.Heartbeat()),
-		Chat:            chatOf(m.Chat()),
-		BindingFallback: bindingFallbackOf(m),
-		Guard:           guardFeedbackOf(m),
-		InputID:         m.InputID(),
-		Steer:           m.Steer(),
-		FinishReason:    m.FinishReason().String(),
-		InterruptCause:  m.InterruptCause().String(),
-		CreatedAt:       m.CreatedAt(),
-		OptionalContent: m.OptionalContent(),
+		ID:               m.ID(),
+		Role:             m.Role().String(),
+		Content:          m.Content(),
+		UserType:         m.UserType().String(),
+		Relay:            relayOf(m.Relay()),
+		Event:            eventOf(m.Event()),
+		Handoff:          handoffOf(m.Handoff()),
+		CheckpointAnchor: checkpointAnchorOf(m.CheckpointAnchor()),
+		Heartbeat:        heartbeatOf(m.Heartbeat()),
+		Chat:             chatOf(m.Chat()),
+		BindingFallback:  bindingFallbackOf(m),
+		Guard:            guardFeedbackOf(m),
+		InputID:          m.InputID(),
+		Steer:            m.Steer(),
+		FinishReason:     m.FinishReason().String(),
+		InterruptCause:   m.InterruptCause().String(),
+		CreatedAt:        m.CreatedAt(),
+		OptionalContent:  m.OptionalContent(),
 	}
 	if a := m.Author(); !a.IsZero() {
 		r.Author = &authorRecord{AgentID: a.AgentID, ProviderID: a.ProviderID, ModelID: a.ModelID}
@@ -595,6 +600,16 @@ func decodeMessage(r messageRecord) (entity.Message, error) {
 			return entity.Message{}, fmt.Errorf("unknown handoff kind %q", r.Handoff.Kind)
 		}
 		m.SetHandoff(valueobject.Handoff{Kind: kind})
+	}
+	if r.CheckpointAnchor != nil {
+		anchor := valueobject.CheckpointAnchor{
+			Requests: r.CheckpointAnchor.Requests,
+			Omitted:  r.CheckpointAnchor.Omitted,
+		}
+		for _, s := range r.CheckpointAnchor.Plan {
+			anchor.Plan = append(anchor.Plan, valueobject.PlanStep{Step: s.Step, Status: s.Status})
+		}
+		m.SetCheckpointAnchor(anchor)
 	}
 	if r.Chat != nil {
 		source := valueobject.NewChatSource(r.Chat.Channel, r.Chat.Sender, r.Chat.Owner, r.Chat.Quote, r.Chat.Lost)

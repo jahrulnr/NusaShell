@@ -11,43 +11,6 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/repository/storagelease"
 )
 
-// certifiedTempDir mirrors storagelease's own test helper: the lease
-// refuses tmpfs and network filesystems, so tests that must take a lease
-// probe os.TempDir, /var/tmp, and the home dir with a real acquisition and
-// use the first certified one. t.TempDir alone lands on tmpfs here.
-func certifiedTempDir(t *testing.T) string {
-	t.Helper()
-	candidates := []string{os.TempDir(), "/var/tmp"}
-	if home, err := os.UserHomeDir(); err == nil {
-		candidates = append(candidates, home)
-	}
-	for _, base := range candidates {
-		dir, err := os.MkdirTemp(base, "seed-growth-test-")
-		if err != nil {
-			continue
-		}
-		probe, err := storagelease.Acquire(dir, storagelease.Shared, storagelease.Options{
-			Role: storagelease.RoleStorageCLI, Command: "seed-growth-test",
-		})
-		if err == nil {
-			_ = probe.Close()
-			t.Cleanup(func() {
-				_ = os.RemoveAll(dir)
-				// The lease sidecar lives next to the storage dir, not
-				// inside it; drop this probe's own lock files too.
-				leaf := filepath.Base(dir)
-				parent := filepath.Dir(dir)
-				_ = os.RemoveAll(filepath.Join(parent, "."+leaf+".nusashell.lock.holders"))
-				_ = os.Remove(filepath.Join(parent, "."+leaf+".nusashell.lock"))
-			})
-			return dir
-		}
-		_ = os.RemoveAll(dir)
-	}
-	t.Skip("no certified local filesystem is available for the storage-lease test")
-	return ""
-}
-
 // withOwnerDir points the owner-dir guard at a fake location for one test.
 func withOwnerDir(t *testing.T, dir string) {
 	t.Helper()
@@ -100,7 +63,7 @@ func TestRefusesOwnerDataDir(t *testing.T) {
 }
 
 func TestLeaseHeldRefusal(t *testing.T) {
-	dir := certifiedTempDir(t)
+	dir := t.TempDir()
 	withOwnerDir(t, filepath.Join(t.TempDir(), "owner"))
 
 	// A running serve holds the storage lease in Shared mode.
@@ -122,7 +85,7 @@ func TestLeaseHeldRefusal(t *testing.T) {
 }
 
 func TestNonEmptyDirRefusal(t *testing.T) {
-	dir := certifiedTempDir(t)
+	dir := t.TempDir()
 	withOwnerDir(t, filepath.Join(t.TempDir(), "owner"))
 	if err := os.WriteFile(filepath.Join(dir, "existing.txt"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)

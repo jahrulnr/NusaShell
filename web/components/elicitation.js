@@ -4,6 +4,8 @@
 // while pending, then the answer area or the recorded outcome.
 import { html, useState } from '/vendor/preact/htm-preact.mjs';
 import { answerElicitation } from '../lib/chat.js';
+import { dismissAsk, openAsks } from '../lib/turn.js';
+import { emit } from '../lib/store.js';
 import { Icon } from './icons.js';
 import { cx, Button, Select, Toggle } from './ui.js';
 import { NumberField } from './fields.js';
@@ -173,7 +175,7 @@ function answerLines(r, content) {
   return out.length ? out : null;
 }
 
-export function ElicitationCard({ room, seg }) {
+export function ElicitationCard({ room, seg, more = false, showDecline = true }) {
   const r = seg.request || {};
   const pending = seg.status === 'pending';
   const isQuestion = r.mode === 'question';
@@ -293,10 +295,46 @@ export function ElicitationCard({ room, seg }) {
     </div>`}
     ${pending && seg.error && html`<div class="mt-2 text-xs text-bad">${seg.error}</div>`}
     ${pending && html`<div class="flex flex-wrap justify-end gap-2 mt-3">
-      <${Button} kind="ghost" disabled=${!!seg.answering} busy=${seg.answering === 'decline'} onClick=${() => answerElicitation(room, seg, 'decline')}>Decline</${Button}>
+      ${showDecline && html`<${Button} kind="ghost" disabled=${!!seg.answering} busy=${seg.answering === 'decline'} onClick=${() => answerElicitation(room, seg, 'decline')}>Decline</${Button}>`}
       ${canAnswer && html`<${Button} type="submit" kind="primary"
         onClick=${(e) => { e.preventDefault(); submit(); }}
-        disabled=${!!seg.answering || (isURL ? false : q ? !content : missing)} busy=${seg.answering === 'accept'}>${isURL ? 'I’m done' : 'Submit'}</${Button}>`}
+        disabled=${!!seg.answering || (isURL ? false : q ? !content : missing)} busy=${seg.answering === 'accept'}>${isURL ? 'I’m done' : more ? 'Next' : 'Submit'}</${Button}>`}
     </div>`}
   </form>`;
+}
+
+// QuestionDock stacks the questions the owner has not answered above the
+// composer: a pending ask answers here, a closed one waits to be dismissed.
+// Pages step with n of N; the transcript keeps only the answered ones.
+export function QuestionDock({ room }) {
+  const asks = openAsks(room);
+  const [at, setAt] = useState(0);
+  if (!asks.length) return null;
+  const i = Math.min(at, asks.length - 1);
+  const seg = asks[i];
+  const r = seg.request || {};
+  const step = (d) => setAt(Math.min(asks.length - 1, Math.max(0, i + d)));
+  const pending = seg.status === 'pending';
+  return html`<div data-question-dock class="mx-3 mb-2 flex flex-col gap-1.5 text-[13px]">
+    <div class="flex items-center justify-end gap-1 text-xs text-muted">
+      ${asks.length > 1 && html`<button type="button" aria-label="Previous question" disabled=${i === 0} onClick=${() => step(-1)}
+        class="size-6 inline-flex items-center justify-center rounded hover:bg-hover disabled:opacity-40"><${Icon} name="chevronUp" size=${13} /></button>
+      <span data-dock-count>${i + 1} of ${asks.length}</span>
+      <button type="button" aria-label="Next question" disabled=${i === asks.length - 1} onClick=${() => step(1)}
+        class="size-6 inline-flex items-center justify-center rounded hover:bg-hover disabled:opacity-40"><${Icon} name="chevronDown" size=${13} /></button>`}
+      ${pending && html`<button type="button" aria-label="Skip question" title="Skip — do not answer" disabled=${!!seg.answering}
+        onClick=${() => answerElicitation(room, seg, 'decline')}
+        class="size-6 inline-flex items-center justify-center rounded hover:bg-hover disabled:opacity-40"><${Icon} name="minus" size=${13} /></button>`}
+    </div>
+    ${pending
+      ? html`<${ElicitationCard} key=${r.id} room=${room} seg=${seg} more=${i < asks.length - 1} showDecline=${false} />`
+      : html`<div key=${r.id} data-dock-closed class="rounded-xl border border-line bg-panel px-4 py-3 flex items-start gap-2.5">
+          <${Icon} name="message" class="text-faint mt-0.5" />
+          <div class="flex-1 min-w-0">
+            <div class="font-medium break-words">${r.message || 'The agent asked a question'}</div>
+            <div class="text-muted mt-1">${CLOSED[seg.status] || ''}</div>
+          </div>
+          <${Button} kind="ghost" onClick=${() => { dismissAsk(r.id); emit(); }}>Dismiss</${Button}>
+        </div>`}
+  </div>`;
 }

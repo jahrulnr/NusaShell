@@ -17,3 +17,9 @@ func shellCommand(ctx context.Context, command string) *exec.Cmd {
 // kill, so the sandboxed path gets the same (default) cancellation the
 // unconfined one does, and the workload Job Object reaps descendants.
 func ownProcessGroup(*exec.Cmd) {}
+
+// sandboxShell is the shell a sandboxed exec runs under (ADR-0019 §3), the
+// same one the unconfined path uses.
+func sandboxShell(command string) (string, []string) {
+	return "cmd", []string{"/C", command}
+}

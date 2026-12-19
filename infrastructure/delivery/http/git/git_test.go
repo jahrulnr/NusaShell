@@ -43,6 +43,11 @@ func (f *fakeGit) Locate(_ context.Context, dir string) (dservice.GitRepo, error
 	return dservice.GitRepo{Root: dir}, nil
 }
 
+func (f *fakeGit) Discover(_ context.Context, root string) (dservice.GitDiscovery, error) {
+	f.record("Discover " + root)
+	return dservice.GitDiscovery{}, nil
+}
+
 func (f *fakeGit) Status(_ context.Context, root string) (dservice.GitStatus, error) {
 	f.record("Status " + root)
 	if len(f.statuses) == 0 {

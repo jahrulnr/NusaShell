@@ -112,11 +112,11 @@ type holderInfo struct {
 
 var processStartedAt = time.Now().UTC()
 
-// Acquire resolves storageDir, certifies local locking support, registers a
-// process holder, and takes the requested nonblocking lock on the permanent
-// sidecar. A server also takes a nonblocking exclusive lock on the server
-// sidecar, so one storage runs one server. It creates only the parent needed
-// for coordination and never opens or creates the storage root itself.
+// Acquire resolves storageDir, registers a process holder, and takes the
+// requested nonblocking lock on the permanent sidecar. A server also takes
+// a nonblocking exclusive lock on the server sidecar, so one storage runs
+// one server. It creates only the parent needed for coordination and never
+// opens or creates the storage root itself.
 func Acquire(storageDir string, mode Mode, opts Options) (*Lease, error) {
 	if mode != Shared && mode != Exclusive {
 		return nil, leasePathError("validate lease mode", storageDir, fmt.Errorf("unknown mode %d", mode))
@@ -133,12 +133,6 @@ func Acquire(storageDir string, mode Mode, opts Options) (*Lease, error) {
 	parent, leaf := filepath.Dir(canonical), filepath.Base(canonical)
 	if leaf == "." || leaf == string(filepath.Separator) || leaf == "" {
 		return nil, leasePathError("derive storage leaf", canonical, errors.New("storage directory has no leaf"))
-	}
-	if err := certifyLeaseFilesystem(canonical); err != nil {
-		return nil, err
-	}
-	if err := certifyLeaseFilesystem(parent); err != nil {
-		return nil, err
 	}
 	if err := os.MkdirAll(parent, 0o700); err != nil {
 		return nil, leasePathError("create storage parent", parent, err)
@@ -167,7 +161,7 @@ func Acquire(storageDir string, mode Mode, opts Options) (*Lease, error) {
 		if isLockContention(err) {
 			return nil, busyError(canonical, holders)
 		}
-		return nil, unsupportedError(canonical, filesystemNameForError(canonical), err)
+		return nil, unsupportedError(canonical, err)
 	}
 	if mode == Exclusive {
 		removeStaleHolders(holderDir, filepath.Base(holderPath))
@@ -191,7 +185,7 @@ func Acquire(storageDir string, mode Mode, opts Options) (*Lease, error) {
 			if isLockContention(err) {
 				return nil, busyError(canonical, holders)
 			}
-			return nil, unsupportedError(canonical, filesystemNameForError(canonical), err)
+			return nil, unsupportedError(canonical, err)
 		}
 		serverSidecar = f
 	}
@@ -303,25 +297,6 @@ func resolveNearestExisting(path string) (string, error) {
 	}
 }
 
-func certifyLeaseFilesystem(path string) error {
-	fs, err := filesystemType(path)
-	if err != nil {
-		return unsupportedError(path, "unknown filesystem", err)
-	}
-	if !certifiedFilesystem(fs) {
-		return unsupportedError(path, fs, nil)
-	}
-	return nil
-}
-
-func filesystemNameForError(path string) string {
-	fs, err := filesystemType(path)
-	if err != nil {
-		return "unknown filesystem"
-	}
-	return fs
-}
-
 func validateHolderDir(dir string) error {
 	fi, err := os.Lstat(dir)
 	if errors.Is(err, os.ErrNotExist) {
@@ -366,7 +341,7 @@ func openMainSidecar(path, canonical string) (*os.File, Identity, error) {
 	volume, file, err := fileIdentity(f)
 	if err != nil {
 		_ = f.Close()
-		return nil, Identity{}, unsupportedError(canonical, filesystemNameForError(canonical), err)
+		return nil, Identity{}, unsupportedError(canonical, err)
 	}
 	return f, Identity{Path: canonical, Volume: volume, File: file}, nil
 }
@@ -388,7 +363,7 @@ func registerHolder(dir string, identity Identity, opts Options) (*os.File, stri
 		if isLockContention(err) {
 			return nil, "", leasePathError("lock holder record", path, err)
 		}
-		return nil, "", unsupportedError(identity.Path, filesystemNameForError(identity.Path), err)
+		return nil, "", unsupportedError(identity.Path, err)
 	}
 	command := strings.TrimSpace(opts.Command)
 	if command == "" {
@@ -516,13 +491,10 @@ func busyError(storage string, holders []holderInfo) error {
 		storage, strings.Join(parts, "; "))}
 }
 
-func unsupportedError(storage, filesystem string, cause error) error {
-	if strings.TrimSpace(filesystem) == "" {
-		filesystem = "unknown filesystem"
-	}
+func unsupportedError(storage string, cause error) error {
 	return &Error{Code: CodeUnsupported, Cause: cause, Message: fmt.Sprintf(
-		"STORAGE_LEASE_UNSUPPORTED: storage %q is on %s, which does not meet NusaShell's durable-storage and certified cross-process locking requirements. Move storage to a persistent local filesystem supported for storage leases; no storage was opened.",
-		storage, filesystem)}
+		"STORAGE_LEASE_UNSUPPORTED: storage %q could not be locked: %v. NusaShell needs a cross-process file lock on its storage directory; no storage was opened.",
+		storage, cause)}
 }
 
 func leasePathError(operation, path string, err error) error {

@@ -12,10 +12,14 @@ import { bytesText } from '../lib/browserprofiles.js';
 import { createPagedCollection } from '../lib/paged.js';
 import { useWide } from '../lib/breakpoint.js';
 import { WindowedList } from './windowed-list.js';
+import { OptionSearch } from './option-search.js';
 import { Icon } from './icons.js';
 import { Button, Dialog, ErrorBlock, IconButton, Popover, Select, Spinner, Tabs, cx, relTime } from './ui.js';
 import { ReferenceMenuItem, ReferenceSource } from './reference-source.js';
 import {
+  BUILD_BRIEF_LABEL, BUILD_BRIEF_PLACEHOLDER, BUILD_HEADING, BUILD_OPEN_THREAD, BUILD_PROJECT_HINT,
+  BUILD_PROJECT_LABEL, BUILD_PROJECT_NONE, BUILD_START, BUILD_STARTED, BUILD_STARTING, BUILD_SUB,
+  BUILD_TOPIC_LABEL, BUILD_TOPIC_PLACEHOLDER,
   CHANGE_AFTER, CHANGE_BEFORE, CHANGE_READ_FAILED, CHANGE_REVERTED, CHANGE_UNREADABLE,
   CHANGES_EMPTY, CHANGES_FAILED, CHANGES_HEADING, CHANGES_READING, CHANGES_SUB,
   DELETE_ACTION, DELETE_BUSY, DELETE_KEEP,
@@ -30,6 +34,7 @@ import {
   findSkillNode, frontmatterRows, modeSaveNote, modeSentence, noteSkillsRoute, previewKind, resetConfirmBody,
   resetFailure, resetNotice, resetStripNote, resetSummaryReady, resetWaitNote, reviewLine, skillGroupLabel,
   revertBody, revertFailure, revertTitle, revertedNotice, savedImprovement, skillBodyText,
+  skillBuildDraftState, keepSkillBuildDraft,
   skillDeletable, skillLabel, skillMovable, skillMoveFailure, skillMoveUnknown, skillRouteMissing, sourceLabel, utilityAssigned, workspaceChoices,
   RESET_ACTION, RESET_BUSY, RESET_KEEP, RESET_RELOAD, RESET_TITLE,
 } from '../lib/skills.js';
@@ -478,6 +483,8 @@ export function Skills({ arg }) {
     ${tab.id === 'review' && reviewFailed && html`<${ErrorBlock} title="Could not load skills" message=${snap?.error || ''} onRetry=${retryFirst} />`}
     ${tab.id === 'review' && !reviewPending && !reviewFailed && html`<${ReviewSection} rows=${meta.review}
       onViewChange=${(id) => { setFocusChange(id); navigate('#/settings/skills/changes'); }} />`}
+
+    ${tab.id === 'review' && html`<${BuildSection} projects=${s.projects.items} />`}
 
     ${tab.id === 'browse' && !settled && html`<div aria-busy="true" class="flex flex-col gap-2">${[0, 1, 2].map((i) => html`<div key=${i} class="skeleton h-[68px] rounded-xl"></div>`)}</div>`}
 
@@ -1038,6 +1045,95 @@ function ReviewSection({ rows, onViewChange }) {
         </div>
       </li>`)}
     </ul>`}
+  </section>`;
+}
+
+// BuildSection is the owner's way to start a skill build without waiting
+// for the review pass: a topic, an optional brief, and an optional
+// reference project picked through the shared searchable picker — the
+// project list grows without bound, so the picker windows its rows and the
+// caller filters. The draft and the last started room's link are kept in
+// lib/skills.js, so leaving the page and coming back lands where the owner
+// left it. A refused start keeps the draft; an accepted one clears it.
+function BuildSection({ projects }) {
+  const kept = skillBuildDraftState();
+  const [topic, setTopic] = useState(kept.topic);
+  const [brief, setBrief] = useState(kept.brief);
+  const [project, setProject] = useState(kept.project);
+  const [started, setStarted] = useState(kept.started);
+  const [query, setQuery] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [fault, setFault] = useState('');
+
+  useEffect(() => {
+    keepSkillBuildDraft({ topic, brief, project, started });
+  }, [topic, brief, project, started]);
+
+  const projectItems = useMemo(() => {
+    const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    return (projects || [])
+      .filter((p) => words.every((w) => (p.name || '').toLowerCase().includes(w)))
+      .map((p) => ({ value: p.id, text: p.name }));
+  }, [projects, query]);
+
+  const projectText = project
+    ? ((projects || []).find((p) => p.id === project)?.name || project)
+    : BUILD_PROJECT_NONE;
+
+  const start = async () => {
+    const t = topic.trim();
+    if (!t || busy) return;
+    setBusy(true);
+    setFault('');
+    try {
+      const r = await api.startSkillBuild({ topic: t, brief: brief.trim(), project });
+      setStarted(r?.conversationId || '');
+      setTopic('');
+      setBrief('');
+      setProject('');
+      setQuery('');
+    } catch (err) {
+      setFault(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // An edit clears a shown refusal, so a stale error never sits beside a
+  // draft it did not refuse; the kept started link may show again after.
+  const edit = (set) => (v) => { set(v); setFault(''); };
+
+  return html`<section aria-label=${BUILD_HEADING} class="mb-6">
+    <h3 class="text-[15px] font-semibold">${BUILD_HEADING}</h3>
+    <p class="text-xs text-faint mt-0.5">${BUILD_SUB}</p>
+    <form class="mt-3 rounded-xl border border-line bg-panel px-4 py-3.5 flex flex-col gap-3" onSubmit=${(e) => { e.preventDefault(); void start(); }}>
+      <label class="flex flex-col gap-1">
+        <span class="text-[13px] font-medium">${BUILD_TOPIC_LABEL}</span>
+        <input class=${inputCls} maxlength="200" value=${topic} placeholder=${BUILD_TOPIC_PLACEHOLDER}
+          onInput=${(e) => edit(setTopic)(e.target.value)} />
+      </label>
+      <label class="flex flex-col gap-1">
+        <span class="text-[13px] font-medium">${BUILD_BRIEF_LABEL}</span>
+        <textarea class=${cx(inputCls, 'h-auto min-h-16 py-2 resize-y')} maxlength="8000" rows="3" value=${brief}
+          placeholder=${BUILD_BRIEF_PLACEHOLDER} onInput=${(e) => edit(setBrief)(e.target.value)} />
+      </label>
+      <div class="flex flex-col gap-1">
+        <span class="text-[13px] font-medium">${BUILD_PROJECT_LABEL}</span>
+        <${OptionSearch} label=${BUILD_PROJECT_LABEL} value=${project} text=${projectText}
+          none=${{ value: '', text: BUILD_PROJECT_NONE }} items=${projectItems} query=${query} onQuery=${setQuery}
+          status="ready" placeholder="Search projects" emptyText="No projects match."
+          onPick=${edit(setProject)} />
+        <p class="text-xs text-faint">${BUILD_PROJECT_HINT}</p>
+      </div>
+      ${fault && html`<p role="alert" class="text-[13px] text-bad">${fault}</p>`}
+      <div class="flex flex-wrap items-center gap-3">
+        <${Button} kind="primary" type="submit" busy=${busy} disabled=${!topic.trim()}>${busy ? BUILD_STARTING : BUILD_START}</${Button}>
+        ${!fault && started && html`<span class="flex items-center gap-2 text-[13px]">
+          <span class="text-muted">${BUILD_STARTED}</span>
+          <a class="text-accent hover:underline" href=${'#/c/' + encodeURIComponent(started)}>${BUILD_OPEN_THREAD}</a>
+        </span>`}
+      </div>
+    </form>
   </section>`;
 }
 

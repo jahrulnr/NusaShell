@@ -57,7 +57,7 @@ func openOwnerRepo(t *testing.T, storageDir string) (*repoauth.Repository, func(
 // generated marker instead of minting another.
 func TestServeStartPrintsPasswordBeforeManager(t *testing.T) {
 	home := isolateInstallHome(t)
-	storage := storageTempDir(t)
+	storage := t.TempDir()
 	writeLoginConfig(t, home, storage)
 	svc := &fakeService{startErr: errors.New("manager gone")}
 	var out, errs bytes.Buffer
@@ -100,7 +100,7 @@ func TestServeStartPrintsPasswordBeforeManager(t *testing.T) {
 // never create the database or a password to do it.
 func TestServeStatusDoesNotCreateDatabase(t *testing.T) {
 	home := isolateInstallHome(t)
-	storage := storageTempDir(t)
+	storage := t.TempDir()
 	writeLoginConfig(t, home, storage)
 	svc := &fakeService{state: system.StateStopped}
 	var out, errs bytes.Buffer
@@ -119,7 +119,7 @@ func TestServeStatusDoesNotCreateDatabase(t *testing.T) {
 // asked — a manager failure cannot lose it.
 func TestServeInstallPrintsPasswordBeforeRegister(t *testing.T) {
 	home := isolateInstallHome(t)
-	storage := storageTempDir(t)
+	storage := t.TempDir()
 	writeLoginConfig(t, home, storage)
 	svc := &fakeService{regErr: errors.New("register boom")}
 	var out, errs bytes.Buffer
@@ -142,7 +142,7 @@ func TestServeInstallPrintsPasswordBeforeRegister(t *testing.T) {
 // never opens the database at all.
 func TestConfigSetServerWriteGuard(t *testing.T) {
 	home := isolateInstallHome(t)
-	storage := storageTempDir(t)
+	storage := t.TempDir()
 	cfgPath := writeLoginConfig(t, home, storage)
 	t.Setenv("CONFIG_PATH", cfgPath)
 
@@ -177,7 +177,7 @@ func TestConfigSetServerWriteGuard(t *testing.T) {
 	// A loopback-only config never consults the password: point the
 	// file at auto auth and watch server.port write without a database.
 	fresh := filepath.Join(home, "fresh")
-	freshStorage := storageTempDir(t)
+	freshStorage := t.TempDir()
 	freshCfg := writeLoginConfig(t, fresh, freshStorage)
 	t.Setenv("CONFIG_PATH", freshCfg)
 	raw, err := os.ReadFile(freshCfg)
@@ -247,7 +247,7 @@ func TestServeInstallRefusesWhenBootstrapFails(t *testing.T) {
 // here a storage.dir that is a file, which the lease rejects.
 func TestServeStartRefusesWhenBootstrapFails(t *testing.T) {
 	home := isolateInstallHome(t)
-	storage := storageTempDir(t)
+	storage := t.TempDir()
 	fileStorage := filepath.Join(storage, "not-a-dir")
 	if err := os.WriteFile(fileStorage, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
@@ -279,7 +279,7 @@ func TestServeStartRefusesWhenBootstrapFails(t *testing.T) {
 // never carries the password or the hash.
 func TestServeInstallPasswordVerifiesAndSettles(t *testing.T) {
 	home := isolateInstallHome(t)
-	storage := storageTempDir(t)
+	storage := t.TempDir()
 	cfgPath := writeLoginConfig(t, home, storage)
 	svc := &fakeService{}
 	var out, errs bytes.Buffer
@@ -329,7 +329,7 @@ func TestServeInstallPasswordVerifiesAndSettles(t *testing.T) {
 // schema version is untouched.
 func TestServeStatusOldSchemaReportsNothing(t *testing.T) {
 	home := isolateInstallHome(t)
-	storage := storageTempDir(t)
+	storage := t.TempDir()
 	writeLoginConfig(t, home, storage)
 
 	// A database at the schema before 0054: every migration but the
@@ -399,7 +399,7 @@ func TestServeStatusStorageStatErrorSurfaced(t *testing.T) {
 		t.Skip("chmod-based stat failure needs a non-root unix user")
 	}
 	home := isolateInstallHome(t)
-	storage := storageTempDir(t)
+	storage := t.TempDir()
 	writeLoginConfig(t, home, storage)
 	if err := os.Chmod(storage, 0); err != nil {
 		t.Fatal(err)
@@ -415,13 +415,12 @@ func TestServeStatusStorageStatErrorSurfaced(t *testing.T) {
 	}
 }
 
-// isolateGuardHome places HOME and the working directory on a
-// lease-certified filesystem — the write guard takes the storage lease
-// on the resolved dir, and tmpfs is refused. It returns both so tests
-// can plant decoy databases at either resolution.
+// isolateGuardHome places HOME and the working directory on an isolated
+// temp dir — the write guard takes the storage lease on the resolved dir.
+// It returns both so tests can plant decoy databases at either resolution.
 func isolateGuardHome(t *testing.T) (home, cwd string) {
 	t.Helper()
-	root := storageTempDir(t)
+	root := t.TempDir()
 	home = filepath.Join(root, "home")
 	cwd = filepath.Join(root, "cwd")
 	for _, dir := range []string{home, cwd} {

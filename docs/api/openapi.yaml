@@ -6269,6 +6269,12 @@ paths:
                         repoRoot: { type: string }
                         reason: { type: string, enum: [git_missing, missing, not_a_repository, error] }
                         detail: { type: string }
+                        scan:
+                          type: object
+                          description: "Present when the folder's nested-repository scan was cut short (truncated) or failed (detail)."
+                          properties:
+                            truncated: { type: boolean }
+                            detail: { type: string }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "408": { $ref: "#/components/responses/Interrupted" }

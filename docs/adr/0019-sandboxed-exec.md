@@ -2,10 +2,11 @@
 
 ## Status
 
-**Accepted — 2026-12-20, ticket #318.** Chapter 2 ships the Linux backend;
-macOS (2b) and Windows (2c) follow under this same decision. Until a
-platform's backend ships, `sandbox.Probe` reports it unavailable there
-and no caller runs an unconfined command in its place.
+**Accepted — 2026-12-20, ticket #318.** Chapter 2 ships the Linux backend
+and chapter 2c the Windows backend (§3). macOS (2b) is deferred: the owner
+has no Mac to verify it on. Until a platform's backend ships,
+`sandbox.Probe` reports it unavailable there and no caller runs an
+unconfined command in its place.
 
 This ADR does not change ADR-0015: the owner's `exec` and a contact's
 guarded `exec` still run unconfined as the owner's account. It adds a
@@ -81,29 +82,70 @@ type Policy struct {
     shared `/tmp` holds other processes' files, so the command gets its own
     `TMPDIR` instead (§4).
 
-### 3. macOS and Windows (later chapters)
+### 3. Windows: an AppContainer launched by a re-executed helper
 
-- **macOS:** `/usr/bin/sandbox-exec` with a generated SBPL profile: file
-  reads denied by default, the same system paths and `Policy` paths allowed,
-  writes allowed only in `Policy.ReadWrite`, and outbound network limited to
-  `ConnectPorts` on non-loopback addresses.
-- **Windows:** an AppContainer (`CreateAppContainerProfile` with the
-  `internetClient` capability) launched through `golang.org/x/sys/windows`,
-  with an ACE on each `Policy.ReadWrite` and `Policy.ReadOnly` path granting
-  the container SID. AppContainer denies loopback by default.
+- **Mechanism.** Windows applies an AppContainer when a process is
+  created, not afterwards, and Go's `os/exec` cannot pass the
+  `SECURITY_CAPABILITIES` attribute. So `sandbox.Command` builds the same
+  `nusashell sandbox-exec -- <command> <args…>` command as on Linux, and
+  that helper stays unconfined: it creates the confined child with
+  `CreateProcess`, an extended startup info carrying
+  `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES` and a handle list of its
+  three standard handles, waits for it, and exits with the child's exit
+  code. The child is assigned to a job object with
+  `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` before it is resumed, so killing the
+  helper kills the child and everything it started.
+- **Profile.** One AppContainer profile, `NusaShell.Sandbox`, created with
+  `CreateAppContainerProfile` on first use and found with
+  `DeriveAppContainerSidFromAppContainerName` afterwards. Its only
+  capability is `internetClient` (S-1-15-3-1). No administrator rights are
+  needed for either call.
+- **Filesystem: deny by default.** An AppContainer process opens an object
+  only when the object's DACL grants its package SID or ALL APPLICATION
+  PACKAGES. Windows grants the latter on its own system trees
+  (`C:\Windows`, and `C:\Program Files` where a folder keeps the inherited
+  ACE), and not on user profiles, the root of a drive, or folders an
+  installer gave its own DACL. The helper adds explicit ACEs for the profile's SID:
+  - each `Policy.ReadWrite` directory: read, write, execute, and delete,
+    inherited by files and subdirectories;
+  - each `Policy.ReadOnly` path: read and execute, inherited by children
+    when the path is a directory.
+  A grant is written with `SetNamedSecurityInfo`, which propagates it down
+  the tree, and is skipped when the path already carries an explicit ACE
+  for the SID with at least that access and inheritance. Grants are never
+  removed (see Known limitations).
+- **Network.** `internetClient` allows outbound connections to the
+  internet. Without the `privateNetworkClientServer` capability and without
+  a loopback exemption (which only an administrator can add), loopback and
+  private-network addresses are refused, so the loopback NusaShell API is
+  out of reach. `ConnectPorts` is not enforced: AppContainer has no port
+  rule. `Probe().NetworkConfined` is true, because what that field
+  guarantees — the command cannot reach the loopback API (§5) — holds.
+- **Availability.** `Probe` reports `Backend: "appcontainer"` when
+  `userenv.dll` exports `CreateAppContainerProfile` (Windows 8 and later).
+- **The shell.** A sandboxed exec runs `cmd /C <command>` on Windows and
+  `sh -c <command>` elsewhere, matching the unconfined exec of each
+  platform.
 
-Neither needs administrator rights. Each backend gets its own amendment to
-this ADR when it ships.
+macOS (deferred, 2b) would use `/usr/bin/sandbox-exec` with a generated SBPL
+profile under this same decision, with its own amendment when it ships.
 
 ### 4. The environment is built from scratch
 
 The child never inherits the server's environment, because that is where
 provider API keys live. Its environment is exactly:
 
-- `PATH`, `LANG`, `LC_ALL`, `TERM`, and `TZ`, copied from the server when
-  set;
-- `HOME=<first ReadWrite dir>/home` and `TMPDIR=<first ReadWrite dir>/tmp`,
-  both created when missing;
+- copied from the server when set: on Linux `PATH`, `LANG`, `LC_ALL`,
+  `TERM`, and `TZ`; on Windows `PATH`, `PATHEXT`, `SystemRoot`,
+  `SystemDrive`, `windir`, `ComSpec`, `NUMBER_OF_PROCESSORS`,
+  `PROCESSOR_ARCHITECTURE`, `OS`, `LANG`, and `TZ` (Winsock does not start
+  without `SystemRoot`);
+- the home and temporary directories, all inside the first ReadWrite
+  directory and created when missing: `HOME=<dir>/home` and
+  `TMPDIR=<dir>/tmp`; on Windows also `USERPROFILE=<dir>\home`,
+  `APPDATA=<dir>\home\AppData\Roaming`,
+  `LOCALAPPDATA=<dir>\home\AppData\Local`, and `TEMP` and `TMP` equal to
+  `TMPDIR`;
 - `Policy.Env`.
 
 `Command` refuses a policy with no ReadWrite directory.
@@ -120,10 +162,17 @@ anything.
   `LANDLOCK_ACCESS_NET_CONNECT_TCP` and `LANDLOCK_ACCESS_NET_BIND_TCP`. It
   may connect only to `ConnectPorts`, which default to `80` and `443`, and
   it may bind to nothing. `Probe().NetworkConfined` is true.
-- **ABI below 4:** TCP cannot be confined and `NetworkConfined` is false.
+- **Windows:** the AppContainer refuses loopback (§3); `NetworkConfined`
+  is true.
+- **Landlock ABI below 4:** TCP cannot be confined and `NetworkConfined` is false.
   A consumer whose command could reach the loopback API must gate on this.
   The skill builder runs sandboxed exec there only when an owner password
   is set (#318 chapter 3).
+
+Windows itself also points `LOCALAPPDATA`, `TEMP`, and `TMP` of an
+AppContainer process at `%LOCALAPPDATA%\Packages\nusashell.sandbox\AC`;
+because `LOCALAPPDATA` is already inside the first ReadWrite directory, that
+folder lands there too.
 
 ### 6. Limits and failure
 
@@ -133,6 +182,8 @@ anything.
   never fall back to an unconfined command.
 
 ## Known limitations
+
+### Linux
 
 - **Signals and abstract sockets before Landlock ABI 6 (kernel 6.12).** A
   sandboxed process can send signals to other processes of the same user,
@@ -151,6 +202,37 @@ anything.
   that needs `/proc/self` (its own maps, fds, or status) works when it is
   the command itself, and fails when it runs as a child of a shell.
 
+### Windows
+
+- **Grants persist and are shared.** The ACEs the helper adds stay on the
+  owner's folders, and every sandboxed command runs under the same profile
+  SID, so a later command can read every folder an earlier policy granted
+  and write every directory an earlier policy made read-write. Removing
+  one is the owner's call: `icacls <path> /remove *<SID> /t`, where the SID
+  is the one `DeriveAppContainerSidFromAppContainerName` returns for
+  `NusaShell.Sandbox`.
+- **Many toolchains are out of reach.** A program under the owner's profile
+  (`%LOCALAPPDATA%\Programs\Python`, `%APPDATA%\npm`) is not readable by the
+  container unless a policy grants it; Linux has the same rule for programs
+  under `$HOME`. A folder under `C:\Program Files` is readable only when it
+  kept the inherited ALL APPLICATION PACKAGES ACE: the Node.js installer
+  replaces it, so `C:\Program Files\nodejs` is unreadable, and granting it
+  needs administrator rights the helper does not have.
+- **The root of a drive is unreadable.** `C:\` grants ALL APPLICATION
+  PACKAGES nothing, so a query on the root itself fails: `dir` (it reads the
+  volume) is denied even inside a granted folder, and Node.js fails at
+  start-up resolving its entry script's real path (`EPERM: lstat 'C:\'`)
+  unless run with `--preserve-symlinks-main`. Opening a file by its full
+  path works, because traversal is not checked.
+- **A single granted file is opened, not listed.** `type <file>` lists the
+  parent folder first and fails when only the file is granted; a program
+  that opens the file directly reads it.
+- **No port rule.** `ConnectPorts` is ignored; any internet port is open.
+- **Network isolation depends on the Windows Filtering Platform.** A host
+  with the Base Filtering Engine service stopped does not enforce it.
+- **The first grant on a large tree is slow**, because Windows writes the
+  inherited ACE onto every file below it. Later runs skip it.
+
 ## Alternatives considered
 
 | Option | Why not |
@@ -168,5 +250,5 @@ anything.
   `golang.org/x/sys` / `libcap/psx` requirements).
 - A new internal entry point, `nusashell sandbox-exec`. It is not listed in
   `--help`, and it refuses to run without `NUSASHELL_SANDBOX_POLICY`.
-- On a Linux kernel without Landlock, or on macOS and Windows until
-  chapters 2b and 2c ship, the skill builder works with files and web only.
+- On a Linux kernel without Landlock, and on macOS until chapter 2b ships,
+  the skill builder works with files and web only.
