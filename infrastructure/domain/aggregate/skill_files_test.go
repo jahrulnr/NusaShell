@@ -221,11 +221,11 @@ func TestSkillRuleFileEvidenceCallMustNameASourceTool(t *testing.T) {
 		return &valueobject.SkillFileEvidence{Kind: "call", Call: "call_1", Tool: tool}
 	}
 	for _, c := range []struct {
-		name     string
-		path     string
-		tool     string
-		ok       bool
-		message  string
+		name    string
+		path    string
+		tool    string
+		ok      bool
+		message string
 	}{
 		{"a reference citing web_fetch", "references/a.md", "web_fetch", true, ""},
 		{"a reference citing web_search", "references/a.md", "web_search", true, ""},

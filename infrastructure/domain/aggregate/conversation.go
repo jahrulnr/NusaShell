@@ -27,19 +27,19 @@ var (
 // internal domain, not a defensive boundary.
 type Conversation struct {
 	id             string
-	providerID     string              // bound provider/account id for resume — strict DDD: aggregate roots reference by id, resolved via Provider repository
-	modelID        string              // bound model id on that providerID — Send may still override per request
-	effort         enum.Effort         // reasoning effort the owner picked for the room; unset = the model's configured effort
-	upstream       string              // aggregator backend the owner pinned for the room; "" = the provider decides
-	personaID      string              // the persona the owner picked for the room; "" = DefaultPersonaID
-	fusionID       string              // the fusion the room leads; "" = the room runs alone
-	sidekickOf     string              // the lead room this room is the sidekick of; "" = an owner's room
-	watchOf        string              // the resident room this room is the heartbeat watch room of; "" = not a watch room
-	workerOf       string              // the parent room this ephemeral worker reports its settlement to; "" = not a worker
-	workerGroup    string              // the optional label the spawner gave this worker set
-	workerEnvelope enum.WorkerEnvelope // the capability boundary the worker's turns run under; "" = unrestricted
-	workerNotify   bool                // the settlement also reaches the parent's origin chat
-	reviewOf       string              // the skill review scope this room ran a pass for; "" = an ordinary room
+	providerID     string                 // bound provider/account id for resume — strict DDD: aggregate roots reference by id, resolved via Provider repository
+	modelID        string                 // bound model id on that providerID — Send may still override per request
+	effort         enum.Effort            // reasoning effort the owner picked for the room; unset = the model's configured effort
+	upstream       string                 // aggregator backend the owner pinned for the room; "" = the provider decides
+	personaID      string                 // the persona the owner picked for the room; "" = DefaultPersonaID
+	fusionID       string                 // the fusion the room leads; "" = the room runs alone
+	sidekickOf     string                 // the lead room this room is the sidekick of; "" = an owner's room
+	watchOf        string                 // the resident room this room is the heartbeat watch room of; "" = not a watch room
+	workerOf       string                 // the parent room this ephemeral worker reports its settlement to; "" = not a worker
+	workerGroup    string                 // the optional label the spawner gave this worker set
+	workerEnvelope enum.WorkerEnvelope    // the capability boundary the worker's turns run under; "" = unrestricted
+	workerNotify   bool                   // the settlement also reaches the parent's origin chat
+	reviewOf       string                 // the skill review scope this room ran a pass for; "" = an ordinary room
 	build          valueobject.SkillBuild // the skill build this room exists for; zero = an ordinary room
 	systemPrompt   string
 	head           string            // committed system head; "" = not yet committed

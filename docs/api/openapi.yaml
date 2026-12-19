@@ -6287,7 +6287,9 @@ paths:
       tags: [git]
       summary: One repository's branch, upstream position, and changed paths
       description: |
-        `root` is one of the place's folders, as `GET /api/git` lists it. Every
+        `root` is one of the place's folders, as `GET /api/git` lists it, or a
+        nested repository the scan lists under one of them (accepted only when
+        git reports that path as its own root). Any other folder is `400`. Every
         change path is relative to `repoRoot`. A folder git does not serve is
         `409 conflict` with the reason in `detail`.
       parameters:

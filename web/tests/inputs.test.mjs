@@ -368,3 +368,31 @@ test('a conversation.queued frame carrying inputs refetches the open room\'s lis
   assert.ok(inputLists().length > listsBefore, 'the frame refetched the list');
   assert.equal(r.inputItems[0]?.inputId, 'in_srv');
 });
+
+test('a read answered after the queue drained does not bring the retired row back', async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  serveThread('c_1', { messages: [{ id: 'm1', role: 'user', content: 'first' }] }, {
+    'GET /api/conversations/c_1/inputs': async () => {
+      const answer = { data: [item({ inputId: 'in_late', text: 'retired words' })] };
+      await gate;
+      return answer;
+    },
+  });
+  chat.navigate('#/c/c_1');
+  await sleep(60);
+  const r = state.rooms.c_1;
+  ws.serve({ type: 'conversation.queued', conversationId: 'c_1', payload: { waiting: 1, inputs: { waiting: 1 } } });
+  await sleep(10);
+  ws.serve({ type: 'conversation.queued', conversationId: 'c_1', payload: { waiting: 0, inputs: { waiting: 0 } } });
+  await sleep(10);
+  release();
+  await sleep(40);
+  const host = mount(html`<${Tray} room=${r} />`);
+  try {
+    assert.equal(host.textContent.includes('retired words'), false, 'the drained message is not queued again');
+  } finally {
+    render(null, host);
+    host.remove();
+  }
+});

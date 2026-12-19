@@ -205,4 +205,3 @@ func TestCitedLineRendersEachKind(t *testing.T) {
 		t.Fatalf("repeat = %q", got)
 	}
 }
-

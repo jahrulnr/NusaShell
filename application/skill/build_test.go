@@ -87,7 +87,7 @@ func (d *buildDeps) deps() BuildDeps {
 	return BuildDeps{
 		Instructions: "Build a skill.\nTopic: {{topic}}\nBrief: {{brief}}\nStaging: {{staging}}\nReadonly: {{readonly}}\nExec: {{exec}}",
 		Projects:     d.projects,
-		Staging: func(roomID string) (string, error) { return d.staging(roomID) },
+		Staging:      func(roomID string) (string, error) { return d.staging(roomID) },
 		Model: func(context.Context) (string, string, error) {
 			if d.modelErr != nil {
 				return "", "", d.modelErr
