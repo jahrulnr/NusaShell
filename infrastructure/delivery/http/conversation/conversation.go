@@ -77,9 +77,11 @@ type LiveTurn interface {
 // TurnLiveness reports whether work is executing in a room right now. It is not
 // the same fact as LiveTurn: that names a turn a client can watch and stop, this
 // one says the room is busy at all — a fold or a fork is work with no stream.
-// Nil leaves the field off the projection.
+// Compacting names the one fold the room is in, the same signal every fold
+// path sets. Nil leaves the fields off the projection.
 type TurnLiveness interface {
 	TurnActive(convID string) bool
+	Compacting(convID string) bool
 }
 
 // QueueDepth reports how many jobs wait behind a room's running turn —

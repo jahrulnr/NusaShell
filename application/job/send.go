@@ -143,6 +143,9 @@ type SendOptions struct {
 	// ReviewOf marks a new room as a skill review room for that scope; an
 	// existing room ignores it.
 	ReviewOf string
+	// Build marks a new room as a skill builder room (#318); an existing
+	// room ignores it.
+	Build valueobject.SkillBuild
 	// Title names the room this send creates — a cross-thread spawn, for
 	// one — instead of the first-message default. An existing room
 	// ignores it.
@@ -571,6 +574,11 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 		if fresh && j.Opts.ReviewOf != "" {
 			if err := conv.SetReviewOf(j.Opts.ReviewOf); err != nil {
 				return apperror.New(400, "invalid review room", err)
+			}
+		}
+		if fresh && !j.Opts.Build.IsZero() {
+			if err := conv.SetBuild(j.Opts.Build); err != nil {
+				return apperror.New(400, "invalid skill build room", err)
 			}
 		}
 		extra, err := d.applyProject(ctx, conv)

@@ -14,6 +14,8 @@ import (
 )
 
 var pluginIDPart = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+var npmPackageName = regexp.MustCompile(`^(@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*$`)
+var npmExactVersion = regexp.MustCompile(`^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$`)
 
 // PluginID is name@marketplace. Direct folder and git installs use the
 // marketplace "direct".
@@ -48,12 +50,14 @@ func (id PluginID) Marketplace() string { return id.marketplace }
 
 // PluginSource is the install origin retained for update.
 type PluginSource struct {
-	Kind   enum.PluginSourceKind `json:"kind"`
-	Path   string                `json:"path,omitempty"`
-	URL    string                `json:"url,omitempty"`
-	Ref    string                `json:"ref,omitempty"`
-	SHA    string                `json:"sha,omitempty"`
-	Subdir string                `json:"subdir,omitempty"`
+	Kind    enum.PluginSourceKind `json:"kind"`
+	Path    string                `json:"path,omitempty"`
+	URL     string                `json:"url,omitempty"`
+	Ref     string                `json:"ref,omitempty"`
+	SHA     string                `json:"sha,omitempty"`
+	Subdir  string                `json:"subdir,omitempty"`
+	Package string                `json:"package,omitempty"`
+	Version string                `json:"version,omitempty"`
 }
 
 func (s PluginSource) Validate() error {
@@ -70,8 +74,15 @@ func (s PluginSource) Validate() error {
 		if !(strings.HasPrefix(u, "https://") || strings.HasPrefix(u, "ssh://") || strings.HasPrefix(u, "git@") || strings.HasPrefix(u, "file://")) {
 			return errors.New("a git plugin source URL is https, ssh, git@ or file")
 		}
+	case enum.PluginSourceNPM:
+		if !npmPackageName.MatchString(s.Package) {
+			return errors.New("an npm plugin source needs a package name")
+		}
+		if !npmExactVersion.MatchString(s.Version) {
+			return errors.New("an npm plugin source needs an exact version")
+		}
 	default:
-		return errors.New("plugin source kind is path or git")
+		return errors.New("plugin source kind is path, git, or npm")
 	}
 	if s.SHA != "" {
 		if len(s.SHA) < 7 || len(s.SHA) > 40 {

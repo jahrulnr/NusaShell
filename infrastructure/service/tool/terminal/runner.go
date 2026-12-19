@@ -3,27 +3,49 @@ package toolexec
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os/exec"
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/service/workload"
+	"github.com/jahrulnr/nusashell/infrastructure/system/sandbox"
 )
 
 type LocalRunner struct {
 	environment dservice.CommandEnvironment
 	workloads   *workload.Supervisor
+	self        string
 }
 
-func NewLocalRunner(environment dservice.CommandEnvironment, workloads *workload.Supervisor) dservice.CommandRunner {
-	return LocalRunner{environment: environment, workloads: workloads}
+func NewLocalRunner(environment dservice.CommandEnvironment, workloads *workload.Supervisor, self string) dservice.CommandRunner {
+	return LocalRunner{environment: environment, workloads: workloads, self: self}
 }
 
 func (r LocalRunner) Run(ctx context.Context, command, workspace string, stdin io.Reader, output io.Writer) (dservice.ProcessExit, error) {
-	cmd := shellCommand(ctx, command)
+	var cmd *exec.Cmd
+	sandboxed := false
+	if scope, ok := dservice.SandboxFrom(ctx); ok {
+		// A bound scope confines every exec of the turn (ADR-0019); there
+		// is no unconfined fallback — a host that cannot confine refuses.
+		sandboxed = true
+		var err error
+		cmd, err = sandbox.Command(ctx, r.self, sandbox.Policy{
+			ReadOnly:  scope.ReadOnly,
+			ReadWrite: scope.ReadWrite,
+		}, "sh", "-c", command)
+		if err != nil {
+			return dservice.ProcessExit{}, fmt.Errorf("sandboxed exec is unavailable on this host: %w", err)
+		}
+		ownProcessGroup(cmd)
+	} else {
+		cmd = shellCommand(ctx, command)
+	}
 	cmd.WaitDelay = waitDelay
 	cmd.Dir = workspace
-	if r.environment != nil {
+	// The sandbox builds the child's environment from scratch; only the
+	// unconfined path takes the configured one.
+	if !sandboxed && r.environment != nil {
 		cmd.Env = r.environment.Environ()
 	}
 	if stdin != nil {

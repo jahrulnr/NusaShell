@@ -66,6 +66,9 @@ type ConversationApp struct {
 	// turning counts the live turns per room: the gate a pick reads before it
 	// decides to apply now or wait.
 	turning map[string]int
+	// folding counts the history folds running per room (BeginFold/EndFold):
+	// the one signal the projection reads as "Compacting".
+	folding map[string]int
 	// machineTurns counts the consecutive completion turns that spend the wake
 	// budget, and wakeQueued marks a room whose wake turn is queued or running: a
 	// second one would read the same records twice. The records themselves live in
@@ -619,7 +622,6 @@ func (app *ConversationApp) armIdleFold(convID string, expiresAt time.Time) {
 				log.Info("idle compaction skipped", "conversation", convID, "err", err)
 				return
 			}
-			app.notifyChanged(convID)
 			log.Info("idle compaction", "conversation", convID)
 		}()
 	})

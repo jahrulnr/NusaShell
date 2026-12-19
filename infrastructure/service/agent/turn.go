@@ -26,6 +26,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/media"
 	"github.com/jahrulnr/nusashell/infrastructure/service/agent/acp"
 	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
+	"github.com/jahrulnr/nusashell/infrastructure/system/livedb"
 )
 
 // maxTurnMedia bounds the files one reply carries, so an agent cannot fill
@@ -719,6 +720,9 @@ func (t *turnSink) link(uri, name, mediaType string) (valueobject.Attachment, er
 // needs no more than that. A file that cannot be read answers nil: its name is
 // then the only thing left to go on.
 func headOf(path string) []byte {
+	if livedb.Holds(path) {
+		return nil
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return nil

@@ -190,6 +190,8 @@ type engine struct {
 	// share the one instance so a reset serializes against all of them.
 	skillResets  drepo.SkillResets
 	skillLibrary *appskill.LibraryWrites
+	// buildGate admits one skill builder room's build at a time (#318).
+	buildGate *appskill.BuildGate
 	// uploads and picks keep what the owner attaches to a message: files,
 	// and marks made on a thread's live page.
 	uploads drepo.Uploads
@@ -274,7 +276,12 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	}
 	var skillStore *reposkill.Local
 	var skillWriter drepo.SkillWriter
-	var skills, readSkill dservice.Tool
+	var skills, readSkill, skillValidate dservice.Tool
+	// eng is declared ahead of the tool catalog so skill_validate's budget
+	// closure can read the same live settings source skill_manage uses; it
+	// is assigned once the engine literal below is built, long before any
+	// tool call can run.
+	var eng *engine
 	writeFile, err := toolfile.NewFileWriteTool(workspaceStore, workspaceRoot)
 	if err != nil {
 		return nil, err
@@ -295,7 +302,11 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	// Linux and Windows bound CPU and memory; other platforms launch unwrapped.
 	workloads := serviceworkload.New(cfg.Terminal.Memory.PerJobMax.Int64(), cfg.Terminal.Memory.MaxWorkloads, slog.Default())
 	serviceworkload.SetDefault(workloads)
-	execTool, err := toolexec.NewExecTool(toolOutputs, toolexec.NewLocalRunner(commandEnv, workloads))
+	self, err := system.SelfPath()
+	if err != nil {
+		return nil, err
+	}
+	execTool, err := toolexec.NewExecTool(toolOutputs, toolexec.NewLocalRunner(commandEnv, workloads, self))
 	if err != nil {
 		return nil, err
 	}
@@ -411,7 +422,38 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		_ = db.Close()
 		return nil, err
 	}
-	for _, tool := range []dservice.Tool{searchFiles, writeFile, patchFile, execTool, execSession, writeStdin, projectContext, skills, readSkill, updatePlan} {
+	// skill_validate is the staged-directory half of admission: it reads a
+	// skill directory on disk through the same repository the catalog uses
+	// and reports the rules a create would be judged by, minus evidence.
+	// It writes nothing, so it sits in the shared catalog beside
+	// skills/read_skill rather than behind the review room's allowlist.
+	skillValidate, err = toolskill.NewSkillValidateTool(func(ctx context.Context, path, kind, genre string) (toolskill.ValidateResponse, error) {
+		res, err := appskill.ValidateDir(ctx, appskill.ValidateDirDeps{
+			Drafts:  skillStore,
+			Catalog: skillStore,
+			Budget:  eng.skillCatalogBudget,
+		}, appskill.ValidateDirInput{
+			Workspace: dservice.WorkspaceDir(ctx),
+			Dir:       path,
+			Kind:      kind,
+			Genre:     genre,
+		})
+		if err != nil {
+			return toolskill.ValidateResponse{}, err
+		}
+		out := toolskill.ValidateResponse{
+			Name: res.Name, Valid: len(res.Violations) == 0, Notes: res.Notes,
+		}
+		for _, v := range res.Violations {
+			out.Violations = append(out.Violations, toolskill.ManageViolation{Rule: string(v.Rule), Message: v.Message})
+		}
+		return out, nil
+	})
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	for _, tool := range []dservice.Tool{searchFiles, writeFile, patchFile, execTool, execSession, writeStdin, projectContext, skills, readSkill, skillValidate, updatePlan} {
 		tools[tool.Schema().Name()] = tool
 	}
 	// The learned library's reset and per-skill delete share one adapter:
@@ -790,10 +832,12 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		appconversation.WithMessageFeedbacks(feedbackRepo),
 		appconversation.WithModelCalls(calls))
 	conversations.UseMediaDescriptions(descriptions)
-	// The review room's turns may use exactly the read-and-manage surface;
-	// every other room stays unbound. skill_manage is allowlist-only, so
-	// naming the room here is also what makes the tool reachable at all.
-	conversations.UseToolAllowlist(reviewToolAllowlister())
+	// The review and builder rooms' turns may use exactly their own
+	// surfaces; every other room stays unbound. skill_manage is
+	// allowlist-only, so naming the room here is also what makes the tool
+	// reachable at all. A builder room loses exec where the host cannot
+	// sandbox it.
+	conversations.UseToolAllowlist(roomToolAllowlister(func() bool { return builderExec(auth).Available }))
 	// A review room's turns run under the pass's compaction budget — the
 	// same rooms the allowlist names, resolved live so a Settings change
 	// lands on the next pass without a restart.
@@ -803,7 +847,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		return c, err
 	}))
 	skillPasses := appskill.NewReviewPasses()
-	eng := &engine{
+	eng = &engine{
 		conversations: conversations,
 		contacts:      contacts,
 		decision:      decision,
@@ -842,6 +886,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		skillPasses:    skillPasses,
 		skillResets:    skillDeletes,
 		skillLibrary:   appskill.NewLibraryWrites(skillDeletes),
+		buildGate:      &appskill.BuildGate{},
 		memory:         memory,
 		memoryRepo:     memoryRepo,
 		threadSearch:   threadSearch,
@@ -856,6 +901,10 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		configStore:    repoconfig.NewLocal(),
 		configPath:     configPath,
 	}
+	// A builder room's turns run confined: the resolver binds the room's
+	// access rules, builder marker, and exec sandbox scope before the turn
+	// cuts its tool surface. Every other room resolves nothing.
+	conversations.UseBuildScope(eng.buildScope)
 	// skill_manage is the review pass's only write tool. It is registered
 	// in the shared catalog but exists only inside a bound tool allowlist —
 	// the review room's resolver above is what names it, so no other room's
@@ -923,6 +972,36 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		return nil, err
 	}
 	eng.tools["skill_manage"] = skillManage
+	// skill_nominate is the review pass's hand-off to the skill builder
+	// (#318): the same allowlist-only reach as skill_manage — only a bound
+	// review room's turns offer or run it. Every call proves its evidence
+	// against the pass's facts exactly as skill_manage does, then starts a
+	// builder room through the same BuildDeps the HTTP route uses, bounded
+	// by the one-at-a-time gate and the rolling daily nomination cap.
+	skillNominate, err := toolskill.NewSkillNominateTool(func(ctx context.Context, topic, brief string, ev toolskill.ManageEvidence) (string, error) {
+		return appskill.Nominate(ctx, appskill.NominateDeps{
+			Build: eng.buildDeps(),
+			Manage: appskill.ManageDeps{
+				Convs:  convs,
+				Passes: skillPasses,
+			},
+			Limit:  eng.nominationLimit,
+			Recent: eng.nominationRecent,
+		}, appskill.NominateInput{
+			Topic: topic,
+			Brief: brief,
+			Evidence: appskill.Citation{
+				Kind: ev.Kind, Quote: ev.Quote, Call: ev.Call,
+				Tool: ev.Tool, Turns: ev.Turns,
+			},
+			Now: time.Now(),
+		})
+	})
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	eng.tools["skill_nominate"] = skillNominate
 	eng.backupSource = repobackup.NewSource(repobackup.SourceConfig{
 		StorageDir: dir, ConfigPath: configPath,
 		BrowserDir: browserProfileDir(cfg.Browser.Dir, dir), Rooms: convs,

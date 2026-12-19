@@ -109,6 +109,16 @@ func (app *ConversationApp) UseTurnLimits(fn func(conv *aggregate.Conversation) 
 	app.mu.Unlock()
 }
 
+// UseBuildScope wires the per-room builder scope the turn jobs enforce: the
+// resolver names the access rules and exec sandbox one builder room's turns
+// run under, and a room it does not bind runs as an ordinary turn. Nil
+// resolves nothing.
+func (app *ConversationApp) UseBuildScope(fn func(conv *aggregate.Conversation) (appjob.BuildScope, bool)) {
+	app.mu.Lock()
+	app.deps.BuildScope = fn
+	app.mu.Unlock()
+}
+
 // UseLiveTurns sets the source of "a transport turn is live in this room",
 // read on each command so a turn started anywhere — this browser, a chat, an
 // automation — refuses history commands. Nil reads every room as idle, which
@@ -135,6 +145,41 @@ func (app *ConversationApp) running(convID string) bool {
 // definition; this is its read side.
 func (app *ConversationApp) TurnActive(convID string) bool {
 	return app.running(convID)
+}
+
+// Compacting reports whether the room's history is being folded right now. It
+// is the projection's one compaction field: the owner's /compact, the idle
+// warm-cache fold, and a turn's own mid-turn fold all pass through the same
+// Deps.compact, so this is true for every one of them.
+func (app *ConversationApp) Compacting(convID string) bool {
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	return app.folding[convID] > 0
+}
+
+// BeginFold marks a history fold started in the room and tells open views, so
+// the room reads "Compacting" at once rather than on its next read.
+func (app *ConversationApp) BeginFold(convID string) {
+	app.mu.Lock()
+	if app.folding == nil {
+		app.folding = map[string]int{}
+	}
+	app.folding[convID]++
+	app.mu.Unlock()
+	app.notifyChanged(convID)
+}
+
+// EndFold releases the fold mark and tells open views the room is no longer
+// folding.
+func (app *ConversationApp) EndFold(convID string) {
+	app.mu.Lock()
+	if n := app.folding[convID]; n > 1 {
+		app.folding[convID] = n - 1
+	} else {
+		delete(app.folding, convID)
+	}
+	app.mu.Unlock()
+	app.notifyChanged(convID)
 }
 
 // BeginTurn records that a turn started in the room — the job calls it through

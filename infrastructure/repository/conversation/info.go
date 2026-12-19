@@ -52,6 +52,14 @@ func infoForMeta(meta metaRecord) drepo.ConversationInfo {
 	if autoContinue != enum.AutoContinueOn && autoContinue != enum.AutoContinueOff {
 		autoContinue = enum.AutoContinueInherit
 	}
+	// A stored build marker that no longer validates projects as an
+	// ordinary room here — Info cannot fail the way Load does.
+	var build valueobject.SkillBuild
+	if meta.Build != nil {
+		if b, err := valueobject.NewSkillBuild(meta.Build.Source, meta.Build.Project); err == nil {
+			build = b
+		}
+	}
 	return drepo.ConversationInfo{
 		ID:             meta.ID,
 		Generation:     meta.Generation,
@@ -65,6 +73,7 @@ func infoForMeta(meta metaRecord) drepo.ConversationInfo {
 		SidekickOf:     meta.SidekickOf,
 		WatchOf:        meta.WatchOf,
 		ReviewOf:       meta.ReviewOf,
+		Build:          build,
 		WorkerOf:       meta.WorkerOf,
 		WorkerGroup:    meta.WorkerGroup,
 		WorkerEnvelope: enum.WorkerEnvelope(meta.WorkerEnvelope),

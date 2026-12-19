@@ -29,6 +29,7 @@ type metaRecord struct {
 	SidekickOf     string                       `json:"sidekickOf,omitempty"`
 	WatchOf        string                       `json:"watchOf,omitempty"`
 	ReviewOf       string                       `json:"reviewOf,omitempty"`
+	Build          *skillBuildRecord            `json:"build,omitempty"`
 	WorkerOf       string                       `json:"workerOf,omitempty"`
 	WorkerGroup    string                       `json:"workerGroup,omitempty"`
 	WorkerEnvelope string                       `json:"workerEnvelope,omitempty"`
@@ -118,6 +119,13 @@ type studioParamsRecord struct {
 	GenerateAudio *bool  `json:"generateAudio,omitempty"`
 }
 
+// skillBuildRecord is a builder room's marker (#318): who started the
+// build and the reference project whose folders it may read.
+type skillBuildRecord struct {
+	Source  string `json:"source"`
+	Project string `json:"project,omitempty"`
+}
+
 type routingRecord struct {
 	ReplyToOrigin   bool `json:"replyToOrigin"`
 	MirrorFinal     bool `json:"mirrorFinal"`
@@ -166,6 +174,9 @@ func metaFor(conv *aggregate.Conversation) metaRecord {
 	}
 	if f, ok := conv.Failure(); ok {
 		m.Failure = &turnFailureRecord{Status: f.Status, Code: f.Code, Message: f.Message, At: f.At, AfterText: f.AfterText}
+	}
+	if b := conv.Build(); !b.IsZero() {
+		m.Build = &skillBuildRecord{Source: b.Source, Project: b.Project}
 	}
 	if i, ok := conv.Interruption(); ok {
 		m.Interruption = &turnInterruptionRecord{Cause: i.Cause.String(), At: i.At, Attempted: i.Attempted}

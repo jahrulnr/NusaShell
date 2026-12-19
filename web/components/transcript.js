@@ -3,7 +3,7 @@
 // calls fold into collapsible "work" groups between prose.
 import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { renderInto, renderUserInto, disposeTree, handleCopyClick } from '../lib/markdown.js';
-import { historyItems, liveHistory, liveSegments, joinText, group, thoughtRuns, foldGhosts, placeSubagents, applyLiveEnd, toolEnding, userLayout, relayName, chatOrigin, handoffTitle, provenance, turnEndDetails, turnSeconds, isQuietReply, foldHeartbeats, ownerResolution, reminderBody, reminderBodies } from '../lib/turn.js';
+import { historyItems, liveHistory, liveSegments, joinText, group, thoughtRuns, foldGhosts, placeSubagents, applyLiveEnd, toolEnding, userLayout, relayName, chatOrigin, handoffTitle, provenance, turnEndDetails, turnSeconds, isQuietReply, foldHeartbeats, ownerResolution, reminderBody, reminderBodies, COMPACTING } from '../lib/turn.js';
 import { queuedFor, watchQueued } from '../lib/queued.js';
 import { ToolRow, SubagentCard, DelegatedRow } from './toolcard.js';
 import { Attachments, ToolMedia } from './media.js';
@@ -940,7 +940,7 @@ function Status({ room }) {
     const left = Math.max(0, Math.ceil(((live.phase.at + (live.phase.retryAfterMs || 0)) - Date.now()) / 1000));
     text = `Provider busy — retrying in ${left}s`;
   } else if (live?.phase?.phase === 'offline') text = 'Waiting for internet connection';
-  else if (live?.phase?.phase === 'compacting') text = 'Compacting history to fit the context window';
+  else if (room.info?.compacting || live?.phase?.phase === 'compacting') text = COMPACTING;
   else if (live?.phase?.phase === 'reasoning') text = 'Thinking';
   const secs = live ? turnSeconds(live) : 0;
   return html`<div class="flex items-center gap-2 text-[13px] text-muted py-1" role="status">
@@ -1444,7 +1444,7 @@ export function Transcript({ room, scroller, onAnchorLost }) {
     ${liveGroups.map((it, i) => html`<${RecycledRow} key=${'live:' + it.id} rowKey=${'live:' + it.id} scroller=${scroller} estimate=${estimateRowHeight(it)} initiallyMounted=${i >= liveGroups.length - START_ROWS}>
       ${withCopy(liveEnds)(it, i, !r.live.terminal && i === liveGroups.length - 1)}
     </${RecycledRow}>`)}
-    ${(r.live && !r.live.terminal) || r.pendingOpen || r.settling ? html`<${Status} room=${r} />` : null}
+    ${(r.live && !r.live.terminal) || r.pendingOpen || r.settling || r.info?.compacting ? html`<${Status} room=${r} />` : null}
     ${canRegenerate && html`<div class="flex justify-center pt-1">
       <${Button} kind="ghost" onClick=${regenerate} title="Run the last prompt again with the current generation settings">
         <${Icon} name="refresh" size=${14} /> Regenerate

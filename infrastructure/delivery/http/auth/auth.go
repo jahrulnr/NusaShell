@@ -87,7 +87,8 @@ func public(path string) bool {
 	if !strings.HasPrefix(path, "/api/") && path != "/api" {
 		return true
 	}
-	return path == "/api/health" || strings.HasPrefix(path, "/api/auth/") || strings.HasPrefix(path, "/api/mcp/") ||
+	return path == "/api/health" || path == "/api/desktop/browser-bridge" ||
+		strings.HasPrefix(path, "/api/auth/") || strings.HasPrefix(path, "/api/mcp/") ||
 		// A webhook is authenticated by its own secret, like the MCP relay.
 		strings.HasPrefix(path, "/api/hooks/")
 }

@@ -23,16 +23,7 @@ upgrade — it does not define frames.
 - **Security:** the handshake must satisfy the same rules as unsafe HTTP
   methods — `Host` and `Origin` must match a configured host alias with
   the configured port. Violations are rejected `403` *before* the socket
-  opens; there is no in-band auth for web clients. One optional header
-  exists: `X-NusaShell-Desktop-Token`. When Core was launched by the
-  desktop shell with a native browser bridge, presenting that per-spawn
-  token admits the socket as a *desktop client* — its admitted turns
-  bind their rooms to the shell's own browser (see
-  [`contract.md`](./contract.md#desktop-native-browser-rooms)). A
-  presented token that does not match — a wrong value, repeated header
-  lines, or any token when Core has none configured — is rejected `403`
-  `forbidden_client` before the upgrade; the token is never echoed or
-  logged. Web clients send no header and are unaffected.
+  opens; there is no in-band auth for web clients.
 - **One user, many tabs:** the server accepts multiple concurrent
   sockets (the browser may hold several tabs). Turn events are delivered
   to the socket that owns the turn plus any socket that has attached via

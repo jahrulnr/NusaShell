@@ -17,6 +17,7 @@ import (
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	repofiletree "github.com/jahrulnr/nusashell/infrastructure/repository/filetree"
 	"github.com/jahrulnr/nusashell/infrastructure/system"
+	"github.com/jahrulnr/nusashell/infrastructure/system/sandbox"
 	"github.com/jahrulnr/nusashell/infrastructure/system/serverlog"
 
 	"go.uber.org/automaxprocs/maxprocs"
@@ -159,6 +160,16 @@ func main() {
 			if err := deliverymcp.Relay(context.Background(), os.Stdin, os.Stdout, os.Getenv(deliverymcp.EnvURL), os.Getenv(deliverymcp.EnvToken), args[2]); err != nil {
 				fmt.Fprintln(os.Stderr, admin.CLIName+":", err)
 				os.Exit(1)
+			}
+			return
+		case "sandbox-exec":
+			rest := args[1:]
+			if len(rest) > 0 && rest[0] == "--" {
+				rest = rest[1:]
+			}
+			if err := sandbox.Main(rest); err != nil {
+				fmt.Fprintf(os.Stderr, "nusashell sandbox-exec: %v\n", err)
+				os.Exit(126)
 			}
 			return
 		case "serve":

@@ -13,6 +13,15 @@ import (
 // shellCommand uses a process group so cancellation reaches the shell tree.
 func shellCommand(ctx context.Context, command string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, "sh", "-c", command)
+	ownProcessGroup(cmd)
+	return cmd
+}
+
+// ownProcessGroup gives cmd its own process group so Cancel can SIGKILL
+// the whole tree — a plain Process.Kill would only reap the shell and
+// orphan whatever it spawned. The sandboxed path applies the same helper
+// so the confined and unconfined runs cannot drift.
+func ownProcessGroup(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
 		if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil {
@@ -23,5 +32,4 @@ func shellCommand(ctx context.Context, command string) *exec.Cmd {
 		}
 		return nil
 	}
-	return cmd
 }

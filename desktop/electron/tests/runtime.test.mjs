@@ -314,3 +314,28 @@ test('the shell wraps the web UI without an application menu, preload bridge, or
   assert.equal(packageJSON.build.extraResources?.some((entry) => entry.from === 'runtime') ?? false, false);
   assert.equal(packageJSON.build.directories.output, '../../bin/desktop');
 });
+
+test('the shell runs one native bridge and registers it with the Core lease', async () => {
+  const electronRoot = resolve(import.meta.dirname, '..');
+  const mainSource = await readFile(join(electronRoot, 'src', 'main.cjs'), 'utf8');
+  const launchSource = await readFile(join(electronRoot, 'src', 'backend-launch.cjs'), 'utf8');
+
+  // One bridge per run: the shell instantiates NativeBrowser once,
+  // serves it through startBrowserMCP, logs only its URL, and starts the
+  // lease heartbeat against whichever Core the launcher returned.
+  assert.equal(mainSource.match(/new NativeBrowser\(\)/g)?.length, 1);
+  assert.match(mainSource, /startBrowserMCP\(nativeBrowser, bridgeToken\)/);
+  assert.match(mainSource, /native browser bridge: \$\{bridge\.url\}/);
+  assert.match(mainSource, /startBridgeRegistration\(\{\s*coreURL: applicationURL,\s*endpoint: bridge\.url,\s*token: bridgeToken,/);
+  assert.match(mainSource, /await bridgeRegistration\?\.stop\(\)/);
+
+  // The WebSocket admission header and the env-based bootstrap are gone
+  // from both the shell and the launcher.
+  for (const source of [mainSource, launchSource]) {
+    assert.doesNotMatch(source, /desktop-admission|desktopRequestHeaders|onBeforeSendHeaders/);
+    assert.doesNotMatch(source, /NUSASHELL_NATIVE_BROWSER/);
+    assert.doesNotMatch(source, /createNativeBrowser|\bnewToken\b|devBrowserMCP/);
+  }
+  assert.doesNotMatch(launchSource, /\bdesktop\s*:/);
+  assert.doesNotMatch(launchSource, /\bstartBridge\(/);
+});

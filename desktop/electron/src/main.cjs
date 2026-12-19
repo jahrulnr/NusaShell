@@ -1,12 +1,13 @@
 'use strict';
 
 const { app, BrowserWindow, Menu, clipboard, dialog, session, shell } = require('electron');
+const { randomBytes } = require('node:crypto');
 const path = require('node:path');
 const { buildContextMenuTemplate } = require('./context-menu.cjs');
 const { startBrowserMCP, TOKEN_ENV } = require('./browser-mcp.cjs');
 const { NativeBrowser } = require('./native-browser.cjs');
 const { launchCoreBackend } = require('./backend-launch.cjs');
-const { desktopRequestHeaders } = require('./desktop-admission.cjs');
+const { startBridgeRegistration } = require('./desktop-bridge.cjs');
 
 // Only main consumes this development credential; don't pass it to the Core
 // child or put it in renderer configuration, preload, or logs.
@@ -32,14 +33,13 @@ let backendReady = false;
 let backendStopping = false;
 let applicationQuitting = false;
 let applicationURL = null;
+// One native bridge per Electron run: the loopback MCP server, this run's
+// bridge bearer, and the lease heartbeat that registers it with the
+// running Core — attached or spawned.
 let nativeBrowser = null;
-let devBrowserMCP = null;
-// coreDesktop is the private bridge + admission secret of the Core this
-// Electron spawned — null whenever an existing Core is used instead.
-let coreDesktop = null;
-let desktopToken = null;
-let desktopCoreOrigin = null;
-let desktopAdmissionInstalled = false;
+let bridge = null;
+let bridgeToken = null;
+let bridgeRegistration = null;
 
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
 
@@ -62,10 +62,19 @@ if (!hasSingleInstanceLock) {
     failStartup(error);
   });
 
-  app.on('before-quit', () => {
+  app.on('before-quit', (event) => {
+    // The first quit releases the bridge lease and closes the bridge
+    // before the backend stops; the re-entrant quit proceeds untouched.
+    if (applicationQuitting) return;
+    event.preventDefault();
     applicationQuitting = true;
-    stopDesktopBridges();
-    stopBackend();
+    void (async () => {
+      try {
+        await quitDesktop();
+      } finally {
+        app.quit();
+      }
+    })();
   });
 
   app.on('window-all-closed', () => {
@@ -88,56 +97,39 @@ async function startApplication() {
     }
   }
   configureWebContentsPolicy();
-  mainWindow = createMainWindow(applicationURL);
-  if (browserMCPToken !== undefined) {
-    // The opt-in developer MCP is a separate server with its own token —
-    // it never shares the spawned Core's bridge credential.
-    nativeBrowser = new NativeBrowser();
-    devBrowserMCP = await startBrowserMCP(nativeBrowser, browserMCPToken);
-    if (!mainWindow || applicationQuitting) {
-      stopDesktopBridges();
-      return;
-    }
-    console.info(`[nusashell-desktop] native browser MCP: ${devBrowserMCP.url}`);
+  // The one bridge starts once the Core URL is known — attached or
+  // spawned, the lease heartbeat reaches it the same way — and before
+  // the window exists, so the first registration tick is immediate.
+  nativeBrowser = new NativeBrowser();
+  bridgeToken = browserMCPToken ?? randomBytes(32).toString('hex');
+  try {
+    bridge = await startBrowserMCP(nativeBrowser, bridgeToken);
+  } catch (error) {
+    nativeBrowser.stop();
+    nativeBrowser = null;
+    throw error;
   }
-}
-
-// stopDesktopBridges releases every native-browser server this process
-// runs — the opt-in dev MCP and the spawned Core's private bridge — plus
-// the WebSocket admission listener and secret. Idempotent.
-function stopDesktopBridges() {
-  devBrowserMCP?.close();
-  devBrowserMCP = null;
-  coreDesktop?.close();
-  coreDesktop = null;
-  nativeBrowser?.stop();
-  nativeBrowser = null;
-  desktopToken = null;
-  desktopCoreOrigin = null;
-  removeDesktopAdmission();
-}
-
-// installDesktopAdmission adds the spawned Core's /api/ws upgrade header —
-// once, from this one place, and only while a spawned Core is in use. The
-// listener always answers callback() and preserves request headers; the
-// token itself never reaches the renderer, preload, or logs.
-function installDesktopAdmission() {
-  if (desktopAdmissionInstalled) return;
-  session.defaultSession.webRequest.onBeforeSendHeaders((details, callback) => {
-    callback({
-      requestHeaders: desktopRequestHeaders(details.requestHeaders, details, {
-        token: desktopToken,
-        coreOrigin: desktopCoreOrigin,
-      }),
-    });
+  console.info(`[nusashell-desktop] native browser bridge: ${bridge.url}`);
+  bridgeRegistration = startBridgeRegistration({
+    coreURL: applicationURL,
+    endpoint: bridge.url,
+    token: bridgeToken,
+    log: console,
   });
-  desktopAdmissionInstalled = true;
+  mainWindow = createMainWindow(applicationURL);
 }
 
-function removeDesktopAdmission() {
-  if (!desktopAdmissionInstalled) return;
-  session.defaultSession.webRequest.onBeforeSendHeaders(null);
-  desktopAdmissionInstalled = false;
+// quitDesktop releases the Core lease, closes the loopback bridge and
+// the native browser, then stops the backend — the teardown the first
+// before-quit performs before the app quits again.
+async function quitDesktop() {
+  try { await bridgeRegistration?.stop(); } catch { /* the lease expires on its own */ }
+  try { bridge?.close(); } catch { /* already closed */ }
+  try { nativeBrowser?.stop(); } catch { /* already stopped */ }
+  bridge = null;
+  nativeBrowser = null;
+  bridgeRegistration = null;
+  stopBackend();
 }
 
 async function startBackendOrUseConfiguredURL() {
@@ -145,7 +137,6 @@ async function startBackendOrUseConfiguredURL() {
     env: process.env,
     isPackaged: app.isPackaged,
     repositoryRoot,
-    createNativeBrowser: () => new NativeBrowser(),
     hooks: {
       spawned(child) {
         backendProcess = child;
@@ -169,14 +160,9 @@ async function startBackendOrUseConfiguredURL() {
       },
     },
   });
-  if (result.desktop) {
-    coreDesktop = result.desktop;
-    desktopToken = result.desktop.token;
-    desktopCoreOrigin = result.url.origin;
-    installDesktopAdmission();
-  } else {
+  if (!result.child) {
     // An existing Core — configured URL, healthy install, or the
-    // EADDRINUSE attach race — gets no bridge and no admission header.
+    // EADDRINUSE attach race — owns no child of ours to stop.
     backendProcess = null;
   }
   return result.url;
@@ -238,10 +224,7 @@ function createMainWindow(url) {
 
   window.once('ready-to-show', () => window.show());
   window.on('closed', () => {
-    if (mainWindow === window) {
-      mainWindow = null;
-      stopDesktopBridges();
-    }
+    if (mainWindow === window) mainWindow = null;
   });
   window.loadURL(url.toString()).catch((error) => {
     failStartup(error);

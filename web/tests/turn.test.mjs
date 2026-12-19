@@ -264,8 +264,8 @@ test('an assistant message with only content and tool calls still reads in order
 
 test('group folds consecutive work into one activity item', () => {
   const out = group([
-    { id: 'a', kind: 'text' }, { id: 'b', kind: 'reasoning' }, { id: 'c', kind: 'tool' },
-    { id: 'd', kind: 'text' }, { id: 'e', kind: 'tool' },
+    { id: 'a', kind: 'text', text: 'Checking.' }, { id: 'b', kind: 'reasoning' }, { id: 'c', kind: 'tool' },
+    { id: 'd', kind: 'text', text: 'Done.' }, { id: 'e', kind: 'tool' },
   ]);
   assert.deepEqual(out.map((i) => i.kind), ['text', 'activity', 'text', 'activity']);
   assert.equal(out[1].items.length, 2);

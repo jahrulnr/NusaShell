@@ -1,7 +1,15 @@
 package serviceplugin
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha512"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -124,5 +132,76 @@ func TestFetchPathReturnsInPlace(t *testing.T) {
 	cleanup()
 	if _, err := os.Stat(dir); err != nil {
 		t.Fatalf("path cleanup removed source: %v", err)
+	}
+}
+
+func makeNPMTarball(t *testing.T, name, version string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	for _, file := range []struct{ name, body string }{
+		{"package/package.json", `{"name":"` + name + `","version":"` + version + `"}`},
+		{"package/.claude-plugin/plugin.json", `{"name":"demo-plugin","version":"` + version + `"}`},
+	} {
+		if err := tw.WriteHeader(&tar.Header{Name: file.name, Mode: 0o600, Size: int64(len(file.body)), Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(file.body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func serveNPMRegistry(t *testing.T, name, version string, tgz []byte) string {
+	t.Helper()
+	sum := sha512.Sum512(tgz)
+	integrity := "sha512-" + base64.StdEncoding.EncodeToString(sum[:])
+	tarballPath := "/" + name + "/-/" + name + "-" + version + ".tgz"
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		manifest := map[string]any{"name": name, "version": version, "dist": map[string]string{"tarball": srv.URL + tarballPath, "integrity": integrity}}
+		switch r.URL.Path {
+		case "/" + name:
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": name, "dist-tags": map[string]string{"latest": version}, "versions": map[string]any{version: manifest}})
+		case "/" + name + "/" + version:
+			_ = json.NewEncoder(w).Encode(manifest)
+		case tarballPath:
+			_, _ = w.Write(tgz)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+func TestFetchNPMUnpacksPublishedPackage(t *testing.T) {
+	if _, err := exec.LookPath("npm"); err != nil {
+		t.Skip("npm is not installed")
+	}
+	const name, version = "demo-npm", "1.2.3"
+	t.Setenv("npm_config_registry", serveNPMRegistry(t, name, version, makeNPMTarball(t, name, version))+"/")
+	t.Setenv("npm_config_cache", t.TempDir())
+	dir, revision, cleanup, err := NewFetcher().Fetch(context.Background(), valueobject.PluginSource{Kind: enum.PluginSourceNPM, Package: name, Version: version})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if revision != "" || filepath.Base(dir) != name {
+		t.Fatalf("revision/dir = %q/%q", revision, dir)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".claude-plugin", "plugin.json")); err != nil {
+		t.Fatal(err)
+	}
+	cleanup()
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("cleanup left dir or err = %v", err)
 	}
 }

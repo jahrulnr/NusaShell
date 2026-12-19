@@ -128,6 +128,7 @@ func (s *server) list(c *gin.Context) {
 		}
 		if s.turns != nil {
 			dto.TurnActive = s.turns.TurnActive(i.ID)
+			dto.Compacting = s.turns.Compacting(i.ID)
 		}
 		dto.Inputs = s.inputQueueState(c.Request.Context(), i.ID)
 		s.applyLifecycle(c.Request.Context(), i, &dto)

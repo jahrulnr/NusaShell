@@ -47,6 +47,10 @@ type conversationDTO struct {
 	// ReviewOf is the skill review scope a review room ran a pass for.
 	// Absent = an ordinary room; review rooms never list as threads.
 	ReviewOf string `json:"reviewOf,omitempty"`
+	// Build is the skill build a builder room exists for (#318): Source is
+	// "owner" or the nominating proposal id, Project the reference project
+	// whose folders the builder reads. Absent = an ordinary room.
+	Build *SkillBuildDTO `json:"build,omitempty"`
 	// SidekickID is a lead's sidekick room, once its first handoff opened it.
 	SidekickID string `json:"sidekickId,omitempty"`
 	// Runtime is the kind the server decided. Clients read it. They do
@@ -103,6 +107,11 @@ type conversationDTO struct {
 	// stop, while a fold has no stream and still keeps the owner waiting. Absent
 	// on an idle room, so the wire shape does not change for one.
 	TurnActive bool `json:"turnActive,omitempty"`
+	// Compacting says the room's history is being folded right now — the owner's
+	// /compact, the idle warm-cache fold, or a fold inside a turn. A fold has no
+	// stream, so this is the only signal a viewer gets; the owner's queued
+	// messages wait for it. Absent when not folding.
+	Compacting bool `json:"compacting,omitempty"`
 	// Pending is a pick the room has taken but not applied yet: a turn's
 	// runtime and session options are fixed when it starts, so the pick waits
 	// for the next one. It is always present on a room projection and on the
@@ -316,6 +325,20 @@ func deref(s *string) string {
 	return *s
 }
 
+// SkillBuildDTO is a builder room's marker on the wire (#318).
+type SkillBuildDTO struct {
+	Source  string `json:"source"`
+	Project string `json:"project,omitempty"`
+}
+
+// skillBuildDTO projects the marker; a zero value stays off the wire.
+func skillBuildDTO(b valueobject.SkillBuild) *SkillBuildDTO {
+	if b.IsZero() {
+		return nil
+	}
+	return &SkillBuildDTO{Source: b.Source, Project: b.Project}
+}
+
 // autoContinueWord is the room's pick as the wire spells it: only on and
 // off override, so anything else — including an unprojected zero — reads
 // inherit, the same rule the repository applies to stored meta.
@@ -341,6 +364,7 @@ func toConversation(i drepo.ConversationInfo) conversationDTO {
 		WorkerOf:        i.WorkerOf,
 		WorkerGroup:     i.WorkerGroup,
 		ReviewOf:        i.ReviewOf,
+		Build:           skillBuildDTO(i.Build),
 		Runtime:         i.Kind(),
 		AgentID:         i.AgentID,
 		Studio:          i.Studio.String(),

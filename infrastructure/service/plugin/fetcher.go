@@ -1,9 +1,11 @@
-// Package serviceplugin materializes plugin sources. Git work is delegated to
-// the host git binary without a shell so arguments remain data.
+// Package serviceplugin materializes plugin sources. Git, npm, and tar work is
+// delegated to the host binaries without a shell so arguments remain data.
 package serviceplugin
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -19,8 +21,8 @@ type Fetcher struct{}
 
 func NewFetcher() *Fetcher { return &Fetcher{} }
 
-// Fetch materializes src. Path sources are returned in place; git sources are
-// cloned into a fresh temporary directory whose cleanup removes it.
+// Fetch materializes src. Path sources are returned in place; git and npm sources are
+// materialized into a fresh temporary directory whose cleanup removes it.
 func (f *Fetcher) Fetch(ctx context.Context, src valueobject.PluginSource) (dir, revision string, cleanup func(), err error) {
 	if err := src.Validate(); err != nil {
 		return "", "", func() {}, err
@@ -46,6 +48,13 @@ func (f *Fetcher) Fetch(ctx context.Context, src valueobject.PluginSource) (dir,
 	fail := func(err error) (string, string, func(), error) {
 		cleanup()
 		return "", "", func() {}, err
+	}
+	if src.Kind == enum.PluginSourceNPM {
+		dir, err = fetchNPM(ctx, tmp, src)
+		if err != nil {
+			return fail(err)
+		}
+		return dir, "", cleanup, nil
 	}
 	checkout := filepath.Join(tmp, "repo")
 	args := []string{"clone", "--quiet"}
@@ -86,4 +95,30 @@ func (f *Fetcher) Fetch(ctx context.Context, src valueobject.PluginSource) (dir,
 		return fail(err)
 	}
 	return dir, revision, cleanup, nil
+}
+
+func fetchNPM(ctx context.Context, tmp string, src valueobject.PluginSource) (string, error) {
+	pack := exec.CommandContext(ctx, "npm", "pack", src.Package+"@"+src.Version, "--json")
+	pack.Dir = tmp
+	pack.Env = append(os.Environ(), "npm_config_update_notifier=false")
+	var stdout, stderr bytes.Buffer
+	pack.Stdout, pack.Stderr = &stdout, &stderr
+	if err := pack.Run(); err != nil {
+		return "", fmt.Errorf("npm pack %s@%s: %w: %s", src.Package, src.Version, err, strings.TrimSpace(stderr.String()))
+	}
+	var packed []struct {
+		Filename string `json:"filename"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &packed); err != nil || len(packed) != 1 || packed[0].Filename == "" {
+		return "", fmt.Errorf("npm pack %s@%s printed no tarball", src.Package, src.Version)
+	}
+	dir := filepath.Join(tmp, filepath.Base(src.Package))
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		return "", err
+	}
+	untar := exec.CommandContext(ctx, "tar", "-xzf", filepath.Join(tmp, filepath.Base(packed[0].Filename)), "-C", dir, "--strip-components=1", "--no-same-owner")
+	if out, err := untar.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("unpack %s@%s: %w: %s", src.Package, src.Version, err, strings.TrimSpace(string(out)))
+	}
+	return dir, nil
 }

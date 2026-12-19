@@ -38,12 +38,14 @@ info:
     `401 unauthenticated`; repeated failures are throttled, then
     `429 too_many_attempts`.
 
-    `/api/health`, `/api/auth/*`, `/api/mcp/*`, and `/api/hooks/*` are
-    reachable without a session — the first is liveness, the second is how a
-    login happens, the third carries a per-thread MCP token of its own, and
-    the last authenticates each delivery with the addressed automation's
-    webhook secret. Everything outside `/api` is the WebUI page and its
-    assets, which the login screen needs.
+    `/api/health`, `/api/auth/*`, `/api/mcp/*`, `/api/hooks/*`, and
+    `/api/desktop/browser-bridge` are reachable without a session — the
+    first is liveness, the second is how a login happens, the third
+    carries a per-thread MCP token of its own, the fourth authenticates
+    each delivery with the addressed automation's webhook secret, and the
+    last carries the desktop shell's own bridge credential. Everything
+    outside `/api` is the WebUI page and its assets, which the login
+    screen needs.
 
     Two header checks apply to every request whatever the auth mode, and
     stand in for a session layer on a listener that has none:
@@ -54,9 +56,12 @@ info:
     - Unsafe methods (`POST`, `PUT`, `PATCH`, `DELETE`) and the WebSocket
       upgrade: `Origin` must be present and match one configured host
       alias with the configured port. Otherwise `403 forbidden_origin`.
-      Non-browser clients must set `Origin` explicitly; `/api/hooks/*` is
-      the only exemption because outside services commonly call it through
-      a tunnel or proxy and every delivery is secret-authenticated.
+      Non-browser clients must set `Origin` explicitly; `/api/hooks/*`
+      and `/api/desktop/browser-bridge` are the exemptions — the first
+      because outside services commonly call it through a tunnel or
+      proxy, the second because Electron's main process sends no `Origin`
+      at all (a presented one is still checked) — and every delivery on
+      both is authenticated by its own secret.
 
     ## Errors
 
@@ -6203,6 +6208,7 @@ paths:
               schema: { type: string, format: binary }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "409": { $ref: "#/components/responses/LiveDatabaseFile" }
         "404": { $ref: "#/components/responses/NotFound" }
 
   /api/conversations/{conversationId}/files:
@@ -6224,6 +6230,7 @@ paths:
               schema: { type: string, format: binary }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "409": { $ref: "#/components/responses/LiveDatabaseFile" }
         "404": { $ref: "#/components/responses/NotFound" }
 
   /api/git:
@@ -7507,34 +7514,115 @@ paths:
         `Origin` must match that host origin. Violations are rejected `403`
         before upgrade.
 
-        An optional `X-NusaShell-Desktop-Token` header admits the socket as
-        a desktop client when it carries the per-spawn token the desktop
-        shell launched Core with; its admitted turns bind their rooms to
-        the shell's own browser (see contract.md, Desktop-native browser
-        rooms). A presented token that does not match — a wrong value,
-        repeated header lines, or any token when none is configured — is
-        rejected `403 forbidden_client` before upgrade; the token is never
-        echoed.
-
         **The frame protocol is defined normatively in `websocket.md`
         (docs/api/websocket.md) — this spec describes only the HTTP
         upgrade; Swagger/OpenAPI does not model WebSocket frames.** There
         is no SSE endpoint anywhere on this API.
-      parameters:
-        - name: X-NusaShell-Desktop-Token
-          in: header
-          required: false
-          schema: { type: string }
-          description: Optional desktop-admission token — the per-spawn secret Core was launched with. A matching value attaches the socket as a desktop client; any other presented value is `403 forbidden_client` before upgrade.
       responses:
         "101":
           description: Switching Protocols — the socket is open; frames per websocket.md.
         "400": { $ref: "#/components/responses/BadRequest" }
-        "403":
-          description: '`forbidden_origin` when the Host/Origin rule fails; `forbidden_client` when `X-NusaShell-Desktop-Token` is presented but is not the configured desktop token.'
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+
+  /api/desktop/browser-bridge:
+    put:
+      operationId: registerDesktopBrowserBridge
+      tags: [desktop]
+      summary: Install or refresh the desktop native-browser lease
+      description: |
+        The desktop shell's registration for its private native-browser
+        bridge. While a lease is live, every room's browser calls route to
+        the shell's Chromium tabs instead of chromedp — see contract.md,
+        Desktop native browser.
+
+        Auth is `Authorization: Bearer <desktop-bridge.key>` — the
+        credential `nusashell serve` maintains in the Core's data
+        directory. The route needs no owner session and no CSRF token
+        (it is exempt from the session middleware like `/api/hooks/*`),
+        and it is exempt from the unsafe-method `Origin` requirement only
+        when no `Origin` header is sent — Electron's main process is a
+        non-browser client; a presented `Origin` is still checked and
+        `Host` always applies. Body is at most 1024 bytes, one JSON
+        document, no unknown fields.
+
+        A same endpoint+token as the live registration refreshes the
+        lease; anything else runs the bridge's MCP handshake and replaces
+        the previous registration (last writer wins).
+      security: []
+      parameters:
+        - { name: Authorization, in: header, required: true, schema: { type: string }, description: "`Bearer <desktop-bridge.key>` — the credential file `nusashell serve` maintains; never logged or returned." }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [endpoint, token]
+              additionalProperties: false
+              properties:
+                endpoint:
+                  type: string
+                  description: "The bridge's MCP URL — `http://127.0.0.1:<port>/mcp`; anything else is `400 invalid_argument` (`desktop browser bridge endpoint is invalid`)."
+                  example: "http://127.0.0.1:4100/mcp"
+                token:
+                  type: string
+                  pattern: "^[0-9a-f]{64}$"
+                  description: The bridge's per-run bearer — 64 lowercase hex.
+      responses:
+        "204":
+          description: Lease installed or refreshed.
+        "400":
+          description: "`invalid_argument` — `desktop browser bridge request is invalid` for a malformed body or token, `desktop browser bridge endpoint is invalid` for a refused endpoint."
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
+        "401":
+          description: "`unauthenticated` — `desktop browser bridge credential is not accepted`."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "413": { $ref: "#/components/responses/InputTooLarge" }
+        "503":
+          description: "`unavailable` — `desktop browser bridge did not answer the MCP handshake`."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+    delete:
+      operationId: releaseDesktopBrowserBridge
+      tags: [desktop]
+      summary: Release the desktop native-browser lease
+      description: |
+        Drops the lease the token names; a non-matching token is a no-op,
+        so the answer is always `204`. Same bearer credential, session
+        exemption, and Origin rule as the `PUT`.
+      security: []
+      parameters:
+        - { name: Authorization, in: header, required: true, schema: { type: string }, description: "`Bearer <desktop-bridge.key>`." }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              additionalProperties: false
+              properties:
+                token:
+                  type: string
+                  pattern: "^[0-9a-f]{64}$"
+                  description: The bridge's per-run bearer — 64 lowercase hex.
+      responses:
+        "204":
+          description: Lease released, or no matching lease — a no-op.
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401":
+          description: "`unauthenticated` — `desktop browser bridge credential is not accepted`."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "413": { $ref: "#/components/responses/InputTooLarge" }
 
   /api/skills:
     get:
@@ -7818,6 +7906,43 @@ paths:
             schema: { $ref: "#/components/schemas/SkillMoveBody" }
       responses:
         "204": { description: The level moved. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/Internal" }
+  /api/skill-builds:
+    post:
+      operationId: startSkillBuild
+      tags: [skills]
+      summary: Start a skill builder room
+      description: |
+        Starts a skill builder room for one class of task and answers
+        `202 {conversationId}` at once; the room's first turn runs the
+        build in the background — it researches with `web_search` and
+        `web_fetch`, writes the skill in its own staging folder, runs its
+        scripts through sandboxed `exec`, validates with `skill_validate`,
+        and submits through `skill_manage`. `topic` is one line of at most
+        200 characters; `brief` is optional context of at most 8000
+        characters; `project` optionally names a reference project whose
+        folders the sandboxed `exec` may read. `409 busy` while another
+        build runs; `409 builder_unavailable` when no model can serve it
+        (`skills.builder.model`, else `models.chat`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SkillBuildBody" }
+      responses:
+        "202":
+          description: The builder room was started.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [conversationId]
+                properties:
+                  conversationId: { type: string, description: The builder room's id. }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
@@ -8630,12 +8755,14 @@ components:
       type: object
       required: [kind]
       properties:
-        kind: { type: string, enum: [path, git] }
+        kind: { type: string, enum: [path, git, npm] }
         path: { type: string, description: Absolute package or marketplace directory for a path source. }
         url: { type: string, description: Git URL for a git source. }
         ref: { type: string }
         sha: { type: string }
         subdir: { type: string, description: Repository-relative package subdirectory. }
+        package: { type: string, description: "npm package name for an npm source; scoped names allowed." }
+        version: { type: string, description: "Exact npm version for an npm source; ranges and tags are refused." }
     PluginInstallBody:
       type: object
       description: Either `{source}` for a direct install or `{marketplace, name}` for a marketplace entry.
@@ -9089,6 +9216,20 @@ components:
         reason:
           type: string
           description: The owner's reason, optional. It may not open with `superseded:`, the prefix the loop writes for the changes it retires.
+    SkillBuildBody:
+      type: object
+      required: [topic]
+      additionalProperties: false
+      properties:
+        topic:
+          type: string
+          description: The class of task the skill covers — one line of at most 200 characters.
+        brief:
+          type: string
+          description: Why the build exists and what is already known — at most 8000 characters.
+        project:
+          type: string
+          description: An optional reference project id whose folders the sandboxed exec may read.
     Health:
       type: object
       required: [status]
@@ -9215,7 +9356,7 @@ components:
         status: { type: integer, example: 404 }
         code:
           type: string
-          enum: [invalid_argument, agent_unavailable, nothing_to_compact, nothing_to_clear, nothing_to_fork, forbidden_origin, forbidden_client, unauthenticated, csrf, too_many_attempts, not_found, route_not_mounted, interrupted, busy, confirmation_required, conflict, gone, input_too_large, queue_full, internal, upstream_error, quota_exhausted, agent_credential, unavailable, upstream_timeout, not_implemented, owner_password_required]
+          enum: [invalid_argument, agent_unavailable, nothing_to_compact, nothing_to_clear, nothing_to_fork, forbidden_origin, unauthenticated, csrf, too_many_attempts, not_found, route_not_mounted, interrupted, busy, builder_unavailable, confirmation_required, conflict, gone, input_too_large, queue_full, internal, upstream_error, quota_exhausted, agent_credential, unavailable, upstream_timeout, not_implemented, owner_password_required, live_database_file]
           description: Stable machine code for programmatic routing.
         detail:
           type: string
@@ -10265,6 +10406,12 @@ components:
         reviewOf:
           type: string
           description: Present on a skill review room — the review scope (a project id or `conv:<id>`) its pass ran for. Review rooms are left out of the room list; each pass opens its own, reached from the Skills page and Telemetry.
+        build:
+          type: object
+          description: Present on a skill builder room (#318) — `source` is `owner` or the id of the review room that nominated it, `project` the reference project whose folders the builder reads.
+          properties:
+            source: { type: string }
+            project: { type: string }
         workspace:
           type: string
           description: Directory the room's tools work in according to its selected environment; empty defers to that driver's default workspace.
@@ -10303,6 +10450,9 @@ components:
           type: string
           enum: [send, edit]
           description: Command that opened activeTurnId. Present only together with that field.
+        compacting:
+          type: boolean
+          description: The room's history is being folded right now — the owner's /compact, the idle warm-cache fold, or a fold inside a turn. A fold has no stream, so this is the one signal a viewer gets; queued messages wait for it. Present on detail and on list items only while true.
         waiting:
           type: integer
           minimum: 0
@@ -13854,6 +14004,22 @@ components:
             status: 409
             code: "owner_password_required"
             detail: "this change makes the server require a login but no owner password is set — set one first"
+    LiveDatabaseFile:
+      description: >-
+        The path names a SQLite database the server process holds open —
+        `nusashell.db`, `secrets.db`, `whatsapp.db`, or a `-wal`, `-shm`,
+        or `-journal` companion. Opening it through a plain file handle
+        would drop SQLite's locks, so the file is refused; inspect it with
+        the `nusashell` CLI or API instead.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+          example:
+            type: "urn:nusashell:problem:live_database_file"
+            title: "Conflict"
+            status: 409
+            code: "live_database_file"
+            detail: "this is a live NusaShell database file: opening it inside the server would drop SQLite's locks, so use the nusashell CLI or API instead"
     Internal:
       description: Engine or deployment fault — missing adapter, persistence failure, tool loop limit.
       content:
@@ -13866,7 +14032,7 @@ components:
             code: "internal"
             detail: "job failed"
     NotImplemented:
-      description: The room's desktop-native browser preview does not support this operation.
+      description: The desktop native browser preview does not support this operation — while a lease is live the browser surface answers only open/navigate, tabs, snapshot, screenshot, and close.
       content:
         application/problem+json:
           schema: { $ref: "#/components/schemas/Problem" }

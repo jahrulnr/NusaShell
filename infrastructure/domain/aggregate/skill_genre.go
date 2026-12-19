@@ -11,8 +11,8 @@ import (
 )
 
 // Rules a learned skill's body answers to beyond the draft shape: which
-// genre contract it keeps, the one "## Verified" provenance section every
-// learned skill carries, and — for a manual — the routing sections and
+// genre contract it keeps, the optional "## Verified" provenance section a
+// learned skill may carry, and — for a manual — the routing sections and
 // manifest references that make it a reference document.
 const (
 	SkillRuleGenre         SkillRule = "genre"
@@ -28,7 +28,7 @@ var (
 	// manifestPathRef is a supporting-file path as a body names it: a class
 	// root and a relative file path. Sentence punctuation stays out of the
 	// class, so a trailing period or comma never joins the reference.
-	manifestPathRef = regexp.MustCompile(`(?:references|templates|scripts)/[A-Za-z0-9._~/-]+`)
+	manifestPathRef = regexp.MustCompile(`(?:references|templates|assets|scripts)/[A-Za-z0-9._~/-]+`)
 )
 
 // SkillGenreOrDefault resolves the genre a draft declared: unset means
@@ -66,8 +66,8 @@ func InferSkillGenre(body string, files []valueobject.SkillFile) enum.SkillGenre
 // checkSkillShared returns the rules every learned genre answers to: no
 // filler wording, no incident-log shape outside "## Verified" — dates,
 // tickets, environment facts, and verification context live there and
-// nowhere else — and the provenance section itself. manual picks the
-// stricter content bar inside checkSkillVerified.
+// nowhere else — and the provenance section itself when one is present. A
+// manual picks the stricter content bar inside checkSkillVerified.
 func checkSkillShared(body string, manual bool) []SkillRuleViolation {
 	var out []SkillRuleViolation
 	if m := fillerWords.FindString(body); m != "" {
@@ -80,18 +80,20 @@ func checkSkillShared(body string, manual bool) []SkillRuleViolation {
 	return append(out, checkSkillVerified(body, manual)...)
 }
 
-// checkSkillVerified enforces the one provenance section a learned skill
-// carries: exactly one "## Verified" heading, with content that says how the
-// skill was verified — drawn from the turn's evidence, never fabricated. A
-// manual names at least one check as a list item; a procedure's statement
-// may be prose. Dates and environment facts are allowed inside this section
-// alone, which is why the incident-log rule scans the body without it.
+// checkSkillVerified enforces the provenance section a learned skill may
+// carry: "## Verified" is optional — a skill can rest on external sources —
+// but when present it must be exactly one non-empty section whose content
+// says how the skill was verified, drawn from the turn's evidence, never
+// fabricated. A manual names at least one check as a list item; a
+// procedure's statement may be prose. Dates and environment facts are
+// allowed inside this section alone, which is why the incident-log rule
+// scans the body without it.
 func checkSkillVerified(body string, manual bool) []SkillRuleViolation {
 	var out []SkillRuleViolation
 	locs := verifiedHeading.FindAllStringIndex(body, -1)
 	switch {
 	case len(locs) == 0:
-		out = append(out, SkillRuleViolation{Rule: SkillRuleVerified, Message: `the body has no "## Verified" section: a learned skill records how it was verified — the check that ran, the call that worked, or the owner's words"`})
+		return nil
 	case len(locs) > 1:
 		out = append(out, SkillRuleViolation{Rule: SkillRuleVerified, Message: fmt.Sprintf(`the body has %d "## Verified" sections: verification is rewritten in place, one section only`, len(locs))})
 	}

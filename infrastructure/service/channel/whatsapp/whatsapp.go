@@ -31,6 +31,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	"github.com/jahrulnr/nusashell/infrastructure/service/channel/markup"
+	"github.com/jahrulnr/nusashell/infrastructure/system/livedb"
 )
 
 const (
@@ -154,6 +155,7 @@ func (c *Channel) ensureClientLocked(ctx context.Context) error {
 		return nil
 	}
 	if c.container == nil {
+		livedb.Register(c.dbPath)
 		dsn := "file:" + c.dbPath + "?_pragma=foreign_keys(1)&_pragma=busy_timeout(8000)&_pragma=journal_mode(WAL)"
 		container, err := sqlstore.New(ctx, "sqlite", dsn, waLogger{log: c.log, module: "store"})
 		if err != nil {

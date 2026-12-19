@@ -926,6 +926,11 @@ export function ghostCountText(n) {
 
 const TURN_EDGE = new Set(['user', 'note', 'compaction', 'event', 'guard']);
 
+// COMPACTING is the one word for a room folding its history: the transcript
+// status, the list row, the room line, and the composer's /compact label all
+// say it, from the server's `compacting` field or a live compacting phase.
+export const COMPACTING = 'Compacting';
+
 // foldGhosts replaces the empty failed tool rows of one turn with a single
 // quiet line, placed after the last tool row that remains. A turn with none
 // is returned as it was. Runs before group(), so the line is not a card.
@@ -971,6 +976,9 @@ export function group(items) {
   const out = [];
   let cur = null;
   for (const it of items) {
+    // A text with nothing to say is the model's silent step between two tool
+    // calls: it draws no row, so it must not end the work it belongs to.
+    if (it.kind === 'text' && !it.text?.trim() && !it.heartbeat && !it.withheld) continue;
     if (foldsAsWork(it)) {
       if (!cur) { cur = { id: 'g:' + it.id, kind: 'activity', items: [] }; out.push(cur); }
       cur.items.push(it);

@@ -2,6 +2,7 @@ package appbrowser
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"net/http"
 	"net/url"
@@ -12,16 +13,20 @@ import (
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
-// The desktop-native browser: a room a desktop client's turn admitted
-// routes its browser calls to the Electron shell's own windows through
-// the private MCP bridge, never to a chromedp session. Core remembers
-// each bound room's tabs itself — Status answers from that memory with
-// no bridge call — and every bridge failure maps to one fixed problem
-// whose text never carries bridge-supplied detail.
+// The desktop-native browser: while a live registration lease exists,
+// every room's browser calls route to the Electron shell's own windows
+// through the private MCP bridge, never to a chromedp session. Core
+// remembers each room's tabs itself — Status answers from that memory
+// with no bridge call — and every bridge failure maps to one fixed
+// problem whose text never carries bridge-supplied detail.
 
 // nativeCloseWait bounds the best-effort tab sweep Close runs on a
 // native-bound room.
 const nativeCloseWait = 30 * time.Second
+
+// nativeLeaseTTL is how long a registration stays the Core's browser
+// backend without a refresh: the desktop shell renews well inside it.
+const nativeLeaseTTL = 15 * time.Second
 
 var (
 	// errNativeUnsupported refuses an operation the desktop preview has
@@ -38,43 +43,142 @@ var (
 		"the desktop browser address must be an http or https address without credentials", nil)
 )
 
-// nativeRoom is what Core remembers about one bound room: the tabs the
-// bridge last listed, and which one the room acts on.
+// nativeRoom is what Core remembers about one room's native tabs: the
+// tabs the bridge last listed, and which one the room acts on.
 type nativeRoom struct {
 	tabs    []dservice.NativeBrowserTab
 	current dservice.NativeBrowserTab
 }
 
-// UseNative sets the bridge room-scoped browser calls route to; nil
-// leaves every room on the chromedp sessions.
-func (a *App) UseNative(nb dservice.NativeBrowser) {
+// nativeLease is the Core-wide native browser registration: the bridge
+// connection, its shutdown, the coordinates it was registered with, and
+// the expiry the lease lives by. conn and shutdown never change once
+// installed; only expires moves, on a same-credentials refresh.
+type nativeLease struct {
+	conn     dservice.NativeBrowser
+	shutdown func()
+	token    string
+	endpoint string
+	expires  time.Time
+}
+
+// UseNativeConnector sets how RegisterNative turns a bridge's
+// coordinates into a connection and its shutdown. Set once at
+// composition; nil leaves registration unavailable.
+func (a *App) UseNativeConnector(connect func(ctx context.Context, endpoint, token string) (dservice.NativeBrowser, func(), error)) {
 	a.mu.Lock()
-	a.native = nb
+	a.nativeConnector = connect
 	a.mu.Unlock()
 }
 
-// BindNative marks a room's browser as the desktop-native one. The hub
-// calls it once per turn a desktop client admits; it is idempotent.
-func (a *App) BindNative(convID string) {
+// RegisterNative installs the desktop bridge as the Core's browser
+// backend. A live lease on the same endpoint and token only extends its
+// expiry; anything else connects through the configured connector —
+// outside the lock, so a slow handshake never stalls room calls — and
+// the last registration installed wins, shutting the previous
+// connection down. Remembered native tabs are cleared with every swap:
+// the previous bridge's tabs are gone.
+func (a *App) RegisterNative(ctx context.Context, endpoint, token string) error {
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.nativeRoomLocked(convID)
+	connector := a.nativeConnector
+	if connector == nil {
+		a.mu.Unlock()
+		return dservice.ErrUnavailable
+	}
+	if l := a.nativeLease; l != nil && l.endpoint == endpoint && l.token == token && a.now().Before(l.expires) {
+		l.expires = a.now().Add(nativeLeaseTTL)
+		a.mu.Unlock()
+		return nil
+	}
+	a.mu.Unlock()
+
+	conn, shutdown, err := connector(ctx, endpoint, token)
+	if err != nil {
+		return err
+	}
+
+	a.mu.Lock()
+	prev := a.nativeLease
+	a.nativeLease = &nativeLease{
+		conn:     conn,
+		shutdown: shutdown,
+		token:    token,
+		endpoint: endpoint,
+		expires:  a.now().Add(nativeLeaseTTL),
+	}
+	a.nativeRooms = nil
+	a.mu.Unlock()
+	if prev != nil && prev.shutdown != nil {
+		prev.shutdown()
+	}
+	return nil
 }
 
-// ForgetNative drops a room's binding and remembered tabs — the room was
-// deleted.
+// ReleaseNative drops the lease when token is its credential — the
+// desktop shell's quit path. A wrong or absent token is a no-op.
+func (a *App) ReleaseNative(token string) {
+	a.mu.Lock()
+	l := a.nativeLease
+	if l == nil || subtle.ConstantTimeCompare([]byte(token), []byte(l.token)) != 1 {
+		a.mu.Unlock()
+		return
+	}
+	shutdown := a.releaseNativeLocked()
+	a.mu.Unlock()
+	if shutdown != nil {
+		shutdown()
+	}
+}
+
+// StopNative releases any lease — serve shutdown. Idempotent.
+func (a *App) StopNative() {
+	a.mu.Lock()
+	shutdown := a.releaseNativeLocked()
+	a.mu.Unlock()
+	if shutdown != nil {
+		shutdown()
+	}
+}
+
+// releaseNativeLocked drops the lease and every room's remembered native
+// tabs, returning the connection's shutdown to run after the lock is
+// released. Callers hold a.mu.
+func (a *App) releaseNativeLocked() func() {
+	l := a.nativeLease
+	if l == nil {
+		return nil
+	}
+	a.nativeLease = nil
+	a.nativeRooms = nil
+	return l.shutdown
+}
+
+// ForgetNative drops a room's remembered native tabs — the room was
+// deleted. The lease itself is untouched.
 func (a *App) ForgetNative(convID string) {
 	a.mu.Lock()
 	delete(a.nativeRooms, convID)
 	a.mu.Unlock()
 }
 
-// nativeBound reports whether convID's browser is the desktop-native
-// one: a bridge is wired and the room was bound to it.
-func (a *App) nativeBound(convID string) bool {
+// nativeLive is the one routing switch every room-scoped call shares: a
+// lease live at call time means the call is the desktop-native
+// browser's, and it answers the lease's connection. An expired lease is
+// released here — shutdown and remembered tabs cleared — before the
+// room falls back to chromedp; there is no timer.
+func (a *App) nativeLive() (dservice.NativeBrowser, bool) {
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.native != nil && a.nativeRooms[convID] != nil
+	l := a.nativeLease
+	if l != nil && a.now().Before(l.expires) {
+		a.mu.Unlock()
+		return l.conn, true
+	}
+	shutdown := a.releaseNativeLocked()
+	a.mu.Unlock()
+	if shutdown != nil {
+		shutdown()
+	}
+	return nil, false
 }
 
 // nativeRoomLocked returns the room's remembered state, creating it —
@@ -157,8 +261,8 @@ func (a *App) noteNativeTab(convID string, tab dservice.NativeBrowserTab) {
 // nativeTabs lists the room's tabs through the bridge, refreshes the
 // remembered set, and resolves the tab the room acts on: the remembered
 // one while the bridge still lists it, else the last listed.
-func (a *App) nativeTabs(ctx context.Context, convID string) ([]dservice.NativeBrowserTab, dservice.NativeBrowserTab, error) {
-	tabs, err := a.native.List(ctx, convID)
+func (a *App) nativeTabs(ctx context.Context, convID string, nb dservice.NativeBrowser) ([]dservice.NativeBrowserTab, dservice.NativeBrowserTab, error) {
+	tabs, err := nb.List(ctx, convID)
 	if err != nil {
 		return nil, dservice.NativeBrowserTab{}, nativeErr(err)
 	}
@@ -199,16 +303,16 @@ func nativeTarget(raw string) (string, error) {
 
 // nativeGo opens target in the room's current tab, or a new tab when
 // none is open, and remembers the answer.
-func (a *App) nativeGo(ctx context.Context, convID, target string) (dservice.NativeBrowserTab, error) {
-	_, cur, err := a.nativeTabs(ctx, convID)
+func (a *App) nativeGo(ctx context.Context, convID, target string, nb dservice.NativeBrowser) (dservice.NativeBrowserTab, error) {
+	_, cur, err := a.nativeTabs(ctx, convID, nb)
 	if err != nil {
 		return dservice.NativeBrowserTab{}, err
 	}
 	var tab dservice.NativeBrowserTab
 	if cur.TabID == "" {
-		tab, err = a.native.Open(ctx, convID, target)
+		tab, err = nb.Open(ctx, convID, target)
 	} else {
-		tab, err = a.native.Navigate(ctx, convID, cur.TabID, target)
+		tab, err = nb.Navigate(ctx, convID, cur.TabID, target)
 	}
 	if err != nil {
 		return dservice.NativeBrowserTab{}, a.nativeDo(convID, cur.TabID, err)
@@ -218,8 +322,8 @@ func (a *App) nativeGo(ctx context.Context, convID, target string) (dservice.Nat
 }
 
 // nativeShot captures the tab's frame as the result's PNG.
-func (a *App) nativeShot(ctx context.Context, convID string, tab dservice.NativeBrowserTab) (Result, error) {
-	png, err := a.native.Screenshot(ctx, convID, tab.TabID)
+func (a *App) nativeShot(ctx context.Context, convID string, tab dservice.NativeBrowserTab, nb dservice.NativeBrowser) (Result, error) {
+	png, err := nb.Screenshot(ctx, convID, tab.TabID)
 	if err != nil {
 		return Result{}, a.nativeDo(convID, tab.TabID, err)
 	}
@@ -230,31 +334,31 @@ func (a *App) nativeShot(ctx context.Context, convID string, tab dservice.Native
 	}, nil
 }
 
-// nativeNavigate is Navigate on a native-bound room.
-func (a *App) nativeNavigate(ctx context.Context, convID, raw string) (Result, error) {
+// nativeNavigate is Navigate on the native bridge.
+func (a *App) nativeNavigate(ctx context.Context, convID, raw string, nb dservice.NativeBrowser) (Result, error) {
 	target, err := nativeTarget(raw)
 	if err != nil {
 		return Result{}, err
 	}
-	tab, err := a.nativeGo(ctx, convID, target)
+	tab, err := a.nativeGo(ctx, convID, target, nb)
 	if err != nil {
 		return Result{}, err
 	}
-	return a.nativeShot(ctx, convID, tab)
+	return a.nativeShot(ctx, convID, tab, nb)
 }
 
-// nativeStart is Start on a native-bound room: like Navigate but with
+// nativeStart is Start on the native bridge: like Navigate but with
 // no screenshot, and an empty address shows the current tab instead.
-func (a *App) nativeStart(ctx context.Context, convID, raw string) error {
+func (a *App) nativeStart(ctx context.Context, convID, raw string, nb dservice.NativeBrowser) error {
 	if strings.TrimSpace(raw) == "" {
-		_, cur, err := a.nativeTabs(ctx, convID)
+		_, cur, err := a.nativeTabs(ctx, convID, nb)
 		if err != nil {
 			return err
 		}
 		if cur.TabID == "" {
 			return apperror.New(http.StatusBadRequest, "url is required", nil)
 		}
-		tab, err := a.native.Show(ctx, convID, cur.TabID)
+		tab, err := nb.Show(ctx, convID, cur.TabID)
 		if err != nil {
 			return a.nativeDo(convID, cur.TabID, err)
 		}
@@ -265,20 +369,20 @@ func (a *App) nativeStart(ctx context.Context, convID, raw string) error {
 	if err != nil {
 		return err
 	}
-	_, err = a.nativeGo(ctx, convID, target)
+	_, err = a.nativeGo(ctx, convID, target, nb)
 	return err
 }
 
-// nativeSnapshot is Snapshot on a native-bound room.
-func (a *App) nativeSnapshot(ctx context.Context, convID string) (Result, error) {
-	_, cur, err := a.nativeTabs(ctx, convID)
+// nativeSnapshot is Snapshot on the native bridge.
+func (a *App) nativeSnapshot(ctx context.Context, convID string, nb dservice.NativeBrowser) (Result, error) {
+	_, cur, err := a.nativeTabs(ctx, convID, nb)
 	if err != nil {
 		return Result{}, err
 	}
 	if cur.TabID == "" {
 		return Result{}, errNativeNoTab
 	}
-	snap, err := a.native.Snapshot(ctx, convID, cur.TabID)
+	snap, err := nb.Snapshot(ctx, convID, cur.TabID)
 	if err != nil {
 		return Result{}, a.nativeDo(convID, cur.TabID, err)
 	}
@@ -293,27 +397,27 @@ func (a *App) nativeSnapshot(ctx context.Context, convID string) (Result, error)
 	}, nil
 }
 
-// nativeScreenshot is Screenshot on a native-bound room.
-func (a *App) nativeScreenshot(ctx context.Context, convID string) (Result, error) {
-	_, cur, err := a.nativeTabs(ctx, convID)
+// nativeScreenshot is Screenshot on the native bridge.
+func (a *App) nativeScreenshot(ctx context.Context, convID string, nb dservice.NativeBrowser) (Result, error) {
+	_, cur, err := a.nativeTabs(ctx, convID, nb)
 	if err != nil {
 		return Result{}, err
 	}
 	if cur.TabID == "" {
 		return Result{}, errNativeNoTab
 	}
-	return a.nativeShot(ctx, convID, cur)
+	return a.nativeShot(ctx, convID, cur, nb)
 }
 
 // nativeClose sweeps the room's tabs through the bridge — best-effort
-// under a bounded context — and forgets the remembered set; the binding
+// under a bounded context — and forgets the remembered set; the lease
 // stays.
-func (a *App) nativeClose(convID string) {
+func (a *App) nativeClose(convID string, nb dservice.NativeBrowser) {
 	ctx, cancel := context.WithTimeout(context.Background(), nativeCloseWait)
 	defer cancel()
-	if tabs, err := a.native.List(ctx, convID); err == nil {
+	if tabs, err := nb.List(ctx, convID); err == nil {
 		for _, t := range tabs {
-			_ = a.native.Close(ctx, convID, t.TabID)
+			_ = nb.Close(ctx, convID, t.TabID)
 		}
 	}
 	a.mu.Lock()
@@ -324,7 +428,7 @@ func (a *App) nativeClose(convID string) {
 	a.mu.Unlock()
 }
 
-// nativeStatus answers from memory alone — a bound room's status never
+// nativeStatus answers from memory alone — a native room's status never
 // calls the bridge. The current tab resolves the way nativeTabs does:
 // the remembered one while it is still listed, else the last listed.
 func (a *App) nativeStatus(convID string) (dservice.BrowserState, bool) {

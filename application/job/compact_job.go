@@ -70,9 +70,10 @@ func (j *Compact) Execute(execCtx context.Context) (err error) {
 		}
 		// The fold sends the room's whole call surface — the same list the
 		// turn builds — so it binds the same per-room limits first: the
-		// identical allowlist and worker-envelope bindings runTurn performs
-		// before cutting the catalog. Without them a scoped room's fold
-		// would offer a wider list than its own turn.
+		// identical scope, allowlist, and worker-envelope bindings runTurn
+		// performs before cutting the catalog. Without them a scoped
+		// room's fold would offer a wider list than its own turn.
+		ctx = d.bindBuildScope(ctx, conv)
 		if d.ToolAllowlist != nil {
 			if names, ok := d.ToolAllowlist(conv); ok {
 				ctx = dservice.WithToolAllowlist(ctx, names)

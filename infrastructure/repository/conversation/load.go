@@ -96,6 +96,15 @@ func (r *ConversationRepository) Load(ctx context.Context, convID string) (*aggr
 			return nil, fmt.Errorf("conversation %s: %w", meta.ID, err)
 		}
 	}
+	if meta.Build != nil {
+		b, err := valueobject.NewSkillBuild(meta.Build.Source, meta.Build.Project)
+		if err != nil {
+			return nil, fmt.Errorf("conversation %s: build: %w", meta.ID, err)
+		}
+		if err := c.SetBuild(b); err != nil {
+			return nil, fmt.Errorf("conversation %s: %w", meta.ID, err)
+		}
+	}
 	if meta.WorkerOf != "" {
 		if err := c.SetWorker(meta.WorkerOf, meta.WorkerGroup, enum.WorkerEnvelope(meta.WorkerEnvelope), meta.WorkerNotify); err != nil {
 			return nil, fmt.Errorf("conversation %s: %w", meta.ID, err)

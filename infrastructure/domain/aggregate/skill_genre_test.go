@@ -42,7 +42,8 @@ func TestSkillManualRefusesWhatIsNotAReference(t *testing.T) {
 		{"empty verify", strings.Replace(skillManualOK, "The note lists every merged change once.", "", 1), skillManualFiles, SkillRuleManualVerify},
 		{"a named file the manifest lacks", strings.Replace(skillManualOK, "references/layout.md", "references/missing.md", -1), skillManualFiles, SkillRuleManualFiles},
 		{"provenance as prose", strings.Replace(skillManualOK, "- The owner approved the grouped layout on 2026-11-26.\n- `references/layout.md` matches the approved sample.", "the owner approved it", 1), skillManualFiles, SkillRuleVerified},
-		{"no provenance", strings.Replace(skillManualOK, "\n\n## Verified\n- The owner approved the grouped layout on 2026-11-26.\n- `references/layout.md` matches the approved sample.", "", 1), skillManualFiles, SkillRuleVerified},
+		{"two provenance sections", skillManualOK + "\n\n## Verified\n- again", skillManualFiles, SkillRuleVerified},
+		{"empty provenance", strings.Replace(skillManualOK, "- The owner approved the grouped layout on 2026-11-26.\n- `references/layout.md` matches the approved sample.", "", 1), skillManualFiles, SkillRuleVerified},
 		{"a date outside verified", strings.Replace(skillManualOK, "\n\n## Verified", "\nApproved on 2026-11-26.\n\n## Verified", 1), skillManualFiles, SkillRuleProcedureLog},
 	}
 	for _, c := range cases {
@@ -68,6 +69,42 @@ func TestSkillVerifiedBarDiffersByGenre(t *testing.T) {
 	if !manualRules(manualProse, skillManualFiles)[SkillRuleVerified] {
 		t.Error("a manual's prose provenance passed: it must name at least one check as a list item")
 	}
+}
+
+// "## Verified" is optional: a skill can rest on external sources, so a
+// body without the section is clean under either genre. When it is present
+// it must still be one non-empty section — and a manual's names a check.
+func TestSkillVerifiedIsOptional(t *testing.T) {
+	procedureNoVerified := strings.Replace(skillProcedureOK, "\n\n## Verified\n- Call #4's rerun printed `PASS` for every package on 2026-11-26.", "", 1)
+	if vs := CheckSkillBodyContract(procedureNoVerified, nil, enum.SkillGenreProcedure); len(vs) != 0 {
+		t.Fatalf("a procedure without ## Verified broke %v", vs)
+	}
+	manualNoVerified := strings.Replace(skillManualOK, "\n\n## Verified\n- The owner approved the grouped layout on 2026-11-26.\n- `references/layout.md` matches the approved sample.", "", 1)
+	if vs := CheckSkillBodyContract(manualNoVerified, skillManualFiles, enum.SkillGenreManual); len(vs) != 0 {
+		t.Fatalf("a manual without ## Verified broke %v", vs)
+	}
+	// Two sections, an empty one, and a manual's prose-only one still break.
+	two := procedureNoVerified + "\n\n## Verified\n- once\n\n## Verified\n- twice"
+	if !ruleFired(CheckSkillProcedure(two), SkillRuleVerified) {
+		t.Error("two ## Verified sections passed")
+	}
+	empty := procedureNoVerified + "\n\n## Verified\n"
+	if !ruleFired(CheckSkillProcedure(empty), SkillRuleVerified) {
+		t.Error("an empty ## Verified section passed")
+	}
+	manualProse := strings.Replace(manualNoVerified, "\n\n## Verify\nThe note lists every merged change once.", "\n\n## Verify\nThe note lists every merged change once.\n\n## Verified\nthe owner approved the layout", 1)
+	if !ruleFired(CheckSkillManual(manualProse, skillManualFiles), SkillRuleVerified) {
+		t.Error("a manual's prose-only ## Verified passed: it must name a check as a list item")
+	}
+}
+
+func ruleFired(vs []SkillRuleViolation, rule SkillRule) bool {
+	for _, v := range vs {
+		if v.Rule == rule {
+			return true
+		}
+	}
+	return false
 }
 
 func TestSkillRuleGenreRefusesAnUnknownGenre(t *testing.T) {

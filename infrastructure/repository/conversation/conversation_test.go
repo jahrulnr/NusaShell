@@ -221,6 +221,76 @@ func TestReviewRoomRoundTrips(t *testing.T) {
 	}
 }
 
+// A builder room's marker is room state like the review scope: it lands
+// in meta.json, hydrates back onto the aggregate, and projects onto Info.
+// A meta.json without it loads as an ordinary room; one whose source is
+// not "owner" or a review room id fails the load.
+func TestBuildRoomRoundTrips(t *testing.T) {
+	repo := newRepo(t)
+	c := newConv(t, "c_build")
+	b, err := valueobject.NewSkillBuild(valueobject.SkillBuildOwner, "p_ref")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetBuild(b); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Save(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := repo.Load(t.Context(), "c_build")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Build() != b {
+		t.Fatalf("Load Build = %+v, want %+v", got.Build(), b)
+	}
+	info, err := repo.Info(t.Context(), "c_build")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Build != b {
+		t.Fatalf("Info Build = %+v, want %+v", info.Build, b)
+	}
+
+	// An ordinary room carries no marker.
+	plain := newConv(t, "c_plain")
+	if err := repo.Save(t.Context(), plain); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := repo.Load(t.Context(), "c_plain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !loaded.Build().IsZero() {
+		t.Fatalf("an ordinary room loaded Build = %+v", loaded.Build())
+	}
+
+	// A stored marker that fails validation refuses the load.
+	r := repo.(*ConversationRepository)
+	dir := r.convDir("c_build")
+	raw, err := os.ReadFile(filepath.Join(dir, metaFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc["build"] = map[string]any{"source": "bogus"}
+	bad, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, metaFile), bad, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.Load(t.Context(), "c_build"); err == nil {
+		t.Fatal("a meta.json with build.source=\"bogus\" loaded")
+	}
+}
+
 func TestAgentContextReportPersists(t *testing.T) {
 	repo := newRepo(t)
 	c := newConv(t, "agent-room")

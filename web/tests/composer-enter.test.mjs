@@ -1,7 +1,7 @@
 // #295: Enter is the textarea's own newline — bare and Shift+Enter never
 // cancel or submit, even with the reference picker open or a native command
-// on the first line. Alt+Enter is the primary button's path (steer, run, or
-// send), Ctrl/⌘+Enter the queue; IME keys are never consumed.
+// on the first line. Ctrl/⌘+Enter is the primary button's path (steer, run,
+// or send); queue is the menu's own action. IME keys are never consumed.
 import { installDOM, doc, Ev } from './dom.mjs';
 installDOM();
 import { mockApi, sleep, calls, sockets } from './env.mjs';
@@ -130,13 +130,13 @@ test('K2 plain Enter with the picker open neither picks nor sends', async () => 
   } finally { unmount(host); }
 });
 
-test('K3 Alt+Enter sends the primary path; the draft keeps its newline', async () => {
+test('K3 Ctrl+Enter sends the primary path; the draft keeps its newline', async () => {
   const r = savedRoom('c_k3');
   const host = await mount(r);
   try {
     const el = await type(host, r, 'line one\nline two');
-    const ev = key(el, 'Enter', { altKey: true });
-    assert.equal(ev.defaultPrevented, true, 'Alt+Enter was not consumed');
+    const ev = key(el, 'Enter', { ctrlKey: true });
+    assert.equal(ev.defaultPrevented, true, 'Ctrl+Enter was not consumed');
     await sleep(20);
     assert.equal(sentTurns().length, 1, 'no turn.send went out');
     assert.equal(sentTurns()[0].payload.content, 'line one\nline two', 'the multiline draft did not survive intact');
@@ -145,20 +145,20 @@ test('K3 Alt+Enter sends the primary path; the draft keeps its newline', async (
   } finally { unmount(host); }
 });
 
-test('K4 Alt+Enter with the picker open sends and dismisses without picking', async () => {
+test('K4 Ctrl+Enter with the picker open sends and dismisses without picking', async () => {
   state.convs.items = [{ id: 'c_other', label: 'wolf', title: 'Other room' }];
   const r = savedRoom('c_k4');
   const host = await mount(r);
   try {
     const el = await type(host, r, 'hi @wol');
     assert.ok(menu(host), 'the reference picker did not open');
-    const ev = key(el, 'Enter', { altKey: true });
-    assert.equal(ev.defaultPrevented, true, 'Alt+Enter was not consumed');
+    const ev = key(el, 'Enter', { ctrlKey: true });
+    assert.equal(ev.defaultPrevented, true, 'Ctrl+Enter was not consumed');
     await sleep(20);
     assert.equal(sentTurns().length, 1, 'no turn.send went out');
     assert.equal(sentTurns()[0].payload.content, 'hi @wol', 'the draft sent something else');
     assert.equal(r.refs.length, 0, 'a reference was picked by the shortcut');
-    assert.ok(!menu(host), 'the picker stayed open after Alt+Enter');
+    assert.ok(!menu(host), 'the picker stayed open after Ctrl+Enter');
     assert.equal(r.draft, '', 'a spent draft stayed in the box');
   } finally { unmount(host); }
 });
@@ -194,13 +194,13 @@ test('K6 bare Enter on a native command line runs nothing and sends nothing', as
   } finally { unmount(host); }
 });
 
-test('K7 Alt+Enter on /compact runs the command — no turn, no queue', async () => {
+test('K7 Ctrl+Enter on /compact runs the command — no turn, no queue', async () => {
   const r = savedRoom('c_k7', { draft: '/compact' });
   const host = await mount(r);
   try {
     const el = await type(host, r, '/compact');
-    const ev = key(el, 'Enter', { altKey: true });
-    assert.equal(ev.defaultPrevented, true, 'Alt+Enter was not consumed');
+    const ev = key(el, 'Enter', { ctrlKey: true });
+    assert.equal(ev.defaultPrevented, true, 'Ctrl+Enter was not consumed');
     await sleep(40);
     assert.equal(commandPosts().length, 1, 'the command did not run');
     assert.equal(commandPosts()[0].body.name, 'compact');
@@ -210,7 +210,7 @@ test('K7 Alt+Enter on /compact runs the command — no turn, no queue', async ()
   } finally { unmount(host); }
 });
 
-test('K8 Ctrl/⌘+Enter queues while the turn is steerable — never steers', async () => {
+test('K8 Ctrl/⌘+Enter steers a steerable turn — never queues', async () => {
   for (const mod of ['ctrlKey', 'metaKey']) {
     calls.length = 0;
     ws.sent.length = 0;
@@ -224,11 +224,28 @@ test('K8 Ctrl/⌘+Enter queues while the turn is steerable — never steers', as
       const ev = key(el, 'Enter', { [mod]: true });
       assert.equal(ev.defaultPrevented, true, `${mod}+Enter was not consumed`);
       await sleep(30);
-      assert.equal(inputPosts().length, 1, `${mod}+Enter did not queue`);
-      assert.equal(sentSteers().length, 0, `${mod}+Enter steered instead of queueing`);
+      assert.equal(sentSteers().length, 1, `${mod}+Enter did not steer`);
+      assert.equal(inputPosts().length, 0, `${mod}+Enter queued instead of steering`);
       assert.equal(sentTurns().length, 0, `${mod}+Enter sent a turn`);
     } finally { unmount(host); }
   }
+});
+
+test('K8b Alt+Enter is no longer a shortcut: not consumed, draft kept', async () => {
+  const r = savedRoom('c_k8b', {
+    draft: 'hello',
+    live: { turnId: 't1', kind: 'send', terminal: false, steerable: true },
+  });
+  const host = await mount(r);
+  try {
+    const el = await type(host, r, 'hello');
+    const ev = key(el, 'Enter', { altKey: true });
+    assert.equal(ev.defaultPrevented, false, 'Alt+Enter was consumed');
+    await sleep(20);
+    assert.equal(sentSteers().length, 0);
+    assert.equal(inputPosts().length, 0);
+    assert.equal(r.draft, 'hello');
+  } finally { unmount(host); }
 });
 
 test('K9 a native command under Ctrl/⌘+Enter executes, it does not queue', async () => {
@@ -255,7 +272,7 @@ test('K10 mixed chords are not shortcuts: nothing canceled, nothing sent', async
       { altKey: true, metaKey: true },
       { altKey: true, shiftKey: true },
       { ctrlKey: true, shiftKey: true },
-      { altKey: true, ctrlKey: true, shiftKey: true },
+      { ctrlKey: true, altKey: true, shiftKey: true },
     ]) {
       const ev = key(el, 'Enter', mods);
       assert.equal(ev.defaultPrevented, false, `mixed chord ${JSON.stringify(mods)} was consumed`);
@@ -287,8 +304,8 @@ test('K12 the affordances name the new chord: hint, title, shortcuts, menu Kbd',
     assert.equal(el.getAttribute('enterkeyhint'), 'enter', 'the software keyboard lost its hint');
     const send = [...host.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Send');
     assert.ok(send, 'the primary button is missing');
-    assert.equal(send.getAttribute('title'), 'Send (Alt+Enter)', 'the button title still names Enter');
-    assert.equal(send.getAttribute('aria-keyshortcuts'), 'Alt+Enter', 'aria-keyshortcuts missing');
+    assert.equal(send.getAttribute('title'), 'Send (Ctrl+Enter)', 'the button title does not name Ctrl+Enter');
+    assert.equal(send.getAttribute('aria-keyshortcuts'), 'Control+Enter Meta+Enter', 'aria-keyshortcuts missing');
   } finally { unmount(host); }
 
   const live = savedRoom('c_k12s', { live: { turnId: 't1', kind: 'send', terminal: false, steerable: true } });
@@ -299,11 +316,11 @@ test('K12 the affordances name the new chord: hint, title, shortcuts, menu Kbd',
     const dialog = [...doc.querySelectorAll('[role="dialog"]')].find((d) => (d.textContent || '').includes('Steer this turn'));
     assert.ok(dialog, 'the send-options menu did not open');
     const kbd = [...dialog.querySelectorAll('kbd')].map((n) => n.textContent.trim()).filter(Boolean);
-    assert.ok(kbd.includes('Alt') && kbd.includes('↵'), `the steer row does not hint Alt+↵: ${kbd}`);
+    assert.ok(kbd.includes('↵') && kbd.length === 2, `the steer row does not hint Ctrl+↵: ${kbd}`);
   } finally { unmount(host2); }
 });
 
-test('K13 Alt+Enter steers a declared turn — the primary path end to end', async () => {
+test('K13 Ctrl+Enter steers a declared turn — the primary path end to end', async () => {
   const r = savedRoom('c_k13', {
     draft: 'steer words',
     live: { turnId: 't1', kind: 'send', terminal: false, steerable: true },
@@ -311,8 +328,8 @@ test('K13 Alt+Enter steers a declared turn — the primary path end to end', asy
   const host = await mount(r);
   try {
     const el = await type(host, r, 'steer words');
-    const ev = key(el, 'Enter', { altKey: true });
-    assert.equal(ev.defaultPrevented, true, 'Alt+Enter was not consumed');
+    const ev = key(el, 'Enter', { ctrlKey: true });
+    assert.equal(ev.defaultPrevented, true, 'Ctrl+Enter was not consumed');
     await sleep(20);
     assert.equal(sentSteers().length, 1, 'no turn.steer went out');
     assert.equal(sentSteers()[0].turnId, 't1');

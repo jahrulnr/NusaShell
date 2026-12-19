@@ -354,3 +354,38 @@ func TestFeedbackWireShape(t *testing.T) {
 		t.Fatalf("user wire carries feedback: %s", raw)
 	}
 }
+
+// A builder room's projection carries its build marker; an ordinary room
+// omits the key entirely.
+func TestConversationProjectionCarriesBuild(t *testing.T) {
+	builder := toConversation(drepo.ConversationInfo{
+		ID: "c_build",
+		Build: valueobject.SkillBuild{
+			Source:  valueobject.SkillBuildOwner,
+			Project: "p_ref",
+		},
+	})
+	raw, err := json.Marshal(builder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	build, ok := doc["build"].(map[string]any)
+	if !ok {
+		t.Fatalf("builder projection lacks build: %s", raw)
+	}
+	if build["source"] != "owner" || build["project"] != "p_ref" {
+		t.Fatalf("build = %v", build)
+	}
+
+	raw, err = json.Marshal(toConversation(drepo.ConversationInfo{ID: "c_plain"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `"build"`) {
+		t.Fatalf("an ordinary room's projection carries build: %s", raw)
+	}
+}

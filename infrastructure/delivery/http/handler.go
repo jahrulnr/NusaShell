@@ -21,6 +21,7 @@ import (
 	httpboard "github.com/jahrulnr/nusashell/infrastructure/delivery/http/board"
 	httpboss "github.com/jahrulnr/nusashell/infrastructure/delivery/http/boss"
 	httpcontact "github.com/jahrulnr/nusashell/infrastructure/delivery/http/contact"
+	httpdesktop "github.com/jahrulnr/nusashell/infrastructure/delivery/http/desktop"
 	httpfusion "github.com/jahrulnr/nusashell/infrastructure/delivery/http/fusion"
 	httppersona "github.com/jahrulnr/nusashell/infrastructure/delivery/http/persona"
 	httpprofile "github.com/jahrulnr/nusashell/infrastructure/delivery/http/profile"
@@ -141,6 +142,9 @@ type Deps struct {
 	// unregistered. BrowserWS upgrades the live view.
 	Browser   httpbrowser.Service
 	BrowserWS gin.HandlerFunc
+	// Desktop serves the desktop shell's browser-bridge registration.
+	// It mounts unconditionally — the credential compare is the gate.
+	Desktop httpdesktop.Deps
 	// TerminalWS upgrades the owner's terminal and SignInWS an agent's
 	// interactive sign-in; nil leaves each unregistered. Terminals is
 	// the session list and kill the pane's tab strip reads.
@@ -293,6 +297,7 @@ func NewHandler(d Deps) *gin.Engine {
 	httprestore.Register(api, httprestore.Deps{Restore: d.Restore})
 	httpmcp.Register(api, d.MCP)
 	httpbrowser.Register(api, d.Browser)
+	httpdesktop.Register(api, d.Desktop)
 	if d.TerminalWS != nil {
 		api.GET("/conversations/:id/terminal", d.TerminalWS)
 		api.GET("/terminal", d.TerminalWS)

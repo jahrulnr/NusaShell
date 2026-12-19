@@ -1050,13 +1050,15 @@ func resolveMarketplaceEntrySource(dir string, market valueobject.PluginSource, 
 		return marketplacePathSource(dir, market, pluginRoot, text)
 	}
 	var object struct {
-		Kind   string `json:"source"`
-		Repo   string `json:"repo"`
-		URL    string `json:"url"`
-		Path   string `json:"path"`
-		Ref    string `json:"ref"`
-		SHA    string `json:"sha"`
-		Subdir string `json:"subdir"`
+		Kind    string `json:"source"`
+		Repo    string `json:"repo"`
+		URL     string `json:"url"`
+		Path    string `json:"path"`
+		Ref     string `json:"ref"`
+		SHA     string `json:"sha"`
+		Subdir  string `json:"subdir"`
+		Package string `json:"package"`
+		Version string `json:"version"`
 	}
 	if err := json.Unmarshal(raw, &object); err != nil {
 		return valueobject.PluginSource{}, false, "the entry source is not valid JSON"
@@ -1078,7 +1080,13 @@ func resolveMarketplaceEntrySource(dir string, market valueobject.PluginSource, 
 		return valueobject.PluginSource{Kind: enum.PluginSourceGit, URL: object.URL, Ref: object.Ref, SHA: object.SHA, Subdir: subdir}, true, ""
 	case "local":
 		return marketplacePathSource(dir, market, pluginRoot, object.Path)
-	case "npm", "archive", "command":
+	case "npm":
+		src := valueobject.PluginSource{Kind: enum.PluginSourceNPM, Package: object.Package, Version: object.Version}
+		if err := src.Validate(); err != nil {
+			return valueobject.PluginSource{}, false, err.Error()
+		}
+		return src, true, ""
+	case "archive", "command":
 		return valueobject.PluginSource{}, false, kind + " sources are not supported yet"
 	default:
 		if kind == "" {

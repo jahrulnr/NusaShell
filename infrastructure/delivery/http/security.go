@@ -45,10 +45,17 @@ func guard(authorities []string) gin.HandlerFunc {
 		}
 		switch c.Request.Method {
 		case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
-			if _, ok := allowedOrigins[strings.ToLower(c.GetHeader("Origin"))]; !ok {
-				transport.WriteProblem(c, http.StatusForbidden, "forbidden_origin",
-					"unsafe methods require an Origin matching a configured server host")
-				return
+			origin := c.GetHeader("Origin")
+			// The desktop bridge is called by Electron's main process — a
+			// non-browser client that sends no Origin; its bearer credential
+			// is the authentication, like a hook's secret. A presented Origin
+			// is still checked, and Host always applies.
+			if origin != "" || c.Request.URL.Path != "/api/desktop/browser-bridge" {
+				if _, ok := allowedOrigins[strings.ToLower(origin)]; !ok {
+					transport.WriteProblem(c, http.StatusForbidden, "forbidden_origin",
+						"unsafe methods require an Origin matching a configured server host")
+					return
+				}
 			}
 		}
 		c.Next()

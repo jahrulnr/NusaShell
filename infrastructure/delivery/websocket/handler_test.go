@@ -88,7 +88,7 @@ func TestUpgradeHostRejected(t *testing.T) {
 	defer hub.Shutdown()
 	srv := httptest.NewServer(httpdelivery.NewHandler(httpdelivery.Deps{
 		Authorities: []string{"127.0.0.1:1"}, // deliberately not the listener's addr
-		WS:          wsdelivery.NewHandler(hub, []string{"127.0.0.1:1"}, "").Serve,
+		WS:          wsdelivery.NewHandler(hub, []string{"127.0.0.1:1"}).Serve,
 	}))
 	defer srv.Close()
 
@@ -178,19 +178,13 @@ func TestUpgradeSuccessExactOrigin(t *testing.T) {
 // loopback listener and returns the server plus its authority.
 func wsServer(t *testing.T, hub *wsconversation.Hub, deps httpdelivery.Deps) (*httptest.Server, string) {
 	t.Helper()
-	return wsServerToken(t, hub, deps, "")
-}
-
-// wsServerToken is wsServer with a configured desktop-admission token.
-func wsServerToken(t *testing.T, hub *wsconversation.Hub, deps httpdelivery.Deps, desktopToken string) (*httptest.Server, string) {
-	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	authority := ln.Addr().String()
 	deps.Authorities = []string{authority}
-	deps.WS = wsdelivery.NewHandler(hub, []string{authority}, desktopToken).Serve
+	deps.WS = wsdelivery.NewHandler(hub, []string{authority}).Serve
 	srv := httptest.NewUnstartedServer(httpdelivery.NewHandler(deps))
 	srv.Listener = ln
 	srv.Start()

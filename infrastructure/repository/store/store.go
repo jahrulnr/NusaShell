@@ -19,6 +19,8 @@ import (
 	"strings"
 
 	_ "modernc.org/sqlite"
+
+	"github.com/jahrulnr/nusashell/infrastructure/system/livedb"
 )
 
 // Open opens (creating when missing) the database at path — a file or
@@ -31,6 +33,7 @@ func Open(ctx context.Context, path string, migrations fs.FS) (*sql.DB, error) {
 			return nil, err
 		}
 	}
+	livedb.Register(path)
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		return nil, err
@@ -88,6 +91,7 @@ func Finalize(ctx context.Context, db *sql.DB) error {
 // lease. mode=ro (not immutable) so a live WAL's committed rows read
 // back too.
 func OpenReadOnly(ctx context.Context, path string) (*sql.DB, error) {
+	livedb.Register(path)
 	db, err := sql.Open("sqlite", readOnlyURI(path))
 	if err != nil {
 		return nil, err

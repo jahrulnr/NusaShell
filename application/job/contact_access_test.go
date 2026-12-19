@@ -283,6 +283,90 @@ func TestRestrictedToolAllowedExecGrant(t *testing.T) {
 	}
 }
 
+// A bound sandbox scope is the one way a confined grant reaches exec:
+// the scope confines the local runner, so exec passes the gate while
+// exec_session and write_stdin — never sandboxed — stay refused. An
+// explicit exec grant still allows all three without a scope.
+func TestRestrictedToolAllowedSandboxScope(t *testing.T) {
+	dir := t.TempDir()
+	ctx := dservice.WithContactAccess(
+		dservice.WithWorkspaceDir(context.Background(), dir),
+		contactRules(dir))
+	sandboxed := dservice.WithSandbox(ctx, dservice.SandboxScope{ReadWrite: []string{dir}})
+
+	if restrictedToolAllowed(ctx, testSchema(t, "exec")) {
+		t.Fatal("exec without a sandbox scope must stay refused")
+	}
+	if !restrictedToolAllowed(sandboxed, testSchema(t, "exec")) {
+		t.Fatal("exec under a bound sandbox scope must pass the gate")
+	}
+	for _, name := range []string{"exec_session", "write_stdin"} {
+		if restrictedToolAllowed(sandboxed, testSchema(t, name)) {
+			t.Errorf("%s must stay refused under a sandbox scope", name)
+		}
+	}
+
+	// Owner rules: an explicit exec grant under the full guard allows all
+	// three without any scope.
+	execRules := builtinRules(t, valueobject.ContactPolicyTrusted)
+	execRules.Tools = append(slices.Clone(execRules.Tools), valueobject.AccessExec)
+	execRules.Guard.GuardCheckpoints = valueobject.AllGuardCheckpoints
+	owner := dservice.WithContactAccess(
+		dservice.WithWorkspaceDir(context.Background(), dir),
+		execRules.ForRoom(dir))
+	for _, name := range []string{"exec", "exec_session", "write_stdin"} {
+		if !restrictedToolAllowed(owner, testSchema(t, name)) {
+			t.Errorf("exec grant under the full guard refused %s", name)
+		}
+	}
+}
+
+// A confined builder turn opens the skill tools for the builder marker
+// alone; every other confined turn keeps them refused, and exec still
+// needs its sandbox scope.
+func TestRestrictedToolAllowedSkillBuilder(t *testing.T) {
+	dir := t.TempDir()
+	ctx := dservice.WithContactAccess(
+		dservice.WithWorkspaceDir(context.Background(), dir),
+		contactRules(dir))
+	ctx = dservice.WithToolAllowlist(ctx, dservice.BuilderRoomTools)
+	builder := dservice.WithSkillBuilder(ctx)
+	sandboxed := dservice.WithSandbox(builder, dservice.SandboxScope{ReadWrite: []string{dir}})
+
+	for _, name := range []string{"skills", "read_skill", "skill_validate", "skill_manage"} {
+		if restrictedToolAllowed(ctx, testSchema(t, name)) {
+			t.Errorf("%s must stay refused without the builder marker", name)
+		}
+		if !restrictedToolAllowed(builder, testSchema(t, name)) {
+			t.Errorf("%s must pass under the builder marker", name)
+		}
+	}
+	if restrictedToolAllowed(builder, testSchema(t, "exec")) {
+		t.Error("exec must stay refused without a sandbox scope")
+	}
+	if !restrictedToolAllowed(sandboxed, testSchema(t, "exec")) {
+		t.Error("exec must pass under the bound sandbox scope")
+	}
+}
+
+// skill_nominate is allowlist-only: a turn with no bound allowlist —
+// every ordinary room — refuses it, a review room's list admits it, and
+// the builder's list does not.
+func TestRestrictedToolAllowedSkillNominate(t *testing.T) {
+	schema := testSchema(t, "skill_nominate")
+	if restrictedToolAllowed(context.Background(), schema) {
+		t.Fatal("skill_nominate must stay refused with no bound allowlist")
+	}
+	review := dservice.WithToolAllowlist(context.Background(), dservice.ReviewRoomTools)
+	if !restrictedToolAllowed(review, schema) {
+		t.Fatal("skill_nominate must pass inside the review allowlist")
+	}
+	builder := dservice.WithToolAllowlist(context.Background(), dservice.BuilderRoomTools)
+	if restrictedToolAllowed(builder, schema) {
+		t.Fatal("skill_nominate must stay refused inside the builder allowlist")
+	}
+}
+
 // scriptedTurn asks for one named tool call on its first provider call
 // and answers plainly on the second.
 type scriptedTurn struct {

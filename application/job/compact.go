@@ -83,6 +83,10 @@ func fitCompactionInput(history []entity.Message, fits func([]entity.Message) bo
 // fold can take a whole provider call, so the owner is told it is
 // happening. A manual compaction passes nil.
 func (d Deps) compact(ctx context.Context, convID string, conv *aggregate.Conversation, driver EnvironmentDriver, prov *aggregate.Provider, model entity.Model, svc dservice.TextModelService, keepTail int, onEvent event.TurnEventHandler) error {
+	if d.Turns != nil {
+		d.Turns.BeginFold(convID)
+		defer d.Turns.EndFold(convID)
+	}
 	if onEvent != nil {
 		onEvent(event.NewStatusEvent(enum.TurnStatusCompacting, 0))
 	}

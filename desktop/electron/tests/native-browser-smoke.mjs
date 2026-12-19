@@ -57,7 +57,7 @@ let endpoint;
 try {
   for (let i = 0; i < 120 && !endpoint; i++) {
     if (child.exitCode !== null || child.signalCode !== null) break;
-    endpoint = stdout.match(/native browser MCP: (http:\/\/127\.0\.0\.1:\d+\/mcp)/)?.[1];
+    endpoint = stdout.match(/native browser bridge: (http:\/\/127\.0\.0\.1:\d+\/mcp)/)?.[1];
     if (!endpoint) await Promise.race([delay(100), exited]);
   }
   assert.ok(endpoint, 'Electron did not advertise the private browser bridge');

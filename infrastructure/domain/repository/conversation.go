@@ -40,6 +40,9 @@ type ConversationInfo struct {
 	// an ordinary room. A review room is machinery: it never lists among
 	// the owner's threads.
 	ReviewOf string
+	// Build is the skill build this room exists for (#318); zero = an
+	// ordinary room.
+	Build valueobject.SkillBuild
 	// WorkerOf is the parent room this ephemeral worker reports its
 	// settlement to; empty = not a worker. WorkerGroup is the spawner's
 	// label for the worker set, WorkerEnvelope the capability boundary its

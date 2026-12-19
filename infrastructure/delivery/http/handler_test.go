@@ -434,6 +434,8 @@ type scriptedTurns map[string]bool
 
 func (s scriptedTurns) TurnActive(convID string) bool { return s[convID] }
 
+func (s scriptedTurns) Compacting(string) bool { return false }
+
 type scriptedQueue map[string]int
 
 func (q scriptedQueue) QueueDepth(convID string) int { return q[convID] }

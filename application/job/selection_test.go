@@ -8,6 +8,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
 // selectionSpy records the effort and upstream each provider call ran with,
@@ -144,5 +145,43 @@ func TestSendMarksAFreshReviewRoomBeforeTheFirstTurn(t *testing.T) {
 	}
 	if seen != "conv:src" || conv.ReviewOf() != "conv:src" {
 		t.Fatalf("an existing room's mark moved: allowlist saw %q, stored %q", seen, conv.ReviewOf())
+	}
+}
+
+// A send that opens a builder room marks it before the first turn runs,
+// like the review mark: the aggregate owns the room, not the options. An
+// existing room ignores the option — the mark is set once, at creation.
+func TestSendMarksAFreshBuildRoom(t *testing.T) {
+	spy := &selectionSpy{}
+	d := hydrationDeps(t, spy)
+	build, err := valueobject.NewSkillBuild(valueobject.SkillBuildOwner, "p_ref")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sendInRoom(t, d, "build-room", SendOptions{Build: build}); err != nil {
+		t.Fatal(err)
+	}
+	conv, err := d.Convs.Load(t.Context(), "build-room")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if conv.Build() != build {
+		t.Fatalf("stored Build = %+v, want %+v", conv.Build(), build)
+	}
+
+	// A later send cannot move the mark: an existing room ignores the option.
+	other, err := valueobject.NewSkillBuild("c_OTHER", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sendInRoom(t, d, "build-room", SendOptions{Build: other}); err != nil {
+		t.Fatal(err)
+	}
+	conv, err = d.Convs.Load(t.Context(), "build-room")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if conv.Build() != build {
+		t.Fatalf("an existing room's mark moved: stored %+v", conv.Build())
 	}
 }

@@ -2,9 +2,13 @@ package repoworkspace
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+
+	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	"github.com/jahrulnr/nusashell/infrastructure/system/livedb"
 )
 
 func TestLocalWorkspaceConfinesStorage(t *testing.T) {
@@ -136,4 +140,105 @@ func TestLocalWorkspaceCreateFileReclampsExisting(t *testing.T) {
 	if fi.Mode().Perm()&0o077 != 0 {
 		t.Fatalf("existing export remained group/world accessible: %o", fi.Mode().Perm())
 	}
+}
+
+// A database this process holds open must never be re-opened through a
+// plain file handle: closing that handle drops SQLite's POSIX locks.
+func TestLocalWorkspaceRefusesLiveDatabaseHostOpen(t *testing.T) {
+	dir := t.TempDir()
+	db := filepath.Join(dir, "a.db")
+	if err := os.WriteFile(db, []byte("db"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	livedb.Register(db)
+
+	store := NewLocal()
+	for _, path := range []string{db, db + "-shm", db + "-wal", db + "-journal"} {
+		if _, _, err := store.OpenHost(context.Background(), path); !errors.Is(err, drepo.ErrLiveDatabase) {
+			t.Fatalf("OpenHost(%s) err = %v, want ErrLiveDatabase", path, err)
+		}
+	}
+}
+
+func TestLocalWorkspaceSessionRefusesLiveDatabase(t *testing.T) {
+	dir := t.TempDir()
+	db := filepath.Join(dir, "a.db")
+	if err := os.WriteFile(db, []byte("db"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	livedb.Register(db)
+	if err := os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	store := NewLocal()
+	abs, err := store.CheckRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := store.Open(context.Background(), abs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+
+	for _, name := range []string{"a.db", "a.db-wal", "a.db-shm", "a.db-journal"} {
+		if _, _, err := session.OpenRegular(name); !errors.Is(err, drepo.ErrLiveDatabase) {
+			t.Fatalf("OpenRegular(%s) err = %v, want ErrLiveDatabase", name, err)
+		}
+		if _, err := session.ReadFile(name); !errors.Is(err, drepo.ErrLiveDatabase) {
+			t.Fatalf("ReadFile(%s) err = %v, want ErrLiveDatabase", name, err)
+		}
+		if err := session.WriteFile(name, []byte("x"), 0o600); !errors.Is(err, drepo.ErrLiveDatabase) {
+			t.Fatalf("WriteFile(%s) err = %v, want ErrLiveDatabase", name, err)
+		}
+		if f, err := session.CreateFile(name); !errors.Is(err, drepo.ErrLiveDatabase) {
+			if f != nil {
+				_ = f.Close()
+			}
+			t.Fatalf("CreateFile(%s) err = %v, want ErrLiveDatabase", name, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "a.db-journal")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a.db-journal exists after refused WriteFile: %v", err)
+	}
+
+	// Ordinary files in the same directory are unaffected.
+	if data, err := session.ReadFile("notes.txt"); err != nil || string(data) != "hello" {
+		t.Fatalf("notes.txt read = %q, %v", data, err)
+	}
+}
+
+// A session opened on a relative directory must still resolve live
+// database names against that directory, not the process cwd.
+func TestLocalWorkspaceSessionRefusesLiveDatabaseRelativeDir(t *testing.T) {
+	dir := t.TempDir()
+	db := filepath.Join(dir, "a.db")
+	if err := os.WriteFile(db, []byte("db"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	livedb.Register(db)
+
+	t.Chdir(t.TempDir())
+	rel, err := filepath.Rel(mustGetwd(t), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := NewLocal().Open(context.Background(), rel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	if _, err := session.ReadFile("a.db-shm"); !errors.Is(err, drepo.ErrLiveDatabase) {
+		t.Fatalf("ReadFile(a.db-shm) err = %v, want ErrLiveDatabase", err)
+	}
+}
+
+func mustGetwd(t *testing.T) string {
+	t.Helper()
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return wd
 }

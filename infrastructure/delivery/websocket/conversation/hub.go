@@ -281,11 +281,6 @@ type Hub struct {
 	// the clock off until a turn event says so. A named agent on the
 	// command is enough on its own.
 	agentRoom func(convID string) bool
-	// desktopRoom runs once per turn a desktop client admits, after the
-	// room id is known and before the turn runs — the browser use case's
-	// native binding. Web sockets never trigger it. Nil leaves desktop
-	// sockets unbound.
-	desktopRoom func(convID string)
 }
 
 // NewHub binds a sender under the given server-lifecycle context —
@@ -340,17 +335,6 @@ func (h *Hub) steerableLocked(t *turn) bool {
 func (h *Hub) UseAgentRoom(fn func(convID string) bool) {
 	h.mu.Lock()
 	h.agentRoom = fn
-	h.mu.Unlock()
-}
-
-// UseDesktopRoom binds what a desktop client's admitted turn does with
-// its room — called once per admitted turn on a desktop socket, after
-// the room id is known and before the turn runs; web sockets never
-// trigger it. Set once at composition; nil leaves desktop sockets
-// unbound.
-func (h *Hub) UseDesktopRoom(fn func(convID string)) {
-	h.mu.Lock()
-	h.desktopRoom = fn
 	h.mu.Unlock()
 }
 
@@ -437,8 +421,8 @@ func (h *Hub) SocketFull() bool {
 // Attach registers an already-upgraded socket and drives it until
 // disconnect. Called by the upgrade boundary on the gin handler
 // goroutine.
-func (h *Hub) Attach(ws *websocket.Conn, client Client) {
-	c := newConn(h, ws, client)
+func (h *Hub) Attach(ws *websocket.Conn) {
+	c := newConn(h, ws)
 	h.mu.Lock()
 	if h.shutting || len(h.sockets) >= maxSockets {
 		h.mu.Unlock()
@@ -794,14 +778,8 @@ func (h *Hub) admitAndRun(c *conn, requestID, convID string, job turn) {
 	// The room-activity notice enqueues on every socket under the same
 	// lock — it provably follows seq 0 on each wire.
 	h.broadcastLocked(activityFrame(t, "opened"))
-	desktopRoom := h.desktopRoom
 	h.mu.Unlock()
 
-	// A desktop client's turn binds its room before the job starts —
-	// web sockets never reach this.
-	if c.client == ClientDesktop && desktopRoom != nil {
-		desktopRoom(convID)
-	}
 	go h.runTurn(t)
 }
 

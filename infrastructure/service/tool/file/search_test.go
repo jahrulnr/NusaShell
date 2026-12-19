@@ -12,6 +12,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	repoworkspace "github.com/jahrulnr/nusashell/infrastructure/repository/workspace"
+	"github.com/jahrulnr/nusashell/infrastructure/system/livedb"
 )
 
 // searchRepo is a git worktree with ignored build output and
@@ -243,5 +244,30 @@ func TestSearchMeaningDirPathPrefix(t *testing.T) {
 	}
 	if !got.includeFn("serve.go") || got.includeFn("app.ts") {
 		t.Fatal("include wrong for dir scope")
+	}
+}
+
+// A live database and its companions are skipped like any unreadable
+// file: search never opens them, so their contents cannot match.
+func TestSearchSkipsLiveDatabaseFiles(t *testing.T) {
+	root := t.TempDir()
+	db := filepath.Join(root, "a.db")
+	if err := os.WriteFile(db, []byte("db"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(db+"-wal", []byte("needle in the wal\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "notes.txt"), []byte("needle here\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	livedb.Register(db)
+
+	out := runSearch(t, root, `{"pattern":"needle"}`)
+	if !strings.Contains(out, "notes.txt") {
+		t.Fatalf("notes.txt missing from\n%s", out)
+	}
+	if strings.Contains(out, "a.db") {
+		t.Fatalf("live database file searched:\n%s", out)
 	}
 }

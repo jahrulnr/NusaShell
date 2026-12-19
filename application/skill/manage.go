@@ -69,7 +69,7 @@ type ManageInput struct {
 	Body        string // create: the whole SKILL.md body; patch: ignored
 	OldString   string // patch: exact text to replace, once
 	NewString   string
-	FilePath    string // write_file/remove_file: path inside references/, templates/, scripts/
+	FilePath    string // write_file/remove_file: path inside references/, templates/, assets/, or scripts/
 	FileContent string // write_file
 	Files       []valueobject.SkillFile
 	// Sources is the merge's removal list — every learned skill the merged
@@ -121,7 +121,7 @@ func Manage(ctx context.Context, deps ManageDeps, in ManageInput) (ManageResult,
 	if err != nil {
 		return ManageResult{}, err
 	}
-	facts, err := manageFacts(deps, conv)
+	facts, err := manageFacts(ctx, deps, conv)
 	if err != nil {
 		return ManageResult{}, err
 	}
@@ -228,16 +228,42 @@ func Manage(ctx context.Context, deps ManageDeps, in ManageInput) (ManageResult,
 	return ManageResult{Applied: true, ChangeID: p.ID(), Digest: p.AcceptedDigest(), Notes: res.Notes}, nil
 }
 
-// manageFacts answers the evidence facts the running pass bound for this
-// review room: the source window's owner lines and model calls. The review
-// room's own reads are never citable, and a room with no bound pass has
-// nothing a citation can rest on.
-func manageFacts(deps ManageDeps, conv *aggregate.Conversation) (Facts, error) {
+// manageFacts answers the evidence facts the room's citations are judged
+// against. A review room cites the source window its pass bound; a builder
+// room cites its own persisted work — every tool call it made and the
+// build brief that opened it. A room with neither has nothing a citation
+// can rest on.
+func manageFacts(ctx context.Context, deps ManageDeps, conv *aggregate.Conversation) (Facts, error) {
+	if !conv.Build().IsZero() {
+		return builderFacts(ctx, deps, conv)
+	}
 	facts, ok := deps.Passes.factsOf(conv.ID())
 	if !ok {
 		return Facts{}, apperror.New(409, "no review pass is running in this room, so nothing can be cited", nil)
 	}
 	return facts, nil
+}
+
+// builderFacts is what a skill builder room may cite (#318): the room's
+// whole persisted history — every tool call it ran, across turn steps,
+// since each result is patched into the store before the next step's
+// tools execute — and the build brief, the room's first user message,
+// whose quote is valid evidence like any owner line.
+func builderFacts(ctx context.Context, deps ManageDeps, conv *aggregate.Conversation) (Facts, error) {
+	msgs, err := deps.Convs.LoadAt(ctx, conv.ID(), 0, 0)
+	if err != nil {
+		return Facts{}, err
+	}
+	var f Facts
+	for _, m := range msgs {
+		if m.Role() == enum.RoleUser && len(f.OwnerLines) == 0 {
+			f.OwnerLines = append(f.OwnerLines, OwnerLine{Turn: m.ID(), At: m.CreatedAt(), Text: m.Content(), OpensTurn: true})
+		}
+		for _, tc := range m.ToolCalls() {
+			f.Calls = append(f.Calls, tc)
+		}
+	}
+	return f, nil
 }
 
 // readSkillNames names the learned skills whose SKILL.md this pass already

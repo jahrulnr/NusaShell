@@ -8,16 +8,17 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
-// chromedpFake is a dservice.Browser that records every call. A
-// native-bound room must never reach it; the only calls it may see are
-// the constructor's OnLogin and Close's session sweep, which are no-ops
-// on a room that never opened a chromedp session.
+// chromedpFake is a dservice.Browser that records every call. A live
+// native lease must never reach it; the only calls it may see are the
+// constructor's OnLogin and Close's session sweep, which are no-ops on a
+// room that never opened a chromedp session.
 type chromedpFake struct {
 	mu    sync.Mutex
 	calls []string
@@ -45,7 +46,7 @@ func (f *chromedpFake) called(name string) bool {
 }
 
 // assertQuiet fails when the fake saw a call outside the lifecycle
-// no-ops a bound room may still trigger.
+// no-ops a leased room may still trigger.
 func (f *chromedpFake) assertQuiet(t *testing.T) {
 	t.Helper()
 	for _, name := range f.recorded() {
@@ -145,6 +146,24 @@ func (f *nativeFake) called(name string) bool {
 		}
 	}
 	return false
+}
+
+func (f *nativeFake) count(name string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, c := range f.calls {
+		if c == name {
+			n++
+		}
+	}
+	return n
+}
+
+func (f *nativeFake) len() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.calls)
 }
 
 func (f *nativeFake) reset() {
@@ -273,13 +292,109 @@ func (f *nativeFake) currentErr() error {
 	return f.err
 }
 
-// nativeFixture wires an App with both fakes; the room binds on demand.
-func nativeFixture(t *testing.T) (*App, *nativeFake, *chromedpFake) {
+// connectorFake is the UseNativeConnector double: every connect records
+// its coordinates, hands out a fresh nativeFake whose shutdown lands in
+// its call log, and fails every connect when err is set. block, when
+// non-nil, holds each connect until it closes — the concurrent
+// registration test.
+type connectorFake struct {
+	mu    sync.Mutex
+	calls []string
+	conns []*nativeFake
+	err   error
+	block chan struct{}
+}
+
+func (c *connectorFake) connect(ctx context.Context, endpoint, token string) (dservice.NativeBrowser, func(), error) {
+	c.mu.Lock()
+	c.calls = append(c.calls, endpoint+"|"+token)
+	c.mu.Unlock()
+	if c.block != nil {
+		select {
+		case <-c.block:
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		}
+	}
+	c.mu.Lock()
+	err := c.err
+	c.mu.Unlock()
+	if err != nil {
+		return nil, nil, err
+	}
+	f := newNativeFake()
+	c.mu.Lock()
+	c.conns = append(c.conns, f)
+	c.mu.Unlock()
+	return f, func() { f.record("Shutdown") }, nil
+}
+
+func (c *connectorFake) callCount() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.calls)
+}
+
+func (c *connectorFake) conn(i int) *nativeFake {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.conns[i]
+}
+
+func (c *connectorFake) fail(err error) {
+	c.mu.Lock()
+	c.err = err
+	c.mu.Unlock()
+}
+
+// live returns the connection the latest successful connect handed out.
+func (c *connectorFake) live(t *testing.T) *nativeFake {
 	t.Helper()
-	nf, cf := newNativeFake(), &chromedpFake{}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.conns) == 0 {
+		t.Fatal("connector never ran")
+	}
+	return c.conns[len(c.conns)-1]
+}
+
+// testClock is the App's now seam, moved by hand.
+type testClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func newTestClock() *testClock { return &testClock{now: time.Now()} }
+
+func (c *testClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *testClock) Add(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
+const (
+	nativeTestEndpoint = "http://127.0.0.1:4100/mcp"
+	nativeTestToken    = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+)
+
+// nativeFixture wires an App with both fakes and a live lease already
+// registered; it returns the connector fake and the movable clock.
+func nativeFixture(t *testing.T) (*App, *connectorFake, *chromedpFake, *testClock) {
+	t.Helper()
+	conn, cf, clock := &connectorFake{}, &chromedpFake{}, newTestClock()
 	app := New(cf, nil, nil, nil, nil)
-	app.UseNative(nf)
-	return app, nf, cf
+	app.now = clock.Now
+	app.UseNativeConnector(conn.connect)
+	if err := app.RegisterNative(context.Background(), nativeTestEndpoint, nativeTestToken); err != nil {
+		t.Fatal(err)
+	}
+	return app, conn, cf, clock
 }
 
 func appErr(t *testing.T, err error) apperror.IAppError {
@@ -291,13 +406,37 @@ func appErr(t *testing.T, err error) apperror.IAppError {
 	return ae
 }
 
-// A bound room's supported set runs entirely on the bridge and answers
-// PNG screenshots; the chromedp manager is never touched.
-func TestNativeRoomSupportedOps(t *testing.T) {
-	app, nf, cf := nativeFixture(t)
+// A live lease is Core-wide: every room's supported calls route to the
+// one bridge connection — chromedp is never touched.
+func TestNativeLeaseSharedAcrossRooms(t *testing.T) {
+	app, conn, cf, _ := nativeFixture(t)
 	ctx := context.Background()
-	app.BindNative("c1")
-	app.BindNative("c1") // idempotent
+	nb := conn.live(t)
+
+	for _, convID := range []string{"c1", "c2"} {
+		if _, err := app.Navigate(ctx, convID, "https://a.test/"); err != nil {
+			t.Fatalf("navigate %s: %v", convID, err)
+		}
+	}
+	if !nb.called("Open") {
+		t.Fatalf("bridge calls = %v", nb.calls)
+	}
+	// Each room keeps its own remembered tab on the same bridge.
+	for _, convID := range []string{"c1", "c2"} {
+		st, ok := app.Status(convID)
+		if !ok || st.Page.URL != "https://a.test/" {
+			t.Fatalf("status %s = %+v %v", convID, st, ok)
+		}
+	}
+	cf.assertQuiet(t)
+}
+
+// A lease's supported set runs entirely on the bridge and answers PNG
+// screenshots; the chromedp manager is never touched.
+func TestNativeRoomSupportedOps(t *testing.T) {
+	app, conn, cf, _ := nativeFixture(t)
+	ctx := context.Background()
+	nb := conn.live(t)
 
 	r, err := app.Navigate(ctx, "c1", "https://a.test/")
 	if err != nil {
@@ -309,21 +448,15 @@ func TestNativeRoomSupportedOps(t *testing.T) {
 	if r.Page.URL != "https://a.test/" || r.Page.Title == "" {
 		t.Fatalf("page = %+v", r.Page)
 	}
-	if !nf.called("Open") || !nf.called("Screenshot") {
-		t.Fatalf("native calls = %v", nf.calls)
+	if !nb.called("Open") || !nb.called("Screenshot") {
+		t.Fatalf("native calls = %v", nb.calls)
 	}
 
 	// A second Navigate reuses the open tab.
 	if _, err := app.Navigate(ctx, "c1", "https://b.test/"); err != nil {
 		t.Fatal(err)
 	}
-	opens := 0
-	for _, c := range nf.calls {
-		if c == "Open" {
-			opens++
-		}
-	}
-	if opens != 1 {
+	if opens := nb.count("Open"); opens != 1 {
 		t.Fatalf("Open calls = %d, want 1 (second navigate must reuse the tab)", opens)
 	}
 
@@ -385,7 +518,7 @@ func TestNativeRoomSupportedOps(t *testing.T) {
 	if err := app.Start(ctx, "c1", ""); err != nil {
 		t.Fatal(err)
 	}
-	if !nf.called("Show") {
+	if !nb.called("Show") {
 		t.Fatal("empty Start must Show the current tab")
 	}
 
@@ -404,12 +537,11 @@ func TestNativeRoomSupportedOps(t *testing.T) {
 	cf.assertQuiet(t)
 }
 
-// A bound room with no open tab answers the fixed 404s — never a
-// chromedp session.
+// A room with no open tab answers the fixed 404s — never a chromedp
+// session.
 func TestNativeRoomNoTab(t *testing.T) {
-	app, _, cf := nativeFixture(t)
+	app, _, cf, _ := nativeFixture(t)
 	ctx := context.Background()
-	app.BindNative("c1")
 
 	for name, call := range map[string]func() error{
 		"Snapshot": func() error { _, err := app.Snapshot(ctx, "c1"); return err },
@@ -439,9 +571,9 @@ func TestNativeRoomNoTab(t *testing.T) {
 // A tab the bridge reports gone clears the remembered current and maps
 // to the fixed 404; the room recovers on the next call.
 func TestNativeRoomTabGone(t *testing.T) {
-	app, nf, cf := nativeFixture(t)
+	app, conn, cf, _ := nativeFixture(t)
 	ctx := context.Background()
-	app.BindNative("c1")
+	nb := conn.live(t)
 	if _, err := app.Navigate(ctx, "c1", "https://a.test/"); err != nil {
 		t.Fatal(err)
 	}
@@ -450,10 +582,9 @@ func TestNativeRoomTabGone(t *testing.T) {
 		t.Fatalf("status before loss = %+v %v", st, ok)
 	}
 
-	f := nf
-	f.mu.Lock()
-	f.navigateErr = dservice.ErrTabNotFound
-	f.mu.Unlock()
+	nb.mu.Lock()
+	nb.navigateErr = dservice.ErrTabNotFound
+	nb.mu.Unlock()
 	_, err := app.Navigate(ctx, "c1", "https://b.test/")
 	ae := appErr(t, err)
 	if ae.StatusCode() != http.StatusNotFound || ae.Error() != "the desktop browser tab is not open" {
@@ -463,9 +594,9 @@ func TestNativeRoomTabGone(t *testing.T) {
 		t.Fatal("remembered state must clear with the lost tab")
 	}
 
-	f.mu.Lock()
-	f.navigateErr = nil
-	f.mu.Unlock()
+	nb.mu.Lock()
+	nb.navigateErr = nil
+	nb.mu.Unlock()
 	if _, err := app.Navigate(ctx, "c1", "https://b.test/"); err != nil {
 		t.Fatalf("recovery navigate: %v", err)
 	}
@@ -475,9 +606,9 @@ func TestNativeRoomTabGone(t *testing.T) {
 // Every room-scoped operation outside the supported set fails 501
 // not_implemented before any side effect — and before argument checks.
 func TestNativeRoomUnsupportedOps(t *testing.T) {
-	app, nf, cf := nativeFixture(t)
+	app, conn, cf, _ := nativeFixture(t)
 	ctx := context.Background()
-	app.BindNative("c1")
+	nb := conn.live(t)
 
 	badPoint := Point{}
 	cases := []struct {
@@ -550,13 +681,14 @@ func TestNativeRoomUnsupportedOps(t *testing.T) {
 		})
 	}
 	// No bridge traffic and no chromedp traffic for any of them.
-	if len(nf.calls) != 0 {
-		t.Fatalf("native calls during unsupported ops: %v", nf.calls)
+	if nb.len() != 0 {
+		t.Fatalf("native calls during unsupported ops: %v", nb.calls)
 	}
 	cf.assertQuiet(t)
 }
 
-// A dead bridge is a fixed 503 for the room — never a chromedp fallback.
+// A dead bridge is a fixed 503 for the room — never a chromedp fallback,
+// and the lease itself stays live.
 func TestNativeRoomBridgeDown(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -569,10 +701,10 @@ func TestNativeRoomBridgeDown(t *testing.T) {
 		{"invalid response", dservice.ErrInvalidResponse, http.StatusBadGateway, "the desktop browser preview could not complete the operation"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			app, nf, cf := nativeFixture(t)
+			app, conn, cf, _ := nativeFixture(t)
 			ctx := context.Background()
-			app.BindNative("c1")
-			nf.fail(tc.bridge)
+			nb := conn.live(t)
+			nb.fail(tc.bridge)
 			_, err := app.Navigate(ctx, "c1", "https://a.test/")
 			ae := appErr(t, err)
 			if ae.StatusCode() != tc.status || ae.Error() != tc.msg {
@@ -586,6 +718,10 @@ func TestNativeRoomBridgeDown(t *testing.T) {
 			// Bridge-supplied detail never reaches the message.
 			if strings.Contains(ae.Error(), tc.bridge.Error()) && tc.status == http.StatusBadGateway {
 				t.Fatalf("bridge detail leaked: %q", ae.Error())
+			}
+			// A bridge failure does not release the lease.
+			if _, err := app.Navigate(ctx, "c1", "https://b.test/"); err == nil {
+				t.Fatal("second call must still hit the bridge")
 			}
 			cf.assertQuiet(t)
 		})
@@ -603,10 +739,10 @@ func TestNativeRoomCallerCancellation(t *testing.T) {
 		{"deadline", context.DeadlineExceeded},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			app, nf, cf := nativeFixture(t)
+			app, conn, cf, _ := nativeFixture(t)
 			ctx := context.Background()
-			app.BindNative("c1")
-			nf.fail(tc.err)
+			nb := conn.live(t)
+			nb.fail(tc.err)
 			_, err := app.Navigate(ctx, "c1", "https://a.test/")
 			if !errors.Is(err, tc.err) {
 				t.Fatalf("Navigate = %v, want %v passthrough", err, tc.err)
@@ -620,98 +756,89 @@ func TestNativeRoomCallerCancellation(t *testing.T) {
 	}
 }
 
-// Close sweeps the room's tabs through the bridge, keeps the binding,
-// and ForgetNative drops it — the room then routes to chromedp again.
+// Close sweeps the room's tabs through the bridge, and ForgetNative
+// drops only that room's remembered set — the lease stays live, so the
+// next call is still native.
 func TestNativeRoomCloseAndForget(t *testing.T) {
-	app, nf, cf := nativeFixture(t)
+	app, conn, cf, _ := nativeFixture(t)
 	ctx := context.Background()
-	app.BindNative("c1")
+	nb := conn.live(t)
 	if _, err := app.Navigate(ctx, "c1", "https://a.test/"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := app.NewTab(ctx, "c1", "https://b.test/"); err != nil {
 		t.Fatal(err)
 	}
-	nf.reset()
+	nb.reset()
 
 	app.Close("c1")
 	for _, want := range []string{"List", "Close"} {
-		if !nf.called(want) {
-			t.Fatalf("Close did not %s the native tabs; calls=%v", want, nf.calls)
+		if !nb.called(want) {
+			t.Fatalf("Close did not %s the native tabs; calls=%v", want, nb.calls)
 		}
 	}
-	// The binding survives: a new Navigate still routes native.
+	// The lease survives: a new Navigate still routes native.
 	if _, err := app.Navigate(ctx, "c1", "https://c.test/"); err != nil {
 		t.Fatalf("navigate after Close: %v", err)
 	}
-	if !nf.called("Open") {
+	if !nb.called("Open") {
 		t.Fatal("post-Close navigate must still be native")
 	}
 
-	// ForgetNative drops the binding: the same call now reaches chromedp.
+	// ForgetNative drops only the room's memory: Status reports closed
+	// until the next call re-lists from the still-live bridge.
 	app.ForgetNative("c1")
-	_, err := app.Navigate(ctx, "c1", "https://d.test/")
-	if err == nil || !strings.Contains(err.Error(), "chromedp must not serve a native room") {
-		t.Fatalf("post-Forget navigate = %v, want the chromedp refusal", err)
+	if _, ok := app.Status("c1"); ok {
+		t.Fatal("forgotten room must report closed")
 	}
-	found := false
-	for _, c := range cf.recorded() {
-		if c == "Open" {
-			found = true
-		}
+	tabs, err := app.Tabs(ctx, "c1")
+	if err != nil || len(tabs) == 0 {
+		t.Fatalf("post-Forget tabs = %v, %v — the lease must still be live", tabs, err)
 	}
-	if !found {
-		t.Fatalf("chromedp calls = %v, want Open", cf.recorded())
-	}
+	cf.assertQuiet(t)
 }
 
 // Status answers from remembered state only — no bridge call — and a
-// room that was never bound is simply closed.
+// room that never opened a tab reports closed.
 func TestNativeRoomStatusMemoryOnly(t *testing.T) {
-	app, nf, cf := nativeFixture(t)
+	app, conn, cf, _ := nativeFixture(t)
 	ctx := context.Background()
-	app.BindNative("c1")
+	nb := conn.live(t)
 	if _, err := app.Navigate(ctx, "c1", "https://a.test/"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := app.NewTab(ctx, "c1", "https://b.test/"); err != nil {
 		t.Fatal(err)
 	}
-	nf.reset()
+	nb.reset()
 
 	st, ok := app.Status("c1")
 	if !ok {
-		t.Fatal("bound room with tabs must report open")
+		t.Fatal("room with tabs must report open")
 	}
 	if st.Page.URL != "https://b.test/" || len(st.Tabs) != 2 || !st.Tabs[1].Active || st.Tabs[0].Active {
 		t.Fatalf("status = %+v", st)
 	}
-	if len(nf.calls) != 0 {
-		t.Fatalf("Status called the bridge: %v", nf.calls)
-	}
 
-	// A bound room that never opened a tab reports closed.
-	app.BindNative("c2")
-	if _, ok := app.Status("c2"); ok {
-		t.Fatal("bound room without tabs must report closed")
+	// Rooms with no remembered tabs report closed — still no bridge
+	// call, and the live lease keeps even a stranger room off chromedp.
+	for _, convID := range []string{"c2", "c9"} {
+		if _, ok := app.Status(convID); ok {
+			t.Fatalf("%s must report closed", convID)
+		}
 	}
-	// An unbound room is the chromedp path: no session, closed — and the
-	// probe is the only chromedp call the whole test may make.
-	if _, ok := app.Status("c9"); ok {
-		t.Fatal("unbound room must report closed")
+	if nb.len() != 0 {
+		t.Fatalf("Status called the bridge: %v", nb.calls)
 	}
-	got := cf.recorded()
-	if len(got) != 2 || got[0] != "OnLogin" || got[1] != "Session" {
-		t.Fatalf("chromedp calls = %v, want [OnLogin Session]", got)
-	}
+	cf.assertQuiet(t)
 }
 
 // The native address rule refuses anything but http(s) without
 // credentials — before the bridge sees it.
 func TestNativeRoomBadURL(t *testing.T) {
-	app, nf, cf := nativeFixture(t)
+	app, conn, cf, _ := nativeFixture(t)
 	ctx := context.Background()
-	app.BindNative("c1")
+	nb := conn.live(t)
 	for _, raw := range []string{
 		"about:blank", "ftp://x.test/", "https://user:pw@x.test/",
 		"example.com", "javascript:alert(1)", "//x.test/path", "",
@@ -722,30 +849,306 @@ func TestNativeRoomBadURL(t *testing.T) {
 			t.Fatalf("Navigate(%q): status=%d msg=%q", raw, ae.StatusCode(), ae.Error())
 		}
 	}
-	if len(nf.calls) != 0 {
-		t.Fatalf("bad URLs reached the bridge: %v", nf.calls)
+	if nb.len() != 0 {
+		t.Fatalf("bad URLs reached the bridge: %v", nb.calls)
 	}
 	cf.assertQuiet(t)
 }
 
-// Rooms outside the binding are untouched: chromedp routing as before.
-func TestUnboundRoomUsesChromedp(t *testing.T) {
-	app, nf, cf := nativeFixture(t)
+// Without a lease every room is chromedp — a wired connector alone
+// routes nothing.
+func TestNoLeaseRoomUsesChromedp(t *testing.T) {
+	conn, cf := &connectorFake{}, &chromedpFake{}
+	app := New(cf, nil, nil, nil, nil)
+	app.UseNativeConnector(conn.connect)
 	ctx := context.Background()
-	app.UseNative(nf)
 
 	tabs, err := app.Tabs(ctx, "c9")
 	if err != nil || tabs != nil {
-		t.Fatalf("unbound Tabs = %v, %v", tabs, err)
+		t.Fatalf("Tabs = %v, %v", tabs, err)
 	}
 	if _, ok := app.Status("c9"); ok {
-		t.Fatal("unbound room reported open")
+		t.Fatal("room reported open")
 	}
 	_, err = app.Navigate(ctx, "c9", "https://a.test/")
 	if err == nil || !strings.Contains(err.Error(), "chromedp must not serve a native room") {
-		t.Fatalf("unbound navigate = %v", err)
+		t.Fatalf("navigate = %v", err)
 	}
 	if !cf.called("Open") {
-		t.Fatal("unbound navigate must reach the chromedp manager")
+		t.Fatal("navigate must reach the chromedp manager")
 	}
+	if conn.callCount() != 0 {
+		t.Fatal("connector ran without a registration")
+	}
+}
+
+// A same-credentials registration only refreshes the lease: no second
+// connect, no shutdown — and the TTL restarts from the refresh.
+func TestNativeLeaseRefresh(t *testing.T) {
+	app, conn, cf, clock := nativeFixture(t)
+	ctx := context.Background()
+	nb := conn.live(t)
+
+	clock.Add(14 * time.Second)
+	if _, err := app.Navigate(ctx, "c1", "https://a.test/"); err != nil {
+		t.Fatalf("navigate at t+14s: %v", err)
+	}
+	if err := app.RegisterNative(ctx, nativeTestEndpoint, nativeTestToken); err != nil {
+		t.Fatal(err)
+	}
+	if got := conn.callCount(); got != 1 {
+		t.Fatalf("connector calls = %d, want 1 (refresh must not reconnect)", got)
+	}
+	if nb.count("Shutdown") != 0 {
+		t.Fatal("refresh shut the connection down")
+	}
+
+	clock.Add(6 * time.Second) // t+20s — inside the refreshed TTL
+	if _, err := app.Navigate(ctx, "c1", "https://b.test/"); err != nil {
+		t.Fatalf("navigate at t+20s: %v", err)
+	}
+
+	clock.Add(10 * time.Second) // t+30s — past refresh+TTL
+	_, err := app.Navigate(ctx, "c1", "https://c.test/")
+	if err == nil || !strings.Contains(err.Error(), "chromedp must not serve a native room") {
+		t.Fatalf("navigate at t+30s = %v, want chromedp", err)
+	}
+	if nb.count("Shutdown") != 1 {
+		t.Fatalf("shutdown calls = %d, want 1", nb.count("Shutdown"))
+	}
+	if !cf.called("Open") {
+		t.Fatal("expired lease must route to chromedp")
+	}
+}
+
+// A registration on different credentials replaces the lease: the old
+// connection shuts down once, remembered tabs clear, and calls move to
+// the new bridge.
+func TestNativeLeaseReplace(t *testing.T) {
+	app, conn, cf, _ := nativeFixture(t)
+	ctx := context.Background()
+	first := conn.live(t)
+	if _, err := app.Navigate(ctx, "c1", "https://a.test/"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := app.Status("c1"); !ok {
+		t.Fatal("room must report open before replace")
+	}
+	callsBefore := first.len()
+
+	if err := app.RegisterNative(ctx, "http://127.0.0.1:4101/mcp",
+		"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"); err != nil {
+		t.Fatal(err)
+	}
+	next := conn.live(t)
+	if next == first {
+		t.Fatal("replace must install a new connection")
+	}
+	if first.count("Shutdown") != 1 {
+		t.Fatalf("old connection shutdown = %d, want 1", first.count("Shutdown"))
+	}
+	if next.count("Shutdown") != 0 {
+		t.Fatal("new connection was shut down")
+	}
+	// Remembered tabs belonged to the dead bridge: Status is closed
+	// until the new bridge lists again.
+	if _, ok := app.Status("c1"); ok {
+		t.Fatal("remembered tabs must clear on replace")
+	}
+	if _, err := app.Navigate(ctx, "c1", "https://b.test/"); err != nil {
+		t.Fatal(err)
+	}
+	// The dead connection's only new record is its Shutdown.
+	if first.len() != callsBefore+1 {
+		t.Fatalf("dead connection took new calls: %v", first.calls)
+	}
+	if !next.called("Open") {
+		t.Fatalf("new connection calls = %v", next.calls)
+	}
+	cf.assertQuiet(t)
+}
+
+// An expired lease releases lazily on the next call: chromedp answers,
+// shutdown runs once, remembered tabs clear — and a later registration
+// starts with empty memory.
+func TestNativeLeaseExpiry(t *testing.T) {
+	app, conn, cf, clock := nativeFixture(t)
+	ctx := context.Background()
+	nb := conn.live(t)
+	if _, err := app.Navigate(ctx, "c1", "https://a.test/"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := app.Status("c1"); !ok {
+		t.Fatal("room must report open before expiry")
+	}
+
+	clock.Add(nativeLeaseTTL + time.Second)
+	_, err := app.Navigate(ctx, "c1", "https://b.test/")
+	if err == nil || !strings.Contains(err.Error(), "chromedp must not serve a native room") {
+		t.Fatalf("post-expiry navigate = %v, want chromedp", err)
+	}
+	if nb.count("Shutdown") != 1 {
+		t.Fatalf("shutdown = %d, want 1", nb.count("Shutdown"))
+	}
+	if !cf.called("Open") {
+		t.Fatal("expired lease must route to chromedp")
+	}
+
+	// A fresh registration must not resurrect the dead bridge's tabs.
+	if err := app.RegisterNative(ctx, "http://127.0.0.1:4101/mcp",
+		"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := app.Status("c1"); ok {
+		t.Fatal("remembered tabs must not survive expiry + re-register")
+	}
+	if _, err := app.Navigate(ctx, "c1", "https://c.test/"); err != nil {
+		t.Fatalf("post-re-register navigate: %v", err)
+	}
+}
+
+// ReleaseNative drops the lease only for its own token.
+func TestNativeLeaseRelease(t *testing.T) {
+	app, conn, _, _ := nativeFixture(t)
+	ctx := context.Background()
+	nb := conn.live(t)
+
+	app.ReleaseNative("wrong-token")
+	if _, err := app.Navigate(ctx, "c1", "https://a.test/"); err != nil {
+		t.Fatalf("wrong-token release must be a no-op: %v", err)
+	}
+	if nb.count("Shutdown") != 0 {
+		t.Fatal("wrong token released the lease")
+	}
+
+	app.ReleaseNative(nativeTestToken)
+	if nb.count("Shutdown") != 1 {
+		t.Fatalf("shutdown = %d, want 1", nb.count("Shutdown"))
+	}
+	_, err := app.Navigate(ctx, "c1", "https://b.test/")
+	if err == nil || !strings.Contains(err.Error(), "chromedp must not serve a native room") {
+		t.Fatalf("post-release navigate = %v, want chromedp", err)
+	}
+	// Releasing again is a no-op.
+	app.ReleaseNative(nativeTestToken)
+	if nb.count("Shutdown") != 1 {
+		t.Fatal("second release shut down again")
+	}
+}
+
+// StopNative releases the lease and is idempotent.
+func TestNativeLeaseStop(t *testing.T) {
+	app, conn, _, _ := nativeFixture(t)
+	ctx := context.Background()
+	nb := conn.live(t)
+
+	app.StopNative()
+	if nb.count("Shutdown") != 1 {
+		t.Fatalf("shutdown = %d, want 1", nb.count("Shutdown"))
+	}
+	app.StopNative() // no-op, no panic
+	if nb.count("Shutdown") != 1 {
+		t.Fatal("second StopNative shut down again")
+	}
+	_, err := app.Navigate(ctx, "c1", "https://a.test/")
+	if err == nil || !strings.Contains(err.Error(), "chromedp must not serve a native room") {
+		t.Fatalf("post-stop navigate = %v, want chromedp", err)
+	}
+}
+
+// A failed connect installs nothing and returns the connector's error
+// unchanged — sentinels keep their identity.
+func TestNativeLeaseConnectError(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"invalid config", dservice.ErrInvalidConfig},
+		{"unavailable", dservice.ErrUnavailable},
+		{"bridge error", errors.New("handshake failed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn, cf := &connectorFake{}, &chromedpFake{}
+			conn.fail(tc.err)
+			app := New(cf, nil, nil, nil, nil)
+			app.UseNativeConnector(conn.connect)
+			err := app.RegisterNative(context.Background(), nativeTestEndpoint, nativeTestToken)
+			if !errors.Is(err, tc.err) {
+				t.Fatalf("RegisterNative = %v, want %v", err, tc.err)
+			}
+			if conn.callCount() != 1 {
+				t.Fatalf("connector calls = %d", conn.callCount())
+			}
+			_, err = app.Navigate(context.Background(), "c1", "https://a.test/")
+			if err == nil || !strings.Contains(err.Error(), "chromedp must not serve a native room") {
+				t.Fatalf("navigate = %v, want chromedp — no lease may be installed", err)
+			}
+		})
+	}
+}
+
+// Without a connector RegisterNative is unavailable.
+func TestNativeLeaseNoConnector(t *testing.T) {
+	app := New(&chromedpFake{}, nil, nil, nil, nil)
+	err := app.RegisterNative(context.Background(), nativeTestEndpoint, nativeTestToken)
+	if !errors.Is(err, dservice.ErrUnavailable) {
+		t.Fatalf("RegisterNative = %v, want ErrUnavailable", err)
+	}
+}
+
+// Two registrations racing install exactly one lease: the loser's
+// connection is shut down once, never leaked, and calls route to the
+// winner only.
+func TestNativeLeaseConcurrentRegister(t *testing.T) {
+	conn, cf := &connectorFake{block: make(chan struct{})}, &chromedpFake{}
+	app := New(cf, nil, nil, nil, nil)
+	app.UseNativeConnector(conn.connect)
+	ctx := context.Background()
+
+	coords := [2][2]string{
+		{"http://127.0.0.1:4100/mcp", strings.Repeat("a", 64)},
+		{"http://127.0.0.1:4101/mcp", strings.Repeat("b", 64)},
+	}
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i := range 2 {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			errs[i] = app.RegisterNative(ctx, coords[i][0], coords[i][1])
+		}(i)
+	}
+	// Both connects are in flight before either installs.
+	for conn.callCount() < 2 {
+		time.Sleep(time.Millisecond)
+	}
+	close(conn.block)
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("register %d: %v", i, err)
+		}
+	}
+	if conn.callCount() != 2 {
+		t.Fatalf("connector calls = %d, want 2", conn.callCount())
+	}
+
+	first, second := conn.conn(0), conn.conn(1)
+	if got := first.count("Shutdown") + second.count("Shutdown"); got != 1 {
+		t.Fatalf("total shutdowns = %d, want 1", got)
+	}
+	live, dead := first, second
+	if first.count("Shutdown") == 1 {
+		live, dead = second, first
+	}
+	if _, err := app.Navigate(ctx, "c1", "https://a.test/"); err != nil {
+		t.Fatal(err)
+	}
+	if !live.called("Open") {
+		t.Fatalf("live connection calls = %v", live.calls)
+	}
+	if dead.len() != 1 { // its Shutdown record only
+		t.Fatalf("dead connection calls = %v", dead.calls)
+	}
+	cf.assertQuiet(t)
 }

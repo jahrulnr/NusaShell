@@ -21,18 +21,6 @@ const (
 	writeWait            = 10 * time.Second
 )
 
-// Client is the kind of socket that attached: the web UI's ordinary
-// socket, or the desktop shell's token-admitted one.
-type Client int
-
-const (
-	// ClientWeb is the ordinary browser socket.
-	ClientWeb Client = iota
-	// ClientDesktop is the desktop shell's socket — its admitted turns
-	// bind their room to the native browser.
-	ClientDesktop
-)
-
 // conn is one socket. A single writer goroutine serializes every write
 // (Gorilla permits one concurrent writer), fed by a bounded queue the
 // hub's event path can never block on. A slow consumer that fills the
@@ -40,18 +28,16 @@ const (
 type conn struct {
 	hub     *Hub
 	ws      *websocket.Conn
-	client  Client
 	out     chan []byte
 	done    chan struct{}
 	flushed chan struct{} // closed when writeLoop exits — drain completion
 	closed  atomic.Bool
 }
 
-func newConn(h *Hub, ws *websocket.Conn, client Client) *conn {
+func newConn(h *Hub, ws *websocket.Conn) *conn {
 	return &conn{
 		hub:     h,
 		ws:      ws,
-		client:  client,
 		out:     make(chan []byte, outboundQueueCap),
 		done:    make(chan struct{}),
 		flushed: make(chan struct{}),

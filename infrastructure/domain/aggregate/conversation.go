@@ -40,6 +40,7 @@ type Conversation struct {
 	workerEnvelope enum.WorkerEnvelope // the capability boundary the worker's turns run under; "" = unrestricted
 	workerNotify   bool                // the settlement also reaches the parent's origin chat
 	reviewOf       string              // the skill review scope this room ran a pass for; "" = an ordinary room
+	build          valueobject.SkillBuild // the skill build this room exists for; zero = an ordinary room
 	systemPrompt   string
 	head           string            // committed system head; "" = not yet committed
 	announced      map[string]string // section name -> text last announced to the model
@@ -1006,6 +1007,46 @@ func (c *Conversation) SetReviewOf(scope string) error {
 // ordinary room. A review room is never listed among the owner's threads;
 // it opens from the Skills page and Telemetry.
 func (c Conversation) ReviewOf() string { return c.reviewOf }
+
+// SetBuild marks the room as a skill builder room (#318): who started the
+// build and which project's folders it may read as references. It is set
+// once, when the build opens the room, and never changes. A room that is
+// already another system kind — a review, worker, sidekick, watch, or
+// resident room, a fusion lead, or a studio — refuses.
+func (c *Conversation) SetBuild(b valueobject.SkillBuild) error {
+	if c.studio != "" {
+		return ErrStudioRoom
+	}
+	if b.IsZero() {
+		return errors.New("a skill build room needs its build marker")
+	}
+	if c.reviewOf != "" {
+		return errors.New("a skill build room cannot be a review room")
+	}
+	if c.workerOf != "" {
+		return errors.New("a skill build room cannot be a worker")
+	}
+	if c.sidekickOf != "" {
+		return errors.New("a skill build room cannot be a sidekick")
+	}
+	if c.watchOf != "" {
+		return errors.New("a skill build room cannot be a watch room")
+	}
+	if c.resident {
+		return errors.New("a skill build room cannot be the resident room")
+	}
+	if c.fusionID != "" {
+		return errors.New("a skill build room cannot lead a fusion")
+	}
+	if c.build.Source != "" && c.build != b {
+		return errors.New("a skill build room's marker never changes")
+	}
+	c.build = b
+	return nil
+}
+
+// Build is the skill build this room exists for; zero = an ordinary room.
+func (c Conversation) Build() valueobject.SkillBuild { return c.build }
 
 // PersonaID is the persona the room runs.
 func (c Conversation) PersonaID() string {

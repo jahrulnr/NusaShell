@@ -27,6 +27,7 @@ func TestPluginSourceValidate(t *testing.T) {
 		"git":  {Kind: enum.PluginSourceGit, URL: "https://example.test/repo.git", SHA: "1234567", Subdir: "plugins/demo"},
 		"ssh":  {Kind: enum.PluginSourceGit, URL: "git@example.test:repo.git"},
 		"file": {Kind: enum.PluginSourceGit, URL: "file:///tmp/repo.git"},
+		"npm":  {Kind: enum.PluginSourceNPM, Package: "@morluto/rea", Version: "7.1.0-beta.1+build.5"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if err := source.Validate(); err != nil {
@@ -42,6 +43,11 @@ func TestPluginSourceValidate(t *testing.T) {
 		"bad sha":       {Kind: enum.PluginSourceGit, URL: "https://example.test/r", SHA: "123456z"},
 		"parent subdir": {Kind: enum.PluginSourceGit, URL: "https://example.test/r", Subdir: "../x"},
 		"nested parent": {Kind: enum.PluginSourceGit, URL: "https://example.test/r", Subdir: "a/../b"},
+		"npm range":     {Kind: enum.PluginSourceNPM, Package: "rea", Version: "^7.1.0"},
+		"npm tag":       {Kind: enum.PluginSourceNPM, Package: "rea", Version: "latest"},
+		"npm flag":      {Kind: enum.PluginSourceNPM, Package: "--registry=x", Version: "1.0.0"},
+		"npm upper":     {Kind: enum.PluginSourceNPM, Package: "Rea", Version: "1.0.0"},
+		"npm bare":      {Kind: enum.PluginSourceNPM, Package: "rea"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if err := source.Validate(); err == nil {

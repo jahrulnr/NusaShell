@@ -51,6 +51,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/cli/admin"
 	httpdelivery "github.com/jahrulnr/nusashell/infrastructure/delivery/http"
 	httpboard "github.com/jahrulnr/nusashell/infrastructure/delivery/http/board"
+	httpdesktop "github.com/jahrulnr/nusashell/infrastructure/delivery/http/desktop"
 	httpgit "github.com/jahrulnr/nusashell/infrastructure/delivery/http/git"
 	httpmcp "github.com/jahrulnr/nusashell/infrastructure/delivery/http/mcp"
 	deliverymcp "github.com/jahrulnr/nusashell/infrastructure/delivery/mcp"
@@ -82,6 +83,7 @@ import (
 	repothreadview "github.com/jahrulnr/nusashell/infrastructure/repository/threadview"
 	servicebenchmark "github.com/jahrulnr/nusashell/infrastructure/service/benchmark"
 	servicebrowser "github.com/jahrulnr/nusashell/infrastructure/service/browser"
+	svcnative "github.com/jahrulnr/nusashell/infrastructure/service/browser/native"
 	"github.com/jahrulnr/nusashell/infrastructure/service/channel/telegram"
 	"github.com/jahrulnr/nusashell/infrastructure/service/channel/whatsapp"
 	gitlocal "github.com/jahrulnr/nusashell/infrastructure/service/git"
@@ -90,6 +92,7 @@ import (
 	toolmcp "github.com/jahrulnr/nusashell/infrastructure/service/tool/mcp"
 	"github.com/jahrulnr/nusashell/infrastructure/service/watch"
 	"github.com/jahrulnr/nusashell/infrastructure/system"
+	"github.com/jahrulnr/nusashell/infrastructure/system/desktopkey"
 	"github.com/jahrulnr/nusashell/infrastructure/system/serverlog"
 	"github.com/jahrulnr/nusashell/migration"
 	"github.com/jahrulnr/nusashell/web"
@@ -251,17 +254,6 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	// all — no persisted turn, no killed children.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
-
-	// The desktop shell's private browser bridge connects before serving:
-	// a malformed env pair or a dead bridge fails startup rather than
-	// degrading to chromedp. Unset, the browser stays chromedp-only.
-	nativeClient, desktopToken, err := connectNativeBrowser(ctx)
-	if err != nil {
-		return err
-	}
-	if nativeClient != nil {
-		defer nativeClient.Shutdown()
-	}
 
 	gin.SetMode(gin.ReleaseMode)
 	portText := strconv.Itoa(port)
@@ -595,17 +587,21 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		}
 		return a.Env(), nil
 	}, repobrowserlogin.New(eng.db, b.Secrets()), recordings, profileSettings)
+	defer browsers.StopNative()
+	// The desktop shell registers its private browser bridge as a lease;
+	// while one is live every room's browser calls route to it.
+	browsers.UseNativeConnector(func(ctx context.Context, endpoint, token string) (dservice.NativeBrowser, func(), error) {
+		c, err := svcnative.Connect(ctx, endpoint, token)
+		if err != nil {
+			return nil, nil, err
+		}
+		return c, c.Shutdown, nil
+	})
 	browsers.UseAnnotations(eng.uploads, eng.picks)
 	eng.conversations.UseRecordings(recordings)
 	browsers.UseInstaller(browserMgr)
 	browsers.UseHistory(repobrowserhistory.New(eng.db))
 	browsers.UseToolOutputs(eng.toolOutputs)
-	if nativeClient != nil {
-		browsers.UseNative(nativeClient)
-		// A desktop client's admitted turn binds its room to the native
-		// browser before the turn runs.
-		hub.UseDesktopRoom(browsers.BindNative)
-	}
 	control := appcontrol.New(context.WithoutCancel(ctx), eng.conversations, hub, eng.conversations, eng.conversations, eng.conversations, eng.uploads, eng.projectRepo, eng.projects, chats, eng.toolOutputs, slog.Default(), eng.agentCatalog, eng.personaRepo,
 		appcontrol.WorkerCaps{MaxConcurrent: b.Config().Conversation.WorkersMaxConcurrent, MaxPerTurn: b.Config().Conversation.WorkersMaxPerTurn})
 	control.UseFusions(eng.fusionRepo, eng.conversations)
@@ -1049,6 +1045,17 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		Lifetime:  ctx,
 	})
 	go leaderboardSvc.Run(ctx)
+	// The desktop shell's bridge registration credential: created once
+	// and kept while valid, never logged — only its path is.
+	bridgeKeyPath, err := desktopkey.Path()
+	if err != nil {
+		return fmt.Errorf("desktop browser bridge credential: %w", err)
+	}
+	bridgeKey, err := desktopkey.Ensure(bridgeKeyPath)
+	if err != nil {
+		return fmt.Errorf("desktop browser bridge credential: %w", err)
+	}
+	slog.Info("desktop browser bridge credential ready", "path", bridgeKeyPath)
 	handler := httpdelivery.NewHandler(httpdelivery.Deps{
 		Conversations:      eng.conversations,
 		ConversationWrites: eng.conversations,
@@ -1082,6 +1089,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		Fusions:            eng.fusions,
 		Browser:            browsers,
 		BrowserWS:          wsdelivery.NewBrowserHandler(browsers, authorities).Serve,
+		Desktop:            httpdesktop.Deps{Key: bridgeKey, Bridge: browsers},
 		TerminalWS:         terminals.Serve,
 		SignInWS:           terminals.ServeSignIn,
 		Terminals:          eng.conversations,
@@ -1114,7 +1122,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		TurnActive:  eng.conversations,
 		Continuing:  eng.conversations,
 		Inputs:      eng.conversations,
-		WS:          wsdelivery.NewHandler(hub, authorities, desktopToken).Serve,
+		WS:          wsdelivery.NewHandler(hub, authorities).Serve,
 		Authorities: authorities,
 		WebAssets:   webAssets(),
 	})

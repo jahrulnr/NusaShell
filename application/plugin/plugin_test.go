@@ -471,6 +471,34 @@ func testGit(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
+func TestInstallFromNPMMarketplaceEntryRecordsNPMSource(t *testing.T) {
+	market := writeAppPackage(t, "")
+	if err := os.MkdirAll(filepath.Join(market, ".claude-plugin"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(market, ".claude-plugin", "marketplace.json"), []byte(`{"name":"npm-market","plugins":[{"name":"pkg","source":{"source":"npm","package":"demo-npm","version":"1.0.0"}}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pkg := writeAppPackage(t, `{"name":"pkg","version":"1.0.0"}`)
+	app, _, _, _ := openApp(t, fakeFetcher{fetch: func(src valueobject.PluginSource) (string, string, func(), error) {
+		if src.Kind == enum.PluginSourceNPM {
+			return pkg, "", func() {}, nil
+		}
+		return market, "", func() {}, nil
+	}})
+	ctx := context.Background()
+	if _, err := app.AddMarketplace(ctx, valueobject.PluginSource{Kind: enum.PluginSourcePath, Path: market}); err != nil {
+		t.Fatal(err)
+	}
+	view, err := app.InstallFromMarketplace(ctx, "npm-market", "pkg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (valueobject.PluginSource{Kind: enum.PluginSourceNPM, Package: "demo-npm", Version: "1.0.0"}); view.ID != "pkg@npm-market" || view.Source != want {
+		t.Fatalf("installed view = %+v", view)
+	}
+}
+
 func makeMarketplaceGit(t *testing.T) string {
 	t.Helper()
 	base := t.TempDir()
@@ -524,7 +552,7 @@ func TestMarketplaceLifecycleAndInstallFromGitRelativeEntry(t *testing.T) {
 	if !demo.Installable || demo.Source.Kind != enum.PluginSourceGit || demo.Source.URL != url || demo.Source.Subdir != "plugins/demo" {
 		t.Fatalf("resolved demo entry = %+v", demo)
 	}
-	if blocked.Installable || blocked.Reason != "npm sources are not supported yet" {
+	if blocked.Installable || blocked.Reason != "an npm plugin source needs an exact version" {
 		t.Fatalf("blocked entry = %+v", blocked)
 	}
 	if _, err := app.AddMarketplace(ctx, src); err != nil {
@@ -540,7 +568,7 @@ func TestMarketplaceLifecycleAndInstallFromGitRelativeEntry(t *testing.T) {
 	if _, err := app.AddMarketplace(ctx, valueobject.PluginSource{Kind: enum.PluginSourcePath, Path: otherDir}); apperror.As(err).StatusCode() != 409 {
 		t.Fatalf("same name other source err = %v", err)
 	}
-	if _, err := app.InstallFromMarketplace(ctx, "qa-market", "blocked"); apperror.As(err).StatusCode() != 409 || !strings.Contains(err.Error(), "npm sources") {
+	if _, err := app.InstallFromMarketplace(ctx, "qa-market", "blocked"); apperror.As(err).StatusCode() != 409 || !strings.Contains(err.Error(), "exact version") {
 		t.Fatalf("blocked install err = %v", err)
 	}
 	view, err := app.InstallFromMarketplace(ctx, "qa-market", "demo")

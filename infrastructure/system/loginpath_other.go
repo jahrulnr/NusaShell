@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 )
@@ -51,16 +52,60 @@ func loginPathIn(home, xdgConfig string, environ []string, envDirs []string) str
 			filepath.Join(home, ".local", "bin"),
 			filepath.Join(home, "bin"),
 			filepath.Join(home, "go", "bin"),
+			filepath.Join(home, ".local", "go", "bin"),
+			filepath.Join(home, ".cargo", "bin"),
+			filepath.Join(home, ".bun", "bin"),
+			filepath.Join(home, ".opencode", "bin"),
 		}, ":"))
 		if node := nodeDirIn(home); node != "" {
 			lists = append(lists, node)
 		}
 	}
+	lists = append(lists, platformPathLists(runtime.GOOS)...)
 	lists = append(lists,
 		vars["PATH"],
 		"/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin:/snap/bin",
 	)
 	return joinUnixPathLists(home, lists...)
+}
+
+// platformPathLists are the entries only a platform's own login environment
+// provides. A macOS service gets launchd's bare PATH, so Homebrew's Apple
+// silicon prefix and the path_helper files (/etc/paths and /etc/paths.d/*)
+// are added here.
+func platformPathLists(goos string) []string {
+	if goos != "darwin" {
+		return nil
+	}
+	return append([]string{"/opt/homebrew/bin:/opt/homebrew/sbin"}, pathFileLists("/etc/paths", "/etc/paths.d")...)
+}
+
+// pathFileLists reads a path_helper file and every file in its .d directory,
+// one PATH list per file, in directory order. Blank lines and # comments are
+// skipped.
+func pathFileLists(file, dir string) []string {
+	files := []string{file}
+	if entries, err := os.ReadDir(dir); err == nil {
+		for _, e := range entries {
+			files = append(files, filepath.Join(dir, e.Name()))
+		}
+	}
+	var out []string
+	for _, name := range files {
+		raw, err := os.ReadFile(name)
+		if err != nil {
+			continue
+		}
+		var entries []string
+		for line := range strings.SplitSeq(string(raw), "\n") {
+			line = strings.TrimSpace(line)
+			if line != "" && !strings.HasPrefix(line, "#") {
+				entries = append(entries, line)
+			}
+		}
+		out = append(out, strings.Join(entries, ":"))
+	}
+	return out
 }
 
 // unixEnvironmentDValues evaluates environment.d assignments in filename

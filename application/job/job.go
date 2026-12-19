@@ -64,6 +64,11 @@ type TurnSurface interface {
 type TurnGate interface {
 	BeginTurn(convID string)
 	EndTurn(convID string)
+	// BeginFold and EndFold bracket one history fold (compact): the single
+	// place compaction is announced to the room's projection, whether the
+	// owner asked, the idle warm-cache fold ran, or a turn folded mid-way.
+	BeginFold(convID string)
+	EndFold(convID string)
 	// ConsumePending records the parked pick this turn applied, so a projection
 	// stops offering it while the turn runs. EndTurn releases the mark: a clear
 	// that failed leaves the file, and the released mark makes it visible again.
@@ -259,6 +264,19 @@ type Deps struct {
 	// under — the review room's bounded pass, say. ok=false leaves the
 	// room on the shared conversation config. Nil resolves nothing.
 	TurnLimits func(conv *aggregate.Conversation) (dservice.TurnLimits, bool)
+	// BuildScope resolves what a skill builder room's turns run under
+	// (#318): the access rules its tools are gated by and, when exec can
+	// be sandboxed, the scope its exec runs in. ok=false leaves the room
+	// unbound — an ordinary turn. Nil resolves nothing.
+	BuildScope func(conv *aggregate.Conversation) (BuildScope, bool)
+}
+
+// BuildScope is what a skill builder room's turns run under: the access
+// rules its tools are gated by and, when exec can be sandboxed, the scope
+// its exec runs in.
+type BuildScope struct {
+	Rules   valueobject.AccessRules
+	Sandbox *dservice.SandboxScope
 }
 
 // Base is the shared machinery for room jobs: the bound conversation id,

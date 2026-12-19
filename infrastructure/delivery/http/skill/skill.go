@@ -17,6 +17,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/internal/transport"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
 // Deps are the ports the Skills page reads, moves, and reverts through. Every
@@ -62,6 +63,9 @@ type Deps struct {
 	Rooms interface {
 		Info(context.Context, string) (drepo.ConversationInfo, error)
 	}
+	// Build starts a skill builder room (#318). Optional: nil leaves
+	// POST /api/skill-builds unregistered.
+	Build func(ctx context.Context, req appskill.BuildRequest) (string, error)
 }
 
 // Register mounts the routes under /api. The workspace query parameter
@@ -93,6 +97,7 @@ func Register(api *gin.RouterGroup, d Deps) {
 		budget:  d.Budget,
 		review:  d.Review,
 		rooms:   d.Rooms,
+		build:   d.Build,
 	}
 	// The changes are not under /skills. A literal "changes" segment there
 	// would win over :name in gin, so a learned skill named changes could not
@@ -106,6 +111,11 @@ func Register(api *gin.RouterGroup, d Deps) {
 	api.GET("/skill-changes", s.changes)
 	api.GET("/skill-changes/:id", s.readChange)
 	api.POST("/skill-changes/:id/revert", s.revert)
+	// The builder route sits outside /skills so the :name routes keep
+	// their whole segment.
+	if s.build != nil {
+		api.POST("/skill-builds", s.startBuild)
+	}
 }
 
 type server struct {
@@ -125,6 +135,7 @@ type server struct {
 	rooms  interface {
 		Info(context.Context, string) (drepo.ConversationInfo, error)
 	}
+	build func(ctx context.Context, req appskill.BuildRequest) (string, error)
 }
 
 // catalogBudget resolves the budget for one page request. A nil reader
@@ -538,6 +549,32 @@ func (s *server) delete(c *gin.Context) {
 		return
 	}
 	c.Status(204)
+}
+
+// startBuild opens a skill builder room for one class of task and answers
+// its id at once — the build itself runs in the room's first turn, in the
+// background. The HTTP surface always starts an owner build; a review
+// nomination's proposal id never comes through this route.
+func (s *server) startBuild(c *gin.Context) {
+	var body struct {
+		Topic   string `json:"topic"`
+		Brief   string `json:"brief"`
+		Project string `json:"project"`
+	}
+	if !transport.DecodeJSON(c, &body) {
+		return
+	}
+	roomID, err := s.build(c.Request.Context(), appskill.BuildRequest{
+		Topic:   body.Topic,
+		Brief:   body.Brief,
+		Project: body.Project,
+		Source:  valueobject.SkillBuildOwner,
+	})
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(202, gin.H{"conversationId": roomID})
 }
 
 // changeRow is one change the loop applied. Status is applied or reverted;

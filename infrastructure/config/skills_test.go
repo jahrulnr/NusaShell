@@ -16,7 +16,7 @@ func TestSkillsImprovementDefaultsSuggestAndIsSettable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(raw), `"skills":{"improvement":"suggest","catalog_max_bytes":32768,"review":{"model":{"agent":"","provider":"","model":"","fusion":""},"cadence":15,"budget_percent":60}}`) {
+	if !strings.Contains(string(raw), `"skills":{"improvement":"suggest","catalog_max_bytes":32768,"review":{"model":{"agent":"","provider":"","model":"","fusion":""},"cadence":15,"budget_percent":60},"builder":{"model":{"agent":"","provider":"","model":"","fusion":""},"daily_nominations":2}}`) {
 		t.Fatalf("defaults do not carry the documented skills defaults: %s", raw)
 	}
 }
@@ -157,6 +157,40 @@ func TestSkillsReviewKnobsValidate(t *testing.T) {
 		if _, err := Validate([]byte(tc.json)); (err == nil) != tc.ok {
 			t.Fatalf("%s: accepted = %v, want %v (err %v)", tc.name, err == nil, tc.ok, err)
 		}
+	}
+}
+
+// The builder's daily nomination cap is the owner's: an omitted leaf takes
+// the default 2, an explicit 0 is "nominations off" and must survive
+// normalization, and a negative is refused.
+func TestSkillsBuilderNominations(t *testing.T) {
+	cfg, err := Validate([]byte(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Skills.Builder.Nominations() != 2 {
+		t.Fatalf("absent daily_nominations = %d, want 2", cfg.Skills.Builder.Nominations())
+	}
+	off, err := Validate([]byte(`{"skills":{"builder":{"daily_nominations":0}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if off.Skills.Builder.Nominations() != 0 || off.Skills.Builder.DailyNominations == nil || *off.Skills.Builder.DailyNominations != 0 {
+		t.Fatalf("explicit 0 normalized to %v, want 0 (off)", off.Skills.Builder.DailyNominations)
+	}
+	set, err := Validate([]byte(`{"skills":{"builder":{"daily_nominations":5}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if set.Skills.Builder.Nominations() != 5 {
+		t.Fatalf("daily_nominations = %d, want 5", set.Skills.Builder.Nominations())
+	}
+	if _, err := Validate([]byte(`{"skills":{"builder":{"daily_nominations":-1}}}`)); err == nil || !strings.Contains(apperror.As(err).Caused(), "must not be negative") {
+		t.Fatalf("a negative daily_nominations: %v; want a refusal naming it", err)
+	}
+	// A zero-value config — never normalized — still answers the default.
+	if got := (SkillBuilderConfig{}).Nominations(); got != 2 {
+		t.Fatalf("zero SkillBuilderConfig nominations = %d, want 2", got)
 	}
 }
 

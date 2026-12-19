@@ -409,6 +409,10 @@ func (g *gateRecorder) EndTurn(convID string) {
 	g.mu.Unlock()
 }
 
+func (g *gateRecorder) BeginFold(string) {}
+
+func (g *gateRecorder) EndFold(string) {}
+
 func (g *gateRecorder) ConsumePending(convID string, acceptedAt time.Time) {
 	g.mu.Lock()
 	g.consumed = append(g.consumed, convID)

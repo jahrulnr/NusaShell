@@ -41,6 +41,7 @@ func TestWriteManifestPublishesTheWholeSkill(t *testing.T) {
 	store, root := manifestTestStore(t)
 	doc := manifestTestDoc(
 		valueobject.SkillFile{Path: "references/api.md", Content: "# API\nGET /v1"},
+		valueobject.SkillFile{Path: "assets/style.css", Content: "body { margin: 0 }"},
 		valueobject.SkillFile{Path: "scripts/deep/run.sh", Content: "#!/bin/sh\necho hi\n"},
 	)
 	written, err := store.WriteManifest(context.Background(), enum.SkillRootNusashell, doc, nil, "")
@@ -51,6 +52,7 @@ func TestWriteManifestPublishesTheWholeSkill(t *testing.T) {
 	for rel, want := range map[string]string{
 		"SKILL.md":            readOut(t, written.Path),
 		"references/api.md":   "# API\nGET /v1",
+		"assets/style.css":    "body { margin: 0 }",
 		"scripts/deep/run.sh": "#!/bin/sh\necho hi\n",
 	} {
 		if got := readOut(t, filepath.Join(dir, filepath.FromSlash(rel))); got != want {
@@ -70,7 +72,7 @@ func TestWriteManifestPublishesTheWholeSkill(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read files: %v", err)
 	}
-	if len(files) != 2 || files["references/api.md"] != "# API\nGET /v1" || files["scripts/deep/run.sh"] != "#!/bin/sh\necho hi\n" {
+	if len(files) != 3 || files["references/api.md"] != "# API\nGET /v1" || files["assets/style.css"] != "body { margin: 0 }" || files["scripts/deep/run.sh"] != "#!/bin/sh\necho hi\n" {
 		t.Fatalf("ReadFiles = %v", files)
 	}
 	// The recorded digest is the manifest digest — a supporting-file-only
@@ -154,7 +156,7 @@ func TestWriteManifestRefusesWhatTheDomainRefuses(t *testing.T) {
 	}{
 		{"escape", []valueobject.SkillFile{{Path: "../outside.txt", Content: "x"}}},
 		{"absolute", []valueobject.SkillFile{{Path: "/etc/passwd", Content: "x"}}},
-		{"wrong class", []valueobject.SkillFile{{Path: "assets/logo.txt", Content: "x"}}},
+		{"wrong class", []valueobject.SkillFile{{Path: "agents/openai.yaml", Content: "x"}}},
 		{"dotfile", []valueobject.SkillFile{{Path: "references/.env", Content: "x"}}},
 		{"unclean", []valueobject.SkillFile{{Path: "references//a.txt", Content: "x"}}},
 		{"too big", []valueobject.SkillFile{{Path: "references/big.txt", Content: strings.Repeat("a", aggregate.SkillFileMaxBytes+1)}}},

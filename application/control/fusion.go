@@ -267,7 +267,14 @@ func (a *App) openSidekick(ctx context.Context, lead drepo.ConversationInfo, f *
 		return drepo.ConversationInfo{}, err
 	}
 	done := a.start(conv.ID(), provider, model, brief, opts)
-	return a.awaitAdmission(ctx, conv.ID(), done)
+	info, err := a.awaitAdmission(ctx, conv.ID(), done)
+	// The lead's record names its sidekick only once it exists, and the lead's
+	// open tab read it before this handoff — tell it to read again, even when
+	// the admission failed after the room was made.
+	if a.roomChanged != nil {
+		a.roomChanged(lead.ID)
+	}
+	return info, err
 }
 
 // updateSidekick folds a brief into the sidekick's running work. A turn that

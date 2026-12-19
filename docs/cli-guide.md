@@ -40,18 +40,17 @@ the WebSocket upgrade — see [WebUI API contract](./api/contract.md).
 when a NusaShell already holds the port, it just opens that server's URL
 instead of failing on the bind.
 
-`serve` also reads the private browser-bridge pair the Desktop app sets
-when it launches its own Core: `NUSASHELL_NATIVE_BROWSER_ENDPOINT` (the
-bridge's `/mcp` URL) and `NUSASHELL_NATIVE_BROWSER_TOKEN` (a per-launch
-secret). They are set together or not at all; exactly one, a token that is
-not 64 lowercase hex characters, an endpoint that is not
-`http://127.0.0.1:<port>/mcp`, or a bridge that fails the startup
-handshake stops `serve` before it listens, with an error naming the
-variable — never the token value. With both set, a WebSocket client
-presenting the token in `X-NusaShell-Desktop-Token` is admitted as a
-desktop client and its thread browser rooms use the shell's native windows
-instead of Chrome — see
-[Desktop-native browser rooms](./api/contract.md#desktop-native-browser-rooms).
+The Desktop app's native browser registers with this Core as a lease:
+while Desktop is open it `PUT`s its private bridge every 5 s to
+`/api/desktop/browser-bridge` (and `DELETE`s on quit), and every room's
+browser tools — Web UI, the desktop window, channels, automations — use
+Desktop's Chromium tabs instead of chromedp. The lease lives 15 s after
+the last PUT; a Core restart drops it and Desktop re-registers on its
+next tick. The credential is `desktop-bridge.key` in the Core's data
+directory (`$XDG_DATA_HOME/nusashell/`, else `~/.local/share/nusashell/`;
+Windows uses `LOCALAPPDATA` like `serve install`), mode `0600`, created
+at startup when absent — never logged. See
+[Desktop native browser](./api/contract.md#desktop-native-browser).
 
 ### Logging in
 
@@ -916,9 +915,11 @@ Marketplaces are fetched catalogs in the Claude, Codex, or Cursor marketplace
 formats. `marketplace add` accepts a local directory or a git URL, caches the
 catalog under `<storage.dir>/plugins/marketplaces/<name>`, and refreshes it
 when the same source is added again. `show` lists each entry and whether it is
-installable; npm, archive, command, unknown, escaping, and marketplace-blocked
-entries stay visible with their reason. `remove` is refused while any plugin
-installed from that marketplace remains installed.
+installable; archive, command, unknown, escaping, and marketplace-blocked
+entries stay visible with their reason. An `npm` entry installs when it pins an
+exact version: the host `npm pack` fetches that version from the npm registry,
+its bundled runtime is used as published, and no install script runs. `remove`
+is refused while any plugin installed from that marketplace remains installed.
 
 `plugin install <name>@<marketplace>` resolves an entry from a known
 marketplace. Relative plugin paths in a git marketplace install from the
@@ -976,12 +977,12 @@ it can host everything else.
 "browser": { "dir": "~/.local/share/nusashell/browser" }
 ```
 
-These commands operate on the Core browser's Chrome profiles. Threads
-admitted through a Desktop-spawned Core instead drive the shell's native
-windows — in-memory tabs with no profile or saved logins; see
-[Desktop-native browser rooms](./api/contract.md#desktop-native-browser-rooms)
-and the [Electron README](../desktop/electron/README.md). The opt-in
-[developer MCP preview](../desktop/electron/README.md#native-browser-developer-preview)
+These commands operate on the Core browser's Chrome profiles. While the
+Desktop app is open and registered, every room's browser calls —
+including these — use the shell's native Chromium tabs instead; see
+[Desktop native browser](./api/contract.md#desktop-native-browser) and
+the [Electron README](https://github.com/jahrulnr/NusaShell/blob/master/desktop/electron/README.md). The opt-in
+[developer MCP preview](https://github.com/jahrulnr/NusaShell/blob/master/desktop/electron/README.md#native-browser-developer-preview)
 is a separate server and does not use Core's Chrome executable or profiles.
 
 ## Chat channels: `nusashell channel`
@@ -1360,9 +1361,15 @@ for the default and platform limits.
 On Linux, `serve install` deliberately does not copy the installer's shell
 `PATH` into the service unit; the daemon receives the service manager's normal
 environment instead of a frozen snapshot. Agent detection, agent launch, and
-ACP `terminal/create` reconstruct the login `PATH` when they need it from
-`environment.d`, standard user/system bin directories, the active nvm Node,
-and the service environment as one additional source. On Windows the service
+ACP `terminal/create` reconstruct the login `PATH` when they need it from the
+standard user and system bin directories (`~/.local/bin`, `~/bin`, `~/go/bin`,
+`~/.local/go/bin`, `~/.cargo/bin`, `~/.bun/bin`, `~/.opencode/bin`), the active
+nvm Node, and the service environment as one additional source. A user who
+keeps other directories in `~/.config/environment.d/*.conf` can add them there;
+that file is optional and nothing requires it. On macOS the reconstruction also
+adds `/opt/homebrew/bin` and `/opt/homebrew/sbin`, then `/etc/paths` and the
+files in `/etc/paths.d`, because a launchd service gets only the bare system
+`PATH`. On Windows the service
 registration still carries a PATH because the Task Scheduler environment is
 the process-only input to the registry merge.
 `/help` says it plainly: *exec is

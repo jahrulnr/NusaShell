@@ -418,6 +418,9 @@ func sourceSummary(src valueobject.PluginSource) string {
 	if src.Kind == enum.PluginSourcePath {
 		return src.Path
 	}
+	if src.Kind == enum.PluginSourceNPM {
+		return src.Package + "@" + src.Version
+	}
 	out := src.URL
 	if src.Ref != "" {
 		out += " ref " + src.Ref

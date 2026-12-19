@@ -60,6 +60,10 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 	// Directory-aware tools work under the turn's resolved workspace —
 	// the room's binding, else the driver's default root.
 	dir := TurnWorkspace(conv, driver)
+	// A builder room's scope binds before the first ContactAccessFrom
+	// read: the confined rules, the builder marker, and the exec sandbox
+	// all ride this ctx from here on.
+	ctx = d.bindBuildScope(ctx, conv)
 	accessRules, accessScoped := dservice.ContactAccessFrom(ctx)
 	confined := accessScoped && !accessRules.Unrestricted()
 	// A confined contact never inherits the driver's home fallback: when

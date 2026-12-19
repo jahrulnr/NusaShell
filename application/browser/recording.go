@@ -24,7 +24,7 @@ const (
 
 // StartRecording records the thread's tab.
 func (a *App) StartRecording(ctx context.Context, convID, env string) (drepo.RecordingMeta, error) {
-	if a.nativeBound(convID) {
+	if _, ok := a.nativeLive(); ok {
 		return drepo.RecordingMeta{}, errNativeUnsupported
 	}
 	if a.recordings == nil {
@@ -65,13 +65,13 @@ func (a *App) liveRecording(convID string) (drepo.RecordingWriter, error) {
 
 // PauseRecording and ResumeRecording hold and continue the live recording.
 func (a *App) PauseRecording(convID string) error {
-	if a.nativeBound(convID) {
+	if _, ok := a.nativeLive(); ok {
 		return errNativeUnsupported
 	}
 	return a.recordingStep(convID, true)
 }
 func (a *App) ResumeRecording(convID string) error {
-	if a.nativeBound(convID) {
+	if _, ok := a.nativeLive(); ok {
 		return errNativeUnsupported
 	}
 	return a.recordingStep(convID, false)
@@ -98,7 +98,7 @@ func (a *App) recordingStep(convID string, pause bool) error {
 
 // StopRecording finalizes the live recording, summary included.
 func (a *App) StopRecording(convID string) (drepo.RecordingMeta, error) {
-	if a.nativeBound(convID) {
+	if _, ok := a.nativeLive(); ok {
 		return drepo.RecordingMeta{}, errNativeUnsupported
 	}
 	w, err := a.liveRecording(convID)

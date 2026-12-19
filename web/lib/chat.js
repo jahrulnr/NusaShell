@@ -4,7 +4,7 @@
 import { state, emit, toast, dismissToast, askConfirm, setPref, same } from './store.js';
 import { api, errorText, ApiError, placeFileURL } from './api.js';
 import { TurnSocket, newRequestId } from './socket.js';
-import { newTurn, applyFrame, snapshotSegments, isPrompt, roomSubjects, shortHandle, STEER_INPUT } from './turn.js';
+import { newTurn, applyFrame, snapshotSegments, isPrompt, roomSubjects, shortHandle, STEER_INPUT, COMPACTING } from './turn.js';
 import { forgetQueued, resetQueued, setQueued, queuedFor, queuedNote } from './queued.js';
 import { referencesForSend, referencesToDraft, liveReferences } from './references.js';
 import { parseCommand, isNativeCommand, catalogRow, loadCommands } from './commands.js';
@@ -165,7 +165,7 @@ export const isBusy = (r) => !!(r.live || r.pendingOpen || r.settling);
 
 // roomBusy is what a composer answers to: the room is working, or a native
 // command it started is still running. A command is not a turn — it has no
-// live turn to hold — so Alt+Enter during one queues instead of sending into a
+// live turn to hold — so Ctrl/⌘+Enter during one queues instead of sending into a
 // refusal. isBusy stays the narrower question (a turn is running), which edit,
 // retry, and the header's Compact button ask.
 export const roomBusy = (r) => isBusy(r) || !!r.command;
@@ -239,7 +239,9 @@ export function blindWords(runtime) {
 // rowWorkTitle is the list-row orb title: the same words as the work clause,
 // with no trailing "yet" (D-19). A watched row is not blind, so it has none.
 export function rowWorkTitle(x) {
-  if (!x || x.activeTurnId || !x.turnActive) return '';
+  if (!x) return '';
+  if (x.compacting) return COMPACTING;
+  if (x.activeTurnId || !x.turnActive) return '';
   return blindWords(x.runtime);
 }
 
@@ -251,15 +253,17 @@ export function rowWorkTitle(x) {
 // queue-only line takes the queue icon, and truncation eats the queue tail
 // first because the work clause leads.
 export function roomLine(r, waiting) {
-  const words = workingBlind(r) ? blindWords(r?.info?.runtime) : '';
+  const compacting = !!r?.info?.compacting;
+  const words = compacting ? COMPACTING : workingBlind(r) ? blindWords(r?.info?.runtime) : '';
   const parts = [];
   if (words) parts.push(words);
   if (waiting === null || waiting > 0) parts.push(queuedNote(waiting));
   if (!parts.length) return null;
   return {
-    blind: !!words,
+    blind: !!words && !compacting,
     text: parts.join(' · '),
-    tip: words ? 'This turn is running without a live view; its output appears when it finishes.' : null,
+    tip: compacting ? 'The room is folding its history; queued messages run after it.'
+      : words ? 'This turn is running without a live view; its output appears when it finishes.' : null,
   };
 }
 
@@ -304,6 +308,7 @@ export function shortClass(row, now = Date.now()) {
 // stays interrupted.
 export function rowStatus(x, now = Date.now()) {
   if (!x) return '';
+  if (x.compacting) return COMPACTING;
   const blind = x.turnActive && !x.activeTurnId ? blindWords(x.runtime) : '';
   if (blind && !watching(x)) return blind;
   const life = x.lifecycle || '';
@@ -2175,7 +2180,7 @@ let writes = 0;
 // what a stream of refreshes does all day. A different key is a change, and
 // the record is applied.
 const RECORD_FIELDS = ['title', 'projectId', 'pinned', 'resident', 'memoryOff', 'label', 'runtime', 'providerId', 'modelId',
-  'agentId', 'studio', 'studioOptions', 'studioParams', 'effort', 'upstream', 'personaId', 'fusionId', 'sidekickId', 'sidekickOf', 'workerOf', 'workerGroup', 'workspace', 'messageCount', 'activeTurnId', 'activeTurnKind', 'pending', 'turnActive',
+  'agentId', 'studio', 'studioOptions', 'studioParams', 'effort', 'upstream', 'personaId', 'fusionId', 'sidekickId', 'sidekickOf', 'workerOf', 'workerGroup', 'workspace', 'messageCount', 'activeTurnId', 'activeTurnKind', 'pending', 'turnActive', 'compacting',
   'lifecycle', 'agentClass', 'retry', 'retryAt', 'agentMessage',
   // Binding health is a fact about the room a pull can change (a provider or
   // agent deleted elsewhere): without these two, sameRecords() would call the
@@ -2342,7 +2347,7 @@ function prependDraft(r, text, refs, files) {
   r.refs = [...liveReferences(text, refs), ...kept];
 }
 
-// CATALOG_HOLD_MS is how long Alt+Enter waits when the first line is a name this
+// CATALOG_HOLD_MS is how long Ctrl/⌘+Enter waits when the first line is a name this
 // room has not classified yet. Past that, the text stays and the owner is told.
 const CATALOG_HOLD_MS = 1000;
 
@@ -2359,7 +2364,7 @@ function commandDecided(r, name) {
 }
 
 // holdForCatalog keeps the draft and dispatches once the catalog answers,
-// with the same rules as a catalog that was already here. A second Alt+Enter
+// with the same rules as a catalog that was already here. A second Ctrl/⌘+Enter
 // while this wait is open does nothing. A catalog that fails, or that is
 // still out when the bound ends, is said; the text is not sent and not cleared.
 function holdForCatalog(r, text, refs, files, steerTurnId, queue) {
@@ -2395,7 +2400,7 @@ function holdForCatalog(r, text, refs, files, steerTurnId, queue) {
   });
 }
 
-// submit is the composer's Alt+Enter: steer a turn the server declared
+// submit is the composer's Ctrl/⌘+Enter: steer a turn the server declared
 // steerable, queue behind a busy room, or send now. refs are the draft's
 // selections (editor offsets); files are the uploads attached to the draft.
 // All three modes carry the same message — they differ only in timing.

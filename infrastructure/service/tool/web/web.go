@@ -26,6 +26,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+	"github.com/jahrulnr/nusashell/infrastructure/system/livedb"
 )
 
 const (
@@ -440,6 +441,9 @@ func (t *Tool) spillBytes(ctx context.Context, call entity.ToolCall, buf []byte)
 // tool-output store, returning the reachable reference. The original file
 // is removed on success so spent artifacts do not accumulate.
 func (t *Tool) respillArtifact(ctx context.Context, call entity.ToolCall, srcPath string) string {
+	if livedb.Holds(srcPath) {
+		return ""
+	}
 	spill := t.reserve(ctx, call)
 	if spill == nil {
 		return ""

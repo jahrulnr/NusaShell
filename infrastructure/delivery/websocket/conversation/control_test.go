@@ -462,7 +462,7 @@ func TestSocketAdmissionBound(t *testing.T) {
 		if err != nil {
 			return
 		}
-		h.Attach(ws, ClientWeb)
+		h.Attach(ws)
 	}))
 	defer srv.Close()
 	url := "ws" + strings.TrimPrefix(srv.URL, "http")

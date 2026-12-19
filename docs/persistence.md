@@ -94,6 +94,19 @@ fail promptly and the error names live holders verified through the lock on
 their holder records, never through a PID or a port probe. On shutdown the
 storage handles close first and the lease is released last.
 
+The server also refuses to open its own database files through a plain file
+handle. `nusashell.db`, `secrets.db`, `whatsapp.db`, and their
+`-wal`/`-shm`/`-journal` companions are registered in-process when SQLite
+opens them; workspace file access, host file previews, the agent's media
+sniffer, and web artifact respills consult that registry first and are
+refused rather than opening the file — `/api/files` answers
+`409 live_database_file`, the file tools return the same refusal, and
+`search` skips them silently. POSIX record locks belong to the (process, inode)
+pair, so closing any handle on those files would drop every lock SQLite
+holds, including the WAL dead-man-switch lock whose loss lets a later
+process unlink the live `-wal` and `-shm` (ticket #317). Inspect them with
+the `nusashell` CLI or API instead.
+
 A valid `<storage.dir>/migrations/in-progress.json` blocks normal reads and
 writes even after every process holding the migration lease has crashed.
 Only the originating validated migration lifecycle may complete or recover

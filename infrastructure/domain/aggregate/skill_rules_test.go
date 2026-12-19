@@ -341,7 +341,6 @@ func TestSkillProcedureRefusesWhatIsNotAMethod(t *testing.T) {
 		{"sprawl", skillProcedureOK + strings.Repeat("\nmore", SkillProcedureMaxLines), SkillRuleProcedureSprawl},
 		{"incident date", strings.Replace(skillProcedureOK, "\n\n## Verified", "\nBroke on 2026-11-26.\n\n## Verified", 1), SkillRuleProcedureLog},
 		{"change note", strings.Replace(skillProcedureOK, "\n\n## Verified", "\nUpdate: added the rerun.\n\n## Verified", 1), SkillRuleProcedureLog},
-		{"no provenance", strings.Replace(skillProcedureOK, "\n\n## Verified\n- Call #4's rerun printed `PASS` for every package on 2026-11-26.", "", 1), SkillRuleVerified},
 		{"empty provenance", strings.Replace(skillProcedureOK, "- Call #4's rerun printed `PASS` for every package on 2026-11-26.", "", 1), SkillRuleVerified},
 	}
 	for _, c := range cases {

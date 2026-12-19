@@ -61,6 +61,29 @@ func (d Deps) bindContactAccess(ctx context.Context, conv *aggregate.Conversatio
 	return dservice.WithContactBrief(dservice.WithContactAccess(bound, rules), adm.Brief()), adm, nil
 }
 
+// bindBuildScope confines a skill builder room's turn (#318): the resolved
+// rules become the turn's contact access — which is what makes the file
+// tools, the network tools, and the sandboxed exec gate behave — the
+// builder marker opens the skill tools to this turn alone, and the sandbox
+// scope confines every exec. Every context-building site that cuts a room's
+// tool surface binds it the same way, so the offered list, pending-call
+// admission, hydration, and the executor recheck can never disagree.
+func (d Deps) bindBuildScope(ctx context.Context, conv *aggregate.Conversation) context.Context {
+	if d.BuildScope == nil {
+		return ctx
+	}
+	scope, ok := d.BuildScope(conv)
+	if !ok {
+		return ctx
+	}
+	ctx = dservice.WithContactAccess(ctx, scope.Rules)
+	ctx = dservice.WithSkillBuilder(ctx)
+	if scope.Sandbox != nil {
+		ctx = dservice.WithSandbox(ctx, *scope.Sandbox)
+	}
+	return ctx
+}
+
 // chatRoomDir answers the folder a room works in when it is that chat's own
 // workspace (chats.workspace/<channel>/<id>), "" for any other room. It is
 // what makes a room's own folder host its turn and what @room resolves to;
@@ -121,11 +144,20 @@ func restrictedToolAllowed(ctx context.Context, schema valueobject.ToolSchema) b
 		return has(valueobject.AccessNetwork)
 	case "memory", "owner":
 		return rules.AllowsOwnerMemory()
-	case "exec", "exec_session", "write_stdin":
-		// The local terminal has no confinement: it runs for the whole
-		// host, or for an explicit exec grant held under every guard
-		// checkpoint (AccessRules.AllowsExec).
+	case "exec":
+		// The local terminal has no confinement except a bound sandbox
+		// scope, which only exec honors — a pty session is never
+		// sandboxed. An explicit exec grant still runs unconfined under
+		// every guard checkpoint (AccessRules.AllowsExec).
+		_, sandboxed := dservice.SandboxFrom(ctx)
+		return rules.AllowsExec() || sandboxed
+	case "exec_session", "write_stdin":
 		return rules.AllowsExec()
+	case "skills", "read_skill", "skill_validate", "skill_manage":
+		// The skill tools exist for the rooms that carry them: a review
+		// room is unscoped and never reaches this case, so only a builder
+		// room's bound marker opens them under a confined grant.
+		return dservice.SkillBuilderFrom(ctx)
 	case "update_plan":
 		return false
 	case dservice.ToolMCPSearch, dservice.ToolMCPCall:

@@ -9,8 +9,8 @@ import (
 
 // Tabs lists the thread's tabs in open order; nil when no browser runs.
 func (a *App) Tabs(ctx context.Context, convID string) ([]dservice.BrowserTab, error) {
-	if a.nativeBound(convID) {
-		tabs, cur, err := a.nativeTabs(ctx, convID)
+	if nb, ok := a.nativeLive(); ok {
+		tabs, cur, err := a.nativeTabs(ctx, convID, nb)
 		if err != nil {
 			return nil, err
 		}
@@ -29,17 +29,17 @@ func (a *App) Tabs(ctx context.Context, convID string) ([]dservice.BrowserTab, e
 // routes, and scripts. It becomes active, and loads raw when given. A live
 // recording stays on the tab it started on.
 func (a *App) NewTab(ctx context.Context, convID, raw string) (Result, error) {
-	if a.nativeBound(convID) {
+	if nb, ok := a.nativeLive(); ok {
 		target, err := nativeTarget(raw)
 		if err != nil {
 			return Result{}, err
 		}
-		tab, err := a.native.Open(ctx, convID, target)
+		tab, err := nb.Open(ctx, convID, target)
 		if err != nil {
 			return Result{}, a.nativeDo(convID, "", err)
 		}
 		a.noteNativeTab(convID, tab)
-		return a.nativeShot(ctx, convID, tab)
+		return a.nativeShot(ctx, convID, tab, nb)
 	}
 	target := ""
 	if strings.TrimSpace(raw) != "" {
@@ -58,13 +58,13 @@ func (a *App) NewTab(ctx context.Context, convID, raw string) (Result, error) {
 // SelectTab makes a tab active and reports its page. A live recording stays on
 // the tab it started on: switching tabs does not move it.
 func (a *App) SelectTab(ctx context.Context, convID, id string) (Result, error) {
-	if a.nativeBound(convID) {
-		tab, err := a.native.Show(ctx, convID, id)
+	if nb, ok := a.nativeLive(); ok {
+		tab, err := nb.Show(ctx, convID, id)
 		if err != nil {
 			return Result{}, a.nativeDo(convID, id, err)
 		}
 		a.noteNativeTab(convID, tab)
-		return a.nativeShot(ctx, convID, tab)
+		return a.nativeShot(ctx, convID, tab, nb)
 	}
 	s, err := a.browser.SelectTab(convID, id)
 	if err != nil {
@@ -76,8 +76,8 @@ func (a *App) SelectTab(ctx context.Context, convID, id string) (Result, error) 
 // CloseTab closes one tab. Closing the tab a recording runs on ends that
 // recording's events: stop the recording before closing its tab.
 func (a *App) CloseTab(ctx context.Context, convID, id string) error {
-	if a.nativeBound(convID) {
-		if err := a.native.Close(ctx, convID, id); err != nil {
+	if nb, ok := a.nativeLive(); ok {
+		if err := nb.Close(ctx, convID, id); err != nil {
 			return a.nativeDo(convID, id, err)
 		}
 		a.forgetNativeTab(convID, id)

@@ -27,6 +27,7 @@ type PluginSourceKind string
 const (
 	PluginSourcePath PluginSourceKind = "path"
 	PluginSourceGit  PluginSourceKind = "git"
+	PluginSourceNPM  PluginSourceKind = "npm"
 )
 
 func (k PluginSourceKind) String() string { return string(k) }

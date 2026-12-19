@@ -114,6 +114,7 @@ func (s *server) project(ctx context.Context, info drepo.ConversationInfo) (conv
 	}
 	if s.turns != nil {
 		out.TurnActive = s.turns.TurnActive(info.ID)
+		out.Compacting = s.turns.Compacting(info.ID)
 	}
 	out.Inputs = s.inputQueueState(ctx, info.ID)
 	// A waiting pick that cannot be read does not fail the room either: the room

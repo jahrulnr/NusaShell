@@ -45,7 +45,8 @@ func TestReadMarketplaceClaudeEntriesResolveEverySourceKind(t *testing.T) {
 			{"name":"hub","source":{"source":"github","repo":"owner/repo","ref":"main"}},
 			{"name":"web","source":{"source":"url","url":"https://example.test/repo.git","sha":"0123456789abcdef0123456789abcdef01234567"}},
 			{"name":"sub","source":{"source":"git-subdir","url":"https://example.test/mono.git","path":"packages/sub","ref":"v1"}},
-			{"name":"npm-one","source":{"source":"npm","package":"x"}},
+			{"name":"npm-one","source":{"source":"npm","package":"x","version":"1.2.3"}},
+			{"name":"npm-unpinned","source":{"source":"npm","package":"y"}},
 			{"name":"escape","source":"../outside"},
 			{"name":"Bad Name","source":"./plugins/bad"}
 		]}`)
@@ -54,7 +55,7 @@ func TestReadMarketplaceClaudeEntriesResolveEverySourceKind(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if name != "official" || len(entries) != 7 || len(diags) != 1 || !strings.Contains(diags[0], "Bad Name") {
+	if name != "official" || len(entries) != 8 || len(diags) != 1 || !strings.Contains(diags[0], "Bad Name") {
 		t.Fatalf("name/entries/diags = %q/%d/%+v", name, len(entries), diags)
 	}
 	by := map[string]valueobject.PluginMarketplaceEntry{}
@@ -76,8 +77,11 @@ func TestReadMarketplaceClaudeEntriesResolveEverySourceKind(t *testing.T) {
 	if got := by["sub"].Source; got.URL != "https://example.test/mono.git" || got.Subdir != "packages/sub" || got.Ref != "v1" {
 		t.Fatalf("git-subdir source = %+v", got)
 	}
-	if by["npm-one"].Installable || by["npm-one"].Reason != "npm sources are not supported yet" {
-		t.Fatalf("npm entry = %+v", by["npm-one"])
+	if got := by["npm-one"]; !got.Installable || got.Source.Kind != enum.PluginSourceNPM || got.Source.Package != "x" || got.Source.Version != "1.2.3" {
+		t.Fatalf("npm entry = %+v", got)
+	}
+	if got := by["npm-unpinned"]; got.Installable || got.Reason != "an npm plugin source needs an exact version" {
+		t.Fatalf("unpinned npm entry = %+v", got)
 	}
 	if by["escape"].Installable || !strings.Contains(by["escape"].Reason, "escapes") {
 		t.Fatalf("escape entry = %+v", by["escape"])

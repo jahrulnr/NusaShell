@@ -23,6 +23,9 @@ type SkillsConfig struct {
 	// Review is the skill review pass's surface: its model, cadence, and
 	// compaction budget. The finished-turn hook reads it in suggest mode.
 	Review SkillReviewConfig `json:"review"`
+	// Builder is the skill builder room's surface (#318): the model its
+	// turns bind. Read live on each build.
+	Builder SkillBuilderConfig `json:"builder"`
 }
 
 // defaultCatalogMaxBytes is the catalog's byte budget when the owner never set
@@ -55,6 +58,31 @@ type SkillReviewConfig struct {
 	BudgetPercent int  `json:"budget_percent" default:"60"`
 }
 
+// SkillBuilderConfig is the skill builder's surface (#318). Model names a
+// provider with a model; empty falls back to models.chat. An agent cannot
+// serve it: the builder works through the harness tool surface.
+type SkillBuilderConfig struct {
+	Model ModelRole `json:"model"`
+	// DailyNominations caps how many builds review nominations may start in
+	// any 24 hours. A pointer, because 0 is the owner's "nominations off"
+	// and the defaults pass would rewrite a 0 int. Nil takes the default, 2.
+	DailyNominations *int `json:"daily_nominations"`
+}
+
+// defaultDailyNominations is the rolling-day cap on review-nominated builds
+// when the owner never set one.
+const defaultDailyNominations = 2
+
+// Nominations answers the daily nomination cap: the owner's value, or the
+// default while the leaf is absent (Normalize fills it, so a zero here is
+// the owner's own "nominations off").
+func (c SkillBuilderConfig) Nominations() int {
+	if c.DailyNominations == nil {
+		return defaultDailyNominations
+	}
+	return *c.DailyNominations
+}
+
 func (c *SkillsConfig) Normalize() {
 	ApplyDefaults(c)
 	if c.CatalogMaxBytes == nil {
@@ -65,7 +93,12 @@ func (c *SkillsConfig) Normalize() {
 		n := 15
 		c.Review.Cadence = &n
 	}
+	if c.Builder.DailyNominations == nil {
+		n := defaultDailyNominations
+		c.Builder.DailyNominations = &n
+	}
 	c.Review.Model.normalize()
+	c.Builder.Model.normalize()
 }
 
 func (c SkillsConfig) validate() error {
@@ -77,7 +110,10 @@ func (c SkillsConfig) validate() error {
 	if c.CatalogMaxBytes != nil && *c.CatalogMaxBytes < 0 {
 		return fmt.Errorf("skills.catalog_max_bytes must not be negative, got %d", *c.CatalogMaxBytes)
 	}
-	return c.Review.validate()
+	if err := c.Review.validate(); err != nil {
+		return err
+	}
+	return c.Builder.validate()
 }
 
 func (c SkillReviewConfig) validate() error {
@@ -95,6 +131,22 @@ func (c SkillReviewConfig) validate() error {
 	}
 	if c.BudgetPercent <= 0 || c.BudgetPercent > 100 {
 		return fmt.Errorf("skills.review.budget_percent must be between 1 and 100, got %d", c.BudgetPercent)
+	}
+	return nil
+}
+
+func (c SkillBuilderConfig) validate() error {
+	r := c.Model
+	switch {
+	case r.Fusion != "":
+		return fmt.Errorf("skills.builder.model.fusion is only valid for models.threads")
+	case r.Agent != "" && (r.Provider != "" || r.Model != ""):
+		return fmt.Errorf("skills.builder.model names both an agent and a provider/model; keep one")
+	case (r.Provider == "") != (r.Model == ""):
+		return fmt.Errorf("skills.builder.model names a provider without a model or a model without a provider")
+	}
+	if c.DailyNominations != nil && *c.DailyNominations < 0 {
+		return fmt.Errorf("skills.builder.daily_nominations must not be negative, got %d", *c.DailyNominations)
 	}
 	return nil
 }

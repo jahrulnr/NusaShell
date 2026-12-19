@@ -12,3 +12,8 @@ import (
 func shellCommand(ctx context.Context, command string) *exec.Cmd {
 	return exec.CommandContext(ctx, "cmd", "/C", command)
 }
+
+// ownProcessGroup is a no-op on Windows: there is no portable process-group
+// kill, so the sandboxed path gets the same (default) cancellation the
+// unconfined one does, and the workload Job Object reaps descendants.
+func ownProcessGroup(*exec.Cmd) {}
