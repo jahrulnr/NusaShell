@@ -20,6 +20,7 @@ Read **only** the file for the API you need.
 | Chat / generateContent contract | [generate-content.md](generate-content.md) |
 | SSE streaming | [stream.md](stream.md) |
 | Function calling / tools | [tools.md](tools.md) |
+| Computer Use (`computer_use` / Interactions API) | [computer-use.md](computer-use.md) |
 | Thinking / thought signatures | [thinking.md](thinking.md) |
 | Model discovery / naming | [model-list.md](model-list.md) |
 | Errors / quotas / retries | [errors.md](errors.md) |
@@ -28,7 +29,7 @@ Read **only** the file for the API you need.
 | Text-to-speech | [tts.md](tts.md) |
 | Music generation (Lyria) | [music.md](music.md) |
 | Embeddings | [embeddings.md](embeddings.md) |
-| Live / realtime voice | [realtime.md](realtime.md) |
+| Live / realtime voice & video (`Live Interactions`) | [realtime.md](realtime.md) |
 | Vertex AI differences | [vertex.md](vertex.md) |
 | OpenAI-compat `/openai` path | [openai-compat.md](openai-compat.md) |
 

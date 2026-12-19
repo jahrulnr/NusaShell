@@ -91,7 +91,9 @@ history unmodified; raw REST clients must copy signatures byte-for-byte.
 - Live / realtime tool names have extra constraints (leading letter, max
   length) — [realtime.md](realtime.md).
 - Google Search grounding is a **built-in tool**, not a custom declaration —
-  OpenClaw exposes it as the `gemini` web-search provider.
+  OpenClaw exposes it as the `gemini` web-search provider. For built-in
+  `computer_use` (Interactions API / `generateContent`), see
+  [computer-use.md](computer-use.md).
 
 ## Error handling
 

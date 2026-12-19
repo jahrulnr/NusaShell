@@ -1,7 +1,10 @@
-# Gemini — Live / realtime voice
+# Gemini — Live / realtime voice & video
 
-Bidirectional voice via the **Gemini Live** WebSocket
-(`BidiGenerateContent` / Constrained variant), not generateContent HTTP.
+Bidirectional voice and live vision via the **Gemini Live** / Live
+Interactions WebSocket (`v1beta`, `BidiGenerateContent` / Constrained
+variant), not `generateContent` HTTP. For browser/mobile WebRTC with echo
+cancellation, pair the Live WebSocket backend with an RTC bridge (such as
+LiveKit Agents or Pipecat).
 
 Auth: API key on the Google AI Studio Live endpoint.  
 OpenClaw: `extensions/google` realtime voice provider + Control UI Talk
@@ -16,17 +19,23 @@ wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.
 
 (Exact path/version moves — confirm against current Live docs before ship.)
 
-## Capabilities
+## Models & capabilities
 
-- Streaming audio in/out, optional video frames (model-dependent).
+| Model | Behavior | Notes |
+|---|---|---|
+| `gemini-live-1` | Production turn-based voice + video with barge-in | 70+ languages, configurable thinking levels (`minimal`/`low`/`medium`/`high`), preset voices (default `Fola`) |
+| `gemini-live-duplex-1` | Full-duplex on a single continuous timeline | Listens, sees (1 FPS camera/screen input), thinks, and speaks simultaneously with backchannels and smooth barge-in |
+| `gemini-3.1-flash-live-preview` | Earlier preview Live model (verify live list) | Drops some older NON_BLOCKING / affective fields (OpenClaw notes) |
+
 - Tool calls over the live session (name rules stricter than HTTP tools).
-- Thinking / affective-dialog fields vary by model generation — Gemini 3.1
-  Live drops some older NON_BLOCKING / affective fields (OpenClaw notes).
+- Requires a paid-tier `GEMINI_API_KEY` (concurrent session limits apply per
+  tier) and `v1beta`; Live Interactions typically requires `store: false`.
 
-## Practical rules (from OpenClaw)
+## Practical rules
 
-1. Prefer current Live preview model (e.g. `gemini-3.1-flash-live-preview` —
-   verify live list).
+1. Prefer `gemini-live-1` (turn-based production) or `gemini-live-duplex-1`
+   (full-duplex audio + 1 FPS live camera/screen); verify active ids via live
+   model discovery.
 2. `temperature: 0` can yield transcripts **without** audio — avoid for
    spoken agents.
 3. Tool names: leading letter/underscore, max length ~128.
@@ -34,6 +43,8 @@ wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.
    realtime client content / tool responses.
 5. Idle / connect timeouts still apply; tear down WS on user stop to halt
    billing.
+6. Live API handles audio/video conversation + tool calling, **not** direct
+   OS cursor/keyboard control (use `computer-use.md` for GUI automation).
 
 ## When not to use Live
 

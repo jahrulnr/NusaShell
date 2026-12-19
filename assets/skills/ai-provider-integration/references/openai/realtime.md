@@ -11,7 +11,8 @@ main API key to a client.
 
 | Goal | Start here |
 |---|---|
-| Speech-to-speech voice agent + tools | `gpt-realtime-2.1` conversation session on `/v1/realtime` |
+| Full-duplex voice + live video/screen share + delegation (`/v1/live/sessions`) | [`live.md`](live.md) |
+| Speech-to-speech voice agent + tools (`gpt-realtime-2.1`) | Conversation session on `/v1/realtime` (this file) |
 | Live translation | Translation session on `/v1/realtime/translations` |
 | Live transcript deltas only | Transcription session (`gpt-live-transcribe`) |
 | File / bounded audio → text | `stt.md` |

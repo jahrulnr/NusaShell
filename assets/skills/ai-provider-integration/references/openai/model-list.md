@@ -1,6 +1,6 @@
 # OpenAI — Model selection
 
-**Snapshot: 2026-09.** Model catalogs change monthly — always verify live:
+**Snapshot: 2026-12.** Model catalogs change monthly — always verify live:
 
 ```bash
 curl https://api.openai.com/v1/models -H "Authorization: Bearer $OPENAI_API_KEY"
@@ -34,6 +34,7 @@ embedding model to chat (or vice versa) is a 404/400, not a graceful error.
 | `*-codex*` | LLM (coding-tuned) | Responses API |
 | `text-embedding-*` | Embeddings | `POST /v1/embeddings` → `embeddings.md` |
 | `gpt-image-*`, `dall-e-*` | Image gen | `/v1/images/generations` → `images.md` |
+| `gpt-live-1`, `gpt-live-1.1`, `gpt-live-1.2` | Live voice (+ live video on 1.2) | `/v1/live/sessions` → `live.md` |
 | `gpt-realtime-*`, `gpt-live-transcribe`, `*-realtime-*` | Realtime | WebSocket / WebRTC → `realtime.md` |
 | `gpt-audio-*`, `*-audio-preview` | Audio in/out chat | Chat/Responses parts → `multimodal.md` |
 | `gpt-4o-mini-tts*`, `tts-1`, `tts-1-hd` | TTS | `/v1/audio/speech` → `tts.md` |
@@ -59,27 +60,34 @@ Mapping rules:
 
 | Model id | Class | Notes |
 |---|---|---|
-| `gpt-6-astra` | Frontier flagship | Hardest end-to-end work; Responses API |
-| `gpt-5.6` / `gpt-5.6-sol` | Flagship | alias `gpt-5.6` routes to `sol` |
+| `gpt-6.3-astra` | Frontier flagship | Hardest reasoning, coding, agents; Responses API (released 2026-12-11) |
+| `gpt-6.1-sol` | Mid-to-high tier | Balanced professional reasoning & coding |
+| `gpt-6.1-terra` | Fast visual / CUA | Cost-efficient visual reasoning & `{"type": "computer"}` (released 2026-10-26) |
+| `gpt-6-astra` | Frontier flagship | Earlier GPT-6 flagship; Responses API |
+| `gpt-5.6` / `gpt-5.6-sol` | Flagship (prev gen) | alias `gpt-5.6` routes to `sol` |
 | `gpt-5.6-terra` | Balanced | capability/cost middle ground |
 | `gpt-5.6-luna` | Cost-efficient | high-volume workloads |
 | `gpt-5.5`, `gpt-5.5-pro` | Frontier | pro is Responses-only, heavier compute |
 | `gpt-5.4` / `-mini` / `-nano` | Fast tier | mini for subagents, nano for cheap volume |
 | `gpt-5.3-chat-latest` | Chat snapshot | ChatGPT Instant-style, both APIs |
-| `gpt-5`, `gpt-5-mini`, `gpt-5-nano` | GPT-5 family | reasoning, `effort: minimal` supported |
-| `o3-pro` | Deep reasoning | Responses-only |
+| `gpt-5-mini`, `gpt-5-nano` | GPT-5 small tiers | `gpt-5` & `o3` reached API shutdown 2026-12-11 |
+| `o3-pro` | Deep reasoning | Responses-only (verify active snapshot) |
 | `gpt-oss-120b` / `-20b` | Open weights | self-host option |
-| `gpt-realtime-2` / `gpt-audio-1.5` | Voice/audio | Realtime API, different contract |
+| `gpt-live-1.2` / `gpt-live-1.1` | Live voice + video | GPT-Live API (`/v1/live/sessions`); `1.2` adds live WebRTC video/screen share |
+| `gpt-realtime-2.1` / `gpt-audio-1.5` | Voice/audio | Realtime API (`realtime.md`) / audio chat |
 | `gpt-image-2` | Image gen | Images API |
 | `text-embedding-3-small` / `-large` | Embeddings | Embeddings API |
 
 ## Selection heuristics
 
-- Complex reasoning, agents, coding → flagship tier (`gpt-6-astra`, `gpt-5.6`).
+- Complex reasoning, agents, coding → flagship tier (`gpt-6.3-astra`, `gpt-6-astra`, `gpt-6.1-sol`).
+- Computer use / visual extraction → `gpt-6.1-terra` (`computer-use.md`).
 - High-volume, cost-sensitive → `*-luna` / `*-mini` / `*-nano`.
 - Simple classification/extraction → nano class + `reasoning.effort: minimal`.
-- Voice → realtime family (separate API — do not reuse chat code).
+- Live voice + optional live video/screen share → `gpt-live-1.2` on `/v1/live/sessions` (`live.md`); turn-managed Realtime voice → `gpt-realtime-2.1` (`realtime.md`).
 - Structured outputs + tools: verify per-model support before committing.
+
+Note: Self-serve fine-tuning API/tab reached shutdown on 2026-12-15; `gpt-5` and `o3` reached API shutdown on 2026-12-11.
 
 ## Edge cases
 

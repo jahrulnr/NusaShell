@@ -32,7 +32,7 @@ the table.
 | Music | — | Chat Completions `modalities` + `stream` → `delta.audio.data` SSE (Lyria preview ids, per-request pricing) | Lyria (`lyria-4`, `lyria-3.5`, `lyria-3-clip-preview`) on `generateContent` / Interactions, `v1beta` only | — |
 | STT | multipart `/v1/audio/transcriptions` | `/audio/transcriptions`: JSON base64, OpenAI-style multipart, or provider-fetched URL | multimodal input / Live | — |
 | Embeddings | `/v1/embeddings` | OpenAI-shaped `/embeddings` + multimodal/contextual inputs; `/rerank` alongside | `:embedContent` / `:batchEmbedContents` | — |
-| Realtime voice | OpenAI Realtime | No realtime socket; conversational audio over Chat Completions SSE | Gemini Live WebSocket | — |
+| Realtime voice | OpenAI Realtime (`/v1/realtime`) & GPT-Live (`/v1/live/sessions`; live video on `gpt-live-1.2`) | No realtime socket; conversational audio over Chat Completions SSE | Gemini Live WebSocket / Live Interactions (`gemini-live-1`, `gemini-live-duplex-1`) | — |
 | OpenAI-compat shim | N/A (is the shape) | Is the product shape | Optional `/v1beta/openai/` — avoid for agents | None (native only) |
 | Cloud platforms | N/A | N/A | `../gemini/vertex.md` | Bedrock / Google Cloud / Foundry / AWS platform pages |
 

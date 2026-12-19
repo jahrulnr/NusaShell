@@ -21,12 +21,15 @@ Read **only** the file for the API you need (split-read rule).
 | Legacy Chat Completions | [chat-completions.md](chat-completions.md) |
 | SSE streaming (both APIs) | [stream.md](stream.md) |
 | Function calling / tools | [tools.md](tools.md) |
+| Computer Use (`type: "computer"`) | [computer-use.md](computer-use.md) |
+| Agents API (beta sessions / automations / hosted desktop) | [agents.md](agents.md) |
 | Chat multimodal **input** (image/audio/file; no video) and **audio output** | [multimodal.md](multimodal.md) (router + cheat-sheet) |
 | Image generation / editing | [images.md](images.md) |
 | Speech → text (file STT) | [stt.md](stt.md) |
 | Text → speech | [tts.md](tts.md) |
 | Video (Sora — deprecated; scheduled 2026-09-24 shutdown) | [video.md](video.md) |
-| Realtime voice / live STT / translate | [realtime.md](realtime.md) |
+| GPT-Live (`/v1/live/sessions`, voice + live video/screen share) | [live.md](live.md) |
+| Realtime voice / live STT / translate (`/v1/realtime`) | [realtime.md](realtime.md) |
 | Embeddings / RAG vectors | [embeddings.md](embeddings.md) |
 | Model discovery + naming/prefix map | [model-list.md](model-list.md) |
 | Errors / retries / tiers | [errors.md](errors.md) |
