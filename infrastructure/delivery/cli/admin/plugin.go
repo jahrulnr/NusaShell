@@ -140,7 +140,7 @@ func Plugin(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			lines := []struct {
 				name  string
 				items []string
-			}{{"skills", c.Skills}, {"commands", c.Commands}, {"agents", c.Agents}, {"hooks", c.Hooks}, {"userConfig", c.UserConfig}, {"unsupported", c.Unsupported}}
+			}{{"skills", c.Skills}, {"commands", c.Commands}, {"agents", c.Agents}, {"hooks", c.Hooks}, {"userConfig", c.UserConfig}, {"unsupported", c.Unsupported}, {"missing", c.Missing}}
 			for _, line := range lines {
 				if len(line.items) > 0 {
 					fmt.Fprintf(stdout, "  %s: %s\n", line.name, strings.Join(line.items, ", "))

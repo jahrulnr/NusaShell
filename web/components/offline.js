@@ -1,12 +1,13 @@
 // Settings → Models → Audio: the offline speech tiles. The speech-to-text
 // card holds the install state (Not installed / Installing… / Installed /
-// Ready / Install failed / Not available), the progress line its
-// offline.install frames feed, and the two fields under it — which
-// catalog model read_media's offline rung uses, and its language hint.
-// The text-to-speech card beside it holds the piper voice install with
-// its licence consent step. Every string is the ticket's; the client
-// renders what GET /api/media/offline and the socket say, never a guessed
-// state.
+// Install failed / Not available), the progress line its offline.install
+// frames feed, the catalog rows with their per-model Install, and the
+// language hint under it. The text-to-speech card beside it holds the
+// piper voice installs with their per-voice Install and the licence
+// consent step. Which installed model or voice the offline source runs
+// is picked in the role selects above, never here. Every string is the
+// ticket's; the client renders what GET /api/media/offline and the
+// socket say, never a guessed state.
 import { html, useEffect, useState } from '/vendor/preact/htm-preact.mjs';
 import { api, errorText } from '../lib/api.js';
 import { toast, askConfirm } from '../lib/store.js';
@@ -16,7 +17,7 @@ import {
   installProgressText, formatBytes,
 } from '../lib/offline.js';
 import { Icon } from './icons.js';
-import { Button, Dialog, ErrorBlock, Select, Spinner, cx } from './ui.js';
+import { Button, Dialog, ErrorBlock, Select, Spinner } from './ui.js';
 
 // LANGUAGE_OPTIONS are the whisper language hints the field offers; "auto"
 // is the config default and detects per clip.
@@ -43,7 +44,7 @@ const DETAIL = {
   missing: 'Not installed',
   installing: 'Installing…',
   installed: 'Installed',
-  ready: 'Ready',
+  ready: 'Installed',
   unavailable: 'Not available on this system.',
 };
 
@@ -122,24 +123,19 @@ export function OfflineSpeech({ onSaved }) {
     <div class="flex flex-col gap-3 sm:pl-11">
       <div class="flex flex-col gap-1.5">
         <span class="text-xs text-muted">Offline STT model</span>
-        <p class="text-xs text-faint -mt-1">Local Whisper model used for offline transcription.</p>
-        <div role="radiogroup" aria-label="Offline STT model" class="flex flex-col gap-1">
-          ${stt.models.map((m) => {
-            const selected = m.id === stt.selectedModel;
-            return html`<div key=${m.id} class="flex items-center gap-2 rounded-lg px-2 py-1.5 ${selected ? 'bg-raised' : ''}">
-              <button type="button" role="radio" aria-checked=${selected}
-                disabled=${!!busy || !m.installed}
-                class=${cx('flex-1 min-w-0 text-left flex items-baseline gap-2 rounded-md px-1.5 py-1',
-                  m.installed ? 'hover:bg-hover' : 'opacity-60')}
-                onClick=${() => save('media.stt_offline_model', m.id)}>
-                <span class="text-[13px] ${selected ? 'font-medium' : ''}">${m.label}</span>
-                <span class="text-xs text-faint shrink-0">${formatBytes(m.sizeBytes)}</span>
-              </button>
-              ${!m.installed && html`<${Button} kind="ghost" disabled=${!!busy}
+        <p class="text-xs text-faint -mt-1">Choose an installed model in Speech to text above.</p>
+        <div class="flex flex-col gap-1">
+          ${stt.models.map((m) => html`<div key=${m.id} class="flex items-center gap-2 rounded-lg px-2 py-1.5">
+            <span class="flex-1 min-w-0 flex items-baseline gap-2">
+              <span class="text-[13px]">${m.label}</span>
+              <span class="text-xs text-faint shrink-0">${formatBytes(m.sizeBytes)}</span>
+            </span>
+            ${m.installed
+              ? html`<span class="text-xs text-faint shrink-0">Installed</span>`
+              : html`<${Button} kind="ghost" disabled=${!!busy}
                 aria-label=${`Install ${m.label}`}
                 onClick=${() => installModel(m.id)}>Install</${Button}>`}
-            </div>`;
-          })}
+          </div>`)}
         </div>
       </div>
       <label class="flex flex-col gap-1">
@@ -169,12 +165,12 @@ function ttsState(tts, installError) {
 }
 
 // OfflineVoice is the text-to-speech tile: the piper engine and voice
-// install, the voice picker the install applies to, and the licence
-// consent step a licensed voice asks for before anything is sent.
+// installs — the header button takes the configured voice, each catalog
+// row its own — the licence consent step a licensed voice asks for
+// before anything is sent.
 export function OfflineVoice() {
   const [snap, setSnap] = useState(offlineSnapshot());
   const [busy, setBusy] = useState('');         // 'install' | 'cancel' | 'remove'
-  const [chosen, setChosen] = useState('');     // voice id picked for install
   const [consent, setConsent] = useState(null); // the licensed voice awaiting acceptance
   const [actionError, setActionError] = useState('');
   useEffect(() => subscribeOffline(setSnap), []);
@@ -186,17 +182,15 @@ export function OfflineVoice() {
   const state = ttsState(tts, snap.kinds.tts.installError);
   const progressText = installProgressText(snap.kinds.tts.progress);
   const voices = tts.voices || [];
-  // The picked voice defaults to the server's selection, then the first
-  // catalog entry; a pick the catalog no longer holds falls back the same.
-  const voiceId = (chosen && voices.some((v) => v.id === chosen)) ? chosen
-    : voices.some((v) => v.id === tts.selectedVoice) ? tts.selectedVoice
+  // The header install takes the configured voice, then the first
+  // catalog entry; a selection the catalog no longer holds falls back
+  // the same.
+  const voiceId = voices.some((v) => v.id === tts.selectedVoice) ? tts.selectedVoice
     : voices[0]?.id;
   const voice = voices.find((v) => v.id === voiceId);
-  const selected = voices.find((v) => v.id === tts.selectedVoice);
 
   const detail = state === 'failed' ? `Install failed: ${snap.kinds.tts.installError}.`
     : state === 'python' ? PYTHON_MISSING
-    : state === 'ready' && selected ? `${DETAIL.ready} — ${selected.label}`
     : DETAIL[state];
 
   const act = async (key, fn) => {
@@ -205,12 +199,13 @@ export function OfflineVoice() {
     try { await fn(); } catch (e) { setActionError(errorText(e)); await loadOffline(); }
     setBusy('');
   };
-  // install opens the consent step for a licensed voice and sends nothing;
-  // an unlicensed one posts straight away with consent false.
-  const install = () => {
-    if (voice?.licence) { setConsent(voice); return; }
-    void act('install', () => installTTS(voiceId, false));
+  // installVoice opens the consent step for a licensed voice and sends
+  // nothing; an unlicensed one posts straight away with consent false.
+  const installVoice = (v) => {
+    if (v?.licence) { setConsent(v); return; }
+    void act('install', () => installTTS(v.id, false));
   };
+  const install = () => installVoice(voice);
   const acceptConsent = () => {
     const v = consent;
     setConsent(null);
@@ -253,20 +248,18 @@ export function OfflineVoice() {
     <div class="flex flex-col gap-3 sm:pl-11">
       <div class="flex flex-col gap-1.5">
         <span class="text-xs text-muted">Offline voice</span>
-        <div role="radiogroup" aria-label="Offline voice" class="flex flex-col gap-1">
-          ${voices.map((v) => {
-            const picked = v.id === voiceId;
-            return html`<div key=${v.id} class="flex items-center gap-2 rounded-lg px-2 py-1.5 ${picked ? 'bg-raised' : ''}">
-              <button type="button" role="radio" aria-checked=${picked}
-                class=${cx('flex-1 min-w-0 text-left flex items-baseline gap-2 rounded-md px-1.5 py-1',
-                  'hover:bg-hover')}
-                onClick=${() => setChosen(v.id)}>
-                <span class="text-[13px] ${picked ? 'font-medium' : ''}">${v.label}</span>
-                <span class="text-xs text-faint shrink-0">${formatBytes(v.sizeBytes)}</span>
-                ${v.installed && html`<span class="text-xs text-faint shrink-0">Installed</span>`}
-              </button>
-            </div>`;
-          })}
+        <div class="flex flex-col gap-1">
+          ${voices.map((v) => html`<div key=${v.id} class="flex items-center gap-2 rounded-lg px-2 py-1.5">
+            <span class="flex-1 min-w-0 flex items-baseline gap-2">
+              <span class="text-[13px]">${v.label}</span>
+              <span class="text-xs text-faint shrink-0">${formatBytes(v.sizeBytes)}</span>
+            </span>
+            ${v.installed
+              ? html`<span class="text-xs text-faint shrink-0">Installed</span>`
+              : html`<${Button} kind="ghost" disabled=${!!busy}
+                aria-label=${`Install ${v.label}`}
+                onClick=${() => installVoice(v)}>Install</${Button}>`}
+          </div>`)}
         </div>
       </div>
     </div>

@@ -57,7 +57,9 @@ upgrade — it does not define frames.
   `{providerId}`, identifiers only. It carries no `seq`, belongs to no
   room, and a tab that missed it reads `GET /api/providers`.
   `offline.install` is the same kind of broadcast for the offline speech
-  install's progress — see [Offline install](#offline-install). These
+  install's progress — see [Offline install](#offline-install).
+  `computer.install` is the same kind of broadcast for the Optimus
+  install's progress — see [Computer install](#computer-install). These
   notices do not make a tab observe the
   turn's stream; it sees persisted state through HTTP reads.
 - **Reloading a room.** `GET /api/conversations/{id}` and each item of
@@ -872,6 +874,31 @@ then `done` or `failed`. `bytesFetched`/`bytesTotal` count within the
 current phase; `bytesTotal` `0` means the size is not known yet.
 `message` is the installer's own progress text; `error` is set only on
 `failed`.
+
+### Computer install
+
+`computer.install` — a server-level notice **broadcast to every connected
+socket** while an Optimus install runs (`POST /api/computer/install`). It
+carries no `conversationId`, no `seq`, and is never journaled; a tab that
+missed frames reads `GET /api/computer` for the current state. The final
+frame has `phase` `done` or `failed`; `failed` carries `error`.
+
+```json
+{
+  "type": "computer.install",
+  "payload": {
+    "phase": "download",
+    "bytesFetched": 10485760,
+    "bytesTotal": 38797312,
+    "message": "Downloading Optimus 0.5.2"
+  }
+}
+```
+
+`phase` is `download` (byte counts advance), `verify`, `extract`, then
+`done` or `failed`. `bytesFetched`/`bytesTotal` count within `download`;
+`bytesTotal` `0` means the size is not known yet. `message` is the
+installer's own progress text; `error` is set only on `failed`.
 
 ### Stream frames
 

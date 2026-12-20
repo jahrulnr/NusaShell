@@ -16,7 +16,6 @@ import (
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -25,13 +24,15 @@ import (
 
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/chromedp"
+
+	"github.com/jahrulnr/nusashell/infrastructure/service/browser/pagescript"
 )
 
 const (
 	// wsRouteCap bounds the number of rewrite patterns.
 	wsRouteCap = 32
 	// wsPatternCap bounds a URL pattern.
-	wsPatternCap = routePatternCap
+	wsPatternCap = dservice.RoutePatternCap
 )
 
 type WSRouteRule = dservice.BrowserWSRouteRule
@@ -51,7 +52,7 @@ func prepareWSRoute(in WSRouteRule) (*wsRoute, error) {
 	if len(in.Pattern) > wsPatternCap {
 		return nil, fmt.Errorf("%w: pattern is longer than %d bytes", ErrRouteInvalid, wsPatternCap)
 	}
-	re, err := globURL(in.Pattern, false)
+	re, err := dservice.CompileRoutePattern(in.Pattern, false)
 	if err != nil {
 		return nil, err
 	}
@@ -184,10 +185,7 @@ func (s *Session) applyDocumentScripts() error {
 
 // wsShimRule is the JSON payload the shim evaluates. Patterns are compiled in
 // Go so the shim only needs RegExp.
-type wsShimRule struct {
-	Re     string `json:"re"`
-	Target string `json:"target"`
-}
+type wsShimRule = dservice.BrowserWSShimRule
 
 // wsShimJS builds the document-start shim, or "" when there are no rules.
 func wsShimJS(routes []*wsRoute) string {
@@ -198,32 +196,5 @@ func wsShimJS(routes []*wsRoute) string {
 	for _, r := range routes {
 		payload = append(payload, wsShimRule{Re: r.re.String(), Target: r.Target})
 	}
-	encoded, err := json.Marshal(payload)
-	if err != nil {
-		return ""
-	}
-	return `(() => {
-  const Native = window.WebSocket;
-  if (!Native || Native.__nusaRouteWS) return;
-  const rules = ` + string(encoded) + `;
-  class NusaWebSocket extends Native {
-    constructor(url, protocols) {
-      const original = String(url);
-      let target = original;
-      for (const rule of rules) {
-        let re;
-        try { re = new RegExp(rule.re); } catch (_) { continue; }
-        if (re.test(original)) { target = rule.target; break; }
-      }
-      super(target, protocols);
-      if (target !== original) {
-        try {
-          Object.defineProperty(this, "url", { value: original, configurable: true, enumerable: true });
-        } catch (_) {}
-      }
-    }
-  }
-  Object.defineProperty(Native, "__nusaRouteWS", { value: true });
-  Object.defineProperty(window, "WebSocket", { value: NusaWebSocket, configurable: true, writable: true });
-})();`
+	return pagescript.WSShim(payload)
 }

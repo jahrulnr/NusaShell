@@ -30,9 +30,15 @@ const (
 )
 
 // nativeFake satisfies dservice.NativeBrowser by embedding; the tests
-// never reach a bridge call — the lease's presence is observed through
-// the App's routing, not the wire.
+// never reach a bridge call beyond List — the lease's presence is
+// observed through the App's routing, not the wire. An empty tab list
+// keeps native Status answering open=false, which is how statusOpen
+// tells the native route from the chromedp fake's always-open session.
 type nativeFake struct{ dservice.NativeBrowser }
+
+func (nativeFake) List(context.Context, string) ([]dservice.NativeBrowserTab, error) {
+	return nil, nil
+}
 
 type connectCall struct{ endpoint, token string }
 
@@ -132,8 +138,8 @@ func assertProblem(t *testing.T, rec *httptest.ResponseRecorder, status int, cod
 // statusOpen reports whether App.Status routes to chromedp — true only
 // when no live lease owns the room.
 func (r *rig) statusOpen() bool {
-	_, ok := r.app.Status("c1")
-	return ok
+	_, open, err := r.app.Status(context.Background(), "c1")
+	return err == nil && open
 }
 
 func putBody(endpoint, token string) string {

@@ -413,7 +413,7 @@ func TestReplayTemplateEmitsTextOnce(t *testing.T) {
 	tc.SetOutput("out")
 	asst.AddToolCall(tc)
 	asst.SetOptionalContent(blocksKey, `[{"type":"text"},{"type":"tool_use"},{"type":"text"}]`)
-	msgs, err := encodeMessage(asst, entity.Model{}, wire.MediaRoot{})
+	msgs, err := encodeMessage(asst, entity.Model{}, wire.MediaRoot{}, entity.NewestToolImages([]entity.Message{asst}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1350,7 +1350,7 @@ func TestOmittedAttachmentPlaceholderNamesFileAndReader(t *testing.T) {
 			}
 			att.SetName(tc.fileName)
 			msg.AddAttachment(att)
-			msgs, err := encodeMessage(msg, model, wire.MediaRoot{Readers: tc.readers})
+			msgs, err := encodeMessage(msg, model, wire.MediaRoot{Readers: tc.readers}, entity.NewestToolImages([]entity.Message{msg}))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1569,5 +1569,106 @@ func TestToolOutputMarkdownArrivesAsText(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("the tool-output report did not arrive as text: %+v", parts)
+	}
+}
+
+// Only the two newest tool-output images ride a request: an older one is
+// replaced by a note naming its saved copy inside its tool_result, and an
+// owner-uploaded image in a user message is never touched by the cap.
+func TestOnlyTheTwoNewestToolImagesRide(t *testing.T) {
+	img, readErr := os.ReadFile("../../../../../test/media/image.png")
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	root := t.TempDir()
+	write := func(name string) string {
+		p := filepath.Join(root, name)
+		if err := os.WriteFile(p, img, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	shot1, shot2, shot3, upload := write("shot1.png"), write("shot2.png"), write("shot3.png"), write("upload.png")
+
+	var captured map[string]any
+	svc, prov, _ := newService(t, false, func(w http.ResponseWriter, r *http.Request) {
+		captured = decodeReq(t, r)
+		json.NewEncoder(w).Encode(map[string]any{
+			"id": "m", "role": "assistant", "content": []any{map[string]any{"type": "text", "text": "ok"}},
+			"stop_reason": "end_turn",
+		})
+	})
+	svc.fileRoot = root
+
+	conv := newConv(t)
+	um, _ := entity.NewMessage(enum.RoleUser, "look")
+	upl, _ := valueobject.NewAttachment("file://"+upload, "image/png")
+	upl.SetName("upload.png")
+	um.AddAttachment(upl)
+	conv.Append(um)
+	for _, spec := range []struct{ call, path, name string }{
+		{"call_1", shot1, "shot1.png"}, {"call_2", shot2, "shot2.png"}, {"call_3", shot3, "shot3.png"},
+	} {
+		m, _ := entity.NewMessage(enum.RoleAssistant, "")
+		tc, _ := entity.NewToolCall(spec.call, "read_media", `{}`, enum.TooltypeOrigin)
+		m.AddToolCall(tc)
+		m.SetToolOutput(spec.call, "loaded "+spec.call)
+		a, _ := valueobject.NewAttachment("file://"+spec.path, "image/png")
+		a.SetName(spec.name)
+		m.SetToolOutputAttachments(spec.call, []valueobject.Attachment{a})
+		conv.Append(m)
+	}
+
+	model, _ := entity.NewModel("m")
+	model.SetInputModalities([]enum.Modality{enum.ModalityText, enum.ModalityImage})
+	if err := svc.Send(context.Background(), conv, prov, "sk-ant-test", "", model, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	msgs, _ := captured["messages"].([]any)
+	var oldest string
+	toolImages := 0
+	userImage := false
+	for _, raw := range msgs {
+		mm, _ := raw.(map[string]any)
+		content, _ := mm["content"].([]any)
+		results := false
+		for _, rb := range content {
+			if b, _ := rb.(map[string]any); b["type"] == "tool_result" {
+				results = true
+			}
+		}
+		for _, rb := range content {
+			b, _ := rb.(map[string]any)
+			switch b["type"] {
+			case "tool_result":
+				switch c := b["content"].(type) {
+				case string:
+					if b["tool_use_id"] == "call_1" {
+						oldest = c
+					}
+				case []any:
+					for _, cb := range c {
+						if blk, _ := cb.(map[string]any); blk["type"] == "image" {
+							toolImages++
+						}
+					}
+				}
+			case "image":
+				if !results {
+					userImage = true
+				}
+			}
+		}
+	}
+	if !strings.Contains(oldest, "(older tool image omitted — only the 2 newest tool images are sent") ||
+		!strings.Contains(oldest, `saved at "`+shot1+`"`) {
+		t.Fatalf("oldest tool output must carry the note naming its saved copy: %q", oldest)
+	}
+	if toolImages != entity.ToolImagesOnWire {
+		t.Fatalf("want %d tool-output image blocks, got %d", entity.ToolImagesOnWire, toolImages)
+	}
+	if !userImage {
+		t.Fatal("owner-uploaded image must still encode as an image block")
 	}
 }

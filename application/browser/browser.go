@@ -26,6 +26,88 @@ const maxPause = 30 * time.Second
 // its agent's saved environment.
 type Secrets func(ctx context.Context, convID string) (map[string]string, error)
 
+// PageScripts is the set of page JavaScript programs and result decoders
+// the native composition runs through the bridge's evaluate, injected
+// once at composition (UsePageScripts) — the same programs the chromedp
+// session reads from the pagescript package. Application holds no
+// JavaScript text of its own.
+type PageScripts struct {
+	Snapshot          string
+	ActionPoint       func(ref string) string
+	Focus             func(ref string) string
+	Fill              func(fields []dservice.BrowserField) string
+	Select            func(ref string, values []string) string
+	WaitText          func(text string, gone bool) string
+	SnapshotText      func(raw json.RawMessage) (string, error)
+	ActionPointDecode func(ref string, raw json.RawMessage) (float64, float64, error)
+	FocusDecode       func(ref string, raw json.RawMessage) (bool, error)
+	SelectDecode      func(raw json.RawMessage) (string, error)
+	FillDecode        func(raw json.RawMessage) (string, error)
+	WaitTextDecode    func(ctx context.Context, eval func(context.Context) (json.RawMessage, error), text string, gone bool, abort func(error) error, poll, bound time.Duration) error
+	// ConsoleTap is the document-start program that fills the page's
+	// console buffer; ConsoleRead is the expression that reads it back.
+	// Both install on every native tab at open; empty leaves the console
+	// tap unset.
+	ConsoleTap  string
+	ConsoleRead string
+	// WSShim builds the document-start WebSocket rewrite shim for a
+	// rule set; nil leaves native WebSocket routing unwired.
+	WSShim func(rules []dservice.BrowserWSShimRule) string
+	// RecordingTap is the in-page event tap a native recording installs
+	// on every live tab; RecordingDrain is the expression the capture
+	// loop evaluates on its tick. Empty leaves native recording unwired.
+	RecordingTap   string
+	RecordingDrain string
+	// SecretPrep is the secret-type prepare expression (validation,
+	// focus proof, staged replacement) and SecretFinish reads the
+	// element's text back for the caller's compare — the secret never
+	// enters either expression. Nil leaves native secret typing unwired.
+	SecretPrep   func(ref string, replace bool, insLen int) string
+	SecretFinish func(ref string, replace bool) string
+	// LoginTap is the document-start submit-capture tap installed on
+	// every native tab; LoginDrain is the expression the capture loop
+	// evaluates to read and clear the tap's buffer — empty pair leaves
+	// native login capture unwired. LoginLocate finds the page's login
+	// fields, LoginFocus focuses one, LoginCommit fires its change
+	// event; values never appear in them. Nil fill programs refuse the
+	// vault fill and autofill.
+	LoginTap    string
+	LoginDrain  string
+	LoginLocate func(origin string) string
+	LoginFocus  func(which string) string
+	LoginCommit func(which string) string
+	// Annotate is the mark program set the native annotate flow
+	// evaluates; the zero value leaves native annotate unwired.
+	Annotate AnnotateScripts
+}
+
+// AnnotateScripts is the page-program set the native annotate path
+// evaluates through the bridge: the fused hit-test describe, the
+// picker's install / disarm / read expressions the annotate mode arms,
+// and the page-info, badge-paint, and badge-removal programs the
+// chromedp session shares. Application holds no JavaScript text of
+// its own — the strings arrive injected, like the rest of
+// PageScripts.
+type AnnotateScripts struct {
+	// DescribeAt builds the merged pick + descriptor expression for a
+	// viewport point.
+	DescribeAt func(x, y float64) string
+	// Picker installs the capture-phase click listener once per page.
+	Picker string
+	// PickerOff removes that listener and the recorded pick.
+	PickerOff string
+	// PickerRead answers window.__nusaAnnotate or null.
+	PickerRead string
+	// PageInfo is the region/page half of the descriptor.
+	PageInfo string
+	// MarkerPaint and RegionPaint are the badge painter functions,
+	// called as (rectJSON, marker).
+	MarkerPaint string
+	RegionPaint string
+	// MarkerRemove is the badge-removal expression.
+	MarkerRemove string
+}
+
 // App drives the threads' browser sessions.
 type App struct {
 	browser    dservice.Browser
@@ -42,6 +124,12 @@ type App struct {
 	// nativeConnector turns a registered bridge's coordinates into a
 	// connection; nil leaves RegisterNative unavailable.
 	nativeConnector func(ctx context.Context, endpoint, token string) (dservice.NativeBrowser, func(), error)
+	// keyEvents is the DOM key name → native key_event sequence the
+	// chromedp key encoder produces; nil refuses native key presses.
+	keyEvents func(name string, modifiers int) ([]dservice.NativeKeyEvent, error)
+	// pageScripts is the injected set of page programs and decoders the
+	// composed native operations evaluate; nil refuses them.
+	pageScripts PageScripts
 
 	mu          sync.Mutex
 	live        map[string]drepo.RecordingWriter // thread → its live recording
@@ -50,6 +138,26 @@ type App struct {
 	nativeLease *nativeLease                     // live desktop bridge registration
 	nativeRooms map[string]*nativeRoom           // thread → remembered native tabs
 	now         func() time.Time                 // clock seam; tests set it
+	// routeDeadline overrides the native route disposition budget in
+	// tests; zero uses nativeRouteDeadline.
+	routeDeadline time.Duration
+	// routeSyncMu serializes native Fetch arm/disarm across every sync
+	// caller — the chromedp session's routeMu role — so a clear and an
+	// add cannot interleave a tab's enable and disable.
+	routeSyncMu sync.Mutex
+	// recTick overrides the native recording drain cadence in tests;
+	// zero uses dservice.RecordingDrainInterval — the same interval the
+	// chromedp capture drains on.
+	recTick time.Duration
+	// loginTick overrides the native login-capture drain cadence in
+	// tests; zero uses nativeLoginPoll.
+	loginTick time.Duration
+	// navTick overrides the native navigation drain cadence in tests;
+	// zero uses nativeLoginPoll.
+	navTick time.Duration
+	// nativeProfileApply is the last profile_apply answer per profile —
+	// the notApplied source the profile list reports under a lease.
+	nativeProfileApply map[string]dservice.NativeProfileApply
 }
 
 // New wires the use case. secrets may be nil (references are refused);
@@ -81,6 +189,22 @@ func (a *App) session(ctx context.Context, convID string) (dservice.BrowserSessi
 		return nil, apperror.New(400, "the browser needs a thread", nil)
 	}
 	return a.browser.Open(ctx, convID)
+}
+
+// errNoBrowser refuses a control call on a thread that has no browser
+// open: the routes act on an open browser and never launch Chrome for it.
+var errNoBrowser = apperror.NewCoded(apperror.StatusConflict, "conflict",
+	"the thread has no browser open", nil)
+
+// openSession returns the thread's running browser without starting one:
+// the control routes act on an open browser — launching Chrome just to
+// reload or stop it is wrong, so no session is the 409 conflict.
+func (a *App) openSession(convID string) (dservice.BrowserSession, error) {
+	s, ok := a.browser.Session(convID)
+	if !ok {
+		return nil, errNoBrowser
+	}
+	return s, nil
 }
 
 // done reports the page after an action.
@@ -186,10 +310,10 @@ func normalizeURL(raw string) (string, error) {
 
 // History goes back (-1) or forward (+1).
 func (a *App) History(ctx context.Context, convID string, step int) (Result, error) {
-	if _, ok := a.nativeLive(); ok {
-		return Result{}, errNativeUnsupported
+	if nb, ok := a.nativeLive(); ok {
+		return a.nativeHistory(ctx, convID, step, nb)
 	}
-	s, err := a.session(ctx, convID)
+	s, err := a.openSession(convID)
 	if err != nil {
 		return Result{}, err
 	}
@@ -197,6 +321,34 @@ func (a *App) History(ctx context.Context, convID string, step int) (Result, err
 		return Result{}, err
 	}
 	return done(s, "")
+}
+
+// Reload reloads the current tab.
+func (a *App) Reload(ctx context.Context, convID string) error {
+	if nb, ok := a.nativeLive(); ok {
+		return a.nativePageCall(ctx, convID, nb, func(tabID string) (dservice.BrowserPage, error) {
+			return nb.Reload(ctx, convID, tabID)
+		})
+	}
+	s, err := a.openSession(convID)
+	if err != nil {
+		return err
+	}
+	return s.Reload(ctx)
+}
+
+// StopLoading stops the current tab's load.
+func (a *App) StopLoading(ctx context.Context, convID string) error {
+	if nb, ok := a.nativeLive(); ok {
+		return a.nativePageCall(ctx, convID, nb, func(tabID string) (dservice.BrowserPage, error) {
+			return nb.Stop(ctx, convID, tabID)
+		})
+	}
+	s, err := a.openSession(convID)
+	if err != nil {
+		return err
+	}
+	return s.StopLoading(ctx)
 }
 
 // Snapshot returns the page tree with element refs.
@@ -259,8 +411,8 @@ type ClickInput struct {
 
 // Click clicks an element or a spot.
 func (a *App) Click(ctx context.Context, convID string, in ClickInput) (Result, error) {
-	if _, ok := a.nativeLive(); ok {
-		return Result{}, errNativeUnsupported
+	if nb, ok := a.nativeLive(); ok {
+		return a.nativeClick(ctx, convID, in, nb)
 	}
 	s, err := a.session(ctx, convID)
 	if err != nil {
@@ -283,8 +435,8 @@ func (a *App) Click(ctx context.Context, convID string, in ClickInput) (Result, 
 
 // Hover moves the pointer onto an element or a spot.
 func (a *App) Hover(ctx context.Context, convID string, p Point) (Result, error) {
-	if _, ok := a.nativeLive(); ok {
-		return Result{}, errNativeUnsupported
+	if nb, ok := a.nativeLive(); ok {
+		return a.nativeHover(ctx, convID, p, nb)
 	}
 	s, err := a.session(ctx, convID)
 	if err != nil {
@@ -311,11 +463,11 @@ type TypeInput struct {
 // Type focuses the ref'd element — clicking it when focus does not land —
 // inserts the text, and presses Enter when asked.
 func (a *App) Type(ctx context.Context, convID string, in TypeInput) (Result, error) {
-	if _, ok := a.nativeLive(); ok {
-		return Result{}, errNativeUnsupported
-	}
 	if in.Text == "" && !in.Submit {
 		return Result{}, apperror.New(400, "text is required", nil)
+	}
+	if nb, ok := a.nativeLive(); ok {
+		return a.nativeType(ctx, convID, in, nb)
 	}
 	s, err := a.session(ctx, convID)
 	if err != nil {
@@ -374,11 +526,11 @@ func (a *App) Type(ctx context.Context, convID string, in TypeInput) (Result, er
 
 // Key presses one key.
 func (a *App) Key(ctx context.Context, convID, key string) (Result, error) {
-	if _, ok := a.nativeLive(); ok {
-		return Result{}, errNativeUnsupported
-	}
 	if strings.TrimSpace(key) == "" {
 		return Result{}, apperror.New(400, "key is required", nil)
+	}
+	if nb, ok := a.nativeLive(); ok {
+		return a.nativeKey(ctx, convID, key, nb)
 	}
 	s, err := a.session(ctx, convID)
 	if err != nil {
@@ -400,8 +552,8 @@ type ScrollInput struct {
 
 // Scroll scrolls the page.
 func (a *App) Scroll(ctx context.Context, convID string, in ScrollInput) (Result, error) {
-	if _, ok := a.nativeLive(); ok {
-		return Result{}, errNativeUnsupported
+	if nb, ok := a.nativeLive(); ok {
+		return a.nativeScroll(ctx, convID, in, nb)
 	}
 	s, err := a.session(ctx, convID)
 	if err != nil {
@@ -428,11 +580,11 @@ func (a *App) Scroll(ctx context.Context, convID string, in ScrollInput) (Result
 
 // Select picks options of a <select>.
 func (a *App) Select(ctx context.Context, convID, ref string, values []string) (Result, error) {
-	if _, ok := a.nativeLive(); ok {
-		return Result{}, errNativeUnsupported
-	}
 	if ref == "" || len(values) == 0 {
 		return Result{}, apperror.New(400, "ref and values are required", nil)
+	}
+	if nb, ok := a.nativeLive(); ok {
+		return a.nativeSelect(ctx, convID, ref, values, nb)
 	}
 	s, err := a.session(ctx, convID)
 	if err != nil {
@@ -447,11 +599,11 @@ func (a *App) Select(ctx context.Context, convID, ref string, values []string) (
 
 // Fill sets several form fields at once.
 func (a *App) Fill(ctx context.Context, convID string, fields []dservice.BrowserField) (Result, error) {
-	if _, ok := a.nativeLive(); ok {
-		return Result{}, errNativeUnsupported
-	}
 	if len(fields) == 0 {
 		return Result{}, apperror.New(400, "fields are required", nil)
+	}
+	if nb, ok := a.nativeLive(); ok {
+		return a.nativeFill(ctx, convID, fields, nb)
 	}
 	s, err := a.session(ctx, convID)
 	if err != nil {
@@ -482,9 +634,6 @@ type WaitInput struct {
 
 // WaitFor waits on the page.
 func (a *App) WaitFor(ctx context.Context, convID string, in WaitInput) (Result, error) {
-	if _, ok := a.nativeLive(); ok {
-		return Result{}, errNativeUnsupported
-	}
 	set := 0
 	for _, on := range []bool{in.Time > 0, in.Text != "", in.TextGone != ""} {
 		if on {
@@ -493,6 +642,9 @@ func (a *App) WaitFor(ctx context.Context, convID string, in WaitInput) (Result,
 	}
 	if set != 1 {
 		return Result{}, apperror.New(400, "give exactly one of time, text, or textGone", nil)
+	}
+	if nb, ok := a.nativeLive(); ok {
+		return a.nativeWait(ctx, convID, in, nb)
 	}
 	s, err := a.session(ctx, convID)
 	if err != nil {
@@ -519,15 +671,19 @@ func (a *App) WaitFor(ctx context.Context, convID string, in WaitInput) (Result,
 // Evaluate runs JavaScript: an expression, or a function called with no
 // arguments.
 func (a *App) Evaluate(ctx context.Context, convID, expression, function string) (Result, error) {
-	if _, ok := a.nativeLive(); ok {
-		return Result{}, errNativeUnsupported
-	}
 	expr := strings.TrimSpace(expression)
 	if fn := strings.TrimSpace(function); fn != "" {
 		expr = "(" + fn + ")()"
 	}
 	if expr == "" {
 		return Result{}, apperror.New(400, "expression or function is required", nil)
+	}
+	if nb, ok := a.nativeLive(); ok {
+		page, raw, err := a.nativeEvaluate(ctx, convID, expr, nb)
+		if err != nil {
+			return Result{}, err
+		}
+		return Result{Page: page, Text: "result: " + string(raw)}, nil
 	}
 	s, err := a.session(ctx, convID)
 	if err != nil {
@@ -542,16 +698,24 @@ func (a *App) Evaluate(ctx context.Context, convID, expression, function string)
 
 // Console returns the page's console messages.
 func (a *App) Console(ctx context.Context, convID string) (Result, error) {
-	if _, ok := a.nativeLive(); ok {
-		return Result{}, errNativeUnsupported
-	}
-	s, err := a.session(ctx, convID)
-	if err != nil {
-		return Result{}, err
-	}
-	raw, err := s.Console(ctx)
-	if err != nil {
-		return Result{}, err
+	var raw json.RawMessage
+	var page dservice.BrowserPage
+	if nb, ok := a.nativeLive(); ok {
+		p, r, err := a.nativeConsoleRead(ctx, convID, nb)
+		if err != nil {
+			return Result{}, err
+		}
+		page, raw = p, r
+	} else {
+		s, err := a.session(ctx, convID)
+		if err != nil {
+			return Result{}, err
+		}
+		r, err := s.Console(ctx)
+		if err != nil {
+			return Result{}, err
+		}
+		raw, page = r, s.Page()
 	}
 	var msgs []struct {
 		Level string `json:"level"`
@@ -565,16 +729,22 @@ func (a *App) Console(ctx context.Context, convID string) (Result, error) {
 	if b.Len() == 0 {
 		b.WriteString("no console messages")
 	}
-	return done(s, strings.TrimSpace(b.String()))
+	return Result{Page: page, Text: strings.TrimSpace(b.String())}, nil
 }
 
 // Resize sets the viewport size, keeping the rest of the device.
 func (a *App) Resize(ctx context.Context, convID string, width, height int) (Result, error) {
-	if _, ok := a.nativeLive(); ok {
-		return Result{}, errNativeUnsupported
-	}
 	if width <= 0 || height <= 0 {
 		return Result{}, apperror.New(400, "width and height are required", nil)
+	}
+	if nb, ok := a.nativeLive(); ok {
+		d := a.nativeRoomDevice(convID)
+		d.Preset, d.Width, d.Height = "custom", width, height
+		tab, err := a.nativeDevice(ctx, convID, d, nb)
+		if err != nil {
+			return Result{}, err
+		}
+		return a.nativeShot(ctx, convID, tab.ID, tab.Page, nb)
 	}
 	s, err := a.session(ctx, convID)
 	if err != nil {
@@ -610,62 +780,75 @@ type DevicePatch struct {
 	Touch     *bool    `json:"touch"`
 }
 
+// patchDevice applies p to d: preset first, then the field overrides,
+// then the custom marker when the result matches no preset.
+func patchDevice(d dservice.BrowserDevice, p DevicePatch) (dservice.BrowserDevice, error) {
+	switch p.Preset {
+	case "responsive":
+		if p.DPR != nil || p.Mobile != nil || p.UserAgent != nil || p.Touch != nil {
+			return d, apperror.New(400, "responsive only accepts width and height overrides", nil)
+		}
+		d = dservice.BrowserDevice{Preset: "responsive", Width: d.Width, Height: d.Height, DPR: 1}
+	case "":
+		if p.Width == nil && p.Height == nil && p.DPR == nil && p.Mobile == nil && p.UserAgent == nil && p.Touch == nil {
+			return d, apperror.New(400, "give a preset or device fields", nil)
+		}
+		d.Preset = "custom"
+	default:
+		base, ok := Presets[p.Preset]
+		if !ok {
+			return d, apperror.New(400, "preset must be responsive, desktop, mobile, or tablet", nil)
+		}
+		d = base
+	}
+	base := d
+	if p.Width != nil {
+		d.Width = *p.Width
+	}
+	if p.Height != nil {
+		d.Height = *p.Height
+	}
+	if p.DPR != nil {
+		d.DPR = *p.DPR
+	}
+	if p.Mobile != nil {
+		d.Mobile = *p.Mobile
+	}
+	if p.UserAgent != nil {
+		d.UserAgent = *p.UserAgent
+	}
+	if p.Touch != nil {
+		d.Touch = *p.Touch
+	} else if p.Mobile != nil {
+		d.Touch = d.Mobile
+	}
+	if d.Preset != "responsive" && d != base {
+		d.Preset = "custom"
+	}
+	return d, nil
+}
+
 // applyDevicePatch runs the patch against the session's device in one
-// transaction: preset first, then the field overrides, then the custom
-// marker when the result matches no preset.
+// transaction.
 func applyDevicePatch(ctx context.Context, s dservice.BrowserSession, p DevicePatch) error {
 	return s.UpdateDevice(ctx, func(d dservice.BrowserDevice) (dservice.BrowserDevice, error) {
-		switch p.Preset {
-		case "responsive":
-			if p.DPR != nil || p.Mobile != nil || p.UserAgent != nil || p.Touch != nil {
-				return d, apperror.New(400, "responsive only accepts width and height overrides", nil)
-			}
-			d = dservice.BrowserDevice{Preset: "responsive", Width: d.Width, Height: d.Height, DPR: 1}
-		case "":
-			if p.Width == nil && p.Height == nil && p.DPR == nil && p.Mobile == nil && p.UserAgent == nil && p.Touch == nil {
-				return d, apperror.New(400, "give a preset or device fields", nil)
-			}
-			d.Preset = "custom"
-		default:
-			base, ok := Presets[p.Preset]
-			if !ok {
-				return d, apperror.New(400, "preset must be responsive, desktop, mobile, or tablet", nil)
-			}
-			d = base
-		}
-		base := d
-		if p.Width != nil {
-			d.Width = *p.Width
-		}
-		if p.Height != nil {
-			d.Height = *p.Height
-		}
-		if p.DPR != nil {
-			d.DPR = *p.DPR
-		}
-		if p.Mobile != nil {
-			d.Mobile = *p.Mobile
-		}
-		if p.UserAgent != nil {
-			d.UserAgent = *p.UserAgent
-		}
-		if p.Touch != nil {
-			d.Touch = *p.Touch
-		} else if p.Mobile != nil {
-			d.Touch = d.Mobile
-		}
-		if d.Preset != "responsive" && d != base {
-			d.Preset = "custom"
-		}
-		return d, nil
+		return patchDevice(d, p)
 	})
 }
 
 // Emulate applies a preset and/or changes to the current device. Turning
 // mobile on or off without saying touch moves touch with it.
 func (a *App) Emulate(ctx context.Context, convID string, p DevicePatch) (Result, error) {
-	if _, ok := a.nativeLive(); ok {
-		return Result{}, errNativeUnsupported
+	if nb, ok := a.nativeLive(); ok {
+		d, err := patchDevice(a.nativeRoomDevice(convID), p)
+		if err != nil {
+			return Result{}, err
+		}
+		tab, err := a.nativeDevice(ctx, convID, d, nb)
+		if err != nil {
+			return Result{}, err
+		}
+		return a.nativeShot(ctx, convID, tab.ID, tab.Page, nb)
 	}
 	s, err := a.session(ctx, convID)
 	if err != nil {
@@ -677,11 +860,30 @@ func (a *App) Emulate(ctx context.Context, convID string, p DevicePatch) (Result
 	return withShot(ctx, s)
 }
 
+// SetDevicePreset applies one named device preset — the same patch the
+// live view's emulate frame sends — without the screenshot Emulate takes.
+func (a *App) SetDevicePreset(ctx context.Context, convID, preset string) error {
+	p := DevicePatch{Preset: preset}
+	if nb, ok := a.nativeLive(); ok {
+		d, err := patchDevice(a.nativeRoomDevice(convID), p)
+		if err != nil {
+			return err
+		}
+		_, err = a.nativeDevice(ctx, convID, d, nb)
+		return err
+	}
+	s, err := a.openSession(convID)
+	if err != nil {
+		return err
+	}
+	return applyDevicePatch(ctx, s, p)
+}
+
 // Profile moves the thread's tab to a profile ("" or default for the
 // default one); the page reloads there.
 func (a *App) Profile(ctx context.Context, convID, profile string) (Result, error) {
-	if _, ok := a.nativeLive(); ok {
-		return Result{}, errNativeUnsupported
+	if nb, ok := a.nativeLive(); ok {
+		return a.nativeSwitchProfile(ctx, convID, profile, nb)
 	}
 	if _, err := a.session(ctx, convID); err != nil {
 		return Result{}, err
@@ -696,8 +898,8 @@ func (a *App) Profile(ctx context.Context, convID, profile string) (Result, erro
 // Lock takes (on) or releases the input lease for the agent: while held,
 // viewers watch but cannot drive, until one takes over.
 func (a *App) Lock(ctx context.Context, convID string, on bool) (Result, error) {
-	if _, ok := a.nativeLive(); ok {
-		return Result{}, errNativeUnsupported
+	if nb, ok := a.nativeLive(); ok {
+		return a.nativeLock(ctx, convID, on, nb)
 	}
 	s, err := a.session(ctx, convID)
 	if err != nil {
@@ -845,15 +1047,15 @@ func (a *App) drive(ctx context.Context, convID string, s dservice.BrowserSessio
 }
 
 // Status is the thread's browser, if one runs.
-func (a *App) Status(convID string) (dservice.BrowserState, bool) {
-	if _, ok := a.nativeLive(); ok {
-		return a.nativeStatus(convID)
+func (a *App) Status(ctx context.Context, convID string) (dservice.BrowserState, bool, error) {
+	if nb, ok := a.nativeLive(); ok {
+		return a.nativeStatus(ctx, convID, nb)
 	}
 	s, ok := a.browser.Session(convID)
 	if !ok {
-		return dservice.BrowserState{}, false
+		return dservice.BrowserState{}, false, nil
 	}
-	return s.State(), true
+	return s.State(), true, nil
 }
 
 // Watch streams the thread's live browser view. The stream follows the active

@@ -587,6 +587,7 @@ The config file holds tunables — never credentials — under these sections:
 | `websearch.<brave\|serper\|tavily\|pixabay\|pexels\|youtube>.enabled` | `"on"`/`"off"` | Brave `"on"`, others `"off"` | use the source; Serper, Tavily, Pixabay, Pexels, and YouTube do nothing without a key |
 | `websearch.<source>.key_ref`, `websearch.github.token_ref` | string | `""` | `env:NAME` or a vault reference — never the key itself; empty reads the source's usual variable (`BRAVE_SEARCH_API_KEY`, `SERPER_API_KEY`, `TAVILY_API_KEY`, `GITHUB_TOKEN`, `PIXABAY_API_KEY`, `PEXELS_API_KEY`, `YOUTUBE_API_KEY`) |
 | `websearch.github.enabled` / `websearch.github.search_issues` | `"on"`/`"off"` | `"on"` | search GitHub repositories, and issues and pull requests too |
+| `computer.enabled` / `computer.pace` / `computer.overlay` | bool / `"natural"` or `"fast"` / bool | `false` / `"natural"` / `true` | computer use — whether threads may see this computer's screen and drive its mouse and keyboard through Optimus, how fast Optimus acts, and the pointer ring it shows while driving; read live, and normally set on Settings → Computer use — see [Computer use](tutorials/computer-use.md) |
 
 A source's key is stored from Settings → Web search, which keeps a pasted
 key in the vault and writes only its reference; `config set
@@ -859,7 +860,10 @@ nusashell mcp run <conversation|browser>   # started by NusaShell for its agents
 
 Names are 1–32 lowercase letters, digits, `-`/`_`, and may not take a
 reserved built-in name (`conversation`, `browser`, `memory`, `chat`,
-`board`, `skill`, `media`, `fusion`). A provider room reaches a server's tools
+`board`, `skill`, `media`, `fusion`, `computer`). `computer` is the built-in
+computer-use server — present only while Optimus is installed and
+`computer.enabled` is on — so the name stays reserved even when the
+server is absent; see [Computer use](tutorials/computer-use.md). A provider room reaches a server's tools
 through the harness's `mcp_search` and `mcp_call` tools — discovery by
 keyword or `select:<ref>`, execution by ref — never by the tool's own
 name; agent sessions get the server's tools directly over ACP. Building a
@@ -867,6 +871,12 @@ server from scratch — runtime
 probe, language choice, consent before installs, handshake proof — is the
 builtin `mcp-creator` skill's job; see
 [Extending NusaShell](extending.md#building-an-mcp-server).
+
+Computer use — letting a thread see this computer's screen and drive its
+mouse and keyboard through Optimus — is not an `mcp` command's job: it is
+installed, enabled, and tuned on **Settings → Computer use** in the WebUI,
+or with the `computer.*` config keys above. The [Computer use
+tutorial](tutorials/computer-use.md) walks through it.
 
 ## Managing plugins: `nusashell plugin`
 
@@ -925,7 +935,12 @@ is refused while any plugin installed from that marketplace remains installed.
 marketplace. Relative plugin paths in a git marketplace install from the
 marketplace repository at the marketplace's revision/ref and subdirectory. A
 git URL that is not a marketplace-qualified id still follows the direct-install
-behavior. `plugin update` uses the plugin's stored source; if a marketplace
+behavior. A direct install whose root is a marketplace — a marketplace manifest
+and no plugin manifest — is refused with "… is a marketplace … add it under
+Marketplaces instead"; run `plugin marketplace add` with the same source and
+install its entries. `plugin show` lists any component path the manifest
+declares but the package lacks (for example `skills: ./skills` in a Git
+checkout whose skills exist only in the published npm package). `plugin update` uses the plugin's stored source; if a marketplace
 moves a plugin to another source, refresh the marketplace, uninstall the plugin,
 and install the entry again to pick up the move.
 

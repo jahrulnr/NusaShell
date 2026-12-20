@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
@@ -94,6 +95,24 @@ type BrowserState struct {
 	Recording *BrowserRecording `json:"recording,omitempty"`
 	// AgentPointer is where the agent last pointed; nil before it has.
 	AgentPointer *BrowserPointer `json:"agentPointer,omitempty"`
+	// Annotation is the live-lease annotate mode; nil without a lease —
+	// the chromedp live view drives picks itself and reports none.
+	Annotation *BrowserAnnotation `json:"annotation,omitempty"`
+}
+
+// BrowserAnnotation is the annotate mode a live native lease reports:
+// Armed while the in-page picker listens for the owner's click, Pick
+// the last point it recorded (viewport CSS pixels, growing seq).
+type BrowserAnnotation struct {
+	Armed bool                   `json:"armed"`
+	Pick  *BrowserAnnotationPick `json:"pick,omitempty"`
+}
+
+// BrowserAnnotationPick is one recorded picker click.
+type BrowserAnnotationPick struct {
+	X   float64 `json:"x"`
+	Y   float64 `json:"y"`
+	Seq int64   `json:"seq"`
 }
 
 // BrowserPointer is a spot the agent acted on, in viewport CSS pixels.
@@ -144,6 +163,11 @@ type BrowserProfile struct {
 	Settings valueobject.BrowserProfileSettings `json:"settings"`
 	Running  bool                               `json:"running"` // its browser process is up
 	Tabs     int                                `json:"tabs"`    // sessions open in it
+	// NotApplied names the settings fields the runtime cannot honor —
+	// always present, empty when everything applied. Under a live
+	// desktop lease it lists the process-level fields plus the
+	// extension paths the last profile_apply refused.
+	NotApplied []string `json:"notApplied"`
 }
 
 // BrowserImportRequest names the source profile and the NusaShell profile to
@@ -283,6 +307,13 @@ type BrowserWSRouteState struct {
 	Target  string `json:"target"`
 }
 
+// BrowserWSShimRule is one compiled WebSocket rewrite the page shim
+// evaluates: Re is the regexp source, Target the ws(s):// destination.
+type BrowserWSShimRule struct {
+	Re     string `json:"re"`
+	Target string `json:"target"`
+}
+
 // AgentInitScript is one stored init script as reported back to the agent.
 type BrowserInitScript struct {
 	ID     string `json:"id"`
@@ -320,6 +351,11 @@ type BrowserMarkPreview struct {
 	Name     string                      `json:"name,omitempty"`
 	Selector string                      `json:"selector,omitempty"`
 }
+
+// RecordingDrainInterval is the in-page tap drain cadence both capture
+// paths share: the chromedp session's evalQuiet poll and the native
+// bridge's live evaluate drain.
+const RecordingDrainInterval = time.Second
 
 // RecordingSink receives what a recording captures: events, network
 // lines, and in-page event batches. Downloads land in DownloadsDir while

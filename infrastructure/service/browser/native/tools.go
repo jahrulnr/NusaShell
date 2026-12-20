@@ -5,37 +5,52 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"regexp"
+	"sort"
 	"strings"
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/service/mcp"
 )
 
+// errBadDelta refuses a history step the bridge contract does not have:
+// only -1 and 1 exist, so anything else is a Core bug, not a page state.
+var errBadDelta = errors.New("native browser history delta must be -1 or 1")
+
 const (
-	// maxPNGBytes caps a decoded screenshot.
-	maxPNGBytes = 4 << 20
-	// tabNotFoundPrefix is the bridge's tool-error prefix for a missing or
-	// foreign tab; it is the only server text this adapter reads.
-	tabNotFoundPrefix = "tab_not_found:"
+	// maxImageBytes caps a decoded screenshot of either format.
+	maxImageBytes = 4 << 20
 )
 
 var (
-	tabIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
-	pngSignature = []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
+	tabIDPattern  = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+	pngSignature  = []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
+	jpegSignature = []byte{0xFF, 0xD8, 0xFF}
 )
 
-// Open creates and shows a tab on url in the room's native browser.
-func (c *Client) Open(ctx context.Context, roomID, url string) (dservice.NativeBrowserTab, error) {
-	res, err := c.callTool(ctx, "native_browser_open", openArgs{RoomID: roomID, URL: url})
+// Open creates and shows a tab on url in the room's native browser,
+// inside the named profile's persistent partition.
+func (c *Client) Open(ctx context.Context, roomID, url, profile string) (dservice.NativeBrowserTab, error) {
+	res, err := c.callTool(ctx, "native_browser_open", openArgs{RoomID: roomID, URL: url, Profile: profile})
 	if err != nil {
 		return dservice.NativeBrowserTab{}, err
 	}
-	var out tabJSON
+	var out struct {
+		TabID *string   `json:"tabId"`
+		Page  *pageJSON `json:"page"`
+	}
 	if err := structured(res.StructuredContent, &out); err != nil {
 		return dservice.NativeBrowserTab{}, err
 	}
-	return out.tab()
+	if out.TabID == nil || !tabIDPattern.MatchString(*out.TabID) || out.Page == nil {
+		return dservice.NativeBrowserTab{}, dservice.ErrInvalidResponse
+	}
+	page, err := out.Page.page()
+	if err != nil {
+		return dservice.NativeBrowserTab{}, err
+	}
+	return dservice.NativeBrowserTab{ID: *out.TabID, Page: page}, nil
 }
 
 // List returns the room's native tabs; an empty room is an empty list.
@@ -64,30 +79,9 @@ func (c *Client) List(ctx context.Context, roomID string) ([]dservice.NativeBrow
 	return tabs, nil
 }
 
-// Navigate loads url in the room's tab and returns its new metadata.
-func (c *Client) Navigate(ctx context.Context, roomID, tabID, url string) (dservice.NativeBrowserTab, error) {
-	res, err := c.callTool(ctx, "native_browser_navigate", navigateArgs{RoomID: roomID, TabID: tabID, URL: url})
-	if err != nil {
-		return dservice.NativeBrowserTab{}, err
-	}
-	var out tabJSON
-	if err := structured(res.StructuredContent, &out); err != nil {
-		return dservice.NativeBrowserTab{}, err
-	}
-	return out.tab()
-}
-
-// Show brings the room's tab to the foreground and returns its metadata.
-func (c *Client) Show(ctx context.Context, roomID, tabID string) (dservice.NativeBrowserTab, error) {
-	res, err := c.callTool(ctx, "native_browser_show", tabArgs{RoomID: roomID, TabID: tabID})
-	if err != nil {
-		return dservice.NativeBrowserTab{}, err
-	}
-	var out tabJSON
-	if err := structured(res.StructuredContent, &out); err != nil {
-		return dservice.NativeBrowserTab{}, err
-	}
-	return out.tab()
+// Show brings the room's tab to the foreground and returns its page.
+func (c *Client) Show(ctx context.Context, roomID, tabID string) (dservice.BrowserPage, error) {
+	return c.pageTool(ctx, "native_browser_show", tabArgs{RoomID: roomID, TabID: tabID})
 }
 
 // Close destroys the room's tab.
@@ -108,54 +102,350 @@ func (c *Client) Close(ctx context.Context, roomID, tabID string) error {
 	return nil
 }
 
-// Snapshot reads the tab's bounded main-frame text.
-func (c *Client) Snapshot(ctx context.Context, roomID, tabID string) (dservice.NativeBrowserSnapshot, error) {
-	res, err := c.callTool(ctx, "native_browser_snapshot", tabArgs{RoomID: roomID, TabID: tabID})
-	if err != nil {
-		return dservice.NativeBrowserSnapshot{}, err
-	}
-	var out struct {
-		TabID     *string `json:"tabId"`
-		URL       *string `json:"url"`
-		Title     *string `json:"title"`
-		Text      *string `json:"text"`
-		Truncated *bool   `json:"truncated"`
-	}
-	if err := structured(res.StructuredContent, &out); err != nil {
-		return dservice.NativeBrowserSnapshot{}, err
-	}
-	if out.TabID == nil || out.URL == nil || out.Title == nil || out.Text == nil || out.Truncated == nil ||
-		!tabIDPattern.MatchString(*out.TabID) {
-		return dservice.NativeBrowserSnapshot{}, dservice.ErrInvalidResponse
-	}
-	return dservice.NativeBrowserSnapshot{
-		NativeBrowserTab: dservice.NativeBrowserTab{TabID: *out.TabID, URL: *out.URL, Title: *out.Title},
-		Text:             *out.Text,
-		Truncated:        *out.Truncated,
-	}, nil
+// State reads the tab's page live.
+func (c *Client) State(ctx context.Context, roomID, tabID string) (dservice.BrowserPage, error) {
+	return c.pageTool(ctx, "native_browser_state", tabArgs{RoomID: roomID, TabID: tabID})
 }
 
-// Screenshot captures the tab's visible frame as PNG bytes.
-func (c *Client) Screenshot(ctx context.Context, roomID, tabID string) ([]byte, error) {
-	res, err := c.callTool(ctx, "native_browser_screenshot", tabArgs{RoomID: roomID, TabID: tabID})
+// Navigate loads url in the tab and returns its new page.
+func (c *Client) Navigate(ctx context.Context, roomID, tabID, url string) (dservice.BrowserPage, error) {
+	return c.pageTool(ctx, "native_browser_navigate", navigateArgs{RoomID: roomID, TabID: tabID, URL: url})
+}
+
+// History moves one entry back (-1) or forward (1); any other delta is a
+// Core bug and fails before the call.
+func (c *Client) History(ctx context.Context, roomID, tabID string, delta int) (dservice.BrowserPage, error) {
+	if delta != -1 && delta != 1 {
+		return dservice.BrowserPage{}, errBadDelta
+	}
+	return c.pageTool(ctx, "native_browser_history", historyArgs{RoomID: roomID, TabID: tabID, Delta: delta})
+}
+
+// Reload reloads the tab's page.
+func (c *Client) Reload(ctx context.Context, roomID, tabID string) (dservice.BrowserPage, error) {
+	return c.pageTool(ctx, "native_browser_reload", tabArgs{RoomID: roomID, TabID: tabID})
+}
+
+// Stop cancels the tab's load in flight.
+func (c *Client) Stop(ctx context.Context, roomID, tabID string) (dservice.BrowserPage, error) {
+	return c.pageTool(ctx, "native_browser_stop", tabArgs{RoomID: roomID, TabID: tabID})
+}
+
+// Mouse dispatches one mouse event and returns the tab's page.
+func (c *Client) Mouse(ctx context.Context, roomID, tabID string, ev dservice.NativeMouseEvent) (dservice.BrowserPage, error) {
+	return c.pageTool(ctx, "native_browser_mouse", mouseArgs{
+		RoomID: roomID, TabID: tabID, Type: ev.Type, X: ev.X, Y: ev.Y,
+		Button: ev.Button, ClickCount: ev.ClickCount,
+	})
+}
+
+// Wheel dispatches a wheel event and returns the tab's page.
+func (c *Client) Wheel(ctx context.Context, roomID, tabID string, x, y, deltaX, deltaY int) (dservice.BrowserPage, error) {
+	return c.pageTool(ctx, "native_browser_wheel", wheelArgs{
+		RoomID: roomID, TabID: tabID, X: x, Y: y, DeltaX: deltaX, DeltaY: deltaY,
+	})
+}
+
+// KeyEvent dispatches one raw key event and returns the tab's page.
+func (c *Client) KeyEvent(ctx context.Context, roomID, tabID string, ev dservice.NativeKeyEvent) (dservice.BrowserPage, error) {
+	return c.pageTool(ctx, "native_browser_key_event", keyArgs{
+		RoomID: roomID, TabID: tabID, Type: ev.Type, Key: ev.Key, Code: ev.Code,
+		Text: ev.Text, WindowsVirtualKeyCode: ev.WindowsVirtualKeyCode, Modifiers: ev.Modifiers,
+	})
+}
+
+// InsertText inserts text into the tab's focused element.
+func (c *Client) InsertText(ctx context.Context, roomID, tabID, text string) (dservice.BrowserPage, error) {
+	return c.pageTool(ctx, "native_browser_insert_text", insertArgs{RoomID: roomID, TabID: tabID, Text: text})
+}
+
+// Device applies viewport, ratio, touch, and user-agent emulation.
+func (c *Client) Device(ctx context.Context, roomID, tabID string, d dservice.NativeDevice) (dservice.BrowserPage, error) {
+	return c.pageTool(ctx, "native_browser_device", deviceArgs{
+		RoomID: roomID, TabID: tabID, Width: d.Width, Height: d.Height, DPR: d.DPR,
+		Mobile: d.Mobile, Touch: d.Touch, UserAgent: d.UserAgent,
+	})
+}
+
+// Screenshot captures the tab's viewport; format is "png" or "jpeg" and
+// mime is the matching image MIME type.
+func (c *Client) Screenshot(ctx context.Context, roomID, tabID, format string) ([]byte, string, error) {
+	wantMime := map[string]string{"png": "image/png", "jpeg": "image/jpeg"}[format]
+	if wantMime == "" {
+		return nil, "", dservice.ErrInvalidConfig
+	}
+	res, err := c.callTool(ctx, "native_browser_screenshot", screenshotArgs{RoomID: roomID, TabID: tabID, Format: format})
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	for _, block := range res.Content {
 		if block.Type != "image" {
 			continue
 		}
-		if block.MimeType != "image/png" {
-			return nil, dservice.ErrInvalidResponse
+		if block.MimeType != wantMime {
+			return nil, "", dservice.ErrInvalidResponse
 		}
-		png, err := base64.StdEncoding.DecodeString(block.Data)
-		if err != nil || len(png) > maxPNGBytes || len(png) < len(pngSignature) ||
-			!bytes.Equal(png[:len(pngSignature)], pngSignature) {
-			return nil, dservice.ErrInvalidResponse
+		data, err := base64.StdEncoding.DecodeString(block.Data)
+		if err != nil || len(data) > maxImageBytes || !validImage(format, data) {
+			return nil, "", dservice.ErrInvalidResponse
 		}
-		return png, nil
+		return data, wantMime, nil
 	}
-	return nil, dservice.ErrInvalidResponse
+	return nil, "", dservice.ErrInvalidResponse
+}
+
+// Evaluate runs expression in the page and returns its JSON value. It is
+// Core's own primitive — not exposed to agents. live skips the bridge's
+// busy/loading gates; Core sets it only for read-only programs.
+func (c *Client) Evaluate(ctx context.Context, roomID, tabID, expression string, awaitPromise, live bool) (json.RawMessage, error) {
+	res, err := c.callTool(ctx, "native_browser_evaluate", evaluateArgs{
+		RoomID: roomID, TabID: tabID, Expression: expression, AwaitPromise: awaitPromise, Live: live,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var out struct {
+		Value json.RawMessage `json:"value"`
+	}
+	if err := structured(res.StructuredContent, &out); err != nil {
+		return nil, err
+	}
+	if len(out.Value) == 0 {
+		return json.RawMessage("null"), nil
+	}
+	return out.Value, nil
+}
+
+// AddInitScript installs source as a document-start script on the tab and
+// returns the bridge-held identifier for later removal.
+func (c *Client) AddInitScript(ctx context.Context, roomID, tabID, source string, runImmediately bool) (string, error) {
+	res, err := c.callTool(ctx, "native_browser_add_init_script", addInitScriptArgs{
+		RoomID: roomID, TabID: tabID, Source: source, RunImmediately: runImmediately,
+	})
+	if err != nil {
+		return "", err
+	}
+	var out struct {
+		Identifier string `json:"identifier"`
+	}
+	if err := structured(res.StructuredContent, &out); err != nil {
+		return "", err
+	}
+	return out.Identifier, nil
+}
+
+// RemoveInitScript removes a script the tab holds; an unknown identifier
+// answers removed:false, not an error.
+func (c *Client) RemoveInitScript(ctx context.Context, roomID, tabID, identifier string) (bool, error) {
+	res, err := c.callTool(ctx, "native_browser_remove_init_script", removeInitScriptArgs{
+		RoomID: roomID, TabID: tabID, Identifier: identifier,
+	})
+	if err != nil {
+		return false, err
+	}
+	var out struct {
+		Removed bool `json:"removed"`
+	}
+	if err := structured(res.StructuredContent, &out); err != nil {
+		return false, err
+	}
+	return out.Removed, nil
+}
+
+// NetDrain reads the tab's recorded network events after a sequence
+// cursor — Core's lazy network log source.
+func (c *Client) NetDrain(ctx context.Context, roomID, tabID string, after int64, limit int) ([]dservice.NativeNetEvent, int64, int64, error) {
+	res, err := c.callTool(ctx, "native_browser_net_drain", netDrainArgs{
+		RoomID: roomID, TabID: tabID, After: after, Limit: limit,
+	})
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	var out struct {
+		Events  []dservice.NativeNetEvent `json:"events"`
+		Last    int64                     `json:"last"`
+		Dropped int64                     `json:"dropped"`
+	}
+	if err := structured(res.StructuredContent, &out); err != nil {
+		return nil, 0, 0, err
+	}
+	return out.Events, out.Last, out.Dropped, nil
+}
+
+// NavDrain reads the tab's recorded main-frame navigations after a
+// sequence cursor — the recording's navigation source, under the same
+// cursor rules as NetDrain.
+func (c *Client) NavDrain(ctx context.Context, roomID, tabID string, after int64, limit int) (dservice.NativeNavDrain, error) {
+	res, err := c.callTool(ctx, "native_browser_nav_drain", navDrainArgs{
+		RoomID: roomID, TabID: tabID, After: after, Limit: limit,
+	})
+	if err != nil {
+		return dservice.NativeNavDrain{}, err
+	}
+	var out dservice.NativeNavDrain
+	if err := structured(res.StructuredContent, &out); err != nil {
+		return dservice.NativeNavDrain{}, err
+	}
+	return out, nil
+}
+
+// FetchEnable arms the tab's Fetch interception; responseStage also
+// pauses responses.
+func (c *Client) FetchEnable(ctx context.Context, roomID, tabID string, responseStage bool) error {
+	res, err := c.callTool(ctx, "native_browser_fetch_enable", fetchEnableArgs{
+		RoomID: roomID, TabID: tabID, ResponseStage: responseStage,
+	})
+	if err != nil {
+		return err
+	}
+	var out struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := structured(res.StructuredContent, &out); err != nil {
+		return err
+	}
+	if out.Enabled == nil || !*out.Enabled {
+		return dservice.ErrInvalidResponse
+	}
+	return nil
+}
+
+// FetchDisable drops the tab's interception.
+func (c *Client) FetchDisable(ctx context.Context, roomID, tabID string) error {
+	res, err := c.callTool(ctx, "native_browser_fetch_disable", tabArgs{RoomID: roomID, TabID: tabID})
+	if err != nil {
+		return err
+	}
+	var out struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := structured(res.StructuredContent, &out); err != nil {
+		return err
+	}
+	if out.Enabled == nil || *out.Enabled {
+		return dservice.ErrInvalidResponse
+	}
+	return nil
+}
+
+// FetchWait long-polls the tab's oldest unanswered pause; nil means none
+// arrived inside timeoutMs.
+func (c *Client) FetchWait(ctx context.Context, roomID, tabID string, timeoutMs int) (*dservice.NativeFetchPause, error) {
+	res, err := c.callTool(ctx, "native_browser_fetch_wait", fetchWaitArgs{
+		RoomID: roomID, TabID: tabID, TimeoutMs: timeoutMs,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var out struct {
+		Request *fetchPauseJSON `json:"request"`
+	}
+	if err := structured(res.StructuredContent, &out); err != nil {
+		return nil, err
+	}
+	if out.Request == nil {
+		return nil, nil
+	}
+	return out.Request.pause()
+}
+
+// FetchAnswer resolves one queued pause; answered=false means the id was
+// already gone. The answer's error reason travels in the lowercase route
+// vocabulary and leaves here in the wire's own names.
+func (c *Client) FetchAnswer(ctx context.Context, roomID, tabID, requestID string, a dservice.NativeFetchAnswer) (bool, error) {
+	answer := a
+	if answer.ErrorReason != "" {
+		wire, ok := dservice.RouteErrorReasonWire[answer.ErrorReason]
+		if !ok {
+			return false, dservice.ErrInvalidConfig
+		}
+		answer.ErrorReason = wire
+	}
+	res, err := c.callTool(ctx, "native_browser_fetch_answer", fetchAnswerArgs{
+		RoomID: roomID, TabID: tabID, RequestID: requestID, NativeFetchAnswer: answer,
+	})
+	if err != nil {
+		return false, err
+	}
+	var out struct {
+		Answered *bool `json:"answered"`
+	}
+	if err := structured(res.StructuredContent, &out); err != nil {
+		return false, err
+	}
+	if out.Answered == nil {
+		return false, dservice.ErrInvalidResponse
+	}
+	return *out.Answered, nil
+}
+
+// ProfileApply pushes the profile's proxy and unpacked extensions onto
+// the tab's partition and returns what took and what did not.
+func (c *Client) ProfileApply(ctx context.Context, roomID, tabID, proxy string, extensions []string) (dservice.NativeProfileApply, error) {
+	if extensions == nil {
+		extensions = []string{}
+	}
+	res, err := c.callTool(ctx, "native_browser_profile_apply", profileApplyArgs{
+		RoomID: roomID, TabID: tabID, Proxy: proxy, Extensions: extensions,
+	})
+	if err != nil {
+		return dservice.NativeProfileApply{}, err
+	}
+	var out struct {
+		Applied    *[]string `json:"applied"`
+		NotApplied *[]string `json:"notApplied"`
+	}
+	if err := structured(res.StructuredContent, &out); err != nil {
+		return dservice.NativeProfileApply{}, err
+	}
+	if out.Applied == nil || out.NotApplied == nil {
+		return dservice.NativeProfileApply{}, dservice.ErrInvalidResponse
+	}
+	return dservice.NativeProfileApply{Applied: *out.Applied, NotApplied: *out.NotApplied}, nil
+}
+
+// Identity overrides the tab's user agent, locale, and time zone.
+func (c *Client) Identity(ctx context.Context, roomID, tabID string, id dservice.NativeIdentity) (dservice.BrowserPage, error) {
+	return c.pageTool(ctx, "native_browser_identity", identityArgs{
+		RoomID: roomID, TabID: tabID,
+		UserAgent: id.UserAgent, Locale: id.Locale, Timezone: id.Timezone,
+	})
+}
+
+// ProfileClear wipes a profile partition's storage.
+func (c *Client) ProfileClear(ctx context.Context, profile string) error {
+	res, err := c.callTool(ctx, "native_browser_profile_clear", profileArgs{Profile: profile})
+	if err != nil {
+		return err
+	}
+	var out struct {
+		Cleared *bool `json:"cleared"`
+	}
+	if err := structured(res.StructuredContent, &out); err != nil {
+		return err
+	}
+	if out.Cleared == nil || !*out.Cleared {
+		return dservice.ErrInvalidResponse
+	}
+	return nil
+}
+
+// pageTool calls a tool whose structuredContent is {page: {...}}.
+func (c *Client) pageTool(ctx context.Context, name string, args any) (dservice.BrowserPage, error) {
+	res, err := c.callTool(ctx, name, args)
+	if err != nil {
+		return dservice.BrowserPage{}, err
+	}
+	var out struct {
+		Page *pageJSON `json:"page"`
+	}
+	if err := structured(res.StructuredContent, &out); err != nil {
+		return dservice.BrowserPage{}, err
+	}
+	if out.Page == nil {
+		return dservice.BrowserPage{}, dservice.ErrInvalidResponse
+	}
+	return out.Page.page()
 }
 
 type roomArgs struct {
@@ -163,8 +453,9 @@ type roomArgs struct {
 }
 
 type openArgs struct {
-	RoomID string `json:"roomId"`
-	URL    string `json:"url"`
+	RoomID  string `json:"roomId"`
+	URL     string `json:"url"`
+	Profile string `json:"profile"`
 }
 
 type tabArgs struct {
@@ -176,6 +467,194 @@ type navigateArgs struct {
 	RoomID string `json:"roomId"`
 	TabID  string `json:"tabId"`
 	URL    string `json:"url"`
+}
+
+type historyArgs struct {
+	RoomID string `json:"roomId"`
+	TabID  string `json:"tabId"`
+	Delta  int    `json:"delta"`
+}
+
+type mouseArgs struct {
+	RoomID     string `json:"roomId"`
+	TabID      string `json:"tabId"`
+	Type       string `json:"type"`
+	X          int    `json:"x"`
+	Y          int    `json:"y"`
+	Button     string `json:"button"`
+	ClickCount int    `json:"clickCount"`
+}
+
+type wheelArgs struct {
+	RoomID string `json:"roomId"`
+	TabID  string `json:"tabId"`
+	X      int    `json:"x"`
+	Y      int    `json:"y"`
+	DeltaX int    `json:"deltaX"`
+	DeltaY int    `json:"deltaY"`
+}
+
+type keyArgs struct {
+	RoomID                string `json:"roomId"`
+	TabID                 string `json:"tabId"`
+	Type                  string `json:"type"`
+	Key                   string `json:"key"`
+	Code                  string `json:"code"`
+	Text                  string `json:"text"`
+	WindowsVirtualKeyCode int    `json:"windowsVirtualKeyCode"`
+	Modifiers             int    `json:"modifiers"`
+}
+
+type insertArgs struct {
+	RoomID string `json:"roomId"`
+	TabID  string `json:"tabId"`
+	Text   string `json:"text"`
+}
+
+type deviceArgs struct {
+	RoomID    string  `json:"roomId"`
+	TabID     string  `json:"tabId"`
+	Width     int     `json:"width"`
+	Height    int     `json:"height"`
+	DPR       float64 `json:"dpr"`
+	Mobile    bool    `json:"mobile"`
+	Touch     bool    `json:"touch"`
+	UserAgent string  `json:"userAgent"`
+}
+
+type screenshotArgs struct {
+	RoomID string `json:"roomId"`
+	TabID  string `json:"tabId"`
+	Format string `json:"format"`
+}
+
+type evaluateArgs struct {
+	RoomID       string `json:"roomId"`
+	TabID        string `json:"tabId"`
+	Expression   string `json:"expression"`
+	AwaitPromise bool   `json:"awaitPromise"`
+	Live         bool   `json:"live"`
+}
+
+type addInitScriptArgs struct {
+	RoomID         string `json:"roomId"`
+	TabID          string `json:"tabId"`
+	Source         string `json:"source"`
+	RunImmediately bool   `json:"runImmediately"`
+}
+
+type removeInitScriptArgs struct {
+	RoomID     string `json:"roomId"`
+	TabID      string `json:"tabId"`
+	Identifier string `json:"identifier"`
+}
+
+type netDrainArgs struct {
+	RoomID string `json:"roomId"`
+	TabID  string `json:"tabId"`
+	After  int64  `json:"after"`
+	Limit  int    `json:"limit"`
+}
+
+// navDrainArgs is the navigation ring's cursor drain — the same wire
+// shape as netDrainArgs.
+type navDrainArgs struct {
+	RoomID string `json:"roomId"`
+	TabID  string `json:"tabId"`
+	After  int64  `json:"after"`
+	Limit  int    `json:"limit"`
+}
+
+type fetchEnableArgs struct {
+	RoomID        string `json:"roomId"`
+	TabID         string `json:"tabId"`
+	ResponseStage bool   `json:"responseStage"`
+}
+
+type fetchWaitArgs struct {
+	RoomID    string `json:"roomId"`
+	TabID     string `json:"tabId"`
+	TimeoutMs int    `json:"timeoutMs"`
+}
+
+// fetchAnswerArgs embeds the answer so its fields serialize under the
+// bridge's own argument names.
+type fetchAnswerArgs struct {
+	RoomID string `json:"roomId"`
+	TabID  string `json:"tabId"`
+	// RequestID is the bridge's opaque per-pause id.
+	RequestID string `json:"requestId"`
+	dservice.NativeFetchAnswer
+}
+
+type profileApplyArgs struct {
+	RoomID     string   `json:"roomId"`
+	TabID      string   `json:"tabId"`
+	Proxy      string   `json:"proxy"`
+	Extensions []string `json:"extensions"`
+}
+
+type identityArgs struct {
+	RoomID    string `json:"roomId"`
+	TabID     string `json:"tabId"`
+	UserAgent string `json:"userAgent"`
+	Locale    string `json:"locale"`
+	Timezone  string `json:"timezone"`
+}
+
+type profileArgs struct {
+	Profile string `json:"profile"`
+}
+
+// fetchPauseJSON is the bridge's pause wire shape; headers arrive as
+// objects and become the domain's plain types here.
+type fetchPauseJSON struct {
+	RequestID       string            `json:"requestId"`
+	Stage           string            `json:"stage"`
+	URL             string            `json:"url"`
+	Method          string            `json:"method"`
+	ResourceType    string            `json:"resourceType"`
+	Headers         map[string]string `json:"headers"`
+	ResponseStatus  int               `json:"responseStatus"`
+	ResponseHeaders map[string]string `json:"responseHeaders"`
+}
+
+func (p fetchPauseJSON) pause() (*dservice.NativeFetchPause, error) {
+	if p.RequestID == "" || len(p.RequestID) > 128 ||
+		(p.Stage != "request" && p.Stage != "response") {
+		return nil, dservice.ErrInvalidResponse
+	}
+	pause := &dservice.NativeFetchPause{
+		RequestID:    p.RequestID,
+		Stage:        p.Stage,
+		URL:          p.URL,
+		Method:       p.Method,
+		ResourceType: p.ResourceType,
+		Headers:      p.Headers,
+	}
+	if p.Stage == "response" {
+		pause.ResponseStatus = p.ResponseStatus
+		pause.ResponseHeaders = sortedHeaderEntries(p.ResponseHeaders)
+	}
+	return pause, nil
+}
+
+// sortedHeaderEntries renders a header object as entries sorted by name
+// so the same set always produces the same order.
+func sortedHeaderEntries(h map[string]string) []dservice.HeaderEntry {
+	if len(h) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(h))
+	for k := range h {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	out := make([]dservice.HeaderEntry, 0, len(names))
+	for _, k := range names {
+		out = append(out, dservice.HeaderEntry{Name: k, Value: h[k]})
+	}
+	return out
 }
 
 // toolResult is the tools/call result: content blocks, the typed
@@ -203,34 +682,79 @@ func (c *Client) callTool(ctx context.Context, name string, args any) (toolResul
 }
 
 // toolFailure maps a tool error to the port's sentinels. Only the
-// tab_not_found prefix is read; every other server message collapses to
-// ErrOperation.
+// code prefix before ':' is read; every other server message collapses
+// to ErrOperation.
 func toolFailure(content []mcp.Content) error {
 	for _, block := range content {
 		if block.Type != "text" {
 			continue
 		}
-		if strings.HasPrefix(block.Text, tabNotFoundPrefix) {
+		code, detail, _ := strings.Cut(block.Text, ":")
+		switch code {
+		case "tab_not_found":
 			return dservice.ErrTabNotFound
+		case "tab_busy":
+			return dservice.ErrTabBusy
+		case "page_timeout":
+			return dservice.ErrPageTimeout
+		case "navigation_failed":
+			return dservice.ErrNavigationFailed
+		case "no_history_entry":
+			return dservice.ErrNoHistoryEntry
+		case "js_exception":
+			return &dservice.JSException{Detail: strings.TrimSpace(detail)}
 		}
 		break
 	}
 	return dservice.ErrOperation
 }
 
-// tabJSON is the bridge's tab shape; pointer fields tell a missing key from
-// an empty string.
+// tabJSON is one list entry: the tab ID and its page.
 type tabJSON struct {
-	TabID *string `json:"tabId"`
-	URL   *string `json:"url"`
-	Title *string `json:"title"`
+	TabID *string   `json:"tabId"`
+	Page  *pageJSON `json:"page"`
 }
 
 func (t tabJSON) tab() (dservice.NativeBrowserTab, error) {
-	if t.TabID == nil || t.URL == nil || t.Title == nil || !tabIDPattern.MatchString(*t.TabID) {
+	if t.TabID == nil || !tabIDPattern.MatchString(*t.TabID) || t.Page == nil {
 		return dservice.NativeBrowserTab{}, dservice.ErrInvalidResponse
 	}
-	return dservice.NativeBrowserTab{TabID: *t.TabID, URL: *t.URL, Title: *t.Title}, nil
+	page, err := t.Page.page()
+	if err != nil {
+		return dservice.NativeBrowserTab{}, err
+	}
+	return dservice.NativeBrowserTab{ID: *t.TabID, Page: page}, nil
+}
+
+// pageJSON is the bridge's page shape; pointer fields tell a missing key
+// from an empty string.
+type pageJSON struct {
+	URL     *string `json:"url"`
+	Title   *string `json:"title"`
+	Width   *int    `json:"width"`
+	Height  *int    `json:"height"`
+	Loading *bool   `json:"loading"`
+}
+
+func (p pageJSON) page() (dservice.BrowserPage, error) {
+	if p.URL == nil || p.Title == nil || p.Width == nil || p.Height == nil || p.Loading == nil {
+		return dservice.BrowserPage{}, dservice.ErrInvalidResponse
+	}
+	return dservice.BrowserPage{
+		URL: *p.URL, Title: *p.Title,
+		Width: *p.Width, Height: *p.Height, Loading: *p.Loading,
+	}, nil
+}
+
+// validImage checks the decoded bytes carry the format's signature.
+func validImage(format string, data []byte) bool {
+	switch format {
+	case "png":
+		return len(data) >= len(pngSignature) && bytes.Equal(data[:len(pngSignature)], pngSignature)
+	case "jpeg":
+		return len(data) >= len(jpegSignature) && bytes.Equal(data[:len(jpegSignature)], jpegSignature)
+	}
+	return false
 }
 
 // structured decodes structuredContent, reporting any malformed payload as

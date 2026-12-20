@@ -291,7 +291,7 @@ Full schemas, typed errors, and examples live in
 | `GET /api/conversations/{id}/export` | The whole thread as one JSON download (`Content-Disposition: attachment; filename=nusashell-<id>.json`): `{ exportedAt, conversation, messages }`, in the shapes the projection and messages routes serve. |
 | `POST /api/conversations/import/preview` · `POST /api/conversations/import` | Import one released export document — the same `{exportedAt, conversation, messages}` shape the export route serves, sent raw as `application/json` (media-type parameters allowed), at most 64 MiB, exactly one document (a JSONL stream or trailing data is `400 conversation_import_invalid_document`). Both answers are `Cache-Control: no-store`. **Preview** writes nothing and answers the plan: `{id, title, label, projectId, agentId, providerId, modelId, runtime, studio?, messageCount, existing, willOverwrite, noOp, busy?, renames, fallbacks, warnings, exportedAt, state, missingUploads}` — the effective names after fallbacks, `existing`/`willOverwrite`/`noOp` verdicts, ordered `renames` (`label`/`title`) and `fallbacks` (`projectId`/`agentId`/`providerId`/`modelId`/`runtime`, each `{field, from, to}`), `warnings` naming what an overwrite removes (picks and their screenshots, recordings, saved thread view, media descriptions — uploads not linked to picks remain; nothing merges) and what could not be carried, `missingUploads` counting distinct upload ids this install does not store (they import as unavailable references), `studio` present only when the effective runtime is `studio`, and `state`, the opaque confirm token `<application-state>.<sha256 of the exact request bytes>` — trailing whitespace included. The exported `workspace` is a source-install path and is never carried over: an existing room keeps the workspace and environment this install already selected for it, any other room lands with an empty workspace so the matched project or the environment driver's default applies, and a non-default environment with no registered driver falls back to the default — each adjustment named in `warnings` without echoing the source path. A studio document keeps its media binding only when this install's catalog holds the exported provider+model pair serving the exported kind (`image`, `video`, `speech`, or `music`) — kind, `studioOptions`, and `studioParams` then carry verbatim. A missing or wrong-kind pair falls back to the configured same-kind role when its model really serves the kind: the binding moves, options reset to that model's saved defaults (the binding-change rule), the call-owned params stay, and `fallbacks`/`warnings` report it. With no valid same-kind pair the transcript imports as an unbound harness room — `runtime` falls back, studio fields clear, and a warning says so; threads, agent, and fusion roles are never consulted for a studio room. **Confirm** requires `If-Match: "<state>"` — one strong quoted token, no wildcard, list, or weak tag: absent is `428 conversation_import_preview_required`, malformed `400 conversation_import_bad_state`, and a byte digest that differs from the body's is `409 conversation_import_stale` before the application is asked. The application re-digests under the room reservation, so a room that changed, appeared, or vanished since the preview is also `409 conversation_import_stale`; a busy room (turn, import, or open durable input) is `409 conversation_import_busy` and is never preempted; a room reserved for a live role is `409 conversation_import_protected`. Confirm answers the same fields plus `overwritten` — whether stored content was actually replaced. An identical document is a no-op: nothing is written, cleaned up, or notified, and the stored generation stays. |
 | `POST /api/uploads` | Multipart `file`, or JSON `{ "path" }` naming an absolute readable path, or a relative one resolved in the place's primary folder (the place is the query's `conversationId`, `projectId`, or `workspace`). The server reads the path itself and stores it like a multipart upload, so the browser never fetches its bytes. Keeps one file for the next message — `201 { "upload": { id, name, mediaType, size } }`. At most 25 MB (`413`); empty `400`; a missing or unreadable path `404`. A missing or generic media type is sniffed from the name, then the bytes. `turn.send` and `turn.edit` name it in `payload.uploads`. |
-| `POST /api/transcriptions` | Speech to text for the composer's voice input, on the model Settings assigns to transcription. Multipart `audio` (an audio type, or `video/webm`) and optional `language` (ISO-639-1). `200 { "text" }`. Missing or unreadable `400`; not audio `415`; over 25 MB `413`. |
+| `POST /api/transcriptions` | Speech to text for the composer's voice input. It runs the cloud model Settings assigns to transcription when one is assigned; otherwise the installed offline Whisper model (`media.stt_offline_model`) when `GET /api/media/offline` reports `stt.ready`; otherwise `409` "no speech-to-text is set". A failing cloud model is the answer — it never falls back to offline. Every speech path (this route, `read_file`/`read_media` audio, the media MCP `transcribe` and `speak` tools, and text to speech) follows the same rule. Multipart `audio` (an audio type, or `video/webm`) and optional `language` (ISO-639-1). `200 { "text" }`. Missing or unreadable `400`; not audio `415`; over 25 MB `413`. |
 | `POST /api/media/describe` | Multipart `kind` (`image`, `video`, or `audio`), exactly one `file`, optional `prompt` and optional `model` (`provider-id/model-id`, split at the first slash). The file part must use an explicit matching `image/*`, `video/*`, or `audio/*` media type; missing or `application/octet-stream` is `400`. The prompt is passed as-is; application rules decide whether it applies. Per-file caps are image 10 MiB, audio 50 MiB, video 100 MiB; body cap is the selected file cap plus 1 MiB framing. Answers `200 { "text", "model" }`; malformed input `400`, refused model/consent `409`, oversized input `413`, unavailable adapter `501`, upstream failure `502`. |
 | `POST /api/media/embeddings` | JSON `{ "model"?: "provider-id/model-id", "texts": [string] }`, body at most 1 MiB. Requires 1–256 non-blank texts; model splits at the first slash. Answers `{ "model": "p/m", "vectors": [[number, …], …] }` in input order. Invalid input `400`, request body over limit `413`, unavailable model/adapter `409`/`501`, upstream failure `502`. |
 | `POST /api/media/rerank` | JSON `{ "model"?: "provider-id/model-id", "query": string, "documents": [string] }`, body at most 1 MiB. Query and 1–256 documents must be non-blank; model splits at the first slash. Answers `{ "model": "p/m", "results": [{ "index", "score", "document" }] }` in returned order (score descending, ties by index ascending). Invalid input `400`, request body over limit `413`, unavailable model/adapter `409`/`501`, upstream failure `502`. |
@@ -300,9 +300,13 @@ Full schemas, typed errors, and examples live in
 | `POST /api/media/offline/stt/install` | Body `{ "model": "<catalog id>" }` — starts the whisper.cpp engine and model install in the background. `202 { "kind": "stt" }`; unknown model or unsupported platform `400`; an install already running `409`. Progress and the final `done`/`failed` arrive as `offline.install` frames on `/api/ws`. |
 | `POST /api/media/offline/stt/cancel` | Stops the running STT install. `204` whether or not one ran. |
 | `DELETE /api/media/offline/stt` | Removes the managed engine and every installed STT model. `204`; an install running `409`. |
-| `POST /api/media/offline/tts/install` | Body `{ "voice": "<catalog id>", "consent": bool }` — starts the piper engine and voice install in the background. `202 { "kind": "tts" }`; unknown voice `400`; a voice whose licence requires consent without `consent: true` `400`; unsupported platform `400`; an install already running `409`. On success `media.tts_offline_voice` records the voice. Progress and the final `done`/`failed` arrive as `offline.install` frames on `/api/ws`. |
+| `POST /api/media/offline/tts/install` | Body `{ "voice": "<catalog id>", "consent": bool }` — starts the piper engine and voice install in the background. `202 { "kind": "tts" }`; unknown voice `400`; a voice whose licence requires consent without `consent: true` `400`; unsupported platform `400`; an install already running `409`. Installing never changes the selection: the owner picks an installed voice in the speech role picker, which clears `models.speech` and sets `media.tts_offline_voice` in one `PATCH /api/settings`. Progress and the final `done`/`failed` arrive as `offline.install` frames on `/api/ws`. |
 | `POST /api/media/offline/tts/cancel` | Stops the running TTS install. `204` whether or not one ran. |
 | `DELETE /api/media/offline/tts` | Removes the piper engine and every installed voice, and clears the selected voice. `204`; an install running `409`. |
+| `GET /api/computer` | Computer use status — `{ platform, supported, pinnedVersion, installedVersion, updateAvailable, installing, enabled, pace, overlay, licence: { name, url }, runtime: { connected, tools, error? }, readiness: { checked, ready, text } }`. `platform` is `goos/goarch`; `supported` is false where no pinned Optimus asset exists for it; `installedVersion` is the staged release on disk (`""` when none); `updateAvailable` is an installed version that differs from `pinnedVersion`; `installing` reports a download in flight; `enabled`/`pace`/`overlay` mirror the `computer.*` settings leaves; `licence` names the licence Optimus ships under; `runtime` is the model runtime's connection to the built-in `computer` MCP server (`tools` counts the tools it offers; `error` is set when the server could not start); `readiness` is the screen probe's answer — `checked`/`ready` are false until the server is connected, then a `look` call with capture disabled must enumerate a display before `permissions` runs; `ready` false means the server has no reachable screen and `text` carries the probe's error or answer. |
+| `POST /api/computer/install` | Starts the pinned Optimus download, verify, and extract in the background. `202 {}`; an unsupported platform `400`; an install already running `409`; a build without the installer `501`. Progress and the final `done`/`failed` arrive as `computer.install` frames on `/api/ws`. |
+| `DELETE /api/computer` | Removes the install and turns `computer.enabled` off. `204`; an install running `409`; a build without the installer `501`. |
+| `POST /api/computer/permissions` | Runs the same screen probe as the status read — `look` with capture disabled must enumerate a display first — then asks Optimus to raise the OS permissions the desktop needs — the macOS Accessibility and Screen Recording prompts — and answers the readiness object `{ checked, ready, text }` (`200`; a tool-side failure still answers `200` with the error as `text` and `ready` false). `409` while the runtime is not connected. |
 | `GET /api/references?q=&kinds=&conversationId=&projectId=&workspace=` | Composer `@`/`/`/`#` choices for the place the draft belongs to — `{ "items": [{ kind, id, name, detail }], "truncated" }`: skills, MCP servers, the open browser tabs of the named thread (`kind: "browser_tab"`, `id` the server tab id, `name` its title, `detail` its URL), the memories the place's enabled scopes see (`kind: "memory"`, `id` the memory id, `name` its name, `detail` its description; a project's memory gates close their scopes here too), the automations whose name matches (`kind: "automation"`, `id` the automation id, `name` its name), the files and folders of the place's folders (the thread's or project's, else the workspace; `.gitignore` respected, `.git` skipped), and — only when `kinds` names `ticket` — the live tickets of the place's project (`kind: "ticket"`, `id` the ticket id, `name` its title, `detail` its board ref `#12`; archived tickets never list, and a query that is exactly a number or `#`-number names that ticket and leads the kind). `kinds` is a comma-separated list of candidate kind names (`skill`, `mcp`, `browser_tab`, `memory`, `automation`, `folder`, `file`, `ticket`); omitted or empty it defaults to every kind but `ticket`, so `/` and `@` results do not change, and an unknown name is `400`. Items are ordered by kind — command, skill, MCP, browser tab, memory, automation, folder, file, ticket — then inside each kind by name with `q`-prefix matches first. At most 25 per kind and 100 in all, `truncated` says some were left out. A `browser_tab` selection on `turn.send` may carry `url`, the tab URL the client last saw; the send resolves it — a live tab stores the server's URL, a closed one keeps the client's URL (or none) — and is never refused for a stale tab. |
 | `GET /api/roots?conversationId=&projectId=&workspace=` | The place's folders, primary first — `{ "data": ["/abs/dir", …] }`. |
 | `GET /api/files?path=&conversationId=&projectId=&download=` · `GET /api/conversations/{id}/files?path=` | Serves one file for preview: an absolute path, `~/…`, a `file:` URL, or a path relative to the place's primary folder (a trailing `:line` is tried off when the file is missing). Media and PDF open inline unless `download=1`; everything else downloads. `nosniff` and a sandboxing CSP (not on PDF); range requests work. Missing `404`; a live database file (`nusashell.db`, `secrets.db`, `whatsapp.db`, or their `-wal`/`-shm`/`-journal`) `409 live_database_file`. |
@@ -374,35 +378,43 @@ Full schemas, typed errors, and examples live in
 | `POST /api/boss/watchers/{ref}/run` | Run its check now and answer the watcher after the run; `409` while it already runs or the record is unsupported. |
 | `POST /api/boss/deliveries/{id}/dismiss` | Drop one tracked report delivery (`204`); unknown id `404`. |
 | `POST /api/boss/events` | Report a system event (or close one with `resolved: true`). Body `{key?, source?, severity?, title?, body?, resolved?}`. `200 {delivery:"resolved"}` when closed; `202 {delivery}` with `turn`, `steer`, `after_prompt`, `queued`, or `coalesced` when accepted. |
-| `GET /api/conversations/{id}/browser` | The thread's browser — `{ open: false }`, or `{ open: true, native: boolean, page: { url, title, width, height, loading }, device: { preset, width, height, dpr, mobile, touch, userAgent? }, lease: { controller?, agentLock }, profile, tabs? }`. `native` is `true` while a desktop bridge lease answers; then `tabs` lists every tab, one entry included, with the active one marked, and the desktop shell shows that tab in the Browser panel. While a desktop bridge lease is live the status answers from remembered native tabs — no bridge call; see [Desktop native browser](#desktop-native-browser). |
+| `GET /api/conversations/{id}/browser` | The thread's browser — `{ open: false }`, or `{ open: true, native: boolean, page: { url, title, width, height, loading }, device: { preset, width, height, dpr, mobile, touch, userAgent? }, lease: { controller?, agentLock }, profile, tabs?, recording?, loginOffer? }`. `recording` is the live recording as `{ id, status }` — `status` `recording` or `paused`, the same object the live view's `state` frame carries — absent when none runs, in both modes. `loginOffer` is `{ id, origin, username }` — a login the page just submitted, waiting for the owner's save or dismiss, the same object the live view's `state` frame carries — absent when none waits, in both modes; answer it with `POST …/browser/login-offer`. `native` is `true` while a desktop bridge lease answers; then `tabs` lists every tab, one entry included, with the active one marked, and the desktop shell shows that tab in the Browser panel. While a lease is live `page` and `device` are the live values the bridge reports for the current tab (`state`, bounded 2 s; a failure answers the fixed `502` problem), `lease.agentLock` is the room's lock, `profile` is the current tab's profile name, `tabs` lists every native tab with the current one marked `active`, `annotation {armed, pick?{x, y, seq}}` reports the annotate mode (below), and no remembered page state is returned; see [Desktop native browser](#desktop-native-browser). |
 | `POST /api/conversations/{id}/browser` | Opens the thread's browser for its owner, body `{url}` — on that address when one is given, a blank tab otherwise — and answers as the status read does. A bare host gets `https://`; only `http` and `https` are accepted, anything else is `400` before a browser starts. The agent's browser tools open the same session. When no Chrome or Chromium can be found the call fails; `GET /api/browser/install` says how to get one. While a desktop bridge lease is live `url` must be an absolute `http`/`https` address without credentials — it navigates the current tab or opens one, and an empty body shows the current tab (`400` when none); see [Desktop native browser](#desktop-native-browser). |
+| `POST /api/conversations/{conversationId}/browser/history` | Steps the current tab's history one entry — body `{"delta": -1 \| 1}` — and answers as the status read does. Any other delta `400 invalid_argument` (`browser history delta must be -1 or 1`); no entry to move to answers the status unchanged. With no browser open it answers `409 conflict` (`the thread has no browser open`); a native room with no tab answers `404 not_found` (`the desktop browser preview has no open tab`). |
+| `POST /api/conversations/{conversationId}/browser/reload` | Reloads the current tab; answers as the status read does. With no browser open it answers `409 conflict` (`the thread has no browser open`); a native room with no tab answers `404 not_found`. |
+| `POST /api/conversations/{conversationId}/browser/stop` | Stops the current tab's load; answers as the status read does. With no browser open it answers `409 conflict` (`the thread has no browser open`); a native room with no tab answers `404 not_found`. |
+| `PUT /api/conversations/{conversationId}/browser/device` | Applies a device preset — body `{"preset": "responsive" \| "desktop" \| "mobile" \| "tablet"}` (`custom` refused) — the same preset the live view's `emulate` frame applies; answers as the status read does. Anything else `400 invalid_argument` (`browser device preset is not one of responsive, desktop, mobile, tablet`). With no browser open it answers `409 conflict` (`the thread has no browser open`); a native room with no tab answers `404 not_found`. |
 | `GET /api/conversations/{id}/browser/ws` | Live view WebSocket (same Origin rule as `/api/ws`; `404` before the upgrade when no session runs — watching never starts one). The server sends `{type:"hello", viewer}`, `{type:"state", page, device, lease, profile, agentPointer?}` when the state changes (`page.loading` is the main frame loading; `agentPointer {x, y, action, seq}` is where the agent last acted — `click`, `hover`, or `scroll` — sent just before it acts; `seq` grows with each action) (slow viewers may skip intermediate snapshots; `device.preset` is `responsive`, `desktop`, `mobile`, `tablet`, or `custom`), binary JPEG frames (a screenshot first), `{type:"refused", message}`, `{type:"keyboard", editable}` after a touch, and `{type:"closed"}`. The viewer sends `takeover` / `release`, then while it holds the lease (and the agent has not locked input): `move {x,y,buttons}`, `down`/`up`/`click {x,y,button,clickCount}`, `wheel {x,y,deltaX,deltaY}`, `touch {phase,x,y}`, `key {key,modifiers}`, `text {text}`, `paste_files {files:[{name,mime,data}]}` (`data` base64; at most 4 files and 20 MB before encoding), `navigate {url}`, `back`, `forward`, `reload`, `stop`, `emulate {preset}` (`responsive`, `desktop`, `mobile`, or `tablet`). Separately, `fit {width,height}` sizes a responsive tab to the sender's pane: it needs no lease — a watching pane reports while no other viewer drives, and the driver, if any, owns the size. Coordinates are CSS pixels of the emulated viewport. A viewer that disconnects releases the lease. While a desktop bridge lease is live there is no live view: the upgrade is refused with the classified problem (`501 not_implemented`) before it starts; see [Desktop native browser](#desktop-native-browser). |
 | `POST /api/conversations/{id}/browser/annotate` | Marks the live page for the next message: body `{kind, x, y, width, height, marker}` — `element` (default) at `x,y`, `region` with a positive size, or `page`; coordinates are CSS pixels of the emulated viewport and `marker` is the badge number (≥1). Paints the badge, keeps a full-viewport PNG with it as an upload, removes the badge, and answers `201 { pickId, marker, descriptor, upload }`. The descriptor holds the selector, tag, role, accessible name, text, opening tag, rect, frame path, page URL and title, viewport, scroll, and resolved style. No element at the point `422`; another mark in flight `409`; no running session `409`. `turn.send` names the pick in `payload.annotations`. |
 | `POST /api/conversations/{id}/browser/annotate/preview` · `…/annotate/clear` | The element under `{x, y}` for a hover outline — `{ missed, skipped?, rect?, tagName?, name?, selector? }` (`skipped` while a mark is in flight) — and removing a badge left on the page (`204`). |
-| `GET /api/browser/profiles` | The browser profiles — `{ "data": [{ name, settings, running, tabs }] }`, the default one first. `settings` is the profile's `BrowserProfileSettings` (exec, window, userAgent, locale, timezone, proxy, extensions, args, headers, and the import `source` when imported); `running` is its browser process being up, `tabs` the threads' tabs open in it. |
-| `PUT /api/browser/profiles/{name}` | Replace a profile's settings (`BrowserProfileSettings`; `400` naming the field that is invalid, including a switch NusaShell owns). The import `source` is kept from the stored settings. Settings apply on the profile's next browser start; `POST …/restart` applies them to a running one. Answers `{data: BrowserProfile}`. |
-| `POST /api/browser/profiles/{name}/restart` | Closes the tabs in the profile and stops its browser gracefully (`204`; a stopped one is a no-op). |
-| `DELETE /api/browser/profiles/{name}` | Stops the profile's browser, removes its folder (cookies, storage, settings), forgets its saved logins, and purges its address-bar history (`204`). The default profile cannot be deleted (`400`). |
-| `GET /api/browser/import-sources` | The browser profiles on this host that can be imported — `{ "data": [{ kind, browser, label, userDataDir, profile?, exec?, running }] }`. |
-| `POST /api/browser/imports` | Create or replace (`replace: true`) a profile from one of those sources: body `BrowserImportRequest` — `{ name, kind, browser?, userDataDir, profile?, exec?, replace? }`. Answers `{data: { profile, copiedBytes?, cookies?, skipped?, warnings? }}`. `409` when the profile exists and `replace` is not set; a source inside the NusaShell profile folder is `400`. Chromium profiles are copied; a Firefox profile contributes its cookies only. |
+| `PUT /api/conversations/{id}/browser/annotate/mode` | Arms or disarms the native in-page pick listener — strict body `{"armed": boolean}` (`400` for anything else), answers as the status read does with `annotation` included. While a lease is live the listener is a capture-phase click handler installed on the current tab: each click is swallowed before the page sees it and recorded as `annotation.pick {x, y, seq}` in viewport CSS pixels, which the annotate routes then consume like viewer coordinates. The listener does not survive navigation — the next status read re-installs it while the room stays armed. Without a live lease `409 conflict` (`annotate mode is driven by the live view outside Desktop` — the chromedp view drives picks itself); a native room with no tab `404 not_found`. |
+| `GET /api/browser/profiles` | The browser profiles — `{ "data": [{ name, settings, running, tabs, notApplied }] }`, the default one first. `settings` is the profile's `BrowserProfileSettings` (exec, window, userAgent, locale, timezone, proxy, extensions, args, headers, and the import `source` when imported); `notApplied` is always present and names the settings fields this runtime cannot apply — empty under chromedp, and under a live Desktop lease `exec`, `window`, and `args` plus any extension path the Desktop could not load (not a directory, or no `manifest.json`), reported after the profile's tabs first opened. Without a lease `running` is its browser process being up and `tabs` the threads' tabs open in it; under a lease `running` means at least one native tab of the profile is open now and `tabs` counts the distinct threads holding one. |
+| `PUT /api/browser/profiles/{name}` | Replace a profile's settings (`BrowserProfileSettings`; `400` naming the field that is invalid, including a switch NusaShell owns). The import `source` is kept from the stored settings. Settings apply on the profile's next browser start — under a live Desktop lease, when a tab of the profile next opens; `POST …/restart` applies them to a running one. Answers `{data: BrowserProfile}`. |
+| `POST /api/browser/profiles/{name}/restart` | Closes the tabs in the profile and stops its browser gracefully (`204`; a stopped one is a no-op). Under a live Desktop lease it closes the profile's native tabs in every thread instead; the next open applies the settings again. |
+| `DELETE /api/browser/profiles/{name}` | Stops the profile's browser, removes its folder (cookies, storage, settings), forgets its saved logins, and purges its address-bar history (`204`). The default profile cannot be deleted (`400`). Under a live Desktop lease it first closes the profile's native tabs in every thread and clears the partition's storage (cookies, local and session storage, caches); the partition folder itself stays on disk because Electron cannot delete a live partition. |
+| `GET /api/browser/import-sources` | The browser profiles on this host that can be imported — `{ "data": [{ kind, browser, label, userDataDir, profile?, exec?, running }] }`. Under a live Desktop lease it answers `501 not_implemented` — `importing a browser profile is not available while the desktop browser is attached`. |
+| `POST /api/browser/imports` | Create or replace (`replace: true`) a profile from one of those sources: body `BrowserImportRequest` — `{ name, kind, browser?, userDataDir, profile?, exec?, replace? }`. Answers `{data: { profile, copiedBytes?, cookies?, skipped?, warnings? }}`. `409` when the profile exists and `replace` is not set; a source inside the NusaShell profile folder is `400`. Chromium profiles are copied; a Firefox profile contributes its cookies only. Under a live Desktop lease it answers the same `501 not_implemented` as the sources list. |
 | `GET /api/conversations/{conversationId}/browser/tabs` | The thread's tabs in open order — `{ "data": [{ id, url, title, active }] }`. Ids are `t1`, `t2`, … unique while the thread's browser runs; at most 10 per thread. A page's popup becomes a tab and active; it is attached after the browser opened it, so its first request can leave before the opener's header rules, routes, and scripts reach it. While a desktop bridge lease is live the list is the bridge's tabs with the same shape. |
-| `POST /api/conversations/{conversationId}/browser/tabs` | Opens a tab in the active tab's profile, body `{ "url"? }`; it becomes active. Answers `201 {data: BrowserState}`; a thread with 10 tabs is `409`. While a desktop bridge lease is live `url` follows the stricter native address rule. |
-| `PUT /api/conversations/{conversationId}/browser/tabs/{tab}/active` | Makes a tab active; the live view follows it. Answers `{data: BrowserState}`. While a desktop bridge lease is live this shows the tab in the desktop window. |
+| `POST /api/conversations/{conversationId}/browser/tabs` | Opens a tab in the active tab's profile, body `{ "url"? }`; it becomes active. Answers `201 {data: BrowserState}`; a thread with 10 tabs is `409`. While a desktop bridge lease is live `url` follows the stricter native address rule. While a lease is live the response has no `image`. |
+| `PUT /api/conversations/{conversationId}/browser/tabs/{tab}/active` | Makes a tab active; the live view follows it. Answers `{data: BrowserState}`. While a desktop bridge lease is live this shows the tab in the desktop window. While a lease is live the response has no `image`. |
 | `DELETE /api/conversations/{conversationId}/browser/tabs/{tab}` | Closes a tab (`204`). The most recently active remaining tab becomes active; closing the last one ends the thread's browser. While a desktop bridge lease is live this closes the tab in the desktop window; an already-gone tab is `404`. |
-| `PUT /api/conversations/{conversationId}/browser/profile` | Moves the thread's tab to another profile — body `{ "profile": "work" }` (empty is the default one). The page reloads there. Answers `{data: BrowserState}`, the same state the status read reports. |
+| `PUT /api/conversations/{conversationId}/browser/profile` | Moves the thread's tab to another profile — body `{ "profile": "work" }` (empty is the default one). The page reloads there. Under a live Desktop lease the thread's native tab closes and reopens at the same URL in the target profile — the page reloads there; a thread with no tab only records the profile for its next open. Answers `{data: BrowserState}`, the same state the status read reports. |
 | `GET /api/browser/history?q=&profile=&limit=` | Address-bar suggestions: pages the profile's tabs finished loading (http and https only) — `{ "data": [{ url, title, visits, visitedAt }] }`. An empty `q` is the most recent; otherwise pages whose url or title contains it, those starting with it (after the scheme and `www.`) first, then the most visited. No `profile` is the default one; `limit` defaults to 8, at most 50. |
 | `GET /api/conversations/{id}/browser/console` | What the open page logged and threw since it loaded, oldest first, at most the last 200 — `{ "data": [{ level, text, ts }] }` (`level` is `log`, `info`, `warn`, `error`, or `debug`; `ts` Unix ms). `404` when the thread's browser is not open; it never opens one. |
 | `POST /api/conversations/{id}/browser/eval` | Runs the owner's JavaScript in the open page, awaiting a promise: body `{expression}`, answer `{ value }` (the value as JSON). Empty `400`; over 64 KB, or a value over 256 KB, `413`; a thrown error `422` with its message; no open browser `404`. |
 | `GET /api/browser/install` | The browser executable: `{missing, execPath, searched, platform, proot, methods: [{id, label, detail, needsRoot}]}`. |
 | `POST /api/browser/install` | Body `{method}` from the offered ids; runs up to 15 minutes. `200` with `{execPath}` or `{error}`, plus `log` (the output's last 32 KB). |
-| `GET /api/conversations/{id}/browser/logins` · `GET /api/browser/logins?profile=` | Saved logins without passwords — for the page the thread's tab is on, or for a profile (all when empty): `{ "data": [{ id, profile, origin, username, updatedAt }] }`. The live view answers a save offer with `login {id, save, username?, password?}` and fills one with `autofill {id}` (needs the lease). |
-| `GET /api/conversations/{id}/recordings` | The thread's browser recordings, newest first — `{ "data": [{ id, status, profile, createdAt, startedAt, endedAt?, counts: {events, annotations, errors}, … }] }`. The live view starts and steers one with `record`, `pause_recording`, `resume_recording`, `stop_recording`. `turn.send` attaches one in `payload.recordingId`; a user message carries it as `recording: {id, status}`. |
-| `GET /api/conversations/{id}/recordings/{rec}/summary` · `…/events?after=&limit=&types=` | A recording's summary (plain text, written when it stops) and its timeline page `{ events, next, done }`. |
+| `GET /api/conversations/{id}/browser/logins` · `GET /api/browser/logins?profile=` | Saved logins without passwords — for the page the thread's tab is on, or for a profile (all when empty): `{ "data": [{ id, profile, origin, username, updatedAt }] }`. The live view answers a save offer with `login {id, save, username?, password?}` and fills one with `autofill {id}` (needs the lease); the REST twins below serve the same decisions in both modes. |
+| `POST /api/conversations/{id}/browser/login-offer` | The offer decision — body `{id, save, username?, password?}` (`id` 1–128 chars, `save` required, `username` ≤256, `password` ≤1024; unknown fields `400`). `save` true stores the login — the body fields override the captured values when present — `save` false dismisses; either way the answer is the browser status with `loginOffer` cleared. An unknown offer id is `404 not_found`. |
+| `POST /api/conversations/{id}/browser/logins/{loginId}/autofill` | Fills the picked saved login into the page — no body (a stray body is `400 invalid_argument`). `200` answers the browser status; a page with no matching login form is `409` (`the page has no login form to fill`), a login not for this page is `409` (`that login is not for this page`), an unknown login id or a thread with no browser is `404`. Works in both modes. |
+| `POST /api/conversations/{id}/recording/start` · `…/pause` · `…/resume` · `…/stop` | The owner recording controls — no body (a stray body is `400 invalid_argument`, `recording routes take no body`). Each answers the browser status, `recording` field included. `start` opens the thread's recording on the open browser — `409 conflict` (`the thread has no browser open`) when none runs, never launching one; `409` (`a recording is already running in this thread`) when one does, `404` on a native room with no tab. `pause`/`resume` flip the live recording — `409` (`no recording is running in this thread`) with none, `409` (`the recording cannot do that now: recording is …`) when the step does not apply. `stop` finalizes it — same `409` when none runs. While a desktop bridge lease is live every live native tab records as its own bundle; see [Desktop native browser](#desktop-native-browser). |
+| `GET /api/conversations/{id}/recordings` | The thread's browser recordings, newest first — `{ "data": [{ id, sessionId, status, profile, createdAt, startedAt, endedAt?, counts: {events, annotations, errors}, … }] }`. The live view starts and steers one with `record`, `pause_recording`, `resume_recording`, `stop_recording`, or the REST controls above. `turn.send` attaches one in `payload.recordingId`; a user message carries it as `recording: {id, status}`. |
+| `GET /api/conversations/{id}/recordings/{rec}/summary` · `…/events?after=&limit=&types=` · `…/network?after=&limit=` | A recording's summary (plain text, written when it stops), its timeline page `{ events, next, done }`, and its network sidecar page `{ lines, next, done }` — the request metadata `network.jsonl` keeps apart from the timeline. |
 | `DELETE /api/browser/logins/{id}` | Removes a saved login and its password. `204`. |
 | `DELETE /api/conversations/{id}/browser` | Ends the thread's browser session. `204`, also when none ran. While a desktop bridge lease is live this closes every native tab, best-effort. |
 | `GET /api/mcp-runtime` | The model runtime's live MCP connection state for every loaded server, owner-configured and plugin-contributed: `{ "data": { "<serverName>": { "connected": bool, "tools": number, "error"?: string } } }`. This is runtime status only; management remains owner-only under `/api/mcp-servers`. |
-| `GET /api/plugins` · `GET /api/plugins/{id}` | Installed plugins. List answers `{ "data": [plugin…] }`; one plugin answers the plugin projection: identity `name@marketplace`, manifest inventory, source, state, config rows, and MCP declarations with `runtimeName` for joining `/api/mcp-runtime`. Sensitive config values never appear — sensitive rows carry only `set`. Non-sensitive rows may carry `default`; `missing` is the server-owned required-key verdict. |
-| `POST /api/plugins` | Body either `{source}` for a direct install or `{marketplace, name}` for a marketplace entry. A `source` is `path`, `git`, or `npm`; an npm source names `package` and an exact `version`, is packed by the host `npm pack` with its bundled runtime, and runs no install script. `201` with the plugin. |
+| `GET /api/plugins` · `GET /api/plugins/{id}` | Installed plugins. List answers `{ "data": [plugin…] }`; one plugin answers the plugin projection: identity `name@marketplace`, manifest inventory, source, state, config rows, and MCP declarations with `runtimeName` for joining `/api/mcp-runtime`. Sensitive config values never appear — sensitive rows carry only `set`. Non-sensitive rows may carry `default`; a config row's `missing` is the server-owned required-key verdict. `components.missing` (always an array) lists component paths the manifest declares but the installed package does not contain, as `<key>: <declared path>` (`skills`, `commands`, `agents`, `hooks`, `mcpServers`) — for example `skills: ./skills` from a Git checkout whose skills are generated only into the published package. They are reported, never fatal. |
+| `POST /api/plugins` | Body either `{source}` for a direct install or `{marketplace, name}` for a marketplace entry. A `source` is `path`, `git`, or `npm`; an npm source names `package` and an exact `version`, is packed by the host `npm pack` with its bundled runtime, and runs no install script. `201` with the plugin. A direct `{source}` whose root holds a marketplace manifest (`.claude-plugin/marketplace.json`, `.agents/plugins/marketplace.json`, or `.cursor-plugin/marketplace.json`) and no plugin manifest is refused `409` with code `plugin_source_is_marketplace` — add it with `POST /api/plugin-marketplaces` and install its entries instead; a root with both manifests installs as a plugin. |
 | `POST /api/plugins/{id}/enable` · `POST /api/plugins/{id}/disable` | Enable or disable. Enable answers `{view, mcpCommands}`; missing required config or a hydration problem is `409`. |
 | `POST /api/plugins/{id}/update` | Re-fetch the stored source and answer `{view, upToDate}`. A source that now names another plugin is `409`. |
 | `PATCH /api/plugins/{id}/config` | Body `{set:{key:value}, unset:[key]}`; answers the plugin. Values are validated against the manifest. Sensitive values enter only the secret store and never response bodies. |
@@ -462,7 +474,7 @@ Full schemas, typed errors, and examples live in
 | `PATCH /api/websearch` | One change of behavior keys relative to `websearch.` — `enabled`, `backend`, `provider`, `model`, `agent`, `agent_options`, `limit`, `timeout`, `max_response_bytes`, `max_raw_bytes`, `user_agent`, `brave.enabled`, `serper.enabled`, `tavily.enabled`, `pixabay.enabled`, `pexels.enabled`, `youtube.enabled`, `github.enabled`, `github.search_issues` — values as JSON. All land or none do. Answers the same status. An empty body, or a key that cannot be set here, is `400`. A non-empty unknown `agent` is `400` before anything is written. |
 | `PUT /api/websearch/keys/{source}` | Stores a keyed source's key (`brave`, `serper`, `tavily`, `github`, `pixabay`, `pexels`, `youtube`): body `{value}`. An `env:NAME` reference is kept as given; any other value goes in the vault and the config points at it. A source that does nothing without a key is turned on. Answers the status. An unknown source is `404`; an empty value, or a `secret:` reference, is `400`; no vault and a raw key is `409`. |
 | `DELETE /api/websearch/keys/{source}` | Forgets a keyed source's key: the reference leaves the config and a vaulted value leaves the vault. Answers the status. An unknown source is `404`. |
-| `POST /api/websearch/test` | Runs one real search, fetch, or media search: body `{tool, query, limit, url, maxBytes}` — `tool` is `search`, `fetch`, or `media`; `media` uses `query` (and `limit`) like `search`. `200 { output?, text?, error?, durationMs }`; a failed call is an answer, not an error. With `backend=acp` and `tool=search` the test runs the configured agent path like a production search, including its Searchwire fallback. An empty query or URL, or an unknown tool, is `400`; a tool that is not available is `409`. |
+| `POST /api/websearch/test` | Runs one real search, fetch, or media search: body `{tool, query, limit, url, maxBytes}` — `tool` is `search`, `fetch`, or `media`; `media` uses `query` and `limit` like `search`, except `limit` is the per-kind page size (1 to 20, default 5 when omitted) and the body has no `page` — the test always asks page 1. `200 { output?, text?, error?, durationMs }`; a failed call is an answer, not an error. With `backend=acp` and `tool=search` the test runs the configured agent path like a production search, including its Searchwire fallback. An empty query or URL, or an unknown tool, is `400`; a tool that is not available is `409`. |
 | `GET /api/tools?conversationId=<id>` | Registered tool catalog for that room: `name`, `description`, `parameters`, `enabled`, `permission`. Without `conversationId`, uses the local starting catalog. Returns `404` when no tool catalog is wired. This is the registered set, not the room's wire surface: in a provider room the declared `tools[]` carries only the fixed tools plus the harness-owned `ask_owner`, `mcp_search`, `mcp_call`, and `tool_load` (and `summary` while folding). The rarely used built-in families — browser, media, chat, and parts of board, conversation, and memory — join `tools[]` only after the room activates them with `tool_load` or a direct call, and the owner's external MCP tools — listed here under their server-prefixed names — are reached through `mcp_search` (keyword, or `select:<ref>` for the full schema) and `mcp_call` (`{ref, arguments}`) instead of being declared or callable by name. |
 | `GET /api/fs/browse?path=` | Directory-only listing for the workspace picker — `{ "path", "parent", "roots": [{"name","path"}], "entries": [{"name","path","hidden"}], "truncated"?: true }`. Empty `path` defaults to the owner's home; `parent` ascends toward the filesystem root and `roots` jumps to `/` (or present drive letters on Windows). `path` must be absolute (`400`); missing directories are `404`, unreadable `403`. Listings cap at 1000 directories (`truncated: true` when more remain). |
 | `GET /api/fs/list?path=` | One directory's folders and files for the Files pane — `{ path, parent, dirs: [{name, path}], files: [{name, path, size}], truncated? }`, sorted by name without case. Same path rules as `/api/fs/browse`. |
@@ -530,19 +542,97 @@ answers; both paths register the same bridge.
   state and the Electron window and the web UI see the same tabs.
 - **Supported while live:** open and navigate
   (`POST /api/conversations/{id}/browser`, `POST …/browser/tabs`),
-  snapshot, screenshot (PNG `image/png`), the tab list and switches
-  (`GET …/tabs`, `PUT …/tabs/{tab}/active`, `DELETE …/tabs/{tab}`), and
-  close (`DELETE /api/conversations/{id}/browser` sweeps every tab,
+  status, the tab list and switches (`GET …/tabs`,
+  `PUT …/tabs/{tab}/active`, `DELETE …/tabs/{tab}`), history
+  (`POST …/browser/history`), reload and stop (`POST …/browser/reload`,
+  `POST …/browser/stop`), device presets (`PUT …/browser/device`,
+  `emulate`-equivalent), snapshot — the same ref-stamped text the
+  chromedp path returns — screenshot (PNG `image/png` from the Desktop
+  bridge; `browser_take_screenshot` stays JPEG), click and hover by ref
+  or xy, mouse move by xy, `press_key`, scroll, select option, fill —
+  plain fields batched, secret-referencing fields through the secret
+  type sequence (`[[env:NAME]]` resolves and masks exactly as on
+  chromedp; the value travels only through `Input.insertText`, never a
+  page expression) — type, wait for (text,
+  time), evaluate (`browser_evaluate`, `POST …/browser/eval` — promises
+  awaited, a page exception is `422`), the page console
+  (`browser_console_messages`, `GET …/browser/console` — the same
+  document-start tap the chromedp path installs fills the buffer), init
+  scripts (`browser_add_init_script`, `browser_remove_init_script` — the
+  room keeps the list and every native tab, present and future, gets it
+  at document start), the network log (`browser_network_log` — the same
+  `NetFilter` and `{entries, next}` answer; the bridge records each tab's
+  Network domain events into a bounded ring the Core drains lazily, so a
+  burst between reads still lands, capped like the chromedp log), wait
+  for response (`browser_wait_for_response` — the same poll, timeout,
+  and `408` text), WebSocket routes (`browser_route_ws`,
+  `browser_route_ws_clear` — the same `wsShimJS` document-start shim the
+  chromedp path installs, re-applied per tab; `reload` reloads every tab
+  of the room), request routes (`browser_route`, `browser_route_list`,
+  `browser_route_clear` — agent tools served by the lease, with no REST
+  route: the room keeps the same rule list the chromedp session does,
+  every live tab arms the bridge's Fetch domain, and Core answers each
+  pause through the same domain decisions, so fulfill, abort, delay,
+  continue, header ops, and `times` behave as on chromedp), annotation
+  (`POST …/browser/annotate`,
+  `…/annotate/preview`, `…/annotate/clear` — the same descriptor,
+  badge, PNG capture, and pick store; the pick point comes from the
+  in-page listener `PUT …/browser/annotate/mode` arms, whose clicks the
+  status read reports as `annotation.pick`), the agent lock, recording
+  (`POST …/recording/start`, `…/pause`, `…/resume`, `…/stop` — every
+  live native tab records as its own bundle, `sessionId`
+  `<conversation>/native`, `profile` `native`; the status read's
+  `recording` field reports the live one), and close
+  (`DELETE /api/conversations/{id}/browser` sweeps every tab,
+  best-effort), and the login vault — the same document-start tap the
+  chromedp session bundles captures submits into a per-room drain that
+  feeds `CaptureLogin` (a login captured on a native tab belongs to
+  that tab's profile), the status read's `loginOffer` reports the
+  pending offer, and the owner answers it and picks autofills through
+  `POST …/browser/login-offer` and `POST …/browser/logins/{loginId}/autofill`;
+  the agent's `browser_vault_fill` fills the page's saved login without
+  ever seeing the password — and browser profiles: the list
+  (`GET /api/browser/profiles`), the per-thread switch
+  (`PUT …/browser/profile`), restart and delete
+  (`POST …/profiles/{name}/restart`, `DELETE …/profiles/{name}`),
+  saved logins per profile, and address history recorded when a native
+  page finishes loading — and close
+  (`DELETE /api/conversations/{id}/browser` sweeps every tab,
   best-effort).
+- **Tab create and select answer no image.** While a lease is live,
+  creating and selecting a tab answer no image. `take_screenshot`
+  answers `502 upstream_error` until Desktop's pane shows that tab.
+- **Still `501 not_implemented` while live, each lifted by a later
+  phase:** paste files, profile import (`GET …/import-sources`,
+  `POST …/imports`), and the live view `GET …/browser/ws`. Read-only
+  stored data (a finished recording's summary, events, and network
+  lines, a saved annotation pick, the logins and profiles lists, the
+  address history) is unchanged.
+- **Profile settings apply when a tab of the profile opens**, not to
+  tabs already open — a switch, restart, or delete takes effect on the
+  next open. `exec`, `window`, and `args` are process-level in
+  chromedp and have no Desktop equivalent: they are recorded and
+  reported in the profile's `notApplied`. Extensions load only as
+  unpacked directories holding a `manifest.json`; anything else is
+  reported in `notApplied`, never silently dropped. A deleted profile's
+  partition folder stays on disk — Electron cannot delete a live
+  partition — so the next open of that name starts from empty storage,
+  not a removed directory.
+- **Native recording keeps chromedp's shape with known gaps.** The tap,
+  the pause/resume/stop controls, the per-tab bundles, and the stored
+  files are the same; what the bridge cannot see stays absent —
+  downloads are not recorded (the artifact list has none), the
+  pre-unload tail of in-page events is lost (pull-only drain), network
+  lines lack `documentUrl`, `initiatorUrl`, `frameId`, precise `ttfbMs`,
+  `encodedDataLength`, and redirect detail, and navigate events carry
+  `url` only — the title is provisional at commit.
+- **The lease's page, device, and tabs are read from Desktop** — the
+  status answers the bridge's live `state` for the current tab (bounded
+  2 s; a failure is the fixed `502` problem), never a page state Core
+  remembered.
 - **Addresses are stricter than chromedp's:** an absolute `http` or
   `https` URL without credentials — `about:blank`, bare hosts, and other
   schemes are `400`.
-- **Everything else is `501 not_implemented` before any side effect:**
-  input actions (click/hover/type/key/scroll/select/fill/wait), evaluate,
-  console, resize, emulate, profile, lock, annotate, network routes and
-  init scripts, room logins and vault fill, recording start/pause/stop,
-  and the live view `GET …/browser/ws`. Reads of stored data (a finished
-  recording's summary and events, a saved annotation pick) are unchanged.
 - **A live lease never falls back.** When the bridge calls fail, the
   room answers the fixed problems — `503 unavailable` (`the desktop
   browser preview is unavailable`), `502 upstream_error` (`the desktop
@@ -569,6 +659,47 @@ carry the same kept file as a content-pinned tool output attachment, not a
 second copy, including when the image exceeds the MCP inline limit. Text-only
 results do not write a file; if the image cannot be saved, the tool reports a
 failure. This does not change live-view frames or the owner's annotation uploads.
+
+### Computer use
+
+Optimus — the desktop controller NusaShell installs on the owner's
+machine — reaches models as the built-in MCP server `computer`, a name
+reserved like the other built-ins: an owner- or plugin-managed server may
+not claim it. The server is contributed to the runtime only while Optimus
+is installed and `computer.enabled` is on; it offers six tools —
+`look`, `act`, `act_consequential`, `open`, `windows`, and `permissions`
+(`listen` is never offered; it needs Mercury's voice protocol). The owner's
+`computer.pace` and `computer.overlay` choices ride to Optimus as plugin
+settings on every server start. The status read's `readiness` probes the
+screen for real: a `look` call with capture disabled must still enumerate
+a display before `permissions` answers, so a server with no desktop
+session reports `ready: false` with the probe's error rather than a
+permissions text it cannot honour.
+
+In an owner room with a person present, every `act` and
+`act_consequential` call waits on the owner's approval — Allow or Deny,
+every call, with no always-allow rule; the question reads "Use the mouse
+and keyboard on this computer" or, for `act_consequential`, "Commit
+something on this computer (send, buy, delete, submit, install, or change
+a setting)". `look`, `open`, `windows`, and `permissions` run without
+asking. Anything but an explicit Allow — declined, unanswered, or the
+wait cancelled — records "The owner denied this action, so nothing was
+done on the screen. Do not retry it unless the owner asks." as the call's
+ordinary result.
+
+A turn that is not an owner room with someone present — a
+contact-scoped turn, an automation run, or one with no answer surface —
+is refused every computer tool, `look` included, with "computer use is
+only available in the owner's own rooms with someone present". ACP agent
+sessions follow the same boundary: contact-scoped and automation turns
+are never given the server, while an owner room's session receives it and
+answers its own permission prompts.
+
+Screenshots the tools return are kept once under the conversation's
+`tool-output/` like every tool image. Only the two newest tool-output
+images in a request's history go on the wire to the model — for every
+tool, browser screenshots included; older ones travel as a one-line note
+naming the saved path.
 
 ### Source control
 
@@ -704,7 +835,7 @@ aliases, and the public URL a reverse proxy answers at; the URL opens no
 listener, and its host is folded into the accepted aliases), `conversation.*`, `service.*`, `log.*`,
 `notifications.desktop`, `notifications.sidekick`, and one `notifications.events.<category>` leaf per notifiable event (`reply_ready`, `approval`, `turn_failed`, `automation`, `update`, `boss_report`, `boss_urgent`, `contact_request`, `test`),
 `skills.improvement`, `memory.{enabled,learn,consolidation,rerank,maintain.at}`, `search.backfill`, `boss.enabled`, `boss.workspace`, `boss.heartbeat`,
-`boss.heartbeat_interval`, `chats.workspace` (the root each linked chat's room keeps its own folder under, `~/nusashell/chats` by default), `media.{reading_consent,stt_offline_model,stt_offline_language}` (the read_media consent switch and the offline speech model and language hints), and
+`boss.heartbeat_interval`, `chats.workspace` (the root each linked chat's room keeps its own folder under, `~/nusashell/chats` by default), `media.{reading_consent,stt_offline_model,stt_offline_language}` (the read_media consent switch and the offline speech model and language hints), `computer.{enabled,pace,overlay}` (the computer-use switch — default off — the `natural`/`fast` action pace, and the pointer-ring overlay — default on), and
 `models.*` (`models.{threads,chat}.{agent,provider,model,effort}` plus `models.threads.fusion` and `models.worker.{provider,model,effort}` — `threads` is what a new WebUI thread starts on;
 `models.utility.{agent,provider,model}` and `models.{embedding,rerank,transcription,image,video,speech,music,vision,guard}.{provider,model}`). `memory.enabled` is `on` or `off`, `memory.learn` is `on` or `off` (default `on`) — the nightly pass's learned-about-the-owner step, which keeps the stored learned lines but delivers none while off, `memory.consolidation` is `suggest` or `off`, `memory.rerank` is a JSON boolean that defaults to `false`, and `memory.maintain.at` is `off` or a local `HH:MM` (default `03:00`) scheduling the nightly memory pass; each is read on use, so a PATCH applies at once. `search.backfill` (default off): also index thread messages written before the Embedding model was set. Each message costs one embedding call. Off: only newer messages are searchable by meaning. `conversation.idle_compact` is `on` or `off`, default `on`, with `conversation.idle_compact_lead` a duration (default `60s`) and `conversation.idle_compact_min_tokens` an integer (default `32000`) — see [Idle compaction](#idle-compaction). `conversation.auto_continue` is a JSON boolean, default `false` — the server default a room's `autoContinue: "inherit"` follows for resuming interrupted turns; a room overrides it with `on` or `off` through `PATCH /api/conversations/{id}`. The leaf is read on use, so a PATCH applies to the next check. `server.hosts` is a JSON
 array of host aliases without ports. It excludes server internals (`App`
@@ -863,18 +994,23 @@ back. `web_fetch` keeps the Searchwire page fields and never reports
 same way. It has no provider-native or ACP path: every call runs the
 Searchwire metasearch and reports `backend: "searchwire"`.
 
-Input is `{query, kinds?, limit?, sources?}` — `query` is required; `kinds`
-restricts to `image`, `audio`, or `video` (case-insensitive); `limit` is the
-maximum results per kind, 1 to 50; `sources` names the registered media
-sources to query instead of all of them. A kind the selected sources do not
-serve, or a source name that is not registered, is ignored with a warning in
-`warnings`, not an error.
+Input is `{query, kinds?, limit?, page?, sources?}` — `query` is required;
+`kinds` restricts to `image`, `audio`, or `video` (case-insensitive);
+`limit` is the maximum results per kind on one page, 1 to 20 with a
+default of 5 — values outside the range are clamped, not rejected, and
+the configured `websearch.limit` does not apply to this tool; `page` is
+the 1-based page number, 1 to 10 with a default of 1, clamped the same
+way; `sources` names the registered media sources to query instead of
+all of them. A kind the selected sources do not serve, or a source name
+that is not registered, is ignored with a warning in `warnings`, not an
+error.
 
 Output is one JSON document:
 
 ```json
 {
   "query": "owner query",
+  "page": 1,
   "results": [
     {
       "kind": "video",
@@ -900,13 +1036,22 @@ Output is one JSON document:
 }
 ```
 
-`mediaUrl`, `thumbnailUrl`, `creator`, `licenseRaw`, `licenseUrl`, `width`,
-`height`, and `durationSeconds` are omitted when a source does not report
-them; `attribution`, `licenseKind`, and `sources` are always present, and
-`errors` and `warnings` appear only when non-empty. A source that fails
-lands in `errors` while the others' results still return; request-level
-warnings land in `warnings`. The tool returns links, thumbnails, and
-metadata only — it never downloads media.
+`page` is always present — the page the call answered, right after
+`query`. `mediaUrl`, `thumbnailUrl`, `creator`, `licenseRaw`, `licenseUrl`,
+`width`, `height`, and `durationSeconds` are omitted when a source does
+not report them; `attribution`, `licenseKind`, and `sources` are always
+present, and `errors` and `warnings` appear only when non-empty. A source
+that fails lands in `errors` while the others' results still return;
+request-level warnings land in `warnings`. `mediaUrl` is a direct file
+link: Internet Archive results resolve it through the item's metadata
+endpoint (one request per result) and leave it out when the item has no
+usable file, every Internet Archive result carries `thumbnailUrl`,
+YouTube results never carry `mediaUrl` — they reference the video page —
+and other sources carry it when the provider reports one. Results come
+in pages: an empty `results` on page 2 or later means there are no more,
+and paging is stateless — every call re-queries the sources, so a result
+can repeat across pages when a source reorders its answers. The tool
+returns links, thumbnails, and metadata only — it never downloads media.
 
 The keyless sources `openverse`, `commons`, and `internetarchive` always
 serve; `pixabay`, `pexels`, and `youtube` join when the owner stores their
@@ -1015,7 +1160,7 @@ successful non-2xx and has no body.)
 | 429 | `queue_full` | The room's mailbox is full — retry later. |
 | 500 | `internal` | Engine or deployment fault (adapter missing, tool loop limit, persistence failure). |
 | 500 | `update_failed` | An update install could not start for an unexpected reason. |
-| 501 | `not_implemented` | The desktop native browser preview does not support this operation — while a lease is live the browser surface answers only open/navigate, tabs, snapshot, screenshot, and close. |
+| 501 | `not_implemented` | The desktop native browser preview does not support this operation — while a lease is live the browser surface answers only the operations listed under [Desktop native browser](#desktop-native-browser); paste files, profile import, and the live view stay `501`. |
 | 502 | `upstream_error` | The provider call failed at the wire. |
 | 502 | `agent_contact_session` | A contact turn was refused because the agent answered it with the owner's own session id. NusaShell's own contract outcome — no `agentClass`. |
 | 503 | `unavailable` | The application is shutting down. |

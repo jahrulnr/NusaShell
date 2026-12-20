@@ -30,7 +30,7 @@ const maxTabsPerThread = 10
 // tabIdentity is what a tab presents: the profile's header rules, user agent,
 // language, and time zone. A tab opened from another inherits its opener's.
 type tabIdentity struct {
-	headers  []headerRule
+	headers  []dservice.RouteHeaderRule
 	baseUA   string
 	locale   string
 	timezone string

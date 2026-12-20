@@ -129,23 +129,35 @@ func (a *App) Mask(convID, text string) string {
 	return strings.NewReplacer(pairs...).Replace(text)
 }
 
-// fillSecrets fills fields in order: plain values through the native-setter
-// batch, values with references through secret typing. Every binding is
-// remembered before anything is typed.
-func (a *App) fillSecrets(ctx context.Context, convID string, s dservice.BrowserSession, fields []dservice.BrowserField, values map[string]string) (string, error) {
+// resolveFillFields expands a fill request's secret references before
+// any page work: a secret aimed at a non-text field refuses the whole
+// call, every binding is remembered for masking, and the resolved
+// fields keep request order with the secret flags parallel.
+func (a *App) resolveFillFields(convID string, fields []dservice.BrowserField, values map[string]string) ([]dservice.BrowserField, []bool, error) {
 	resolved := make([]dservice.BrowserField, len(fields))
 	secret := make([]bool, len(fields))
 	for i, f := range fields {
 		if hasSecretRef(f.Value) && nonTextFields[strings.ToLower(f.Type)] {
-			return "", apperror.New(400, "secret references go only into text fields", nil)
+			return nil, nil, apperror.New(400, "secret references go only into text fields", nil)
 		}
 		v, b, err := resolveSecrets(f.Value, values)
 		a.remember(convID, b)
 		if err != nil {
-			return "", err
+			return nil, nil, err
 		}
 		resolved[i], secret[i] = f, len(b) > 0
 		resolved[i].Value = v
+	}
+	return resolved, secret, nil
+}
+
+// fillSecrets fills fields in order: plain values through the native-setter
+// batch, values with references through secret typing. Every binding is
+// remembered before anything is typed.
+func (a *App) fillSecrets(ctx context.Context, convID string, s dservice.BrowserSession, fields []dservice.BrowserField, values map[string]string) (string, error) {
+	resolved, secret, err := a.resolveFillFields(convID, fields, values)
+	if err != nil {
+		return "", err
 	}
 	var details []string
 	var run []dservice.BrowserField

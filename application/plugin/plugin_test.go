@@ -3,6 +3,7 @@ package appplugin
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -604,4 +605,147 @@ func TestMarketplaceLifecycleAndInstallFromGitRelativeEntry(t *testing.T) {
 		t.Fatalf("marketplace files remain: %v", err)
 	}
 	_ = files
+}
+
+// writeMarketplaceRoot builds a bare skill bag (root skills/, no plugin
+// manifest) carrying a marketplace manifest at manifestRel — the shape a
+// marketplace repository has at its root.
+func writeMarketplaceRoot(t *testing.T, manifestRel, manifest string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "skills", "a"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "skills", "a", "SKILL.md"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	full := filepath.Join(dir, filepath.FromSlash(manifestRel))
+	if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestDirectInstallRefusesAMarketplaceRoot(t *testing.T) {
+	const manifest = `{"name":"cli-anything","plugins":[{"name":"cli-anything","source":"./cli-anything-plugin"}]}`
+	for _, rel := range []string{".claude-plugin/marketplace.json", ".cursor-plugin/marketplace.json", ".agents/plugins/marketplace.json"} {
+		t.Run(rel, func(t *testing.T) {
+			dir := writeMarketplaceRoot(t, rel, manifest)
+			app, _, _, _ := openApp(t, fakeFetcher{dir: dir, revision: "rev-1"})
+			ctx := context.Background()
+			_, err := app.Install(ctx, valueobject.PluginSource{Kind: enum.PluginSourcePath, Path: dir}, "")
+			if apperror.As(err).StatusCode() != 409 || apperror.As(err).Code() != "plugin_source_is_marketplace" {
+				t.Fatalf("install err = %v, want coded 409 plugin_source_is_marketplace", err)
+			}
+			for _, want := range []string{"cli-anything", "1 plugin(s)", "not a plugin package"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("message %q misses %q", err.Error(), want)
+				}
+			}
+			if list, lerr := app.List(ctx); lerr != nil || len(list) != 0 {
+				t.Fatalf("stored plugins = %v, %v", list, lerr)
+			}
+		})
+	}
+}
+
+func TestDirectInstallRefusesMalformedMarketplaceManifest(t *testing.T) {
+	dir := writeMarketplaceRoot(t, ".claude-plugin/marketplace.json", `{not json`)
+	app, _, _, _ := openApp(t, fakeFetcher{dir: dir})
+	ctx := context.Background()
+	_, err := app.Install(ctx, valueobject.PluginSource{Kind: enum.PluginSourcePath, Path: dir}, "")
+	if apperror.As(err).StatusCode() != 409 || apperror.As(err).Code() != "plugin_source_is_marketplace" {
+		t.Fatalf("install err = %v, want coded 409 plugin_source_is_marketplace", err)
+	}
+	if !strings.Contains(err.Error(), "could not be read") {
+		t.Fatalf("message %q misses malformed notice", err.Error())
+	}
+}
+
+func TestDirectInstallWithPluginAndMarketplaceManifestsInstalls(t *testing.T) {
+	dir := writeAppPackage(t, `{"name":"dual","version":"1.0"}`)
+	if err := os.MkdirAll(filepath.Join(dir, ".claude-plugin"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	market := `{"name":"dual-market","plugins":[{"name":"x","source":"./x"}]}`
+	if err := os.WriteFile(filepath.Join(dir, ".claude-plugin", "marketplace.json"), []byte(market), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app, _, _, _ := openApp(t, fakeFetcher{dir: dir})
+	v, err := app.Install(context.Background(), valueobject.PluginSource{Kind: enum.PluginSourcePath, Path: dir}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Name != "dual" || v.Format != enum.PluginFormatClaude.String() {
+		t.Fatalf("installed view = %+v", v)
+	}
+}
+
+func TestDirectInstallOfBarePackageStillInstalls(t *testing.T) {
+	dir := writeAppPackage(t, "")
+	app, _, _, _ := openApp(t, fakeFetcher{dir: dir})
+	v, err := app.Install(context.Background(), valueobject.PluginSource{Kind: enum.PluginSourcePath, Path: dir}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Format != enum.PluginFormatBare.String() || len(v.Components.Skills) != 1 || v.Components.Skills[0] != "skills/s" {
+		t.Fatalf("installed view = %+v", v)
+	}
+}
+
+func TestMarketplaceEntryInstallOfBarePackageIsNotRefused(t *testing.T) {
+	dir := writeMarketplaceRoot(t, ".claude-plugin/marketplace.json", `{"name":"cli-anything","plugins":[{"name":"cli-anything","source":"./cli-anything-plugin"}]}`)
+	app, _, _, _ := openApp(t, fakeFetcher{dir: dir})
+	v, err := app.Install(context.Background(), valueobject.PluginSource{Kind: enum.PluginSourcePath, Path: dir}, "cli-anything")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Marketplace != "cli-anything" || v.Format != enum.PluginFormatBare.String() {
+		t.Fatalf("installed view = %+v", v)
+	}
+}
+
+func TestPluginViewProjectsMissingComponents(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, ".claude-plugin"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `{"name":"proj","version":"1","skills":"./skills"}`
+	if err := os.WriteFile(filepath.Join(dir, ".claude-plugin", "plugin.json"), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app, _, _, _ := openApp(t, fakeFetcher{fetch: func(src valueobject.PluginSource) (string, string, func(), error) {
+		return src.Path, "", func() {}, nil
+	}})
+	ctx := context.Background()
+	v, err := app.Install(ctx, valueobject.PluginSource{Kind: enum.PluginSourcePath, Path: dir}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(v.Components.Missing) != 1 || v.Components.Missing[0] != "skills: ./skills" {
+		t.Fatalf("missing = %v", v.Components.Missing)
+	}
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"missing":["skills: ./skills"]`) {
+		t.Fatalf("view json = %s", raw)
+	}
+
+	full := writeAppPackage(t, `{"name":"full","version":"1"}`)
+	v2, err := app.Install(ctx, valueobject.PluginSource{Kind: enum.PluginSourcePath, Path: full}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw2, err := json.Marshal(v2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw2), `"missing":[]`) {
+		t.Fatalf("view json = %s", raw2)
+	}
 }

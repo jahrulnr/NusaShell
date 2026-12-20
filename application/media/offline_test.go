@@ -119,14 +119,16 @@ func newOfflineForTest(inst *fakeInstaller, settings OfflineSettings, log *event
 
 // ttsSelection captures the voice id SelectVoice persists.
 type ttsSelection struct {
-	mu  sync.Mutex
-	id  string
-	err error
+	mu    sync.Mutex
+	id    string
+	calls int
+	err   error
 }
 
 func (s *ttsSelection) set(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.calls++
 	s.id = id
 	return s.err
 }
@@ -135,6 +137,12 @@ func (s *ttsSelection) value() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.id
+}
+
+func (s *ttsSelection) count() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.calls
 }
 
 func newOfflineTTSForTest(inst *fakeInstaller, settings OfflineSettings, log *eventLog, sel *ttsSelection) *Offline {
@@ -611,7 +619,10 @@ func TestInstallTTSConsentRequired(t *testing.T) {
 	}
 }
 
-func TestInstallTTSSuccessSelectsVoice(t *testing.T) {
+// A successful install never writes the selection — installing changes
+// what is on disk, not which source the speech role runs; the owner
+// picks the voice in Settings → Models.
+func TestInstallTTSSuccessDoesNotSelectVoice(t *testing.T) {
 	voiceID := ttsVoiceID(t)
 	inst := &fakeInstaller{voiceFn: func(_ context.Context, v dservice.OfflineVoice, report func(dservice.OfflineInstallProgress)) {
 		report(dservice.OfflineInstallProgress{Phase: dservice.OfflinePhaseEngine, Message: "engine"})
@@ -627,8 +638,8 @@ func TestInstallTTSSuccessSelectsVoice(t *testing.T) {
 	if inst.voiceCalls != 1 {
 		t.Fatalf("InstallVoice calls = %d, want 1", inst.voiceCalls)
 	}
-	if sel.value() != voiceID {
-		t.Fatalf("selected voice = %q, want %q", sel.value(), voiceID)
+	if sel.count() != 0 || sel.value() != "" {
+		t.Fatalf("SelectVoice called %d times with %q — install must not change the selection", sel.count(), sel.value())
 	}
 	evs := log.all()
 	if len(evs) == 0 {

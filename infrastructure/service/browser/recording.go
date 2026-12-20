@@ -2,7 +2,8 @@ package browser
 
 // Capture sources feeding the active Recorder (recording Phase B):
 //
-//	L1 in-page tap — recordingTapJS buffers DOM events in window.__nusaRecBuf;
+//	L1 in-page tap — pagescript.RecordingTap buffers DOM events in
+//	    window.__nusaRecBuf;
 //	    they reach the Recorder through the __nusaRecPush binding (preferred)
 //	    or the ~1s evalQuiet drain of __nusaRecTake (covers contexts where the
 //	    binding is not installed yet).
@@ -32,8 +33,9 @@ import (
 
 const (
 	// recDrainInterval polls the in-page buffer — the fallback for contexts
-	// where the __nusaRecPush binding is not installed yet.
-	recDrainInterval = time.Second
+	// where the __nusaRecPush binding is not installed yet. It is the
+	// shared domain constant the native bridge drain uses too.
+	recDrainInterval = dservice.RecordingDrainInterval
 	// recNetPendingCap bounds the request-id table; overflow drops one
 	// pending entry's bookkeeping, never the recording itself.
 	recNetPendingCap = 1024
@@ -270,7 +272,7 @@ func (cap *recCapture) releaseDownloadArm() (dir string, apply bool) {
 	return rest[len(rest)-1].rec.DownloadsDir(), true
 }
 
-// watchRecBindings consumes the batches recordingTapJS pushes through the
+// watchRecBindings consumes the batches the tap pushes through the
 // __nusaRecPush binding — the preferred L1 path.
 func (s *Session) watchRecBindings(ctx context.Context, cap *recCapture, tab *chromedp.Target) {
 	for ev, err := range cdp.Events[runtime.EventBindingCalled](ctx, tab, runtime.BindingCalled) {

@@ -814,3 +814,57 @@ func TestPatchServerWriteOwnerPasswordGuard(t *testing.T) {
 		t.Fatalf("bind after the password = %s, want the written value", got)
 	}
 }
+
+// The computer-use leaves ride the same settings document: the master
+// switch, the pace (normalized to natural|fast on write), and the
+// overlay flag.
+func TestComputerLeavesRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	app := appsetting.New(repoconfig.NewLocal(), path)
+	r := router(Deps{Reads: app, Writes: app})
+
+	get := func() map[string]any {
+		t.Helper()
+		rec := do(r, "GET", "/api/settings")
+		if rec.Code != 200 {
+			t.Fatalf("GET /api/settings = %d: %s", rec.Code, rec.Body.String())
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+			t.Fatal(err)
+		}
+		return doc
+	}
+	patch := func(body string) *httptest.ResponseRecorder {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest("PATCH", "/api/settings", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(rec, req)
+		return rec
+	}
+
+	doc := get()
+	computer, _ := doc["computer"].(map[string]any)
+	if computer["enabled"] != false || computer["pace"] != "natural" || computer["overlay"] != true {
+		t.Fatalf("GET computer = %v, want the defaults", computer)
+	}
+	if rec := patch(`{"values":{"computer.enabled":true,"computer.pace":"fast","computer.overlay":false}}`); rec.Code != 200 {
+		t.Fatalf("PATCH computer = %d: %s", rec.Code, rec.Body.String())
+	}
+	doc = get()
+	computer, _ = doc["computer"].(map[string]any)
+	if computer["enabled"] != true || computer["pace"] != "fast" || computer["overlay"] != false {
+		t.Fatalf("doc after PATCH: computer = %v", computer)
+	}
+	// An unknown pace normalizes back to natural on write.
+	if rec := patch(`{"values":{"computer.pace":"zzz"}}`); rec.Code != 200 {
+		t.Fatalf("PATCH pace zzz = %d: %s", rec.Code, rec.Body.String())
+	}
+	doc = get()
+	computer, _ = doc["computer"].(map[string]any)
+	if computer["pace"] != "natural" {
+		t.Fatalf("pace after zzz = %v, want natural", computer["pace"])
+	}
+}

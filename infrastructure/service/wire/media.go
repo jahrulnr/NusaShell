@@ -19,6 +19,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
@@ -155,6 +156,13 @@ func Uncarried(a valueobject.Attachment, accepts string) string {
 		name = "attachment"
 	}
 	return WithSavedAt("(attached file: "+name+", "+a.MediaType()+" — not carried: this wire accepts "+accepts+")", a)
+}
+
+// OlderToolImage is the note standing in for a tool-output image a request
+// no longer carries: only the newest tool images ride the wire, and the
+// saved copy's path is what the model needs to find the rest.
+func OlderToolImage(a valueobject.Attachment) string {
+	return WithSavedAt("(older tool image omitted — only the "+strconv.Itoa(entity.ToolImagesOnWire)+" newest tool images are sent)", a)
 }
 
 // pluralModality names the modality as a denominal object: "images" and

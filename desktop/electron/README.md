@@ -45,12 +45,13 @@ with the running Core as a **lease**, whichever way the Core was reached:
   once on a current build.
 - While a lease is live, **every** room's browser calls — Web UI,
   desktop window, channels, automations — route to these Chromium tabs,
-  keyed by room, so each room keeps one browser state. Supported: open
-  and navigate, snapshot, screenshot (PNG), tab list, tab select, tab
-  close, and the room's close sweep. Everything else — input, evaluate,
-  console, resize, emulate, profile, lock, annotate, network routes and
-  init scripts, logins and vault, recording, live view — answers `501
-  not_implemented` before any side effect.
+  keyed by room, so each room keeps one browser state. The bridge serves
+  the twenty-seven typed primitives of the private MCP contract below —
+  tab lifecycle, navigation and history, live page state, JavaScript
+  evaluate, pointer/keyboard/text input, device emulation, profile
+  partitions and identity, and PNG/JPEG screenshots — and Core maps its
+  browser operations onto them. Operations the bridge has no primitive
+  for still answer `501 not_implemented` before any side effect.
 - A live lease whose bridge calls fail answers fixed errors and never
   falls back to chromedp; lease expiry or release returns rooms to
   chromedp.
@@ -102,7 +103,7 @@ lease expiry — never touching a live install. Run it as
 `node tests/desktop-native-e2e.mjs --electron /path/to/electron` (`--keep`
 retains the evidence directory it prints).
 
-### Private MCP contract (#296)
+### Private MCP contract
 
 For manual development only, start the Electron executable with
 `NUSASHELL_ELECTRON_BROWSER_MCP_TOKEN` set to a freshly generated 32-byte random
@@ -123,24 +124,59 @@ There is no SSE stream and no MCP session ID. Requests with a browser `Origin`
 header or a nonmatching `Host` are rejected. The listener and all native tabs
 close with the shell.
 
+Every tab-scoped tool takes `roomId` and `tabId`; every tool that returns a
+page reports `page` = `{ url (≤4096), title (≤512), width, height,
+loading }`, where `width`/`height` are the tab's CSS-pixel layout viewport.
+
 | Tool suffix (`native_browser_…`) | Arguments | Result |
 | --- | --- | --- |
-| `open` | `roomId`, `url` | Open a new tab in the Browser panel slot; return `tabId`, `url`, `title` |
-| `list` | `roomId` | `tabs` visible to that room |
-| `navigate` | `roomId`, `tabId`, `url` | Navigate and return tab metadata |
-| `show` | `roomId`, `tabId` | Focus and return tab metadata |
+| `open` | `roomId`, `url`, `profile` (`[A-Za-z0-9_-]{1,64}`) | `{ tabId, page }` — new tab in the Browser panel slot, in the profile's persistent partition |
+| `list` | `roomId` | `{ tabs: [{ tabId, page }] }` visible to that room |
+| `show` | `roomId`, `tabId` | `{ page }` — focus when displayed |
 | `close` | `roomId`, `tabId` | `{ "closed": true }` |
-| `snapshot` | `roomId`, `tabId` | Tab metadata plus `text` (main-frame accessibility tree) and `truncated` |
-| `screenshot` | `roomId`, `tabId` | MCP `image` content, base64 `image/png` |
+| `state` | `roomId`, `tabId` | `{ page }` — live read, bounded 2 s |
+| `navigate` | `roomId`, `tabId`, `url` | `{ page }` |
+| `history` | `roomId`, `tabId`, `delta` (`-1` or `1`) | `{ page }` |
+| `reload` | `roomId`, `tabId` | `{ page }` |
+| `stop` | `roomId`, `tabId` | `{ page }` |
+| `evaluate` | `roomId`, `tabId`, `expression` (1–65536), `awaitPromise`, `live` | `{ value }` — `live` skips the busy/loading gates for read-only programs |
+| `add_init_script` | `roomId`, `tabId`, `source` (1–131072), `runImmediately` | `{ identifier }` (1–128) — document-start script; `runImmediately` also evaluates it now |
+| `remove_init_script` | `roomId`, `tabId`, `identifier` (1–128) | `{ removed }` — `false` for an identifier the tab does not hold |
+| `net_drain` | `roomId`, `tabId`, `after` (0–2^53−1), `limit` (1–500) | `{ events, last, dropped }` — network events with `seq > after`, oldest first |
+| `nav_drain` | `roomId`, `tabId`, `after` (0–2^53−1), `limit` (1–500) | `{ events, last, dropped }` — main-frame navigations, in-page moves, and finished loads (`navigate`/`loaded` kinds) with `seq > after`, oldest first |
+| `mouse` | `roomId`, `tabId`, `type` (`move`/`press`/`release`), `x`, `y`, `button`, `clickCount` (1–3) | `{ page }` |
+| `wheel` | `roomId`, `tabId`, `x`, `y`, `deltaX`, `deltaY` (−10000–10000) | `{ page }` |
+| `key_event` | `roomId`, `tabId`, `type` (`keyDown`/`keyUp`/`char`), `key`, `code`, `text`, `windowsVirtualKeyCode`, `modifiers` | `{ page }` |
+| `insert_text` | `roomId`, `tabId`, `text` (1–65536) | `{ page }` |
+| `device` | `roomId`, `tabId`, `width`, `height`, `dpr`, `mobile`, `touch`, `userAgent` (`""` = real UA) | `{ page }` — a later `identity` user agent wins over this one until `device` runs again (last write wins) |
+| `profile_apply` | `roomId`, `tabId`, `proxy` (≤512, `""` = direct), `extensions` (≤16 absolute paths) | `{ applied, notApplied }` — proxy plus unpacked extension dirs loaded into the tab's profile partition; non-directory or manifest-less paths are reported, not loaded |
+| `identity` | `roomId`, `tabId`, `userAgent` (≤512, `""` = real UA), `locale` (≤64, `""` = default), `timezone` (≤64, `""` = default) | `{ page }` — per-tab Emulation overrides; last UA write wins against `device`, Core decides precedence |
+| `profile_clear` | `profile` | `{ "cleared": true }` — wipes the named profile partition's cookies, storage, and cache for every tab sharing it, open or not; the partition folder stays on disk |
+| `screenshot` | `roomId`, `tabId`, `format` (`png`/`jpeg`) | MCP `image` content, base64, quality 75 for JPEG |
+| `fetch_enable` | `roomId`, `tabId`, `responseStage` | `{ "enabled": true }` — Fetch-domain pauses on every request, plus responses when `responseStage` |
+| `fetch_disable` | `roomId`, `tabId` | `{ "enabled": false }` — queued pauses continue unchanged first |
+| `fetch_wait` | `roomId`, `tabId`, `timeoutMs` (0–1000) | `{ request }` — oldest unanswered pause or `null`; one waiter per tab |
+| `fetch_answer` | `roomId`, `tabId`, `requestId`, `action` (`fulfill`/`fail`/`continue`/`continueResponse`), `url?`, `headers?`, `status?`, `responseHeaders?`, `bodyBase64?`, `errorReason?` | `{ "answered": boolean }` — `false` for a stale or unknown requestId |
 
 Other successes return JSON in `structuredContent` and a matching text block.
-Tool errors return `isError` and a short code in the text block, for example
-`tab_not_found` for an unknown, closed, or wrong-room tab. Navigation accepts only
-HTTP(S) URLs without embedded credentials. Tabs in each room share an in-memory
-browser session that is discarded when Desktop exits; other rooms and Core's UI
-do not share it. Popups, downloads, and permission grants are disabled. The
-preview does not expose arbitrary JavaScript/CDP, element references, Go browser
-profiles, or an in-chat control for switching the browser backend.
+Tool errors return `isError` and a short code in the text block. Codes:
+`tab_not_found` (unknown, closed, or wrong-room tab), `tab_busy` (the tab is
+mid-operation or a second debugger attach), `page_timeout`,
+`navigation_failed`, `js_exception` (evaluate threw; first line ≤160 chars),
+`no_history_entry`, `capture_failed`, `capture_too_large` (>4 MiB),
+`invalid_arguments` (schema violation; no side effect), `browser_failed`
+(unexpected), plus the lifecycle codes `unsupported_url`,
+`browser_unavailable`, `tab_limit`, `profile_limit` (32 profile
+partitions), `proxy_failed`, and `extension_failed`. Argument schemas are
+enforced strictly: every declared property is required and unknown keys are
+rejected. Navigation accepts only HTTP(S) URLs without embedded credentials.
+Every tab opens in a persistent partition `persist:nusashell-profile-<profile>`
+shared by all rooms using that profile — cookies and storage survive Desktop
+restarts, and Core's UI does not share them. Popups, downloads,
+and permission grants are disabled. The bridge exposes typed primitives
+only — no raw CDP passthrough, no element references, no Go browser profile
+settings beyond the proxy/extension/identity primitives above, and no
+in-chat control for switching the browser backend.
 
 Core reaches the bridge through the lease `PUT
 /api/desktop/browser-bridge` — the endpoint and token travel in that

@@ -6,6 +6,7 @@ package httpbrowser
 import (
 	"context"
 	"encoding/json"
+	"unicode/utf8"
 
 	"strconv"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	appbrowser "github.com/jahrulnr/nusashell/application/browser"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/internal/transport"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -24,7 +26,11 @@ import (
 // Service is the browser use case. *appbrowser.App satisfies it.
 type Service interface {
 	Start(ctx context.Context, convID, url string) error
-	Status(convID string) (dservice.BrowserState, bool)
+	Status(ctx context.Context, convID string) (dservice.BrowserState, bool, error)
+	History(ctx context.Context, convID string, step int) (appbrowser.Result, error)
+	Reload(ctx context.Context, convID string) error
+	StopLoading(ctx context.Context, convID string) error
+	SetDevicePreset(ctx context.Context, convID, preset string) error
 	Profile(ctx context.Context, convID, profile string) (appbrowser.Result, error)
 	Tabs(ctx context.Context, convID string) ([]dservice.BrowserTab, error)
 	NewTab(ctx context.Context, convID, url string) (appbrowser.Result, error)
@@ -34,20 +40,27 @@ type Service interface {
 	SaveProfile(ctx context.Context, name string, s valueobject.BrowserProfileSettings) (dservice.BrowserProfile, error)
 	RestartProfile(name string) error
 	DeleteProfile(ctx context.Context, name string) error
-	ImportSources() []valueobject.BrowserImportSource
+	ImportSources() ([]valueobject.BrowserImportSource, error)
 	Import(ctx context.Context, req dservice.BrowserImportRequest) (dservice.BrowserImportResult, error)
 	Close(convID string)
 	PageLogins(ctx context.Context, convID string) ([]appbrowser.LoginView, error)
 	Logins(ctx context.Context, profile string) ([]appbrowser.LoginView, error)
 	DeleteLogin(ctx context.Context, id string) error
+	DecideLogin(ctx context.Context, convID, id string, save bool, username, password *string) error
+	Autofill(ctx context.Context, convID, id string) (bool, error)
 	PageConsole(ctx context.Context, convID string) ([]appbrowser.ConsoleEntry, error)
 	RunScript(ctx context.Context, convID, expression string) (json.RawMessage, error)
 	Visited(ctx context.Context, profile, query string, limit int) ([]drepo.BrowserVisit, error)
 	Recordings(convID string) []drepo.RecordingMeta
 	Recording(convID, id string) (drepo.RecordingReader, error)
+	StartRecording(ctx context.Context, convID, env string) (drepo.RecordingMeta, error)
+	PauseRecording(convID string) error
+	ResumeRecording(convID string) error
+	StopRecording(convID string) (drepo.RecordingMeta, error)
 	Annotate(ctx context.Context, convID string, in appbrowser.AnnotateInput) (appbrowser.AnnotationPick, error)
 	PreviewAnnotate(ctx context.Context, convID string, x, y float64) (dservice.BrowserMarkPreview, error)
 	ClearAnnotate(ctx context.Context, convID string)
+	SetAnnotateMode(ctx context.Context, convID string, armed bool) (appbrowser.Result, error)
 	InstallOffer() (dservice.BrowserInstallOffer, error)
 	Install(ctx context.Context, method string) (appbrowser.InstallResult, error)
 }
@@ -60,6 +73,10 @@ func Register(api *gin.RouterGroup, svc Service) {
 	s := &server{svc: svc}
 	api.GET("/conversations/:id/browser", s.status)
 	api.POST("/conversations/:id/browser", s.start)
+	api.POST("/conversations/:id/browser/history", s.historyStep)
+	api.POST("/conversations/:id/browser/reload", s.reload)
+	api.POST("/conversations/:id/browser/stop", s.stopLoading)
+	api.PUT("/conversations/:id/browser/device", s.setDevice)
 	api.GET("/browser/profiles", s.profiles)
 	api.PUT("/browser/profiles/:name", s.saveProfile)
 	api.POST("/browser/profiles/:name/restart", s.restartProfile)
@@ -74,24 +91,36 @@ func Register(api *gin.RouterGroup, svc Service) {
 	api.GET("/browser/install", s.installOffer)
 	api.POST("/browser/install", s.install)
 	api.GET("/conversations/:id/browser/logins", s.pageLogins)
+	api.POST("/conversations/:id/browser/login-offer", s.loginOffer)
+	api.POST("/conversations/:id/browser/logins/:login/autofill", s.autofill)
 	api.GET("/browser/logins", s.logins)
 	api.GET("/browser/history", s.history)
 	api.GET("/conversations/:id/browser/console", s.console)
 	api.POST("/conversations/:id/browser/eval", s.eval)
 	api.DELETE("/browser/logins/:id", s.deleteLogin)
+	api.POST("/conversations/:id/recording/start", s.recordingStart)
+	api.POST("/conversations/:id/recording/pause", s.recordingPause)
+	api.POST("/conversations/:id/recording/resume", s.recordingResume)
+	api.POST("/conversations/:id/recording/stop", s.recordingStop)
 	api.GET("/conversations/:id/recordings", s.recordings)
 	api.GET("/conversations/:id/recordings/:rec/summary", s.summary)
 	api.GET("/conversations/:id/recordings/:rec/events", s.events)
+	api.GET("/conversations/:id/recordings/:rec/network", s.network)
 	api.DELETE("/conversations/:id/browser", s.close)
 	api.POST("/conversations/:id/browser/annotate", s.annotate)
 	api.POST("/conversations/:id/browser/annotate/preview", s.previewAnnotate)
 	api.POST("/conversations/:id/browser/annotate/clear", s.clearAnnotate)
+	api.PUT("/conversations/:id/browser/annotate/mode", s.annotateMode)
 }
 
 type server struct{ svc Service }
 
 func (s *server) status(c *gin.Context) {
-	st, open := s.svc.Status(c.Param("id"))
+	st, open, err := s.svc.Status(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
 	if !open {
 		c.JSON(http.StatusOK, gin.H{"open": false})
 		return
@@ -99,6 +128,15 @@ func (s *server) status(c *gin.Context) {
 	out := gin.H{"open": true, "native": st.Native, "page": st.Page, "device": st.Device, "lease": st.Lease, "profile": st.Profile}
 	if st.Native {
 		out["tabs"] = st.Tabs
+	}
+	if st.Annotation != nil {
+		out["annotation"] = st.Annotation
+	}
+	if st.Recording != nil {
+		out["recording"] = st.Recording
+	}
+	if st.LoginOffer != nil {
+		out["loginOffer"] = st.LoginOffer
 	}
 	c.JSON(http.StatusOK, out)
 }
@@ -113,6 +151,67 @@ func (s *server) start(c *gin.Context) {
 		return
 	}
 	if err := s.svc.Start(c.Request.Context(), c.Param("id"), body.URL); err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	s.status(c)
+}
+
+// historyStep moves one entry back (-1) or forward (1) in the current
+// tab's history and answers as status does.
+func (s *server) historyStep(c *gin.Context) {
+	var body struct {
+		Delta int `json:"delta"`
+	}
+	if !transport.DecodeJSON(c, &body) {
+		return
+	}
+	if body.Delta != -1 && body.Delta != 1 {
+		transport.WriteProblem(c, http.StatusBadRequest, "invalid_argument",
+			"browser history delta must be -1 or 1")
+		return
+	}
+	if _, err := s.svc.History(c.Request.Context(), c.Param("id"), body.Delta); err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	s.status(c)
+}
+
+// reload reloads the current tab and answers as status does.
+func (s *server) reload(c *gin.Context) {
+	if err := s.svc.Reload(c.Request.Context(), c.Param("id")); err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	s.status(c)
+}
+
+// stopLoading stops the current tab's load and answers as status does.
+func (s *server) stopLoading(c *gin.Context) {
+	if err := s.svc.StopLoading(c.Request.Context(), c.Param("id")); err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	s.status(c)
+}
+
+// setDevice applies one named device preset — the same set the live
+// view's emulate frame accepts — and answers as status does.
+func (s *server) setDevice(c *gin.Context) {
+	var body struct {
+		Preset string `json:"preset"`
+	}
+	if !transport.DecodeJSON(c, &body) {
+		return
+	}
+	_, known := appbrowser.Presets[body.Preset]
+	if body.Preset != "responsive" && !known {
+		transport.WriteProblem(c, http.StatusBadRequest, "invalid_argument",
+			"browser device preset is not one of responsive, desktop, mobile, tablet")
+		return
+	}
+	if err := s.svc.SetDevicePreset(c.Request.Context(), c.Param("id"), body.Preset); err != nil {
 		transport.RespondError(c, err)
 		return
 	}
@@ -154,7 +253,12 @@ func (s *server) deleteProfile(c *gin.Context) {
 }
 
 func (s *server) importSources(c *gin.Context) {
-	c.JSON(http.StatusOK, gin.H{"data": s.svc.ImportSources()})
+	sources, err := s.svc.ImportSources()
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"data": sources})
 }
 
 // importProfile creates or replaces a profile from a browser on this host.
@@ -219,7 +323,11 @@ func (s *server) closeTab(c *gin.Context) {
 
 // stateData answers the thread's browser state, as {data}.
 func (s *server) stateData(c *gin.Context, status int) {
-	st, _ := s.svc.Status(c.Param("id"))
+	st, _, err := s.svc.Status(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
 	c.JSON(status, gin.H{"data": st})
 }
 
@@ -236,7 +344,11 @@ func (s *server) switchProfile(c *gin.Context) {
 		transport.RespondError(c, err)
 		return
 	}
-	st, _ := s.svc.Status(c.Param("id"))
+	st, _, err := s.svc.Status(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"data": st})
 }
 
@@ -308,9 +420,125 @@ func (s *server) deleteLogin(c *gin.Context) {
 	c.Status(http.StatusNoContent)
 }
 
+// loginOffer answers the save-login question the status's loginOffer
+// carries — the live view's "login" frame over REST, for the pane in
+// both modes. save with edited fields stores the login; save false
+// dismisses; either way the status answers.
+func (s *server) loginOffer(c *gin.Context) {
+	var body struct {
+		ID       string  `json:"id"`
+		Save     *bool   `json:"save"`
+		Username *string `json:"username"`
+		Password *string `json:"password"`
+	}
+	if !transport.DecodeJSON(c, &body) {
+		return
+	}
+	if n := utf8.RuneCountInString(body.ID); n < 1 || n > 128 {
+		transport.WriteProblem(c, http.StatusBadRequest, "invalid_argument", "id must be 1 to 128 characters")
+		return
+	}
+	if body.Save == nil {
+		transport.WriteProblem(c, http.StatusBadRequest, "invalid_argument", "save must be a boolean")
+		return
+	}
+	if body.Username != nil && utf8.RuneCountInString(*body.Username) > 256 {
+		transport.WriteProblem(c, http.StatusBadRequest, "invalid_argument", "username must be at most 256 characters")
+		return
+	}
+	if body.Password != nil && utf8.RuneCountInString(*body.Password) > 1024 {
+		transport.WriteProblem(c, http.StatusBadRequest, "invalid_argument", "password must be at most 1024 characters")
+		return
+	}
+	if err := s.svc.DecideLogin(c.Request.Context(), c.Param("id"), body.ID, *body.Save, body.Username, body.Password); err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	s.status(c)
+}
+
+// autofill fills the picked saved login into the page — the live
+// view's "autofill" frame over REST. It takes no body; a form the
+// login does not fit answers the frame path's 409 text.
+func (s *server) autofill(c *gin.Context) {
+	if c.Request.ContentLength != 0 {
+		transport.WriteProblem(c, http.StatusBadRequest, "invalid_argument", "the autofill route takes no body")
+		return
+	}
+	filled, err := s.svc.Autofill(c.Request.Context(), c.Param("id"), c.Param("login"))
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	if !filled {
+		transport.RespondError(c, apperror.New(http.StatusConflict, "the page has no login form to fill", nil))
+		return
+	}
+	s.status(c)
+}
+
 func (s *server) close(c *gin.Context) {
 	s.svc.Close(c.Param("id"))
 	c.Status(http.StatusNoContent)
+}
+
+// noBody refuses a request that carries one — the recording controls
+// take no payload, and a stray body is a 400 rather than silently
+// ignored. The other no-body routes ignore bodies; these do not.
+func noBody(c *gin.Context) bool {
+	if c.Request.ContentLength == 0 {
+		return true
+	}
+	transport.WriteProblem(c, http.StatusBadRequest, "invalid_argument", "recording routes take no body")
+	return false
+}
+
+// recordingStart begins the thread's recording and answers as status does.
+func (s *server) recordingStart(c *gin.Context) {
+	if !noBody(c) {
+		return
+	}
+	if _, err := s.svc.StartRecording(c.Request.Context(), c.Param("id"), ""); err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	s.status(c)
+}
+
+// recordingPause holds the live recording and answers as status does.
+func (s *server) recordingPause(c *gin.Context) {
+	if !noBody(c) {
+		return
+	}
+	if err := s.svc.PauseRecording(c.Param("id")); err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	s.status(c)
+}
+
+// recordingResume continues a paused recording and answers as status does.
+func (s *server) recordingResume(c *gin.Context) {
+	if !noBody(c) {
+		return
+	}
+	if err := s.svc.ResumeRecording(c.Param("id")); err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	s.status(c)
+}
+
+// recordingStop finalizes the live recording and answers as status does.
+func (s *server) recordingStop(c *gin.Context) {
+	if !noBody(c) {
+		return
+	}
+	if _, err := s.svc.StopRecording(c.Param("id")); err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	s.status(c)
 }
 
 func (s *server) recordings(c *gin.Context) {
@@ -355,6 +583,26 @@ func (s *server) events(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"events": events, "next": next, "done": done})
 }
 
+// network pages the recording's network.jsonl sidecar — the request
+// metadata the timeline's events do not carry.
+func (s *server) network(c *gin.Context) {
+	r, err := s.svc.Recording(c.Param("id"), c.Param("rec"))
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	after, _ := strconv.ParseInt(c.Query("after"), 10, 64)
+	limit, _ := strconv.Atoi(c.Query("limit"))
+	if limit <= 0 || limit > 1000 {
+		limit = 200
+	}
+	lines, next, done := r.Network(after, limit)
+	if lines == nil {
+		lines = []json.RawMessage{}
+	}
+	c.JSON(http.StatusOK, gin.H{"lines": lines, "next": next, "done": done})
+}
+
 // annotate marks an element (x, y), a drawn region (x, y, width,
 // height), or the whole page on the live view.
 func (s *server) annotate(c *gin.Context) {
@@ -388,6 +636,26 @@ func (s *server) previewAnnotate(c *gin.Context) {
 func (s *server) clearAnnotate(c *gin.Context) {
 	s.svc.ClearAnnotate(c.Request.Context(), c.Param("id"))
 	c.Status(http.StatusNoContent)
+}
+
+// annotateMode arms or disarms the native in-page pick listener and
+// answers as status does — the annotation field rides the same body.
+func (s *server) annotateMode(c *gin.Context) {
+	var body struct {
+		Armed *bool `json:"armed"`
+	}
+	if !transport.DecodeJSON(c, &body) {
+		return
+	}
+	if body.Armed == nil {
+		transport.WriteProblem(c, http.StatusBadRequest, "invalid_argument", "armed must be a boolean")
+		return
+	}
+	if _, err := s.svc.SetAnnotateMode(c.Request.Context(), c.Param("id"), *body.Armed); err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	s.status(c)
 }
 
 // installOffer reports the browser executable, or the ways to get one.

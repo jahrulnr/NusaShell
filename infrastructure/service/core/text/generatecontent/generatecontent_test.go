@@ -281,7 +281,7 @@ func TestReplayTemplateEmitsTextOnce(t *testing.T) {
 	tc.SetOutput("out")
 	asst.AddToolCall(tc)
 	asst.SetOptionalContent(partsKey, `[{"refill":"text"},{"refill":"functionCall"},{"refill":"text"}]`)
-	contents := encodeMessage(asst, entity.Model{}, wire.MediaRoot{})
+	contents := encodeMessage(asst, entity.Model{}, wire.MediaRoot{}, entity.NewestToolImages([]entity.Message{asst}))
 	if len(contents) != 2 {
 		t.Fatalf("want model turn + functionResponse turn: %+v", contents)
 	}
@@ -1181,7 +1181,7 @@ func TestOmittedAttachmentPlaceholderNamesFileAndReader(t *testing.T) {
 			}
 			att.SetName(tc.fileName)
 			msg.AddAttachment(att)
-			contents := encodeMessage(msg, model, wire.MediaRoot{Readers: tc.readers})
+			contents := encodeMessage(msg, model, wire.MediaRoot{Readers: tc.readers}, entity.NewestToolImages([]entity.Message{msg}))
 			if len(contents) != 1 || len(contents[0].Parts) != 2 {
 				t.Fatalf("want text plus placeholder, got %#v", contents)
 			}
@@ -1394,5 +1394,97 @@ func TestCloudIdentitySendsBearer(t *testing.T) {
 	}
 	if goog != "" {
 		t.Fatalf("x-goog-api-key = %q, want absent", goog)
+	}
+}
+
+// Only the two newest tool-output images ride a request: an older one is
+// replaced by a note naming its saved copy inside its functionResponse,
+// and an owner-uploaded image in a user message is never touched by the cap.
+func TestOnlyTheTwoNewestToolImagesRide(t *testing.T) {
+	img, readErr := os.ReadFile("../../../../../test/media/image.png")
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	root := t.TempDir()
+	write := func(name string) string {
+		p := filepath.Join(root, name)
+		if err := os.WriteFile(p, img, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	shot1, shot2, shot3, upload := write("shot1.png"), write("shot2.png"), write("shot3.png"), write("upload.png")
+
+	var captured map[string]any
+	svc, prov, _ := newService(t, false, func(w http.ResponseWriter, r *http.Request) {
+		captured = decodeReq(t, r)
+		json.NewEncoder(w).Encode(okBody([]any{map[string]any{"text": "ok"}}))
+	})
+	svc.fileRoot = root
+
+	conv := newConv(t)
+	um, _ := entity.NewMessage(enum.RoleUser, "look")
+	upl, _ := valueobject.NewAttachment("file://"+upload, "image/png")
+	upl.SetName("upload.png")
+	um.AddAttachment(upl)
+	conv.Append(um)
+	for _, spec := range []struct{ call, path, name string }{
+		{"call_1", shot1, "shot1.png"}, {"call_2", shot2, "shot2.png"}, {"call_3", shot3, "shot3.png"},
+	} {
+		m, _ := entity.NewMessage(enum.RoleAssistant, "")
+		tc, _ := entity.NewToolCall(spec.call, "read_media", `{}`, enum.TooltypeOrigin)
+		m.AddToolCall(tc)
+		m.SetToolOutput(spec.call, "loaded "+spec.call)
+		a, _ := valueobject.NewAttachment("file://"+spec.path, "image/png")
+		a.SetName(spec.name)
+		m.SetToolOutputAttachments(spec.call, []valueobject.Attachment{a})
+		conv.Append(m)
+	}
+
+	model, _ := entity.NewModel("gemini-3-flash")
+	model.SetInputModalities([]enum.Modality{enum.ModalityText, enum.ModalityImage})
+	if err := svc.Send(context.Background(), conv, prov, "gkey-test", "", model, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	contents, _ := captured["contents"].([]any)
+	oldest := ""
+	toolImages := 0
+	userImage := false
+	for _, raw := range contents {
+		c, _ := raw.(map[string]any)
+		parts, _ := c["parts"].([]any)
+		answers := false
+		for _, rp := range parts {
+			p, _ := rp.(map[string]any)
+			if fr, ok := p["functionResponse"].(map[string]any); ok {
+				answers = true
+				resp, _ := fr["response"].(map[string]any)
+				if result, _ := resp["result"].(string); strings.Contains(result, "loaded call_1") {
+					oldest = result
+				}
+			}
+		}
+		for _, rp := range parts {
+			p, _ := rp.(map[string]any)
+			if p["inlineData"] == nil {
+				continue
+			}
+			if answers {
+				toolImages++
+			} else {
+				userImage = true
+			}
+		}
+	}
+	if !strings.Contains(oldest, "(older tool image omitted — only the 2 newest tool images are sent") ||
+		!strings.Contains(oldest, `saved at "`+shot1+`"`) {
+		t.Fatalf("oldest tool output must carry the note naming its saved copy: %q", oldest)
+	}
+	if toolImages != entity.ToolImagesOnWire {
+		t.Fatalf("want %d tool-output image parts, got %d", entity.ToolImagesOnWire, toolImages)
+	}
+	if !userImage {
+		t.Fatal("owner-uploaded image must still encode as an inlineData part")
 	}
 }

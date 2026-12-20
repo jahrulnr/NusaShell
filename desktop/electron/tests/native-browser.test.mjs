@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
+import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
-import { placeNativeView } from '../src/native-browser.cjs';
+import {
+  FETCH_QUEUE_CAP, NAV_RING_CAP, MAX_PROFILES, ProfileSessions, fetchAnswerPlan, fetchContinueAll, fetchPause,
+  fetchTakeAnswer, fetchWait, identityCommands, listGate, navEvent, navListeners, operationGate, placeNativeView,
+  profileApplyPlan, ringDrain, unpackedExtension, validProfileName,
+} from '../src/native-browser.cjs';
 
 const tabs = [
   { id: 'tab-1', roomId: 'room-a' },
@@ -54,4 +59,386 @@ test('a tabs list with no matching roomId returns null', () => {
 test('a degenerate visible rect returns null', () => {
   assert.equal(placeNativeView({ probe: { ...probe, width: 0 }, tabs, zoomFactor: 1 }), null);
   assert.equal(placeNativeView({ probe: { ...probe, height: -4 }, tabs, zoomFactor: 1 }), null);
+});
+
+// The P1a-R gate rule: the live reads and load controls (state, show,
+// close, stop, reload — every op that passes { live: true }) never wait
+// on a busy or loading tab and never mark it busy; loaders (navigate,
+// history, and every other op) still refuse both.
+const idleTab = { busy: false, contents: { isLoadingMainFrame: () => false } };
+const busyTab = { busy: true, contents: { isLoadingMainFrame: () => false } };
+const loadingTab = { busy: false, contents: { isLoadingMainFrame: () => true } };
+
+test('live operations never gate on busy or loading and never mark busy', () => {
+  for (const tab of [idleTab, busyTab, loadingTab]) {
+    assert.deepEqual(operationGate(tab, true), { blocked: false, mark: false },
+      `live op gated on ${JSON.stringify({ busy: tab.busy, loading: tab.contents.isLoadingMainFrame() })}`);
+  }
+});
+
+test('other operations refuse a busy or loading tab and mark an idle one', () => {
+  assert.deepEqual(operationGate(busyTab, false), { blocked: true });
+  assert.deepEqual(operationGate(loadingTab, false), { blocked: true });
+  assert.deepEqual(operationGate(idleTab, false), { blocked: false, mark: true });
+});
+
+test('the tab list is a live read: busy or loading tabs never block it', () => {
+  for (const tabs of [[idleTab], [busyTab], [loadingTab], [idleTab, busyTab, loadingTab]]) {
+    assert.deepEqual(listGate(tabs), { blocked: false },
+      `list gated on ${JSON.stringify(tabs.map((t) => ({ busy: t.busy })))}`);
+  }
+});
+
+// P3b1: evaluate(live:true) and nav_drain resolve to the same live gate
+// class as state/stop/reload — a live evaluate on a busy or loading tab
+// is not refused, while live:false keeps the loader gate (tab_busy).
+test('the live gate class admits busy and loading tabs for live ops only', () => {
+  for (const tab of [idleTab, busyTab, loadingTab]) {
+    assert.deepEqual(operationGate(tab, true), { blocked: false, mark: false },
+      `live op gated on busy=${tab.busy} loading=${tab.contents.isLoadingMainFrame()}`);
+  }
+  assert.deepEqual(operationGate(busyTab, false), { blocked: true });
+  assert.deepEqual(operationGate(loadingTab, false), { blocked: true });
+});
+
+// ---------- P2b2-E: Fetch pause queue ----------
+
+// fetchTab is a tab-shaped fake: the queue state fetchPause/fetchWait
+// share plus a debugger that records every CDP command instead of
+// reaching Electron.
+const fetchTab = (pauseMs = 60000) => {
+  const sent = [];
+  return {
+    sent,
+    tab: {
+      contents: {
+        debugger: {
+          sendCommand: (method, params) => {
+            sent.push([method, params]);
+            return Promise.resolve({});
+          },
+        },
+      },
+      fetch: { queue: [], waiter: null, seq: 0, pauseMs },
+    },
+  };
+};
+
+const pauseParams = (id, over = {}) => ({
+  requestId: id,
+  request: { url: `http://x.test/${id}`, method: 'GET', headers: { accept: '*/*' } },
+  resourceType: 'Fetch',
+  ...over,
+});
+
+test('fetchPause queues a request-stage pause and fetchWait delivers it once', async () => {
+  const { tab } = fetchTab();
+  fetchPause(tab, pauseParams('cdp-1'));
+  const first = await fetchWait(tab, 0);
+  assert.equal(first.request.stage, 'request');
+  assert.equal(first.request.url, 'http://x.test/cdp-1');
+  assert.equal(first.request.method, 'GET');
+  assert.equal(first.request.resourceType, 'Fetch');
+  assert.equal(first.request.requestId, 'f1-cdp-1');
+  assert.deepEqual(first.request.headers, { accept: '*/*' });
+  assert.equal(first.request.responseStatus, undefined);
+  assert.equal(first.request.responseHeaders, undefined);
+  assert.deepEqual(await fetchWait(tab, 0), { request: null }, 'the delivered pause was handed out twice');
+});
+
+test('a response-stage pause carries status and headers to the waiter', async () => {
+  const { tab } = fetchTab();
+  fetchPause(tab, {
+    requestId: 'cdp-2',
+    request: { url: 'http://x.test/r', method: 'GET', headers: {} },
+    resourceType: 'XHR',
+    responseStatusCode: 200,
+    responseHeaders: [{ name: 'Content-Type', value: 'application/json' }],
+  });
+  const { request } = await fetchWait(tab, 0);
+  assert.equal(request.stage, 'response');
+  assert.equal(request.responseStatus, 200);
+  assert.deepEqual(request.responseHeaders, { 'Content-Type': 'application/json' });
+});
+
+test('the pause past the queue cap is continued at once, unchanged', async () => {
+  const { tab, sent } = fetchTab();
+  for (let i = 1; i <= FETCH_QUEUE_CAP; i++) fetchPause(tab, pauseParams(`cdp-${i}`));
+  assert.equal(tab.fetch.queue.length, FETCH_QUEUE_CAP);
+  fetchPause(tab, pauseParams('cdp-over'));
+  assert.equal(tab.fetch.queue.length, FETCH_QUEUE_CAP, 'the overflow pause was queued');
+  const continued = sent.filter(([method]) => method === 'Fetch.continueRequest');
+  assert.equal(continued.length, 1);
+  assert.equal(continued[0][1].requestId, 'cdp-over');
+  fetchContinueAll(tab);
+});
+
+test('an unanswered pause is continued unchanged when its timer fires', async () => {
+  const { tab, sent } = fetchTab(40);
+  fetchPause(tab, pauseParams('cdp-t'));
+  await delay(140);
+  assert.equal(tab.fetch.queue.length, 0);
+  const continued = sent.find(([method]) => method === 'Fetch.continueRequest');
+  assert.ok(continued, 'the pause timer never continued the request');
+  assert.equal(continued[1].requestId, 'cdp-t');
+});
+
+test('a response-stage pause times out into Fetch.continueResponse', async () => {
+  const { tab, sent } = fetchTab(40);
+  fetchPause(tab, {
+    requestId: 'cdp-rs',
+    request: { url: 'http://x.test/rs', method: 'GET', headers: {} },
+    resourceType: 'Document',
+    responseStatusCode: 200,
+    responseHeaders: [{ name: 'X-A', value: '1' }],
+  });
+  await delay(140);
+  const continued = sent.find(([method]) => method === 'Fetch.continueResponse');
+  assert.ok(continued, 'the response pause never continued');
+  assert.equal(continued[1].requestId, 'cdp-rs');
+  assert.equal(continued[1].responseStatusCode, 200);
+});
+
+test('fetchTakeAnswer removes a queued pause and clears its timer', async () => {
+  const { tab, sent } = fetchTab(30);
+  fetchPause(tab, pauseParams('cdp-a'));
+  fetchPause(tab, pauseParams('cdp-b'));
+  assert.equal(fetchTakeAnswer(tab, 'f1-cdp-a').cdpId, 'cdp-a');
+  assert.equal(fetchTakeAnswer(tab, 'f9-missing'), null);
+  await delay(100);
+  const continued = sent.filter(([method]) => method === 'Fetch.continueRequest').map(([, params]) => params.requestId);
+  assert.deepEqual(continued, ['cdp-b'], 'the answered pause still timed out, or the miss consumed one');
+});
+
+test('fetchContinueAll continues every queued pause unchanged and empties the queue', async () => {
+  const { tab, sent } = fetchTab();
+  fetchPause(tab, pauseParams('cdp-1'));
+  fetchPause(tab, {
+    requestId: 'cdp-2',
+    request: { url: 'http://x.test/cdp-2', method: 'GET', headers: {} },
+    resourceType: 'XHR',
+    responseStatusCode: 200,
+    responseHeaders: [{ name: 'a', value: 'b' }],
+  });
+  fetchContinueAll(tab);
+  assert.equal(tab.fetch.queue.length, 0);
+  assert.deepEqual(sent.map(([method]) => method).sort(), ['Fetch.continueRequest', 'Fetch.continueResponse']);
+});
+
+test('fetchWait wakes on the next pause and refuses a second concurrent waiter', async () => {
+  const { tab } = fetchTab();
+  const pending = fetchWait(tab, 800);
+  const second = fetchWait(tab, 800);
+  await assert.rejects(second, /tab_busy/);
+  fetchPause(tab, pauseParams('cdp-w'));
+  const { request } = await pending;
+  assert.equal(request.requestId, 'f1-cdp-w');
+  assert.deepEqual(await fetchWait(tab, 30), { request: null }, 'an empty queue waited past its timeout');
+});
+
+test('fetchAnswerPlan enforces the stage rules and builds CDP params', () => {
+  const reqEntry = { stage: 'request', cdpId: 'cdp-r', responseStatus: undefined, responseHeaders: undefined };
+  const resEntry = { stage: 'response', cdpId: 'cdp-s', responseStatus: 201, responseHeaders: [{ name: 'X-A', value: '1' }] };
+  assert.throws(() => fetchAnswerPlan(resEntry, { action: 'fulfill' }), /invalid_arguments/);
+  assert.throws(() => fetchAnswerPlan(resEntry, { action: 'continue' }), /invalid_arguments/);
+  assert.throws(() => fetchAnswerPlan(reqEntry, { action: 'continueResponse' }), /invalid_arguments/);
+  const fulfill = fetchAnswerPlan(reqEntry, {
+    action: 'fulfill', headers: { 'Content-Type': 'text/plain' }, bodyBase64: 'aGk=',
+  });
+  assert.equal(fulfill.method, 'Fetch.fulfillRequest');
+  assert.deepEqual(fulfill.params, {
+    requestId: 'cdp-r', responseCode: 200,
+    responseHeaders: [{ name: 'Content-Type', value: 'text/plain' }], body: 'aGk=',
+  });
+  assert.equal(fetchAnswerPlan(reqEntry, { action: 'fulfill', status: 404 }).params.responseCode, 404);
+  assert.equal(fetchAnswerPlan(reqEntry, { action: 'fulfill' }).params.responseHeaders, undefined);
+  assert.equal(fetchAnswerPlan(reqEntry, { action: 'fulfill' }).params.body, undefined);
+  assert.deepEqual(fetchAnswerPlan(reqEntry, { action: 'fail' }).params, { requestId: 'cdp-r', errorReason: 'Failed' });
+  assert.equal(fetchAnswerPlan(reqEntry, { action: 'fail', errorReason: 'BlockedByClient' }).params.errorReason, 'BlockedByClient');
+  const cont = fetchAnswerPlan(reqEntry, { action: 'continue', url: 'http://x.test/new', headers: { a: 'b' } });
+  assert.equal(cont.method, 'Fetch.continueRequest');
+  assert.deepEqual(cont.params, { requestId: 'cdp-r', url: 'http://x.test/new', headers: [{ name: 'a', value: 'b' }] });
+  const cr = fetchAnswerPlan(resEntry, { action: 'continueResponse' });
+  assert.equal(cr.method, 'Fetch.continueResponse');
+  assert.deepEqual(cr.params, { requestId: 'cdp-s', responseStatusCode: 201, responseHeaders: [{ name: 'X-A', value: '1' }] });
+  assert.deepEqual(fetchAnswerPlan(resEntry, { action: 'continueResponse', responseHeaders: { 'X-B': '2' } }).params.responseHeaders,
+    [{ name: 'X-B', value: '2' }]);
+  assert.equal(fetchAnswerPlan(resEntry, { action: 'fail' }).method, 'Fetch.failRequest');
+});
+
+// ---------- P3b1: navigation ring ----------
+
+// navTab is the tab shape navEvent/ringDrain share: contents getters plus
+// the per-tab nav ring { seq, events }.
+const navTab = (url = 'http://x.test/a', title = 'Title') => ({
+  contents: {
+    getURL: () => url,
+    getTitle: () => title,
+    isDestroyed: () => false,
+  },
+  nav: { seq: 0, events: [] },
+});
+
+test('navEvent records a navigate event with capped url and title', () => {
+  const tab = navTab(`http://x.test/${'u'.repeat(5000)}`, 't'.repeat(600));
+  navEvent(tab);
+  const ev = tab.nav.events[0];
+  assert.equal(ev.kind, 'navigate');
+  assert.equal(ev.seq, 1);
+  assert.equal(ev.url.length, 4096);
+  assert.equal(ev.title.length, 512);
+  assert.equal(typeof ev.time, 'number');
+});
+
+test('navEvent omits the title when the page has none yet', () => {
+  const tab = navTab('http://x.test/', '');
+  navEvent(tab);
+  assert.equal('title' in tab.nav.events[0], false);
+  const titled = navTab('http://x.test/', 'Later');
+  navEvent(titled);
+  assert.equal(titled.nav.events[0].title, 'Later');
+});
+
+test('the nav ring caps at NAV_RING_CAP and ringDrain reports evictions as dropped', () => {
+  const tab = navTab();
+  for (let i = 0; i < NAV_RING_CAP + 5; i++) navEvent(tab);
+  assert.equal(tab.nav.events.length, NAV_RING_CAP);
+  assert.equal(tab.nav.seq, NAV_RING_CAP + 5);
+  const first = ringDrain(tab.nav, 0, 500);
+  assert.equal(first.events.length, 500);
+  assert.equal(first.events[0].seq, 6, 'the five oldest events were evicted');
+  assert.equal(first.last, 505);
+  assert.equal(first.dropped, 5);
+  const rest = ringDrain(tab.nav, first.last, 500);
+  assert.equal(rest.events.length, 500);
+  assert.equal(rest.events[0].seq, 506);
+  assert.equal(rest.last, 1005);
+  assert.equal(rest.dropped, 0);
+  const empty = ringDrain(tab.nav, 1005, 10);
+  assert.deepEqual(empty.events, []);
+  assert.equal(empty.last, 1005);
+  assert.equal(empty.dropped, 0);
+});
+
+test('ringDrain honours limit and the after cursor', () => {
+  const tab = navTab();
+  for (let i = 0; i < 7; i++) navEvent(tab);
+  const page = ringDrain(tab.nav, 2, 3);
+  assert.deepEqual(page.events.map((e) => e.seq), [3, 4, 5]);
+  assert.equal(page.last, 5);
+  assert.equal(page.dropped, 0);
+});
+
+// ---------- P4c1: profiles, identity, apply, loaded nav ----------
+
+test('validProfileName accepts the profile name rule and rejects the rest', () => {
+  for (const name of ['default', 'work_1', 'A-B_c9', 'x'.repeat(64)]) {
+    assert.equal(validProfileName(name), true, name);
+  }
+  for (const name of ['', 'a/b', '../x', 'a b', 'a.b', 'x'.repeat(65), 'a$b', null, 7]) {
+    assert.equal(validProfileName(name), false, JSON.stringify(name));
+  }
+});
+
+// fakeSession is the minimal session shape ProfileSessions touches at
+// creation: the four security hooks every native partition keeps.
+const fakeSession = (partition) => ({
+  partition,
+  setPermissionCheckHandler() {},
+  setPermissionRequestHandler() {},
+  setDevicePermissionHandler() {},
+  on() {},
+});
+
+test('ProfileSessions caches one session per profile and caps at MAX_PROFILES', () => {
+  const made = [];
+  const sessions = new ProfileSessions((partition) => {
+    const ses = fakeSession(partition);
+    made.push(ses);
+    return ses;
+  }, 3);
+  const work = sessions.entry('work');
+  assert.equal(sessions.entry('work'), work, 'the same profile must reuse its session');
+  const other = sessions.entry('other');
+  assert.notEqual(other, work, 'a different profile gets its own session');
+  assert.equal(made.length, 2);
+  assert.equal(work.session.partition, 'persist:nusashell-profile-work');
+  assert.equal(other.session.partition, 'persist:nusashell-profile-other');
+  sessions.entry('third');
+  assert.throws(() => sessions.entry('fourth'), /profile_limit/);
+  assert.equal(sessions.entry('work'), work, 'a cached profile still resolves at the cap');
+  assert.equal(made.length, 3);
+  assert.equal(MAX_PROFILES, 32);
+});
+
+test('identityCommands resolves the real UA and clears empty overrides', () => {
+  assert.deepEqual(
+    identityCommands({ userAgent: 'Bot/2.0', locale: 'id-ID', timezone: 'Asia/Jakarta', realUserAgent: 'Real/1.0' }),
+    [
+      { method: 'Emulation.setUserAgentOverride', params: { userAgent: 'Bot/2.0' } },
+      { method: 'Emulation.setLocaleOverride', params: { locale: 'id-ID' } },
+      { method: 'Emulation.setTimezoneOverride', params: { timezoneId: 'Asia/Jakarta' } },
+    ]);
+  assert.deepEqual(
+    identityCommands({ userAgent: '', locale: '', timezone: '', realUserAgent: 'Real/1.0' }),
+    [
+      { method: 'Emulation.setUserAgentOverride', params: { userAgent: 'Real/1.0' } },
+      { method: 'Emulation.setLocaleOverride', params: {} },
+      { method: 'Emulation.setTimezoneOverride', params: { timezoneId: '' } },
+    ], 'empty fields restore the real UA and clear the locale/timezone overrides');
+});
+
+test('navEvent records a loaded event with the finished title', () => {
+  const tab = navTab('http://x.test/done', 'Done Title');
+  navEvent(tab, 'loaded');
+  const ev = tab.nav.events[0];
+  assert.equal(ev.kind, 'loaded');
+  assert.equal(ev.title, 'Done Title');
+  assert.ok(ev.url.endsWith('/done'));
+  assert.equal(typeof ev.time, 'number');
+});
+
+test('navListeners maps did-finish-load to loaded and ignores subframe moves', () => {
+  const handlers = new Map();
+  const contents = {
+    on: (event, fn) => handlers.set(event, fn),
+    isDestroyed: () => false,
+    getURL: () => 'http://x.test/loaded',
+    getTitle: () => 'Loaded',
+  };
+  const tab = { contents, nav: { seq: 0, events: [] } };
+  navListeners(contents, tab);
+  handlers.get('did-finish-load')();
+  assert.equal(tab.nav.events.length, 1);
+  assert.equal(tab.nav.events[0].kind, 'loaded');
+  handlers.get('did-navigate-in-page')({}, 'http://x.test/sub', false);
+  assert.equal(tab.nav.events.length, 1, 'a subframe in-page move was recorded');
+  handlers.get('did-navigate-in-page')({}, 'http://x.test/main', true);
+  assert.equal(tab.nav.events.length, 2);
+  assert.equal(tab.nav.events[1].kind, 'navigate');
+});
+
+test('profileApplyPlan maps an empty proxy to direct and splits extensions', () => {
+  const probes = { isDir: () => true, hasManifest: () => true };
+  const plan = profileApplyPlan({ proxy: '', extensions: ['/ext/a', '/ext/b'] }, probes);
+  assert.deepEqual(plan.proxy, { mode: 'direct' });
+  assert.deepEqual(plan.loads, ['/ext/a', '/ext/b']);
+  assert.deepEqual(plan.skips, []);
+  const proxied = profileApplyPlan({ proxy: 'http://127.0.0.1:8888', extensions: [] }, probes);
+  assert.deepEqual(proxied.proxy, { proxyRules: 'http://127.0.0.1:8888' });
+  assert.deepEqual(proxied.loads, []);
+});
+
+test('unpackedExtension loads only absolute directories holding a manifest', () => {
+  const all = { isDir: () => true, hasManifest: () => true };
+  assert.equal(unpackedExtension('/opt/ext-a', all), true);
+  assert.equal(unpackedExtension('relative/ext', all), false, 'a relative path is not loadable');
+  assert.equal(unpackedExtension('/opt/file.txt', { isDir: () => false, hasManifest: () => true }), false);
+  assert.equal(unpackedExtension('/opt/ext-b', { isDir: () => true, hasManifest: () => false }), false);
+  const plan = profileApplyPlan({ proxy: '', extensions: ['/ok', '/file', '/nomanifest'] }, {
+    isDir: (p) => p !== '/file',
+    hasManifest: (p) => p !== '/nomanifest',
+  });
+  assert.deepEqual(plan.loads, ['/ok']);
+  assert.deepEqual(plan.skips, ['/file', '/nomanifest'], 'non-directories and manifest-less dirs are reported, not dropped');
 });

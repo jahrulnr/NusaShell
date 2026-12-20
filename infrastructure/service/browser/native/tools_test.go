@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -18,9 +19,9 @@ func TestOperations(t *testing.T) {
 	c := mustConnect(t, b)
 	ctx := context.Background()
 
-	wantTab := dservice.NativeBrowserTab{TabID: testTabID, URL: testPageURL, Title: testTitle}
+	wantTab := dservice.NativeBrowserTab{ID: testTabID, Page: testPage()}
 
-	tab, err := c.Open(ctx, testRoomID, testPageURL)
+	tab, err := c.Open(ctx, testRoomID, testPageURL, testProfile)
 	if err != nil || tab != wantTab {
 		t.Fatalf("Open = %+v, %v", tab, err)
 	}
@@ -28,27 +29,74 @@ func TestOperations(t *testing.T) {
 	if err != nil || len(tabs) != 1 || tabs[0] != wantTab {
 		t.Fatalf("List = %+v, %v", tabs, err)
 	}
-	tab, err = c.Navigate(ctx, testRoomID, testTabID, testPageURL+"next")
-	if err != nil || tab != wantTab {
-		t.Fatalf("Navigate = %+v, %v", tab, err)
-	}
-	tab, err = c.Show(ctx, testRoomID, testTabID)
-	if err != nil || tab != wantTab {
-		t.Fatalf("Show = %+v, %v", tab, err)
+	page, err := c.Show(ctx, testRoomID, testTabID)
+	if err != nil || page != testPage() {
+		t.Fatalf("Show = %+v, %v", page, err)
 	}
 	if err := c.Close(ctx, testRoomID, testTabID); err != nil {
 		t.Fatalf("Close = %v", err)
 	}
-	snap, err := c.Snapshot(ctx, testRoomID, testTabID)
-	if err != nil {
-		t.Fatalf("Snapshot = %v", err)
+	page, err = c.State(ctx, testRoomID, testTabID)
+	if err != nil || page != testPage() {
+		t.Fatalf("State = %+v, %v", page, err)
 	}
-	if snap.NativeBrowserTab != wantTab || snap.Text != "heading \"Example\"" || snap.Truncated {
-		t.Fatalf("Snapshot = %+v", snap)
+	page, err = c.Navigate(ctx, testRoomID, testTabID, testPageURL+"next")
+	if err != nil || page != testPage() {
+		t.Fatalf("Navigate = %+v, %v", page, err)
 	}
-	png, err := c.Screenshot(ctx, testRoomID, testTabID)
-	if err != nil || !bytes.Equal(png, testPNG) {
-		t.Fatalf("Screenshot = %d bytes, %v; want %d", len(png), err, len(testPNG))
+	page, err = c.History(ctx, testRoomID, testTabID, -1)
+	if err != nil || page != testPage() {
+		t.Fatalf("History = %+v, %v", page, err)
+	}
+	page, err = c.Reload(ctx, testRoomID, testTabID)
+	if err != nil || page != testPage() {
+		t.Fatalf("Reload = %+v, %v", page, err)
+	}
+	page, err = c.Stop(ctx, testRoomID, testTabID)
+	if err != nil || page != testPage() {
+		t.Fatalf("Stop = %+v, %v", page, err)
+	}
+	page, err = c.Mouse(ctx, testRoomID, testTabID, dservice.NativeMouseEvent{
+		Type: "press", X: 10, Y: 20, Button: "left", ClickCount: 1,
+	})
+	if err != nil || page != testPage() {
+		t.Fatalf("Mouse = %+v, %v", page, err)
+	}
+	page, err = c.Wheel(ctx, testRoomID, testTabID, 1, 2, 0, -120)
+	if err != nil || page != testPage() {
+		t.Fatalf("Wheel = %+v, %v", page, err)
+	}
+	page, err = c.KeyEvent(ctx, testRoomID, testTabID, dservice.NativeKeyEvent{
+		Type: "keyDown", Key: "a", Code: "KeyA", Text: "", WindowsVirtualKeyCode: 65, Modifiers: 0,
+	})
+	if err != nil || page != testPage() {
+		t.Fatalf("KeyEvent = %+v, %v", page, err)
+	}
+	page, err = c.InsertText(ctx, testRoomID, testTabID, "hi")
+	if err != nil || page != testPage() {
+		t.Fatalf("InsertText = %+v, %v", page, err)
+	}
+	page, err = c.Device(ctx, testRoomID, testTabID, dservice.NativeDevice{
+		Width: 390, Height: 844, DPR: 3, Mobile: true, Touch: true, UserAgent: "ua",
+	})
+	if err != nil || page != testPage() {
+		t.Fatalf("Device = %+v, %v", page, err)
+	}
+	value, err := c.Evaluate(ctx, testRoomID, testTabID, "1+1", true, false)
+	if err != nil || string(value) != "2" {
+		t.Fatalf("Evaluate = %s, %v", value, err)
+	}
+	value, err = c.Evaluate(ctx, testRoomID, testTabID, "2+2", true, true)
+	if err != nil || string(value) != "2" {
+		t.Fatalf("Evaluate live = %s, %v", value, err)
+	}
+	png, mime, err := c.Screenshot(ctx, testRoomID, testTabID, "png")
+	if err != nil || mime != "image/png" || !bytes.Equal(png, testPNG) {
+		t.Fatalf("Screenshot png = %d bytes %q, %v", len(png), mime, err)
+	}
+	jpg, mime, err := c.Screenshot(ctx, testRoomID, testTabID, "jpeg")
+	if err != nil || mime != "image/jpeg" || !bytes.Equal(jpg, testJPEG) {
+		t.Fatalf("Screenshot jpeg = %d bytes %q, %v", len(jpg), mime, err)
 	}
 
 	var calls []seenRequest
@@ -59,22 +107,33 @@ func TestOperations(t *testing.T) {
 	}
 	want := []struct {
 		name string
-		args map[string]string
+		args map[string]any
 	}{
-		{"native_browser_open", map[string]string{"roomId": testRoomID, "url": testPageURL}},
-		{"native_browser_list", map[string]string{"roomId": testRoomID}},
-		{"native_browser_navigate", map[string]string{"roomId": testRoomID, "tabId": testTabID, "url": testPageURL + "next"}},
-		{"native_browser_show", map[string]string{"roomId": testRoomID, "tabId": testTabID}},
-		{"native_browser_close", map[string]string{"roomId": testRoomID, "tabId": testTabID}},
-		{"native_browser_snapshot", map[string]string{"roomId": testRoomID, "tabId": testTabID}},
-		{"native_browser_screenshot", map[string]string{"roomId": testRoomID, "tabId": testTabID}},
+		{"native_browser_open", map[string]any{"roomId": testRoomID, "url": testPageURL, "profile": testProfile}},
+		{"native_browser_list", map[string]any{"roomId": testRoomID}},
+		{"native_browser_show", map[string]any{"roomId": testRoomID, "tabId": testTabID}},
+		{"native_browser_close", map[string]any{"roomId": testRoomID, "tabId": testTabID}},
+		{"native_browser_state", map[string]any{"roomId": testRoomID, "tabId": testTabID}},
+		{"native_browser_navigate", map[string]any{"roomId": testRoomID, "tabId": testTabID, "url": testPageURL + "next"}},
+		{"native_browser_history", map[string]any{"roomId": testRoomID, "tabId": testTabID, "delta": float64(-1)}},
+		{"native_browser_reload", map[string]any{"roomId": testRoomID, "tabId": testTabID}},
+		{"native_browser_stop", map[string]any{"roomId": testRoomID, "tabId": testTabID}},
+		{"native_browser_mouse", map[string]any{"roomId": testRoomID, "tabId": testTabID, "type": "press", "x": float64(10), "y": float64(20), "button": "left", "clickCount": float64(1)}},
+		{"native_browser_wheel", map[string]any{"roomId": testRoomID, "tabId": testTabID, "x": float64(1), "y": float64(2), "deltaX": float64(0), "deltaY": float64(-120)}},
+		{"native_browser_key_event", map[string]any{"roomId": testRoomID, "tabId": testTabID, "type": "keyDown", "key": "a", "code": "KeyA", "text": "", "windowsVirtualKeyCode": float64(65), "modifiers": float64(0)}},
+		{"native_browser_insert_text", map[string]any{"roomId": testRoomID, "tabId": testTabID, "text": "hi"}},
+		{"native_browser_device", map[string]any{"roomId": testRoomID, "tabId": testTabID, "width": float64(390), "height": float64(844), "dpr": float64(3), "mobile": true, "touch": true, "userAgent": "ua"}},
+		{"native_browser_evaluate", map[string]any{"roomId": testRoomID, "tabId": testTabID, "expression": "1+1", "awaitPromise": true, "live": false}},
+		{"native_browser_evaluate", map[string]any{"roomId": testRoomID, "tabId": testTabID, "expression": "2+2", "awaitPromise": true, "live": true}},
+		{"native_browser_screenshot", map[string]any{"roomId": testRoomID, "tabId": testTabID, "format": "png"}},
+		{"native_browser_screenshot", map[string]any{"roomId": testRoomID, "tabId": testTabID, "format": "jpeg"}},
 	}
 	if len(calls) != len(want) {
 		t.Fatalf("tools/call count = %d, want %d", len(calls), len(want))
 	}
 	for i, w := range want {
 		name, argsRaw := toolCall(calls[i])
-		var args map[string]string
+		var args map[string]any
 		if err := json.Unmarshal(argsRaw, &args); err != nil {
 			t.Fatalf("call %d arguments not an object: %s", i, argsRaw)
 		}
@@ -87,18 +146,42 @@ func TestOperations(t *testing.T) {
 	}
 }
 
+func TestHistoryDelta(t *testing.T) {
+	b := bridgeTools(t, cannedTools())
+	c := mustConnect(t, b)
+	for _, delta := range []int{0, 2, -2} {
+		if _, err := c.History(context.Background(), testRoomID, testTabID, delta); err == nil {
+			t.Fatalf("History delta %d: no error", delta)
+		}
+	}
+	for _, r := range b.requests() {
+		if r.method == "tools/call" {
+			t.Fatalf("bad delta reached the bridge: %s", r.params)
+		}
+	}
+}
+
 func TestToolErrors(t *testing.T) {
 	secret := "super-secret-server-detail"
 	tests := []struct {
 		name   string
 		result any
 		want   error
+		// jsDetail, when set, expects a *dservice.JSException carrying
+		// this detail instead of a sentinel.
+		jsDetail string
 	}{
-		{"tab not found", toolResultErr("tab_not_found: No native browser tab with that ID in this room"), dservice.ErrTabNotFound},
-		{"tab not found with secret", toolResultErr("tab_not_found: " + secret), dservice.ErrTabNotFound},
-		{"other tool error", toolResultErr("invalid_arguments: " + secret), dservice.ErrOperation},
-		{"empty tool error", toolResultErr(""), dservice.ErrOperation},
-		{"no content", map[string]any{"isError": true}, dservice.ErrOperation},
+		{"tab not found", toolResultErr("tab_not_found: No native browser tab with that ID in this room"), dservice.ErrTabNotFound, ""},
+		{"tab not found with secret", toolResultErr("tab_not_found: " + secret), dservice.ErrTabNotFound, ""},
+		{"tab busy", toolResultErr("tab_busy: another operation is running"), dservice.ErrTabBusy, ""},
+		{"page timeout", toolResultErr("page_timeout: evaluate exceeded 15 s"), dservice.ErrPageTimeout, ""},
+		{"navigation failed", toolResultErr("navigation_failed: net::ERR_NAME_NOT_RESOLVED"), dservice.ErrNavigationFailed, ""},
+		{"no history entry", toolResultErr("no_history_entry: nothing to go back to"), dservice.ErrNoHistoryEntry, ""},
+		{"js exception", toolResultErr("js_exception: TypeError: x is not a function"), nil, "TypeError: x is not a function"},
+		{"invalid arguments", toolResultErr("invalid_arguments: " + secret), dservice.ErrOperation, ""},
+		{"other tool error", toolResultErr("capture_too_large: shot is 5 MiB"), dservice.ErrOperation, ""},
+		{"empty tool error", toolResultErr(""), dservice.ErrOperation, ""},
+		{"no content", map[string]any{"isError": true}, dservice.ErrOperation, ""},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -107,12 +190,19 @@ func TestToolErrors(t *testing.T) {
 			b := bridgeTools(t, tools)
 			c := mustConnect(t, b)
 
-			_, err := c.Open(context.Background(), testRoomID, testPageURL)
-			if !errors.Is(err, tc.want) {
-				t.Fatalf("Open = %v, want %v", err, tc.want)
-			}
-			if err.Error() != tc.want.Error() {
-				t.Fatalf("error text = %q, want fixed %q", err.Error(), tc.want.Error())
+			_, err := c.Open(context.Background(), testRoomID, testPageURL, testProfile)
+			if tc.jsDetail != "" {
+				var jse *dservice.JSException
+				if !errors.As(err, &jse) || jse.Detail != tc.jsDetail {
+					t.Fatalf("Open = %v, want JSException %q", err, tc.jsDetail)
+				}
+			} else {
+				if !errors.Is(err, tc.want) {
+					t.Fatalf("Open = %v, want %v", err, tc.want)
+				}
+				if err.Error() != tc.want.Error() {
+					t.Fatalf("error text = %q, want fixed %q", err.Error(), tc.want.Error())
+				}
 			}
 			if strings.Contains(err.Error(), secret) {
 				t.Fatalf("server error text leaked: %v", err)
@@ -131,7 +221,7 @@ func TestToolJSONRPCError(t *testing.T) {
 	})
 	c := mustConnect(t, b)
 
-	_, err := c.Open(context.Background(), testRoomID, testPageURL)
+	_, err := c.Open(context.Background(), testRoomID, testPageURL, testProfile)
 	if !errors.Is(err, dservice.ErrOperation) {
 		t.Fatalf("Open = %v, want ErrOperation", err)
 	}
@@ -152,7 +242,7 @@ func scResult(sc any, present bool) map[string]any {
 
 func TestOpenStructuredContent(t *testing.T) {
 	tab := func(tabID string) map[string]any {
-		return map[string]any{"tabId": tabID, "url": testPageURL, "title": testTitle}
+		return map[string]any{"tabId": tabID, "page": cannedPage()}
 	}
 	tests := []struct {
 		name    string
@@ -164,14 +254,19 @@ func TestOpenStructuredContent(t *testing.T) {
 		{"structuredContent absent", scResult(nil, false), true},
 		{"structuredContent null", scResult(nil, true), true},
 		{"not an object", scResult("hello", true), true},
-		{"missing tabId", scResult(map[string]any{"url": testPageURL, "title": testTitle}, true), true},
+		{"missing tabId", scResult(map[string]any{"page": cannedPage()}, true), true},
 		{"empty tabId", scResult(tab(""), true), true},
 		{"bad tabId chars", scResult(tab("bad id!"), true), true},
 		{"tabId dot rejected", scResult(tab("tab.1"), true), true},
 		{"long tabId", scResult(tab(strings.Repeat("a", 129)), true), true},
-		{"tabId wrong type", scResult(map[string]any{"tabId": 42, "url": testPageURL, "title": testTitle}, true), true},
-		{"missing url", scResult(map[string]any{"tabId": testTabID, "title": testTitle}, true), true},
-		{"missing title", scResult(map[string]any{"tabId": testTabID, "url": testPageURL}, true), true},
+		{"tabId wrong type", scResult(map[string]any{"tabId": 42, "page": cannedPage()}, true), true},
+		{"missing page", scResult(map[string]any{"tabId": testTabID}, true), true},
+		{"page missing width", scResult(map[string]any{"tabId": testTabID, "page": map[string]any{
+			"url": testPageURL, "title": testTitle, "height": 800, "loading": false,
+		}}, true), true},
+		{"page missing loading", scResult(map[string]any{"tabId": testTabID, "page": map[string]any{
+			"url": testPageURL, "title": testTitle, "width": 1280, "height": 800,
+		}}, true), true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -180,7 +275,7 @@ func TestOpenStructuredContent(t *testing.T) {
 			b := bridgeTools(t, tools)
 			c := mustConnect(t, b)
 
-			_, err := c.Open(context.Background(), testRoomID, testPageURL)
+			_, err := c.Open(context.Background(), testRoomID, testPageURL, testProfile)
 			if tc.wantErr {
 				if !errors.Is(err, dservice.ErrInvalidResponse) {
 					t.Fatalf("Open = %v, want ErrInvalidResponse", err)
@@ -189,6 +284,44 @@ func TestOpenStructuredContent(t *testing.T) {
 			}
 			if err != nil {
 				t.Fatalf("Open = %v", err)
+			}
+		})
+	}
+}
+
+func TestPageResult(t *testing.T) {
+	tests := []struct {
+		name    string
+		result  map[string]any
+		wantErr bool
+	}{
+		{"valid", scResult(map[string]any{"page": cannedPage()}, true), false},
+		{"page absent", scResult(map[string]any{}, true), true},
+		{"page null", scResult(map[string]any{"page": nil}, true), true},
+		{"structuredContent absent", scResult(nil, false), true},
+		{"url missing", scResult(map[string]any{"page": map[string]any{
+			"title": testTitle, "width": 1280, "height": 800, "loading": false,
+		}}, true), true},
+		{"width wrong type", scResult(map[string]any{"page": map[string]any{
+			"url": testPageURL, "title": testTitle, "width": "wide", "height": 800, "loading": false,
+		}}, true), true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tools := cannedTools()
+			tools["native_browser_state"] = func(json.RawMessage) any { return tc.result }
+			b := bridgeTools(t, tools)
+			c := mustConnect(t, b)
+
+			_, err := c.State(context.Background(), testRoomID, testTabID)
+			if tc.wantErr {
+				if !errors.Is(err, dservice.ErrInvalidResponse) {
+					t.Fatalf("State = %v, want ErrInvalidResponse", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("State = %v", err)
 			}
 		})
 	}
@@ -209,7 +342,10 @@ func TestListStructuredContent(t *testing.T) {
 		{"tabs wrong type", scResult(map[string]any{"tabs": "nope"}, true), 0, true},
 		{"null element", scResult(map[string]any{"tabs": []any{nil}}, true), 0, true},
 		{"bad tab id", scResult(map[string]any{"tabs": []any{map[string]any{
-			"tabId": "bad id!", "url": testPageURL, "title": testTitle,
+			"tabId": "bad id!", "page": cannedPage(),
+		}}}, true), 0, true},
+		{"page missing", scResult(map[string]any{"tabs": []any{map[string]any{
+			"tabId": testTabID,
 		}}}, true), 0, true},
 	}
 	for _, tc := range tests {
@@ -264,42 +400,35 @@ func TestCloseResult(t *testing.T) {
 	}
 }
 
-func TestSnapshotResult(t *testing.T) {
-	valid := func() map[string]any {
-		return map[string]any{
-			"tabId": testTabID, "url": testPageURL, "title": testTitle,
-			"text": "body text", "truncated": true,
-		}
-	}
+func TestEvaluateResult(t *testing.T) {
 	tests := []struct {
 		name    string
-		mutate  func(map[string]any)
+		result  map[string]any
+		want    string
 		wantErr bool
 	}{
-		{"valid", func(map[string]any) {}, false},
-		{"missing text", func(m map[string]any) { delete(m, "text") }, true},
-		{"missing truncated", func(m map[string]any) { delete(m, "truncated") }, true},
-		{"truncated wrong type", func(m map[string]any) { m["truncated"] = "yes" }, true},
-		{"bad tabId", func(m map[string]any) { m["tabId"] = "bad id!" }, true},
+		{"number", scResult(map[string]any{"value": 2}, true), "2", false},
+		{"string", scResult(map[string]any{"value": "hi"}, true), `"hi"`, false},
+		{"object", scResult(map[string]any{"value": map[string]any{"a": 1}}, true), `{"a":1}`, false},
+		{"missing value", scResult(map[string]any{}, true), "null", false},
+		{"structuredContent absent", scResult(nil, false), "", true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			data := valid()
-			tc.mutate(data)
 			tools := cannedTools()
-			tools["native_browser_snapshot"] = func(json.RawMessage) any { return toolResultOK(data) }
+			tools["native_browser_evaluate"] = func(json.RawMessage) any { return tc.result }
 			b := bridgeTools(t, tools)
 			c := mustConnect(t, b)
 
-			snap, err := c.Snapshot(context.Background(), testRoomID, testTabID)
+			v, err := c.Evaluate(context.Background(), testRoomID, testTabID, "x", true, false)
 			if tc.wantErr {
 				if !errors.Is(err, dservice.ErrInvalidResponse) {
-					t.Fatalf("Snapshot = %v, want ErrInvalidResponse", err)
+					t.Fatalf("Evaluate = %v, want ErrInvalidResponse", err)
 				}
 				return
 			}
-			if err != nil || snap.Text != "body text" || !snap.Truncated {
-				t.Fatalf("Snapshot = %+v, %v", snap, err)
+			if err != nil || string(v) != tc.want {
+				t.Fatalf("Evaluate = %s, %v; want %s", v, err, tc.want)
 			}
 		})
 	}
@@ -307,34 +436,39 @@ func TestSnapshotResult(t *testing.T) {
 
 func TestScreenshotContent(t *testing.T) {
 	pngB64 := func(png []byte) string { return base64.StdEncoding.EncodeToString(png) }
-	oversize := append([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}, make([]byte, maxPNGBytes+1-8)...)
+	jpegB64 := func(jpg []byte) string { return base64.StdEncoding.EncodeToString(jpg) }
+	oversize := append([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}, make([]byte, maxImageBytes+1-8)...)
 
 	tests := []struct {
 		name    string
+		format  string
 		result  map[string]any
 		want    []byte
 		wantErr bool
 	}{
-		{"valid png", imageResult(testPNG), testPNG, false},
-		{"wrong mime", map[string]any{"content": []any{map[string]any{
-			"type": "image", "mimeType": "image/jpeg", "data": pngB64(testPNG),
-		}}}, nil, true},
-		{"missing mime", map[string]any{"content": []any{map[string]any{
+		{"png", "png", imageResult("image/png", testPNG), testPNG, false},
+		{"jpeg", "jpeg", imageResult("image/jpeg", testJPEG), testJPEG, false},
+		{"jpeg asked png mime", "jpeg", imageResult("image/png", testJPEG), nil, true},
+		{"png asked jpeg mime", "png", imageResult("image/jpeg", testPNG), nil, true},
+		{"missing mime", "png", map[string]any{"content": []any{map[string]any{
 			"type": "image", "data": pngB64(testPNG),
 		}}}, nil, true},
-		{"bad base64", map[string]any{"content": []any{map[string]any{
+		{"bad base64", "png", map[string]any{"content": []any{map[string]any{
 			"type": "image", "mimeType": "image/png", "data": "!!!not-base64!!!",
 		}}}, nil, true},
-		{"bad signature", map[string]any{"content": []any{map[string]any{
+		{"bad png signature", "png", map[string]any{"content": []any{map[string]any{
 			"type": "image", "mimeType": "image/png", "data": pngB64([]byte("not a png file")),
 		}}}, nil, true},
-		{"oversize png", map[string]any{"content": []any{map[string]any{
+		{"bad jpeg signature", "jpeg", map[string]any{"content": []any{map[string]any{
+			"type": "image", "mimeType": "image/jpeg", "data": jpegB64(testPNG),
+		}}}, nil, true},
+		{"oversize png", "png", map[string]any{"content": []any{map[string]any{
 			"type": "image", "mimeType": "image/png", "data": pngB64(oversize),
 		}}}, nil, true},
-		{"no image content", map[string]any{"content": []any{map[string]any{
+		{"no image content", "png", map[string]any{"content": []any{map[string]any{
 			"type": "text", "text": "{}",
 		}}}, nil, true},
-		{"empty content", map[string]any{"content": []any{}}, nil, true},
+		{"empty content", "png", map[string]any{"content": []any{}}, nil, true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -343,7 +477,7 @@ func TestScreenshotContent(t *testing.T) {
 			b := bridgeTools(t, tools)
 			c := mustConnect(t, b)
 
-			png, err := c.Screenshot(context.Background(), testRoomID, testTabID)
+			png, _, err := c.Screenshot(context.Background(), testRoomID, testTabID, tc.format)
 			if tc.wantErr {
 				if !errors.Is(err, dservice.ErrInvalidResponse) {
 					t.Fatalf("Screenshot = %v, want ErrInvalidResponse", err)
@@ -354,5 +488,234 @@ func TestScreenshotContent(t *testing.T) {
 				t.Fatalf("Screenshot = %d bytes, %v", len(png), err)
 			}
 		})
+	}
+}
+
+func TestScreenshotBadFormat(t *testing.T) {
+	b := bridgeTools(t, cannedTools())
+	c := mustConnect(t, b)
+	if _, _, err := c.Screenshot(context.Background(), testRoomID, testTabID, "gif"); !errors.Is(err, dservice.ErrInvalidConfig) {
+		t.Fatalf("Screenshot gif = %v, want ErrInvalidConfig", err)
+	}
+	for _, r := range b.requests() {
+		if r.method == "tools/call" {
+			t.Fatal("bad format reached the bridge")
+		}
+	}
+}
+
+var testJPEG = append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, []byte("fake-jpeg-body")...)
+
+func testPage() dservice.BrowserPage {
+	return dservice.BrowserPage{URL: testPageURL, Title: testTitle, Width: 1280, Height: 800}
+}
+
+func cannedPage() map[string]any {
+	return map[string]any{"url": testPageURL, "title": testTitle, "width": 1280, "height": 800, "loading": false}
+}
+
+func cannedTab() map[string]any {
+	return map[string]any{"tabId": testTabID, "page": cannedPage()}
+}
+
+func TestProfileTools(t *testing.T) {
+	b := bridgeTools(t, cannedTools())
+	c := mustConnect(t, b)
+	ctx := context.Background()
+
+	applied, err := c.ProfileApply(ctx, testRoomID, testTabID, "http://proxy:8080", []string{"/ext/a", "/ext/b"})
+	if err != nil {
+		t.Fatalf("ProfileApply = %v", err)
+	}
+	if !reflect.DeepEqual(applied.Applied, []string{"proxy", "/ext/a"}) ||
+		!reflect.DeepEqual(applied.NotApplied, []string{"/ext/b"}) {
+		t.Fatalf("ProfileApply = %+v", applied)
+	}
+	page, err := c.Identity(ctx, testRoomID, testTabID, dservice.NativeIdentity{
+		UserAgent: "ua", Locale: "id-ID", Timezone: "Asia/Jakarta",
+	})
+	if err != nil || page != testPage() {
+		t.Fatalf("Identity = %+v, %v", page, err)
+	}
+	if err := c.ProfileClear(ctx, testProfile); err != nil {
+		t.Fatalf("ProfileClear = %v", err)
+	}
+
+	var calls []seenRequest
+	for _, r := range b.requests() {
+		if r.method == "tools/call" {
+			calls = append(calls, r)
+		}
+	}
+	want := []struct {
+		name string
+		args map[string]any
+	}{
+		{"native_browser_profile_apply", map[string]any{
+			"roomId": testRoomID, "tabId": testTabID, "proxy": "http://proxy:8080",
+			"extensions": []any{"/ext/a", "/ext/b"},
+		}},
+		{"native_browser_identity", map[string]any{
+			"roomId": testRoomID, "tabId": testTabID,
+			"userAgent": "ua", "locale": "id-ID", "timezone": "Asia/Jakarta",
+		}},
+		{"native_browser_profile_clear", map[string]any{"profile": testProfile}},
+	}
+	if len(calls) != len(want) {
+		t.Fatalf("tools/call count = %d, want %d", len(calls), len(want))
+	}
+	for i, w := range want {
+		name, argsRaw := toolCall(calls[i])
+		var args map[string]any
+		if err := json.Unmarshal(argsRaw, &args); err != nil {
+			t.Fatalf("call %d arguments not an object: %s", i, argsRaw)
+		}
+		if name != w.name || !reflect.DeepEqual(args, w.args) {
+			t.Errorf("call %d = %s %v, want %s %v", i, name, args, w.name, w.args)
+		}
+	}
+}
+
+func cannedTools() map[string]func(json.RawMessage) any {
+	page := func(json.RawMessage) any { return toolResultOK(map[string]any{"page": cannedPage()}) }
+	return map[string]func(json.RawMessage) any{
+		"native_browser_open":        func(json.RawMessage) any { return toolResultOK(cannedTab()) },
+		"native_browser_list":        func(json.RawMessage) any { return toolResultOK(map[string]any{"tabs": []any{cannedTab()}}) },
+		"native_browser_show":        page,
+		"native_browser_close":       func(json.RawMessage) any { return toolResultOK(map[string]any{"closed": true}) },
+		"native_browser_state":       page,
+		"native_browser_navigate":    page,
+		"native_browser_history":     page,
+		"native_browser_reload":      page,
+		"native_browser_stop":        page,
+		"native_browser_mouse":       page,
+		"native_browser_wheel":       page,
+		"native_browser_key_event":   page,
+		"native_browser_insert_text": page,
+		"native_browser_device":      page,
+		"native_browser_evaluate":    func(json.RawMessage) any { return toolResultOK(map[string]any{"value": 2}) },
+		"native_browser_net_drain": func(json.RawMessage) any {
+			return toolResultOK(map[string]any{
+				"events": []any{map[string]any{
+					"seq": 3, "kind": "response", "requestId": "r1",
+					"url": "https://example.com/a", "status": 200, "time": 1.5,
+				}},
+				"last": 3, "dropped": 0,
+			})
+		},
+		"native_browser_nav_drain": func(json.RawMessage) any {
+			return toolResultOK(map[string]any{
+				"events": []any{map[string]any{
+					"seq": 4, "kind": "navigate", "url": "https://example.com/b",
+					"title": "B", "time": 1700000000000,
+				}},
+				"last": 4, "dropped": 0,
+			})
+		},
+		"native_browser_profile_apply": func(json.RawMessage) any {
+			return toolResultOK(map[string]any{
+				"applied":    []any{"proxy", "/ext/a"},
+				"notApplied": []any{"/ext/b"},
+			})
+		},
+		"native_browser_identity": page,
+		"native_browser_profile_clear": func(json.RawMessage) any {
+			return toolResultOK(map[string]any{"cleared": true})
+		},
+		"native_browser_screenshot": func(args json.RawMessage) any {
+			var a struct {
+				Format string `json:"format"`
+			}
+			_ = json.Unmarshal(args, &a)
+			if a.Format == "jpeg" {
+				return imageResult("image/jpeg", testJPEG)
+			}
+			return imageResult("image/png", testPNG)
+		},
+	}
+}
+
+// toolResultOK mirrors the bridge: a JSON text block plus structuredContent.
+func toolResultOK(data any) map[string]any {
+	text, _ := json.Marshal(data)
+	return map[string]any{
+		"content":           []any{map[string]any{"type": "text", "text": string(text)}},
+		"structuredContent": data,
+	}
+}
+
+func toolResultErr(text string) map[string]any {
+	return map[string]any{
+		"isError": true,
+		"content": []any{map[string]any{"type": "text", "text": text}},
+	}
+}
+
+func imageResult(mime string, data []byte) map[string]any {
+	return map[string]any{
+		"content": []any{map[string]any{
+			"type": "image", "mimeType": mime,
+			"data": base64.StdEncoding.EncodeToString(data),
+		}},
+	}
+}
+
+func TestNetDrainResult(t *testing.T) {
+	tools := cannedTools()
+	var sent map[string]any
+	tools["native_browser_net_drain"] = func(args json.RawMessage) any {
+		_ = json.Unmarshal(args, &sent)
+		return toolResultOK(map[string]any{
+			"events":  []any{},
+			"last":    7,
+			"dropped": 2,
+		})
+	}
+	b := bridgeTools(t, tools)
+	c := mustConnect(t, b)
+
+	events, last, dropped, err := c.NetDrain(context.Background(), testRoomID, testTabID, 7, 100)
+	if err != nil {
+		t.Fatalf("NetDrain = %v", err)
+	}
+	if last != 7 || dropped != 2 || len(events) != 0 {
+		t.Fatalf("NetDrain = %d events last=%d dropped=%d", len(events), last, dropped)
+	}
+	if sent["roomId"] != testRoomID || sent["tabId"] != testTabID ||
+		sent["after"] != float64(7) || sent["limit"] != float64(100) {
+		t.Fatalf("args = %v", sent)
+	}
+}
+
+func TestNavDrainResult(t *testing.T) {
+	tools := cannedTools()
+	var sent map[string]any
+	tools["native_browser_nav_drain"] = func(args json.RawMessage) any {
+		_ = json.Unmarshal(args, &sent)
+		return toolResultOK(map[string]any{
+			"events": []any{map[string]any{
+				"seq": 9, "kind": "navigate", "url": "https://example.com/c",
+				"time": 1700000000000,
+			}},
+			"last": 9, "dropped": 1,
+		})
+	}
+	b := bridgeTools(t, tools)
+	c := mustConnect(t, b)
+
+	drain, err := c.NavDrain(context.Background(), testRoomID, testTabID, 4, 50)
+	if err != nil {
+		t.Fatalf("NavDrain = %v", err)
+	}
+	if drain.Last != 9 || drain.Dropped != 1 || len(drain.Events) != 1 {
+		t.Fatalf("NavDrain = %+v", drain)
+	}
+	ev := drain.Events[0]
+	if ev.Seq != 9 || ev.Kind != "navigate" || ev.URL != "https://example.com/c" || ev.Time != 1700000000000 {
+		t.Fatalf("NavDrain event = %+v", ev)
+	}
+	if sent["roomId"] != testRoomID || sent["tabId"] != testTabID ||
+		sent["after"] != float64(4) || sent["limit"] != float64(50) {
+		t.Fatalf("args = %v", sent)
 	}
 }

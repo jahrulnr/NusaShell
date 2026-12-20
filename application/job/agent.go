@@ -256,6 +256,15 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 	var releaseMCP func()
 	if !follow && d.MCPServers != nil {
 		servers, releaseMCP = d.MCPServers(ctx, convID, conv.FusionID())
+		// Computer use is owner rooms with a person present only: a
+		// contact-scoped or automation turn's session never gets the
+		// server — the agent's own permission prompts cannot stand in
+		// for the owner's approval.
+		if restricted || origin.Kind == enum.TurnOriginAutomation {
+			servers = slices.DeleteFunc(servers, func(s dservice.MCPServer) bool {
+				return s.Name == dservice.ComputerMCPServer
+			})
+		}
 	}
 	if releaseMCP != nil {
 		defer releaseMCP()

@@ -1323,6 +1323,16 @@ func (h *Hub) OfflineInstall(payload any) {
 	h.broadcastLocked(serverFrame{Type: "offline.install", Payload: payload})
 }
 
+// ComputerInstall tells every socket about a computer-use install's
+// progress — download, verify, extract — ending in a done or failed
+// phase. It belongs to no room, so the frame is unsequenced and
+// unjournaled.
+func (h *Hub) ComputerInstall(payload any) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.broadcastLocked(serverFrame{Type: "computer.install", Payload: payload})
+}
+
 // broadcastLocked delivers one unsequenced, unjournaled room-level
 // frame to every socket — the conversation.activity notice. A marshal
 // failure drops the notice, never the turn. Callers hold h.mu.

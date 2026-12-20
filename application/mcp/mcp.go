@@ -5,6 +5,8 @@ package appmcp
 
 import (
 	"context"
+	"crypto/sha1"
+	"encoding/hex"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -364,8 +366,29 @@ func (a *App) signature(ctx context.Context) string {
 			return b.String() + "contributed-error"
 		}
 		for _, s := range contributed {
-			fmt.Fprintf(&b, "plugin:%s/%d/%s;", s.ID(), s.UpdatedAt().UnixNano(), s.Name())
+			// The env digest makes a contributed server's launch
+			// configuration part of the signature — toggling settings
+			// like computer pace/overlay reloads the runtime.
+			fmt.Fprintf(&b, "plugin:%s/%d/%s/%s;", s.ID(), s.UpdatedAt().UnixNano(), s.Name(), envDigest(s.Env()))
 		}
 	}
 	return b.String()
+}
+
+// envDigest fingerprints a contributed server's environment without
+// putting its values into the signature.
+func envDigest(env map[string]string) string {
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	h := sha1.New()
+	for _, k := range keys {
+		h.Write([]byte(k))
+		h.Write([]byte{0})
+		h.Write([]byte(env[k]))
+		h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil))[:12]
 }

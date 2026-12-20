@@ -3,22 +3,29 @@ package appbrowser
 import (
 	"context"
 	"crypto/subtle"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"math"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
 // The desktop-native browser: while a live registration lease exists,
 // every room's browser calls route to the Electron shell's own windows
 // through the private MCP bridge, never to a chromedp session. Core
-// remembers each room's tabs itself — Status answers from that memory
-// with no bridge call — and every bridge failure maps to one fixed
-// problem whose text never carries bridge-supplied detail.
+// remembers each room's tabs, device, and input lock itself; Status
+// reads the current tab's page live through a bounded State call, and
+// every bridge failure maps to one fixed problem whose text never
+// carries bridge-supplied detail.
 
 // nativeCloseWait bounds the best-effort tab sweep Close runs on a
 // native-bound room.
@@ -44,11 +51,101 @@ var (
 )
 
 // nativeRoom is what Core remembers about one room's native tabs: the
-// tabs the bridge last listed, and which one the room acts on.
+// tabs the bridge last listed, which one the room acts on, the device
+// the room's tabs emulate (per room, as the status reports one), and
+// the agent's input lock.
 type nativeRoom struct {
-	tabs    []dservice.NativeBrowserTab
-	current dservice.NativeBrowserTab
+	tabs        []dservice.NativeBrowserTab
+	current     dservice.NativeBrowserTab
+	device      dservice.BrowserDevice
+	agentLock   bool
+	initScripts []nativeInitScript
+	// The network log mirrors the chromedp session's: pending requests
+	// awaiting their outcome, the bounded entry list, the entry sequence,
+	// and each tab's drained bridge cursor. wsRoutes is the room's
+	// WebSocket rewrite list; wsShim maps tab to its installed shim
+	// identifier.
+	netPending map[string]*dservice.BrowserNetEntry
+	netLog     []dservice.BrowserNetEntry
+	netSeq     int64
+	netDrained map[string]int64
+	wsRoutes   []nativeWSRoute
+	wsShim     map[string]string
+	// annotateArmed is the room's annotate mode under a.mu — the
+	// in-page picker listens on the current tab while it holds. The
+	// picker itself dies with its document (navigation, tab close);
+	// the status read re-installs it while the room stays armed.
+	// annotating is the mark-in-flight guard, mirroring
+	// Session.annotating — held across bridge calls, so it is an
+	// atomic, not a.mu state.
+	annotateArmed bool
+	annotating    atomic.Bool
+	// routes is the room's Fetch interception rule list — Core state
+	// like wsRoutes, the chromedp session's routeRules counterpart.
+	// routeCtx backs every tab pump and routeCancel stops them all;
+	// routeSem is the room-wide disposition pool, routePending the
+	// accepted-but-unanswered count, routeResp the response-stage ops
+	// held per CDP request id, and routeTabs each tab's arm state and
+	// pump cancel. All of it is a.mu state.
+	routes       []*dservice.RouteEntry
+	routeCtx     context.Context
+	routeCancel  context.CancelFunc
+	routeSem     chan struct{}
+	routePending int
+	routeResp    map[string][]valueobject.BrowserHeaderOp
+	routeTabs    map[string]*nativeRouteTab
+	// rec is the room's live native recording — one per room like the
+	// chromedp session's recCapture, feeding the shared a.live writer.
+	// Its internals are the recording's own mutex, not a.mu's.
+	rec *nativeRecording
+	// login is the room's login-capture drain loop — installed with the
+	// tap at arm, cancelled with the room's other native state.
+	login *nativeLogin
+	// nav is the room's navigation drain loop — the loaded events'
+	// source for profile history, same lifecycle as login.
+	nav *nativeNav
+	// profile is the thread's current profile — the name the next open
+	// lands in; tabProfiles maps each remembered tab to its own.
+	// profileRules is the current profile's compiled header rules, fed
+	// to the Fetch pump's NeedsFetch/DecideRoute like the chromedp
+	// session's identity.headers.
+	profile      string
+	tabProfiles  map[string]string
+	navDrained   map[string]int64
+	profileRules []dservice.RouteHeaderRule
 }
+
+// nativeWSRoute is one stored WebSocket rewrite plus the compiled
+// regexp source the page shim evaluates.
+type nativeWSRoute struct {
+	State dservice.BrowserWSRouteState
+	Re    string
+}
+
+// nativeInitScript is one room init script as the chromedp session keeps
+// it, plus the bridge identifier each live tab answered when the script
+// was installed there.
+type nativeInitScript struct {
+	ID             string
+	Source         string
+	RunImmediately bool
+	Tabs           map[string]string
+}
+
+// The init script bounds mirror the chromedp session's
+// (service/browser init_scripts.go); the port exposes no constants.
+const (
+	nativeInitScriptCap      = 256 << 10
+	nativeInitScriptCountCap = 32
+)
+
+var nativeInitScriptIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
+// nativeDefaultDevice is the device a native room starts with — the same
+// responsive 1280x800 @1x the chromedp manager gives a new session
+// (service/browser defaultDevice; the value is duplicated here because
+// the port exposes no default).
+var nativeDefaultDevice = dservice.BrowserDevice{Preset: "responsive", Width: 1280, Height: 800, DPR: 1}
 
 // nativeLease is the Core-wide native browser registration: the bridge
 // connection, its shutdown, the coordinates it was registered with, and
@@ -69,6 +166,45 @@ func (a *App) UseNativeConnector(connect func(ctx context.Context, endpoint, tok
 	a.mu.Lock()
 	a.nativeConnector = connect
 	a.mu.Unlock()
+}
+
+// UseKeyEvents sets the DOM key name → native key_event encoder the
+// composed key paths share with the chromedp session. Set once at
+// composition; nil refuses native key presses and Enter submits.
+func (a *App) UseKeyEvents(encode func(name string, modifiers int) ([]dservice.NativeKeyEvent, error)) {
+	a.mu.Lock()
+	a.keyEvents = encode
+	a.mu.Unlock()
+}
+
+// UsePageScripts sets the page JavaScript programs and result decoders
+// the composed native operations evaluate through the bridge. Set once
+// at composition; an unwired set refuses those operations.
+func (a *App) UsePageScripts(s PageScripts) {
+	a.mu.Lock()
+	a.pageScripts = s
+	a.mu.Unlock()
+}
+
+// WaitPollInterval and WaitTextBound are the native wait_for text
+// poll's cadence and cap — the same values the chromedp session uses;
+// the package test pins them equal.
+const (
+	WaitPollInterval = 250 * time.Millisecond
+	WaitTextBound    = 10 * time.Second
+)
+
+// scripts returns the injected page programs, or the composition error
+// when they were never wired — a server bug, never a page failure.
+func (a *App) scripts() (PageScripts, error) {
+	s := a.pageScripts
+	if s.Snapshot == "" || s.ActionPoint == nil || s.Focus == nil || s.Fill == nil ||
+		s.Select == nil || s.WaitText == nil || s.SnapshotText == nil ||
+		s.ActionPointDecode == nil || s.FocusDecode == nil || s.SelectDecode == nil ||
+		s.FillDecode == nil || s.WaitTextDecode == nil {
+		return PageScripts{}, errors.New("the native page scripts are not wired")
+	}
+	return s, nil
 }
 
 // RegisterNative installs the desktop bridge as the Core's browser
@@ -105,6 +241,12 @@ func (a *App) RegisterNative(ctx context.Context, endpoint, token string) error 
 		token:    token,
 		endpoint: endpoint,
 		expires:  a.now().Add(nativeLeaseTTL),
+	}
+	for _, r := range a.nativeRooms {
+		cancelNativeRoutesLocked(r)
+		cancelNativeRecLocked(r)
+		cancelNativeLoginLocked(r)
+		cancelNativeNavLocked(r)
 	}
 	a.nativeRooms = nil
 	a.mu.Unlock()
@@ -149,6 +291,12 @@ func (a *App) releaseNativeLocked() func() {
 		return nil
 	}
 	a.nativeLease = nil
+	for _, r := range a.nativeRooms {
+		cancelNativeRoutesLocked(r)
+		cancelNativeRecLocked(r)
+		cancelNativeLoginLocked(r)
+		cancelNativeNavLocked(r)
+	}
 	a.nativeRooms = nil
 	return l.shutdown
 }
@@ -157,6 +305,10 @@ func (a *App) releaseNativeLocked() func() {
 // deleted. The lease itself is untouched.
 func (a *App) ForgetNative(convID string) {
 	a.mu.Lock()
+	cancelNativeRoutesLocked(a.nativeRooms[convID])
+	cancelNativeRecLocked(a.nativeRooms[convID])
+	cancelNativeLoginLocked(a.nativeRooms[convID])
+	cancelNativeNavLocked(a.nativeRooms[convID])
 	delete(a.nativeRooms, convID)
 	a.mu.Unlock()
 }
@@ -189,22 +341,35 @@ func (a *App) nativeRoomLocked(convID string) *nativeRoom {
 	}
 	r := a.nativeRooms[convID]
 	if r == nil {
-		r = &nativeRoom{}
+		r = &nativeRoom{device: nativeDefaultDevice, routeSem: make(chan struct{}, dservice.RouteConcurrency)}
 		a.nativeRooms[convID] = r
 	}
 	return r
 }
 
 // nativeErr maps a bridge failure to the room's fixed problem; the
-// caller's own cancellation passes through untouched.
+// caller's own cancellation passes through untouched. A page script that
+// throws maps to the same 422 the chromedp eval path reports.
 func nativeErr(err error) error {
+	var jse *dservice.JSException
 	switch {
 	case err == nil:
 		return nil
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return err
+	case errors.As(err, &jse):
+		return apperror.New(422, "javascript error: "+jse.Detail, nil)
 	case errors.Is(err, dservice.ErrTabNotFound):
 		return apperror.New(http.StatusNotFound, "the desktop browser tab is not open", err)
+	case errors.Is(err, dservice.ErrTabBusy):
+		return apperror.New(http.StatusConflict,
+			"the desktop browser tab is busy; wait and try again", err)
+	case errors.Is(err, dservice.ErrPageTimeout):
+		return apperror.New(http.StatusGatewayTimeout,
+			"the desktop browser operation timed out", err)
+	case errors.Is(err, dservice.ErrNavigationFailed):
+		return apperror.New(http.StatusBadGateway,
+			"the desktop browser could not load the page", err)
 	case errors.Is(err, dservice.ErrUnavailable):
 		return apperror.New(http.StatusServiceUnavailable,
 			"the desktop browser preview is unavailable", err)
@@ -231,11 +396,23 @@ func (a *App) forgetNativeTab(convID, tabID string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	r := a.nativeRoomLocked(convID)
-	if r.current.TabID == tabID {
+	if r.current.ID == tabID {
 		r.current = dservice.NativeBrowserTab{}
 	}
+	for i := range r.initScripts {
+		delete(r.initScripts[i].Tabs, tabID)
+	}
+	delete(r.wsShim, tabID)
+	delete(r.tabProfiles, tabID)
+	delete(r.navDrained, tabID)
+	if st := r.routeTabs[tabID]; st != nil {
+		if st.cancel != nil {
+			st.cancel()
+		}
+		delete(r.routeTabs, tabID)
+	}
 	for i, t := range r.tabs {
-		if t.TabID == tabID {
+		if t.ID == tabID {
 			r.tabs = append(r.tabs[:i], r.tabs[i+1:]...)
 			return
 		}
@@ -250,7 +427,7 @@ func (a *App) noteNativeTab(convID string, tab dservice.NativeBrowserTab) {
 	r := a.nativeRoomLocked(convID)
 	r.current = tab
 	for i, t := range r.tabs {
-		if t.TabID == tab.TabID {
+		if t.ID == tab.ID {
 			r.tabs[i] = tab
 			return
 		}
@@ -273,9 +450,9 @@ func (a *App) nativeTabs(ctx context.Context, convID string, nb dservice.NativeB
 	cur := dservice.NativeBrowserTab{}
 	if n := len(tabs); n > 0 {
 		cur = tabs[n-1]
-		if id := r.current.TabID; id != "" {
+		if id := r.current.ID; id != "" {
 			for _, t := range tabs {
-				if t.TabID == id {
+				if t.ID == id {
 					cur = t
 					break
 				}
@@ -309,28 +486,121 @@ func (a *App) nativeGo(ctx context.Context, convID, target string, nb dservice.N
 		return dservice.NativeBrowserTab{}, err
 	}
 	var tab dservice.NativeBrowserTab
-	if cur.TabID == "" {
-		tab, err = nb.Open(ctx, convID, target)
+	var profile string
+	if cur.ID == "" {
+		a.mu.Lock()
+		profile = nativeRoomProfile(a.nativeRoomLocked(convID))
+		a.mu.Unlock()
+		tab, err = nb.Open(ctx, convID, target, profile)
 	} else {
-		tab, err = nb.Navigate(ctx, convID, cur.TabID, target)
+		var page dservice.BrowserPage
+		page, err = nb.Navigate(ctx, convID, cur.ID, target)
+		if err == nil {
+			tab = dservice.NativeBrowserTab{ID: cur.ID, Page: page}
+		}
 	}
 	if err != nil {
-		return dservice.NativeBrowserTab{}, a.nativeDo(convID, cur.TabID, err)
+		return dservice.NativeBrowserTab{}, a.nativeDo(convID, cur.ID, err)
 	}
 	a.noteNativeTab(convID, tab)
+	if cur.ID == "" {
+		// The profile's settings land before the arm: header rules feed
+		// the Fetch sync nativeArmTab ends with.
+		a.nativeApplyProfile(ctx, convID, tab.ID, profile, nb)
+		// A fresh tab gets the room's scripts: the console tap first
+		// (runImmediately so the buffer exists in the document open
+		// already loaded), then every agent script at document start —
+		// the same rule the chromedp session applies at attach.
+		if err := a.nativeArmTab(ctx, convID, tab.ID, nb); err != nil {
+			return dservice.NativeBrowserTab{}, err
+		}
+	}
 	return tab, nil
 }
 
-// nativeShot captures the tab's frame as the result's PNG.
-func (a *App) nativeShot(ctx context.Context, convID string, tab dservice.NativeBrowserTab, nb dservice.NativeBrowser) (Result, error) {
-	png, err := nb.Screenshot(ctx, convID, tab.TabID)
+// nativeArmTab installs the harness console and login taps and replays
+// the room's init scripts on a tab the bridge just opened.
+func (a *App) nativeArmTab(ctx context.Context, convID, tabID string, nb dservice.NativeBrowser) error {
+	if s, err := a.scripts(); err == nil {
+		if s.ConsoleTap != "" {
+			if _, err := nb.AddInitScript(ctx, convID, tabID, s.ConsoleTap, true); err != nil {
+				return a.nativeDo(convID, tabID, err)
+			}
+		}
+		// The login tap is the same document-start hook the chromedp
+		// session bundles: runImmediately so the buffer exists in the
+		// document the tab already loaded, and future documents get it
+		// at document start.
+		if s.LoginTap != "" {
+			if _, err := nb.AddInitScript(ctx, convID, tabID, s.LoginTap, true); err != nil {
+				return a.nativeDo(convID, tabID, err)
+			}
+		}
+	}
+	a.mu.Lock()
+	r := a.nativeRoomLocked(convID)
+	wsSrc := a.nativeWSShimLocked(r)
+	scripts := make([]nativeInitScript, len(r.initScripts))
+	copy(scripts, r.initScripts)
+	a.mu.Unlock()
+	// The WebSocket shim is one collective document-start script per
+	// tab — installed before the agent scripts like the chromedp
+	// session's applyDocumentScripts does.
+	if wsSrc != "" {
+		identifier, err := nb.AddInitScript(ctx, convID, tabID, wsSrc, false)
+		if err != nil {
+			return a.nativeDo(convID, tabID, err)
+		}
+		a.mu.Lock()
+		if r := a.nativeRoomLocked(convID); r != nil {
+			if r.wsShim == nil {
+				r.wsShim = map[string]string{}
+			}
+			r.wsShim[tabID] = identifier
+		}
+		a.mu.Unlock()
+	}
+	for _, script := range scripts {
+		identifier, err := nb.AddInitScript(ctx, convID, tabID, script.Source, false)
+		if err != nil {
+			return a.nativeDo(convID, tabID, err)
+		}
+		a.mu.Lock()
+		if r := a.nativeRoomLocked(convID); r != nil {
+			for i := range r.initScripts {
+				if r.initScripts[i].ID == script.ID {
+					if r.initScripts[i].Tabs == nil {
+						r.initScripts[i].Tabs = map[string]string{}
+					}
+					r.initScripts[i].Tabs[tabID] = identifier
+				}
+			}
+		}
+		a.mu.Unlock()
+	}
+	// A tab armed while the room records joins the epoch at once — the
+	// tap can still reach the document this tab is loading.
+	a.nativeArmRecording(ctx, convID, tabID, nb)
+	// The login capture loop starts with the room's first armed tab.
+	a.nativeArmLogin(convID, nb)
+	// The navigation drain feeding profile history starts the same way.
+	a.nativeArmNav(convID, nb)
+	// Fetch interception arms with the tab when the room has rules;
+	// with none this is a no-op.
+	return a.nativeSyncTabFetch(ctx, convID, tabID, nb)
+}
+
+// nativeShot captures the tab's frame as the result's JPEG — the same
+// format and quality the chromedp screenshot takes.
+func (a *App) nativeShot(ctx context.Context, convID, tabID string, page dservice.BrowserPage, nb dservice.NativeBrowser) (Result, error) {
+	img, mime, err := nb.Screenshot(ctx, convID, tabID, "jpeg")
 	if err != nil {
-		return Result{}, a.nativeDo(convID, tab.TabID, err)
+		return Result{}, a.nativeDo(convID, tabID, err)
 	}
 	return Result{
-		Page:      dservice.BrowserPage{URL: tab.URL, Title: tab.Title},
-		Image:     png,
-		ImageType: "image/png",
+		Page:      page,
+		Image:     img,
+		ImageType: mime,
 	}, nil
 }
 
@@ -344,7 +614,7 @@ func (a *App) nativeNavigate(ctx context.Context, convID, raw string, nb dservic
 	if err != nil {
 		return Result{}, err
 	}
-	return a.nativeShot(ctx, convID, tab, nb)
+	return a.nativeShot(ctx, convID, tab.ID, tab.Page, nb)
 }
 
 // nativeStart is Start on the native bridge: like Navigate but with
@@ -355,14 +625,14 @@ func (a *App) nativeStart(ctx context.Context, convID, raw string, nb dservice.N
 		if err != nil {
 			return err
 		}
-		if cur.TabID == "" {
+		if cur.ID == "" {
 			return apperror.New(http.StatusBadRequest, "url is required", nil)
 		}
-		tab, err := nb.Show(ctx, convID, cur.TabID)
+		page, err := nb.Show(ctx, convID, cur.ID)
 		if err != nil {
-			return a.nativeDo(convID, cur.TabID, err)
+			return a.nativeDo(convID, cur.ID, err)
 		}
-		a.noteNativeTab(convID, tab)
+		a.noteNativeTab(convID, dservice.NativeBrowserTab{ID: cur.ID, Page: page})
 		return nil
 	}
 	target, err := nativeTarget(raw)
@@ -373,28 +643,768 @@ func (a *App) nativeStart(ctx context.Context, convID, raw string, nb dservice.N
 	return err
 }
 
-// nativeSnapshot is Snapshot on the native bridge.
-func (a *App) nativeSnapshot(ctx context.Context, convID string, nb dservice.NativeBrowser) (Result, error) {
+// nativeLock is Lock on the native bridge: the agent's input lock is
+// Core's own room state — no bridge call.
+func (a *App) nativeLock(ctx context.Context, convID string, on bool, nb dservice.NativeBrowser) (Result, error) {
 	_, cur, err := a.nativeTabs(ctx, convID, nb)
 	if err != nil {
 		return Result{}, err
 	}
-	if cur.TabID == "" {
+	if cur.ID == "" {
 		return Result{}, errNativeNoTab
 	}
-	snap, err := nb.Snapshot(ctx, convID, cur.TabID)
+	a.mu.Lock()
+	if r := a.nativeRoomLocked(convID); r != nil {
+		r.agentLock = on
+	}
+	a.mu.Unlock()
+	state := "released: viewers can take over"
+	if on {
+		state = "locked: viewers cannot drive until one takes over"
+	}
+	return Result{Page: cur.Page, Text: "input " + state}, nil
+}
+
+// nativeEval runs one page program through the bridge's evaluate and
+// maps a bridge failure to the room's problem; the raw JSON answer is the
+// caller's to decode. Every caller passes live=false — the program may
+// write or wait on the tab's load state.
+func (a *App) nativeEval(ctx context.Context, convID, tabID, expr string, nb dservice.NativeBrowser) (json.RawMessage, error) {
+	return a.nativeEvalMode(ctx, convID, tabID, expr, false, nb)
+}
+
+// nativeEvalLive is nativeEval for read-only programs that must answer
+// while the tab loads — the bridge's live gate skips the busy check.
+func (a *App) nativeEvalLive(ctx context.Context, convID, tabID, expr string, nb dservice.NativeBrowser) (json.RawMessage, error) {
+	return a.nativeEvalMode(ctx, convID, tabID, expr, true, nb)
+}
+
+func (a *App) nativeEvalMode(ctx context.Context, convID, tabID, expr string, live bool, nb dservice.NativeBrowser) (json.RawMessage, error) {
+	raw, err := nb.Evaluate(ctx, convID, tabID, expr, true, live)
 	if err != nil {
-		return Result{}, a.nativeDo(convID, cur.TabID, err)
+		return nil, a.nativeDo(convID, tabID, err)
 	}
-	a.noteNativeTab(convID, snap.NativeBrowserTab)
-	text := snap.Text
-	if snap.Truncated {
-		text += "\n[truncated]"
+	return raw, nil
+}
+
+// nativeRefresh reads the tab's page live and remembers it — the page
+// answer for an operation whose last bridge call returns none.
+func (a *App) nativeRefresh(ctx context.Context, convID, tabID string, nb dservice.NativeBrowser) (dservice.BrowserPage, error) {
+	page, err := nb.State(ctx, convID, tabID)
+	if err != nil {
+		return dservice.BrowserPage{}, a.nativeDo(convID, tabID, err)
 	}
-	return Result{
-		Page: dservice.BrowserPage{URL: snap.URL, Title: snap.Title},
-		Text: text,
-	}, nil
+	a.noteNativeTab(convID, dservice.NativeBrowserTab{ID: tabID, Page: page})
+	return page, nil
+}
+
+// nativeEvaluate mirrors Session.Eval on the bridge: the expression is
+// awaited and its JSON value returned; a page exception maps to the same
+// 422 through nativeErr. It answers the current tab's page with the raw
+// value for the caller to shape.
+func (a *App) nativeEvaluate(ctx context.Context, convID, expr string, nb dservice.NativeBrowser) (dservice.BrowserPage, json.RawMessage, error) {
+	_, cur, err := a.nativeTabs(ctx, convID, nb)
+	if err != nil {
+		return dservice.BrowserPage{}, nil, err
+	}
+	if cur.ID == "" {
+		return dservice.BrowserPage{}, nil, errNativeNoTab
+	}
+	raw, err := a.nativeEval(ctx, convID, cur.ID, expr, nb)
+	if err != nil {
+		return dservice.BrowserPage{}, nil, err
+	}
+	return cur.Page, raw, nil
+}
+
+// nativeConsoleRead evaluates the console buffer expression — the same
+// text Session.Console reads — through the bridge's evaluate.
+func (a *App) nativeConsoleRead(ctx context.Context, convID string, nb dservice.NativeBrowser) (dservice.BrowserPage, json.RawMessage, error) {
+	s, err := a.scripts()
+	if err != nil {
+		return dservice.BrowserPage{}, nil, err
+	}
+	if s.ConsoleRead == "" {
+		return dservice.BrowserPage{}, nil, errors.New("the native console tap is not wired")
+	}
+	return a.nativeEvaluate(ctx, convID, s.ConsoleRead, nb)
+}
+
+// nativeAddInitScript mirrors Session.AddInitScript: the room keeps the
+// script list, every live tab gets the bridge install (runImmediately
+// included, so each tab's current page runs it too — the chromedp path
+// evaluates once in the current page only), and the returned
+// identifiers stay per tab for removal and replay.
+func (a *App) nativeAddInitScript(ctx context.Context, convID, source, id string, runImmediately bool, nb dservice.NativeBrowser) (Result, error) {
+	if len(source) > nativeInitScriptCap {
+		return Result{}, apperror.New(400, fmt.Sprintf("invalid route: source is larger than %d bytes", nativeInitScriptCap), nil)
+	}
+	if source == "" {
+		return Result{}, apperror.New(400, "invalid route: source is required", nil)
+	}
+	if id != "" && !nativeInitScriptIDPattern.MatchString(id) {
+		return Result{}, apperror.New(400, "invalid route: id must match [A-Za-z0-9_-]{1,64}", nil)
+	}
+	if id == "" {
+		id = fmt.Sprintf("is_%d", time.Now().UnixNano())
+	}
+	tabs, cur, err := a.nativeTabs(ctx, convID, nb)
+	if err != nil {
+		return Result{}, err
+	}
+	a.mu.Lock()
+	r := a.nativeRoomLocked(convID)
+	idx := -1
+	var stale map[string]string
+	for i := range r.initScripts {
+		if r.initScripts[i].ID == id {
+			idx = i
+			stale = r.initScripts[i].Tabs
+			break
+		}
+	}
+	if idx >= 0 {
+		r.initScripts[idx] = nativeInitScript{ID: id, Source: source, RunImmediately: runImmediately, Tabs: map[string]string{}}
+	} else {
+		if len(r.initScripts) >= nativeInitScriptCountCap {
+			a.mu.Unlock()
+			return Result{}, apperror.New(400, fmt.Sprintf("invalid route: at most %d init scripts", nativeInitScriptCountCap), nil)
+		}
+		r.initScripts = append(r.initScripts, nativeInitScript{ID: id, Source: source, RunImmediately: runImmediately, Tabs: map[string]string{}})
+	}
+	a.mu.Unlock()
+	for _, tab := range tabs {
+		if old := stale[tab.ID]; old != "" {
+			// A replaced script's old identifier must not keep running
+			// beside the new one on the next document.
+			_, _ = nb.RemoveInitScript(ctx, convID, tab.ID, old)
+		}
+		// runImmediately evaluates once in the room's current page —
+		// the chromedp session's rule (init_scripts.go evaluates the
+		// source a single time after install) — so only the current
+		// tab's bridge call carries the flag.
+		identifier, err := nb.AddInitScript(ctx, convID, tab.ID, source, runImmediately && tab.ID == cur.ID)
+		if err != nil {
+			return Result{}, a.nativeDo(convID, tab.ID, err)
+		}
+		a.mu.Lock()
+		if r := a.nativeRoomLocked(convID); r != nil {
+			for i := range r.initScripts {
+				if r.initScripts[i].ID == id {
+					r.initScripts[i].Tabs[tab.ID] = identifier
+					break
+				}
+			}
+		}
+		a.mu.Unlock()
+	}
+	return Result{Page: cur.Page, Text: jsonText(map[string]any{
+		"script": map[string]any{"id": id, "bytes": len(source)},
+	})}, nil
+}
+
+// nativeRemoveInitScript mirrors Session.RemoveInitScript: the script
+// leaves the room list and each tab that held it gets the bridge remove —
+// best-effort, like the chromedp identifier sweep. An unknown id answers
+// removed:false without touching the bridge.
+func (a *App) nativeRemoveInitScript(ctx context.Context, convID, id string, nb dservice.NativeBrowser) (Result, error) {
+	if strings.TrimSpace(id) == "" {
+		return Result{}, apperror.New(400, "id is required", nil)
+	}
+	_, cur, err := a.nativeTabs(ctx, convID, nb)
+	if err != nil {
+		return Result{}, err
+	}
+	a.mu.Lock()
+	r := a.nativeRoomLocked(convID)
+	idx := -1
+	var held map[string]string
+	for i := range r.initScripts {
+		if r.initScripts[i].ID == id {
+			idx = i
+			held = r.initScripts[i].Tabs
+			break
+		}
+	}
+	if idx >= 0 {
+		r.initScripts = append(r.initScripts[:idx], r.initScripts[idx+1:]...)
+	}
+	count := len(r.initScripts)
+	a.mu.Unlock()
+	if idx < 0 {
+		return Result{Page: cur.Page, Text: jsonText(map[string]any{"removed": false, "scripts": count})}, nil
+	}
+	for tabID, identifier := range held {
+		_, _ = nb.RemoveInitScript(ctx, convID, tabID, identifier)
+	}
+	return Result{Page: cur.Page, Text: jsonText(map[string]any{"removed": true, "scripts": count})}, nil
+}
+
+// nativeNetEntries drains the current tab's bridge ring into the room's
+// accumulated log — the chromedp watchNetLog mapping applied lazily —
+// and answers the room's entries oldest first. The drain cursor is per
+// tab so a tab switch never replays or skips another tab's sequence.
+// A non-zero dropped needs no special record: chromedp's own cap drops
+// old entries the same silent way, and the accumulated list simply has
+// what it has.
+func (a *App) nativeNetEntries(ctx context.Context, convID string, nb dservice.NativeBrowser) (dservice.BrowserPage, []dservice.BrowserNetEntry, error) {
+	_, cur, err := a.nativeTabs(ctx, convID, nb)
+	if err != nil {
+		return dservice.BrowserPage{}, nil, err
+	}
+	if cur.ID == "" {
+		return dservice.BrowserPage{}, nil, errNativeNoTab
+	}
+	for {
+		a.mu.Lock()
+		r := a.nativeRoomLocked(convID)
+		if r.netDrained == nil {
+			r.netDrained = map[string]int64{}
+		}
+		after := r.netDrained[cur.ID]
+		a.mu.Unlock()
+		events, last, _, err := nb.NetDrain(ctx, convID, cur.ID, after, 500)
+		if err != nil {
+			return dservice.BrowserPage{}, nil, a.nativeDo(convID, cur.ID, err)
+		}
+		a.mu.Lock()
+		r = a.nativeRoomLocked(convID)
+		if r.netPending == nil {
+			r.netPending = map[string]*dservice.BrowserNetEntry{}
+		}
+		for i := range events {
+			nativeFoldNet(r, events[i])
+		}
+		r.netDrained[cur.ID] = last
+		out := make([]dservice.BrowserNetEntry, len(r.netLog))
+		copy(out, r.netLog)
+		a.mu.Unlock()
+		if len(events) < 500 || last <= after {
+			return cur.Page, out, nil
+		}
+	}
+}
+
+// nativeFoldNet applies one drained event to the room's pending map and
+// log — the same transitions watchNetLog makes: a request waits for its
+// outcome, a response or failure publishes the entry, a finished event
+// publishes nothing, and a canceled failure is skipped.
+func nativeFoldNet(r *nativeRoom, ev dservice.NativeNetEvent) {
+	switch ev.Kind {
+	case "request":
+		if r.netPending == nil {
+			r.netPending = map[string]*dservice.BrowserNetEntry{}
+		}
+		if len(r.netPending) >= 256 {
+			for id := range r.netPending {
+				delete(r.netPending, id)
+				break
+			}
+		}
+		r.netPending[ev.RequestID] = &dservice.BrowserNetEntry{
+			TS: int64(ev.Time), Method: ev.Method, URL: ev.URL, Type: ev.ResourceType,
+		}
+	case "response":
+		e := nativeTakePending(r, ev.RequestID, ev.Time)
+		e.Status = ev.Status
+		e.URL, e.Type = ev.URL, ev.ResourceType
+		nativePushNet(r, e)
+	case "failed":
+		if ev.Canceled {
+			return
+		}
+		e := nativeTakePending(r, ev.RequestID, ev.Time)
+		e.Error = ev.ErrorText
+		nativePushNet(r, e)
+	}
+}
+
+func nativeTakePending(r *nativeRoom, requestID string, at float64) *dservice.BrowserNetEntry {
+	if e := r.netPending[requestID]; e != nil {
+		delete(r.netPending, requestID)
+		return e
+	}
+	return &dservice.BrowserNetEntry{TS: int64(at)}
+}
+
+func nativePushNet(r *nativeRoom, e *dservice.BrowserNetEntry) {
+	r.netSeq++
+	e.Seq = r.netSeq
+	r.netLog = append(r.netLog, *e)
+	if len(r.netLog) > 300 {
+		r.netLog = r.netLog[len(r.netLog)-300:]
+	}
+}
+
+// nativeRouteWS mirrors Session.AddWSRoute: the room keeps the rule
+// list, every live tab gets the rebuilt shim at document start (the old
+// shim identifier leaves first), and reload reloads each tab.
+func (a *App) nativeRouteWS(ctx context.Context, convID string, rule dservice.BrowserWSRouteRule, reload bool, nb dservice.NativeBrowser) (Result, error) {
+	pattern := strings.TrimSpace(rule.Pattern)
+	if pattern == "" {
+		return Result{}, apperror.New(400, "invalid route: pattern is required", nil)
+	}
+	if len(pattern) > 4096 {
+		return Result{}, apperror.New(400, "invalid route: pattern is longer than 4096 bytes", nil)
+	}
+	re, err := valueobject.GlobURL(pattern, false)
+	if err != nil {
+		return Result{}, apperror.New(400, "invalid route: "+err.Error(), err)
+	}
+	target := strings.TrimSpace(rule.Target)
+	parsed, err := url.Parse(target)
+	if err != nil || !parsed.IsAbs() || parsed.Host == "" {
+		return Result{}, apperror.New(400, "invalid route: target must be an absolute ws:// or wss:// URL", nil)
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "ws", "wss":
+	default:
+		return Result{}, apperror.New(400, "invalid route: target scheme must be ws or wss", nil)
+	}
+	tabs, cur, err := a.nativeTabs(ctx, convID, nb)
+	if err != nil {
+		return Result{}, err
+	}
+	a.mu.Lock()
+	r := a.nativeRoomLocked(convID)
+	if len(r.wsRoutes) >= 32 {
+		a.mu.Unlock()
+		return Result{}, apperror.New(400, "invalid route: at most 32 WebSocket rules", nil)
+	}
+	state := dservice.BrowserWSRouteState{ID: fmt.Sprintf("ws_%d", time.Now().UnixNano()), Pattern: pattern, Target: target}
+	replaced := false
+	for i, existing := range r.wsRoutes {
+		if existing.State.Pattern == pattern {
+			r.wsRoutes[i] = nativeWSRoute{State: state, Re: re.String()}
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		r.wsRoutes = append(r.wsRoutes, nativeWSRoute{State: state, Re: re.String()})
+	}
+	shimSrc := a.nativeWSShimLocked(r)
+	oldShim := map[string]string{}
+	if r.wsShim != nil {
+		for tabID, id := range r.wsShim {
+			oldShim[tabID] = id
+		}
+	}
+	a.mu.Unlock()
+	for _, tab := range tabs {
+		if old := oldShim[tab.ID]; old != "" {
+			_, _ = nb.RemoveInitScript(ctx, convID, tab.ID, old)
+		}
+		if shimSrc == "" {
+			continue
+		}
+		identifier, err := nb.AddInitScript(ctx, convID, tab.ID, shimSrc, false)
+		if err != nil {
+			return Result{}, a.nativeDo(convID, tab.ID, err)
+		}
+		a.mu.Lock()
+		if r := a.nativeRoomLocked(convID); r != nil {
+			if r.wsShim == nil {
+				r.wsShim = map[string]string{}
+			}
+			r.wsShim[tab.ID] = identifier
+		}
+		a.mu.Unlock()
+	}
+	if reload {
+		for _, tab := range tabs {
+			if _, err := nb.Reload(ctx, convID, tab.ID); err != nil {
+				return Result{}, a.nativeDo(convID, tab.ID, err)
+			}
+		}
+	}
+	var states []dservice.BrowserWSRouteState
+	a.mu.Lock()
+	for _, route := range a.nativeRoomLocked(convID).wsRoutes {
+		states = append(states, route.State)
+	}
+	a.mu.Unlock()
+	return Result{Page: cur.Page, Text: jsonText(map[string]any{
+		"route": state, "reload": reload, "webSocketRules": states,
+	})}, nil
+}
+
+// nativeClearWSRoutes mirrors Session.ClearWSRoutes: the list empties,
+// every tab's shim identifier leaves, and reload reloads each tab when
+// rules were removed.
+func (a *App) nativeClearWSRoutes(ctx context.Context, convID string, reload bool, nb dservice.NativeBrowser) (Result, error) {
+	tabs, cur, err := a.nativeTabs(ctx, convID, nb)
+	if err != nil {
+		return Result{}, err
+	}
+	a.mu.Lock()
+	r := a.nativeRoomLocked(convID)
+	removed := len(r.wsRoutes)
+	r.wsRoutes = nil
+	shims := map[string]string{}
+	for tabID, id := range r.wsShim {
+		shims[tabID] = id
+	}
+	r.wsShim = map[string]string{}
+	a.mu.Unlock()
+	for tabID, id := range shims {
+		_, _ = nb.RemoveInitScript(ctx, convID, tabID, id)
+	}
+	if reload && removed > 0 {
+		for _, tab := range tabs {
+			if _, err := nb.Reload(ctx, convID, tab.ID); err != nil {
+				return Result{}, a.nativeDo(convID, tab.ID, err)
+			}
+		}
+	}
+	return Result{Page: cur.Page, Text: jsonText(map[string]any{
+		"cleared": removed, "reload": reload,
+	})}, nil
+}
+
+// nativeWSShimLocked builds the shim source for the room's current rule
+// list; the caller holds a.mu.
+func (a *App) nativeWSShimLocked(r *nativeRoom) string {
+	s, err := a.scripts()
+	if err != nil || s.WSShim == nil || len(r.wsRoutes) == 0 {
+		return ""
+	}
+	rules := make([]dservice.BrowserWSShimRule, 0, len(r.wsRoutes))
+	for _, route := range r.wsRoutes {
+		rules = append(rules, dservice.BrowserWSShimRule{Re: route.Re, Target: route.State.Target})
+	}
+	return s.WSShim(rules)
+}
+
+// nativePoint resolves a ref to its viewport point through the shared
+// actionPoint program — the same decode Session.Point applies.
+func (a *App) nativePoint(ctx context.Context, convID, tabID, ref string, nb dservice.NativeBrowser) (float64, float64, error) {
+	s, err := a.scripts()
+	if err != nil {
+		return 0, 0, err
+	}
+	raw, err := a.nativeEval(ctx, convID, tabID, s.ActionPoint(ref), nb)
+	if err != nil {
+		return 0, 0, err
+	}
+	return s.ActionPointDecode(ref, raw)
+}
+
+// nativeFocus asks the page to focus a ref's element — the same
+// focus program and decode Session.Focus applies.
+func (a *App) nativeFocus(ctx context.Context, convID, tabID, ref string, nb dservice.NativeBrowser) (bool, error) {
+	s, err := a.scripts()
+	if err != nil {
+		return false, err
+	}
+	raw, err := a.nativeEval(ctx, convID, tabID, s.Focus(ref), nb)
+	if err != nil {
+		return false, err
+	}
+	return s.FocusDecode(ref, raw)
+}
+
+// nativeMouseClick is the chromedp click sequence over the bridge: move,
+// press, release at the point with the button and count given.
+func (a *App) nativeMouseClick(ctx context.Context, convID, tabID string, x, y float64, button string, count int, nb dservice.NativeBrowser) (dservice.BrowserPage, error) {
+	ix, iy := int(math.Round(x)), int(math.Round(y))
+	var page dservice.BrowserPage
+	for _, ev := range []dservice.NativeMouseEvent{
+		{Type: "move", X: ix, Y: iy, Button: button, ClickCount: 1},
+		{Type: "press", X: ix, Y: iy, Button: button, ClickCount: count},
+		{Type: "release", X: ix, Y: iy, Button: button, ClickCount: count},
+	} {
+		var err error
+		page, err = nb.Mouse(ctx, convID, tabID, ev)
+		if err != nil {
+			return dservice.BrowserPage{}, a.nativeDo(convID, tabID, err)
+		}
+	}
+	a.noteNativeTab(convID, dservice.NativeBrowserTab{ID: tabID, Page: page})
+	return page, nil
+}
+
+// nativeSnapshot is Snapshot on the native bridge: the snapshot program
+// through evaluate, decoded by the same formatter the chromedp session
+// uses.
+func (a *App) nativeSnapshot(ctx context.Context, convID string, nb dservice.NativeBrowser) (Result, error) {
+	s, err := a.scripts()
+	if err != nil {
+		return Result{}, err
+	}
+	_, cur, err := a.nativeTabs(ctx, convID, nb)
+	if err != nil {
+		return Result{}, err
+	}
+	if cur.ID == "" {
+		return Result{}, errNativeNoTab
+	}
+	raw, err := a.nativeEval(ctx, convID, cur.ID, s.Snapshot, nb)
+	if err != nil {
+		return Result{}, err
+	}
+	text, err := s.SnapshotText(raw)
+	if err != nil {
+		return Result{}, err
+	}
+	page, err := a.nativeRefresh(ctx, convID, cur.ID, nb)
+	if err != nil {
+		return Result{}, err
+	}
+	return Result{Page: page, Text: text}, nil
+}
+
+// nativeType is Type on the native bridge for the non-secret target:
+// focus the ref (clicking first when focus does not land), insert the
+// text, and press Enter when asked — Session.Type's sequence.
+func (a *App) nativeType(ctx context.Context, convID string, in TypeInput, nb dservice.NativeBrowser) (Result, error) {
+	values, err := a.secretValues(ctx, convID, in.Text)
+	if err != nil {
+		return Result{}, err
+	}
+	text, bindings, err := resolveSecrets(in.Text, values)
+	a.remember(convID, bindings)
+	if err != nil {
+		return Result{}, err
+	}
+	_, cur, err := a.nativeTabs(ctx, convID, nb)
+	if err != nil {
+		return Result{}, err
+	}
+	if cur.ID == "" {
+		return Result{}, errNativeNoTab
+	}
+	var page dservice.BrowserPage
+	noted := false
+	if len(bindings) > 0 {
+		// A secret goes through real text input into the element
+		// itself — TypeSecret's sequence over the bridge.
+		if err := a.nativeTypeSecret(ctx, convID, cur.ID, in.Ref, text, false, nb); err != nil {
+			return Result{}, err
+		}
+		noted = true
+	} else if in.Ref != "" {
+		focused, err := a.nativeFocus(ctx, convID, cur.ID, in.Ref, nb)
+		if err != nil {
+			return Result{}, err
+		}
+		if !focused {
+			x, y, err := a.nativePoint(ctx, convID, cur.ID, in.Ref, nb)
+			if err != nil {
+				return Result{}, err
+			}
+			page, err = a.nativeMouseClick(ctx, convID, cur.ID, x, y, "left", 1, nb)
+			if err != nil {
+				return Result{}, err
+			}
+			noted = true
+		}
+	}
+	if in.Text != "" && len(bindings) == 0 {
+		page, err = nb.InsertText(ctx, convID, cur.ID, text)
+		if err != nil {
+			return Result{}, a.nativeDo(convID, cur.ID, err)
+		}
+		noted = true
+	}
+	if in.Submit {
+		if a.keyEvents == nil {
+			return Result{}, errors.New("the native key encoder is not wired")
+		}
+		events, err := a.keyEvents("Enter", 0)
+		if err != nil {
+			return Result{}, err
+		}
+		for _, ev := range events {
+			page, err = nb.KeyEvent(ctx, convID, cur.ID, ev)
+			if err != nil {
+				return Result{}, a.nativeDo(convID, cur.ID, err)
+			}
+		}
+		noted = true
+	}
+	if !noted || page.URL == "" {
+		// Nothing returned a page — the secret sequence and the
+		// refresh-only case both land here.
+		page, err = a.nativeRefresh(ctx, convID, cur.ID, nb)
+		if err != nil {
+			return Result{}, err
+		}
+	}
+	a.noteNativeTab(convID, dservice.NativeBrowserTab{ID: cur.ID, Page: page})
+	return Result{Page: page}, nil
+}
+
+// nativeKey is Key on the native bridge: the shared DOM-name encoder's
+// event sequence, dispatched in order.
+func (a *App) nativeKey(ctx context.Context, convID, key string, nb dservice.NativeBrowser) (Result, error) {
+	_, cur, err := a.nativeTabs(ctx, convID, nb)
+	if err != nil {
+		return Result{}, err
+	}
+	if cur.ID == "" {
+		return Result{}, errNativeNoTab
+	}
+	if a.keyEvents == nil {
+		return Result{}, errors.New("the native key encoder is not wired")
+	}
+	events, err := a.keyEvents(key, 0)
+	if err != nil {
+		return Result{}, err
+	}
+	var page dservice.BrowserPage
+	for _, ev := range events {
+		page, err = nb.KeyEvent(ctx, convID, cur.ID, ev)
+		if err != nil {
+			return Result{}, a.nativeDo(convID, cur.ID, err)
+		}
+	}
+	a.noteNativeTab(convID, dservice.NativeBrowserTab{ID: cur.ID, Page: page})
+	return Result{Page: page}, nil
+}
+
+// nativeScroll is Scroll on the native bridge: the same point resolution
+// (viewport center by default, fractions or pixels) as the chromedp path,
+// sent as one wheel event.
+func (a *App) nativeScroll(ctx context.Context, convID string, in ScrollInput, nb dservice.NativeBrowser) (Result, error) {
+	_, cur, err := a.nativeTabs(ctx, convID, nb)
+	if err != nil {
+		return Result{}, err
+	}
+	if cur.ID == "" {
+		return Result{}, errNativeNoTab
+	}
+	half := 0.5
+	p := Point{X: in.X, Y: in.Y}
+	if p.X == nil {
+		p.X = &half
+	}
+	if p.Y == nil {
+		p.Y = &half
+	}
+	x, y, err := nativeXY(p, cur.Page)
+	if err != nil {
+		return Result{}, err
+	}
+	page, err := nb.Wheel(ctx, convID, cur.ID, int(math.Round(x)), int(math.Round(y)), int(in.DeltaX), int(in.DeltaY))
+	if err != nil {
+		return Result{}, a.nativeDo(convID, cur.ID, err)
+	}
+	a.noteNativeTab(convID, dservice.NativeBrowserTab{ID: cur.ID, Page: page})
+	return Result{Page: page}, nil
+}
+
+// nativeSelect is Select on the native bridge: the select program
+// through evaluate, decoded like Session.Select, detail as the result
+// text.
+func (a *App) nativeSelect(ctx context.Context, convID, ref string, values []string, nb dservice.NativeBrowser) (Result, error) {
+	s, err := a.scripts()
+	if err != nil {
+		return Result{}, err
+	}
+	_, cur, err := a.nativeTabs(ctx, convID, nb)
+	if err != nil {
+		return Result{}, err
+	}
+	if cur.ID == "" {
+		return Result{}, errNativeNoTab
+	}
+	raw, err := a.nativeEval(ctx, convID, cur.ID, s.Select(ref, values), nb)
+	if err != nil {
+		return Result{}, err
+	}
+	detail, err := s.SelectDecode(raw)
+	if err != nil {
+		return Result{}, err
+	}
+	page, err := a.nativeRefresh(ctx, convID, cur.ID, nb)
+	if err != nil {
+		return Result{}, err
+	}
+	return Result{Page: page, Text: detail}, nil
+}
+
+// nativeFill is Fill on the native bridge: plain runs through the
+// shared Fill program, secret fields through the secret-type sequence —
+// fillSecrets' order over the bridge's primitives.
+func (a *App) nativeFill(ctx context.Context, convID string, fields []dservice.BrowserField, nb dservice.NativeBrowser) (Result, error) {
+	texts := make([]string, len(fields))
+	for i, f := range fields {
+		texts[i] = f.Value
+	}
+	values, err := a.secretValues(ctx, convID, texts...)
+	if err != nil {
+		return Result{}, err
+	}
+	resolved, secret, err := a.resolveFillFields(convID, fields, values)
+	if err != nil {
+		return Result{}, err
+	}
+	_, cur, err := a.nativeTabs(ctx, convID, nb)
+	if err != nil {
+		return Result{}, err
+	}
+	if cur.ID == "" {
+		return Result{}, errNativeNoTab
+	}
+	detail, err := a.nativeFillSecrets(ctx, convID, cur.ID, resolved, secret, nb)
+	if err != nil {
+		return Result{}, err
+	}
+	page, err := a.nativeRefresh(ctx, convID, cur.ID, nb)
+	if err != nil {
+		return Result{}, err
+	}
+	return Result{Page: page, Text: detail}, nil
+}
+
+// nativeWait is WaitFor on the native bridge: the same bounded pause for
+// time, the same 250 ms/10 s text poll for text and textGone.
+func (a *App) nativeWait(ctx context.Context, convID string, in WaitInput, nb dservice.NativeBrowser) (Result, error) {
+	_, cur, err := a.nativeTabs(ctx, convID, nb)
+	if err != nil {
+		return Result{}, err
+	}
+	if cur.ID == "" {
+		return Result{}, errNativeNoTab
+	}
+	switch {
+	case in.Time > 0:
+		select {
+		case <-ctx.Done():
+			return Result{}, ctx.Err()
+		case <-time.After(min(time.Duration(in.Time*float64(time.Second)), maxPause)):
+		}
+	case in.Text != "" || in.TextGone != "":
+		s, err := a.scripts()
+		if err != nil {
+			return Result{}, err
+		}
+		text, gone := in.Text, false
+		if in.TextGone != "" {
+			text, gone = in.TextGone, true
+		}
+		expr := s.WaitText(text, gone)
+		err = s.WaitTextDecode(ctx, func(c context.Context) (json.RawMessage, error) {
+			return nb.Evaluate(c, convID, cur.ID, expr, true, false)
+		}, text, gone, func(err error) error {
+			// The session-death analog: a gone tab or dead bridge ends
+			// the wait now, mapped like any other bridge failure;
+			// transient eval errors keep polling, as Session.WaitText.
+			if errors.Is(err, dservice.ErrTabNotFound) || errors.Is(err, dservice.ErrUnavailable) {
+				return a.nativeDo(convID, cur.ID, err)
+			}
+			return nil
+		}, WaitPollInterval, WaitTextBound)
+		if err != nil {
+			return Result{}, err
+		}
+	}
+	page, err := a.nativeRefresh(ctx, convID, cur.ID, nb)
+	if err != nil {
+		return Result{}, err
+	}
+	return Result{Page: page}, nil
 }
 
 // nativeScreenshot is Screenshot on the native bridge.
@@ -403,10 +1413,10 @@ func (a *App) nativeScreenshot(ctx context.Context, convID string, nb dservice.N
 	if err != nil {
 		return Result{}, err
 	}
-	if cur.TabID == "" {
+	if cur.ID == "" {
 		return Result{}, errNativeNoTab
 	}
-	return a.nativeShot(ctx, convID, cur, nb)
+	return a.nativeShot(ctx, convID, cur.ID, cur.Page, nb)
 }
 
 // nativeClose sweeps the room's tabs through the bridge — best-effort
@@ -417,47 +1427,274 @@ func (a *App) nativeClose(convID string, nb dservice.NativeBrowser) {
 	defer cancel()
 	if tabs, err := nb.List(ctx, convID); err == nil {
 		for _, t := range tabs {
-			_ = nb.Close(ctx, convID, t.TabID)
+			_ = nb.Close(ctx, convID, t.ID)
 		}
 	}
 	a.mu.Lock()
 	if r := a.nativeRoomLocked(convID); r != nil {
 		r.current = dservice.NativeBrowserTab{}
 		r.tabs = nil
+		r.annotateArmed = false
+		cancelNativeRoutesLocked(r)
+		cancelNativeRecLocked(r)
+		cancelNativeLoginLocked(r)
+		cancelNativeNavLocked(r)
 	}
 	a.mu.Unlock()
 }
 
-// nativeStatus answers from memory alone — a native room's status never
-// calls the bridge. The current tab resolves the way nativeTabs does:
-// the remembered one while it is still listed, else the last listed.
-func (a *App) nativeStatus(convID string) (dservice.BrowserState, bool) {
+// nativeStateWait bounds the live page read Status makes.
+const nativeStateWait = 2 * time.Second
+
+// nativeStatus answers the room's state live: the tab list refreshes
+// through the bridge, the current tab's page comes from a bounded State
+// call — a failure is the fixed problem, never remembered data — and the
+// device and lock come from Core's per-room memory.
+func (a *App) nativeStatus(ctx context.Context, convID string, nb dservice.NativeBrowser) (dservice.BrowserState, bool, error) {
+	tabs, cur, err := a.nativeTabs(ctx, convID, nb)
+	if err != nil {
+		return dservice.BrowserState{}, false, err
+	}
+	if cur.ID == "" {
+		return dservice.BrowserState{}, false, nil
+	}
+	sctx, cancel := context.WithTimeout(ctx, nativeStateWait)
+	page, err := nb.State(sctx, convID, cur.ID)
+	cancel()
+	if err != nil {
+		return dservice.BrowserState{}, false, a.nativeDo(convID, cur.ID, err)
+	}
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	r := a.nativeRoomLocked(convID)
-	cur := dservice.NativeBrowserTab{}
-	if n := len(r.tabs); n > 0 {
-		cur = r.tabs[n-1]
-		if id := r.current.TabID; id != "" {
-			for _, t := range r.tabs {
-				if t.TabID == id {
-					cur = t
-					break
+	r := a.nativeRooms[convID]
+	device, agentLock := nativeDefaultDevice, false
+	annotateArmed := false
+	var rec *dservice.BrowserRecording
+	var offer *dservice.BrowserLoginOffer
+	if w := a.live[convID]; w != nil {
+		if meta := w.Meta(); meta.ID != "" {
+			rec = &dservice.BrowserRecording{ID: meta.ID, Status: meta.Status}
+		}
+	}
+	if p := a.pending[convID]; p != nil {
+		offer = &p.offer
+	}
+	if r != nil {
+		device, agentLock = r.device, r.agentLock
+		annotateArmed = r.annotateArmed
+	}
+	a.mu.Unlock()
+	st := dservice.BrowserState{
+		Page:       page,
+		Device:     device,
+		Lease:      dservice.BrowserLease{AgentLock: agentLock},
+		Profile:    a.nativeProfileOf(convID, cur.ID),
+		LoginOffer: offer,
+		Native:     true,
+		Annotation: &dservice.BrowserAnnotation{Armed: annotateArmed},
+		Recording:  rec,
+	}
+	st.Tabs = make([]dservice.BrowserTab, 0, len(tabs))
+	for _, t := range tabs {
+		st.Tabs = append(st.Tabs, dservice.BrowserTab{
+			ID: t.ID, URL: t.Page.URL, Title: t.Page.Title, Active: t.ID == cur.ID,
+		})
+	}
+	// While the room's annotate mode is armed the status read doubles
+	// as the picker's poll: the recorded pick rides along, and a null
+	// read means the picker died with its document (navigation, a tab
+	// switch) — the install expression is idempotent, so re-arming here
+	// costs one extra evaluate only while armed and unpicked. A failed
+	// read degrades to armed-without-pick rather than failing status.
+	if annotateArmed {
+		if s, serr := a.scripts(); serr == nil && s.Annotate.PickerRead != "" && s.Annotate.Picker != "" {
+			pctx, pcancel := context.WithTimeout(ctx, nativeStateWait)
+			// Read-only poll: the live gate lets it answer mid-load.
+			raw, rerr := a.nativeEvalLive(pctx, convID, cur.ID, s.Annotate.PickerRead, nb)
+			pcancel()
+			if rerr == nil {
+				if nullJSON(raw) {
+					rctx, rcancel := context.WithTimeout(ctx, nativeStateWait)
+					_, _ = a.nativeEval(rctx, convID, cur.ID, s.Annotate.Picker, nb)
+					rcancel()
+				} else {
+					var pick struct {
+						X   float64 `json:"x"`
+						Y   float64 `json:"y"`
+						Seq int64   `json:"seq"`
+					}
+					if json.Unmarshal(raw, &pick) == nil {
+						st.Annotation.Pick = &dservice.BrowserAnnotationPick{X: pick.X, Y: pick.Y, Seq: pick.Seq}
+					}
 				}
 			}
 		}
 	}
-	if cur.TabID == "" {
-		return dservice.BrowserState{}, false
+	return st, true, nil
+}
+
+// nativeHistory is History on the native bridge: back (-1) or forward
+// (1). A missing entry is not an error — the chromedp path reports the
+// unchanged page, and so does this one.
+func (a *App) nativeHistory(ctx context.Context, convID string, step int, nb dservice.NativeBrowser) (Result, error) {
+	_, cur, err := a.nativeTabs(ctx, convID, nb)
+	if err != nil {
+		return Result{}, err
 	}
-	st := dservice.BrowserState{Page: dservice.BrowserPage{URL: cur.URL, Title: cur.Title}, Native: true}
-	if len(r.tabs) >= 1 {
-		st.Tabs = make([]dservice.BrowserTab, 0, len(r.tabs))
-		for _, t := range r.tabs {
-			st.Tabs = append(st.Tabs, dservice.BrowserTab{
-				ID: t.TabID, URL: t.URL, Title: t.Title, Active: t.TabID == cur.TabID,
-			})
+	if cur.ID == "" {
+		return Result{}, errNativeNoTab
+	}
+	page, err := nb.History(ctx, convID, cur.ID, step)
+	if errors.Is(err, dservice.ErrNoHistoryEntry) {
+		return Result{Page: cur.Page}, nil
+	}
+	if err != nil {
+		return Result{}, a.nativeDo(convID, cur.ID, err)
+	}
+	a.noteNativeTab(convID, dservice.NativeBrowserTab{ID: cur.ID, Page: page})
+	return Result{Page: page}, nil
+}
+
+// nativePageCall runs a current-tab port call that answers the page —
+// reload and stop share the tab lookup, the no-tab refusal, and the
+// error mapping; only the port method differs.
+func (a *App) nativePageCall(ctx context.Context, convID string, nb dservice.NativeBrowser, call func(tabID string) (dservice.BrowserPage, error)) error {
+	_, cur, err := a.nativeTabs(ctx, convID, nb)
+	if err != nil {
+		return err
+	}
+	if cur.ID == "" {
+		return errNativeNoTab
+	}
+	page, err := call(cur.ID)
+	if err != nil {
+		return a.nativeDo(convID, cur.ID, err)
+	}
+	a.noteNativeTab(convID, dservice.NativeBrowserTab{ID: cur.ID, Page: page})
+	return nil
+}
+
+// nativeXY resolves the xy-only point the native input ops share:
+// fractions of the page's viewport become CSS pixels, as Point.resolve
+// does for a chromedp session.
+func nativeXY(p Point, page dservice.BrowserPage) (float64, float64, error) {
+	if p.X == nil || p.Y == nil {
+		return 0, 0, apperror.New(400, "x and y are required", nil)
+	}
+	x, y := *p.X, *p.Y
+	if x >= 0 && x <= 1 && y >= 0 && y <= 1 {
+		x, y = x*float64(page.Width), y*float64(page.Height)
+	}
+	return x, y, nil
+}
+
+// nativeClick is Click on the native bridge: a ref resolves through
+// actionPointExpr, xy through nativeXY; both end in the move, press,
+// release sequence Session.Click runs.
+func (a *App) nativeClick(ctx context.Context, convID string, in ClickInput, nb dservice.NativeBrowser) (Result, error) {
+	_, cur, err := a.nativeTabs(ctx, convID, nb)
+	if err != nil {
+		return Result{}, err
+	}
+	if cur.ID == "" {
+		return Result{}, errNativeNoTab
+	}
+	var x, y float64
+	if in.Ref != "" {
+		x, y, err = a.nativePoint(ctx, convID, cur.ID, in.Ref, nb)
+	} else {
+		x, y, err = nativeXY(in.Point, cur.Page)
+	}
+	if err != nil {
+		return Result{}, err
+	}
+	button := in.Button
+	if button == "" {
+		button = "left"
+	}
+	count := 1
+	if in.DoubleClick {
+		count = 2
+	}
+	page, err := a.nativeMouseClick(ctx, convID, cur.ID, x, y, button, count, nb)
+	if err != nil {
+		return Result{}, err
+	}
+	return Result{Page: page}, nil
+}
+
+// nativeHover is Hover on the native bridge: the same point resolution,
+// then the one mouse move Session.Move issues.
+func (a *App) nativeHover(ctx context.Context, convID string, p Point, nb dservice.NativeBrowser) (Result, error) {
+	_, cur, err := a.nativeTabs(ctx, convID, nb)
+	if err != nil {
+		return Result{}, err
+	}
+	if cur.ID == "" {
+		return Result{}, errNativeNoTab
+	}
+	var x, y float64
+	if p.Ref != "" {
+		x, y, err = a.nativePoint(ctx, convID, cur.ID, p.Ref, nb)
+	} else {
+		x, y, err = nativeXY(p, cur.Page)
+	}
+	if err != nil {
+		return Result{}, err
+	}
+	page, err := nb.Mouse(ctx, convID, cur.ID, dservice.NativeMouseEvent{
+		Type: "move", X: int(math.Round(x)), Y: int(math.Round(y)),
+		Button: "left", ClickCount: 1,
+	})
+	if err != nil {
+		return Result{}, a.nativeDo(convID, cur.ID, err)
+	}
+	a.noteNativeTab(convID, dservice.NativeBrowserTab{ID: cur.ID, Page: page})
+	return Result{Page: page}, nil
+}
+
+// nativeDevice applies d to the room's current tab and remembers it as
+// the room's device — the same value Session.UpdateDevice would store,
+// clamps included. It answers the tab so the caller can shoot it.
+func (a *App) nativeDevice(ctx context.Context, convID string, d dservice.BrowserDevice, nb dservice.NativeBrowser) (dservice.NativeBrowserTab, error) {
+	d.Width = min(max(d.Width, 200), 4096)
+	d.Height = min(max(d.Height, 200), 4096)
+	if d.DPR <= 0 {
+		d.DPR = 1
+	}
+	d.DPR = min(d.DPR, 5)
+	_, cur, err := a.nativeTabs(ctx, convID, nb)
+	if err != nil {
+		return dservice.NativeBrowserTab{}, err
+	}
+	if cur.ID == "" {
+		return dservice.NativeBrowserTab{}, errNativeNoTab
+	}
+	page := cur.Page
+	if d != a.nativeRoomDevice(convID) {
+		page, err = nb.Device(ctx, convID, cur.ID, dservice.NativeDevice{
+			Width: d.Width, Height: d.Height, DPR: d.DPR,
+			Mobile: d.Mobile, Touch: d.Touch, UserAgent: d.UserAgent,
+		})
+		if err != nil {
+			return dservice.NativeBrowserTab{}, a.nativeDo(convID, cur.ID, err)
 		}
+		a.mu.Lock()
+		if r := a.nativeRooms[convID]; r != nil {
+			r.device = d
+		}
+		a.mu.Unlock()
 	}
-	return st, true
+	tab := dservice.NativeBrowserTab{ID: cur.ID, Page: page}
+	a.noteNativeTab(convID, tab)
+	return tab, nil
+}
+
+// nativeRoomDevice is the room's remembered device under the lock.
+func (a *App) nativeRoomDevice(convID string) dservice.BrowserDevice {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if r := a.nativeRooms[convID]; r != nil {
+		return r.device
+	}
+	return nativeDefaultDevice
 }

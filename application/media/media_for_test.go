@@ -217,6 +217,8 @@ func (o *offlineFor) SpeakOffline(context.Context, dservice.SpeechRequest) (dser
 	return dservice.Media{MediaType: "audio/mpeg", Data: []byte("offline")}, nil
 }
 
+func (o *offlineFor) SpeakReady() bool { return true }
+
 func TestSpeakForReportsOfflineIdentity(t *testing.T) {
 	offline := &offlineFor{}
 	app := New(providers{prov: forCatalog(t)}, func() (Roles, error) { return Roles{}, nil }, Adapters{Offline: offline}, testCredentials{}, nil)

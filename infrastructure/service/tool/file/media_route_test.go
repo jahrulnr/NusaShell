@@ -593,16 +593,18 @@ func TestTranscriptionSkipsCloudWhenRoleUnset(t *testing.T) {
 	}
 
 	h.transcriber.identity = ""
-	if err := run(); err == nil {
-		t.Fatal("audio read with no transcription role and no offline engine")
+	err := run()
+	if err == nil || !strings.Contains(err.Error(), "no speech-to-text is set — pick a model in Settings → Models") {
+		t.Fatalf("audio read with no transcription role and no offline engine: %v", err)
 	}
 	if h.transcriber.calls != 0 {
 		t.Fatalf("cloud transcriber called %d times with the role unset", h.transcriber.calls)
 	}
 
 	h.transcriber.identityErr = errors.New("settings unreadable")
-	if err := run(); err == nil {
-		t.Fatal("audio read with an unreadable role and no offline engine")
+	err = run()
+	if err == nil || !strings.Contains(err.Error(), "no speech-to-text is set") {
+		t.Fatalf("audio read with an unreadable role and no offline engine: %v", err)
 	}
 	if h.transcriber.calls != 0 {
 		t.Fatalf("cloud transcriber called %d times with an unreadable role", h.transcriber.calls)

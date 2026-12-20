@@ -34,6 +34,7 @@ type Config struct {
 	Chats         ChatsConfig         `json:"chats"`
 	Leaderboard   LeaderboardConfig   `json:"leaderboard"`
 	Terminal      TerminalConfig      `json:"terminal"`
+	Computer      ComputerConfig      `json:"computer"`
 }
 
 // Normalize runs each section's normalization — invalid values clamp to
@@ -58,6 +59,7 @@ func (c *Config) Normalize() {
 	c.Chats.Normalize()
 	c.Leaderboard.Normalize()
 	c.Terminal.Normalize()
+	c.Computer.Normalize()
 }
 
 // NewConfig returns the defaults — scalar tunables read their `default`

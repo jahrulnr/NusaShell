@@ -8,6 +8,7 @@ import (
 
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
 type historyBrowser struct {
@@ -64,5 +65,26 @@ func TestVisitedPages(t *testing.T) {
 	_, _ = app.Visited(ctx, "work", "", 500)
 	if h.searched[0] != "default|ex|8" || h.searched[1] != "work||50" {
 		t.Fatalf("searched = %q", h.searched)
+	}
+}
+
+// The P1 control routes act on an open browser: with none, they answer
+// the 409 conflict and never start a Chrome session for it.
+func TestControlsRefuseNoBrowser(t *testing.T) {
+	f := &chromedpFake{}
+	app := &App{browser: f}
+	ctx := context.Background()
+	for name, call := range map[string]func() error{
+		"history": func() error { _, err := app.History(ctx, "c_1", -1); return err },
+		"reload":  func() error { return app.Reload(ctx, "c_1") },
+		"stop":    func() error { return app.StopLoading(ctx, "c_1") },
+		"device":  func() error { return app.SetDevicePreset(ctx, "c_1", "mobile") },
+	} {
+		if err := call(); err == nil || apperror.As(err).StatusCode() != 409 {
+			t.Fatalf("%s: err = %v, want 409", name, err)
+		}
+	}
+	if f.called("Open") || f.called("NewTab") || f.called("SwitchProfile") {
+		t.Fatalf("a session was started: %v", f.recorded())
 	}
 }

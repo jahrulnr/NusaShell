@@ -17,7 +17,7 @@ Three tools do the work: **`web_search`** finds pages, **`web_fetch`** reads one
 
 Under **Sources**, the built-in metasearch asks every active source at once and merges what they find. Each source has a toggle; some are always on and need no key, others need a key before they can be switched on. The media sources follow the same rule: Openverse, Wikimedia Commons, and Internet Archive are always on and need no key, while Pixabay, Pexels, and YouTube need a key — storing one switches them on. Keys live in the vault — the page shows whether a key is set, never the key. Every keyed source links to the provider's page that creates or manages its key.
 
-**Limits** holds the numbers a search lives within: results per search, timeout per source, how much page text a fetch keeps, the largest download it accepts, and the user agent it presents. For media search the results limit applies per kind — image, audio, and video each get up to that many.
+**Limits** holds the numbers a search lives within: results per search, timeout per source, how much page text a fetch keeps, the largest download it accepts, and the user agent it presents. For media search this limit does not apply — `web_search_media` pages its own results, up to 20 per kind per page (5 by default), with `page` for the next ones.
 
 **Try it** runs one search, fetch, or media search with the current settings, so you can check a new key or a new backend without opening a thread.
 
@@ -35,7 +35,7 @@ The agent backend costs an agent turn per search. It pays off when the provider 
 
 ## Media search
 
-`web_search_media` asks the licensed-media sources — Openverse, Wikimedia Commons, and Internet Archive always; Pixabay, Pexels, and YouTube once keyed — for images, audio, and video matching a query, and a thread can narrow the ask to one or more kinds or named sources. It returns metadata only: each result links to the page the media lives on, names its kind, lists the sources that found it, and carries ready-made `attribution` plus `licenseKind`/`licenseRaw`/`licenseUrl` fields. Show the attribution with any use of the media and check the licence before reuse — the tool itself never downloads the file, and a YouTube result is openly licensed only when its `licenseKind` is `cc-by`.
+`web_search_media` asks the licensed-media sources — Openverse, Wikimedia Commons, and Internet Archive always; Pixabay, Pexels, and YouTube once keyed — for images, audio, and video matching a query, and a thread can narrow the ask to one or more kinds or named sources. Each result links to the page the media lives on, may carry a direct file link (`mediaUrl`) and a preview (`thumbnailUrl`), names its kind, lists the sources that found it, and carries ready-made `attribution` plus `licenseKind`/`licenseRaw`/`licenseUrl` fields. Results come 5 per kind per page by default (at most 20), and `page` asks for the next ones. Show the attribution with any use of the media and check the licence before reuse — the tool itself never downloads the file, and a YouTube result is openly licensed only when its `licenseKind` is `cc-by`.
 
 ## Related guides
 

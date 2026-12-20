@@ -34,6 +34,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/automation"
 	httpbrowser "github.com/jahrulnr/nusashell/infrastructure/delivery/http/browser"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/channel"
+	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/computer"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/control"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/conversation"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/feedback"
@@ -109,6 +110,9 @@ type Deps struct {
 	// Offline serves the offline speech install/status surface; nil
 	// leaves the routes unregistered.
 	Offline httpmedia.OfflineService
+	// Computer serves the computer-use install/status surface; nil
+	// leaves the routes unregistered.
+	Computer computer.Service
 	// Channels serves chat channels; nil leaves the routes unregistered.
 	Channels channel.Service
 	// Automations manages scheduled prompts; nil leaves the routes
@@ -273,6 +277,7 @@ func NewHandler(d Deps) *gin.Engine {
 	httpwebsearch.Register(api, d.WebSearch)
 	httpmedia.Register(api, d.Media)
 	httpmedia.RegisterOffline(api, d.Offline)
+	computer.Register(api, d.Computer)
 	channel.Register(api, d.Channels)
 	automation.Register(api, d.Automations)
 	hook.Register(api, d.Hooks)

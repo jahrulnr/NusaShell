@@ -13,6 +13,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
@@ -248,7 +249,7 @@ func shortMCPDescription(desc string) string {
 // the turn's filtered deferred set, the live driver resolves the current
 // executor, and the call then walks the same permission recheck, contact
 // guard, seam deadline, and result recording a declared tool gets.
-func (d Deps) mcpCall(ctx context.Context, driver EnvironmentDriver, call entity.ToolCall, emit dservice.ToolEmitter) (string, []valueobject.Attachment, bool, error) {
+func (d Deps) mcpCall(ctx context.Context, driver EnvironmentDriver, call entity.ToolCall, emit dservice.ToolEmitter, onEvent event.TurnEventHandler, origin valueobject.TurnOrigin) (string, []valueobject.Attachment, bool, error) {
 	invalid := func(format string, args ...any) (string, []valueobject.Attachment, bool, error) {
 		return fmt.Sprintf("error: invalid mcp_call input: "+format, args...), nil, true, nil
 	}
@@ -299,6 +300,16 @@ func (d Deps) mcpCall(ctx context.Context, driver EnvironmentDriver, call entity
 	}
 	if err := live.ValidateArguments(in.Arguments); err != nil {
 		return fmt.Sprintf("error: invalid arguments for %s: %v", ref, err), nil, true, nil
+	}
+	// The computer-use server's tools answer to their own gates last,
+	// before the executor: owner-rooms access first, then the owner's
+	// approval for the acting calls.
+	gateOut, gateFailed, proceed, gateErr := d.computerGate(ctx, onEvent, origin, live, call.ID(), string(in.Arguments))
+	if gateErr != nil {
+		return "", nil, false, gateErr
+	}
+	if !proceed {
+		return gateOut, nil, gateFailed, nil
 	}
 	target, err := entity.NewToolCall(call.ID(), ref, string(in.Arguments), call.Type())
 	if err != nil {

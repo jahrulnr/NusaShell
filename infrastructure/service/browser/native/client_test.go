@@ -2,7 +2,6 @@ package native
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -135,60 +134,15 @@ func initReply(id json.RawMessage) (int, string, string) {
 	})
 }
 
-// toolResultOK mirrors the bridge: a JSON text block plus structuredContent.
-func toolResultOK(data any) map[string]any {
-	text, _ := json.Marshal(data)
-	return map[string]any{
-		"content":           []any{map[string]any{"type": "text", "text": string(text)}},
-		"structuredContent": data,
-	}
-}
-
-func toolResultErr(text string) map[string]any {
-	return map[string]any{
-		"isError": true,
-		"content": []any{map[string]any{"type": "text", "text": text}},
-	}
-}
-
-func imageResult(png []byte) map[string]any {
-	return map[string]any{
-		"content": []any{map[string]any{
-			"type": "image", "mimeType": "image/png",
-			"data": base64.StdEncoding.EncodeToString(png),
-		}},
-	}
-}
-
 const (
 	testRoomID  = "room-1"
 	testTabID   = "tab-1"
 	testPageURL = "https://example.com/"
+	testProfile = "default"
 	testTitle   = "Example"
 )
 
 var testPNG = append([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}, []byte("fake-png-body")...)
-
-func cannedTab() map[string]any {
-	return map[string]any{"tabId": testTabID, "url": testPageURL, "title": testTitle}
-}
-
-func cannedTools() map[string]func(json.RawMessage) any {
-	return map[string]func(json.RawMessage) any{
-		"native_browser_open":     func(json.RawMessage) any { return toolResultOK(cannedTab()) },
-		"native_browser_list":     func(json.RawMessage) any { return toolResultOK(map[string]any{"tabs": []any{cannedTab()}}) },
-		"native_browser_navigate": func(json.RawMessage) any { return toolResultOK(cannedTab()) },
-		"native_browser_show":     func(json.RawMessage) any { return toolResultOK(cannedTab()) },
-		"native_browser_close":    func(json.RawMessage) any { return toolResultOK(map[string]any{"closed": true}) },
-		"native_browser_snapshot": func(json.RawMessage) any {
-			return toolResultOK(map[string]any{
-				"tabId": testTabID, "url": testPageURL, "title": testTitle,
-				"text": "heading \"Example\"", "truncated": false,
-			})
-		},
-		"native_browser_screenshot": func(json.RawMessage) any { return imageResult(testPNG) },
-	}
-}
 
 func mustConnect(t *testing.T, b *bridge) *Client {
 	t.Helper()
@@ -463,7 +417,7 @@ func TestCallResponseValidation(t *testing.T) {
 				return dispatch(cannedTools())(req)
 			})
 			c := mustConnect(t, b)
-			_, err := c.Open(context.Background(), testRoomID, testPageURL)
+			_, err := c.Open(context.Background(), testRoomID, testPageURL, testProfile)
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("Open = %v, want %v", err, tc.want)
 			}
@@ -569,7 +523,7 @@ func TestCallerCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	errCh := make(chan error, 1)
 	go func() {
-		_, err := c.Open(ctx, testRoomID, testPageURL)
+		_, err := c.Open(ctx, testRoomID, testPageURL, testProfile)
 		errCh <- err
 	}()
 	waitFor(t, b, 3)
@@ -597,7 +551,7 @@ func TestCallTimeout(t *testing.T) {
 	c := mustConnect(t, b)
 	c.timeout = 50 * time.Millisecond
 
-	_, err := c.Open(context.Background(), testRoomID, testPageURL)
+	_, err := c.Open(context.Background(), testRoomID, testPageURL, testProfile)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("timed-out call = %v, want context.DeadlineExceeded", err)
 	}
@@ -616,7 +570,7 @@ func TestShutdown(t *testing.T) {
 
 	errCh := make(chan error, 1)
 	go func() {
-		_, err := c.Open(context.Background(), testRoomID, testPageURL)
+		_, err := c.Open(context.Background(), testRoomID, testPageURL, testProfile)
 		errCh <- err
 	}()
 	waitFor(t, b, 3)
@@ -652,7 +606,7 @@ func TestNoRetryOnFailure(t *testing.T) {
 	})
 	c := mustConnect(t, b)
 
-	_, err := c.Open(context.Background(), testRoomID, testPageURL)
+	_, err := c.Open(context.Background(), testRoomID, testPageURL, testProfile)
 	if !errors.Is(err, dservice.ErrUnavailable) {
 		t.Fatalf("Open against 500 = %v, want ErrUnavailable", err)
 	}

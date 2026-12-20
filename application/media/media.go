@@ -42,12 +42,13 @@ type Roles struct {
 	RerankEnabled bool
 }
 
-// OfflineSpeaker is the offline voice rung Speak falls back to when the
-// cloud speech path cannot answer; *Offline satisfies it. It answers
-// errOfflineNotReady when the voice cannot serve, so the cloud error
-// stands.
+// OfflineSpeaker is the installed offline voice the speech role runs
+// when it assigns no cloud model; *Offline satisfies it. SpeakReady
+// reports whether the voice can serve now, so the source rule picks it
+// without a trial call.
 type OfflineSpeaker interface {
 	SpeakOffline(ctx context.Context, req dservice.SpeechRequest) (dservice.Media, error)
+	SpeakReady() bool
 }
 
 // Adapters are the generation families; a nil one means the build
@@ -61,9 +62,13 @@ type Adapters struct {
 	Transcription dservice.TranscriptionModelService
 	Video         dservice.VideoModelService
 	Music         dservice.MusicService
-	// Offline is the installed piper voice — Speak's second rung when
-	// the cloud path has no model or fails. Nil means no offline voice.
+	// Offline is the installed piper voice — Speak's source when the
+	// speech role assigns no cloud model. Nil means no offline voice.
 	Offline OfflineSpeaker
+	// OfflineTranscriber is the installed whisper engine — Transcribe's
+	// source when the transcription role assigns no cloud model. Nil
+	// means no offline transcription.
+	OfflineTranscriber dservice.OfflineTranscriber
 	// Options reports what generation options an image or video model
 	// takes; nil means none can be checked, so none are ever sent.
 	Options dservice.MediaCapabilityService
@@ -210,15 +215,37 @@ func (a *App) speak(ctx context.Context, prov *aggregate.Provider, model entity.
 	return out, err
 }
 
+// Transcribe runs the transcription role under the one speech-source
+// rule: the assigned cloud model, else the installed offline engine,
+// else the unset refusal. A cloud failure is the answer — it never
+// falls through to offline.
 func (a *App) Transcribe(ctx context.Context, req dservice.TranscriptionRequest) (string, error) {
-	if a.adapters.Transcription == nil {
-		return "", apperror.New(501, "transcription is not available in this build", nil)
-	}
-	prov, model, err := a.resolve(ctx, "speech-to-text", enum.ModelTypeTranscription, func(r Roles) Assignment { return r.Transcription })
+	roles, err := a.roles()
 	if err != nil {
-		return "", err
+		return "", apperror.New(500, "could not read the model settings", err)
 	}
-	return a.transcribe(ctx, prov, model, req)
+	cloudAssigned := roles.Transcription.ProviderID != "" && roles.Transcription.ModelID != ""
+	offlineReady := a.adapters.OfflineTranscriber != nil && a.adapters.OfflineTranscriber.Available()
+	switch dservice.ResolveSpeechSource(cloudAssigned, offlineReady) {
+	case dservice.SpeechSourceCloud:
+		if a.adapters.Transcription == nil {
+			return "", apperror.New(501, "transcription is not available in this build", nil)
+		}
+		prov, model, err := a.resolveAssignment(ctx, "speech-to-text", enum.ModelTypeTranscription, roles.Transcription)
+		if err != nil {
+			return "", err
+		}
+		return a.transcribe(ctx, prov, model, req)
+	case dservice.SpeechSourceOffline:
+		return a.adapters.OfflineTranscriber.Transcribe(ctx, dservice.OfflineTranscriptionRequest{
+			Audio: req.Audio, Language: req.Language, Model: "",
+		})
+	default:
+		if a.adapters.Transcription == nil {
+			return "", apperror.New(501, "transcription is not available in this build", nil)
+		}
+		return "", apperror.New(409, "no speech-to-text is set — pick a model in Settings → Models (a cloud model, or an installed offline Whisper model)", nil)
+	}
 }
 
 func (a *App) GenerateVideo(ctx context.Context, req dservice.VideoRequest, progress dservice.VideoProgress) (dservice.Media, error) {

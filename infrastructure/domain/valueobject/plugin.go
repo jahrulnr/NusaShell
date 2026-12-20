@@ -347,6 +347,7 @@ type PluginComponents struct {
 	MCPServers  map[string]PluginMCPServer `json:"mcpServers"`
 	UserConfig  []PluginUserConfig         `json:"userConfig,omitempty"`
 	Unsupported []string                   `json:"unsupported,omitempty"`
+	Missing     []string                   `json:"missing,omitempty"`
 }
 
 // PluginManifest is shared package metadata plus the normalized inventory.

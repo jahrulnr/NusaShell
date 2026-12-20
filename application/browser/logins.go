@@ -58,23 +58,29 @@ func (a *App) CaptureLogin(c dservice.BrowserLoginCapture) {
 			}
 		}
 	}
-	s, ok := a.browser.Session(c.ConversationID)
-	if !ok {
-		return
-	}
 	p := &pendingLogin{offer: dservice.BrowserLoginOffer{ID: "offer_" + strings.ToLower(rand.Text()[:10]), Origin: origin, Username: c.Username},
 		profile: c.Profile, password: c.Password}
 	a.mu.Lock()
 	a.pending[c.ConversationID] = p
 	a.mu.Unlock()
-	s.SetLoginOffer(&p.offer)
+	a.pushLoginOffer(c.ConversationID, &p.offer)
+}
+
+// pushLoginOffer mirrors an offer into the chromedp session's state
+// frame. Native rooms read a.pending through status directly and must
+// never reach the chromedp manager, so the session lookup happens only
+// off the native path.
+func (a *App) pushLoginOffer(convID string, offer *dservice.BrowserLoginOffer) {
+	if _, ok := a.nativeLive(); ok {
+		return
+	}
+	if s, ok := a.browser.Session(convID); ok {
+		s.SetLoginOffer(offer)
+	}
 }
 
 // DecideLogin saves (with optional edits) or dismisses the offer shown.
 func (a *App) DecideLogin(ctx context.Context, convID, id string, save bool, username, password *string) error {
-	if _, ok := a.nativeLive(); ok {
-		return errNativeUnsupported
-	}
 	a.mu.Lock()
 	p := a.pending[convID]
 	if p == nil || p.offer.ID != id {
@@ -83,9 +89,7 @@ func (a *App) DecideLogin(ctx context.Context, convID, id string, save bool, use
 	}
 	delete(a.pending, convID)
 	a.mu.Unlock()
-	if s, ok := a.browser.Session(convID); ok {
-		s.SetLoginOffer(nil)
-	}
+	a.pushLoginOffer(convID, nil)
 	if !save {
 		return nil
 	}
@@ -106,8 +110,15 @@ func (a *App) DecideLogin(ctx context.Context, convID, id string, save bool, use
 
 // PageLogins lists the saved logins for the page the thread's tab is on.
 func (a *App) PageLogins(ctx context.Context, convID string) ([]LoginView, error) {
-	if _, ok := a.nativeLive(); ok {
-		return nil, errNativeUnsupported
+	if nb, ok := a.nativeLive(); ok {
+		_, cur, err := a.nativeTabs(ctx, convID, nb)
+		if err != nil {
+			return nil, err
+		}
+		if cur.ID == "" {
+			return []LoginView{}, nil
+		}
+		return a.nativePageLogins(ctx, a.nativeProfileOf(convID, cur.ID), cur.Page.URL)
 	}
 	s, ok := a.browser.Session(convID)
 	if !ok || a.logins == nil {
@@ -143,8 +154,8 @@ func (a *App) fill(ctx context.Context, convID string, s dservice.BrowserSession
 
 // Autofill fills the saved login the owner picked for this page.
 func (a *App) Autofill(ctx context.Context, convID, id string) (bool, error) {
-	if _, ok := a.nativeLive(); ok {
-		return false, errNativeUnsupported
+	if nb, ok := a.nativeLive(); ok {
+		return a.nativeAutofill(ctx, convID, id, nb)
 	}
 	s, ok := a.browser.Session(convID)
 	if !ok || a.logins == nil {
@@ -165,8 +176,8 @@ func (a *App) Autofill(ctx context.Context, convID, id string) (bool, error) {
 // origin — the one for username, or the most recent. The caller learns
 // only whether a login was filled.
 func (a *App) VaultFill(ctx context.Context, convID, username string) (Result, error) {
-	if _, ok := a.nativeLive(); ok {
-		return Result{}, errNativeUnsupported
+	if nb, ok := a.nativeLive(); ok {
+		return a.nativeVaultFill(ctx, convID, username, nb)
 	}
 	s, err := a.session(ctx, convID)
 	if err != nil {

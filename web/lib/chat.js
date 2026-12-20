@@ -17,6 +17,7 @@ import { classifyStudioParams, clearStudioCaps, peekStudioCaps, studioModelServe
 import { placeParams } from './place.js';
 import { recordRecentModel } from './model-prefs.js';
 import { offlineInstallFrame } from './offline.js';
+import { computerInstallFrame } from './computer.js';
 
 // studioKind lives in studio-intake.js with the intake rules that read it;
 // it is re-exported here because the room's studio medium is a chat
@@ -3102,6 +3103,8 @@ function onFrame(f) {
     // Offline speech install progress is roomless: the settings tile reads
     // it through lib/offline.js whether or not this tab has the page open.
     case 'offline.install': return offlineInstallFrame(f.payload);
+    // Computer use install progress rides the same roomless broadcast.
+    case 'computer.install': return computerInstallFrame(f.payload);
     case 'turn.opened': return onOpened(f);
     case 'error': return onError(f);
     case 'conversation.activity': return onActivity(f);

@@ -2,10 +2,10 @@ package appmedia
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
@@ -140,9 +140,10 @@ func (a *App) GenerateVideoFor(ctx context.Context, providerID, modelID string, 
 	return out, modelIdentity(prov, model), err
 }
 
-// SpeakFor speaks with the speech role when IDs are empty, preserving its offline
-// fallback and reporting exactly "offline" when that voice answers. Explicit IDs
-// load only that model, never read or change the role, and never fall back offline.
+// SpeakFor speaks with the speech role when IDs are empty, following the
+// one speech-source rule and reporting exactly "offline" when the local
+// voice answers. Explicit IDs load only that model, never read or change
+// the role, and never run offline.
 func (a *App) SpeakFor(ctx context.Context, providerID, modelID string, req dservice.SpeechRequest) (dservice.Media, string, error) {
 	if providerID == "" && modelID == "" {
 		return a.speakRole(ctx, req)
@@ -192,36 +193,56 @@ func (a *App) transcribe(ctx context.Context, prov *aggregate.Provider, model en
 	return out, err
 }
 
-// speakRole follows Speak's cloud-then-offline ladder and names the source that
-// answered: the bound model for cloud, or exactly "offline" for the local voice.
+// speakRole runs the speech role under the one speech-source rule: the
+// assigned cloud model, else the installed offline voice, else the unset
+// refusal. It names the source that answered — the bound model for
+// cloud, or exactly "offline" for the local voice — and a cloud failure
+// is the answer, naming the model, never a fall-through to offline.
 func (a *App) speakRole(ctx context.Context, req dservice.SpeechRequest) (dservice.Media, string, error) {
-	var cloudErr error
-	var prov *aggregate.Provider
-	var model entity.Model
-	if a.adapters.Speech == nil {
-		cloudErr = apperror.New(501, "speech is not available in this build", nil)
-	} else {
-		prov, model, cloudErr = a.resolve(ctx, "speech", enum.ModelTypeSpeech, func(r Roles) Assignment { return r.Speech })
-		if cloudErr == nil {
-			var out dservice.Media
-			out, cloudErr = a.speak(ctx, prov, model, model.MediaOptions(), req)
-			if cloudErr == nil {
-				return out, modelIdentity(prov, model), nil
-			}
+	roles, err := a.roles()
+	if err != nil {
+		return dservice.Media{}, "", apperror.New(500, "could not read the model settings", err)
+	}
+	cloudAssigned := roles.Speech.ProviderID != "" && roles.Speech.ModelID != ""
+	offlineReady := a.adapters.Offline != nil && a.adapters.Offline.SpeakReady()
+	switch dservice.ResolveSpeechSource(cloudAssigned, offlineReady) {
+	case dservice.SpeechSourceCloud:
+		if a.adapters.Speech == nil {
+			return dservice.Media{}, "", apperror.New(501, "speech is not available in this build", nil)
 		}
-	}
-	if a.adapters.Offline == nil {
-		return dservice.Media{}, "", cloudErr
-	}
-	out, err := a.adapters.Offline.SpeakOffline(ctx, req)
-	switch {
-	case err == nil:
+		identity := roles.Speech.ProviderID + "/" + roles.Speech.ModelID
+		prov, model, err := a.resolveAssignment(ctx, "speech", enum.ModelTypeSpeech, roles.Speech)
+		if err != nil {
+			return dservice.Media{}, "", cloudModelError(err, identity)
+		}
+		out, err := a.speak(ctx, prov, model, model.MediaOptions(), req)
+		if err != nil {
+			return dservice.Media{}, "", cloudModelError(err, modelIdentity(prov, model))
+		}
+		return out, modelIdentity(prov, model), nil
+	case dservice.SpeechSourceOffline:
+		out, err := a.adapters.Offline.SpeakOffline(ctx, req)
+		if err != nil {
+			return dservice.Media{}, "", err
+		}
 		return out, "offline", nil
-	case errors.Is(err, errOfflineNotReady):
-		return dservice.Media{}, "", cloudErr
 	default:
-		return dservice.Media{}, "", err
+		if a.adapters.Speech == nil {
+			return dservice.Media{}, "", apperror.New(501, "speech is not available in this build", nil)
+		}
+		return dservice.Media{}, "", apperror.New(409, "no text-to-speech is set — pick a model in Settings → Models (a cloud model, or an installed offline voice)", nil)
 	}
+}
+
+// cloudModelError keeps a cloud speech failure's status and message and
+// adds the model identity when the message does not already name it, so
+// the error says which model failed.
+func cloudModelError(err error, identity string) error {
+	appErr := apperror.As(err)
+	if strings.Contains(appErr.Error(), identity) {
+		return err
+	}
+	return apperror.New(appErr.StatusCode(), identity+": "+appErr.Error(), err)
 }
 
 // musicRole runs the configured music role once and returns its model identity.

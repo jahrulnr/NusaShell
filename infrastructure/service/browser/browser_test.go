@@ -84,7 +84,7 @@ func TestSession(t *testing.T) {
 	if title != "clicked Ada" {
 		t.Fatalf("title after click = %q", title)
 	}
-	if _, _, err := s.Point(ctx, "e999"); err != ErrRefNotFound {
+	if _, _, err := s.Point(ctx, "e999"); err != dservice.ErrRefNotFound {
 		t.Fatalf("stale ref = %v", err)
 	}
 

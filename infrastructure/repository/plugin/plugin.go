@@ -22,6 +22,7 @@ import (
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
@@ -327,15 +328,18 @@ func (r *Repository) Read(ctx context.Context, dir, fallbackName string) (valueo
 	if err != nil {
 		return m, fmt.Errorf("skills: %w", err)
 	}
+	var missing []string
 	skillRoots := map[string]bool{}
 	declaredRoots := map[string]bool{}
-	for _, rel := range declaredSkills {
-		full, err := confinedPath(dir, rel, "skills")
+	for _, d := range declaredSkills {
+		full, err := confinedPath(dir, d.path, "skills")
 		if err != nil {
 			return m, err
 		}
-		if st, err := os.Stat(full); err == nil && st.IsDir() {
-			declaredRoots[filepath.ToSlash(rel)] = true
+		if st, err := os.Stat(full); err != nil {
+			missing = append(missing, "skills: "+d.declared)
+		} else if st.IsDir() {
+			declaredRoots[filepath.ToSlash(d.path)] = true
 		}
 	}
 	if len(defaultSkills) > 0 {
@@ -358,12 +362,12 @@ func (r *Repository) Read(ctx context.Context, dir, fallbackName string) (valueo
 
 	skillSet := map[string]bool{}
 	if len(declaredSkills) > 0 && format == enum.PluginFormatCursor {
-		for _, rel := range declaredSkills {
-			full, err := confinedPath(dir, rel, "skills")
+		for _, d := range declaredSkills {
+			full, err := confinedPath(dir, d.path, "skills")
 			if err != nil {
 				return m, err
 			}
-			skillSet[filepath.ToSlash(rel)] = hasSkillFile(full)
+			skillSet[filepath.ToSlash(d.path)] = hasSkillFile(full)
 		}
 		for rel, ok := range skillSet {
 			if ok {
@@ -372,13 +376,13 @@ func (r *Repository) Read(ctx context.Context, dir, fallbackName string) (valueo
 		}
 	} else {
 		m.Components.Skills = append([]string(nil), defaultSkills...)
-		for _, rel := range declaredSkills {
-			full, err := confinedPath(dir, rel, "skills")
+		for _, d := range declaredSkills {
+			full, err := confinedPath(dir, d.path, "skills")
 			if err != nil {
 				return m, err
 			}
-			if hasSkillFile(full) && !containsString(m.Components.Skills, filepath.ToSlash(rel)) {
-				m.Components.Skills = append(m.Components.Skills, filepath.ToSlash(rel))
+			if hasSkillFile(full) && !containsString(m.Components.Skills, filepath.ToSlash(d.path)) {
+				m.Components.Skills = append(m.Components.Skills, filepath.ToSlash(d.path))
 			}
 		}
 	}
@@ -396,19 +400,23 @@ func (r *Repository) Read(ctx context.Context, dir, fallbackName string) (valueo
 	if err != nil {
 		return m, fmt.Errorf("commands: %w", err)
 	}
-	m.Components.Commands, err = readDeclaredComponentFiles(dir, commandsDeclared, commandsDefault, "commands", format == enum.PluginFormatCursor)
+	var commandsMissing []string
+	m.Components.Commands, commandsMissing, err = readDeclaredComponentFiles(dir, commandsDeclared, commandsDefault, "commands", format == enum.PluginFormatCursor)
 	if err != nil {
 		return m, err
 	}
+	missing = append(missing, commandsMissing...)
 	agentsDefault := readComponentFiles(dir, "agents", format == enum.PluginFormatCursor)
 	agentsDeclared, err := readPathList(raw.Agents)
 	if err != nil {
 		return m, fmt.Errorf("agents: %w", err)
 	}
-	m.Components.Agents, err = readDeclaredComponentFiles(dir, agentsDeclared, agentsDefault, "agents", format == enum.PluginFormatCursor)
+	var agentsMissing []string
+	m.Components.Agents, agentsMissing, err = readDeclaredComponentFiles(dir, agentsDeclared, agentsDefault, "agents", format == enum.PluginFormatCursor)
 	if err != nil {
 		return m, err
 	}
+	missing = append(missing, agentsMissing...)
 
 	hookSet := map[string]bool{}
 	if st, err := os.Stat(filepath.Join(dir, "hooks", "hooks.json")); err == nil && !st.IsDir() {
@@ -423,12 +431,14 @@ func (r *Repository) Read(ctx context.Context, dir, fallbackName string) (valueo
 			if err != nil {
 				return m, fmt.Errorf("hooks: %w", err)
 			}
-			for _, rel := range hooksDeclared {
-				if _, err := confinedPath(dir, rel, "hooks"); err != nil {
+			for _, d := range hooksDeclared {
+				if _, err := confinedPath(dir, d.path, "hooks"); err != nil {
 					return m, err
 				}
-				if isFile(filepath.Join(dir, filepath.FromSlash(rel))) {
-					hookSet[filepath.ToSlash(rel)] = true
+				if st, err := os.Stat(filepath.Join(dir, filepath.FromSlash(d.path))); err != nil {
+					missing = append(missing, "hooks: "+d.declared)
+				} else if !st.IsDir() {
+					hookSet[filepath.ToSlash(d.path)] = true
 				}
 			}
 		}
@@ -440,12 +450,14 @@ func (r *Repository) Read(ctx context.Context, dir, fallbackName string) (valueo
 		if err := json.Unmarshal(raw.Extensions, &ext); err == nil {
 			if openai, ok := ext["com.openai"]; ok && len(openai.Hooks) > 0 {
 				if rels, err := readPathList(openai.Hooks); err == nil {
-					for _, rel := range rels {
-						if _, err := confinedPath(dir, rel, "hooks"); err != nil {
+					for _, d := range rels {
+						if _, err := confinedPath(dir, d.path, "hooks"); err != nil {
 							return m, err
 						}
-						if isFile(filepath.Join(dir, filepath.FromSlash(rel))) {
-							hookSet[filepath.ToSlash(rel)] = true
+						if st, err := os.Stat(filepath.Join(dir, filepath.FromSlash(d.path))); err != nil {
+							missing = append(missing, "hooks: "+d.declared)
+						} else if !st.IsDir() {
+							hookSet[filepath.ToSlash(d.path)] = true
 						}
 					}
 				}
@@ -475,9 +487,13 @@ func (r *Repository) Read(ctx context.Context, dir, fallbackName string) (valueo
 			}
 			declared, err := readMCPFile(full)
 			if err != nil {
-				return m, fmt.Errorf("mcpServers: %w", err)
+				if !errors.Is(err, fs.ErrNotExist) {
+					return m, fmt.Errorf("mcpServers: %w", err)
+				}
+				missing = append(missing, "mcpServers: "+strings.ReplaceAll(rel, "\\", "/"))
+			} else {
+				maps.Copy(mcpServers, declared)
 			}
-			maps.Copy(mcpServers, declared)
 		}
 	}
 	m.Components.MCPServers = mcpServers
@@ -505,11 +521,13 @@ func (r *Repository) Read(ctx context.Context, dir, fallbackName string) (valueo
 		}
 	}
 	m.Components.Unsupported = unsupportedComponents(dir, body)
+	m.Components.Missing = missing
 	sortUniqueStrings(&m.Components.Skills)
 	sortUniqueStrings(&m.Components.Commands)
 	sortUniqueStrings(&m.Components.Agents)
 	sortUniqueStrings(&m.Components.Hooks)
 	sortUniqueStrings(&m.Components.Unsupported)
+	sortUniqueStrings(&m.Components.Missing)
 	return m, nil
 }
 
@@ -566,30 +584,40 @@ func parseAuthor(raw json.RawMessage) string {
 	}
 }
 
-func readPathList(raw json.RawMessage) ([]string, error) {
+// declaredPath is one manifest-declared component path: declared keeps the
+// manifest's spelling for missing-component reports, path is normalized for
+// resolution and output.
+type declaredPath struct {
+	declared string
+	path     string
+}
+
+func readPathList(raw json.RawMessage) ([]declaredPath, error) {
 	if len(raw) == 0 || string(raw) == "null" {
 		return nil, nil
 	}
-	var out []string
+	var rawList []string
 	var one string
 	if err := json.Unmarshal(raw, &one); err == nil {
-		out = []string{one}
+		rawList = []string{one}
 	} else {
-		if err := json.Unmarshal(raw, &out); err != nil {
+		if err := json.Unmarshal(raw, &rawList); err != nil {
 			return nil, err
 		}
 	}
-	for i, rel := range out {
-		rel = strings.ReplaceAll(rel, "\\", "/")
-		if rel != "." && rel != "./" {
-			for strings.HasPrefix(rel, "./") {
-				rel = strings.TrimPrefix(rel, "./")
+	out := make([]declaredPath, 0, len(rawList))
+	for _, rel := range rawList {
+		declared := strings.ReplaceAll(rel, "\\", "/")
+		norm := declared
+		if norm != "." && norm != "./" {
+			for strings.HasPrefix(norm, "./") {
+				norm = strings.TrimPrefix(norm, "./")
 			}
 		}
-		if rel == "./" {
-			rel = "."
+		if norm == "./" {
+			norm = "."
 		}
-		out[i] = rel
+		out = append(out, declaredPath{declared: declared, path: norm})
 	}
 	return out, nil
 }
@@ -672,24 +700,24 @@ func readComponentFiles(root, component string, txt bool) []string {
 	return out
 }
 
-func readDeclaredComponentFiles(root string, declared, defaults []string, key string, txt bool) ([]string, error) {
+func readDeclaredComponentFiles(root string, declared []declaredPath, defaults []string, key string, txt bool) (files []string, missing []string, err error) {
 	if len(declared) == 0 {
-		return append([]string(nil), defaults...), nil
+		return append([]string(nil), defaults...), nil, nil
 	}
-	var out []string
-	for _, rel := range declared {
-		full, err := confinedPath(root, rel, key)
+	for _, d := range declared {
+		full, err := confinedPath(root, d.path, key)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		st, err := os.Stat(full)
 		if err != nil {
+			missing = append(missing, key+": "+d.declared)
 			continue
 		}
 		if !st.IsDir() {
 			ext := strings.ToLower(filepath.Ext(full))
 			if ext == ".md" || (txt && ext == ".txt") {
-				out = append(out, filepath.ToSlash(rel))
+				files = append(files, filepath.ToSlash(d.path))
 			}
 			continue
 		}
@@ -700,14 +728,14 @@ func readDeclaredComponentFiles(root string, declared, defaults []string, key st
 			ext := strings.ToLower(filepath.Ext(path))
 			if ext == ".md" || (txt && ext == ".txt") {
 				if r, err := filepath.Rel(root, path); err == nil {
-					out = append(out, filepath.ToSlash(r))
+					files = append(files, filepath.ToSlash(r))
 				}
 			}
 			return nil
 		})
 	}
-	sortUniqueStrings(&out)
-	return out, nil
+	sortUniqueStrings(&files)
+	return files, missing, nil
 }
 
 func readMCPFile(path string) (map[string]valueobject.PluginMCPServer, error) {
@@ -1012,7 +1040,7 @@ func (r *Repository) ReadMarketplace(ctx context.Context, dir string, source val
 		}
 	}
 	if manifest == "" {
-		return "", nil, nil, errors.New("plugin marketplace manifest not found")
+		return "", nil, nil, drepo.ErrPluginMarketplaceNotFound
 	}
 	body, err := os.ReadFile(manifest)
 	if err != nil {

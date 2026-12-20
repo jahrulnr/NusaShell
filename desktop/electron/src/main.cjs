@@ -108,7 +108,7 @@ async function startApplication() {
   try {
     bridge = await startBrowserMCP(nativeBrowser, bridgeToken);
   } catch (error) {
-    nativeBrowser.stop();
+    nativeBrowser.shutdown();
     nativeBrowser = null;
     throw error;
   }
@@ -132,7 +132,7 @@ async function quitDesktop() {
     clearInterval(placementTimer);
     placementTimer = null;
   }
-  try { nativeBrowser?.stop(); } catch { /* already stopped */ }
+  try { nativeBrowser?.shutdown(); } catch { /* already stopped */ }
   bridge = null;
   nativeBrowser = null;
   bridgeRegistration = null;

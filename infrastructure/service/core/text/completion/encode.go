@@ -34,8 +34,10 @@ func encodeRequest(conv *aggregate.Conversation, model entity.Model, stream bool
 	if sp := conv.SystemPrompt(); sp != "" {
 		body.Messages = append(body.Messages, MessageBody{Role: enum.RoleSystem.String(), Content: sp})
 	}
-	for _, m := range conv.ModelReplay() {
-		msgs, err := encodeMessage(m, model, fileRoot)
+	history := conv.ModelReplay()
+	keep := entity.NewestToolImages(history)
+	for _, m := range history {
+		msgs, err := encodeMessage(m, model, fileRoot, keep)
 		if err != nil {
 			return nil, err
 		}
@@ -116,7 +118,7 @@ func encodeRequest(conv *aggregate.Conversation, model entity.Model, stream bool
 // the whole tool block: strict providers require an uninterrupted run of
 // tool messages behind tool_calls, so a media-bearing earlier call must
 // not push its user message between two tool results.
-func encodeMessage(m entity.Message, model entity.Model, fileRoot wire.MediaRoot) ([]MessageBody, error) {
+func encodeMessage(m entity.Message, model entity.Model, fileRoot wire.MediaRoot, keep map[string]bool) ([]MessageBody, error) {
 	out := MessageBody{Role: m.Role().String()}
 	var text strings.Builder
 	text.WriteString(coretext.UserText(m))
@@ -204,7 +206,13 @@ func encodeMessage(m entity.Message, model entity.Model, fileRoot wire.MediaRoot
 			// message — the call id keeps the pairing legible.
 			var parts []any
 			var notes []string
-			for _, a := range atts {
+			for i, a := range atts {
+				// A tool-output image outside the request's newest set
+				// emits no media part — its note joins the tool output.
+				if a.Modality() == enum.ModalityImage && !keep[entity.ToolImageKey(tc.ID(), i)] {
+					notes = append(notes, wire.OlderToolImage(a))
+					continue
+				}
 				if !model.AcceptsInput(a.Modality()) {
 					notes = append(notes, wire.WithSavedAt("("+a.Modality().String()+" output omitted: model does not accept it)", a))
 					continue

@@ -17,7 +17,7 @@ func (a *App) Tabs(ctx context.Context, convID string) ([]dservice.BrowserTab, e
 		out := make([]dservice.BrowserTab, 0, len(tabs))
 		for _, t := range tabs {
 			out = append(out, dservice.BrowserTab{
-				ID: t.TabID, URL: t.URL, Title: t.Title, Active: t.TabID == cur.TabID,
+				ID: t.ID, URL: t.Page.URL, Title: t.Page.Title, Active: t.ID == cur.ID,
 			})
 		}
 		return out, nil
@@ -34,12 +34,21 @@ func (a *App) NewTab(ctx context.Context, convID, raw string) (Result, error) {
 		if err != nil {
 			return Result{}, err
 		}
-		tab, err := nb.Open(ctx, convID, target)
+		a.mu.Lock()
+		profile := nativeRoomProfile(a.nativeRoomLocked(convID))
+		a.mu.Unlock()
+		tab, err := nb.Open(ctx, convID, target, profile)
 		if err != nil {
 			return Result{}, a.nativeDo(convID, "", err)
 		}
 		a.noteNativeTab(convID, tab)
-		return a.nativeShot(ctx, convID, tab, nb)
+		a.nativeApplyProfile(ctx, convID, tab.ID, profile, nb)
+		if err := a.nativeArmTab(ctx, convID, tab.ID, nb); err != nil {
+			return Result{}, err
+		}
+		// No image: the Desktop pane already shows the tab, and a
+		// screenshot of a view the pane has not placed yet fails.
+		return Result{Page: tab.Page}, nil
 	}
 	target := ""
 	if strings.TrimSpace(raw) != "" {
@@ -63,8 +72,10 @@ func (a *App) SelectTab(ctx context.Context, convID, id string) (Result, error) 
 		if err != nil {
 			return Result{}, a.nativeDo(convID, id, err)
 		}
-		a.noteNativeTab(convID, tab)
-		return a.nativeShot(ctx, convID, tab, nb)
+		t := dservice.NativeBrowserTab{ID: id, Page: tab}
+		a.noteNativeTab(convID, t)
+		// No image, same rule as NewTab: the pane shows the tab.
+		return Result{Page: t.Page}, nil
 	}
 	s, err := a.browser.SelectTab(convID, id)
 	if err != nil {

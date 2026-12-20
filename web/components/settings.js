@@ -23,6 +23,7 @@ import { Memory } from './memory.js';
 import { Skills } from './skills.js';
 import { WebSearch } from './websearch.js';
 import { Plugins } from './plugins.js';
+import { Computer } from './computer.js';
 import { McpServers, BrowserSetup, BrowserLogins } from './mcp.js';
 import { BrowserProfiles } from './browserprofiles.js';
 import { Models } from './models.js';
@@ -54,6 +55,7 @@ export const SECTION_GROUPS = [
     { id: 'memory', label: 'Memory', icon: 'layers', desc: 'What threads remember' },
     { id: 'skills', label: 'Skills', icon: 'file', desc: 'Who may change each skill' },
     { id: 'plugins', label: 'Plugins', icon: 'plug', desc: 'Claude Code, Codex, Cursor packages' },
+    { id: 'computer', label: 'Computer use', icon: 'fit', desc: 'See the screen, click, and type' },
   ] },
   { label: 'Reach', items: [
     { id: 'channels', label: 'Channels', icon: 'message', desc: 'WhatsApp, Telegram' },
@@ -152,6 +154,7 @@ export function SettingsView() {
         ${section === 'memory' && html`<${Memory} />`}
         ${!hidden && section === 'skills' && html`<${Skills} arg=${s.route.arg} />`}
         ${section === 'plugins' && html`<${Plugins} />`}
+        ${section === 'computer' && html`<${Computer} />`}
         ${section === 'web' && html`<${WebSearch} />`}
         ${section === 'general' && html`<${General} />`}
         ${section === 'boss' && html`<${BossSettings} />`}

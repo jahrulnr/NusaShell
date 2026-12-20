@@ -31,6 +31,7 @@ import (
 	appboard "github.com/jahrulnr/nusashell/application/board"
 	appbrowser "github.com/jahrulnr/nusashell/application/browser"
 	appchannel "github.com/jahrulnr/nusashell/application/channel"
+	appcomputer "github.com/jahrulnr/nusashell/application/computer"
 	appcontrol "github.com/jahrulnr/nusashell/application/control"
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	appgit "github.com/jahrulnr/nusashell/application/git"
@@ -84,6 +85,7 @@ import (
 	servicebenchmark "github.com/jahrulnr/nusashell/infrastructure/service/benchmark"
 	servicebrowser "github.com/jahrulnr/nusashell/infrastructure/service/browser"
 	svcnative "github.com/jahrulnr/nusashell/infrastructure/service/browser/native"
+	"github.com/jahrulnr/nusashell/infrastructure/service/browser/pagescript"
 	"github.com/jahrulnr/nusashell/infrastructure/service/channel/telegram"
 	"github.com/jahrulnr/nusashell/infrastructure/service/channel/whatsapp"
 	gitlocal "github.com/jahrulnr/nusashell/infrastructure/service/git"
@@ -289,6 +291,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	// Offline speech install progress is a roomless broadcast — every
 	// socket sees the same engine/model/verify frames.
 	eng.offline.UseProgress(func(ev appmedia.OfflineInstallEvent) { hub.OfflineInstall(ev) })
+	eng.computer.UseProgress(func(ev appcomputer.InstallEvent) { hub.ComputerInstall(ev) })
 	planUsage := newPlanUsage(ctx, eng.agentRepo, eng.providerRepo, b.Providers(), hub.PlanUsage)
 	go planUsage.RefreshAll(ctx)
 	hub.OnFinished(func(convID, _ string, _ valueobject.TurnOrigin, _ bool, _ error, _ valueobject.TurnFact) {
@@ -597,6 +600,43 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		}
 		return c, c.Shutdown, nil
 	})
+	browsers.UseKeyEvents(servicebrowser.KeyEvents)
+	browsers.UsePageScripts(appbrowser.PageScripts{
+		Snapshot:          pagescript.Snapshot,
+		ActionPoint:       pagescript.ActionPoint,
+		Focus:             pagescript.Focus,
+		Fill:              pagescript.Fill,
+		Select:            pagescript.Select,
+		WaitText:          pagescript.WaitText,
+		SnapshotText:      pagescript.SnapshotText,
+		ActionPointDecode: pagescript.ActionPointDecode,
+		FocusDecode:       pagescript.FocusDecode,
+		SelectDecode:      pagescript.SelectDecode,
+		FillDecode:        pagescript.FillDecode,
+		WaitTextDecode:    pagescript.WaitTextDecode,
+		ConsoleTap:        servicebrowser.ConsoleTapJS,
+		ConsoleRead:       servicebrowser.ConsoleRead,
+		WSShim:            pagescript.WSShim,
+		RecordingTap:      pagescript.RecordingTap,
+		RecordingDrain:    pagescript.RecordingDrain,
+		SecretPrep:        pagescript.SecretPrep,
+		SecretFinish:      pagescript.SecretFinish,
+		LoginTap:          servicebrowser.LoginTapJS,
+		LoginDrain:        pagescript.LoginDrain,
+		LoginLocate:       pagescript.LoginLocate,
+		LoginFocus:        pagescript.LoginFocus,
+		LoginCommit:       pagescript.LoginCommit,
+		Annotate: appbrowser.AnnotateScripts{
+			DescribeAt:   pagescript.AnnotateDescribeAt,
+			Picker:       pagescript.AnnotatePicker,
+			PickerOff:    pagescript.AnnotatePickerOff,
+			PickerRead:   pagescript.AnnotatePickerRead,
+			PageInfo:     pagescript.AnnotatePageInfo,
+			MarkerPaint:  pagescript.AnnotateMarkerPaint,
+			RegionPaint:  pagescript.AnnotateRegionPaint,
+			MarkerRemove: pagescript.AnnotateMarkerRemove,
+		},
+	})
 	browsers.UseAnnotations(eng.uploads, eng.picks)
 	eng.conversations.UseRecordings(recordings)
 	browsers.UseInstaller(browserMgr)
@@ -712,7 +752,18 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	}
 	// The owner's MCP servers: the model runtime connects to them in the
 	// background, agents get them with the built-in ones in each session.
-	mcpServers := appmcp.New(repomcpserver.New(eng.db, b.Secrets()), mcpRuntime{eng.mcpTools}, slog.Default(), eng.plugins.MCPServers)
+	mcpServers := appmcp.New(repomcpserver.New(eng.db, b.Secrets()), mcpRuntime{eng.mcpTools}, slog.Default(), func(ctx context.Context) ([]aggregate.MCPServer, error) {
+		servers, err := eng.plugins.MCPServers(ctx)
+		if err != nil {
+			return nil, err
+		}
+		extra, err := eng.computer.Contributed(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return append(servers, extra...), nil
+	})
+	eng.computer.UseReload(mcpServers.Reload)
 	closeMCPTools := sync.OnceFunc(func() { eng.mcpTools.Close() })
 	defer closeMCPTools()
 	go mcpServers.Reload(context.WithoutCancel(ctx))
@@ -1075,6 +1126,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		WebSearch:          eng.webSearch,
 		Media:              eng.media,
 		Offline:            eng.offline,
+		Computer:           eng.computer,
 		Channels:           chats,
 		Automations:        automations,
 		Hooks:              automations,

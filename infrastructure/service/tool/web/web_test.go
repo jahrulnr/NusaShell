@@ -157,6 +157,42 @@ func TestSearchMediaRunsOnSearchwire(t *testing.T) {
 	}
 }
 
+// The paged media document passes through untouched: Execute's backend
+// annotation adds fields but never drops page or the per-result links.
+func TestSearchMediaPassesPageAndMediaURLs(t *testing.T) {
+	out := `{"query":"cats","page":2,"results":[{"kind":"video","title":"t","pageUrl":"https://example.test/p","mediaUrl":"https://example.test/m.mp4","thumbnailUrl":"https://example.test/t.jpg","attribution":"a","licenseKind":"cc-by","sources":["internetarchive"],"score":1}]}`
+	tool, err := New(stubDef("search_media", out, nil), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call, err := entity.NewToolCall("c1", "web_search_media", `{"query":"cats"}`, enum.TooltypeOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := tool.Execute(context.Background(), call, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(res.Text), &doc); err != nil {
+		t.Fatalf("text = %q: %v", res.Text, err)
+	}
+	if doc["page"] != float64(2) {
+		t.Fatalf("page = %#v", doc["page"])
+	}
+	if doc["backend"] != "searchwire" {
+		t.Fatalf("backend = %#v", doc["backend"])
+	}
+	results, _ := doc["results"].([]any)
+	if len(results) != 1 {
+		t.Fatalf("results = %#v", doc["results"])
+	}
+	r, _ := results[0].(map[string]any)
+	if r["mediaUrl"] != "https://example.test/m.mp4" || r["thumbnailUrl"] != "https://example.test/t.jpg" {
+		t.Fatalf("result = %#v", r)
+	}
+}
+
 // A provider error body can echo the Authorization header back — the
 // fallback note lands in tool output and model context, so the key must
 // be scrubbed alongside the endpoint and model id.

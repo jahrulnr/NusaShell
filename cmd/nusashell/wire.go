@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -13,6 +14,7 @@ import (
 	appagent "github.com/jahrulnr/nusashell/application/agent"
 	appauth "github.com/jahrulnr/nusashell/application/auth"
 	appboardsearch "github.com/jahrulnr/nusashell/application/boardsearch"
+	appcomputer "github.com/jahrulnr/nusashell/application/computer"
 	appcontact "github.com/jahrulnr/nusashell/application/contact"
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	appfilesearch "github.com/jahrulnr/nusashell/application/filesearch"
@@ -31,8 +33,10 @@ import (
 	apptelemetry "github.com/jahrulnr/nusashell/application/telemetry"
 	appthreadsearch "github.com/jahrulnr/nusashell/application/threadsearch"
 	appwebsearch "github.com/jahrulnr/nusashell/application/websearch"
+	computerinstall "github.com/jahrulnr/nusashell/infrastructure/computer/install"
 	"github.com/jahrulnr/nusashell/infrastructure/config"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/cli/admin"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
@@ -224,6 +228,10 @@ type engine struct {
 	// offline runs the offline speech install use cases; serve attaches
 	// the WebSocket progress sink once the hub exists.
 	offline *appmedia.Offline
+	// computer runs the computer-use install use cases and contributes
+	// the built-in "computer" MCP server; serve attaches its progress
+	// sink and HTTP dep once the hub and handler exist.
+	computer *appcomputer.App
 	// configStore and configPath let late-composed readers (the review
 	// pass's model and cadence) load live settings the way serve's
 	// liveConfig does.
@@ -557,9 +565,9 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	// Offline speech resolves its inputs per call: the installer owns
 	// <data>/whisper, <data>/models/stt, and <data>/piper with
 	// <data>/models/tts, and the settings probe reads live config so a
-	// model, language, or voice change applies without restart. Speak's
-	// ladder needs the offline voice here, so this builds before the
-	// media app.
+	// model, language, or voice change applies without restart. The
+	// speech-source rule needs the offline engine and voice here, so
+	// this builds before the media app.
 	offlineSettings := func() appmedia.OfflineSettings {
 		live := cfg
 		if err := live.Load(repoconfig.NewLocal(), configPath); err != nil {
@@ -583,6 +591,12 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		},
 		Synthesizer: ttsSynthesizer,
 	})
+	// The offline transcription engine serves every speech path the
+	// source rule picks it for — the media app's Transcribe and the file
+	// readers share this one instance.
+	offlineSTT := whisper.NewTranscriber(dir,
+		func() string { return offlineSettings().Model },
+		func() string { return offlineSettings().Language })
 	mediaModels := appmedia.New(providers, func() (appmedia.Roles, error) {
 		live := cfg
 		if err := live.Load(repoconfig.NewLocal(), configPath); err != nil {
@@ -598,16 +612,17 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 			Rerank: role(m.Rerank), RerankEnabled: live.Memory.Rerank,
 		}, nil
 	}, appmedia.Adapters{
-		Embedding:     coreembedding.New(mediaClient),
-		Rerank:        corerank.New(mediaClient),
-		Image:         coreimage.New(mediaClient),
-		Speech:        corespeech.New(mediaClient),
-		Transcription: coretranscription.New(mediaClient),
-		Video:         corevideo.New(mediaClient, 0),
-		Music:         coremusic.New(mediaClient),
-		Description:   coredescription.New(services),
-		Options:       coremediaoption.New(mediaClient),
-		Offline:       offline,
+		Embedding:          coreembedding.New(mediaClient),
+		Rerank:             corerank.New(mediaClient),
+		Image:              coreimage.New(mediaClient),
+		Speech:             corespeech.New(mediaClient),
+		Transcription:      coretranscription.New(mediaClient),
+		Video:              corevideo.New(mediaClient, 0),
+		Music:              coremusic.New(mediaClient),
+		Description:        coredescription.New(services),
+		Options:            coremediaoption.New(mediaClient),
+		Offline:            offline,
+		OfflineTranscriber: offlineSTT,
 	}, credentials, calls)
 	mediaTools, err := toolmedia.Tools(toolmedia.Deps{
 		Models: mediaModels, Outputs: toolOutputs, Workspace: workspaceStore, Root: workspaceRoot,
@@ -663,9 +678,6 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	// Descriptions live behind a repository, so a deleted room's text leaves
 	// with the room: the tool writes it and the broker purges it.
 	descriptions := mediadescription.New(filepath.Join(dir, "media-descriptions"))
-	offlineSTT := whisper.NewTranscriber(dir,
-		func() string { return offlineSettings().Model },
-		func() string { return offlineSettings().Language })
 	media := toolfile.MediaDeps{Descriptions: descriptions, Vision: vision, Describer: coredescription.New(services), Transcriber: mediaModels, Offline: offlineSTT}
 	readMedia, err := toolfile.NewReadMediaTool(workspaceStore, workspaceRoot, media)
 	if err != nil {
@@ -745,6 +757,53 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	}
 	tools[ownerRecord.Schema().Name()] = ownerRecord
 	mcpTools := toolmcp.NewRegistry(toolOutputs, admin.CLIName, version, nil)
+	// Computer use: the pinned Optimus install plus the built-in "computer"
+	// MCP server it contributes. Settings read live so a PATCH lands on the
+	// next contributed() call; the runtime status and tool calls go through
+	// the same registry the model runtime loads.
+	computerInstaller := computerinstall.New(dir, "")
+	computerApp := appcomputer.New(appcomputer.Deps{
+		Installer: computerInstaller,
+		Settings: func() appcomputer.Settings {
+			live := cfg
+			if err := live.Load(repoconfig.NewLocal(), configPath); err != nil {
+				return appcomputer.Settings{}
+			}
+			return appcomputer.Settings{Enabled: live.Computer.Enabled, Pace: live.Computer.Pace, Overlay: live.Computer.Overlay != nil && *live.Computer.Overlay}
+		},
+		SetEnabled: func(on bool) error {
+			_, err := offlineSettingsApp.Set("computer.enabled", fmt.Sprint(on))
+			return err
+		},
+		Runtime: func() appcomputer.RuntimeStatus {
+			for _, st := range mcpTools.Status() {
+				if st.Name == dservice.ComputerMCPServer {
+					return appcomputer.RuntimeStatus{Connected: st.Connected, Tools: st.Tools, Error: st.Error}
+				}
+			}
+			return appcomputer.RuntimeStatus{}
+		},
+		CallTool: func(ctx context.Context, tool string, args map[string]any) (string, error) {
+			raw, err := json.Marshal(args)
+			if err != nil {
+				return "", err
+			}
+			name := dservice.ComputerMCPServer + "_" + tool
+			t, ok := mcpTools.Tool(name)
+			if !ok {
+				return "", fmt.Errorf("the computer tool %s is not connected", tool)
+			}
+			call, err := entity.NewToolCall("call_"+time.Now().Format("150405.000000"), name, string(raw), enum.TooltypeOrigin)
+			if err != nil {
+				return "", err
+			}
+			res, err := t.Execute(ctx, call, func(string) {})
+			if err != nil {
+				return "", err
+			}
+			return res.Text, nil
+		},
+	})
 	environments := map[enum.Environment]appjob.EnvironmentDriver{
 		enum.EnvironmentLocal: localEnvironment(workspaceRoot, workspaceStore, services, tools, mcpTools),
 	}
@@ -901,6 +960,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		plugins:        pluginApp,
 		media:          mediaModels,
 		offline:        offline,
+		computer:       computerApp,
 		configStore:    repoconfig.NewLocal(),
 		configPath:     configPath,
 	}

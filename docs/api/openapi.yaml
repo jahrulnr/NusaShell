@@ -3965,7 +3965,9 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
-        "409": { $ref: "#/components/responses/Conflict" }
+        "409":
+          $ref: "#/components/responses/Conflict"
+          description: "Already installed from another source, or code `plugin_source_is_marketplace`: a direct source whose root is a marketplace (marketplace manifest, no plugin manifest) — add it as a marketplace instead."
         "500": { $ref: "#/components/responses/Internal" }
 
   /api/plugins/{pluginId}:
@@ -6910,6 +6912,115 @@ paths:
         "204": { description: Closed; also when none was open. }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
 
+  /api/conversations/{conversationId}/browser/history:
+    parameters:
+      - $ref: "#/components/parameters/ConversationId"
+    post:
+      operationId: stepBrowserHistory
+      tags: [browser]
+      summary: Move one entry back or forward in the tab's history
+      description: |
+        Steps the current tab's history one entry and answers as the
+        status read does. Any delta but -1 or 1 is `400 invalid_argument`;
+        no entry to move to answers the status unchanged. With no browser
+        open the call answers `409 conflict` (`the thread has no browser
+        open`); a desktop-native room with no tab answers `404 not_found`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [delta]
+              properties:
+                delta: { type: integer, enum: [-1, 1] }
+            example: { delta: -1 }
+      responses:
+        "200":
+          description: The browser status, unchanged when there is no entry to move to.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BrowserStatus" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
+
+  /api/conversations/{conversationId}/browser/reload:
+    parameters:
+      - $ref: "#/components/parameters/ConversationId"
+    post:
+      operationId: reloadBrowser
+      tags: [browser]
+      summary: Reload the current tab
+      description: Reloads the current tab and answers as the status read does. With no browser open the call answers `409 conflict` (`the thread has no browser open`); a desktop-native room with no tab answers `404 not_found`.
+      responses:
+        "200":
+          description: The browser status.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BrowserStatus" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
+
+  /api/conversations/{conversationId}/browser/stop:
+    parameters:
+      - $ref: "#/components/parameters/ConversationId"
+    post:
+      operationId: stopBrowserLoad
+      tags: [browser]
+      summary: Stop the current tab's load
+      description: Stops the current tab's load and answers as the status read does. With no browser open the call answers `409 conflict` (`the thread has no browser open`); a desktop-native room with no tab answers `404 not_found`.
+      responses:
+        "200":
+          description: The browser status.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BrowserStatus" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
+
+  /api/conversations/{conversationId}/browser/device:
+    parameters:
+      - $ref: "#/components/parameters/ConversationId"
+    put:
+      operationId: setBrowserDevicePreset
+      tags: [browser]
+      summary: Apply a named device preset
+      description: |
+        Applies one of the device presets the live view's `emulate` frame
+        accepts — `responsive`, `desktop`, `mobile`, or `tablet` (`custom`
+        is refused) — and answers as the status read does. Anything else
+        is `400 invalid_argument`. With no browser open the call answers
+        `409 conflict` (`the thread has no browser open`); a
+        desktop-native room with no tab answers `404 not_found`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [preset]
+              properties:
+                preset: { type: string, enum: [responsive, desktop, mobile, tablet] }
+            example: { preset: mobile }
+      responses:
+        "200":
+          description: The browser status with the new device.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BrowserStatus" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
+
   /api/conversations/{conversationId}/browser/annotate:
     parameters:
       - $ref: "#/components/parameters/ConversationId"
@@ -6948,7 +7059,6 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
-        "501": { $ref: "#/components/responses/NotImplemented" }
 
   /api/conversations/{conversationId}/browser/annotate/preview:
     parameters:
@@ -6984,7 +7094,6 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
-        "501": { $ref: "#/components/responses/NotImplemented" }
 
   /api/conversations/{conversationId}/browser/annotate/clear:
     parameters:
@@ -6996,6 +7105,46 @@ paths:
       responses:
         "204": { description: Cleared. }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+
+  /api/conversations/{conversationId}/browser/annotate/mode:
+    parameters:
+      - $ref: "#/components/parameters/ConversationId"
+    put:
+      operationId: setBrowserAnnotateMode
+      tags: [browser]
+      summary: Arm or disarm the native in-page pick listener
+      description: |
+        Arms (`armed: true`) or disarms (`armed: false`) the capture-phase
+        click listener a desktop-native tab installs for annotation picks;
+        the status read then reports `annotation.armed`, and each recorded
+        click lands on `annotation.pick`. The listener does not survive
+        navigation — the next status read re-installs it while the room
+        stays armed — and disarm, tab close sweeping, or the lease ending
+        ends it. Without a live desktop bridge lease the mode belongs to
+        the chromedp live view and the call answers `409 conflict`
+        (`annotate mode is driven by the live view outside Desktop`); a
+        native room with no tab answers `404 not_found`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [armed]
+              properties:
+                armed: { type: boolean }
+              additionalProperties: false
+            example: { armed: true }
+      responses:
+        "200":
+          description: The status read, annotation field included.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BrowserStatus" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
 
   /api/conversations/{conversationId}/browser/logins:
     parameters:
@@ -7018,6 +7167,167 @@ paths:
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
         "501": { $ref: "#/components/responses/NotImplemented" }
+
+  /api/conversations/{conversationId}/browser/login-offer:
+    parameters:
+      - $ref: "#/components/parameters/ConversationId"
+    post:
+      operationId: decideLoginOffer
+      tags: [browser]
+      summary: Save or dismiss the login offer the status shows
+      description: |
+        The REST twin of the live view's `login` frame, for the pane in
+        both modes. `save` true stores the login — `username` and
+        `password` override the captured values when present — and
+        `save` false dismisses the offer; either way the answer is the
+        status read. An unknown offer id answers `404 not_found`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, save]
+              additionalProperties: false
+              properties:
+                id: { type: string, minLength: 1, maxLength: 128 }
+                save: { type: boolean }
+                username: { type: string, maxLength: 256 }
+                password: { type: string, maxLength: 1024 }
+      responses:
+        "200":
+          description: The browser status, `loginOffer` cleared.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BrowserStatus" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/conversations/{conversationId}/browser/logins/{loginId}/autofill:
+    parameters:
+      - $ref: "#/components/parameters/ConversationId"
+      - { name: loginId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    post:
+      operationId: autofillLogin
+      tags: [browser]
+      summary: Fill a saved login into the page
+      description: |
+        The REST twin of the live view's `autofill` frame. Takes no
+        body — a stray body is `400 invalid_argument`. The login must
+        belong to the tab's profile and the page's origin, else `409
+        conflict` (`that login is not for this page`); a page with no
+        matching login form answers `409` (`the page has no login form
+        to fill`). An unknown login id or a thread with no browser
+        answers `404 not_found`.
+      responses:
+        "200":
+          description: The browser status after the fill.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BrowserStatus" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/conversations/{conversationId}/recording/start:
+    parameters:
+      - $ref: "#/components/parameters/ConversationId"
+    post:
+      operationId: startRecording
+      tags: [browser]
+      summary: Start the thread's browser recording
+      description: |
+        Opens the thread's recording on the open browser and answers as
+        the status read does. Takes no body — a stray body is `400
+        invalid_argument` (`recording routes take no body`). With no
+        browser open the call answers `409 conflict` (`the thread has no
+        browser open`) and never launches one; a recording already
+        running answers `409` (`a recording is already running in this
+        thread`); a desktop-native room with no tab answers `404
+        not_found`. While a desktop bridge lease is live every live
+        native tab records as its own bundle.
+      responses:
+        "200":
+          description: The browser status, `recording` field included.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BrowserStatus" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+
+  /api/conversations/{conversationId}/recording/pause:
+    parameters:
+      - $ref: "#/components/parameters/ConversationId"
+    post:
+      operationId: pauseRecording
+      tags: [browser]
+      summary: Pause the thread's live recording
+      description: |
+        Holds the live recording — capture keeps running while appends
+        drop — and answers as the status read does. Takes no body. No
+        recording answers `409` (`no recording is running in this
+        thread`); one already paused answers `409` (`the recording
+        cannot do that now: recording is paused`).
+      responses:
+        "200":
+          description: The browser status, `recording.status` `paused`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BrowserStatus" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/conversations/{conversationId}/recording/resume:
+    parameters:
+      - $ref: "#/components/parameters/ConversationId"
+    post:
+      operationId: resumeRecording
+      tags: [browser]
+      summary: Resume a paused recording
+      description: |
+        Reopens appends on the paused recording and answers as the status
+        read does. Takes no body. No recording answers `409` (`no
+        recording is running in this thread`); one not paused answers
+        `409` (`the recording cannot do that now: recording is
+        recording`).
+      responses:
+        "200":
+          description: The browser status, `recording.status` `recording`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BrowserStatus" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/conversations/{conversationId}/recording/stop:
+    parameters:
+      - $ref: "#/components/parameters/ConversationId"
+    post:
+      operationId: stopRecording
+      tags: [browser]
+      summary: Stop and finalize the thread's live recording
+      description: |
+        Flushes the capture, removes the taps, and finalizes the
+        recording — summary included — then answers as the status read
+        does. Takes no body. No recording answers `409` (`no recording
+        is running in this thread`).
+      responses:
+        "200":
+          description: The browser status, `recording` absent.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BrowserStatus" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "503": { $ref: "#/components/responses/Unavailable" }
 
   /api/conversations/{conversationId}/recordings:
     parameters:
@@ -7080,6 +7390,37 @@ paths:
                 required: [events, next, done]
                 properties:
                   events: { type: array, items: { $ref: "#/components/schemas/RecordingEvent" } }
+                  next: { type: integer, description: Cursor for the next page. }
+                  done: { type: boolean, description: Whether the end was reached. }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/conversations/{conversationId}/recordings/{recordingId}/network:
+    parameters:
+      - $ref: "#/components/parameters/ConversationId"
+      - { name: recordingId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    get:
+      operationId: listRecordingNetwork
+      tags: [browser]
+      summary: A recording's network lines
+      description: |
+        The request metadata `network.jsonl` keeps apart from the
+        timeline — stage lines with method, url, status, mime, timing,
+        and error fields, secrets masked. Page through it with `after`
+        set to the previous `next`.
+      parameters:
+        - { name: after, in: query, schema: { type: integer, minimum: 0, default: 0 }, description: Return lines after this sequence number. }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 1000, default: 200 } }
+      responses:
+        "200":
+          description: A page of network lines.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [lines, next, done]
+                properties:
+                  lines: { type: array, items: { type: object }, description: One network.jsonl line per entry. }
                   next: { type: integer, description: Cursor for the next page. }
                   done: { type: boolean, description: Whether the end was reached. }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
@@ -7275,7 +7616,7 @@ paths:
       operationId: listBrowserProfiles
       tags: [browser]
       summary: Browser profiles with their settings
-      description: The default profile first, then every named profile folder (one with Chrome data or stored settings). Profiles keep their own cookies and logins across threads and restarts, under `browser/` in the data folder. `running` says the profile's browser is up; `tabs` counts the threads' tabs open in it.
+      description: The default profile first, then every named profile folder (one with Chrome data or stored settings). Profiles keep their own cookies and logins across threads and restarts, under `browser/` in the data folder — under a live desktop lease they are the Desktop partitions instead. `running` says the profile's browser is up (under a lease, that a native tab of it is open now); `tabs` counts the threads' tabs open in it (under a lease, the distinct threads holding one). `notApplied` names the settings fields this runtime cannot apply.
       responses:
         "200":
           description: The profiles.
@@ -7295,7 +7636,7 @@ paths:
       operationId: saveBrowserProfile
       tags: [browser]
       summary: Replace a profile's settings
-      description: The whole settings object is replaced. The import record (`source`) is kept from the stored settings and cannot be set here. The settings apply when the profile's browser next starts; a running browser keeps its launch flags until the profile is restarted.
+      description: The whole settings object is replaced. The import record (`source`) is kept from the stored settings and cannot be set here. The settings apply when the profile's browser next starts — under a live desktop lease, when a tab of the profile next opens; a running browser keeps its launch flags until the profile is restarted.
       requestBody:
         required: true
         content:
@@ -7317,7 +7658,7 @@ paths:
       operationId: deleteBrowserProfile
       tags: [browser]
       summary: Delete a profile
-      description: Stops its browser, removes its folder (cookies, storage, and settings), forgets its saved logins, and purges its address-bar history. The default profile cannot be deleted.
+      description: Stops its browser, removes its folder (cookies, storage, and settings), forgets its saved logins, and purges its address-bar history. Under a live desktop lease it first closes the profile's native tabs in every thread and clears the partition's storage; the partition folder stays on disk. The default profile cannot be deleted.
       responses:
         "204": { description: Deleted. }
         "400": { $ref: "#/components/responses/BadRequest" }
@@ -7331,7 +7672,7 @@ paths:
       operationId: restartBrowserProfile
       tags: [browser]
       summary: Restart a profile's browser
-      description: Closes the tabs open in the profile and stops its browser gracefully, so the next use starts it with the current settings. Nothing running is a no-op.
+      description: Closes the tabs open in the profile and stops its browser gracefully, so the next use starts it with the current settings. Under a live desktop lease it closes the profile's native tabs in every thread instead. Nothing running is a no-op.
       responses:
         "204": { description: Restarted. }
         "400": { $ref: "#/components/responses/BadRequest" }
@@ -7354,6 +7695,7 @@ paths:
                 properties:
                   data: { type: array, items: { $ref: "#/components/schemas/BrowserImportSource" } }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
 
   /api/browser/imports:
     post:
@@ -7380,6 +7722,7 @@ paths:
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "409": { $ref: "#/components/responses/Conflict" }
         "500": { $ref: "#/components/responses/Internal" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
         "503": { $ref: "#/components/responses/Unavailable" }
 
   /api/conversations/{conversationId}/browser/profile:
@@ -7389,7 +7732,7 @@ paths:
       operationId: switchConversationBrowserProfile
       tags: [browser]
       summary: Move the thread's tab to another profile
-      description: The page reloads in the profile at the same address and device; the previous tab ends. Answers the browser state, as the status read does.
+      description: The page reloads in the profile at the same address and device; the previous tab ends. Under a live desktop lease the native tab closes and reopens at the same URL in the target profile — the page reloads there. Answers the browser state, as the status read does.
       requestBody:
         required: true
         content:
@@ -8441,7 +8784,9 @@ paths:
       description: |
         Runs the real tool. A failed call is an answer (`error` in the
         body), not an HTTP error. `tool` is `search`, `fetch`, or `media`;
-        `media` takes `query` and `limit` like `search`. With `backend=acp`
+        `media` takes `query` and `limit` — `limit` is the per-kind page
+        size, 1 to 20 and default 5 when omitted, and there is no `page`
+        field: the test always asks page 1. With `backend=acp`
         and `tool=search`, the test runs the configured agent path like a
         production search, including its Searchwire fallback. An empty
         query or URL, or an unknown tool, is `400`. A tool that is not
@@ -8858,6 +9203,79 @@ paths:
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "409": { $ref: "#/components/responses/Conflict" }
 
+  /api/computer:
+    get:
+      operationId: getComputerStatus
+      tags: [computer]
+      summary: Computer use status
+      description: |
+        The whole computer-use surface in one document: platform support,
+        the pinned and installed Optimus versions, the owner's
+        `computer.*` settings, the licence, the model runtime's connection
+        to the built-in `computer` MCP server, and the permissions
+        readiness probe.
+      responses:
+        "200":
+          description: The computer use status.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ComputerStatus"
+    delete:
+      operationId: removeComputer
+      tags: [computer]
+      summary: Remove Optimus and turn computer use off
+      description: |
+        Deletes the staged Optimus install and turns `computer.enabled`
+        off. Refused while an install runs.
+      responses:
+        "204": { description: Removed. }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
+
+  /api/computer/install:
+    post:
+      operationId: installComputer
+      tags: [computer]
+      summary: Install the pinned Optimus release
+      description: |
+        Starts the pinned Optimus download, digest verify, and extract in
+        the background and answers `202` at once; progress and the final
+        `done`/`failed` ride `computer.install` frames on `/api/ws`.
+      responses:
+        "202":
+          description: The install started.
+          content:
+            application/json:
+              schema:
+                type: object
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
+
+  /api/computer/permissions:
+    post:
+      operationId: requestComputerPermissions
+      tags: [computer]
+      summary: Ask Optimus for the OS permissions the desktop needs
+      description: |
+        Asks the connected Optimus server to raise the permissions the
+        desktop needs — on macOS the Accessibility and Screen Recording
+        prompts for the Optimus app — and answers the readiness probe.
+        A tool-side failure still answers `200` with the error as
+        `text`.
+      responses:
+        "200":
+          description: The readiness answer.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ComputerReadiness"
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
 components:
   securitySchemes:
     cookieAuth:
@@ -9012,6 +9430,10 @@ components:
         hooks: { type: array, items: { type: string } }
         userConfig: { type: array, items: { type: string } }
         unsupported: { type: array, items: { type: string } }
+        missing:
+          type: array
+          description: "Declared component paths the package does not contain, as `<key>: <declared path>`; reported, never fatal."
+          items: { type: string }
         mcpServers: { type: array, items: { $ref: "#/components/schemas/PluginMcpServer" } }
     Plugin:
       type: object
@@ -9518,7 +9940,7 @@ components:
           description: "The `media.stt_offline_language` hint; `auto` detects per clip."
         ready:
           type: boolean
-          description: "Engine installed and the selected model installed — the offline read_media rung can answer."
+          description: "Engine installed and the selected model installed — speech to text runs offline when no cloud transcription model is assigned."
         installing: { type: boolean, description: "An STT install is running." }
     OfflineTTSStatus:
       type: object
@@ -9540,8 +9962,74 @@ components:
           description: "The catalog id `media.tts_offline_voice` names, or empty."
         ready:
           type: boolean
-          description: "Engine installed and the selected voice installed — the offline speak rung can answer."
+          description: "Engine installed and the selected voice installed — text to speech runs offline when no cloud speech model is assigned."
         installing: { type: boolean, description: "A TTS install is running." }
+
+    ComputerLicence:
+      type: object
+      required: [name, url]
+      properties:
+        name: { type: string, description: "The licence's display name, e.g. `MIT`." }
+        url: { type: string, format: uri, description: "Where the licence text lives." }
+    ComputerRuntime:
+      type: object
+      required: [connected, tools]
+      properties:
+        connected:
+          type: boolean
+          description: "The model runtime holds a live connection to the built-in `computer` MCP server."
+        tools:
+          type: integer
+          description: "How many tools the connected server offers; `listen` is never offered."
+        error:
+          type: string
+          description: "Why the server could not start; absent when it did or was never asked."
+    ComputerReadiness:
+      type: object
+      required: [checked, ready, text]
+      properties:
+        checked:
+          type: boolean
+          description: "False until the server is connected and the screen probe has run."
+        ready:
+          type: boolean
+          description: "False when the server has no reachable screen — the look probe could not enumerate a display — or a probe call failed; `text` then carries the error."
+        text:
+          type: string
+          description: "The probe's answer — the permissions state once the screen answered, or the error that stopped it."
+    ComputerStatus:
+      type: object
+      required: [platform, supported, pinnedVersion, installedVersion, updateAvailable, installing, enabled, pace, overlay, licence, runtime, readiness]
+      properties:
+        platform:
+          type: string
+          description: "`goos/goarch` of the server, e.g. `linux/amd64`."
+        supported:
+          type: boolean
+          description: "False where no pinned Optimus asset exists for the platform."
+        pinnedVersion:
+          type: string
+          description: "The Optimus release NusaShell installs, e.g. `0.5.2`."
+        installedVersion:
+          type: string
+          description: "The staged release on disk; empty when nothing usable is installed."
+        updateAvailable:
+          type: boolean
+          description: "An installed version that differs from `pinnedVersion`."
+        installing: { type: boolean, description: "An Optimus install is running." }
+        enabled:
+          type: boolean
+          description: "The `computer.enabled` setting — the server is contributed to the runtime only while installed and enabled."
+        pace:
+          type: string
+          enum: [natural, fast]
+          description: "The `computer.pace` setting."
+        overlay:
+          type: boolean
+          description: "The `computer.overlay` setting — the pointer ring while a thread drives the pointer."
+        licence: { $ref: "#/components/schemas/ComputerLicence" }
+        runtime: { $ref: "#/components/schemas/ComputerRuntime" }
+        readiness: { $ref: "#/components/schemas/ComputerReadiness" }
 
     Problem:
       type: object
@@ -13620,6 +14108,34 @@ components:
         profile: { type: string }
         native: { type: boolean, description: "True while a desktop bridge lease answers; then tabs lists every tab, one entry included, with the active one marked." }
         tabs: { type: array, items: { $ref: "#/components/schemas/BrowserTab" }, description: "The room's tabs — present while native is true." }
+        annotation:
+          type: object
+          description: "The annotate mode — present only while a desktop bridge lease is live. `armed` while the in-page picker listens for the owner's click; `pick` is the last point it recorded, absent until the first click and after disarm or navigation."
+          required: [armed]
+          properties:
+            armed: { type: boolean }
+            pick:
+              type: object
+              required: [x, y, seq]
+              properties:
+                x: { type: number, description: Viewport CSS pixels. }
+                y: { type: number, description: Viewport CSS pixels. }
+                seq: { type: integer, format: int64, description: Grows with every recorded click. }
+        recording:
+          type: object
+          description: "The live recording — present in both modes while one runs, the same object the live view's state frame carries."
+          required: [id, status]
+          properties:
+            id: { type: string }
+            status: { type: string, enum: [recording, paused] }
+        loginOffer:
+          type: object
+          description: "A login the page just submitted, waiting for the owner's save or dismiss — present in both modes while one waits, the same object the live view's state frame carries. Answer it with POST …/browser/login-offer."
+          required: [id, origin, username]
+          properties:
+            id: { type: string }
+            origin: { type: string }
+            username: { type: string }
     BrowserHeaderOp:
       type: object
       description: One header change. `set` replaces every header of the name, `add` appends to it (Cookie joins with `; `, others with `, `, or creates it), `remove` drops it. Names match case-insensitively.
@@ -13663,12 +14179,13 @@ components:
         source: { $ref: "#/components/schemas/BrowserProfileSource" }
     BrowserProfile:
       type: object
-      required: [name, settings, running, tabs]
+      required: [name, settings, running, tabs, notApplied]
       properties:
         name: { type: string }
         settings: { $ref: "#/components/schemas/BrowserProfileSettings" }
-        running: { type: boolean, description: The profile's browser process is up. }
-        tabs: { type: integer, minimum: 0, description: Threads' tabs open in the profile. }
+        running: { type: boolean, description: "The profile's browser process is up; under a live desktop lease, at least one native tab of the profile is open now." }
+        tabs: { type: integer, minimum: 0, description: "Threads' tabs open in the profile; under a live desktop lease, the distinct threads holding a native tab in it." }
+        notApplied: { type: array, items: { type: string }, description: "Settings fields this runtime cannot apply — always present. Empty under chromedp; under a live desktop lease it lists exec, window, and args plus any extension path the Desktop could not load, reported after the profile's tabs first opened." }
     BrowserImportSource:
       type: object
       required: [kind, browser, label, userDataDir, running]
@@ -14235,7 +14752,7 @@ components:
             code: "internal"
             detail: "job failed"
     NotImplemented:
-      description: The desktop native browser preview does not support this operation — while a lease is live the browser surface answers only open/navigate, tabs, snapshot, screenshot, and close.
+      description: The desktop native browser preview does not support this operation — while a lease is live the browser surface answers only the operations the contract's Desktop native browser section lists; paste files, profile import, and the live view stay `501`.
       content:
         application/problem+json:
           schema: { $ref: "#/components/schemas/Problem" }

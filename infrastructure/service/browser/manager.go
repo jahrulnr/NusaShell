@@ -28,6 +28,7 @@ import (
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+	"github.com/jahrulnr/nusashell/infrastructure/service/browser/pagescript"
 )
 
 // Default viewport of a new tab.
@@ -191,7 +192,7 @@ func (m *Manager) Profiles() []dservice.BrowserProfile {
 	defer m.mu.Unlock()
 	out := make([]dservice.BrowserProfile, 0, len(names))
 	for i, name := range names {
-		p := dservice.BrowserProfile{Name: name, Settings: settings[i]}
+		p := dservice.BrowserProfile{Name: name, Settings: settings[i], NotApplied: []string{}}
 		if b := m.browsers[name]; b != nil && b.ctx.Err() == nil {
 			p.Running = true
 		}
@@ -214,7 +215,7 @@ func (m *Manager) profileEntry(name string) dservice.BrowserProfile {
 			return p
 		}
 	}
-	return dservice.BrowserProfile{Name: name}
+	return dservice.BrowserProfile{Name: name, NotApplied: []string{}}
 }
 
 // settings returns a profile's stored settings; a profile without any has
@@ -264,7 +265,7 @@ func (m *Manager) startTab(ctx context.Context, conversationID, profile string, 
 	if err != nil {
 		return nil, apperror.New(503, "the profile "+profile+" settings could not be read", err)
 	}
-	rules, err := compileHeaderRules(settings.Headers)
+	rules, err := dservice.CompileRouteHeaderRules(settings.Headers)
 	if err != nil {
 		return nil, apperror.New(400, "profile "+profile+": "+err.Error(), err)
 	}
@@ -358,7 +359,7 @@ func (m *Manager) attachTab(ctx context.Context, browserCtx context.Context, tar
 	stopSetup := context.AfterFunc(ctx, setupCancel)
 	defer stopSetup()
 	defer setupCancel()
-	hooks := consoleTapJS + ";\n" + selectShimJS + ";\n" + loginTapJS + ";\n" + recordingTapJS + ";\n" + titleTapJS
+	hooks := ConsoleTapJS + ";\n" + selectShimJS + ";\n" + LoginTapJS + ";\n" + pagescript.RecordingTap + ";\n" + titleTapJS
 	setup := func() error {
 		if _, err := chromedp.Call(setupCtx, network.Enable, network.EnableParams{}); err != nil {
 			return err

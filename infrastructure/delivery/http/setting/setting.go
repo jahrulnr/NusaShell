@@ -156,6 +156,11 @@ var leaves = map[string]bool{
 	// Each linked chat works in its own folder under this root — a path the
 	// owner chooses, like the resident assistant's.
 	"chats.workspace": true,
+	// Computer use: the master switch plus the pace and overlay the
+	// Optimus server launches with.
+	"computer.enabled": true,
+	"computer.pace":    true,
+	"computer.overlay": true,
 }
 
 // project reduces the persisted config document to the whitelisted

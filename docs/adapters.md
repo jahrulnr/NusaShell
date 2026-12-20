@@ -622,7 +622,7 @@ backpressure the tool, and chunks are never persisted.
 | `transcribe` | `tool/media` | Speech-to-text of an audio or video file on the speech-to-text role's model; answers text |
 | `web_search` | `tool/web` (`web.go`) | Searchwire metasearch across Brave/Startpage/Wikipedia/GitHub (+ keyed sources); ranked results with partial-failure reporting |
 | `web_fetch` | `tool/web` (`web.go`) | Searchwire fetch — one URL → readable text; truncated output spilled to a `tempFile` for follow-up `read_file` |
-| `web_search_media` | `tool/web` (`web.go`) | Searchwire media search — licensed media metadata (images, audio, video) from Openverse, Wikimedia Commons, and Internet Archive plus keyed Pixabay, Pexels, and YouTube; links, thumbnails, and attribution only, no downloads |
+| `web_search_media` | `tool/web` (`web.go`) | Searchwire media search — licensed media (images, audio, video) from Openverse, Wikimedia Commons, and Internet Archive plus keyed Pixabay, Pexels, and YouTube; links, thumbnails, a direct file link when the source reports one, paged results, attribution; never downloads files |
 | `workspace` | `tool/workspace` | Harness-side hydration record — `ToolPermissionSystem`, pins the turn's working directory into history as a completed call |
 | `skills` | `tool/skill` | `ToolPermissionGeneral`: the full catalog is recorded as hydration at a conversation's start, after compaction, or on a workspace rebind; later changes land as `skills_changed` notices, and the agent can call it when that catalog is missing from context |
 | `read_skill` | `tool/skill` | Agent-callable full SKILL.md read by catalog name, using the turn's selected workspace |

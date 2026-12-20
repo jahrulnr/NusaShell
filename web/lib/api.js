@@ -383,6 +383,10 @@ export const api = {
   offlineTTSInstall: (voice, consent) => request('POST', '/api/media/offline/tts/install', { body: { voice, consent } }),
   offlineTTSCancel: () => request('POST', '/api/media/offline/tts/cancel'),
   offlineTTSRemove: () => request('DELETE', '/api/media/offline/tts'),
+  computerStatus: () => request('GET', '/api/computer', { timeout: 30_000 }),
+  computerInstall: () => request('POST', '/api/computer/install'),
+  computerRemove: () => request('DELETE', '/api/computer'),
+  computerPermissions: () => request('POST', '/api/computer/permissions', { timeout: 30_000 }),
   references: (params, signal) => request('GET', `/api/references?${new URLSearchParams(params)}`, { signal, timeout: 20_000 }),
   // view is a thread's kept draft and side pane; no id is the composer of
   // a thread not started yet. keepalive lets a save outlive the page.
@@ -413,12 +417,27 @@ export const api = {
   newBrowserTab: (cid, url) => request('POST', `/api/conversations/${id(cid)}/browser/tabs`, { body: url ? { url } : {}, timeout: 60_000 }),
   selectBrowserTab: (cid, tab) => request('PUT', `/api/conversations/${id(cid)}/browser/tabs/${id(tab)}/active`),
   closeBrowserTab: (cid, tab) => request('DELETE', `/api/conversations/${id(cid)}/browser/tabs/${id(tab)}`),
+  // The P1 control routes: each answers the status read. browserHistory
+  // (no Step) is the address bar's visit suggestions — a different route.
+  browserHistoryStep: (cid, delta) => request('POST', `/api/conversations/${id(cid)}/browser/history`, { body: { delta } }),
+  browserReload: (cid) => request('POST', `/api/conversations/${id(cid)}/browser/reload`),
+  browserStop: (cid) => request('POST', `/api/conversations/${id(cid)}/browser/stop`),
+  setBrowserDevice: (cid, preset) => request('PUT', `/api/conversations/${id(cid)}/browser/device`, { body: { preset } }),
+  // annotateMode arms the native in-page pick listener; it answers the
+  // status read with the annotation field included.
+  setBrowserAnnotateMode: (cid, armed) => request('PUT', `/api/conversations/${id(cid)}/browser/annotate/mode`, { body: { armed } }),
   browserInstallOffer: () => request('GET', '/api/browser/install'),
   // The server gives an install 15 minutes.
   browserInstall: (method) => request('POST', '/api/browser/install', { body: { method }, timeout: 16 * 60_000 }),
   recordings: (cid) => request('GET', `/api/conversations/${id(cid)}/recordings`),
   recordingSummaryURL: (cid, rid) => `/api/conversations/${id(cid)}/recordings/${id(rid)}/summary`,
+  // The recording controls take no body; each answers the status read.
+  recordingControl: (cid, verb) => request('POST', `/api/conversations/${id(cid)}/recording/${verb}`),
   pageLogins: (cid) => request('GET', `/api/conversations/${id(cid)}/browser/logins`),
+  // The login-offer decision and the picked-login fill — REST twins of
+  // the live view's login/autofill frames; each answers the status read.
+  browserLoginOffer: (cid, body) => request('POST', `/api/conversations/${id(cid)}/browser/login-offer`, { body }),
+  browserAutofill: (cid, lid) => request('POST', `/api/conversations/${id(cid)}/browser/logins/${id(lid)}/autofill`),
   // annotatePage is the live-view element pick. It is deliberately not
   // named `annotate`: the conversation metadata write above already owns
   // that key, and a second `annotate` in this object silently replaced it —

@@ -19,6 +19,8 @@ Open **Settings → Plugins**. A plugin comes from one of three places:
 
 The **Install from a link or folder** dialog takes the URL or path, an optional subfolder, and — for Git — an optional ref or commit. If you know the marketplace a plugin belongs to, you can also install it straight from the marketplace list, which shows for every entry whether it can be installed and why not when it cannot.
 
+Many projects publish their plugin through a marketplace in the same repository. If the link you paste is such a marketplace — it lists plugins but is not one itself — NusaShell says so instead of installing the repository as something else, and offers **Add marketplace**. Add it, then install the plugin from its entry. The marketplace entry is also the better source when a project builds part of its plugin at publish time: an npm entry carries the published package, while the Git repository may not.
+
 ![The Plugins page: installed plugins above, marketplaces below](../assets/webui/plugins-installed.png)
 
 Anthropic's official marketplace can be added from the same page, so the plugins published there are one click away.
@@ -56,6 +58,9 @@ nusashell plugin uninstall things@anthropic --keep-data
 ```
 
 ## When something does not work
+
+- **"… is a marketplace, not a plugin package"** — the link is a marketplace. Use **Add marketplace** (or `nusashell plugin marketplace add`) and install the plugin from its entry.
+- **A card says "Missing from this package"** — the plugin's manifest names skills, commands, or MCP servers that are not in what was installed, usually because the Git repository lacks files the project generates when it publishes. Install the plugin from its marketplace if it has one.
 
 - **A plugin installs but its skills do not appear** — check it is enabled; a disabled plugin publishes nothing.
 - **An MCP server shows "Not started"** — the page keeps the error the command produced. Usually a missing binary on the service's `PATH`, or a required setting that was never filled in.

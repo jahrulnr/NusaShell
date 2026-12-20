@@ -24,13 +24,15 @@ const (
 
 // StartRecording records the thread's tab.
 func (a *App) StartRecording(ctx context.Context, convID, env string) (drepo.RecordingMeta, error) {
-	if _, ok := a.nativeLive(); ok {
-		return drepo.RecordingMeta{}, errNativeUnsupported
+	if nb, ok := a.nativeLive(); ok {
+		return a.nativeStartRecording(ctx, convID, env, nb)
 	}
 	if a.recordings == nil {
 		return drepo.RecordingMeta{}, apperror.New(503, "recordings are not available", nil)
 	}
-	s, err := a.session(ctx, convID)
+	// Recording acts on an open browser like the other controls — it
+	// never launches Chrome for a thread that has none.
+	s, err := a.openSession(convID)
 	if err != nil {
 		return drepo.RecordingMeta{}, err
 	}
@@ -64,16 +66,13 @@ func (a *App) liveRecording(convID string) (drepo.RecordingWriter, error) {
 }
 
 // PauseRecording and ResumeRecording hold and continue the live recording.
+// The status flip is transport-free — the native capture loop keeps
+// draining (its cursors must advance) while the Recorder drops the
+// writes, exactly like the chromedp path.
 func (a *App) PauseRecording(convID string) error {
-	if _, ok := a.nativeLive(); ok {
-		return errNativeUnsupported
-	}
 	return a.recordingStep(convID, true)
 }
 func (a *App) ResumeRecording(convID string) error {
-	if _, ok := a.nativeLive(); ok {
-		return errNativeUnsupported
-	}
 	return a.recordingStep(convID, false)
 }
 func (a *App) recordingStep(convID string, pause bool) error {
@@ -98,12 +97,12 @@ func (a *App) recordingStep(convID string, pause bool) error {
 
 // StopRecording finalizes the live recording, summary included.
 func (a *App) StopRecording(convID string) (drepo.RecordingMeta, error) {
-	if _, ok := a.nativeLive(); ok {
-		return drepo.RecordingMeta{}, errNativeUnsupported
-	}
 	w, err := a.liveRecording(convID)
 	if err != nil {
 		return drepo.RecordingMeta{}, err
+	}
+	if nb, ok := a.nativeLive(); ok {
+		return a.nativeStopRecording(convID, w, nb)
 	}
 	meta, err := w.Stop()
 	a.mu.Lock()

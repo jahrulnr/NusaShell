@@ -4,7 +4,8 @@
 import { html, useEffect, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, toast } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
-import { readingConsent, rolePatch, setReadingConsent, setRoleEffort, useSettingsDoc } from '../lib/settings.js';
+import { readingConsent, rolePatch, offlineRolePatch, setReadingConsent, setRoleEffort, useSettingsDoc } from '../lib/settings.js';
+import { offlineSnapshot, subscribeOffline, loadOffline } from '../lib/offline.js';
 import { applyModelSettings, loadAgentModels, loadFusions, setProviderModelOptions, navigate } from '../lib/chat.js';
 import { modelPresets, presetHref } from '../lib/modelpresets.js';
 import { ACP_CONTACT_NOTICE, ROLE_OFF, STUDIO_NEEDS_PROVIDER } from '../lib/disclosures.js';
@@ -52,8 +53,10 @@ export const ROLES = [
   { id: 'video', options: true, tab: 'video', icon: 'video', title: 'Video', kinds: ['video'],
     desc: 'Makes video from text, images, or sound.', none: 'Off' },
   { id: 'speech', options: true, tab: 'audio', icon: 'volume', title: 'Speech', kinds: ['speech'],
+    offline: { kind: 'tts', select: 'media.tts_offline_voice' },
     desc: 'Reads text aloud: text to speech.', none: 'Off' },
   { id: 'transcription', options: true, tab: 'audio', icon: 'mic', title: 'Speech to text', kinds: ['transcription'],
+    offline: { kind: 'stt', select: 'media.stt_offline_model' },
     desc: 'Turns speech into text: voice input in the composer, and when a thread transcribes an audio or video file.',
     none: 'Off' },
   { id: 'music', options: true, tab: 'audio', icon: 'music', title: 'Music', kinds: ['music'],
@@ -90,6 +93,9 @@ function decode(v) {
   if (v.startsWith('a:')) return { agent: v.slice(2), provider: '', model: '', fusion: '' };
   if (v.startsWith('f:')) return { agent: '', provider: '', model: '', fusion: v.slice(2) };
   if (v.startsWith('p:')) { const [provider, model] = v.slice(2).split('\n'); return { agent: '', provider, model, fusion: '' }; }
+  // 'o:' is an installed offline engine — the pick writes the offline
+  // selection leaf and clears the cloud role in one settings write.
+  if (v.startsWith('o:')) return { agent: '', provider: '', model: '', fusion: '', offline: v.slice(2) };
   return { agent: '', provider: '', model: '', fusion: '' };
 }
 
@@ -236,6 +242,25 @@ export function rolePicker(role, providers = [], agentList = [], value = null, f
   return [...options, { value: cur, text: found ? text : `${text} (not found)` }];
 }
 
+// offlineGroup is what an offline-capable role's picker adds on top of the
+// cloud groups: one "This computer (offline)" group listing the catalog
+// entries the offline status marks installed, and the value the picker
+// shows while the cloud role is empty — the selected entry when the status
+// says the offline source is ready, else nothing, so the picker's own
+// none state stands. The group is absent while nothing is installed, and
+// the client computes nothing beyond what the status reports.
+function offlineGroup(role, snap) {
+  const st = role.offline ? snap.data?.[role.offline.kind] : null;
+  if (!st) return { options: [], current: '' };
+  const entries = (role.offline.kind === 'stt' ? st.models : st.voices) || [];
+  const installed = entries.filter((e) => e.installed);
+  const options = installed.length
+    ? [{ label: 'This computer (offline)', options: installed.map((e) => ({ value: 'o:' + e.id, text: e.label })) }]
+    : [];
+  const selected = st.ready ? (role.offline.kind === 'stt' ? st.selectedModel : st.selectedVoice) : '';
+  return { options, current: selected ? 'o:' + selected : '' };
+}
+
 // ReadingConsent is the one switch behind read_media. Both readings sit under
 // it — an image description and an audio transcript are the same act, sending
 // a file out of the app — so asking twice would only teach the owner to click
@@ -344,7 +369,14 @@ function RoleCard({ role, value, d, onSaved }) {
   const s = useStore();
   const [busy, setBusy] = useState(false);
   const [freeOnly, setFreeOnly] = useState(false);
-  const cur = encode(value);
+  // The two speech roles read the same offline snapshot the Audio tiles
+  // keep; every other card ignores it. An install or remove re-reads the
+  // status, and the subscribed card's offline group follows.
+  const [offSnap, setOffSnap] = useState(offlineSnapshot());
+  useEffect(() => (role.offline ? subscribeOffline(setOffSnap) : () => {}), [role.offline]);
+  const off = offlineGroup(role, offSnap);
+  const cloudSet = !!(value?.provider && value?.model);
+  const cur = role.offline && !cloudSet ? off.current : encode(value);
   const agentId = value?.agent || '';
   const fusionId = value?.fusion || '';
   // A model declares the efforts it accepts; a model with no list keeps the
@@ -366,7 +398,7 @@ function RoleCard({ role, value, d, onSaved }) {
   // Only the thread-opening roles take an effort: an agent carries its own
   // among its session options, and the app's own jobs keep the model default.
   const takesEffort = !!role.effort;
-  const options = rolePicker(role, s.providers.items, s.agents.items, value, s.fusions, freeOnly);
+  const options = [...rolePicker(role, s.providers.items, s.agents.items, value, s.fusions, freeOnly), ...off.options];
   // What the picker actually offers, so the hint below can say which of the
   // two reasons it is: nothing to pick from, or nothing that fits this role.
   const hasProviders = s.providers.items.some((p) => !p.broken);
@@ -376,11 +408,14 @@ function RoleCard({ role, value, d, onSaved }) {
   // name is what the toast calls the choice: the option's text, not its id.
   const save = async (next, name) => {
     setBusy(true);
-    const vals = rolePatch(role, next);
+    const vals = next.offline ? offlineRolePatch(role, next.offline) : rolePatch(role, next);
     try {
       const d = await api.setSettings(vals);
       applyModelSettings(d);
       onSaved(d);
+      // An offline pick moves the offline status's own selection and
+      // readiness, so the snapshot re-reads rather than guessing.
+      if (next.offline) void loadOffline();
       toast(`${role.title}: ${name}.`);
     } catch (e) { toast(errorText(e), 'error'); }
     setBusy(false);

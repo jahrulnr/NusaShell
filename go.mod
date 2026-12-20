@@ -11,7 +11,7 @@ require (
 	github.com/gin-gonic/gin v1.11.0
 	github.com/goccy/go-yaml v1.18.0
 	github.com/gorilla/websocket v1.5.3
-	github.com/jahrulnr/searchwire v0.0.0-20261216142800-2bb4cf5f7596
+	github.com/jahrulnr/searchwire v0.0.0-20261220170243-a6268a56f569
 	github.com/landlock-lsm/go-landlock v0.11.2
 	github.com/robfig/cron/v3 v3.0.1
 	github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e

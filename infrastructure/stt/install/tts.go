@@ -34,6 +34,7 @@ import (
 	"strings"
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/service/download"
 )
 
 const (
@@ -141,7 +142,7 @@ func (in *Installer) installPiperEngine(ctx context.Context, wheel dservice.Offl
 	}
 	defer os.RemoveAll(wheelDir)
 	wheelPath := filepath.Join(wheelDir, wheel.File)
-	if err := downloadToFile(ctx, in.client, wheelURL, wheelPath, func(got, total int64) {
+	if err := download.ToFile(ctx, in.client, wheelURL, wheelPath, func(got, total int64) {
 		if total <= 0 {
 			total = wheel.SizeBytes
 		}
@@ -281,7 +282,7 @@ func (in *Installer) installVoiceFile(ctx context.Context, voice dservice.Offlin
 	tmp := dst + ".part"
 	url := in.voicesBase + "/" + voice.ID + suffix
 	name := voice.ID + suffix
-	if err := downloadToFile(ctx, in.client, url, tmp, func(got, total int64) {
+	if err := download.ToFile(ctx, in.client, url, tmp, func(got, total int64) {
 		if total <= 0 {
 			total = sizeBytes
 		}

@@ -6,6 +6,8 @@ import (
 	"context"
 	"crypto/sha1"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"os"
@@ -68,6 +70,7 @@ type ComponentView struct {
 	MCPServers  []MCPServerView `json:"mcpServers"`
 	UserConfig  []string        `json:"userConfig"`
 	Unsupported []string        `json:"unsupported,omitempty"`
+	Missing     []string        `json:"missing"`
 }
 
 type MCPServerView struct {
@@ -143,7 +146,8 @@ func (a *App) view(p *aggregate.Plugin) View {
 		InstalledAt: p.InstalledAt().UTC().Format(time.RFC3339Nano), UpdatedAt: p.UpdatedAt().UTC().Format(time.RFC3339Nano)}
 	c := m.Components
 	v.Components = ComponentView{Skills: append([]string(nil), c.Skills...), Commands: append([]string(nil), c.Commands...),
-		Agents: append([]string(nil), c.Agents...), Hooks: append([]string(nil), c.Hooks...), Unsupported: append([]string(nil), c.Unsupported...)}
+		Agents: append([]string(nil), c.Agents...), Hooks: append([]string(nil), c.Hooks...), Unsupported: append([]string(nil), c.Unsupported...),
+		Missing: append([]string{}, c.Missing...)}
 	for _, entry := range c.UserConfig {
 		v.Components.UserConfig = append(v.Components.UserConfig, entry.Key)
 	}
@@ -466,6 +470,23 @@ func (a *App) fetchInstall(ctx context.Context, src valueobject.PluginSource, ma
 	if err != nil {
 		cleanup()
 		return installReady{}, apperror.New(400, "could not read plugin", err)
+	}
+	// A direct install of a marketplace root would silently become a different
+	// package (the root's stray skills, not the marketplace's plugins) — refuse
+	// it so the owner adds the marketplace instead. Installs reached through a
+	// marketplace entry name their market and skip this check.
+	if manifest.Format == enum.PluginFormatBare && marketplace == "direct" {
+		name, entries, _, marketErr := a.files.ReadMarketplace(ctx, dir, src)
+		switch {
+		case marketErr == nil:
+			cleanup()
+			return installReady{}, apperror.NewCoded(409, "plugin_source_is_marketplace",
+				fmt.Sprintf("%s is a marketplace (%s) with %d plugin(s), not a plugin package — add it under Marketplaces instead", sourceSummary(src), name, len(entries)), nil)
+		case !errors.Is(marketErr, drepo.ErrPluginMarketplaceNotFound):
+			cleanup()
+			return installReady{}, apperror.NewCoded(409, "plugin_source_is_marketplace",
+				fmt.Sprintf("%s has a marketplace manifest that could not be read: %s", sourceSummary(src), marketErr), nil)
+		}
 	}
 	id, err := valueobject.NewPluginID(manifest.Name, marketplace)
 	if err != nil {

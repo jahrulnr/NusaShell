@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 )
 
@@ -21,33 +22,239 @@ var (
 	// ErrTabNotFound is the bridge's tab_not_found tool error: the tab is
 	// closed or belongs to another room.
 	ErrTabNotFound = errors.New("native browser tab no longer exists")
+	// ErrTabBusy is the bridge's tab_busy tool error: another operation
+	// holds the tab.
+	ErrTabBusy = errors.New("native browser tab is busy")
+	// ErrPageTimeout is the bridge's page_timeout tool error: the page
+	// did not answer inside the bridge's bound.
+	ErrPageTimeout = errors.New("native browser page timed out")
+	// ErrNavigationFailed is the bridge's navigation_failed tool error:
+	// the load did not commit.
+	ErrNavigationFailed = errors.New("native browser navigation failed")
+	// ErrNoHistoryEntry is the bridge's no_history_entry tool error: the
+	// requested history step has no entry. It is not a failure — the
+	// caller reports the unchanged page, as the chromedp path does.
+	ErrNoHistoryEntry = errors.New("native browser has no history entry")
 	// ErrOperation is any other tool-level failure the bridge reports.
 	ErrOperation = errors.New("native browser operation failed")
 )
 
-// NativeBrowserTab is one native browser tab as the bridge reports it.
-type NativeBrowserTab struct {
-	TabID string `json:"tabId"`
-	URL   string `json:"url"`
-	Title string `json:"title"`
+// ErrRefNotFound is a stale or unknown element ref.
+var ErrRefNotFound = errors.New("element ref not found — run browser_snapshot again")
+
+// JSException is the bridge's js_exception tool error: the evaluated
+// script threw in the page. Detail is the bridge's bounded one-line
+// exception text; the caller maps it to the same problem the chromedp
+// eval path reports.
+type JSException struct {
+	Detail string
 }
 
-// NativeBrowserSnapshot is a tab plus its bounded main-frame text.
-type NativeBrowserSnapshot struct {
-	NativeBrowserTab
-	Text      string `json:"text"`
-	Truncated bool   `json:"truncated"`
+func (e *JSException) Error() string {
+	return "native browser javascript exception: " + e.Detail
+}
+
+// NativeBrowserTab is one native browser tab: its bridge ID and the page
+// the bridge last reported for it.
+type NativeBrowserTab struct {
+	ID   string      `json:"id"`
+	Page BrowserPage `json:"page"`
+}
+
+// NativeMouseEvent is one mouse dispatch: Type is move, press, or
+// release; Button is left, middle, or right; ClickCount is 1 to 3.
+type NativeMouseEvent struct {
+	Type       string `json:"type"`
+	X          int    `json:"x"`
+	Y          int    `json:"y"`
+	Button     string `json:"button"`
+	ClickCount int    `json:"clickCount"`
+}
+
+// NativeKeyEvent is one raw key dispatch: Type is keyDown, keyUp, or
+// char; the fields pass through to the bridge unchanged — Core maps key
+// names before calling.
+type NativeKeyEvent struct {
+	Type                  string `json:"type"`
+	Key                   string `json:"key"`
+	Code                  string `json:"code"`
+	Text                  string `json:"text"`
+	WindowsVirtualKeyCode int    `json:"windowsVirtualKeyCode"`
+	Modifiers             int    `json:"modifiers"`
+}
+
+// NativeDevice is the emulation one tab runs under. UserAgent "" restores
+// the tab's real user agent; the preset is Core's own bookkeeping, not a
+// bridge argument.
+type NativeDevice struct {
+	Width     int     `json:"width"`
+	Height    int     `json:"height"`
+	DPR       float64 `json:"dpr"`
+	Mobile    bool    `json:"mobile"`
+	Touch     bool    `json:"touch"`
+	UserAgent string  `json:"userAgent"`
 }
 
 // NativeBrowser drives the Electron shell's own browser windows through
 // its private MCP bridge. Every call names the room the tab belongs to;
 // the bridge scopes tabs per room and rejects foreign IDs.
 type NativeBrowser interface {
-	Open(ctx context.Context, roomID, url string) (NativeBrowserTab, error)
+	// Open creates a tab on url in the named profile's partition; the
+	// name follows the bridge's rule [A-Za-z0-9_-]{1,64} and is validated
+	// by Core before the call.
+	Open(ctx context.Context, roomID, url, profile string) (NativeBrowserTab, error)
 	List(ctx context.Context, roomID string) ([]NativeBrowserTab, error)
-	Navigate(ctx context.Context, roomID, tabID, url string) (NativeBrowserTab, error)
-	Show(ctx context.Context, roomID, tabID string) (NativeBrowserTab, error)
+	Show(ctx context.Context, roomID, tabID string) (BrowserPage, error)
 	Close(ctx context.Context, roomID, tabID string) error
-	Snapshot(ctx context.Context, roomID, tabID string) (NativeBrowserSnapshot, error)
-	Screenshot(ctx context.Context, roomID, tabID string) ([]byte, error)
+	State(ctx context.Context, roomID, tabID string) (BrowserPage, error)
+	Navigate(ctx context.Context, roomID, tabID, url string) (BrowserPage, error)
+	// History moves one entry back (-1) or forward (1); any other delta
+	// is a Core bug and fails before the call.
+	History(ctx context.Context, roomID, tabID string, delta int) (BrowserPage, error)
+	Reload(ctx context.Context, roomID, tabID string) (BrowserPage, error)
+	Stop(ctx context.Context, roomID, tabID string) (BrowserPage, error)
+	Mouse(ctx context.Context, roomID, tabID string, ev NativeMouseEvent) (BrowserPage, error)
+	Wheel(ctx context.Context, roomID, tabID string, x, y, deltaX, deltaY int) (BrowserPage, error)
+	KeyEvent(ctx context.Context, roomID, tabID string, ev NativeKeyEvent) (BrowserPage, error)
+	InsertText(ctx context.Context, roomID, tabID, text string) (BrowserPage, error)
+	Device(ctx context.Context, roomID, tabID string, d NativeDevice) (BrowserPage, error)
+	// Screenshot captures the viewport; format is "png" or "jpeg" and
+	// mime is the matching image MIME type.
+	Screenshot(ctx context.Context, roomID, tabID, format string) (data []byte, mime string, err error)
+	// Evaluate runs expression in the page and returns its JSON value.
+	// It is Core's own primitive — snapshot composition in P1b2 — and is
+	// not exposed to agents. live skips the bridge's busy/loading gates
+	// for read-only programs (the recording drain, the status picker
+	// read); every other caller passes false.
+	Evaluate(ctx context.Context, roomID, tabID, expression string, awaitPromise, live bool) (json.RawMessage, error)
+	// AddInitScript installs source as a document-start script on the tab
+	// and returns the identifier RemoveInitScript takes.
+	AddInitScript(ctx context.Context, roomID, tabID, source string, runImmediately bool) (string, error)
+	// RemoveInitScript removes a script the tab holds; an identifier the
+	// tab does not hold answers removed=false.
+	RemoveInitScript(ctx context.Context, roomID, tabID, identifier string) (bool, error)
+	// NetDrain returns the tab's recorded network events with seq > after,
+	// oldest first, at most limit. last is the last returned seq (or after
+	// when none); dropped counts the seq > after the ring evicted.
+	NetDrain(ctx context.Context, roomID, tabID string, after int64, limit int) ([]NativeNetEvent, int64, int64, error)
+	// NavDrain returns the tab's recorded main-frame navigations with
+	// seq > after under the same cursor rules as NetDrain — the
+	// recording's navigation source.
+	NavDrain(ctx context.Context, roomID, tabID string, after int64, limit int) (NativeNavDrain, error)
+	// FetchEnable arms the tab's request interception; responseStage also
+	// pauses responses, which response header rewrites need. Re-arming
+	// replaces the pattern set.
+	FetchEnable(ctx context.Context, roomID, tabID string, responseStage bool) error
+	// FetchDisable drops interception, continuing every queued pause
+	// unchanged first so no request hangs.
+	FetchDisable(ctx context.Context, roomID, tabID string) error
+	// FetchWait long-polls the tab's oldest unanswered pause for up to
+	// timeoutMs milliseconds; a nil pause means none arrived in time.
+	FetchWait(ctx context.Context, roomID, tabID string, timeoutMs int) (*NativeFetchPause, error)
+	// FetchAnswer resolves one queued pause; answered=false means the id
+	// was already gone — stale, not an error.
+	FetchAnswer(ctx context.Context, roomID, tabID, requestID string, a NativeFetchAnswer) (bool, error)
+	// ProfileApply pushes a profile's session settings — proxy rules and
+	// unpacked extension paths — onto the tab's partition. applied and
+	// notApplied name what took and what the partition refused.
+	ProfileApply(ctx context.Context, roomID, tabID, proxy string, extensions []string) (NativeProfileApply, error)
+	// Identity overrides the tab's user agent, locale, and time zone;
+	// an empty user agent restores the real one the tab opened with.
+	Identity(ctx context.Context, roomID, tabID string, id NativeIdentity) (BrowserPage, error)
+	// ProfileClear wipes a profile partition's storage — cookies, cache,
+	// and site data — for every tab sharing it, open or not, leaving
+	// the partition folder on disk.
+	ProfileClear(ctx context.Context, profile string) error
+}
+
+// NativeProfileApply is the bridge's answer to profile_apply: the
+// settings it took and the extension paths it could not load.
+type NativeProfileApply struct {
+	Applied    []string `json:"applied"`
+	NotApplied []string `json:"notApplied"`
+}
+
+// NativeIdentity is the tab's emulation identity: userAgent "" is the
+// tab's real agent, locale and timezone "" the host defaults.
+type NativeIdentity struct {
+	UserAgent string `json:"userAgent"`
+	Locale    string `json:"locale"`
+	Timezone  string `json:"timezone"`
+}
+
+// NativeFetchPause is one interception pause the bridge reported: the
+// request it belongs to and, at response stage, the status and headers
+// that came back. Stage is the bridge's own word — "request" or
+// "response" — never inferred from the status fields, which an
+// error-response pause may leave empty.
+type NativeFetchPause struct {
+	RequestID       string            `json:"requestId"`
+	Stage           string            `json:"stage"`
+	URL             string            `json:"url"`
+	Method          string            `json:"method"`
+	ResourceType    string            `json:"resourceType"`
+	Headers         map[string]string `json:"headers"`
+	ResponseStatus  int               `json:"responseStatus,omitempty"`
+	ResponseHeaders []HeaderEntry     `json:"responseHeaders,omitempty"`
+}
+
+// NativeFetchAnswer is Core's answer to one pause, in the bridge's own
+// argument names. Action is fulfill, fail, continue, or
+// continueResponse. Headers carries the request headers a continue
+// rewrites and the response headers a fulfill serves — the bridge reads
+// the same argument for both; ResponseHeaders is the response-stage
+// continue's header list. ErrorReason is the lowercase route vocabulary;
+// the transport maps it onto the wire's enum.
+type NativeFetchAnswer struct {
+	Action          string            `json:"action"`
+	URL             string            `json:"url,omitempty"`
+	Headers         map[string]string `json:"headers,omitempty"`
+	Status          int               `json:"status,omitempty"`
+	ResponseHeaders map[string]string `json:"responseHeaders,omitempty"`
+	BodyBase64      string            `json:"bodyBase64,omitempty"`
+	ErrorReason     string            `json:"errorReason,omitempty"`
+}
+
+// NativeNetEvent is one normalized network event the bridge recorded for
+// a tab. Kind is request, response, failed, or finished; fields a kind
+// does not carry are absent. Canceled marks a load the page itself
+// stopped — the Core's log skips it like chromedp does.
+type NativeNetEvent struct {
+	Seq          int64             `json:"seq"`
+	Kind         string            `json:"kind"`
+	RequestID    string            `json:"requestId"`
+	URL          string            `json:"url,omitempty"`
+	Method       string            `json:"method,omitempty"`
+	ResourceType string            `json:"resourceType,omitempty"`
+	Status       int64             `json:"status,omitempty"`
+	StatusText   string            `json:"statusText,omitempty"`
+	MimeType     string            `json:"mimeType,omitempty"`
+	Headers      map[string]string `json:"headers,omitempty"`
+	ErrorText    string            `json:"errorText,omitempty"`
+	Canceled     bool              `json:"canceled,omitempty"`
+	Time         float64           `json:"time"`
+}
+
+// NativeNavDrain is one navigation ring drain answer: the events after
+// the cursor, the cursor to continue from, and how many seqs the ring
+// evicted past it.
+type NativeNavDrain struct {
+	Events  []NativeNavEvent `json:"events"`
+	Last    int64            `json:"last"`
+	Dropped int64            `json:"dropped"`
+}
+
+// NativeNavEvent is one main-frame navigation the bridge committed —
+// a full load or an in-page move (pushState, hash, history traversal).
+// Kind is "navigate" at commit or "loaded" when the document finishes
+// loading — the latter carries the parsed title history records.
+// Title is the page title at commit time —
+// provisional, often the URL until the document parses — and absent
+// when empty. Time is Date.now() milliseconds.
+type NativeNavEvent struct {
+	Seq   int64  `json:"seq"`
+	Kind  string `json:"kind"`
+	URL   string `json:"url"`
+	Title string `json:"title,omitempty"`
+	Time  int64  `json:"time"`
 }

@@ -1,13 +1,17 @@
 'use strict';
 
 const { randomUUID } = require('node:crypto');
+const { existsSync, statSync } = require('node:fs');
+const { isAbsolute, join } = require('node:path');
 const { WebContentsView, session } = require('electron');
 const { BrowserToolError } = require('./browser-mcp.cjs');
 
-const MAX_ROOMS = 32;
 const MAX_TABS = 12;
-const MAX_SNAPSHOT_LINES = 300;
+const MAX_PROFILES = 32;
 const MAX_PNG_BYTES = 4 * 1024 * 1024;
+// The profile name rule the bridge re-checks on open: the partition name
+// is built from it, so it stays inside the validator's own character set.
+const PROFILE_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 
 // PROBE is the whole program the main window runs every 100 ms while a
 // native tab exists: it reads the Browser panel slot the web UI draws for
@@ -61,14 +65,6 @@ function pageURL(value) {
   return null;
 }
 
-function metadata(tab) {
-  return {
-    tabId: tab.id,
-    url: tab.contents.getURL().slice(0, 4096),
-    title: tab.contents.getTitle().slice(0, 512),
-  };
-}
-
 function deadline(promise, ms, onTimeout) {
   let timer;
   const timeout = new Promise((_, reject) => {
@@ -78,6 +74,403 @@ function deadline(promise, ms, onTimeout) {
     }, ms);
   });
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// operationGate is the admission rule every tab call shares. Live
+// operations — the reads and load controls that must answer while a
+// page loads (state, show, close, reload, stop) — never wait on a busy
+// or loading tab and never mark it busy, so they also run while a
+// navigate holds the tab. Every other call refuses a busy or loading
+// tab and marks it busy for the run's duration.
+function operationGate(tab, live) {
+  if (live) return { blocked: false, mark: false };
+  if (tab.busy || tab.contents.isLoadingMainFrame()) return { blocked: true };
+  return { blocked: false, mark: true };
+}
+
+// listGate is the tab list's admission rule: the list is a live read,
+// so a busy or loading tab still lists — a pending navigate must never
+// blind the room's tabs.
+function listGate(_tabs) {
+  return { blocked: false };
+}
+
+// The network ring mirrors the chromedp session's log at the wire level:
+// requestWillBeSent, responseReceived, loadingFailed, and
+// loadingFinished land as normalized events with a per-tab sequence.
+// 4000 entries bound the ring — far above the Core's 300-entry log cap,
+// so a lazy drain loses nothing the Core could still report.
+const NET_RING_CAP = 4000;
+
+// The navigation ring (P3b1) records main-frame commits and in-page
+// moves for the recording drain — 1000 entries per tab, the same
+// cursor contract as the network ring.
+const NAV_RING_CAP = 1000;
+
+// The Fetch pause queue (P2b2): Electron pauses requests through the
+// debugger's Fetch domain and holds each pause until the Core answers
+// it. At most FETCH_QUEUE_CAP pauses wait per tab — a pause past the cap
+// is continued unchanged at once. A pause the Core has not answered
+// within FETCH_PAUSE_TIMEOUT_MS is continued unchanged on its own timer,
+// the chromedp always-answer rule: a dead Core can never hang a page.
+const FETCH_QUEUE_CAP = 256;
+const FETCH_PAUSE_TIMEOUT_MS = 10000;
+const FETCH_SEND_MS = 5000;
+
+const netText = (value, cap) => String(value ?? '').slice(0, cap);
+
+// ringPush/ringDrain are the per-tab event rings' shared bookkeeping:
+// the net and nav rings both assign per-tab sequences, cap the ring,
+// and answer a cursor drain with the same last/dropped rules.
+function ringPush(ring, ev, cap) {
+  ring.seq += 1;
+  ev.seq = ring.seq;
+  ring.events.push(ev);
+  if (ring.events.length > cap) {
+    ring.events.splice(0, ring.events.length - cap);
+  }
+}
+
+function ringDrain(ring, after, limit) {
+  const events = [];
+  for (const ev of ring.events) {
+    if (ev.seq > after) events.push(ev);
+    if (events.length >= limit) break;
+  }
+  const last = events.length ? events[events.length - 1].seq : after;
+  const evictedUpto = Math.max(0, ring.seq - ring.events.length);
+  return { events, last, dropped: Math.max(0, evictedUpto - after) };
+}
+
+function netPush(tab, ev) {
+  ringPush(tab.net, ev, NET_RING_CAP);
+}
+
+// netEvent folds one Network domain event into the tab's ring. Fields a
+// kind does not carry are absent, never null; canceled marks a load the
+// page itself stopped, which the Core's log skips like chromedp does.
+function netEvent(tab, method, params) {
+  const p = params || {};
+  const requestId = netText(p.requestId, 128);
+  if (!requestId) return;
+  const time = Date.now();
+  switch (method) {
+    case 'Network.requestWillBeSent': {
+      const req = p.request || {};
+      netPush(tab, {
+        kind: 'request', requestId, time,
+        url: netText(req.url, 4096), method: netText(req.method, 16),
+        resourceType: netText(p.type, 32),
+      });
+      return;
+    }
+    case 'Network.responseReceived': {
+      const res = p.response || {};
+      const headers = {};
+      let count = 0;
+      for (const [key, value] of Object.entries(res.headers || {})) {
+        if (count >= 64) break;
+        headers[key] = netText(value, 1024);
+        count += 1;
+      }
+      netPush(tab, {
+        kind: 'response', requestId, time,
+        url: netText(res.url, 4096), resourceType: netText(p.type, 32),
+        status: Number.isInteger(res.status) ? res.status : 0,
+        statusText: netText(res.statusText, 256),
+        mimeType: netText(res.mimeType, 256), headers,
+      });
+      return;
+    }
+    case 'Network.loadingFailed': {
+      const ev = {
+        kind: 'failed', requestId, time,
+        errorText: netText(p.errorText, 256),
+      };
+      if (p.canceled === true) ev.canceled = true;
+      netPush(tab, ev);
+      return;
+    }
+    case 'Network.loadingFinished': {
+      netPush(tab, { kind: 'finished', requestId, time });
+    }
+  }
+}
+
+// navEvent records one main-frame navigation into the tab's nav ring —
+// a commit or an in-page move as 'navigate', a finished load as
+// 'loaded'. url and title take the page shape's caps; title is absent
+// until the document has one (did-finish-load always has it parsed).
+function navEvent(tab, kind = 'navigate') {
+  const contents = tab.contents;
+  if (contents.isDestroyed()) return;
+  const ev = { kind, url: netText(contents.getURL(), 4096), time: Date.now() };
+  const title = netText(contents.getTitle(), 512);
+  if (title) ev.title = title;
+  ringPush(tab.nav, ev, NAV_RING_CAP);
+}
+
+// navListeners wires the main-frame navigation signals into the tab's
+// nav ring: commits and in-page moves record 'navigate', a finished
+// main-frame load records 'loaded'. Subframes never reach these
+// listeners — did-finish-load and did-navigate-in-page's main-frame flag
+// already scope them.
+function navListeners(contents, tab) {
+  contents.on('did-navigate', () => navEvent(tab));
+  contents.on('did-navigate-in-page', (_event, _url, isMainFrame) => {
+    if (isMainFrame) navEvent(tab);
+  });
+  contents.on('did-finish-load', () => navEvent(tab, 'loaded'));
+}
+
+// fetchHeadersObject folds a {name: value} header map into the contract
+// shape — at most 64 entries, values at most 1024 chars, the same bounds
+// the route contract puts on header lists.
+function fetchHeadersObject(input) {
+  const out = {};
+  let count = 0;
+  for (const [name, value] of Object.entries(input || {})) {
+    if (count >= 64) break;
+    out[name] = netText(value, 1024);
+    count += 1;
+  }
+  return out;
+}
+
+// fetchHeadersArray keeps the CDP HeaderEntry list form, capped the same
+// way; fetchHeadersObjectOf turns it back into the contract's object for
+// the wire.
+function fetchHeadersArray(input) {
+  const out = [];
+  for (const header of input || []) {
+    if (out.length >= 64) break;
+    if (header && typeof header.name === 'string') {
+      out.push({ name: netText(header.name, 256), value: netText(header.value, 1024) });
+    }
+  }
+  return out;
+}
+
+function fetchHeadersObjectOf(list) {
+  const out = {};
+  for (const header of list || []) {
+    if (Object.keys(out).length >= 64) break;
+    if (header && typeof header.name === 'string') out[header.name] = netText(header.value, 1024);
+  }
+  return out;
+}
+
+// fetchHeadersList is the answer direction: the contract's header object
+// becomes the CDP HeaderEntry array Fetch.fulfillRequest,
+// Fetch.continueRequest, and Fetch.continueResponse all take.
+function fetchHeadersList(obj) {
+  return Object.entries(obj || {}).slice(0, 64).map(([name, value]) => ({ name, value: String(value) }));
+}
+
+// fetchSend is the safety continue's transport: fire-and-forget with a
+// bound, because the entry is already out of the queue and a hung send
+// must not pile up promises.
+function fetchSend(tab, method, params) {
+  return deadline(tab.contents.debugger.sendCommand(method, params), FETCH_SEND_MS).catch(() => {});
+}
+
+// fetchContinueUnchanged answers a pause with no rule applied: a plain
+// continue at request stage, or continueResponse carrying the paused
+// status and headers back at response stage — Chrome pairs code and
+// headers, so both go together.
+function fetchContinueUnchanged(tab, entry) {
+  if (entry.stage === 'response') {
+    return fetchSend(tab, 'Fetch.continueResponse', {
+      requestId: entry.cdpId,
+      responseStatusCode: entry.responseStatus,
+      responseHeaders: entry.responseHeaders,
+    });
+  }
+  return fetchSend(tab, 'Fetch.continueRequest', { requestId: entry.cdpId });
+}
+
+// fetchExpire is the per-pause timer: a pause the Core never answered
+// continues unchanged and leaves the queue.
+function fetchExpire(tab, entry) {
+  const queue = tab.fetch?.queue;
+  const index = queue ? queue.indexOf(entry) : -1;
+  if (index === -1) return;
+  queue.splice(index, 1);
+  void fetchContinueUnchanged(tab, entry);
+}
+
+// fetchContinueAll drains every queued pause unchanged — disable, tab
+// close, and main-frame navigation teardown all share it so no request
+// hangs on a pause nobody will answer.
+function fetchContinueAll(tab) {
+  const queue = tab.fetch?.queue;
+  if (!queue?.length) return;
+  for (const entry of queue.splice(0)) {
+    clearTimeout(entry.timer);
+    void fetchContinueUnchanged(tab, entry);
+  }
+}
+
+// fetchPublic is the wire shape fetch_wait answers: the bridge's opaque
+// requestId plus the pause's metadata, response fields only at response
+// stage.
+function fetchPublic(entry) {
+  const request = {
+    requestId: entry.requestId,
+    stage: entry.stage,
+    url: entry.url,
+    method: entry.method,
+    resourceType: entry.resourceType,
+    headers: entry.headers,
+  };
+  if (entry.stage === 'response') {
+    request.responseStatus = entry.responseStatus;
+    request.responseHeaders = fetchHeadersObjectOf(entry.responseHeaders);
+  }
+  return request;
+}
+
+// fetchPause folds one Fetch.requestPaused event into the tab's queue.
+// The bridge requestId is a per-tab counter plus the CDP id, so a CDP id
+// Chromium reuses can never match a stale answer. Stage detection mirrors
+// chromedp: a nonzero responseStatusCode or a responseErrorReason means
+// the response stage.
+function fetchPause(tab, params) {
+  const state = tab.fetch;
+  if (!state) return;
+  const p = params || {};
+  const cdpId = netText(p.requestId, 128);
+  if (!cdpId) return;
+  const responseStage = (p.responseStatusCode ?? 0) !== 0 || (p.responseErrorReason ?? '') !== '';
+  const entry = {
+    requestId: '',
+    cdpId,
+    stage: responseStage ? 'response' : 'request',
+    url: netText(p.request?.url, 4096),
+    method: netText(p.request?.method, 16),
+    resourceType: netText(p.resourceType, 32),
+    headers: fetchHeadersObject(p.request?.headers),
+    delivered: false,
+    timer: null,
+  };
+  if (responseStage) {
+    entry.responseStatus = Number.isInteger(p.responseStatusCode) ? p.responseStatusCode : 0;
+    entry.responseHeaders = fetchHeadersArray(p.responseHeaders);
+  }
+  state.seq += 1;
+  entry.requestId = `f${state.seq}-${cdpId}`.slice(0, 128);
+  if (state.queue.length >= FETCH_QUEUE_CAP) {
+    void fetchContinueUnchanged(tab, entry);
+    return;
+  }
+  entry.timer = setTimeout(() => fetchExpire(tab, entry), state.pauseMs);
+  entry.timer.unref?.();
+  state.queue.push(entry);
+  const waiter = state.waiter;
+  if (!waiter) return;
+  state.waiter = null;
+  clearTimeout(waiter.timer);
+  const next = state.queue.find((queued) => !queued.delivered);
+  if (next) {
+    next.delivered = true;
+    waiter.resolve({ request: fetchPublic(next) });
+  } else {
+    waiter.resolve({ request: null });
+  }
+}
+
+// fetchWait is the long-poll: the oldest pause not yet handed to a
+// waiter, or a wait of up to timeoutMs for the next one. It never gates
+// on tab.busy or isLoadingMainFrame — pauses arrive precisely while a
+// navigation loads — and it never marks busy, so it cannot serialize the
+// tab's other operations. One waiter per tab; a second concurrent call
+// is tab_busy.
+function fetchWait(tab, timeoutMs) {
+  const state = tab.fetch;
+  const queued = state?.queue.find((entry) => !entry.delivered);
+  if (queued) {
+    queued.delivered = true;
+    return Promise.resolve({ request: fetchPublic(queued) });
+  }
+  if (timeoutMs === 0 || !state) return Promise.resolve({ request: null });
+  if (state.waiter) {
+    return Promise.reject(new BrowserToolError('tab_busy: A fetch_wait is already pending on this tab'));
+  }
+  return new Promise((resolve) => {
+    const waiter = { resolve, timer: null };
+    waiter.timer = setTimeout(() => {
+      if (state.waiter === waiter) state.waiter = null;
+      resolve({ request: null });
+    }, timeoutMs);
+    waiter.timer.unref?.();
+    state.waiter = waiter;
+  });
+}
+
+// fetchTakeAnswer pulls a queued pause out by its bridge requestId and
+// clears its safety timer; an unknown or already-resolved id answers
+// null, which fetchAnswer reports as {answered:false} rather than an
+// error — the pause is simply gone.
+function fetchTakeAnswer(tab, requestId) {
+  const queue = tab.fetch?.queue;
+  const index = queue ? queue.findIndex((entry) => entry.requestId === requestId) : -1;
+  if (index === -1) return null;
+  const [entry] = queue.splice(index, 1);
+  clearTimeout(entry.timer);
+  return entry;
+}
+
+// fetchAnswerPlan turns an answer into the CDP call, enforcing the stage
+// rules before any command is sent: continueResponse answers only a
+// response-stage pause, continue and fulfill only a request-stage one,
+// and fail either. It is pure so the rules are unit tested without
+// Electron.
+function fetchAnswerPlan(entry, args) {
+  const responseStage = entry.stage === 'response';
+  if (args.action === 'continueResponse' && !responseStage) {
+    throw new BrowserToolError('invalid_arguments: continueResponse needs a response-stage requestId');
+  }
+  if ((args.action === 'continue' || args.action === 'fulfill') && responseStage) {
+    throw new BrowserToolError(`invalid_arguments: ${args.action} needs a request-stage requestId`);
+  }
+  switch (args.action) {
+    case 'fulfill':
+      return {
+        method: 'Fetch.fulfillRequest',
+        params: {
+          requestId: entry.cdpId,
+          responseCode: args.status ?? 200,
+          ...(args.headers ? { responseHeaders: fetchHeadersList(args.headers) } : {}),
+          ...(args.bodyBase64 !== undefined ? { body: args.bodyBase64 } : {}),
+        },
+      };
+    case 'fail':
+      return { method: 'Fetch.failRequest', params: { requestId: entry.cdpId, errorReason: args.errorReason ?? 'Failed' } };
+    case 'continue':
+      return {
+        method: 'Fetch.continueRequest',
+        params: {
+          requestId: entry.cdpId,
+          ...(args.url !== undefined ? { url: args.url } : {}),
+          ...(args.headers ? { headers: fetchHeadersList(args.headers) } : {}),
+        },
+      };
+    case 'continueResponse':
+      return {
+        method: 'Fetch.continueResponse',
+        params: {
+          requestId: entry.cdpId,
+          responseStatusCode: entry.responseStatus,
+          responseHeaders: args.responseHeaders ? fetchHeadersList(args.responseHeaders) : entry.responseHeaders,
+        },
+      };
+    default:
+      throw new BrowserToolError(`invalid_arguments: unknown fetch action "${args.action}"`);
+  }
 }
 
 // placeNativeView decides which native tab view, if any, belongs over the
@@ -103,12 +496,113 @@ function placeNativeView({ probe, tabs, zoomFactor }) {
   };
 }
 
+// validProfileName is the open handler's second check of the profile
+// name rule — the validator already enforced it, but the partition name
+// is built from the value so the handler never trusts the schema alone.
+function validProfileName(name) {
+  return typeof name === 'string' && PROFILE_NAME.test(name);
+}
+
+// ProfileSessions caches one persistent Electron session per profile
+// name for the life of the process — persist:nusashell-profile-<name>,
+// shared by every room that opens with it (the per-room ephemeral
+// session is retired). Each entry keeps the extension paths already
+// loaded so profile_apply stays idempotent. The cap bounds allocations
+// the way MAX_ROOMS bounded room sessions.
+class ProfileSessions {
+  #entries = new Map();
+  #fromPartition;
+  #limit;
+
+  constructor(fromPartition = (partition) => session.fromPartition(partition), limit = MAX_PROFILES) {
+    this.#fromPartition = fromPartition;
+    this.#limit = limit;
+  }
+
+  entry(name) {
+    let entry = this.#entries.get(name);
+    if (entry) return entry;
+    if (this.#entries.size >= this.#limit) {
+      throw new BrowserToolError('profile_limit: Restart Desktop before opening another native browser profile');
+    }
+    const ses = this.#fromPartition(`persist:nusashell-profile-${name}`);
+    // A persistent partition keeps the same deny-everything security
+    // posture the ephemeral sessions had.
+    ses.setPermissionCheckHandler(() => false);
+    ses.setPermissionRequestHandler((_contents, _permission, reply) => reply(false));
+    ses.setDevicePermissionHandler(() => false);
+    ses.on('will-download', (event) => event.preventDefault());
+    entry = { session: ses, extensions: new Set() };
+    this.#entries.set(name, entry);
+    return entry;
+  }
+}
+
+// identityCommands is the pure half of identity: the CDP calls that set
+// the tab's user agent, locale, and timezone overrides. An empty user
+// agent resolves to the tab's real UA captured at open — the same value
+// device restores to, so the two ops stay consistent. Empty locale sends
+// no param (optional — clears the override); timezoneId is a required
+// param whose empty string is the documented clear.
+function identityCommands({ userAgent, locale, timezone, realUserAgent }) {
+  return [
+    { method: 'Emulation.setUserAgentOverride', params: { userAgent: userAgent === '' ? realUserAgent : userAgent } },
+    { method: 'Emulation.setLocaleOverride', params: locale === '' ? {} : { locale } },
+    { method: 'Emulation.setTimezoneOverride', params: { timezoneId: timezone } },
+  ];
+}
+
+// unpackedExtension reports whether path names an absolute directory
+// holding a manifest.json — the only extension shape Electron loads.
+// isDir and hasManifest are injected so the rule is unit tested without
+// the filesystem.
+function unpackedExtension(path, probes) {
+  return isAbsolute(path) && probes.isDir(path) && probes.hasManifest(path);
+}
+
+// profileApplyPlan is the pure half of profileApply: the proxy config
+// and the extension split. A path loads only when it is an unpacked
+// extension directory; everything else lands in notApplied, never
+// dropped silently.
+function profileApplyPlan({ proxy, extensions }, probes) {
+  const loads = [];
+  const skips = [];
+  for (const path of extensions) {
+    (unpackedExtension(path, probes) ? loads : skips).push(path);
+  }
+  return {
+    proxy: proxy === '' ? { mode: 'direct' } : { proxyRules: proxy },
+    loads,
+    skips,
+  };
+}
+
+// The fs probes profileApplyPlan runs against the real filesystem.
+const extensionProbes = {
+  isDir: (path) => {
+    try {
+      return statSync(path).isDirectory();
+    } catch {
+      return false;
+    }
+  },
+  hasManifest: (path) => existsSync(join(path, 'manifest.json')),
+};
+
 class NativeBrowser {
-  #rooms = new Map();
+  #profiles = new ProfileSessions();
   #tabs = new Map();
   #host = null;
   #shown = null;
   #stopped = false;
+  #fetchPauseMs;
+
+  // NUSASHELL_ELECTRON_FETCH_PAUSE_TIMEOUT_MS shortens the per-pause
+  // safety timer for the smoke test; production keeps the 10 s default.
+  constructor() {
+    const ms = Number(process.env.NUSASHELL_ELECTRON_FETCH_PAUSE_TIMEOUT_MS);
+    this.#fetchPauseMs = Number.isFinite(ms) && ms > 0 ? ms : FETCH_PAUSE_TIMEOUT_MS;
+  }
 
   // attach names the desktop main window the tab views live inside. open
   // refuses until it runs.
@@ -120,29 +614,20 @@ class NativeBrowser {
     return this.#tabs.size;
   }
 
-  async open({ roomId, url }) {
+  async open({ roomId, url, profile }) {
     const target = pageURL(url);
     if (!target) throw new BrowserToolError('unsupported_url: An HTTP(S) URL without credentials is required');
+    if (!validProfileName(profile)) {
+      throw new BrowserToolError('invalid_arguments: profile must be 1-64 characters of A-Z, a-z, 0-9, _ or -');
+    }
     if (this.#stopped) throw new BrowserToolError('browser_unavailable: Native browser is shutting down');
     const host = this.#host;
     if (!host || host.isDestroyed()) {
       throw new BrowserToolError('browser_unavailable: The desktop window is not attached');
     }
     if (this.#tabs.size >= MAX_TABS) throw new BrowserToolError('tab_limit: Close a native browser tab and try again');
-    let browsingSession = this.#rooms.get(roomId);
-    if (!browsingSession) {
-      // Electron retains sessions for the lifetime of the process. Bound the
-      // total allocations, even if all tabs of an old room have been closed.
-      if (this.#rooms.size >= MAX_ROOMS) {
-        throw new BrowserToolError('room_limit: Restart Desktop before opening another native browser room');
-      }
-      browsingSession = session.fromPartition(`nusashell-browser-${randomUUID()}`, { cache: false });
-      browsingSession.setPermissionCheckHandler(() => false);
-      browsingSession.setPermissionRequestHandler((_contents, _permission, reply) => reply(false));
-      browsingSession.setDevicePermissionHandler(() => false);
-      browsingSession.on('will-download', (event) => event.preventDefault());
-      this.#rooms.set(roomId, browsingSession);
-    }
+    const entry = this.#profiles.entry(profile);
+    const browsingSession = entry.session;
 
     const view = new WebContentsView({
       webPreferences: {
@@ -152,58 +637,489 @@ class NativeBrowser {
     });
     view.setVisible(false);
     const contents = view.webContents;
-    const tab = { id: randomUUID(), roomId, view, contents, busy: false };
+    const tab = {
+      id: randomUUID(), roomId, profile, session: browsingSession,
+      view, contents, busy: false, initIds: new Set(),
+      net: { seq: 0, events: [] }, nav: { seq: 0, events: [] },
+      userAgent: contents.getUserAgent(),
+      fetch: { queue: [], waiter: null, seq: 0, pauseMs: this.#fetchPauseMs },
+    };
     this.#tabs.set(tab.id, tab);
     contents.once('destroyed', () => this.#drop(tab));
     contents.once('render-process-gone', () => this.#drop(tab));
     contents.setWindowOpenHandler(() => ({ action: 'deny' }));
     contents.on('will-navigate', (event) => { if (!pageURL(event.url)) event.preventDefault(); });
     contents.on('will-redirect', (event) => { if (event.isMainFrame && !pageURL(event.url)) event.preventDefault(); });
+    // A main-frame navigation tears down the document a queued pause may
+    // belong to: continue them all unchanged rather than let a stale
+    // pause wait out its timer.
+    contents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+      if (isMainFrame && !isInPlace) fetchContinueAll(tab);
+    });
+    // The nav ring feeds nav_drain: commits and main-frame in-page
+    // moves as 'navigate', finished loads as 'loaded' — subframe
+    // navigations are not page navigations.
+    navListeners(contents, tab);
     try {
+      // One CDP attachment per tab, held for the tab's lifetime: every
+      // primitive below goes through it. A tab something else already
+      // attached is refused rather than shared.
+      if (contents.debugger.isAttached()) {
+        throw new BrowserToolError('tab_busy: The native tab already has a debugger attached');
+      }
+      contents.debugger.attach('1.3');
+      contents.debugger.on('message', (_event, method, params) => {
+        netEvent(tab, method, params);
+        if (method === 'Fetch.requestPaused') fetchPause(tab, params);
+      });
+      // CDP commands only answer once the page has a loaded document, so
+      // the enables cannot be awaited before #load — and Network events
+      // flow on attach regardless. Fire-and-forget keeps the first
+      // navigation's requests in the ring.
+      contents.debugger.sendCommand('Page.enable').catch(() => {});
+      contents.debugger.sendCommand('Network.enable').catch(() => {});
       host.contentView.addChildView(view);
-      const result = await this.#navigate(tab, target);
-      this.show({ roomId, tabId: tab.id });
-      return result;
+      await this.#load(tab, target);
+      if (tab.id === this.#shown) contents.focus();
+      return { tabId: tab.id, page: await this.#page(tab) };
     } catch (error) {
       this.#drop(tab);
       throw error;
     }
   }
 
-  list({ roomId }) {
-    return { tabs: [...this.#tabs.values()].filter((tab) => tab.roomId === roomId && !tab.contents.isDestroyed()).map(metadata) };
+  async list({ roomId }) {
+    const tabs = [...this.#tabs.values()].filter((tab) => tab.roomId === roomId && !tab.contents.isDestroyed());
+    const gate = listGate(tabs);
+    if (gate.blocked) {
+      throw new BrowserToolError('tab_busy: Wait for the native tab to finish');
+    }
+    return {
+      tabs: await Promise.all(tabs.map(async (tab) => ({ tabId: tab.id, page: await this.#page(tab) }))),
+    };
+  }
+
+  async show({ roomId, tabId }) {
+    const tab = this.#tab(roomId, tabId);
+    return this.#operation(tab, async () => {
+      if (tab.id === this.#shown) tab.contents.focus();
+      return { page: await this.#page(tab) };
+    }, { live: true });
+  }
+
+  async close({ roomId, tabId }) {
+    const tab = this.#tab(roomId, tabId);
+    return this.#operation(tab, () => {
+      this.#drop(tab);
+      return { closed: true };
+    }, { live: true });
+  }
+
+  async state({ roomId, tabId }) {
+    const tab = this.#tab(roomId, tabId);
+    return this.#operation(tab, async () => ({ page: await deadline(this.#page(tab), 2000) }), { live: true });
   }
 
   async navigate({ roomId, tabId, url }) {
     const tab = this.#tab(roomId, tabId);
     const target = pageURL(url);
     if (!target) throw new BrowserToolError('unsupported_url: An HTTP(S) URL without credentials is required');
-    return this.#navigate(tab, target);
-  }
-
-  async #navigate(tab, target) {
     return this.#operation(tab, async () => {
-      try {
-        await deadline(tab.contents.loadURL(target.href), 20000, () => {
-          if (!tab.contents.isDestroyed()) tab.contents.stop();
-        });
-      } catch (error) {
-        if (error instanceof BrowserToolError) throw error;
-        throw new BrowserToolError('navigation_failed: The native browser could not load the page');
-      }
-      return metadata(tab);
+      await this.#load(tab, target);
+      return { page: await this.#page(tab) };
     });
   }
 
-  show({ roomId, tabId }) {
-    const tab = this.#tab(roomId, tabId);
-    if (tab.id === this.#shown) tab.contents.focus();
-    return metadata(tab);
+  async #load(tab, target) {
+    try {
+      await deadline(tab.contents.loadURL(target.href), 20000, () => {
+        if (!tab.contents.isDestroyed()) tab.contents.stop();
+      });
+    } catch (error) {
+      if (error instanceof BrowserToolError) throw error;
+      throw new BrowserToolError('navigation_failed: The native browser could not load the page');
+    }
   }
 
-  close({ roomId, tabId }) {
-    this.#drop(this.#tab(roomId, tabId));
-    return { closed: true };
+  async history({ roomId, tabId, delta }) {
+    const tab = this.#tab(roomId, tabId);
+    return this.#operation(tab, async () => {
+      const history = tab.contents.navigationHistory;
+      const canMove = delta < 0 ? history.canGoBack() : history.canGoForward();
+      if (!canMove) {
+        throw new BrowserToolError('no_history_entry: The native tab has no history entry in that direction');
+      }
+      const navigated = this.#waitNav(tab);
+      if (delta < 0) history.goBack(); else history.goForward();
+      await deadline(navigated, 20000, () => {
+        if (!tab.contents.isDestroyed()) tab.contents.stop();
+      });
+      return { page: await this.#page(tab) };
+    });
+  }
+
+  // #waitNav resolves when the main frame commits a navigation and rejects
+  // on a main-frame load failure; the caller's deadline bounds the wait.
+  #waitNav(tab) {
+    const contents = tab.contents;
+    return new Promise((resolve, reject) => {
+      const finish = (settle, value) => {
+        contents.removeListener('did-navigate', onNavigate);
+        contents.removeListener('did-fail-load', onFailLoad);
+        settle(value);
+      };
+      const onNavigate = () => finish(resolve);
+      const onFailLoad = (_event, code, description, _url, isMainFrame) => {
+        if (isMainFrame === false) return;
+        finish(reject, new BrowserToolError(`navigation_failed: ${description || `the page failed to load (${code})`}`));
+      };
+      contents.once('did-navigate', onNavigate);
+      contents.on('did-fail-load', onFailLoad);
+    });
+  }
+
+  async reload({ roomId, tabId }) {
+    const tab = this.#tab(roomId, tabId);
+    return this.#operation(tab, async () => {
+      tab.contents.reload();
+      return { page: await this.#page(tab) };
+    }, { live: true });
+  }
+
+  async stop({ roomId, tabId }) {
+    const tab = this.#tab(roomId, tabId);
+    return this.#operation(tab, async () => {
+      tab.contents.stop();
+      return { page: await this.#page(tab) };
+    }, { live: true });
+  }
+
+  // evaluate's live flag picks the gate class: live reads (the
+  // recording drain, read-only probes) skip the busy/loading gates like
+  // state/stop/reload; live:false keeps the loader gate unchanged.
+  async evaluate({ roomId, tabId, expression, awaitPromise, live }) {
+    const tab = this.#tab(roomId, tabId);
+    return this.#operation(tab, async () => {
+      const response = await deadline(tab.contents.debugger.sendCommand('Runtime.evaluate', {
+        expression, awaitPromise, returnByValue: true, userGesture: false,
+      }), 15000);
+      const exception = response?.exceptionDetails;
+      if (exception) {
+        const text = String(exception.exception?.description ?? exception.text ?? 'evaluation failed')
+          .split('\n')[0].slice(0, 160);
+        throw new BrowserToolError(`js_exception: ${text}`);
+      }
+      const evaluated = response?.result;
+      if (evaluated && evaluated.unserializableValue !== undefined) {
+        throw new BrowserToolError('js_exception: The evaluation result is not JSON-serializable');
+      }
+      return { value: evaluated?.value };
+    }, { live });
+  }
+
+  async addInitScript({ roomId, tabId, source, runImmediately }) {
+    const tab = this.#tab(roomId, tabId);
+    return this.#operation(tab, async () => {
+      await deadline(tab.contents.debugger.sendCommand('Page.enable'), 10000);
+      const response = await deadline(tab.contents.debugger.sendCommand('Page.addScriptToEvaluateOnNewDocument', { source }), 10000);
+      const identifier = response?.identifier;
+      if (typeof identifier !== 'string' || identifier.length === 0) {
+        throw new BrowserToolError('browser_failed: The browser did not return an init script identifier');
+      }
+      tab.initIds.add(identifier);
+      if (runImmediately) {
+        const evaluated = await deadline(tab.contents.debugger.sendCommand('Runtime.evaluate', {
+          expression: source, awaitPromise: false, returnByValue: false, userGesture: false,
+        }), 15000);
+        const exception = evaluated?.exceptionDetails;
+        if (exception) {
+          const text = String(exception.exception?.description ?? exception.text ?? 'evaluation failed')
+            .split('\n')[0].slice(0, 160);
+          throw new BrowserToolError(`js_exception: ${text}`);
+        }
+      }
+      return { identifier };
+    });
+  }
+
+  // netDrain is a live read like list/state: it answers the ring's
+  // events with seq > after, oldest first, at most limit. `last` is the
+  // last returned seq (or after when none), `dropped` the count of
+  // seq > after the ring evicted before this call.
+  async netDrain({ roomId, tabId, after, limit }) {
+    const tab = this.#tab(roomId, tabId);
+    return this.#operation(tab, () => ringDrain(tab.net, after, limit), { live: true });
+  }
+
+  // navDrain is netDrain's twin over the navigation ring — main-frame
+  // commits and in-page moves, same cursor contract, same live gate.
+  async navDrain({ roomId, tabId, after, limit }) {
+    const tab = this.#tab(roomId, tabId);
+    return this.#operation(tab, () => ringDrain(tab.nav, after, limit), { live: true });
+  }
+
+  async removeInitScript({ roomId, tabId, identifier }) {
+    const tab = this.#tab(roomId, tabId);
+    return this.#operation(tab, async () => {
+      if (!tab.initIds.has(identifier)) return { removed: false };
+      await deadline(tab.contents.debugger.sendCommand('Page.removeScriptToEvaluateOnNewDocument', { identifier }), 10000);
+      tab.initIds.delete(identifier);
+      return { removed: true };
+    });
+  }
+
+  async mouse({ roomId, tabId, type, x, y, button, clickCount }) {
+    const tab = this.#tab(roomId, tabId);
+    return this.#operation(tab, async () => {
+      const params = { type: { move: 'mouseMoved', press: 'mousePressed', release: 'mouseReleased' }[type], x, y };
+      if (type !== 'move') {
+        params.button = button;
+        params.clickCount = clickCount;
+      }
+      await this.#send(tab, 'Input.dispatchMouseEvent', params);
+      return { page: await this.#page(tab) };
+    });
+  }
+
+  async wheel({ roomId, tabId, x, y, deltaX, deltaY }) {
+    const tab = this.#tab(roomId, tabId);
+    return this.#operation(tab, async () => {
+      await this.#send(tab, 'Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX, deltaY, pointerType: 'mouse' });
+      return { page: await this.#page(tab) };
+    });
+  }
+
+  async keyEvent({ roomId, tabId, type, key, code, text, windowsVirtualKeyCode, modifiers }) {
+    const tab = this.#tab(roomId, tabId);
+    return this.#operation(tab, async () => {
+      await this.#send(tab, 'Input.dispatchKeyEvent', {
+        type, key, code, text, windowsVirtualKeyCode, modifiers,
+      });
+      return { page: await this.#page(tab) };
+    });
+  }
+
+  async insertText({ roomId, tabId, text }) {
+    const tab = this.#tab(roomId, tabId);
+    return this.#operation(tab, async () => {
+      await this.#send(tab, 'Input.insertText', { text });
+      return { page: await this.#page(tab) };
+    });
+  }
+
+  async device({ roomId, tabId, width, height, dpr, mobile, touch, userAgent }) {
+    const tab = this.#tab(roomId, tabId);
+    return this.#operation(tab, async () => {
+      await this.#send(tab, 'Emulation.setDeviceMetricsOverride', {
+        width, height, deviceScaleFactor: dpr, mobile,
+      });
+      await this.#send(tab, 'Emulation.setTouchEmulationEnabled', { enabled: touch });
+      // An empty userAgent restores the tab's real UA, captured at open
+      // before any override: userAgent "" is not a valid CDP override.
+      await this.#send(tab, 'Emulation.setUserAgentOverride', {
+        userAgent: userAgent === '' ? tab.userAgent : userAgent,
+      });
+      return { page: await this.#page(tab) };
+    });
+  }
+
+  // profileApply configures the tab's partition session: proxy through
+  // session.setProxy ("" means direct) and unpacked extension directories
+  // through ses.extensions.loadExtension. Non-directory and manifest-less
+  // entries are reported in notApplied; a load failure for a valid
+  // directory is extension_failed. Idempotent — the profile entry tracks
+  // the paths already loaded.
+  async profileApply({ roomId, tabId, proxy, extensions }) {
+    const tab = this.#tab(roomId, tabId);
+    return this.#operation(tab, async () => {
+      const ses = tab.session;
+      const plan = profileApplyPlan({ proxy, extensions }, extensionProbes);
+      try {
+        await ses.setProxy(plan.proxy);
+      } catch {
+        throw new BrowserToolError('proxy_failed: The session rejected the proxy configuration');
+      }
+      const applied = ['proxy'];
+      const notApplied = [...plan.skips];
+      const entry = this.#profiles.entry(tab.profile);
+      for (const path of plan.loads) {
+        if (entry.extensions.has(path)) {
+          applied.push(path);
+          continue;
+        }
+        try {
+          await ses.extensions.loadExtension(path);
+        } catch {
+          throw new BrowserToolError(`extension_failed: The extension at ${path} could not be loaded`);
+        }
+        entry.extensions.add(path);
+        applied.push(path);
+      }
+      return { applied, notApplied };
+    });
+  }
+
+  // identity sets the tab's user agent, locale, and timezone overrides
+  // through CDP Emulation. "" restores the real UA captured at open —
+  // the same value device restores to — and clears the locale/timezone
+  // overrides. When device and identity both set a user agent, the last
+  // call wins; Core decides precedence, Electron does not.
+  async identity({ roomId, tabId, userAgent, locale, timezone }) {
+    const tab = this.#tab(roomId, tabId);
+    return this.#operation(tab, async () => {
+      for (const { method, params } of identityCommands({ userAgent, locale, timezone, realUserAgent: tab.userAgent })) {
+        await this.#send(tab, method, params);
+      }
+      return { page: await this.#page(tab) };
+    });
+  }
+
+  // profileClear wipes a profile partition's session storage — cookies,
+  // local storage, IndexedDB, cache — for every tab sharing it, open or
+  // not: the profile's session is created on demand exactly like open's,
+  // so clearing a profile nobody has open still works. The partition
+  // folder itself stays on disk: Electron cannot delete a live
+  // partition, so the next open starts from empty storage, not a removed
+  // directory.
+  async profileClear({ profile }) {
+    if (!validProfileName(profile)) {
+      throw new BrowserToolError('invalid_arguments: profile must be 1-64 characters of A-Z, a-z, 0-9, _ or -');
+    }
+    if (this.#stopped) throw new BrowserToolError('browser_unavailable: Native browser is shutting down');
+    const ses = this.#profiles.entry(profile).session;
+    await ses.clearStorageData();
+    await ses.clearCache();
+    ses.flushStorageData();
+    return { cleared: true };
+  }
+
+  // fetchEnable arms the tab's Fetch pauses. A second enable replaces the
+  // pattern set — Fetch.enable is itself the idempotent re-arm.
+  async fetchEnable({ roomId, tabId, responseStage }) {
+    const tab = this.#tab(roomId, tabId);
+    return this.#operation(tab, async () => {
+      const patterns = [{ urlPattern: '*', requestStage: 'Request' }];
+      if (responseStage) patterns.push({ urlPattern: '*', requestStage: 'Response' });
+      await this.#send(tab, 'Fetch.enable', { patterns });
+      return { enabled: true };
+    }, { live: true });
+  }
+
+  // fetchDisable continues every queued pause unchanged first, so no
+  // request hangs on a pause Fetch.disable would orphan.
+  async fetchDisable({ roomId, tabId }) {
+    const tab = this.#tab(roomId, tabId);
+    return this.#operation(tab, async () => {
+      fetchContinueAll(tab);
+      await this.#send(tab, 'Fetch.disable');
+      return { enabled: false };
+    }, { live: true });
+  }
+
+  // fetchWait is the long-poll half of the pause-and-answer loop. It is
+  // never a live read: it has its own admission — no busy or loading
+  // gate, no busy mark — because it must run while a navigation loads and
+  // must not serialize the tab.
+  async fetchWait({ roomId, tabId, timeoutMs }) {
+    const tab = this.#tab(roomId, tabId);
+    return fetchWait(tab, timeoutMs);
+  }
+
+  // fetchAnswer dispatches one queued pause's disposition. A stale or
+  // already-answered requestId answers {answered:false}, not an error —
+  // the request is simply gone, the same place chromedp's fallback
+  // continue leaves it.
+  async fetchAnswer({ roomId, tabId, requestId, action, url, headers, status, responseHeaders, bodyBase64, errorReason }) {
+    const tab = this.#tab(roomId, tabId);
+    return this.#operation(tab, async () => {
+      const entry = fetchTakeAnswer(tab, requestId);
+      if (!entry) return { answered: false };
+      const plan = fetchAnswerPlan(entry, { action, url, headers, status, responseHeaders, bodyBase64, errorReason });
+      try {
+        await this.#send(tab, plan.method, plan.params);
+      } catch (error) {
+        // The disposition failed: fall back to the unchanged continue so
+        // the request never hangs, then report the failure.
+        void fetchContinueUnchanged(tab, entry);
+        throw error;
+      }
+      return { answered: true };
+    }, { live: true });
+  }
+
+  async screenshot({ roomId, tabId, format }) {
+    const tab = this.#tab(roomId, tabId);
+    return this.#operation(tab, async () => {
+      const image = await deadline(tab.contents.capturePage(), 5000);
+      if (image.isEmpty()) throw new BrowserToolError('capture_failed: The native tab has no frame to capture');
+      const data = format === 'jpeg' ? image.toJPEG(75) : image.toPNG();
+      if (data.length > MAX_PNG_BYTES) throw new BrowserToolError('capture_too_large: Resize the tab and try again');
+      return { data, mimeType: format === 'jpeg' ? 'image/jpeg' : 'image/png' };
+    });
+  }
+
+  // #page is the contract's page shape: the live URL, title, and
+  // main-frame loading flag — all synchronous WebContents reads that
+  // never wait on the renderer — plus the CSS-pixel layout viewport.
+  // Page.getLayoutMetrics can hang for the whole pending-navigation
+  // window, so it is capped at 300 ms and its last good value is
+  // cached on the tab; an unknown read falls back to that cache, or to
+  // the view's bounds when nothing was ever measured. The page answer
+  // never fails because of metrics.
+  async #page(tab) {
+    const contents = tab.contents;
+    const { width, height } = await this.#viewport(tab);
+    return {
+      url: contents.getURL().slice(0, 4096),
+      title: contents.getTitle().slice(0, 512),
+      width,
+      height,
+      loading: contents.isLoadingMainFrame(),
+    };
+  }
+
+  // #viewport answers the CSS-pixel layout viewport. A hung or failed
+  // metrics read resolves to the tab's last measured size; with no
+  // measurement yet it falls back to the view's bounds — and when even
+  // those are degenerate (a fresh tab not yet placed) one more capped
+  // metrics read runs, because a live renderer answers it late rather
+  // than never.
+  async #viewport(tab) {
+    let metrics = await this.#metrics(tab);
+    let viewport = metrics?.cssLayoutViewport ?? metrics?.layoutViewport ?? {};
+    let width = Math.round(Number(viewport.clientWidth) || 0);
+    let height = Math.round(Number(viewport.clientHeight) || 0);
+    if (width <= 0 || height <= 0) {
+      if (tab.viewport) return tab.viewport;
+      const bounds = tab.view.getBounds();
+      width = Math.round(Number(bounds?.width) || 0);
+      height = Math.round(Number(bounds?.height) || 0);
+      if (width <= 0 || height <= 0) {
+        metrics = await this.#metrics(tab, 1200);
+        viewport = metrics?.cssLayoutViewport ?? metrics?.layoutViewport ?? {};
+        width = Math.round(Number(viewport.clientWidth) || 0);
+        height = Math.round(Number(viewport.clientHeight) || 0);
+      }
+      if (width <= 0 || height <= 0) return { width, height };
+    }
+    tab.viewport = { width, height };
+    return tab.viewport;
+  }
+
+  // #metrics is one capped Page.getLayoutMetrics read: it resolves to
+  // the result, or null when the renderer does not answer inside ms —
+  // the pending-navigation window where the command hangs. The default
+  // 300 ms keeps a state read inside its 2 s bound; the degenerate
+  // retry waits longer because a live renderer answers late, not never.
+  async #metrics(tab, ms = 300) {
+    return Promise.race([
+      this.#send(tab, 'Page.getLayoutMetrics').catch(() => null),
+      sleep(ms).then(() => null),
+    ]);
+  }
+
+  #send(tab, method, params = {}, ms = 5000) {
+    return deadline(tab.contents.debugger.sendCommand(method, params), ms);
   }
 
   // place applies one probe result: the matched tab's view takes the
@@ -227,11 +1143,19 @@ class NativeBrowser {
   }
 
   // #drop forgets one tab and detaches its view: out of the host's view
-  // tree, its contents closed. Idempotent — the map entry is the guard,
-  // so the destroyed/render-process-gone paths and close() can share it.
+  // tree, its debugger released, its contents closed. Idempotent — the
+  // map entry is the guard, so the destroyed/render-process-gone paths
+  // and close() can share it.
   #drop(tab) {
     if (!this.#tabs.delete(tab.id)) return;
     if (this.#shown === tab.id) this.#shown = null;
+    fetchContinueAll(tab);
+    const waiter = tab.fetch?.waiter;
+    if (waiter) {
+      tab.fetch.waiter = null;
+      clearTimeout(waiter.timer);
+      waiter.resolve({ request: null });
+    }
     const host = this.#host;
     if (host && !host.isDestroyed()) {
       try {
@@ -240,45 +1164,15 @@ class NativeBrowser {
         // The view is already detached.
       }
     }
-    if (!tab.contents.isDestroyed()) tab.contents.close({ waitForBeforeUnload: false });
-  }
-
-  async snapshot({ roomId, tabId }) {
-    const tab = this.#tab(roomId, tabId);
-    return this.#operation(tab, async () => {
-      const debuggerClient = tab.contents.debugger;
-      debuggerClient.attach('1.3');
+    const contents = tab.contents;
+    if (!contents.isDestroyed()) {
       try {
-        const { nodes } = await deadline(debuggerClient.sendCommand('Accessibility.getFullAXTree'), 5000);
-        const lines = [];
-        let truncated = false;
-        for (const node of nodes) {
-          if (node.ignored || !node.role?.value) continue;
-          if (lines.length === MAX_SNAPSHOT_LINES) {
-            truncated = true;
-            break;
-          }
-          // Don't serialize Chromium's form values or CDP backend node IDs.
-          const name = String(node.name?.value ?? '');
-          if (name.length > 160) truncated = true;
-          lines.push(`${node.role.value}${name ? ` ${JSON.stringify(name.slice(0, 160))}` : ''}`);
-        }
-        return { ...metadata(tab), text: lines.join('\n'), truncated };
-      } finally {
-        if (!tab.contents.isDestroyed() && debuggerClient.isAttached()) debuggerClient.detach();
+        if (contents.debugger.isAttached()) contents.debugger.detach();
+      } catch {
+        // The debugger is already detached.
       }
-    });
-  }
-
-  async screenshot({ roomId, tabId }) {
-    const tab = this.#tab(roomId, tabId);
-    return this.#operation(tab, async () => {
-      const image = await deadline(tab.contents.capturePage(), 5000);
-      if (image.isEmpty()) throw new BrowserToolError('capture_failed: The native tab has no frame to capture');
-      const png = image.toPNG();
-      if (png.length > MAX_PNG_BYTES) throw new BrowserToolError('capture_too_large: Resize the tab and try again');
-      return png;
-    });
+      contents.close({ waitForBeforeUnload: false });
+    }
   }
 
   #tab(roomId, tabId) {
@@ -290,8 +1184,18 @@ class NativeBrowser {
     return tab;
   }
 
-  async #operation(tab, run) {
-    if (tab.busy || tab.contents.isLoadingMainFrame()) throw new BrowserToolError('tab_busy: Wait for the native tab to finish');
+  // #operation serializes calls on one tab. Live calls — the reads and
+  // load controls that must work while a page loads (state, show,
+  // close, reload, stop) — skip every gate: they run immediately, even
+  // while a navigate holds the tab busy, and they never mark it busy so
+  // they cannot release another operation's mark. Every other call
+  // reports tab_busy for a busy or loading tab.
+  async #operation(tab, run, { live = false } = {}) {
+    const gate = operationGate(tab, live);
+    if (gate.blocked) {
+      throw new BrowserToolError('tab_busy: Wait for the native tab to finish');
+    }
+    if (!gate.mark) return run();
     tab.busy = true;
     try {
       return await run();
@@ -300,11 +1204,15 @@ class NativeBrowser {
     }
   }
 
-  stop() {
+  shutdown() {
     this.#stopped = true;
     for (const tab of [...this.#tabs.values()]) this.#drop(tab);
     this.#shown = null;
   }
 }
 
-module.exports = { NativeBrowser, placeNativeView, PROBE };
+module.exports = {
+  FETCH_QUEUE_CAP, MAX_PROFILES, NAV_RING_CAP, NativeBrowser, ProfileSessions, fetchAnswerPlan, fetchContinueAll,
+  fetchPause, fetchTakeAnswer, fetchWait, identityCommands, listGate, navEvent, navListeners, operationGate,
+  placeNativeView, profileApplyPlan, ringDrain, ringPush, unpackedExtension, validProfileName, PROBE,
+};

@@ -25,6 +25,7 @@ Follow these short tutorials in order. You will install NusaShell, connect one r
 - Generate media directly in a [studio room](tutorials/studio.md).
 - Continue work from [WhatsApp or Telegram](tutorials/chat-channels.md).
 - Let a conversation use the [built-in browser](tutorials/browser.md).
+- Let a thread [see this computer's screen and use its mouse and keyboard](tutorials/computer-use.md).
 - Start recurring work with [automations](tutorials/automations.md).
 
 ## How NusaShell fits together

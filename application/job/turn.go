@@ -1099,7 +1099,7 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 				// tools: ref resolution, argument validation, the same
 				// guard/deadline/result path a declared call gets.
 				var aerr error
-				out, outAtts, failed, aerr = d.mcpCall(execCtx, driver, call, emit)
+				out, outAtts, failed, aerr = d.mcpCall(execCtx, driver, call, emit, onEvent, origin)
 				if aerr != nil {
 					return aerr
 				}
@@ -1124,6 +1124,18 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 			case !registered:
 				out, failed = "error: unknown tool "+call.Name(), true
 			default:
+				// The computer-use server's tools answer to their own
+				// gates — owner-rooms access, then the owner's approval —
+				// before the seam deadline and executor run; a refused
+				// call records the gate's text instead.
+				gateOut, gateFailed, proceed, gateErr := d.computerGate(ctx, onEvent, origin, tool.Schema(), call.ID(), call.Input())
+				if gateErr != nil {
+					return gateErr
+				}
+				if !proceed {
+					out, failed = gateOut, gateFailed
+					break
+				}
 				// The seam deadline caps any tool this turn runs but the
 				// one wait the domain exempts — a call that hits it is
 				// recorded as its own timed-out outcome and the turn

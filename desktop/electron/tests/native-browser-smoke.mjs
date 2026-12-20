@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -12,28 +12,64 @@ import { setTimeout as delay } from 'node:timers/promises';
 const [electron, ...flags] = process.argv.slice(2);
 assert.ok(electron, 'Usage: node tests/native-browser-smoke.mjs /path/to/electron [flags]');
 const electronRoot = resolve(import.meta.dirname, '..');
+const fixtureDir = '/tmp/native-parity/fixture';
 const tmp = await mkdtemp(join(tmpdir(), 'nusashell-native-smoke-'));
 const evidence = process.env.NUSASHELL_NATIVE_SMOKE_CAPTURE_DIR;
 const token = randomBytes(32).toString('hex');
-const fixture = createServer((req, res) => {
+
+const shellPage = `<!doctype html><html lang="en"><meta charset="utf-8"><title>Desktop Shell Fixture</title><main><h1>Desktop Shell Fixture</h1><p>This is the separate Core UI window.</p></main></html>`;
+const fixtureFiles = {
+  '/seed': { file: 'seed.html', cookie: 'native-preview=room-a; Path=/; HttpOnly; SameSite=Strict' },
+  '/page2': { file: 'page2.html' },
+  '/room-state': { file: 'room-state.html' },
+};
+const fixture = createServer(async (req, res) => {
+  const path = req.url?.split('?')[0];
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
-  if (req.url === '/redirect') {
+  if (path === '/redirect') {
     res.writeHead(302, { Location: '/room-state' }).end();
     return;
   }
-  if (req.url === '/redirect-file') {
+  if (path === '/redirect-file') {
     res.writeHead(302, { Location: 'file:///native-browser-smoke.txt' }).end();
     return;
   }
-  const page = (title, text) => `<!doctype html><html lang="en"><meta charset="utf-8"><title>${title}</title><main><h1>${title}</h1><p>${text}</p><a href="/room-state">Room state</a></main></html>`;
-  if (req.url === '/seed') {
-    res.setHeader('Set-Cookie', 'native-preview=room-a; Path=/; HttpOnly; SameSite=Strict');
-    res.end(page('Native Browser Fixture', 'Rendered in a sandboxed Electron WebContentsView.'));
-  } else if (req.url === '/room-state') {
-    res.end(page('Room State', req.headers.cookie?.includes('native-preview=room-a') ? 'Room cookie present' : 'No room cookie'));
-  } else {
-    res.end(page('Desktop Shell Fixture', 'This is the separate Core UI window.'));
+  if (path === '/slow') {
+    await delay(3000);
+    res.end(await readFile(join(fixtureDir, 'slow.html'), 'utf8'));
+    return;
   }
+  if (path === '/slow-body') {
+    // Commit the document, then stall the body: the navigation is
+    // observably in flight while the renderer already has a page —
+    // the case the live reads and load controls must serve.
+    res.writeHead(200);
+    res.write(`<!doctype html><html><head><meta charset="utf-8"><title>Slow Body</title></head><body><h1>Slow Body</h1><p>body pending</p>`);
+    setTimeout(() => { try { if (!res.destroyed) res.end('</body></html>'); } catch { /* client stopped */ } }, 3000);
+    return;
+  }
+  const entry = fixtureFiles[path];
+  if (entry) {
+    if (entry.cookie) res.setHeader('Set-Cookie', entry.cookie);
+    let html = await readFile(join(fixtureDir, entry.file), 'utf8');
+    // The room cookie is HttpOnly, so the page cannot see it — the server
+    // reports what the Cookie header carried, like the old fixture did.
+    if (path === '/room-state') {
+      html = html.replace('__STATE__', req.headers.cookie?.includes('native-preview=room-a') ? 'Room cookie present' : 'No room cookie');
+    }
+    res.end(html);
+    return;
+  }
+  if (path === '/fetch-json') {
+    res.setHeader('Content-Type', 'application/json');
+    res.end('{"ok":true}');
+    return;
+  }
+  if (path === '/') {
+    res.end(shellPage);
+    return;
+  }
+  res.writeHead(404).end('not found');
 });
 fixture.listen(0, '127.0.0.1');
 await once(fixture, 'listening');
@@ -44,6 +80,9 @@ const child = spawn(electron, [...flags, '--remote-debugging-port=0', electronRo
     NUSASHELL_ELECTRON_URL: process.env.NUSASHELL_NATIVE_SMOKE_CORE_URL ?? origin,
     NUSASHELL_ELECTRON_USER_DATA: tmp,
     NUSASHELL_ELECTRON_BROWSER_MCP_TOKEN: token,
+    // The smoke's fetch scenarios need the unanswered-pause timer to
+    // fire in well under a second; production keeps the 10 s default.
+    NUSASHELL_ELECTRON_FETCH_PAUSE_TIMEOUT_MS: '700',
   },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
@@ -136,11 +175,12 @@ try {
     body: JSON.stringify({ jsonrpc: '2.0', ...message }), signal: AbortSignal.timeout(25000),
   });
   async function rpc(method, params) {
-    const response = await request({ id: ++id, method, params });
+    const rid = ++id;
+    const response = await request({ id: rid, method, params });
     assert.equal(response.status, 200);
     const reply = await response.json();
     assert.deepEqual(reply.error, undefined);
-    assert.equal(reply.id, id);
+    assert.equal(reply.id, rid);
     return reply.result;
   }
   async function call(operation, args, expectedError) {
@@ -153,6 +193,8 @@ try {
     assert.notEqual(result.isError, true, JSON.stringify(result));
     return result.structuredContent ?? result.content;
   }
+  const evaluate = (target, expression, awaitPromise = false, live = false) =>
+    call('evaluate', { ...target, expression, awaitPromise, live });
   assert.equal((await request({ method: 'ping' }, { Authorization: '' })).status, 401);
   assert.equal((await request({ method: 'ping' }, { Origin: origin })).status, 403);
   const initialized = await rpc('initialize', {
@@ -161,16 +203,20 @@ try {
   version = initialized.protocolVersion;
   assert.equal(version, '2025-06-18');
   assert.equal((await request({ method: 'notifications/initialized' })).status, 202);
-  assert.equal((await rpc('tools/list')).tools.length, 7);
-  console.log(`MCP ${version}: initialize, initialized, list (7 tools); auth and Origin checks passed`);
+  const toolNames = (await rpc('tools/list')).tools.map(({ name }) => name).sort();
+  assert.equal(toolNames.length, 27);
+  assert.ok(!toolNames.includes('native_browser_snapshot'), 'snapshot must be removed');
+  console.log(`MCP ${version}: initialize, initialized, list (27 tools); auth and Origin checks passed`);
 
   const roomId = 'room-a';
-  await call('open', { roomId, url: 'file:///native-browser-smoke.txt' }, /^unsupported_url:/);
-  const opened = await call('open', { roomId, url: `${origin}/seed` });
+  await call('open', { roomId, url: 'file:///native-browser-smoke.txt', profile: 'work' }, /^unsupported_url:/);
+  const opened = await call('open', { roomId, url: `${origin}/seed`, profile: 'work' });
   const target = { roomId, tabId: opened.tabId };
-  assert.equal(opened.title, 'Native Browser Fixture');
-  assert.deepEqual((await call('list', { roomId })).tabs, [opened]);
-  assert.match((await call('snapshot', target)).text, /heading "Native Browser Fixture"/);
+  assert.equal(opened.page.title, 'Native Browser Fixture');
+  assert.ok(opened.page.url.endsWith('/seed'), opened.page.url);
+  assert.ok(Number.isInteger(opened.page.width) && Number.isInteger(opened.page.height));
+  assert.equal(opened.page.loading, false);
+  console.log(`open -> tabId ${opened.tabId.slice(0, 8)}…, page ${opened.page.width}×${opened.page.height}`);
 
   // The slot contract: the shell probes the main window for
   // [data-native-browser-slot] every 100 ms and places the matching
@@ -224,11 +270,203 @@ try {
   await until(async () => (await viewState(tabPage.webSocketDebuggerUrl)).state === 'visible' ? true : null);
   console.log(`Slot placement verified: ${rect.width}×${rect.height} view shown, covered slot hides it`);
 
-  const [image] = await call('screenshot', target);
-  const png = Buffer.from(image.data, 'base64');
-  assert.equal(image.mimeType, 'image/png');
-  assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
-  console.log(`Opened ${opened.title}; AX heading found; screenshot is ${png.readUInt32BE(16)}×${png.readUInt32BE(20)} PNG`);
+  // state is the live read: the placed 640×480 viewport shows up in page.
+  const state = await call('state', target);
+  assert.equal(state.page.title, 'Native Browser Fixture');
+  assert.equal(state.page.width, rect.width);
+  assert.equal(state.page.height, rect.height);
+  assert.equal(state.page.loading, false);
+  assert.deepEqual((await call('list', { roomId })).tabs.map(({ tabId }) => tabId), [opened.tabId]);
+  assert.deepEqual((await call('list', { roomId: 'room-b' })).tabs, []);
+  console.log(`state -> ${state.page.width}×${state.page.height} ${state.page.url}`);
+
+  // evaluate: a plain value, a thrown exception, and an awaited promise.
+  assert.equal((await evaluate(target, '21 * 2')).value, 42);
+  await call('evaluate', { ...target, expression: '(() => { throw new Error("smoke boom"); })()', awaitPromise: false, live: false },
+    /^js_exception:.*smoke boom/);
+  assert.equal((await evaluate(target, 'Promise.resolve(6 * 7)', true)).value, 42);
+  await call('evaluate', { ...target, expression: 'x'.repeat(65537), awaitPromise: false, live: false }, /^invalid_arguments:/);
+  console.log('evaluate -> value, js_exception, awaited promise all verified');
+
+  // init scripts: runImmediately evaluates the source now; a document-
+  // start script survives navigation; remove answers removed, and a
+  // second remove of the same identifier answers false.
+  const added = await call('add_init_script', { ...target, source: 'window.__initRan = 1', runImmediately: true });
+  assert.equal(typeof added.identifier, 'string');
+  assert.ok(added.identifier.length > 0 && added.identifier.length <= 128);
+  assert.equal((await evaluate(target, 'window.__initRan')).value, 1);
+  assert.deepEqual(await call('remove_init_script', { ...target, identifier: added.identifier }), { removed: true });
+  assert.deepEqual(await call('remove_init_script', { ...target, identifier: added.identifier }), { removed: false });
+  const persisted = await call('add_init_script', { ...target, source: 'window.__init3 = 3', runImmediately: false });
+  await call('navigate', { ...target, url: `${origin}/page2` });
+  assert.equal((await evaluate(target, 'window.__init3')).value, 3);
+  await call('remove_init_script', { ...target, identifier: persisted.identifier });
+  await call('navigate', { ...target, url: `${origin}/seed` });
+  console.log('init scripts -> runImmediately eval, per-tab remove, document-start persistence across navigation');
+
+  // net_drain: a page fetch lands as request + response events; the
+  // cursor drain returns only newer events.
+  assert.equal((await evaluate(target, `fetch('/seed').then((r) => r.status)`, true)).value, 200);
+  const drained = await call('net_drain', { ...target, after: 0, limit: 500 });
+  const kinds = drained.events.map((e) => `${e.kind}:${e.url || ''}:${e.status ?? ''}`);
+  const req = drained.events.find((e) => e.kind === 'request' && String(e.url).endsWith('/seed'));
+  const res = drained.events.find((e) => e.kind === 'response' && e.status === 200 && String(e.url).endsWith('/seed'));
+  assert.ok(req && res, `net drain missing request/response: ${kinds.join(' | ')}`);
+  assert.ok(res.headers && typeof res.headers === 'object', 'response event carries headers');
+  assert.ok(drained.last >= res.seq, 'drain last covers the response seq');
+  const again = await call('net_drain', { ...target, after: drained.last, limit: 500 });
+  assert.deepEqual(again.events, [], 'cursor drain returns no replayed events');
+  await call('net_drain', { ...target, after: 0, limit: 0 }, /^invalid_arguments:/);
+  await call('net_drain', { ...target, after: 0, limit: 501 }, /^invalid_arguments:/);
+  console.log(`net_drain -> ${drained.events.length} events, request+response /seed 200, cursor drain empty`);
+
+  // mouse: click the fixture button through move + press + release and
+  // read the result back through evaluate.
+  const box = JSON.parse((await evaluate(target, `JSON.stringify(document.getElementById('btn').getBoundingClientRect())`)).value);
+  const cx = Math.round(box.x + box.width / 2);
+  const cy = Math.round(box.y + box.height / 2);
+  for (const type of ['move', 'press', 'release']) {
+    await call('mouse', { ...target, type, x: cx, y: cy, button: 'left', clickCount: 1 });
+  }
+  await until(async () => (await evaluate(target, 'window.__clicks')).value === 1 ? true : null);
+  console.log(`mouse -> click at ${cx},${cy} registered (window.__clicks = 1)`);
+
+  await call('wheel', { ...target, x: cx, y: cy, deltaX: 0, deltaY: 120 });
+  // Input.dispatchMouseEvent resolves when the event is dispatched, not
+  // when the renderer has run the DOM handler — poll for the result.
+  await until(async () => (await evaluate(target, 'window.__wheel')).value === 120 ? true : null);
+  console.log('wheel -> deltaY 120 registered (window.__wheel = 120)');
+
+  // key_event: type "a" through keyDown/char/keyUp into the focused input.
+  await evaluate(target, `document.getElementById('field').focus()`);
+  await call('key_event', { ...target, type: 'keyDown', key: 'a', code: 'KeyA', text: '', windowsVirtualKeyCode: 65, modifiers: 0 });
+  await call('key_event', { ...target, type: 'char', key: '', code: '', text: 'a', windowsVirtualKeyCode: 0, modifiers: 0 });
+  await call('key_event', { ...target, type: 'keyUp', key: 'a', code: 'KeyA', text: '', windowsVirtualKeyCode: 65, modifiers: 0 });
+  await until(async () => (await evaluate(target, `document.getElementById('field').value`)).value === 'a' ? true : null);
+  await call('insert_text', { ...target, text: 'bc' });
+  await until(async () => (await evaluate(target, `document.getElementById('field').value`)).value === 'abc' ? true : null);
+  console.log('key_event + insert_text -> input value "abc"');
+
+  // device: shrink to 320×480 with touch and a custom UA, then restore.
+  const before = await call('state', target);
+  const emulated = await call('device', {
+    ...target, width: 320, height: 480, dpr: 2, mobile: true, touch: true, userAgent: 'SmokeBot/1.0',
+  });
+  assert.equal(emulated.page.width, 320);
+  assert.equal(emulated.page.height, 480);
+  await until(async () => (await evaluate(target, 'innerWidth')).value === 320 ? true : null);
+  await until(async () => /SmokeBot\/1\.0/.test((await evaluate(target, 'navigator.userAgent')).value) ? true : null);
+  const restored = await call('device', {
+    ...target, width: before.page.width, height: before.page.height, dpr: 1, mobile: false, touch: false, userAgent: '',
+  });
+  assert.equal(restored.page.width, before.page.width);
+  assert.equal(restored.page.height, before.page.height);
+  await until(async () => {
+    const ua = (await evaluate(target, 'navigator.userAgent')).value;
+    return typeof ua === 'string' && !ua.includes('SmokeBot') ? true : null;
+  });
+  console.log(`device -> 320×480 emulated and restored to ${before.page.width}×${before.page.height}, real UA back`);
+
+  // history: two navigations, then back and forward.
+  const second = await call('navigate', { ...target, url: `${origin}/page2` });
+  assert.equal(second.page.title, 'Second Page');
+  assert.ok(second.page.url.endsWith('/page2'));
+  const back = await call('history', { ...target, delta: -1 });
+  assert.ok(back.page.url.endsWith('/seed'), back.page.url);
+  const forward = await call('history', { ...target, delta: 1 });
+  assert.ok(forward.page.url.endsWith('/page2'), forward.page.url);
+  await call('history', { ...target, delta: 1 }, /^no_history_entry:/);
+  await call('history', { ...target, delta: 0 }, /^invalid_arguments:/);
+  console.log('history -> back to /seed, forward to /page2, no_history_entry at the edge');
+
+  // reload returns page state; stop cancels an in-flight load.
+  const reloaded = await call('reload', target);
+  assert.ok(reloaded.page.url.endsWith('/page2'));
+  await until(async () => {
+    const s = await call('state', target);
+    return s.page.loading === false ? true : null;
+  });
+  await evaluate(target, `location.href = '/slow'`);
+  await until(async () => {
+    const s = await call('state', target);
+    return s.page.loading === true ? true : null;
+  });
+  const stopped = await call('stop', target);
+  assert.equal(typeof stopped.page.url, 'string');
+  await until(async () => {
+    const s = await call('state', target);
+    return s.page.loading === false ? true : null;
+  });
+  console.log('reload + stop -> reload settled, in-flight /slow load cancelled');
+
+  // P1a-R: a pending navigate no longer gates the live reads — state
+  // answers inside its 2 s bound with loading:true while the load is
+  // in flight, stop settles it, and the pending navigate rejects with
+  // navigation_failed. reload during a pending navigate settles it the
+  // same way.
+  // request(), not rpc(): the navigate resolves only after the stop,
+  // long after later calls moved the shared id counter past its own.
+  const pendingNav = request({ id: ++id, method: 'tools/call', params: {
+    name: 'native_browser_navigate',
+    arguments: { ...target, url: `${origin}/slow-body` },
+  } }).then(async (response) => {
+    assert.equal(response.status, 200);
+    const reply = await response.json();
+    assert.deepEqual(reply.error, undefined);
+    return reply.result;
+  });
+  const duringNav = await until(async () => {
+    const s = await call('state', target);
+    return s.page.loading === true ? s.page : null;
+  }, 6000);
+  assert.equal(duringNav.loading, true);
+  // P1c3-B2: list is a live read too — the pending navigate's busy flag
+  // must not blind the room's tab list.
+  const duringList = await call('list', { roomId });
+  assert.deepEqual(duringList.tabs.map(({ tabId }) => tabId), [opened.tabId]);
+  await call('stop', target);
+  const navReply = await pendingNav;
+  assert.equal(navReply.isError, true, 'pending navigate did not reject');
+  assert.match(navReply.content[0].text, /^navigation_failed:/);
+  await until(async () => {
+    const s = await call('state', target);
+    return s.page.loading === false ? true : null;
+  });
+  console.log(`pending navigate -> state loading:true in bound, stop ok, navigate rejected: ${navReply.content[0].text.split('\n')[0]}`);
+
+  const pendingNav2 = request({ id: ++id, method: 'tools/call', params: {
+    name: 'native_browser_navigate',
+    arguments: { ...target, url: `${origin}/slow-body` },
+  } }).then(async (response) => {
+    assert.equal(response.status, 200);
+    const reply = await response.json();
+    assert.deepEqual(reply.error, undefined);
+    return reply.result;
+  });
+  await until(async () => {
+    const s = await call('state', target);
+    return s.page.loading === true ? true : null;
+  }, 6000);
+  await call('reload', target);
+  const navReply2 = await pendingNav2;
+  assert.equal(navReply2.isError, true, 'reload did not settle the pending navigate');
+  assert.match(navReply2.content[0].text, /^navigation_failed:/);
+  await until(async () => {
+    const s = await call('state', target);
+    return s.page.loading === false ? true : null;
+  });
+  console.log(`reload during pending navigate -> navigate rejected: ${navReply2.content[0].text.split('\n')[0]}`);
+
+  const [png] = await call('screenshot', { ...target, format: 'png' });
+  const pngBytes = Buffer.from(png.data, 'base64');
+  assert.equal(png.mimeType, 'image/png');
+  assert.equal(pngBytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+  const [jpeg] = await call('screenshot', { ...target, format: 'jpeg' });
+  const jpegBytes = Buffer.from(jpeg.data, 'base64');
+  assert.equal(jpeg.mimeType, 'image/jpeg');
+  assert.equal(jpegBytes.subarray(0, 2).toString('hex'), 'ffd8');
+  console.log(`screenshot -> PNG ${pngBytes.readUInt32BE(16)}×${pngBytes.readUInt32BE(20)}, JPEG ${jpegBytes.length} bytes`);
+
   if (evidence) {
     // X11 capture of the desktop main window — the tab view is composited
     // inside it, above the shell page.
@@ -243,26 +481,272 @@ try {
       return state.state === 'visible' && state.w === expW && state.h === expH ? state : null;
     });
     execFileSync('magick', ['import', '-window', window, join(evidence, 'native-narrow.png')]);
-    const [resized] = await call('screenshot', target);
+    const [resized] = await call('screenshot', { ...target, format: 'png' });
     const resizedPng = Buffer.from(resized.data, 'base64');
     assert.equal(resizedPng.readUInt32BE(16), expW);
     assert.equal(resizedPng.readUInt32BE(20), expH);
     console.log(`Desktop window resized; slot-clipped view and screenshot are ${expW}×${expH}`);
   }
-  assert.deepEqual((await call('list', { roomId: 'room-b' })).tabs, []);
+
+  // P2b2-E: the Fetch pause-and-answer loop. fetch_enable arms request-
+  // stage pauses; fetch_wait long-polls the oldest queued one;
+  // fetch_answer dispatches fulfill/fail/continue. waitPause delivers
+  // pauses until one matches, continuing the rest unchanged — favicon
+  // and other background requests pause too.
+  const waitPause = (match) => until(async () => {
+    const w = await call('fetch_wait', { ...target, timeoutMs: 1000 });
+    if (!w.request) return null;
+    if (match(w.request)) return w.request;
+    await call('fetch_answer', { ...target, requestId: w.request.requestId, action: 'continue' });
+    return null;
+  }, 8000);
+  const navigateAsync = (url) => request({ id: ++id, method: 'tools/call', params: {
+    name: 'native_browser_navigate',
+    arguments: { ...target, url },
+  } }).then(async (response) => {
+    assert.equal(response.status, 200);
+    const reply = await response.json();
+    assert.deepEqual(reply.error, undefined);
+    return reply.result;
+  });
+
+  await call('fetch_enable', { ...target, responseStage: false });
+  // (ii) a wait with an empty queue and no timeout answers null at once.
+  assert.deepEqual(await call('fetch_wait', { ...target, timeoutMs: 0 }), { request: null });
+
+  // (i) fulfill the /seed document itself: the navigation's request
+  // pauses, the fulfill replaces the response, and the page reads the
+  // synthetic body.
+  const fulfillNav = navigateAsync(`${origin}/seed`);
+  const docPause = await waitPause((p) => p.url.endsWith('/seed'));
+  assert.equal(docPause.stage, 'request');
+  const fulfilled = await call('fetch_answer', {
+    ...target, requestId: docPause.requestId, action: 'fulfill', status: 200,
+    headers: { 'Content-Type': 'text/plain' },
+    bodyBase64: Buffer.from('hello-from-core').toString('base64'),
+  });
+  assert.deepEqual(fulfilled, { answered: true });
+  const fulfillNavRes = await fulfillNav;
+  assert.notEqual(fulfillNavRes.isError, true, JSON.stringify(fulfillNavRes));
+  await until(async () => {
+    const text = await evaluate(target, 'document.body ? document.body.innerText : document.documentElement.textContent');
+    return /hello-from-core/.test(String(text.value)) ? true : null;
+  });
+  // A stale requestId answers false, not an error.
+  assert.deepEqual(await call('fetch_answer', { ...target, requestId: docPause.requestId, action: 'continue' }),
+    { answered: false });
+  console.log('fetch fulfill -> /seed answered with text/plain "hello-from-core"; stale id answered:false');
+
+  // A fulfill body at the schema's ceiling goes through the real
+  // debugger: a strict 4 MiB is 4194304 bytes, 5592408 base64 chars —
+  // exactly the bound.
+  const bigBody = 'A'.repeat(4194304);
+  const bigB64 = Buffer.from(bigBody).toString('base64');
+  assert.ok(bigB64.length <= 5592408, `base64 length ${bigB64.length}`);
+  const bigEval = call('evaluate', {
+    ...target,
+    expression: `fetch('/big').then((r) => r.text()).then((t) => t.length).catch((e) => 'rejected:' + e.name)`,
+    awaitPromise: true, live: false,
+  });
+  const bigPause = await waitPause((p) => p.url.endsWith('/big'));
+  assert.ok(bigPause, 'no pause for /big');
+  await call('fetch_answer', {
+    ...target, requestId: bigPause.requestId, action: 'fulfill', status: 200,
+    headers: { 'Content-Type': 'text/plain' }, bodyBase64: bigB64,
+  });
+  const bigRes = await bigEval;
+  assert.equal(bigRes.value, 4194304, `big fulfill mismatch: ${JSON.stringify(bigRes)}`);
+  console.log('fetch fulfill -> 4194304-byte body (5592408-char base64, strict 4 MiB) through the bridge');
+
+  // (iii) fail with BlockedByClient makes the page's fetch reject. Back
+  // on a scripted page first: the document pause is continued unchanged.
+  const backNav = navigateAsync(`${origin}/seed`);
+  const docPause2 = await waitPause((p) => p.url.endsWith('/seed'));
+  await call('fetch_answer', { ...target, requestId: docPause2.requestId, action: 'continue' });
+  await backNav;
+  await until(async () => (await evaluate(target, '!!document.getElementById("btn")')).value ? true : null);
+  const fetchEval = call('evaluate', {
+    ...target,
+    expression: `fetch('/fetch-json').then((r) => 'ok:' + r.status).catch((e) => 'rejected:' + e.name)`,
+    awaitPromise: true, live: false,
+  });
+  const jsonPause = await waitPause((p) => p.url.endsWith('/fetch-json'));
+  assert.equal(jsonPause.stage, 'request');
+  await call('fetch_answer', { ...target, requestId: jsonPause.requestId, action: 'fail', errorReason: 'BlockedByClient' });
+  const fetchRes = await fetchEval;
+  assert.match(String(fetchRes.value), /^rejected:/, `fetch did not reject: ${JSON.stringify(fetchRes)}`);
+  console.log(`fetch fail -> /fetch-json rejected (${fetchRes.value})`);
+
+  // (iv) a pause delivered but never answered continues on the bridge's
+  // own timer — the env shortened it to 700 ms for this run.
+  const timerEval = call('evaluate', {
+    ...target,
+    expression: `fetch('/fetch-json').then((r) => 'ok:' + r.status).catch((e) => 'rejected:' + e.name)`,
+    awaitPromise: true, live: false,
+  });
+  const heldPause = await waitPause((p) => p.url.endsWith('/fetch-json'));
+  assert.ok(heldPause, 'no pause for /fetch-json');
+  const timerRes = await timerEval;
+  assert.equal(timerRes.value, 'ok:200', `unanswered pause did not continue: ${JSON.stringify(timerRes)}`);
+  console.log('fetch timer -> unanswered pause continued unchanged, fetch resolved ok:200');
+
+  // (v) disable continues every queued pause, and a later navigation is
+  // not paused at all.
+  const disEval = call('evaluate', {
+    ...target,
+    expression: `fetch('/fetch-json').then((r) => 'ok:' + r.status).catch((e) => 'rejected:' + e.name)`,
+    awaitPromise: true, live: false,
+  });
+  const held2 = await waitPause((p) => p.url.endsWith('/fetch-json'));
+  assert.ok(held2, 'no pause for /fetch-json before disable');
+  assert.deepEqual(await call('fetch_disable', target), { enabled: false });
+  const disRes = await disEval;
+  assert.equal(disRes.value, 'ok:200', `disable did not continue the queued pause: ${JSON.stringify(disRes)}`);
+  await call('navigate', { ...target, url: `${origin}/page2` });
+  assert.deepEqual(await call('fetch_wait', { ...target, timeoutMs: 0 }), { request: null },
+    'a pause arrived after fetch_disable');
+  console.log('fetch disable -> queued pause continued, later navigation unpaused');
+
+  // P3b1 nav_drain: the ring records main-frame commits and in-page
+  // moves. Cursor first so the assertions see only this run's events.
+  const navCursor = (await call('nav_drain', { ...target, after: 0, limit: 500 })).last;
+  await call('navigate', { ...target, url: `${origin}/seed` });
+  await call('navigate', { ...target, url: `${origin}/page2` });
+  const navPair = await call('nav_drain', { ...target, after: navCursor, limit: 500 });
+  const navEvents = navPair.events.filter((e) => e.kind === 'navigate');
+  assert.equal(navEvents.length, 2, `expected exactly two navigate events: ${JSON.stringify(navPair.events)}`);
+  assert.ok(navEvents[0].url.endsWith('/seed'), navEvents[0].url);
+  assert.ok(navEvents[1].url.endsWith('/page2'), navEvents[1].url);
+  console.log(`nav_drain -> commits ${navEvents[0].url} (title ${JSON.stringify(navEvents[0].title)}) then ${navEvents[1].url} (title ${JSON.stringify(navEvents[1].title)})`);
+
+  // An in-page move lands as a navigate event too: pushState changes the
+  // URL without a commit.
+  await evaluate(target, `history.pushState({}, '', '/pushed')`);
+  const pushed = await until(async () => {
+    const d = await call('nav_drain', { ...target, after: navPair.last, limit: 500 });
+    return d.events.find((e) => e.url.endsWith('/pushed')) ? d : null;
+  });
+  assert.equal(pushed.events.at(-1).url.endsWith('/pushed'), true);
+  console.log(`nav_drain -> in-page pushState recorded ${pushed.events.at(-1).url}`);
+
+  // evaluate live:true is the live gate class — it answers while a
+  // navigation is in flight; live:false keeps the loader gate and gets
+  // tab_busy during the same load.
+  const slowNav = navigateAsync(`${origin}/slow-body`);
+  await until(async () => {
+    const s = await call('state', target);
+    return s.page.loading === true ? true : null;
+  }, 6000);
+  const liveEval = await evaluate(target, 'document.readyState', false, true);
+  assert.equal(typeof liveEval.value, 'string');
+  assert.ok(liveEval.value.length > 0, `live evaluate returned ${JSON.stringify(liveEval)}`);
+  await call('evaluate', { ...target, expression: '1', awaitPromise: false, live: false }, /^tab_busy:/);
+  await call('stop', target);
+  const slowNavRes = await slowNav;
+  assert.equal(slowNavRes.isError, true, 'pending navigate did not reject');
+  assert.match(slowNavRes.content[0].text, /^navigation_failed:/);
+  await until(async () => {
+    const s = await call('state', target);
+    return s.page.loading === false ? true : null;
+  });
+  console.log(`evaluate live -> readyState "${liveEval.value}" during pending nav; live:false -> tab_busy`);
+
+  // Cursor drain past the last seq returns nothing.
+  const allNav = await call('nav_drain', { ...target, after: 0, limit: 500 });
+  const navTail = await call('nav_drain', { ...target, after: allNav.last, limit: 500 });
+  assert.deepEqual(navTail.events, [], 'cursor drain returned replayed nav events');
+  console.log(`nav_drain -> cursor after last (${allNav.last}) returns no events`);
+
+  // Room isolation and the remaining lifecycle tools.
   await call('show', { ...target, roomId: 'room-b' }, /^tab_not_found:/);
-  const other = await call('open', { roomId: 'room-b', url: `${origin}/room-state` });
-  assert.match((await call('snapshot', { roomId: 'room-b', tabId: other.tabId })).text, /No room cookie/);
-  assert.equal((await call('navigate', { ...target, url: `${origin}/redirect` })).url, `${origin}/room-state`);
-  assert.match((await call('snapshot', target)).text, /Room cookie present/);
+  await call('navigate', { roomId: 'room-b', tabId: opened.tabId, url: `${origin}/seed` }, /^tab_not_found:/);
+  await call('navigate', { ...target, url: `${origin}/redirect` });
+  await until(async () => (await evaluate(target, `document.getElementById('state')?.textContent`)).value === 'Room cookie present' ? true : null);
   await call('navigate', { ...target, url: `${origin}/redirect-file` }, /^navigation_failed:/);
-  await call('show', target);
+  // The rejected file:// redirect leaves Chromium's error page, which
+  // keeps the failed URL — show still reports the live page shape.
+  const shown = await call('show', target);
+  assert.ok(shown.page.url.endsWith('/redirect-file'), shown.page.url);
   assert.deepEqual(await call('close', target), { closed: true });
   assert.deepEqual((await call('list', { roomId })).tabs, []);
-  await call('snapshot', target, /^tab_not_found:/);
-  console.log('Room cookies and tab lookup isolated; HTTP redirects work; file URLs rejected; closed tab released');
+  await call('state', target, /^tab_not_found:/);
+  console.log('HTTP redirects work; file URLs rejected; closed tab released');
 
-  // Leave room B's tab open: quitting the shell must still stop the bridge.
+  // P4c1 profiles: one persistent partition per profile name, shared by
+  // every room that opens with it. Room A's tab ran profile 'work', so
+  // its /seed cookie lives in persist:nusashell-profile-work.
+  // (i) room B's 'work' tab sees the cookie; a 'other'-profile tab does
+  // not. This replaces the retired per-room cookie-isolation check.
+  const sharedTab = await call('open', { roomId: 'room-b', url: `${origin}/room-state`, profile: 'work' });
+  const sharedTarget = { roomId: 'room-b', tabId: sharedTab.tabId };
+  assert.equal((await evaluate(sharedTarget, `document.getElementById('state').textContent`)).value, 'Room cookie present',
+    'a same-profile tab in another room must see the partition cookie');
+  const otherTab = await call('open', { roomId: 'room-b', url: `${origin}/room-state`, profile: 'other' });
+  const otherTarget = { roomId: 'room-b', tabId: otherTab.tabId };
+  assert.equal((await evaluate(otherTarget, `document.getElementById('state').textContent`)).value, 'No room cookie',
+    'a different-profile tab must not see the partition cookie');
+  await evaluate(sharedTarget, `document.cookie = 'p4c1=shared;path=/'`);
+  await until(async () => String((await evaluate(sharedTarget, 'document.cookie')).value).includes('p4c1=shared') ? true : null);
+  assert.ok(String((await evaluate(otherTarget, 'document.cookie')).value).includes('p4c1=shared') === false,
+    'the JS cookie leaked across profiles');
+  console.log('profile partitions -> same-profile rooms share cookies, other profiles isolated');
+
+  // (ii) identity sets per-tab UA/locale/timezone overrides; "" restores.
+  // Room A's tab is closed above, so run identity on the shared tab.
+  const realUA = (await evaluate(sharedTarget, 'navigator.userAgent')).value;
+  await call('identity', { ...sharedTarget, userAgent: 'P4C1Bot/1.0', locale: 'id-ID', timezone: '' });
+  await until(async () => /P4C1Bot\/1\.0/.test(String((await evaluate(sharedTarget, 'navigator.userAgent')).value)) ? true : null);
+  const hostTZ = (await evaluate(sharedTarget, `Intl.DateTimeFormat().resolvedOptions().timeZone`)).value;
+  await call('identity', { ...sharedTarget, userAgent: '', locale: '', timezone: 'America/New_York' });
+  await until(async () => (await evaluate(sharedTarget, `Intl.DateTimeFormat().resolvedOptions().timeZone`)).value === 'America/New_York' ? true : null);
+  await call('identity', { ...sharedTarget, userAgent: '', locale: '', timezone: '' });
+  await until(async () => {
+    const ua = String((await evaluate(sharedTarget, 'navigator.userAgent')).value);
+    const tz = (await evaluate(sharedTarget, `Intl.DateTimeFormat().resolvedOptions().timeZone`)).value;
+    return !ua.includes('P4C1Bot') && tz === hostTZ ? true : null;
+  });
+  console.log(`identity -> custom UA and timezone applied, "" restored real UA and host timezone`);
+
+  // (iii) profile_apply configures the tab's partition session: "" proxy
+  // means direct; only unpacked extension directories load.
+  const extDir = join(tmp, 'p4c1-ext');
+  await mkdir(extDir, { recursive: true });
+  await writeFile(join(extDir, 'manifest.json'), JSON.stringify({ manifest_version: 3, name: 'p4c1-smoke', version: '0.0.1' }));
+  const plainFile = join(tmp, 'p4c1-plain.txt');
+  await writeFile(plainFile, 'not an extension');
+  const noManifest = join(tmp, 'p4c1-nomanifest');
+  await mkdir(noManifest, { recursive: true });
+  const applied = await call('profile_apply', { ...sharedTarget, proxy: '', extensions: [extDir, plainFile, noManifest] });
+  assert.ok(applied.applied.includes('proxy'), `proxy missing from applied: ${JSON.stringify(applied)}`);
+  assert.ok(applied.applied.includes(extDir), `extension dir missing from applied: ${JSON.stringify(applied)}`);
+  assert.ok(applied.notApplied.includes(plainFile), `plain file not reported: ${JSON.stringify(applied)}`);
+  assert.ok(applied.notApplied.includes(noManifest), `manifest-less dir not reported: ${JSON.stringify(applied)}`);
+  console.log(`profile_apply -> proxy direct + extension applied; file and manifest-less dir reported notApplied`);
+
+  // (iv) profile_clear is profile-scoped: it wipes the partition's
+  // storage with no live tab — close the shared tab, clear 'work',
+  // reopen, and the cookies are gone.
+  await call('close', sharedTarget);
+  await call('profile_clear', { profile: 'work' });
+  const workTab = await call('open', { roomId: 'room-b', url: `${origin}/room-state`, profile: 'work' });
+  const workTarget = { roomId: 'room-b', tabId: workTab.tabId };
+  assert.equal((await evaluate(workTarget, `document.getElementById('state').textContent`)).value, 'No room cookie',
+    'profile_clear did not remove the partition cookie');
+  assert.ok(!String((await evaluate(workTarget, 'document.cookie')).value).includes('p4c1'),
+    'profile_clear did not remove the JS cookie');
+  console.log('profile_clear -> partition cookies and storage wiped with no live tab');
+
+  // (v) nav_drain records a loaded event when the main frame finishes.
+  const navCursor2 = (await call('nav_drain', { ...workTarget, after: 0, limit: 500 })).last;
+  await call('navigate', { ...workTarget, url: `${origin}/seed` });
+  const loadedEv = await until(async () => {
+    const d = await call('nav_drain', { ...workTarget, after: navCursor2, limit: 500 });
+    return d.events.find((e) => e.kind === 'loaded' && String(e.url).endsWith('/seed')) ?? null;
+  });
+  assert.equal(loadedEv.title, 'Native Browser Fixture');
+  console.log(`nav_drain -> loaded event ${loadedEv.url} title ${JSON.stringify(loadedEv.title)}`);
+
+  // Leave room B's tabs open: quitting the shell must still stop the bridge.
   child.kill('SIGTERM');
   await exited;
   await assert.rejects(fetch(endpoint, { signal: AbortSignal.timeout(2000) }), (error) => error.cause?.code === 'ECONNREFUSED');

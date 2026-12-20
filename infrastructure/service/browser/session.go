@@ -27,12 +27,12 @@ import (
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+	"github.com/jahrulnr/nusashell/infrastructure/service/browser/pagescript"
 )
 
 const (
 	callWait      = 15 * time.Second
 	navWait       = 20 * time.Second
-	textWait      = 10 * time.Second
 	castQuality   = 60
 	shotQuality   = 75
 	watcherBuffer = 4
@@ -40,9 +40,6 @@ const (
 
 // ErrUnavailable is a browser that could not do what was asked.
 var ErrUnavailable = errors.New("the browser is unavailable")
-
-// ErrRefNotFound is a stale or unknown element ref.
-var ErrRefNotFound = errors.New("element ref not found — run browser_snapshot again")
 
 // Session is one tab, bound to a thread.
 type Session struct {
@@ -82,7 +79,7 @@ type Session struct {
 	// routeMu guards the request routes, the Fetch domain's state, and
 	// respOps; routeWatching means a dispatcher already runs.
 	routeMu       sync.Mutex
-	routes        []*routeRule
+	routes        []*dservice.RouteEntry
 	routeArmed    bool
 	responseArmed bool
 	routeWatching bool
@@ -687,15 +684,11 @@ func (s *Session) Eval(ctx context.Context, expression string) (json.RawMessage,
 
 // Snapshot is the page as an indented tree with element refs.
 func (s *Session) Snapshot(ctx context.Context) (string, error) {
-	raw, err := s.Eval(ctx, snapshotJS)
+	raw, err := s.Eval(ctx, pagescript.Snapshot)
 	if err != nil {
 		return "", err
 	}
-	var tree string
-	if err := json.Unmarshal(raw, &tree); err != nil {
-		return "", fmt.Errorf("snapshot: %w", err)
-	}
-	return tree, nil
+	return pagescript.SnapshotText(raw)
 }
 
 // Screenshot is a JPEG of the viewport.
@@ -712,106 +705,52 @@ func (s *Session) Screenshot(ctx context.Context) ([]byte, error) {
 
 // Point resolves a ref to the center of its element.
 func (s *Session) Point(ctx context.Context, ref string) (float64, float64, error) {
-	raw, err := s.Eval(ctx, actionPointExpr(ref))
+	raw, err := s.Eval(ctx, pagescript.ActionPoint(ref))
 	if err != nil {
 		return 0, 0, err
 	}
-	var p *struct {
-		Status string  `json:"status"`
-		X      float64 `json:"x"`
-		Y      float64 `json:"y"`
-		By     string  `json:"by"`
-	}
-	if json.Unmarshal(raw, &p) != nil || p == nil {
-		return 0, 0, ErrRefNotFound
-	}
-	switch p.Status {
-	case "ok":
-		return p.X, p.Y, nil
-	case "missing":
-		return 0, 0, ErrRefNotFound
-	case "covered":
-		by := p.By
-		if by == "" {
-			by = "another element"
-		}
-		return 0, 0, fmt.Errorf("%s is covered by %s", ref, by)
-	case "pointer-events-none":
-		return 0, 0, fmt.Errorf("%s does not take pointer events", ref)
-	}
-	return 0, 0, fmt.Errorf("%s is %s", ref, strings.ReplaceAll(p.Status, "-", " "))
+	return pagescript.ActionPointDecode(ref, raw)
 }
 
 // Focus focuses a ref's element.
 func (s *Session) Focus(ctx context.Context, ref string) (bool, error) {
-	raw, err := s.Eval(ctx, focusExpr(ref))
+	raw, err := s.Eval(ctx, pagescript.Focus(ref))
 	if err != nil {
 		return false, err
 	}
-	var res *struct {
-		Status  string `json:"status"`
-		Focused bool   `json:"focused"`
-	}
-	if json.Unmarshal(raw, &res) != nil || res == nil || res.Status == "missing" {
-		return false, ErrRefNotFound
-	}
-	if res.Status != "ok" {
-		return false, fmt.Errorf("%s is %s", ref, res.Status)
-	}
-	return res.Focused, nil
+	return pagescript.FocusDecode(ref, raw)
 }
 
 // Select picks options of a <select> by value or label.
 func (s *Session) Select(ctx context.Context, ref string, values []string) (string, error) {
-	raw, err := s.Eval(ctx, selectExpr(ref, values))
+	raw, err := s.Eval(ctx, pagescript.Select(ref, values))
 	if err != nil {
 		return "", err
 	}
-	var res *struct {
-		Status string `json:"status"`
-		Detail string `json:"detail"`
-	}
-	if json.Unmarshal(raw, &res) != nil || res == nil || res.Status == "missing" {
-		return "", ErrRefNotFound
-	}
-	if res.Status != "ok" {
-		return "", errors.New(res.Detail)
-	}
-	return res.Detail, nil
+	return pagescript.SelectDecode(raw)
 }
 
 // Fill sets several fields through their native setters.
 func (s *Session) Fill(ctx context.Context, fields []dservice.BrowserField) (string, error) {
-	in := make([]FieldValue, len(fields))
-	for i, f := range fields {
-		in[i] = FieldValue{Ref: f.Ref, Name: f.Name, Type: f.Type, Value: f.Value}
-	}
-	raw, err := s.Eval(ctx, fillExpr(in))
+	raw, err := s.Eval(ctx, pagescript.Fill(fields))
 	if err != nil {
 		return "", err
 	}
-	var res struct {
-		OK     bool   `json:"ok"`
-		Reason string `json:"reason"`
-		Detail string `json:"detail"`
-	}
-	if err := json.Unmarshal(raw, &res); err != nil {
-		return "", fmt.Errorf("fill: %w", err)
-	}
-	if !res.OK {
-		if res.Reason == "ref not found" {
-			return "", fmt.Errorf("%w: %s", ErrRefNotFound, res.Detail)
-		}
-		return "", errors.New(res.Detail)
-	}
-	return res.Detail, nil
+	return pagescript.FillDecode(raw)
 }
+
+// WaitPollInterval and WaitTextBound are the page-text wait's poll
+// cadence and cap; the native bridge path waits on the same values (its
+// package test pins them equal).
+const (
+	WaitPollInterval = 250 * time.Millisecond
+	WaitTextBound    = 10 * time.Second
+)
 
 // WaitText polls the page text until text appears or, gone, disappears.
 func (s *Session) WaitText(ctx context.Context, text string, gone bool) error {
-	needle, _ := json.Marshal(text)
-	expr := fmt.Sprintf(`(document.body ? document.body.innerText : "").includes(%s)`, needle)
-	deadline := time.Now().Add(textWait)
+	expr := pagescript.WaitText(text, gone)
+	deadline := time.Now().Add(WaitTextBound)
 	for {
 		raw, err := s.Eval(ctx, expr)
 		if err != nil && s.ctx.Err() != nil {
@@ -831,14 +770,14 @@ func (s *Session) WaitText(ctx context.Context, text string, gone bool) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(250 * time.Millisecond):
+		case <-time.After(WaitPollInterval):
 		}
 	}
 }
 
 // Console is the page's captured console.
 func (s *Session) Console(ctx context.Context) (json.RawMessage, error) {
-	return s.Eval(ctx, `window.__nusaConsole || []`)
+	return s.Eval(ctx, ConsoleRead)
 }
 
 // Move moves the pointer; buttons is the held-buttons mask of a drag.
@@ -930,25 +869,11 @@ func (s *Session) Type(ctx context.Context, text string) error {
 	return s.fail(err)
 }
 
-var domKeyRunes = func() map[string]rune {
-	m := map[string]rune{}
-	for r, k := range kb.Keys {
-		if _, ok := m[k.Key]; !ok {
-			m[k.Key] = r
-		}
-	}
-	return m
-}()
-
 // Key presses one key by its DOM name, with a CDP modifier mask.
 func (s *Session) Key(ctx context.Context, name string, modifiers int) error {
-	var r rune
-	if rs := []rune(name); len(rs) == 1 {
-		r = rs[0]
-	} else if k, ok := domKeyRunes[name]; ok {
-		r = k
-	} else {
-		return fmt.Errorf("unknown key %q", name)
+	r, err := keyRune(name)
+	if err != nil {
+		return err
 	}
 	c, cancel := s.call(ctx, callWait)
 	defer cancel()

@@ -2,10 +2,15 @@ package repository
 
 import (
 	"context"
+	"errors"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
+
+// ErrPluginMarketplaceNotFound reports a package root that holds no
+// marketplace manifest — distinct from a manifest that fails to parse.
+var ErrPluginMarketplaceNotFound = errors.New("plugin marketplace manifest not found")
 
 // Plugin stores installed plugin identity, origin, and state.
 type Plugin interface {

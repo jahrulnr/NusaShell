@@ -59,6 +59,16 @@ export function rolePatch(role, next) {
   return vals;
 }
 
+// offlineRolePatch is what picking an installed offline engine writes:
+// the cloud role cleared and the offline selection set in the same
+// atomic write, so the one speech-source rule runs the offline engine.
+// The role's offline.select leaf names which media.* key takes the id.
+export function offlineRolePatch(role, id) {
+  const sel = role?.offline?.select;
+  if (!sel) return null;
+  return { [`models.${role.id}.provider`]: '', [`models.${role.id}.model`]: '', [sel]: id };
+}
+
 // setRoleEffort writes the effort a thread of that role starts on. A role with
 // no effort leaf answers null and writes nothing, so the select that offers it
 // and the write it makes read the same rule.

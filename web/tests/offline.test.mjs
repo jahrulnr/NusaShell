@@ -131,37 +131,41 @@ test('a failed install reports the server’s error and Retry posts again', asyn
   unmount(host);
 });
 
-test('installed but not ready reads Installed and the picker asks for a model', async () => {
+test('installed but not ready reads Installed; rows offer Install or Installed, never a selection', async () => {
   const models = MODELS.map((m) => ({ ...m, installed: m.id === 'ggml-tiny' }));
   const host = await mount({ 'GET /api/media/offline': status({ engineInstalled: true, models, selectedModel: 'ggml-small' }) });
   await until(() => text().includes('Installed'), 'the Installed detail never rendered');
   assert.ok(!text().includes('Ready'), 'engine plus the wrong model is not ready');
-  // ggml-tiny is on disk: its row is selectable; ggml-small is not.
-  const tiny = [...doc.querySelectorAll('[role="radio"]')].find((el) => el.textContent.includes('Whisper tiny'));
-  const small = [...doc.querySelectorAll('[role="radio"]')].find((el) => el.textContent.includes('recommended default'));
-  assert.equal(tiny.getAttribute('disabled'), null, 'an installed model stays selectable');
-  assert.notEqual(small.getAttribute('disabled'), null, 'a model that is not installed cannot be the setting');
-  // The uninstalled selected model still shows its Install action.
-  const rowInstall = [...doc.querySelectorAll('button')].find((el) => el.getAttribute('aria-label') === 'Install Whisper small — recommended default (id + en)');
+  // No row is selectable: the tile installs, the role picker selects.
+  const tile = [...doc.querySelectorAll('section')].find((el) => el.textContent.includes('Offline speech-to-text'));
+  assert.equal(tile.querySelector('[role="radiogroup"]'), null, 'the model list lost its radiogroup');
+  assert.equal(tile.querySelector('[role="radio"]'), null, 'a model row still claims to be a radio');
+  const row = (text) => [...tile.querySelectorAll('div.rounded-lg')].find((el) => el.textContent.includes(text));
+  const tinyRow = row('Whisper tiny');
+  const smallRow = row('recommended default');
+  assert.ok(tinyRow.textContent.includes('Installed'), 'the installed model row lost its Installed mark');
+  assert.equal(tinyRow.querySelector('button'), null, 'an installed model still offers Install');
+  assert.ok(tile.textContent.includes('Choose an installed model in Speech to text above.'),
+    'the tile lost the pointer to the role picker');
+  const rowInstall = [...smallRow.querySelectorAll('button')].find((el) => el.getAttribute('aria-label') === 'Install Whisper small — recommended default (id + en)');
   assert.ok(rowInstall, 'the uninstalled model row lost its Install action');
   unmount(host);
 });
 
-test('the picker defaults to ggml-small and an installed row writes media.stt_offline_model', async () => {
-  const models = MODELS.map((m) => ({ ...m, installed: m.id === 'ggml-small' || m.id === 'ggml-tiny' }));
+test('a row Install posts that model and never writes the selection', async () => {
+  const models = MODELS.map((m) => ({ ...m, installed: m.id === 'ggml-small' }));
   const host = await mount({
     'GET /api/media/offline': status({ engineInstalled: true, models, selectedModel: 'ggml-small', ready: true }),
-    'PATCH /api/settings': (call) => [200, { media: { stt_offline_model: call.body.values['media.stt_offline_model'] } }],
+    'POST /api/media/offline/stt/install': [202, { kind: 'stt' }],
   });
-  await until(() => text().includes('Ready'), 'the Ready detail never rendered');
-  const radios = [...doc.querySelectorAll('[role="radio"]')];
-  const checked = radios.filter((el) => el.getAttribute('aria-checked') === 'true');
-  assert.equal(checked.length, 1, 'exactly one model is selected');
-  assert.ok(checked[0].textContent.includes('recommended default'), 'ggml-small is the pre-selected default');
-  const tiny = radios.find((el) => el.textContent.includes('Whisper tiny'));
-  tiny.click();
-  await until(() => calls.some((c) => c.method === 'PATCH'), 'the model pick never wrote settings');
-  assert.deepEqual(calls.find((c) => c.method === 'PATCH').body, { values: { 'media.stt_offline_model': 'ggml-tiny' } });
+  await until(() => text().includes('Installed'), 'the tile never rendered');
+  const rowInstall = [...doc.querySelectorAll('button')].find((el) => el.getAttribute('aria-label') === 'Install Whisper tiny — fastest, rough accuracy');
+  assert.ok(rowInstall, 'the uninstalled model row lost its Install action');
+  rowInstall.click();
+  await until(() => calls.some((c) => c.method === 'POST' && c.url === '/api/media/offline/stt/install'), 'the row install never posted');
+  assert.deepEqual(calls.find((c) => c.url.endsWith('/stt/install')).body, { model: 'ggml-tiny' },
+    'the row installs its own model');
+  assert.equal(calls.some((c) => c.method === 'PATCH'), false, 'installing must not write media.stt_offline_model');
   unmount(host);
 });
 
@@ -171,7 +175,7 @@ test('Remove asks the ticket’s confirmation and DELETEs only on confirm', asyn
     'GET /api/media/offline': status({ engineInstalled: true, models, selectedModel: 'ggml-small', ready: true }),
     'DELETE /api/media/offline/stt': [204, null],
   });
-  await until(() => text().includes('Ready'), 'the tile never rendered');
+  await until(() => text().includes('Installed'), 'the tile never rendered');
   button('Remove offline speech-to-text').click();
   await until(() => text().includes('Downloaded models will be deleted.'), 'the confirmation never opened');
   assert.equal(calls.some((c) => c.method === 'DELETE'), false, 'nothing is deleted before the owner confirms');
@@ -228,18 +232,32 @@ test('voice tile: unsupported platform offers no buttons', async () => {
   unmount(host);
 });
 
+test('voice tile: rows offer Install or Installed, never a selection', async () => {
+  const installed = VOICES.map((v) => ({ ...v, installed: v.id === 'id_ID-news_tts-medium' }));
+  const host = await mount({ 'GET /api/media/offline': status({}, { engineInstalled: true, voices: installed, selectedVoice: 'id_ID-news_tts-medium', ready: true }) });
+  await until(() => ttsTile()?.textContent.includes('Installed'), 'the voice tile never rendered');
+  const tile = ttsTile();
+  assert.equal(tile.querySelector('[role="radiogroup"]'), null, 'the voice list lost its radiogroup');
+  assert.equal(tile.querySelector('[role="radio"]'), null, 'a voice row still claims to be a radio');
+  const row = (text) => [...tile.querySelectorAll('div.rounded-lg')].find((el) => el.textContent.includes(text));
+  const licensed = row('Indonesian news voice');
+  const unlicensed = row('English librivox');
+  assert.ok(licensed.textContent.includes('Installed'), 'the installed voice row lost its Installed mark');
+  assert.equal(licensed.querySelector('button'), null, 'an installed voice still offers Install');
+  assert.ok([...unlicensed.querySelectorAll('button')].some((el) => el.getAttribute('aria-label') === 'Install English librivox voice (medium)'),
+    'the uninstalled voice row lost its Install action');
+  unmount(host);
+});
+
 test('voice tile: an unlicensed voice installs with consent false', async () => {
   const host = await mount({
     'GET /api/media/offline': status({}, { voices: VOICES }),
     'POST /api/media/offline/tts/install': [202, { kind: 'tts' }],
   });
   await until(() => ttsTile()?.textContent.includes('Not installed'), 'the voice tile never rendered');
-  // The licensed voice is the default pick; choose the unlicensed one.
-  const row = [...doc.querySelectorAll('[role="radio"]')].find((el) => el.textContent.includes('English librivox'));
-  assert.ok(row, 'the voice picker lost the unlicensed voice');
-  row.click();
-  await until(() => row.getAttribute('aria-checked') === 'true', 'the voice pick never registered');
-  button('Install offline text-to-speech').click();
+  const rowInstall = [...doc.querySelectorAll('button')].find((el) => el.getAttribute('aria-label') === 'Install English librivox voice (medium)');
+  assert.ok(rowInstall, 'the unlicensed voice row lost its Install action');
+  rowInstall.click();
   await until(() => ttsInstallCalls().length === 1, 'the install POST never fired');
   assert.deepEqual(ttsInstallCalls()[0].body, { voice: 'en_US-libritts_r-medium', consent: false },
     'an unlicensed voice posts consent false');
@@ -295,13 +313,18 @@ test('voice tile: tts frames drive its progress and done; stt frames stay on the
   await until(() => ttsStatusLine()?.textContent.includes('Downloading engine'), 'the voice progress line never rendered');
   assert.ok(ttsStatusLine().textContent.includes('10 MB of 20 MB'), 'the voice progress lost its bytes');
   assert.ok(sttStatusLine().textContent.includes('12 MB of 24 MB'), 'the STT progress line moved');
-  // Done reloads the status; the tile reads Ready with the voice label.
+  // Done reloads the status; the tile reads Installed without naming a voice.
   current = status(
     { installing: false, ready: true },
     { installing: false, engineInstalled: true, voices: installed, selectedVoice: 'id_ID-news_tts-medium', ready: true },
   );
   offline.offlineInstallFrame({ kind: 'tts', phase: 'done' });
-  await until(() => ttsTile()?.textContent.includes('Ready — Indonesian news voice (medium)'), 'the voice tile never read ready');
+  // Rows already read Installed for installed voices, so the wait is on the
+  // header detail line — the p that carries the tile's state word.
+  const detail = () => [...ttsTile().querySelectorAll('p')]
+    .find((p) => p.className.includes('mt-0.5'));
+  await until(() => detail()?.textContent.trim() === 'Installed', 'the voice tile never read installed');
+  assert.equal(detail()?.textContent.trim(), 'Installed', 'the header still names the selected voice');
   assert.equal(ttsStatusLine(), null, 'the progress line outlived done');
   unmount(host);
 });
@@ -316,14 +339,14 @@ test('voice tile: Remove asks confirm, DELETEs, and keeps Ready until the 204', 
       release = () => { current = status({}, { voices: VOICES }); res([204, null]); };
     }),
   });
-  await until(() => ttsTile()?.textContent.includes('Ready'), 'the voice tile never read ready');
+  await until(() => ttsTile()?.textContent.includes('Installed'), 'the voice tile never read installed');
   button('Remove offline text-to-speech').click();
   await until(() => dialog()?.textContent.includes('Downloaded voices will be deleted.'), 'the confirmation never opened');
   assert.equal(calls.some((c) => c.method === 'DELETE'), false, 'nothing is deleted before the owner confirms');
   dialogButton('Remove').click();
   await until(() => calls.some((c) => c.method === 'DELETE' && c.url === '/api/media/offline/tts'), 'the DELETE never fired');
   await sleep(30);
-  assert.ok(ttsTile()?.textContent.includes('Ready'), 'the tile cleared its state before the 204');
+  assert.ok(ttsTile()?.textContent.includes('Installed'), 'the tile cleared its state before the 204');
   release();
   await until(() => ttsTile()?.textContent.includes('Not installed'), 'the tile never returned to the install state');
   unmount(host);

@@ -7,9 +7,10 @@ import (
 )
 
 // Offline speech is the local engine pair behind the media offline
-// surface: whisper.cpp transcribes on this machine when no cloud
-// transcription role answers, and (once its catalog is cleared) piper
-// speaks. Nothing here runs at startup — engines resolve per call and a
+// surface: whisper.cpp transcribes and (once its catalog is cleared)
+// piper speaks, on this machine. ResolveSpeechSource is the one rule
+// that decides when they run instead of an assigned cloud model.
+// Nothing here runs at startup — engines resolve per call and a
 // missing binary or model is a per-call error, so the app boots with
 // nothing installed.
 //
@@ -240,13 +241,37 @@ type OfflineInstallProgress struct {
 	Message      string
 }
 
-// OfflineSTTReady is the offline transcription rung's readiness rule:
+// OfflineSTTReady is the offline transcription source's readiness rule:
 // a resolvable engine (managed copy, WHISPER_BIN, or PATH — the order the
 // per-call lookup uses) and the selected catalog model on disk in the
 // managed location. installed maps catalog id → present; selectedModel
 // is the owner's choice (the catalog default when unset).
 func OfflineSTTReady(engineResolvable bool, selectedModel string, installed map[string]bool) bool {
 	return engineResolvable && installed[selectedModel]
+}
+
+// SpeechSource is the engine a speech role runs: the assigned cloud model,
+// the installed offline engine, or nothing.
+type SpeechSource int
+
+const (
+	SpeechSourceUnset SpeechSource = iota
+	SpeechSourceCloud
+	SpeechSourceOffline
+)
+
+// ResolveSpeechSource is the one rule every speech path follows, for both
+// transcription and speech: the cloud model when the role assigns one, else
+// the offline engine when it and the selected offline model or voice are
+// ready, else unset. A cloud call that fails never falls back to offline.
+func ResolveSpeechSource(cloudAssigned, offlineReady bool) SpeechSource {
+	switch {
+	case cloudAssigned:
+		return SpeechSourceCloud
+	case offlineReady:
+		return SpeechSourceOffline
+	}
+	return SpeechSourceUnset
 }
 
 // OfflineTranscriptionRequest asks the local engine for the words in
@@ -260,8 +285,8 @@ type OfflineTranscriptionRequest struct {
 
 // OfflineTranscriber reads audio with a locally installed speech engine.
 // Nothing leaves the machine, so it needs no role assignment and no send
-// consent — the read_media ladder picks it only when the cloud rung
-// cannot serve.
+// consent — ResolveSpeechSource picks it when the role assigns no cloud
+// model and the engine is ready.
 type OfflineTranscriber interface {
 	Transcribe(ctx context.Context, req OfflineTranscriptionRequest) (string, error)
 	// Identity names the reader for transcript cache keys — the engine,

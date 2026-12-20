@@ -106,6 +106,11 @@ func (r *Registry) Load(ctx context.Context, list []External) {
 		}
 		e.tools = 0
 		for _, t := range listed {
+			// The computer server never offers listen — it needs the
+			// Mercury host's voice protocol NusaShell does not speak.
+			if e.cfg.Name == dservice.ComputerMCPServer && dservice.ComputerToolHidden(t.Name) {
+				continue
+			}
 			name := toolName(e.cfg.Name, t.Name)
 			if _, taken := tools[name]; taken {
 				// Sanitize+truncate can map two declared names onto one

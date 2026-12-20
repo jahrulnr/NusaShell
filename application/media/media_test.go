@@ -992,10 +992,11 @@ func speechCatalog(t *testing.T) *aggregate.Provider {
 	return &p
 }
 
-// TestSpeakLadder walks the speak ladder: cloud first, the installed
-// offline voice when the cloud cannot answer, the cloud error when the
-// voice is not ready.
-func TestSpeakLadder(t *testing.T) {
+// TestSpeakSourceRule walks the speech-source rule: an assigned cloud
+// model runs and its failure is the answer — never a fall-through to the
+// installed offline voice; an empty role runs the ready offline voice;
+// neither refuses with the unset message.
+func TestSpeakSourceRule(t *testing.T) {
 	voice := dservice.OfflineTTSVoices()[0].ID
 	cloudMedia := dservice.Media{MediaType: "audio/wav", Data: []byte("cloud")}
 	offlineMedia := dservice.Media{MediaType: "audio/wav", Data: []byte("offline")}
@@ -1027,25 +1028,25 @@ func TestSpeakLadder(t *testing.T) {
 		}
 	})
 
-	t.Run("cloud fails, offline ready", func(t *testing.T) {
-		cloud := &speechAdapter{err: errors.New("cloud down")}
+	t.Run("cloud fails never falls back to offline", func(t *testing.T) {
+		cloud := &speechAdapter{err: apperror.New(502, "the provider did not answer", nil)}
 		synth := &fakeSynthesizer{data: offlineMedia.Data}
 		app := newApp(cloud, readyOffline(synth), speakRoles)
-		out, err := app.Speak(context.Background(), dservice.SpeechRequest{Text: "halo"})
-		if err != nil || string(out.Data) != "offline" {
-			t.Fatalf("out = %q, %v", out.Data, err)
+		_, err := app.Speak(context.Background(), dservice.SpeechRequest{Text: "halo"})
+		if err == nil || !strings.Contains(err.Error(), "or/tts-1") || !strings.Contains(err.Error(), "the provider did not answer") {
+			t.Fatalf("err = %v, want the cloud error naming the model", err)
 		}
-		if cloud.calls != 1 || synth.calls != 1 || synth.req.VoiceID != voice {
-			t.Fatalf("cloud %d, synth %+v", cloud.calls, synth.req)
+		if cloud.calls != 1 || synth.calls != 0 {
+			t.Fatalf("cloud %d, synth %d — the offline voice must not run", cloud.calls, synth.calls)
 		}
 	})
 
 	t.Run("cloud fails, offline not ready", func(t *testing.T) {
-		cloud := &speechAdapter{err: errors.New("cloud down")}
+		cloud := &speechAdapter{err: apperror.New(502, "the provider did not answer", nil)}
 		synth := &fakeSynthesizer{data: offlineMedia.Data}
 		app := newApp(cloud, coldOffline(synth), speakRoles)
 		_, err := app.Speak(context.Background(), dservice.SpeechRequest{Text: "halo"})
-		if err == nil || err.Error() != "cloud down" {
+		if err == nil || !strings.Contains(err.Error(), "or/tts-1") {
 			t.Fatalf("err = %v, want the cloud error", err)
 		}
 		if synth.calls != 0 {
@@ -1071,8 +1072,9 @@ func TestSpeakLadder(t *testing.T) {
 		synth := &fakeSynthesizer{data: offlineMedia.Data}
 		app := newApp(cloud, coldOffline(synth), Roles{})
 		_, err := app.Speak(context.Background(), dservice.SpeechRequest{Text: "halo"})
-		if err == nil || !strings.Contains(err.Error(), "no speech model is set") {
-			t.Fatalf("err = %v, want the no-model refusal", err)
+		want := "no text-to-speech is set — pick a model in Settings → Models (a cloud model, or an installed offline voice)"
+		if err == nil || err.Error() != want || apperror.As(err).StatusCode() != 409 {
+			t.Fatalf("err = %v, want the unset refusal %q", err, want)
 		}
 		if cloud.calls != 0 || synth.calls != 0 {
 			t.Fatalf("cloud %d, synth %d", cloud.calls, synth.calls)
@@ -1116,12 +1118,120 @@ func TestSpeakLadder(t *testing.T) {
 		}
 	})
 
-	t.Run("no offline rung keeps the cloud error", func(t *testing.T) {
-		cloud := &speechAdapter{err: errors.New("cloud down")}
+	t.Run("cloud assigned, no offline rung", func(t *testing.T) {
+		cloud := &speechAdapter{err: apperror.New(502, "the provider did not answer", nil)}
 		app := newApp(cloud, nil, speakRoles)
 		_, err := app.Speak(context.Background(), dservice.SpeechRequest{Text: "halo"})
-		if err == nil || err.Error() != "cloud down" {
-			t.Fatalf("err = %v", err)
+		if err == nil || !strings.Contains(err.Error(), "or/tts-1") {
+			t.Fatalf("err = %v, want the cloud error naming the model", err)
+		}
+	})
+}
+
+// offlineSTTFake is the installed whisper engine, scripted per test: it
+// records the request and answers with a scripted transcript.
+type offlineSTTFake struct {
+	calls int
+	req   dservice.OfflineTranscriptionRequest
+	text  string
+	err   error
+	ready bool
+}
+
+func (o *offlineSTTFake) Transcribe(_ context.Context, req dservice.OfflineTranscriptionRequest) (string, error) {
+	o.calls++
+	o.req = req
+	if o.err != nil {
+		return "", o.err
+	}
+	return o.text, nil
+}
+
+func (o *offlineSTTFake) Identity() string { return "offline/whisper/ggml-small" }
+func (o *offlineSTTFake) Available() bool  { return o.ready }
+
+// sttCloud is the cloud transcription adapter, scripted per test.
+type sttCloud struct {
+	calls int
+	text  string
+	err   error
+}
+
+func (s *sttCloud) Transcribe(context.Context, *aggregate.Provider, string, entity.Model, dservice.TranscriptionRequest) (string, error) {
+	s.calls++
+	if s.err != nil {
+		return "", s.err
+	}
+	return s.text, nil
+}
+
+// TestTranscribeSourceRule walks the transcription side of the
+// speech-source rule — the path the composer's voice input and the
+// media MCP transcribe tool share: an assigned cloud model runs and its
+// failure is the answer; an empty role runs the ready offline engine;
+// neither refuses with the unset message.
+func TestTranscribeSourceRule(t *testing.T) {
+	ctx := context.Background()
+	req := dservice.TranscriptionRequest{
+		Audio:    dservice.Media{MediaType: "audio/mpeg", Data: []byte("clip")},
+		Language: "id",
+	}
+	cloudRoles := Roles{Transcription: Assignment{ProviderID: "or", ModelID: "transcribe"}}
+	newApp := func(cloud *sttCloud, off dservice.OfflineTranscriber, roles Roles) *App {
+		return New(providers{prov: forCatalog(t)}, func() (Roles, error) { return roles, nil },
+			Adapters{Transcription: cloud, OfflineTranscriber: off}, testCredentials{}, nil)
+	}
+
+	t.Run("cloud assigned wins over ready offline", func(t *testing.T) {
+		cloud, off := &sttCloud{text: "cloud words"}, &offlineSTTFake{text: "offline words", ready: true}
+		got, err := newApp(cloud, off, cloudRoles).Transcribe(ctx, req)
+		if err != nil || got != "cloud words" || cloud.calls != 1 || off.calls != 0 {
+			t.Fatalf("got %q err %v cloud %d offline %d", got, err, cloud.calls, off.calls)
+		}
+	})
+
+	t.Run("empty role runs the offline engine", func(t *testing.T) {
+		cloud, off := &sttCloud{text: "cloud words"}, &offlineSTTFake{text: "offline words", ready: true}
+		got, err := newApp(cloud, off, Roles{}).Transcribe(ctx, req)
+		if err != nil || got != "offline words" || cloud.calls != 0 || off.calls != 1 {
+			t.Fatalf("got %q err %v cloud %d offline %d", got, err, cloud.calls, off.calls)
+		}
+		if off.req.Audio.MediaType != "audio/mpeg" || string(off.req.Audio.Data) != "clip" || off.req.Language != "id" || off.req.Model != "" {
+			t.Fatalf("offline request = %+v", off.req)
+		}
+	})
+
+	t.Run("cloud failure never falls back", func(t *testing.T) {
+		cloud := &sttCloud{err: apperror.New(502, "the provider did not answer", nil)}
+		off := &offlineSTTFake{text: "offline words", ready: true}
+		if _, err := newApp(cloud, off, cloudRoles).Transcribe(ctx, req); err == nil {
+			t.Fatal("expected the cloud error")
+		}
+		if off.calls != 0 {
+			t.Fatalf("offline engine called %d times after a cloud failure", off.calls)
+		}
+	})
+
+	t.Run("cloud assigned without the adapter stays a cloud error", func(t *testing.T) {
+		off := &offlineSTTFake{text: "offline words", ready: true}
+		app := New(providers{prov: forCatalog(t)}, func() (Roles, error) { return cloudRoles, nil },
+			Adapters{OfflineTranscriber: off}, testCredentials{}, nil)
+		if _, err := app.Transcribe(ctx, req); apperror.As(err).StatusCode() != 501 || off.calls != 0 {
+			t.Fatalf("err %v, offline calls %d — an assigned cloud role never goes offline", err, off.calls)
+		}
+	})
+
+	t.Run("nothing set refuses", func(t *testing.T) {
+		want := "no speech-to-text is set — pick a model in Settings → Models (a cloud model, or an installed offline Whisper model)"
+		app := newApp(&sttCloud{}, nil, Roles{})
+		_, err := app.Transcribe(ctx, req)
+		if err == nil || err.Error() != want || apperror.As(err).StatusCode() != 409 {
+			t.Fatalf("err = %v, want the unset refusal %q", err, want)
+		}
+		app = newApp(&sttCloud{}, &offlineSTTFake{ready: false}, Roles{})
+		_, err = app.Transcribe(ctx, req)
+		if err == nil || err.Error() != want {
+			t.Fatalf("not-ready offline: err = %v, want %q", err, want)
 		}
 	})
 }
