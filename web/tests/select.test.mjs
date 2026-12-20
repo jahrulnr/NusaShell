@@ -1,10 +1,12 @@
 // The Select's resync is what a refused pick depends on: slim-select marks
 // the choice at once, so when the server keeps the old value the control
 // must be pushed back onto it — and `value` never moved to ask for that.
-import './env.mjs';
+import { sleep } from './env.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { selectResync } from '../components/ui.js';
+import { selectResync, Select } from '../components/ui.js';
+import { installDOM, doc } from './dom.mjs';
+import { html, render } from '/vendor/preact/htm-preact.mjs';
 
 const OPTS = [
   { value: 'accept-edits', text: 'Code' },
@@ -64,4 +66,44 @@ test('grouped options mark the stored value inside their group', () => {
   selectResync(el, ss, 'accept-edits', grouped);
   const flat = pushed.at(-1).flatMap((e) => e.options || [e]);
   assert.equal(flat.find((o) => o.selected)?.value, 'accept-edits');
+});
+
+test('an option search field reaches slim-select as data.search', () => {
+  const { el, ss, pushed } = harness();
+  selectResync(el, ss, 'a', [
+    { value: 'a', text: 'TypeSafe: Jev 1.13', search: 'typesafe/jev-1.13' },
+    { value: 'b', text: 'Plain' },
+  ]);
+  const [withSearch, without] = pushed.at(-1);
+  assert.deepEqual(withSearch.data, { search: 'typesafe/jev-1.13' });
+  assert.equal('data' in without, false, 'an option without search pushes no data');
+});
+
+// The Select's searchFilter is what makes a model id findable: the query's
+// every word must appear in the option text plus the raw id carried as
+// data.search. slim-select reads the filter from the events it is given.
+test('a mounted Select hands slim-select a searchFilter over text plus search data', async () => {
+  const restore = installDOM();
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  try {
+    render(html`<${Select} label="Model" search value="a" onChange=${() => {}}
+      options=${[{ value: 'a', text: 'NVIDIA: Nemotron 3.5 Decision 8B (free)', search: 'nvidia/nemotron-3.5-decision-8b:free' }]} />`, host);
+    let slim;
+    for (let i = 0; i < 100 && !slim; i++) {
+      await sleep(10);
+      slim = host.querySelector('select')?._slim;
+    }
+    assert.ok(slim, 'the SlimSelect double never mounted');
+    const filter = slim.events.searchFilter;
+    assert.equal(typeof filter, 'function', 'the constructor got no searchFilter');
+    const opt = { text: 'NVIDIA: Nemotron 3.5 Decision 8B (free)', data: { search: 'nvidia/nemotron-3.5-decision-8b:free' } };
+    assert.equal(filter(opt, 'nvidia/nemotron-3.5'), true, 'the raw id prefix matches through data.search');
+    assert.equal(filter(opt, 'mistral'), false);
+    assert.equal(filter({ text: opt.text, data: {} }, 'nemotron 8b'), true, 'an option without search data still matches its text');
+  } finally {
+    render(null, host);
+    host.remove();
+    restore();
+  }
 });

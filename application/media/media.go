@@ -5,7 +5,6 @@ package appmedia
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -29,12 +28,14 @@ type Assignment struct {
 
 // Roles is the owner's media assignment at one moment.
 type Roles struct {
-	Embedding     Assignment
-	Image         Assignment
-	Video         Assignment
-	Speech        Assignment
-	Transcription Assignment
-	Music         Assignment
+	Embedding      Assignment
+	Image          Assignment
+	Video          Assignment
+	Speech         Assignment
+	Transcription  Assignment
+	Vision         Assignment
+	ReadingConsent bool
+	Music          Assignment
 	// Rerank orders memory recall. RerankEnabled is the owner's memory.rerank
 	// switch: a set role runs nothing while the switch is off.
 	Rerank        Assignment
@@ -52,6 +53,7 @@ type OfflineSpeaker interface {
 // Adapters are the generation families; a nil one means the build
 // cannot do that job.
 type Adapters struct {
+	Description   dservice.DescriptionModelService
 	Embedding     dservice.EmbeddingModelService
 	Rerank        dservice.RerankModelService
 	Image         dservice.ImageModelService
@@ -166,38 +168,8 @@ func (a *App) generateImage(ctx context.Context, prov *aggregate.Provider, model
 }
 
 func (a *App) Speak(ctx context.Context, req dservice.SpeechRequest) (dservice.Media, error) {
-	if a.adapters.Speech == nil {
-		return a.speakFallback(ctx, req, apperror.New(501, "speech is not available in this build", nil))
-	}
-	prov, model, err := a.resolve(ctx, "speech", enum.ModelTypeSpeech, func(r Roles) Assignment { return r.Speech })
-	if err != nil {
-		return a.speakFallback(ctx, req, err)
-	}
-	out, err := a.speak(ctx, prov, model, model.MediaOptions(), req)
-	if err != nil {
-		return a.speakFallback(ctx, req, err)
-	}
-	return out, nil
-}
-
-// speakFallback is the ladder's second rung: the installed offline
-// voice answers when it can. Its not-ready answer keeps the cloud error
-// — the existing "no speech model" refusal or the call's own failure —
-// while a real offline failure (a voice mismatch, a synthesis error) is
-// the error returned.
-func (a *App) speakFallback(ctx context.Context, req dservice.SpeechRequest, cloudErr error) (dservice.Media, error) {
-	if a.adapters.Offline == nil {
-		return dservice.Media{}, cloudErr
-	}
-	media, err := a.adapters.Offline.SpeakOffline(ctx, req)
-	switch {
-	case err == nil:
-		return media, nil
-	case errors.Is(err, errOfflineNotReady):
-		return dservice.Media{}, cloudErr
-	default:
-		return dservice.Media{}, err
-	}
+	out, _, err := a.speakRole(ctx, req)
+	return out, err
 }
 
 // SpeakWith runs one speech request on an explicitly bound model.
@@ -246,25 +218,7 @@ func (a *App) Transcribe(ctx context.Context, req dservice.TranscriptionRequest)
 	if err != nil {
 		return "", err
 	}
-	bearer, err := a.bearer(ctx, prov)
-	if err != nil {
-		return "", err
-	}
-	// As for speech: a saved default fills only what the caller left empty.
-	o, err := a.options(ctx, prov, bearer.Token, model, enum.ModelTypeTranscription, model.MediaOptions())
-	if err != nil {
-		return "", err
-	}
-	if v, ok := o.Values["language"].(string); ok && req.Language == "" {
-		req.Language = v
-	}
-	if v, ok := o.Values["prompt"].(string); ok && req.Prompt == "" {
-		req.Prompt = v
-	}
-	started := time.Now()
-	out, err := a.adapters.Transcription.Transcribe(ctx, prov, bearer.Token, model, req)
-	a.recordCall(ctx, prov, model, enum.CallPurposeTranscription, 1, started, err)
-	return out, err
+	return a.transcribe(ctx, prov, model, req)
 }
 
 func (a *App) GenerateVideo(ctx context.Context, req dservice.VideoRequest, progress dservice.VideoProgress) (dservice.Media, error) {
@@ -341,21 +295,8 @@ func (a *App) generateVideo(ctx context.Context, prov *aggregate.Provider, model
 }
 
 func (a *App) GenerateMusic(ctx context.Context, req dservice.MusicRequest) (dservice.MusicResult, error) {
-	if a.adapters.Music == nil {
-		return dservice.MusicResult{}, apperror.New(501, "music generation is not available in this build", nil)
-	}
-	roles, err := a.roles()
-	if err != nil {
-		return dservice.MusicResult{}, apperror.New(500, "could not read the model settings", err)
-	}
-	if roles.Music.ProviderID == "" || roles.Music.ModelID == "" {
-		return dservice.MusicResult{}, apperror.New(409, "Music generation is off. Set the Music model in Settings → Models.", nil)
-	}
-	prov, model, err := a.resolveAssignment(ctx, "music", enum.ModelTypeMusic, roles.Music)
-	if err != nil {
-		return dservice.MusicResult{}, err
-	}
-	return a.music(ctx, prov, model, model.MediaOptions(), req)
+	out, _, err := a.musicRole(ctx, req)
+	return out, err
 }
 
 // GenerateMusicWith runs one music request on an explicitly bound model —
@@ -677,9 +618,9 @@ func (a *App) resolveAssignment(ctx context.Context, role string, kind enum.Mode
 	return prov, model, nil
 }
 
-// resolveExplicit loads the provider and catalog model a studio room is
-// bound to. There is no role fallback: the binding is the whole route, and
-// it must serve the room's media kind.
+// resolveExplicit loads an explicitly named provider and catalog model. There
+// is no role fallback: the binding is the whole route, and it must serve the
+// requested media kind.
 func (a *App) resolveExplicit(ctx context.Context, providerID, modelID string, kind enum.ModelType) (*aggregate.Provider, entity.Model, error) {
 	if providerID == "" || modelID == "" {
 		return nil, entity.Model{}, apperror.New(409, fmt.Sprintf("the studio room has no %s model bound", kind), nil)
@@ -690,10 +631,15 @@ func (a *App) resolveExplicit(ctx context.Context, providerID, modelID string, k
 	}
 	model, ok := prov.Model(modelID)
 	if !ok {
-		return nil, entity.Model{}, apperror.New(404, fmt.Sprintf("the studio model %s is no longer in provider %s's catalog", modelID, providerID), nil)
+		return nil, entity.Model{}, apperror.New(404, fmt.Sprintf("the model %s is no longer in provider %s's catalog", modelID, providerID), nil)
 	}
 	if !model.ServesType(kind) {
-		return nil, entity.Model{}, apperror.New(400, fmt.Sprintf("the studio binding names %s, which is not a %s model", modelID, kind), nil)
+		article := "a"
+		kindName := string(kind)
+		if len(kindName) > 0 && (kindName[0] == 'a' || kindName[0] == 'e' || kindName[0] == 'i' || kindName[0] == 'o' || kindName[0] == 'u') {
+			article = "an"
+		}
+		return nil, entity.Model{}, apperror.New(400, fmt.Sprintf("%s on %s is not %s %s model", modelID, providerID, article, kind), nil)
 	}
 	return prov, model, nil
 }

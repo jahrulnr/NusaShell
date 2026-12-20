@@ -85,19 +85,12 @@ const (
 
 // RepoView is one of the place's folders and whether the host's git serves it.
 // A discovered nested repository is a RepoView of its own, with Path equal to
-// its root. Scan reports a folder whose nested search was cut short or failed.
+// its root.
 type RepoView struct {
-	Path      string    `json:"path"`
-	Available bool      `json:"available"`
-	RepoRoot  string    `json:"repoRoot,omitempty"`
-	Reason    string    `json:"reason,omitempty"`
-	Detail    string    `json:"detail,omitempty"`
-	Scan      *ScanView `json:"scan,omitempty"`
-}
-
-// ScanView is the state of a folder's nested-repository scan.
-type ScanView struct {
-	Truncated bool   `json:"truncated,omitempty"`
+	Path      string `json:"path"`
+	Available bool   `json:"available"`
+	RepoRoot  string `json:"repoRoot,omitempty"`
+	Reason    string `json:"reason,omitempty"`
 	Detail    string `json:"detail,omitempty"`
 }
 
@@ -184,17 +177,17 @@ func (a *App) Repos(ctx context.Context, p appconversation.Place) ([]RepoView, e
 			return nil, gitError(err)
 		case errors.As(err, &unavailable) && unavailable.Reason == dservice.GitMissingDir:
 		case err != nil:
-			view.Scan = &ScanView{Detail: err.Error()}
-		case found.Truncated:
-			view.Scan = &ScanView{Truncated: true}
+			a.log.Warn("nested repository scan failed", "root", root, "error", err)
 		}
 		out = append(out, view)
-		for _, nested := range found.Repos {
-			if seen[filepath.Clean(nested)] {
-				continue
+		if err == nil {
+			for _, nested := range found.Repos {
+				if seen[filepath.Clean(nested)] {
+					continue
+				}
+				seen[filepath.Clean(nested)] = true
+				out = append(out, RepoView{Path: nested, Available: true, RepoRoot: nested})
 			}
-			seen[filepath.Clean(nested)] = true
-			out = append(out, RepoView{Path: nested, Available: true, RepoRoot: nested})
 		}
 	}
 	return out, nil

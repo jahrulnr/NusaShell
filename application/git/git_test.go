@@ -1,9 +1,11 @@
 package appgit
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"strings"
 	"testing"
@@ -300,11 +302,11 @@ func TestRepos(t *testing.T) {
 		}
 	})
 
-	t.Run("nested repositories follow their folder once, and a cut scan says so", func(t *testing.T) {
+	t.Run("nested repositories follow their folder once", func(t *testing.T) {
 		r := newRig("/w/a", "/w/b")
 		r.git.discovered = map[string]dservice.GitDiscovery{
 			"/w/a": {Repos: []string{"/w/a", "/w/a/src/x", "/w/a/src/y"}},
-			"/w/b": {Repos: []string{"/w/b/z"}, Truncated: true},
+			"/w/b": {Repos: []string{"/w/b/z"}},
 		}
 		got, err := r.app.Repos(ctx, thread)
 		if err != nil {
@@ -314,7 +316,7 @@ func TestRepos(t *testing.T) {
 			{Path: "/w/a", Available: true, RepoRoot: "/w/a"},
 			{Path: "/w/a/src/x", Available: true, RepoRoot: "/w/a/src/x"},
 			{Path: "/w/a/src/y", Available: true, RepoRoot: "/w/a/src/y"},
-			{Path: "/w/b", Available: true, RepoRoot: "/w/b", Scan: &ScanView{Truncated: true}},
+			{Path: "/w/b", Available: true, RepoRoot: "/w/b"},
 			{Path: "/w/b/z", Available: true, RepoRoot: "/w/b/z"},
 		}
 		if !reflect.DeepEqual(got, want) {
@@ -344,20 +346,25 @@ func TestRepos(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(got) != 1 || got[0].Reason != dservice.GitMissingDir || got[0].Scan != nil {
+		if len(got) != 1 || got[0].Reason != dservice.GitMissingDir {
 			t.Fatalf("repos = %+v", got)
 		}
 	})
 
-	t.Run("a failed nested scan keeps the folder and names the failure", func(t *testing.T) {
+	t.Run("a failed nested scan keeps the folder, omits nested entries, and warns", func(t *testing.T) {
 		r := newRig("/w/a")
 		r.git.discoverErr = map[string]error{"/w/a": &dservice.GitUnavailable{Reason: dservice.GitFailed, Detail: "too many ignored paths"}}
+		var logs bytes.Buffer
+		r.app.log = slog.New(slog.NewTextHandler(&logs, nil))
 		got, err := r.app.Repos(ctx, thread)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(got) != 1 || !got[0].Available || got[0].Scan == nil || got[0].Scan.Detail != "too many ignored paths" {
+		if len(got) != 1 || !got[0].Available {
 			t.Fatalf("repos = %+v", got)
+		}
+		if text := logs.String(); !strings.Contains(text, "nested repository scan failed") || !strings.Contains(text, `root=/w/a`) || !strings.Contains(text, "too many ignored paths") {
+			t.Fatalf("warning = %q", text)
 		}
 	})
 

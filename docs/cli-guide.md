@@ -1237,6 +1237,115 @@ The owner-only **Enable global memory** and **Enable project memory** gates are
 edited in the WebUI project dialog, not through the CLI or the agent-facing
 project tools; agent-created projects keep both gates enabled.
 
+## Media and utility calls: describe, embedding, rerank, create
+
+These four commands call the running NusaShell server; use `--addr HOST:PORT`
+to choose it, else `$NUSASHELL_ADDR` or the configured port. The server exposes
+them at `/api/media/describe`, `/api/media/embeddings`, `/api/media/rerank`, and
+`/api/media/generations`; see the [API contract](api/contract.md).
+
+An optional `--model provider-id/model-id` is split at the first `/` and
+selects a model for this call only; it never changes the configured role.
+Results go to stdout, while model identity and diagnostics go to stderr.
+Usage errors exit 2 before the command calls the server; runtime and server
+errors exit 1. Ctrl-C cancels an in-flight call.
+
+### `nusashell describe`
+
+```sh
+nusashell describe (--image PATH | --audio PATH | --video PATH) [--prompt TEXT] [--model PROVIDER/MODEL]
+```
+
+Reads one file through the configured role: `--image` and `--video` use
+`models.vision`; `--audio` uses `models.transcription`. A vision model must
+declare video input for `--video`. Image and video require `--prompt`; audio
+prints the transcript and refuses `--prompt`. `describe --audio` requires a
+speech-to-text model; it does not use the offline whisper engine. A file is
+sent only when `media.reading_consent` is on in Settings → Models.
+
+- `--image PATH`, `--audio PATH`, `--video PATH` — give exactly one input file.
+- `--prompt TEXT` — question for an image or video.
+- `--model provider-id/model-id` — one-call override; the role stays unchanged.
+
+```sh
+nusashell describe --image ./chart.png --prompt "Read the values" --model openrouter/google/gemini-2.5-flash
+nusashell describe --audio ./voice.m4a
+```
+
+The answer text plus a newline is the only stdout output. `model: <identity>`
+and errors go to stderr.
+
+### `nusashell embedding`
+
+```sh
+nusashell embedding [--model PROVIDER/MODEL] [TEXT...]
+```
+
+Embeds 1–256 non-blank texts with the `models.embedding` role, or a one-call
+`--model` override that does not change that role. If no `TEXT` arguments are
+given, the command reads one text per stdin line. A blank line is an error; a
+final newline does not create another text. If positional text is supplied,
+stdin is not read.
+
+```sh
+nusashell embedding "first text" "second text"
+printf 'alpha\nbeta\n' | nusashell embedding
+```
+
+Stdout is one JSON line with one vector per input in the same order:
+`{"model":"provider/model","vectors":[[...],...]}`. The model identity and
+diagnostics go to stderr; no result data is printed there.
+
+### `nusashell rerank`
+
+```sh
+nusashell rerank --query TEXT --document TEXT [--document TEXT...] [--model PROVIDER/MODEL]
+```
+
+Requires a non-blank query and 1–256 non-blank documents. It uses
+`models.rerank` unless a one-call `--model` override is supplied; the override
+does not change the role. `memory.rerank` does not apply to this command.
+
+```sh
+nusashell rerank --query "reset password" --document "Account recovery steps" --document "Pricing table"
+```
+
+Stdout is one JSON line, with results in descending score order and ties kept
+in input order:
+`{"model":"provider/model","results":[{"index":0,"score":0.91,"document":"..."},...]}`.
+The model identity and diagnostics go to stderr.
+
+### `nusashell create`
+
+```sh
+nusashell create (--image | --video | --tts | --music) --prompt TEXT [--model PROVIDER/MODEL] [--output-dir DIR] [references...]
+```
+
+Creates one file using the matching role: `models.image`, `models.video`,
+`models.speech` for TTS, or `models.music`. `--model provider-id/model-id`
+overrides that role for one call only. `--prompt` is required and is the exact
+text spoken by `--tts`.
+
+- `--reference PATH` is repeatable for `--image` and accepts image files. For
+  `--music`, it accepts at most one image that the track should follow.
+- `--first-frame PATH` and `--last-frame PATH` each accept one image for
+  `--video`.
+- `--audio-reference PATH` is repeatable for `--video` and accepts audio files.
+- References do not apply to TTS. The flags are rejected for other kinds too.
+- `--output-dir DIR` must name an existing directory; the default is the
+  current directory.
+
+```sh
+nusashell create --image --prompt "make it night" --reference ./day.png
+nusashell create --tts --prompt "Words to speak" --output-dir ./out
+```
+
+A generated file is named `nusashell-<kind>-<YYYYMMDD-HHMMSS>-<8 hex>.<ext>`
+using local time; existing files are never overwritten. Stdout contains only the saved path,
+while `model: <identity>`, diagnostics, and video's `waiting for the video —
+this can take minutes` line go to stderr. Video progress is not streamed.
+A partial output file is removed if the response copy fails.
+
 ## Conversations
 
 A turn persists your message first, then runs on the room's runtime. On a

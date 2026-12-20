@@ -3,6 +3,7 @@ import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/prea
 import SlimSelect from '/vendor/slim-select/slimselect.es.js';
 import { state, emit, useStore, dismissToast } from '../lib/store.js';
 import { chooseSide } from '../lib/placement.js';
+import { searchMatches } from '../lib/search.js';
 import { Icon } from './icons.js';
 
 export const cx = (...a) => a.filter(Boolean).join(' ');
@@ -396,6 +397,10 @@ export function Select({ value, options, onChange, search = false, class: cls = 
         // it: the value shows only when the server reflects it back.
         beforeChange: deferSelection ? (sel) => { const v = sel[0]?.value; if (v && v !== el.current._value) { cb.current(v); ss.current.close(); } return false; } : undefined,
         afterChange: (sel) => { const v = sel[0]?.value; if (v !== undefined && v !== el.current._value) { el.current._value = v; cb.current(v); } },
+        // slim-select reads its filter from events, not settings: every
+        // query word must appear in the option text plus the extra
+        // `search` data a model option carries (its raw id).
+        searchFilter: (opt, query) => searchMatches(`${opt.text} ${opt.data?.search ?? ''}`, query),
       },
     });
     // A scroll inside a dialog's container never reaches slim-select's window
@@ -435,7 +440,7 @@ export function selectResync(el, ss, value, options) {
   el._value = value;
   // An entry with options is a labelled group of them. A placeholder option
   // keeps its flag so slim-select can show it as the empty choice's text.
-  const opt = (o) => ({ value: o.value, text: o.text, selected: o.value === value, ...(o.placeholder ? { placeholder: true } : {}) });
+  const opt = (o) => ({ value: o.value, text: o.text, selected: o.value === value, ...(o.placeholder ? { placeholder: true } : {}), ...(o.search ? { data: { search: o.search } } : {}) });
   ss.setData(options.map((o) => (o.options ? { label: o.label, options: o.options.map(opt) } : opt(o))));
   return true;
 }

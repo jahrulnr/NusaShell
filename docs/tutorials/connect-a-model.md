@@ -42,4 +42,18 @@ A reply from a model that declares audio output (for example `openai/gpt-audio`)
 - **Local endpoint unreachable:** make sure its server is running and its address is reachable from the machine running NusaShell.
 - **Need endpoint-specific settings:** see [provider adapters](../adapters.md) and the [CLI guide](../cli-guide.md).
 
+## Try a role from the terminal
+
+With the server running and roles assigned in **Settings → Models**, these
+commands check an image-reading role, embedding role, and speech role:
+
+```sh
+nusashell describe --image ./chart.png --prompt "Read the chart title"
+nusashell embedding "A short test sentence"
+nusashell create --tts --prompt "The speech role is ready"
+```
+
+See [Media and utility calls in the CLI guide](../cli-guide.md#media-and-utility-calls-describe-embedding-rerank-create)
+for role details, overrides, and output behavior.
+
 Next: [send your first message](first-run.md#first-run-checklist), [use an ACP agent](use-an-agent.md), or [organize work into projects](projects-and-folders.md).

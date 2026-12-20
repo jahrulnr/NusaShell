@@ -9,7 +9,8 @@ import { state, useStore, toast } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
 import { selection, setSelection, setFusion, loadProviders, loadAgents, loadAgentModels, isBusy, loadAgentOptions, sessionOptionValue, setSessionOption, agentOptionMap, setStudioModel, studioKind } from '../lib/chat.js';
 import { studioModelServes } from '../lib/studio-capabilities.js';
-import { groupCatalogModels, modelRowId, normalizeSearch, rankModels, shortModelName, variantOptions, variantRepick } from '../lib/models.js';
+import { groupCatalogModels, modelRowId, rankModels, shortModelName, variantOptions, variantRepick } from '../lib/models.js';
+import { normalizeSearchText, searchMatches } from '../lib/search.js';
 import { pinnedModelIds, recentModelIds, togglePinnedModel } from '../lib/model-prefs.js';
 import { readRecentFolders, recordRecentFolder, removeRecentFolder } from '../lib/recent-folders.js';
 import { Icon } from './icons.js';
@@ -104,10 +105,9 @@ const PICKER_GROUP_VISIBLE = 5;
 // models that positively serve the room's medium, broken providers out —
 // the same set a fresh studio seed may pick from.
 export function studioCatalogGroups(providers, kind, needle = '') {
-  const hit = (...xs) => !needle || xs.some((x) => String(x || '').toLowerCase().includes(needle));
   return (providers || []).filter((g) => !g.broken).map((g) => {
     const models = groupCatalogModels((g.models || []).filter((m) => studioModelServes(m, kind)), { source: 'provider' })
-      .filter((m) => hit(m.name, m.id, g.id, g.name));
+      .filter((m) => searchMatches([m.name, m.id, g.id, g.name].join(' '), needle));
     return { kind: 'provider', id: g.id, name: g.name || g.id, broken: g.broken, models };
   }).filter((x) => x.models.length);
 }
@@ -383,9 +383,7 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
     const out = [];
     const pinSet = new Set(pins);
     const selShort = modelRowId(sel.modelId || '');
-    const searching = normalizeSearch(q) !== '';
-    const needle = q.trim().toLowerCase();
-    const hit = (...xs) => !needle || xs.some((x) => String(x || '').toLowerCase().includes(needle));
+    const searching = normalizeSearchText(q) !== '';
     const info = simple ? {} : room?.info || {};
     const healthRuntime = info.runtime || sel.runtime;
     const broken = isBindingBroken(info);
@@ -422,9 +420,10 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
     // form field (simple) picks one runtime, not a pair — unless the caller
     // opts into fusions (the automation editor), where the rows come from
     // the ready catalog only.
+    const fusionMatch = (f) => searchMatches([f.name, f.description, sideLabel(s, f.lead), sideLabel(s, f.sidekick)].join(' '), q);
     const fusionRows = fusionPick
-      ? (s.fusions.status === 'ready' ? s.fusions.items : []).filter((f) => hit(f.name, f.description, sideLabel(s, f.lead), sideLabel(s, f.sidekick)))
-      : !simple && !studio ? s.fusions.items.filter((f) => hit(f.name, f.description, sideLabel(s, f.lead), sideLabel(s, f.sidekick))) : [];
+      ? (s.fusions.status === 'ready' ? s.fusions.items : []).filter(fusionMatch)
+      : !simple && !studio ? s.fusions.items.filter(fusionMatch) : [];
     if (fusionRows.length) {
       out.push({ key: 'fusion:head', t: 'note', note: 'fusion-head' });
       for (const f of fusionRows) out.push({ key: 'fusion:' + f.id, t: 'fusion', f, active: sel.fusionId === f.id });

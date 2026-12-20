@@ -251,6 +251,23 @@ test('rolePicker marks declared-free models and filters to them', async () => {
   assert.equal(fusionEntry.text, 'Fusion');
 });
 
+test('rolePicker carries each provider model id as the option search text', async () => {
+  const { ROLES, rolePicker } = await import('../components/models.js');
+  const threads = ROLES.find((r) => r.id === 'threads');
+  const providers = [{ id: 'ts', name: 'TypeSafe', models: [
+    { id: 'typesafe/jev-1.13', name: 'TypeSafe: Jev 1.13', modelType: 'text' }] }];
+  const options = rolePicker(threads, providers,
+    [{ id: 'ag', name: 'Agent' }], null,
+    { status: 'ready', items: [{ id: 'fu', name: 'Fusion' }] });
+  const flat = options.flatMap((o) => o.options || [o]);
+  const model = flat.find((o) => o.value === 'p:ts\ntypesafe/jev-1.13');
+  assert.equal(model.search, 'typesafe/jev-1.13');
+  for (const v of ['a:ag', 'f:fu', '']) {
+    const o = flat.find((x) => x.value === v);
+    assert.ok(o && !('search' in o), `${v || 'the none option'} must not carry a search field`);
+  }
+});
+
 // ---------- the Utility card's connection presets ----------
 
 const PRESETS = [

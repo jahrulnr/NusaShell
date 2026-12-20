@@ -1192,7 +1192,7 @@ function ServingModelPicker({ value, onChange, runtimes, chatModel }) {
   for (const p of s.providers.items || []) {
     if (p.broken) continue;
     for (const m of p.models || []) {
-      if (m.id && m.listed !== false) options.push({ value: `${p.id}/${m.id}`, text: `${m.name || m.id} — ${p.name || p.id}` });
+      if (m.id && m.listed !== false) options.push({ value: `${p.id}/${m.id}`, text: `${m.name || m.id} — ${p.name || p.id}`, search: m.id });
     }
   }
   // A pick the catalog no longer offers stays visible, so saving an

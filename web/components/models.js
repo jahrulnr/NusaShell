@@ -197,7 +197,7 @@ export function rolePicker(role, providers = [], agentList = [], value = null, f
   const shown = (m) => !freeOnly || m.free === true;
   const groups = providers.filter((p) => !p.broken).map((p) => ({
     label: `${p.name || p.id} · API`,
-    options: p.models.filter((m) => shown(m) && roleFits(role, m)).map((m) => ({ value: `p:${p.id}\n${m.id}`, text: roleModelLabel(m) })),
+    options: p.models.filter((m) => shown(m) && roleFits(role, m)).map((m) => ({ value: `p:${p.id}\n${m.id}`, text: roleModelLabel(m), search: m.id })),
   })).filter((g) => g.options.length);
   // Agents and fusions have no declared free API rate card, so the free
   // filter offers models only — a current binding still stays selectable.

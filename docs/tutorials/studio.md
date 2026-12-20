@@ -14,7 +14,7 @@ The persona chips show in Agent mode only; a studio room has no persona to apply
 
 ## Pick a model
 
-The task card names the model the task would use — the room's own pick once one is set, else the configured role or the first catalog model that fits. To change it, open the generation chip in the composer and use the panel's **Model** section: it lists only models that serve the room's kind — image models in an image room, and so on — including media models that are not listed for chat. If the list is empty, add one first: see [connect a model](connect-a-model.md) and **Settings → Models**, where a model's type decides which rooms it appears in. Switching the model updates the task card, the accepted references, and the panel's controls at once.
+The task card names the model the task would use — the room's own pick once one is set, else the configured role or the first catalog model that fits. To change it, open the generation chip in the composer and use the panel's **Model** section: it lists only models that serve the room's kind — image models in an image room, and so on — including media models that are not listed for chat. If the list is empty, add one first: see [connect a model](connect-a-model.md) and **Settings → Models**, where a model's type decides which rooms it appears in. Switching the model updates the task card, the accepted references, and the panel's controls at once. To generate one file from a terminal or script without a studio room, use `nusashell create` — see the [CLI guide](../cli-guide.md#media-and-utility-calls-describe-embedding-rerank-create).
 
 ## Set the generation
 

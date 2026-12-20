@@ -458,7 +458,7 @@ function Done({ provider, agent, onDone }) {
         </div>
       </div>
       ${provider && provider.models.length > 1 && html`<div class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">Start with</span>
-        <${Select} label="Model" search value=${model} options=${provider.models.map((x) => ({ value: x.id, text: x.name || x.id }))} onChange=${setModel} />
+        <${Select} label="Model" search value=${model} options=${provider.models.map((x) => ({ value: x.id, text: x.name || x.id, search: x.id }))} onChange=${setModel} />
       </div>`}
       ${am?.status === 'error' && html`<p class="text-xs text-muted">Log in with the agent's own CLI on this machine, then retry from the thread. Its command and environment are in Settings → Agents.</p>`}
     </div>

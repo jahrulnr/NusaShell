@@ -3,7 +3,6 @@ package toolfile
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -13,7 +12,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
@@ -53,6 +51,7 @@ type Transcriber interface {
 type MediaDeps struct {
 	Descriptions dservice.MediaDescriptions
 	Vision       dservice.Vision
+	Describer    dservice.DescriptionModelService
 	Transcriber  Transcriber
 	// Offline is the local speech engine — the audio ladder's second
 	// rung, reached only when no cloud transcription role is set.
@@ -258,7 +257,11 @@ func (r mediaRoute) describe(ctx context.Context, path, mediaType string, raw []
 	if text, ok := r.cached(ctx, key); ok {
 		return dservice.ToolResult{Text: text}, nil
 	}
-	text, err := describeImage(ctx, target, mediaType, raw, filepath.Base(path))
+	if r.media.Describer == nil {
+		return dservice.ToolResult{}, errors.New("no media description adapter is wired in this build")
+	}
+	text, err := r.media.Describer.Describe(ctx, target.Provider, target.Key, target.AccountID, target.Model,
+		dservice.Media{MediaType: mediaType, Data: raw, Name: filepath.Base(path)}, descriptionPrompt)
 	if err != nil {
 		return dservice.ToolResult{}, err
 	}
@@ -390,37 +393,6 @@ func descriptionKey(content []byte, providerID, modelID string) string {
 	return hex.EncodeToString(sum.Sum(nil))
 }
 
-// describeImage asks the vision model about one image. The call is a plain
-// one-message conversation — no tools, no history — and the reply is the
-// description; the tool result is where it lands, so it replays like any
-// other tool output and never poses as an owner or assistant line.
-func describeImage(ctx context.Context, target dservice.VisionTarget, mediaType string, raw []byte, name string) (string, error) {
-	conv, err := aggregate.NewConversation("")
-	if err != nil {
-		return "", err
-	}
-	attachment, err := valueobject.NewAttachment(dataURI(mediaType, raw), mediaType)
-	if err != nil {
-		return "", err
-	}
-	if name := filepath.Base(name); name != "" && name != "." && name != "/" {
-		attachment.SetName(name)
-	}
-	user, err := entity.NewUserMessage(valueobject.UserInput{Text: descriptionPrompt, Attachments: []valueobject.Attachment{attachment}})
-	if err != nil {
-		return "", err
-	}
-	conv.Append(user)
-	if err := target.Service.Send(ctx, conv, target.Provider, target.Key, target.AccountID, target.Model.ApplyUnknownContextDefaults(), nil); err != nil {
-		return "", err
-	}
-	last := conv.Last()
-	if last == nil || strings.TrimSpace(last.Content()) == "" {
-		return "", errors.New("the vision model returned no description")
-	}
-	return strings.TrimSpace(last.Content()), nil
-}
-
 // readRest reads at most limit more bytes from f; a payload over the cap is
 // reported, never truncated silently.
 func readRest(prefix []byte, f io.Reader, limit int64) ([]byte, error) {
@@ -432,10 +404,4 @@ func readRest(prefix []byte, f io.Reader, limit int64) ([]byte, error) {
 		return nil, fmt.Errorf("the payload exceeds the %d MiB limit", limit>>20)
 	}
 	return append(append([]byte{}, prefix...), rest...), nil
-}
-
-// dataURI inlines the bytes the send will carry; the adapters resolve it at
-// send time exactly like a stored data: attachment.
-func dataURI(mediaType string, data []byte) string {
-	return "data:" + mediaType + ";base64," + base64.StdEncoding.EncodeToString(data)
 }

@@ -1,0 +1,306 @@
+package appmedia
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"sort"
+	"time"
+
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+)
+
+// Description is one media-reading answer and the model identity that produced it.
+type Description struct{ Text, Model string }
+
+// RankedDocument is a document's original input index and its rerank score.
+type RankedDocument struct {
+	Index int
+	Score float64
+}
+
+// DescribeRequest carries one image, video, or audio payload and the prompt for image/video.
+type DescribeRequest struct {
+	Input  dservice.Media
+	Prompt string
+}
+
+func (a *App) forModel(ctx context.Context, providerID, modelID, role string, kind enum.ModelType, pick func(Roles) Assignment) (*aggregate.Provider, entity.Model, error) {
+	if (providerID == "") != (modelID == "") {
+		return nil, entity.Model{}, apperror.New(400, "provider and model must be set together", nil)
+	}
+	if providerID != "" {
+		return a.resolveExplicit(ctx, providerID, modelID, kind)
+	}
+	return a.resolve(ctx, role, kind, pick)
+}
+
+func modelIdentity(prov *aggregate.Provider, model entity.Model) string {
+	return prov.ID() + "/" + model.ID()
+}
+
+// EmbedFor embeds texts with the document purpose. Empty IDs use the embedding role;
+// explicit IDs load only that model and never read or change the role. Empty or
+// missing vectors and a response count mismatch are errors.
+func (a *App) EmbedFor(ctx context.Context, providerID, modelID string, texts []string) ([][]float32, string, error) {
+	if a.adapters.Embedding == nil {
+		return nil, "", apperror.New(501, "embedding is not available in this build", nil)
+	}
+	prov, model, err := a.forModel(ctx, providerID, modelID, "embedding", enum.ModelTypeEmbedding, func(r Roles) Assignment { return r.Embedding })
+	if err != nil {
+		return nil, "", err
+	}
+	bearer, err := a.bearer(ctx, prov)
+	if err != nil {
+		return nil, "", err
+	}
+	vectors, err := a.adapters.Embedding.Embed(ctx, prov, bearer.Token, model, texts, dservice.EmbedDocument)
+	if err != nil {
+		return nil, "", err
+	}
+	if len(vectors) != len(texts) {
+		return nil, "", apperror.New(502, fmt.Sprintf("embedding returned %d vectors for %d texts", len(vectors), len(texts)), nil)
+	}
+	for i, vector := range vectors {
+		if len(vector) == 0 {
+			return nil, "", apperror.New(502, fmt.Sprintf("embedding returned an empty vector at index %d", i), nil)
+		}
+	}
+	return vectors, modelIdentity(prov, model), nil
+}
+
+// RerankFor scores documents with an explicit model or the rerank role when IDs
+// are empty. Explicit IDs never read or change the role; memory.rerank is ignored.
+// Results are ordered by score descending, then input index ascending.
+func (a *App) RerankFor(ctx context.Context, providerID, modelID, query string, documents []string) ([]RankedDocument, string, error) {
+	if a.adapters.Rerank == nil {
+		return nil, "", apperror.New(501, "reranking is not available in this build", nil)
+	}
+	prov, model, err := a.forModel(ctx, providerID, modelID, "rerank", enum.ModelTypeRerank, func(r Roles) Assignment { return r.Rerank })
+	if err != nil {
+		return nil, "", err
+	}
+	bearer, err := a.bearer(ctx, prov)
+	if err != nil {
+		return nil, "", err
+	}
+	scores, err := a.adapters.Rerank.Rerank(ctx, prov, bearer.Token, model, query, documents)
+	if err != nil {
+		return nil, "", err
+	}
+	if len(scores) != len(documents) {
+		return nil, "", apperror.New(502, fmt.Sprintf("reranking returned %d scores for %d documents", len(scores), len(documents)), nil)
+	}
+	out := make([]RankedDocument, len(scores))
+	for i, score := range scores {
+		if math.IsNaN(score) || math.IsInf(score, 0) {
+			return nil, "", apperror.New(502, fmt.Sprintf("reranking returned a non-finite score at index %d", i), nil)
+		}
+		out[i] = RankedDocument{Index: i, Score: score}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Score == out[j].Score {
+			return out[i].Index < out[j].Index
+		}
+		return out[i].Score > out[j].Score
+	})
+	return out, modelIdentity(prov, model), nil
+}
+
+// GenerateImageFor generates with the image role when IDs are empty. Explicit IDs
+// load only the named model and never read or change the role; saved model options apply.
+func (a *App) GenerateImageFor(ctx context.Context, providerID, modelID string, req dservice.ImageRequest) ([]dservice.Media, string, error) {
+	if providerID == "" && modelID == "" && a.adapters.Image == nil {
+		return nil, "", apperror.New(501, "image generation is not available in this build", nil)
+	}
+	prov, model, err := a.forModel(ctx, providerID, modelID, "image", enum.ModelTypeImage, func(r Roles) Assignment { return r.Image })
+	if err != nil {
+		return nil, "", err
+	}
+	out, err := a.generateImage(ctx, prov, model, model.MediaOptions(), req)
+	return out, modelIdentity(prov, model), err
+}
+
+// GenerateVideoFor generates with the video role when IDs are empty. Explicit IDs
+// load only the named model and never read or change the role; saved model options apply.
+func (a *App) GenerateVideoFor(ctx context.Context, providerID, modelID string, req dservice.VideoRequest, progress dservice.VideoProgress) (dservice.Media, string, error) {
+	if providerID == "" && modelID == "" && a.adapters.Video == nil {
+		return dservice.Media{}, "", apperror.New(501, "video generation is not available in this build", nil)
+	}
+	prov, model, err := a.forModel(ctx, providerID, modelID, "video", enum.ModelTypeVideo, func(r Roles) Assignment { return r.Video })
+	if err != nil {
+		return dservice.Media{}, "", err
+	}
+	out, err := a.generateVideo(ctx, prov, model, model.MediaOptions(), req, progress)
+	return out, modelIdentity(prov, model), err
+}
+
+// SpeakFor speaks with the speech role when IDs are empty, preserving its offline
+// fallback and reporting exactly "offline" when that voice answers. Explicit IDs
+// load only that model, never read or change the role, and never fall back offline.
+func (a *App) SpeakFor(ctx context.Context, providerID, modelID string, req dservice.SpeechRequest) (dservice.Media, string, error) {
+	if providerID == "" && modelID == "" {
+		return a.speakRole(ctx, req)
+	}
+	prov, model, err := a.forModel(ctx, providerID, modelID, "speech", enum.ModelTypeSpeech, func(r Roles) Assignment { return r.Speech })
+	if err != nil {
+		return dservice.Media{}, "", err
+	}
+	out, err := a.speak(ctx, prov, model, model.MediaOptions(), req)
+	return out, modelIdentity(prov, model), err
+}
+
+// GenerateMusicFor generates with the music role when IDs are empty. Explicit IDs
+// load only the named model and never read or change the role; saved model options apply.
+func (a *App) GenerateMusicFor(ctx context.Context, providerID, modelID string, req dservice.MusicRequest) (dservice.MusicResult, string, error) {
+	if providerID == "" && modelID == "" {
+		return a.musicRole(ctx, req)
+	}
+	prov, model, err := a.forModel(ctx, providerID, modelID, "music", enum.ModelTypeMusic, func(r Roles) Assignment { return r.Music })
+	if err != nil {
+		return dservice.MusicResult{}, "", err
+	}
+	out, err := a.music(ctx, prov, model, model.MediaOptions(), req)
+	return out, modelIdentity(prov, model), err
+}
+
+// transcribe runs the shared transcription call after its caller has resolved the model.
+// It applies saved defaults only to empty request fields and records the call duration.
+func (a *App) transcribe(ctx context.Context, prov *aggregate.Provider, model entity.Model, req dservice.TranscriptionRequest) (string, error) {
+	bearer, err := a.bearer(ctx, prov)
+	if err != nil {
+		return "", err
+	}
+	o, err := a.options(ctx, prov, bearer.Token, model, enum.ModelTypeTranscription, model.MediaOptions())
+	if err != nil {
+		return "", err
+	}
+	if v, ok := o.Values["language"].(string); ok && req.Language == "" {
+		req.Language = v
+	}
+	if v, ok := o.Values["prompt"].(string); ok && req.Prompt == "" {
+		req.Prompt = v
+	}
+	started := time.Now()
+	out, err := a.adapters.Transcription.Transcribe(ctx, prov, bearer.Token, model, req)
+	a.recordCall(ctx, prov, model, enum.CallPurposeTranscription, 1, started, err)
+	return out, err
+}
+
+// speakRole follows Speak's cloud-then-offline ladder and names the source that
+// answered: the bound model for cloud, or exactly "offline" for the local voice.
+func (a *App) speakRole(ctx context.Context, req dservice.SpeechRequest) (dservice.Media, string, error) {
+	var cloudErr error
+	var prov *aggregate.Provider
+	var model entity.Model
+	if a.adapters.Speech == nil {
+		cloudErr = apperror.New(501, "speech is not available in this build", nil)
+	} else {
+		prov, model, cloudErr = a.resolve(ctx, "speech", enum.ModelTypeSpeech, func(r Roles) Assignment { return r.Speech })
+		if cloudErr == nil {
+			var out dservice.Media
+			out, cloudErr = a.speak(ctx, prov, model, model.MediaOptions(), req)
+			if cloudErr == nil {
+				return out, modelIdentity(prov, model), nil
+			}
+		}
+	}
+	if a.adapters.Offline == nil {
+		return dservice.Media{}, "", cloudErr
+	}
+	out, err := a.adapters.Offline.SpeakOffline(ctx, req)
+	switch {
+	case err == nil:
+		return out, "offline", nil
+	case errors.Is(err, errOfflineNotReady):
+		return dservice.Media{}, "", cloudErr
+	default:
+		return dservice.Media{}, "", err
+	}
+}
+
+// musicRole runs the configured music role once and returns its model identity.
+func (a *App) musicRole(ctx context.Context, req dservice.MusicRequest) (dservice.MusicResult, string, error) {
+	if a.adapters.Music == nil {
+		return dservice.MusicResult{}, "", apperror.New(501, "music generation is not available in this build", nil)
+	}
+	roles, err := a.roles()
+	if err != nil {
+		return dservice.MusicResult{}, "", apperror.New(500, "could not read the model settings", err)
+	}
+	if roles.Music.ProviderID == "" || roles.Music.ModelID == "" {
+		return dservice.MusicResult{}, "", apperror.New(409, "Music generation is off. Set the Music model in Settings → Models.", nil)
+	}
+	prov, model, err := a.resolveAssignment(ctx, "music", enum.ModelTypeMusic, roles.Music)
+	if err != nil {
+		return dservice.MusicResult{}, "", err
+	}
+	out, err := a.music(ctx, prov, model, model.MediaOptions(), req)
+	return out, modelIdentity(prov, model), err
+}
+
+// Describe reads image/video with the vision role and audio with the transcription
+// role when IDs are empty. Explicit IDs use only the named model and never read or
+// change the role. Cloud sends require reading consent; audio rejects a prompt.
+func (a *App) Describe(ctx context.Context, providerID, modelID string, req DescribeRequest) (Description, error) {
+	kind := modality(req.Input.MediaType)
+	switch kind {
+	case enum.ModalityImage, enum.ModalityVideo:
+		if req.Prompt == "" {
+			return Description{}, apperror.New(400, "image and video descriptions require a prompt", nil)
+		}
+		if a.adapters.Description == nil {
+			return Description{}, apperror.New(501, "media description is not available in this build", nil)
+		}
+		prov, model, err := a.forModel(ctx, providerID, modelID, "vision", enum.ModelTypeText, func(r Roles) Assignment { return r.Vision })
+		if err != nil {
+			return Description{}, err
+		}
+		if kind == enum.ModalityImage && !model.AcceptsInput(enum.ModalityImage) {
+			return Description{}, apperror.New(409, fmt.Sprintf("the vision model %s on %s does not accept image input", model.ID(), prov.ID()), nil)
+		}
+		if kind == enum.ModalityVideo && !model.AcceptsInput(enum.ModalityVideo) {
+			return Description{}, apperror.New(409, fmt.Sprintf("the vision model %s on %s does not accept video input", model.ID(), prov.ID()), nil)
+		}
+		roles, err := a.roles()
+		if err != nil {
+			return Description{}, apperror.New(500, "could not read the model settings", err)
+		}
+		if !roles.ReadingConsent {
+			return Description{}, apperror.New(409, fmt.Sprintf("sending files to %s / %s is off — turn on media.reading_consent in Settings → Models", prov.ID(), model.ID()), nil)
+		}
+		bearer, err := a.bearer(ctx, prov)
+		if err != nil {
+			return Description{}, err
+		}
+		text, err := a.adapters.Description.Describe(ctx, prov, bearer.Token, bearer.AccountID, model, req.Input, req.Prompt)
+		return Description{Text: text, Model: modelIdentity(prov, model)}, err
+	case enum.ModalityAudio:
+		if req.Prompt != "" {
+			return Description{}, apperror.New(400, "audio is transcribed; --prompt does not apply", nil)
+		}
+		if a.adapters.Transcription == nil {
+			return Description{}, apperror.New(501, "transcription is not available in this build", nil)
+		}
+		prov, model, err := a.forModel(ctx, providerID, modelID, "speech-to-text", enum.ModelTypeTranscription, func(r Roles) Assignment { return r.Transcription })
+		if err != nil {
+			return Description{}, err
+		}
+		roles, err := a.roles()
+		if err != nil {
+			return Description{}, apperror.New(500, "could not read the model settings", err)
+		}
+		if !roles.ReadingConsent {
+			return Description{}, apperror.New(409, fmt.Sprintf("sending files to %s / %s is off — turn on media.reading_consent in Settings → Models", prov.ID(), model.ID()), nil)
+		}
+		text, err := a.transcribe(ctx, prov, model, dservice.TranscriptionRequest{Audio: req.Input})
+		return Description{Text: text, Model: modelIdentity(prov, model)}, err
+	default:
+		return Description{}, apperror.New(400, fmt.Sprintf("unsupported media type %q", req.Input.MediaType), nil)
+	}
+}

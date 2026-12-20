@@ -1,7 +1,8 @@
-// #192a: normalizeSearch + rankModels — the picker's pure search/rank helper.
+// #192a: normalizeSearchText + rankModels — the picker's pure search/rank helper.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeSearch, rankModels } from '../lib/models.js';
+import { rankModels } from '../lib/models.js';
+import { normalizeSearchText } from '../lib/search.js';
 
 const mdl = (id, name, providerId = 'p1', providerName = 'Prov One') =>
   ({ id, name, providerId, providerName });
@@ -90,9 +91,9 @@ test('R8 same tier and same pinned/recent class keeps input order', () => {
   assert.deepEqual(ids(rankModels(rows, 'alpha', { pins: ['x', 'z'], recents: ['y'] })), ['z', 'x', 'y']);
 });
 
-test('R9 normalizeSearch maps separators to spaces', () => {
-  assert.equal(normalizeSearch('Claude-Opus_5.5/x:y'), 'claude opus 5 5 x y');
-  assert.equal(normalizeSearch('  Mixed--CASE__Name  '), 'mixed case name');
+test('R9 normalizeSearchText maps separators to spaces', () => {
+  assert.equal(normalizeSearchText('Claude-Opus_5.5/x:y'), 'claude opus 5 5 x y');
+  assert.equal(normalizeSearchText('  Mixed--CASE__Name  '), 'mixed case name');
 });
 
 test('R10 within a tier: pinned before recent before the rest', () => {

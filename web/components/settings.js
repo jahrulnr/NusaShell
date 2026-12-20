@@ -34,7 +34,7 @@ import { Markdown } from './transcript.js';
 import { settleInstall } from '../lib/install.js';
 import { modelPresets, presetProvider, presetHref } from '../lib/modelpresets.js';
 import { AUTO_CONTINUE_LIMIT } from '../lib/disclosures.js';
-import { normalizeSearch } from '../lib/models.js';
+import { searchMatches } from '../lib/search.js';
 import { providerDialogKept, keepProviderDialog } from '../lib/provider-dialog-state.js';
 import { WindowedList } from './windowed-list.js';
 
@@ -571,14 +571,10 @@ function ProviderDialog({ provider, onClose }) {
     () => (freeOnly ? models.filter((m) => m.free === true) : models),
     [models, freeOnly],
   );
-  const shown = useMemo(() => {
-    const words = normalizeSearch(q).split(' ').filter(Boolean);
-    if (!words.length) return freeModels;
-    return freeModels.filter((m) => {
-      const hay = normalizeSearch(m.id + ' ' + (m.name || ''));
-      return words.every((w) => hay.includes(w));
-    });
-  }, [freeModels, q]);
+  const shown = useMemo(
+    () => freeModels.filter((m) => searchMatches(m.id + ' ' + (m.name || ''), q)),
+    [freeModels, q],
+  );
   const badge = credentialBadge(provider?.credential);
   // An account sign-in owns the credential block: the api-key field and
   // its clear checkbox stay for none/api_key, and an oauth provider gets

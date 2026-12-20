@@ -12,6 +12,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	appmedia "github.com/jahrulnr/nusashell/application/media"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/internal/transport"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
@@ -20,9 +21,16 @@ import (
 // MaxAudio caps one recording: the size speech-to-text surfaces accept.
 const MaxAudio = 25 << 20
 
-// Service transcribes speech. *appmedia.App satisfies it.
+// Service runs the media operations exposed by this HTTP boundary. *appmedia.App satisfies it.
 type Service interface {
 	Transcribe(ctx context.Context, req dservice.TranscriptionRequest) (string, error)
+	Describe(ctx context.Context, providerID, modelID string, req appmedia.DescribeRequest) (appmedia.Description, error)
+	EmbedFor(ctx context.Context, providerID, modelID string, texts []string) ([][]float32, string, error)
+	RerankFor(ctx context.Context, providerID, modelID, query string, documents []string) ([]appmedia.RankedDocument, string, error)
+	GenerateImageFor(ctx context.Context, providerID, modelID string, req dservice.ImageRequest) ([]dservice.Media, string, error)
+	GenerateVideoFor(ctx context.Context, providerID, modelID string, req dservice.VideoRequest, progress dservice.VideoProgress) (dservice.Media, string, error)
+	SpeakFor(ctx context.Context, providerID, modelID string, req dservice.SpeechRequest) (dservice.Media, string, error)
+	GenerateMusicFor(ctx context.Context, providerID, modelID string, req dservice.MusicRequest) (dservice.MusicResult, string, error)
 }
 
 // Register mounts the routes under /api. A nil service registers nothing.
@@ -32,6 +40,10 @@ func Register(api *gin.RouterGroup, svc Service) {
 	}
 	s := &server{svc: svc}
 	api.POST("/transcriptions", s.transcribe)
+	api.POST("/media/describe", s.describe)
+	api.POST("/media/embeddings", s.embeddings)
+	api.POST("/media/rerank", s.rerank)
+	api.POST("/media/generations", s.generations)
 }
 
 type server struct{ svc Service }

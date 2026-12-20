@@ -76,6 +76,7 @@ import (
 	repoworkspace "github.com/jahrulnr/nusashell/infrastructure/repository/workspace"
 	serviceagent "github.com/jahrulnr/nusashell/infrastructure/service/agent"
 	coredecision "github.com/jahrulnr/nusashell/infrastructure/service/core/decision"
+	coredescription "github.com/jahrulnr/nusashell/infrastructure/service/core/description"
 	coreembedding "github.com/jahrulnr/nusashell/infrastructure/service/core/embedding"
 	coreimage "github.com/jahrulnr/nusashell/infrastructure/service/core/image"
 	coremedia "github.com/jahrulnr/nusashell/infrastructure/service/core/media"
@@ -593,6 +594,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		m := live.Models
 		return appmedia.Roles{
 			Embedding: role(m.Embedding), Image: role(m.Image), Video: role(m.Video), Speech: role(m.Speech), Transcription: role(m.Transcription), Music: role(m.Music),
+			Vision: role(m.Vision), ReadingConsent: live.Media.ReadingConsent,
 			Rerank: role(m.Rerank), RerankEnabled: live.Memory.Rerank,
 		}, nil
 	}, appmedia.Adapters{
@@ -603,6 +605,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		Transcription: coretranscription.New(mediaClient),
 		Video:         corevideo.New(mediaClient, 0),
 		Music:         coremusic.New(mediaClient),
+		Description:   coredescription.New(services),
 		Options:       coremediaoption.New(mediaClient),
 		Offline:       offline,
 	}, credentials, calls)
@@ -663,7 +666,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	offlineSTT := whisper.NewTranscriber(dir,
 		func() string { return offlineSettings().Model },
 		func() string { return offlineSettings().Language })
-	media := toolfile.MediaDeps{Descriptions: descriptions, Vision: vision, Transcriber: mediaModels, Offline: offlineSTT}
+	media := toolfile.MediaDeps{Descriptions: descriptions, Vision: vision, Describer: coredescription.New(services), Transcriber: mediaModels, Offline: offlineSTT}
 	readMedia, err := toolfile.NewReadMediaTool(workspaceStore, workspaceRoot, media)
 	if err != nil {
 		_ = logger.Close()

@@ -68,7 +68,6 @@ function keepGit(r, patch) {
 export function GitPane({ place, room: r, roots }) {
   const repos = useGitRepos(place);
   const available = repoChoices(repos.roots);
-  const scan = repos.roots.find((x) => x.scan)?.scan;
   const [root, setRootState] = useState(() => r?.panes?.git?.root || '');
   const [view, setView] = useState({ status: 'idle', key: '', data: null, error: null });
   const [message, setMessage] = useState(() => r?.panes?.git?.message || '');
@@ -339,9 +338,6 @@ export function GitPane({ place, room: r, roots }) {
         <${Icon} name="alert" size=${13} class="shrink-0 mt-0.5" />
         <span class="flex-1">${conflicts.length === 1 ? 'One conflicted file' : conflicts.length + ' conflicted files'} — resolve ${conflicts.length === 1 ? 'it' : 'them'} in a terminal; Commit stays disabled until then.</span>
       </div>`}
-      ${scan && html`<div class="px-3 py-2 text-xs text-warn" role="status" data-git-scan>${scan.truncated
-        ? 'The scan stopped early, so some nested repositories may be missing.'
-        : 'Nested repositories could not be scanned: ' + scan.detail}</div>`}
       ${reading.status === 'loading' && html`<div class="flex items-center gap-2 px-3 py-3 text-muted text-[13px]" role="status"><${Spinner} size=${12} /> Reading the repository…</div>`}
       ${reading.status === 'error' && html`<div class="p-3"><${ErrorBlock} title="Could not read the repository" message=${reading.error} onRetry=${() => load()} /></div>`}
       ${reading.status === 'ready' && html`

@@ -27,7 +27,7 @@ nusashell automation list
 nusashell browser status
 ```
 
-`channel`, `automation`, `model`, and `conversations` talk to the running server over its loopback API; they need the server up. `provider`, `agent`, `persona`, `fusion`, `config`, `browser`, `backup`, and `serve` read or write local state directly; persona/fusion writes still work without a server, but setting custom agent options asks the server for a validation catalog unless `--no-options-check` is passed. `--addr HOST:PORT` selects the server, else `$NUSASHELL_ADDR`, else the configured port. Where a command accepts `--json`, prefer it when you need to parse the result.
+`channel`, `automation`, `model`, `conversations`, `describe`, `embedding`, `rerank`, and `create` talk to the running server over its loopback API; they need the server up. `provider`, `agent`, `persona`, `fusion`, `config`, `browser`, `backup`, and `serve` read or write local state directly; persona/fusion writes still work without a server, but setting custom agent options asks the server for a validation catalog unless `--no-options-check` is passed. `--addr HOST:PORT` selects the server, else `$NUSASHELL_ADDR`, else the configured port. Where a command accepts `--json`, prefer it when you need to parse the result.
 
 Never print API keys, bot tokens, or other secret values. Provider and agent records store references (`env:NAME` or a vault reference), not the key itself.
 
@@ -51,6 +51,20 @@ A thread binds a provider/model; `nusashell model <thread> <provider>/<model>` r
 The provider's `/models` catalog is the source of truth for what it serves: saving a provider and the hourly refresh merge it into the record (the WebUI's "Refresh from provider" runs the same merge on demand). Imported entries are `api`-provenance; entries added by hand are `owner`. A successful, non-empty catalog fetch prunes stale `api` entries and reports them; `owner` entries always stay, and a failed or empty catalog changes nothing.
 
 On a fresh install, Settings → Models → Utility offers an OpenRouter connection preset. One key reaches many models, and the free tier is rate-limited. In the provider model list or a Settings → Models role picker, use **Free models only** to find entries with a declared zero rate card. An undeclared price is not free. Connecting the provider does not assign a model to a role. On the Providers page, OpenRouter can also be connected with **Sign in with OpenRouter**, which saves the key without copy-paste. The first-run wizard's OpenRouter step offers the same button: it saves the provider first, then resumes the wizard with the result, and a cancelled, expired, or failed sign-in leaves the provider in Settings → Providers to sign in again or delete. A ChatGPT plan provider signs in with **Sign in** on its card and needs the `codex` command on PATH. A signed-in ChatGPT plan also has web search of its own. With `websearch.backend` `auto`, or `provider` plus `websearch.model`, `web_search` runs through it and needs no search-API key. Any failure falls back to the built-in metasearch, and `backendFallback` says why. When web search is on, threads are also offered `web_search_media` for licensed media (metadata only — respect `licenseKind` and `attribution`). It always uses the built-in metasearch: Openverse, Wikimedia Commons, and Internet Archive need no key; Pixabay, Pexels, and YouTube use their `websearch.<id>.key_ref` or `PIXABAY_API_KEY`, `PEXELS_API_KEY`, and `YOUTUBE_API_KEY`.
+
+## Direct media and utility calls
+
+`describe`, `embedding`, `rerank`, and `create` each run one model call through the running server, for the owner at a terminal or for a script. Inside a thread, use the media tools (`media_models`, `generate_image`, and the rest), not these commands.
+
+```sh
+nusashell describe --image ./photo.png --prompt "What is shown?"
+nusashell describe --audio ./voice.m4a                       # prints the transcript; --prompt does not apply
+nusashell embedding "first text" "second text"               # JSON: {"model","vectors"}
+nusashell rerank --query "..." --document "..." --document "..."
+nusashell create --image --prompt "..." --output-dir ./out   # prints the saved path
+```
+
+Each command uses its Settings → Models role. Image and video `describe` use `models.vision`; audio uses `models.transcription`. `--model <provider>/<model>` names a model for that one call and never changes the role. An unset role or a model of the wrong type fails with a non-zero exit, never an empty result. `describe` sends a file only when `media.reading_consent` is on, and `--video` needs a model that declares video input. `rerank` ignores the `memory.rerank` switch. `create` takes exactly one of `--image`, `--video`, `--tts`, `--music`. Its references are `--reference` (image; music takes at most one), and `--first-frame`, `--last-frame`, `--audio-reference` (video); TTS takes none. It writes a new file, never overwrites, and prints only the path. Results go to stdout and diagnostics to stderr. A usage error exits 2 before any request.
 
 ## ACP agents
 

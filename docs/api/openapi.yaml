@@ -6269,12 +6269,6 @@ paths:
                         repoRoot: { type: string }
                         reason: { type: string, enum: [git_missing, missing, not_a_repository, error] }
                         detail: { type: string }
-                        scan:
-                          type: object
-                          description: "Present when the folder's nested-repository scan was cut short (truncated) or failed (detail)."
-                          properties:
-                            truncated: { type: boolean }
-                            detail: { type: string }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "408": { $ref: "#/components/responses/Interrupted" }
@@ -8521,6 +8515,204 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
+
+  /api/media/describe:
+    post:
+      operationId: describeMedia
+      tags: [media]
+      summary: Describe or transcribe one media file
+      description: |
+        Multipart fields: required `kind` (`image`, `video`, or `audio`), exactly one
+        `file`, optional `prompt`, and optional `model` (`provider-id/model-id`, split
+        at the first slash). The file part must carry an explicit matching media type;
+        missing or `application/octet-stream` is `400`. The prompt is passed through
+        unchanged and application rules decide whether it applies. File caps are
+        10 MiB for image, 50 MiB for audio, and 100 MiB for video; multipart body cap
+        is the selected file cap plus 1 MiB framing.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [kind, file]
+              properties:
+                kind: { type: string, enum: [image, video, audio] }
+                prompt: { type: string }
+                model: { type: string, description: "Optional provider-id/model-id, split at the first slash." }
+                file: { type: string, format: binary, description: "One file with an image/*, video/*, or audio/* media type matching kind." }
+      responses:
+        "200":
+          description: The description or transcript and the model identity.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [text, model]
+                properties:
+                  text: { type: string }
+                  model: { type: string }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "413": { $ref: "#/components/responses/InputTooLarge" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
+        "502": { $ref: "#/components/responses/UpstreamError" }
+
+  /api/media/embeddings:
+    post:
+      operationId: embedTexts
+      tags: [media]
+      summary: Embed text documents
+      description: |
+        JSON body at most 1 MiB: optional `model` (`provider-id/model-id`, split at
+        the first slash) and 1–256 non-blank `texts`. Vectors preserve input order.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [texts]
+              additionalProperties: false
+              properties:
+                model: { type: string }
+                texts:
+                  type: array
+                  minItems: 1
+                  maxItems: 256
+                  items: { type: string, minLength: 1 }
+      responses:
+        "200":
+          description: One vector per text, in input order.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [model, vectors]
+                properties:
+                  model: { type: string }
+                  vectors:
+                    type: array
+                    items:
+                      type: array
+                      items: { type: number, format: float }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "413": { $ref: "#/components/responses/InputTooLarge" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
+        "502": { $ref: "#/components/responses/UpstreamError" }
+
+  /api/media/rerank:
+    post:
+      operationId: rerankDocuments
+      tags: [media]
+      summary: Rank documents against a query
+      description: |
+        JSON body at most 1 MiB: optional `model` (`provider-id/model-id`, split at
+        the first slash), a non-blank `query`, and 1–256 non-blank `documents`.
+        Results are ranked by score descending, with original index ascending for ties.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [query, documents]
+              additionalProperties: false
+              properties:
+                model: { type: string }
+                query: { type: string, minLength: 1 }
+                documents:
+                  type: array
+                  minItems: 1
+                  maxItems: 256
+                  items: { type: string, minLength: 1 }
+      responses:
+        "200":
+          description: Ranked documents with their original index and score.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [model, results]
+                properties:
+                  model: { type: string }
+                  results:
+                    type: array
+                    items:
+                      type: object
+                      required: [index, score, document]
+                      properties:
+                        index: { type: integer }
+                        score: { type: number, format: double }
+                        document: { type: string }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "413": { $ref: "#/components/responses/InputTooLarge" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
+        "502": { $ref: "#/components/responses/UpstreamError" }
+
+  /api/media/generations:
+    post:
+      operationId: generateMedia
+      tags: [media]
+      summary: Generate image, video, speech, or music
+      description: |
+        Multipart fields: `kind` (`image`, `video`, `tts`, or `music`), non-blank
+        `prompt`, optional `model` (`provider-id/model-id`, split at the first slash),
+        and files valid for the selected kind. Image accepts repeatable image `reference`
+        files; video accepts one image `first_frame`, one image `last_frame`, and
+        repeatable audio `audio_reference` files; tts accepts no files; music accepts
+        at most one image `reference`. Per-file caps are 10 MiB for images, 50 MiB for
+        audio, and 100 MiB for video. Body caps are 20 MiB for image/music, 100 MiB
+        for video, and 1 MiB for tts. Wrong or inapplicable file fields are `400`;
+        an oversized body or file is `413`. Video progress is not streamed.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [kind, prompt]
+              properties:
+                kind: { type: string, enum: [image, video, tts, music] }
+                prompt: { type: string, minLength: 1 }
+                model: { type: string }
+                reference:
+                  type: array
+                  items: { type: string, format: binary }
+                  description: Image files for image generation; at most one image file for music.
+                first_frame: { type: string, format: binary, description: "Optional first image frame for video." }
+                last_frame: { type: string, format: binary, description: "Optional last image frame for video." }
+                audio_reference:
+                  type: array
+                  items: { type: string, format: binary }
+                  description: Audio files referenced by video generation.
+      responses:
+        "200":
+          description: Generated media bytes. The model header is omitted when identity is empty.
+          headers:
+            X-NusaShell-Model:
+              schema: { type: string }
+              description: Provider/model identity, or `offline` for local TTS.
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+            image/*:
+              schema: { type: string, format: binary }
+            audio/*:
+              schema: { type: string, format: binary }
+            video/*:
+              schema: { type: string, format: binary }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "413": { $ref: "#/components/responses/InputTooLarge" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
+        "502": { $ref: "#/components/responses/UpstreamError" }
 
   /api/media/offline:
     get:

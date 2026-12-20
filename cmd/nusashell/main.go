@@ -125,6 +125,14 @@ func main() {
 			os.Exit(admin.Conversations(args[1:], os.Stdout, os.Stderr))
 		case "usage":
 			os.Exit(admin.Usage(args[1:], os.Stdout, os.Stderr))
+		case "describe":
+			os.Exit(admin.Describe(args[1:], os.Stdout, os.Stderr))
+		case "embedding":
+			os.Exit(admin.Embedding(args[1:], os.Stdin, os.Stdout, os.Stderr))
+		case "rerank":
+			os.Exit(admin.Rerank(args[1:], os.Stdout, os.Stderr))
+		case "create":
+			os.Exit(admin.Create(args[1:], os.Stdout, os.Stderr))
 		case "password":
 			os.Exit(admin.Password(args[1:], os.Stdin, os.Stdout, os.Stderr))
 		case "persona":
@@ -225,6 +233,11 @@ Usage:
                                work threads through the MCP endpoint — list/projects/search/export/read/wait/send/stop/spawn/report
   ` + admin.CLIName + ` usage [agent:<id>|provider:<id>] [--refresh]
                                plan usage of agents and providers through the running server — percent used and reset per window
+  ` + admin.CLIName + ` describe <...>  read an image, audio, or video file with a model through the running server — --image|--audio|--video PATH
+  ` + admin.CLIName + ` embedding [TEXT...]
+                               embedding vectors through the running server, as JSON; no TEXT reads one text per stdin line
+  ` + admin.CLIName + ` rerank <...>    rank documents against a query through the running server — --query T --document T...
+  ` + admin.CLIName + ` create <...>    generate one image, video, speech, or music file through the running server — --image|--video|--tts|--music --prompt T
   ` + admin.CLIName + ` uninstall        remove the binary and the WebUI service; config and data stay
   ` + admin.CLIName + ` version          print the build version
   ` + admin.CLIName + ` --help           this text

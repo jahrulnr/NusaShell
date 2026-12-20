@@ -52,7 +52,6 @@ func (l Local) Discover(ctx context.Context, root string) (dservice.GitDiscovery
 		queue = queue[1:]
 		if _, err := os.Lstat(filepath.Join(f.path, ".git")); err == nil {
 			if len(out.Repos) == discoverRepos {
-				out.Truncated = true
 				break
 			}
 			out.Repos = append(out.Repos, f.path)
@@ -78,7 +77,6 @@ func (l Local) Discover(ctx context.Context, root string) (dservice.GitDiscovery
 				continue
 			}
 			if f.depth+1 > discoverDepth || visited == discoverDirs {
-				out.Truncated = true
 				continue
 			}
 			visited++

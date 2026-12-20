@@ -425,7 +425,9 @@ reference demo `tests/growth-demo.test.mjs`:
   the query and ranks pinned and recent hits first. Its per-item text
   cache is keyed on the identity of the `text` function, so `text`
   must be a module-level function or memoized — an inline arrow
-  defeats the cache and rescans every item on each search.
+  defeats the cache and rescans every item on each search. A model
+  picker's search also matches the model's raw id, and every surface
+  that filters models uses `searchMatches` (`lib/search.js`).
 - **Scale** — the yardstick is 5,000 items (web/AGENTS.md → *Data
   growth*): the server's paging, a bounded DOM, search, memoized
   derived data, and state that survives navigation. A change that

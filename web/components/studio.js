@@ -289,6 +289,7 @@ function StudioModelSelect({ room, kind }) {
       options: models.map((m) => ({
         value: p.id + '\n' + m.id,
         text: (m.name || m.id) + (rolePick && p.id === rolePick.providerId && m.id === rolePick.modelId ? ' · from Settings' : ''),
+        search: m.id,
       })),
     });
   }

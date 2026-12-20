@@ -12,8 +12,7 @@ type Git interface {
 	Locate(ctx context.Context, dir string) (GitRepo, error)
 	// Discover lists the repositories under root: root itself when it holds
 	// its own .git, and each nested one. A folder ignored by the repository
-	// that holds it is not entered. Truncated reports that a scan limit
-	// stopped the walk.
+	// that holds it is not entered. The walk stops at its configured limits.
 	Discover(ctx context.Context, root string) (GitDiscovery, error)
 	// Status reads the repository's branch, its upstream position, and every
 	// changed path.
@@ -60,8 +59,7 @@ type GitRepo struct{ Root string }
 // GitDiscovery is the repositories a scan found, as canonical work-tree roots
 // in walk order.
 type GitDiscovery struct {
-	Repos     []string
-	Truncated bool
+	Repos []string
 }
 
 // GitStatus is one reading of a repository. Branch is empty when HEAD is

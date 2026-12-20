@@ -17,6 +17,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	repoworkspace "github.com/jahrulnr/nusashell/infrastructure/repository/workspace"
+	coredescription "github.com/jahrulnr/nusashell/infrastructure/service/core/description"
 )
 
 // visionStub is the vision bridge without Settings or a provider repository:
@@ -139,7 +140,7 @@ func newMediaHarness(t *testing.T) *mediaHarness {
 	cache := &memDescriptions{rooms: map[string]map[string]string{}}
 	transcriber := &scriptedTranscriber{text: "halo, ini rekaman rapat.", identity: "speech-prov/whisper-large"}
 	return &mediaHarness{
-		media:       MediaDeps{Descriptions: cache, Vision: vision, Transcriber: transcriber},
+		media:       MediaDeps{Descriptions: cache, Vision: vision, Describer: coredescription.New(map[enum.Style]service.TextModelService{enum.StyleCompletion: text}), Transcriber: transcriber},
 		vision:      vision,
 		text:        text,
 		transcriber: transcriber,

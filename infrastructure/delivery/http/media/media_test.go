@@ -12,6 +12,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	appmedia "github.com/jahrulnr/nusashell/application/media"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
@@ -24,6 +25,28 @@ type fakeSTT struct {
 func (f *fakeSTT) Transcribe(_ context.Context, req dservice.TranscriptionRequest) (string, error) {
 	f.got = req
 	return "halo dunia", f.err
+}
+
+func (f *fakeSTT) Describe(context.Context, string, string, appmedia.DescribeRequest) (appmedia.Description, error) {
+	return appmedia.Description{}, nil
+}
+func (f *fakeSTT) EmbedFor(context.Context, string, string, []string) ([][]float32, string, error) {
+	return nil, "", nil
+}
+func (f *fakeSTT) RerankFor(context.Context, string, string, string, []string) ([]appmedia.RankedDocument, string, error) {
+	return nil, "", nil
+}
+func (f *fakeSTT) GenerateImageFor(context.Context, string, string, dservice.ImageRequest) ([]dservice.Media, string, error) {
+	return nil, "", nil
+}
+func (f *fakeSTT) GenerateVideoFor(context.Context, string, string, dservice.VideoRequest, dservice.VideoProgress) (dservice.Media, string, error) {
+	return dservice.Media{}, "", nil
+}
+func (f *fakeSTT) SpeakFor(context.Context, string, string, dservice.SpeechRequest) (dservice.Media, string, error) {
+	return dservice.Media{}, "", nil
+}
+func (f *fakeSTT) GenerateMusicFor(context.Context, string, string, dservice.MusicRequest) (dservice.MusicResult, string, error) {
+	return dservice.MusicResult{}, "", nil
 }
 
 func post(t *testing.T, svc Service, kind string, data []byte, field string) *httptest.ResponseRecorder {

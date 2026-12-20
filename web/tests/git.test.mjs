@@ -224,17 +224,6 @@ test('five nested repositories are five choices, and Git stays offered', () => {
   assert.ok(paneTabs('', { roots }).some((t) => t.id === 'git'));
 });
 
-test('a scan the server cut short or failed is named in the pane', async () => {
-  state.gitRepos = {};
-  mockApi({ 'GET /api/git?workspace=%2Fw': { roots: [{ path: '/w', available: true, repoRoot: '/w', scan: { truncated: true } }] } });
-  const host = mountPane();
-  assert.ok(await until(() => host.textContent.includes('some nested repositories may be missing')), 'a truncated scan says so');
-  state.gitRepos = {};
-  mockApi({ 'GET /api/git?workspace=%2Fw': { roots: [{ path: '/w', available: true, repoRoot: '/w', scan: { detail: 'too many ignored paths' } }] } });
-  const failed = mountPane();
-  assert.ok(await until(() => failed.textContent.includes('too many ignored paths')), 'a failed scan names its reason');
-});
-
 test('the pane buttons show Git only when a folder is served', async () => {
   mockApi({ 'GET /api/git?workspace=%2Fw': served });
   const withRepo = doc.createElement('div');
@@ -778,14 +767,20 @@ test('an untracked file’s dialog says there is no file before it', async () =>
   host.remove();
 });
 
-test('two served folders render the repository switcher', async () => {
+test('the folder switcher offers only repositories and the pane has no scan warning', async () => {
   mockApi({
-    'GET /api/git?workspace=%2Fw': { roots: [served.roots[0], { path: '/w/lib', available: true, repoRoot: '/w/lib' }] },
-    'GET /api/git/status?workspace=%2Fw&root=%2Fw%2Frepo': reading([]),
+    'GET /api/git?workspace=%2Fw': { roots: [
+      { path: '/tmp', available: false },
+      { path: '/tmp/clone', available: true, repoRoot: '/tmp/clone' },
+      { path: '/w', available: true, repoRoot: '/w' },
+    ] },
+    'GET /api/git/status?workspace=%2Fw&root=%2Ftmp%2Fclone': reading([]),
   });
   const host = mountPane();
-  await until(() => labelled(host, 'Folder'));
-  assert.ok(labelled(host, 'Folder'), 'the switcher names the folder it shows');
+  await until(() => doc.querySelector('select[aria-label="Folder"]')?._slim?.data?.length);
+  const picker = doc.querySelector('select[aria-label="Folder"]');
+  assert.deepEqual(picker._slim.data.map((o) => o.value), ['/tmp/clone', '/w']);
+  assert.equal(host.querySelector('[data-git-scan]'), null, 'the pane does not render scan warnings');
   host.remove();
 });
 

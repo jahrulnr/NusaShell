@@ -53,9 +53,6 @@ func TestDiscoverFindsNestedReposAndHonorsIgnore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Truncated {
-		t.Fatal("small workspace reported truncated")
-	}
 	slices.Sort(want)
 	gotSorted := slices.Clone(got.Repos)
 	slices.Sort(gotSorted)
