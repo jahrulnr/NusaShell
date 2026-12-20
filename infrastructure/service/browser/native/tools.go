@@ -695,6 +695,8 @@ func toolFailure(content []mcp.Content) error {
 			return dservice.ErrTabNotFound
 		case "tab_busy":
 			return dservice.ErrTabBusy
+		case "tab_hidden":
+			return dservice.ErrTabHidden
 		case "page_timeout":
 			return dservice.ErrPageTimeout
 		case "navigation_failed":

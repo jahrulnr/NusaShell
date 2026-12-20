@@ -218,13 +218,15 @@ func providerWrite(b *Boot, edit bool, args []string, stdout, stderr io.Writer, 
 	}
 
 	in := appprovider.ProviderInput{ID: id}
+	var info appprovider.ProviderInfo
 	if edit {
-		info, err := b.providers.Get(context.Background(), id)
+		var err error
+		info, err = b.providers.Get(context.Background(), id)
 		if err != nil {
 			printErr(stderr, err)
 			return 1
 		}
-		if info.Broken {
+		if info.Unreadable {
 			fmt.Fprintf(stderr, "nusashell: provider %s is corrupt — repair it with a full `provider add %s ...` or delete it\n", id, id)
 			return 1
 		}
@@ -404,7 +406,17 @@ func providerWrite(b *Boot, edit bool, args []string, stdout, stderr io.Writer, 
 		fmt.Fprintln(stderr, "nusashell: --endpoint is required — e.g. https://api.openai.com/v1 (or run: nusashell onboard)")
 		return 2
 	}
-	out, err := b.providers.Upsert(context.Background(), in)
+	// The save-time catalog import Loads the record, resolving the stored
+	// credential in THIS process — a ref that cannot resolve here (an
+	// unset env var, a vault entry this boot cannot read) can only fail
+	// the refresh. The edit itself never needs the key, so the record
+	// commits either way; only the refresh is skipped.
+	skipRef := unresolvedCatalogRef(in, info)
+	upsert := b.providers.Upsert
+	if skipRef != "" {
+		upsert = b.providers.UpsertRecord
+	}
+	out, err := upsert(context.Background(), in)
 	if err != nil {
 		printErr(stderr, err)
 		return 1
@@ -415,7 +427,32 @@ func providerWrite(b *Boot, edit bool, args []string, stdout, stderr io.Writer, 
 	}
 	fmt.Fprintf(stdout, "%s provider %s\n", verb, id)
 	printCatalogOutcome(stdout, stderr, out)
+	if skipRef != "" {
+		fmt.Fprintf(stderr, "catalog not refreshed: the key %s does not resolve in this shell — run it where it is set, or refresh from the WebUI\n", skipRef)
+	}
 	return 0
+}
+
+// unresolvedCatalogRef names the credential ref the post-write record
+// will carry that cannot resolve in this process, or "" when the catalog
+// import may run. info is the pre-write projection: a nil ApiKey keeps
+// the stored ref, which is unresolved exactly when the read marked the
+// provider Broken-but-readable. A freshly passed literal, a cloud
+// identity, and --clear-key all resolve (or need no key) on write.
+func unresolvedCatalogRef(in appprovider.ProviderInput, info appprovider.ProviderInfo) string {
+	if in.Credential != nil {
+		return ""
+	}
+	if in.ApiKey != nil {
+		if name, ok := strings.CutPrefix(*in.ApiKey, valueobject.KeyRefEnv); ok && os.Getenv(name) == "" {
+			return *in.ApiKey
+		}
+		return ""
+	}
+	if info.Broken && !info.Unreadable && info.KeyRef != "" {
+		return info.KeyRef
+	}
+	return ""
 }
 
 // printCatalogOutcome renders the save-time catalog merge's diagnostics —
@@ -527,7 +564,7 @@ func providerModelSet(b *Boot, args []string, stdout, stderr io.Writer) int {
 		printErr(stderr, err)
 		return 1
 	}
-	if info.Broken {
+	if info.Unreadable {
 		fmt.Fprintf(stderr, "nusashell: provider %s is corrupt — repair it with a full `provider add %s ...` or delete it\n", id, id)
 		return 1
 	}
@@ -553,12 +590,20 @@ func providerModelSet(b *Boot, args []string, stdout, stderr io.Writer) int {
 			break
 		}
 	}
-	out, err := b.providers.Upsert(context.Background(), in)
+	skipRef := unresolvedCatalogRef(in, info)
+	upsert := b.providers.Upsert
+	if skipRef != "" {
+		upsert = b.providers.UpsertRecord
+	}
+	out, err := upsert(context.Background(), in)
 	if err != nil {
 		printErr(stderr, err)
 		return 1
 	}
 	printCatalogOutcome(stdout, stderr, out)
+	if skipRef != "" {
+		fmt.Fprintf(stderr, "catalog not refreshed: the key %s does not resolve in this shell — run it where it is set, or refresh from the WebUI\n", skipRef)
+	}
 	// The merge can fill context metadata the pre-write snapshot lacked —
 	// and can prune an api-provenance target the catalog stopped listing.
 	// Print the saved row, never the obsolete one.

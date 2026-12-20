@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	repopick "github.com/jahrulnr/nusashell/infrastructure/repository/pick"
 	repoupload "github.com/jahrulnr/nusashell/infrastructure/repository/upload"
 	"github.com/jahrulnr/nusashell/infrastructure/service/browser/pagescript"
@@ -97,7 +98,9 @@ func TestNativeAnnotateModeArmDisarm(t *testing.T) {
 	}
 }
 
-// The recorded pick reaches status as {x, y, seq} while armed.
+// The recorded pick reaches status with its kind: an element pick is
+// {x, y, seq, kind:"element"} with no box; a region pick adds the
+// dragged width and height.
 func TestNativeStatusAnnotationPick(t *testing.T) {
 	app, conn, _, _ := nativeFixture(t)
 	ctx := context.Background()
@@ -108,22 +111,31 @@ func TestNativeStatusAnnotationPick(t *testing.T) {
 	if _, err := app.SetAnnotateMode(ctx, "c1", true); err != nil {
 		t.Fatal(err)
 	}
-	nb.evalFunc = func(expr string, _, _ bool) (json.RawMessage, error) {
-		if expr == pagescript.AnnotatePickerRead {
-			return json.RawMessage(`{"seq":3,"x":11.5,"y":22}`), nil
+	for _, tc := range []struct {
+		raw  string
+		pick dservice.BrowserAnnotationPick
+	}{
+		{`{"seq":3,"x":11.5,"y":22,"kind":"element"}`,
+			dservice.BrowserAnnotationPick{Seq: 3, X: 11.5, Y: 22, Kind: "element"}},
+		{`{"seq":4,"x":10,"y":20,"kind":"region","width":120,"height":80}`,
+			dservice.BrowserAnnotationPick{Seq: 4, X: 10, Y: 20, Kind: "region", Width: 120, Height: 80}},
+	} {
+		nb.evalFunc = func(expr string, _, _ bool) (json.RawMessage, error) {
+			if expr == pagescript.AnnotatePickerRead {
+				return json.RawMessage(tc.raw), nil
+			}
+			return json.RawMessage("null"), nil
 		}
-		return json.RawMessage("null"), nil
-	}
-	st, _, err := app.Status(ctx, "c1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if st.Annotation == nil || st.Annotation.Pick == nil {
-		t.Fatalf("annotation = %+v", st.Annotation)
-	}
-	p := st.Annotation.Pick
-	if p.Seq != 3 || p.X != 11.5 || p.Y != 22 {
-		t.Fatalf("pick = %+v", p)
+		st, _, err := app.Status(ctx, "c1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Annotation == nil || st.Annotation.Pick == nil {
+			t.Fatalf("annotation = %+v", st.Annotation)
+		}
+		if *st.Annotation.Pick != tc.pick {
+			t.Fatalf("pick = %+v, want %+v", *st.Annotation.Pick, tc.pick)
+		}
 	}
 }
 

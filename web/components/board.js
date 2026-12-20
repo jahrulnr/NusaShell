@@ -11,6 +11,7 @@ import { loadProjectThreads, PROJECT_THREADS } from '../lib/chat.js';
 import { createTicketDetail } from '../lib/ticket-detail.js';
 import { onBoardChanged, ticketCandidate, filterQuery, refQuery, activeFilterChips, defaultFilters, blockedSummary, STATUS, KIND, PRIORITY, STATUS_ORDER, KIND_ORDER, PRIORITY_ORDER } from '../lib/board.js';
 import { neighbour, recentTickets, recordRecent } from '../lib/board-nav.js';
+import { useAutoGrow } from '../lib/autogrow.js';
 import { renderInto, disposeTree, handleCopyClick } from '../lib/markdown.js';
 import { ReferenceSource, ReferenceMenuItem } from './reference-source.js';
 import { openPreview, openFileLink, openDiagramLink, openDiagramKey } from './preview.js';
@@ -1599,17 +1600,13 @@ function Composer({ projectId, t, reloadQuiet, reloadList }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const area = useRef();
+  const mirror = useRef();
   const picker = useRef();
   const root = useRef();
 
-  // auto-grow up to ~8 lines
-  const grow = () => {
-    const el = area.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    el.style.height = Math.min(el.scrollHeight, 8 * 20 + 16) + 'px';
-  };
-  useEffect(grow, [text]);
+  // auto-grow up to ~8 lines (lib/autogrow.js); the mirror shares the box so
+  // wrapping measures the same, capped where the old grow stopped.
+  useAutoGrow(area, mirror, text, projectId + ':' + t.number, 8 * 20 + 16);
 
   const addFiles = (list) => {
     setError('');
@@ -1655,15 +1652,19 @@ function Composer({ projectId, t, reloadQuiet, reloadList }) {
         onClick=${() => picker.current?.click()} />
       <input ref=${picker} type="file" multiple class="hidden" aria-hidden="true" tabindex="-1"
         onChange=${(e) => { addFiles(e.target.files); e.target.value = ''; }} />
-      <textarea ref=${area} rows=${1} value=${text} disabled=${busy}
-        class="flex-1 min-w-0 rounded-lg bg-raised border border-line px-2.5 py-1.5 text-[13px] outline-none focus:border-accent resize-none"
-        placeholder="Comment, or attach evidence…" aria-label="Comment"
-        onInput=${(e) => setText(e.target.value)}
-        onPaste=${(e) => { if (e.clipboardData?.files?.length) { e.preventDefault(); addFiles(e.clipboardData.files); } }}
-        onKeyDown=${(e) => {
-          if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); send(); }
-          e.stopPropagation();
-        }} />
+      <div class="relative flex-1 min-w-0">
+        <textarea ref=${area} rows=${1} value=${text} disabled=${busy}
+          class="block w-full rounded-lg bg-raised border border-line px-2.5 py-1.5 text-[13px] outline-none focus:border-accent resize-none"
+          placeholder="Comment, or attach evidence…" aria-label="Comment"
+          onInput=${(e) => setText(e.target.value)}
+          onPaste=${(e) => { if (e.clipboardData?.files?.length) { e.preventDefault(); addFiles(e.clipboardData.files); } }}
+          onKeyDown=${(e) => {
+            if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); send(); }
+            e.stopPropagation();
+          }} />
+        <textarea ref=${mirror} rows=${1} aria-hidden="true" tabIndex=${-1} readOnly
+          class="absolute left-0 top-0 w-full rounded-lg bg-raised border border-line px-2.5 py-1.5 text-[13px] outline-none resize-none invisible pointer-events-none overflow-hidden"></textarea>
+      </div>
       <${Button} kind="primary" class="h-8 px-3 shrink-0" busy=${busy} disabled=${busy || (!text.trim() && !files.length)} onClick=${send}>Send<//>
     </div>
   </div>`;

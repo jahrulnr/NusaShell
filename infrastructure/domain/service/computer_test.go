@@ -40,16 +40,3 @@ func TestComputerToolHidden(t *testing.T) {
 		}
 	}
 }
-
-func TestComputerToolNeedsApproval(t *testing.T) {
-	for _, tool := range []string{"act", "act_consequential"} {
-		if !ComputerToolNeedsApproval(tool) {
-			t.Fatalf("%s must need the owner's approval", tool)
-		}
-	}
-	for _, tool := range []string{"look", "windows", "open", "permissions"} {
-		if ComputerToolNeedsApproval(tool) {
-			t.Fatalf("%s must not need the owner's approval", tool)
-		}
-	}
-}

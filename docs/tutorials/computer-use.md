@@ -3,9 +3,9 @@
 Computer use lets a thread see this computer's screen and use its mouse
 and keyboard. NusaShell installs Optimus — the desktop controller from
 Mercury Agent — on the machine, and threads in your own rooms can ask it
-to look at the screen, click, type, and open apps. Every action that
-touches the mouse or keyboard asks you first, and moving your own mouse
-takes the pointer back.
+to look at the screen, click, type, and open apps. Computer tools run
+without asking once computer use is installed and switched on; moving
+your own mouse stops Optimus and hands control back.
 
 ## What it can do
 
@@ -14,7 +14,7 @@ The `computer` tool set offers six tools: `look` sees the screen,
 checks what the desktop allows. The two that act are `act` — clicks,
 typing, and key presses — and `act_consequential`, the same actions when
 they commit something: send, buy, delete, submit, install, or change a
-setting. Its approval question says so.
+setting.
 
 ## Before you start
 
@@ -58,19 +58,16 @@ When a newer pinned Optimus release ships, the tile reads `Version …
 installed — … available` with an **Update** button. **Remove** deletes
 the install and turns the switch off.
 
-## Approvals and taking over
+## Taking over
 
-`look`, `windows`, `open`, and `permissions` run without asking. Every
-`act` and `act_consequential` call asks you first — **Allow** or **Deny**,
-every call, with no "always allow". The question names what is about to
-happen: "Use the mouse and keyboard on this computer", or for the
-consequential variant "Commit something on this computer (send, buy,
-delete, submit, install, or change a setting)". Deny — or let it go
-unanswered — and the tool records that nothing was done; the model reads
-that and does not retry on its own.
+Computer tools run without asking once computer use is installed and
+switched on — installing Optimus and flipping **Control this computer**
+is the consent. `look`, `windows`, `open`, `permissions`, `act`, and
+`act_consequential` all run the same way; the consequential variant is
+simply the tool a thread reaches for when a step commits something.
 
 Moving your physical mouse takes the pointer back: the machine is yours
-again until the next approved action.
+again until the next action.
 
 ## What the model sees
 

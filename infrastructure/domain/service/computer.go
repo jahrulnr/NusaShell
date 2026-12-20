@@ -46,11 +46,3 @@ func ComputerAssetFor(goos, goarch string) (ComputerAsset, bool) {
 // ComputerToolHidden reports a computer-use tool NusaShell never offers:
 // listen needs the Mercury host's voice protocol.
 func ComputerToolHidden(tool string) bool { return tool == "listen" }
-
-// ComputerToolNeedsApproval reports whether a call to the computer-use
-// server's tool waits for the owner's approval: acting on the screen asks
-// on every call; looking, listing windows, opening an app, and checking
-// permissions do not.
-func ComputerToolNeedsApproval(tool string) bool {
-	return tool == "act" || tool == "act_consequential"
-}

@@ -466,8 +466,13 @@ Rules that bite:
 - `set` is read-modify-write: flags you pass replace fields, everything
   else keeps its stored value. `--models` swaps the entire catalog rather
   than appending.
-- `set` refuses a *broken* record outright — repair it with a full `add`
-  or `delete` it.
+- `set` and `provider model set` refuse a record that cannot be read —
+  repair it with a full `add` or `delete` it. A provider whose key ref
+  (`env:NAME` or a vaulted secret) does not resolve in the shell running
+  the command is still edited: the ref is kept as stored, and the catalog
+  is not refreshed (`catalog not refreshed: the key … does not resolve in
+  this shell`). `list` still marks it `broken` there, because a process
+  without the key cannot call it.
 - `nusashell provider set` keeps the warn and bad levels; they are set in
   the provider settings dialog.
 - On a TTY, `nusashell provider add <id>` with missing fields drops into the

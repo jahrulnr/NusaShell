@@ -3,7 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import {
   FETCH_QUEUE_CAP, NAV_RING_CAP, MAX_PROFILES, ProfileSessions, fetchAnswerPlan, fetchContinueAll, fetchPause,
-  fetchTakeAnswer, fetchWait, identityCommands, listGate, navEvent, navListeners, operationGate, placeNativeView,
+  fetchTakeAnswer, fetchWait, identityCommands, inputGate, listGate, navEvent, navListeners, operationGate, placeNativeView,
   profileApplyPlan, ringDrain, unpackedExtension, validProfileName,
 } from '../src/native-browser.cjs';
 
@@ -99,6 +99,19 @@ test('the live gate class admits busy and loading tabs for live ops only', () =>
   }
   assert.deepEqual(operationGate(busyTab, false), { blocked: true });
   assert.deepEqual(operationGate(loadingTab, false), { blocked: true });
+});
+
+// The hidden-tab input rule: mouse, wheel, key_event, and insert_text
+// refuse a view the Browser panel does not show — dispatched input is
+// dropped or stalls there — before any CDP call. The fake carries no
+// debugger at all, so a gate that reached for one would throw a
+// different error than tab_hidden.
+test('inputGate refuses a hidden tab and admits a shown one', () => {
+  const hidden = { view: { getVisible: () => false } };
+  const err = inputGate(hidden);
+  assert.ok(err, 'hidden tab admitted');
+  assert.match(err.message, /^tab_hidden: The native tab is not shown in the Browser panel$/);
+  assert.equal(inputGate({ view: { getVisible: () => true } }), null);
 });
 
 // ---------- P2b2-E: Fetch pause queue ----------

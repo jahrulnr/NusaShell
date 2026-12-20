@@ -10,7 +10,7 @@ import { api, errorText } from '../lib/api.js';
 import { toast, askConfirm } from '../lib/store.js';
 import {
   computerSnapshot, subscribeComputer, loadComputer, installComputer,
-  removeComputer, requestPermissions, installStatusText,
+  removeComputer, requestPermissions, installStatusText, installPercent,
 } from '../lib/computer.js';
 import { Icon } from './icons.js';
 import { Button, ErrorBlock, Select, Spinner, Toggle } from './ui.js';
@@ -30,7 +30,7 @@ const START_POLLS = 24;
 function Header() {
   return html`<div class="mb-4">
     <h2 class="text-[17px] font-semibold">Computer use</h2>
-    <p class="text-muted text-[13px] mt-0.5">Lets a thread see this computer's screen and use the mouse and keyboard through Optimus. Each click or keystroke asks you first, and moving your mouse stops it.</p>
+    <p class="text-muted text-[13px] mt-0.5">Lets a thread see this computer's screen and use the mouse and keyboard through Optimus. Moving your mouse stops it.</p>
   </div>`;
 }
 
@@ -54,6 +54,12 @@ export function Computer() {
 
   const installedVersion = data.installedVersion || '';
   const installing = !!data.installing || !!snap.install;
+  // The controls belong to a version already on disk: a fresh install
+  // has none until the rename lands, while an update keeps the old one
+  // for the whole download — only a version different from the pinned
+  // one counts as "earlier".
+  const controlsVisible = !!installedVersion && (!installing || installedVersion !== data.pinnedVersion);
+  const installPct = installPercent(snap.install);
   const installError = snap.installError;
   // Order matters, as in the offline tiles: an unsupported platform
   // outranks everything, a running install outranks the last failure,
@@ -106,6 +112,10 @@ export function Computer() {
               ${state === 'installing' && html`<${Spinner} size=${12} />`}
             </div>
             <p class="text-muted text-[13px] mt-0.5" role=${state === 'installing' ? 'status' : undefined}>${detail}</p>
+            ${state === 'installing' && html`
+              <div class="mt-2 h-1.5 rounded-full bg-line overflow-hidden" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow=${installPct}>
+                <div class="h-full bg-accent transition-all" style=${{ width: installPct + '%' }}></div>
+              </div>`}
           </div>
           <div class="flex items-center gap-2 shrink-0">
             ${state === 'missing' && html`<${Button} kind="primary" busy=${busy === 'install'} disabled=${!!busy} aria-label="Install Optimus" onClick=${install}>Install</${Button}>`}
@@ -118,7 +128,7 @@ export function Computer() {
         </div>
         <p class="text-xs text-faint sm:pl-11">Optimus by Cosmic Stack · <a href=${data.licence?.url} target="_blank" rel="noopener noreferrer" class="text-accent hover:underline">${data.licence?.name} licence</a></p>
       </section>
-      ${installedVersion ? html`<section class="rounded-xl border border-line bg-panel px-4 py-3.5 flex flex-col gap-3">
+      ${controlsVisible ? html`<section class="rounded-xl border border-line bg-panel px-4 py-3.5 flex flex-col gap-3">
         <div class="flex items-center gap-3">
           <div class="flex-1 min-w-0">
             <div class="text-[13px] font-medium">Control this computer</div>

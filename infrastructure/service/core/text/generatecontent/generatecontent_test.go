@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -293,6 +294,112 @@ func TestReplayTemplateEmitsTextOnce(t *testing.T) {
 	}
 	if texts != 1 {
 		t.Fatalf("stored text emitted %d times — template placeholders must not duplicate it", texts)
+	}
+}
+
+// The wire rejects a part with no data: a stored template entry that is
+// an empty object or an empty unsigned text part must not replay as a
+// bare {} after the functionCall — Gemini answered every multi-step
+// tool turn with a 400 on exactly that shape.
+func TestReplaySkipsEmptyTemplateParts(t *testing.T) {
+	callMsg := func(t *testing.T, template string) entity.Message {
+		t.Helper()
+		asst, _ := entity.NewMessage(enum.RoleAssistant, "")
+		tc, _ := entity.NewToolCall("c1", "exec", `{"cmd":"a"}`, enum.TooltypeOrigin)
+		tc.SetOutput("out")
+		asst.AddToolCall(tc)
+		if template != "" {
+			asst.SetOptionalContent(partsKey, template)
+		}
+		return asst
+	}
+	modelPartsJSON := func(t *testing.T, m entity.Message) any {
+		t.Helper()
+		contents := encodeMessage(m, entity.Model{}, wire.MediaRoot{}, entity.NewestToolImages([]entity.Message{m}))
+		if len(contents) != 2 {
+			t.Fatalf("want model turn + functionResponse turn: %+v", contents)
+		}
+		raw, err := json.Marshal(contents[0].Parts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got any
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatalf("encoded parts not JSON: %s", raw)
+		}
+		return got
+	}
+	wantJSON := func(t *testing.T, s string) any {
+		t.Helper()
+		var want any
+		if err := json.Unmarshal([]byte(s), &want); err != nil {
+			t.Fatal(err)
+		}
+		return want
+	}
+
+	t.Run("signed call then empty text emits only the call", func(t *testing.T) {
+		m := callMsg(t, `[{"functionCall":{"name":"exec","args":{"cmd":"a"},"id":"c1"},"thoughtSignature":"S"},{"text":""}]`)
+		got := modelPartsJSON(t, m)
+		want := wantJSON(t, `[{"functionCall":{"name":"exec","args":{"cmd":"a"},"id":"c1"},"thoughtSignature":"S"}]`)
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("parts = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("unsigned call then empty object emits only the call", func(t *testing.T) {
+		m := callMsg(t, `[{"functionCall":{"name":"exec"}},{}]`)
+		got := modelPartsJSON(t, m)
+		want := wantJSON(t, `[{"functionCall":{"name":"exec","args":{"cmd":"a"}}}]`)
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("parts = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("text and call without a template keep text then call", func(t *testing.T) {
+		asst, _ := entity.NewMessage(enum.RoleAssistant, "hi")
+		tc, _ := entity.NewToolCall("c1", "exec", `{"cmd":"a"}`, enum.TooltypeOrigin)
+		tc.SetOutput("out")
+		asst.AddToolCall(tc)
+		got := modelPartsJSON(t, asst)
+		want := wantJSON(t, `[{"text":"hi"},{"functionCall":{"name":"exec","args":{"cmd":"a"}}}]`)
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("parts = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("empty turn keeps its single fallback part", func(t *testing.T) {
+		asst, _ := entity.NewMessage(enum.RoleAssistant, "")
+		contents := encodeMessage(asst, entity.Model{}, wire.MediaRoot{}, entity.NewestToolImages([]entity.Message{asst}))
+		if len(contents) != 1 || len(contents[0].Parts) != 1 {
+			t.Fatalf("empty turn must keep one fallback part: %+v", contents)
+		}
+	})
+}
+
+// A streamed empty text part carries no data and no signature — decode
+// must not commit it to the replay template, or the next request sends
+// the bare {} Gemini rejects.
+func TestStreamSkipsEmptyTextPartInTemplate(t *testing.T) {
+	svc, prov, _ := newService(t, true, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Write([]byte("data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"functionCall\":{\"name\":\"get_time\",\"args\":{\"tz\":\"UTC\"}},\"thoughtSignature\":\"SIG-CALL\"}]}}]}\n\n"))
+		w.Write([]byte("data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":5,\"candidatesTokenCount\":4}}\n\n"))
+	})
+	conv := newConv(t)
+	m, _ := entity.NewMessage(enum.RoleUser, "go")
+	conv.Append(m)
+	model, _ := entity.NewModel("gemini-3-flash")
+	if err := svc.Send(context.Background(), conv, prov, "gkey-test", "", model, nil); err != nil {
+		t.Fatal(err)
+	}
+	raw := conv.Last().OptionalContent()[partsKey]
+	var template []map[string]any
+	if err := json.Unmarshal([]byte(raw), &template); err != nil {
+		t.Fatalf("template not JSON: %s", raw)
+	}
+	if len(template) != 1 || template[0]["functionCall"] == nil || template[0]["thoughtSignature"] != "SIG-CALL" {
+		t.Fatalf("template kept the empty text part: %s", raw)
 	}
 }
 

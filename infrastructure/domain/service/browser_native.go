@@ -25,6 +25,9 @@ var (
 	// ErrTabBusy is the bridge's tab_busy tool error: another operation
 	// holds the tab.
 	ErrTabBusy = errors.New("native browser tab is busy")
+	// ErrTabHidden is the bridge's tab_hidden tool error: a pointer or
+	// keyboard op named a tab the Browser panel does not show.
+	ErrTabHidden = errors.New("native browser tab is not shown")
 	// ErrPageTimeout is the bridge's page_timeout tool error: the page
 	// did not answer inside the bridge's bound.
 	ErrPageTimeout = errors.New("native browser page timed out")

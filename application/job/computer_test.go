@@ -3,7 +3,6 @@ package job
 import (
 	"context"
 	"fmt"
-	"slices"
 	"testing"
 
 	"github.com/jahrulnr/nusashell/infrastructure/config"
@@ -13,12 +12,11 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
-	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	repoconversation "github.com/jahrulnr/nusashell/infrastructure/repository/conversation"
 )
 
 // computerDeps is the turn composition the computer-use gate needs: the
-// approval broker a provider room's acting calls wait on.
+// broker and surface facts its access check reads.
 func computerDeps(t *testing.T) Deps {
 	t.Helper()
 	return Deps{Credentials: testCredentials{},
@@ -42,164 +40,41 @@ func computerCatalog(t *testing.T, transport enum.MCPTransport) (look, act, cons
 	return look, act, conseq, other
 }
 
-// answerApprovals is the turn's event handler standing in for the owner:
-// every approval request is answered with optionID and recorded for the
-// test's assertions.
-func answerApprovals(a *Approvals, convID, optionID string, seen *[]valueobject.ApprovalRequest) event.TurnEventHandler {
-	return func(ev event.TurnEvent) {
-		if ev.Kind() != enum.TurnEventApproval {
-			return
-		}
-		req := ev.Approval()
-		*seen = append(*seen, req)
-		_ = a.Answer(convID, req.ID(), optionID)
-	}
-}
-
-// approvalOptions is the exact offer a computer act makes: allow once or
-// deny once — never a blanket grant.
-func approvalOptions() []valueobject.ApprovalOption {
-	return []valueobject.ApprovalOption{
-		{ID: "allow", Name: "Allow", Choice: enum.ApprovalAllowOnce},
-		{ID: "deny", Name: "Deny", Choice: enum.ApprovalRejectOnce},
-	}
-}
-
-// An owner's allow runs each acting call once, and the request the owner
-// saw carries the exact title, the arguments as sent, the call id, and
-// the two-option offer — for act and act_consequential alike.
-func TestRunTurnComputerActWaitsForOwnerAllow(t *testing.T) {
+// Installing and switching on computer use is the consent: on an owner
+// room with someone present every tool — act and act_consequential
+// included — runs immediately and no approval event is ever emitted.
+func TestRunTurnComputerToolsRunWithoutApproval(t *testing.T) {
 	d := computerDeps(t)
 	look, act, conseq, _ := computerCatalog(t, enum.MCPStdio)
 	driver := EnvironmentBundle{Extra: stubExtra{tools: []dservice.Tool{look, act, conseq}}}
 	conv := seedRoom(t, d.Convs, "room", "click save")
 	var seen []valueobject.ApprovalRequest
-	onEvent := answerApprovals(d.Approvals, conv.ID(), "allow", &seen)
+	onEvent := func(ev event.TurnEvent) {
+		if ev.Kind() != enum.TurnEventApproval {
+			return
+		}
+		req := ev.Approval()
+		seen = append(seen, req)
+		_ = d.Approvals.Answer(conv.ID(), req.ID(), "deny")
+	}
 	svc := &mcpScriptedService{t: t, calls: []scriptedCall{
 		{name: dservice.ToolMCPCall, input: `{"ref":"computer_act","arguments":{"actions":[{"type":"click"}]}}`},
 		{name: dservice.ToolMCPCall, input: `{"ref":"computer_act_consequential","arguments":{"actions":[{"type":"key","keys":"enter"}]}}`},
-	}}
-	if err := d.runTurn(t.Context(), conv.ID(), conv, driver, nil, entity.Model{}, svc, onEvent, nil, valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}); err != nil {
-		t.Fatal(err)
-	}
-	if act.calls != 1 || conseq.calls != 1 {
-		t.Fatalf("computer tools executed act=%d conseq=%d, want 1 each", act.calls, conseq.calls)
-	}
-	if out, failed := svc.result("call_0"); out != "acted" || failed {
-		t.Fatalf("act result = %q failed=%v, want acted", out, failed)
-	}
-	if out, failed := svc.result("call_1"); out != "committed" || failed {
-		t.Fatalf("consequential result = %q failed=%v, want committed", out, failed)
-	}
-	if len(seen) != 2 {
-		t.Fatalf("approvals raised = %d, want 2", len(seen))
-	}
-	for i, want := range []struct {
-		title string
-		input string
-	}{
-		{"Use the mouse and keyboard on this computer", `{"actions":[{"type":"click"}]}`},
-		{"Commit something on this computer (send, buy, delete, submit, install, or change a setting)", `{"actions":[{"type":"key","keys":"enter"}]}`},
-	} {
-		req := seen[i]
-		if req.CallID() != fmt.Sprintf("call_%d", i) {
-			t.Fatalf("approval %d call id = %q, want the tool call id", i, req.CallID())
-		}
-		if req.Title() != want.title {
-			t.Fatalf("approval %d title = %q, want %q", i, req.Title(), want.title)
-		}
-		if req.Input() != want.input {
-			t.Fatalf("approval %d input = %q, want the arguments as sent %q", i, req.Input(), want.input)
-		}
-		if req.Action() != enum.ToolActionOther {
-			t.Fatalf("approval %d action = %q, want other", i, req.Action())
-		}
-		if !slices.Equal(req.Options(), approvalOptions()) {
-			t.Fatalf("approval %d options = %+v, want allow/deny once", i, req.Options())
-		}
-	}
-}
-
-// A deny — like any answer but allow, an empty one, or a cancelled wait —
-// records the fixed denial text as an ordinary result and never runs the
-// tool.
-func TestRunTurnComputerActOwnerDeny(t *testing.T) {
-	d := computerDeps(t)
-	look, act, _, _ := computerCatalog(t, enum.MCPStdio)
-	driver := EnvironmentBundle{Extra: stubExtra{tools: []dservice.Tool{look, act}}}
-	conv := seedRoom(t, d.Convs, "room", "click save")
-	var seen []valueobject.ApprovalRequest
-	onEvent := answerApprovals(d.Approvals, conv.ID(), "deny", &seen)
-	svc := &mcpScriptedService{t: t, calls: []scriptedCall{
-		{name: dservice.ToolMCPCall, input: `{"ref":"computer_act","arguments":{"actions":[{"type":"click"}]}}`},
-	}}
-	if err := d.runTurn(t.Context(), conv.ID(), conv, driver, nil, entity.Model{}, svc, onEvent, nil, valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}); err != nil {
-		t.Fatal(err)
-	}
-	if act.calls != 0 {
-		t.Fatalf("denied computer_act executed %d times", act.calls)
-	}
-	out, failed := svc.result("call_0")
-	if out != "The owner denied this action, so nothing was done on the screen. Do not retry it unless the owner asks." {
-		t.Fatalf("denial result = %q, want the fixed denial text", out)
-	}
-	if failed {
-		t.Fatal("a denied approval must record a normal, non-error result")
-	}
-	if len(seen) != 1 {
-		t.Fatalf("approvals raised = %d, want 1", len(seen))
-	}
-}
-
-// A turn cancelled while the approval waits never runs the tool: the
-// wait answers the denial text and the turn's own cancel check ends it.
-func TestRunTurnComputerActApprovalCancel(t *testing.T) {
-	d := computerDeps(t)
-	look, act, _, _ := computerCatalog(t, enum.MCPStdio)
-	driver := EnvironmentBundle{Extra: stubExtra{tools: []dservice.Tool{look, act}}}
-	conv := seedRoom(t, d.Convs, "room", "click save")
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	onEvent := func(ev event.TurnEvent) {
-		if ev.Kind() == enum.TurnEventApproval {
-			cancel()
-		}
-	}
-	svc := &mcpScriptedService{t: t, calls: []scriptedCall{
-		{name: dservice.ToolMCPCall, input: `{"ref":"computer_act","arguments":{"actions":[{"type":"click"}]}}`},
-	}}
-	err := d.runTurn(ctx, conv.ID(), conv, driver, nil, entity.Model{}, svc, onEvent, nil, valueobject.TurnOrigin{Kind: enum.TurnOriginWeb})
-	if apperror.As(err).StatusCode() != 408 {
-		t.Fatalf("runTurn = %v, want the canceled turn's 408", err)
-	}
-	if act.calls != 0 {
-		t.Fatalf("cancelled computer_act executed %d times", act.calls)
-	}
-}
-
-// look runs without asking: no approval is raised on an owner turn with
-// an answer surface.
-func TestRunTurnComputerLookSkipsApproval(t *testing.T) {
-	d := computerDeps(t)
-	look, _, _, _ := computerCatalog(t, enum.MCPStdio)
-	driver := EnvironmentBundle{Extra: stubExtra{tools: []dservice.Tool{look}}}
-	conv := seedRoom(t, d.Convs, "room", "what is on screen")
-	var seen []valueobject.ApprovalRequest
-	onEvent := answerApprovals(d.Approvals, conv.ID(), "allow", &seen)
-	svc := &mcpScriptedService{t: t, calls: []scriptedCall{
 		{name: dservice.ToolMCPCall, input: `{"ref":"computer_look","arguments":{}}`},
 	}}
 	if err := d.runTurn(t.Context(), conv.ID(), conv, driver, nil, entity.Model{}, svc, onEvent, nil, valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}); err != nil {
 		t.Fatal(err)
 	}
-	if look.calls != 1 {
-		t.Fatalf("computer_look executed %d times, want 1", look.calls)
+	if act.calls != 1 || conseq.calls != 1 || look.calls != 1 {
+		t.Fatalf("computer tools executed act=%d conseq=%d look=%d, want 1 each", act.calls, conseq.calls, look.calls)
 	}
-	if out, failed := svc.result("call_0"); out != "screen" || failed {
-		t.Fatalf("look result = %q failed=%v, want screen", out, failed)
+	for i, want := range []string{"acted", "committed", "screen"} {
+		if out, failed := svc.result(fmt.Sprintf("call_%d", i)); out != want || failed {
+			t.Fatalf("call_%d result = %q failed=%v, want %s", i, out, failed, want)
+		}
 	}
 	if len(seen) != 0 {
-		t.Fatalf("look raised %d approvals, want none", len(seen))
+		t.Fatalf("computer tools raised %d approvals, want none", len(seen))
 	}
 }
 
@@ -289,9 +164,9 @@ func TestRunTurnComputerAccessDenied(t *testing.T) {
 
 // The declared path gates identically: a computer tool dispatched under
 // its own wire name — a legacy declaration the room still carries —
-// waits on the owner for act and runs look free, through the same
-// computerGate the mcp_call proxy calls.
-func TestRunTurnComputerDeclaredPathGate(t *testing.T) {
+// runs through the same computerGate the mcp_call proxy calls, so act
+// executes with no approval just like look.
+func TestRunTurnComputerDeclaredPathRuns(t *testing.T) {
 	d := computerDeps(t)
 	look := extToolFor(t, dservice.ComputerMCPServer, "computer_look", `{"type":"object"}`, "screen", enum.MCPStdio)
 	act := extToolFor(t, dservice.ComputerMCPServer, "computer_act", `{"type":"object","properties":{"actions":{"type":"array"}},"required":["actions"]}`, "acted", enum.MCPStdio)
@@ -301,7 +176,14 @@ func TestRunTurnComputerDeclaredPathGate(t *testing.T) {
 	}}
 	conv := seedRoom(t, d.Convs, "room", "click then look")
 	var seen []valueobject.ApprovalRequest
-	onEvent := answerApprovals(d.Approvals, conv.ID(), "allow", &seen)
+	onEvent := func(ev event.TurnEvent) {
+		if ev.Kind() != enum.TurnEventApproval {
+			return
+		}
+		req := ev.Approval()
+		seen = append(seen, req)
+		_ = d.Approvals.Answer(conv.ID(), req.ID(), "deny")
+	}
 	svc := &mcpScriptedService{t: t, calls: []scriptedCall{
 		{name: "computer_act", input: `{"actions":[{"type":"click"}]}`},
 		{name: "computer_look", input: `{}`},
@@ -318,31 +200,8 @@ func TestRunTurnComputerDeclaredPathGate(t *testing.T) {
 	if out, failed := svc.result("call_1"); out != "screen" || failed {
 		t.Fatalf("declared look result = %q failed=%v, want screen", out, failed)
 	}
-	if len(seen) != 1 || seen[0].Title() != "Use the mouse and keyboard on this computer" {
-		t.Fatalf("declared path approvals = %+v, want exactly the act ask", seen)
-	}
-}
-
-// The gate keys on the server, not the tool name: an act on any other
-// MCP server runs without an approval.
-func TestRunTurnNonComputerActSkipsApproval(t *testing.T) {
-	d := computerDeps(t)
-	_, _, _, other := computerCatalog(t, enum.MCPStdio)
-	driver := EnvironmentBundle{Extra: stubExtra{tools: []dservice.Tool{other}}}
-	conv := seedRoom(t, d.Convs, "room", "act")
-	var seen []valueobject.ApprovalRequest
-	onEvent := answerApprovals(d.Approvals, conv.ID(), "allow", &seen)
-	svc := &mcpScriptedService{t: t, calls: []scriptedCall{
-		{name: dservice.ToolMCPCall, input: `{"ref":"other_act","arguments":{}}`},
-	}}
-	if err := d.runTurn(t.Context(), conv.ID(), conv, driver, nil, entity.Model{}, svc, onEvent, nil, valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}); err != nil {
-		t.Fatal(err)
-	}
-	if other.calls != 1 {
-		t.Fatalf("other_act executed %d times, want 1", other.calls)
-	}
 	if len(seen) != 0 {
-		t.Fatalf("a non-computer act raised %d approvals, want none", len(seen))
+		t.Fatalf("declared path raised %d approvals, want none", len(seen))
 	}
 }
 
@@ -401,31 +260,5 @@ func TestAgentTurnComputerServerOwnerOnly(t *testing.T) {
 	}
 	if !hasComputer() {
 		t.Fatal("the owner's ACP session did not receive the computer server")
-	}
-}
-
-// The approval wait uses the arguments JSON verbatim — a crafted mcp_call
-// whose arguments carry unusual but valid JSON still shows the owner
-// exactly what was sent.
-func TestRunTurnComputerActApprovalInputVerbatim(t *testing.T) {
-	d := computerDeps(t)
-	look, act, _, _ := computerCatalog(t, enum.MCPStdio)
-	driver := EnvironmentBundle{Extra: stubExtra{tools: []dservice.Tool{look, act}}}
-	conv := seedRoom(t, d.Convs, "room", "type")
-	var seen []valueobject.ApprovalRequest
-	onEvent := answerApprovals(d.Approvals, conv.ID(), "allow", &seen)
-	svc := &mcpScriptedService{t: t, calls: []scriptedCall{
-		{name: dservice.ToolMCPCall, input: `{"ref":"computer_act","arguments":{"actions":[{"type":"type","text":"hello world"}],"extra":[1,2]}}`},
-	}}
-	// The schema admits additional properties, so the call validates.
-	if err := d.runTurn(t.Context(), conv.ID(), conv, driver, nil, entity.Model{}, svc, onEvent, nil, valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}); err != nil {
-		t.Fatal(err)
-	}
-	if len(seen) != 1 {
-		t.Fatalf("approvals raised = %d, want 1", len(seen))
-	}
-	want := `{"actions":[{"type":"type","text":"hello world"}],"extra":[1,2]}`
-	if seen[0].Input() != want {
-		t.Fatalf("approval input = %q, want the arguments verbatim %q", seen[0].Input(), want)
 	}
 }

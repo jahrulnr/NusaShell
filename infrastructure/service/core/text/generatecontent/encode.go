@@ -164,8 +164,9 @@ func modelParts(m entity.Message, text string, origin []entity.ToolCall) []any {
 	textDone, used := false, 0
 	emitText := func() {
 		// The domain stores one concatenated string. A second text
-		// placeholder must not refill that whole string again.
-		if textDone {
+		// placeholder must not refill that whole string again. An empty
+		// text emits no part — the wire rejects a part with no data.
+		if textDone || text == "" {
 			return
 		}
 		parts = append(parts, PartBody{Text: text})
@@ -200,6 +201,10 @@ func modelParts(m entity.Message, text string, origin []entity.ToolCall) []any {
 		if err := json.Unmarshal(entry, &head); err != nil {
 			continue
 		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(entry, &fields); err == nil && len(fields) == 0 {
+			continue // a stored {} carries no part data — never replay it
+		}
 		switch {
 		case head.Refill == "text":
 			emitText()
@@ -225,10 +230,13 @@ func modelParts(m entity.Message, text string, origin []entity.ToolCall) []any {
 			parts = append(parts, entry) // executableCode etc. — verbatim
 		}
 	}
-	if !textDone && (text != "" || (len(parts) == 0 && len(origin) == 0)) {
-		// An empty text part is only the fallback when the turn carries
-		// nothing else — never filler ahead of functionCall parts.
+	if !textDone && text != "" {
 		emitText()
+	}
+	if len(parts) == 0 && len(origin) == 0 {
+		// The one place an empty text part is legal: a turn that would
+		// otherwise carry no parts at all.
+		parts = append(parts, PartBody{Text: text})
 	}
 	for used < len(origin) {
 		emitCall()

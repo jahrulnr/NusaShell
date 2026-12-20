@@ -247,6 +247,14 @@ func (a *App) Install(ctx context.Context) error {
 		err := a.installer.Install(octx, func(p dservice.ComputerInstallProgress) {
 			a.emitEvent(InstallEvent{Phase: p.Phase, BytesFetched: p.BytesFetched, BytesTotal: p.BytesTotal, Message: p.Message})
 		})
+		if err == nil && a.reload != nil {
+			a.reload(context.Background())
+		}
+		// The terminal frame must land after the install is marked
+		// inactive: the web re-reads GET /api/computer the moment it
+		// arrives, and a still-true installing flag would pin the tile
+		// on the spinner over the fresh status.
+		a.end()
 		switch {
 		case err == nil:
 			a.emitEvent(InstallEvent{Phase: dservice.ComputerPhaseDone, Message: "Optimus " + dservice.ComputerOptimusVersion + " installed"})
@@ -254,9 +262,6 @@ func (a *App) Install(ctx context.Context) error {
 			a.emitEvent(InstallEvent{Phase: dservice.ComputerPhaseFailed, Error: "install cancelled"})
 		default:
 			a.emitEvent(InstallEvent{Phase: dservice.ComputerPhaseFailed, Error: err.Error()})
-		}
-		if err == nil && a.reload != nil {
-			a.reload(context.Background())
 		}
 	})
 	return nil

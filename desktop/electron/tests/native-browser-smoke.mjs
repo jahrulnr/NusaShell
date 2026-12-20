@@ -320,6 +320,21 @@ try {
   await call('net_drain', { ...target, after: 0, limit: 501 }, /^invalid_arguments:/);
   console.log(`net_drain -> ${drained.events.length} events, request+response /seed 200, cursor drain empty`);
 
+  // Hidden tab: with the slot gone the view is hidden — the input ops
+  // refuse tab_hidden instead of hanging on mouseMoved/mouseWheel or
+  // silently dropping press/key/text; evaluate still answers.
+  await cdpEvaluate(mainPage.webSocketDebuggerUrl,
+    'document.querySelectorAll("[data-native-browser-slot]").forEach((el) => el.remove()); true');
+  await until(async () => (await viewState(tabPage.webSocketDebuggerUrl)).state === 'hidden' ? true : null);
+  await call('mouse', { ...target, type: 'press', x: 10, y: 10, button: 'left', clickCount: 1 }, /^tab_hidden:/);
+  await call('wheel', { ...target, x: 10, y: 10, deltaX: 0, deltaY: 100 }, /^tab_hidden:/);
+  await call('key_event', { ...target, type: 'keyDown', key: 'a', code: 'KeyA', text: 'a', windowsVirtualKeyCode: 65, modifiers: 0 }, /^tab_hidden:/);
+  await call('insert_text', { ...target, text: 'x' }, /^tab_hidden:/);
+  assert.equal((await evaluate(target, '6 * 7')).value, 42, 'evaluate must still work on a hidden tab');
+  await injectSlot(roomId, opened.tabId);
+  await until(async () => (await viewState(tabPage.webSocketDebuggerUrl)).state === 'visible' ? true : null);
+  console.log('hidden tab -> mouse/wheel/key_event/insert_text tab_hidden; evaluate still works');
+
   // mouse: click the fixture button through move + press + release and
   // read the result back through evaluate.
   const box = JSON.parse((await evaluate(target, `JSON.stringify(document.getElementById('btn').getBoundingClientRect())`)).value);

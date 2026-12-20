@@ -430,9 +430,8 @@ export function BrowserPanel({ room: r, browser: b }) {
     finally { setPending((p) => { const n = { ...p }; delete n[key]; return n; }); }
   };
   // Native annotate: the status's annotation field is the mode's truth —
-  // armed mirrors the in-page listener, pick the last point it recorded.
-  // Region drags and the hover chip have no input path to the page, so
-  // native shows only the toggle, whole page, and the pick flow.
+  // armed mirrors the in-page listener, pick the last point or region it
+  // recorded. The hover chip is drawn inside the page itself.
   const ann = native ? b.annotation || null : null;
   const annArmed = !!ann?.armed;
   const annPick = ann?.pick || null;
@@ -448,9 +447,17 @@ export function BrowserPanel({ room: r, browser: b }) {
     if (!annPick) { triedPick.current.seq = 0; return; }
     if (!r.id || annPick.seq <= triedPick.current.seq) return;
     if (mark.picking || mark.pending) return; // drains when the mark settles
+    // A region pick posts the same body the chromedp drag posts; one
+    // missing its size is malformed and is ignored.
+    if (annPick.kind === 'region') {
+      if (!annPick.width || !annPick.height) return;
+      triedPick.current.seq = annPick.seq;
+      mark.pickNative({ kind: 'region', x: annPick.x, y: annPick.y, width: annPick.width, height: annPick.height });
+      return;
+    }
     triedPick.current.seq = annPick.seq;
     mark.pickNative({ kind: 'element', x: annPick.x, y: annPick.y });
-  }, [annArmed, annPick?.seq, annPick?.x, annPick?.y, mark.picking, mark.pending, r.id]);
+  }, [annArmed, annPick?.seq, annPick?.kind, annPick?.x, annPick?.y, annPick?.width, annPick?.height, mark.picking, mark.pending, r.id]);
   // Disarming mirrors the chromedp toggle-off: the mode PUT answers the
   // status, which the panel renders directly, and the badge clear rides
   // along best-effort like mark.set(false) does.

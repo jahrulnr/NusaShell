@@ -7115,9 +7115,13 @@ paths:
       summary: Arm or disarm the native in-page pick listener
       description: |
         Arms (`armed: true`) or disarms (`armed: false`) the capture-phase
-        click listener a desktop-native tab installs for annotation picks;
-        the status read then reports `annotation.armed`, and each recorded
-        click lands on `annotation.pick`. The listener does not survive
+        pointer and click listeners a desktop-native tab installs for
+        annotation picks; the status read then reports `annotation.armed`,
+        and each recorded pick — an `element` click or a `region` drag —
+        lands on `annotation.pick {x, y, seq, kind, width?, height?}`.
+        While armed, hovering outlines the element under the pointer and
+        the page does not receive those pointer events. The listener does
+        not survive
         navigation — the next status read re-installs it while the room
         stays armed — and disarm, tab close sweeping, or the lease ending
         ends it. Without a live desktop bridge lease the mode belongs to
@@ -14110,17 +14114,20 @@ components:
         tabs: { type: array, items: { $ref: "#/components/schemas/BrowserTab" }, description: "The room's tabs — present while native is true." }
         annotation:
           type: object
-          description: "The annotate mode — present only while a desktop bridge lease is live. `armed` while the in-page picker listens for the owner's click; `pick` is the last point it recorded, absent until the first click and after disarm or navigation."
+          description: "The annotate mode — present only while a desktop bridge lease is live. `armed` while the in-page picker listens for the owner's pointer; `pick` is the last pick it recorded — element or region — absent until the first pick and after disarm or navigation."
           required: [armed]
           properties:
             armed: { type: boolean }
             pick:
               type: object
-              required: [x, y, seq]
+              required: [x, y, seq, kind]
               properties:
-                x: { type: number, description: Viewport CSS pixels. }
-                y: { type: number, description: Viewport CSS pixels. }
-                seq: { type: integer, format: int64, description: Grows with every recorded click. }
+                x: { type: number, description: Viewport CSS pixels; for a region, the rectangle's left edge. }
+                y: { type: number, description: Viewport CSS pixels; for a region, the rectangle's top edge. }
+                seq: { type: integer, format: int64, description: Grows with every recorded pick. }
+                kind: { type: string, enum: [element, region], description: "element: a click pick at x,y. region: a drag pick — x,y is the top-left corner." }
+                width: { type: integer, minimum: 1, description: Region only. }
+                height: { type: integer, minimum: 1, description: Region only. }
         recording:
           type: object
           description: "The live recording — present in both modes while one runs, the same object the live view's state frame carries."

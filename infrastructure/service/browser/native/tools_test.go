@@ -174,6 +174,7 @@ func TestToolErrors(t *testing.T) {
 		{"tab not found", toolResultErr("tab_not_found: No native browser tab with that ID in this room"), dservice.ErrTabNotFound, ""},
 		{"tab not found with secret", toolResultErr("tab_not_found: " + secret), dservice.ErrTabNotFound, ""},
 		{"tab busy", toolResultErr("tab_busy: another operation is running"), dservice.ErrTabBusy, ""},
+		{"tab hidden", toolResultErr("tab_hidden: The native tab is not shown in the Browser panel"), dservice.ErrTabHidden, ""},
 		{"page timeout", toolResultErr("page_timeout: evaluate exceeded 15 s"), dservice.ErrPageTimeout, ""},
 		{"navigation failed", toolResultErr("navigation_failed: net::ERR_NAME_NOT_RESOLVED"), dservice.ErrNavigationFailed, ""},
 		{"no history entry", toolResultErr("no_history_entry: nothing to go back to"), dservice.ErrNoHistoryEntry, ""},

@@ -126,6 +126,10 @@ type ProviderInfo struct {
 	KeyRef   string // "env:NAME" | "secret:<key>" | ""
 	KeySet   bool   // a credential is stored in any form — ref or literal
 	Broken   bool   // record can't decode, or its key ref won't resolve
+	// Unreadable marks only the undecodable-record half of Broken — the
+	// management edits refuse on it, while a record whose key ref merely
+	// fails to resolve in the caller's own environment stays editable.
+	Unreadable bool
 	// Credential is the stored sign-in material decoded to its kind —
 	// api key or account sign-in — and stays none when the ref cannot
 	// resolve or the vault value cannot be read. KeyResolved reports
@@ -452,6 +456,7 @@ func (app *ProviderApp) toInfo(snap drepo.ProviderSnapshot) ProviderInfo {
 		KeySet:      snap.ApiKeyRef != "",
 		Credential:  snap.Credential,
 		KeyResolved: snap.KeyResolved,
+		Unreadable:  snap.Provider == nil,
 	}
 	if snap.Provider != nil {
 		if _, ok := app.deviceAuthorizer(snap.Provider); ok {

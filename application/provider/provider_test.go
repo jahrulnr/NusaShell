@@ -1,11 +1,14 @@
 package appprovider
 
 import (
+	"context"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
@@ -1162,4 +1165,84 @@ func TestUpsertTypeSourceEchoRule(t *testing.T) {
 			t.Fatalf("new model type = %q/%q, want music/owner", info.Models[0].ModelType(), info.Models[0].TypeSource())
 		}
 	})
+}
+
+// countingCatalog answers ListModels immediately and counts the calls —
+// a write's post-save import is the only caller a write test cares about.
+type countingCatalog struct{ n int }
+
+func (c *countingCatalog) ListModels(_ context.Context, _ *aggregate.Provider, _ string, _ string) ([]dservice.CatalogModel, error) {
+	c.n++
+	return nil, nil
+}
+
+func (c *countingCatalog) ListUpstreams(_ context.Context, _ *aggregate.Provider, _ string, _ string) ([]dservice.Upstream, error) {
+	return nil, nil
+}
+
+// UpsertRecord commits the document without the post-write catalog
+// import — the path a caller takes when the stored credential cannot
+// resolve in its own process and the import's Load could only fail.
+func TestUpsertRecordSkipsCatalogImport(t *testing.T) {
+	app, _, _ := newApp(t)
+	cat := &countingCatalog{}
+	app.catalog = cat
+	in := ProviderInput{
+		ID: "p", Style: enum.StyleCompletion,
+		Endpoint: "https://example.com/v1", ApiKey: new("k"),
+	}
+	if _, err := app.UpsertRecord(t.Context(), in); err != nil {
+		t.Fatal(err)
+	}
+	if cat.n != 0 {
+		t.Fatalf("UpsertRecord fetched the catalog %d times", cat.n)
+	}
+	info, err := app.Get(t.Context(), "p")
+	if err != nil || info.Endpoint != in.Endpoint {
+		t.Fatalf("record not committed: %v %+v", err, info)
+	}
+	// Upsert on the same app still imports — the skip is the caller's choice.
+	if _, err := app.Upsert(t.Context(), ProviderInput{
+		ID: "q", Style: enum.StyleCompletion,
+		Endpoint: "https://example.com/v1", ApiKey: new("k"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if cat.n != 1 {
+		t.Fatalf("Upsert fetched the catalog %d times, want 1", cat.n)
+	}
+}
+
+// Broken splits two ways the management edits treat differently: a
+// record that cannot decode is Unreadable, while a record whose key ref
+// merely fails to resolve in this process stays readable and editable.
+func TestProviderInfoUnreadable(t *testing.T) {
+	app, _, dir := newApp(t)
+	t.Setenv("NUSASHELL_TEST_UNREADABLE_KEY", "")
+	if _, err := app.Upsert(t.Context(), ProviderInput{
+		ID: "envkey", Style: enum.StyleCompletion,
+		Endpoint: "https://example.com/v1",
+		ApiKey:   new("env:NUSASHELL_TEST_UNREADABLE_KEY"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := app.Get(t.Context(), "envkey")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.Broken || info.Unreadable {
+		t.Fatalf("unresolved env ref: Broken=%v Unreadable=%v, want true/false",
+			info.Broken, info.Unreadable)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "bad.json"), []byte(`{"id":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err = app.Get(t.Context(), "bad")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.Broken || !info.Unreadable {
+		t.Fatalf("undecodable record: Broken=%v Unreadable=%v, want true/true",
+			info.Broken, info.Unreadable)
+	}
 }

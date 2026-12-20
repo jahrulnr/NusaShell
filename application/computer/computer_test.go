@@ -3,6 +3,7 @@ package appcomputer
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -95,6 +96,99 @@ func TestInstallRunsAndEmitsDone(t *testing.T) {
 	}
 	if (*events)[0].Phase != dservice.ComputerPhaseDownload || (*events)[0].BytesFetched != 10 {
 		t.Fatalf("first event = %+v", (*events)[0])
+	}
+}
+
+// The terminal computer.install frame must land after the install is
+// marked inactive and, on success, after the runtime reload — the web
+// re-reads GET /api/computer the moment the frame arrives.
+func TestInstallTerminalEventSeesFinishedStatus(t *testing.T) {
+	cases := []struct {
+		name       string
+		installErr error
+		wantPhase  string
+		wantReload bool
+	}{
+		{"success", nil, dservice.ComputerPhaseDone, true},
+		{"failure", errors.New("boom"), dservice.ComputerPhaseFailed, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var a *App
+			var in *fakeInstaller
+			order := make(chan string, 16)
+			terminal := make(chan bool, 1)
+			in = &fakeInstaller{supported: true, install: func(ctx context.Context, report func(dservice.ComputerInstallProgress)) error {
+				report(dservice.ComputerInstallProgress{Phase: dservice.ComputerPhaseDownload, BytesFetched: 1, BytesTotal: 2})
+				if tc.installErr != nil {
+					return tc.installErr
+				}
+				in.version = "0.5.2"
+				return nil
+			}}
+			a = New(Deps{
+				Installer: in,
+				Settings:  func() Settings { return Settings{Pace: "natural", Overlay: true} },
+				Runtime:   func() RuntimeStatus { return RuntimeStatus{} },
+				Reload:    func(context.Context) { order <- "reload" },
+				Emit: func(ev InstallEvent) {
+					order <- ev.Phase
+					if ev.Phase == dservice.ComputerPhaseDone || ev.Phase == dservice.ComputerPhaseFailed {
+						st, err := a.Status(context.Background())
+						if err != nil {
+							t.Errorf("Status from emit: %v", err)
+						}
+						terminal <- st.Installing
+					}
+				},
+				Spawn: func(f func()) { go f() },
+			})
+			if err := a.Install(context.Background()); err != nil {
+				t.Fatalf("Install: %v", err)
+			}
+			var seq []string
+			var installing bool
+			deadline := time.After(2 * time.Second)
+		wait:
+			for {
+				select {
+				case s := <-order:
+					seq = append(seq, s)
+				case installing = <-terminal:
+					// The terminal phase was queued before Status ran;
+					// drain whatever else is already buffered.
+					for {
+						select {
+						case s := <-order:
+							seq = append(seq, s)
+						default:
+							break wait
+						}
+					}
+				case <-deadline:
+					t.Fatal("install never emitted a terminal event")
+				}
+			}
+			if installing {
+				t.Fatal("Status inside the terminal emit still reports installing")
+			}
+			if seq[len(seq)-1] != tc.wantPhase {
+				t.Fatalf("terminal phase = %q, want %q (seq %v)", seq[len(seq)-1], tc.wantPhase, seq)
+			}
+			reloadIdx := -1
+			for i, s := range seq {
+				if s == "reload" {
+					reloadIdx = i
+				}
+			}
+			if tc.wantReload {
+				if reloadIdx != len(seq)-2 {
+					t.Fatalf("reload did not run right before done: seq %v", seq)
+				}
+			} else if reloadIdx >= 0 {
+				t.Fatalf("reload ran on a failed install: seq %v", seq)
+			}
+		})
 	}
 }
 

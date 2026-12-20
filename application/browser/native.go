@@ -364,6 +364,9 @@ func nativeErr(err error) error {
 	case errors.Is(err, dservice.ErrTabBusy):
 		return apperror.New(http.StatusConflict,
 			"the desktop browser tab is busy; wait and try again", err)
+	case errors.Is(err, dservice.ErrTabHidden):
+		return apperror.New(http.StatusConflict,
+			"the desktop browser tab is not shown in the Browser panel", err)
 	case errors.Is(err, dservice.ErrPageTimeout):
 		return apperror.New(http.StatusGatewayTimeout,
 			"the desktop browser operation timed out", err)
@@ -1518,12 +1521,18 @@ func (a *App) nativeStatus(ctx context.Context, convID string, nb dservice.Nativ
 					rcancel()
 				} else {
 					var pick struct {
-						X   float64 `json:"x"`
-						Y   float64 `json:"y"`
-						Seq int64   `json:"seq"`
+						X      float64 `json:"x"`
+						Y      float64 `json:"y"`
+						Seq    int64   `json:"seq"`
+						Kind   string  `json:"kind"`
+						Width  int     `json:"width"`
+						Height int     `json:"height"`
 					}
 					if json.Unmarshal(raw, &pick) == nil {
-						st.Annotation.Pick = &dservice.BrowserAnnotationPick{X: pick.X, Y: pick.Y, Seq: pick.Seq}
+						st.Annotation.Pick = &dservice.BrowserAnnotationPick{
+							X: pick.X, Y: pick.Y, Seq: pick.Seq,
+							Kind: pick.Kind, Width: pick.Width, Height: pick.Height,
+						}
 					}
 				}
 			}

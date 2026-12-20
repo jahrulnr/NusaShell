@@ -161,7 +161,9 @@ loading }`, where `width`/`height` are the tab's CSS-pixel layout viewport.
 Other successes return JSON in `structuredContent` and a matching text block.
 Tool errors return `isError` and a short code in the text block. Codes:
 `tab_not_found` (unknown, closed, or wrong-room tab), `tab_busy` (the tab is
-mid-operation or a second debugger attach), `page_timeout`,
+mid-operation or a second debugger attach), `tab_hidden` (mouse, wheel,
+key_event, and insert_text on a tab the Browser panel does not show),
+`page_timeout`,
 `navigation_failed`, `js_exception` (evaluate threw; first line ≤160 chars),
 `no_history_entry`, `capture_failed`, `capture_too_large` (>4 MiB),
 `invalid_arguments` (schema violation; no side effect), `browser_failed`

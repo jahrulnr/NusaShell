@@ -420,6 +420,24 @@ document.getElementById('lf').addEventListener('submit', (e) => {
 </script></body></html>`);
       return;
     }
+    // P327 annotate page: 3200px tall so a scroll to 1500 leaves #target
+    // mid-viewport; #clicks counts the clicks the page actually sees —
+    // the picker must keep it at 0.
+    if (pathname === '/tall') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(`<!doctype html><html><head><meta charset="utf-8"><title>E2E Tall</title><style>body{margin:0}</style></head><body>
+<div style="height:3200px;position:relative">
+<span id="clicks">0</span>
+<button id="target" type="button" style="position:absolute;left:100px;top:1700px;width:200px;height:40px">Target</button>
+</div>
+<script>
+let clicks = 0;
+document.getElementById('target').addEventListener('click', () => {
+  clicks += 1;
+  document.getElementById('clicks').textContent = String(clicks);
+});
+</script></body></html>`);
+      return;
+    }
     if (pathname === '/slow') {
       // Commit the navigation, then stall the body: the page is loading
       // (did-start-loading fired, did-stop-loading has not) while the
@@ -687,7 +705,9 @@ async function navigate(convID, url) {
 
 // ---------- bridge MCP (the call the Core itself makes) ----------
 
-async function bridgeMcp(endpoint, token, name, args) {
+// bridgeMcpResult is bridgeMcp without the isError assertion — the
+// hidden-tab check expects a tool error, not a success.
+async function bridgeMcpResult(endpoint, token, name, args) {
   const res = await fetch(endpoint, {
     method: 'POST',
     headers: {
@@ -704,9 +724,14 @@ async function bridgeMcp(endpoint, token, name, args) {
   const reply = await res.json();
   assert.equal(res.status, 200, `bridge MCP ${name}: HTTP ${res.status}`);
   assert.equal(reply.error, undefined, `bridge MCP ${name}: ${JSON.stringify(reply.error)}`);
-  assert.notEqual(reply.result?.isError, true,
-    `bridge MCP ${name}: ${reply.result?.content?.[0]?.text || 'tool error'}`);
   return reply.result;
+}
+
+async function bridgeMcp(endpoint, token, name, args) {
+  const result = await bridgeMcpResult(endpoint, token, name, args);
+  assert.notEqual(result?.isError, true,
+    `bridge MCP ${name}: ${result?.content?.[0]?.text || 'tool error'}`);
+  return result;
 }
 
 function bridgeEndpointFromLog(logName) {
@@ -812,6 +837,12 @@ const browserAnnotateClear = (convID) => httpJSON(
 const browserAnnotateMode = (convID, armed) => httpJSON(
   `${coreOrigin()}/api/conversations/${convID}/browser/annotate/mode`,
   { method: 'PUT', headers: apiHeaders(), body: JSON.stringify({ armed }) });
+// P327: the region annotate takes the drag's rectangle, the same body
+// the chromedp live-view drag posts.
+const browserAnnotateRegion = (convID, x, y, width, height, marker) => httpJSON(
+  `${coreOrigin()}/api/conversations/${convID}/browser/annotate`,
+  { method: 'POST', headers: apiHeaders(),
+    body: JSON.stringify({ kind: 'region', x, y, width, height, marker }) });
 const browserProfile = (convID, profile) => httpJSON(
   `${coreOrigin()}/api/conversations/${convID}/browser/profile`,
   { method: 'PUT', headers: apiHeaders(), body: JSON.stringify({ profile }) });
@@ -1550,6 +1581,28 @@ try {
     return `B stays on ${bStatus.body.page.url} title="${bStatus.body.page.title}" tabs=1`;
   });
 
+  await check('P-HIDDEN input ops refuse tab_hidden on an unshown tab', async () => {
+    // Room B's tab is never the pane's shown tab, so its view stays
+    // hidden — dispatched input there is dropped or stalls. The bridge
+    // refuses it as tab_hidden; evaluate, a non-input op, still answers.
+    const tabId = await p1TabId(convB);
+    const hidden = { roomId: convB, tabId, type: 'press', x: 10, y: 10, button: 'left', clickCount: 1 };
+    const t0 = Date.now();
+    const r = await bridgeMcpResult(p1Endpoint(), bridgeTokenOverride, 'native_browser_mouse', hidden);
+    const ms = Date.now() - t0;
+    assert.equal(r.isError, true, `hidden-tab mouse not refused: ${JSON.stringify(r).slice(0, 200)}`);
+    assert.match(r.content?.[0]?.text || '', /^tab_hidden: The native tab is not shown in the Browser panel/);
+    assert.ok(ms < 2000, `tab_hidden took ${ms}ms — the guard must answer before any CDP call`);
+    const wheel = await bridgeMcpResult(p1Endpoint(), bridgeTokenOverride, 'native_browser_wheel',
+      { roomId: convB, tabId, x: 10, y: 10, deltaX: 0, deltaY: 100 });
+    assert.equal(wheel.isError, true);
+    assert.match(wheel.content?.[0]?.text || '', /^tab_hidden: /);
+    const ev = await bridgeMcp(p1Endpoint(), bridgeTokenOverride, 'native_browser_evaluate',
+      { roomId: convB, tabId, expression: '6 * 7', awaitPromise: false, live: false });
+    assert.equal(ev.structuredContent?.value, 42, 'evaluate must still work on a hidden tab');
+    return `mouse+wheel -> tab_hidden in ${ms}ms; evaluate -> 42`;
+  });
+
   console.log('== P1c3-B2: live status during navigation, 501 surfaces, pane captures ==');
 
   await check('P1-N1 status stays live while an address-bar navigate is pending', async () => {
@@ -1780,6 +1833,203 @@ try {
     assert.equal(off.body?.annotation?.armed, false,
       `disarm annotation: ${JSON.stringify(off.body?.annotation)}`);
     return `armed Annotate PNG -> ${dir}/cap-annotate-armed-1040x760.png`;
+  });
+
+  // ---------- P327: native annotate hover / click / region ----------
+  //
+  // /tall is 3200px tall with #target centred near document y=1720; the
+  // scenarios scroll to 1500 so the pick happens mid-page — the #327
+  // bug was a pick that scrolled the page to the top. #clicks counts
+  // clicks the page itself sees; the picker must keep it at 0.
+  let p327ElemPick = null;
+  let p327RegionPick = null;
+  const p327TargetPoint = () => p1Eval(convA, `(() => {
+    const r = document.getElementById('target').getBoundingClientRect();
+    return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2),
+      l: r.left, t: r.top, w: r.width, h: r.height };
+  })()`);
+  const p327Mouse = async (type, x, y) => {
+    const tabId = await p1TabId(convA);
+    await bridgeMcp(p1Endpoint(), bridgeTokenOverride, 'native_browser_mouse',
+      { roomId: convA, tabId, x, y, button: 'left', clickCount: 1, type });
+  };
+  const p327Overlay = () => p1Eval(convA, `(() => {
+    const host = document.getElementById('__nusaAnnotateOverlay');
+    if (!host) return null;
+    const box = host.children[0], chip = host.children[1];
+    return { boxShown: !!box && box.style.display !== 'none',
+      l: box ? parseFloat(box.style.left) : null, t: box ? parseFloat(box.style.top) : null,
+      w: box ? parseFloat(box.style.width) : null, h: box ? parseFloat(box.style.height) : null,
+      chip: chip ? chip.textContent : '', chipShown: !!chip && chip.style.display !== 'none' };
+  })()`);
+  // The pane left open by P3a2 auto-posts annotate for every new pick
+  // seq — the designed flow — and its comment dialog then blocks the
+  // next mark. Each pick scenario waits for that dialog and discards it,
+  // so the REST annotate POSTs in P1 and the next pick stay unblocked.
+  const p327PanePage = async () => {
+    const cdpWS = cdpBrowserWS('electron1.log');
+    assert.ok(cdpWS, 'no DevTools websocket URL in electron1.log');
+    const pages = await cdpPageTargets(cdpWS);
+    const main = pages.find((t) => t.url.startsWith(coreOrigin()));
+    assert.ok(main, 'shell page target missing');
+    return main;
+  };
+  const p327DiscardPaneMark = async () => {
+    const main = await p327PanePage();
+    const ws = main.webSocketDebuggerUrl;
+    await waitFor('the pane comment dialog', async () =>
+      cdpEvaluate(ws, `!!document.querySelector('[role="dialog"]')`).catch(() => false),
+      15000, 300);
+    await cdpEvaluate(ws,
+      `[...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent.trim() === 'Cancel')?.click(); true`);
+    await waitFor('the comment dialog dismissed', async () =>
+      cdpEvaluate(ws, `!document.querySelector('[role="dialog"]')`).catch(() => false),
+      10000, 200);
+  };
+
+  await check('P327-H1 hover outlines #target and the chip names it', async () => {
+    const nav = await navigate(convA, `${fixtureOrigin}/tall`);
+    assert.equal(nav.status, 200, `nav /tall -> ${nav.status}`);
+    await waitTitle(convA, 'E2E Tall');
+    const scrolled = await p1Eval(convA, 'window.scrollTo(0, 1500); window.scrollY');
+    assert.equal(scrolled, 1500, `scrollTo -> ${scrolled}`);
+    const arm = await browserAnnotateMode(convA, true);
+    assert.equal(arm.status, 200, `arm -> ${arm.status}: ${JSON.stringify(arm.body).slice(0, 200)}`);
+    assert.equal(arm.body?.annotation?.armed, true, `arm annotation: ${JSON.stringify(arm.body?.annotation)}`);
+
+    const pt = await p327TargetPoint();
+    assert.ok(pt && Number.isFinite(pt.x), `no #target point: ${JSON.stringify(pt)}`);
+    await p327Mouse('move', pt.x, pt.y);
+    const ov = await waitFor('the hover overlay box', async () => {
+      const o = await p327Overlay().catch(() => null);
+      return o && o.boxShown ? o : null;
+    }, 10000, 150);
+    assert.ok(ov, 'the overlay box never showed');
+    for (const [got, want, side] of [[ov.l, pt.l, 'left'], [ov.t, pt.t, 'top'],
+      [ov.l + ov.w, pt.l + pt.w, 'right'], [ov.t + ov.h, pt.t + pt.h, 'bottom']]) {
+      assert.ok(Math.abs(got - want) <= 2, `overlay ${side} ${got} vs rect ${want}`);
+    }
+    assert.ok(ov.chipShown && ov.chip.startsWith('<button'),
+      `chip ${JSON.stringify(ov.chip)} does not start with <button`);
+    return `hover box matches #target rect within 2px (${ov.l},${ov.t} ${ov.w}x${ov.h}); chip ${JSON.stringify(ov.chip.slice(0, 40))}`;
+  });
+
+  await check('P327-C1 click pick: element pick, no scroll, page saw nothing', async () => {
+    const scrollBefore = await p1Eval(convA, 'window.scrollY');
+    const clicksBefore = await p1Eval(convA, `document.getElementById('clicks').textContent`);
+    const pt = await p327TargetPoint();
+    assert.ok(pt, 'no #target point');
+    await p327Mouse('move', pt.x, pt.y);
+    await p327Mouse('press', pt.x, pt.y);
+    await p327Mouse('release', pt.x, pt.y);
+    const picked = await waitFor('element pick', async () => {
+      const s = await browserStatus(convA);
+      const p = s.body?.annotation?.pick;
+      return p && p.seq === 1 && p.kind === 'element' ? p : null;
+    }, 10000, 150);
+    p327ElemPick = picked;
+    await p327DiscardPaneMark();
+    assert.ok(Math.abs(picked.x - pt.x) <= 2 && Math.abs(picked.y - pt.y) <= 2,
+      `pick ${JSON.stringify(picked)} vs centre ${JSON.stringify(pt)}`);
+    const scrollAfter = await p1Eval(convA, 'window.scrollY');
+    assert.equal(scrollAfter, scrollBefore, `scrollY moved ${scrollBefore} -> ${scrollAfter}`);
+    const clicksAfter = await p1Eval(convA, `document.getElementById('clicks').textContent`);
+    assert.equal(clicksAfter, clicksBefore, `page saw the click: ${clicksBefore} -> ${clicksAfter}`);
+    const active = await p1Eval(convA, 'document.activeElement === document.body');
+    assert.equal(active, true, 'the pick moved focus off body');
+    return `pick seq1 element (${picked.x},${picked.y}) at scrollY ${scrollBefore}; clicks ${clicksBefore}; activeElement body`;
+  });
+
+  await check('P327-R1 drag pick: region pick, no scroll, page saw nothing', async () => {
+    const scrollBefore = await p1Eval(convA, 'window.scrollY');
+    const clicksBefore = await p1Eval(convA, `document.getElementById('clicks').textContent`);
+    const pt = await p327TargetPoint();
+    assert.ok(pt, 'no #target point');
+    const x0 = pt.x - 100, y0 = pt.y - 60, x1 = pt.x + 100, y1 = pt.y + 60;
+    await p327Mouse('move', x0, y0);
+    await p327Mouse('press', x0, y0);
+    await p327Mouse('move', x1, y1);
+    await p327Mouse('release', x1, y1);
+    const picked = await waitFor('region pick', async () => {
+      const s = await browserStatus(convA);
+      const p = s.body?.annotation?.pick;
+      return p && p.seq === 2 && p.kind === 'region' ? p : null;
+    }, 10000, 150);
+    p327RegionPick = picked;
+    await p327DiscardPaneMark();
+    assert.ok(Math.abs(picked.width - 200) <= 2 && Math.abs(picked.height - 120) <= 2,
+      `region ${JSON.stringify(picked)} vs 200x120`);
+    assert.ok(Math.abs(picked.x - x0) <= 2 && Math.abs(picked.y - y0) <= 2,
+      `region corner ${picked.x},${picked.y} vs ${x0},${y0}`);
+    const scrollAfter = await p1Eval(convA, 'window.scrollY');
+    assert.equal(scrollAfter, scrollBefore, `scrollY moved ${scrollBefore} -> ${scrollAfter}`);
+    const clicksAfter = await p1Eval(convA, `document.getElementById('clicks').textContent`);
+    assert.equal(clicksAfter, clicksBefore, `page saw the drag: ${clicksBefore} -> ${clicksAfter}`);
+    return `pick seq2 region ${picked.width}x${picked.height} at ${picked.x},${picked.y}; scrollY ${scrollBefore}; clicks ${clicksBefore}`;
+  });
+
+  await check('P327-P1 annotate POSTs: element 201 + region 201, then disarm', async () => {
+    assert.ok(p327ElemPick && p327RegionPick, 'earlier picks missing');
+    const el = await browserAnnotateAt(convA, p327ElemPick.x, p327ElemPick.y, 11);
+    assert.equal(el.status, 201, `element annotate -> ${el.status}: ${JSON.stringify(el.body).slice(0, 300)}`);
+    assert.equal(el.body?.descriptor?.tagName, 'button',
+      `element descriptor: ${JSON.stringify(el.body?.descriptor).slice(0, 200)}`);
+    const rg = await browserAnnotateRegion(convA, p327RegionPick.x, p327RegionPick.y,
+      p327RegionPick.width, p327RegionPick.height, 12);
+    assert.equal(rg.status, 201, `region annotate -> ${rg.status}: ${JSON.stringify(rg.body).slice(0, 300)}`);
+    assert.equal(rg.body?.descriptor?.kind, 'region',
+      `region descriptor: ${JSON.stringify(rg.body?.descriptor).slice(0, 200)}`);
+    const off = await browserAnnotateMode(convA, false);
+    assert.equal(off.status, 200, `disarm -> ${off.status}: ${JSON.stringify(off.body).slice(0, 200)}`);
+    assert.equal(off.body?.annotation?.armed, false,
+      `disarm annotation: ${JSON.stringify(off.body?.annotation)}`);
+    return `element annotate 201 (${el.body?.descriptor?.tagName}) + region annotate 201 (${rg.body?.descriptor?.kind}) → disarm`;
+  });
+
+  await check('P327-CAPTURE hover overlay PNGs at 1040x760 and 480x360', async () => {
+    const dir = path.join(CAPTURE_DIR, `p327-${stamp}`);
+    const cdpWS = cdpBrowserWS('electron1.log');
+    assert.ok(cdpWS, 'no DevTools websocket URL in electron1.log');
+    const winId = shellWindowId(electron1.pid);
+
+    // Re-arm and put the pane on /tall so the in-page overlay is what
+    // the window capture shows.
+    const arm = await browserAnnotateMode(convA, true);
+    assert.equal(arm.status, 200, `arm -> ${arm.status}: ${JSON.stringify(arm.body).slice(0, 200)}`);
+    assert.equal(arm.body?.annotation?.armed, true,
+      `arm annotation: ${JSON.stringify(arm.body?.annotation)}`);
+    await openBrowserPane(cdpWS, convA);
+    const pt = await p327TargetPoint();
+    assert.ok(pt, 'no #target point');
+    await p327Mouse('move', pt.x, pt.y);
+
+    // Wait on the page target itself — the overlay is a DOM element,
+    // so CDP sees it the moment the pointermove handler drew it.
+    const pages = await cdpPageTargets(cdpWS);
+    const tallPage = pages.find((t) => t.url.startsWith(`${fixtureOrigin}/tall`));
+    assert.ok(tallPage, 'no /tall page target for the overlay wait');
+    await waitFor('the hover overlay drawn in the page', async () =>
+      cdpEvaluate(tallPage.webSocketDebuggerUrl,
+        `(() => { const h = document.getElementById('__nusaAnnotateOverlay'); const b = h && h.children[0]; return !!(b && b.style.display !== 'none'); })()`
+      ).catch(() => false), 10000, 200);
+
+    execFileSync('xdotool', ['windowsize', '--sync', winId, '1040', '760']);
+    await delay(600);
+    captureWindow(winId, path.join(dir, 'cap-hover-1040x760.png'));
+    execFileSync('xdotool', ['windowsize', '--sync', winId, '480', '360']);
+    await delay(600);
+    captureWindow(winId, path.join(dir, 'cap-hover-480x360.png'));
+
+    // Leave the room the way the earlier scenarios found it: disarmed,
+    // back on /ctl-b for the recording and pane captures that follow.
+    const off = await browserAnnotateMode(convA, false);
+    assert.equal(off.status, 200, `disarm -> ${off.status}: ${JSON.stringify(off.body).slice(0, 200)}`);
+    assert.equal(off.body?.annotation?.armed, false,
+      `disarm annotation: ${JSON.stringify(off.body?.annotation)}`);
+    const nav = await navigate(convA, `${fixtureOrigin}/ctl-b`);
+    assert.equal(nav.status, 200, `nav /ctl-b -> ${nav.status}`);
+    await waitTitle(convA, 'E2E Control B');
+    return `hover overlay PNGs -> ${dir}/cap-hover-1040x760.png + cap-hover-480x360.png`;
   });
 
   await check('P3b3-CAPTURE recording bar in the recording state at 1040x760', async () => {

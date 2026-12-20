@@ -1587,6 +1587,7 @@ func TestNativeRoomErrorMapping(t *testing.T) {
 	}{
 		{"tab not found", dservice.ErrTabNotFound, http.StatusNotFound, "the desktop browser tab is not open"},
 		{"tab busy", dservice.ErrTabBusy, http.StatusConflict, "the desktop browser tab is busy; wait and try again"},
+		{"tab hidden", dservice.ErrTabHidden, http.StatusConflict, "the desktop browser tab is not shown in the Browser panel"},
 		{"page timeout", dservice.ErrPageTimeout, http.StatusGatewayTimeout, "the desktop browser operation timed out"},
 		{"navigation failed", dservice.ErrNavigationFailed, http.StatusBadGateway, "the desktop browser could not load the page"},
 		{"unavailable", dservice.ErrUnavailable, http.StatusServiceUnavailable, "the desktop browser preview is unavailable"},

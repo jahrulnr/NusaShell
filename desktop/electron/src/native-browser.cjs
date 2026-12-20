@@ -92,6 +92,19 @@ function operationGate(tab, live) {
   return { blocked: false, mark: true };
 }
 
+// inputGate is the hidden-tab rule for the pointer and keyboard ops:
+// a view the Browser panel does not show swallows dispatched input —
+// press, release, key, and text ack the debugger but never reach the
+// page, while mouseMoved and mouseWheel stall until the send deadline.
+// Refuse all four with tab_hidden before any CDP call; reads, navigate,
+// screenshot, and evaluate keep working on hidden tabs.
+function inputGate(tab) {
+  if (!tab.view.getVisible()) {
+    return new BrowserToolError('tab_hidden: The native tab is not shown in the Browser panel');
+  }
+  return null;
+}
+
 // listGate is the tab list's admission rule: the list is a live read,
 // so a busy or loading tab still lists — a pending navigate must never
 // blind the room's tabs.
@@ -871,6 +884,8 @@ class NativeBrowser {
   async mouse({ roomId, tabId, type, x, y, button, clickCount }) {
     const tab = this.#tab(roomId, tabId);
     return this.#operation(tab, async () => {
+      const hidden = inputGate(tab);
+      if (hidden) throw hidden;
       const params = { type: { move: 'mouseMoved', press: 'mousePressed', release: 'mouseReleased' }[type], x, y };
       if (type !== 'move') {
         params.button = button;
@@ -884,6 +899,8 @@ class NativeBrowser {
   async wheel({ roomId, tabId, x, y, deltaX, deltaY }) {
     const tab = this.#tab(roomId, tabId);
     return this.#operation(tab, async () => {
+      const hidden = inputGate(tab);
+      if (hidden) throw hidden;
       await this.#send(tab, 'Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX, deltaY, pointerType: 'mouse' });
       return { page: await this.#page(tab) };
     });
@@ -892,6 +909,8 @@ class NativeBrowser {
   async keyEvent({ roomId, tabId, type, key, code, text, windowsVirtualKeyCode, modifiers }) {
     const tab = this.#tab(roomId, tabId);
     return this.#operation(tab, async () => {
+      const hidden = inputGate(tab);
+      if (hidden) throw hidden;
       await this.#send(tab, 'Input.dispatchKeyEvent', {
         type, key, code, text, windowsVirtualKeyCode, modifiers,
       });
@@ -902,6 +921,8 @@ class NativeBrowser {
   async insertText({ roomId, tabId, text }) {
     const tab = this.#tab(roomId, tabId);
     return this.#operation(tab, async () => {
+      const hidden = inputGate(tab);
+      if (hidden) throw hidden;
       await this.#send(tab, 'Input.insertText', { text });
       return { page: await this.#page(tab) };
     });
@@ -1213,6 +1234,6 @@ class NativeBrowser {
 
 module.exports = {
   FETCH_QUEUE_CAP, MAX_PROFILES, NAV_RING_CAP, NativeBrowser, ProfileSessions, fetchAnswerPlan, fetchContinueAll,
-  fetchPause, fetchTakeAnswer, fetchWait, identityCommands, listGate, navEvent, navListeners, operationGate,
+  fetchPause, fetchTakeAnswer, fetchWait, identityCommands, inputGate, listGate, navEvent, navListeners, operationGate,
   placeNativeView, profileApplyPlan, ringDrain, ringPush, unpackedExtension, validProfileName, PROBE,
 };

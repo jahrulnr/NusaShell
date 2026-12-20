@@ -2,6 +2,7 @@ package migration_test
 
 import (
 	"context"
+	"database/sql"
 	"io/fs"
 	"path/filepath"
 	"strings"
@@ -1375,4 +1376,149 @@ func TestMigration0065AddsProjectMemoryAccess(t *testing.T) {
 	if want := newestVersion(t); version != want {
 		t.Fatalf("user_version = %d, want %d", version, want)
 	}
+}
+
+// Migration 0066 renames an owner MCP server still named "media" — the name
+// became reserved for the built-in server — and rewrites "media" entries in
+// access grants to the new name, keeping array order.
+func TestMigration0066ReservesMediaMCPName(t *testing.T) {
+	ctx := context.Background()
+	openAt0065 := func(t *testing.T) (string, *sql.DB) {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "app.db")
+		db, err := store.Open(ctx, path, fsUpTo(t, 65))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return path, db
+	}
+	migrate0066 := func(t *testing.T, path string) *sql.DB {
+		t.Helper()
+		db, err := store.Open(ctx, path, migration.Files)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Close() })
+		return db
+	}
+	insertServer := func(t *testing.T, db *sql.DB, id, name string) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, `INSERT INTO mcp_servers(id,name,transport,command,args,url,enabled,created_at,updated_at)
+			VALUES(?,?,'stdio','','[]','',1,100,200)`, id, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insertContact := func(t *testing.T, db *sql.DB, id, override string) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, `INSERT INTO contacts(id,name,notes,policy,created_at,updated_at,brief,model,access_override,enabled,configured)
+			VALUES(?,?,'','trusted',100,200,'','{}',?,1,1)`, id, id, override); err != nil {
+			t.Fatal(err)
+		}
+	}
+	grantNames := func(t *testing.T, db *sql.DB, query, arg string) string {
+		t.Helper()
+		var raw string
+		if err := db.QueryRowContext(ctx, query, arg).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+
+	t.Run("renames media and rewrites grants", func(t *testing.T) {
+		path, db := openAt0065(t)
+		insertServer(t, db, "mcp_MEDIA0000000000000000000000ABCDEF", "media")
+		insertServer(t, db, "mcp_GITHUB0000000000000000000GH", "github")
+		if _, err := db.ExecContext(ctx, `INSERT INTO access_policies(id,rules) VALUES
+			('p1','{"mcpServers":["github","media","*"]}'),
+			('p2','{"mcpServers":["media-owner"]}')`); err != nil {
+			t.Fatal(err)
+		}
+		insertContact(t, db, "c_media", `{"mcpServers":["media"]}`)
+		insertContact(t, db, "c_plain", `{}`)
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		db2 := migrate0066(t, path)
+		var name, id string
+		if err := db2.QueryRowContext(ctx, `SELECT name,id FROM mcp_servers WHERE id='mcp_MEDIA0000000000000000000000ABCDEF'`).Scan(&name, &id); err != nil {
+			t.Fatal(err)
+		}
+		if name != "media-owner" {
+			t.Fatalf("renamed server = %q, want media-owner (id %s unchanged)", name, id)
+		}
+		if got := grantNames(t, db2, `SELECT json_extract(rules,'$.mcpServers') FROM access_policies WHERE id=?`, "p1"); got != `["github","media-owner","*"]` {
+			t.Fatalf("p1 mcpServers = %s, want [\"github\",\"media-owner\",\"*\"]", got)
+		}
+		if got := grantNames(t, db2, `SELECT json_extract(rules,'$.mcpServers') FROM access_policies WHERE id=?`, "p2"); got != `["media-owner"]` {
+			t.Fatalf("p2 mcpServers = %s, want [\"media-owner\"] untouched", got)
+		}
+		if got := grantNames(t, db2, `SELECT json_extract(access_override,'$.mcpServers') FROM contacts WHERE id=?`, "c_media"); got != `["media-owner"]` {
+			t.Fatalf("c_media mcpServers = %s, want [\"media-owner\"]", got)
+		}
+		var override string
+		if err := db2.QueryRowContext(ctx, `SELECT access_override FROM contacts WHERE id='c_plain'`).Scan(&override); err != nil {
+			t.Fatal(err)
+		}
+		if override != "{}" {
+			t.Fatalf("c_plain access_override = %s, want {}", override)
+		}
+	})
+
+	t.Run("media-owner taken falls back to id suffix", func(t *testing.T) {
+		path, db := openAt0065(t)
+		insertServer(t, db, "mcp_MEDIA0000000000000000000000ABCDEF", "media")
+		insertServer(t, db, "mcp_OWNER000000000000000000000OWN", "media-owner")
+		if _, err := db.ExecContext(ctx, `INSERT INTO access_policies(id,rules) VALUES('p1','{"mcpServers":["media","media-owner"]}')`); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		db2 := migrate0066(t, path)
+		var name string
+		if err := db2.QueryRowContext(ctx, `SELECT name FROM mcp_servers WHERE id='mcp_MEDIA0000000000000000000000ABCDEF'`).Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		if name != "media-owner-abcdef" {
+			t.Fatalf("renamed server = %q, want media-owner-abcdef", name)
+		}
+		if got := grantNames(t, db2, `SELECT json_extract(rules,'$.mcpServers') FROM access_policies WHERE id=?`, "p1"); got != `["media-owner-abcdef","media-owner"]` {
+			t.Fatalf("p1 mcpServers = %s, want [\"media-owner-abcdef\",\"media-owner\"]", got)
+		}
+	})
+
+	t.Run("no owner media leaves grants unchanged", func(t *testing.T) {
+		path, db := openAt0065(t)
+		insertServer(t, db, "mcp_GITHUB0000000000000000000GH", "github")
+		if _, err := db.ExecContext(ctx, `INSERT INTO access_policies(id,rules) VALUES('p1','{"mcpServers":["media"]}')`); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		db2 := migrate0066(t, path)
+		if got := grantNames(t, db2, `SELECT json_extract(rules,'$.mcpServers') FROM access_policies WHERE id=?`, "p1"); got != `["media"]` {
+			t.Fatalf("p1 mcpServers = %s, want [\"media\"] unchanged", got)
+		}
+	})
+
+	t.Run("temp table is dropped", func(t *testing.T) {
+		path, db := openAt0065(t)
+		insertServer(t, db, "mcp_MEDIA0000000000000000000000ABCDEF", "media")
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		db2 := migrate0066(t, path)
+		var n int
+		if err := db2.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_temp_master WHERE name='media_rename'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != 0 {
+			t.Fatal("media_rename temp table still exists")
+		}
+	})
 }

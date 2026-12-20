@@ -23,39 +23,69 @@ func TestAnnotateDescribeAtEmbedsPrograms(t *testing.T) {
 	}
 }
 
-// The picker installs once: a marker on window makes a second install
-// a no-op so two evaluates never stack listeners. The listener is
-// capture-phase on window, swallows the click, and records viewport
-// CSS pixels with a sequence that grows per pick.
+// The picker swallows the whole pointer sequence in the window capture
+// phase — pointerdown/mousedown/pointerup/mouseup/click/dragstart — so
+// the page never sees an interaction while armed; pointermove stays
+// un-prevented to drive the hover outline and the region drag. The
+// install is idempotent, upgrades a picker an older build left behind,
+// and records viewport CSS pixels with a sequence that grows per pick.
 func TestAnnotatePickerInstall(t *testing.T) {
 	p := AnnotatePicker
 	for _, want := range []string{
 		"__nusaAnnotatePicker",     // the installed marker the guard reads
-		"addEventListener('click'", // the event
-		", true)",                  // capture phase
-		"preventDefault",           // the page never sees the click
+		"pointerdown", "mousedown", // press: recorded, then cancelled
+		"pointerup", "mouseup", // release: the pick lands here
+		"pointercancel",
+		"'click'", // cancelled, stores nothing
+		"'dragstart'",
+		"'pointermove'", // hover + drag rect, not prevented
+		"'mousemove'",
+		"'mouseout'",     // hides the hover overlay
+		"preventDefault", // the page never sees the sequence
 		"stopPropagation",
+		"stopImmediatePropagation",
+		"__nusaAnnotateOverlay",    // the in-page hover overlay
+		"pointer-events:none",      // it never takes the pointer itself
 		"window.__nusaAnnotate = ", // where the pick lands
+		"kind: 'element'",          // element pick shape
+		"kind: 'region'",           // region pick shape
 		"seq:",                     // pick sequence
 		"clientX", "clientY",       // viewport CSS px
+		annotateLabelJS, // the chip label is the descriptor's own
+		annotateRoleJS,
 	} {
 		if !strings.Contains(p, want) {
 			t.Errorf("picker install lacks %q", want)
 		}
 	}
+	// The chip label reuses the descriptor's role + name/immediate
+	// computation — the same strings AnnotateDescriptor embeds, not a
+	// second copy.
+	if !strings.Contains(AnnotateDescriptor, annotateLabelJS) ||
+		!strings.Contains(AnnotateDescriptor, annotateRoleJS) {
+		t.Error("descriptor no longer embeds the shared role/label programs")
+	}
 	// The guard must come before the listener registration.
 	if strings.Index(p, "__nusaAnnotatePicker") > strings.Index(p, "addEventListener") {
 		t.Error("install guard must precede addEventListener")
 	}
+	// Every swallowed event is a capture-phase window listener.
+	for _, ev := range []string{"pointerdown", "mousedown", "pointerup", "mouseup", "pointercancel", "click", "dragstart", "pointermove", "mousemove", "mouseout"} {
+		if !strings.Contains(p, "'"+ev+"'") {
+			t.Errorf("picker install lacks the %s listener", ev)
+		}
+	}
 }
 
-// Disarm removes the same listener (same capture flag) and deletes the
-// recorded pick; the read answers the pick or null.
+// Disarm removes every listener the install recorded, takes the overlay
+// down, and deletes the recorded pick; the read answers the pick or
+// null.
 func TestAnnotatePickerOffAndRead(t *testing.T) {
 	off := AnnotatePickerOff
 	for _, want := range []string{
-		"removeEventListener('click'",
+		"removeEventListener",
 		"__nusaAnnotatePicker",
+		"__nusaAnnotateOverlay", // the overlay comes down with the mode
 		"delete window.__nusaAnnotate",
 	} {
 		if !strings.Contains(off, want) {

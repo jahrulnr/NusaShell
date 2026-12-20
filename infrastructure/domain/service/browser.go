@@ -108,11 +108,15 @@ type BrowserAnnotation struct {
 	Pick  *BrowserAnnotationPick `json:"pick,omitempty"`
 }
 
-// BrowserAnnotationPick is one recorded picker click.
+// BrowserAnnotationPick is one recorded picker pick: an element at a
+// point, or a dragged region's box.
 type BrowserAnnotationPick struct {
-	X   float64 `json:"x"`
-	Y   float64 `json:"y"`
-	Seq int64   `json:"seq"`
+	X      float64 `json:"x"`
+	Y      float64 `json:"y"`
+	Seq    int64   `json:"seq"`
+	Kind   string  `json:"kind"`
+	Width  int     `json:"width,omitempty"`
+	Height int     `json:"height,omitempty"`
 }
 
 // BrowserPointer is a spot the agent acted on, in viewport CSS pixels.

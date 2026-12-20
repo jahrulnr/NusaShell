@@ -35,6 +35,18 @@ export async function loadComputer() {
   }
 }
 
+// installPercent is the install tile's bar fill: real download progress
+// when the total is known, 100 through verify and extract, and an
+// honest 5% floor before the first frame or when no total arrives.
+export function installPercent(install) {
+  if (!install) return 5;
+  if (install.phase === 'verify' || install.phase === 'extract') return 100;
+  if (install.phase === 'download' && install.total > 0) {
+    return Math.min(100, Math.round((install.fetched / install.total) * 100));
+  }
+  return 5;
+}
+
 // installStatusText is the install tile's status line for the live
 // progress the computer.install frames last reported. Bytes the frame
 // does not carry are simply absent.
@@ -46,7 +58,8 @@ export function installStatusText(install) {
   const fetched = formatBytes(install.fetched) || '0 B';
   const total = formatBytes(install.total);
   if (!total && install.fetched <= 0) return 'Downloading…';
-  return total ? `Downloading… ${fetched} of ${total}` : `Downloading… ${fetched}`;
+  const line = total ? `Downloading… ${fetched} of ${total}` : `Downloading… ${fetched}`;
+  return total ? `${line} · ${installPercent(install)}%` : line;
 }
 
 // installComputer starts the Optimus download; progress arrives as

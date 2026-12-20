@@ -466,6 +466,23 @@ test('a native pick posts the element annotate once per seq and opens the commen
   } finally { done(); }
 });
 
+test('a native region pick posts the chromedp region body once per seq', async () => {
+  setUA(DESKTOP_UA);
+  mockApi({ 'POST /api/conversations/c1/browser/annotate': { ...PICK, descriptor: { kind: 'region', rect: { x: 100, y: 200, width: 200, height: 120 } } } });
+  const { host, show, done } = await mountAnn({ armed: true, pick: { kind: 'region', x: 100, y: 200, width: 200, height: 120, seq: 1 } });
+  try {
+    await until('the region annotate POST', () => annotateCalls().length === 1);
+    assert.deepEqual(annotateCalls()[0].body, { kind: 'region', x: 100, y: 200, width: 200, height: 120, marker: 1 });
+    await until('the comment dialog', () => host.querySelector('[role="dialog"]'));
+    // A region pick missing its size posts nothing.
+    textButton(host, 'Cancel').dispatchEvent(new Ev('click'));
+    await until('the dialog to close', () => !host.querySelector('[role="dialog"]'));
+    show({ armed: true, pick: { kind: 'region', x: 1, y: 2, seq: 2 } });
+    await sleep(60);
+    assert.equal(annotateCalls().length, 1, 'a sizeless region pick posted');
+  } finally { done(); }
+});
+
 test('a refused native pick toasts the server text and retries only after re-arm', async () => {
   setUA(DESKTOP_UA);
   mockApi({

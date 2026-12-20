@@ -62,8 +62,16 @@ test('installStatusText reads the frame phases into the ticket’s lines', () =>
   assert.equal(computer.installStatusText({ phase: 'verify', fetched: 0, total: 0, message: '' }), 'Checking the download…');
   assert.equal(computer.installStatusText({ phase: 'extract', fetched: 0, total: 0, message: '' }), 'Unpacking…');
   assert.equal(computer.installStatusText({ phase: 'download', fetched: 1024 * 1024, total: 3 * 1024 * 1024, message: '' }),
-    'Downloading… 1.0 MB of 3.0 MB');
+    'Downloading… 1.0 MB of 3.0 MB · 33%');
   assert.equal(computer.installStatusText({ phase: 'download', fetched: 0, total: 0, message: '' }), 'Downloading…');
+});
+
+test('installPercent floors at 5, follows the download, and fills on verify and extract', () => {
+  assert.equal(computer.installPercent(null), 5);
+  assert.equal(computer.installPercent({ phase: 'download', fetched: 0, total: 0, message: '' }), 5);
+  assert.equal(computer.installPercent({ phase: 'download', fetched: 1200000, total: 3300000, message: '' }), 36);
+  assert.equal(computer.installPercent({ phase: 'verify', fetched: 0, total: 0, message: '' }), 100);
+  assert.equal(computer.installPercent({ phase: 'extract', fetched: 0, total: 0, message: '' }), 100);
 });
 
 test('an unsupported platform says so and offers no buttons', async () => {
@@ -87,6 +95,46 @@ test('not installed offers Install; a download frame paints the progress line', 
   assert.equal(calls.filter((c) => c.url === '/api/computer/install').length, 1, 'Install posted more than once');
   computer.computerInstallFrame({ phase: 'download', bytesFetched: 1024 * 1024, bytesTotal: 3 * 1024 * 1024, message: '' });
   await until(() => text().includes('Downloading… 1.0 MB of 3.0 MB'), 'the download line never rendered');
+  unmount(host);
+});
+
+test('a download frame fills the bar and appends the percent', async () => {
+  const host = await mount({
+    'GET /api/computer': status(),
+    'POST /api/computer/install': [202, {}],
+  });
+  await until(() => text().includes('Not installed'), 'the Not installed detail never rendered');
+  button('Install Optimus').click();
+  await until(() => calls.some((c) => c.method === 'POST' && c.url === '/api/computer/install'), 'the install POST never fired');
+  computer.computerInstallFrame({ phase: 'download', bytesFetched: 1200000, bytesTotal: 3300000, message: '' });
+  await until(() => text().includes('· 36%'), 'the percent never rendered');
+  const bar = doc.querySelector('[role="progressbar"]');
+  assert.ok(bar, 'the progress bar is missing');
+  assert.equal(bar.getAttribute('aria-valuemin'), '0');
+  assert.equal(bar.getAttribute('aria-valuemax'), '100');
+  assert.equal(bar.getAttribute('aria-valuenow'), '36');
+  assert.equal(bar.firstElementChild.style.width, '36%');
+  computer.computerInstallFrame({ phase: 'verify', bytesFetched: 0, bytesTotal: 0, message: '' });
+  await until(() => doc.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow') === '100',
+    'the bar never filled for verify');
+  unmount(host);
+});
+
+test('an install already running when the page opens shows the bar at 5 and Installing…', async () => {
+  const host = await mount({ 'GET /api/computer': status({ installing: true }) });
+  await until(() => text().includes('Installing…'), 'the Installing line never rendered');
+  const bar = doc.querySelector('[role="progressbar"]');
+  assert.ok(bar, 'the progress bar is missing');
+  assert.equal(bar.getAttribute('aria-valuenow'), '5');
+  assert.equal(button('Control this computer'), undefined, 'a fresh install must not show the controls');
+  unmount(host);
+});
+
+test('an update install keeps the installed controls', async () => {
+  const host = await mount({ 'GET /api/computer': status({ installing: true, installedVersion: '0.4.9' }) });
+  await until(() => text().includes('Installing…'), 'the Installing line never rendered');
+  assert.ok(button('Control this computer'), 'the master switch is missing during an update');
+  assert.ok(doc.querySelector('select[aria-label="Pace"]'), 'the Pace select is missing during an update');
   unmount(host);
 });
 

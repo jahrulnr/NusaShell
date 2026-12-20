@@ -49,6 +49,19 @@ func (app *ProviderApp) Upsert(ctx context.Context, in ProviderInput) (UpsertOut
 	return UpsertOutcome{Added: added, Removed: removed}, nil
 }
 
+// UpsertRecord is Upsert without the post-write catalog import — for a
+// caller that already knows the stored credential cannot resolve in its
+// own process (an env: ref unset in this shell, a vault entry this boot
+// cannot read), where the import's Load can only fail. The record commits
+// the same way and the change notice still goes out.
+func (app *ProviderApp) UpsertRecord(ctx context.Context, in ProviderInput) (UpsertOutcome, error) {
+	if err := app.write(ctx, in); err != nil {
+		return UpsertOutcome{}, err
+	}
+	app.changed(in.ID)
+	return UpsertOutcome{}, nil
+}
+
 // write is the record half of Upsert — the whole-document replace plus
 // its vault CRUD. It is a separate method because the inspect→save
 // window holds app.mu while importModels locks the same mutex, and Go
