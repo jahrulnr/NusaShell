@@ -79,8 +79,13 @@ type BrowserState struct {
 	Device  BrowserDevice `json:"device"`
 	Lease   BrowserLease  `json:"lease"`
 	Profile string        `json:"profile"`
-	// Tabs lists the thread's tabs when there is more than one, on the active
-	// tab's state.
+	// Native is true while a desktop bridge lease answers the status: the
+	// thread's browser is the desktop shell's Chromium tabs, shown in the
+	// Browser panel of the desktop window.
+	Native bool `json:"native"`
+	// Tabs lists the thread's tabs on the active tab's state: under a
+	// desktop bridge lease every tab is listed, otherwise only when there
+	// is more than one.
 	Tabs []BrowserTab `json:"tabs,omitempty"`
 	// LoginOffer asks the owner whether to save a login the page just
 	// submitted; nil when nothing waits.

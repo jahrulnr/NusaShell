@@ -9,6 +9,7 @@ import "context"
 type SandboxScope struct {
 	ReadOnly  []string
 	ReadWrite []string // the first entry holds the command's HOME and TMPDIR
+	Path      []string // directories put ahead of the command's PATH
 }
 
 type sandboxCtxKey struct{}
@@ -18,6 +19,7 @@ func WithSandbox(ctx context.Context, scope SandboxScope) context.Context {
 	return context.WithValue(ctx, sandboxCtxKey{}, SandboxScope{
 		ReadOnly:  append([]string(nil), scope.ReadOnly...),
 		ReadWrite: append([]string(nil), scope.ReadWrite...),
+		Path:      append([]string(nil), scope.Path...),
 	})
 }
 

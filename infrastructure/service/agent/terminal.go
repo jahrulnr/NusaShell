@@ -293,7 +293,7 @@ func terminalCommand(command string, args []string, loginPath string) *exec.Cmd 
 	resolved, err := lookPathInLogin(command, loginPath)
 	if len(args) == 0 && err != nil {
 		if runtime.GOOS == "windows" {
-			return exec.Command("cmd.exe", "/c", command)
+			return windowsShellCommand(command)
 		}
 		return exec.Command("/bin/sh", "-c", command)
 	}

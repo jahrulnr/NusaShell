@@ -13426,6 +13426,8 @@ components:
             controller: { type: string, description: The viewer that took over. }
             agentLock: { type: boolean }
         profile: { type: string }
+        native: { type: boolean, description: "True while a desktop bridge lease answers; then tabs lists every tab, one entry included, with the active one marked." }
+        tabs: { type: array, items: { $ref: "#/components/schemas/BrowserTab" }, description: "The room's tabs — present while native is true." }
     BrowserHeaderOp:
       type: object
       description: One header change. `set` replaces every header of the name, `add` appends to it (Cookie joins with `; `, others with `, `, or creates it), `remove` drops it. Names match case-insensitively.
@@ -13517,9 +13519,10 @@ components:
     BrowserState:
       type: object
       description: The thread's open browser, as the status read reports it.
-      required: [page, device, lease, profile]
+      required: [page, device, lease, profile, native]
       properties:
-        tabs: { type: array, items: { $ref: "#/components/schemas/BrowserTab" }, description: "The thread's tabs, on the active tab's state only, and only when there is more than one." }
+        native: { type: boolean, description: "True while a desktop bridge lease answers: the thread's browser is the desktop shell's Chromium tabs, shown in the Browser panel of the desktop window." }
+        tabs: { type: array, items: { $ref: "#/components/schemas/BrowserTab" }, description: "The thread's tabs on the active tab's state — under a desktop bridge lease every tab is listed, otherwise only when there is more than one." }
         page: { type: object, properties: { url: { type: string }, title: { type: string }, width: { type: integer }, height: { type: integer }, loading: { type: boolean, description: Whether the main frame is loading. } } }
         device: { type: object, description: preset, width, height, dpr, mobile, touch, and userAgent when set. }
         lease: { type: object, properties: { controller: { type: string }, agentLock: { type: boolean } } }

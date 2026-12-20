@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 )
 
 // Policy is what a confined command may touch. Every path is absolute.
@@ -19,6 +20,7 @@ type Policy struct {
 	ReadWrite    []string `json:"readWrite"`    // directories it may read, create, write, and delete in; the first one holds HOME and TMPDIR
 	Env          []string `json:"env"`          // KEY=VALUE pairs added to the minimal environment
 	ConnectPorts []int    `json:"connectPorts"` // TCP ports it may connect to where the network can be confined; nil means 80 and 443
+	Path         []string `json:"path"`         // directories put ahead of the copied PATH (ADR-0019 §7)
 }
 
 // Capabilities is what this host's backend can enforce.
@@ -53,6 +55,11 @@ func validatePolicy(p Policy) error {
 	for _, path := range p.ReadWrite {
 		if !filepath.IsAbs(path) {
 			return fmt.Errorf("%w: read-write path %q is not absolute", ErrPolicy, path)
+		}
+	}
+	for _, path := range p.Path {
+		if !filepath.IsAbs(path) {
+			return fmt.Errorf("%w: path entry %q is not absolute", ErrPolicy, path)
 		}
 	}
 	for _, port := range p.ConnectPorts {
@@ -93,6 +100,12 @@ func Command(ctx context.Context, self string, policy Policy, name string, args 
 func childEnv(p Policy) ([]string, error) {
 	var env []string
 	for _, key := range copiedEnv {
+		if strings.EqualFold(key, "path") {
+			if path := childPath(p.Path); path != "" {
+				env = append(env, key+"="+path)
+			}
+			continue
+		}
 		if v := os.Getenv(key); v != "" {
 			env = append(env, key+"="+v)
 		}
@@ -109,10 +122,25 @@ func childEnv(p Policy) ([]string, error) {
 		return nil, err
 	}
 	env = append(env, homeVars...)
+	env = append(env, fixedEnv...)
 	env = append(env, p.Env...)
 	raw, err := json.Marshal(p)
 	if err != nil {
 		return nil, err
 	}
 	return append(env, PolicyEnv+"="+string(raw)), nil
+}
+
+// childPath is the PATH the confined command gets (ADR-0019 §7): the
+// policy's Path directories ahead of the server's own PATH.
+func childPath(dirs []string) string {
+	server := os.Getenv("PATH")
+	if len(dirs) == 0 {
+		return server
+	}
+	path := strings.Join(dirs, string(os.PathListSeparator))
+	if server == "" {
+		return path
+	}
+	return path + string(os.PathListSeparator) + server
 }

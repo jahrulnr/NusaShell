@@ -20,11 +20,18 @@ type BuildRequest struct {
 	Source  string // valueobject.SkillBuildOwner or the nominating review room's id
 }
 
+// BuildRuntime is one language runtime a builder's exec can run (ADR-0019 §7).
+type BuildRuntime struct {
+	Name    string // "python" or "node"
+	Command string // the name to call it by
+}
+
 // BuildExec is what the host's sandbox can do for a builder room.
 type BuildExec struct {
 	Available       bool
 	NetworkConfined bool
-	Reason          string // why exec is unavailable
+	Reason          string         // why exec is unavailable
+	Runtimes        []BuildRuntime // empty when exec is unavailable or nothing was found
 }
 
 // BuildLaunch is a builder room's first turn.
@@ -128,6 +135,14 @@ func StartBuild(ctx context.Context, deps BuildDeps, req BuildRequest) (string, 
 		}
 		readonly = strings.Join(quoted, ", ")
 	}
+	runtimes := "none"
+	if exec.Available && len(exec.Runtimes) > 0 {
+		quoted := make([]string, len(exec.Runtimes))
+		for i, rt := range exec.Runtimes {
+			quoted[i] = "`" + rt.Command + "` (" + rt.Name + ")"
+		}
+		runtimes = strings.Join(quoted, ", ")
+	}
 	brief := req.Brief
 	if strings.TrimSpace(brief) == "" {
 		brief = "The owner gave no further brief."
@@ -138,6 +153,7 @@ func StartBuild(ctx context.Context, deps BuildDeps, req BuildRequest) (string, 
 		"{{staging}}", workspace,
 		"{{readonly}}", readonly,
 		"{{exec}}", execText,
+		"{{runtimes}}", runtimes,
 	).Replace(deps.Instructions)
 	launch := BuildLaunch{
 		RoomID:     roomID,

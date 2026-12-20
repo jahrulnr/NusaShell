@@ -12,10 +12,10 @@ const ID = { type: 'string', minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9
 const URL = { type: 'string', minLength: 1, maxLength: 4096 };
 
 const tools = [
-  ['open', 'Open an HTTP(S) page in a new native browser window.', { roomId: ID, url: URL }],
+  ['open', 'Open an HTTP(S) page in a new native browser tab.', { roomId: ID, url: URL }],
   ['list', 'List the native browser tabs in this room.', { roomId: ID }],
   ['navigate', 'Navigate a native tab to an HTTP(S) page.', { roomId: ID, tabId: ID, url: URL }],
-  ['show', 'Bring a native tab to the foreground.', { roomId: ID, tabId: ID }],
+  ['show', 'Focus a native tab when it is the displayed one and return its metadata.', { roomId: ID, tabId: ID }],
   ['close', 'Close a native browser tab.', { roomId: ID, tabId: ID }],
   ['snapshot', 'Read a bounded main-frame accessibility snapshot.', { roomId: ID, tabId: ID }],
   ['screenshot', 'Capture the visible native tab as PNG.', { roomId: ID, tabId: ID }],

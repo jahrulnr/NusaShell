@@ -14,6 +14,12 @@ var copiedEnv = []string{
 	"NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "OS", "LANG", "TZ",
 }
 
+// fixedEnv is the pair every confined command gets on Windows (ADR-0019
+// §7): Node.js resolves the real path of every module it loads, which
+// reads ancestors like C:\ that the container cannot read, so symlink
+// preservation keeps the lookups inside granted paths.
+var fixedEnv = []string{"NODE_OPTIONS=--preserve-symlinks --preserve-symlinks-main"}
+
 // homeEnv returns the home and temporary-directory variables for home and
 // tmp (both already created), creating any further directory it names.
 // Windows programs look under USERPROFILE, APPDATA, and LOCALAPPDATA, and

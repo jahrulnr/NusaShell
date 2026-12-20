@@ -45,6 +45,7 @@ type Policy struct {
 	ReadWrite    []string // absolute directories it may read, create, write, and delete in
 	Env          []string // KEY=VALUE pairs added to the minimal environment (§4)
 	ConnectPorts []int    // TCP ports it may connect to where the backend can confine the network (§5)
+	Path         []string // directories put ahead of the copied PATH (§7)
 }
 ```
 
@@ -123,9 +124,16 @@ type Policy struct {
   guarantees — the command cannot reach the loopback API (§5) — holds.
 - **Availability.** `Probe` reports `Backend: "appcontainer"` when
   `userenv.dll` exports `CreateAppContainerProfile` (Windows 8 and later).
-- **The shell.** A sandboxed exec runs `cmd /C <command>` on Windows and
-  `sh -c <command>` elsewhere, matching the unconfined exec of each
-  platform.
+- **The shell.** A sandboxed exec runs `sh -c <command>` on Linux and
+  `cmd /S /C "<command>"` on Windows, matching the unconfined exec of each
+  platform. `cmd.exe` does not split its command line by the C runtime's
+  rules that `os/exec` escapes for: a `\"` it receives stays a literal
+  backslash and quote, so `node -e "…"` would reach node as a string
+  literal and do nothing. So the helper passes the arguments of a program
+  whose base name is `cmd.exe` verbatim, joined by spaces, after the quoted
+  program path; `/S` makes cmd strip exactly the outer pair of quotes and
+  keep the command inside as written. The unconfined exec builds the same
+  line with `SysProcAttr.CmdLine`.
 
 macOS (deferred, 2b) would use `/usr/bin/sandbox-exec` with a generated SBPL
 profile under this same decision, with its own amendment when it ships.
@@ -181,6 +189,74 @@ folder lands there too.
 - When `Probe().Available` is false, callers report that exec is unavailable. They
   never fall back to an unconfined command.
 
+### 7. Language runtimes are found, not assumed
+
+The server's `PATH` is not a reliable map of the host: a service manager or
+the desktop app may start NusaShell with a minimal one, and on Windows the
+usual Python install lives under the profile, which the sandbox cannot
+read. `infrastructure/system/toolchain` therefore finds Python and Node.js
+itself, and a consumer grants what it finds.
+
+- **What it returns.** At most one runtime per language:
+  `Runtime{Name, Command, Exe, Bin, Root}`. `Exe` is the executable with
+  symlinks resolved. `Bin` is its directory, which the consumer puts ahead
+  of the copied `PATH` (`Policy.Path`). `Root` is the install directory the
+  sandbox must read: `Bin`, or its parent when `Bin` is named `bin`.
+  `Command` is the name to call it by (`Exe`'s base name without `.exe`).
+- **Search order.** For each language, the first candidate that passes
+  every rule below wins:
+  1. `exec.LookPath` on the server's `PATH` (`python3`, then `python`;
+     `node`);
+  2. the version managers and installers of each platform, newest version
+     first:
+     - Linux and macOS: Python under `$PYENV_ROOT` or `~/.pyenv/versions`,
+       `~/.local/share/uv/python`, `~/.asdf/installs/python`,
+       `~/miniconda3`, `~/anaconda3`, `~/miniforge3`, then
+       `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`. Node.js under
+       `$NVM_DIR` or `~/.nvm/versions/node`, `$FNM_DIR`,
+       `~/.local/share/fnm` or `~/.fnm` `node-versions`,
+       `~/.volta/tools/image/node`, `~/.asdf/installs/nodejs`, then the
+       same three system directories;
+     - Windows: Python from the PEP 514 registry keys
+       (`Software\Python\PythonCore\<tag>\InstallPath`, current user then
+       machine), `%LOCALAPPDATA%\Programs\Python\Python3*`,
+       `%ProgramFiles%\Python3*`, `%SystemDrive%\Python3*`,
+       `%USERPROFILE%\miniconda3`, `anaconda3`, `miniforge3`, and
+       `%USERPROFILE%\.pyenv\pyenv-win\versions`. Node.js from the
+       `Software\Node.js` `InstallPath` registry value (current user then
+       machine), `%NVM_SYMLINK%`, `%NVM_HOME%\v*`, `%ProgramFiles%\nodejs`,
+       `%APPDATA%\fnm\node-versions\*\installation`, and
+       `%LOCALAPPDATA%\Volta\tools\image\node`.
+- **Rules a candidate must pass.**
+  - It is a regular file after symlinks are resolved.
+  - It is not a shim: no path segment named `shims`, nothing under
+    `Microsoft\WindowsApps`, nothing in Volta's own `bin`.
+  - Its `Root` is not a filesystem or drive root, and it neither equals nor
+    contains the owner's home directory or NusaShell's storage directory.
+  - A `Root` inside the home directory must lie inside one of the version
+    manager or installer directories listed above. A `python3` found on
+    `PATH` in `~/.local/bin` would otherwise grant all of `~/.local`,
+    keyrings included.
+  - The sandbox can read it: `sandbox.CanRead` holds for both `Root` and
+    `Exe`. On Linux that is any path this user can open. On Windows the
+    path either already grants ALL APPLICATION PACKAGES read and execute
+    (Windows stores its own inherited entries as generic rights, `GR,GE`,
+    which count), or this user may rewrite its DACL. `Exe` is checked on
+    its own because an installer may give it a protected DACL that no
+    inherited grant reaches: the Node.js installer does this to `node.exe`.
+    A runtime that fails the check is skipped rather than making every
+    command fail on a grant it cannot write.
+- **Windows grants.** The helper skips a grant when an ACE for ALL
+  APPLICATION PACKAGES, explicit or inherited, already covers it, so a
+  runtime under `C:\Program Files` that kept its inherited ACE needs no
+  write to its DACL.
+- **Node.js on Windows.** The sandbox cannot read `C:\`, and Node.js
+  resolves the real path of every module it loads, which reads the drive
+  root. The Windows environment therefore carries
+  `NODE_OPTIONS=--preserve-symlinks --preserve-symlinks-main`.
+- **The skill builder** grants each found `Root` and `Exe` read-only, puts
+  each `Bin` ahead of `PATH`, and names each `Command` in its prompt.
+
 ## Known limitations
 
 ### Linux
@@ -211,13 +287,13 @@ folder lands there too.
   one is the owner's call: `icacls <path> /remove *<SID> /t`, where the SID
   is the one `DeriveAppContainerSidFromAppContainerName` returns for
   `NusaShell.Sandbox`.
-- **Many toolchains are out of reach.** A program under the owner's profile
-  (`%LOCALAPPDATA%\Programs\Python`, `%APPDATA%\npm`) is not readable by the
-  container unless a policy grants it; Linux has the same rule for programs
-  under `$HOME`. A folder under `C:\Program Files` is readable only when it
-  kept the inherited ALL APPLICATION PACKAGES ACE: the Node.js installer
-  replaces it, so `C:\Program Files\nodejs` is unreadable, and granting it
-  needs administrator rights the helper does not have.
+- **Only the runtimes §7 finds are reachable.** A program under the
+  owner's profile is readable only when a policy grants it — §7 does that
+  for Python and Node.js, nothing else (`%APPDATA%\npm` global tools, for
+  example, stay out); Linux has the same rule for programs under `$HOME`.
+  A file with a protected DACL that grants ALL APPLICATION PACKAGES
+  nothing (the Node.js installer's `node.exe`) runs only when this user may
+  rewrite that DACL.
 - **The root of a drive is unreadable.** `C:\` grants ALL APPLICATION
   PACKAGES nothing, so a query on the root itself fails: `dir` (it reads the
   volume) is denied even inside a granted folder, and Node.js fails at

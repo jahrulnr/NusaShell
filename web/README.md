@@ -115,7 +115,7 @@ components/
   board.js            project board pane: list, ticket view, timeline, new ticket
   git.js              Git tab: repository picker over the server's discovered repositories (nested ones too; a scan the server cut short or failed is named), status, stage/unstage/discard (+ all), commit message, diff dialog
   mdeditor.js         markdown editor: toolbar, Write/Preview, file intake
-  browser.js          thread's browser: live view, address bar with history, console, agent pointer, marks, recording
+  browser.js          thread's browser: live view, address bar with history, console, agent pointer, marks, recording, the desktop shell's native slot
   fields.js           NumberField, DateTimeField, TimeField
   player.js           video/audio player for the preview overlay
   zoom.js             the preview overlay's shared zoom view: buttons, keys, Ctrl+wheel, drag-pan
@@ -289,7 +289,14 @@ not-found view (`MissingView`).
   over with each page, and a prompt that runs JavaScript in the page
   (Enter runs, Shift+Enter adds a line, ↑/↓ recall). When the agent
   clicks, hovers, or scrolls, a labeled cursor glides to the spot and
-  fades after 3.5 s of stillness.
+  fades after 3.5 s of stillness. When the status reports `native` — a
+  desktop bridge lease answers — the panel body is instead one
+  `[data-native-browser-slot]` element carrying the thread and active-tab
+  ids that NusaShell Desktop draws its tab over; the live-view socket,
+  canvas, and input controls stay off, while the address bar (a status
+  POST), a strip shown only with several tabs, and End session keep
+  working. The same status outside the desktop shell (`inDesktopShell()`)
+  shows "This browser runs in NusaShell Desktop." in place of the slot.
 - **Side panels.** On desktop the threads sidebar and the thread's side
   pane (Browser/Files/Git/Board/Terminal; Board only in a project, Git only
   when a folder of the place is a repository) drag from a divider on the panel's edge

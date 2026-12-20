@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
@@ -42,6 +43,18 @@ const (
 )
 
 var userenv = windows.NewLazySystemDLL("userenv.dll")
+
+// allApplicationPackages is S-1-15-2-1, ALL APPLICATION PACKAGES: the SID
+// Windows grants its own trees to so every AppContainer can read them. A
+// path whose DACL already covers the wanted rights for it needs no grant
+// (ADR-0019 §7). Nil when the SID cannot be built.
+var allApplicationPackages = func() *windows.SID {
+	sid, err := windows.StringToSid("S-1-15-2-1")
+	if err != nil {
+		return nil
+	}
+	return sid
+}()
 
 var (
 	procCreateAppContainerProfile                 = userenv.NewProc("CreateAppContainerProfile")
@@ -203,7 +216,8 @@ func grant(path string, sid *windows.SID, mask windows.ACCESS_MASK, skipMissing 
 		}
 		oldACL = dacl
 	}
-	if aceCovers(oldACL, sid, mask, inheritance) {
+	if aceCovers(oldACL, sid, mask, inheritance, false) ||
+		aceCovers(oldACL, allApplicationPackages, mask, inheritance, true) {
 		return nil
 	}
 	access := windows.EXPLICIT_ACCESS{
@@ -231,10 +245,12 @@ func grant(path string, sid *windows.SID, mask windows.ACCESS_MASK, skipMissing 
 	return nil
 }
 
-// aceCovers reports whether acl already holds an explicit (not inherited)
-// allow ACE for sid granting every bit of mask and every inheritance flag.
-func aceCovers(acl *windows.ACL, sid *windows.SID, mask windows.ACCESS_MASK, inheritance uint32) bool {
-	if acl == nil {
+// aceCovers reports whether acl already holds an allow ACE for sid granting
+// every bit of mask and every inheritance flag. allowInherited counts ACEs
+// a parent propagated as well as explicit ones; without it only explicit
+// ACEs count.
+func aceCovers(acl *windows.ACL, sid *windows.SID, mask windows.ACCESS_MASK, inheritance uint32, allowInherited bool) bool {
+	if acl == nil || sid == nil {
 		return false
 	}
 	for i := uint32(0); i < uint32(acl.AceCount); i++ {
@@ -243,8 +259,8 @@ func aceCovers(acl *windows.ACL, sid *windows.SID, mask windows.ACCESS_MASK, inh
 			continue
 		}
 		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE ||
-			ace.Header.AceFlags&windows.INHERITED_ACE != 0 ||
-			ace.Mask&mask != mask ||
+			(!allowInherited && ace.Header.AceFlags&windows.INHERITED_ACE != 0) ||
+			!aceMaskCovers(ace.Mask, mask) ||
 			uint32(ace.Header.AceFlags)&inheritance != inheritance {
 			continue
 		}
@@ -255,6 +271,62 @@ func aceCovers(acl *windows.ACL, sid *windows.SID, mask windows.ACCESS_MASK, inh
 	return false
 }
 
+// aceMaskCovers reports whether an ACE mask grants every bit of wanted on
+// a file object. ACEs inherited from Windows' own trees often carry the
+// generic bits — GENERIC_READ|GENERIC_EXECUTE stands for the expanded
+// FILE_GENERIC_READ|FILE_GENERIC_EXECUTE — so the generic bits are mapped
+// to their file rights before the comparison (ADR-0019 §7).
+func aceMaskCovers(aceMask, wanted windows.ACCESS_MASK) bool {
+	const genericBits = windows.GENERIC_READ | windows.GENERIC_WRITE | windows.GENERIC_EXECUTE | windows.GENERIC_ALL
+	expanded := aceMask &^ genericBits
+	if aceMask&windows.GENERIC_READ != 0 {
+		expanded |= fileGenericRead
+	}
+	if aceMask&windows.GENERIC_WRITE != 0 {
+		expanded |= fileGenericWrite
+	}
+	if aceMask&windows.GENERIC_EXECUTE != 0 {
+		expanded |= fileGenericExecute
+	}
+	if aceMask&windows.GENERIC_ALL != 0 {
+		expanded |= windows.STANDARD_RIGHTS_REQUIRED | windows.SYNCHRONIZE | 0x1FF
+	}
+	return expanded&wanted == wanted
+}
+
+// CanRead reports whether a policy naming path in ReadOnly can be honored
+// on this host (ADR-0019 §7): the DACL already grants ALL APPLICATION
+// PACKAGES read and execute — grant() then writes nothing — or this user
+// may rewrite the DACL itself. A missing path cannot be honored.
+func CanRead(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	inheritance := uint32(windows.NO_INHERITANCE)
+	if info.IsDir() {
+		inheritance = windows.OBJECT_INHERIT_ACE | windows.CONTAINER_INHERIT_ACE
+	}
+	if sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION); err == nil && sd != nil {
+		if dacl, _, derr := sd.DACL(); derr == nil &&
+			aceCovers(dacl, allApplicationPackages, fileGenericRead|fileGenericExecute, inheritance, true) {
+			return true
+		}
+	}
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return false
+	}
+	h, err := windows.CreateFile(name, windows.READ_CONTROL|windows.WRITE_DAC,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return false
+	}
+	windows.CloseHandle(h)
+	return true
+}
+
 // launch starts path with args as a suspended AppContainer process, puts
 // it in a kill-on-close Job Object so canceling reaches every descendant,
 // resumes it, and waits for it, returning its exit code.
@@ -263,7 +335,13 @@ func launch(path string, args []string, sid *windows.SID, caps []sidAndAttribute
 	if err != nil {
 		return 0, err
 	}
-	cmdline, err := windows.UTF16PtrFromString(windows.ComposeCommandLine(append([]string{path}, args...)))
+	// cmd.exe parses its own command line, not the C runtime's rules
+	// os/exec escapes for (ADR-0019 §3): its arguments go verbatim.
+	line := windows.ComposeCommandLine(append([]string{path}, args...))
+	if strings.EqualFold(filepath.Base(path), "cmd.exe") {
+		line = windows.EscapeArg(path) + " " + strings.Join(args, " ")
+	}
+	cmdline, err := windows.UTF16PtrFromString(line)
 	if err != nil {
 		return 0, err
 	}

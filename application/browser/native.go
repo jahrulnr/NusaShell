@@ -450,8 +450,8 @@ func (a *App) nativeStatus(convID string) (dservice.BrowserState, bool) {
 	if cur.TabID == "" {
 		return dservice.BrowserState{}, false
 	}
-	st := dservice.BrowserState{Page: dservice.BrowserPage{URL: cur.URL, Title: cur.Title}}
-	if len(r.tabs) > 1 {
+	st := dservice.BrowserState{Page: dservice.BrowserPage{URL: cur.URL, Title: cur.Title}, Native: true}
+	if len(r.tabs) >= 1 {
 		st.Tabs = make([]dservice.BrowserTab, 0, len(r.tabs))
 		for _, t := range r.tabs {
 			st.Tabs = append(st.Tabs, dservice.BrowserTab{

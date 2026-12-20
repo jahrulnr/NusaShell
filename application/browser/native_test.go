@@ -833,6 +833,65 @@ func TestNativeRoomStatusMemoryOnly(t *testing.T) {
 	cf.assertQuiet(t)
 }
 
+// statusSession answers State with a fixed value; the embedded interface
+// covers the methods Status never calls.
+type statusSession struct {
+	dservice.BrowserSession
+	state dservice.BrowserState
+}
+
+func (s *statusSession) State() dservice.BrowserState { return s.state }
+
+// statusBrowser serves one session to Status.
+type statusBrowser struct {
+	dservice.Browser
+	session dservice.BrowserSession
+}
+
+func (b *statusBrowser) Session(string) (dservice.BrowserSession, bool) { return b.session, true }
+
+// A single native tab still lists: the status carries Native and the
+// one-tab Tabs entry marked active, from memory alone.
+func TestNativeRoomStatusSingleTab(t *testing.T) {
+	app, conn, cf, _ := nativeFixture(t)
+	ctx := context.Background()
+	nb := conn.live(t)
+	if _, err := app.Navigate(ctx, "c1", "https://a.test/"); err != nil {
+		t.Fatal(err)
+	}
+	nb.reset()
+
+	st, ok := app.Status("c1")
+	if !ok {
+		t.Fatal("room with one tab must report open")
+	}
+	if !st.Native {
+		t.Fatal("native status must carry Native")
+	}
+	if len(st.Tabs) != 1 || st.Tabs[0].ID != "tab-1" || !st.Tabs[0].Active ||
+		st.Tabs[0].URL != "https://a.test/" {
+		t.Fatalf("tabs = %+v", st.Tabs)
+	}
+	if nb.len() != 0 {
+		t.Fatalf("Status called the bridge: %v", nb.calls)
+	}
+	cf.assertQuiet(t)
+}
+
+// A chromedp session's status never sets Native.
+func TestChromedpStatusNativeFalse(t *testing.T) {
+	app := &App{browser: &statusBrowser{session: &statusSession{
+		state: dservice.BrowserState{Page: dservice.BrowserPage{URL: "https://c.test/"}},
+	}}}
+	st, ok := app.Status("c1")
+	if !ok {
+		t.Fatal("chromedp room must report open")
+	}
+	if st.Native {
+		t.Fatal("chromedp status must not set Native")
+	}
+}
+
 // The native address rule refuses anything but http(s) without
 // credentials — before the bridge sees it.
 func TestNativeRoomBadURL(t *testing.T) {

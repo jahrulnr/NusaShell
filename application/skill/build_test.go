@@ -85,7 +85,7 @@ func newBuildDeps(t *testing.T) *buildDeps {
 
 func (d *buildDeps) deps() BuildDeps {
 	return BuildDeps{
-		Instructions: "Build a skill.\nTopic: {{topic}}\nBrief: {{brief}}\nStaging: {{staging}}\nReadonly: {{readonly}}\nExec: {{exec}}",
+		Instructions: "Build a skill.\nTopic: {{topic}}\nBrief: {{brief}}\nStaging: {{staging}}\nReadonly: {{readonly}}\nExec: {{exec}}\n- Language runtimes `exec` can run: {{runtimes}}.",
 		Projects:     d.projects,
 		Staging:      func(roomID string) (string, error) { return d.staging(roomID) },
 		Model: func(context.Context) (string, string, error) {
@@ -251,22 +251,53 @@ func TestStartBuildGateBusy(t *testing.T) {
 }
 
 func TestStartBuildExecTexts(t *testing.T) {
-	texts := map[BuildExec]string{
-		{Available: true, NetworkConfined: true}:  "reaches the network on ports 80 and 443",
-		{Available: true, NetworkConfined: false}: "writes only inside your working folder",
-		{Available: false, Reason: "no landlock"}: "is not available on this host (no landlock)",
+	texts := []struct {
+		exec BuildExec
+		want string
+	}{
+		{BuildExec{Available: true, NetworkConfined: true}, "reaches the network on ports 80 and 443"},
+		{BuildExec{Available: true, NetworkConfined: false}, "writes only inside your working folder"},
+		{BuildExec{Available: false, Reason: "no landlock"}, "is not available on this host (no landlock)"},
 	}
-	for exec, want := range texts {
+	for _, tc := range texts {
 		d := newBuildDeps(t)
-		d.exec = exec
+		d.exec = tc.exec
 		d.staging = func(roomID string) (string, error) { return "/store/" + roomID, nil }
 		if _, err := StartBuild(t.Context(), d.deps(), BuildRequest{Topic: "t", Source: "owner"}); err != nil {
 			t.Fatal(err)
 		}
 		waitLaunch(t, d.launch, 1)
 		msg := d.launch.last().Message
-		if !strings.Contains(msg, want) {
-			t.Fatalf("exec %+v: message missing %q", exec, want)
+		if !strings.Contains(msg, tc.want) {
+			t.Fatalf("exec %+v: message missing %q", tc.exec, tc.want)
+		}
+	}
+}
+
+func TestStartBuildRuntimesLine(t *testing.T) {
+	cases := []struct {
+		name string
+		exec BuildExec
+		want string
+	}{
+		{"runtimes listed", BuildExec{Available: true, NetworkConfined: true, Runtimes: []BuildRuntime{
+			{Name: "python", Command: "python3"}, {Name: "node", Command: "node"},
+		}}, "Language runtimes `exec` can run: `python3` (python), `node` (node)."},
+		{"none found", BuildExec{Available: true, NetworkConfined: true}, "Language runtimes `exec` can run: none."},
+		{"exec unavailable", BuildExec{Available: false, Reason: "no landlock", Runtimes: []BuildRuntime{
+			{Name: "python", Command: "python3"},
+		}}, "Language runtimes `exec` can run: none."},
+	}
+	for _, tc := range cases {
+		d := newBuildDeps(t)
+		d.exec = tc.exec
+		d.staging = func(roomID string) (string, error) { return "/store/" + roomID, nil }
+		if _, err := StartBuild(t.Context(), d.deps(), BuildRequest{Topic: "t", Source: "owner"}); err != nil {
+			t.Fatal(err)
+		}
+		waitLaunch(t, d.launch, 1)
+		if msg := d.launch.last().Message; !strings.Contains(msg, tc.want) {
+			t.Fatalf("%s: message missing %q:\n%s", tc.name, tc.want, msg)
 		}
 	}
 }

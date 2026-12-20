@@ -21,7 +21,14 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	"github.com/jahrulnr/nusashell/infrastructure/prompt"
 	"github.com/jahrulnr/nusashell/infrastructure/system/sandbox"
+	"github.com/jahrulnr/nusashell/infrastructure/system/toolchain"
 )
+
+// scanRuntimes finds the runtimes a builder's sandboxed exec may run
+// (ADR-0019 §7); NusaShell's storage directory is never granted.
+var scanRuntimes = func(storageDir string) []toolchain.Runtime {
+	return toolchain.Scan(toolchain.LocalHost(storageDir))
+}
 
 // skillStagingRoot is where builder rooms work: one private folder per
 // room under the storage root, created on demand by the Staging dep.
@@ -107,8 +114,16 @@ func (e *engine) buildDeps() appskill.BuildDeps {
 			}
 			return dir, nil
 		},
-		Model:     e.resolveBuilderModel,
-		Exec:      func() appskill.BuildExec { return builderExec(e.auth) },
+		Model: e.resolveBuilderModel,
+		Exec: func() appskill.BuildExec {
+			exec := builderExec(e.auth)
+			if exec.Available {
+				for _, rt := range scanRuntimes(e.storageDir) {
+					exec.Runtimes = append(exec.Runtimes, appskill.BuildRuntime{Name: rt.Name, Command: rt.Command})
+				}
+			}
+			return exec
+		},
 		Launch:    e.launchSkillBuild,
 		NewRoomID: newConversationID,
 		Gate:      e.buildGate,
@@ -177,7 +192,9 @@ func newConversationID() string {
 // guard stays off because the scope itself is the boundary. The sandbox
 // scope exists only where exec can be confined: the reference project's
 // folders are its read-only roots, looked up live so a deleted project
-// simply grants nothing.
+// simply grants nothing. The host's Python and Node.js runtimes
+// (ADR-0019 §7) are granted read-only and put ahead of PATH, so a script
+// runs even when the server's PATH does not name them.
 func (e *engine) buildScope(conv *aggregate.Conversation) (appjob.BuildScope, bool) {
 	if conv == nil || conv.Build().IsZero() {
 		return appjob.BuildScope{}, false
@@ -201,9 +218,15 @@ func (e *engine) buildScope(conv *aggregate.Conversation) (appjob.BuildScope, bo
 				readOnly = p.Folders()
 			}
 		}
+		var path []string
+		for _, rt := range scanRuntimes(e.storageDir) {
+			readOnly = append(readOnly, rt.Root, rt.Exe)
+			path = append(path, rt.Bin)
+		}
 		scope.Sandbox = &dservice.SandboxScope{
 			ReadOnly:  readOnly,
 			ReadWrite: []string{workspace},
+			Path:      path,
 		}
 	}
 	return scope, true

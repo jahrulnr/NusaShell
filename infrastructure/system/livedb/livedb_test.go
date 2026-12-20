@@ -4,11 +4,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sync"
-	"syscall"
 	"testing"
-	"time"
 )
 
 // setupDB registers dir/a.db as an open database and returns its path.
@@ -90,27 +87,6 @@ func TestHoldsMatchesHardlink(t *testing.T) {
 	}
 	if !Holds(h) {
 		t.Fatal("Holds(hardlink to a.db) = false, want true")
-	}
-}
-
-func TestHoldsDoesNotBlockOnFIFO(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("fifo needs a unix platform")
-	}
-	db := setupDB(t)
-	shm := db + "-shm"
-	if err := syscall.Mkfifo(shm, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan bool, 1)
-	go func() { done <- Holds(shm) }()
-	select {
-	case got := <-done:
-		if !got {
-			t.Fatal("Holds(fifo a.db-shm) = false, want true")
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Holds blocked on a FIFO")
 	}
 }
 

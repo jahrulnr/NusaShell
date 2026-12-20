@@ -643,6 +643,76 @@ async function cdpBrowserClose(wsURL, timeoutMs = 5000) {
   }
 }
 
+// cdpEvaluate runs Runtime.evaluate on one DevTools page target — the
+// same call the shell's slot probe uses — and returns the value.
+async function cdpEvaluate(wsURL, expression, timeoutMs = 10000) {
+  const ws = await wsConnect(wsURL, { timeoutMs });
+  try {
+    const id = 1;
+    const reply = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Runtime.evaluate timeout')), timeoutMs);
+      ws.on('message', (msg) => {
+        if (msg && msg.id === id) { clearTimeout(timer); resolve(msg); }
+      });
+      ws.send({ id, method: 'Runtime.evaluate', params: { expression, returnByValue: true } });
+    });
+    if (reply.error) throw new Error(`Runtime.evaluate: ${reply.error.message}`);
+    if (reply.result?.exceptionDetails) {
+      throw new Error(`evaluate failed: ${reply.result.exceptionDetails.text}`);
+    }
+    return reply.result?.result?.value;
+  } finally {
+    ws.close();
+  }
+}
+
+// cdpPageTargets lists the DevTools page targets of the Electron run
+// whose browser websocket cdpBrowserWS found.
+async function cdpPageTargets(browserWSURL) {
+  const url = new URL(browserWSURL);
+  url.protocol = 'http:';
+  url.pathname = '/json/list';
+  url.search = '';
+  url.hash = '';
+  const res = await fetch(url);
+  assert.equal(res.status, 200, `DevTools target list -> HTTP ${res.status}`);
+  return (await res.json()).filter((t) => t.type === 'page');
+}
+
+const cdpViewState = (wsURL) => cdpEvaluate(wsURL,
+  '({ state: document.visibilityState, w: innerWidth, h: innerHeight })');
+
+const fixturePage = (pages, pathname) => pages.find((t) => {
+  try { return new URL(t.url).pathname === pathname; } catch { return false; }
+});
+
+// The Browser panel slot the web client renders for the active native
+// tab; the shell only reads its two data attributes. Tests inject the
+// same element over CDP — the harness owns no preload either.
+async function injectNativeSlot(mainWSURL, conversationId, tabId, rect) {
+  return cdpEvaluate(mainWSURL, `(() => {
+    document.querySelectorAll('[data-native-browser-slot]').forEach((el) => el.remove());
+    const slot = document.createElement('div');
+    slot.setAttribute('data-native-browser-slot', '');
+    slot.setAttribute('data-conversation-id', ${JSON.stringify(conversationId)});
+    slot.setAttribute('data-tab-id', ${JSON.stringify(tabId)});
+    slot.style.cssText = 'position:fixed;left:${rect.x}px;top:${rect.y}px;width:${rect.width}px;height:${rect.height}px;z-index:2147483647;';
+    document.body.appendChild(slot);
+    return true;
+  })()`);
+}
+
+async function setNativeSlotCover(mainWSURL, rect, covered) {
+  return cdpEvaluate(mainWSURL, covered ? `(() => {
+    document.querySelectorAll('[data-e2e-cover]').forEach((el) => el.remove());
+    const cover = document.createElement('div');
+    cover.setAttribute('data-e2e-cover', '');
+    cover.style.cssText = 'position:fixed;left:${rect.x}px;top:${rect.y}px;width:${rect.width}px;height:${rect.height}px;z-index:2147483647;';
+    document.body.appendChild(cover);
+    return true;
+  })()` : 'document.querySelectorAll("[data-e2e-cover]").forEach((el) => el.remove()); true');
+}
+
 // ---------- PNG verification ----------
 
 function verifyPNGBuffer(buf) {
@@ -683,6 +753,9 @@ let electron2 = null;
 let convA = '';
 let convB = '';
 let shotTabId = '';
+// The Browser panel slot rect the C7b/C8b checks inject into the shell
+// window — inside the 1440x960 main window, clear of window chrome.
+const SLOT_RECT = { x: 120, y: 90, width: 800, height: 500 };
 let healthBefore = null;
 let healthAfter = null;
 
@@ -821,6 +894,37 @@ try {
     return `title="${page.title}" ua=${hit.ua.slice(0, 80)}`;
   });
 
+  console.log('== C7b: Browser panel slot placement ==');
+  await check('C7b injected slot shows room A tab view, hides room B', async () => {
+    const cdpWS = cdpBrowserWS('electron1.log');
+    assert.ok(cdpWS, 'no DevTools websocket URL in electron1.log');
+    const endpoint = bridgeEndpointFromLog('electron1.log');
+    assert.ok(endpoint, 'no bridge endpoint in electron1.log');
+    const tabs = (await bridgeMcp(endpoint, bridgeTokenOverride, 'native_browser_list', { roomId: convA }))
+      .structuredContent?.tabs || [];
+    assert.equal(tabs.length, 1, `expected one room A tab, got ${JSON.stringify(tabs).slice(0, 300)}`);
+
+    const pages = await waitFor('native tab targets', async () => {
+      const list = await cdpPageTargets(cdpWS);
+      const tabPages = list.filter((t) => t.url.startsWith(fixtureOrigin));
+      return tabPages.length === 2 ? list : null;
+    }, 10000, 250);
+    const mainPage = pages.find((t) => t.url.startsWith(coreURL));
+    const pageA = fixturePage(pages.filter((t) => t.url.startsWith(fixtureOrigin)), '/one');
+    const pageB = fixturePage(pages.filter((t) => t.url.startsWith(fixtureOrigin)), '/two');
+    assert.ok(mainPage && pageA && pageB, 'shell or room tab targets missing');
+
+    await injectNativeSlot(mainPage.webSocketDebuggerUrl, convA, tabs[0].tabId, SLOT_RECT);
+    await waitFor('room A view shown at the slot', async () => {
+      const a = await cdpViewState(pageA.webSocketDebuggerUrl).catch(() => null);
+      const b = await cdpViewState(pageB.webSocketDebuggerUrl).catch(() => null);
+      return a?.state === 'visible' && a.w === SLOT_RECT.width && a.h === SLOT_RECT.height &&
+        b?.state === 'hidden' ? a : null;
+    }, 10000, 200);
+    evidence('c7b-slot.json', { rect: SLOT_RECT, tabId: tabs[0].tabId });
+    return `room A view ${SLOT_RECT.width}x${SLOT_RECT.height} visible, room B hidden`;
+  });
+
   console.log('== C8: native screenshot ==');
   await check('C8 room A screenshot is a real PNG', async () => {
     const endpoint = bridgeEndpointFromLog('electron1.log');
@@ -838,6 +942,35 @@ try {
     const info = verifyPNGBuffer(png);
     fs.writeFileSync(path.join(evidenceDir, 'c8-screenshot.png'), png);
     return `${info.width}x${info.height} (${info.bytes} bytes) — via native_browser_screenshot on the Electron bridge`;
+  });
+
+  console.log('== C8b: covered slot hides the view ==');
+  await check('C8b covering the slot hides views; uncovering reshown', async () => {
+    const cdpWS = cdpBrowserWS('electron1.log');
+    assert.ok(cdpWS, 'no DevTools websocket URL in electron1.log');
+    const pages = await cdpPageTargets(cdpWS);
+    const mainPage = pages.find((t) => t.url.startsWith(coreURL));
+    const tabPages = pages.filter((t) => t.url.startsWith(fixtureOrigin));
+    const pageA = fixturePage(tabPages, '/one');
+    const pageB = fixturePage(tabPages, '/two');
+    assert.ok(mainPage && pageA && pageB, 'shell or room tab targets missing');
+
+    await setNativeSlotCover(mainPage.webSocketDebuggerUrl, SLOT_RECT, true);
+    await waitFor('covered slot hides every view', async () => {
+      const states = [];
+      for (const t of [pageA, pageB]) {
+        states.push(await cdpViewState(t.webSocketDebuggerUrl).catch(() => null));
+      }
+      return states.every((s) => s?.state === 'hidden') ? true : null;
+    }, 10000, 200);
+
+    await setNativeSlotCover(mainPage.webSocketDebuggerUrl, SLOT_RECT, false);
+    await waitFor('uncovered slot reshown room A view', async () => {
+      const a = await cdpViewState(pageA.webSocketDebuggerUrl).catch(() => null);
+      const b = await cdpViewState(pageB.webSocketDebuggerUrl).catch(() => null);
+      return a?.state === 'visible' && b?.state === 'hidden' ? a : null;
+    }, 10000, 200);
+    return 'covered slot hid both views; uncovered reshown room A only';
   });
 
   console.log('== C9: shared room state stays native ==');

@@ -16,3 +16,7 @@ func Probe() Capabilities {
 func Main(args []string) error {
 	return ErrUnavailable
 }
+
+// CanRead reports whether a policy naming path in ReadOnly can be honored
+// on this host (ADR-0019 §7).
+func CanRead(string) bool { return false }

@@ -96,7 +96,11 @@ func (s *server) status(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"open": false})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"open": true, "page": st.Page, "device": st.Device, "lease": st.Lease, "profile": st.Profile})
+	out := gin.H{"open": true, "native": st.Native, "page": st.Page, "device": st.Device, "lease": st.Lease, "profile": st.Profile}
+	if st.Native {
+		out["tabs"] = st.Tabs
+	}
+	c.JSON(http.StatusOK, out)
 }
 
 // start opens the thread's browser, on the address given if any, and

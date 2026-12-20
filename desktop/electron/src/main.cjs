@@ -5,7 +5,7 @@ const { randomBytes } = require('node:crypto');
 const path = require('node:path');
 const { buildContextMenuTemplate } = require('./context-menu.cjs');
 const { startBrowserMCP, TOKEN_ENV } = require('./browser-mcp.cjs');
-const { NativeBrowser } = require('./native-browser.cjs');
+const { NativeBrowser, PROBE } = require('./native-browser.cjs');
 const { launchCoreBackend } = require('./backend-launch.cjs');
 const { startBridgeRegistration } = require('./desktop-bridge.cjs');
 
@@ -40,6 +40,9 @@ let nativeBrowser = null;
 let bridge = null;
 let bridgeToken = null;
 let bridgeRegistration = null;
+// The Browser panel slot probe interval and its in-flight guard.
+let placementTimer = null;
+let placementBusy = false;
 
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
 
@@ -125,6 +128,10 @@ async function startApplication() {
 async function quitDesktop() {
   try { await bridgeRegistration?.stop(); } catch { /* the lease expires on its own */ }
   try { bridge?.close(); } catch { /* already closed */ }
+  if (placementTimer !== null) {
+    clearInterval(placementTimer);
+    placementTimer = null;
+  }
   try { nativeBrowser?.stop(); } catch { /* already stopped */ }
   bridge = null;
   nativeBrowser = null;
@@ -222,14 +229,41 @@ function createMainWindow(url) {
     webPreferences: secureWebPreferences(),
   });
 
+  nativeBrowser?.attach(window);
+  window.webContents.setUserAgent(`${window.webContents.getUserAgent()} NusaShellDesktop/${app.getVersion()}`);
+
   window.once('ready-to-show', () => window.show());
   window.on('closed', () => {
     if (mainWindow === window) mainWindow = null;
   });
+  window.webContents.once('did-finish-load', startPlacementProbe);
   window.loadURL(url.toString()).catch((error) => {
     failStartup(error);
   });
   return window;
+}
+
+// The Browser panel slot probe: while the main window is up and at least
+// one native tab exists, read the slot the web UI drew every 100 ms and
+// place the matching tab's view over it. A failed probe hides every
+// native view; the loop itself never throws into the main process.
+function startPlacementProbe() {
+  placementTimer = setInterval(() => {
+    const browser = nativeBrowser;
+    const win = mainWindow;
+    if (placementBusy || !browser || browser.tabCount === 0 || !win || win.isDestroyed()) return;
+    placementBusy = true;
+    void (async () => {
+      try {
+        const probe = await win.webContents.executeJavaScript(PROBE);
+        browser.place(probe, win.webContents.getZoomFactor());
+      } catch {
+        try { browser.place(null, 1); } catch { /* hiding is best-effort */ }
+      } finally {
+        placementBusy = false;
+      }
+    })();
+  }, 100);
 }
 
 function secureWebPreferences() {

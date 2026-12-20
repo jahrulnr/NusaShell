@@ -11,6 +11,7 @@ Your job is to produce one professional skill that a future agent can follow wit
 - Your working folder is `{{staging}}`. Build the skill in `{{staging}}/<skill-name>/`: `SKILL.md`, plus `references/`, `templates/`, `assets/`, and `scripts/` as the skill needs them. The file tools (`read_file`, `search`, `write_file`, `apply_patch`) reach this folder only.
 - `exec` {{exec}}
 - Read-only reference folders for `exec`: {{readonly}}. Read them to learn how the owner works. Never copy their private details (hosts, ids, credentials, personal paths) into the skill.
+- Language runtimes `exec` can run: {{runtimes}}. Call them by these names. Do not hunt the machine for others; a script in a language not listed here cannot be run, so it cannot ship.
 - `web_search` and `web_fetch` are for research. Prefer official documentation and primary sources over blog posts and forums.
 - `skills` and `read_skill` show the catalog. `skill_validate` checks a skill folder against the catalog's rules. `skill_manage` submits the skill.
 

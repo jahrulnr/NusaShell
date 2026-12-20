@@ -1,18 +1,27 @@
 package main
 
 import (
+	"context"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	appauth "github.com/jahrulnr/nusashell/application/auth"
 	"github.com/jahrulnr/nusashell/infrastructure/config"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	repoauth "github.com/jahrulnr/nusashell/infrastructure/repository/auth"
 	repoconfig "github.com/jahrulnr/nusashell/infrastructure/repository/config"
+	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
+	"github.com/jahrulnr/nusashell/infrastructure/service/password"
 	"github.com/jahrulnr/nusashell/infrastructure/system/sandbox"
+	"github.com/jahrulnr/nusashell/infrastructure/system/toolchain"
+	"github.com/jahrulnr/nusashell/migration"
 )
 
 // engineForConfig builds the smallest engine resolveBuilderModel needs:
@@ -155,6 +164,82 @@ func TestRoomToolAllowlister(t *testing.T) {
 	}
 	if len(tools) != len(dservice.BuilderRoomTools)-1 {
 		t.Fatalf("builder tools lost more than exec: %v", tools)
+	}
+}
+
+// scopeProjects is the smallest drepo.Project buildScope needs: one
+// seeded project behind Get.
+type scopeProjects struct{ p *aggregate.Project }
+
+func (f scopeProjects) Create(context.Context, *aggregate.Project) error { return nil }
+func (f scopeProjects) Update(context.Context, *aggregate.Project, time.Time) error {
+	return nil
+}
+func (f scopeProjects) Get(context.Context, string) (*aggregate.Project, error) { return f.p, nil }
+func (f scopeProjects) List(context.Context) ([]aggregate.Project, error)       { return nil, nil }
+func (f scopeProjects) Delete(context.Context, string) error                    { return nil }
+
+// A builder room's sandbox scope grants the scanned runtimes read-only —
+// Root then Exe after the project folders — and puts their Bin directories
+// ahead of PATH (ADR-0019 §7). Gated on a host that can confine exec, the
+// same way the runner tests gate theirs.
+func TestBuildScopeGrantsRuntimes(t *testing.T) {
+	if caps := sandbox.Probe(); !caps.Available {
+		t.Skipf("sandbox unavailable on this host: %s", caps.Reason)
+	}
+	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "app.db"), migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	auth, err := appauth.New(repoauth.New(db), password.Bcrypt{Cost: 4}, enum.AuthModeOn, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	project, err := aggregate.NewProject("p_ref", "Reference", []string{"/ref/a", "/ref/b"}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng := &engine{
+		auth:        auth,
+		projectRepo: scopeProjects{p: project},
+		storageDir:  t.TempDir(),
+	}
+	old := scanRuntimes
+	t.Cleanup(func() { scanRuntimes = old })
+	scanRuntimes = func(string) []toolchain.Runtime {
+		return []toolchain.Runtime{{
+			Name: "python", Command: "python3",
+			Exe: "/r/bin/python3", Bin: "/r/bin", Root: "/r",
+		}}
+	}
+
+	conv, err := aggregate.NewConversation("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := valueobject.NewSkillBuild(valueobject.SkillBuildOwner, "p_ref")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conv.SetBuild(b); err != nil {
+		t.Fatal(err)
+	}
+	conv.SetWorkspace("/stage/room")
+
+	scope, ok := eng.buildScope(conv)
+	if !ok || scope.Sandbox == nil {
+		t.Fatalf("build scope = %+v, want a sandbox scope", scope)
+	}
+	wantRO := []string{"/ref/a", "/ref/b", "/r", "/r/bin/python3"}
+	if !slices.Equal(scope.Sandbox.ReadOnly, wantRO) {
+		t.Fatalf("ReadOnly = %v, want %v", scope.Sandbox.ReadOnly, wantRO)
+	}
+	if !slices.Equal(scope.Sandbox.Path, []string{"/r/bin"}) {
+		t.Fatalf("Path = %v, want [/r/bin]", scope.Sandbox.Path)
+	}
+	if !slices.Equal(scope.Sandbox.ReadWrite, []string{"/stage/room"}) {
+		t.Fatalf("ReadWrite = %v", scope.Sandbox.ReadWrite)
 	}
 }
 

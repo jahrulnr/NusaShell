@@ -17,7 +17,6 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/service"
@@ -48,18 +47,6 @@ func mustOutputRepo(t *testing.T, root string) drepo.ToolOutput {
 
 func testContext() context.Context {
 	return service.WithConversationID(context.Background(), "c1")
-}
-
-func mustCall(t *testing.T, id, input string, budget int) entity.ToolCall {
-	t.Helper()
-	call, err := entity.NewToolCall(id, "exec", input, enum.TooltypeOrigin)
-	if err != nil {
-		t.Fatalf("NewToolCall: %v", err)
-	}
-	if budget > 0 {
-		call.SetOutputBudget(budget)
-	}
-	return call
 }
 
 type fakeRunner struct {

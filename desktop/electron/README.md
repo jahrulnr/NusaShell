@@ -64,10 +64,18 @@ as `native browser bridge: <url>` — the token never is.
 
 ## Native browser developer preview
 
-Electron main hosts a Chromium `WebContentsView` in a separate native
-window through a private MCP bridge — the same bridge the
+Electron main hosts each native tab as a Chromium `WebContentsView`
+placed over the Browser panel slot inside the desktop window, through a
+private MCP bridge — the same bridge the
 [Desktop-native browser](#desktop-native-browser) lease registers with
-the Core. While a lease is live the normal conversation `browser_*`
+the Core. Every 100 ms the shell reads the slot element the web UI draws
+— `[data-native-browser-slot]` with `data-conversation-id` and
+`data-tab-id` — and shows only the matching tab's view; a missing or
+covered slot hides them all. The shell installs no preload script and
+exposes no contextBridge; the page is trusted only through the slot's
+two data attributes. The main window's user agent carries
+`NusaShellDesktop/<version>` so the web client can recognize the
+desktop shell. While a lease is live the normal conversation `browser_*`
 tools go to these tabs for every room; with no lease they use Core's
 Chrome. No extra MCP server needs to be added in NusaShell Settings or
 through `nusashell mcp add`.
@@ -117,7 +125,7 @@ close with the shell.
 
 | Tool suffix (`native_browser_…`) | Arguments | Result |
 | --- | --- | --- |
-| `open` | `roomId`, `url` | Open a new window; return `tabId`, `url`, `title` |
+| `open` | `roomId`, `url` | Open a new tab in the Browser panel slot; return `tabId`, `url`, `title` |
 | `list` | `roomId` | `tabs` visible to that room |
 | `navigate` | `roomId`, `tabId`, `url` | Navigate and return tab metadata |
 | `show` | `roomId`, `tabId` | Focus and return tab metadata |

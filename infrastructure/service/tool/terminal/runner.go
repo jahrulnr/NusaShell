@@ -34,6 +34,7 @@ func (r LocalRunner) Run(ctx context.Context, command, workspace string, stdin i
 		cmd, err = sandbox.Command(ctx, r.self, sandbox.Policy{
 			ReadOnly:  scope.ReadOnly,
 			ReadWrite: scope.ReadWrite,
+			Path:      scope.Path,
 		}, name, args...)
 		if err != nil {
 			return dservice.ProcessExit{}, fmt.Errorf("sandboxed exec is unavailable on this host: %w", err)

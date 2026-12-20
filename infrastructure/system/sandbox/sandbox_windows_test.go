@@ -134,33 +134,6 @@ func runSandboxed(t *testing.T, policy Policy, name string, args ...string) (str
 	return string(out), err
 }
 
-// shortPath returns path's 8.3 name when the volume provides one. Paths
-// under the test profile contain a space ("Test User"), and cmd /C
-// reparses its raw tail without honoring backslash escapes, so a quoted
-// long path cannot survive the trip; the short name has no spaces.
-func shortPath(path string) string {
-	p, err := windows.UTF16PtrFromString(path)
-	if err != nil {
-		return path
-	}
-	buf := make([]uint16, windows.MAX_PATH)
-	n, err := windows.GetShortPathName(p, &buf[0], uint32(len(buf)))
-	if err != nil || n == 0 || n > uint32(len(buf)) {
-		return path
-	}
-	short := windows.UTF16ToString(buf[:n])
-	if strings.ContainsAny(short, " \t") {
-		return path
-	}
-	return short
-}
-
-// shortJoin is shortPath for a target that does not exist yet: shorten the
-// directory, keep the file name.
-func shortJoin(dir, name string) string {
-	return filepath.Join(shortPath(dir), name)
-}
-
 func TestProbeOnThisHost(t *testing.T) {
 	caps := Probe()
 	if !caps.Available {
@@ -182,7 +155,7 @@ func TestSandboxDeniesReadsOutsideThePolicy(t *testing.T) {
 	if err := os.WriteFile(secret, []byte("s3cr3t"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	out, err := runSandboxed(t, testPolicy(t, stage), "cmd", "/C", "type "+shortPath(secret))
+	out, err := runSandboxed(t, testPolicy(t, stage), "cmd", "/C", `type "`+secret+`"`)
 	if err == nil {
 		t.Fatalf("type %s succeeded under the sandbox: %q", secret, out)
 	}
@@ -206,7 +179,7 @@ func TestSandboxReadsReadOnlyPaths(t *testing.T) {
 	}
 	policy := testPolicy(t, stage, roDir, single)
 
-	out, err := runSandboxed(t, policy, "cmd", "/C", "type "+shortPath(dirFile))
+	out, err := runSandboxed(t, policy, "cmd", "/C", `type "`+dirFile+`"`)
 	if err != nil {
 		t.Fatalf("type inside a read-only directory failed: %v (%s)", err, out)
 	}
@@ -234,7 +207,7 @@ func TestSandboxConfinesWritesToTheReadWriteDirs(t *testing.T) {
 	policy := testPolicy(t, stage, roDir)
 
 	outPath := filepath.Join(stage, "out.txt")
-	out, err := runSandboxed(t, policy, "cmd", "/C", "echo hi>"+shortJoin(stage, "out.txt"))
+	out, err := runSandboxed(t, policy, "cmd", "/C", `echo hi>"`+outPath+`"`)
 	if err != nil {
 		t.Fatalf("write inside the stage failed: %v (%s)", err, out)
 	}
@@ -243,7 +216,7 @@ func TestSandboxConfinesWritesToTheReadWriteDirs(t *testing.T) {
 	}
 	for _, dir := range []string{roDir, unlisted} {
 		target := filepath.Join(dir, "x.txt")
-		out, err := runSandboxed(t, policy, "cmd", "/C", "echo x>"+shortJoin(dir, "x.txt"))
+		out, err := runSandboxed(t, policy, "cmd", "/C", `echo x>"`+target+`"`)
 		if err == nil {
 			t.Fatalf("write into %s succeeded under the sandbox: %q", dir, out)
 		}
@@ -286,6 +259,76 @@ func TestSandboxBuildsAMinimalEnvironment(t *testing.T) {
 		if !found {
 			t.Errorf("the child environment lacks %s:\n%s", name, out)
 		}
+	}
+}
+
+func TestSandboxPrependsPolicyPath(t *testing.T) {
+	requireAvailable(t)
+	stage := t.TempDir()
+	dirA := t.TempDir()
+	policy := testPolicy(t, stage)
+	policy.Path = []string{dirA}
+	out, err := runSandboxed(t, policy, "cmd", "/C", "echo %PATH%")
+	if err != nil {
+		t.Fatalf("echo %%PATH%% failed: %v (%s)", err, out)
+	}
+	if !strings.HasPrefix(out, dirA+string(os.PathListSeparator)) {
+		t.Fatalf("child PATH = %q, want it to start with %s;", out, dirA)
+	}
+}
+
+func TestSandboxFixedEnv(t *testing.T) {
+	requireAvailable(t)
+	stage := t.TempDir()
+	out, err := runSandboxed(t, testPolicy(t, stage), "cmd", "/C", "set NODE_OPTIONS")
+	if err != nil {
+		t.Fatalf("set NODE_OPTIONS failed: %v (%s)", err, out)
+	}
+	if !strings.Contains(out, "NODE_OPTIONS=--preserve-symlinks --preserve-symlinks-main") {
+		t.Fatalf("output = %q, want the NODE_OPTIONS pair", out)
+	}
+}
+
+func TestCanRead(t *testing.T) {
+	if !CanRead(`C:\Windows`) {
+		t.Error("CanRead(C:\\Windows) = false, want true")
+	}
+	if !CanRead(t.TempDir()) {
+		t.Error("CanRead of an existing directory = false, want true")
+	}
+	if CanRead(filepath.Join(t.TempDir(), "missing")) {
+		t.Error("CanRead of a missing path = true, want false")
+	}
+	// C:\Program Files\nodejs inherits ALL APPLICATION PACKAGES read and
+	// execute from Program Files, so the directory itself is covered —
+	// node.exe's own protected DACL is a separate matter.
+	if nodejs := `C:\Program Files\nodejs`; fileExists(nodejs) && !CanRead(nodejs) {
+		t.Error("CanRead(C:\\Program Files\\nodejs) = false, want true")
+	}
+}
+
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+func TestSandboxSkipsGrantWhenAllApplicationPackagesCover(t *testing.T) {
+	requireAvailable(t)
+	// C:\Program Files\Go's DACL holds an inherited ALL APPLICATION
+	// PACKAGES allow ACE covering read and execute, so grant() must not
+	// attempt a DACL write — one would fail with access denied.
+	goDir := `C:\Program Files\Go`
+	if !fileExists(goDir) {
+		t.Skip("no C:\\Program Files\\Go on this host")
+	}
+	stage := t.TempDir()
+	policy := testPolicy(t, stage, goDir)
+	out, err := runSandboxed(t, policy, "cmd", "/C", `type "`+filepath.Join(goDir, "VERSION")+`"`)
+	if err != nil {
+		t.Fatalf("type VERSION failed: %v (%s)", err, out)
+	}
+	if !strings.Contains(out, "go1.") {
+		t.Fatalf("output = %q, want the Go version", out)
 	}
 }
 
@@ -351,6 +394,24 @@ func TestSandboxExitCodeAndOutput(t *testing.T) {
 	}
 	if !strings.Contains(out, "hello") {
 		t.Fatalf("output = %q, want it to contain hello", out)
+	}
+}
+
+// A cmd.exe child gets its arguments verbatim (ADR-0019 §3): /S strips only
+// the outer quotes, so quoted text inside the command survives intact.
+func TestSandboxPassesCmdArgumentsVerbatim(t *testing.T) {
+	requireAvailable(t)
+	stage := t.TempDir()
+	out, err := runSandboxed(t, testPolicy(t, stage), "cmd", "/S", "/C", `"echo "a b" & if "a b"=="a b" exit 3"`)
+	if err == nil {
+		t.Fatal("the command did not exit 3")
+	}
+	exit, ok := err.(*exec.ExitError)
+	if !ok || exit.ExitCode() != 3 {
+		t.Fatalf("exit = %v, want exit code 3", err)
+	}
+	if !strings.Contains(out, `"a b"`) || strings.Contains(out, `\"`) {
+		t.Fatalf("output = %q, want the quoted text verbatim", out)
 	}
 }
 

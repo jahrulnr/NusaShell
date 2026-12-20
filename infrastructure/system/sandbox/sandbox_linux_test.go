@@ -197,6 +197,33 @@ func TestSandboxBuildsAMinimalEnvironment(t *testing.T) {
 	}
 }
 
+func TestSandboxPrependsPolicyPath(t *testing.T) {
+	requireAvailable(t)
+	stage := t.TempDir()
+	dirA := t.TempDir()
+	policy := testPolicy(t, stage)
+	policy.Path = []string{dirA}
+	out, err := runSandboxed(t, policy, "sh", "-c", `printf %s "$PATH"`)
+	if err != nil {
+		t.Fatalf("the confined command failed: %v (%s)", err, out)
+	}
+	if !strings.HasPrefix(out, dirA+string(os.PathListSeparator)) {
+		t.Fatalf("child PATH = %q, want it to start with %s", out, dirA)
+	}
+	if server := os.Getenv("PATH"); server != "" && !strings.Contains(out, server) {
+		t.Fatalf("child PATH = %q, want the server PATH %q after %s", out, server, dirA)
+	}
+}
+
+func TestCanRead(t *testing.T) {
+	if !CanRead(t.TempDir()) {
+		t.Error("CanRead of an existing directory = false, want true")
+	}
+	if CanRead(filepath.Join(t.TempDir(), "missing")) {
+		t.Error("CanRead of a missing path = true, want false")
+	}
+}
+
 func TestSandboxConfinesTCPConnectByPort(t *testing.T) {
 	requireAvailable(t)
 	stage := t.TempDir()
@@ -242,6 +269,7 @@ func TestCommandValidatesThePolicy(t *testing.T) {
 		{"a relative read-only path", Policy{ReadOnly: []string{"rel/x"}, ReadWrite: []string{stage}}},
 		{"no read-write directory", Policy{ReadOnly: []string{"/usr"}}},
 		{"a port out of range", Policy{ReadWrite: []string{stage}, ConnectPorts: []int{70000}}},
+		{"a relative path entry", Policy{ReadWrite: []string{stage}, Path: []string{"rel/bin"}}},
 	} {
 		if _, err := Command(t.Context(), self, c.policy, "true"); !errors.Is(err, ErrPolicy) {
 			t.Errorf("%s: err = %v, want ErrPolicy", c.name, err)

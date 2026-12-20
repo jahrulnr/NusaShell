@@ -38,7 +38,7 @@ const fixture = createServer((req, res) => {
 fixture.listen(0, '127.0.0.1');
 await once(fixture, 'listening');
 const origin = `http://127.0.0.1:${fixture.address().port}`;
-const child = spawn(electron, [...flags, electronRoot], {
+const child = spawn(electron, [...flags, '--remote-debugging-port=0', electronRoot], {
   env: {
     ...process.env,
     NUSASHELL_ELECTRON_URL: process.env.NUSASHELL_NATIVE_SMOKE_CORE_URL ?? origin,
@@ -53,6 +53,67 @@ child.stdout.setEncoding('utf8').on('data', (chunk) => { stdout += chunk; });
 child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
 const exited = once(child, 'exit');
 exited.catch(() => {});
+
+// DevTools gives the harness the same Runtime.evaluate the shell's own
+// probe runs, plus Input.dispatchMouseEvent for hit-testing the placed
+// view — the test owns no preload, so CDP is the only page-side channel.
+function cdpCall(wsURL, method, params = {}, timeoutMs = 10000) {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(wsURL);
+    const id = 1;
+    const timer = setTimeout(() => {
+      ws.close();
+      reject(new Error(`cdp ${method} timeout`));
+    }, timeoutMs);
+    ws.onopen = () => ws.send(JSON.stringify({ id, method, params }));
+    ws.onmessage = (event) => {
+      let msg;
+      try { msg = JSON.parse(event.data); } catch { return; }
+      if (msg.id !== id) return;
+      clearTimeout(timer);
+      ws.close();
+      if (msg.error) reject(new Error(`cdp ${method}: ${msg.error.message}`));
+      else resolve(msg.result);
+    };
+    ws.onerror = () => {
+      clearTimeout(timer);
+      reject(new Error(`cdp ${method} transport error`));
+    };
+  });
+}
+
+const cdpEvaluate = (wsURL, expression) => cdpCall(wsURL, 'Runtime.evaluate', { expression, returnByValue: true })
+  .then((result) => {
+    if (result?.exceptionDetails) throw new Error(`evaluate failed: ${result.exceptionDetails.text}`);
+    return result?.result?.value;
+  });
+
+const cdpTargets = async (browserWS) => {
+  const url = new URL(browserWS);
+  url.protocol = 'http:';
+  url.pathname = '/json/list';
+  url.search = '';
+  url.hash = '';
+  const res = await fetch(url);
+  assert.equal(res.status, 200, `DevTools target list -> HTTP ${res.status}`);
+  return res.json();
+};
+
+async function until(fn, timeoutMs = 10000) {
+  const deadline = Date.now() + timeoutMs;
+  let last;
+  while (Date.now() < deadline) {
+    try {
+      const value = await fn();
+      if (value) return value;
+    } catch (error) {
+      last = error;
+    }
+    await delay(100);
+  }
+  throw new Error(`timed out${last ? ` (${last.message || last})` : ''}`);
+}
+
 let endpoint;
 try {
   for (let i = 0; i < 120 && !endpoint; i++) {
@@ -61,6 +122,8 @@ try {
     if (!endpoint) await Promise.race([delay(100), exited]);
   }
   assert.ok(endpoint, 'Electron did not advertise the private browser bridge');
+  const cdpWS = (stdout + stderr).match(/DevTools listening on (ws:\/\/\S+)/)?.[1];
+  assert.ok(cdpWS, 'Electron did not expose a DevTools endpoint');
   assert.ok(!stdout.includes(token) && !stderr.includes(token), 'Bridge credential must not reach logs');
   let id = 0;
   let version;
@@ -108,23 +171,83 @@ try {
   assert.equal(opened.title, 'Native Browser Fixture');
   assert.deepEqual((await call('list', { roomId })).tabs, [opened]);
   assert.match((await call('snapshot', target)).text, /heading "Native Browser Fixture"/);
+
+  // The slot contract: the shell probes the main window for
+  // [data-native-browser-slot] every 100 ms and places the matching
+  // tab's view over it. The test owns no preload, so it injects the
+  // slot over CDP — the same Runtime.evaluate the probe itself runs.
+  const rect = { x: 100, y: 80, width: 640, height: 480 };
+  const cdpPage = async (pathname) => {
+    const page = (await cdpTargets(cdpWS)).find((t) => t.type === 'page' && (() => {
+      try { return new URL(t.url).pathname === pathname; } catch { return false; }
+    })());
+    assert.ok(page, `no DevTools page target at ${pathname}`);
+    return page;
+  };
+  const mainPage = await cdpPage('/');
+  const tabPage = await cdpPage('/seed');
+  const viewState = (wsURL) => cdpEvaluate(wsURL,
+    '({ state: document.visibilityState, w: innerWidth, h: innerHeight })');
+  const injectSlot = (conversationId, tabId) => cdpEvaluate(mainPage.webSocketDebuggerUrl, `(() => {
+    document.querySelectorAll('[data-native-browser-slot]').forEach((el) => el.remove());
+    const slot = document.createElement('div');
+    slot.setAttribute('data-native-browser-slot', '');
+    slot.setAttribute('data-conversation-id', ${JSON.stringify(conversationId)});
+    slot.setAttribute('data-tab-id', ${JSON.stringify(tabId)});
+    slot.style.cssText = 'position:fixed;left:${rect.x}px;top:${rect.y}px;width:${rect.width}px;height:${rect.height}px;z-index:2147483647;';
+    document.body.appendChild(slot);
+    return true;
+  })()`);
+  await injectSlot(roomId, opened.tabId);
+  const placed = await until(async () => {
+    const state = await viewState(tabPage.webSocketDebuggerUrl);
+    return state.state === 'visible' && state.w === rect.width && state.h === rect.height ? state : null;
+  });
+  assert.deepEqual(placed, { state: 'visible', w: rect.width, h: rect.height });
+  // The view's x/y offset inside the window is not observable from page
+  // JS (screenX reports the top-level window for every view, and CDP
+  // input bypasses native view hit-testing); the bounds math is unit
+  // tested in native-browser.test.mjs and setBounds applies it verbatim.
+
+  // A covering element over the slot hides the view; removing it shows
+  // the view again on the next probe tick.
+  await cdpEvaluate(mainPage.webSocketDebuggerUrl, `(() => {
+    const cover = document.createElement('div');
+    cover.setAttribute('data-smoke-cover', '');
+    cover.style.cssText = 'position:fixed;left:${rect.x}px;top:${rect.y}px;width:${rect.width}px;height:${rect.height}px;z-index:2147483647;';
+    document.body.appendChild(cover);
+    return true;
+  })()`);
+  await until(async () => (await viewState(tabPage.webSocketDebuggerUrl)).state === 'hidden' ? true : null);
+  await cdpEvaluate(mainPage.webSocketDebuggerUrl,
+    'document.querySelectorAll("[data-smoke-cover]").forEach((el) => el.remove()); true');
+  await until(async () => (await viewState(tabPage.webSocketDebuggerUrl)).state === 'visible' ? true : null);
+  console.log(`Slot placement verified: ${rect.width}×${rect.height} view shown, covered slot hides it`);
+
   const [image] = await call('screenshot', target);
   const png = Buffer.from(image.data, 'base64');
   assert.equal(image.mimeType, 'image/png');
   assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
   console.log(`Opened ${opened.title}; AX heading found; screenshot is ${png.readUInt32BE(16)}×${png.readUInt32BE(20)} PNG`);
   if (evidence) {
-    // X11 capture of the actual native window, not a second Chromium renderer.
-    const [window] = execFileSync('xdotool', ['search', '--onlyvisible', '--name', '^NusaShell Browser'], { encoding: 'utf8' }).trim().split('\n');
+    // X11 capture of the desktop main window — the tab view is composited
+    // inside it, above the shell page.
+    const [window] = execFileSync('xdotool', ['search', '--onlyvisible', '--pid', String(child.pid)], { encoding: 'utf8' }).trim().split('\n');
     execFileSync('magick', ['import', '-window', window, join(evidence, 'native-wide.png')]);
     execFileSync('xdotool', ['windowsize', '--sync', window, '480', '360']);
-    await delay(350);
+    const viewport = await cdpEvaluate(mainPage.webSocketDebuggerUrl, '({ w: innerWidth, h: innerHeight })');
+    const expW = Math.min(viewport.w, rect.x + rect.width) - rect.x;
+    const expH = Math.min(viewport.h, rect.y + rect.height) - rect.y;
+    await until(async () => {
+      const state = await viewState(tabPage.webSocketDebuggerUrl);
+      return state.state === 'visible' && state.w === expW && state.h === expH ? state : null;
+    });
     execFileSync('magick', ['import', '-window', window, join(evidence, 'native-narrow.png')]);
     const [resized] = await call('screenshot', target);
     const resizedPng = Buffer.from(resized.data, 'base64');
-    assert.equal(resizedPng.readUInt32BE(16), 480);
-    assert.equal(resizedPng.readUInt32BE(20), 360);
-    console.log('Native window and screenshot resized to 480×360');
+    assert.equal(resizedPng.readUInt32BE(16), expW);
+    assert.equal(resizedPng.readUInt32BE(20), expH);
+    console.log(`Desktop window resized; slot-clipped view and screenshot are ${expW}×${expH}`);
   }
   assert.deepEqual((await call('list', { roomId: 'room-b' })).tabs, []);
   await call('show', { ...target, roomId: 'room-b' }, /^tab_not_found:/);
@@ -139,7 +262,7 @@ try {
   await call('snapshot', target, /^tab_not_found:/);
   console.log('Room cookies and tab lookup isolated; HTTP redirects work; file URLs rejected; closed tab released');
 
-  // Leave room B's window open: quitting the shell must still stop the bridge.
+  // Leave room B's tab open: quitting the shell must still stop the bridge.
   child.kill('SIGTERM');
   await exited;
   await assert.rejects(fetch(endpoint, { signal: AbortSignal.timeout(2000) }), (error) => error.cause?.code === 'ECONNREFUSED');

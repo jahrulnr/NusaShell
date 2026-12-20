@@ -102,6 +102,17 @@ func Main(args []string) error {
 	return syscall.Exec(path, append([]string{name}, args[1:]...), os.Environ())
 }
 
+// CanRead reports whether a policy naming path in ReadOnly can be honored
+// on this host (ADR-0019 §7).
+func CanRead(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	f.Close()
+	return true
+}
+
 // The filesystem rules of ADR-0019 §2: the system trees read-only, the
 // device files a command needs writable, and the policy's own paths —
 // ReadOnly entries as file or directory, ReadWrite entries as directories.
