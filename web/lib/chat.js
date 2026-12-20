@@ -1287,6 +1287,14 @@ async function loadInputs(r) {
       try {
         const res = await api.conversationInputs(r.id);
         if (state.rooms[r.id] !== r) return;
+        // The queue may have drained while the read was in the air: its rows
+        // are retired by then, so the answer is dropped instead of bringing
+        // them back. A follow-up trigger queued meanwhile still wins.
+        const now = inputState(r);
+        if (!(now.waiting > 0 || now.held)) {
+          if (r.inputItems?.length) { r.inputItems = []; emit(); }
+          continue;
+        }
         r.inputItems = Array.isArray(res?.data) ? res.data : [];
         emit();
       } catch { /* the next frame or open reads it again */ }
