@@ -13,6 +13,7 @@ web/test-results/
 
 # WebUI check tooling (Biome/Knip); runtime stays vendored, no node_modules in the binary.
 web/node_modules/
+.data.*
 
 # Desktop shell dependencies (`npm ci` in desktop/electron); build output lands in bin/desktop.
 desktop/electron/node_modules/
