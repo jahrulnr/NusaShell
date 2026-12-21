@@ -1,9 +1,9 @@
 'use strict';
 
-const { randomUUID } = require('node:crypto');
-const { existsSync, statSync } = require('node:fs');
-const { isAbsolute, join } = require('node:path');
-const { WebContentsView, session } = require('electron');
+const { randomBytes, randomUUID } = require('node:crypto');
+const { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } = require('node:fs');
+const { dirname, isAbsolute, join } = require('node:path');
+const { WebContentsView, app, session } = require('electron');
 const { BrowserToolError } = require('./browser-mcp.cjs');
 
 const MAX_TABS = 12;
@@ -12,6 +12,12 @@ const MAX_PNG_BYTES = 4 * 1024 * 1024;
 // The profile name rule the bridge re-checks on open: the partition name
 // is built from it, so it stays inside the validator's own character set.
 const PROFILE_NAME = /^[A-Za-z0-9_-]{1,64}$/;
+// The sign-in prompt's safety timer: an unanswered HTTP auth challenge
+// is cancelled after two minutes and Chromium shows the server's 401.
+const AUTH_PROMPT_TIMEOUT_MS = 120000;
+// Per-profile certificate trust documents live under the shell's
+// userData directory: <userData>/browser-trust/<profile>.json.
+const TRUST_DIR = 'browser-trust';
 
 // PROBE is the whole program the main window runs every 100 ms while a
 // native tab exists: it reads the Browser panel slot the web UI draws for
@@ -231,9 +237,20 @@ function navEvent(tab, kind = 'navigate') {
 // nav ring: commits and in-page moves record 'navigate', a finished
 // main-frame load records 'loaded'. Subframes never reach these
 // listeners — did-finish-load and did-navigate-in-page's main-frame flag
-// already scope them.
+// already scope them. A committed page navigation also retires the
+// previous page's pending security state: the untrusted certificate
+// belonged to the load that failed, and an open sign-in prompt to a
+// challenge this navigation replaces. Only a real page URL counts — an
+// error page's chrome-error:// commit must not clear the certificate
+// that explains the failure.
 function navListeners(contents, tab) {
-  contents.on('did-navigate', () => navEvent(tab));
+  contents.on('did-navigate', (_event, url) => {
+    navEvent(tab);
+    if (!pageURL(url)) return;
+    tab.certificate = null;
+    tab.certificateFingerprint = null;
+    settleAuthPrompt(tab);
+  });
   contents.on('did-navigate-in-page', (_event, _url, isMainFrame) => {
     if (isMainFrame) navEvent(tab);
   });
@@ -602,19 +619,121 @@ const extensionProbes = {
   hasManifest: (path) => existsSync(join(path, 'manifest.json')),
 };
 
+// urlHost/urlOrigin pull the comparable pieces out of an event URL —
+// the certificate-error url, the login details url — with '' when the
+// value does not parse.
+function urlHost(value) {
+  try {
+    return new URL(value).hostname;
+  } catch {
+    return '';
+  }
+}
+
+function urlOrigin(value) {
+  try {
+    return new URL(value).origin;
+  } catch {
+    return '';
+  }
+}
+
+// trustRead loads one profile's certificate trust list — a JSON array
+// of {host, fingerprint} pairs. A missing file is simply an empty
+// list; an unreadable or unparseable one warns to the app log and also
+// reads as empty: a corrupt store must fail closed, never open.
+function trustRead(file, log) {
+  let raw;
+  try {
+    raw = readFileSync(file, 'utf8');
+  } catch (error) {
+    if (error?.code !== 'ENOENT') {
+      log?.(`[nusashell] could not read certificate trust file ${file}: ${error?.message ?? error}`);
+    }
+    return [];
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    parsed = null;
+  }
+  if (!Array.isArray(parsed)) {
+    log?.(`[nusashell] certificate trust file ${file} is not a JSON array; treating it as empty`);
+    return [];
+  }
+  return parsed.filter(
+    (entry) => entry && typeof entry.host === 'string' && typeof entry.fingerprint === 'string',
+  );
+}
+
+// trustMatch reports whether the trust list holds this exact
+// host+fingerprint pair. Hostnames compare case-insensitively; the
+// fingerprint is the certificate's own SHA-256 string, compared the
+// same way so a differently-cased write still matches. An empty
+// fingerprint never matches — a certificate that carries none cannot
+// be pinned.
+function trustMatch(entries, host, fingerprint) {
+  if (!host || !fingerprint) return false;
+  const wantedHost = host.toLowerCase();
+  const wantedFingerprint = fingerprint.toLowerCase();
+  return entries.some(
+    (entry) => entry.host.toLowerCase() === wantedHost && entry.fingerprint.toLowerCase() === wantedFingerprint,
+  );
+}
+
+// trustWrite records one {host, fingerprint} pair in the profile's
+// trust file, atomically: the whole list goes to a sibling temp file
+// that is renamed over the target, so a crash never leaves a
+// half-written store. An identical existing entry is not duplicated.
+function trustWrite(file, host, fingerprint, log) {
+  const entries = trustRead(file, log).filter(
+    (entry) => !(entry.host.toLowerCase() === host.toLowerCase() &&
+      entry.fingerprint.toLowerCase() === fingerprint.toLowerCase()),
+  );
+  entries.push({ host, fingerprint });
+  mkdirSync(dirname(file), { recursive: true });
+  const temp = `${file}.${process.pid}.${randomUUID()}.tmp`;
+  writeFileSync(temp, `${JSON.stringify(entries, null, 2)}\n`);
+  renameSync(temp, file);
+}
+
+// settleAuthPrompt closes a tab's open sign-in prompt: the safety timer
+// stops, the prompt leaves the tab's state surface, and Chromium's login
+// callback runs — bare, which Chromium answers with the server's own
+// 401 page, or with the supplied credentials.
+function settleAuthPrompt(tab, username, password) {
+  const prompt = tab.authPrompt;
+  if (!prompt) return;
+  tab.authPrompt = null;
+  clearTimeout(prompt.timer);
+  if (username === undefined) prompt.callback();
+  else prompt.callback(username, password);
+}
+
 class NativeBrowser {
-  #profiles = new ProfileSessions();
+  #profiles;
   #tabs = new Map();
   #host = null;
   #shown = null;
   #stopped = false;
   #fetchPauseMs;
+  #viewFactory;
+  #userDataPath;
+  #log;
 
   // NUSASHELL_ELECTRON_FETCH_PAUSE_TIMEOUT_MS shortens the per-pause
   // safety timer for the smoke test; production keeps the 10 s default.
-  constructor() {
+  // The options are test seams: the view factory, the profile session
+  // source, the userData directory the trust store lives under, and
+  // the warning sink a corrupt trust file reports to.
+  constructor(options = {}) {
     const ms = Number(process.env.NUSASHELL_ELECTRON_FETCH_PAUSE_TIMEOUT_MS);
     this.#fetchPauseMs = Number.isFinite(ms) && ms > 0 ? ms : FETCH_PAUSE_TIMEOUT_MS;
+    this.#profiles = options.profiles ?? new ProfileSessions();
+    this.#viewFactory = options.viewFactory ?? ((prefs) => new WebContentsView(prefs));
+    this.#userDataPath = options.userDataDir ?? null;
+    this.#log = options.log ?? ((message) => console.warn(message));
   }
 
   // attach names the desktop main window the tab views live inside. open
@@ -642,7 +761,7 @@ class NativeBrowser {
     const entry = this.#profiles.entry(profile);
     const browsingSession = entry.session;
 
-    const view = new WebContentsView({
+    const view = this.#viewFactory({
       webPreferences: {
         session: browsingSession, sandbox: true, contextIsolation: true, nodeIntegration: false,
         webSecurity: true, webviewTag: false, disableDialogs: true,
@@ -656,6 +775,7 @@ class NativeBrowser {
       net: { seq: 0, events: [] }, nav: { seq: 0, events: [] },
       userAgent: contents.getUserAgent(),
       fetch: { queue: [], waiter: null, seq: 0, pauseMs: this.#fetchPauseMs },
+      certificate: null, certificateFingerprint: null, authPrompt: null, navTarget: null,
     };
     this.#tabs.set(tab.id, tab);
     contents.once('destroyed', () => this.#drop(tab));
@@ -665,9 +785,18 @@ class NativeBrowser {
     contents.on('will-redirect', (event) => { if (event.isMainFrame && !pageURL(event.url)) event.preventDefault(); });
     // A main-frame navigation tears down the document a queued pause may
     // belong to: continue them all unchanged rather than let a stale
-    // pause wait out its timer.
-    contents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
-      if (isMainFrame && !isInPlace) fetchContinueAll(tab);
+    // pause wait out its timer. The same start retires the previous
+    // page's pending security state — the certificate and sign-in
+    // prompt describe the load that raised them, and this navigation
+    // replaces it before it begins.
+    contents.on('did-start-navigation', (_event, url, isInPlace, isMainFrame) => {
+      if (!isMainFrame || isInPlace) return;
+      fetchContinueAll(tab);
+      if (!pageURL(url)) return;
+      tab.navTarget = url;
+      tab.certificate = null;
+      tab.certificateFingerprint = null;
+      settleAuthPrompt(tab);
     });
     // The nav ring feeds nav_drain: commits and main-frame in-page
     // moves as 'navigate', finished loads as 'loaded' — subframe
@@ -694,8 +823,13 @@ class NativeBrowser {
       host.contentView.addChildView(view);
       await this.#load(tab, target);
       if (tab.id === this.#shown) contents.focus();
-      return { tabId: tab.id, page: await this.#page(tab) };
+      return { tabId: tab.id, ...(await this.#pageResult(tab)) };
     } catch (error) {
+      // An untrusted certificate is a pending decision, not a dead tab:
+      // keep it and resolve with the certificate on the page result so
+      // the Core can trust it and reload. Every other failure drops the
+      // tab exactly as before.
+      if (tab.certificate) return { tabId: tab.id, ...(await this.#pageResult(tab)) };
       this.#drop(tab);
       throw error;
     }
@@ -708,7 +842,7 @@ class NativeBrowser {
       throw new BrowserToolError('tab_busy: Wait for the native tab to finish');
     }
     return {
-      tabs: await Promise.all(tabs.map(async (tab) => ({ tabId: tab.id, page: await this.#page(tab) }))),
+      tabs: await Promise.all(tabs.map(async (tab) => ({ tabId: tab.id, ...(await this.#pageResult(tab)) }))),
     };
   }
 
@@ -716,7 +850,7 @@ class NativeBrowser {
     const tab = this.#tab(roomId, tabId);
     return this.#operation(tab, async () => {
       if (tab.id === this.#shown) tab.contents.focus();
-      return { page: await this.#page(tab) };
+      return this.#pageResult(tab);
     }, { live: true });
   }
 
@@ -730,7 +864,7 @@ class NativeBrowser {
 
   async state({ roomId, tabId }) {
     const tab = this.#tab(roomId, tabId);
-    return this.#operation(tab, async () => ({ page: await deadline(this.#page(tab), 2000) }), { live: true });
+    return this.#operation(tab, () => deadline(this.#pageResult(tab), 2000), { live: true });
   }
 
   async navigate({ roomId, tabId, url }) {
@@ -739,17 +873,23 @@ class NativeBrowser {
     if (!target) throw new BrowserToolError('unsupported_url: An HTTP(S) URL without credentials is required');
     return this.#operation(tab, async () => {
       await this.#load(tab, target);
-      return { page: await this.#page(tab) };
+      return this.#pageResult(tab);
     });
   }
 
   async #load(tab, target) {
+    tab.navTarget = target.href;
     try {
       await deadline(tab.contents.loadURL(target.href), 20000, () => {
         if (!tab.contents.isDestroyed()) tab.contents.stop();
       });
     } catch (error) {
       if (error instanceof BrowserToolError) throw error;
+      if (tab.certificate) {
+        throw new BrowserToolError(
+          `certificate_untrusted: ${tab.certificate.host} presented a certificate that is not trusted (${tab.certificate.code})`,
+        );
+      }
       throw new BrowserToolError('navigation_failed: The native browser could not load the page');
     }
   }
@@ -767,7 +907,7 @@ class NativeBrowser {
       await deadline(navigated, 20000, () => {
         if (!tab.contents.isDestroyed()) tab.contents.stop();
       });
-      return { page: await this.#page(tab) };
+      return this.#pageResult(tab);
     });
   }
 
@@ -795,7 +935,7 @@ class NativeBrowser {
     const tab = this.#tab(roomId, tabId);
     return this.#operation(tab, async () => {
       tab.contents.reload();
-      return { page: await this.#page(tab) };
+      return this.#pageResult(tab);
     }, { live: true });
   }
 
@@ -803,7 +943,7 @@ class NativeBrowser {
     const tab = this.#tab(roomId, tabId);
     return this.#operation(tab, async () => {
       tab.contents.stop();
-      return { page: await this.#page(tab) };
+      return this.#pageResult(tab);
     }, { live: true });
   }
 
@@ -892,7 +1032,7 @@ class NativeBrowser {
         params.clickCount = clickCount;
       }
       await this.#send(tab, 'Input.dispatchMouseEvent', params);
-      return { page: await this.#page(tab) };
+      return this.#pageResult(tab);
     });
   }
 
@@ -902,7 +1042,7 @@ class NativeBrowser {
       const hidden = inputGate(tab);
       if (hidden) throw hidden;
       await this.#send(tab, 'Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX, deltaY, pointerType: 'mouse' });
-      return { page: await this.#page(tab) };
+      return this.#pageResult(tab);
     });
   }
 
@@ -914,7 +1054,7 @@ class NativeBrowser {
       await this.#send(tab, 'Input.dispatchKeyEvent', {
         type, key, code, text, windowsVirtualKeyCode, modifiers,
       });
-      return { page: await this.#page(tab) };
+      return this.#pageResult(tab);
     });
   }
 
@@ -924,7 +1064,7 @@ class NativeBrowser {
       const hidden = inputGate(tab);
       if (hidden) throw hidden;
       await this.#send(tab, 'Input.insertText', { text });
-      return { page: await this.#page(tab) };
+      return this.#pageResult(tab);
     });
   }
 
@@ -940,7 +1080,7 @@ class NativeBrowser {
       await this.#send(tab, 'Emulation.setUserAgentOverride', {
         userAgent: userAgent === '' ? tab.userAgent : userAgent,
       });
-      return { page: await this.#page(tab) };
+      return this.#pageResult(tab);
     });
   }
 
@@ -991,7 +1131,7 @@ class NativeBrowser {
       for (const { method, params } of identityCommands({ userAgent, locale, timezone, realUserAgent: tab.userAgent })) {
         await this.#send(tab, method, params);
       }
-      return { page: await this.#page(tab) };
+      return this.#pageResult(tab);
     });
   }
 
@@ -1012,6 +1152,40 @@ class NativeBrowser {
     await ses.clearCache();
     ses.flushStorageData();
     return { cleared: true };
+  }
+
+  // trustCertificate is native_browser_trust_certificate: the pending
+  // untrusted certificate on this tab — same host — becomes a durable
+  // {host, fingerprint} entry in the profile's trust file. It reloads
+  // nothing; the Core decides when the page tries again. Live like
+  // state: the certificate it answers was raised by a load still in
+  // flight, so the busy gate must not refuse it.
+  async trustCertificate({ roomId, tabId, host }) {
+    const tab = this.#tab(roomId, tabId);
+    return this.#operation(tab, () => {
+      if (!tab.certificate || tab.certificate.host.toLowerCase() !== host.toLowerCase()) {
+        throw new BrowserToolError('invalid_arguments: no untrusted certificate for that host is pending on this tab');
+      }
+      trustWrite(this.#trustFile(tab.profile), tab.certificate.host, tab.certificateFingerprint, this.#log);
+      return { trusted: true };
+    }, { live: true });
+  }
+
+  // authAnswer is native_browser_auth_answer: the id must match the
+  // tab's open sign-in prompt — a stale or absent one is no_auth_prompt
+  // and the login callback is never invoked twice for one challenge.
+  // Live like state: the challenge it answers arrives mid-load.
+  async authAnswer({ roomId, tabId, id, cancel, username, password }) {
+    const tab = this.#tab(roomId, tabId);
+    return this.#operation(tab, () => {
+      const prompt = tab.authPrompt;
+      if (!prompt || prompt.id !== id) {
+        throw new BrowserToolError('no_auth_prompt: The sign-in prompt is no longer open');
+      }
+      if (cancel) settleAuthPrompt(tab);
+      else settleAuthPrompt(tab, username, password);
+      return { answered: true };
+    }, { live: true });
   }
 
   // fetchEnable arms the tab's Fetch pauses. A second enable replaces the
@@ -1079,6 +1253,94 @@ class NativeBrowser {
     });
   }
 
+  // certificateError is the app-level certificate-error listener's
+  // body, wired in main.cjs. The tab's profile trust list decides: a
+  // trusted host+fingerprint pair is accepted, anything else fails the
+  // load and leaves {host, code} pending on the tab for the state
+  // surface and trust_certificate — the fingerprint stays in memory
+  // only, never on the wire. A webContents that is no native tab is
+  // refused like Chromium's default.
+  certificateError(event, webContents, url, error, certificate, callback) {
+    const tab = this.#tabForContents(webContents);
+    if (!tab) {
+      callback(false);
+      return;
+    }
+    const host = urlHost(url);
+    const fingerprint = typeof certificate?.fingerprint === 'string' ? certificate.fingerprint : '';
+    if (trustMatch(trustRead(this.#trustFile(tab.profile), this.#log), host, fingerprint)) {
+      event.preventDefault();
+      callback(true);
+      return;
+    }
+    callback(false);
+    // Only the main frame's own certificate failure becomes the tab's
+    // pending state: the failing URL's host must be the host of the
+    // navigation the main frame is loading. A subresource — an image,
+    // script, or iframe on another host — is refused without pending
+    // state, so it can never banner the page or pin the wrong host.
+    if (tab.navTarget != null && host !== '' && host === urlHost(tab.navTarget)) {
+      tab.certificate = { host, code: String(error ?? '') };
+      tab.certificateFingerprint = fingerprint;
+    }
+  }
+
+  // login is the app-level login listener's body, wired in main.cjs.
+  // Proxy challenges and webContents that are no native tab pass
+  // through untouched; a native tab's challenge becomes the tab's
+  // authPrompt — one at a time, answered through auth_answer or settled
+  // by navigation, the safety timer, or tab close. Credentials never
+  // reach the log.
+  login(event, webContents, details, authInfo, callback) {
+    if (authInfo?.isProxy) {
+      callback();
+      return;
+    }
+    const tab = this.#tabForContents(webContents);
+    if (!tab) {
+      callback();
+      return;
+    }
+    event.preventDefault();
+    if (tab.authPrompt) {
+      callback();
+      return;
+    }
+    const prompt = {
+      id: randomBytes(8).toString('hex'),
+      origin: urlOrigin(details?.url),
+      realm: typeof authInfo?.realm === 'string' ? authInfo.realm : '',
+      callback,
+      timer: null,
+    };
+    tab.authPrompt = prompt;
+    prompt.timer = setTimeout(() => this.#authTimeout(tab, prompt), AUTH_PROMPT_TIMEOUT_MS);
+    prompt.timer.unref?.();
+  }
+
+  // #authTimeout is the sign-in prompt's safety timer: it fires only
+  // while its own prompt is still the tab's open one.
+  #authTimeout(tab, prompt) {
+    if (tab.authPrompt !== prompt) return;
+    settleAuthPrompt(tab);
+  }
+
+  // #tabForContents resolves the native tab an app-level event's
+  // webContents belongs to — by identity, or by webContents id when the
+  // event hands a different wrapper for the same contents.
+  #tabForContents(webContents) {
+    for (const tab of this.#tabs.values()) {
+      if (tab.contents === webContents) return tab;
+      if (webContents?.id != null && tab.contents.id === webContents.id) return tab;
+    }
+    return null;
+  }
+
+  // #trustFile is the profile's certificate trust document path.
+  #trustFile(profile) {
+    return join(this.#userDataPath ?? app.getPath('userData'), TRUST_DIR, `${profile}.json`);
+  }
+
   // #page is the contract's page shape: the live URL, title, and
   // main-frame loading flag — all synchronous WebContents reads that
   // never wait on the renderer — plus the CSS-pixel layout viewport.
@@ -1097,6 +1359,22 @@ class NativeBrowser {
       height,
       loading: contents.isLoadingMainFrame(),
     };
+  }
+
+  // #pageResult is every page-carrying response's shared shape: the
+  // page object itself plus the tab's pending security state as sibling
+  // keys — certificate only while an untrusted certificate is pending
+  // (the fingerprint never leaves memory) and authPrompt only while a
+  // sign-in prompt is open (never its callback).
+  async #pageResult(tab) {
+    const result = { page: await this.#page(tab) };
+    if (tab.certificate) {
+      result.certificate = { host: tab.certificate.host, code: tab.certificate.code };
+    }
+    if (tab.authPrompt) {
+      result.authPrompt = { id: tab.authPrompt.id, origin: tab.authPrompt.origin, realm: tab.authPrompt.realm };
+    }
+    return result;
   }
 
   // #viewport answers the CSS-pixel layout viewport. A hung or failed
@@ -1171,6 +1449,7 @@ class NativeBrowser {
     if (!this.#tabs.delete(tab.id)) return;
     if (this.#shown === tab.id) this.#shown = null;
     fetchContinueAll(tab);
+    settleAuthPrompt(tab);
     const waiter = tab.fetch?.waiter;
     if (waiter) {
       tab.fetch.waiter = null;
@@ -1233,7 +1512,8 @@ class NativeBrowser {
 }
 
 module.exports = {
-  FETCH_QUEUE_CAP, MAX_PROFILES, NAV_RING_CAP, NativeBrowser, ProfileSessions, fetchAnswerPlan, fetchContinueAll,
-  fetchPause, fetchTakeAnswer, fetchWait, identityCommands, inputGate, listGate, navEvent, navListeners, operationGate,
-  placeNativeView, profileApplyPlan, ringDrain, ringPush, unpackedExtension, validProfileName, PROBE,
+  AUTH_PROMPT_TIMEOUT_MS, FETCH_QUEUE_CAP, MAX_PROFILES, NAV_RING_CAP, NativeBrowser, ProfileSessions,
+  fetchAnswerPlan, fetchContinueAll, fetchPause, fetchTakeAnswer, fetchWait, identityCommands, inputGate,
+  listGate, navEvent, navListeners, operationGate, placeNativeView, profileApplyPlan, ringDrain, ringPush,
+  settleAuthPrompt, trustMatch, trustRead, trustWrite, unpackedExtension, urlHost, urlOrigin, validProfileName, PROBE,
 };

@@ -13,6 +13,7 @@ import { keySignInLabel, KEY_SIGN_IN_HINT } from '../lib/keysignin.js';
 import { Icon } from './icons.js';
 import { cx, Button, Checkbox, Dialog, Select, TabIntro, Tabs, Toggle, ErrorBlock, Spinner, fmtTokens } from './ui.js';
 import { MenuButton } from './chat.js';
+import { WindowControls } from './window-controls.js';
 import { fmtUsd } from '../lib/telemetry.js';
 import { Agents } from './agents.js';
 import { Channels } from './channels.js';
@@ -138,10 +139,12 @@ export function SettingsView() {
     navigate(first);
   }, [hidden]);
   return html`<div class="flex flex-col h-full">
-    <header class="flex items-center gap-1 h-12 px-2 sm:px-4 border-b border-line shrink-0">
+    <header class="flex items-center gap-1 h-12 px-2 sm:px-4 border-b border-line shrink-0 window-drag">
       <${MenuButton} />
       <span class="text-muted">Settings</span>
       ${!hidden && html`<span class="text-faint mx-1">/</span><span class="font-medium">${page.label}</span>`}
+      <div class="flex-1"></div>
+      <${WindowControls} />
     </header>
     <div class="flex-1 min-h-0 overflow-y-auto">
       <div class=${cx('mx-auto w-full px-4 sm:px-6 py-6 sm:py-8', section === 'skills' ? 'max-w-[76rem]' : 'max-w-3xl')}>

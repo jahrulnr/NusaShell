@@ -36,9 +36,9 @@ func TestOperations(t *testing.T) {
 	if err := c.Close(ctx, testRoomID, testTabID); err != nil {
 		t.Fatalf("Close = %v", err)
 	}
-	page, err = c.State(ctx, testRoomID, testTabID)
-	if err != nil || page != testPage() {
-		t.Fatalf("State = %+v, %v", page, err)
+	state, err := c.State(ctx, testRoomID, testTabID)
+	if err != nil || state.Page != testPage() {
+		t.Fatalf("State = %+v, %v", state, err)
 	}
 	page, err = c.Navigate(ctx, testRoomID, testTabID, testPageURL+"next")
 	if err != nil || page != testPage() {
@@ -623,6 +623,12 @@ func cannedTools() map[string]func(json.RawMessage) any {
 		"native_browser_profile_clear": func(json.RawMessage) any {
 			return toolResultOK(map[string]any{"cleared": true})
 		},
+		"native_browser_trust_certificate": func(json.RawMessage) any {
+			return toolResultOK(map[string]any{"trusted": true})
+		},
+		"native_browser_auth_answer": func(json.RawMessage) any {
+			return toolResultOK(map[string]any{"answered": true})
+		},
 		"native_browser_screenshot": func(args json.RawMessage) any {
 			var a struct {
 				Format string `json:"format"`
@@ -718,5 +724,144 @@ func TestNavDrainResult(t *testing.T) {
 	if sent["roomId"] != testRoomID || sent["tabId"] != testTabID ||
 		sent["after"] != float64(4) || sent["limit"] != float64(50) {
 		t.Fatalf("args = %v", sent)
+	}
+}
+
+// TestSecurityStateParsing proves the page siblings the bridge sends —
+// certificate and authPrompt — land on the state read, and absent keys
+// stay nil.
+func TestSecurityStateParsing(t *testing.T) {
+	page := cannedPage()
+	full := map[string]any{
+		"page":        page,
+		"certificate": map[string]any{"host": "bad.test", "code": "net::ERR_CERT_AUTHORITY_INVALID"},
+		"authPrompt":  map[string]any{"id": "p1", "origin": "https://login.test", "realm": "Members"},
+	}
+	tools := cannedTools()
+	tools["native_browser_state"] = func(json.RawMessage) any { return toolResultOK(full) }
+	b := bridgeTools(t, tools)
+	c := mustConnect(t, b)
+
+	state, err := c.State(context.Background(), testRoomID, testTabID)
+	if err != nil {
+		t.Fatalf("State = %v", err)
+	}
+	if state.Page != testPage() {
+		t.Fatalf("State.Page = %+v", state.Page)
+	}
+	wantCert := &dservice.BrowserCertificate{Host: "bad.test", Code: "net::ERR_CERT_AUTHORITY_INVALID"}
+	wantPrompt := &dservice.BrowserAuthPrompt{ID: "p1", Origin: "https://login.test", Realm: "Members"}
+	if !reflect.DeepEqual(state.Certificate, wantCert) {
+		t.Fatalf("State.Certificate = %+v", state.Certificate)
+	}
+	if !reflect.DeepEqual(state.AuthPrompt, wantPrompt) {
+		t.Fatalf("State.AuthPrompt = %+v", state.AuthPrompt)
+	}
+
+	tools["native_browser_state"] = func(json.RawMessage) any { return toolResultOK(map[string]any{"page": page}) }
+	b = bridgeTools(t, tools)
+	c = mustConnect(t, b)
+	state, err = c.State(context.Background(), testRoomID, testTabID)
+	if err != nil {
+		t.Fatalf("State = %v", err)
+	}
+	if state.Certificate != nil || state.AuthPrompt != nil {
+		t.Fatalf("absent siblings = %+v / %+v, want nil", state.Certificate, state.AuthPrompt)
+	}
+}
+
+// TestSecurityToolErrors maps the new tool error prefixes to the port's
+// sentinels, scoped to the tool that raises them.
+func TestSecurityToolErrors(t *testing.T) {
+	ctx := context.Background()
+
+	tools := cannedTools()
+	tools["native_browser_trust_certificate"] = func(json.RawMessage) any {
+		return toolResultErr("invalid_arguments: no untrusted certificate for that host is pending on this tab")
+	}
+	c := mustConnect(t, bridgeTools(t, tools))
+	if err := c.TrustCertificate(ctx, testRoomID, testTabID, "bad.test"); !errors.Is(err, dservice.ErrNoPendingCertificate) {
+		t.Fatalf("TrustCertificate = %v, want ErrNoPendingCertificate", err)
+	}
+
+	// The same prefix on another tool stays the generic operation error.
+	tools = cannedTools()
+	tools["native_browser_navigate"] = func(json.RawMessage) any {
+		return toolResultErr("invalid_arguments: url is required")
+	}
+	c = mustConnect(t, bridgeTools(t, tools))
+	if _, err := c.Navigate(ctx, testRoomID, testTabID, "https://x.test/"); !errors.Is(err, dservice.ErrOperation) {
+		t.Fatalf("Navigate invalid_arguments = %v, want ErrOperation", err)
+	}
+
+	tools = cannedTools()
+	tools["native_browser_auth_answer"] = func(json.RawMessage) any {
+		return toolResultErr("no_auth_prompt: The sign-in prompt is no longer open")
+	}
+	c = mustConnect(t, bridgeTools(t, tools))
+	if err := c.AnswerAuth(ctx, testRoomID, testTabID, "p1", false, "u", "p"); !errors.Is(err, dservice.ErrNoAuthPrompt) {
+		t.Fatalf("AnswerAuth = %v, want ErrNoAuthPrompt", err)
+	}
+
+	tools = cannedTools()
+	tools["native_browser_navigate"] = func(json.RawMessage) any {
+		return toolResultErr("certificate_untrusted: bad.test presented a certificate that is not trusted (net::ERR_CERT_AUTHORITY_INVALID)")
+	}
+	c = mustConnect(t, bridgeTools(t, tools))
+	if _, err := c.Navigate(ctx, testRoomID, testTabID, "https://bad.test/"); !errors.Is(err, dservice.ErrCertificateUntrusted) {
+		t.Fatalf("Navigate certificate_untrusted = %v, want ErrCertificateUntrusted", err)
+	}
+}
+
+// TestSecurityToolArgs proves the two calls carry the bridge's argument
+// names — and that a cancel sends no credentials at all.
+func TestSecurityToolArgs(t *testing.T) {
+	ctx := context.Background()
+	var sent []map[string]any
+	tools := cannedTools()
+	for _, name := range []string{"native_browser_trust_certificate", "native_browser_auth_answer"} {
+		tools[name] = func(args json.RawMessage) any {
+			var m map[string]any
+			_ = json.Unmarshal(args, &m)
+			sent = append(sent, m)
+			if name == "native_browser_trust_certificate" {
+				return toolResultOK(map[string]any{"trusted": true})
+			}
+			return toolResultOK(map[string]any{"answered": true})
+		}
+	}
+	b := bridgeTools(t, tools)
+	c := mustConnect(t, b)
+
+	if err := c.TrustCertificate(ctx, testRoomID, testTabID, "bad.test"); err != nil {
+		t.Fatalf("TrustCertificate = %v", err)
+	}
+	if err := c.AnswerAuth(ctx, testRoomID, testTabID, "p1", true, "", ""); err != nil {
+		t.Fatalf("AnswerAuth cancel = %v", err)
+	}
+	if err := c.AnswerAuth(ctx, testRoomID, testTabID, "p2", false, "user", "s3cret"); err != nil {
+		t.Fatalf("AnswerAuth = %v", err)
+	}
+	if len(sent) != 3 {
+		t.Fatalf("calls = %d, want 3", len(sent))
+	}
+	trust := sent[0]
+	if trust["roomId"] != testRoomID || trust["tabId"] != testTabID || trust["host"] != "bad.test" {
+		t.Fatalf("trust args = %v", trust)
+	}
+	cancel := sent[1]
+	if cancel["id"] != "p1" || cancel["cancel"] != true {
+		t.Fatalf("cancel args = %v", cancel)
+	}
+	if _, ok := cancel["username"]; ok {
+		t.Fatalf("cancel carried username: %v", cancel)
+	}
+	if _, ok := cancel["password"]; ok {
+		t.Fatalf("cancel carried password: %v", cancel)
+	}
+	answer := sent[2]
+	if answer["id"] != "p2" || answer["cancel"] != false ||
+		answer["username"] != "user" || answer["password"] != "s3cret" {
+		t.Fatalf("answer args = %v", answer)
 	}
 }

@@ -1,0 +1,281 @@
+// The desktop-native certificate banner and sign-in dialog: the status's
+// `certificate` and `authPrompt` fields drive what the owner sees, and the
+// two new routes answer them. Nothing is inferred from the URL or a 401.
+import { calls, mockApi, sleep } from './env.mjs';
+import { afterEach, beforeEach, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { doc, installDOM, Ev } from './dom.mjs';
+
+installDOM();
+
+const sessionStore = new Map();
+globalThis.sessionStorage = {
+  getItem: (k) => (sessionStore.has(k) ? sessionStore.get(k) : null),
+  setItem: (k, v) => { sessionStore.set(k, String(v)); },
+  removeItem: (k) => { sessionStore.delete(k); },
+  clear: () => sessionStore.clear(),
+};
+
+const { html, render } = await import('/vendor/preact/htm-preact.mjs');
+const { state } = await import('../lib/store.js');
+const { BrowserPanel } = await import('../components/browser.js');
+
+const TABS = [{ id: 't1', url: 'https://a.test/', title: 'Alpha', active: true }];
+const CERT = { host: 'bad.test', code: 'net::ERR_CERT_AUTHORITY_INVALID' };
+const PROMPT = { id: 'p1', origin: 'https://a.test', realm: 'Staff area' };
+const STATUS = { open: true, native: true, page: { url: 'https://a.test/' } };
+
+function browser(extra = {}) {
+  return {
+    id: 'c1', open: true, panel: true, page: { url: 'https://a.test/', width: 1280, height: 800 },
+    claimed: { current: false }, liveConnected: { current: false }, reload: () => {}, setPanel: () => {},
+    ...extra,
+  };
+}
+
+async function until(what, ok) {
+  for (let i = 0; i < 400; i++) {
+    if (ok()) return;
+    await sleep(5);
+  }
+  assert.fail(`timed out waiting for ${what}`);
+}
+
+const textOf = (host, text) => host.textContent.includes(text);
+const button = (host, text) => [...host.querySelectorAll('button')].find((el) => el.textContent.trim() === text);
+const dialog = (host) => host.querySelector('dialog');
+const setInput = (el, value) => { el.value = value; el.dispatchEvent(new Ev('input', { bubbles: true })); };
+const authInputs = (host) => [...dialog(host).querySelectorAll('input')];
+
+// mount renders the native panel; rerender swaps the status fields the way
+// a poll would, keeping the component's state.
+async function mount(extra = {}) {
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  const show = (b) => render(html`<${BrowserPanel} room=${{ id: 'c1' }} browser=${b} />`, host);
+  show(browser({ native: true, tabs: TABS, ...extra }));
+  await sleep(30);
+  return { host, show, done: () => { render(null, host); host.remove(); } };
+}
+
+const posts = (path) => calls.filter((c) => c.method === 'POST' && c.url.includes(path));
+
+// mockApi matches the first prefix, so the specific routes precede the
+// '/api/conversations/' catch-all.
+const routes = (extra = {}) => ({
+  'GET /api/conversations/c1/browser/logins': { data: [] },
+  'GET /api/browser/profiles': { data: [] },
+  'GET /api/conversations/': { data: [] },
+  'POST /api/conversations/c1/browser/certificate': STATUS,
+  'POST /api/conversations/c1/browser/reload': STATUS,
+  'POST /api/conversations/c1/browser/auth': STATUS,
+  ...extra,
+});
+
+beforeEach(() => {
+  calls.length = 0;
+  state.sidebarOpen = false;
+  state.toasts = [];
+  sessionStore.clear();
+  mockApi(routes());
+});
+
+afterEach(() => { doc.body.innerHTML = ''; });
+
+test('the certificate banner shows the exact title and body, code without net::', async () => {
+  const { host, done } = await mount({ certificate: CERT });
+  await until('the banner', () => textOf(host, 'Certificate not trusted'));
+  assert.ok(textOf(host, 'bad.test uses a certificate this browser does not trust (ERR_CERT_AUTHORITY_INVALID). Trust it only if you know this server.'));
+  assert.ok(button(host, 'Trust and reload'), 'the trust button');
+  assert.ok(button(host, 'Dismiss'), 'the dismiss button');
+  done();
+});
+
+test('no certificate field means no banner', async () => {
+  const { host, done } = await mount();
+  await sleep(30);
+  assert.ok(!textOf(host, 'Certificate not trusted'));
+  done();
+});
+
+test('trust and reload posts the certificate then the reload, in order', async () => {
+  const { host, done } = await mount({ certificate: CERT });
+  await until('the banner', () => button(host, 'Trust and reload'));
+  button(host, 'Trust and reload').click();
+  await until('both posts', () => posts('/browser/certificate').length === 1 && posts('/browser/reload').length === 1);
+  const [cert, reload] = [posts('/browser/certificate')[0], posts('/browser/reload')[0]];
+  assert.deepEqual(cert.body, { host: 'bad.test', trust: true });
+  assert.equal(calls.indexOf(cert) < calls.indexOf(reload), true, 'certificate before reload');
+  done();
+});
+
+test('a failed trust shows the server message and never reloads', async () => {
+  mockApi(routes({
+    'POST /api/conversations/c1/browser/certificate': [409, { code: 'conflict', detail: 'the desktop browser has no untrusted certificate for that host on this tab' }],
+  }));
+  const { host, done } = await mount({ certificate: CERT });
+  await until('the banner', () => button(host, 'Trust and reload'));
+  button(host, 'Trust and reload').click();
+  await until('the error', () => textOf(host, 'the desktop browser has no untrusted certificate for that host on this tab'));
+  assert.equal(posts('/browser/reload').length, 0, 'no reload after a refused trust');
+  done();
+});
+
+test('dismiss hides the banner and sends nothing', async () => {
+  const { host, done } = await mount({ certificate: CERT });
+  await until('the banner', () => button(host, 'Dismiss'));
+  button(host, 'Dismiss').click();
+  await until('the banner gone', () => !textOf(host, 'Certificate not trusted'));
+  assert.equal(posts('/browser/certificate').length, 0);
+  assert.equal(posts('/browser/reload').length, 0);
+  done();
+});
+
+test('the sign-in dialog shows title, realm body, fields, and the checkbox', async () => {
+  const { host, done } = await mount({ authPrompt: PROMPT });
+  await until('the dialog', () => dialog(host) && dialog(host).open);
+  const d = dialog(host);
+  assert.ok(textOf(d, 'Sign in to a.test'), 'hostname of the origin, not the port or scheme');
+  assert.ok(textOf(d, 'Staff area asks for a username and password.'));
+  const inputs = authInputs(host);
+  assert.equal(inputs.length, 2);
+  assert.equal(inputs[0].getAttribute('type'), 'text');
+  assert.equal(inputs[1].getAttribute('type'), 'password');
+  assert.ok(textOf(d, 'Username') && textOf(d, 'Password'));
+  assert.ok(textOf(d, 'Save this login'));
+  assert.ok(button(d, 'Sign in') && button(d, 'Cancel'));
+  done();
+});
+
+test('the dialog falls back to the generic body without a realm', async () => {
+  const { host, done } = await mount({ authPrompt: { ...PROMPT, realm: '' } });
+  await until('the dialog', () => dialog(host) && dialog(host).open);
+  assert.ok(textOf(dialog(host), 'This site asks for a username and password.'));
+  done();
+});
+
+test('sign in posts id, username, password, and save; cancel posts id and cancel', async () => {
+  const { host, done } = await mount({ authPrompt: PROMPT });
+  await until('the dialog', () => dialog(host) && dialog(host).open);
+  const d = dialog(host);
+  const [user, pass] = authInputs(host);
+  setInput(user, 'jane');
+  setInput(pass, 's3cret');
+  await sleep(10);
+  button(d, 'Save this login').click();
+  await sleep(10);
+  button(d, 'Sign in').click();
+  await until('the auth post', () => posts('/browser/auth').length === 1);
+  assert.deepEqual(posts('/browser/auth')[0].body, { id: 'p1', username: 'jane', password: 's3cret', save: true });
+
+  // Cancel is a second prompt's answer: reopen by dropping and restoring.
+  const m2 = await mount({ authPrompt: { ...PROMPT, id: 'p2' } });
+  await until('the second dialog', () => dialog(m2.host) && dialog(m2.host).open);
+  button(dialog(m2.host), 'Cancel').click();
+  await until('the cancel post', () => posts('/browser/auth').length === 2);
+  assert.deepEqual(posts('/browser/auth')[1].body, { id: 'p2', cancel: true });
+  done(); m2.done();
+});
+
+test('escape answers cancel', async () => {
+  const { host, done } = await mount({ authPrompt: PROMPT });
+  await until('the dialog', () => dialog(host) && dialog(host).open);
+  dialog(host).dispatchEvent(new Ev('cancel', { bubbles: true }));
+  await until('the auth post', () => posts('/browser/auth').length === 1);
+  assert.deepEqual(posts('/browser/auth')[0].body, { id: 'p1', cancel: true });
+  done();
+});
+
+test('sign in stays disabled while a field is empty', async () => {
+  const { host, done } = await mount({ authPrompt: PROMPT });
+  await until('the dialog', () => dialog(host) && dialog(host).open);
+  const d = dialog(host);
+  const [user, pass] = authInputs(host);
+  assert.notEqual(button(d, 'Sign in').getAttribute('disabled'), null, 'both empty');
+  setInput(user, 'jane');
+  await sleep(10);
+  assert.notEqual(button(d, 'Sign in').getAttribute('disabled'), null, 'password empty');
+  setInput(pass, 'x');
+  await sleep(10);
+  assert.equal(button(d, 'Sign in').getAttribute('disabled'), null);
+  done();
+});
+
+test('a 500 keeps the dialog, the username, and shows the message; the password clears', async () => {
+  mockApi(routes({
+    'POST /api/conversations/c1/browser/auth': [500, { code: 'internal', detail: 'The login could not be saved: disk full' }],
+  }));
+  const { host, done } = await mount({ authPrompt: PROMPT });
+  await until('the dialog', () => dialog(host) && dialog(host).open);
+  const [user, pass] = authInputs(host);
+  setInput(user, 'jane');
+  setInput(pass, 's3cret');
+  await sleep(10);
+  button(dialog(host), 'Sign in').click();
+  await until('the error', () => textOf(dialog(host), 'The login could not be saved: disk full'));
+  assert.ok(dialog(host).open, 'the dialog stays open');
+  assert.equal(user.value, 'jane', 'the username is kept');
+  assert.equal(pass.value, '', 'the password is cleared');
+  done();
+});
+
+test('a 409 for a gone prompt closes the dialog silently', async () => {
+  mockApi(routes({
+    'POST /api/conversations/c1/browser/auth': [409, { code: 'conflict', detail: 'the sign-in prompt is no longer open' }],
+  }));
+  const { host, done } = await mount({ authPrompt: PROMPT });
+  await until('the dialog', () => dialog(host) && dialog(host).open);
+  const [user] = authInputs(host);
+  setInput(user, 'jane');
+  setInput(authInputs(host)[1], 'x');
+  await sleep(10);
+  button(dialog(host), 'Sign in').click();
+  await until('the dialog gone', () => !dialog(host) || !dialog(host).open);
+  assert.ok(!textOf(host, 'the sign-in prompt is no longer open'), 'no error surfaces');
+  done();
+});
+
+test('use saved login shows only for the prompt origin and posts the login id', async () => {
+  mockApi(routes({
+    'GET /api/conversations/c1/browser/logins': { data: [
+      { id: 'l1', profile: 'default', origin: 'https://a.test', username: 'jane' },
+      { id: 'l2', profile: 'default', origin: 'https://other.test', username: 'bob' },
+    ] },
+  }));
+  const { host, done } = await mount({ authPrompt: PROMPT });
+  await until('the saved-login button', () => textOf(dialog(host) || host, 'Use saved login · jane'));
+  assert.ok(!textOf(dialog(host), 'bob'), 'the other origin’s login is not offered');
+  const saveBtn = [...dialog(host).querySelectorAll('button')].find((el) => el.textContent.includes('Use saved login'));
+  saveBtn.click();
+  await until('the auth post', () => posts('/browser/auth').length === 1);
+  assert.deepEqual(posts('/browser/auth')[0].body, { id: 'p1', loginId: 'l1' });
+  done();
+});
+
+test('no saved login for the origin means no use-saved-login button', async () => {
+  const { host, done } = await mount({ authPrompt: PROMPT });
+  await until('the dialog', () => dialog(host) && dialog(host).open);
+  await sleep(30);
+  assert.ok(!textOf(host, 'Use saved login'));
+  done();
+});
+
+test('an unanswered prompt that times out shows the status line; an answered one does not', async () => {
+  // Unanswered: the status drops the id and the line appears.
+  const { host, show, done } = await mount({ authPrompt: PROMPT });
+  await until('the dialog', () => dialog(host) && dialog(host).open);
+  show(browser({ native: true, tabs: TABS }));
+  await until('the timeout line', () => textOf(host, 'The sign-in prompt timed out. Reload the page to try again.'));
+  assert.ok(!dialog(host) || !dialog(host).open, 'the dialog closed with the prompt');
+  done();
+
+  // Answered: cancel succeeds, the prompt drops, no line.
+  const m2 = await mount({ authPrompt: { ...PROMPT, id: 'p9' } });
+  await until('the second dialog', () => dialog(m2.host) && dialog(m2.host).open);
+  button(dialog(m2.host), 'Cancel').click();
+  await until('the auth post', () => posts('/browser/auth').length >= 1);
+  m2.show(browser({ native: true, tabs: TABS }));
+  await sleep(50);
+  assert.ok(!textOf(m2.host, 'The sign-in prompt timed out'), 'an answered prompt is not a timeout');
+  m2.done();
+});

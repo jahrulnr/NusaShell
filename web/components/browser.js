@@ -11,7 +11,7 @@ import { wasStable } from '../lib/socket.js';
 import { tabLabel, tabsForStrip, browserTabCandidate } from '../lib/browsertabs.js';
 import { inDesktopShell } from '../lib/desktopshell.js';
 import { Icon } from './icons.js';
-import { cx, Button, Checkbox, ErrorBlock, IconButton, Marker, Select, Popover } from './ui.js';
+import { cx, Button, Checkbox, Dialog, ErrorBlock, IconButton, Marker, Select, Popover } from './ui.js';
 import { ReferenceSource, ReferenceMenuItem } from './reference-source.js';
 import { openPreview } from './preview.js';
 import { BROWSER_IDENTITY } from '../lib/disclosures.js';
@@ -27,7 +27,7 @@ const BROWSER_IDENTITY_SEEN = 'nusashell.browserIdentitySeen';
 // conversation id its first send carries.
 export function useBrowser(r, pane, setPane) {
   const id = r.id || r.draftBrowserId || '';
-  const [st, setSt] = useState({ open: false, page: null, native: false, profile: null, tabs: null, device: null, annotation: null, recording: null, loginOffer: null });
+  const [st, setSt] = useState({ open: false, page: null, native: false, profile: null, tabs: null, device: null, annotation: null, recording: null, loginOffer: null, certificate: null, authPrompt: null });
   const seen = useRef(false);
   // claimed: the owner just started this session from the panel, so they
   // take the input over as soon as the live view connects.
@@ -45,8 +45,8 @@ export function useBrowser(r, pane, setPane) {
   const startBlocked = !r.id && busy;
   const panel = pane === 'browser';
   const apply = (res) => {
-    const next = { open: !!res.open, page: res.page || null, native: !!res.native, profile: res.profile || null, tabs: res.tabs || null, device: res.device || null, annotation: res.annotation || null, recording: res.recording || null, loginOffer: res.loginOffer || null };
-    setSt((x) => (x.open === next.open && same(x.page, next.page) && x.native === next.native && same(x.profile, next.profile) && same(x.tabs, next.tabs) && same(x.device, next.device) && same(x.annotation, next.annotation) && same(x.recording, next.recording) && same(x.loginOffer, next.loginOffer) ? x : next));
+    const next = { open: !!res.open, page: res.page || null, native: !!res.native, profile: res.profile || null, tabs: res.tabs || null, device: res.device || null, annotation: res.annotation || null, recording: res.recording || null, loginOffer: res.loginOffer || null, certificate: res.certificate || null, authPrompt: res.authPrompt || null };
+    setSt((x) => (x.open === next.open && same(x.page, next.page) && x.native === next.native && same(x.profile, next.profile) && same(x.tabs, next.tabs) && same(x.device, next.device) && same(x.annotation, next.annotation) && same(x.recording, next.recording) && same(x.loginOffer, next.loginOffer) && same(x.certificate, next.certificate) && same(x.authPrompt, next.authPrompt) ? x : next));
     seen.current = !!res.open;
   };
   // fromTurn: a turn is running or just ended, so a session that appeared
@@ -103,7 +103,7 @@ export function useBrowser(r, pane, setPane) {
   nativeNow.current = !!st.native;
   const prevId = useRef(id);
   useEffect(() => {
-    if (prevId.current && prevId.current !== id) { seen.current = false; setSt({ open: false, page: null, native: false, profile: null, tabs: null, device: null, annotation: null, recording: null, loginOffer: null }); }
+    if (prevId.current && prevId.current !== id) { seen.current = false; setSt({ open: false, page: null, native: false, profile: null, tabs: null, device: null, annotation: null, recording: null, loginOffer: null, certificate: null, authPrompt: null }); }
     prevId.current = id;
     load(busy);
   }, [id]);
@@ -347,6 +347,7 @@ const DEVICES = [
 const FIT_INTERVAL_MS = 80;
 const MIN_SIDE = 200;
 const MAX_SIDE = 4096;
+const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full';
 
 export function BrowserPanel({ room: r, browser: b }) {
   // `native` means a desktop bridge lease answers: the shell draws the tabs,
@@ -399,7 +400,7 @@ export function BrowserPanel({ room: r, browser: b }) {
   useEffect(() => {
     if (!b.open || !b.panel || !page.url) return;
     api.pageLogins(b.id).then((res) => setLogins(res.data || []), () => setLogins([]));
-  }, [page.url, currentProfile, st?.loginOffer?.id, b.loginOffer?.id, b.open, b.panel]);
+  }, [page.url, currentProfile, st?.loginOffer?.id, b.loginOffer?.id, b.authPrompt?.id, b.certificate?.host, b.open, b.panel]);
   useEffect(() => {
     if (!b.open || !b.panel || profiles) return;
     api.browserProfiles().then((res) => setProfiles(res.data || []), () => setProfiles([]));
@@ -493,6 +494,75 @@ export function BrowserPanel({ room: r, browser: b }) {
     api.browserLoginOffer(b.id, { id: offer.id, save }).then((res) => {
       if (b.applyStatus) b.applyStatus(res); else b.reload();
     }));
+  // The certificate banner and the sign-in dialog are desktop-native
+  // only: the status carries them for the current tab and the panel
+  // renders exactly what it carries — nothing is inferred from the URL,
+  // a 401 page, or an error string.
+  const cert = native ? b.certificate || null : null;
+  const prompt = native ? b.authPrompt || null : null;
+  const [certDismissed, setCertDismissed] = useState(null);
+  const [certError, setCertError] = useState('');
+  const [auth, setAuth] = useState(null);
+  const [authTimeout, setAuthTimeout] = useState(false);
+  // authIdRef is the id the open dialog answers; authWasOpen/authAnswered
+  // tell a status drop the owner never answered — the prompt's timeout.
+  const authIdRef = useRef(null);
+  const authWasOpen = useRef(false);
+  const authAnswered = useRef(false);
+  // A dismissal holds only while the status keeps that same certificate:
+  // a different one — or none — lets the banner show again.
+  useEffect(() => {
+    if (!cert) setCertDismissed(null);
+  }, [cert?.host, cert?.code]);
+  // The dialog opens for the prompt id the status carries and closes
+  // when the id drops; a new id starts a fresh form. Fields reset only
+  // on a new prompt, never on a poll of the same one.
+  useEffect(() => {
+    if (prompt) {
+      if (authIdRef.current !== prompt.id) {
+        authIdRef.current = prompt.id;
+        authWasOpen.current = true;
+        authAnswered.current = false;
+        setAuthTimeout(false);
+        setAuth({ id: prompt.id, origin: prompt.origin || '', realm: prompt.realm || '', user: '', pass: '', save: false, err: '' });
+      }
+    } else {
+      if (authWasOpen.current && !authAnswered.current) setAuthTimeout(true);
+      authWasOpen.current = false;
+      authAnswered.current = false;
+      authIdRef.current = null;
+      setAuth(null);
+    }
+  }, [prompt?.id, prompt?.origin, prompt?.realm]);
+  const certCode = cert ? String(cert.code || '').replace(/^net::/, '') : '';
+  const certHidden = !!(cert && certDismissed && certDismissed.host === cert.host && certDismissed.code === cert.code);
+  const trustCert = () => {
+    if (!cert || pending.certificate) return;
+    setCertError('');
+    setPending((p) => ({ ...p, certificate: true }));
+    api.browserCertificate(b.id, cert.host)
+      .then(() => api.browserReload(b.id))
+      .then((res) => { if (b.applyStatus) b.applyStatus(res); else b.reload(); })
+      .catch((e) => setCertError(errorText(e)))
+      .finally(() => setPending((p) => { const n = { ...p }; delete n.certificate; return n; }));
+  };
+  // Every answer clears the password; a 500 keeps the dialog and the
+  // username with the server's message inline, a 409 means the prompt
+  // is already gone and closes silently.
+  const answerAuth = (body) => {
+    if (!auth || pending.auth) return;
+    setPending((p) => ({ ...p, auth: true }));
+    setAuth((a) => (a ? { ...a, pass: '', err: '' } : a));
+    api.browserAuth(b.id, { id: auth.id, ...body }).then((res) => {
+      authAnswered.current = true;
+      if (b.applyStatus) b.applyStatus(res); else b.reload();
+    }).catch((e) => {
+      if (e.status === 409) { authAnswered.current = true; setAuth(null); return; }
+      setAuth((a) => (a ? { ...a, err: errorText(e) } : a));
+    }).finally(() => setPending((p) => { const n = { ...p }; delete n.auth; return n; }));
+  };
+  const authHost = auth ? (() => { try { return new URL(auth.origin).hostname; } catch { return auth.origin; } })() : '';
+  const authLogin = auth ? logins.find((l) => l.origin === auth.origin) || null : null;
   const fitting = mode === 'responsive';
   const followsPane = fitting && !!live.viewer && (!lease.controller || driving) && live.conn === 'open';
   useEffect(() => {
@@ -749,6 +819,18 @@ export function BrowserPanel({ room: r, browser: b }) {
         <${Icon} name="pin" size=${12} /> Annotate</button>`}
     </div>`}
     ${!!r.id && html`<${RecordingBar} room=${r} rec=${rec} send=${live.send} act=${native ? recordAct : null} busy=${!!pending.recording} disabled=${mark.on} />`}
+    ${cert && !certHidden && html`<div class="px-3 py-2 border-b border-line bg-warn/10 text-[12px] shrink-0" role="alert">
+      <div class="font-medium text-fg">Certificate not trusted</div>
+      <div class="text-muted mt-0.5">${cert.host} uses a certificate this browser does not trust (${certCode}). Trust it only if you know this server.</div>
+      ${certError && html`<${ErrorBlock} class="mt-2" title="The certificate was not trusted" message=${certError} />`}
+      <div class="flex items-center gap-2 mt-2">
+        <button type="button" class="h-6 px-2 rounded-md bg-accent text-accent-fg disabled:opacity-50" disabled=${!!pending.certificate} onClick=${trustCert}>Trust and reload</button>
+        <button type="button" class="h-6 px-2 rounded-md text-muted hover:bg-hover" onClick=${() => setCertDismissed({ host: cert.host, code: cert.code })}>Dismiss</button>
+      </div>
+    </div>`}
+    ${authTimeout && html`<div class="flex items-center px-3 py-1.5 border-b border-line text-[12px] shrink-0" role="status">
+      <span class="flex-1 min-w-0 text-muted">The sign-in prompt timed out. Reload the page to try again.</span>
+    </div>`}
     ${offer && html`<div class="flex items-center gap-2 px-3 py-2 border-b border-line bg-accent/10 text-[12px] shrink-0" role="alert">
       <${Icon} name="key" size=${14} class="text-accent shrink-0" />
       <span class="flex-1 min-w-0">Save the login${offer.username ? html` for <b>${offer.username}</b>` : ''} at <span class="font-mono">${offer.origin}</span> in the ${currentProfile} profile? The credential is typed into the page this thread is driving.</span>
@@ -770,6 +852,23 @@ export function BrowserPanel({ room: r, browser: b }) {
     </div>`}
     ${consoleOpen && html`<${ConsolePanel} id=${b.id} page=${page} onClose=${() => setConsoleOpen(false)} />`}
     ${native && mark.pending && html`<${MarkComment} mark=${mark} anchor=${null} />`}
+    ${auth && html`<${Dialog} open=${true} onClose=${() => answerAuth({ cancel: true })} title=${'Sign in to ' + authHost}
+      footer=${html`<${Button} kind="ghost" disabled=${!!pending.auth} onClick=${() => answerAuth({ cancel: true })}>Cancel</${Button}>
+        <${Button} kind="primary" disabled=${!!pending.auth || !auth.user || !auth.pass} onClick=${() => answerAuth({ username: auth.user, password: auth.pass, save: auth.save })}>Sign in</${Button}>`}>
+      <div class="flex flex-col gap-4">
+        <p class="text-[13px] text-muted">${auth.realm ? auth.realm + ' asks for a username and password.' : 'This site asks for a username and password.'}</p>
+        ${auth.err && html`<p class="text-[12px] text-bad" role="alert">${auth.err}</p>`}
+        ${authLogin && html`<${Button} class="self-start" disabled=${!!pending.auth}
+          onClick=${() => answerAuth({ loginId: authLogin.id })}>Use saved login · ${authLogin.username || '(no username)'}</${Button}>`}
+        <label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">Username</span>
+          <input class=${inputCls} type="text" autocomplete="username" value=${auth.user} disabled=${!!pending.auth}
+            onInput=${(e) => setAuth((a) => a && { ...a, user: e.target.value })} /></label>
+        <label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">Password</span>
+          <input class=${inputCls} type="password" autocomplete="off" value=${auth.pass} disabled=${!!pending.auth}
+            onInput=${(e) => setAuth((a) => a && { ...a, pass: e.target.value })} /></label>
+        <${Checkbox} checked=${auth.save} onChange=${(v) => setAuth((a) => a && { ...a, save: v })}>Save this login</${Checkbox}>
+      </div>
+    </${Dialog}>`}
   </div>`;
 }
 

@@ -34,6 +34,16 @@ var (
 	// ErrNavigationFailed is the bridge's navigation_failed tool error:
 	// the load did not commit.
 	ErrNavigationFailed = errors.New("native browser navigation failed")
+	// ErrCertificateUntrusted is the bridge's certificate_untrusted tool
+	// error: the page's certificate is not trusted.
+	ErrCertificateUntrusted = errors.New("native browser certificate is not trusted")
+	// ErrNoPendingCertificate is the bridge's invalid_arguments answer to
+	// trust_certificate: no untrusted certificate for that host waits on
+	// the tab.
+	ErrNoPendingCertificate = errors.New("native browser has no pending certificate for that host")
+	// ErrNoAuthPrompt is the bridge's no_auth_prompt tool error: the
+	// sign-in prompt the answer named is no longer open.
+	ErrNoAuthPrompt = errors.New("native browser sign-in prompt is no longer open")
 	// ErrNoHistoryEntry is the bridge's no_history_entry tool error: the
 	// requested history step has no entry. It is not a failure — the
 	// caller reports the unchanged page, as the chromedp path does.
@@ -62,6 +72,15 @@ func (e *JSException) Error() string {
 type NativeBrowserTab struct {
 	ID   string      `json:"id"`
 	Page BrowserPage `json:"page"`
+}
+
+// NativeTabState is a tab's page plus the security state the bridge
+// reports beside every page result — the current tab's pending
+// certificate and open sign-in prompt, nil when absent.
+type NativeTabState struct {
+	Page        BrowserPage
+	Certificate *BrowserCertificate
+	AuthPrompt  *BrowserAuthPrompt
 }
 
 // NativeMouseEvent is one mouse dispatch: Type is move, press, or
@@ -109,7 +128,7 @@ type NativeBrowser interface {
 	List(ctx context.Context, roomID string) ([]NativeBrowserTab, error)
 	Show(ctx context.Context, roomID, tabID string) (BrowserPage, error)
 	Close(ctx context.Context, roomID, tabID string) error
-	State(ctx context.Context, roomID, tabID string) (BrowserPage, error)
+	State(ctx context.Context, roomID, tabID string) (NativeTabState, error)
 	Navigate(ctx context.Context, roomID, tabID, url string) (BrowserPage, error)
 	// History moves one entry back (-1) or forward (1); any other delta
 	// is a Core bug and fails before the call.
@@ -168,6 +187,15 @@ type NativeBrowser interface {
 	// and site data — for every tab sharing it, open or not, leaving
 	// the partition folder on disk.
 	ProfileClear(ctx context.Context, profile string) error
+	// TrustCertificate pins the pending certificate's host and
+	// fingerprint in the tab profile's trust store; the page is not
+	// reloaded. ErrNoPendingCertificate when no untrusted certificate
+	// for host waits on the tab.
+	TrustCertificate(ctx context.Context, roomID, tabID, host string) error
+	// AnswerAuth resolves the tab's open sign-in prompt; promptID names
+	// it and ErrNoAuthPrompt answers a stale one. cancel declines the
+	// challenge; otherwise username and password answer it.
+	AnswerAuth(ctx context.Context, roomID, tabID, promptID string, cancel bool, username, password string) error
 }
 
 // NativeProfileApply is the bridge's answer to profile_apply: the

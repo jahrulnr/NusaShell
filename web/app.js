@@ -16,7 +16,6 @@ import { installTooltips } from './lib/tooltip.js';
 import { FilePreview } from './components/preview.js';
 import { ProjectEditor } from './components/projects.js';
 import { PaneSplitter } from './components/splitter.js';
-import { WindowBar } from './components/window-controls.js';
 
 const dark = window.matchMedia('(prefers-color-scheme: dark)');
 function applyAppearance() {
@@ -64,7 +63,6 @@ function App() {
   const drawerNav = settings ? html`<${SettingsNav} />` : html`<${Sidebar} />`;
   const widthPref = tablet.matches ? 'threadSidebarWidthTablet' : 'threadSidebarWidth';
   return html`<div class="flex flex-col h-full">
-    <${WindowBar} />
     <div class="flex flex-1 min-h-0">
       <aside ref=${sidebar} id="thread-sidebar"
         style=${{ '--pane-width': s.prefs[widthPref] ? `${s.prefs[widthPref]}px` : '' }}

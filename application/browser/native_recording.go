@@ -208,10 +208,11 @@ func (a *App) nativeArmRecording(ctx context.Context, convID, tabID string, nb d
 	if rec == nil {
 		return
 	}
-	page, err := nb.State(ctx, convID, tabID)
+	state, err := nb.State(ctx, convID, tabID)
 	if err != nil {
 		return
 	}
+	page := state.Page
 	rec.mu.Lock()
 	defer rec.mu.Unlock()
 	rt := rec.tabs[tabID]

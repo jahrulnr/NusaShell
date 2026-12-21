@@ -7,6 +7,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -299,13 +301,43 @@ func normalizeURL(raw string) (string, error) {
 		return raw, nil
 	}
 	if !strings.Contains(raw, "://") {
-		raw = "https://" + raw
+		raw = bareHostScheme(raw) + raw
 	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return "", apperror.New(400, "url must be an http or https address", err)
 	}
 	return u.String(), nil
+}
+
+// bareHostScheme picks the scheme a scheme-less address opens over: a
+// host on the local network speaks plain http — localhost, a loopback,
+// private, or link-local IP literal, a single-label name, or a
+// .local/.lan name — while any other bare host keeps https.
+func bareHostScheme(raw string) string {
+	host := raw
+	if i := strings.IndexAny(host, "/?#"); i >= 0 {
+		host = host[:i]
+	}
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+	lower := strings.ToLower(host)
+	if lower == "localhost" {
+		return "http://"
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		if addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() {
+			return "http://"
+		}
+		return "https://"
+	}
+	if !strings.Contains(lower, ".") ||
+		strings.HasSuffix(lower, ".local") || strings.HasSuffix(lower, ".lan") {
+		return "http://"
+	}
+	return "https://"
 }
 
 // History goes back (-1) or forward (+1).

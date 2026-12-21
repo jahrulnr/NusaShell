@@ -584,7 +584,7 @@ const skillItemKey = (item) => (item?.header ? '/' + item.group : skillRowKey(it
 // vanish on pointer leave.
 function SkillRefMenu({ name, candidate }) {
   const [open, setOpen] = useState(false);
-  return html`<span class="absolute end-1.5 top-1/2 -translate-y-1/2">
+  return html`<span class="relative shrink-0">
     <${IconButton} icon="more" size=${13} label=${'Skill actions: ' + name}
       class="size-6 rounded-full border border-line bg-panel text-faint shadow-sm invisible group-hover/ref:visible group-focus-within/ref:visible [@media(pointer:coarse)]:visible"
       onClick=${() => setOpen(!open)} />
@@ -613,7 +613,7 @@ function SkillRow({ row, selected, onClick }) {
     ${row.tracked === false && html`<span class="block text-xs text-muted">${UNTRACKED_REASON}</span>`}
   </button>`;
   return candidate
-    ? html`<${ReferenceSource} candidate=${candidate} drag=${false}>${btn}<${SkillRefMenu} name=${row.name} candidate=${candidate} /></${ReferenceSource}>`
+    ? html`<${ReferenceSource} candidate=${candidate} drag=${false} class="flex items-center gap-1">${btn}<${SkillRefMenu} name=${row.name} candidate=${candidate} /></${ReferenceSource}>`
     : btn;
 }
 

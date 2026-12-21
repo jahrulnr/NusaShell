@@ -17,26 +17,35 @@ import (
 // fakeBackend scripts the platform mechanism so the lease lifecycle is
 // testable without systemd.
 type fakeBackend struct {
-	probeErr  error
-	hostMem   int64
-	cgroup    string
-	cgroupErr error
-	events    func() (uint64, uint64, error)
-	stopped   []string
+	probeErr   error
+	hostMem    int64
+	cgroup     string
+	cgroupErr  error
+	events     func() (uint64, uint64, error)
+	ensureErr  error
+	stopped    []string
+	sliceStops []string
 }
 
 func (f *fakeBackend) Probe() error { return f.probeErr }
 func (f *fakeBackend) Argv(unit string, memoryMax int64, argv []string) []string {
 	return append([]string{"fake-scope", unit, strconv.FormatInt(memoryMax, 10), "--"}, argv...)
 }
-func (f *fakeBackend) Cgroup(unit string) (string, error) { return f.cgroup, f.cgroupErr }
+func (f *fakeBackend) EnsureSlice(unit string) error { return f.ensureErr }
+func (f *fakeBackend) SliceCgroup(unit string) (string, error) {
+	return f.cgroup, f.cgroupErr
+}
 func (f *fakeBackend) Events(cgroup string) (uint64, uint64, error) {
 	if f.events == nil {
 		return 0, 0, nil
 	}
 	return f.events()
 }
-func (f *fakeBackend) Stop(unit string)   { f.stopped = append(f.stopped, unit) }
+func (f *fakeBackend) Stop(unit string) { f.stopped = append(f.stopped, unit) }
+func (f *fakeBackend) StopSlice(unit string) error {
+	f.sliceStops = append(f.sliceStops, unit)
+	return nil
+}
 func (f *fakeBackend) HostMemory() int64  { return f.hostMem }
 func (f *fakeBackend) RuntimeDir() string { return "/run/user/1000" }
 
@@ -236,18 +245,60 @@ func TestLeaseEventsFailureIsNotOOM(t *testing.T) {
 }
 
 func TestCloseStopsLiveScopesAndRefusesNewLeases(t *testing.T) {
-	b := &fakeBackend{}
+	b := &fakeBackend{cgroup: "/user.slice/x.slice"}
 	s := newTestSupervisor(t, b, 100, 10, dservice.WorkloadHard)
 	l, err := s.Lease()
 	if err != nil {
 		t.Fatal(err)
 	}
+	l.sliceReady = true // the slice exists once Start ensured it
 	l.startScopeWatch(b)
 	s.Close()
 	if len(b.stopped) != 1 {
 		t.Fatalf("Close stopped %d scopes, want 1", len(b.stopped))
 	}
+	if len(b.sliceStops) != 1 {
+		t.Fatalf("Close stopped %d slices, want 1", len(b.sliceStops))
+	}
 	if _, err := s.Lease(); !errors.Is(err, dservice.ErrWorkloadUnavailable) {
 		t.Fatalf("lease after Close = %v, want ErrWorkloadUnavailable", err)
+	}
+}
+
+func TestLeaseFinishStopsSlice(t *testing.T) {
+	b := &fakeBackend{cgroup: "/user.slice/x.slice"}
+	s := newTestSupervisor(t, b, 100, 10, dservice.WorkloadHard)
+	l, err := s.Lease()
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.sliceReady = true
+	l.startScopeWatch(b)
+	time.Sleep(120 * time.Millisecond) // let the poller read at least once
+	if l.Finish() {
+		t.Fatal("clean run must not report a memory-limit kill")
+	}
+	if len(b.sliceStops) != 1 || b.sliceStops[0] != l.unit {
+		t.Fatalf("Finish slice stops = %v, want the lease's slice stopped once", b.sliceStops)
+	}
+	if len(b.stopped) != 0 {
+		t.Fatalf("Finish stopped scopes %v — the scope dies with its process", b.stopped)
+	}
+}
+
+func TestLeaseStartFailsWhenSliceUnavailable(t *testing.T) {
+	b := &fakeBackend{ensureErr: errors.New("no user bus")}
+	s := newTestSupervisor(t, b, 100, 10, dservice.WorkloadHard)
+	l, err := s.Lease()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("sh", "-c", "true")
+	if err := l.Start(cmd); err == nil || !strings.Contains(err.Error(), "no user bus") {
+		t.Fatalf("start = %v, want the slice failure", err)
+	}
+	l.Finish()
+	if len(b.sliceStops) != 0 {
+		t.Fatalf("Finish stopped %d slices for a slice that never started", len(b.sliceStops))
 	}
 }

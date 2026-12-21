@@ -47,6 +47,8 @@ type Service interface {
 	Logins(ctx context.Context, profile string) ([]appbrowser.LoginView, error)
 	DeleteLogin(ctx context.Context, id string) error
 	DecideLogin(ctx context.Context, convID, id string, save bool, username, password *string) error
+	TrustCertificate(ctx context.Context, convID, host string) (dservice.BrowserState, bool, error)
+	AnswerAuth(ctx context.Context, convID string, in appbrowser.AuthAnswer) (dservice.BrowserState, bool, error)
 	Autofill(ctx context.Context, convID, id string) (bool, error)
 	PageConsole(ctx context.Context, convID string) ([]appbrowser.ConsoleEntry, error)
 	RunScript(ctx context.Context, convID, expression string) (json.RawMessage, error)
@@ -92,6 +94,8 @@ func Register(api *gin.RouterGroup, svc Service) {
 	api.POST("/browser/install", s.install)
 	api.GET("/conversations/:id/browser/logins", s.pageLogins)
 	api.POST("/conversations/:id/browser/login-offer", s.loginOffer)
+	api.POST("/conversations/:id/browser/certificate", s.certificate)
+	api.POST("/conversations/:id/browser/auth", s.authAnswer)
 	api.POST("/conversations/:id/browser/logins/:login/autofill", s.autofill)
 	api.GET("/browser/logins", s.logins)
 	api.GET("/browser/history", s.history)
@@ -137,6 +141,12 @@ func (s *server) status(c *gin.Context) {
 	}
 	if st.LoginOffer != nil {
 		out["loginOffer"] = st.LoginOffer
+	}
+	if st.Certificate != nil {
+		out["certificate"] = st.Certificate
+	}
+	if st.AuthPrompt != nil {
+		out["authPrompt"] = st.AuthPrompt
 	}
 	c.JSON(http.StatusOK, out)
 }
@@ -451,6 +461,46 @@ func (s *server) loginOffer(c *gin.Context) {
 		return
 	}
 	if err := s.svc.DecideLogin(c.Request.Context(), c.Param("id"), body.ID, *body.Save, body.Username, body.Password); err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	s.status(c)
+}
+
+// certificate trusts the untrusted certificate the status's certificate
+// field reports — the live view's trust frame over REST. trust must be
+// true; the host check and the pending-certificate rule live in the use
+// case. Either way the status answers.
+func (s *server) certificate(c *gin.Context) {
+	var body struct {
+		Host  string `json:"host"`
+		Trust bool   `json:"trust"`
+	}
+	if !transport.DecodeJSON(c, &body) {
+		return
+	}
+	if !body.Trust {
+		transport.WriteProblem(c, http.StatusBadRequest, "invalid_argument",
+			"browser certificate trust must be true")
+		return
+	}
+	if _, _, err := s.svc.TrustCertificate(c.Request.Context(), c.Param("id"), body.Host); err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	s.status(c)
+}
+
+// authAnswer answers the sign-in prompt the status's authPrompt field
+// reports — cancel, a saved loginId, or typed credentials with an
+// optional save. Validation lives in the use case; either way the
+// status answers.
+func (s *server) authAnswer(c *gin.Context) {
+	var body appbrowser.AuthAnswer
+	if !transport.DecodeJSON(c, &body) {
+		return
+	}
+	if _, _, err := s.svc.AnswerAuth(c.Request.Context(), c.Param("id"), body); err != nil {
 		transport.RespondError(c, err)
 		return
 	}

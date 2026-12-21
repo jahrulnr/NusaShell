@@ -2,8 +2,10 @@
 // memory boundaries and a shared CPU budget. One Supervisor serves every
 // launch path — exec, exec sessions, owner shells, agent terminals and
 // agent processes — so the kernel enforces the limits without including
-// the NusaShell server. Linux scopes live in a shared systemd user slice;
-// Windows enrolls each process in nested Job Objects.
+// the NusaShell server. Linux scopes live in per-lease child slices of a
+// shared systemd user slice — the slice outlives its scope, so its
+// memory.events stays readable as the OOM record; Windows enrolls each
+// process in nested Job Objects.
 //
 // The domain rule (mode, limits, slot admission) lives in
 // infrastructure/domain/service; the host mechanics (systemd-run scopes,
@@ -39,6 +41,12 @@ const scopeResolveInterval = 5 * time.Millisecond
 // orders of magnitude longer.
 const eventsPollInterval = time.Millisecond
 
+// scopeEventsTimeout bounds the post-exit memory.events read on the
+// lease's slice. The slice's cgroup persists until Finish stops it, so
+// the read succeeds on the first attempt in practice; the bound only
+// covers cgroupfs resolution lag.
+const scopeEventsTimeout = 2 * time.Second
+
 const (
 	// autoPerJobFraction is the share of host RAM one workload may reach
 	// when terminal.memory.per_job_max is left automatic (0) — the hard
@@ -70,18 +78,25 @@ type nativeBackend interface {
 
 // scopeBackend is the linux platform mechanism the supervisor drives —
 // transient systemd scopes over infrastructure/system's scope verbs; tests
-// substitute a fake.
+// substitute a fake. Every scope runs inside a per-lease child slice
+// that outlives it: the slice's memory.events is the lease's OOM record.
 type scopeBackend interface {
 	hostBackend
-	// Argv wraps a workload argv in its scope launch.
+	// Argv wraps a workload argv in its scope launch inside the lease's slice.
 	Argv(unit string, memoryMax int64, argv []string) []string
-	// Cgroup resolves a running scope's cgroup path; "" once it is gone.
-	Cgroup(unit string) (string, error)
-	// Events reads the scope cgroup's oom_kill and oom_group_kill
-	// counters — the only authoritative OOM-kill record.
+	// EnsureSlice realizes the lease's slice unit before the scope launch.
+	EnsureSlice(unit string) error
+	// SliceCgroup resolves the lease slice's cgroup path; "" while it is
+	// not yet visible or already gone.
+	SliceCgroup(unit string) (string, error)
+	// Events reads a cgroup's oom_kill and oom_group_kill counters —
+	// the only authoritative OOM-kill record.
 	Events(cgroup string) (oomKill, oomGroupKill uint64, err error)
 	// Stop asks the manager to stop a scope unit; best-effort.
 	Stop(unit string)
+	// StopSlice asks the manager to stop the lease's slice unit once its
+	// events are read; an error means the slice may have leaked.
+	StopSlice(unit string) error
 	// RuntimeDir is the user runtime dir systemd-run --user resolves
 	// the bus through; injected into scrubbed workload environments.
 	RuntimeDir() string
@@ -249,6 +264,7 @@ type Lease struct {
 	finished   bool
 	launched   bool
 	nativeStop func()
+	sliceReady bool
 
 	mu      sync.Mutex
 	oomSeen bool
@@ -275,6 +291,10 @@ func (l *Lease) Start(cmd *exec.Cmd) error {
 		l.nativeStop, err = b.Start(cmd, l.perJob)
 		return err
 	case scopeBackend:
+		if err := b.EnsureSlice(l.unit); err != nil {
+			return fmt.Errorf("workload slice for %s: %w", l.unit, err)
+		}
+		l.sliceReady = true
 		l.applyScope(cmd, b)
 		if err := cmd.Start(); err != nil {
 			return err
@@ -311,10 +331,11 @@ func (l *Lease) startScopeWatch(b scopeBackend) {
 }
 
 // Finish ends the watch, confirms or clears a memory-limit kill from
-// the scope's oom counters, releases the workload slot and forgets the
-// lease. It returns whether the kernel OOM killer is confirmed to have
-// killed this workload — never inferred from a signal. Idempotent; nil
-// lease returns false. Call after cmd.Wait, or after a failed Start.
+// the lease slice's oom counters, stops the slice, releases the workload
+// slot and forgets the lease. It returns whether the kernel OOM killer
+// is confirmed to have killed this workload — never inferred from a
+// signal. Idempotent; nil lease returns false. Call after cmd.Wait, or
+// after a failed Start.
 func (l *Lease) Finish() bool { return l.finish(false) }
 
 func (l *Lease) finish(stop bool) bool {
@@ -324,6 +345,7 @@ func (l *Lease) finish(stop bool) bool {
 	l.finishOnce.Do(func() {
 		l.startMu.Lock()
 		l.finished = true
+		sliceReady := l.sliceReady
 		if stop {
 			if b, ok := l.sup.backend.(scopeBackend); ok {
 				b.Stop(l.unit)
@@ -339,6 +361,15 @@ func (l *Lease) finish(stop bool) bool {
 		l.startMu.Unlock()
 		if watching {
 			<-l.pollDone
+		}
+		// The slice outlives the scope, so its memory.events still holds
+		// the kill record — read it, then stop the slice so no unit leaks.
+		if b, ok := l.sup.backend.(scopeBackend); ok && sliceReady {
+			l.confirmSliceEvents(b)
+			if err := b.StopSlice(l.unit); err != nil {
+				l.sup.log.Warn("workload slice stop failed — the slice may leak",
+					"unit", l.unit, "error", err)
+			}
 		}
 		l.sup.mu.Lock()
 		delete(l.sup.leases, l)
@@ -361,19 +392,19 @@ func (l *Lease) OOMKilled() bool {
 	return l.oomSeen
 }
 
-// poll resolves the scope's cgroup, then re-reads memory.events until
-// the lease finishes. The cgroup vanishes when the scope dies, so the
-// last good read is the evidence; a read that fails is "unknown", not
-// "no kill".
+// poll resolves the lease slice's cgroup, then re-reads its
+// memory.events until the lease finishes. Unlike the scope's cgroup, the
+// slice's persists after the scope dies, so the counters stay readable;
+// a read that fails is "unknown", not "no kill".
 func (l *Lease) poll(b scopeBackend) {
 	defer close(l.pollDone)
-	// The scope registers asynchronously after systemd-run starts — a
-	// fast command can finish before the first lookup lands, so retry
-	// until the lease ends rather than giving up on the first miss.
+	// The slice registers asynchronously after systemd start — a fast
+	// command can finish before the first lookup lands, so retry until
+	// the lease ends rather than giving up on the first miss.
 	var cgroup string
 	for cgroup == "" {
 		var err error
-		cgroup, err = b.Cgroup(l.unit)
+		cgroup, err = b.SliceCgroup(l.unit)
 		if err != nil {
 			l.sup.log.Debug("workload scope cgroup lookup failed", "unit", l.unit, "error", err)
 		}
@@ -402,16 +433,37 @@ func (l *Lease) poll(b scopeBackend) {
 	}
 }
 
-// readEvents folds the latest oom counters into the lease. Counter
-// values are cumulative per scope, so the last successful read wins.
-func (l *Lease) readEvents(b scopeBackend, cgroup string) {
+// readEvents folds the latest oom counters into the lease and reports
+// whether the read succeeded. Counter values are cumulative per slice,
+// so the last successful read wins.
+func (l *Lease) readEvents(b scopeBackend, cgroup string) bool {
 	oomKill, oomGroup, err := b.Events(cgroup)
 	if err != nil {
-		return
+		return false
 	}
 	l.mu.Lock()
 	l.oomSeen = oomKill > 0 || oomGroup > 0
 	l.mu.Unlock()
+	return true
+}
+
+// confirmSliceEvents is Finish's authoritative OOM read: the scope has
+// exited and the slice's memory.events still counts its kill, so the
+// read retries only until the cgroup resolves — never a fixed sleep.
+func (l *Lease) confirmSliceEvents(b scopeBackend) {
+	deadline := time.Now().Add(scopeEventsTimeout)
+	for {
+		cgroup, err := b.SliceCgroup(l.unit)
+		if err == nil && cgroup != "" && l.readEvents(b, cgroup) {
+			return
+		}
+		if !time.Now().Before(deadline) {
+			l.sup.log.Debug("workload slice events unreadable — OOM kill unconfirmed",
+				"unit", l.unit)
+			return
+		}
+		time.Sleep(scopeResolveInterval)
+	}
 }
 
 // withRuntimeDir returns env with XDG_RUNTIME_DIR set — the variable

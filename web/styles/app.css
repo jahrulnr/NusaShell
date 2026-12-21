@@ -470,3 +470,17 @@
   .group:not(:hover):not(:focus-within) .git-row-actions { opacity: 0; }
   .group:is(:hover, :focus-within) .git-row-actions { opacity: 1; }
 }
+
+/* NusaShell Desktop's frameless window drags by its header row. The class
+   is inert in a browser — -webkit-app-region only acts inside the shell —
+   so every page header carries it, and interactive descendants opt out so
+   they still click. */
+.window-drag { -webkit-app-region: drag; }
+.window-drag :is(a, button, input, textarea, select, summary, label, dialog,
+  [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"],
+  [role="button"], [role="link"], [role="dialog"], [role="menu"], [role="menuitem"],
+  [role="menuitemcheckbox"], [role="menuitemradio"], [role="option"], [role="radio"],
+  [role="checkbox"], [role="switch"], [role="tab"], [role="textbox"], [role="searchbox"],
+  [role="combobox"], [role="listbox"], [role="slider"], [role="spinbutton"]) {
+  -webkit-app-region: no-drag;
+}

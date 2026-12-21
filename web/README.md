@@ -121,7 +121,7 @@ components/
   zoom.js             the preview overlay's shared zoom view: buttons, keys, Ctrl+wheel, drag-pan
   diagramview.js      the preview overlay's diagram: fresh Pele mount, copy-as-image, source
   windowed-list.js    the shared windowed list: bounded mounted rows, own scroll box, scroll/active restore
-  window-controls.js  the desktop shell's window bar: drag strip + minimize/maximize/close
+  window-controls.js  the desktop shell's window controls: the header slot + minimize/maximize/close
   ui.js, icons.js     primitives
   avatar-icons.js     Coolicons animal glyphs for thread-row avatars (MIT, copied paths)
 ```
@@ -298,12 +298,13 @@ not-found view (`MissingView`).
   POST), a strip shown only with several tabs, and End session keep
   working. The same status outside the desktop shell (`inDesktopShell()`)
   shows "This browser runs in NusaShell Desktop." in place of the slot.
-- **Window bar.** Inside NusaShell Desktop the window has no native
-  frame; a slim strip at the top is the drag region, with Minimize,
+- **Window controls.** Inside NusaShell Desktop the window has no native
+  frame; each page header's right edge is the drag region, with Minimize,
   Maximize (a toggle — it restores a maximized window), and Close in a
-  card at the right edge (`components/window-controls.js`). It renders
-  only where the shell's preload exposed `window.nusashellDesktop.
-  windowControl` (`lib/desktopshell.js`), so a browser never sees it.
+  card (`components/window-controls.js`). The slot renders on every
+  header and stays empty in a browser; it fills only where the shell's
+  preload exposed `window.nusashellDesktop.windowControl`
+  (`lib/desktopshell.js`), so a browser never sees the buttons.
 - **Side panels.** On desktop the threads sidebar and the thread's side
   pane (Browser/Files/Git/Board/Terminal; Board only in a project, Git only
   when a folder of the place is a repository) drag from a divider on the panel's edge

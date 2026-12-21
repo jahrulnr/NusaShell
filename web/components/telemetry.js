@@ -19,6 +19,7 @@ import { cx, Spinner, ErrorBlock, Button, IconButton, Select, Toggle, Tabs, fmtT
 const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full';
 import { Icon } from './icons.js';
 import { MenuButton } from './chat.js';
+import { WindowControls } from './window-controls.js';
 import { StackedBars, Sparkline } from './charts.js';
 import { OptionSearch } from './option-search.js';
 
@@ -169,7 +170,7 @@ export function TelemetryView() {
     system: html`<${SystemTab} key=${nonce} onLoaded=${onLoaded} />`,
   }[tab] || html`<${OverviewTab} key=${nonce} onLoaded=${onLoaded} />`;
   return html`<div class="flex flex-col h-full">
-    <header class="flex items-center gap-2 h-12 px-2 sm:px-4 border-b border-line shrink-0">
+    <header class="flex items-center gap-2 h-12 px-2 sm:px-4 border-b border-line shrink-0 window-drag">
       <${MenuButton} />
       <span class="font-medium">Telemetry</span>
       <span class="text-muted text-[13px] hidden sm:inline">Recorded on this machine only</span>
@@ -179,6 +180,7 @@ export function TelemetryView() {
           : html`<${Spinner} size=${13} />`}
         <${IconButton} icon="refresh" label="Refresh" onClick=${refresh} />
       </span>
+      <${WindowControls} />
     </header>
     <${Tabs} label="Telemetry" current=${tab}
       tabs=${TABS.map((t) => ({ ...t, href: `#/telemetry/${t.id}` }))} class="px-2 sm:px-4 shrink-0" />

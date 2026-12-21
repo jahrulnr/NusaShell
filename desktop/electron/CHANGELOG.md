@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- **NusaShell Desktop draws its own window bar.** The native title bar is gone. A slim strip at the top of the window is the drag area and carries Minimize, Maximize/Restore, and Close in a card at its right edge. Desktop only; no data, API, or migration change.
+- **The desktop window has no native title bar; the window controls (minimize, maximize, close) sit at the right edge of the header line.** The header row is the drag region. Desktop only; no data, API, or migration change. (#328)
 
 - **NusaShell Desktop has a system tray.** A click on the tray icon opens its menu; a double-click shows the window. The menu offers Show app, Open NusaBoss, New thread, Restart (relaunches the shell and restarts the Core it started), and Quit (stops that Core and closes the shell). A Core the shell attached to instead of starting keeps running. No data or API change.
 

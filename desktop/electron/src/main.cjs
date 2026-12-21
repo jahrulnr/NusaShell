@@ -124,6 +124,18 @@ async function startApplication() {
     nativeBrowser = null;
     throw error;
   }
+  // The native tabs' certificate and sign-in challenges are app-level
+  // events: dispatch them to the bridge's tab table. A webContents that
+  // is no native tab — the shell's own window — falls through to the
+  // same refusal/pass-through Chromium's defaults give.
+  app.on('certificate-error', (event, webContents, url, error, certificate, callback) => {
+    if (nativeBrowser) nativeBrowser.certificateError(event, webContents, url, error, certificate, callback);
+    else callback(false);
+  });
+  app.on('login', (event, webContents, details, authInfo, callback) => {
+    if (nativeBrowser) nativeBrowser.login(event, webContents, details, authInfo, callback);
+    else callback();
+  });
   console.info(`[nusashell-desktop] native browser bridge: ${bridge.url}`);
   bridgeRegistration = startBridgeRegistration({
     coreURL: applicationURL,

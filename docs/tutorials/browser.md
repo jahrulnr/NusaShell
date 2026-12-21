@@ -35,4 +35,10 @@ Browser profiles work on Desktop tabs: a profile's cookies, storage, and logins 
 
 Recordings work on Desktop tabs: `POST /api/conversations/{id}/recording/start`, `…/pause`, `…/resume`, and `…/stop` drive them, every live tab records as its own bundle, and the status read reports the live one as `recording {id, status}`. The capture keeps the same files and controls as the Core browser but knows less: downloads are not recorded, the events just before a page unload can be lost, network lines lack document and initiator detail plus precise timing, and navigate events carry the URL only.
 
+### Certificates and sign-in
+
+When a Desktop tab meets a certificate the shell does not trust — a self-signed site on your network, for example — the page shows the browser's own warning and the status read reports it as `certificate`. Trusting it from the Browser panel approves that certificate for the profile, host, and fingerprint it presented: the same host presenting a different certificate asks again. Answer the prompt with `POST /api/conversations/{id}/browser/certificate` (`{"host": "…", "trust": true}`); the tab does not reload on its own.
+
+A page that asks for HTTP sign-in — the kind a browser answers with a username and password dialog — shows that dialog in the Desktop window, and the status read reports the waiting prompt as `authPrompt`. Answer it with `POST /api/conversations/{id}/browser/auth`: `{"id": "…", "cancel": true}` declines and the server's own sign-in page shows, a saved login's `loginId` fills its stored credentials, and typed `username`/`password` answer directly — with `"save": true` the login is kept for that site, ready the next time the page asks.
+
 The app's own setup, the developer preview, and the bridge rules are in the [Electron README](https://github.com/jahrulnr/NusaShell/blob/master/desktop/electron/README.md)..

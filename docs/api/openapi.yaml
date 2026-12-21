@@ -6931,7 +6931,10 @@ paths:
       description: |
         Starts the thread's browser for its owner, on `url` when one is
         given and on a blank tab otherwise, and answers as the status read
-        does. A bare host gets `https://`; only `http` and `https` addresses
+        does. A bare host gets `https://`, except a host on the local
+        network — `localhost`, an IP in a loopback, private, or link-local
+        range, a single-label name, or a `.local`/`.lan` name — which gets
+        `http://`; only `http` and `https` addresses
         are accepted, anything else is `400` before a browser starts. The
         agent's browser tools open the same session, so a page the owner
         opens is the one the agent then sees. When no Chrome or Chromium can
@@ -7260,6 +7263,87 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/conversations/{conversationId}/browser/certificate:
+    parameters:
+      - $ref: "#/components/parameters/ConversationId"
+    post:
+      operationId: trustBrowserCertificate
+      tags: [browser]
+      summary: Trust the untrusted certificate that stopped the tab's load
+      description: |
+        Desktop native browser only. Trusts the certificate the status
+        read reports as `certificate` — the desktop shell keeps the
+        approval per profile, host, and certificate fingerprint, so a
+        changed certificate on that host is untrusted again. The tab is
+        not reloaded; navigate again to retry the page. Answers the
+        status read.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [host, trust]
+              additionalProperties: false
+              properties:
+                host: { type: string, minLength: 1, maxLength: 253 }
+                trust: { type: boolean, description: "Must be true; anything else is 400 invalid_argument." }
+      responses:
+        "200":
+          description: The browser status.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BrowserStatus" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
+
+  /api/conversations/{conversationId}/browser/auth:
+    parameters:
+      - $ref: "#/components/parameters/ConversationId"
+    post:
+      operationId: answerBrowserAuth
+      tags: [browser]
+      summary: Answer the sign-in prompt the status shows
+      description: |
+        Desktop native browser only. Answers the prompt the status read
+        reports as `authPrompt`. Exactly one answer kind: `cancel` true
+        declines the challenge (the server's own 401 page shows); a
+        saved `loginId` for the prompt's origin answers with its stored
+        credentials; or `username` and `password` answer with a typed
+        login, which `save` true stores for the prompt's origin before
+        the answer — a refused store answers `500` and the prompt stays
+        open. Any other shape is `400 invalid_argument`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id]
+              additionalProperties: false
+              properties:
+                id: { type: string, minLength: 1, maxLength: 128 }
+                cancel: { type: boolean }
+                loginId: { type: string, maxLength: 128 }
+                username: { type: string, maxLength: 256 }
+                password: { type: string, maxLength: 1024 }
+                save: { type: boolean }
+      responses:
+        "200":
+          description: The browser status.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BrowserStatus" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
 
   /api/conversations/{conversationId}/browser/logins/{loginId}/autofill:
     parameters:
@@ -7616,7 +7700,7 @@ paths:
             schema:
               type: object
               properties:
-                url: { type: string, description: "An http or https address; a bare host gets https://." }
+                url: { type: string, description: "An http or https address; a bare host gets https://, except a local-network host — localhost, a loopback/private/link-local IP, a single-label name, or a .local/.lan name — which gets http://." }
       responses:
         "201":
           description: The thread's browser state, with the new tab active.
@@ -14196,6 +14280,21 @@ components:
             id: { type: string }
             origin: { type: string }
             username: { type: string }
+        certificate:
+          type: object
+          description: "The current tab's untrusted certificate that stopped its last load — desktop native browser only, absent when none waits. Trust it with POST …/browser/certificate."
+          required: [host, code]
+          properties:
+            host: { type: string }
+            code: { type: string, description: The bridge's certificate error code, such as net::ERR_CERT_AUTHORITY_INVALID. }
+        authPrompt:
+          type: object
+          description: "A sign-in the current tab's page waits on — desktop native browser only, absent when none is open. Answer it with POST …/browser/auth."
+          required: [id, origin, realm]
+          properties:
+            id: { type: string }
+            origin: { type: string }
+            realm: { type: string }
     BrowserHeaderOp:
       type: object
       description: One header change. `set` replaces every header of the name, `add` appends to it (Cookie joins with `; `, others with `, `, or creates it), `remove` drops it. Names match case-insensitively.

@@ -122,6 +122,36 @@ test('a transcript file with a workspace path drags, answers R, and offers the s
   assert.equal(state.pendingReferences['c_room'].length, 2, 'the menu row queued the same candidate again');
 });
 
+test('stored attachments each reserve an in-flow menu slot beside the media', async () => {
+  const r = chatRoom();
+  const files = [
+    { uri: 'file:///w/repo/a.png', name: 'a.png', mediaType: 'image/png', size: 10 },
+    { uri: 'file:///w/repo/b.png', name: 'b.png', mediaType: 'image/png', size: 10 },
+    { preview: 'blob:up', name: 'up.png', mediaType: 'image/png', size: 3 },
+  ];
+  const host = mount(html`<${Attachments} room=${r} list=${files} />`);
+  const wraps = host.querySelectorAll('[data-reference-kind="file"]');
+  assert.equal(wraps.length, 2, 'only the stored files are reference sources');
+  assert.equal(host.querySelectorAll('img').length, 3, 'every attachment keeps its preview');
+  for (const [i, name] of ['a.png', 'b.png'].entries()) {
+    const wrap = wraps[i];
+    assert.ok(wrap.classList.contains('flex'), name + ' source is not a flex line');
+    const menuBtn = labelled(wrap, 'Attachment actions: ' + name);
+    assert.ok(menuBtn, 'missing menu for ' + name);
+    const slot = menuBtn.parentElement;
+    assert.ok(slot.classList.contains('relative') && !slot.classList.contains('absolute'), name + ' menu must sit in flow');
+    assert.equal(slot.parentElement, wrap);
+    assert.equal(wrap.children.at(-1), slot, name + ' menu slot is not last in the row');
+    keyR(wrap);
+  }
+  assert.deepEqual(state.pendingReferences['c_room'].map((c) => c.name), ['a.png', 'b.png']);
+  state.pendingReferences = {};
+  assert.ok(!labelled(host, 'Attachment actions: up.png'), 'the pending upload offers no menu');
+  await openMenu(host, 'Attachment actions: a.png');
+  menuRow(host).click();
+  assert.equal(state.pendingReferences['c_room'].length, 1, 'the menu row queued the same candidate');
+});
+
 test('a transcript upload without a workspace path gets no affordance', () => {
   const r = chatRoom();
   const pending = { preview: 'blob:up', name: 'up.png', mediaType: 'image/png', size: 3 };

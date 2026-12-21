@@ -91,6 +91,11 @@ type BrowserState struct {
 	// LoginOffer asks the owner whether to save a login the page just
 	// submitted; nil when nothing waits.
 	LoginOffer *BrowserLoginOffer `json:"loginOffer,omitempty"`
+	// Certificate is the current tab's pending untrusted certificate;
+	// nil when none waits. AuthPrompt is its open sign-in challenge;
+	// nil when none is open. Both describe the active tab only.
+	Certificate *BrowserCertificate `json:"certificate,omitempty"`
+	AuthPrompt  *BrowserAuthPrompt  `json:"authPrompt,omitempty"`
 	// Recording is the live recording; nil when none runs.
 	Recording *BrowserRecording `json:"recording,omitempty"`
 	// AgentPointer is where the agent last pointed; nil before it has.
@@ -141,6 +146,23 @@ type BrowserLoginOffer struct {
 	ID       string `json:"id"`
 	Origin   string `json:"origin"`
 	Username string `json:"username"`
+}
+
+// BrowserCertificate is the tab's pending untrusted certificate: the
+// host that presented it and the bridge's error code. The trust decision
+// itself lives in the desktop shell's per-profile store.
+type BrowserCertificate struct {
+	Host string `json:"host"`
+	Code string `json:"code"`
+}
+
+// BrowserAuthPrompt is the tab's open HTTP sign-in challenge: the id an
+// answer names, the origin credentials would go to, and the server's
+// realm. The answer callback never leaves the bridge.
+type BrowserAuthPrompt struct {
+	ID     string `json:"id"`
+	Origin string `json:"origin"`
+	Realm  string `json:"realm"`
 }
 
 // BrowserLoginCapture is a login a page submitted.

@@ -25,6 +25,7 @@ import { WindowedList } from './windowed-list.js';
 import { cx, Spinner, ErrorBlock, Button, IconButton, Tabs } from './ui.js';
 import { Icon, hasLogo } from './icons.js';
 import { MenuButton } from './chat.js';
+import { WindowControls } from './window-controls.js';
 
 // ---------- shared pieces ----------
 
@@ -279,7 +280,7 @@ export function LeaderboardView() {
         restoreKey=${activeKey} unmappedRestoreKey=${unmappedKey} />`;
 
   return html`<div class="flex flex-col h-full">
-    <header class="flex items-center gap-2 h-12 px-2 sm:px-4 border-b border-line shrink-0">
+    <header class="flex items-center gap-2 h-12 px-2 sm:px-4 border-b border-line shrink-0 window-drag">
       <${MenuButton} />
       <span class="font-medium">Leaderboard</span>
       <span class="text-muted text-[13px] hidden sm:inline">Benchmark scores for your models</span>
@@ -288,6 +289,7 @@ export function LeaderboardView() {
         ${pollNote && html`<span class="text-xs text-faint hidden sm:inline">Server is still fetching</span>`}
         <${IconButton} icon="refresh" label="Refresh leaderboard" onClick=${refresh} disabled=${posting || refreshing} />
       </span>
+      <${WindowControls} />
     </header>
     <${Tabs} label="Leaderboard" current=${tab}
       tabs=${TABS.map((t) => ({ ...t, href: `#/leaderboard/${t.id}` }))} class="px-2 sm:px-4 shrink-0" />

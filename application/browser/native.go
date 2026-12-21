@@ -373,6 +373,9 @@ func nativeErr(err error) error {
 	case errors.Is(err, dservice.ErrNavigationFailed):
 		return apperror.New(http.StatusBadGateway,
 			"the desktop browser could not load the page", err)
+	case errors.Is(err, dservice.ErrCertificateUntrusted):
+		return apperror.New(http.StatusConflict,
+			"The desktop browser certificate is not trusted. Trust it in the Browser panel, then try again.", err)
 	case errors.Is(err, dservice.ErrUnavailable):
 		return apperror.New(http.StatusServiceUnavailable,
 			"the desktop browser preview is unavailable", err)
@@ -693,12 +696,12 @@ func (a *App) nativeEvalMode(ctx context.Context, convID, tabID, expr string, li
 // nativeRefresh reads the tab's page live and remembers it — the page
 // answer for an operation whose last bridge call returns none.
 func (a *App) nativeRefresh(ctx context.Context, convID, tabID string, nb dservice.NativeBrowser) (dservice.BrowserPage, error) {
-	page, err := nb.State(ctx, convID, tabID)
+	state, err := nb.State(ctx, convID, tabID)
 	if err != nil {
 		return dservice.BrowserPage{}, a.nativeDo(convID, tabID, err)
 	}
-	a.noteNativeTab(convID, dservice.NativeBrowserTab{ID: tabID, Page: page})
-	return page, nil
+	a.noteNativeTab(convID, dservice.NativeBrowserTab{ID: tabID, Page: state.Page})
+	return state.Page, nil
 }
 
 // nativeEvaluate mirrors Session.Eval on the bridge: the expression is
@@ -1462,11 +1465,12 @@ func (a *App) nativeStatus(ctx context.Context, convID string, nb dservice.Nativ
 		return dservice.BrowserState{}, false, nil
 	}
 	sctx, cancel := context.WithTimeout(ctx, nativeStateWait)
-	page, err := nb.State(sctx, convID, cur.ID)
+	state, err := nb.State(sctx, convID, cur.ID)
 	cancel()
 	if err != nil {
 		return dservice.BrowserState{}, false, a.nativeDo(convID, cur.ID, err)
 	}
+	page := state.Page
 	a.mu.Lock()
 	r := a.nativeRooms[convID]
 	device, agentLock := nativeDefaultDevice, false
@@ -1487,14 +1491,16 @@ func (a *App) nativeStatus(ctx context.Context, convID string, nb dservice.Nativ
 	}
 	a.mu.Unlock()
 	st := dservice.BrowserState{
-		Page:       page,
-		Device:     device,
-		Lease:      dservice.BrowserLease{AgentLock: agentLock},
-		Profile:    a.nativeProfileOf(convID, cur.ID),
-		LoginOffer: offer,
-		Native:     true,
-		Annotation: &dservice.BrowserAnnotation{Armed: annotateArmed},
-		Recording:  rec,
+		Page:        page,
+		Device:      device,
+		Lease:       dservice.BrowserLease{AgentLock: agentLock},
+		Profile:     a.nativeProfileOf(convID, cur.ID),
+		LoginOffer:  offer,
+		Certificate: state.Certificate,
+		AuthPrompt:  state.AuthPrompt,
+		Native:      true,
+		Annotation:  &dservice.BrowserAnnotation{Armed: annotateArmed},
+		Recording:   rec,
 	}
 	st.Tabs = make([]dservice.BrowserTab, 0, len(tabs))
 	for _, t := range tabs {

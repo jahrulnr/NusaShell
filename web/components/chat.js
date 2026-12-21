@@ -16,6 +16,7 @@ import { LabelChip, LinksButton } from './links.js';
 import { useBrowser, BrowserButton } from './browser.js';
 import { SidePane, PaneButtons } from './sidepane.js';
 import { SelectionBar } from './selectionbar.js';
+import { WindowControls } from './window-controls.js';
 
 export function MenuButton() {
   return html`<${IconButton} icon="sidebar" label="Open sidebar" class="md:hidden" onClick=${() => { state.sidebarOpen = true; emit(); }} />`;
@@ -50,7 +51,7 @@ export function Header({ room: r, browser, pane, setPane }) {
     const next = draft.trim();
     if (how === 'save' && next && next !== (r.info?.title || '')) rename(r, next);
   };
-  return html`<header class="flex items-center gap-1 h-12 px-2 sm:px-3 border-b border-line shrink-0">
+  return html`<header class="flex items-center gap-1 h-12 px-2 sm:px-3 border-b border-line shrink-0 window-drag">
     <${MenuButton} />
     <div class="flex-1 min-w-0 flex items-center gap-3">
       ${editing
@@ -107,6 +108,7 @@ export function Header({ room: r, browser, pane, setPane }) {
             </button>`}
       </${Popover}>
     </div>`}
+    <${WindowControls} />
     <${Dialog} open=${confirm} onClose=${() => setConfirm(false)} title="Delete this thread?"
       footer=${html`<${Button} kind="ghost" autofocus onClick=${() => setConfirm(false)}>Keep</${Button}>
         <${Button} kind="danger" onClick=${() => { setConfirm(false); removeRoom(r); }}>Delete</${Button}>`}>
@@ -127,7 +129,7 @@ export function ChatView({ id }) {
 
   if (r.infoStatus === 'notfound') {
     return html`<div class="flex flex-col h-full">
-      <header class="flex items-center h-12 px-2 border-b border-line"><${MenuButton} /></header>
+      <header class="flex items-center h-12 px-2 border-b border-line window-drag"><${MenuButton} /><div class="flex-1"></div><${WindowControls} /></header>
       <div class="flex-1 grid place-items-center p-6 text-center">
         <div>
           <p class="font-medium">Thread not found</p>
@@ -216,7 +218,7 @@ function WorkerStrip({ workerOf }) {
 // home screen under a URL that never resolves.
 export function MissingView({ path }) {
   return html`<div class="flex flex-col h-full">
-    <header class="flex items-center h-12 px-2 border-b border-line"><${MenuButton} /></header>
+    <header class="flex items-center h-12 px-2 border-b border-line window-drag"><${MenuButton} /><div class="flex-1"></div><${WindowControls} /></header>
     <div class="flex-1 grid place-items-center p-6 text-center">
       <div class="max-w-md">
         <p class="font-medium">Page not found</p>
@@ -320,11 +322,12 @@ export function HomeView() {
   const shown = r.live || r.pendingOpen ? r : state.mintingRoom?.live ? state.mintingRoom : null;
   return html`<div class="flex h-full min-w-0">
     <div class="flex-1 min-w-0 flex flex-col h-full">
-      <header class=${cx('flex items-center gap-1 h-12 px-2 sm:px-3 shrink-0', controls && 'border-b border-line', !controls && 'md:hidden')}>
+      <header class=${cx('flex items-center gap-1 h-12 px-2 sm:px-3 shrink-0 window-drag', controls && 'border-b border-line', !controls && 'md:hidden')}>
         <${MenuButton} />
         <div class="flex-1"></div>
         ${controls && html`<${BrowserButton} browser=${browser} />
         <${PaneButtons} pane=${pane} setPane=${setPane} room=${r} />`}
+        <${WindowControls} />
       </header>
       ${!controls && html`<div class="flex-1 min-h-0 overflow-y-auto">
         <div class="min-h-full flex flex-col justify-center mx-auto w-full max-w-2xl px-3 sm:px-4 py-10">

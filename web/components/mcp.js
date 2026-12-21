@@ -18,10 +18,11 @@ const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px]
 // RefMenu is the hover "more" a server row carries for its one action —
 // the same popover the Files rows use. The button hides until the wrapper
 // is hovered; the popover stays a sibling so an open menu does not vanish
-// on pointer leave. It sits just left of the row's enable toggle.
+// on pointer leave. It sits in the row's flex layout just left of the
+// enable toggle, so its space is reserved whether the button shows or not.
 function RefMenu({ name, candidate }) {
   const [open, setOpen] = useState(false);
-  return html`<span class="absolute end-10 top-1/2 -translate-y-1/2">
+  return html`<span class="relative shrink-0">
     <${IconButton} icon="more" size=${13} label=${'Server actions: ' + name}
       class="size-6 rounded-full border border-line bg-panel text-faint shadow-sm invisible group-hover/ref:visible group-focus-within/ref:visible [@media(pointer:coarse)]:visible"
       onClick=${() => setOpen(!open)} />
@@ -69,6 +70,9 @@ export function McpServers({ onChanged }) {
         const tone = !s.enabled ? 'bg-faint' : !st ? 'bg-warn' : st.connected ? 'bg-ok' : 'bg-bad';
         const note = !s.enabled ? 'Off' : !st ? 'Connecting…' : st.connected ? `${st.tools} tool${st.tools === 1 ? '' : 's'}` : (st.error || 'Not connected');
         const target = s.transport === 'stdio' ? [s.command, ...(s.args || [])].join(' ') : s.url;
+        // Global pages offer the action only — no drag, the composer is not
+        // on screen here; referenceInMessage routes to the last thread.
+        const candidate = s.name ? { kind: 'mcp', id: s.name, name: s.name, detail: 'MCP server' } : null;
         const row = html`<div class="flex items-center gap-3 px-4 py-3">
           <span class=${cx('size-2 rounded-full shrink-0', tone)}></span>
           <button type="button" class="flex-1 min-w-0 text-left" onClick=${() => setEditing(s)}>
@@ -77,13 +81,11 @@ export function McpServers({ onChanged }) {
             <div class="text-xs text-muted truncate font-mono mt-0.5">${target}</div>
             <div class=${cx('text-xs truncate mt-0.5', s.enabled && st && !st.connected ? 'text-bad' : 'text-faint')} title=${note}>${note}</div>
           </button>
+          ${candidate && html`<${RefMenu} name=${s.name} candidate=${candidate} />`}
           <${Toggle} checked=${s.enabled} label=${'Enable ' + s.name} onChange=${(v) => toggle(s, v)} />
         </div>`;
-        // Global pages offer the action only — no drag, the composer is not
-        // on screen here; referenceInMessage routes to the last thread.
-        const candidate = s.name ? { kind: 'mcp', id: s.name, name: s.name, detail: 'MCP server' } : null;
         return candidate
-          ? html`<${ReferenceSource} key=${s.id} candidate=${candidate} drag=${false}>${row}<${RefMenu} name=${s.name} candidate=${candidate} /></${ReferenceSource}>`
+          ? html`<${ReferenceSource} key=${s.id} candidate=${candidate} drag=${false}>${row}</${ReferenceSource}>`
           : html`<div key=${s.id}>${row}</div>`;
       })}
     </div>

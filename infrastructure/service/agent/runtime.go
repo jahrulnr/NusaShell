@@ -2162,21 +2162,25 @@ func (h *handler) OnNotification(method, sessionID string, raw json.RawMessage, 
 	if method != "session/update" {
 		return
 	}
-	s := h.session(sessionID)
-	var u acp.SessionUpdate
-	if err := json.Unmarshal(raw, &u); err != nil {
-		return
-	}
+	// The session lookup and the early hold are one critical section: a
+	// session registered between them would leave the update parked in
+	// early forever — the drain at session open already ran.
+	h.proc.mu.Lock()
+	s := h.proc.sessions[sessionID]
 	if s == nil {
 		// Not registered yet: keep a few for when it is. Their wire
 		// positions decide below which ones predate a replaying load
 		// response; handler processing can lag behind that response even
 		// when the notifications preceded it on the stream.
-		h.proc.mu.Lock()
 		if list := h.proc.early[sessionID]; len(list) < 20 && len(h.proc.early) < 16 {
 			h.proc.early[sessionID] = append(list, earlyUpdate{raw: append(json.RawMessage(nil), raw...), seq: seq})
 		}
 		h.proc.mu.Unlock()
+		return
+	}
+	h.proc.mu.Unlock()
+	var u acp.SessionUpdate
+	if err := json.Unmarshal(raw, &u); err != nil {
 		return
 	}
 	if seq < s.replaySeq && agentUpdateKind(u.SessionUpdate) {

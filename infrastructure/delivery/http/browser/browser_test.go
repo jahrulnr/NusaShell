@@ -646,3 +646,147 @@ func TestStatusLoginOfferField(t *testing.T) {
 		t.Fatalf("no offer: status %d: %s", w.Code, w.Body)
 	}
 }
+
+// securityService records the certificate-trust and auth-answer calls
+// and answers the status read.
+type securityService struct {
+	Service
+	convID, host string
+	auth         appbrowser.AuthAnswer
+	certErr      error
+	authErr      error
+	state        dservice.BrowserState
+	open         bool
+}
+
+func (f *securityService) TrustCertificate(_ context.Context, convID, host string) (dservice.BrowserState, bool, error) {
+	f.convID, f.host = convID, host
+	return f.state, f.open, f.certErr
+}
+
+func (f *securityService) AnswerAuth(_ context.Context, convID string, in appbrowser.AuthAnswer) (dservice.BrowserState, bool, error) {
+	f.convID, f.auth = convID, in
+	return f.state, f.open, f.authErr
+}
+
+func (f *securityService) Status(context.Context, string) (dservice.BrowserState, bool, error) {
+	return f.state, f.open, nil
+}
+
+// The certificate trust takes {host, trust}: trust must be true, unknown
+// fields refuse, and the use case's own problem passes through. Either
+// way the status answers.
+func TestCertificateRoute(t *testing.T) {
+	svc := &securityService{open: true, state: dservice.BrowserState{Page: dservice.BrowserPage{URL: "https://x.test/"}}}
+	w := call(t, svc, http.MethodPost, "/api/conversations/c_1/browser/certificate", `{"host":"bad.test","trust":true}`)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"open":true`) {
+		t.Fatalf("status %d: %s", w.Code, w.Body)
+	}
+	if svc.convID != "c_1" || svc.host != "bad.test" {
+		t.Fatalf("trust args = %+v", svc)
+	}
+
+	for _, tc := range []struct {
+		name, body, text string
+	}{
+		{"trust false", `{"host":"bad.test","trust":false}`, "browser certificate trust must be true"},
+		{"trust missing", `{"host":"bad.test"}`, "browser certificate trust must be true"},
+		{"unknown field", `{"host":"bad.test","trust":true,"extra":1}`, "matching the schema"},
+	} {
+		svc := &securityService{}
+		w := call(t, svc, http.MethodPost, "/api/conversations/c_1/browser/certificate", tc.body)
+		if w.Code != 400 || !strings.Contains(w.Body.String(), tc.text) {
+			t.Fatalf("%s: status %d: %s", tc.name, w.Code, w.Body)
+		}
+		if svc.host != "" {
+			t.Fatalf("%s reached the service", tc.name)
+		}
+	}
+
+	svc = &securityService{certErr: apperror.New(http.StatusConflict,
+		"the desktop browser has no untrusted certificate for that host on this tab", nil)}
+	w = call(t, svc, http.MethodPost, "/api/conversations/c_1/browser/certificate", `{"host":"bad.test","trust":true}`)
+	if w.Code != 409 || !strings.Contains(w.Body.String(), "no untrusted certificate") {
+		t.Fatalf("service problem: status %d: %s", w.Code, w.Body)
+	}
+}
+
+// The auth answer decodes into the application's input unchanged — the
+// use case owns every refusal, and its problem passes through.
+func TestAuthRoute(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		want       appbrowser.AuthAnswer
+	}{
+		{"cancel", `{"id":"p1","cancel":true}`, appbrowser.AuthAnswer{ID: "p1", Cancel: true}},
+		{"typed", `{"id":"p2","username":"u","password":"p"}`, appbrowser.AuthAnswer{ID: "p2", Username: "u", Password: "p"}},
+		{"typed save", `{"id":"p3","username":"u","password":"p","save":true}`, appbrowser.AuthAnswer{ID: "p3", Username: "u", Password: "p", Save: true}},
+		{"saved login", `{"id":"p4","loginId":"login_1"}`, appbrowser.AuthAnswer{ID: "p4", LoginID: "login_1"}},
+	} {
+		svc := &securityService{open: true, state: dservice.BrowserState{Page: dservice.BrowserPage{URL: "https://x.test/"}}}
+		w := call(t, svc, http.MethodPost, "/api/conversations/c_1/browser/auth", tc.body)
+		if w.Code != 200 || !strings.Contains(w.Body.String(), `"open":true`) {
+			t.Fatalf("%s: status %d: %s", tc.name, w.Code, w.Body)
+		}
+		if svc.convID != "c_1" || svc.auth != tc.want {
+			t.Fatalf("%s: auth = %+v", tc.name, svc.auth)
+		}
+	}
+
+	// The use case's refusals answer with their own status and message —
+	// delivery adds none of its own.
+	for _, tc := range []struct {
+		name, body string
+		status     int
+		text       string
+		err        error
+	}{
+		{"save with cancel", `{"id":"p","cancel":true,"save":true}`, 400, "browser sign-in cancel takes no credentials",
+			apperror.NewCoded(http.StatusBadRequest, "invalid_argument", "browser sign-in cancel takes no credentials", nil)},
+		{"login id plus username", `{"id":"p","loginId":"l","username":"u"}`, 400, "browser sign-in takes a saved login or a typed login, not both",
+			apperror.NewCoded(http.StatusBadRequest, "invalid_argument", "browser sign-in takes a saved login or a typed login, not both", nil)},
+		{"no answer kind", `{"id":"p"}`, 400, "browser sign-in needs a username and a password",
+			apperror.NewCoded(http.StatusBadRequest, "invalid_argument", "browser sign-in needs a username and a password", nil)},
+		{"saved login missing", `{"id":"p","loginId":"login_x"}`, 404, "the saved login is not found",
+			apperror.New(http.StatusNotFound, "the saved login is not found", nil)},
+	} {
+		svc := &securityService{authErr: tc.err}
+		w := call(t, svc, http.MethodPost, "/api/conversations/c_1/browser/auth", tc.body)
+		if w.Code != tc.status || !strings.Contains(w.Body.String(), tc.text) {
+			t.Fatalf("%s: status %d: %s", tc.name, w.Code, w.Body)
+		}
+	}
+
+	// An unknown field refuses before the service runs.
+	svc := &securityService{}
+	w := call(t, svc, http.MethodPost, "/api/conversations/c_1/browser/auth", `{"id":"p","cancel":true,"extra":1}`)
+	if w.Code != 400 || !strings.Contains(w.Body.String(), "matching the schema") || svc.auth.ID != "" {
+		t.Fatalf("unknown field: %d %s", w.Code, w.Body)
+	}
+}
+
+// The status read carries certificate and authPrompt in both modes —
+// desktop-native fields, absent when none waits.
+func TestStatusSecurityFields(t *testing.T) {
+	st := dservice.BrowserState{
+		Certificate: &dservice.BrowserCertificate{Host: "bad.test", Code: "net::ERR_CERT_AUTHORITY_INVALID"},
+		AuthPrompt:  &dservice.BrowserAuthPrompt{ID: "p1", Origin: "https://login.test", Realm: "Members"},
+	}
+	for _, native := range []bool{false, true} {
+		svc := &fakeService{open: true, state: dservice.BrowserState{Native: native}}
+		svc.state.Certificate = st.Certificate
+		svc.state.AuthPrompt = st.AuthPrompt
+		w := call(t, svc, http.MethodGet, "/api/conversations/c_1/browser", "")
+		if w.Code != 200 || !strings.Contains(w.Body.String(),
+			`"certificate":{"host":"bad.test","code":"net::ERR_CERT_AUTHORITY_INVALID"}`) ||
+			!strings.Contains(w.Body.String(),
+				`"authPrompt":{"id":"p1","origin":"https://login.test","realm":"Members"}`) {
+			t.Fatalf("native %v: status %d: %s", native, w.Code, w.Body)
+		}
+	}
+	svc := &fakeService{open: true, state: dservice.BrowserState{Page: dservice.BrowserPage{URL: "https://x.test/"}}}
+	w := call(t, svc, http.MethodGet, "/api/conversations/c_1/browser", "")
+	if w.Code != 200 || strings.Contains(w.Body.String(), "certificate") || strings.Contains(w.Body.String(), "authPrompt") {
+		t.Fatalf("none pending: status %d: %s", w.Code, w.Body)
+	}
+}

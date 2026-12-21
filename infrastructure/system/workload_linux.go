@@ -109,13 +109,26 @@ fi
 // fast-lived workloads. It answers "" while the scope has not appeared
 // or is already gone.
 func ScopeCgroup(unit string) (string, error) {
+	return unitCgroup(unit + ".scope")
+}
+
+// SliceCgroup resolves a live slice unit's cgroup path with the same
+// cgroupfs walk ScopeCgroup does, matched on the slice's unit name. A
+// slice outlives the scopes placed in it, so its memory.events stays
+// readable after a workload dies — the per-lease OOM record.
+func SliceCgroup(slice string) (string, error) {
+	return unitCgroup(slice)
+}
+
+// unitCgroup walks the user manager's cgroupfs subtree for the directory
+// named name — a scope's "<unit>.scope" or a slice's "<unit>.slice".
+func unitCgroup(name string) (string, error) {
 	uid := os.Getuid()
 	root := fmt.Sprintf("/sys/fs/cgroup/user.slice/user-%d.slice/user@%d.service", uid, uid)
 	if _, err := os.Stat(root); err != nil {
 		return "", nil
 	}
 	var found string
-	name := unit + ".scope"
 	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return nil
@@ -144,6 +157,34 @@ func ScopeCgroup(unit string) (string, error) {
 // ignore the error.
 func ScopeStop(unit string) {
 	_, _, _ = scopeExec("systemctl", "--user", "stop", unit+".scope")
+}
+
+// StartSlice realizes a slice unit ahead of the scopes placed in it. An
+// empty slice persists until stopped — that is what lets a lease read
+// the slice's memory.events after its scope has died.
+func StartSlice(slice string) error {
+	out, code, err := scopeExec("systemctl", "--user", "start", slice)
+	if err != nil {
+		return fmt.Errorf("start slice %s: %w", slice, err)
+	}
+	if code != 0 {
+		return fmt.Errorf("start slice %s (exit %d): %s", slice, code, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// SliceStop asks the user manager to stop a slice unit — the reap path
+// for a lease's per-lease slice once its events are read. Unlike
+// ScopeStop it reports failure so the caller can log a leaked slice.
+func SliceStop(slice string) error {
+	out, code, err := scopeExec("systemctl", "--user", "stop", slice)
+	if err != nil {
+		return fmt.Errorf("stop slice %s: %w", slice, err)
+	}
+	if code != 0 {
+		return fmt.Errorf("stop slice %s (exit %d): %s", slice, code, strings.TrimSpace(string(out)))
+	}
+	return nil
 }
 
 // MemoryEvents reads the memory.events counters of a cgroup — the only

@@ -102,9 +102,36 @@ func (c *Client) Close(ctx context.Context, roomID, tabID string) error {
 	return nil
 }
 
-// State reads the tab's page live.
-func (c *Client) State(ctx context.Context, roomID, tabID string) (dservice.BrowserPage, error) {
-	return c.pageTool(ctx, "native_browser_state", tabArgs{RoomID: roomID, TabID: tabID})
+// State reads the tab's page live plus the security state the bridge
+// reports beside it: the pending certificate and open sign-in prompt.
+func (c *Client) State(ctx context.Context, roomID, tabID string) (dservice.NativeTabState, error) {
+	res, err := c.callTool(ctx, "native_browser_state", tabArgs{RoomID: roomID, TabID: tabID})
+	if err != nil {
+		return dservice.NativeTabState{}, err
+	}
+	var out struct {
+		Page        *pageJSON   `json:"page"`
+		Certificate *certJSON   `json:"certificate"`
+		AuthPrompt  *promptJSON `json:"authPrompt"`
+	}
+	if err := structured(res.StructuredContent, &out); err != nil {
+		return dservice.NativeTabState{}, err
+	}
+	if out.Page == nil {
+		return dservice.NativeTabState{}, dservice.ErrInvalidResponse
+	}
+	page, err := out.Page.page()
+	if err != nil {
+		return dservice.NativeTabState{}, err
+	}
+	state := dservice.NativeTabState{Page: page}
+	if out.Certificate != nil {
+		state.Certificate = &dservice.BrowserCertificate{Host: out.Certificate.Host, Code: out.Certificate.Code}
+	}
+	if out.AuthPrompt != nil {
+		state.AuthPrompt = &dservice.BrowserAuthPrompt{ID: out.AuthPrompt.ID, Origin: out.AuthPrompt.Origin, Realm: out.AuthPrompt.Realm}
+	}
+	return state, nil
 }
 
 // Navigate loads url in the tab and returns its new page.
@@ -430,6 +457,53 @@ func (c *Client) ProfileClear(ctx context.Context, profile string) error {
 	return nil
 }
 
+// TrustCertificate pins the pending certificate's host and fingerprint in
+// the tab profile's trust store. The page is not reloaded — the caller
+// navigates again.
+func (c *Client) TrustCertificate(ctx context.Context, roomID, tabID, host string) error {
+	res, err := c.callTool(ctx, "native_browser_trust_certificate", trustCertificateArgs{
+		RoomID: roomID, TabID: tabID, Host: host,
+	})
+	if err != nil {
+		return err
+	}
+	var out struct {
+		Trusted *bool `json:"trusted"`
+	}
+	if err := structured(res.StructuredContent, &out); err != nil {
+		return err
+	}
+	if out.Trusted == nil || !*out.Trusted {
+		return dservice.ErrInvalidResponse
+	}
+	return nil
+}
+
+// AnswerAuth resolves the tab's open sign-in prompt. A cancel carries no
+// credentials — username and password go on the wire only when cancel is
+// false, and are never logged.
+func (c *Client) AnswerAuth(ctx context.Context, roomID, tabID, promptID string, cancel bool, username, password string) error {
+	args := authAnswerArgs{RoomID: roomID, TabID: tabID, ID: promptID, Cancel: cancel}
+	if !cancel {
+		args.Username = &username
+		args.Password = &password
+	}
+	res, err := c.callTool(ctx, "native_browser_auth_answer", args)
+	if err != nil {
+		return err
+	}
+	var out struct {
+		Answered *bool `json:"answered"`
+	}
+	if err := structured(res.StructuredContent, &out); err != nil {
+		return err
+	}
+	if out.Answered == nil || !*out.Answered {
+		return dservice.ErrInvalidResponse
+	}
+	return nil
+}
+
 // pageTool calls a tool whose structuredContent is {page: {...}}.
 func (c *Client) pageTool(ctx context.Context, name string, args any) (dservice.BrowserPage, error) {
 	res, err := c.callTool(ctx, name, args)
@@ -606,6 +680,36 @@ type profileArgs struct {
 	Profile string `json:"profile"`
 }
 
+type trustCertificateArgs struct {
+	RoomID string `json:"roomId"`
+	TabID  string `json:"tabId"`
+	Host   string `json:"host"`
+}
+
+// authAnswerArgs carries username and password only on a credential
+// answer — a cancel omits both keys entirely.
+type authAnswerArgs struct {
+	RoomID   string  `json:"roomId"`
+	TabID    string  `json:"tabId"`
+	ID       string  `json:"id"`
+	Cancel   bool    `json:"cancel"`
+	Username *string `json:"username,omitempty"`
+	Password *string `json:"password,omitempty"`
+}
+
+// certJSON and promptJSON are the bridge's optional page siblings;
+// absent keys stay nil, a present object maps field for field.
+type certJSON struct {
+	Host string `json:"host"`
+	Code string `json:"code"`
+}
+
+type promptJSON struct {
+	ID     string `json:"id"`
+	Origin string `json:"origin"`
+	Realm  string `json:"realm"`
+}
+
 // fetchPauseJSON is the bridge's pause wire shape; headers arrive as
 // objects and become the domain's plain types here.
 type fetchPauseJSON struct {
@@ -676,15 +780,16 @@ func (c *Client) callTool(ctx context.Context, name string, args any) (toolResul
 		return toolResult{}, err
 	}
 	if res.IsError {
-		return toolResult{}, toolFailure(res.Content)
+		return toolResult{}, toolFailure(res.Content, name)
 	}
 	return res, nil
 }
 
 // toolFailure maps a tool error to the port's sentinels. Only the
 // code prefix before ':' is read; every other server message collapses
-// to ErrOperation.
-func toolFailure(content []mcp.Content) error {
+// to ErrOperation. name scopes the codes only one tool raises —
+// trust_certificate's invalid_arguments means no certificate waits.
+func toolFailure(content []mcp.Content, name string) error {
 	for _, block := range content {
 		if block.Type != "text" {
 			continue
@@ -701,6 +806,14 @@ func toolFailure(content []mcp.Content) error {
 			return dservice.ErrPageTimeout
 		case "navigation_failed":
 			return dservice.ErrNavigationFailed
+		case "certificate_untrusted":
+			return dservice.ErrCertificateUntrusted
+		case "no_auth_prompt":
+			return dservice.ErrNoAuthPrompt
+		case "invalid_arguments":
+			if name == "native_browser_trust_certificate" {
+				return dservice.ErrNoPendingCertificate
+			}
 		case "no_history_entry":
 			return dservice.ErrNoHistoryEntry
 		case "js_exception":

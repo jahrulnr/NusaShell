@@ -135,7 +135,11 @@ type nativeFake struct {
 	// statePage, when set, is what State answers instead of the tab's
 	// remembered page — proof Status reads live, not memory.
 	statePage *dservice.BrowserPage
-	noHistory bool
+	// stateCert and statePrompt are the security state State reports
+	// beside the page.
+	stateCert   *dservice.BrowserCertificate
+	statePrompt *dservice.BrowserAuthPrompt
+	noHistory   bool
 	// evalFunc, when set, answers Evaluate with its own result; calls
 	// and failures still record first. evalLive parallels the Evaluate
 	// calls in order — the live flag each call carried.
@@ -173,9 +177,10 @@ type nativeFake struct {
 	profileApplyResult dservice.NativeProfileApply
 	applyCalls         []applyCall
 	// identityCalls records each Identity's fields; clears records
-	// ProfileClear calls.
+	// ProfileClear calls; authAnswers records each AnswerAuth.
 	identityCalls []dservice.NativeIdentity
 	clears        int
+	authAnswers   []authAnswerRecord
 }
 
 // applyCall is one ProfileApply invocation's arguments.
@@ -378,21 +383,24 @@ func (f *nativeFake) Close(_ context.Context, roomID, tabID string) error {
 	return nil
 }
 
-func (f *nativeFake) State(_ context.Context, roomID, tabID string) (dservice.BrowserPage, error) {
+func (f *nativeFake) State(_ context.Context, roomID, tabID string) (dservice.NativeTabState, error) {
 	f.record("State", tabID)
 	if err := f.callErr("State", roomID, tabID); err != nil {
-		return dservice.BrowserPage{}, err
+		return dservice.NativeTabState{}, err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	state := dservice.NativeTabState{Certificate: f.stateCert, AuthPrompt: f.statePrompt}
 	if f.statePage != nil {
-		return *f.statePage, nil
+		state.Page = *f.statePage
+		return state, nil
 	}
 	i, ok := f.find(roomID, tabID)
 	if !ok {
-		return dservice.BrowserPage{}, dservice.ErrTabNotFound
+		return dservice.NativeTabState{}, dservice.ErrTabNotFound
 	}
-	return f.tabs[roomID][i].Page, nil
+	state.Page = f.tabs[roomID][i].Page
+	return state, nil
 }
 
 func (f *nativeFake) Navigate(_ context.Context, roomID, tabID, url string) (dservice.BrowserPage, error) {
@@ -767,6 +775,32 @@ func (f *nativeFake) ProfileClear(_ context.Context, profile string) error {
 	}
 	f.mu.Lock()
 	f.clears++
+	f.mu.Unlock()
+	return nil
+}
+
+// authAnswerRecord is one AnswerAuth call's resolved fields.
+type authAnswerRecord struct {
+	promptID string
+	cancel   bool
+	username string
+	password string
+}
+
+func (f *nativeFake) TrustCertificate(_ context.Context, roomID, tabID, host string) error {
+	f.record("TrustCertificate", host)
+	return f.callErr("TrustCertificate", roomID, tabID)
+}
+
+func (f *nativeFake) AnswerAuth(_ context.Context, roomID, tabID, promptID string, cancel bool, username, password string) error {
+	f.record("AnswerAuth", promptID)
+	if err := f.callErr("AnswerAuth", roomID, tabID); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	f.authAnswers = append(f.authAnswers, authAnswerRecord{
+		promptID: promptID, cancel: cancel, username: username, password: password,
+	})
 	f.mu.Unlock()
 	return nil
 }
@@ -1590,6 +1624,7 @@ func TestNativeRoomErrorMapping(t *testing.T) {
 		{"tab hidden", dservice.ErrTabHidden, http.StatusConflict, "the desktop browser tab is not shown in the Browser panel"},
 		{"page timeout", dservice.ErrPageTimeout, http.StatusGatewayTimeout, "the desktop browser operation timed out"},
 		{"navigation failed", dservice.ErrNavigationFailed, http.StatusBadGateway, "the desktop browser could not load the page"},
+		{"certificate untrusted", dservice.ErrCertificateUntrusted, http.StatusConflict, "The desktop browser certificate is not trusted. Trust it in the Browser panel, then try again."},
 		{"unavailable", dservice.ErrUnavailable, http.StatusServiceUnavailable, "the desktop browser preview is unavailable"},
 		{"invalid response", dservice.ErrInvalidResponse, http.StatusBadGateway, "the desktop browser preview could not complete the operation"},
 		{"operation", dservice.ErrOperation, http.StatusBadGateway, "the desktop browser preview could not complete the operation"},

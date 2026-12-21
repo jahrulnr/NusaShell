@@ -59,7 +59,7 @@ with the running Core as a **lease**, whichever way the Core was reached:
 - While a lease is live, **every** room's browser calls — Web UI,
   desktop window, channels, automations — route to these Chromium tabs,
   keyed by room, so each room keeps one browser state. The bridge serves
-  the twenty-seven typed primitives of the private MCP contract below —
+  the twenty-nine typed primitives of the private MCP contract below —
   tab lifecycle, navigation and history, live page state, JavaScript
   evaluate, pointer/keyboard/text input, device emulation, profile
   partitions and identity, and PNG/JPEG screenshots — and Core maps its
@@ -141,10 +141,15 @@ close with the shell.
 Every tab-scoped tool takes `roomId` and `tabId`; every tool that returns a
 page reports `page` = `{ url (≤4096), title (≤512), width, height,
 loading }`, where `width`/`height` are the tab's CSS-pixel layout viewport.
+A page-carrying response also carries `certificate` = `{ host, code }` as a
+sibling of `page` while an untrusted certificate is pending on the tab, and
+`authPrompt` = `{ id, origin, realm }` while a sign-in prompt is open —
+each absent otherwise, and the certificate's fingerprint and the prompt's
+callback never leave the shell.
 
 | Tool suffix (`native_browser_…`) | Arguments | Result |
 | --- | --- | --- |
-| `open` | `roomId`, `url`, `profile` (`[A-Za-z0-9_-]{1,64}`) | `{ tabId, page }` — new tab in the Browser panel slot, in the profile's persistent partition |
+| `open` | `roomId`, `url`, `profile` (`[A-Za-z0-9_-]{1,64}`) | `{ tabId, page }` — new tab in the Browser panel slot, in the profile's persistent partition; an untrusted certificate on the first load resolves normally with `certificate` set instead of failing, so the tab stays for `trust_certificate` |
 | `list` | `roomId` | `{ tabs: [{ tabId, page }] }` visible to that room |
 | `show` | `roomId`, `tabId` | `{ page }` — focus when displayed |
 | `close` | `roomId`, `tabId` | `{ "closed": true }` |
@@ -171,6 +176,8 @@ loading }`, where `width`/`height` are the tab's CSS-pixel layout viewport.
 | `fetch_disable` | `roomId`, `tabId` | `{ "enabled": false }` — queued pauses continue unchanged first |
 | `fetch_wait` | `roomId`, `tabId`, `timeoutMs` (0–1000) | `{ request }` — oldest unanswered pause or `null`; one waiter per tab |
 | `fetch_answer` | `roomId`, `tabId`, `requestId`, `action` (`fulfill`/`fail`/`continue`/`continueResponse`), `url?`, `headers?`, `status?`, `responseHeaders?`, `bodyBase64?`, `errorReason?` | `{ "answered": boolean }` — `false` for a stale or unknown requestId |
+| `trust_certificate` | `roomId`, `tabId`, `host` (≤253) | `{ "trusted": true }` — records the pending untrusted certificate's host+fingerprint in the profile's trust file (`browser-trust/<profile>.json` under the shell's user data); no reload |
+| `auth_answer` | `roomId`, `tabId`, `id`, `cancel`, `username` (≤256), `password` (≤1024) | `{ "answered": true }` — answers the tab's open sign-in prompt; `cancel` declines it, a stale `id` is `no_auth_prompt` |
 
 Other successes return JSON in `structuredContent` and a matching text block.
 Tool errors return `isError` and a short code in the text block. Codes:
@@ -178,7 +185,11 @@ Tool errors return `isError` and a short code in the text block. Codes:
 mid-operation or a second debugger attach), `tab_hidden` (mouse, wheel,
 key_event, and insert_text on a tab the Browser panel does not show),
 `page_timeout`,
-`navigation_failed`, `js_exception` (evaluate threw; first line ≤160 chars),
+`navigation_failed`, `certificate_untrusted` (a load failed on a
+certificate the profile does not trust; the pending `{host, code}` stays
+on the tab until `trust_certificate` or the next navigation),
+`no_auth_prompt` (`auth_answer` named a prompt that is no longer open),
+`js_exception` (evaluate threw; first line ≤160 chars),
 `no_history_entry`, `capture_failed`, `capture_too_large` (>4 MiB),
 `invalid_arguments` (schema violation; no side effect), `browser_failed`
 (unexpected), plus the lifecycle codes `unsupported_url`,
@@ -201,18 +212,19 @@ never a URL or executable path a client supplies. The
 `X-NusaShell-MCP-Browser` and `X-NusaShell-App` headers still have no
 effect.
 
-## Window bar
+## Window controls
 
 The window runs with `frame: false` on every platform, so the page draws
-its own chrome: a 36 px strip at the top is the window drag region
-(`-webkit-app-region: drag`), and a card group at its right edge holds
-three buttons — Minimize, Maximize, Close (`-webkit-app-region: no-drag`).
-Maximize toggles: it maximizes a window that is not maximized and
-restores one that is; it is not fullscreen. The buttons reach main only
-through the preload's `window.nusashellDesktop.windowControl(action)`,
+its own chrome: each page header's right edge carries the window controls
+— a card group with three buttons, Minimize, Maximize, Close
+(`-webkit-app-region: no-drag`) — and the header row itself is the window
+drag region (`-webkit-app-region: drag`, with interactive descendants
+opted out). Maximize toggles: it maximizes a window that is not maximized
+and restores one that is; it is not fullscreen. The buttons reach main
+only through the preload's `window.nusashellDesktop.windowControl(action)`,
 where `action` is allowlisted to those three names in
-`src/window-controls.cjs`, and the strip renders only where that API
-exists — a plain browser never sees it.
+`src/window-controls.cjs`, and they render only where that API exists —
+a plain browser keeps the header's empty slot and never sees them.
 
 ## Tray
 

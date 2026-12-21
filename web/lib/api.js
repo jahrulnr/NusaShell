@@ -460,6 +460,10 @@ export const api = {
   // the live view's login/autofill frames; each answers the status read.
   browserLoginOffer: (cid, body) => request('POST', `/api/conversations/${id(cid)}/browser/login-offer`, { body }),
   browserAutofill: (cid, lid) => request('POST', `/api/conversations/${id(cid)}/browser/logins/${id(lid)}/autofill`),
+  // The certificate trust and sign-in answers — REST twins of the shell's
+  // pending prompts; each answers the status read.
+  browserCertificate: (cid, host) => request('POST', `/api/conversations/${id(cid)}/browser/certificate`, { body: { host, trust: true } }),
+  browserAuth: (cid, body) => request('POST', `/api/conversations/${id(cid)}/browser/auth`, { body }),
   // annotatePage is the live-view element pick. It is deliberately not
   // named `annotate`: the conversation metadata write above already owns
   // that key, and a second `annotate` in this object silently replaced it —

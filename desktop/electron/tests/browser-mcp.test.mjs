@@ -57,7 +57,7 @@ test('validateArguments accepts valid input and rejects every schema violation',
   assert.match(validateArguments({ ...valid, kind: 'c' }, properties), /"kind" must be one of a, b/);
 });
 
-test('private browser MCP negotiates the stateless JSON transport and advertises the 27 contract tools', async (t) => {
+test('private browser MCP negotiates the stateless JSON transport and advertises the 29 contract tools', async (t) => {
   const bridge = await startBrowserMCP({}, token);
   t.after(() => bridge.close());
   const initialized = await post(bridge.url, rpc('initialize', {
@@ -71,15 +71,16 @@ test('private browser MCP negotiates the stateless JSON transport and advertises
   const list = await post(bridge.url, rpc('tools/list'), { 'MCP-Protocol-Version': '2025-06-18' });
   const names = list.reply.result.tools.map(({ name }) => name).sort();
   assert.deepEqual(names, [
-    'native_browser_add_init_script', 'native_browser_close', 'native_browser_device',
-    'native_browser_evaluate', 'native_browser_fetch_answer', 'native_browser_fetch_disable',
-    'native_browser_fetch_enable', 'native_browser_fetch_wait', 'native_browser_history',
-    'native_browser_identity', 'native_browser_insert_text', 'native_browser_key_event',
-    'native_browser_list', 'native_browser_mouse', 'native_browser_nav_drain',
+    'native_browser_add_init_script', 'native_browser_auth_answer', 'native_browser_close',
+    'native_browser_device', 'native_browser_evaluate', 'native_browser_fetch_answer',
+    'native_browser_fetch_disable', 'native_browser_fetch_enable', 'native_browser_fetch_wait',
+    'native_browser_history', 'native_browser_identity', 'native_browser_insert_text',
+    'native_browser_key_event', 'native_browser_list', 'native_browser_mouse', 'native_browser_nav_drain',
     'native_browser_navigate', 'native_browser_net_drain', 'native_browser_open',
     'native_browser_profile_apply', 'native_browser_profile_clear', 'native_browser_reload',
     'native_browser_remove_init_script', 'native_browser_screenshot', 'native_browser_show',
-    'native_browser_state', 'native_browser_stop', 'native_browser_wheel',
+    'native_browser_state', 'native_browser_stop', 'native_browser_trust_certificate',
+    'native_browser_wheel',
   ]);
   const open = list.reply.result.tools.find(({ name }) => name === 'native_browser_open');
   assert.deepEqual(open.inputSchema.required, ['roomId', 'url', 'profile']);

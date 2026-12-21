@@ -62,6 +62,7 @@ NusaShell Desktop releases separately; its notes are in [desktop/electron/CHANGE
 
 ### Fixed
 
+- **Reference actions no longer overlap nearby controls.** MCP server toggles, skill rows, and adjacent attachments reserve space for their reference menus.
 - **Fusion leads can answer native sidekick questions.** Blocking and non-blocking questions now include their choices and answer format; an unsuccessful answer lets the next wait present an open question again. (#339)
 - Voice input now accepts an installed offline Whisper model without requiring a cloud transcription model.
 - MCP tool errors now name the argument an agent got wrong: a failed call that sent an unknown argument (such as `id` for the board's `ref`) or left a required one out is answered with the arguments the tool takes, and the board's ticket `ref` says a ticket number or id both work. (#333)
@@ -115,6 +116,8 @@ NusaShell Desktop releases separately; its notes are in [desktop/electron/CHANGE
 - A queued owner input whose turn fails before dispatch (a provider or model that no longer exists, for example) now holds as failed instead of replaying on every idle. Resume or cancel it from the queue.
 - The compacted summary block in the transcript now has a bottom margin, so it no longer sits flush against the card below it. (#343)
 - Saving a memory no longer waits on unbounded embedding calls: the memory's vector and the similar-memory look now share a ten-second budget, so a slow or dead embedding endpoint cannot stall a save. (#341)
+- A bare host on your local network (`localhost`, a private or loopback IP, a single-label name, or a `.local`/`.lan` name) now opens over `http://`; any other bare host still opens over `https://`. (#344)
+- The desktop browser no longer fails silently on an untrusted certificate: the tab shows a "Certificate not trusted" banner with **Trust and reload**, and trust is kept per profile and certificate. A page that asks for HTTP sign-in now shows a sign-in dialog, with an option to save the login for that site. (#344)
 
 ## [0.2.0] - 2026-12-18
 

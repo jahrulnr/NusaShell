@@ -83,6 +83,18 @@ const tools = [
     bodyBase64: { type: 'string', minLength: 0, maxLength: 5592408, optional: true },
     errorReason: { ...ERROR_REASONS, optional: true },
   } },
+  // The pending-security answers: an untrusted certificate or an open
+  // HTTP sign-in prompt is reported on every page-carrying response and
+  // resolved through these two. Both are live — the load that raised
+  // them still holds the tab's busy gate.
+  { name: 'native_browser_trust_certificate', method: 'trustCertificate', description: 'Trust the pending untrusted certificate on this tab for its host in the tab\'s profile; writes the trust file and returns { trusted: true } without reloading.', args: { roomId: ID, tabId: ID, host: { type: 'string', minLength: 1, maxLength: 253 } } },
+  { name: 'native_browser_auth_answer', method: 'authAnswer', description: 'Answer the tab\'s open sign-in prompt by id — credentials, or cancel to decline; a stale id answers no_auth_prompt.', args: {
+    roomId: ID, tabId: ID,
+    id: { type: 'string', minLength: 1, maxLength: 128 },
+    cancel: BOOL,
+    username: { type: 'string', minLength: 0, maxLength: 256 },
+    password: { type: 'string', minLength: 0, maxLength: 1024 },
+  } },
 ];
 
 const advertised = tools.map(({ name, description, args }) => ({

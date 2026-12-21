@@ -51,8 +51,9 @@ func TestSupervisorRealScope(t *testing.T) {
 	cmd := exec.Command("sh", "-c", `
 IFS=: read -r hierarchy controllers cgroup < /proc/self/cgroup || exit 1
 parent=${cgroup%/*}
+grandparent=${parent%/*}
 printf '%s\n' "${parent##*/}"
-cat "/sys/fs/cgroup$parent/cpu.max"
+cat "/sys/fs/cgroup$grandparent/cpu.max"
 cat "/sys/fs/cgroup$cgroup/memory.max"
 `)
 	cmd.Stdout = &out
@@ -67,8 +68,12 @@ cat "/sys/fs/cgroup$cgroup/memory.max"
 		t.Fatal("clean exit reported a memory-limit kill")
 	}
 	fields := strings.Fields(out.String())
-	if len(fields) != 4 || fields[0] != slice || fields[3] != "67108864" {
-		t.Fatalf("workload cgroup limits = %q; want slice %s and memory.max 67108864", out.String(), slice)
+	// The scope's parent is the lease's own slice — a direct child of the
+	// scratch slice, which is also where the operator CPU quota lives.
+	childPrefix := strings.TrimSuffix(slice, ".slice") + "-"
+	if len(fields) != 4 || !strings.HasPrefix(fields[0], childPrefix) ||
+		!strings.HasSuffix(fields[0], ".slice") || fields[3] != "67108864" {
+		t.Fatalf("workload cgroup limits = %q; want a child slice of %s and memory.max 67108864", out.String(), slice)
 	}
 	quota, quotaErr := strconv.Atoi(fields[1])
 	period, periodErr := strconv.Atoi(fields[2])
@@ -79,7 +84,8 @@ cat "/sys/fs/cgroup$cgroup/memory.max"
 
 // TestSupervisorRealOOMKill proves the full detection path: a workload
 // that exceeds its per-job memory is killed by the kernel OOM killer and
-// the lease confirms it through the scope's memory.events — not from the
+// the lease confirms it through the lease slice's memory.events — the
+// slice outlives the scope, so the read is not a race — not from the
 // bare signal.
 func TestSupervisorRealOOMKill(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
@@ -114,6 +120,6 @@ func TestSupervisorRealOOMKill(t *testing.T) {
 		t.Fatalf("allocator outlived 60s inside a 48MiB scope — memory.max not enforced (stderr: %s)", stderr.String())
 	}
 	if !lease.Finish() {
-		t.Fatalf("OOM kill not confirmed by the scope's memory.events (stderr: %s)", stderr.String())
+		t.Fatalf("OOM kill not confirmed by the slice's memory.events (stderr: %s)", stderr.String())
 	}
 }
