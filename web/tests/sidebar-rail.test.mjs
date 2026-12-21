@@ -176,6 +176,20 @@ test('a folded rail does not load the threads of its open projects', async () =>
   } finally { p.end(); }
 });
 
+test('the top row is the window drag region, expanded and folded', async () => {
+  seed();
+  const p = desktop(false);
+  try {
+    await sleep(20);
+    const nav = p.host.querySelector('nav');
+    const row = nav?.querySelector('.window-drag');
+    assert.ok(row?.textContent.includes('NusaShell'), 'the sidebar top row is not a drag region');
+    toggleOf(p.host).click();
+    await sleep(20);
+    assert.ok(p.host.querySelector('nav .window-drag')?.textContent.includes('NusaShell'), 'the folded rail lost the drag region');
+  } finally { p.end(); }
+});
+
 test('the mobile drawer keeps the full list: no rail control, no list id, names visible', async () => {
   seed();
   const host = doc.createElement('div');

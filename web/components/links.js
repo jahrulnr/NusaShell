@@ -1,13 +1,13 @@
-// Thread header extras for chat channels: the room's @label (how a chat
-// names it with /room @label) and the chats linked to it, with the room's
-// reply routing.
+// Thread menu extras for chat channels: the room's @label (how a chat
+// names it with /room @label, rendered by LabelChip) and the chats linked
+// to it with the room's reply routing, rendered as a section of the
+// thread-actions menu.
 import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { emit, toast } from '../lib/store.js';
 import { applyRoomInfo, loadConversations, loadChannelRooms } from '../lib/chat.js';
 import { api, errorText } from '../lib/api.js';
 import { channelName, channelBadge } from '../lib/turn.js';
-import { Icon } from './icons.js';
-import { cx, IconButton, Popover, Spinner, Toggle, usePopoverOpen } from './ui.js';
+import { IconButton, Spinner, Toggle } from './ui.js';
 
 const DEFAULT_ROUTING = { replyToOrigin: true, mirrorFinal: false, notifyApprovals: true };
 
@@ -47,8 +47,10 @@ export function LabelChip({ room: r }) {
   </button>`;
 }
 
-export function LinksButton({ room: r }) {
-  const [open, setOpen] = usePopoverOpen(!!r.id);
+// LinksMenu is the linked-chats section of the thread-actions menu. It
+// mounts only while that menu is open, so the links read runs on open,
+// same as the popover it replaced.
+export function LinksMenu({ room: r }) {
   const [links, setLinks] = useState({ status: 'idle', list: [] });
   const load = async () => {
     setLinks((l) => ({ ...l, status: 'loading' }));
@@ -56,7 +58,6 @@ export function LinksButton({ room: r }) {
     catch (e) { setLinks({ status: 'error', list: [], error: errorText(e) }); }
   };
   useEffect(() => { if (r.id) load(); }, [r.id]);
-  useEffect(() => { if (open) load(); }, [open]);
   if (!r.id) return null;
   const routing = { ...DEFAULT_ROUTING, ...(r.info?.routing || {}) };
   const setRouting = async (key, value) => {
@@ -74,29 +75,23 @@ export function LinksButton({ room: r }) {
     } catch (e) { toast(errorText(e), 'error'); }
   };
   const count = links.list.length;
-  return html`<div class="relative">
-    <button type="button" onClick=${() => setOpen(!open)} aria-expanded=${open} title="Linked chats"
-      class=${cx('inline-flex items-center gap-1 h-8 px-2 rounded-md text-muted hover:text-fg hover:bg-hover', count > 0 && 'text-fg')}>
-      <${Icon} name="message" size=${15} />${count > 0 && html`<span class="text-[12px] tabular-nums">${count}</span>`}
-    </button>
-    <${Popover} open=${open} onClose=${() => setOpen(false)} placement="bottom-end" label="Linked chats" class="sm:w-80">
-      <div class="px-3 pt-2.5 pb-1 text-xs text-faint">Linked chats</div>
-      ${links.status === 'loading' && !count && html`<div class="flex items-center gap-2 px-3 py-2 text-muted"><${Spinner} size=${12} /> Loading…</div>`}
-      ${links.status === 'error' && html`<p class="px-3 py-2 text-bad text-xs">${links.error}</p>`}
-      ${links.status === 'ready' && !count && html`<p class="px-3 pb-2 text-[13px] text-muted">No chat talks to this thread yet. From WhatsApp or Telegram, send <code class="font-mono">/room @${r.info?.label || 'label'}</code>.</p>`}
-      ${links.list.map((l) => html`<div key=${l.key} class="flex items-center gap-2 px-3 h-10">
-        <span class="text-[11px] px-1 rounded border border-line text-faint" title=${channelName(l.channel)}>${channelBadge(l.channel)}</span>
-        <span class="flex-1 min-w-0 truncate">${l.display}${l.group ? html` <span class="text-faint">group</span>` : ''}</span>
-        <${IconButton} icon="x" size=${13} label=${'Unlink ' + l.display} class="size-7" onClick=${() => unlink(l.key)} />
-      </div>`)}
-      <div class="border-t border-line mt-1 px-3 py-2.5 flex flex-col gap-2.5 text-[13px]">
-        <div class="flex items-center justify-between gap-3"><span>Reply in the chat that asked</span>
-          <${Toggle} checked=${routing.replyToOrigin} label="Reply to origin" onChange=${(v) => setRouting('replyToOrigin', v)} /></div>
-        <div class="flex items-center justify-between gap-3"><span>Copy every reply to all linked chats</span>
-          <${Toggle} checked=${routing.mirrorFinal} label="Mirror replies" onChange=${(v) => setRouting('mirrorFinal', v)} /></div>
-        <div class="flex items-center justify-between gap-3"><span>Ask permissions in the chat</span>
-          <${Toggle} checked=${routing.notifyApprovals} label="Approvals in chat" onChange=${(v) => setRouting('notifyApprovals', v)} /></div>
-      </div>
-    </${Popover}>
+  return html`<div class="border-t border-line mt-1">
+    <div class="px-3 pt-2.5 pb-1 text-xs text-faint">Linked chats</div>
+    ${links.status === 'loading' && !count && html`<div class="flex items-center gap-2 px-3 py-2 text-muted"><${Spinner} size=${12} /> Loading…</div>`}
+    ${links.status === 'error' && html`<p class="px-3 py-2 text-bad text-xs">${links.error}</p>`}
+    ${links.status === 'ready' && !count && html`<p class="px-3 pb-2 text-[13px] text-muted">No chat talks to this thread yet. From WhatsApp or Telegram, send <code class="font-mono">/room @${r.info?.label || 'label'}</code>.</p>`}
+    ${links.list.map((l) => html`<div key=${l.key} class="flex items-center gap-2 px-3 h-10">
+      <span class="text-[11px] px-1 rounded border border-line text-faint" title=${channelName(l.channel)}>${channelBadge(l.channel)}</span>
+      <span class="flex-1 min-w-0 truncate">${l.display}${l.group ? html` <span class="text-faint">group</span>` : ''}</span>
+      <${IconButton} icon="x" size=${13} label=${'Unlink ' + l.display} class="size-7" onClick=${() => unlink(l.key)} />
+    </div>`)}
+    <div class="px-3 py-2.5 flex flex-col gap-2.5 text-[13px]">
+      <div class="flex items-center justify-between gap-3"><span>Reply in the chat that asked</span>
+        <${Toggle} checked=${routing.replyToOrigin} label="Reply to origin" onChange=${(v) => setRouting('replyToOrigin', v)} /></div>
+      <div class="flex items-center justify-between gap-3"><span>Copy every reply to all linked chats</span>
+        <${Toggle} checked=${routing.mirrorFinal} label="Mirror replies" onChange=${(v) => setRouting('mirrorFinal', v)} /></div>
+      <div class="flex items-center justify-between gap-3"><span>Ask permissions in the chat</span>
+        <${Toggle} checked=${routing.notifyApprovals} label="Approvals in chat" onChange=${(v) => setRouting('notifyApprovals', v)} /></div>
+    </div>
   </div>`;
 }

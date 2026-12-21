@@ -281,6 +281,9 @@ const AnnotatePicker = `(() => {
     return el && el.nodeType === 1 ? el : null;
   };
   const hover = (x, y) => {
+    // A recorded pick owns the outline until the web side consumes it:
+    // redrawing the hover over the pending mark reads as flicker.
+    if (window.__nusaAnnotate) { hide(); return; }
     const el = hit(x, y);
     if (!el) { hide(); return; }
     const r = el.getBoundingClientRect();
@@ -355,6 +358,17 @@ const AnnotatePickerOff = `(() => {
 
 // AnnotatePickerRead answers the last recorded pick, or null.
 const AnnotatePickerRead = `(window.__nusaAnnotate || null)`
+
+// AnnotatePickClear consumes the recorded pick — the pending comment
+// closed — so the picker's suppressed hover draws again on the next
+// pointer move. The badge goes down with it, like MarkerRemove; the
+// picker itself stays armed.
+const AnnotatePickClear = `(function(){
+  delete window.__nusaAnnotate;
+  var m = document.getElementById('__nusashell_marker');
+  if (m) m.remove();
+  return true;
+})()`
 
 // AnnotateDescribeAt fuses the chromedp pick + describe pair into one
 // evaluate: AnnotatePick finds the element at (x, y) — diving into

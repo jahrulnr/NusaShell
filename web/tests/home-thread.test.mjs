@@ -473,3 +473,41 @@ test('a model pick updates the active task card', async () => {
     assert.ok(!taskCard(home, 'Video').textContent.includes('Image Two'), 'the pick never leaks onto another task');
   } finally { unmount(home); }
 });
+
+// #347: the header's one pane control replaces the per-pane buttons. It
+// closes an open side pane and reopens it on the last tab used — browser
+// when the thread never opened one, and never a tab the place stopped
+// offering.
+test('the header toggle opens the side pane on the last-used tab and closes it', async () => {
+  const id = 'c_pane';
+  const r = threadRoom(id);
+  const thread = mount(html`<${ChatView} id=${id} />`);
+  try {
+    await tick();
+    const toggle = () => [...thread.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Toggle right panel');
+    assert.ok(toggle(), 'the header has no right-panel toggle');
+    assert.equal(toggle().getAttribute('title'), 'Right panel');
+    assert.equal(toggle().getAttribute('aria-pressed'), 'false', 'a closed pane reads unpressed');
+    assert.equal(thread.querySelector('[id="thread-sidepane"]'), null, 'the side pane is open before the first click');
+    toggle().click();
+    await tick();
+    assert.equal(r.pane, 'browser', 'with no last-used tab the toggle opens the browser');
+    assert.equal(toggle().getAttribute('aria-pressed'), 'true', 'an open pane reads pressed');
+    assert.ok(thread.querySelector('[id="thread-sidepane"]'), 'the side pane did not open');
+
+    const filesTab = () => thread.querySelector('[role="tab"][aria-label="Files"]');
+    assert.ok(filesTab(), 'the side pane has no Files tab');
+    filesTab().click();
+    await tick();
+    assert.equal(r.pane, 'files');
+    toggle().click();
+    await tick();
+    assert.equal(r.pane, null, 'the toggle did not close the open pane');
+    assert.equal(toggle().getAttribute('aria-pressed'), 'false');
+    assert.equal(thread.querySelector('[id="thread-sidepane"]'), null, 'the side pane stayed mounted after close');
+    toggle().click();
+    await tick();
+    assert.equal(r.pane, 'files', 'the toggle reopened a tab other than the last-used one');
+    assert.equal(toggle().getAttribute('aria-pressed'), 'true');
+  } finally { unmount(thread); }
+});

@@ -202,7 +202,7 @@ func (a *App) nativeAnnotateScripts() (AnnotateScripts, error) {
 	}
 	an := s.Annotate
 	if an.DescribeAt == nil || an.PageInfo == "" || an.MarkerPaint == "" ||
-		an.RegionPaint == "" || an.MarkerRemove == "" {
+		an.RegionPaint == "" || an.MarkerRemove == "" || an.PickerClear == "" {
 		return AnnotateScripts{}, errors.New("the native annotate scripts are not wired")
 	}
 	return an, nil
@@ -378,5 +378,8 @@ func (a *App) nativeAnnotateClear(ctx context.Context, convID string, nb dservic
 	if err != nil || cur.ID == "" {
 		return
 	}
-	_, _ = a.nativeEval(cctx, convID, cur.ID, an.MarkerRemove, nb)
+	// PickerClear consumes the recorded pick as well as the badge: a
+	// pending comment's close and a disarm both land here, and either
+	// way the picker's suppressed hover may draw again.
+	_, _ = a.nativeEval(cctx, convID, cur.ID, an.PickerClear, nb)
 }

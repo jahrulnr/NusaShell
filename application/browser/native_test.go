@@ -948,6 +948,7 @@ func testPageScripts() PageScripts {
 			Picker:       pagescript.AnnotatePicker,
 			PickerOff:    pagescript.AnnotatePickerOff,
 			PickerRead:   pagescript.AnnotatePickerRead,
+			PickerClear:  pagescript.AnnotatePickClear,
 			PageInfo:     pagescript.AnnotatePageInfo,
 			MarkerPaint:  pagescript.AnnotateMarkerPaint,
 			RegionPaint:  pagescript.AnnotateRegionPaint,

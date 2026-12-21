@@ -618,7 +618,7 @@ function ListPane({ list, filters, setFilters, refreshing, reload, onOpen, onNew
   const selecting = selected.length > 0;
   return html`<div class="flex-1 min-h-0 flex flex-col">
     ${selecting ? html`
-      <div class="flex items-center gap-1.5 min-h-11 px-2 py-1.5 border-b border-line shrink-0 flex-wrap">
+      <div class="flex items-center gap-1.5 min-h-11 px-2 py-1.5 border-b border-line shrink-0 flex-wrap window-drag">
         <span class="text-[13px] font-medium px-1">${selected.length} selected</span>
         <div class="flex-1"></div>
         <${BulkStatusMenu} onPick=${(v) => bulk('status', v)} disabled=${busy} />
@@ -628,7 +628,7 @@ function ListPane({ list, filters, setFilters, refreshing, reload, onOpen, onNew
         <${IconButton} icon="trash" size=${15} label="Delete selected" disabled=${busy} onClick=${() => bulk('delete')} class="size-8 text-bad" />
         <${IconButton} icon="x" size=${15} label="Clear selection" onClick=${() => setSelected([])} class="size-8" />
       </div>` : html`
-      <div class="flex items-center gap-1.5 h-11 px-2 border-b border-line shrink-0">
+      <div class="flex items-center gap-1.5 h-11 px-2 border-b border-line shrink-0 window-drag">
         <div class="relative flex-1 min-w-0">
           <${Icon} name="search" size=${13} class="absolute left-2.5 top-1/2 -translate-y-1/2 text-faint pointer-events-none" />
           <input ref=${searchRef} class=${cx(inputCls, 'pl-7', draft && 'pr-8')} placeholder="Search tickets or #12" aria-label="Search tickets"
@@ -950,7 +950,7 @@ function TicketBody({ detail, projectId, threads, onOpenTicket, reloadQuiet, mut
 
   const readonly = archived || busy;
   return html`<div class="flex-1 min-h-0 flex flex-col">
-    <div class="flex items-center gap-1 h-11 px-2 border-b border-line shrink-0">
+    <div class="flex items-center gap-1 h-11 px-2 border-b border-line shrink-0 window-drag">
       <${IconButton} icon="arrowLeft" size=${15} label="Back to the list" onClick=${onBack} class="size-8" />
       <${ReferenceSource} candidate=${ticketCandidate(t)} class="inline-flex items-center">
         <span class="text-[12px] text-faint font-mono px-1 inline-flex items-center gap-1"><${Icon} name="more" size=${11} class="opacity-60" />${t.ref}</span>
@@ -1819,7 +1819,7 @@ function NewTicket({ projectId, threads, onCancel, onCreated }) {
     ...threads.map((x) => ({ value: x.id, text: threadName(x) })),
   ];
   return html`<div class="flex-1 min-h-0 flex flex-col">
-    <div class="flex items-center gap-1 h-11 px-2 border-b border-line shrink-0">
+    <div class="flex items-center gap-1 h-11 px-2 border-b border-line shrink-0 window-drag">
       <${IconButton} icon="arrowLeft" size=${15} label="Cancel" onClick=${onCancel} class="size-8" />
       <span class="text-[13px] font-medium px-1">New ticket</span>
     </div>

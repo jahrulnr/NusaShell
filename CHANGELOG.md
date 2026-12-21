@@ -118,6 +118,9 @@ NusaShell Desktop releases separately; its notes are in [desktop/electron/CHANGE
 - Saving a memory no longer waits on unbounded embedding calls: the memory's vector and the similar-memory look now share a ten-second budget, so a slow or dead embedding endpoint cannot stall a save. (#341)
 - A bare host on your local network (`localhost`, a private or loopback IP, a single-label name, or a `.local`/`.lan` name) now opens over `http://`; any other bare host still opens over `https://`. (#344)
 - The desktop browser no longer fails silently on an untrusted certificate: the tab shows a "Certificate not trusted" banner with **Trust and reload**, and trust is kept per profile and certificate. A page that asks for HTTP sign-in now shows a sign-in dialog, with an option to save the login for that site. (#344)
+- **Annotate in the desktop native browser keeps the picked element marked.** The outline used to vanish on click, the comment box opened at the top of the view, and the hover outline flickered; the picked box now keeps a solid accent outline in the slot while its comment is open, the comment anchors just below the box (above it when there is no room), and the in-page hover stays still until the comment closes. No contract or stored-data change. (#346)
+- **The browser toolbar's saved-login hint no longer overflows the row.** The helper text under the Fill login select pushed the device picker past the panel edge; the wording now lives on the control's tooltip, and the annotate and recording rows keep their buttons at full size while their labels truncate. (#348)
+- The thread header shows one right-panel toggle in place of the browser, files, git, board, terminal, and links icons; the linked-chat menu moved into the Thread actions menu. Empty space in the header and sidebar top row drags the desktop window. (#347)
 
 ## [0.2.0] - 2026-12-18
 

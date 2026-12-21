@@ -20,6 +20,7 @@ test('a view keeps only what another page could send', () => {
     { key: 'f3', status: 'ready', pickId: 'pk_1', marker: 1, comment: 'this', screenshot: true, kind: 'element', label: '<a>', name: '[1] <a>' },
   ];
   r.pane = 'files';
+  r.paneLast = 'terminal';
   r.browserUrl = 'https://example.com/';
   assert.deepEqual(viewOf(r), {
     draft: 'see @a.go please',
@@ -30,18 +31,20 @@ test('a view keeps only what another page could send', () => {
       { key: 'f3', pickId: 'pk_1', marker: 1, comment: 'this', screenshot: true, kind: 'element', label: '<a>', name: '[1] <a>' },
     ],
     pane: 'files',
+    lastPane: 'terminal',
     browserUrl: 'https://example.com/',
   });
 });
 
 test('a kept view fills an untouched room, and what the owner did here wins', () => {
-  const doc = { draft: 'half a thought', quotes: [{ key: 'q', text: 'x', reply: '' }], files: [{ key: 'f', id: 'up_2', name: 'n' }], pane: 'terminal' };
+  const doc = { draft: 'half a thought', quotes: [{ key: 'q', text: 'x', reply: '' }], files: [{ key: 'f', id: 'up_2', name: 'n' }], pane: 'terminal', lastPane: 'files' };
   const empty = room('c_fill');
   applyView(empty, doc);
   assert.equal(empty.draft, 'half a thought');
   assert.equal(empty.caret, 'half a thought'.length);
   assert.equal(empty.files[0].status, 'ready');
   assert.equal(empty.pane, 'terminal');
+  assert.equal(empty.paneLast, 'files');
 
   const typed = room('c_typed');
   typed.draft = 'mine';

@@ -154,7 +154,12 @@ test('inside the desktop shell the active tab gets the slot with both data attri
     assert.ok(el, 'no slot rendered');
     assert.equal(el.getAttribute('data-conversation-id'), 'c1');
     assert.equal(el.getAttribute('data-tab-id'), 't1', 'the active tab is t1');
-    for (const cls of ['flex-1', 'min-h-0', 'min-w-0', 'ml-2']) assert.ok(el.className.split(/\s+/).includes(cls), 'missing ' + cls);
+    // The slot fills a relative wrapper that also hosts the pending-mark
+    // overlay — a sibling, never a child, so the covered probe still
+    // sees it and hides the native view while a comment is open.
+    const wrap = el.parentElement;
+    for (const cls of ['relative', 'flex-1', 'min-h-0', 'min-w-0', 'ml-2']) assert.ok(wrap.className.split(/\s+/).includes(cls), 'missing ' + cls);
+    for (const cls of ['absolute', 'inset-0']) assert.ok(el.className.split(/\s+/).includes(cls), 'missing ' + cls);
     assert.equal(host.querySelectorAll('[data-native-browser-slot]').length, 1, 'exactly one slot');
     assert.equal(sockets.length, opened, 'the live socket opened under native');
     assert.equal(host.textContent.includes('Connecting'), false, 'a connecting state showed');
@@ -561,6 +566,101 @@ test('only one native annotate POST is in flight; a second pick queues behind it
   } finally { done(); }
 });
 
+// accentBoxes finds the pending-mark outline: the accent-bordered box
+// the overlay draws in the slot's place — never a child of the slot
+// itself, so the covered probe still hides the native view.
+const accentBoxes = (host) => [...host.querySelectorAll('div')].filter((el) =>
+  el.classList.contains('border-accent') && el.classList.contains('border-2'));
+
+test('a pending native pick draws the solid outline from the rect beside the slot', async () => {
+  setUA(DESKTOP_UA);
+  mockApi({ 'POST /api/conversations/c1/browser/annotate': PICK });
+  const { host, done } = await mountAnn({ armed: true, pick: { x: 125, y: 90, seq: 1 } });
+  try {
+    await until('the annotate POST', () => annotateCalls().length === 1);
+    await until('the comment dialog', () => host.querySelector('[role="dialog"]'));
+    const boxes = accentBoxes(host);
+    assert.equal(boxes.length, 1, 'expected exactly the pending outline');
+    const box = boxes[0];
+    assert.equal(box.style.left, '120px');
+    assert.equal(box.style.top, '80px');
+    assert.equal(box.style.width, '20px');
+    assert.equal(box.style.height, '20px');
+    assert.ok(!box.classList.contains('border-dashed'), 'the element outline is dashed');
+    assert.ok(box.classList.contains('pointer-events-none'), 'the outline intercepts the pointer');
+    const el = slot(host);
+    assert.ok(el, 'the slot is gone while pending');
+    assert.equal(el.contains(box), false, 'the outline rendered inside the slot — the view would cover it');
+    assert.equal(el.parentElement.contains(box), true, 'the outline is not over the slot');
+    // The comment anchors to the same rect inside the slot's overlay.
+    const dialog = host.querySelector('[role="dialog"]');
+    assert.ok(dialog, 'the comment dialog missing');
+    assert.equal(dialog.parentElement.contains(box), true, 'outline and comment are not siblings');
+  } finally { done(); }
+});
+
+test('a pending native page pick keeps the top placement and no outline', async () => {
+  setUA(DESKTOP_UA);
+  mockApi({ 'POST /api/conversations/c1/browser/annotate': { ...PICK, descriptor: { kind: 'page', pageUrl: 'https://a.test/', title: 'Alpha' } } });
+  const { host, done } = await mountAnn({ armed: true });
+  try {
+    textButton(host, 'Whole page').dispatchEvent(new Ev('click'));
+    await until('the page annotate POST', () => annotateCalls().length === 1);
+    await until('the comment dialog', () => host.querySelector('[role="dialog"]'));
+    assert.equal(accentBoxes(host).length, 0, 'a page pick drew an element outline');
+  } finally { done(); }
+});
+
+// withBoxMetrics gives the comment dialog and its slot-sized host real
+// measurements so MarkComment's below-or-above math runs; the shim's
+// layout getters all answer 0 otherwise.
+function withBoxMetrics(fn) {
+  const proto = Object.getPrototypeOf(doc.createElement('div'));
+  const names = ['offsetWidth', 'offsetHeight', 'clientWidth', 'clientHeight'];
+  const saved = names.map((n) => [n, Object.getOwnPropertyDescriptor(proto, n)]);
+  Object.defineProperty(proto, 'offsetWidth', { configurable: true, get() { return this.getAttribute('role') === 'dialog' ? 200 : 0; } });
+  Object.defineProperty(proto, 'offsetHeight', { configurable: true, get() { return this.getAttribute('role') === 'dialog' ? 100 : 0; } });
+  Object.defineProperty(proto, 'clientWidth', { configurable: true, get() { return 800; } });
+  Object.defineProperty(proto, 'clientHeight', { configurable: true, get() { return 600; } });
+  return Promise.resolve().then(fn).finally(() => {
+    for (const [n, d] of saved) {
+      if (d) Object.defineProperty(proto, n, d);
+      else delete proto[n];
+    }
+  });
+}
+
+test('the native comment anchors below the pick and flips above at the bottom edge', async () => {
+  setUA(DESKTOP_UA);
+  const TOP = { ...PICK, pickId: 'p1', descriptor: { kind: 'element', tagName: 'p', selector: 'p', rect: { x: 100, y: 100, width: 50, height: 20 } } };
+  const BOTTOM = { ...PICK, pickId: 'p2', descriptor: { kind: 'element', tagName: 'p', selector: 'p', rect: { x: 100, y: 560, width: 50, height: 20 } } };
+  let n = 0;
+  mockApi({ 'POST /api/conversations/c1/browser/annotate': () => (++n === 1 ? TOP : BOTTOM) });
+  const { host, show, done } = await mountAnn({ armed: true });
+  try {
+    await withBoxMetrics(async () => {
+      show({ armed: true, pick: { x: 1, y: 1, seq: 1 } });
+      await until('the first annotate POST', () => annotateCalls().length === 1);
+      await until('the comment dialog', () => host.querySelector('[role="dialog"]'));
+      const dialog = host.querySelector('[role="dialog"]');
+      // Centered on the 50px box at x=100 → 100+25-100; 10px under its
+      // bottom edge at y=120 → 130, inside the 800x600 slot.
+      await until('the comment placed', () => dialog.style.left === '25px');
+      assert.equal(dialog.style.top, '130px', 'the comment did not sit below the box');
+      // Cancel consumes the pick; the next one lands 10px above the box
+      // because below it there is no room in the slot.
+      textButton(host, 'Cancel').dispatchEvent(new Ev('click'));
+      await until('the dialog to close', () => !host.querySelector('[role="dialog"]'));
+      show({ armed: true, pick: { x: 2, y: 2, seq: 2 } });
+      await until('the second annotate POST', () => annotateCalls().length === 2);
+      await until('the comment dialog again', () => host.querySelector('[role="dialog"]'));
+      const again = host.querySelector('[role="dialog"]');
+      await until('the comment placed again', () => again.style.left === '25px');
+      assert.equal(again.style.top, '450px', 'the comment did not flip above the box');
+    });
+  } finally { done(); }
+});
+
 // ---------- P3b3: native recording bar + console ----------
 
 // mountRec renders the panel with a given status recording, the way the
@@ -828,8 +928,10 @@ test('the native login-fill select lists page logins and POSTs autofill once', a
     await sleep(40);
     assert.equal(autofillPost().length, 1, 'a second autofill stacked');
     await until('the status applied', () => applied.length === 1);
-    // The hint renders with the select, same copy as chromedp.
-    assert.ok(host.textContent.includes('The saved credential is typed into the page this thread is driving'));
+    // The hint moved off the row and onto the fill control's tooltip.
+    assert.ok(!host.textContent.includes('The saved credential is typed into the page this thread is driving'));
+    assert.equal(selectLabelled(host, 'Fill a saved login').closest('[title]')?.getAttribute('title'),
+      'The saved credential is typed into the page this thread is driving');
   } finally { done(); }
 });
 

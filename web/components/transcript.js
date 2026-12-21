@@ -226,6 +226,7 @@ function openTicketLink(ev, room) {
   if (!a || ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey) return false;
   ev.preventDefault();
   room.pane = 'board';
+  room.paneLast = 'board';
   room.boardOpen = { ref: a.dataset.ticket, at: Date.now() };
   emit();
   return true;

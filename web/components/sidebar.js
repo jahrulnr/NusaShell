@@ -250,7 +250,7 @@ export function Sidebar({ compact = false, onToggleCompact } = {}) {
     </button>`}`;
 
   return html`<nav aria-label="Threads" class="flex flex-col h-full w-full bg-panel">
-    <div class=${cx('flex shrink-0 items-center gap-2 px-3', compact ? 'flex-col py-2' : 'h-12', desktop && !compact && 'md:max-lg:gap-1 md:max-lg:px-2')}>
+    <div class=${cx('flex shrink-0 items-center gap-2 px-3 window-drag', compact ? 'flex-col py-2' : 'h-12', desktop && !compact && 'md:max-lg:gap-1 md:max-lg:px-2')}>
       <${Logo} size=${22} />
       <span class=${cx('min-w-0 truncate font-semibold tracking-tight', compact && 'hidden')}>NusaShell</span>
       <span class=${cx('size-1.5 shrink-0 rounded-full', !compact && 'ml-1', desktop && !compact && 'md:max-lg:ml-0', s.conn === 'open' ? 'bg-ok' : s.conn === 'connecting' ? 'bg-warn' : 'bg-bad')}

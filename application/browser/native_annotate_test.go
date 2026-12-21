@@ -283,7 +283,8 @@ func TestNativeAnnotatePreview(t *testing.T) {
 	}
 }
 
-// Clear removes the badge through the same remover program, best-effort.
+// Clear consumes the recorded pick and removes the badge through the
+// pick-clear program, best-effort.
 func TestNativeAnnotateClear(t *testing.T) {
 	app, conn, _, _ := nativeFixture(t)
 	ctx := context.Background()
@@ -295,11 +296,11 @@ func TestNativeAnnotateClear(t *testing.T) {
 	app.ClearAnnotate(ctx, "c1")
 	found := false
 	for _, e := range evalExprs(nb) {
-		if e == pagescript.AnnotateMarkerRemove {
+		if e == pagescript.AnnotatePickClear {
 			found = true
 		}
 	}
 	if !found {
-		t.Fatalf("clear did not evaluate the remover: %v", evalExprs(nb))
+		t.Fatalf("clear did not evaluate the pick clearer: %v", evalExprs(nb))
 	}
 }

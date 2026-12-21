@@ -109,7 +109,7 @@ export function SidePane({ room: r, browser, pane, setPane }) {
     style=${state.prefs.threadSidePaneWidth ? { '--pane-width': `${state.prefs.threadSidePaneWidth}px` } : undefined}
     class="thread-sidepane fixed inset-0 z-30 flex min-w-0 flex-col bg-bg lg:relative lg:z-auto lg:shrink-0 lg:border-l lg:border-line">
     <${PaneSplitter} edge="right" label="Resize thread side pane" panelRef=${aside} pref="threadSidePaneWidth" />
-    <div class="flex items-center gap-1 h-12 px-2 border-b border-line shrink-0" role="tablist">
+    <div class="flex items-center gap-1 h-12 px-2 border-b border-line shrink-0 window-drag" role="tablist">
       ${shown.map((t) => html`<${TabButton} key=${t.id} tab=${t} active=${pane === t.id} onClick=${() => setPane(t.id)}>
         ${t.id === 'browser' && browser.open && html`<span class="size-1.5 rounded-full bg-ok"></span>`}
       <//>`)}

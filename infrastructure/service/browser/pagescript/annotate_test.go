@@ -75,6 +75,12 @@ func TestAnnotatePickerInstall(t *testing.T) {
 			t.Errorf("picker install lacks the %s listener", ev)
 		}
 	}
+	// A recorded pick owns the outline: the hover must not redraw the box
+	// or chip while window.__nusaAnnotate stands — that redraw is the
+	// flicker the pending comment showed.
+	if !strings.Contains(p, "if (window.__nusaAnnotate) { hide(); return; }") {
+		t.Error("picker hover is not suppressed while a pick is recorded")
+	}
 }
 
 // Disarm removes every listener the install recorded, takes the overlay
@@ -95,6 +101,25 @@ func TestAnnotatePickerOffAndRead(t *testing.T) {
 	read := AnnotatePickerRead
 	if !strings.Contains(read, "__nusaAnnotate") || !strings.Contains(read, "null") {
 		t.Fatalf("picker read = %q", read)
+	}
+}
+
+// Consuming a pick deletes the record — the hover's suppression lifts on
+// the next pointer move — and takes the badge down like MarkerRemove,
+// without disarming the picker.
+func TestAnnotatePickClear(t *testing.T) {
+	c := AnnotatePickClear
+	for _, want := range []string{
+		"delete window.__nusaAnnotate",
+		"__nusashell_marker",
+		"remove()",
+	} {
+		if !strings.Contains(c, want) {
+			t.Errorf("pick clear lacks %q", want)
+		}
+	}
+	if strings.Contains(c, "__nusaAnnotatePicker") || strings.Contains(c, "removeEventListener") {
+		t.Error("pick clear disarms the picker — it must only consume the pick")
 	}
 }
 

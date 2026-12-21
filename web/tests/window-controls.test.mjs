@@ -40,12 +40,11 @@ const { WindowControls } = await import('../components/window-controls.js');
 mockApi({});
 
 const room = { id: 'c1', key: 'c1', info: { title: 'Test thread' }, catalog: { items: [] }, sel: {} };
-const browser = { open: false, panel: false, setPanel() {} };
 
-function mountHeader() {
+function mountHeader(pane = null) {
   const host = doc.createElement('div');
   doc.body.appendChild(host);
-  render(html`<${Header} room=${room} browser=${browser} pane=${null} setPane=${() => {}} />`, host);
+  render(html`<${Header} room=${room} pane=${pane} setPane=${() => {}} />`, host);
   return { host, done: () => { render(null, host); host.remove(); } };
 }
 

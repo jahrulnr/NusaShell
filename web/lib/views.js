@@ -36,6 +36,7 @@ export function viewOf(r) {
   // still kept, so a phone does not close it for the desktop.
   const pane = r.pane === undefined ? r.paneKept : r.pane;
   if (pane) doc.pane = pane;
+  if (r.paneLast) doc.lastPane = r.paneLast;
   if (r.browserUrl) doc.browserUrl = r.browserUrl;
   // The side panes' kept slices (r.panes, WebUI-owned): a folder with its
   // dotfile toggle, a repository root with its commit-message draft. An
@@ -84,6 +85,7 @@ export function applyView(r, doc, wide = true) {
     if (wide) r.pane = doc.pane;
     else r.paneKept = doc.pane;
   }
+  if (r.paneLast === undefined && typeof doc.lastPane === 'string') r.paneLast = doc.lastPane;
   if (!r.browserUrl && typeof doc.browserUrl === 'string') r.browserUrl = doc.browserUrl;
   // The panes slices restore on their own guard: once r.panes exists —
   // restored or written in this page — it always wins over the kept copy.

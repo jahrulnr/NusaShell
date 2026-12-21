@@ -12,9 +12,11 @@ import { setupWizardVisible } from '../lib/setup.js';
 import { takeSetupSignInResult } from '../lib/keysignin.js';
 import { Composer } from './composer.js';
 import { PersonaChips, personaHeading } from './personas.js';
-import { LabelChip, LinksButton } from './links.js';
-import { useBrowser, BrowserButton } from './browser.js';
-import { SidePane, PaneButtons } from './sidepane.js';
+import { LabelChip, LinksMenu } from './links.js';
+import { useBrowser } from './browser.js';
+import { SidePane, paneTabs, paneProjectId } from './sidepane.js';
+import { useGitRepos } from '../lib/git.js';
+import { placeParams } from '../lib/place.js';
 import { SelectionBar } from './selectionbar.js';
 import { WindowControls } from './window-controls.js';
 
@@ -22,7 +24,20 @@ export function MenuButton() {
   return html`<${IconButton} icon="sidebar" label="Open sidebar" class="md:hidden" onClick=${() => { state.sidebarOpen = true; emit(); }} />`;
 }
 
-export function Header({ room: r, browser, pane, setPane }) {
+// PaneToggle is the header's one pane control: it closes an open side
+// pane and reopens it on the last tab used (browser when none was, or
+// when that tab is no longer offered here — a kept pane can outlive the
+// folder or workers it belonged to).
+function PaneToggle({ room: r, pane, setPane }) {
+  const repos = useGitRepos(placeParams(r));
+  const offered = paneTabs(paneProjectId(r), repos, r.workers?.items?.length || 0);
+  const last = r.paneLast && offered.some((t) => t.id === r.paneLast) ? r.paneLast : 'browser';
+  return html`<${IconButton} icon="panelRight" size=${15} label="Toggle right panel" title="Right panel"
+    aria-pressed=${!!pane} active=${!!pane}
+    onClick=${() => setPane(pane ? null : last)} />`;
+}
+
+export function Header({ room: r, pane, setPane }) {
   const [menu, setMenu] = useState(false);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
@@ -70,9 +85,7 @@ export function Header({ room: r, browser, pane, setPane }) {
         <${Icon} name="folder" size=${14} /><span class="truncate max-w-56">${ws.split('/').pop()}</span>
       </span>`}
     </div>
-    ${!editing && html`<${BrowserButton} browser=${browser} />
-    <${PaneButtons} pane=${pane} setPane=${setPane} room=${r} />
-    <${LinksButton} room=${r} />`}
+    ${!editing && html`<${PaneToggle} room=${r} pane=${pane} setPane=${setPane} />`}
     ${!editing && html`<div class="relative">
       <${IconButton} icon="more" label="Thread actions" onClick=${() => setMenu(!menu)} aria-expanded=${menu} />
       <${Popover} open=${menu} onClose=${() => setMenu(false)} placement="bottom-end" label="Thread actions" class="sm:w-56 py-1">
@@ -95,6 +108,7 @@ export function Header({ room: r, browser, pane, setPane }) {
           title="Download the whole thread as JSON" class="w-full flex items-center gap-2.5 px-3 h-9 hover:bg-hover">
           <${Icon} name="download" size=${15} /> Export as JSON
         </a>
+        <${LinksMenu} room=${r} />
         <div class="my-1 border-t border-line"></div>
         ${boss
           ? html`<button type="button" disabled=${isBusy(r) || !!r.command || !r.info?.messageCount}
@@ -121,8 +135,9 @@ export function ChatView({ id }) {
   useStore();
   const r = room(id);
   // The pane belongs to the room, so it is kept with the thread's view.
+  // paneLast remembers the tab so the header toggle can reopen it.
   const pane = r.pane || null;
-  const setPane = (p) => { r.pane = p; emit(); };
+  const setPane = (p) => { if (p) r.paneLast = p; r.pane = p; emit(); };
   const browser = useBrowser(r, pane, setPane);
   const scroller = useRef();
   const follow = useFollow(scroller, { key: id, startAway: !!(r.scrollAnchor && !r.scrollAnchor.bottom) });
@@ -142,7 +157,7 @@ export function ChatView({ id }) {
 
   if (state.deleting.includes(r.id)) {
     return html`<div class="flex flex-col h-full min-w-0">
-      <${Header} room=${r} browser=${browser} pane=${pane} setPane=${setPane} />
+      <${Header} room=${r} pane=${pane} setPane=${setPane} />
       <div class="flex-1 grid place-items-center p-6 text-center">
         <div class="flex items-center gap-2 text-muted"><${Spinner} /> Deleting thread…</div>
       </div>
@@ -151,7 +166,7 @@ export function ChatView({ id }) {
 
   return html`<div class="flex h-full min-w-0">
   <div class="flex-1 flex flex-col h-full min-w-0">
-    <${Header} room=${r} browser=${browser} pane=${pane} setPane=${setPane} />
+    <${Header} room=${r} pane=${pane} setPane=${setPane} />
     ${isBossRoom({ id: r.id, ...r.info }) && html`<${BossStrip} room=${r} />`}
     ${r.info?.sidekickOf && html`<${SidekickStrip} />`}
     ${r.info?.workerOf && html`<${WorkerStrip} workerOf=${r.info.workerOf} />`}
@@ -301,7 +316,7 @@ export function HomeView() {
     && (s.providers.status === 'loading' || s.agents.status === 'loading');
   const controls = !setup && !waiting;
   const pane = controls ? r.pane || null : null;
-  const setPane = (p) => { r.pane = p; emit(); };
+  const setPane = (p) => { if (p) r.paneLast = p; r.pane = p; emit(); };
   const browser = useBrowser(r, pane, setPane);
   // The new thread is already a conversation: it keeps the thread view's
   // scroller and composer row, so the first send draws the transcript in
@@ -325,8 +340,7 @@ export function HomeView() {
       <header class=${cx('flex items-center gap-1 h-12 px-2 sm:px-3 shrink-0 window-drag', controls && 'border-b border-line', !controls && 'md:hidden')}>
         <${MenuButton} />
         <div class="flex-1"></div>
-        ${controls && html`<${BrowserButton} browser=${browser} />
-        <${PaneButtons} pane=${pane} setPane=${setPane} room=${r} />`}
+        ${controls && html`<${PaneToggle} room=${r} pane=${pane} setPane=${setPane} />`}
         <${WindowControls} />
       </header>
       ${!controls && html`<div class="flex-1 min-h-0 overflow-y-auto">
