@@ -113,6 +113,8 @@ NusaShell Desktop releases separately; its notes are in [desktop/electron/CHANGE
 - **Files → Reference in message stays with the open Studio draft.** It no longer sends you back to the last thread when a new draft is open. A first send keeps showing the in-progress turn while the new thread record is being saved, instead of flashing “Thread not found.”
 - **Phones no longer show a drag-and-drop hint above the Studio composer.** The Image and Video hints are hidden on coarse-pointer touch screens while the paperclip attach button stays; mouse screens keep the hint unchanged.
 - A queued owner input whose turn fails before dispatch (a provider or model that no longer exists, for example) now holds as failed instead of replaying on every idle. Resume or cancel it from the queue.
+- The compacted summary block in the transcript now has a bottom margin, so it no longer sits flush against the card below it. (#343)
+- Saving a memory no longer waits on unbounded embedding calls: the memory's vector and the similar-memory look now share a ten-second budget, so a slow or dead embedding endpoint cannot stall a save. (#341)
 
 ## [0.2.0] - 2026-12-18
 

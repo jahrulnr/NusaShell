@@ -1346,7 +1346,7 @@ export function Transcript({ room, scroller, onAnchorLost }) {
       // thin rule naming it, not a bubble — the summary it kept stays one
       // click behind the line. The flanking rules give the label all the
       // room that is left, so at any width the word stays whole.
-      case 'compaction': return html`<details key=${it.id} class="text-[13px] text-muted">
+      case 'compaction': return html`<details key=${it.id} class="text-[13px] text-muted mb-4">
         <summary class="list-none cursor-pointer py-1" title="History compacted — read the summary it kept">
           <span role="separator" aria-label="History compacted" class="flex items-center gap-3">
             <span class="flex-1 border-t border-line"></span>

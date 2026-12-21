@@ -47,6 +47,13 @@ const (
 	rerankTimeout = 3 * time.Second
 )
 
+// embedBudget bounds the embedding work one use adds on top of its
+// answer — a saved memory's vector, a query vector, the backfill batch.
+// Vectors are enrichment: a missing one backfills on a later search, so
+// a slow or dead embedding endpoint may cost the vectors and the
+// semantic hits, never the use case itself. A var so a test can shorten it.
+var embedBudget = 10 * time.Second
+
 // Reranker scores documents against a query, one score per document in
 // order; a higher score ranks first. Nil scores with no error mean reranking
 // is off, and the caller keeps its order.
@@ -357,9 +364,14 @@ func (a *App) Save(ctx context.Context, convID string, in SaveInput) (SaveResult
 	if err != nil {
 		return SaveResult{}, err
 	}
-	a.embedOne(ctx, m)
+	// The memory is durable; its vector and the similar-memory look are
+	// enrichment, so they share one budget a slow embedding endpoint
+	// cannot overrun.
+	ectx, cancel := context.WithTimeout(ctx, embedBudget)
+	defer cancel()
+	a.embedOne(ectx, m)
 	res := SaveResult{Memory: a.view(m), Created: created}
-	hits, err := a.search(ctx, p.scopes, m.Description()+"\n"+m.Body(), similarLimit+1)
+	hits, err := a.search(ectx, p.scopes, m.Description()+"\n"+m.Body(), similarLimit+1)
 	if err != nil {
 		a.log.Warn("memory: could not look for similar memories", "err", err)
 	}
@@ -435,7 +447,9 @@ func (a *App) embedOne(ctx context.Context, m *aggregate.Memory) {
 	if a.embed == nil {
 		return
 	}
-	vecs, model, err := a.embed.Embed(ctx, []string{document(m)}, dservice.EmbedDocument)
+	ectx, cancel := context.WithTimeout(ctx, embedBudget)
+	vecs, model, err := a.embed.Embed(ectx, []string{document(m)}, dservice.EmbedDocument)
+	cancel()
 	if err != nil {
 		a.log.Warn("memory: could not embed", "memory", m.ID(), "err", err)
 		return
@@ -642,7 +656,9 @@ func (a *App) semantic(ctx context.Context, scopes []valueobject.MemoryScope, qu
 	if a.embed == nil {
 		return nil
 	}
-	q, model, err := a.embed.Embed(ctx, []string{query}, dservice.EmbedQuery)
+	ectx, cancel := context.WithTimeout(ctx, embedBudget)
+	defer cancel()
+	q, model, err := a.embed.Embed(ectx, []string{query}, dservice.EmbedQuery)
 	if err != nil {
 		a.log.Warn("memory: could not embed a query", "err", err)
 		return nil
@@ -650,12 +666,12 @@ func (a *App) semantic(ctx context.Context, scopes []valueobject.MemoryScope, qu
 	if model == "" || len(q) != 1 {
 		return nil
 	}
-	vecs, err := a.repo.Embeddings(ctx, model, scopes)
+	vecs, err := a.repo.Embeddings(ectx, model, scopes)
 	if err != nil {
 		a.log.Warn("memory: could not read embeddings", "err", err)
 		return nil
 	}
-	a.backfill(ctx, model, scopes, vecs)
+	a.backfill(ectx, model, scopes, vecs)
 	out := make(map[string]float64, len(vecs))
 	for id, v := range vecs {
 		if c := cosine(q[0], v); c > 0 {

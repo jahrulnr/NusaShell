@@ -363,6 +363,16 @@ func (app *ConversationApp) drainIfPending(convID string) {
 		// it; strict FIFO means nothing behind it may pass.
 		return
 	}
+	// A replay already posted for this head is still running: the record
+	// stays waiting until that job's claim or hold lands, so offering it
+	// again would admit a duplicate whose resolve pays twice before its
+	// own claim refuses it.
+	app.mu.Lock()
+	offered := app.drainOffered[convID]
+	app.mu.Unlock()
+	if offered != nil && offered.InputID == head.InputID() {
+		return
+	}
 	j, err := replayAcceptedInput(deps, convID, head)
 	if err != nil {
 		return
@@ -370,7 +380,22 @@ func (app *ConversationApp) drainIfPending(convID string) {
 	// postIdle's guarded submit is the atomic check: a turn, wake, or
 	// continuation that claimed the room since the read above refuses
 	// this post, and the next idle offers the head again.
-	_, _ = app.postIdle(convID, j)
+	if _, err := app.postIdle(convID, j); err != nil {
+		return
+	}
+	app.mu.Lock()
+	app.drainOffered[convID] = j
+	app.mu.Unlock()
+	// The offer stands until the job's result lands — its claim, hold,
+	// or quiet defer is what moves the record off waiting.
+	go func() {
+		<-j.Result
+		app.mu.Lock()
+		if app.drainOffered[convID] == j {
+			delete(app.drainOffered, convID)
+		}
+		app.mu.Unlock()
+	}()
 }
 
 // replayAcceptedInput rebuilds the submission a durable record describes

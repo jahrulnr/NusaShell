@@ -992,7 +992,7 @@ func TestSessionSystemPrompt(t *testing.T) {
 	if !strings.Contains(string(raw), `"systemPrompt":{"mode":"append"`) || !strings.Contains(got, "NusaShell") {
 		t.Fatalf("session/new = %s", raw)
 	}
-	if !strings.Contains(got, "`skill` MCP server") || !strings.Contains(got, "read_resource") || !strings.Contains(got, "use `list` for discovery") {
+	if !strings.Contains(got, "`skill` MCP server") || !strings.Contains(got, "read_resource") || !strings.Contains(got, "Use `list` for discovery") {
 		t.Fatalf("session instructions do not explain the skill MCP catalog: %s", raw)
 	}
 	for _, name := range []string{"nusashell", "coding-workflow", "playrole"} {

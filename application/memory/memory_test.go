@@ -423,6 +423,40 @@ func TestSaveSucceedsWhenEmbeddingFails(t *testing.T) {
 	}
 }
 
+// blockingEmbedder answers only when its context ends or after delay — a
+// stand-in for an embedding endpoint that never answers in time.
+type blockingEmbedder struct{ delay time.Duration }
+
+func (e *blockingEmbedder) Embed(ctx context.Context, _ []string, _ dservice.EmbedPurpose) ([][]float32, string, error) {
+	select {
+	case <-ctx.Done():
+		return nil, "", ctx.Err()
+	case <-time.After(e.delay):
+		return [][]float32{{1, 0}}, "p/e", nil
+	}
+}
+
+// A dead embedding endpoint must not hold a save: the memory is durable
+// before the enrichment runs, and the enrichment shares one budget.
+func TestSaveBoundsEmbeddingWait(t *testing.T) {
+	old := embedBudget
+	embedBudget = 300 * time.Millisecond
+	defer func() { embedBudget = old }()
+	emb := &blockingEmbedder{delay: 2 * time.Second}
+	app, _, _ := setup(t, emb)
+	start := time.Now()
+	got, err := app.Save(context.Background(), "c_web", SaveInput{Name: "dead-embed", Type: "project", Description: "d", Body: "b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("Save took %v with a dead embedding endpoint", elapsed)
+	}
+	if got.Memory.Name != "dead-embed" || !got.Created {
+		t.Fatalf("save lost its memory: %+v", got)
+	}
+}
+
 func TestRecallBlendsSemanticAndReportsSimilar(t *testing.T) {
 	emb := &embedder{}
 	app, _, _ := setup(t, emb)
