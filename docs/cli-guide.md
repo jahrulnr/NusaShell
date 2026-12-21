@@ -92,7 +92,7 @@ Running from source without building also works:
 go run ./cmd/nusashell
 ```
 
-Prebuilt Linux and Windows binaries (amd64 and arm64) come from each GitHub
+Prebuilt Linux, Windows, and macOS binaries (amd64 and arm64) come from each GitHub
 release. The installer downloads the latest one, verifies it against
 `SHA256SUMS`, and runs `nusashell serve install` with any arguments it was
 given:
@@ -107,11 +107,14 @@ irm https://raw.githubusercontent.com/jahrulnr/NusaShell/master/scripts/install.
 powershell -ExecutionPolicy Bypass -File install.ps1 -NoService
 ```
 
+> **Known limitation — macOS is untested.** The release binaries, `scripts/install.sh`, the launchd LaunchAgent, and in-app update for macOS are built and unit-tested on Linux only. No maintainer has run them on a Mac.
+
 Install that same binary for the current user. `nusashell serve install`
-copies it to `~/.local/bin/nusashell` on Linux and to
+copies it to `~/.local/bin/nusashell` on Linux and macOS and to
 `%LOCALAPPDATA%\NusaShell\bin\nusashell.exe` on Windows, then registers a
 WebUI service with the host's service manager — a systemd user unit where
-systemd is available, a logon Task Scheduler task on Windows. The CLI and
+systemd is available, a launchd LaunchAgent on macOS, a logon Task
+Scheduler task on Windows. The CLI and
 the WebUI are one executable: the service is the binary launched with
 `serve`, and it starts at login. On Windows the install also copies
 `nusashellw.exe` beside the CLI, a small GUI-subsystem launcher, and the
@@ -144,7 +147,7 @@ make install                            # build, install CLI, start WebUI at log
 
 `~/.local/bin` is already on `PATH` for a login shell once the directory
 exists. If the current shell does not see it, install prints the line to add
-(`export` on Linux, PowerShell on Windows). It does not edit shell startup
+(`export` on Linux and macOS, PowerShell on Windows). It does not edit shell startup
 files.
 
 `nusashell serve start`, `stop`, and `status` manage that service through the
@@ -160,8 +163,8 @@ to. `status` only reports whether the stored password was generated; it
 reads an existing database without creating, migrating, or writing it,
 and mints nothing.
 `--linger` on `serve install` asks the manager to keep the WebUI running
-after logout — on systemd that is `loginctl enable-linger`; Task Scheduler has
-no equivalent. Without it, the service starts at login and stops when the
+after logout — on systemd that is `loginctl enable-linger`; Task Scheduler
+and launchd have no equivalent. Without it, the service starts at login and stops when the
 session ends. Config and data directories are left in place by uninstall.
 
 The install also writes a per-user menu entry: a
@@ -178,6 +181,18 @@ schtasks /Run /TN nusashell     # start now
 schtasks /End /TN nusashell     # stop
 nusashell serve status          # Task Scheduler state
 ```
+
+On macOS the service is a per-user launchd LaunchAgent:
+
+- Label `ai.nusashell.agent`; the registration is the plist
+  `~/Library/LaunchAgents/ai.nusashell.agent.plist`.
+- The managed process's stdout and stderr append to
+  `~/Library/Logs/NusaShell/nusashell.log`.
+- `RunAtLoad` starts the service at login, and `KeepAlive` restarts it
+  after a non-zero exit.
+- There is no linger equivalent: `serve install --linger` prints
+  `nusashell: the launchd cannot keep the service running after logout;
+  --linger skipped`.
 
 Two soft dependencies are worth knowing about:
 
@@ -223,10 +238,10 @@ The restart depends on how the WebUI runs:
 
 There is no rollback. If the new binary does not start, install the previous
 release's binary from its GitHub release page with `nusashell serve install`.
-In-app install is available for Linux and Windows release builds (the Windows
-build downloads `nusashell-windows-<arch>.exe` and restarts the logon task);
-a macOS build keeps the check but shows the PowerShell or shell install
-command to run in a terminal. **Skip this version** hides the notice for that
+In-app install is available for Linux, Windows, and macOS release builds
+(the Windows build downloads `nusashell-windows-<arch>.exe` and restarts
+the logon task; the macOS build downloads `nusashell-darwin-<arch>` and
+restarts the LaunchAgent). **Skip this version** hides the notice for that
 release only, and About can show it again.
 
 ## Where things live

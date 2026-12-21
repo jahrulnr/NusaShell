@@ -1,7 +1,7 @@
 import { calls, mockApi } from './env.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { api, ApiError, errorText, onUnauthenticated, setCsrf } from '../lib/api.js';
+import { api, ApiError, errorText, onUnauthenticated, request, setCsrf } from '../lib/api.js';
 
 test('a failed call becomes an ApiError with the server\'s code and detail', async () => {
   mockApi({ 'GET /api/providers': [409, { code: 'conflict', detail: 'name taken', title: 'Conflict' }] });
@@ -10,6 +10,26 @@ test('a failed call becomes an ApiError with the server\'s code and detail', asy
     assert.deepEqual([err.status, err.code, err.message], [409, 'conflict', 'name taken']);
     return true;
   });
+});
+
+test('a response body that stalls is aborted and rejects with timeout', async () => {
+  const fetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async (_path, { signal }) => ({
+      status: 200,
+      text: () => new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      }),
+    });
+    await assert.rejects(request('GET', '/api/stalled', { timeout: 20 }), (err) => {
+      assert.ok(err instanceof ApiError);
+      assert.equal(err.code, 'timeout');
+      assert.equal(err.message, 'The server took too long to answer.');
+      return true;
+    });
+  } finally {
+    globalThis.fetch = fetch;
+  }
 });
 
 test('a non-JSON failure still says something usable', async () => {
@@ -125,6 +145,31 @@ test('a change is read by id, and a revert sends the owner\'s reason', async () 
   assert.deepEqual(calls[1].body, { reason: 'wrong steps' });
   await api.revertSkillChange('sprop_2');
   assert.deepEqual(calls[2].body, { reason: '' });
+});
+
+test('comment edit and delete hit the comment routes with the display ref stripped', async () => {
+  mockApi({
+    'PATCH /api/projects/p1/tickets/12/comments/': { id: 'cm_1', seq: 4, body: 'edited', author: { kind: 'owner' }, files: [], createdAt: 'x' },
+    'DELETE /api/projects/p1/tickets/12/comments/': [204, null],
+    'GET /api/projects/p1/tickets/12/comments/': { id: 'cm_7', seq: 7, body: 'fetched', author: { kind: 'owner' }, files: [], createdAt: 'y' },
+  });
+  const edited = await api.editTicketComment('p1', '#12', 'cm_1', 'edited');
+  assert.equal(calls[0].method, 'PATCH');
+  assert.equal(calls[0].url, '/api/projects/p1/tickets/12/comments/cm_1');
+  assert.deepEqual(calls[0].body, { body: 'edited' });
+  assert.equal(edited.body, 'edited');
+  // The empty string is a legal edit body — it must reach the wire as "".
+  await api.editTicketComment('p1', '12', 'cm_9', '');
+  assert.equal(calls[1].url, '/api/projects/p1/tickets/12/comments/cm_9');
+  assert.deepEqual(calls[1].body, { body: '' });
+  assert.equal(await api.deleteTicketComment('p1', '#12', 'cm_2'), null);
+  assert.equal(calls[2].method, 'DELETE');
+  assert.equal(calls[2].url, '/api/projects/p1/tickets/12/comments/cm_2');
+  // The commentChange read hits the same path with GET.
+  const fetched = await api.getTicketComment('p1', '#12', 'cm_7');
+  assert.equal(calls[3].method, 'GET');
+  assert.equal(calls[3].url, '/api/projects/p1/tickets/12/comments/cm_7');
+  assert.equal(fetched.body, 'fetched');
 });
 
 test('errorText reads an ApiError, any Error, or a bare value', () => {

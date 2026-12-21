@@ -1,6 +1,5 @@
 import { createServer } from 'node:http';
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -295,7 +294,7 @@ test('bootstrapElectronRuntime surfaces a signal-terminated bootstrap without an
   assert.equal(result.signal, 'SIGKILL');
 });
 
-test('the shell wraps the web UI without an application menu, preload bridge, or embedded core', async () => {
+test('the shell wraps the web UI without an application menu or embedded core', async () => {
   const electronRoot = resolve(import.meta.dirname, '..');
   const mainSource = await readFile(join(electronRoot, 'src', 'main.cjs'), 'utf8');
   const launchSource = await readFile(join(electronRoot, 'src', 'backend-launch.cjs'), 'utf8');
@@ -305,8 +304,19 @@ test('the shell wraps the web UI without an application menu, preload bridge, or
   assert.match(mainSource, /Menu\.setApplicationMenu\(null\)/);
   assert.match(mainSource, /autoHideMenuBar:\s*true/);
   assert.match(launchSource, /spawnImpl\(backendPath, \['serve', '--port', String\(url\.port\)\]/);
-  assert.doesNotMatch(mainSource, /\bpreload\s*:/);
-  assert.equal(existsSync(join(electronRoot, 'src', 'preload.cjs')), false);
+
+  // The only preload is the window bar's bridge: it exposes one frozen
+  // nusashellDesktop API and forwards a single allowlisted IPC channel,
+  // registered once against the sender's own window.
+  const preloadSource = await readFile(join(electronRoot, 'src', 'preload.cjs'), 'utf8');
+  assert.match(mainSource, /preload:\s*path\.join\(__dirname, 'preload\.cjs'\)/);
+  assert.match(preloadSource, /const \{ contextBridge, ipcRenderer \} = require\('electron'\)/);
+  assert.match(preloadSource, /exposeInMainWorld\('nusashellDesktop', Object\.freeze\(\{/);
+  assert.equal(preloadSource.match(/ipcRenderer\./g)?.length, 1, 'the preload must touch ipcRenderer once');
+  assert.match(preloadSource, /ipcRenderer\.invoke\('nusashell:window-control', action\)/);
+  assert.doesNotMatch(preloadSource, /ipcRenderer\.(on|send|sendSync|postMessage)/);
+  assert.equal(mainSource.match(/ipcMain\.handle\('nusashell:window-control'/g)?.length, 1);
+  assert.match(mainSource, /BrowserWindow\.fromWebContents\(event\.sender\)/);
 
   assert.equal(packageJSON.version, repoVersion);
   assert.equal(packageJSON.build.executableName, 'nusashell-desktop');

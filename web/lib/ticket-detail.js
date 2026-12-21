@@ -4,12 +4,20 @@
 // request. Rows are stored newest first; the head is the front.
 import { createPagedCollection } from './paged.js';
 
-export function createTicketDetail({ projectId, ref, read }) {
+export function createTicketDetail({ projectId, ref, read, readComment }) {
   let ticket = null;
   let watchers = [];
   let commentsTotal = 0;
   let historyTotal = 0;
   const primed = { comments: null, history: null };
+  let disposed = false;
+  // version orders head reads against comment changes: open and refresh
+  // bump it when they start and applyCommentChange bumps it per change,
+  // so a read that began before a change can never land after it.
+  let version = 0;
+  // commentSeq orders comment fetches per id — a later change for the same
+  // comment always wins over an earlier fetch still in flight.
+  const commentSeq = new Map();
 
   const commentPage = (res) => {
     commentsTotal = res.commentsPage?.total ?? commentsTotal;
@@ -82,7 +90,9 @@ export function createTicketDetail({ projectId, ref, read }) {
   };
 
   const open = async ({ seen } = {}) => {
+    const v = ++version;
     const res = await read({ seen: !!seen, limit: 20 });
+    if (disposed || v !== version) return ticket;
     ticket = res.ticket;
     watchers = res.watchers || [];
     prime(res);
@@ -91,7 +101,9 @@ export function createTicketDetail({ projectId, ref, read }) {
   };
 
   const refresh = async () => {
+    const v = ++version;
     const res = await read({ limit: 20 });
+    if (disposed || v !== version) return ticket;
     ticket = res.ticket;
     watchers = res.watchers || [];
     prime(res);
@@ -101,7 +113,54 @@ export function createTicketDetail({ projectId, ref, read }) {
 
   const loadEarlier = (which) => (which === 'history' ? history : comments).loadNext();
 
+  // applyCommentChange applies one comment change — a board.changed
+  // frame's commentChange or a local edit/delete confirmation, which
+  // sends the same shapes. {id, deleted:true} drops the row; {id, body}
+  // rewrites it — local confirmations only, the wire never carries a
+  // body; {id, deleted:false} is a remote edit notice: it invalidates
+  // in-flight page reads even when the row is not loaded, then fetches
+  // the comment itself only when the row is loaded. The fetched comment
+  // lands only while the id's change count is unchanged, the controller
+  // lives, and the row is still loaded — a later change always wins. It
+  // returns a promise only while that fetch is in flight; the promise
+  // rejects on a read failure (a 404 removes the row instead) so the
+  // caller can surface the quiet-refresh error path. commentsTotal stays
+  // for the next authoritative read, and no page is ever refetched.
+  const commentLoaded = (id) => comments.getState().rows.some((row) => row.id === id);
+  const applyCommentChange = (change) => {
+    const id = change && typeof change === 'object' ? change.id : undefined;
+    if (typeof id !== 'string' || !id || disposed) return undefined;
+    version += 1;
+    const seq = (commentSeq.get(id) || 0) + 1;
+    commentSeq.set(id, seq);
+    if (change.deleted === true) {
+      comments.updateItem(id, () => null);
+      return undefined;
+    }
+    if (typeof change.body === 'string') {
+      comments.updateItem(id, (row) => ({ ...row, body: change.body }));
+      return undefined;
+    }
+    comments.invalidatePending();
+    if (typeof readComment !== 'function' || !commentLoaded(id)) return undefined;
+    return readComment(id).then(
+      (fresh) => {
+        if (disposed || commentSeq.get(id) !== seq || !commentLoaded(id)) return;
+        comments.updateItem(id, () => fresh);
+      },
+      (err) => {
+        if (disposed || commentSeq.get(id) !== seq) return;
+        if (err && err.code === 'not_found') {
+          comments.updateItem(id, () => null);
+          return;
+        }
+        throw err;
+      },
+    );
+  };
+
   const dispose = () => {
+    disposed = true;
     comments.dispose();
     history.dispose();
     primed.comments = null;
@@ -121,6 +180,7 @@ export function createTicketDetail({ projectId, ref, read }) {
     history,
     chronologicalComments,
     loadEarlier,
+    applyCommentChange,
     dispose,
   };
 }

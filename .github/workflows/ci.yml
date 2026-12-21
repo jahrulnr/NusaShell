@@ -163,7 +163,7 @@ jobs:
               # next release still sees those inputs as changed. This lookup and
               # diff happen before the tag push: an API failure must not leave a
               # pushed tag behind without release metadata.
-              base_version=$(gh release list --exclude-drafts --limit 100 --json tagName --jq '.[].tagName' | sort -V | tail -n 1)
+              base_version=$(gh release list --exclude-drafts --limit 100 --json tagName --jq '.[].tagName' | { grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V | tail -n 1)
               echo "Latest public release for wiki comparison: ${base_version:-none}"
               if [ -z "$base_version" ]; then
                 wiki_changed=true
@@ -198,7 +198,7 @@ jobs:
     timeout-minutes: 20
     strategy:
       matrix:
-        os: [linux, windows]
+        os: [linux, windows, darwin]
         arch: [amd64, arm64]
     steps:
       - uses: actions/checkout@v7.0.1
@@ -326,7 +326,7 @@ jobs:
       - name: Check release freshness
         run: |
           set -euo pipefail
-          latest=$(gh release list --exclude-drafts --limit 100 --json tagName --jq '.[].tagName' | sort -V | tail -n 1)
+          latest=$(gh release list --exclude-drafts --limit 100 --json tagName --jq '.[].tagName' | { grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V | tail -n 1)
           if [ -n "$latest" ] && [ "$latest" != "$VERSION" ]; then
             newest=$(printf '%s\n%s\n' "$VERSION" "$latest" | sort -V | tail -n 1)
             if [ "$newest" != "$VERSION" ]; then
@@ -352,7 +352,7 @@ jobs:
           # Mark before the API call: when the outcome is uncertain, the
           # rollback step may re-draft a release that never became public.
           touch "$RUNNER_TEMP/release-publication-attempted"
-          gh release edit "$VERSION" --draft=false
+          gh release edit "$VERSION" --draft=false --latest
       - name: Deploy wiki
         id: deployment
         uses: actions/deploy-pages@v5.0.1
@@ -393,7 +393,7 @@ jobs:
       - name: Check release freshness
         run: |
           set -euo pipefail
-          latest=$(gh release list --exclude-drafts --limit 100 --json tagName --jq '.[].tagName' | sort -V | tail -n 1)
+          latest=$(gh release list --exclude-drafts --limit 100 --json tagName --jq '.[].tagName' | { grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V | tail -n 1)
           if [ -n "$latest" ] && [ "$latest" != "$VERSION" ]; then
             newest=$(printf '%s\n%s\n' "$VERSION" "$latest" | sort -V | tail -n 1)
             if [ "$newest" != "$VERSION" ]; then
@@ -402,4 +402,4 @@ jobs:
             fi
           fi
       - name: Publish draft release
-        run: gh release edit "$VERSION" --draft=false
+        run: gh release edit "$VERSION" --draft=false --latest

@@ -13,6 +13,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/jahrulnr/nusashell/infrastructure/service/mcp"
@@ -39,9 +40,128 @@ func (c Catalog) Server(convID string) mcp.Server {
 	return mcp.Server{
 		Name: c.Name, Version: "1", Tools: c.Tools,
 		Call: func(ctx context.Context, name string, args json.RawMessage) (mcp.Result, error) {
-			return c.Call(ctx, convID, name, args)
+			return c.CallWithHint(ctx, convID, name, args)
 		},
 	}
+}
+
+// CallWithHint runs one catalog tool and, only after a failed call, appends a
+// schema-based hint when arguments are unknown or required arguments are
+// absent. Both the in-process MCP server and the HTTP relay use this path.
+func (c Catalog) CallWithHint(ctx context.Context, convID, tool string, args json.RawMessage) (mcp.Result, error) {
+	res, err := c.Call(ctx, convID, tool, args)
+	if err == nil && !res.IsError {
+		return res, nil
+	}
+	hint := argumentHint(c, tool, args)
+	if hint == "" {
+		return res, err
+	}
+	if err != nil {
+		return res, fmt.Errorf("%w (hint: %s)", err, hint)
+	}
+	if res.IsError {
+		for i := len(res.Content) - 1; i >= 0; i-- {
+			if res.Content[i].Type == "text" {
+				res.Content[i].Text += " (hint: " + hint + ")"
+				break
+			}
+		}
+	}
+	return res, nil
+}
+
+func argumentHint(c Catalog, tool string, args json.RawMessage) string {
+	var inputSchema struct {
+		Properties map[string]json.RawMessage `json:"properties"`
+		Required   []string                   `json:"required"`
+	}
+	var spec *mcp.Tool
+	for i := range c.Tools {
+		if c.Tools[i].Name == tool {
+			spec = &c.Tools[i]
+			break
+		}
+	}
+	if spec == nil || len(spec.InputSchema) == 0 || json.Unmarshal(spec.InputSchema, &inputSchema) != nil || inputSchema.Properties == nil {
+		return ""
+	}
+
+	provided := map[string]json.RawMessage{}
+	if len(args) > 0 && string(args) != "null" && json.Unmarshal(args, &provided) != nil {
+		return ""
+	}
+	unknown := make([]string, 0)
+	for key := range provided {
+		if _, ok := inputSchema.Properties[key]; !ok {
+			unknown = append(unknown, key)
+		}
+	}
+	sort.Strings(unknown)
+	missing := make([]string, 0)
+	required := make(map[string]bool, len(inputSchema.Required))
+	for _, key := range inputSchema.Required {
+		required[key] = true
+		raw, ok := provided[key]
+		if !ok {
+			missing = append(missing, key)
+			continue
+		}
+		var value string
+		if json.Unmarshal(raw, &value) == nil && value == "" {
+			missing = append(missing, key)
+		}
+	}
+	sort.Strings(missing)
+	if len(unknown) == 0 && len(missing) == 0 {
+		return ""
+	}
+
+	propertyNames := make([]string, 0, len(inputSchema.Properties))
+	for key := range inputSchema.Properties {
+		propertyNames = append(propertyNames, key)
+	}
+	sort.Strings(propertyNames)
+	takes := make([]string, 0, len(propertyNames))
+	for _, key := range propertyNames {
+		if required[key] {
+			takes = append(takes, key+" (required)")
+		}
+	}
+	for _, key := range propertyNames {
+		if !required[key] {
+			takes = append(takes, key)
+		}
+	}
+	modelTool := c.Name + "_" + tool
+	if strings.HasPrefix(tool, c.Name+"_") {
+		modelTool = tool
+	}
+	parts := make([]string, 0, 2)
+	if len(unknown) > 0 {
+		noun := "argument"
+		if len(unknown) > 1 {
+			noun = "arguments"
+		}
+		quoted := make([]string, len(unknown))
+		for i, key := range unknown {
+			quoted[i] = fmt.Sprintf("%q", key)
+		}
+		parts = append(parts, fmt.Sprintf("unknown %s %s for %s", noun, strings.Join(quoted, ", "), modelTool))
+	}
+	if len(missing) > 0 {
+		noun := "argument"
+		if len(missing) > 1 {
+			noun = "arguments"
+		}
+		quoted := make([]string, len(missing))
+		for i, key := range missing {
+			quoted[i] = fmt.Sprintf("%q", key)
+		}
+		parts = append(parts, fmt.Sprintf("missing required %s %s for %s", noun, strings.Join(quoted, ", "), modelTool))
+	}
+	parts[len(parts)-1] += " — it takes: " + strings.Join(takes, ", ")
+	return strings.Join(parts, "; ")
 }
 
 // Has reports whether the catalog offers a tool.

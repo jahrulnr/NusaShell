@@ -102,7 +102,7 @@ func (s *server) call(c *gin.Context) {
 	if body.KeepAlive {
 		ctx = mcp.WithKeepAlive(ctx)
 	}
-	res, err := cat.Call(ctx, grant.ConversationID, body.Tool, body.Arguments)
+	res, err := cat.CallWithHint(ctx, grant.ConversationID, body.Tool, body.Arguments)
 	if err != nil {
 		res = mcp.ErrorResult(err.Error())
 	}

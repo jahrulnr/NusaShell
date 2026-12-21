@@ -852,3 +852,198 @@ func TestBoardHTTPListSemanticFields(t *testing.T) {
 		t.Fatalf("empty query emitted semantic: %s", rec.Body.String())
 	}
 }
+
+func TestBoardHTTPCommentEditDelete(t *testing.T) {
+	fx := setupBoardHTTP(t)
+	base := "/api/projects/" + fx.projectID + "/tickets"
+	rec := doBoardRequest(t, fx.handler, "POST", base, "application/json", bytes.NewReader([]byte(`{"title":"Comment rules"}`)))
+	if rec.Code != 201 {
+		t.Fatalf("create %d: %s", rec.Code, rec.Body.String())
+	}
+	commentsURL := base + "/1/comments"
+	rec = doBoardRequest(t, fx.handler, "POST", commentsURL, "application/json", bytes.NewReader([]byte(`{"body":"draft wording"}`)))
+	if rec.Code != 201 {
+		t.Fatalf("comment %d: %s", rec.Code, rec.Body.String())
+	}
+	var comment struct {
+		ID   string `json:"id"`
+		Body string `json:"body"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &comment); err != nil {
+		t.Fatal(err)
+	}
+	commentURL := commentsURL + "/" + comment.ID
+
+	// Missing body field and malformed JSON are both 400.
+	for _, payload := range []string{`{}`, `{"body":123}`, `not json`} {
+		rec = doBoardRequest(t, fx.handler, "PATCH", commentURL, "application/json", bytes.NewReader([]byte(payload)))
+		if rec.Code != 400 {
+			t.Fatalf("patch %s -> %d: %s", payload, rec.Code, rec.Body.String())
+		}
+	}
+	rec = doBoardRequest(t, fx.handler, "PATCH", commentURL, "application/json", bytes.NewReader([]byte(`{"body":"edited wording"}`)))
+	if rec.Code != 200 {
+		t.Fatalf("edit %d: %s", rec.Code, rec.Body.String())
+	}
+	var edited struct {
+		ID   string `json:"id"`
+		Body string `json:"body"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &edited); err != nil {
+		t.Fatal(err)
+	}
+	if edited.ID != comment.ID || edited.Body != "edited wording" {
+		t.Fatalf("edited comment = %+v", edited)
+	}
+	if strings.Contains(rec.Body.String(), `"path"`) {
+		t.Fatalf("edit leaks a file path: %s", rec.Body.String())
+	}
+
+	// A thread-authored comment refuses the owner edit path.
+	threadComment, err := fx.app.Comment(context.Background(), fx.projectID, valueobject.ThreadActor("c_here", "here", "Here room"), "1", appboard.CommentInput{Body: "thread note"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec = doBoardRequest(t, fx.handler, "PATCH", commentsURL+"/"+threadComment.ID, "application/json", bytes.NewReader([]byte(`{"body":"owner over thread"}`)))
+	if rec.Code != 403 {
+		t.Fatalf("thread comment edit %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = doBoardRequest(t, fx.handler, "PATCH", commentsURL+"/cm_missing", "application/json", bytes.NewReader([]byte(`{"body":"ghost"}`)))
+	if rec.Code != 404 {
+		t.Fatalf("unknown comment edit %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Archived tickets refuse comment changes.
+	rec = doBoardRequest(t, fx.handler, "POST", base+"/1/archive", "application/json", nil)
+	if rec.Code != 200 {
+		t.Fatalf("archive %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = doBoardRequest(t, fx.handler, "PATCH", commentURL, "application/json", bytes.NewReader([]byte(`{"body":"too late"}`)))
+	if rec.Code != 409 {
+		t.Fatalf("archived edit %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = doBoardRequest(t, fx.handler, "POST", base+"/1/restore", "application/json", nil)
+	if rec.Code != 200 {
+		t.Fatalf("restore %d: %s", rec.Code, rec.Body.String())
+	}
+
+	rec = doBoardRequest(t, fx.handler, "DELETE", commentURL, "", nil)
+	if rec.Code != 204 || rec.Body.Len() != 0 {
+		t.Fatalf("delete %d body=%q", rec.Code, rec.Body.String())
+	}
+	rec = doBoardRequest(t, fx.handler, "GET", base+"/1?commentsAfter=0", "", nil)
+	if rec.Code != 200 || strings.Contains(rec.Body.String(), comment.ID) {
+		t.Fatalf("detail still lists deleted comment %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = doBoardRequest(t, fx.handler, "DELETE", commentURL, "", nil)
+	if rec.Code != 404 {
+		t.Fatalf("repeat delete %d: %s", rec.Code, rec.Body.String())
+	}
+	// The thread comment survives untouched.
+	rec = doBoardRequest(t, fx.handler, "GET", base+"/1?commentsAfter=0", "", nil)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), threadComment.ID) {
+		t.Fatalf("thread comment missing after owner delete %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// GET one comment is the read a commentChange client makes: any stored
+// comment answers — thread-authored included — with attachment paths
+// stripped, while a missing, wrong-ticket, or wrong-project id is 404.
+func TestBoardHTTPGetComment(t *testing.T) {
+	fx := setupBoardHTTP(t)
+	ctx := context.Background()
+	base := "/api/projects/" + fx.projectID + "/tickets"
+	rec := doBoardRequest(t, fx.handler, "POST", base, "application/json", bytes.NewReader([]byte(`{"title":"Readable comments"}`)))
+	if rec.Code != 201 {
+		t.Fatalf("create %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = doBoardRequest(t, fx.handler, "POST", base, "application/json", bytes.NewReader([]byte(`{"title":"Other ticket"}`)))
+	if rec.Code != 201 {
+		t.Fatalf("create other %d: %s", rec.Code, rec.Body.String())
+	}
+	ownerComment, err := fx.app.Comment(ctx, fx.projectID, valueobject.OwnerActor(), "1", appboard.CommentInput{
+		Body:  "owner note",
+		Files: []appboard.FileInput{{Name: "ev.txt", Data: []byte("x")}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	threadComment, err := fx.app.Comment(ctx, fx.projectID, valueobject.ThreadActor("c_here", "here", "Here room"), "1", appboard.CommentInput{Body: "thread note"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherComment, err := fx.app.Comment(ctx, fx.projectID, valueobject.OwnerActor(), "2", appboard.CommentInput{Body: "elsewhere"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A thread-authored comment reads back — no owner restriction on reads.
+	rec = doBoardRequest(t, fx.handler, "GET", base+"/1/comments/"+threadComment.ID, "", nil)
+	if rec.Code != 200 {
+		t.Fatalf("thread comment get %d: %s", rec.Code, rec.Body.String())
+	}
+	var got struct {
+		ID     string `json:"id"`
+		Body   string `json:"body"`
+		Author struct {
+			Kind string `json:"kind"`
+			ID   string `json:"id"`
+		} `json:"author"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.ID != threadComment.ID || got.Body != "thread note" || got.Author.Kind != "thread" || got.Author.ID != "c_here" {
+		t.Fatalf("thread comment view = %+v", got)
+	}
+
+	// The owner comment answers with its file listed but no storage path.
+	rec = doBoardRequest(t, fx.handler, "GET", base+"/1/comments/"+ownerComment.ID, "", nil)
+	if rec.Code != 200 {
+		t.Fatalf("owner comment get %d: %s", rec.Code, rec.Body.String())
+	}
+	var withFile struct {
+		ID    string `json:"id"`
+		Files []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		} `json:"files"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &withFile); err != nil {
+		t.Fatal(err)
+	}
+	if withFile.ID != ownerComment.ID || len(withFile.Files) != 1 || withFile.Files[0].Name != "ev.txt" {
+		t.Fatalf("owner comment view = %+v", withFile)
+	}
+	if strings.Contains(rec.Body.String(), `"path"`) {
+		t.Fatalf("comment get leaks a file path: %s", rec.Body.String())
+	}
+
+	// Archived tickets still answer reads.
+	rec = doBoardRequest(t, fx.handler, "POST", base+"/1/archive", "application/json", nil)
+	if rec.Code != 200 {
+		t.Fatalf("archive %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = doBoardRequest(t, fx.handler, "GET", base+"/1/comments/"+ownerComment.ID, "", nil)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), ownerComment.ID) {
+		t.Fatalf("archived comment get %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = doBoardRequest(t, fx.handler, "POST", base+"/1/restore", "application/json", nil)
+	if rec.Code != 200 {
+		t.Fatalf("restore %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Missing, wrong-ticket, and wrong-project reads are all 404.
+	for _, path := range []string{
+		base + "/1/comments/cm_missing",
+		base + "/1/comments/" + otherComment.ID, // lives on ticket 2
+		base + "/2/comments/" + ownerComment.ID, // lives on ticket 1
+		base + "/99/comments/" + ownerComment.ID,
+		"/api/projects/p_elsewhere/tickets/1/comments/" + ownerComment.ID,
+	} {
+		rec = doBoardRequest(t, fx.handler, "GET", path, "", nil)
+		if rec.Code != 404 {
+			t.Fatalf("get %s -> %d: %s", path, rec.Code, rec.Body.String())
+		}
+	}
+}

@@ -47,9 +47,11 @@ upgrade — it does not define frames.
   `GET /api/usage`. `board.changed` is the
   same kind of nudge for project boards: broadcast to every socket
   whenever a ticket changes, its payload is
-  `{projectId, ticketId}` — identifiers only, never ticket data — so a
-  tab with a board open reloads the list or the ticket it shows instead
-  of replaying frames. It carries no `seq`, belongs to no room, and a
+  `{projectId, ticketId}` — identifiers only, never comment text. A comment
+  edit or deletion also carries `commentChange: {id, deleted}`; a client
+  fetches an edited comment by ID if it is loaded, or removes a deleted
+  one, without re-reading older pages. A tab with a board open also reloads
+  the list or the ticket it shows instead of replaying frames. It carries no `seq`, belongs to no room, and a
   tab that missed it simply reads `GET /api/projects/{id}/tickets` when
   it next looks. `providers.changed` is the same kind of nudge for
   provider records: broadcast to every socket whenever a provider record

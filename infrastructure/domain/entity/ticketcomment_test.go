@@ -42,6 +42,40 @@ func TestTicketCommentLimits(t *testing.T) {
 	}
 }
 
+func TestTicketCommentEditBody(t *testing.T) {
+	now := time.UnixMilli(1_800_000_000_000)
+	author := valueobject.OwnerActor()
+	files := []TicketFile{{ID: "u_1", Name: "shot.png", MediaType: "image/png", SHA256: "ab", Size: 12}}
+	c, err := NewTicketComment("cm_fixed", "tk_1", author, "first draft", files, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.SetSeq(41)
+	if err := c.EditBody("  second draft  "); err != nil {
+		t.Fatal(err)
+	}
+	if c.Body() != "second draft" || c.ID() != "cm_fixed" || c.TicketID() != "tk_1" || c.Author() != author ||
+		!c.CreatedAt().Equal(now) || c.Seq() != 41 || len(c.Files()) != 1 || c.Files()[0].ID != "u_1" {
+		t.Fatalf("edited comment = %+v", c)
+	}
+	if err := c.EditBody(strings.Repeat("x", MaxCommentBody+1)); err == nil {
+		t.Fatal("overlong edit accepted")
+	}
+	if c.Body() != "second draft" {
+		t.Fatalf("failed edit changed body to %q", c.Body())
+	}
+	textOnly, err := NewTicketComment("", "tk_1", author, "text", nil, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := textOnly.EditBody("   "); err == nil {
+		t.Fatal("empty edit on a text-only comment accepted")
+	}
+	if err := c.EditBody(" \n "); err != nil || c.Body() != "" {
+		t.Fatalf("attachment-only comment cannot go empty: body=%q err=%v", c.Body(), err)
+	}
+}
+
 func TestTicketActivityCarriesChangeFields(t *testing.T) {
 	at := time.UnixMilli(1)
 	actor := valueobject.OwnerActor()

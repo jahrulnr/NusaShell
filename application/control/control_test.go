@@ -132,16 +132,28 @@ func (f *fakeRooms) LiveActivity(convID string) []appjob.LiveToolCall {
 }
 
 // AnswerElicitation records the answer and closes the question, like the
-// broker: 404 for none open under id, 409 once answered.
+// broker: 400 for an unknown action or content the question refuses, 404
+// for none open under id, 409 once answered.
 func (f *fakeRooms) AnswerElicitation(convID, id string, a valueobject.ElicitationAnswer) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if !a.Valid() {
+		return apperror.New(400, "action must be accept, decline, or cancel", nil)
+	}
+	if a.Action != "accept" {
+		a.Content = nil
+	}
 	if f.answers[id].Action != "" {
 		return apperror.New(409, "elicitation "+id+" was already answered", nil)
 	}
 	open := f.questions[convID]
 	for i, q := range open {
 		if q.ID() == id {
+			if a.Action == "accept" {
+				if err := q.Check(a.Content); err != nil {
+					return apperror.New(400, err.Error(), err)
+				}
+			}
 			if f.answers == nil {
 				f.answers = map[string]valueobject.ElicitationAnswer{}
 			}

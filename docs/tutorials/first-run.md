@@ -4,12 +4,12 @@ This tutorial takes you from a fresh machine to the NusaShell home screen. After
 
 ## What you need
 
-- Linux or Windows.
+- Linux, macOS, or Windows.
 - A provider account and API key if you plan to use a hosted model, or a local model endpoint such as Ollama. You can also start with an installed ACP agent instead.
 
 ## Install a release
 
-On Linux:
+On Linux or macOS:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/jahrulnr/NusaShell/master/scripts/install.sh | bash
@@ -21,7 +21,7 @@ On Windows, open PowerShell:
 irm https://raw.githubusercontent.com/jahrulnr/NusaShell/master/scripts/install.ps1 | iex
 ```
 
-The installer downloads the latest release, checks its SHA-256 checksum, and installs the NusaShell service for your user. It starts the service after installation.
+The installer downloads the latest release, checks its SHA-256 checksum, and installs the NusaShell service for your user. It starts the service after installation. macOS support is untested — no maintainer has run NusaShell on a Mac yet — so expect rough edges.
 
 Open <http://127.0.0.1:10994> in a browser. The first page guides you through adding a model provider or detecting an agent CLI.
 

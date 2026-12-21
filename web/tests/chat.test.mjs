@@ -1091,6 +1091,50 @@ test('a path-style thread link is taken over and an unknown path is not found', 
   assert.deepEqual(state.route, { view: 'missing', path: '/c/' });
 });
 
+// #/boss is the tray's shortcut: a redirect that becomes the resident
+// assistant's room when it is on and its Settings card when it is not —
+// the hash never stays #/boss.
+test('#/boss resolves to the boss room when NusaBoss is on', async () => {
+  state.boss = null;
+  state.bossLoad = { status: 'idle', error: null };
+  serveThread('c_boss', {}, { 'GET /api/boss': { conversationId: 'c_boss', enabled: true, incidents: [], heartbeat: { on: true } } });
+  chat.navigate('#/boss');
+  await sleep(30);
+  assert.equal(location.hash, '#/c/c_boss');
+  assert.deepEqual(state.route, { view: 'chat', id: 'c_boss' });
+});
+
+test('#/boss resolves to Settings when NusaBoss is disabled or unreadable', async () => {
+  for (const boss of [{ conversationId: 'c_boss', enabled: false }, null]) {
+    state.boss = null;
+    state.bossLoad = { status: 'idle', error: null };
+    mockApi({
+      'GET /api/boss': boss ? [200, boss] : [500, { code: 'internal', detail: 'boss status unavailable' }],
+      'GET /api/conversations': [200, { items: [], total: 0 }],
+    });
+    chat.navigate('#/');
+    await sleep(10);
+    chat.navigate('#/boss');
+    await sleep(30);
+    assert.equal(location.hash, '#/settings/boss');
+    assert.equal(state.route.view, 'settings');
+    assert.equal(state.route.section, 'boss');
+  }
+});
+
+test('#/boss uses an already-loaded status without another read', async () => {
+  state.boss = { conversationId: 'c_boss', enabled: true };
+  state.bossLoad = { status: 'ready', error: null };
+  serveThread('c_boss');
+  calls.length = 0;
+  chat.navigate('#/');
+  await sleep(10);
+  chat.navigate('#/boss');
+  await sleep(30);
+  assert.equal(location.hash, '#/c/c_boss');
+  assert.equal(calls.some((c) => c.url.endsWith('/api/boss')), false, 'the status was already loaded');
+});
+
 test('Stop is not marked while the socket is down', async () => {
   const { r } = await liveRoom('c_stopoff');
   const ready = ws.readyState;

@@ -533,6 +533,12 @@ function applyRoute() {
   } else if (a === 'settings') state.route = { view: 'settings', section: b || 'providers', arg: h.split('/')[2] };
   else if (a === 'telemetry') state.route = { view: 'telemetry', tab: TAB_IDS.includes(b) ? b : 'overview' };
   else if (a === 'leaderboard') state.route = { view: 'leaderboard', tab: LB_TAB_IDS.includes(b) ? b : LB_DEFAULT_TAB };
+  else if (a === 'boss') {
+    // The tray's shortcut is a redirect, never a view: it becomes the
+    // boss room when NusaBoss is on, its Settings card when it is not.
+    void resolveBossHash();
+    return;
+  }
   else state.route = { view: 'home' };
   // Settings' back link returns to the thread (or home) it was opened from.
   if (state.route.view !== 'settings') state.returnTo = location.hash || '#/';
@@ -541,6 +547,23 @@ function applyRoute() {
   if (state.route.view === 'home') fetchContext(freshRoom());
   syncBlindPoll();
   emit();
+}
+
+// resolveBossHash answers the #/boss address once NusaBoss's status is
+// known: the room's own route when the resident assistant is on, the
+// Settings section when it is off or unreadable. The hash is rewritten
+// in place — no hashchange — and applyRoute runs again on the address
+// the app actually owns.
+async function resolveBossHash() {
+  if (!state.boss) await loadBoss();
+  const boss = state.boss;
+  const target = boss && boss.enabled !== false && boss.conversationId
+    ? '#/c/' + encodeURIComponent(boss.conversationId)
+    : '#/settings/boss';
+  // A navigation that landed while the status read ran wins over this.
+  if (location.hash.replace(/^#\/?/, '').split('/')[0] !== 'boss') return;
+  history.replaceState(null, '', target);
+  applyRoute();
 }
 
 // ---------- boot ----------

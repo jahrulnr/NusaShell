@@ -3,7 +3,7 @@
 // calls fold into collapsible "work" groups between prose.
 import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { renderInto, renderUserInto, disposeTree, handleCopyClick } from '../lib/markdown.js';
-import { historyItems, liveHistory, liveSegments, joinText, group, thoughtRuns, foldGhosts, placeSubagents, applyLiveEnd, toolEnding, userLayout, relayName, chatOrigin, handoffTitle, provenance, turnEndDetails, turnSeconds, isQuietReply, foldHeartbeats, ownerResolution, reminderBody, reminderBodies, COMPACTING, askInline } from '../lib/turn.js';
+import { historyItems, liveHistory, liveSegments, joinText, group, joinLiveWork, thoughtRuns, foldGhosts, placeSubagents, applyLiveEnd, toolEnding, userLayout, relayName, chatOrigin, handoffTitle, provenance, turnEndDetails, turnSeconds, isQuietReply, foldHeartbeats, ownerResolution, reminderBody, reminderBodies, COMPACTING, askInline } from '../lib/turn.js';
 import { queuedFor, watchQueued } from '../lib/queued.js';
 import { ToolRow, SubagentCard, DelegatedRow } from './toolcard.js';
 import { Attachments, ToolMedia } from './media.js';
@@ -1177,14 +1177,20 @@ export function Transcript({ room, scroller, onAnchorLost }) {
   })();
   // A run of all-clear heartbeats in history is one row; the live turn is
   // never folded, so a heartbeat in progress is seen as it works.
-  const items = foldHeartbeats(group(joinText(foldGhosts(placeSubagents(applyLiveEnd(hist, r.live), { blind: workingBlind(r) })))), { running: !!(r.live && !r.live.terminal) });
-  const liveGroups = group(joinText(foldGhosts(placeSubagents(liveItems, liveEnd))));
+  let items = foldHeartbeats(group(joinText(foldGhosts(placeSubagents(applyLiveEnd(hist, r.live), { blind: workingBlind(r) })))), { running: !!(r.live && !r.live.terminal) });
+  let liveGroups = group(joinText(foldGhosts(placeSubagents(liveItems, liveEnd))));
+  const liveRunning = !!(r.live && !r.live.terminal);
+  if (liveRunning) ({ items, liveGroups } = joinLiveWork(items, liveGroups));
   // A finished turn ends with a button that copies what it said, as the
   // Markdown it was written in; a running turn gets one once it ends.
   // The same row carries the reply's rating pair — bound to the stored
   // message the last text came from, so a live turn (no stored id yet)
   // shows none until history lands it.
-  const histEnds = turnEndDetails(items);
+  // During a live turn, history's last user row is the boundary before the
+  // current answer. Keep copy buttons for earlier turns, but don't treat text
+  // from the unfinished turn as an end just because its live tail is separate.
+  const runningLastUserIndex = liveRunning ? items.findLastIndex((it) => it.kind === 'user') : -1;
+  const histEnds = turnEndDetails(liveRunning ? items.slice(0, runningLastUserIndex + 1) : items);
   const liveEnds = r.live?.terminal ? turnEndDetails(liveGroups) : new Map();
   const withCopy = (ends) => (it, i, live) => {
     const node = renderItem(it, live);

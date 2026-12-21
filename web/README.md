@@ -121,11 +121,12 @@ components/
   zoom.js             the preview overlay's shared zoom view: buttons, keys, Ctrl+wheel, drag-pan
   diagramview.js      the preview overlay's diagram: fresh Pele mount, copy-as-image, source
   windowed-list.js    the shared windowed list: bounded mounted rows, own scroll box, scroll/active restore
+  window-controls.js  the desktop shell's window bar: drag strip + minimize/maximize/close
   ui.js, icons.js     primitives
   avatar-icons.js     Coolicons animal glyphs for thread-row avatars (MIT, copied paths)
 ```
 
-Routes are hash-based: `#/` (new thread), `#/c/<id>`, `#/settings/<section>[/<arg>]`, `#/telemetry/<tab>`, `#/leaderboard/<tab>`; the Skills page uses the arg as its tab: `browse`, `changes`, or `review`.
+Routes are hash-based: `#/` (new thread), `#/boss` (NusaBoss's room, or Settings → Boss when it is off), `#/c/<id>`, `#/settings/<section>[/<arg>]`, `#/telemetry/<tab>`, `#/leaderboard/<tab>`; the Skills page uses the arg as its tab: `browse`, `changes`, or `review`.
 The server answers a browser navigation to any other path with the shell
 and `404`, so the app routes it: a path-style thread link (`/c/<id>`) is
 rewritten to `/#/c/<id>` and opened, and any other path shows the
@@ -297,6 +298,12 @@ not-found view (`MissingView`).
   POST), a strip shown only with several tabs, and End session keep
   working. The same status outside the desktop shell (`inDesktopShell()`)
   shows "This browser runs in NusaShell Desktop." in place of the slot.
+- **Window bar.** Inside NusaShell Desktop the window has no native
+  frame; a slim strip at the top is the drag region, with Minimize,
+  Maximize (a toggle — it restores a maximized window), and Close in a
+  card at the right edge (`components/window-controls.js`). It renders
+  only where the shell's preload exposed `window.nusashellDesktop.
+  windowControl` (`lib/desktopshell.js`), so a browser never sees it.
 - **Side panels.** On desktop the threads sidebar and the thread's side
   pane (Browser/Files/Git/Board/Terminal; Board only in a project, Git only
   when a folder of the place is a repository) drag from a divider on the panel's edge

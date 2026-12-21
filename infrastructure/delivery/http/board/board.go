@@ -18,6 +18,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
 // Deps wires the board use case and the project existence check.
@@ -39,6 +40,9 @@ func Register(api *gin.RouterGroup, d Deps) {
 	api.POST("/projects/:id/tickets/:ref/watch", s.project(s.watch))
 	api.DELETE("/projects/:id/tickets/:ref/watch", s.project(s.watch))
 	api.POST("/projects/:id/tickets/:ref/comments", s.project(s.comment))
+	api.GET("/projects/:id/tickets/:ref/comments/:commentId", s.project(s.getComment))
+	api.PATCH("/projects/:id/tickets/:ref/comments/:commentId", s.project(s.editComment))
+	api.DELETE("/projects/:id/tickets/:ref/comments/:commentId", s.project(s.deleteComment))
 	api.POST("/projects/:id/tickets/:ref/archive", s.project(s.archive))
 	api.POST("/projects/:id/tickets/:ref/restore", s.project(s.restore))
 	api.DELETE("/projects/:id/tickets/:ref", s.project(s.delete))
@@ -317,6 +321,64 @@ func (s *server) comment(c *gin.Context, projectID string) {
 		out.Files[i].Path = ""
 	}
 	c.JSON(201, out)
+}
+
+// getComment answers one stored comment — the read a client makes when a
+// board.changed commentChange names a loaded row. It is a plain read: no
+// owner restriction, archived tickets still answer.
+func (s *server) getComment(c *gin.Context, projectID string) {
+	out, err := s.board.GetComment(c.Request.Context(), projectID, c.Param("ref"), c.Param("commentId"))
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	for i := range out.Files {
+		out.Files[i].Path = ""
+	}
+	c.JSON(200, out)
+}
+
+// editComment rewrites an owner comment's body; the body field is required
+// so an empty patch cannot pass for an attachment-only edit.
+func (s *server) editComment(c *gin.Context, projectID string) {
+	var body struct {
+		Body *string `json:"body"`
+	}
+	if !transport.DecodeJSON(c, &body) {
+		return
+	}
+	if body.Body == nil {
+		transport.WriteProblem(c, 400, "invalid_argument", "body is required")
+		return
+	}
+	out, err := s.board.EditComment(c.Request.Context(), projectID, valueobject.OwnerActor(), c.Param("ref"), c.Param("commentId"), *body.Body)
+	if err != nil {
+		respondCommentError(c, err)
+		return
+	}
+	for i := range out.Files {
+		out.Files[i].Path = ""
+	}
+	c.JSON(200, out)
+}
+
+func (s *server) deleteComment(c *gin.Context, projectID string) {
+	if err := s.board.DeleteComment(c.Request.Context(), projectID, valueobject.OwnerActor(), c.Param("ref"), c.Param("commentId")); err != nil {
+		respondCommentError(c, err)
+		return
+	}
+	c.Status(204)
+}
+
+// respondCommentError renders a comment mutation failure. The ownership
+// refusal is a deliberate 403 — RespondError would fold it into an upstream
+// 502, so it is written directly like the channel picture route does.
+func respondCommentError(c *gin.Context, err error) {
+	if ae := apperror.As(err); ae.StatusCode() == http.StatusForbidden {
+		transport.WriteProblem(c, http.StatusForbidden, "forbidden", ae.Error())
+		return
+	}
+	transport.RespondError(c, err)
 }
 
 func (s *server) attach(c *gin.Context, projectID string) {

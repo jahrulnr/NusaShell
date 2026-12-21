@@ -271,6 +271,117 @@ func TestCommentsActivityAndDeleteTicket(t *testing.T) {
 	}
 }
 
+func TestCommentGetSaveDeleteAndSearch(t *testing.T) {
+	r, ctx := open(t), context.Background()
+	owner := valueobject.OwnerActor()
+	tk := ticket(t, "p_1", "comment editing", "", owner)
+	create(t, r, tk)
+	other := ticket(t, "p_1", "other ticket", "", owner)
+	create(t, r, other)
+	files := []entity.TicketFile{{ID: "u_keep", Name: "keep.txt", MediaType: "text/plain", SHA256: "cc", Size: 4}}
+	comment, err := entity.NewTicketComment("", tk.ID(), owner, "old wording", files, repoNow.Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	act := tk.NoteComment(owner, repoNow.Add(time.Second))
+	if err := r.AddComment(ctx, tk, comment, act); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := r.GetComment(ctx, tk.ID(), comment.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	seq, created := got.Seq(), got.CreatedAt()
+	if seq == 0 || got.Body() != "old wording" || got.Author() != owner || len(got.Files()) != 1 || got.Files()[0].ID != "u_keep" {
+		t.Fatalf("stored comment = %+v", got)
+	}
+	if _, err := r.GetComment(ctx, other.ID(), comment.ID()); !errors.Is(err, entity.ErrTicketCommentNotFound) {
+		t.Fatalf("wrong-ticket get err=%v", err)
+	}
+	if _, err := r.GetComment(ctx, tk.ID(), "cm_missing"); !errors.Is(err, entity.ErrTicketCommentNotFound) {
+		t.Fatalf("missing get err=%v", err)
+	}
+
+	// Save rewrites only the body: seq, author, files, and created_at stay.
+	if err := got.EditBody("new wording"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SaveComment(ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := r.GetComment(ctx, tk.ID(), comment.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Body() != "new wording" || saved.Seq() != seq || saved.CreatedAt() != created || saved.Author() != owner ||
+		len(saved.Files()) != 1 || saved.Files()[0].ID != "u_keep" {
+		t.Fatalf("saved comment = %+v", saved)
+	}
+	search := func(query string) int {
+		t.Helper()
+		_, total, err := r.ListTickets(ctx, drepo.TicketFilter{ProjectID: "p_1", Query: query})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return total
+	}
+	if n := search("wording"); n != 1 {
+		t.Fatalf("edited body still matches: total=%d", n)
+	}
+	if n := search("old"); n != 0 {
+		t.Fatalf("old body still searchable: total=%d", n)
+	}
+
+	// A second comment proves deletion leaves the surviving rows' paging
+	// and seq cursors untouched.
+	second, err := entity.NewTicketComment("", tk.ID(), owner, "survivor", nil, repoNow.Add(2*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.AddComment(ctx, tk, second, tk.NoteComment(owner, repoNow.Add(2*time.Second))); err != nil {
+		t.Fatal(err)
+	}
+	before, _, err := r.Comments(ctx, tk.ID(), 0, 0)
+	if err != nil || len(before) != 2 {
+		t.Fatalf("comments before delete = %+v err=%v", before, err)
+	}
+	secondSeq := before[1].Seq()
+
+	// A comment entity claiming another ticket cannot overwrite this row.
+	foreign, err := entity.NewTicketComment(comment.ID(), other.ID(), owner, "hijack", nil, repoNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SaveComment(ctx, foreign); !errors.Is(err, entity.ErrTicketCommentNotFound) {
+		t.Fatalf("wrong-ticket save err=%v", err)
+	}
+	if err := r.DeleteComment(ctx, other.ID(), comment.ID()); !errors.Is(err, entity.ErrTicketCommentNotFound) {
+		t.Fatalf("wrong-ticket delete err=%v", err)
+	}
+
+	if err := r.DeleteComment(ctx, tk.ID(), comment.ID()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.GetComment(ctx, tk.ID(), comment.ID()); !errors.Is(err, entity.ErrTicketCommentNotFound) {
+		t.Fatalf("deleted get err=%v", err)
+	}
+	if n := search("wording"); n != 0 {
+		t.Fatalf("deleted body still searchable: total=%d", n)
+	}
+	comments, page, err := r.Comments(ctx, tk.ID(), 0, 0)
+	if err != nil || len(comments) != 1 || comments[0].ID() != second.ID() || comments[0].Seq() != secondSeq || page.Total != 1 {
+		t.Fatalf("comments after delete = %+v page=%+v err=%v", comments, page, err)
+	}
+	window, page, err := r.CommentsBefore(ctx, tk.ID(), 0, 1)
+	if err != nil || len(window) != 1 || window[0].ID() != second.ID() || page.Total != 1 || page.Remaining != 0 {
+		t.Fatalf("commentsBefore after delete = %+v page=%+v err=%v", window, page, err)
+	}
+	if err := r.DeleteComment(ctx, tk.ID(), comment.ID()); !errors.Is(err, entity.ErrTicketCommentNotFound) {
+		t.Fatalf("second delete err=%v", err)
+	}
+}
+
 func TestWatchUnwatchForgetAndDeleteProject(t *testing.T) {
 	r, ctx := open(t), context.Background()
 	owner := valueobject.OwnerActor()

@@ -65,6 +65,14 @@ Every clip is a real session in the WebUI, not a mock-up.
 curl -fsSL https://raw.githubusercontent.com/jahrulnr/NusaShell/master/scripts/install.sh | bash
 ```
 
+**macOS**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/jahrulnr/NusaShell/master/scripts/install.sh | bash
+```
+
+**Known limitation:** macOS support is untested. NusaShell builds and installs for macOS, including its background service (a launchd LaunchAgent), but no maintainer has run it on a Mac yet. Expect rough edges, and please report what you find.
+
 **Windows** (PowerShell)
 
 ```powershell

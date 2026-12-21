@@ -49,6 +49,7 @@ func TestBuiltinSupportFilesEmbedAndInstall(t *testing.T) {
 		"mcp-creator/references/languages.md",
 		"mcp-creator/scripts/detect_runtimes.sh",
 		"mcp-creator/scripts/smoke_mcp_stdio.py",
+		"computer-use/SKILL.md",
 	}
 	builtin := Builtins()
 	installed := t.TempDir()
@@ -106,7 +107,7 @@ func TestBuiltinCatalogAndReadThroughTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(catalog.Skills) != 10 || len(catalog.Diagnostics) != 0 {
+	if len(catalog.Skills) != 11 || len(catalog.Diagnostics) != 0 {
 		t.Fatalf("builtins = %+v", catalog)
 	}
 	// The tool answers the same compact render the head carries: the

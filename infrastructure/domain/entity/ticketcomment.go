@@ -9,6 +9,10 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
+// ErrTicketCommentNotFound is a comment id that matches no row of its
+// ticket — unknown, or belonging to another ticket.
+var ErrTicketCommentNotFound = errors.New("ticket comment not found")
+
 const (
 	// MaxCommentBody bounds one comment body in bytes.
 	MaxCommentBody = 65536
@@ -68,6 +72,21 @@ func NewTicketComment(id, ticketID string, author valueobject.BoardActor, body s
 		return nil, errors.New("a ticket comment needs text or at least one file")
 	}
 	return &TicketComment{id: vo.String(), ticketID: ticketID, author: author, body: body, files: files, createdAt: now}, nil
+}
+
+// EditBody replaces the comment's text under the body rules
+// NewTicketComment applies: trimmed, bounded, and empty only while files
+// remain. Attachments and every other field are preserved.
+func (c *TicketComment) EditBody(body string) error {
+	body = strings.TrimSpace(body)
+	if len(body) > MaxCommentBody {
+		return fmt.Errorf("a ticket comment body is at most %d bytes", MaxCommentBody)
+	}
+	if body == "" && len(c.files) == 0 {
+		return errors.New("a ticket comment needs text or at least one file")
+	}
+	c.body = body
+	return nil
 }
 
 // ValidTicketFiles checks the stored records of attachments — a ticket's or a

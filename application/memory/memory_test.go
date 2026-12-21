@@ -72,6 +72,13 @@ func (r rooms) UpdatedSince(context.Context, time.Time) ([]string, error) {
 // point one way, everything else the other.
 type embedder struct{ calls int }
 
+type failingEmbedder struct{ calls int }
+
+func (e *failingEmbedder) Embed(context.Context, []string, dservice.EmbedPurpose) ([][]float32, string, error) {
+	e.calls++
+	return nil, "", errors.New("embedding unavailable")
+}
+
 func (e *embedder) Embed(_ context.Context, texts []string, _ dservice.EmbedPurpose) ([][]float32, string, error) {
 	e.calls++
 	out := make([][]float32, len(texts))
@@ -401,6 +408,18 @@ func TestMarkForgetRestorePurge(t *testing.T) {
 	*now = now.Add(31 * 24 * time.Hour)
 	if n, err := app.Purge(ctx); err != nil || n != 1 {
 		t.Fatalf("purge = %d, %v", n, err)
+	}
+}
+
+func TestSaveSucceedsWhenEmbeddingFails(t *testing.T) {
+	emb := &failingEmbedder{}
+	app, _, _ := setup(t, emb)
+	got, err := app.Save(context.Background(), "c_web", SaveInput{Name: "release-flow", Type: "project", Description: "Release steps", Body: "Tag then ship."})
+	if err != nil || got.Memory.Name != "release-flow" {
+		t.Fatalf("Save = %+v, %v", got, err)
+	}
+	if emb.calls != 2 {
+		t.Fatalf("embedding calls = %d, want 2 (document and similar-search query)", emb.calls)
 	}
 }
 

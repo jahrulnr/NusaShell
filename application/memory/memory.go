@@ -357,6 +357,7 @@ func (a *App) Save(ctx context.Context, convID string, in SaveInput) (SaveResult
 	if err != nil {
 		return SaveResult{}, err
 	}
+	a.embedOne(ctx, m)
 	res := SaveResult{Memory: a.view(m), Created: created}
 	hits, err := a.search(ctx, p.scopes, m.Description()+"\n"+m.Body(), similarLimit+1)
 	if err != nil {
@@ -371,8 +372,7 @@ func (a *App) Save(ctx context.Context, convID string, in SaveInput) (SaveResult
 }
 
 // write is the one path every memory takes into storage: credential
-// check, rewrite-or-create by name (or by id for the owner's edits), and
-// a best-effort embedding.
+// check and rewrite-or-create by name (or by id for the owner's edits).
 func (a *App) write(ctx context.Context, scope valueobject.MemoryScope, t enum.MemoryType, name, description, body string, source enum.MemorySource, origin, id string) (*aggregate.Memory, bool, error) {
 	if a.redact != nil {
 		for _, text := range []string{name, description, body} {
@@ -425,7 +425,6 @@ func (a *App) write(ctx context.Context, scope valueobject.MemoryScope, t enum.M
 	if err != nil {
 		return nil, false, err
 	}
-	a.embedOne(ctx, m)
 	return m, created, nil
 }
 
@@ -984,6 +983,7 @@ func (a *App) Create(ctx context.Context, in OwnerInput) (View, error) {
 	if err != nil {
 		return View{}, err
 	}
+	a.embedOne(ctx, m)
 	return a.view(m), nil
 }
 
@@ -1002,6 +1002,7 @@ func (a *App) Update(ctx context.Context, id string, in OwnerInput) (View, error
 	if err != nil {
 		return View{}, err
 	}
+	a.embedOne(ctx, m)
 	return a.view(m), nil
 }
 

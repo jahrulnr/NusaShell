@@ -142,8 +142,9 @@ type App struct {
 	now         func() time.Time
 	log         *slog.Logger
 
-	mu       sync.Mutex // serializes read-modify-write mutations in this process
-	onChange func(projectID, ticketID string)
+	mu              sync.Mutex // serializes read-modify-write mutations in this process
+	onChange        func(projectID, ticketID string)
+	onCommentChange func(projectID, ticketID string, change CommentChange)
 
 	wakeMu  sync.Mutex
 	pending map[string]*wakeBatch
@@ -168,6 +169,14 @@ func New(repo drepo.Board, convs ThreadInfo, files drepo.Uploads, waker Waker, o
 // committed mutation; nil is allowed.
 func (a *App) OnChange(fn func(projectID, ticketID string)) { a.onChange = fn }
 
+// OnCommentChange sets the hook a committed comment edit or delete fires
+// instead of OnChange, carrying the targeted change clients patch loaded
+// comment pages from. It runs after the board unlocks, once per mutation;
+// nil is allowed.
+func (a *App) OnCommentChange(fn func(projectID, ticketID string, change CommentChange)) {
+	a.onCommentChange = fn
+}
+
 // UseBoardSearch attaches the meaning index: committed writes re-index or
 // drop their ticket's vector, and List merges meaning hits into searches.
 func (a *App) UseBoardSearch(idx BoardIndexer) { a.boardSearch = idx }
@@ -190,6 +199,12 @@ func (a *App) dropIndex(ctx context.Context, ticketID string) {
 func (a *App) changed(projectID, ticketID string) {
 	if a.onChange != nil {
 		a.onChange(projectID, ticketID)
+	}
+}
+
+func (a *App) commentChanged(projectID, ticketID string, change CommentChange) {
+	if a.onCommentChange != nil {
+		a.onCommentChange(projectID, ticketID, change)
 	}
 }
 
@@ -309,6 +324,15 @@ type CommentView struct {
 	Body      string     `json:"body"`
 	Files     []FileView `json:"files"`
 	CreatedAt time.Time  `json:"createdAt"`
+}
+
+// CommentChange is the targeted board.changed payload one committed comment
+// edit or delete carries: the comment id and whether it was deleted. The
+// frame stays identifiers-only like every board.changed — a client that
+// needs the new body reads the comment itself.
+type CommentChange struct {
+	ID      string `json:"id"`
+	Deleted bool   `json:"deleted"`
 }
 
 // ActivityView is one activity row as callers read it.
@@ -536,6 +560,13 @@ func storedTicketError(err error) error {
 	return err
 }
 
+func storedCommentError(err error) error {
+	if errors.Is(err, entity.ErrTicketCommentNotFound) {
+		return apperror.New(404, "comment not found", err)
+	}
+	return err
+}
+
 // resolveTicket resolves "#12", "12", or a ticket id inside the explicit
 // project. A ticket of another project is indistinguishable from a missing one.
 func (a *App) resolveTicket(ctx context.Context, projectID, ref string) (*aggregate.Ticket, error) {
@@ -544,7 +575,7 @@ func (a *App) resolveTicket(ctx context.Context, projectID, ref string) (*aggreg
 	}
 	ref = strings.TrimSpace(ref)
 	if ref == "" {
-		return nil, apperror.New(400, "ticket ref must be #12, 12, or a ticket id", nil)
+		return nil, apperror.New(400, `ticket ref is required: "#12", "12", or the ticket id`, nil)
 	}
 	var t *aggregate.Ticket
 	var err error
@@ -1527,6 +1558,112 @@ func (a *App) Comment(ctx context.Context, projectID string, by valueobject.Boar
 	committed = true
 	ticketID = t.ID()
 	a.queueWake(ctx, t, by, activityLines(t, []entity.TicketActivity{act}, comment))
+	return commentView(*comment), nil
+}
+
+// ownComment resolves the ticket and loads the comment an owner mutation
+// targets, applying the shared refusals: non-owner actors, archived tickets,
+// and comments the owner did not write all fail before any write. The
+// returned comment is the stored row, seq included.
+func (a *App) ownComment(ctx context.Context, projectID string, by valueobject.BoardActor, ref, commentID string) (*aggregate.Ticket, *entity.TicketComment, error) {
+	if !by.IsOwner() {
+		return nil, nil, apperror.New(403, "only the owner can change their own comments", nil)
+	}
+	t, err := a.resolveTicket(ctx, projectID, ref)
+	if err != nil {
+		return nil, nil, err
+	}
+	if t.Archived() {
+		return nil, nil, apperror.New(409, "restore the ticket before changing comments", nil)
+	}
+	comment, err := a.repo.GetComment(ctx, t.ID(), commentID)
+	if err != nil {
+		return nil, nil, storedCommentError(err)
+	}
+	if !comment.Author().IsOwner() {
+		return nil, nil, apperror.New(403, "only the owner can change their own comments", nil)
+	}
+	return t, comment, nil
+}
+
+// EditComment rewrites an owner comment's body. The write keeps the
+// comment's id, author, attachments, and seq; it emits the targeted
+// comment change and re-indexes the ticket but adds no activity, wake, or
+// ticket touch.
+func (a *App) EditComment(ctx context.Context, projectID string, by valueobject.BoardActor, ref, commentID, body string) (CommentView, error) {
+	a.mu.Lock()
+	committed := false
+	ticketID := ""
+	var change CommentChange
+	defer func() {
+		a.mu.Unlock()
+		if committed {
+			a.commentChanged(projectID, ticketID, change)
+		}
+	}()
+	t, comment, err := a.ownComment(ctx, projectID, by, ref, commentID)
+	if err != nil {
+		return CommentView{}, err
+	}
+	if err := comment.EditBody(body); err != nil {
+		return CommentView{}, ruleError(err)
+	}
+	if err := a.repo.SaveComment(ctx, comment); err != nil {
+		return CommentView{}, storedCommentError(err)
+	}
+	committed = true
+	ticketID = t.ID()
+	change = CommentChange{ID: comment.ID(), Deleted: false}
+	a.reindex(ctx, ticketID)
+	return commentView(*comment), nil
+}
+
+// DeleteComment removes an owner comment and the files it carried. The
+// stored files go only after the row is gone; like EditComment it emits
+// the targeted comment change and re-indexes without activity or wake.
+func (a *App) DeleteComment(ctx context.Context, projectID string, by valueobject.BoardActor, ref, commentID string) error {
+	a.mu.Lock()
+	committed := false
+	ticketID := ""
+	var change CommentChange
+	defer func() {
+		a.mu.Unlock()
+		if committed {
+			a.commentChanged(projectID, ticketID, change)
+		}
+	}()
+	t, comment, err := a.ownComment(ctx, projectID, by, ref, commentID)
+	if err != nil {
+		return err
+	}
+	var fileIDs []string
+	for _, f := range comment.Files() {
+		fileIDs = append(fileIDs, f.ID)
+	}
+	if err := a.repo.DeleteComment(ctx, t.ID(), commentID); err != nil {
+		return storedCommentError(err)
+	}
+	a.deleteFiles(ctx, fileIDs)
+	committed = true
+	ticketID = t.ID()
+	change = CommentChange{ID: comment.ID(), Deleted: true}
+	a.reindex(ctx, ticketID)
+	return nil
+}
+
+// GetComment reads one stored comment inside the resolved ticket. Reads
+// carry no owner restriction and archived tickets still answer — the same
+// visibility the ticket detail page has. A missing or wrong-ticket comment
+// is the shared 404.
+func (a *App) GetComment(ctx context.Context, projectID, ref, commentID string) (CommentView, error) {
+	t, err := a.resolveTicket(ctx, projectID, ref)
+	if err != nil {
+		return CommentView{}, err
+	}
+	comment, err := a.repo.GetComment(ctx, t.ID(), commentID)
+	if err != nil {
+		return CommentView{}, storedCommentError(err)
+	}
 	return commentView(*comment), nil
 }
 

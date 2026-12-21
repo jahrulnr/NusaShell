@@ -57,15 +57,28 @@ export async function request(method, path, { body, timeout = TIMEOUT_MS, signal
       body: body === undefined || body instanceof FormData || raw ? body : JSON.stringify(body),
     });
   } catch (err) {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
     if (signal?.aborted) throw err;
     if (ctl.signal.aborted) throw new ApiError(0, 'timeout', 'The server took too long to answer.');
     throw new ApiError(0, 'network', 'Cannot reach the NusaShell server. Is `nusashell serve` running?');
+  }
+  if (res.status === 204) {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
+    return null;
+  }
+  let text;
+  try {
+    text = await res.text();
+  } catch (err) {
+    if (signal?.aborted) throw err;
+    if (ctl.signal.aborted) throw new ApiError(0, 'timeout', 'The server took too long to answer.');
+    throw err;
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener('abort', onAbort);
   }
-  if (res.status === 204) return null;
-  const text = await res.text();
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch { /* non-JSON */ }
   if (res.status === 401 && data?.code === 'unauthenticated' && !path.startsWith('/api/auth/')) unauthenticated();
@@ -193,6 +206,15 @@ export const api = {
   // files. FormData must not carry a manual Content-Type — the browser's
   // boundary is the contract.
   commentTicket: (pid, ref, form) => request('POST', `/api/projects/${id(pid)}/tickets/${id(ticketRef(ref))}/comments`, { body: form }),
+  // editTicketComment rewrites an owner comment's text — {"body": "..."},
+  // empty string allowed while files remain; deleteTicketComment removes
+  // the comment and its files (204).
+  editTicketComment: (pid, ref, cid, body) => request('PATCH', `/api/projects/${id(pid)}/tickets/${id(ticketRef(ref))}/comments/${id(cid)}`, { body: { body } }),
+  deleteTicketComment: (pid, ref, cid) => request('DELETE', `/api/projects/${id(pid)}/tickets/${id(ticketRef(ref))}/comments/${id(cid)}`),
+  // getTicketComment reads one stored comment — the fetch a board.changed
+  // commentChange {id, deleted} makes for a loaded row; the event itself
+  // carries no body by contract.
+  getTicketComment: (pid, ref, cid) => request('GET', `/api/projects/${id(pid)}/tickets/${id(ticketRef(ref))}/comments/${id(cid)}`),
   archiveTicket: (pid, ref) => request('POST', `/api/projects/${id(pid)}/tickets/${id(ticketRef(ref))}/archive`, { body: {} }),
   restoreTicket: (pid, ref) => request('POST', `/api/projects/${id(pid)}/tickets/${id(ticketRef(ref))}/restore`, { body: {} }),
   deleteTicket: (pid, ref) => request('DELETE', `/api/projects/${id(pid)}/tickets/${id(ticketRef(ref))}`),

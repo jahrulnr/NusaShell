@@ -2550,6 +2550,59 @@ paths:
         "413": { $ref: "#/components/responses/InputTooLarge" }
         "500": { $ref: "#/components/responses/Internal" }
 
+  /api/projects/{projectId}/tickets/{ref}/comments/{commentId}:
+    parameters:
+      - { name: projectId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: ref, in: path, required: true, schema: { type: string, minLength: 1 }, description: Ticket number or ticket id. }
+      - { name: commentId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    get:
+      operationId: getTicketComment
+      tags: [board]
+      summary: Read one ticket comment
+      responses:
+        "200":
+          description: The comment; file entries carry no host path.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TicketComment" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+    patch:
+      operationId: editTicketComment
+      tags: [board]
+      summary: Edit an owner-authored comment
+      description: Replaces the body only; attachments and comment identity are preserved. A body may be empty only when attachments remain. Archived tickets refuse changes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [body]
+              properties:
+                body: { type: string }
+      responses:
+        "200":
+          description: The updated comment; file entries carry no host path.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TicketComment" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { description: The comment was not authored by the owner. }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: The ticket is archived. }
+        "500": { $ref: "#/components/responses/Internal" }
+    delete:
+      operationId: deleteTicketComment
+      tags: [board]
+      summary: Delete an owner-authored comment and its attachments
+      responses:
+        "204": { description: The comment was deleted. }
+        "403": { description: The comment was not authored by the owner. }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: The ticket is archived. }
+        "500": { $ref: "#/components/responses/Internal" }
+
   /api/projects/{projectId}/tickets/{ref}/archive:
     parameters:
       - { name: projectId, in: path, required: true, schema: { type: string, minLength: 1 } }

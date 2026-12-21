@@ -513,6 +513,45 @@ func scanComment(s interface{ Scan(...any) error }) (*entity.TicketComment, erro
 	return c, nil
 }
 
+// GetComment reads one comment of the ticket. A comment id that belongs to
+// another ticket matches nothing, so wrong-ticket reads as not found.
+func (r *Repository) GetComment(ctx context.Context, ticketID, commentID string) (*entity.TicketComment, error) {
+	c, err := scanComment(r.db.QueryRowContext(ctx, `SELECT seq, id, ticket_id, author_kind, author_id, author_name, body, files, created_at
+		FROM board_comments WHERE ticket_id = ? AND id = ?`, ticketID, commentID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("%w: %s", entity.ErrTicketCommentNotFound, commentID)
+	}
+	return c, err
+}
+
+// SaveComment replaces only the body column: seq, author, files, and
+// created_at stay as stored, and the body's FTS triggers keep the index in
+// step.
+func (r *Repository) SaveComment(ctx context.Context, c *entity.TicketComment) error {
+	res, err := r.db.ExecContext(ctx, `UPDATE board_comments SET body = ? WHERE ticket_id = ? AND id = ?`,
+		c.Body(), c.TicketID(), c.ID())
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("%w: %s", entity.ErrTicketCommentNotFound, c.ID())
+	}
+	return nil
+}
+
+// DeleteComment removes one comment row; the delete trigger drops its FTS
+// entries. Missing and wrong-ticket ids answer ErrTicketCommentNotFound.
+func (r *Repository) DeleteComment(ctx context.Context, ticketID, commentID string) error {
+	res, err := r.db.ExecContext(ctx, `DELETE FROM board_comments WHERE ticket_id = ? AND id = ?`, ticketID, commentID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("%w: %s", entity.ErrTicketCommentNotFound, commentID)
+	}
+	return nil
+}
+
 func (r *Repository) Activity(ctx context.Context, ticketID string, before int64, limit int) ([]entity.TicketActivity, drepo.BoardPage, error) {
 	var page drepo.BoardPage
 	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM board_activity WHERE ticket_id = ?`, ticketID).Scan(&page.Total); err != nil {

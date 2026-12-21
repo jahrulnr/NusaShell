@@ -180,7 +180,11 @@ export function BoardPane({ projectId, open, room }) {
       ctlRef.current.ctl?.dispose();
       ctlRef.current = {
         ref,
-        ctl: createTicketDetail({ projectId, ref, read: (opts) => api.ticket(projectId, ref, opts) }),
+        ctl: createTicketDetail({
+          projectId, ref,
+          read: (opts) => api.ticket(projectId, ref, opts),
+          readComment: (cid) => api.getTicketComment(projectId, ref, cid),
+        }),
       };
     }
     const ctl = ctlRef.current.ctl;
@@ -324,7 +328,24 @@ export function BoardPane({ projectId, open, room }) {
     // closure: a frame landing between the ready commit and this
     // effect's re-subscribe must still see the loaded ticket.
     const d = latest.current.detail;
-    if (detailRef.current && d.ref === detailRef.current && p.ticketId && d.data?.ticket?.id === p.ticketId) loadDetail(detailRef.current, { quiet: true });
+    if (detailRef.current && d.ref === detailRef.current && p.ticketId && d.data?.ticket?.id === p.ticketId) {
+      // A comment edit or delete patches the loaded row before the quiet
+      // refresh: refreshHead only refetches the newest page, so a change
+      // on an older loaded comment would otherwise stay stale. The frame
+      // carries {id, deleted} only — an edit fetches the comment itself
+      // when its row is loaded. Frames without commentChange take
+      // exactly the old path.
+      if (p.commentChange) {
+        const ctl = ctlRef.current.ref === detailRef.current ? ctlRef.current.ctl : null;
+        const applied = ctl?.applyCommentChange(p.commentChange);
+        // A failed comment fetch keeps the displayed row; its rejection
+        // takes the same quiet-refresh error path a failed reload does.
+        if (applied && typeof applied.catch === 'function') {
+          applied.catch((e) => toast('Could not refresh the ticket: ' + errorText(e), 'error'));
+        }
+      }
+      loadDetail(detailRef.current, { quiet: true });
+    }
   }), [projectId]);
 
   // Pane-scoped keys: Escape walks back, '/' focuses the search.
@@ -975,7 +996,7 @@ function TicketBody({ detail, projectId, threads, onOpenTicket, reloadQuiet, mut
         <${Description} t=${t} projectId=${projectId} readonly=${readonly} patch=${patch} reloadQuiet=${reloadQuiet} reloadList=${reloadList} />
       </div>
       <div class="border-t border-line"></div>
-      <${Discussion} ctl=${ctl} projectId=${projectId} t=${t} threads=${threads} scrollRef=${scrollRef} />
+      <${Discussion} ctl=${ctl} projectId=${projectId} t=${t} threads=${threads} scrollRef=${scrollRef} reloadQuiet=${reloadQuiet} />
     </div>
     ${!archived && html`<${Composer} projectId=${projectId} t=${t} reloadQuiet=${reloadQuiet} reloadList=${reloadList} />`}
   </div>`;
@@ -1438,7 +1459,7 @@ function fileIcon(mediaType) {
 const REPLY_WINDOW = 60;
 const REPLY_STEP = 20;
 
-function Discussion({ ctl, projectId, t, threads, scrollRef }) {
+function Discussion({ ctl, projectId, t, threads, scrollRef, reloadQuiet }) {
   const [which, setWhich] = useState('comments');
   const [win, setWin] = useState({ comments: REPLY_WINDOW, history: REPLY_WINDOW });
   const [, bump] = useState(0);
@@ -1541,7 +1562,7 @@ function Discussion({ ctl, projectId, t, threads, scrollRef }) {
     ${which === 'comments' && (crows.length
       ? html`<div class="px-3 pt-3">
           ${crows.length > win.comments && earlier('comments')}
-          ${cWin.map((c) => html`<div key=${c.id} class="pb-2" data-reply-row><${CommentItem} c=${c} projectId=${projectId} t=${t} threads=${threads} /></div>`)}
+          ${cWin.map((c) => html`<div key=${c.id} class="pb-2" data-reply-row><${CommentItem} c=${c} projectId=${projectId} t=${t} threads=${threads} ctl=${ctl} reloadQuiet=${reloadQuiet} /></div>`)}
         </div>`
       : ctotal === 0 && html`<div class="px-3 py-3 text-[12.5px] text-faint">No comments yet.</div>`)}
     ${which === 'history' && (hrows.length
@@ -1553,30 +1574,92 @@ function Discussion({ ctl, projectId, t, threads, scrollRef }) {
   </div>`;
 }
 
-function CommentItem({ c, projectId, t, threads }) {
+function CommentItem({ c, projectId, t, threads, ctl, reloadQuiet }) {
   const [expanded, setExpanded] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState('');
+  const area = useRef();
   const author = c.author?.kind === 'owner' ? 'You' : c.author?.id
     ? threadName(threads.find((x) => x.id === c.author.id) || { label: c.author.name, title: c.author.name })
     : 'a thread';
   const href = c.author?.kind === 'thread' && c.author.id ? '#/c/' + encodeURIComponent(c.author.id) : null;
   const overflowing = descOverflows(c.body);
   const clamped = overflowing && !expanded;
+  // Only the owner edits their own comments, and never on an archived
+  // ticket — the server refuses both, so the controls stay hidden.
+  const own = c.author?.kind === 'owner' && !t?.archived;
+
+  useEffect(() => { if (editing) { area.current?.focus(); area.current?.select?.(); } }, [editing]);
+
+  const beginEdit = () => { setDraft(c.body || ''); setError(''); setEditing(true); };
+  const cancelEdit = () => { setEditing(false); setError(''); };
+  const save = async () => {
+    if (pending) return;
+    setPending(true);
+    setError('');
+    try {
+      const res = await api.editTicketComment(projectId, t.number, c.id, draft);
+      ctl?.applyCommentChange({ id: c.id, body: res?.body ?? draft });
+      setEditing(false);
+      reloadQuiet?.();
+    } catch (e) {
+      setError(errorText(e));
+    }
+    setPending(false);
+  };
+  const remove = async () => {
+    if (pending) return;
+    const yes = await askConfirm({
+      title: 'Delete comment?',
+      body: 'This comment and its attachments will be permanently deleted.',
+      confirm: 'Delete', danger: true,
+    });
+    if (!yes) return;
+    setPending(true);
+    setError('');
+    try {
+      await api.deleteTicketComment(projectId, t.number, c.id);
+      ctl?.applyCommentChange({ id: c.id, deleted: true });
+      reloadQuiet?.();
+    } catch (e) {
+      setError(errorText(e));
+    }
+    setPending(false);
+  };
+
   return html`<div class="rounded-xl border border-line bg-raised overflow-hidden">
     <div class="flex items-center gap-1.5 px-2.5 py-1.5 text-[11.5px] border-b border-line/60 bg-hover/40">
       ${href
         ? html`<a href=${href} class="font-medium text-accent hover:underline">${author}</a>`
         : html`<span class="font-medium text-fg">${author}</span>`}
       <span class="text-faint">· ${relTime(c.createdAt)}</span>
+      ${own && !editing && html`<span class="ml-auto flex items-center">
+        <${IconButton} icon="pencil" size=${12} label="Edit comment" class="size-6" disabled=${pending} onClick=${beginEdit} />
+        <${IconButton} icon="trash" size=${12} label="Delete comment" class="size-6" disabled=${pending} onClick=${remove} />
+      </span>`}
     </div>
     <div class="px-2.5 py-2 flex flex-col gap-2">
-      ${(c.body || '').trim() && html`<div class="relative">
-        <div class=${clamped ? 'overflow-hidden max-h-[11rem]' : ''}>
-          <${Markdown} text=${c.body} class="text-[13px]" />
-        </div>
-        ${clamped && html`<div aria-hidden="true" class="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-linear-to-t from-raised to-transparent"></div>`}
-      </div>`}
-      ${overflowing && html`<div class="-mx-2.5 -mb-2"><${ShowMoreBar} expanded=${expanded} onToggle=${() => setExpanded(!expanded)} /></div>`}
-      ${(c.files || []).length > 0 && html`<${FileChips} files=${c.files} projectId=${projectId} t=${t} />`}
+      ${editing
+        ? html`<div class="flex flex-col gap-1.5">
+            <textarea ref=${area} rows=${3} value=${draft} disabled=${pending} aria-label="Edit comment"
+              class="block w-full rounded-lg bg-raised border border-line px-2.5 py-1.5 text-[13px] outline-none focus:border-accent resize-none"
+              onInput=${(e) => setDraft(e.target.value)} />
+            <div class="flex gap-1.5 justify-end">
+              <${Button} class="h-7 text-[12px]" disabled=${pending} onClick=${cancelEdit}>Cancel<//>
+              <${Button} kind="primary" class="h-7 text-[12px]" busy=${pending} onClick=${save}>Save<//>
+            </div>
+          </div>`
+        : html`${(c.body || '').trim() && html`<div class="relative">
+              <div class=${clamped ? 'overflow-hidden max-h-[11rem]' : ''}>
+                <${Markdown} text=${c.body} class="text-[13px]" />
+              </div>
+              ${clamped && html`<div aria-hidden="true" class="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-linear-to-t from-raised to-transparent"></div>`}
+            </div>`}
+          ${overflowing && html`<div class="-mx-2.5 -mb-2"><${ShowMoreBar} expanded=${expanded} onToggle=${() => setExpanded(!expanded)} /></div>`}
+          ${(c.files || []).length > 0 && html`<${FileChips} files=${c.files} projectId=${projectId} t=${t} />`}`}
+      ${error && html`<div class="text-[12px] text-bad">${error}</div>`}
     </div>
   </div>`;
 }

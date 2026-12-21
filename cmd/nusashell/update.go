@@ -60,15 +60,17 @@ func newUpdates(svc system.Service, lifetime context.Context, beforeRestart func
 	} else if !system.SameBinary(self, bin) {
 		blocked = fmt.Sprintf("this server runs from %s, not from the installed binary %s — installing here would replace the real installation and restart its service; run %s to update, or use the installer", self, bin, bin)
 	}
-	// Releases publish linux and windows binaries only. Any other platform
-	// keeps the check but cannot install, so a darwin build never fetches
-	// an asset it could not run.
+	// Releases publish linux, windows, and darwin binaries, and each
+	// platform picks its own asset. A platform with no release asset
+	// keeps the check but cannot install.
 	asset := ""
 	switch runtime.GOOS {
 	case "linux":
 		asset = "nusashell-linux-" + runtime.GOARCH
 	case "windows":
 		asset = "nusashell-windows-" + runtime.GOARCH + ".exe"
+	case "darwin":
+		asset = "nusashell-darwin-" + runtime.GOARCH
 	}
 	var companion *appupdate.Companion
 	if runtime.GOOS == "windows" {

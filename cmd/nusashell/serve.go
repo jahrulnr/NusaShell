@@ -689,6 +689,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	})
 	boardApp.UseBoardSearch(eng.boardSearch)
 	boardApp.OnChange(hub.BoardChanged)
+	boardApp.OnCommentChange(hub.BoardCommentChanged)
 	defer boardApp.Close()
 	// Source control reads the host's git through the place's own folders and
 	// asks the utility model for commit messages; the board is not involved.

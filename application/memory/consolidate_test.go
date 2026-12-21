@@ -200,6 +200,72 @@ func TestConsolidateBoundsItsWork(t *testing.T) {
 	}
 }
 
+func TestAcceptAddDoesNotWaitForEmbeddingAndDecidesOnce(t *testing.T) {
+	emb := &failingEmbedder{}
+	app, _, _ := setup(t, emb)
+	ctx := context.Background()
+	model := &fakeModel{reply: ops(addDeploy)}
+	app.UseGenerator(model.generate)
+	if _, err := app.Consolidate(ctx, "c_web", sealed(t)); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := app.Proposals(ctx, "pending", 0, 10)
+	if err != nil || len(pending.Items) != 1 {
+		t.Fatalf("pending proposals = %+v, %v", pending, err)
+	}
+	emb.calls = 0
+
+	accepted, err := app.DecideProposal(ctx, pending.Items[0].ID, "accept", nil)
+	if err != nil || accepted.Status != "accepted" || accepted.AcceptedID == "" {
+		t.Fatalf("accept = %+v, %v", accepted, err)
+	}
+	if emb.calls != 0 {
+		t.Fatalf("accept called embedder %d times, want 0", emb.calls)
+	}
+	memories, _, err := app.List(ctx, Filter{})
+	if err != nil || len(memories) != 1 || memories[0].Name != "deploy-day" || memories[0].ID != accepted.AcceptedID {
+		t.Fatalf("accepted memory = %+v, %v", memories, err)
+	}
+	decided, err := app.Proposals(ctx, "decided", 0, 10)
+	if err != nil || len(decided.Items) != 1 || decided.Items[0].Status != "accepted" || decided.Items[0].AcceptedID != memories[0].ID {
+		t.Fatalf("decided proposal = %+v, %v", decided, err)
+	}
+	if _, err := app.DecideProposal(ctx, pending.Items[0].ID, "accept", nil); code(err) != 409 || err.Error() != "this suggestion was already decided" {
+		t.Fatalf("second accept = %v", err)
+	}
+}
+
+func TestAcceptUpdateDoesNotWaitForEmbedding(t *testing.T) {
+	emb := &failingEmbedder{}
+	app, _, _ := setup(t, emb)
+	ctx := context.Background()
+	if _, err := app.Save(ctx, "c_web", SaveInput{Name: "deploy-day", Type: "user", Description: "Owner deploys Mondays", Body: "Mondays."}); err != nil {
+		t.Fatal(err)
+	}
+	emb.calls = 0
+	model := &fakeModel{reply: ops(`{"op":"update","type":"user","scope":"global","name":"deploy-day","description":"Owner deploys Fridays","body":"Fridays.","evidence":"I always deploy on Fridays"}`)}
+	app.UseGenerator(model.generate)
+	if _, err := app.Consolidate(ctx, "c_web", sealed(t)); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := app.Proposals(ctx, "pending", 0, 10)
+	if err != nil || len(pending.Items) != 1 {
+		t.Fatalf("pending proposals = %+v, %v", pending, err)
+	}
+	emb.calls = 0
+	accepted, err := app.DecideProposal(ctx, pending.Items[0].ID, "accept", nil)
+	if err != nil || accepted.Status != "accepted" || accepted.AcceptedID == "" {
+		t.Fatalf("accept update = %+v, %v", accepted, err)
+	}
+	if emb.calls != 0 {
+		t.Fatalf("accept called embedder %d times, want 0", emb.calls)
+	}
+	memories, _, err := app.List(ctx, Filter{})
+	if err != nil || len(memories) != 1 || memories[0].Body != "Fridays." || memories[0].ID != accepted.AcceptedID {
+		t.Fatalf("updated memory = %+v, %v", memories, err)
+	}
+}
+
 func TestAcceptWritesOnceAndChecksTheTarget(t *testing.T) {
 	app, now, _ := setup(t, nil)
 	ctx := context.Background()

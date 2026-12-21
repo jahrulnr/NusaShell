@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, Menu, clipboard, dialog, session, shell } = require('electron');
+const { app, BrowserWindow, Menu, Tray, clipboard, dialog, ipcMain, nativeImage, session, shell } = require('electron');
 const { randomBytes } = require('node:crypto');
 const path = require('node:path');
 const { buildContextMenuTemplate } = require('./context-menu.cjs');
@@ -8,6 +8,8 @@ const { startBrowserMCP, TOKEN_ENV } = require('./browser-mcp.cjs');
 const { NativeBrowser, PROBE } = require('./native-browser.cjs');
 const { launchCoreBackend } = require('./backend-launch.cjs');
 const { startBridgeRegistration } = require('./desktop-bridge.cjs');
+const { applyWindowAction } = require('./window-controls.cjs');
+const { buildTrayMenuTemplate } = require('./tray.cjs');
 
 // Only main consumes this development credential; don't pass it to the Core
 // child or put it in renderer configuration, preload, or logs.
@@ -40,6 +42,9 @@ let nativeBrowser = null;
 let bridge = null;
 let bridgeToken = null;
 let bridgeRegistration = null;
+// The tray indicator: held at module scope so Electron never garbage
+// collects it while the app runs.
+let tray = null;
 // The Browser panel slot probe interval and its in-flight guard.
 let placementTimer = null;
 let placementBusy = false;
@@ -86,6 +91,13 @@ if (!hasSingleInstanceLock) {
 }
 
 async function startApplication() {
+  // The window bar's only IPC: the action is allowlisted in
+  // window-controls.cjs and acts on the sender's own window.
+  ipcMain.handle('nusashell:window-control', (event, action) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win || win.isDestroyed()) return;
+    applyWindowAction(win, action);
+  });
   while (true) {
     try {
       applicationURL = await startBackendOrUseConfiguredURL();
@@ -120,6 +132,14 @@ async function startApplication() {
     log: console,
   });
   mainWindow = createMainWindow(applicationURL);
+  // The tray is best-effort: a platform without a status notifier still
+  // gets the full windowed app.
+  try {
+    tray = createTray();
+    console.info('[nusashell] tray created');
+  } catch (error) {
+    console.error('[nusashell] tray unavailable:', error);
+  }
 }
 
 // quitDesktop releases the Core lease, closes the loopback bridge and
@@ -136,7 +156,7 @@ async function quitDesktop() {
   bridge = null;
   nativeBrowser = null;
   bridgeRegistration = null;
-  stopBackend();
+  await stopBackend();
 }
 
 async function startBackendOrUseConfiguredURL() {
@@ -207,14 +227,86 @@ function attachBackendLogging(child) {
   child.stderr?.on('data', (chunk) => process.stderr.write(`[nusashell] ${chunk}`));
 }
 
+// stopBackend asks the spawned Core to exit and resolves once it has —
+// or after ten seconds, when SIGKILL finishes what SIGTERM started. An
+// attached Core owns no child here and resolves at once.
 function stopBackend() {
-  if (!backendProcess || backendStopping) return;
+  const child = backendProcess;
+  if (!child || backendStopping) return Promise.resolve();
   backendStopping = true;
-  try {
-    backendProcess.kill();
-  } catch (error) {
-    if (error.code !== 'ESRCH') console.error('[nusashell] failed to stop backend:', error);
-  }
+  return new Promise((resolve) => {
+    const force = setTimeout(() => {
+      try { child.kill('SIGKILL'); } catch { /* already gone */ }
+      resolve();
+    }, 10_000);
+    child.once('exit', () => {
+      clearTimeout(force);
+      resolve();
+    });
+    try {
+      child.kill();
+    } catch (error) {
+      if (error.code !== 'ESRCH') console.error('[nusashell] failed to stop backend:', error);
+      clearTimeout(force);
+      resolve();
+    }
+  });
+}
+
+// showMainWindow is the tray's Show app and double-click: a missing or
+// destroyed window is a no-op, a minimized one is restored first.
+function showMainWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+// trayOpenHash shows the window and points it at a hash route — the web
+// app owns what the hash resolves to (#/boss becomes the boss room or
+// its Settings card).
+function trayOpenHash(hash) {
+  showMainWindow();
+  const win = mainWindow;
+  if (!win || win.isDestroyed()) return;
+  win.loadURL(new URL(hash, applicationURL).toString()).catch((error) => {
+    console.error('[nusashell] tray navigation failed:', error);
+  });
+}
+
+// restartDesktop relaunches the whole shell. The spawned Core is stopped
+// and awaited inside quitDesktop so the new instance can bind the same
+// port; an attached Core owns no child and keeps running, exactly like
+// quit. applicationQuitting is set first so the exit does not re-enter
+// the before-quit teardown.
+async function restartDesktop() {
+  applicationQuitting = true;
+  await quitDesktop();
+  app.relaunch();
+  app.exit(0);
+}
+
+// createTray wires the indicator, its menu, and the platform click
+// rules: Linux shows the attached menu on a single click itself and
+// never emits 'click', while Windows and macOS pop it on 'click'; a
+// double-click always shows the window.
+function createTray() {
+  const icon = nativeImage.createFromPath(app.isPackaged
+    ? path.join(process.resourcesPath, 'tray-icon.png')
+    : path.join(repositoryRoot, 'infrastructure', 'repository', 'appicon', 'nusashell.png'));
+  const indicator = new Tray(icon);
+  indicator.setToolTip('NusaShell Desktop');
+  const menu = Menu.buildFromTemplate(buildTrayMenuTemplate({
+    onShow: showMainWindow,
+    onOpenBoss: () => trayOpenHash('#/boss'),
+    onNewThread: () => trayOpenHash('#/'),
+    onRestart: () => { void restartDesktop(); },
+    onQuit: () => app.quit(),
+  }));
+  indicator.setContextMenu(menu);
+  indicator.on('click', () => indicator.popUpContextMenu(menu));
+  indicator.on('double-click', showMainWindow);
+  return indicator;
 }
 
 function createMainWindow(url) {
@@ -225,6 +317,7 @@ function createMainWindow(url) {
     minHeight: 600,
     show: false,
     autoHideMenuBar: true,
+    frame: false,
     backgroundColor: '#121512',
     webPreferences: secureWebPreferences(),
   });
@@ -273,6 +366,7 @@ function secureWebPreferences() {
     sandbox: true,
     webSecurity: true,
     spellcheck: true,
+    preload: path.join(__dirname, 'preload.cjs'),
   };
 }
 

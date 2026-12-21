@@ -12,6 +12,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	appboard "github.com/jahrulnr/nusashell/application/board"
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/mediacodec"
@@ -1303,6 +1304,21 @@ func (h *Hub) BoardChanged(projectID, ticketID string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.broadcastLocked(serverFrame{Type: "board.changed", Payload: map[string]string{"projectId": projectID, "ticketId": ticketID}})
+}
+
+// BoardCommentChanged tells every socket that one comment on a project
+// ticket was edited or deleted outside a turn. The frame is the ordinary
+// board.changed plus the targeted commentChange clients patch loaded comment
+// pages from; like BoardChanged it belongs to no room, so it is unsequenced
+// and unjournaled.
+func (h *Hub) BoardCommentChanged(projectID, ticketID string, change appboard.CommentChange) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.broadcastLocked(serverFrame{Type: "board.changed", Payload: map[string]any{
+		"projectId":     projectID,
+		"ticketId":      ticketID,
+		"commentChange": change,
+	}})
 }
 
 // ProvidersChanged tells every socket that a provider record changed outside a

@@ -58,14 +58,14 @@ func Fusion(app *appcontrol.App) Catalog {
 				with released "waiting_on_question". Answer it yourself when the answer is yours to give: implementation,
 				design inside the brief, a direction you set. When it needs the owner's decision (scope, a product
 				preference, anything outside your brief), ask the owner first and answer in their words. accept carries
-				content matching the question's schema; decline refuses; cancel withdraws it. The answer is recorded as
+				content matching question.schema for a form; for mode question use {"selected":["option-id"],"custom":"text"} as allowed by answerType and allowCustom. decline refuses; cancel withdraws it. The answer is recorded as
 				yours in the sidekick's thread. A permission is never answered here — it stays the owner's. 409 when the
 				owner answered first.`),
 				InputSchema: schema(map[string]any{
-					"id":      str("The question id from the release's question.id"),
+					"id":      str("Required: the question id from the release's question.id"),
 					"action":  map[string]any{"type": "string", "enum": []string{"accept", "decline", "cancel"}, "description": "accept answers; decline refuses; cancel withdraws the question"},
-					"content": map[string]any{"type": "object", "description": "For accept on a form question: the answer, one key per field of question.schema"},
-				}, "id", "action")},
+					"content": map[string]any{"type": "object", "description": "For accept: a form answer matching question.schema, or for mode question {selected: [option IDs], custom: text} as allowed by answerType and allowCustom"},
+				}, "action")},
 		},
 		Call: func(ctx context.Context, self, tool string, args json.RawMessage) (mcp.Result, error) {
 			switch tool {

@@ -28,6 +28,19 @@ default 10994) moves the default Core URL — the probe, the spawned
 development run never touches a live install; a malformed value fails
 startup.
 
+## Releases
+
+The Desktop version lives in this package's `package.json`. Releases are
+cut by `.github/workflows/desktop.yml` on tags named `desktop-vX.Y.Z`,
+completely separate from Core's bare `X.Y.Z` tags and its changelog. To
+release: bump `version` here, move the `[Unreleased]` notes in
+`CHANGELOG.md` into a dated `## [x.y.z] - YYYY-MM-DD` section, and merge
+to master — the workflow builds Linux (AppImage, deb), Windows (nsis,
+zip), and macOS (dmg, zip, unsigned), and publishes a GitHub release
+that is never marked "latest", so Core's installer and `nusashell
+update` keep following Core releases, which are independent and
+unaffected.
+
 ## Desktop-native browser
 
 The shell runs **one** native browser per Electron run — a
@@ -72,9 +85,10 @@ private MCP bridge — the same bridge the
 the Core. Every 100 ms the shell reads the slot element the web UI draws
 — `[data-native-browser-slot]` with `data-conversation-id` and
 `data-tab-id` — and shows only the matching tab's view; a missing or
-covered slot hides them all. The shell installs no preload script and
-exposes no contextBridge; the page is trusted only through the slot's
-two data attributes. The main window's user agent carries
+covered slot hides them all. The shell's preload exposes only
+`window.nusashellDesktop.windowControl(action)`; the page is still
+trusted for the native slot only through the slot's two data attributes.
+The main window's user agent carries
 `NusaShellDesktop/<version>` so the web client can recognize the
 desktop shell. While a lease is live the normal conversation `browser_*`
 tools go to these tabs for every room; with no lease they use Core's
@@ -186,3 +200,37 @@ request's body, and room selection is the bridge's own `roomId` argument,
 never a URL or executable path a client supplies. The
 `X-NusaShell-MCP-Browser` and `X-NusaShell-App` headers still have no
 effect.
+
+## Window bar
+
+The window runs with `frame: false` on every platform, so the page draws
+its own chrome: a 36 px strip at the top is the window drag region
+(`-webkit-app-region: drag`), and a card group at its right edge holds
+three buttons — Minimize, Maximize, Close (`-webkit-app-region: no-drag`).
+Maximize toggles: it maximizes a window that is not maximized and
+restores one that is; it is not fullscreen. The buttons reach main only
+through the preload's `window.nusashellDesktop.windowControl(action)`,
+where `action` is allowlisted to those three names in
+`src/window-controls.cjs`, and the strip renders only where that API
+exists — a plain browser never sees it.
+
+## Tray
+
+The shell adds a status-tray indicator (`Tray` in `src/main.cjs`, menu
+template in `src/tray.cjs`) with five items: Show app, Open NusaBoss, New
+thread, Restart, Quit. Show app and a double-click restore, show, and
+focus the window; Open NusaBoss and New thread do the same and then load
+`#/boss` or `#/` — the web app resolves `#/boss` to the resident
+assistant's room, or to Settings → Boss when it is off. The menu is
+attached with `setContextMenu` on every platform: Linux opens it on a
+single click itself, while Windows and macOS pop it on the tray `click`
+event. The icon is `appicon/nusashell.png` in development and
+`tray-icon.png` from `extraResources` when packaged; creation failure is
+logged and the app continues without a tray.
+
+Restart relaunches the whole shell: `restartDesktop` stops the spawned
+Core and waits for its exit (up to ten seconds, then SIGKILL) before
+`app.relaunch()` and `app.exit(0)`, so the new instance can bind the same
+port. Quit runs `app.quit()`, whose before-quit teardown stops the
+spawned Core the same way. A Core the shell attached to rather than
+spawned is never stopped — it keeps running across both.

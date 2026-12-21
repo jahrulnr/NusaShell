@@ -293,10 +293,16 @@ export function useDictation(onText, key) {
     try {
       const doc = await api.settings();
       const role = doc.models?.transcription;
+      // The server resolves cloud first, then the installed offline
+      // Whisper model; the preflight asks in the same order, so a ready
+      // offline install is not refused for lacking a cloud assignment.
       if (!role?.provider || !role?.model) {
-        toast('Voice input needs a speech-to-text model.', 'info', 8000, { label: 'Choose one', run: () => navigate('#/settings/models/audio') });
-        setPhase('idle');
-        return;
+        const offline = await api.offlineStatus();
+        if (offline?.stt?.ready !== true) {
+          toast('Voice input needs a speech-to-text model.', 'info', 8000, { label: 'Choose one', run: () => navigate('#/settings/models/audio') });
+          setPhase('idle');
+          return;
+        }
       }
     } catch (err) {
       toast('Could not check voice input: ' + errorText(err), 'error');

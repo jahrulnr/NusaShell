@@ -1018,6 +1018,19 @@ export function group(items) {
   return out;
 }
 
+// A running turn can have a persisted work prefix in history and its remaining
+// steps in the live journal. They are adjacent parts of one activity, not a
+// transcript boundary; retain the history id so the existing row stays stable.
+export function joinLiveWork(items, liveGroups) {
+  const historyGroup = items.at(-1);
+  const liveFirst = liveGroups[0];
+  if (historyGroup?.kind !== 'activity' || liveFirst?.kind !== 'activity') return { items, liveGroups };
+  return {
+    items: items.slice(0, -1),
+    liveGroups: [{ ...historyGroup, items: [...historyGroup.items, ...liveFirst.items] }, ...liveGroups.slice(1)],
+  };
+}
+
 // thoughtRuns splits one activity group's items at its tool boundaries: each
 // tool stays its own entry, and each uninterrupted stretch of reasoning and
 // context notes between them becomes one thoughts entry, its items in

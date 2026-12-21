@@ -31,6 +31,10 @@ For a change requested by the owner, the resident NusaBoss thread can use `conve
 
 Pin important projects or conversations, collapse project groups you are not using, and search for a conversation from the sidebar. These changes organize the conversation list without changing the underlying files.
 
+## Correct a ticket comment
+
+On an open ticket, use **Edit comment** to change one of your comments. Its attachments stay in place. Use **Delete comment** and confirm to remove the comment and its attachments. Comments written by threads cannot be edited or deleted here; restore an archived ticket before changing a comment.
+
 ## Manage ticket watchers
 
 Open **Board** in a project conversation, then open a ticket. Use **Add watcher** to choose a project thread or remove a watcher from its chip. These actions do not wake threads. Assigning a ticket to a thread later will add its watch again. See [Watching and waking](../board.md#watching-and-waking).

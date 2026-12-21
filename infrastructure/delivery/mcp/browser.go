@@ -74,7 +74,7 @@ func Browser(app *appbrowser.App) Catalog {
 				its own cookies, storage, history, and logins across restarts, and presents its own identity (user agent, language,
 				time zone) and header rules; the current page reloads there. The result lists the profile names. Omit profile or use
 				default for the default profile.`),
-				InputSchema: schema(map[string]any{"profile": str("Profile name: lowercase letters, digits, - and _")})},
+				InputSchema: schema(map[string]any{"profile": str("Profile name: 1–32 lowercase letters, digits, - or _; or default")})},
 			{Name: "browser_lock", Description: oneLine(`Take (mode true) or release (mode false) the input lease: while held, the owner keeps
 				watching the live view but cannot click or type, so a stray click cannot disturb the run. The owner can always take
 				over, which ends the lock.`),
@@ -126,7 +126,7 @@ func Browser(app *appbrowser.App) Catalog {
 			{Name: "browser_vault_fill", Description: oneLine(`Fill the page's login form from a login saved in this browser profile for the
 				page's exact origin: the one for username, or the most recent. Only whether it filled comes back — never the password.
 				It does not submit the form or overwrite a different value already typed.`),
-				InputSchema: schema(map[string]any{"username": str("The saved account to use")})},
+				InputSchema: schema(map[string]any{"username": str("Username of the saved login for this origin; omit for the most recent")})},
 			{Name: "browser_get_recording_status", ReadOnly: true, Description: "Return this thread's newest browser recording: id, status, event/annotation/error counts, and times. Says so when the thread was never recorded.",
 				InputSchema: schema(map[string]any{})},
 			{Name: "browser_get_recording_summary", ReadOnly: true, Description: "Return the newest finished recording's summary: header (url, duration, counts), a compact step outline, and observations (failed requests, console errors). A live recording reports that it is still recording.",

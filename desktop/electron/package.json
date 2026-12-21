@@ -36,6 +36,12 @@
     "directories": {
       "output": "../../bin/desktop"
     },
+    "extraResources": [
+      {
+        "from": "../../infrastructure/repository/appicon/nusashell.png",
+        "to": "tray-icon.png"
+      }
+    ],
     "linux": {
       "icon": "../../infrastructure/repository/appicon/nusashell.png",
       "category": "Utility",

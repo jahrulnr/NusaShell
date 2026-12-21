@@ -666,13 +666,14 @@ contact rule engine treats it like the other ambient-privilege built-ins and
 fails closed.
 
 Composition embeds and atomically installs `skill-creator`,
-`nusashell`, `coding-workflow`, `playrole`, and `mcp-creator` into the
+`nusashell`, `coding-workflow`, `playrole`, `mcp-creator`, and `computer-use` into the
 application-owned builtin root.
 Shipped files are refreshed from the binary on startup; user customizations
 belong in global or workspace roots. The source trees are
 `assets/skills/skill-creator/`,
 `assets/skills/nusashell/`, `assets/skills/coding-workflow/`,
-`assets/skills/playrole/`, and `assets/skills/mcp-creator/`; nested
+`assets/skills/playrole/`, `assets/skills/mcp-creator/`, and
+`assets/skills/computer-use/`; nested
 scripts, references, templates, icons, and licenses are embedded and
 materialized with each skill.
 The command environment provides a lazy Python runtime as described below.

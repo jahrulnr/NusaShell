@@ -16,6 +16,12 @@ typing, and key presses — and `act_consequential`, the same actions when
 they commit something: send, buy, delete, submit, install, or change a
 setting.
 
+Threads learn how to drive the screen from the builtin `computer-use`
+skill (Settings → Skills → Built in): look first, act in short batches,
+check every result before claiming it worked, ask in chat before a step
+that sends, buys, or deletes something you did not ask for, and never
+type passwords or 2FA codes.
+
 ## Before you start
 
 Computer use needs a desktop session — the same screen you are looking

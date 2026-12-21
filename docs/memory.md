@@ -105,6 +105,8 @@ approach, or a decision worth keeping. The application:
 4. answers the similar memories it found, so the model can merge or
    forget the overlap in the same turn.
 
+Accepting a suggestion does not embed inline; the vector is filled by the next search's backfill.
+
 The default scope is `global` for `user` and `feedback`, the thread's
 project (else global) for `project` and `reference`. When that target scope
 is disabled for the thread's project, the write is refused instead of being
