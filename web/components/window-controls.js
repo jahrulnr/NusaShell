@@ -14,7 +14,8 @@ const ACTIONS = [
 
 export function WindowControls() {
   return html`<span class="contents" data-window-controls>${hasWindowControls() && html`
-    <div class="flex items-center gap-0.5 rounded-md border border-line" style=${{ '-webkit-app-region': 'no-drag' }}>
+    <span aria-hidden="true" class="mx-2 h-5 w-px shrink-0 bg-line"></span>
+    <div class="flex items-center gap-0.5" style=${{ '-webkit-app-region': 'no-drag' }}>
       ${ACTIONS.map(({ action, icon, label, cls }) => html`<button key=${action} type="button"
         aria-label=${label} data-tip=${label}
         onClick=${() => windowControl(action)}
