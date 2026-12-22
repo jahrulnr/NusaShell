@@ -3,7 +3,7 @@
 const { randomBytes, randomUUID } = require('node:crypto');
 const { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } = require('node:fs');
 const { dirname, isAbsolute, join } = require('node:path');
-const { WebContentsView, app, session } = require('electron');
+const { WebContentsView, app, session, Notification } = require('electron');
 const { BrowserToolError } = require('./browser-mcp.cjs');
 
 const MAX_TABS = 12;
@@ -18,7 +18,6 @@ const AUTH_PROMPT_TIMEOUT_MS = 120000;
 // Per-profile certificate trust documents live under the shell's
 // userData directory: <userData>/browser-trust/<profile>.json.
 const TRUST_DIR = 'browser-trust';
-
 // PROBE is the whole program the main window runs every 100 ms while a
 // native tab exists: it reads the Browser panel slot the web UI draws for
 // the active tab — element [data-native-browser-slot] with
@@ -520,25 +519,49 @@ function fetchAnswerPlan(entry, args) {
 }
 
 // placeNativeView decides which native tab view, if any, belongs over the
-// probed slot: the tab whose room and id the slot names, at the slot's
-// rectangle scaled by the window's zoom factor. Pure — the probe result
-// and the tab table are the only inputs, so the rule is unit tested
-// without Electron. Returns { tabId, bounds } or null to hide everything.
+// probed slot: responsive tabs fill it; device tabs are centered and fit
+// at their device size. Pure — the probe result and tab table are the only
+// inputs, so the rule is unit tested without Electron.
+// Returns { tabId, bounds, scale } or null to hide everything — scale is
+// the page's visual scale for a device tab (window zoom times fit), null
+// for a responsive tab that needs no metrics override.
 function placeNativeView({ probe, tabs, zoomFactor }) {
   if (!probe || probe.covered) return null;
   const tab = tabs.find((t) => t.roomId === probe.conversationId && t.id === probe.tabId);
   if (!tab) return null;
   const { x, y, width, height } = probe;
   if (![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0) return null;
-  const zoom = Number.isFinite(zoomFactor) && zoomFactor > 0 ? zoomFactor : 1;
+  const windowZoom = Number.isFinite(zoomFactor) && zoomFactor > 0 ? zoomFactor : 1;
+  if (tab.device.responsive) {
+    return {
+      tabId: tab.id,
+      bounds: {
+        x: Math.round(x * windowZoom),
+        y: Math.round(y * windowZoom),
+        width: Math.round(width * windowZoom),
+        height: Math.round(height * windowZoom),
+      },
+      scale: null,
+    };
+  }
+  const sx = Math.round(x * windowZoom);
+  const sy = Math.round(y * windowZoom);
+  const sw = Math.round(width * windowZoom);
+  const sh = Math.round(height * windowZoom);
+  const dw = tab.device.width * windowZoom;
+  const dh = tab.device.height * windowZoom;
+  const fit = Math.min(1, sw / dw, sh / dh);
+  const boundsWidth = Math.round(dw * fit);
+  const boundsHeight = Math.round(dh * fit);
   return {
     tabId: tab.id,
     bounds: {
-      x: Math.round(x * zoom),
-      y: Math.round(y * zoom),
-      width: Math.round(width * zoom),
-      height: Math.round(height * zoom),
+      x: sx + Math.floor((sw - boundsWidth) / 2),
+      y: sy + Math.floor((sh - boundsHeight) / 2),
+      width: boundsWidth,
+      height: boundsHeight,
     },
+    scale: windowZoom * fit,
   };
 }
 
@@ -727,16 +750,24 @@ function settleAuthPrompt(tab, username, password) {
   else prompt.callback(username, password);
 }
 
+// Desktop notifications in flight: kept alive until their close or click
+// event so the OS does not drop them and the click handler survives.
+const pendingNotifications = new Set();
+
 class NativeBrowser {
   #profiles;
   #tabs = new Map();
   #host = null;
   #shown = null;
+  #lastProbe;
+  #lastZoom;
   #stopped = false;
   #fetchPauseMs;
   #viewFactory;
   #userDataPath;
   #log;
+  #Notification;
+  #onNotificationClick;
 
   // NUSASHELL_ELECTRON_FETCH_PAUSE_TIMEOUT_MS shortens the per-pause
   // safety timer for the smoke test; production keeps the 10 s default.
@@ -750,6 +781,8 @@ class NativeBrowser {
     this.#viewFactory = options.viewFactory ?? ((prefs) => new WebContentsView(prefs));
     this.#userDataPath = options.userDataDir ?? null;
     this.#log = options.log ?? ((message) => console.warn(message));
+    this.#Notification = options.Notification ?? Notification;
+    this.#onNotificationClick = options.onNotificationClick ?? (() => {});
   }
 
   // attach names the desktop main window the tab views live inside. open
@@ -787,6 +820,8 @@ class NativeBrowser {
     const contents = view.webContents;
     const tab = {
       id: randomUUID(), roomId, profile, session: browsingSession,
+      device: { responsive: true, width: 0, height: 0, dpr: 1, mobile: false },
+      appliedScale: null,
       view, contents, busy: false, initIds: new Set(),
       net: { seq: 0, events: [] }, nav: { seq: 0, events: [] },
       userAgent: contents.getUserAgent(),
@@ -1084,18 +1119,28 @@ class NativeBrowser {
     });
   }
 
-  async device({ roomId, tabId, width, height, dpr, mobile, touch, userAgent }) {
+  async device({ roomId, tabId, width, height, dpr, mobile, touch, userAgent, responsive }) {
     const tab = this.#tab(roomId, tabId);
     return this.#operation(tab, async () => {
-      await this.#send(tab, 'Emulation.setDeviceMetricsOverride', {
-        width, height, deviceScaleFactor: dpr, mobile,
-      });
+      if (responsive) {
+        await this.#send(tab, 'Emulation.clearDeviceMetricsOverride', {});
+        tab.appliedScale = null;
+      } else {
+        await this.#send(tab, 'Emulation.setDeviceMetricsOverride', {
+          width, height, deviceScaleFactor: dpr, mobile,
+        });
+        tab.appliedScale = null;
+      }
       await this.#send(tab, 'Emulation.setTouchEmulationEnabled', { enabled: touch });
       // An empty userAgent restores the tab's real UA, captured at open
       // before any override: userAgent "" is not a valid CDP override.
       await this.#send(tab, 'Emulation.setUserAgentOverride', {
         userAgent: userAgent === '' ? tab.userAgent : userAgent,
       });
+      tab.device = { responsive, width, height, dpr, mobile };
+      // The device changed under the last known slot: re-place now so the
+      // new bounds and visual scale apply without waiting for the probe.
+      if (this.#lastProbe !== undefined) this.place(this.#lastProbe, this.#lastZoom);
       return this.#pageResult(tab);
     });
   }
@@ -1149,6 +1194,24 @@ class NativeBrowser {
       }
       return this.#pageResult(tab);
     });
+  }
+
+  // notify is native_desktop_notify: a notification the Desktop shell
+  // itself posts, so macOS shows the NusaShell name and icon instead of
+  // the sender's. A click raises the main window.
+  async notify({ title, body }) {
+    if (!this.#Notification.isSupported()) {
+      throw new BrowserToolError('desktop notifications are not supported here');
+    }
+    const note = new this.#Notification({ title, body });
+    pendingNotifications.add(note);
+    note.once('click', () => {
+      pendingNotifications.delete(note);
+      this.#onNotificationClick();
+    });
+    note.once('close', () => pendingNotifications.delete(note));
+    note.show();
+    return { shown: true };
   }
 
   // profileClear wipes a profile partition's session storage — cookies,
@@ -1438,9 +1501,14 @@ class NativeBrowser {
   }
 
   // place applies one probe result: the matched tab's view takes the
-  // slot's bounds and shows, every other view hides. A null probe — no
-  // slot, a covered slot, or no matching tab — hides everything.
+  // computed bounds and shows — a device tab's page also gets its visual
+  // scale through Emulation.setDeviceMetricsOverride's scale parameter —
+  // and every other view hides. A null probe — no slot, a covered slot,
+  // or no matching tab — hides everything. The last probe and zoom are
+  // kept so device() can re-place immediately after a device change.
   place(probe, zoomFactor) {
+    this.#lastProbe = probe;
+    this.#lastZoom = zoomFactor;
     const placement = placeNativeView({
       probe,
       tabs: [...this.#tabs.values()],
@@ -1450,6 +1518,16 @@ class NativeBrowser {
       if (placement && tab.id === placement.tabId) {
         tab.view.setBounds(placement.bounds);
         tab.view.setVisible(true);
+        if (placement.scale !== null && placement.scale !== tab.appliedScale) {
+          tab.appliedScale = placement.scale;
+          this.#send(tab, 'Emulation.setDeviceMetricsOverride', {
+            width: tab.device.width,
+            height: tab.device.height,
+            deviceScaleFactor: tab.device.dpr,
+            mobile: tab.device.mobile,
+            scale: placement.scale,
+          }).catch((error) => this.#log(`native browser scale: ${error?.message ?? error}`));
+        }
       } else {
         tab.view.setVisible(false);
       }

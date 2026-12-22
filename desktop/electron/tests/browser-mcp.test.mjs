@@ -57,7 +57,7 @@ test('validateArguments accepts valid input and rejects every schema violation',
   assert.match(validateArguments({ ...valid, kind: 'c' }, properties), /"kind" must be one of a, b/);
 });
 
-test('private browser MCP negotiates the stateless JSON transport and advertises the 29 contract tools', async (t) => {
+test('private browser MCP negotiates the stateless JSON transport and advertises the 30 contract tools', async (t) => {
   const bridge = await startBrowserMCP({}, token);
   t.after(() => bridge.close());
   const initialized = await post(bridge.url, rpc('initialize', {
@@ -80,7 +80,7 @@ test('private browser MCP negotiates the stateless JSON transport and advertises
     'native_browser_profile_apply', 'native_browser_profile_clear', 'native_browser_reload',
     'native_browser_remove_init_script', 'native_browser_screenshot', 'native_browser_show',
     'native_browser_state', 'native_browser_stop', 'native_browser_trust_certificate',
-    'native_browser_wheel',
+    'native_browser_wheel', 'native_desktop_notify',
   ]);
   const open = list.reply.result.tools.find(({ name }) => name === 'native_browser_open');
   assert.deepEqual(open.inputSchema.required, ['roomId', 'url', 'profile']);
@@ -99,6 +99,11 @@ test('private browser MCP negotiates the stateless JSON transport and advertises
   const clear = list.reply.result.tools.find(({ name }) => name === 'native_browser_profile_clear');
   assert.deepEqual(clear.inputSchema.required, ['profile']);
   assert.equal(clear.inputSchema.properties.profile.pattern, '^[A-Za-z0-9_-]+$');
+  const notify = list.reply.result.tools.find(({ name }) => name === 'native_desktop_notify');
+  assert.deepEqual(notify.inputSchema.required, ['title', 'body']);
+  assert.equal(notify.inputSchema.properties.title.minLength, 1);
+  assert.equal(notify.inputSchema.properties.title.maxLength, 256);
+  assert.equal(notify.inputSchema.properties.body.maxLength, 4096);
   assert.equal(open.inputSchema.additionalProperties, false);
   const mouse = list.reply.result.tools.find(({ name }) => name === 'native_browser_mouse');
   assert.deepEqual(mouse.inputSchema.properties.type.enum, ['move', 'press', 'release']);
@@ -106,6 +111,9 @@ test('private browser MCP negotiates the stateless JSON transport and advertises
   const device = list.reply.result.tools.find(({ name }) => name === 'native_browser_device');
   assert.equal(device.inputSchema.properties.dpr.type, 'number');
   assert.equal(device.inputSchema.properties.userAgent.maxLength, 512);
+  assert.equal(device.inputSchema.properties.responsive.type, 'boolean');
+  assert.deepEqual(device.inputSchema.required,
+    ['roomId', 'tabId', 'width', 'height', 'dpr', 'mobile', 'touch', 'userAgent', 'responsive']);
   const shot = list.reply.result.tools.find(({ name }) => name === 'native_browser_screenshot');
   assert.deepEqual(shot.inputSchema.properties.format.enum, ['png', 'jpeg']);
   const addInit = list.reply.result.tools.find(({ name }) => name === 'native_browser_add_init_script');
@@ -194,6 +202,7 @@ test('tools/call validates every tool\'s arguments before dispatch', async (t) =
     profileApply: record('profileApply', { applied: ['proxy'], notApplied: [] }),
     identity: record('identity', { page: {} }),
     profileClear: record('profileClear', { cleared: true }),
+    notify: record('notify', { shown: true }),
   };
   const bridge = await startBrowserMCP(browser, token);
   t.after(() => bridge.close());
@@ -289,8 +298,12 @@ test('tools/call validates every tool\'s arguments before dispatch', async (t) =
   assert.deepEqual((await call('native_browser_profile_apply', { ...tab, proxy: '', extensions: [] })).result.structuredContent, { applied: ['proxy'], notApplied: [] });
   assert.deepEqual((await call('native_browser_identity', { ...tab, userAgent: '', locale: '', timezone: '' })).result.structuredContent, { page: {} });
   assert.deepEqual((await call('native_browser_profile_clear', { profile: 'work' })).result.structuredContent, { cleared: true });
+  assert.deepEqual((await call('native_desktop_notify', { title: 'T', body: 'B' })).result.structuredContent, { shown: true });
   assert.deepEqual(seen, ['list', 'evaluate', 'navDrain', 'screenshot', 'fetchEnable', 'fetchDisable', 'fetchWait', 'fetchAnswer',
-    'profileApply', 'identity', 'profileClear']);
+    'profileApply', 'identity', 'profileClear', 'notify']);
+  await invalid('native_desktop_notify', { title: '', body: 'B' }, /"title" must be at least 1/);
+  await invalid('native_desktop_notify', { title: 'x'.repeat(257), body: 'B' }, /"title" must be at most 256/);
+  await invalid('native_desktop_notify', { title: 'T', body: 'x'.repeat(4097) }, /"body" must be at most 4096/);
 });
 
 test('tool errors keep their code, the removed snapshot is unknown, and unexpected failures are browser_failed', async (t) => {

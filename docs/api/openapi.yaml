@@ -4546,7 +4546,7 @@ paths:
                 required: [enabled, available, backend, sidekick, categories]
                 properties:
                   enabled: { type: boolean }
-                  available: { type: boolean, description: "Whether a backend (notify-send, gdbus, osascript, PowerShell) was found." }
+                  available: { type: boolean, description: "Whether a backend (notify-send, gdbus, osascript, PowerShell) was found. On macOS the backend is `desktop+osascript`: NusaShell Desktop first while it is connected, osascript otherwise." }
                   backend: { type: string }
                   reason: { type: string, description: Why notifications are unavailable. }
                   sidekick:

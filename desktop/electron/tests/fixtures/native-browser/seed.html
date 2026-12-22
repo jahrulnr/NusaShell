@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Native Browser Fixture</title>
+</head>
+<body>
+  <h1>Native Browser Fixture</h1>
+  <button id="btn" type="button">Click</button>
+  <input id="field" type="text">
+  <div id="state">No room cookie</div>
+  <script>
+    window.__clicks = 0;
+    window.__wheel = 0;
+    document.getElementById('btn').addEventListener('click', () => window.__clicks++);
+    window.addEventListener('wheel', (event) => { window.__wheel += event.deltaY; });
+  </script>
+</body>
+</html>

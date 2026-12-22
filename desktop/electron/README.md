@@ -195,7 +195,7 @@ callback never leave the shell.
 | `wheel` | `roomId`, `tabId`, `x`, `y`, `deltaX`, `deltaY` (−10000–10000) | `{ page }` |
 | `key_event` | `roomId`, `tabId`, `type` (`keyDown`/`keyUp`/`char`), `key`, `code`, `text`, `windowsVirtualKeyCode`, `modifiers` | `{ page }` |
 | `insert_text` | `roomId`, `tabId`, `text` (1–65536) | `{ page }` |
-| `device` | `roomId`, `tabId`, `width`, `height`, `dpr`, `mobile`, `touch`, `userAgent` (`""` = real UA) | `{ page }` — a later `identity` user agent wins over this one until `device` runs again (last write wins) |
+| `device` | `roomId`, `tabId`, `width`, `height`, `dpr`, `mobile`, `touch`, `userAgent` (`""` = real UA), `responsive` | `{ page }` — a later `identity` user agent wins over this one until `device` runs again (last write wins) |
 | `profile_apply` | `roomId`, `tabId`, `proxy` (≤512, `""` = direct), `extensions` (≤16 absolute paths) | `{ applied, notApplied }` — proxy plus unpacked extension dirs loaded into the tab's profile partition; non-directory or manifest-less paths are reported, not loaded |
 | `identity` | `roomId`, `tabId`, `userAgent` (≤512, `""` = real UA), `locale` (≤64, `""` = default), `timezone` (≤64, `""` = default) | `{ page }` — per-tab Emulation overrides; last UA write wins against `device`, Core decides precedence |
 | `profile_clear` | `profile` | `{ "cleared": true }` — wipes the named profile partition's cookies, storage, and cache for every tab sharing it, open or not; the partition folder stays on disk |

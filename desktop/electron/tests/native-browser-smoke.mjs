@@ -9,13 +9,20 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
+// mirrors Presets["mobile"].UserAgent in application/browser/browser.go
+const PHONE_USER_AGENT = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
 const [electron, ...flags] = process.argv.slice(2);
 assert.ok(electron, 'Usage: node tests/native-browser-smoke.mjs /path/to/electron [flags]');
 const electronRoot = resolve(import.meta.dirname, '..');
-const fixtureDir = '/tmp/native-parity/fixture';
+const fixtureDir = join(import.meta.dirname, 'fixtures', 'native-browser');
 const tmp = await mkdtemp(join(tmpdir(), 'nusashell-native-smoke-'));
 const evidence = process.env.NUSASHELL_NATIVE_SMOKE_CAPTURE_DIR;
 const token = randomBytes(32).toString('hex');
+const bridgeKey = randomBytes(32).toString('hex');
+const xdgDataHome = join(tmp, 'xdg-data');
+const bridgeKeyDir = join(xdgDataHome, 'nusashell');
+await mkdir(bridgeKeyDir, { recursive: true });
+await writeFile(join(bridgeKeyDir, 'desktop-bridge.key'), bridgeKey, { mode: 0o600 });
 
 const shellPage = `<!doctype html><html lang="en"><meta charset="utf-8"><title>Desktop Shell Fixture</title><main><h1>Desktop Shell Fixture</h1><p>This is the separate Core UI window.</p></main></html>`;
 const fixtureFiles = {
@@ -25,6 +32,11 @@ const fixtureFiles = {
 };
 const fixture = createServer(async (req, res) => {
   const path = req.url?.split('?')[0];
+  if (path === '/api/desktop/browser-bridge' && req.method === 'PUT') {
+    req.resume();
+    res.writeHead(req.headers.authorization === `Bearer ${bridgeKey}` ? 204 : 401).end();
+    return;
+  }
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
   if (path === '/redirect') {
     res.writeHead(302, { Location: '/room-state' }).end();
@@ -79,6 +91,7 @@ const child = spawn(electron, [...flags, '--remote-debugging-port=0', electronRo
     ...process.env,
     NUSASHELL_ELECTRON_URL: process.env.NUSASHELL_NATIVE_SMOKE_CORE_URL ?? origin,
     NUSASHELL_ELECTRON_USER_DATA: tmp,
+    XDG_DATA_HOME: xdgDataHome,
     NUSASHELL_ELECTRON_BROWSER_MCP_TOKEN: token,
     // The smoke's fetch scenarios need the unanswered-pause timer to
     // fire in well under a second; production keeps the 10 s default.
@@ -154,6 +167,7 @@ async function until(fn, timeoutMs = 10000) {
 }
 
 let endpoint;
+let testFailure;
 try {
   for (let i = 0; i < 120 && !endpoint; i++) {
     if (child.exitCode !== null || child.signalCode !== null) break;
@@ -204,9 +218,9 @@ try {
   assert.equal(version, '2025-06-18');
   assert.equal((await request({ method: 'notifications/initialized' })).status, 202);
   const toolNames = (await rpc('tools/list')).tools.map(({ name }) => name).sort();
-  assert.equal(toolNames.length, 27);
+  assert.equal(toolNames.length, 30);
   assert.ok(!toolNames.includes('native_browser_snapshot'), 'snapshot must be removed');
-  console.log(`MCP ${version}: initialize, initialized, list (27 tools); auth and Origin checks passed`);
+  console.log(`MCP ${version}: initialize, initialized, list (30 tools); auth and Origin checks passed`);
 
   const roomId = 'room-a';
   await call('open', { roomId, url: 'file:///native-browser-smoke.txt', profile: 'work' }, /^unsupported_url:/);
@@ -363,19 +377,23 @@ try {
   console.log('key_event + insert_text -> input value "abc"');
 
   // device: shrink to 320×480 with touch and a custom UA, then restore.
+  let responsiveBefore = true;
   const before = await call('state', target);
   const emulated = await call('device', {
-    ...target, width: 320, height: 480, dpr: 2, mobile: true, touch: true, userAgent: 'SmokeBot/1.0',
+    ...target, width: 320, height: 480, dpr: 2, mobile: true, touch: true, userAgent: 'SmokeBot/1.0', responsive: false,
   });
   assert.equal(emulated.page.width, 320);
   assert.equal(emulated.page.height, 480);
   await until(async () => (await evaluate(target, 'innerWidth')).value === 320 ? true : null);
   await until(async () => /SmokeBot\/1\.0/.test((await evaluate(target, 'navigator.userAgent')).value) ? true : null);
-  const restored = await call('device', {
+  await call('device', {
     ...target, width: before.page.width, height: before.page.height, dpr: 1, mobile: false, touch: false, userAgent: '',
+    responsive: responsiveBefore,
   });
-  assert.equal(restored.page.width, before.page.width);
-  assert.equal(restored.page.height, before.page.height);
+  await until(async () => (await evaluate(target, 'innerWidth')).value === before.page.width ? true : null);
+  const restoredState = await call('state', target);
+  assert.equal(restoredState.page.width, before.page.width);
+  assert.equal(restoredState.page.height, before.page.height);
   await until(async () => {
     const ua = (await evaluate(target, 'navigator.userAgent')).value;
     return typeof ua === 'string' && !ua.includes('SmokeBot') ? true : null;
@@ -486,6 +504,56 @@ try {
     // X11 capture of the desktop main window — the tab view is composited
     // inside it, above the shell page.
     const [window] = execFileSync('xdotool', ['search', '--onlyvisible', '--pid', String(child.pid)], { encoding: 'utf8' }).trim().split('\n');
+
+    // Device presets: each case applies its metrics override, waits for
+    // the layout viewport to reach the requested size, records the
+    // measured values, and captures the window. result.txt is written
+    // before the assertions — and again on a wait timeout — so a failure
+    // still leaves the measured values behind.
+    const presetLines = [];
+    const presetMetrics = () => evaluate(target, '({ innerWidth, innerHeight, devicePixelRatio })').then((r) => r.value);
+    const presetLine = (name, requested, m) =>
+      `${name} requested=${requested} innerWidth=${m.innerWidth} innerHeight=${m.innerHeight} devicePixelRatio=${m.devicePixelRatio}`;
+    const writePresetResults = () => writeFile(join(evidence, 'result.txt'), presetLines.join('\n') + '\n');
+    const presetCase = async (name, args, shot) => {
+      await call('device', { ...target, ...args });
+      const requested = `${args.width}x${args.height}`;
+      try {
+        await until(async () => {
+          const size = await presetMetrics();
+          return size.innerWidth === args.width && size.innerHeight === args.height ? true : null;
+        });
+      } catch (error) {
+        presetLines.push(presetLine(name, requested, await presetMetrics()));
+        await writePresetResults();
+        throw error;
+      }
+      const metrics = await presetMetrics();
+      presetLines.push(presetLine(name, requested, metrics));
+      // Bounds and the scale override land a frame or more after the
+      // layout viewport reports the new size; let the window repaint.
+      if (shot) { await delay(500); execFileSync('magick', ['import', '-window', window, join(evidence, shot)]); }
+      return metrics;
+    };
+
+    // The pending-navigate steps leave the tab on the inline Slow Body
+    // page, which has no viewport meta; mobile emulation would lay it out
+    // at Chromium's 980 px fallback. Measure presets on the seed page.
+    await call('navigate', { ...target, url: `${origin}/seed` });
+    const phone = await presetCase('PHONE', {
+      width: 390, height: 844, dpr: 3, mobile: true, touch: true, userAgent: PHONE_USER_AGENT, responsive: false,
+    }, 'phone.png');
+    const desktop = await presetCase('DESKTOP', {
+      width: 1280, height: 800, dpr: 1, mobile: false, touch: false, userAgent: '', responsive: false,
+    }, 'desktop.png');
+    await presetCase('RESTORE', {
+      width: 640, height: 480, dpr: 1, mobile: false, touch: false, userAgent: '', responsive: true,
+    });
+    await writePresetResults();
+    assert.equal(phone.devicePixelRatio, 3);
+    assert.equal(desktop.devicePixelRatio, 1);
+    console.log(`device presets -> PHONE ${phone.innerWidth}×${phone.innerHeight}@${phone.devicePixelRatio}x, DESKTOP ${desktop.innerWidth}×${desktop.innerHeight}@${desktop.devicePixelRatio}x, responsive restore 640×480`);
+
     execFileSync('magick', ['import', '-window', window, join(evidence, 'native-wide.png')]);
     execFileSync('xdotool', ['windowsize', '--sync', window, '480', '360']);
     const viewport = await cdpEvaluate(mainPage.webSocketDebuggerUrl, '({ w: innerWidth, h: innerHeight })');
@@ -767,6 +835,7 @@ try {
   await assert.rejects(fetch(endpoint, { signal: AbortSignal.timeout(2000) }), (error) => error.cause?.code === 'ECONNREFUSED');
   console.log('Desktop shutdown with an open native tab closed the MCP listener');
 } catch (error) {
+  testFailure = error;
   console.error(stdout.replaceAll(token, '[redacted]'), stderr.replaceAll(token, '[redacted]'));
   throw error;
 } finally {
@@ -776,5 +845,10 @@ try {
   }
   fixture.closeAllConnections();
   await new Promise((done) => fixture.close(done));
-  await rm(tmp, { recursive: true, force: true });
+  try {
+    await rm(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  } catch (cleanupError) {
+    console.error('native browser smoke temp-dir cleanup failed:', cleanupError);
+    if (!testFailure) throw cleanupError;
+  }
 }

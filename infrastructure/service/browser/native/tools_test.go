@@ -122,7 +122,7 @@ func TestOperations(t *testing.T) {
 		{"native_browser_wheel", map[string]any{"roomId": testRoomID, "tabId": testTabID, "x": float64(1), "y": float64(2), "deltaX": float64(0), "deltaY": float64(-120)}},
 		{"native_browser_key_event", map[string]any{"roomId": testRoomID, "tabId": testTabID, "type": "keyDown", "key": "a", "code": "KeyA", "text": "", "windowsVirtualKeyCode": float64(65), "modifiers": float64(0)}},
 		{"native_browser_insert_text", map[string]any{"roomId": testRoomID, "tabId": testTabID, "text": "hi"}},
-		{"native_browser_device", map[string]any{"roomId": testRoomID, "tabId": testTabID, "width": float64(390), "height": float64(844), "dpr": float64(3), "mobile": true, "touch": true, "userAgent": "ua"}},
+		{"native_browser_device", map[string]any{"roomId": testRoomID, "tabId": testTabID, "width": float64(390), "height": float64(844), "dpr": float64(3), "mobile": true, "touch": true, "userAgent": "ua", "responsive": false}},
 		{"native_browser_evaluate", map[string]any{"roomId": testRoomID, "tabId": testTabID, "expression": "1+1", "awaitPromise": true, "live": false}},
 		{"native_browser_evaluate", map[string]any{"roomId": testRoomID, "tabId": testTabID, "expression": "2+2", "awaitPromise": true, "live": true}},
 		{"native_browser_screenshot", map[string]any{"roomId": testRoomID, "tabId": testTabID, "format": "png"}},
@@ -623,6 +623,9 @@ func cannedTools() map[string]func(json.RawMessage) any {
 		"native_browser_profile_clear": func(json.RawMessage) any {
 			return toolResultOK(map[string]any{"cleared": true})
 		},
+		"native_desktop_notify": func(json.RawMessage) any {
+			return toolResultOK(map[string]any{"shown": true})
+		},
 		"native_browser_trust_certificate": func(json.RawMessage) any {
 			return toolResultOK(map[string]any{"trusted": true})
 		},
@@ -863,5 +866,88 @@ func TestSecurityToolArgs(t *testing.T) {
 	if answer["id"] != "p2" || answer["cancel"] != false ||
 		answer["username"] != "user" || answer["password"] != "s3cret" {
 		t.Fatalf("answer args = %v", answer)
+	}
+}
+
+func TestNotify(t *testing.T) {
+	ctx := context.Background()
+
+	// shown:true → nil, and the bridge saw native_desktop_notify with the
+	// title and body as sent.
+	b := bridgeTools(t, cannedTools())
+	c := mustConnect(t, b)
+	if err := c.Notify(ctx, "T", "B"); err != nil {
+		t.Fatalf("Notify = %v", err)
+	}
+	var name string
+	var args map[string]any
+	for _, r := range b.requests() {
+		if r.method != "tools/call" {
+			continue
+		}
+		n, raw := toolCall(r)
+		if n == "native_desktop_notify" {
+			name, _ = n, json.Unmarshal(raw, &args)
+		}
+	}
+	if name != "native_desktop_notify" {
+		t.Fatalf("tool = %q, want native_desktop_notify", name)
+	}
+	if args["title"] != "T" || args["body"] != "B" {
+		t.Fatalf("args = %v", args)
+	}
+
+	// A 300-rune title is cut to exactly 256 runes on a rune boundary.
+	b = bridgeTools(t, cannedTools())
+	c = mustConnect(t, b)
+	long := strings.Repeat("é", 300)
+	if err := c.Notify(ctx, long, "B"); err != nil {
+		t.Fatalf("Notify long = %v", err)
+	}
+	for _, r := range b.requests() {
+		if r.method != "tools/call" {
+			continue
+		}
+		n, raw := toolCall(r)
+		if n != "native_desktop_notify" {
+			continue
+		}
+		_ = json.Unmarshal(raw, &args)
+		got, _ := args["title"].(string)
+		if n := len([]rune(got)); n != 256 {
+			t.Fatalf("title runes = %d, want 256", n)
+		}
+	}
+
+	// An empty title becomes the app name — the tool requires minLength 1.
+	b = bridgeTools(t, cannedTools())
+	c = mustConnect(t, b)
+	if err := c.Notify(ctx, "", "B"); err != nil {
+		t.Fatalf("Notify empty = %v", err)
+	}
+	for _, r := range b.requests() {
+		if r.method != "tools/call" {
+			continue
+		}
+		n, raw := toolCall(r)
+		if n != "native_desktop_notify" {
+			continue
+		}
+		_ = json.Unmarshal(raw, &args)
+		if args["title"] != "NusaShell" {
+			t.Fatalf("empty title became %q, want NusaShell", args["title"])
+		}
+	}
+}
+
+func TestNotifyShownFalse(t *testing.T) {
+	b := bridgeTools(t, map[string]func(json.RawMessage) any{
+		"native_desktop_notify": func(json.RawMessage) any {
+			return toolResultOK(map[string]any{"shown": false})
+		},
+	})
+	c := mustConnect(t, b)
+	if err := c.Notify(context.Background(), "T", "B"); !errors.Is(err, dservice.ErrInvalidResponse) {
+		t.Fatalf("Notify shown:false = %v, want ErrInvalidResponse", err)
 	}
 }

@@ -135,6 +135,8 @@ type nativeFake struct {
 	// statePage, when set, is what State answers instead of the tab's
 	// remembered page — proof Status reads live, not memory.
 	statePage *dservice.BrowserPage
+	// notifyCalls records each Notify's title and body in order.
+	notifyCalls [][2]string
 	// stateCert and statePrompt are the security state State reports
 	// beside the page.
 	stateCert   *dservice.BrowserCertificate
@@ -766,6 +768,17 @@ func (f *nativeFake) Identity(_ context.Context, roomID, tabID string, id dservi
 	f.identityCalls = append(f.identityCalls, id)
 	f.mu.Unlock()
 	return f.page(roomID, tabID)
+}
+
+func (f *nativeFake) Notify(_ context.Context, title, body string) error {
+	f.record("Notify", title)
+	if err := f.callErr("Notify", "", ""); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	f.notifyCalls = append(f.notifyCalls, [2]string{title, body})
+	f.mu.Unlock()
+	return nil
 }
 
 func (f *nativeFake) ProfileClear(_ context.Context, profile string) error {
@@ -2960,4 +2973,39 @@ func TestNativeWSRoutes(t *testing.T) {
 		}
 	}
 	cf.assertQuiet(t)
+}
+
+func TestNotifyDesktop(t *testing.T) {
+	ctx := context.Background()
+	n := dservice.Notification{Title: "T", Body: "B", Category: "reply-ready", Key: "k"}
+
+	// No lease → (false, nil), connection never called.
+	app := New(&chromedpFake{}, nil, nil, nil, nil)
+	shown, err := app.NotifyDesktop(ctx, n)
+	if shown || err != nil {
+		t.Fatalf("no lease = %v, %v", shown, err)
+	}
+
+	// Live lease → (true, nil), fake conn got title and body.
+	app, conn, _, _ := nativeFixture(t)
+	shown, err = app.NotifyDesktop(ctx, n)
+	if !shown || err != nil {
+		t.Fatalf("live lease = %v, %v", shown, err)
+	}
+	live := conn.live(t)
+	live.mu.Lock()
+	calls := append([][2]string(nil), live.notifyCalls...)
+	live.mu.Unlock()
+	if len(calls) != 1 || calls[0] != [2]string{"T", "B"} {
+		t.Fatalf("notifyCalls = %v", calls)
+	}
+
+	// Connection error → (false, err).
+	live.mu.Lock()
+	live.errs["Notify"] = errors.New("boom")
+	live.mu.Unlock()
+	shown, err = app.NotifyDesktop(ctx, n)
+	if shown || err == nil {
+		t.Fatalf("conn error = %v, %v", shown, err)
+	}
 }

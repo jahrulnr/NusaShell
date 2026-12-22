@@ -106,15 +106,17 @@ type NativeKeyEvent struct {
 }
 
 // NativeDevice is the emulation one tab runs under. UserAgent "" restores
-// the tab's real user agent; the preset is Core's own bookkeeping, not a
-// bridge argument.
+// the tab's real user agent; Responsive tells the bridge to clear fixed
+// device metrics for Core's responsive preset, while the preset itself
+// remains Core's bookkeeping.
 type NativeDevice struct {
-	Width     int     `json:"width"`
-	Height    int     `json:"height"`
-	DPR       float64 `json:"dpr"`
-	Mobile    bool    `json:"mobile"`
-	Touch     bool    `json:"touch"`
-	UserAgent string  `json:"userAgent"`
+	Width      int     `json:"width"`
+	Height     int     `json:"height"`
+	DPR        float64 `json:"dpr"`
+	Mobile     bool    `json:"mobile"`
+	Touch      bool    `json:"touch"`
+	UserAgent  string  `json:"userAgent"`
+	Responsive bool    `json:"responsive"`
 }
 
 // NativeBrowser drives the Electron shell's own browser windows through
@@ -196,6 +198,9 @@ type NativeBrowser interface {
 	// it and ErrNoAuthPrompt answers a stale one. cancel declines the
 	// challenge; otherwise username and password answer it.
 	AnswerAuth(ctx context.Context, roomID, tabID, promptID string, cancel bool, username, password string) error
+	// Notify shows a desktop notification through the Desktop shell, so it
+	// carries the app's own name and icon.
+	Notify(ctx context.Context, title, body string) error
 }
 
 // NativeProfileApply is the bridge's answer to profile_apply: the

@@ -56,7 +56,7 @@ const tools = [
   { name: 'native_browser_wheel', method: 'wheel', description: 'Dispatch a mouse wheel event at viewport coordinates.', args: { roomId: ID, tabId: ID, x: INT(0, 100000), y: INT(0, 100000), deltaX: INT(-10000, 10000), deltaY: INT(-10000, 10000) } },
   { name: 'native_browser_key_event', method: 'keyEvent', description: 'Dispatch a raw key event (keyDown, keyUp, or char).', args: { roomId: ID, tabId: ID, type: ENUM('keyDown', 'keyUp', 'char'), key: SHORT, code: SHORT, text: TEXT16, windowsVirtualKeyCode: INT(0, 255), modifiers: INT(0, 15) } },
   { name: 'native_browser_insert_text', method: 'insertText', description: 'Insert text into the focused element of the native tab.', args: { roomId: ID, tabId: ID, text: { type: 'string', minLength: 1, maxLength: 65536 } } },
-  { name: 'native_browser_device', method: 'device', description: 'Emulate viewport size, pixel ratio, touch, and user agent. When identity also sets a user agent, the last call wins.', args: { roomId: ID, tabId: ID, width: INT(1, 16384), height: INT(1, 16384), dpr: NUM(0.1, 8), mobile: BOOL, touch: BOOL, userAgent: { type: 'string', minLength: 0, maxLength: 512 } } },
+  { name: 'native_browser_device', method: 'device', description: 'Emulate viewport size, pixel ratio, touch, and user agent. When identity also sets a user agent, the last call wins.', args: { roomId: ID, tabId: ID, width: INT(1, 16384), height: INT(1, 16384), dpr: NUM(0.1, 8), mobile: BOOL, touch: BOOL, userAgent: { type: 'string', minLength: 0, maxLength: 512 }, responsive: BOOL } },
   // The profile primitives: apply configures the tab's partition
   // session (proxy + unpacked extensions), identity sets the tab's
   // Emulation overrides, clear wipes the partition's storage. All are
@@ -95,6 +95,7 @@ const tools = [
     username: { type: 'string', minLength: 0, maxLength: 256 },
     password: { type: 'string', minLength: 0, maxLength: 1024 },
   } },
+  { name: 'native_desktop_notify', method: 'notify', description: 'Show a desktop notification from the NusaShell Desktop app, so it carries the app\'s own name and icon.', args: { title: { type: 'string', minLength: 1, maxLength: 256 }, body: { type: 'string', minLength: 0, maxLength: 4096 } } },
 ];
 
 const advertised = tools.map(({ name, description, args }) => ({

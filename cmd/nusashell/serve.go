@@ -848,7 +848,12 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	if err != nil {
 		slog.Warn("notifications go out without the NusaShell icon", "err", err)
 	}
-	alerts := appnotify.New(notify.Detect(admin.ProductName, iconPath), func() bool {
+	sender := notify.Detect(admin.ProductName, iconPath)
+	// On macOS only Desktop can show the NusaShell icon; osascript stays the fallback.
+	if runtime.GOOS == "darwin" {
+		sender = notify.ViaDesktop(sender, browsers.NotifyDesktop)
+	}
+	alerts := appnotify.New(sender, func() bool {
 		c, err := liveConfig()
 		if err != nil {
 			return true

@@ -3,14 +3,14 @@ import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import vm from 'node:vm';
 import {
-  FETCH_QUEUE_CAP, NAV_RING_CAP, MAX_PROFILES, PROBE, ProfileSessions, fetchAnswerPlan, fetchContinueAll, fetchPause,
+  FETCH_QUEUE_CAP, NAV_RING_CAP, MAX_PROFILES, NativeBrowser, PROBE, ProfileSessions, fetchAnswerPlan, fetchContinueAll, fetchPause,
   fetchTakeAnswer, fetchWait, identityCommands, inputGate, listGate, navEvent, navListeners, operationGate, placeNativeView,
   profileApplyPlan, ringDrain, unpackedExtension, validProfileName,
 } from '../src/native-browser.cjs';
 
 const tabs = [
-  { id: 'tab-1', roomId: 'room-a' },
-  { id: 'tab-2', roomId: 'room-b' },
+  { id: 'tab-1', roomId: 'room-a', device: { responsive: true, width: 0, height: 0 } },
+  { id: 'tab-2', roomId: 'room-b', device: { responsive: true, width: 0, height: 0 } },
 ];
 
 const probe = {
@@ -27,13 +27,85 @@ test('a matching tab gets the probed bounds at zoom 1', () => {
   assert.deepEqual(placeNativeView({ probe, tabs, zoomFactor: 1 }), {
     tabId: 'tab-1',
     bounds: { x: 100, y: 80, width: 640, height: 480 },
+    scale: null,
   });
 });
 
-test('zoom 1.25 scales the bounds', () => {
+test('window zoom 1.25 scales the responsive bounds without a device scale', () => {
   assert.deepEqual(placeNativeView({ probe, tabs, zoomFactor: 1.25 }), {
     tabId: 'tab-1',
     bounds: { x: 125, y: 100, width: 800, height: 600 },
+    scale: null,
+  });
+});
+
+test('responsive device fills the slot at scale 1', () => {
+  assert.deepEqual(placeNativeView({
+    probe: { ...probe, x: 10, y: 20, width: 1000, height: 600 },
+    tabs: [{ id: 'tab-1', roomId: 'room-a', device: { responsive: true, width: 0, height: 0 } }],
+    zoomFactor: 1,
+  }), {
+    tabId: 'tab-1', bounds: { x: 10, y: 20, width: 1000, height: 600 }, scale: null,
+  });
+});
+
+test('responsive device fills the scaled slot at window zoom 2', () => {
+  assert.deepEqual(placeNativeView({
+    probe: { ...probe, x: 10, y: 20, width: 1000, height: 600 },
+    tabs: [{ id: 'tab-1', roomId: 'room-a', device: { responsive: true, width: 0, height: 0 } }],
+    zoomFactor: 2,
+  }), {
+    tabId: 'tab-1', bounds: { x: 20, y: 40, width: 2000, height: 1200 }, scale: null,
+  });
+});
+
+test('a portrait device is centered and scaled to fit the slot', () => {
+  assert.deepEqual(placeNativeView({
+    probe: { ...probe, x: 10, y: 20, width: 1000, height: 600 },
+    tabs: [{ id: 'tab-1', roomId: 'room-a', device: { responsive: false, width: 400, height: 800 } }],
+    zoomFactor: 1,
+  }), {
+    tabId: 'tab-1', bounds: { x: 360, y: 20, width: 300, height: 600 }, scale: 0.75,
+  });
+});
+
+test('a wide device is centered and scaled to fit the slot', () => {
+  assert.deepEqual(placeNativeView({
+    probe: { ...probe, x: 10, y: 20, width: 1000, height: 600 },
+    tabs: [{ id: 'tab-1', roomId: 'room-a', device: { responsive: false, width: 1200, height: 800 } }],
+    zoomFactor: 1,
+  }), {
+    tabId: 'tab-1', bounds: { x: 60, y: 20, width: 900, height: 600 }, scale: 0.75,
+  });
+});
+
+test('a smaller device is centered without scaling up', () => {
+  assert.deepEqual(placeNativeView({
+    probe: { ...probe, x: 10, y: 20, width: 1000, height: 600 },
+    tabs: [{ id: 'tab-1', roomId: 'room-a', device: { responsive: false, width: 800, height: 500 } }],
+    zoomFactor: 1,
+  }), {
+    tabId: 'tab-1', bounds: { x: 110, y: 70, width: 800, height: 500 }, scale: 1,
+  });
+});
+
+test('a device equal to the slot remains at scale 1', () => {
+  assert.deepEqual(placeNativeView({
+    probe: { ...probe, x: 10, y: 20, width: 1000, height: 600 },
+    tabs: [{ id: 'tab-1', roomId: 'room-a', device: { responsive: false, width: 1000, height: 600 } }],
+    zoomFactor: 1,
+  }), {
+    tabId: 'tab-1', bounds: { x: 10, y: 20, width: 1000, height: 600 }, scale: 1,
+  });
+});
+
+test('window zoom scales slot and device before fitting', () => {
+  assert.deepEqual(placeNativeView({
+    probe: { ...probe, x: 10, y: 20, width: 1000, height: 600 },
+    tabs: [{ id: 'tab-1', roomId: 'room-a', device: { responsive: false, width: 400, height: 800 } }],
+    zoomFactor: 2,
+  }), {
+    tabId: 'tab-1', bounds: { x: 720, y: 40, width: 600, height: 1200 }, scale: 1.5,
   });
 });
 
@@ -55,6 +127,95 @@ test('a null probe returns null', () => {
 
 test('a tabs list with no matching roomId returns null', () => {
   assert.equal(placeNativeView({ probe, tabs: [{ id: 'tab-9', roomId: 'room-c' }], zoomFactor: 1 }), null);
+});
+
+// placeBrowser is the fake-tab setup the place() tests share: a debugger
+// that records every sendCommand, a view that records bounds and
+// visibility, and one opened tab. sent is cleared by each test after the
+// open-time commands so only place()'s own sends are asserted.
+const placeBrowser = async () => {
+  const sent = [];
+  const boundsCalls = [];
+  const visibilityCalls = [];
+  const contents = {
+    debugger: {
+      isAttached: () => false,
+      attach: () => {},
+      on: () => {},
+      sendCommand: (method, params) => {
+        sent.push([method, params]);
+        return Promise.resolve({ cssLayoutViewport: { clientWidth: 1000, clientHeight: 600 } });
+      },
+    },
+    once: () => {},
+    on: () => {},
+    isDestroyed: () => false,
+    getUserAgent: () => 'SmokeBrowser/1.0',
+    setWindowOpenHandler: () => {},
+    loadURL: async () => {},
+    getURL: () => 'https://example.test/',
+    getTitle: () => 'Example',
+    isLoadingMainFrame: () => false,
+  };
+  const view = {
+    webContents: contents,
+    setVisible: (visible) => visibilityCalls.push(visible),
+    setBounds: (bounds) => boundsCalls.push(bounds),
+    getBounds: () => ({ width: 1000, height: 600 }),
+  };
+  const browser = new NativeBrowser({
+    profiles: { entry: () => ({ session: {} }) },
+    viewFactory: () => view,
+  });
+  browser.attach({ isDestroyed: () => false, contentView: { addChildView: () => {} } });
+  const opened = await browser.open({ roomId: 'room-a', url: 'https://example.test/', profile: 'work' });
+  return { browser, opened, sent, boundsCalls, visibilityCalls };
+};
+
+test('NativeBrowser.place sets responsive bounds and visibility without a scale override', async () => {
+  const { browser, opened, sent, boundsCalls, visibilityCalls } = await placeBrowser();
+  sent.length = 0;
+
+  browser.place({
+    conversationId: 'room-a', tabId: opened.tabId,
+    x: 10, y: 20, width: 1000, height: 600, covered: false,
+  }, 1);
+
+  assert.deepEqual(boundsCalls, [{ x: 10, y: 20, width: 1000, height: 600 }]);
+  assert.deepEqual(visibilityCalls, [false, true]);
+  assert.deepEqual(sent, [], 'place sent a CDP command for a responsive tab');
+});
+
+test('NativeBrowser.place sends a device tab scale through setDeviceMetricsOverride only on change', async () => {
+  const { browser, opened, sent, boundsCalls } = await placeBrowser();
+  await browser.device({
+    roomId: 'room-a', tabId: opened.tabId,
+    width: 400, height: 800, dpr: 2, mobile: true,
+    touch: false, userAgent: '', responsive: false,
+  });
+  sent.length = 0;
+  const slot = {
+    conversationId: 'room-a', tabId: opened.tabId,
+    x: 10, y: 20, width: 1000, height: 600, covered: false,
+  };
+
+  browser.place(slot, 1);
+
+  assert.deepEqual(boundsCalls, [{ x: 360, y: 20, width: 300, height: 600 }]);
+  assert.deepEqual(sent, [[
+    'Emulation.setDeviceMetricsOverride',
+    { width: 400, height: 800, deviceScaleFactor: 2, mobile: true, scale: 0.75 },
+  ]]);
+
+  browser.place(slot, 1);
+  assert.equal(sent.length, 1, 'place resent an unchanged scale');
+
+  browser.place({ ...slot, width: 500, height: 400 }, 1);
+  assert.equal(sent.length, 2);
+  assert.deepEqual(sent[1], [
+    'Emulation.setDeviceMetricsOverride',
+    { width: 400, height: 800, deviceScaleFactor: 2, mobile: true, scale: 0.5 },
+  ]);
 });
 
 test('a degenerate visible rect returns null', () => {
@@ -539,4 +700,33 @@ test('PROBE reports the clipped slot rect when nothing covers it', () => {
 test('PROBE covers on a non-slot sample hit', () => {
   const r = probeRun({ outsideCenter: true });
   assert.equal(r.covered, true);
+});
+
+test('native_desktop_notify shows a Notification and click raises the window', async () => {
+  const made = [];
+  class FakeNotification {
+    static supported = true;
+    static isSupported() { return FakeNotification.supported; }
+    constructor(options) { this.options = options; this.shown = 0; this.handlers = {}; made.push(this); }
+    once(event, fn) { this.handlers[event] = fn; }
+    emit(event) { this.handlers[event]?.(); }
+    show() { this.shown++; }
+  }
+  let clicks = 0;
+  const browser = new NativeBrowser({ Notification: FakeNotification, onNotificationClick: () => clicks++ });
+  const reply = await browser.notify({ title: 'T', body: 'B' });
+  assert.deepEqual(reply, { shown: true });
+  assert.equal(made.length, 1);
+  assert.deepEqual(made[0].options, { title: 'T', body: 'B' });
+  assert.equal(made[0].shown, 1);
+  made[0].emit('click');
+  assert.equal(clicks, 1);
+});
+
+test('native_desktop_notify fails when notifications are unsupported', async () => {
+  class FakeNotification {
+    static isSupported() { return false; }
+  }
+  const browser = new NativeBrowser({ Notification: FakeNotification });
+  await assert.rejects(browser.notify({ title: 'T', body: 'B' }), /desktop notifications are not supported here/);
 });

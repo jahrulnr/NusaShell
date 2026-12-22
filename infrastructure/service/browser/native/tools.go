@@ -190,7 +190,7 @@ func (c *Client) InsertText(ctx context.Context, roomID, tabID, text string) (ds
 func (c *Client) Device(ctx context.Context, roomID, tabID string, d dservice.NativeDevice) (dservice.BrowserPage, error) {
 	return c.pageTool(ctx, "native_browser_device", deviceArgs{
 		RoomID: roomID, TabID: tabID, Width: d.Width, Height: d.Height, DPR: d.DPR,
-		Mobile: d.Mobile, Touch: d.Touch, UserAgent: d.UserAgent,
+		Mobile: d.Mobile, Touch: d.Touch, UserAgent: d.UserAgent, Responsive: d.Responsive,
 	})
 }
 
@@ -457,6 +457,35 @@ func (c *Client) ProfileClear(ctx context.Context, profile string) error {
 	return nil
 }
 
+// Notify shows a desktop notification through the Desktop shell. The title
+// is capped at 256 runes and the body at 4096 — the bridge's bounds — and
+// an empty title becomes the app name, since the tool requires one.
+func (c *Client) Notify(ctx context.Context, title, body string) error {
+	if title == "" {
+		title = "NusaShell"
+	}
+	if r := []rune(title); len(r) > 256 {
+		title = string(r[:256])
+	}
+	if r := []rune(body); len(r) > 4096 {
+		body = string(r[:4096])
+	}
+	res, err := c.callTool(ctx, "native_desktop_notify", notifyArgs{Title: title, Body: body})
+	if err != nil {
+		return err
+	}
+	var out struct {
+		Shown *bool `json:"shown"`
+	}
+	if err := structured(res.StructuredContent, &out); err != nil {
+		return err
+	}
+	if out.Shown == nil || !*out.Shown {
+		return dservice.ErrInvalidResponse
+	}
+	return nil
+}
+
 // TrustCertificate pins the pending certificate's host and fingerprint in
 // the tab profile's trust store. The page is not reloaded — the caller
 // navigates again.
@@ -586,14 +615,15 @@ type insertArgs struct {
 }
 
 type deviceArgs struct {
-	RoomID    string  `json:"roomId"`
-	TabID     string  `json:"tabId"`
-	Width     int     `json:"width"`
-	Height    int     `json:"height"`
-	DPR       float64 `json:"dpr"`
-	Mobile    bool    `json:"mobile"`
-	Touch     bool    `json:"touch"`
-	UserAgent string  `json:"userAgent"`
+	RoomID     string  `json:"roomId"`
+	TabID      string  `json:"tabId"`
+	Width      int     `json:"width"`
+	Height     int     `json:"height"`
+	DPR        float64 `json:"dpr"`
+	Mobile     bool    `json:"mobile"`
+	Touch      bool    `json:"touch"`
+	UserAgent  string  `json:"userAgent"`
+	Responsive bool    `json:"responsive"`
 }
 
 type screenshotArgs struct {
@@ -678,6 +708,11 @@ type identityArgs struct {
 
 type profileArgs struct {
 	Profile string `json:"profile"`
+}
+
+type notifyArgs struct {
+	Title string `json:"title"`
+	Body  string `json:"body"`
 }
 
 type trustCertificateArgs struct {

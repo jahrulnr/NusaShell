@@ -115,6 +115,7 @@ func (a *App) nativeApplyProfile(ctx context.Context, convID, tabID, profile str
 		if _, err := nb.Device(ctx, convID, tabID, dservice.NativeDevice{
 			Width: device.Width, Height: device.Height, DPR: device.DPR,
 			Mobile: device.Mobile, Touch: device.Touch, UserAgent: device.UserAgent,
+			Responsive: device.Preset == "responsive",
 		}); err != nil {
 			slog.Warn("native profile device failed", "profile", profile, "err", nativeErr(err))
 		}

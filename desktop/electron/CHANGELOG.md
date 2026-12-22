@@ -12,6 +12,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - **macOS builds ship as `NusaShell.app`** for arm64 and x64 (zip and dmg), ad-hoc signed and not notarized, with a 512px icon and the NusaShell glyph in the menu bar. The previous mac build could not package: electron-builder refuses an icon under 512px. No data or API change.
 
+- **On macOS, Core's notifications come from NusaShell Desktop while it runs**, so they carry the NusaShell name and icon instead of Script Editor's; with Desktop closed they fall back to `osascript`. Desktop's bridge gains the `native_desktop_notify` tool. No data or API change.
+
 - **The desktop window has no native title bar; the window controls (minimize, maximize, close) sit at the right edge of the header line.** The header row is the drag region. Desktop only; no data, API, or migration change. (#328)
 
 - **NusaShell Desktop has a system tray.** A click on the tray icon opens its menu; a double-click shows the window. The menu offers Show app, Open NusaBoss, New thread, Restart (relaunches the shell), and Quit (closes the shell). Core keeps running after either. No data or API change.
@@ -20,4 +22,5 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A device preset in NusaShell Desktop now shows the page at its device size, centered in the Browser panel and scaled down to fit when the panel is smaller, as the chromedp view does. Before, the page sat at the panel's top-left and was clipped.
 - A select, menu, or dialog that overlaps the native browser page, such as the Device list, now shows in full: the page hides while it is open and returns when it closes. (#352)

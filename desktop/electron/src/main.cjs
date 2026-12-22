@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, Menu, Tray, clipboard, dialog, ipcMain, nativeImage, session, shell } = require('electron');
+const { app, BrowserWindow, Menu, Tray, clipboard, dialog, ipcMain, nativeImage, Notification, session, shell } = require('electron');
 const { randomBytes } = require('node:crypto');
 const path = require('node:path');
 const { buildContextMenuTemplate } = require('./context-menu.cjs');
@@ -115,7 +115,7 @@ async function startApplication() {
   // The one bridge starts once the Core URL is known — attached or
   // spawned, the lease heartbeat reaches it the same way — and before
   // the window exists, so the first registration tick is immediate.
-  nativeBrowser = new NativeBrowser();
+  nativeBrowser = new NativeBrowser({ Notification, onNotificationClick: showMainWindow });
   bridgeToken = browserMCPToken ?? randomBytes(32).toString('hex');
   try {
     bridge = await startBrowserMCP(nativeBrowser, bridgeToken);

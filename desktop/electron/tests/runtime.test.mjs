@@ -333,7 +333,7 @@ test('the shell runs one native bridge and registers it with the Core lease', as
   // One bridge per run: the shell instantiates NativeBrowser once,
   // serves it through startBrowserMCP, logs only its URL, and starts the
   // lease heartbeat against whichever Core the launcher returned.
-  assert.equal(mainSource.match(/new NativeBrowser\(\)/g)?.length, 1);
+  assert.equal(mainSource.match(/new NativeBrowser\(/g)?.length, 1);
   assert.match(mainSource, /startBrowserMCP\(nativeBrowser, bridgeToken\)/);
   assert.match(mainSource, /native browser bridge: \$\{bridge\.url\}/);
   assert.match(mainSource, /startBridgeRegistration\(\{\s*coreURL: applicationURL,\s*endpoint: bridge\.url,\s*token: bridgeToken,/);

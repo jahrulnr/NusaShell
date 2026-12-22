@@ -1712,6 +1712,7 @@ func (a *App) nativeDevice(ctx context.Context, convID string, d dservice.Browse
 		page, err = nb.Device(ctx, convID, cur.ID, dservice.NativeDevice{
 			Width: d.Width, Height: d.Height, DPR: d.DPR,
 			Mobile: d.Mobile, Touch: d.Touch, UserAgent: d.UserAgent,
+			Responsive: d.Preset == "responsive",
 		})
 		if err != nil {
 			return dservice.NativeBrowserTab{}, a.nativeDo(convID, cur.ID, err)
@@ -1735,4 +1736,18 @@ func (a *App) nativeRoomDevice(convID string) dservice.BrowserDevice {
 		return r.device
 	}
 	return nativeDefaultDevice
+}
+
+// NotifyDesktop shows n through the Desktop shell holding the native
+// lease. It reports false, with no error, when no lease is live — the
+// caller keeps its own notifier for that case.
+func (a *App) NotifyDesktop(ctx context.Context, n dservice.Notification) (bool, error) {
+	conn, ok := a.nativeLive()
+	if !ok {
+		return false, nil
+	}
+	if err := conn.Notify(ctx, n.Title, n.Body); err != nil {
+		return false, err
+	}
+	return true, nil
 }
