@@ -81,6 +81,8 @@ irm https://raw.githubusercontent.com/jahrulnr/NusaShell/master/scripts/install.
 
 The installer downloads the latest release and verifies its SHA-256 checksum. Start NusaShell with `nusashell` and open the local address it prints (default: <http://127.0.0.1:10994>).
 
+On Linux (amd64), Windows (x64), and macOS with a graphical session, the installer offers **NusaShell Desktop** — the Electron app — after Core. On Linux it installs from the NusaShell APT repository, so `sudo apt update && sudo apt upgrade` keeps it current; on Windows the NSIS `.exe`, per-user, no elevation; on macOS the release zip, unpacked into `~/Applications/NusaShell.app`. On Windows and macOS, Settings → About updates Desktop. Enter or `y` installs it, `n` keeps Core only, and headless or non-interactive runs never wait for input. `--desktop`/`--no-desktop` (`-Desktop`/`-NoDesktop` on Windows) choose explicitly for scripts; since `irm | iex` cannot pass parameters, use `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/jahrulnr/NusaShell/master/scripts/install.ps1))) -Desktop`. To remove the Linux Desktop package: `sudo apt remove nusashell-desktop`, `sudo rm /etc/apt/sources.list.d/nusashell.list /usr/share/keyrings/nusashell.gpg`, then `nusashell serve shortcut` restores the WebUI launcher.
+
 Coming from NusaMation? On a fresh install, `nusashell serve install` finds its data directory and offers to migrate it. If you skipped the offer, run `nusashell migrate nusamation --from ~/.nusamation --into <storage.dir>` — step by step in [the migration tutorial](docs/tutorials/migrate-from-nusamation.md), with every flag and exit code in the [CLI guide](docs/cli-guide.md#migrating-from-nusamation).
 
 ### Build from source

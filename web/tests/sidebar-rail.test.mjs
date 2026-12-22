@@ -261,3 +261,40 @@ test('each room row shows its animal or a title letter, without the ACP robot or
     }
   } finally { p.end(); }
 });
+
+// The update badge is one link to About: Core's label wins when both
+// products wait, and Desktop's names itself when it is the only one.
+test('the badge names the Desktop update when only Desktop has one', async () => {
+  seed();
+  state.update = { available: false, latest: '0.3.0' };
+  state.desktopUpdate = { available: true, latest: '0.2.1' };
+  const p = desktop(false);
+  try {
+    await sleep(20);
+    const badge = byAttr(p.host, 'href', '#/settings/about');
+    assert.ok(badge, 'no update badge rendered');
+    assert.equal(badge.textContent.trim(), 'Desktop update · 0.2.1');
+    assert.equal(badge.getAttribute('aria-label'), null, 'expanded rail needs no aria label');
+  } finally {
+    p.end();
+    state.update = null;
+    state.desktopUpdate = null;
+  }
+});
+
+test('the badge keeps Core’s label when both products have an update', async () => {
+  seed();
+  state.update = { available: true, latest: '0.3.0' };
+  state.desktopUpdate = { available: true, latest: '0.2.1' };
+  const p = desktop(false);
+  try {
+    await sleep(20);
+    const badge = byAttr(p.host, 'href', '#/settings/about');
+    assert.ok(badge, 'no update badge rendered');
+    assert.equal(badge.textContent.trim(), 'Update available · 0.3.0');
+  } finally {
+    p.end();
+    state.update = null;
+    state.desktopUpdate = null;
+  }
+});

@@ -139,6 +139,76 @@ func TestNativeStatusAnnotationPick(t *testing.T) {
 	}
 }
 
+// The comment card's answer reaches status as annotation.result: a
+// valid add or cancel maps through with its fields; a foreign action
+// or a non-object page answer is dropped. The result is read only
+// while a pick stands — the card's lifetime is the pick's.
+func TestNativeStatusAnnotationResult(t *testing.T) {
+	app, conn, _, _ := nativeFixture(t)
+	ctx := context.Background()
+	nb := conn.live(t)
+	if _, err := app.Navigate(ctx, "c1", "https://a.test/"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.SetAnnotateMode(ctx, "c1", true); err != nil {
+		t.Fatal(err)
+	}
+	pick := `{"seq":3,"x":11.5,"y":22,"kind":"element"}`
+	for _, tc := range []struct {
+		raw  string
+		want *dservice.BrowserAnnotationResult
+	}{
+		{`{"seq":3,"action":"add","comment":"looks wrong","screenshot":true}`,
+			&dservice.BrowserAnnotationResult{Seq: 3, Action: "add", Comment: "looks wrong", Screenshot: true}},
+		{`{"seq":3,"action":"cancel","comment":"","screenshot":false}`,
+			&dservice.BrowserAnnotationResult{Seq: 3, Action: "cancel"}},
+		{`{"seq":3,"action":"submit","comment":"x","screenshot":true}`, nil},
+		{`"add"`, nil},
+		{`null`, nil},
+	} {
+		nb.evalFunc = func(expr string, _, _ bool) (json.RawMessage, error) {
+			if expr == pagescript.AnnotatePickerRead {
+				return json.RawMessage(pick), nil
+			}
+			if expr == pagescript.AnnotatePickerResultRead {
+				return json.RawMessage(tc.raw), nil
+			}
+			return json.RawMessage("null"), nil
+		}
+		st, _, err := app.Status(ctx, "c1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Annotation == nil {
+			t.Fatalf("annotation = %+v", st.Annotation)
+		}
+		if tc.want == nil {
+			if st.Annotation.Result != nil {
+				t.Fatalf("result = %+v, want dropped", *st.Annotation.Result)
+			}
+		} else if st.Annotation.Result == nil || *st.Annotation.Result != *tc.want {
+			t.Fatalf("result = %+v, want %+v", st.Annotation.Result, *tc.want)
+		}
+	}
+
+	// No pick standing: the result read never runs and nothing reports.
+	resultReads := 0
+	nb.evalFunc = func(expr string, _, _ bool) (json.RawMessage, error) {
+		if expr == pagescript.AnnotatePickerResultRead {
+			resultReads++
+			return json.RawMessage(`{"seq":3,"action":"add","comment":"x","screenshot":true}`), nil
+		}
+		return json.RawMessage("null"), nil
+	}
+	st, _, err := app.Status(ctx, "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resultReads != 0 || st.Annotation == nil || st.Annotation.Result != nil {
+		t.Fatalf("result read %d times, annotation = %+v", resultReads, st.Annotation)
+	}
+}
+
 // Without a lease the mode belongs to the chromedp live view: a 409;
 // with a lease but no tab, the arm has nowhere to install: a 404.
 func TestNativeAnnotateModeRefusals(t *testing.T) {

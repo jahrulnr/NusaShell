@@ -87,9 +87,11 @@ const (
 )
 
 // Progress is what an install reports while it runs and after it ends.
-// Restart names the restart path once the restart phase begins: "service" when
-// the host service manager restarts the WebUI, "process" for a foreground run
-// that replaces itself.
+// Restart names the restart path once the restart phase begins: "service"
+// when the host service manager restarts the WebUI, "process" for a
+// foreground run that replaces itself, "installer" when an install step
+// outside this executable puts the release in place and this process keeps
+// running.
 type Progress struct {
 	State      State
 	Phase      Phase
@@ -100,22 +102,23 @@ type Progress struct {
 	Error      string
 }
 
-// Restarter replaces the running WebUI with the freshly installed executable.
-// Mode says which path applies; Restart takes it. The "process" path does not
-// return on success, because the process it replaces is the caller.
+// Restarter puts the freshly installed release into use. Mode says which
+// path applies; Restart takes it. The "process" path does not return on
+// success, because the process it replaces is the caller.
 type Restarter interface {
 	Mode() string
 	Restart(mode string) error
 }
 
 // Deps are the outside capabilities an update needs. The asset names are
-// release conventions the composition root owns. BinaryAsset is empty on a
+// release conventions the composition root owns. BinaryAsset names the
+// release file this platform installs for a release version; nil on a
 // platform the release does not build for, which turns installing off there.
 type Deps struct {
 	Source         service.ReleaseSource
 	Binary         drepo.InstalledBinary
 	Restarter      Restarter
-	BinaryAsset    string
+	BinaryAsset    func(version string) string
 	ChecksumsAsset string
 	// InstallBlocked, when set, is why this process may not replace the
 	// installation: it is not the installed binary. Installing from a
@@ -147,9 +150,7 @@ type Companion struct {
 // one install at a time.
 type App struct {
 	deps           Deps
-	current        valueobject.Version
-	currentText    string
-	enabled        bool
+	current        func() string
 	installCommand string
 	ttl            time.Duration
 	now            func() time.Time
@@ -171,26 +172,30 @@ type App struct {
 }
 
 // New binds the check and the install to their capabilities, the running
-// build's version text, the command that installs the latest release, and how
-// long a lookup stays fresh. A version that is not MAJOR.MINOR.PATCH disables
-// checking.
-func New(deps Deps, current, installCommand string, ttl time.Duration) *App {
+// build's version — current is asked each time it is needed, so an installed
+// version read from a file is always fresh — the command that installs the
+// latest release, and how long a lookup stays fresh. A version that is not
+// MAJOR.MINOR.PATCH disables checking.
+func New(deps Deps, current func() string, installCommand string, ttl time.Duration) *App {
 	if deps.Lifetime == nil {
 		deps.Lifetime = context.Background()
 	}
-	a := &App{
+	return &App{
 		deps:           deps,
-		currentText:    current,
+		current:        current,
 		installCommand: installCommand,
 		ttl:            ttl,
 		now:            time.Now,
 		restartLead:    restartLead,
 		job:            Progress{State: StateIdle},
 	}
-	if v, err := valueobject.ParseVersion(current); err == nil {
-		a.current, a.enabled = v, true
-	}
-	return a
+}
+
+// enabled reports whether the current version text parses as a release
+// version; anything else ("", "dev") means this build never checks.
+func (a *App) enabled() bool {
+	_, err := valueobject.ParseVersion(a.current())
+	return err == nil
 }
 
 // Status returns the cached picture. It looks the source up first when no
@@ -205,7 +210,7 @@ func (a *App) Status(ctx context.Context) Info {
 // announced is not repeated. It returns when ctx ends and does nothing
 // when this build cannot check (a dev version).
 func (a *App) Watch(ctx context.Context, notify func(Info)) {
-	if !a.enabled {
+	if !a.enabled() {
 		return
 	}
 	notified := ""
@@ -230,7 +235,7 @@ func (a *App) Check(ctx context.Context) Info {
 func (a *App) refresh(ctx context.Context, force bool) Info {
 	a.cacheMu.Lock()
 	defer a.cacheMu.Unlock()
-	if a.enabled && (force || a.attempted.IsZero() || a.now().Sub(a.attempted) >= a.ttl) {
+	if a.enabled() && (force || a.attempted.IsZero() || a.now().Sub(a.attempted) >= a.ttl) {
 		a.attempted = a.now()
 		// The lookup is shared by every caller, so it must not die with the
 		// request that happened to start it.
@@ -249,9 +254,12 @@ func (a *App) refresh(ctx context.Context, force bool) Info {
 // info projects the cache. A failed later attempt keeps the last good release
 // visible next to its error, so a flaky network never hides a known update.
 func (a *App) info() Info {
+	text := a.current()
+	current, err := valueobject.ParseVersion(text)
+	enabled := err == nil
 	info := Info{
-		Current:        a.currentText,
-		Enabled:        a.enabled,
+		Current:        text,
+		Enabled:        enabled,
 		Installable:    a.installable(),
 		InstallCommand: a.installCommand,
 		CheckedAt:      a.checkedAt,
@@ -260,7 +268,7 @@ func (a *App) info() Info {
 	if a.hasRelease {
 		v := a.release.Version()
 		info.Latest = v.String()
-		info.Available = a.enabled && v.NewerThan(a.current)
+		info.Available = enabled && v.NewerThan(current)
 		info.PublishedAt = a.release.PublishedAt()
 		info.URL = a.release.URL()
 		info.Notes = a.release.Notes()
@@ -269,7 +277,7 @@ func (a *App) info() Info {
 }
 
 func (a *App) installable() bool {
-	return a.enabled && a.deps.BinaryAsset != "" && a.deps.InstallBlocked == ""
+	return a.enabled() && a.deps.BinaryAsset != nil && a.deps.InstallBlocked == ""
 }
 
 // Install starts the update to the latest known release and returns at once.
@@ -291,7 +299,8 @@ func (a *App) Install() (Progress, error) {
 	if !has {
 		return a.Progress(), ErrNoRelease
 	}
-	if !rel.Version().NewerThan(a.current) {
+	current, _ := valueobject.ParseVersion(a.current())
+	if !rel.Version().NewerThan(current) {
 		return a.Progress(), ErrNoUpdate
 	}
 	a.jobMu.Lock()
@@ -323,9 +332,10 @@ func (a *App) run(rel valueobject.Release) {
 	defer cancel()
 	version := rel.Version().String()
 
-	bin, ok := rel.Asset(a.deps.BinaryAsset)
+	assetName := a.deps.BinaryAsset(version)
+	bin, ok := rel.Asset(assetName)
 	if !ok {
-		a.fail(PhaseDownload, fmt.Errorf("release %s has no %s file", version, a.deps.BinaryAsset))
+		a.fail(PhaseDownload, fmt.Errorf("release %s has no %s file", version, assetName))
 		return
 	}
 	sums, ok := rel.Asset(a.deps.ChecksumsAsset)

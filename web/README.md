@@ -43,8 +43,9 @@ footer). A popover whose anchor can hide while open
 takes its open flag from `usePopoverOpen(show)`, which closes it when the anchor
 hides. Put a group of labelled controls in a two-column grid with the label above
 a `dense` `Select`. `FolderBrowser` names its scroll owner: `scroll="panel"` in a
-popover, where the listing is a fixed `h-72` region that scrolls itself between
-the header and footer; `scroll="list"` in a dialog body, where the list has a
+fixed-height popover, where the listing fills the panel between the header
+and footer and scrolls itself, so the footer sits at the panel's bottom;
+`scroll="list"` in a dialog body, where the list has a
 height cap; there is no default.
 
 ## No native widgets
@@ -258,7 +259,9 @@ not-found view (`MissingView`).
 - **Media.** What a tool showed the model (a `read_media` file, a browser
   screenshot) shows in its card and as thumbnails under a folded run of
   tools; message attachments use the same component (`components/media.js`).
-  Anything clicked opens the preview overlay, never a new tab. The overlay
+  Anything clicked opens the preview overlay, never a new tab; when the file
+  names a message reference, the footer offers *Reference in message*, which
+  queues it for the composer and closes. The overlay
   zooms pictures and diagrams through one control (`components/zoom.js`):
   Zoom in/out/reset buttons, `+` `-` `0`, Ctrl+wheel centred on the pointer,
   drag to pan above fit. A rendered diagram opens there too — a fresh

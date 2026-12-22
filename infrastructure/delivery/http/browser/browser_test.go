@@ -282,6 +282,7 @@ type annotateModeService struct {
 	Service
 	armed   []bool
 	modeErr error
+	result  *dservice.BrowserAnnotationResult
 }
 
 func (f *annotateModeService) SetAnnotateMode(_ context.Context, _ string, armed bool) (appbrowser.Result, error) {
@@ -291,8 +292,11 @@ func (f *annotateModeService) SetAnnotateMode(_ context.Context, _ string, armed
 
 func (f *annotateModeService) Status(context.Context, string) (dservice.BrowserState, bool, error) {
 	return dservice.BrowserState{
-		Native:     true,
-		Annotation: &dservice.BrowserAnnotation{Armed: len(f.armed) > 0 && f.armed[len(f.armed)-1]},
+		Native: true,
+		Annotation: &dservice.BrowserAnnotation{
+			Armed:  len(f.armed) > 0 && f.armed[len(f.armed)-1],
+			Result: f.result,
+		},
 	}, true, nil
 }
 
@@ -334,6 +338,19 @@ func TestAnnotateModeConflict(t *testing.T) {
 		"annotate mode is driven by the live view outside Desktop", nil)}
 	w := call(t, svc, http.MethodPut, "/api/conversations/c_1/browser/annotate/mode", `{"armed":true}`)
 	if w.Code != 409 || !strings.Contains(w.Body.String(), "live view") {
+		t.Fatalf("status %d: %s", w.Code, w.Body)
+	}
+}
+
+// The status DTO carries annotation.result verbatim — the page
+// card's answer rides the same annotation object.
+func TestStatusAnnotationResult(t *testing.T) {
+	svc := &annotateModeService{result: &dservice.BrowserAnnotationResult{
+		Seq: 3, Action: "add", Comment: "looks wrong", Screenshot: true,
+	}}
+	w := call(t, svc, http.MethodGet, "/api/conversations/c_1/browser", "")
+	if w.Code != 200 || !strings.Contains(w.Body.String(),
+		`"result":{"seq":3,"action":"add","comment":"looks wrong","screenshot":true}`) {
 		t.Fatalf("status %d: %s", w.Code, w.Body)
 	}
 }

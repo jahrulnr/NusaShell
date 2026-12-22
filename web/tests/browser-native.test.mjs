@@ -154,13 +154,13 @@ test('inside the desktop shell the active tab gets the slot with both data attri
     assert.ok(el, 'no slot rendered');
     assert.equal(el.getAttribute('data-conversation-id'), 'c1');
     assert.equal(el.getAttribute('data-tab-id'), 't1', 'the active tab is t1');
-    // The slot fills a relative wrapper that also hosts the pending-mark
-    // overlay — a sibling, never a child, so the covered probe still
-    // sees it and hides the native view while a comment is open.
-    const wrap = el.parentElement;
-    for (const cls of ['relative', 'flex-1', 'min-h-0', 'min-w-0', 'ml-2']) assert.ok(wrap.className.split(/\s+/).includes(cls), 'missing ' + cls);
-    for (const cls of ['absolute', 'inset-0']) assert.ok(el.className.split(/\s+/).includes(cls), 'missing ' + cls);
+    // The slot is the view's own flex cell — the pre-#346 markup: the
+    // element carrying the data attributes fills the row, and no
+    // absolute overlay sibling covers it for annotate.
+    for (const cls of ['flex-1', 'min-h-0', 'min-w-0', 'ml-2']) assert.ok(el.className.split(/\s+/).includes(cls), 'missing ' + cls);
+    for (const cls of ['absolute', 'inset-0', 'relative']) assert.ok(!el.className.split(/\s+/).includes(cls), 'the slot kept ' + cls);
     assert.equal(host.querySelectorAll('[data-native-browser-slot]').length, 1, 'exactly one slot');
+    assert.equal([...host.querySelectorAll('div')].filter((d) => d.classList.contains('absolute') && d.classList.contains('inset-0')).length, 0, 'an absolute overlay rendered beside the slot');
     assert.equal(sockets.length, opened, 'the live socket opened under native');
     assert.equal(host.textContent.includes('Connecting'), false, 'a connecting state showed');
     assert.equal(host.querySelector('img'), null, 'a live frame rendered');
@@ -450,38 +450,142 @@ test('native status annotation field absent hides the annotate controls', async 
   } finally { done(); }
 });
 
-test('a native pick posts the element annotate once per seq and opens the comment', async () => {
+test('a native pick posts the element annotate once per seq and renders no comment UI', async () => {
   setUA(DESKTOP_UA);
   mockApi({ 'POST /api/conversations/c1/browser/annotate': PICK });
-  const { host, show, done } = await mountAnn({ armed: true, pick: { x: 125, y: 90, seq: 1 } });
+  const { host, r, show, done } = await mountAnn({ armed: true, pick: { x: 125, y: 90, seq: 1 } });
   try {
+    r.files.length = 0;
     await until('the annotate POST', () => annotateCalls().length === 1);
     assert.deepEqual(annotateCalls()[0].body, { kind: 'element', x: 125, y: 90, marker: 1 });
-    await until('the comment dialog', () => host.querySelector('[role="dialog"]'));
+    await sleep(60);
+    // The page draws the card; the web draws nothing — no dialog, no
+    // overlay, and the slot stays the plain flex cell.
+    assert.equal(host.querySelector('[role="dialog"]'), null, 'a comment dialog rendered for a native pick');
+    assert.equal(r.files.length, 0, 'a mark landed without a result');
+    assert.ok(slot(host), 'the native slot vanished while a pick was pending');
+    assert.equal([...host.querySelectorAll('div')].filter((d) => d.classList.contains('absolute') && d.classList.contains('inset-0')).length, 0, 'an overlay covered the slot');
+    // The pending pick keeps the page controls disabled until the
+    // card's answer lands.
+    assert.ok(textButton(host, 'Whole page')?.getAttribute('disabled') != null, 'Whole page stayed enabled while pending');
     // The same pick on the next status read posts nothing more.
     show({ armed: true, pick: { x: 125, y: 90, seq: 1 } });
     await sleep(60);
     assert.equal(annotateCalls().length, 1, 'the same pick posted twice');
-    // Discard the comment, then a second pick posts once more.
-    textButton(host, 'Cancel').dispatchEvent(new Ev('click'));
-    await until('the dialog to close', () => !host.querySelector('[role="dialog"]'));
+  } finally { done(); }
+});
+
+test('a native result add commits the described pick with the card comment', async () => {
+  setUA(DESKTOP_UA);
+  mockApi({ 'POST /api/conversations/c1/browser/annotate': PICK });
+  const { host, r, show, done } = await mountAnn({ armed: true, pick: { x: 125, y: 90, seq: 1 } });
+  try {
+    r.files.length = 0;
+    await until('the annotate POST', () => annotateCalls().length === 1);
+    show({ armed: true, pick: { x: 125, y: 90, seq: 1 }, result: { seq: 1, action: 'add', comment: '  click this  ', screenshot: true } });
+    await until('the mark in the draft', () => r.files.length === 1);
+    assert.equal(r.files[0].comment, 'click this', 'the card comment was not trimmed');
+    assert.equal(r.files[0].screenshot, true, 'the screenshot flag did not carry');
+    assert.equal(r.files[0].marker, 1);
+    assert.equal(r.files[0].pickId, 'p1');
+    await until('the page record cleared', () => clearCalls().length === 1);
+    // The pending state is gone: the controls are free and the same
+    // result on a later read is handled once.
+    await until('Whole page re-enabled', () => textButton(host, 'Whole page')?.getAttribute('disabled') == null);
+    show({ armed: true, pick: { x: 125, y: 90, seq: 1 }, result: { seq: 1, action: 'add', comment: 'again', screenshot: false } });
+    await sleep(60);
+    assert.equal(r.files.length, 1, 'the same result committed twice');
+    assert.equal(clearCalls().length, 1, 'the same result cleared twice');
+    // A second pick describes and waits for its own card — its badge
+    // number climbs because the first mark sits in the draft.
     show({ armed: true, pick: { x: 130, y: 95, seq: 2 } });
     await until('the second annotate POST', () => annotateCalls().length === 2);
-    assert.deepEqual(annotateCalls()[1].body, { kind: 'element', x: 130, y: 95, marker: 1 });
+    assert.deepEqual(annotateCalls()[1].body, { kind: 'element', x: 130, y: 95, marker: 2 });
+  } finally { done(); }
+});
+
+test('a native result cancel clears the page record without a mark', async () => {
+  setUA(DESKTOP_UA);
+  mockApi({ 'POST /api/conversations/c1/browser/annotate': PICK });
+  const { host, r, show, done } = await mountAnn({ armed: true, pick: { x: 10, y: 20, seq: 1 } });
+  try {
+    r.files.length = 0;
+    await until('the annotate POST', () => annotateCalls().length === 1);
+    show({ armed: true, pick: { x: 10, y: 20, seq: 1 }, result: { seq: 1, action: 'cancel', comment: '', screenshot: false } });
+    await until('the page record cleared', () => clearCalls().length === 1);
+    await sleep(30);
+    assert.equal(r.files.length, 0, 'a cancel added a mark');
+    assert.equal(host.querySelector('[role="dialog"]'), null);
+  } finally { done(); }
+});
+
+test('a result that lands before the describe waits and commits once', async () => {
+  setUA(DESKTOP_UA);
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  mockApi({ 'POST /api/conversations/c1/browser/annotate': () => gate.then(() => PICK) });
+  const { r, show, done } = await mountAnn({ armed: true });
+  try {
+    r.files.length = 0;
+    show({ armed: true, pick: { x: 5, y: 6, seq: 1 } });
+    await until('the annotate POST', () => annotateCalls().length === 1);
+    // The owner answered the card while the describe is still in flight.
+    show({ armed: true, pick: { x: 5, y: 6, seq: 1 }, result: { seq: 1, action: 'add', comment: 'early', screenshot: false } });
+    await sleep(60);
+    assert.equal(r.files.length, 0, 'the early result committed before the describe');
+    release();
+    await until('the mark in the draft', () => r.files.length === 1);
+    assert.equal(r.files[0].comment, 'early');
+    assert.equal(r.files[0].screenshot, false);
+    await until('the page record cleared', () => clearCalls().length === 1);
+    // The same result stays handled.
+    show({ armed: true, pick: { x: 5, y: 6, seq: 1 }, result: { seq: 1, action: 'add', comment: 'early', screenshot: false } });
+    await sleep(60);
+    assert.equal(r.files.length, 1);
+    assert.equal(clearCalls().length, 1);
+  } finally { done(); }
+});
+
+test('a refused describe drops a waiting result: toast, clear, no mark, no retry', async () => {
+  setUA(DESKTOP_UA);
+  mockApi({
+    'POST /api/conversations/c1/browser/annotate': [409, { code: 'conflict', detail: 'another mark is still being made' }],
+  });
+  const { r, show, done } = await mountAnn({ armed: true });
+  try {
+    r.files.length = 0;
+    show({ armed: true, pick: { x: 10, y: 20, seq: 1 } });
+    await until('the annotate POST', () => annotateCalls().length === 1);
+    // The owner answered the card while the describe was refused.
+    show({ armed: true, pick: { x: 10, y: 20, seq: 1 }, result: { seq: 1, action: 'add', comment: 'lost', screenshot: true } });
+    await until('the refusal toast', () => state.toasts.some((t) => /another mark is still being made/.test(t.text || t.message || '')));
+    await until('the page record cleared', () => clearCalls().length === 1);
+    await sleep(60);
+    assert.equal(r.files.length, 0, 'a refused describe committed a mark');
+    // The seq is handled: the same result never clears again, and the
+    // refused pick never re-posts.
+    show({ armed: true, pick: { x: 10, y: 20, seq: 1 }, result: { seq: 1, action: 'add', comment: 'lost', screenshot: true } });
+    await sleep(60);
+    assert.equal(annotateCalls().length, 1, 'the refused pick re-posted');
+    assert.equal(clearCalls().length, 1, 'the handled result cleared again');
+    assert.equal(r.files.length, 0);
   } finally { done(); }
 });
 
 test('a native region pick posts the chromedp region body once per seq', async () => {
   setUA(DESKTOP_UA);
   mockApi({ 'POST /api/conversations/c1/browser/annotate': { ...PICK, descriptor: { kind: 'region', rect: { x: 100, y: 200, width: 200, height: 120 } } } });
-  const { host, show, done } = await mountAnn({ armed: true, pick: { kind: 'region', x: 100, y: 200, width: 200, height: 120, seq: 1 } });
+  const { host, r, show, done } = await mountAnn({ armed: true, pick: { kind: 'region', x: 100, y: 200, width: 200, height: 120, seq: 1 } });
   try {
+    r.files.length = 0;
     await until('the region annotate POST', () => annotateCalls().length === 1);
     assert.deepEqual(annotateCalls()[0].body, { kind: 'region', x: 100, y: 200, width: 200, height: 120, marker: 1 });
-    await until('the comment dialog', () => host.querySelector('[role="dialog"]'));
-    // A region pick missing its size posts nothing.
-    textButton(host, 'Cancel').dispatchEvent(new Ev('click'));
-    await until('the dialog to close', () => !host.querySelector('[role="dialog"]'));
+    await sleep(60);
+    assert.equal(host.querySelector('[role="dialog"]'), null, 'a region pick opened a comment dialog');
+    // Settle the pending pick, then a region pick missing its size
+    // posts nothing.
+    show({ armed: true, pick: { kind: 'region', x: 100, y: 200, width: 200, height: 120, seq: 1 }, result: { seq: 1, action: 'cancel', comment: '', screenshot: false } });
+    await until('the page record cleared', () => clearCalls().length === 1);
     show({ armed: true, pick: { kind: 'region', x: 1, y: 2, seq: 2 } });
     await sleep(60);
     assert.equal(annotateCalls().length, 1, 'a sizeless region pick posted');
@@ -493,8 +597,9 @@ test('a refused native pick toasts the server text and retries only after re-arm
   mockApi({
     'POST /api/conversations/c1/browser/annotate': [409, { code: 'conflict', detail: 'another mark is still being made' }],
   });
-  const { host, show, done } = await mountAnn({ armed: true, pick: { x: 10, y: 20, seq: 1 } });
+  const { host, r, show, done } = await mountAnn({ armed: true, pick: { x: 10, y: 20, seq: 1 } });
   try {
+    r.files.length = 0;
     await until('the refusal toast', () => state.toasts.some((t) => /another mark is still being made/.test(t.text || t.message || '')));
     assert.equal(host.querySelector('[role="dialog"]'), null, 'a refused pick opened the comment');
     assert.equal(annotateCalls().length, 1);
@@ -513,7 +618,7 @@ test('a refused native pick toasts the server text and retries only after re-arm
   } finally { done(); }
 });
 
-test('native annotate shows no region drag and no hover chip', async () => {
+test('native annotate shows no region drag, hover chip, or comment dialog', async () => {
   setUA(DESKTOP_UA);
   mockApi({ 'POST /api/conversations/c1/browser/annotate': PICK });
   const { host, show, done } = await mountAnn({ armed: true });
@@ -521,29 +626,40 @@ test('native annotate shows no region drag and no hover chip', async () => {
     assert.equal(host.querySelector('img'), null, 'a live frame rendered');
     assert.equal(host.querySelector('[role="dialog"]'), null);
     const bar = host.textContent;
-    assert.ok(bar.includes('Click an element in the page to annotate it.'), 'the armed hint missing');
+    assert.equal(textButton(host, 'Annotate')?.getAttribute('title'), 'Click an element in the page to annotate it', 'the armed hint missing from the tooltip');
+    assert.ok(!bar.includes('Click an element in the page to annotate it'), 'the armed hint is still visible text');
+    assert.ok(!bar.includes('Annotate marks the page for your next message'), 'the disarmed hint is still visible text');
     assert.ok(!bar.includes('drag a region'), 'the chromedp drag hint leaked into native');
     assert.ok(!bar.includes('Esc to stop'), 'the chromedp Esc hint leaked into native');
-    // No pointer path reaches the page: nothing to drag on, nothing to
-    // hover-probe — the pick arrives through the status field instead.
+    // No pointer path reaches the page and no comment UI renders: the
+    // pick arrives through the status field and the page draws the card.
     show({ armed: true, pick: { x: 5, y: 6, seq: 1 } });
     await until('the pick POST', () => annotateCalls().length === 1);
-    await until('the comment dialog', () => host.querySelector('[role="dialog"]'));
-    assert.equal(host.querySelectorAll('[role="dialog"]').length, 1, 'more than the comment dialog rendered');
+    await sleep(60);
+    assert.equal(host.querySelectorAll('[role="dialog"]').length, 0, 'a comment dialog rendered for a native pick');
   } finally { done(); }
 });
 
-test('native Whole page posts the chromedp page kind through the same call', async () => {
+test('native Whole page describes and commits at once with no comment UI', async () => {
   setUA(DESKTOP_UA);
   mockApi({ 'POST /api/conversations/c1/browser/annotate': { ...PICK, descriptor: { kind: 'page', pageUrl: 'https://a.test/', title: 'Alpha' } } });
-  const { host, done } = await mountAnn({ armed: true });
+  const { host, r, done } = await mountAnn({ armed: true });
   try {
+    r.files.length = 0;
     const page = textButton(host, 'Whole page');
     assert.ok(page, 'Whole page missing while armed');
     page.dispatchEvent(new Ev('click'));
     await until('the page annotate POST', () => annotateCalls().length === 1);
     assert.deepEqual(annotateCalls()[0].body, { kind: 'page', marker: 1 });
-    await until('the comment dialog', () => host.querySelector('[role="dialog"]'));
+    // No card answers a page pick, so the mark commits immediately:
+    // empty comment, screenshot on, page record cleared.
+    await until('the mark in the draft', () => r.files.length === 1);
+    assert.equal(r.files[0].comment, '');
+    assert.equal(r.files[0].screenshot, true);
+    assert.equal(r.files[0].kind, 'page');
+    await until('the page record cleared', () => clearCalls().length === 1);
+    assert.equal(host.querySelector('[role="dialog"]'), null, 'Whole page opened a comment dialog');
+    await until('Whole page re-enabled', () => textButton(host, 'Whole page')?.getAttribute('disabled') == null);
   } finally { done(); }
 });
 
@@ -552,112 +668,41 @@ test('only one native annotate POST is in flight; a second pick queues behind it
   let release;
   const gate = new Promise((resolve) => { release = resolve; });
   mockApi({ 'POST /api/conversations/c1/browser/annotate': () => gate.then(() => PICK) });
-  const { host, show, done } = await mountAnn({ armed: true, pick: { x: 1, y: 1, seq: 1 } });
+  const { r, show, done } = await mountAnn({ armed: true, pick: { x: 1, y: 1, seq: 1 } });
   try {
+    r.files.length = 0;
     await until('the first annotate POST', () => annotateCalls().length === 1);
     show({ armed: true, pick: { x: 2, y: 2, seq: 2 } });
     await sleep(60);
     assert.equal(annotateCalls().length, 1, 'a second POST stacked on the hung one');
     release();
-    await until('the comment dialog', () => host.querySelector('[role="dialog"]'));
-    textButton(host, 'Cancel').dispatchEvent(new Ev('click'));
+    // The first describe lands into pending; its card's cancel settles
+    // it, and only then does the queued pick post.
+    await sleep(60);
+    show({ armed: true, pick: { x: 2, y: 2, seq: 2 }, result: { seq: 1, action: 'cancel', comment: '', screenshot: false } });
     await until('the queued pick to post', () => annotateCalls().length === 2);
     assert.deepEqual(annotateCalls()[1].body, { kind: 'element', x: 2, y: 2, marker: 1 });
   } finally { done(); }
 });
 
-// accentBoxes finds the pending-mark outline: the accent-bordered box
-// the overlay draws in the slot's place — never a child of the slot
-// itself, so the covered probe still hides the native view.
-const accentBoxes = (host) => [...host.querySelectorAll('div')].filter((el) =>
-  el.classList.contains('border-accent') && el.classList.contains('border-2'));
-
-test('a pending native pick draws the solid outline from the rect beside the slot', async () => {
+test('native annotate controls share the recording row; the hint is a tooltip', async () => {
   setUA(DESKTOP_UA);
-  mockApi({ 'POST /api/conversations/c1/browser/annotate': PICK });
-  const { host, done } = await mountAnn({ armed: true, pick: { x: 125, y: 90, seq: 1 } });
+  const { host, show, done } = await mountAnn({ armed: false });
   try {
-    await until('the annotate POST', () => annotateCalls().length === 1);
-    await until('the comment dialog', () => host.querySelector('[role="dialog"]'));
-    const boxes = accentBoxes(host);
-    assert.equal(boxes.length, 1, 'expected exactly the pending outline');
-    const box = boxes[0];
-    assert.equal(box.style.left, '120px');
-    assert.equal(box.style.top, '80px');
-    assert.equal(box.style.width, '20px');
-    assert.equal(box.style.height, '20px');
-    assert.ok(!box.classList.contains('border-dashed'), 'the element outline is dashed');
-    assert.ok(box.classList.contains('pointer-events-none'), 'the outline intercepts the pointer');
-    const el = slot(host);
-    assert.ok(el, 'the slot is gone while pending');
-    assert.equal(el.contains(box), false, 'the outline rendered inside the slot — the view would cover it');
-    assert.equal(el.parentElement.contains(box), true, 'the outline is not over the slot');
-    // The comment anchors to the same rect inside the slot's overlay.
-    const dialog = host.querySelector('[role="dialog"]');
-    assert.ok(dialog, 'the comment dialog missing');
-    assert.equal(dialog.parentElement.contains(box), true, 'outline and comment are not siblings');
-  } finally { done(); }
-});
-
-test('a pending native page pick keeps the top placement and no outline', async () => {
-  setUA(DESKTOP_UA);
-  mockApi({ 'POST /api/conversations/c1/browser/annotate': { ...PICK, descriptor: { kind: 'page', pageUrl: 'https://a.test/', title: 'Alpha' } } });
-  const { host, done } = await mountAnn({ armed: true });
-  try {
-    textButton(host, 'Whole page').dispatchEvent(new Ev('click'));
-    await until('the page annotate POST', () => annotateCalls().length === 1);
-    await until('the comment dialog', () => host.querySelector('[role="dialog"]'));
-    assert.equal(accentBoxes(host).length, 0, 'a page pick drew an element outline');
-  } finally { done(); }
-});
-
-// withBoxMetrics gives the comment dialog and its slot-sized host real
-// measurements so MarkComment's below-or-above math runs; the shim's
-// layout getters all answer 0 otherwise.
-function withBoxMetrics(fn) {
-  const proto = Object.getPrototypeOf(doc.createElement('div'));
-  const names = ['offsetWidth', 'offsetHeight', 'clientWidth', 'clientHeight'];
-  const saved = names.map((n) => [n, Object.getOwnPropertyDescriptor(proto, n)]);
-  Object.defineProperty(proto, 'offsetWidth', { configurable: true, get() { return this.getAttribute('role') === 'dialog' ? 200 : 0; } });
-  Object.defineProperty(proto, 'offsetHeight', { configurable: true, get() { return this.getAttribute('role') === 'dialog' ? 100 : 0; } });
-  Object.defineProperty(proto, 'clientWidth', { configurable: true, get() { return 800; } });
-  Object.defineProperty(proto, 'clientHeight', { configurable: true, get() { return 600; } });
-  return Promise.resolve().then(fn).finally(() => {
-    for (const [n, d] of saved) {
-      if (d) Object.defineProperty(proto, n, d);
-      else delete proto[n];
+    const annotate = textButton(host, 'Annotate');
+    const record = textButton(host, 'Record');
+    assert.ok(annotate, 'Annotate missing under a native lease');
+    assert.ok(record, 'Record missing');
+    assert.equal(annotate.parentElement, record.parentElement, 'Annotate and Record are not in the same row');
+    for (const text of ['Annotate marks the page for your next message', 'Click an element in the page to annotate it.']) {
+      assert.ok(!host.textContent.includes(text), text + ' still renders as visible text');
     }
-  });
-}
-
-test('the native comment anchors below the pick and flips above at the bottom edge', async () => {
-  setUA(DESKTOP_UA);
-  const TOP = { ...PICK, pickId: 'p1', descriptor: { kind: 'element', tagName: 'p', selector: 'p', rect: { x: 100, y: 100, width: 50, height: 20 } } };
-  const BOTTOM = { ...PICK, pickId: 'p2', descriptor: { kind: 'element', tagName: 'p', selector: 'p', rect: { x: 100, y: 560, width: 50, height: 20 } } };
-  let n = 0;
-  mockApi({ 'POST /api/conversations/c1/browser/annotate': () => (++n === 1 ? TOP : BOTTOM) });
-  const { host, show, done } = await mountAnn({ armed: true });
-  try {
-    await withBoxMetrics(async () => {
-      show({ armed: true, pick: { x: 1, y: 1, seq: 1 } });
-      await until('the first annotate POST', () => annotateCalls().length === 1);
-      await until('the comment dialog', () => host.querySelector('[role="dialog"]'));
-      const dialog = host.querySelector('[role="dialog"]');
-      // Centered on the 50px box at x=100 → 100+25-100; 10px under its
-      // bottom edge at y=120 → 130, inside the 800x600 slot.
-      await until('the comment placed', () => dialog.style.left === '25px');
-      assert.equal(dialog.style.top, '130px', 'the comment did not sit below the box');
-      // Cancel consumes the pick; the next one lands 10px above the box
-      // because below it there is no room in the slot.
-      textButton(host, 'Cancel').dispatchEvent(new Ev('click'));
-      await until('the dialog to close', () => !host.querySelector('[role="dialog"]'));
-      show({ armed: true, pick: { x: 2, y: 2, seq: 2 } });
-      await until('the second annotate POST', () => annotateCalls().length === 2);
-      await until('the comment dialog again', () => host.querySelector('[role="dialog"]'));
-      const again = host.querySelector('[role="dialog"]');
-      await until('the comment placed again', () => again.style.left === '25px');
-      assert.equal(again.style.top, '450px', 'the comment did not flip above the box');
-    });
+    assert.equal(annotate.getAttribute('title'), 'Annotate marks the page for your next message');
+    show({ armed: true });
+    await until('the armed title', () => textButton(host, 'Annotate')?.getAttribute('title') === 'Click an element in the page to annotate it');
+    const whole = textButton(host, 'Whole page');
+    assert.ok(whole, 'Whole page missing while armed');
+    assert.equal(whole.parentElement, textButton(host, 'Record').parentElement, 'Whole page left the recording row');
   } finally { done(); }
 });
 

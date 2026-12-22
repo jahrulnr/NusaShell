@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -35,6 +36,11 @@ func FileMigrationSteps() []filemigration.Step {
 			Version: 2,
 			Name:    "steer_part_identity",
 			Apply:   migrateSteerPartIdentity,
+		},
+		{
+			Version: 3,
+			Name:    "agent_options_map_to_list",
+			Apply:   migrateAgentOptionsToList,
 		},
 	}
 }
@@ -869,4 +875,171 @@ func steerRawBool(raw json.RawMessage) bool {
 	}
 	_ = json.Unmarshal(raw, &b)
 	return b
+}
+
+// --- step 3: agent options map to list -------------------------------------
+
+// migrateAgentOptionsToList rewrites the agentOptions shape versions
+// 0.1.0 and 0.1.1 stored — a JSON object of option id to value — into
+// the ordered pick list the current record type reads:
+// [{"id","value"}]. Those releases' rooms fail meta decode outright, so
+// this step is what lets them boot; it is the only converter — the read
+// path keeps the strict shape.
+//
+// meta.json is machine-written and compact, but the rewrite still keeps
+// every other member in place: the file is walked as ordered key/value
+// pairs and only the agentOptions value is replaced, so unrelated fields
+// keep both their order and their exact bytes. An absent key, a JSON
+// array, null, or any non-object value means the file already holds the
+// current shape — or nothing this step recognizes — and stays
+// byte-identical, so a second run writes nothing and backs nothing up.
+// A map value that is not a JSON string is corruption the released
+// writer could not produce: the step stops on it, naming the room and
+// the key, rather than guessing.
+func migrateAgentOptionsToList(ctx context.Context, storageDir, backupDir string) error {
+	root := filepath.Join(storageDir, "conversations")
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil // fresh install — no rooms yet
+		}
+		return err
+	}
+	for _, e := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !e.IsDir() {
+			continue
+		}
+		if err := migrateConversationAgentOptions(filepath.Join(root, e.Name()), backupDir, e.Name()); err != nil {
+			return fmt.Errorf("conversation %s: %w", e.Name(), err)
+		}
+	}
+	return nil
+}
+
+// metaKV is one top-level meta.json member: the key and its value's raw
+// bytes, kept in file order so a rewrite can replace one member without
+// touching the rest.
+type metaKV struct {
+	key string
+	val json.RawMessage
+}
+
+// metaObjectPairs decodes a JSON object into its ordered members. Each
+// value stays raw — its inner formatting survives — which is what lets
+// the step-3 rewrite preserve every field it does not convert.
+func metaObjectPairs(raw []byte) ([]metaKV, error) {
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	if d, ok := tok.(json.Delim); !ok || d != '{' {
+		return nil, fmt.Errorf("not a JSON object")
+	}
+	var pairs []metaKV
+	for dec.More() {
+		kt, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		key, ok := kt.(string)
+		if !ok {
+			return nil, fmt.Errorf("non-string object key")
+		}
+		var val json.RawMessage
+		if err := dec.Decode(&val); err != nil {
+			return nil, err
+		}
+		pairs = append(pairs, metaKV{key: key, val: val})
+	}
+	if _, err := dec.Token(); err != nil { // the closing '}'
+		return nil, err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, fmt.Errorf("data after the top-level object")
+	}
+	return pairs, nil
+}
+
+// migrateConversationAgentOptions converts one room's meta.json. The
+// released map shape becomes the pick list sorted by id — an empty map
+// keeps the key as an empty list — and the file is backed up before the
+// atomic rewrite, matching the other steps.
+func migrateConversationAgentOptions(dir, backupDir, convID string) error {
+	path := filepath.Join(dir, metaFile)
+	raw, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil // no meta — nothing to convert
+	}
+	if err != nil {
+		return err
+	}
+	pairs, err := metaObjectPairs(raw)
+	if err != nil {
+		return fmt.Errorf("meta.json: %w", err)
+	}
+	idx := -1
+	for i := len(pairs) - 1; i >= 0; i-- { // last member wins, like encoding/json
+		if pairs[i].key == "agentOptions" {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return nil
+	}
+	var probe any
+	if err := json.Unmarshal(pairs[idx].val, &probe); err != nil {
+		return fmt.Errorf("agentOptions: %w", err)
+	}
+	m, ok := probe.(map[string]any)
+	if !ok {
+		return nil // array, null, or scalar — already the stored shape
+	}
+	type pick struct {
+		ID    string `json:"id"`
+		Value string `json:"value"`
+	}
+	picks := make([]pick, 0, len(m))
+	for k, v := range m {
+		s, ok := v.(string)
+		if !ok {
+			return fmt.Errorf("agentOptions.%s: value is not a string", k)
+		}
+		picks = append(picks, pick{ID: k, Value: s})
+	}
+	sort.Slice(picks, func(i, j int) bool { return picks[i].ID < picks[j].ID })
+	list, err := json.Marshal(picks)
+	if err != nil {
+		return err
+	}
+	pairs[idx].val = list
+	var b strings.Builder
+	b.Grow(len(raw) + 64)
+	b.WriteByte('{')
+	for i, p := range pairs {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		key, err := json.Marshal(p.key)
+		if err != nil {
+			return err
+		}
+		b.Write(key)
+		b.WriteByte(':')
+		b.Write(p.val)
+	}
+	b.WriteByte('}')
+	if err := backupMigrationFile(backupDir, convID, path); err != nil {
+		return err
+	}
+	if err := writeFileAtomic(path, []byte(b.String()), 0o600); err != nil {
+		return err
+	}
+	slog.Info("file migration agent_options_map_to_list",
+		"conversation", convID, "options", len(picks))
+	return nil
 }

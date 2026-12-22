@@ -25,21 +25,30 @@ type Checker interface {
 	Progress() appupdate.Progress
 }
 
-// Deps wires the use case; a nil Checker leaves the routes unregistered.
+// Deps wires the use case; a nil Checker leaves its routes unregistered.
+// Checks answers /api/update, Desktop answers /api/update/desktop.
 type Deps struct {
-	Checks Checker
+	Checks  Checker
+	Desktop Checker
 }
 
-// Register mounts this boundary's routes under /api.
+// Register mounts this boundary's routes under /api. Each checker owns its
+// route set independently.
 func Register(api *gin.RouterGroup, d Deps) {
-	if d.Checks == nil {
-		return
+	if d.Checks != nil {
+		s := &server{checks: d.Checks}
+		api.GET("/update", s.status)
+		api.POST("/update/check", s.check)
+		api.POST("/update/install", s.install)
+		api.GET("/update/install", s.progress)
 	}
-	s := &server{checks: d.Checks}
-	api.GET("/update", s.status)
-	api.POST("/update/check", s.check)
-	api.POST("/update/install", s.install)
-	api.GET("/update/install", s.progress)
+	if d.Desktop != nil {
+		ds := &server{checks: d.Desktop}
+		api.GET("/update/desktop", ds.status)
+		api.POST("/update/desktop/check", ds.check)
+		api.POST("/update/desktop/install", ds.install)
+		api.GET("/update/desktop/install", ds.progress)
+	}
 }
 
 type server struct{ checks Checker }

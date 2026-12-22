@@ -297,6 +297,7 @@ export function snapshotSegments(t, parts) {
           status: p.status || 'requested', parent: toolParent(p), keys: toolKeys(p),
           title: typeof p.title === 'string' ? p.title : '', toolKind: typeof p.kind === 'string' ? p.kind : '',
           description: typeof p.description === 'string' ? p.description : '',
+          attachments: p.attachments || [],
         });
         break;
       case 'steer':

@@ -19,9 +19,9 @@ const CHIP_ICON = { audio: 'volume', video: 'video', image: 'image', file: 'file
 // Sizes: a message's own files, a tool's output in its card, and the strip
 // under a collapsed run of tools.
 const SIZE = {
-  message: { img: 'h-28 max-w-[min(14rem,100%)]', video: 'h-28 max-w-[min(14rem,100%)]' },
+  message: { img: 'h-28 max-w-56', video: 'h-28 max-w-56' },
   tool: { img: 'max-h-56 max-w-full', video: 'max-h-56 max-w-full' },
-  strip: { img: 'h-12 max-w-[min(6rem,100%)]', video: 'h-12 max-w-[min(6rem,100%)]' },
+  strip: { img: 'h-12 max-w-24', video: 'h-12 max-w-24' },
 };
 
 function Chip({ icon, name, onClick, title }) {
@@ -67,19 +67,19 @@ export function Media({ room, a, size = 'message', actions, player }) {
   let view;
   if (!src) view = html`<${Chip} icon=${CHIP_ICON[kind] || 'paperclip'} name=${name} title=${a.uri} />`;
   else if (kind === 'image' && !broken) {
-    view = html`<button type="button" onClick=${(e) => openPreview(src, name, 0, e.currentTarget)} title=${name} class="relative block min-w-0 rounded-xl overflow-hidden border border-line bg-panel">
+    view = html`<button type="button" onClick=${(e) => openPreview(src, name, 0, e.currentTarget, candidate)} title=${name} class="relative block min-w-0 rounded-xl overflow-hidden border border-line bg-panel">
       <img src=${src} alt=${name} loading="lazy" onError=${() => setBroken(true)} class=${cx(SIZE[size].img, 'object-cover')} />
     </button>`;
   } else if (kind === 'video' && !broken) {
     // The first frame stands in for the clip; the overlay plays it.
-    view = html`<button type="button" onClick=${(e) => openPreview(src, name, 0, e.currentTarget)} title=${name} class="relative block min-w-0 rounded-xl overflow-hidden border border-line bg-panel">
+    view = html`<button type="button" onClick=${(e) => openPreview(src, name, 0, e.currentTarget, candidate)} title=${name} class="relative block min-w-0 rounded-xl overflow-hidden border border-line bg-panel">
       <video src=${src + '#t=0.1'} muted playsinline preload="metadata" onError=${() => setBroken(true)} class=${cx(SIZE[size].video, 'object-cover pointer-events-none')}></video>
       <span class="absolute inset-0 flex items-center justify-center bg-black/25 text-white"><${Icon} name="play" size=${size === 'strip' ? 14 : 22} /></span>
     </button>`;
   } else if (kind === 'audio' && player) {
     view = html`<div class="min-w-0 max-w-full"><${Player} kind="audio" src=${src} /></div>`;
   } else {
-    view = html`<${Chip} icon=${broken ? 'alert' : CHIP_ICON[kind] || 'paperclip'} name=${name} onClick=${(e) => openPreview(src, name, 0, e.currentTarget)}
+    view = html`<${Chip} icon=${broken ? 'alert' : CHIP_ICON[kind] || 'paperclip'} name=${name} onClick=${(e) => openPreview(src, name, 0, e.currentTarget, candidate)}
       title=${broken ? name + ' — the file is no longer there' : name} />`;
   }
   const body = candidate

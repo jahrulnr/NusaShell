@@ -954,3 +954,21 @@ test('W6 "Use this folder" records the pick into the shared recent list', async 
   localStorage.removeItem(RECENT_KEY);
   render(null, host); host.remove();
 });
+
+// #351: the Workspace picker fills its fixed-height popover — the Recent
+// list grows between the tablist and the footer and scrolls itself, so the
+// footer sits at the panel's bottom.
+test('W7 the Recent tab list fills the panel between the tablist and footer and scrolls itself', async () => {
+  seedRecent(['/one', '/two']);
+  const host = drawWorkspacePick(room());
+  await sleep(30);
+  tab(host, 'Recent').click();
+  await sleep(20);
+  const list = [...host.querySelectorAll('*')].find((n) => /\boverflow-y-auto\b/.test(n.className || ''));
+  assert.ok(list, 'the Recent list is the scroll owner');
+  assert.match(list.className, /\bflex-1\b/, 'the list grows');
+  assert.match(list.className, /\bmin-h-0\b/, 'the list can shrink');
+  assert.doesNotMatch(list.className, /\bh-72\b/, 'the list has no fixed height');
+  localStorage.removeItem(RECENT_KEY);
+  render(null, host); host.remove();
+});

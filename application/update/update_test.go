@@ -176,13 +176,48 @@ func goodSums(payload []byte) string {
 	return hex.EncodeToString(sum[:]) + "  " + binName + "\n"
 }
 
+// desktopRelease scripts a Desktop-shaped release: the NSIS installer asset
+// named for its version, plus the shared checksum listing.
+func desktopRelease(t *testing.T, v string, payload []byte) *fakeSource {
+	t.Helper()
+	name := "NusaShell-Desktop-" + v + "-win-x64.exe"
+	url := "https://dl.test/desktop-" + v
+	sum := sha256.Sum256(payload)
+	sums := hex.EncodeToString(sum[:]) + "  " + name + "\n"
+	asset, err := valueobject.NewAsset(name, url, int64(len(payload)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sumAsset, err := valueobject.NewAsset("SHA256SUMS", sumsURL, int64(len(sums)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel, err := valueobject.NewRelease(version(t, v), "https://gh.test/releases/"+v, relNotes,
+		time.Date(2026, 10, 28, 0, 0, 0, 0, time.UTC), []valueobject.Asset{asset, sumAsset})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &fakeSource{
+		rel:      rel,
+		files:    map[string][]byte{url: payload, sumsURL: []byte(sums)},
+		fetchErr: map[string]error{},
+	}
+}
+
 func newApp(t *testing.T, src *fakeSource, current string, bin *fakeBinary, rst *fakeRestarter) *App {
+	t.Helper()
+	return newAppFn(t, src, func() string { return current }, bin, rst)
+}
+
+// newAppFn binds an App to a current-version reader, so a test can change the
+// installed version under it.
+func newAppFn(t *testing.T, src *fakeSource, current func() string, bin *fakeBinary, rst *fakeRestarter) *App {
 	t.Helper()
 	app := New(Deps{
 		Source:         src,
 		Binary:         bin,
 		Restarter:      rst,
-		BinaryAsset:    binName,
+		BinaryAsset:    func(string) string { return binName },
 		ChecksumsAsset: "SHA256SUMS",
 		Lifetime:       context.Background(),
 	}, current, "curl -fsSL install.sh | bash", ttl)
@@ -234,6 +269,41 @@ func TestNonSemverCurrentDisablesCheck(t *testing.T) {
 	}
 	if src.count() != 0 {
 		t.Fatal("non-release build asked the source")
+	}
+}
+
+func TestEmptyCurrentNeverAsksTheSource(t *testing.T) {
+	src := release(t, "0.1.0", []byte("x"), goodSums([]byte("x")))
+	app := newApp(t, src, "", &fakeBinary{}, &fakeRestarter{})
+	info := app.Status(context.Background())
+	if info.Enabled || info.Installable || info.Available || info.Latest != "" {
+		t.Fatalf("empty current reported update state: %+v", info)
+	}
+	if info.Current != "" {
+		t.Fatalf("current = %q, want empty", info.Current)
+	}
+	if n := src.count(); n != 0 {
+		t.Fatalf("empty current asked the source %d times", n)
+	}
+}
+
+// The installed version is read each time it is needed: a Desktop update
+// staged beside a running Core must stop offering the release the moment the
+// file reports that version.
+func TestInstalledVersionSwitchFlipsAvailable(t *testing.T) {
+	src := release(t, "0.2.1", []byte("x"), goodSums([]byte("x")))
+	installed := "0.2.0"
+	app := newAppFn(t, src, func() string { return installed }, &fakeBinary{}, &fakeRestarter{})
+	if info := app.Status(context.Background()); !info.Available {
+		t.Fatalf("0.2.1 over 0.2.0 not available: %+v", info)
+	}
+	installed = "0.2.1"
+	info := app.Status(context.Background())
+	if info.Available {
+		t.Fatalf("0.2.1 over a now-0.2.1 install still available: %+v", info)
+	}
+	if info.Current != "0.2.1" {
+		t.Fatalf("current = %q, want the reread 0.2.1", info.Current)
 	}
 }
 
@@ -521,13 +591,46 @@ func TestPlatformWithoutBinaryAssetCannotInstall(t *testing.T) {
 	payload := []byte("new")
 	src := release(t, "0.1.0", payload, goodSums(payload))
 	app := New(Deps{Source: src, Binary: &fakeBinary{}, Restarter: &fakeRestarter{}, Lifetime: context.Background()},
-		"0.0.0", "install", ttl)
+		func() string { return "0.0.0" }, "install", ttl)
 	info := app.Status(context.Background())
 	if !info.Enabled || info.Installable || !info.Available {
 		t.Fatalf("platform without a binary asset: %+v", info)
 	}
 	if _, err := app.Install(); err != ErrDisabled {
 		t.Fatalf("Install = %v, want ErrDisabled", err)
+	}
+}
+
+// The Desktop install stages the NSIS installer beside Core's binary and
+// hands it to an "installer" restarter: the installer — not this process —
+// puts the release in place, so the job reports that restart path.
+func TestDesktopInstallCommitsInstallerAndReportsInstallerRestart(t *testing.T) {
+	payload := []byte("nsis-setup-bytes")
+	src := desktopRelease(t, "0.2.0", payload)
+	bin := &fakeBinary{}
+	rst := &fakeRestarter{mode: "installer"}
+	app := newAppFn(t, src, func() string { return "0.1.0" }, bin, rst)
+	app.deps.BinaryAsset = func(v string) string { return "NusaShell-Desktop-" + v + "-win-x64.exe" }
+	app.Status(context.Background())
+
+	if _, err := app.Install(); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	final := waitDone(t, app)
+	if final.State != StateSucceeded {
+		t.Fatalf("final = %+v, want succeeded", final)
+	}
+	if final.Restart != "installer" {
+		t.Fatalf("restart = %q, want installer", final.Restart)
+	}
+	if len(bin.stagings) != 1 || !bin.stagings[0].committed {
+		t.Fatalf("staged installer not committed: %+v", bin.stagings)
+	}
+	if !bytes.Equal(bin.installed, payload) {
+		t.Fatalf("installed %q, want the installer payload", bin.installed)
+	}
+	if got := rst.restarted(); len(got) != 1 || got[0] != "installer" {
+		t.Fatalf("restart calls = %v, want [installer]", got)
 	}
 }
 
@@ -806,11 +909,11 @@ func newCompanionApp(t *testing.T, src *fakeSource, bin, comp *fakeBinary, rst *
 		Source:         src,
 		Binary:         bin,
 		Restarter:      rst,
-		BinaryAsset:    binName,
+		BinaryAsset:    func(string) string { return binName },
 		ChecksumsAsset: "SHA256SUMS",
 		Companion:      &Companion{Asset: compName, Binary: comp},
 		Lifetime:       context.Background(),
-	}, "0.0.0", "curl -fsSL install.sh | bash", ttl)
+	}, func() string { return "0.0.0" }, "curl -fsSL install.sh | bash", ttl)
 	app.restartLead = 0
 	return app
 }

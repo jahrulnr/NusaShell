@@ -75,11 +75,55 @@ func TestAnnotatePickerInstall(t *testing.T) {
 			t.Errorf("picker install lacks the %s listener", ev)
 		}
 	}
-	// A recorded pick owns the outline: the hover must not redraw the box
-	// or chip while window.__nusaAnnotate stands — that redraw is the
-	// flicker the pending comment showed.
-	if !strings.Contains(p, "if (window.__nusaAnnotate) { hide(); return; }") {
+	// A recorded pick owns the outline: the hover must not redraw — or
+	// hide — the box or chip while window.__nusaAnnotate stands, since
+	// the box now carries the pending pick's outline. That redraw is
+	// the flicker the pending comment showed.
+	if !strings.Contains(p, "if (window.__nusaAnnotate) return;") {
 		t.Error("picker hover is not suppressed while a pick is recorded")
+	}
+	if strings.Contains(p, "__nusaAnnotate) { hide()") {
+		t.Error("picker hover hides the pending pick's outline")
+	}
+}
+
+// The recorded pick opens the comment card in a shadow root on
+// __nusaAnnotateCard: the pick's outline stays on the picker box, the
+// card tracks the element on scroll/resize, its events never reach the
+// picker listeners, and the answer lands once on
+// window.__nusaAnnotateResult for the status read.
+func TestAnnotatePickerCard(t *testing.T) {
+	p := AnnotatePicker
+	for _, want := range []string{
+		"__nusaAnnotateCard",    // the card host
+		"attachShadow",          // page styles cannot reach the card
+		"__nusaAnnotateResult",  // where the answer lands
+		"action: 'add'",         // submit shape
+		"action: 'cancel'",      // cancel shape
+		"seq: pickSeq",          // the pick's own sequence
+		"Comment for the agent", // textarea placeholder
+		"maxlength=\"2000\"",    // comment cap
+		"Include screenshot",    // the shot checkbox
+		"Add to message",        // submit button
+		"isComposing",           // Enter ignores IME composition
+		"shiftKey",              // Shift+Enter keeps the newline
+		"'keydown'",             // the textarea's key handler
+		"composedPath",          // card events skip the picker listeners
+		"getBoundingClientRect", // the outline tracks the element
+		"isConnected",           // a gone element cancels the card
+		"'scroll'",              // tracking listeners
+		"'resize'",
+		"264",                   // card width
+		"rgba(95,184,166,0.04)", // pending outline fill
+	} {
+		if !strings.Contains(p, want) {
+			t.Errorf("picker card lacks %q", want)
+		}
+	}
+	// A pick pending means no new press: the pointerdown handler must
+	// return before recording while __nusaAnnotate stands.
+	if !strings.Contains(p, "if (window.__nusaAnnotate) return;\n    if (e.button === 0)") {
+		t.Error("picker records a new pick while one is pending")
 	}
 }
 
@@ -92,7 +136,9 @@ func TestAnnotatePickerOffAndRead(t *testing.T) {
 		"removeEventListener",
 		"__nusaAnnotatePicker",
 		"__nusaAnnotateOverlay", // the overlay comes down with the mode
+		"__nusaAnnotateCard",    // the comment card comes down too
 		"delete window.__nusaAnnotate",
+		"delete window.__nusaAnnotateResult",
 	} {
 		if !strings.Contains(off, want) {
 			t.Errorf("picker disarm lacks %q", want)
@@ -101,6 +147,10 @@ func TestAnnotatePickerOffAndRead(t *testing.T) {
 	read := AnnotatePickerRead
 	if !strings.Contains(read, "__nusaAnnotate") || !strings.Contains(read, "null") {
 		t.Fatalf("picker read = %q", read)
+	}
+	res := AnnotatePickerResultRead
+	if !strings.Contains(res, "__nusaAnnotateResult") || !strings.Contains(res, "null") {
+		t.Fatalf("picker result read = %q", res)
 	}
 }
 
@@ -111,7 +161,9 @@ func TestAnnotatePickClear(t *testing.T) {
 	c := AnnotatePickClear
 	for _, want := range []string{
 		"delete window.__nusaAnnotate",
+		"delete window.__nusaAnnotateResult",
 		"__nusashell_marker",
+		"__nusaAnnotateCard", // the card leaves with the pick
 		"remove()",
 	} {
 		if !strings.Contains(c, want) {

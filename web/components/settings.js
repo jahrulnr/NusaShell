@@ -1560,6 +1560,26 @@ function Tools() {
   </div>`;
 }
 
+// UpdateProgress is the install bar both update sections share. doneText is
+// what a succeeded job says; restartText, when given, replaces the running
+// text while the job sits on the restart phase — the Desktop installer is not
+// this server restarting.
+function UpdateProgress({ prog, doneText, restartText }) {
+  if (!prog) return null;
+  const pct = prog.bytesTotal ? Math.round((prog.bytesDone / prog.bytesTotal) * 100) : null;
+  const text = prog.state === 'failed'
+    ? html`<span class="text-bad">${prog.error || 'Install failed.'}</span>`
+    : prog.state === 'succeeded'
+      ? doneText
+      : prog.phase === 'restart' && restartText
+        ? restartText
+        : `${prog.phase || 'Working'}${pct != null ? ` · ${pct}%` : ''}`;
+  return html`<div class="flex flex-col gap-1.5" role="status">
+    <div class="h-1.5 rounded-full bg-line overflow-hidden"><div class="h-full bg-accent transition-all" style=${{ width: (pct ?? (prog.state === 'succeeded' ? 100 : 5)) + '%' }}></div></div>
+    <div class="text-xs text-muted">${text}</div>
+  </div>`;
+}
+
 // ---------------- About ----------------
 
 function About() {
@@ -1611,7 +1631,6 @@ function About() {
     setBusy('');
   };
 
-  const pct = prog?.bytesTotal ? Math.round((prog.bytesDone / prog.bytesTotal) * 100) : null;
   return html`<div class="flex flex-col gap-8">
     <section>
       <${SectionTitle} title="About NusaShell" desc="A local agent harness. Everything runs on this machine." />
@@ -1632,10 +1651,7 @@ function About() {
               ? html`<${Button} kind="primary" busy=${busy === 'install'} disabled=${!!busy} onClick=${install}><${Icon} name="download" size=${14} /> Install & restart</${Button}>`
               : html`<code class="text-xs text-muted">${u.installCommand}</code>`}
           </div>
-          ${prog && html`<div class="flex flex-col gap-1.5" role="status">
-            <div class="h-1.5 rounded-full bg-line overflow-hidden"><div class="h-full bg-accent transition-all" style=${{ width: (pct ?? (prog.state === 'succeeded' ? 100 : 5)) + '%' }}></div></div>
-            <div class="text-xs text-muted">${prog.state === 'failed' ? html`<span class="text-bad">${prog.error || 'Install failed.'}</span>` : prog.state === 'succeeded' ? 'Installed — restarting the server…' : `${prog.phase || 'Working'}${pct != null ? ` · ${pct}%` : ''}`}</div>
-          </div>`}
+          <${UpdateProgress} prog=${prog} doneText="Installed — restarting the server…" />
           ${stuck && html`<div class="flex items-center justify-between gap-3 rounded-lg border border-line bg-panel px-3 py-2 text-[13px]">
             <span class="text-muted">The server did not report a new version. Reload to check where the update stands.</span>
             <${Button} onClick=${() => location.reload()}><${Icon} name="refresh" size=${14} /> Reload</${Button}>
@@ -1649,5 +1665,80 @@ function About() {
         </div>`}
       </${Card}>
     </section>
+    <${DesktopUpdate} />
   </div>`;
+}
+
+// DesktopUpdate is About's second section: the NusaShell Desktop app's own
+// release line. It shows only when the server reports `enabled` — Desktop is
+// installed and this platform updates it here (Windows); Linux updates it
+// through apt. A succeeded install means the NSIS installer finished; the Desktop window
+// closes and reopens itself, so this page keeps running and just re-reads.
+function DesktopUpdate() {
+  const s = useStore();
+  const d = s.desktopUpdate;
+  const [busy, setBusy] = useState('');
+  const [prog, setProg] = useState(null);
+
+  const check = async () => {
+    setBusy('check');
+    try { state.desktopUpdate = await api.checkDesktopUpdate(); emit(); } catch (e) { toast(errorText(e), 'error'); }
+    setBusy('');
+  };
+  const install = async () => {
+    const ok = await askConfirm({
+      title: 'Update Desktop app?',
+      body: `NusaShell will download Desktop ${d?.latest ? 'v' + d.latest : 'the latest release'}, verify it, and run its installer. The Desktop window closes and reopens on the new version; Core and your threads keep running.`,
+      confirm: 'Update',
+    });
+    if (!ok) return;
+    setBusy('install');
+    try {
+      let p = await api.installDesktopUpdate();
+      setProg(p);
+      while (p?.state === 'running') {
+        await new Promise((r) => setTimeout(r, 1000));
+        // A poll that fails ends the loop quietly: the Desktop window may be
+        // closing for its installer, and the page has nothing left to say.
+        try { p = await api.desktopInstallProgress(); } catch { break; }
+        setProg(p);
+      }
+      if (p?.state === 'succeeded') {
+        state.desktopUpdate = await api.desktopUpdate();
+        emit();
+      } else if (p?.state === 'failed') {
+        toast('Desktop update failed: ' + (p.error || 'the installer reported an error'), 'error');
+      }
+    } catch (e) { toast(errorText(e), 'error'); }
+    setBusy('');
+  };
+
+  if (!d?.enabled) return null;
+  return html`<section>
+    <${SectionTitle} title="Desktop app" desc="The NusaShell window app on this computer. Updating it leaves Core and your threads running." />
+    <${Card}>
+      <${Row} title="Version"><span class="font-mono text-[13px]">${d.current || '—'}</span></${Row}>
+      <${Row} title="Latest release"
+        desc=${d.error ? d.error : d.checkedAt ? 'Checked ' + new Date(d.checkedAt).toLocaleString() : 'Not checked yet'}>
+        ${d.latest && html`<span class="font-mono text-[13px]">${d.latest}</span>`}
+        <${Button} busy=${busy === 'check'} disabled=${!!busy} onClick=${check}>Check now</${Button}>
+      </${Row}>
+      ${d.available && html`<div class="px-4 py-3.5 flex flex-col gap-3">
+        <div class="flex items-center justify-between gap-4">
+          <div><div class="text-[13px] font-medium">Update to ${d.latest}</div>
+            ${d.releaseUrl && html`<a class="text-xs text-accent underline" href=${d.releaseUrl} target="_blank" rel="noopener noreferrer">Release notes</a>`}</div>
+          ${d.installable
+            ? html`<${Button} kind="primary" busy=${busy === 'install'} disabled=${!!busy} onClick=${install}><${Icon} name="download" size=${14} /> Install & reopen</${Button}>`
+            : html`<code class="text-xs text-muted">${d.installCommand}</code>`}
+        </div>
+        <${UpdateProgress} prog=${prog} doneText="Updated — Desktop reopens on the new version." restartText="Running the installer…" />
+        ${d.notes && html`<details class="text-[13px]" open>
+          <summary class="cursor-pointer text-muted">What's new</summary>
+          <div class="mt-2 max-h-72 overflow-y-auto overflow-x-hidden min-w-0">
+            <${Markdown} text=${d.notes} />
+          </div>
+        </details>`}
+      </div>`}
+    </${Card}>
+  </section>`;
 }

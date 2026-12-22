@@ -794,3 +794,191 @@ func TestSteerPartIdentityErrors(t *testing.T) {
 		t.Fatalf("cancel err = %v", err)
 	}
 }
+
+// --- agent_options_map_to_list ---------------------------------------------
+
+// writeMetaRaw plants a meta.json verbatim — the released shapes under
+// test are hand-written JSON the current record type cannot produce.
+func writeMetaRaw(t *testing.T, convDir, raw string) {
+	t.Helper()
+	if err := os.MkdirAll(convDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(convDir, metaFile), []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAgentOptionsMapToList(t *testing.T) {
+	storageDir, convDir := migStorage(t, "c1")
+	backupDir := filepath.Join(t.TempDir(), "backups")
+
+	// Key order is deliberately not alphabetical, and a nested object
+	// sits beside the converted member: the rewrite must keep both.
+	orig := `{"id":"c1","environment":"local","title":"Room","usage":{"inputTokens":7,"outputTokens":3},"agentOptions":{"reasoning_effort":"max","mode":"bypass"},"createdAt":"2025-01-02T03:04:05Z"}`
+	writeMetaRaw(t, convDir, orig)
+
+	if err := migrateAgentOptionsToList(t.Context(), storageDir, backupDir); err != nil {
+		t.Fatal(err)
+	}
+
+	want := `{"id":"c1","environment":"local","title":"Room","usage":{"inputTokens":7,"outputTokens":3},"agentOptions":[{"id":"mode","value":"bypass"},{"id":"reasoning_effort","value":"max"}],"createdAt":"2025-01-02T03:04:05Z"}`
+	got, err := os.ReadFile(filepath.Join(convDir, metaFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != want {
+		t.Fatalf("meta.json = %s", got)
+	}
+	// The backup holds the original bytes.
+	bak, err := os.ReadFile(filepath.Join(backupDir, "c1", metaFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(bak) != orig {
+		t.Fatal("backup does not hold original bytes")
+	}
+}
+
+func TestAgentOptionsEmptyMap(t *testing.T) {
+	storageDir, convDir := migStorage(t, "c2")
+	backupDir := filepath.Join(t.TempDir(), "backups")
+
+	writeMetaRaw(t, convDir, `{"id":"c2","environment":"local","agentOptions":{}}`)
+
+	if err := migrateAgentOptionsToList(t.Context(), storageDir, backupDir); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(convDir, metaFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != `{"id":"c2","environment":"local","agentOptions":[]}` {
+		t.Fatalf("meta.json = %s", got)
+	}
+}
+
+func TestAgentOptionsArrayUntouched(t *testing.T) {
+	storageDir, convDir := migStorage(t, "c3")
+	backupDir := filepath.Join(t.TempDir(), "backups")
+
+	orig := `{"id":"c3","environment":"local","agentOptions":[{"id":"mode","value":"bypass"}]}`
+	writeMetaRaw(t, convDir, orig)
+
+	if err := migrateAgentOptionsToList(t.Context(), storageDir, backupDir); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(convDir, metaFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != orig {
+		t.Fatal("array-shaped meta.json was rewritten")
+	}
+	if _, err := os.Stat(filepath.Join(backupDir, "c3")); !os.IsNotExist(err) {
+		t.Fatal("clean file was backed up")
+	}
+}
+
+func TestAgentOptionsAbsentUntouched(t *testing.T) {
+	storageDir, convDir := migStorage(t, "c4")
+	backupDir := filepath.Join(t.TempDir(), "backups")
+
+	orig := `{"id":"c4","environment":"local","title":"no options"}`
+	writeMetaRaw(t, convDir, orig)
+
+	if err := migrateAgentOptionsToList(t.Context(), storageDir, backupDir); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(convDir, metaFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != orig {
+		t.Fatal("meta.json without agentOptions was rewritten")
+	}
+}
+
+func TestAgentOptionsNonStringValue(t *testing.T) {
+	storageDir, convDir := migStorage(t, "c5")
+	backupDir := filepath.Join(t.TempDir(), "backups")
+
+	orig := `{"id":"c5","environment":"local","agentOptions":{"mode":123,"other":"ok"}}`
+	writeMetaRaw(t, convDir, orig)
+
+	err := migrateAgentOptionsToList(t.Context(), storageDir, backupDir)
+	if err == nil {
+		t.Fatal("non-string option value did not surface an error")
+	}
+	if !strings.Contains(err.Error(), "c5") || !strings.Contains(err.Error(), "mode") {
+		t.Fatalf("error = %v, want room id and key", err)
+	}
+	got, _ := os.ReadFile(filepath.Join(convDir, metaFile))
+	if string(got) != orig {
+		t.Fatal("file was rewritten despite the error")
+	}
+	if _, err := os.Stat(filepath.Join(backupDir, "c5")); !os.IsNotExist(err) {
+		t.Fatal("failed room was backed up")
+	}
+}
+
+func TestAgentOptionsSecondRunNoop(t *testing.T) {
+	storageDir, convDir := migStorage(t, "c6")
+	backupDir := filepath.Join(t.TempDir(), "backups")
+
+	writeMetaRaw(t, convDir, `{"id":"c6","environment":"local","agentOptions":{"mode":"bypass"}}`)
+
+	if err := migrateAgentOptionsToList(t.Context(), storageDir, backupDir); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(filepath.Join(convDir, metaFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateAgentOptionsToList(t.Context(), storageDir, backupDir); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := os.ReadFile(filepath.Join(convDir, metaFile))
+	if string(before) != string(after) {
+		t.Fatal("second run rewrote the file")
+	}
+	entries, _ := os.ReadDir(filepath.Join(backupDir, "c6"))
+	if len(entries) != 1 {
+		t.Fatalf("backup entries = %d, want 1", len(entries))
+	}
+}
+
+func TestAgentOptionsStepRegistered(t *testing.T) {
+	steps := FileMigrationSteps()
+	if len(steps) != 3 {
+		t.Fatalf("steps = %d, want 3", len(steps))
+	}
+	last := steps[2]
+	if last.Version != 3 || last.Name != "agent_options_map_to_list" || last.Apply == nil {
+		t.Fatalf("step 3 = %+v", last)
+	}
+	if steps[1].Version != 2 || steps[1].Name != "steer_part_identity" {
+		t.Fatalf("step 2 changed: %+v", steps[1])
+	}
+}
+
+func TestAgentOptionsConvertedRoomLoads(t *testing.T) {
+	storageDir, convDir := migStorage(t, "c7")
+	backupDir := filepath.Join(t.TempDir(), "backups")
+
+	// The room shape that stopped boot: map agentOptions plus enough
+	// meta for Info to project.
+	writeMetaRaw(t, convDir, `{"id":"c7","environment":"local","title":"old room","agentOptions":{"mode":"bypass","reasoning_effort":"max"},"messageCount":0,"activeCount":0,"createdAt":"2025-01-02T03:04:05Z","updatedAt":"2025-01-02T03:04:05Z"}`)
+
+	if err := migrateAgentOptionsToList(t.Context(), storageDir, backupDir); err != nil {
+		t.Fatal(err)
+	}
+	repo := NewConversationRepository(filepath.Join(storageDir, "conversations"))
+	info, err := repo.Info(t.Context(), "c7")
+	if err != nil {
+		t.Fatalf("Info on converted room: %v", err)
+	}
+	if info.ID != "c7" {
+		t.Fatalf("info id = %q", info.ID)
+	}
+}

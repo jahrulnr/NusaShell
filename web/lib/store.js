@@ -51,6 +51,7 @@ export const state = {
   lastRoomId: '',
   pendingReferences: {},
   update: null,
+  desktopUpdate: null,
   usage: [],
   // boss: NusaBoss's status from /api/boss — its room id, heartbeat, open
   // incidents and report deliveries. null until the first successful read.

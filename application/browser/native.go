@@ -1540,6 +1540,29 @@ func (a *App) nativeStatus(ctx context.Context, convID string, nb dservice.Nativ
 							Kind: pick.Kind, Width: pick.Width, Height: pick.Height,
 						}
 					}
+					// The comment card's answer rides the same poll: the
+					// page writes it once per pick and the clear consumes
+					// it with the pick. Only "add"/"cancel" are results.
+					if s.Annotate.PickerResultRead != "" {
+						qctx, qcancel := context.WithTimeout(ctx, nativeStateWait)
+						rraw, rerr := a.nativeEvalLive(qctx, convID, cur.ID, s.Annotate.PickerResultRead, nb)
+						qcancel()
+						if rerr == nil {
+							var res struct {
+								Seq        int    `json:"seq"`
+								Action     string `json:"action"`
+								Comment    string `json:"comment"`
+								Screenshot bool   `json:"screenshot"`
+							}
+							if json.Unmarshal(rraw, &res) == nil &&
+								(res.Action == "add" || res.Action == "cancel") {
+								st.Annotation.Result = &dservice.BrowserAnnotationResult{
+									Seq: res.Seq, Action: res.Action,
+									Comment: res.Comment, Screenshot: res.Screenshot,
+								}
+							}
+						}
+					}
 				}
 			}
 		}

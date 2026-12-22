@@ -398,7 +398,12 @@ export function BrowserPanel({ room: r, browser: b }) {
   }, [b.open, b.panel]);
   live.keyboard.current = (editable) => { if (editable) typing.current?.focus(); };
   const view = useRef();
-  const mark = useAnnotate(r, live.conn === 'open' && !!b.open && !!b.panel);
+  // The status's annotation field is the native annotate mode's truth:
+  // armed mirrors the in-page listener, pick the last point or region
+  // it recorded, result the page card's answer — all read inside
+  // useAnnotate and the pick effect below.
+  const ann = native ? b.annotation || null : null;
+  const mark = useAnnotate(r, live.conn === 'open' && !!b.open && !!b.panel, ann?.result || null);
   const lease = st?.lease || {};
   const driving = !!live.viewer && lease.controller === live.viewer && !lease.agentLock;
   // A session the owner started from the panel is theirs to drive.
@@ -421,10 +426,10 @@ export function BrowserPanel({ room: r, browser: b }) {
     try { await fn(); } catch (e) { toast(errorText(e), 'error'); }
     finally { setPending((p) => { const n = { ...p }; delete n[key]; return n; }); }
   };
-  // Native annotate: the status's annotation field is the mode's truth —
-  // armed mirrors the in-page listener, pick the last point or region it
-  // recorded. The hover chip is drawn inside the page itself.
-  const ann = native ? b.annotation || null : null;
+  // Native annotate: armed mirrors the in-page listener, pick the last
+  // point or region it recorded — the page draws the hover, the pending
+  // outline, and the comment card itself; ann.result is the card's
+  // answer, consumed inside useAnnotate.
   const annArmed = !!ann?.armed;
   const annPick = ann?.pick || null;
   // triedPick is the pane's dedup: the seq of the last pick it posted (or
@@ -444,11 +449,11 @@ export function BrowserPanel({ room: r, browser: b }) {
     if (annPick.kind === 'region') {
       if (!annPick.width || !annPick.height) return;
       triedPick.current.seq = annPick.seq;
-      mark.pickNative({ kind: 'region', x: annPick.x, y: annPick.y, width: annPick.width, height: annPick.height });
+      mark.pickNative({ kind: 'region', x: annPick.x, y: annPick.y, width: annPick.width, height: annPick.height }, annPick.seq);
       return;
     }
     triedPick.current.seq = annPick.seq;
-    mark.pickNative({ kind: 'element', x: annPick.x, y: annPick.y });
+    mark.pickNative({ kind: 'element', x: annPick.x, y: annPick.y }, annPick.seq);
   }, [annArmed, annPick?.seq, annPick?.kind, annPick?.x, annPick?.y, annPick?.width, annPick?.height, mark.picking, mark.pending, r.id]);
   // Disarming mirrors the chromedp toggle-off: the mode PUT answers the
   // status, which the panel renders directly, and the badge clear rides
@@ -796,19 +801,15 @@ export function BrowserPanel({ room: r, browser: b }) {
         ? html`<button type="button" class="h-6 px-2 rounded-md border border-line hover:bg-hover shrink-0" onClick=${() => live.send({ type: 'release' })}>Release</button>`
         : html`<button type="button" class="h-6 px-2 rounded-md bg-accent text-accent-fg hover:opacity-90 shrink-0" onClick=${() => live.send({ type: 'takeover' })}>Take over</button>`}
     </div>`}
-    ${native && ann && html`<div class="flex items-center gap-2 px-3 py-1.5 border-b border-line text-[12px] shrink-0">
-      <span class="flex-1 min-w-0 truncate text-muted">
-        ${mark.picking ? 'Marking…' : annArmed ? 'Click an element in the page to annotate it.' : 'Annotate marks the page for your next message.'}
-      </span>
-      ${annArmed && html`<button type="button" class="h-6 px-2 rounded-md border border-line hover:bg-hover disabled:opacity-50 shrink-0" disabled=${mark.picking || !!mark.pending}
-        onClick=${() => mark.pickNative({ kind: 'page' })} title="Annotate the whole page">Whole page</button>`}
-      ${!!r.id && html`<button type="button" aria-pressed=${annArmed} disabled=${!!pending.annotateMode}
-        title="Mark elements or the whole page for your next message"
+    ${!!r.id && html`<${RecordingBar} room=${r} rec=${rec} send=${live.send} act=${native ? recordAct : null} busy=${!!pending.recording} disabled=${mark.on}
+      lead=${native && ann && !!r.id ? html`<button type="button" aria-pressed=${annArmed} disabled=${!!pending.annotateMode}
+        title=${annArmed ? 'Click an element in the page to annotate it' : 'Annotate marks the page for your next message'}
         onClick=${() => setAnnotateMode(!annArmed)}
         class=${cx('h-6 px-2 rounded-md border inline-flex items-center gap-1 disabled:opacity-50 shrink-0', annArmed ? 'border-accent bg-accent/15 text-accent' : 'border-line hover:bg-hover')}>
-        <${Icon} name="pin" size=${12} /> Annotate</button>`}
-    </div>`}
-    ${!!r.id && html`<${RecordingBar} room=${r} rec=${rec} send=${live.send} act=${native ? recordAct : null} busy=${!!pending.recording} disabled=${mark.on} />`}
+        <${Icon} name="pin" size=${12} /> Annotate</button>
+      ${annArmed && !mark.picking && html`<button type="button" class="h-6 px-2 rounded-md border border-line hover:bg-hover disabled:opacity-50 shrink-0" disabled=${mark.picking || !!mark.pending}
+        onClick=${() => mark.pickNative({ kind: 'page' })} title="Annotate the whole page">Whole page</button>`}
+      ${mark.picking && html`<span class="text-muted">Marking…</span>`}` : null} />`}
     ${cert && !certHidden && html`<div class="px-3 py-2 border-b border-line bg-warn/10 text-[12px] shrink-0" role="alert">
       <div class="font-medium text-fg">Certificate not trusted</div>
       <div class="text-muted mt-0.5">${cert.host} uses a certificate this browser does not trust (${certCode}). Trust it only if you know this server.</div>
@@ -827,10 +828,7 @@ export function BrowserPanel({ room: r, browser: b }) {
       <button type="button" class="h-6 px-2 rounded-md text-muted hover:bg-hover" disabled=${!!pending.loginOffer} onClick=${() => native ? decideLogin(false) : live.send({ type: 'login', id: offer.id, save: false })}>Not now</button>
       <button type="button" class="h-6 px-2 rounded-md bg-accent text-accent-fg" disabled=${!!pending.loginOffer} onClick=${() => native ? decideLogin(true) : live.send({ type: 'login', id: offer.id, save: true })}>Save</button>
     </div>`}
-    ${nativeSlot && html`<div class="relative flex-1 min-h-0 min-w-0 ml-2">
-      <div data-native-browser-slot data-conversation-id=${b.id} data-tab-id=${nativeSlot.id} class="absolute inset-0"></div>
-      ${mark.pending && html`<${NativeAnnotateOverlay} mark=${mark} />`}
-    </div>`}
+    ${nativeSlot && html`<div data-native-browser-slot data-conversation-id=${b.id} data-tab-id=${nativeSlot.id} class="flex-1 min-h-0 min-w-0 ml-2"></div>`}
     ${native && !nativeSlot && html`<div class="flex-1 min-h-0 grid place-items-center w-full">${!desktopShell && html`<span class="text-muted text-[13px]">This browser runs in NusaShell Desktop.</span>`}</div>`}
     ${!native && html`<div ref=${view} class=${cx('flex-1 min-h-0 flex items-center justify-center bg-raised/40 relative overflow-hidden', fitting ? 'p-0' : 'p-3')}>
       ${live.frame
@@ -844,7 +842,6 @@ export function BrowserPanel({ room: r, browser: b }) {
         class="absolute left-0 bottom-0 w-px h-px opacity-0 pointer-events-none"></textarea>
     </div>`}
     ${consoleOpen && html`<${ConsolePanel} id=${b.id} page=${page} onClose=${() => setConsoleOpen(false)} />`}
-    ${native && mark.pending && !nativeSlot && html`<${MarkComment} mark=${mark} anchor=${null} />`}
     ${auth && html`<${Dialog} open=${true} onClose=${() => answerAuth({ cancel: true })} title=${'Sign in to ' + authHost}
       footer=${html`<${Button} kind="ghost" disabled=${!!pending.auth} onClick=${() => answerAuth({ cancel: true })}>Cancel</${Button}>
         <${Button} kind="primary" disabled=${!!pending.auth || !auth.user || !auth.pass} onClick=${() => answerAuth({ username: auth.user, password: auth.pass, save: auth.save })}>Sign in</${Button}>`}>
@@ -993,7 +990,7 @@ function ConsolePanel({ id, page, onClose }) {
 // live socket's frames (chromedp); `act` is the native lease's REST
 // verb — the route answers the status read, and `busy` disables the
 // controls while one call is in flight.
-function RecordingBar({ room: r, rec, send, act, busy, disabled }) {
+function RecordingBar({ room: r, rec, send, act, busy, disabled, lead }) {
   const [list, setList] = useState(null);
   const [openKey, setOpenKey] = useState(0); // a pick resets the list to its prompt
   const load = () => api.recordings(r.id).then((res) => setList(res.data || []), () => setList([]));
@@ -1002,6 +999,7 @@ function RecordingBar({ room: r, rec, send, act, busy, disabled }) {
   const off = !!act && !!busy;
   const press = (verb, frame) => (act ? act(verb) : send(frame));
   return html`<div class="flex items-center gap-2 px-3 py-1.5 border-b border-line text-[12px] shrink-0">
+    ${lead}
     ${rec
       ? html`<span class=${cx('size-2 rounded-full', rec.status === 'recording' ? 'bg-bad animate-pulse' : 'bg-warn')}></span>
           <span class="flex-1 min-w-0 truncate">${rec.status === 'recording' ? 'Recording this tab' : 'Recording paused'}</span>
@@ -1037,7 +1035,7 @@ function RecordingBar({ room: r, rec, send, act, busy, disabled }) {
 // element under the pointer, a click to mark it, a drag to mark a region,
 // or the whole page; each mark then takes a comment before it joins the
 // draft. Marks run one at a time; a hover never waits for one.
-function useAnnotate(r, ready) {
+function useAnnotate(r, ready, annResult) {
   const [on, setOn] = useState(false);
   const [hover, setHover] = useState(null);
   const [drag, setDrag] = useState(null);
@@ -1045,6 +1043,13 @@ function useAnnotate(r, ready) {
   const [picking, setPicking] = useState(false);
   const seq = useRef(0);
   const lastProbe = useRef(0);
+  // nativePickSeq is the page picker's seq of the last native describe
+  // this pane posted; handledResult the result seq already consumed.
+  // The page's seq climbs within one picker install and restarts at 1
+  // on the next, so a seq that did not grow marks a new epoch and
+  // forgets handled results.
+  const nativePickSeq = useRef(0);
+  const handledResult = useRef(0);
   const set = (v) => {
     setOn(v); setHover(null); setDrag(null); setPending(null);
     if (!v && r.id) api.clearAnnotate(r.id).catch(() => {});
@@ -1065,6 +1070,14 @@ function useAnnotate(r, ready) {
     setPicking(true); setHover(null);
     try {
       const res = await api.annotatePage(r.id, { ...body, marker: nextMarker(r) });
+      // A native page mark has no card to answer — the page picker only
+      // records element and region picks — so it commits at once with
+      // no comment and the default screenshot.
+      if (nativePick && body.kind === 'page') {
+        annotate(r, res, '', true);
+        if (r.id) api.clearAnnotate(r.id).catch(() => {});
+        return true;
+      }
       setPending({ pick: res, native: !!nativePick });
       return true;
     } catch (e) {
@@ -1080,7 +1093,13 @@ function useAnnotate(r, ready) {
   // pickNative is the desktop-lease pick: the in-page listener already
   // recorded the point, so a refusal is the server's problem text — the
   // chromedp path's friendlier 422/409 mapping does not apply.
-  const pickNative = (body) => post(body, (e) => toast(errorText(e), 'error'), true);
+  const pickNative = (body, seq) => {
+    if (seq) {
+      if (seq <= nativePickSeq.current) handledResult.current = 0;
+      nativePickSeq.current = seq;
+    }
+    return post(body, (e) => toast(errorText(e), 'error'), true);
+  };
   const pointer = (point) => ({
     onPointerDown: (e) => {
       if (e.button !== 0 || picking || pending) return;
@@ -1132,6 +1151,26 @@ function useAnnotate(r, ready) {
     setPending(null);
   };
   const discard = () => { consumePick(); setPending(null); };
+  // The page's annotate card answers on the status read: result {seq,
+  // action, comment, screenshot} belongs to the pick whose seq it
+  // carries. Add commits the described pick with the card's comment;
+  // cancel drops it; either way the page record clears. A result that
+  // lands before the describe does waits for pending to fill.
+  useEffect(() => {
+    const res = annResult;
+    if (!res || res.seq !== nativePickSeq.current || handledResult.current === res.seq) return;
+    if (pending?.native && pending.pick) {
+      handledResult.current = res.seq;
+      if (res.action === 'add') commit(String(res.comment || ''), !!res.screenshot);
+      else discard();
+      return;
+    }
+    if (pending || picking) return; // the describe is still in flight
+    // The describe refused while the owner answered the card: the
+    // comment is lost, the page record still clears — once, no retry.
+    handledResult.current = res.seq;
+    if (r.id) api.clearAnnotate(r.id).catch(() => {});
+  }, [annResult, pending, picking, r.id]);
   return { on, set, hover, drag, pending, picking, pointer, page, commit, discard, pickNative };
 }
 
@@ -1152,23 +1191,6 @@ function MarkOverlay({ mark, onView }) {
     </div>`}
     ${mark.picking && html`<div class="absolute inset-0 flex items-center justify-center pointer-events-none"><span class="px-2.5 py-1 rounded-md bg-panel border border-line text-[12px] shadow">Marking…</span></div>`}
     ${mark.pending && html`<${MarkComment} mark=${mark} anchor=${at} />`}`;
-}
-
-// NativeAnnotateOverlay draws a pending native mark where the shell's
-// view was: the slot's sibling — never inside data-native-browser-slot —
-// covers the probed points, so the covered check hides the native view
-// and the mark reads on the panel surface in the pick's own rect. The
-// box keeps MarkOverlay's pending outline and the comment anchors to it
-// with the same below-or-above, clamped placement the live view uses.
-function NativeAnnotateOverlay({ mark }) {
-  const d = mark.pending?.pick?.descriptor;
-  const box = d?.kind === 'page' ? null : d?.rect;
-  const at = box ? { left: box.x, top: box.y, width: box.width, height: box.height } : null;
-  return html`<div class="absolute inset-0 overflow-hidden">
-    ${at && html`<div class=${cx('absolute pointer-events-none rounded-[3px] border-2 border-accent bg-accent/10', d?.kind === 'region' && 'border-dashed')}
-      style=${{ left: at.left + 'px', top: at.top + 'px', width: Math.max(2, at.width) + 'px', height: Math.max(2, at.height) + 'px' }}></div>`}
-    <${MarkComment} mark=${mark} anchor=${at} />
-  </div>`;
 }
 
 // MarkComment takes the owner's comment on a fresh mark. It sits below

@@ -25,8 +25,10 @@ const TRUST_DIR = 'browser-trust';
 // data-conversation-id and data-tab-id — and reports the slot's
 // viewport-clipped rectangle plus whether DOM content covers it. Nothing
 // else from the page is trusted: the returned id pair is matched against
-// the tab table before a view is shown. No interpolation; the string is
-// the program executeJavaScript evaluates.
+// the tab table before a view is shown. An open overlay (select list,
+// popover, dialog, listbox, menu) whose box meets the slot also covers
+// it. No interpolation; the string is the program executeJavaScript
+// evaluates.
 const PROBE = `(() => {
   const slot = document.querySelector('[data-native-browser-slot]');
   if (!slot) return null;
@@ -48,6 +50,20 @@ const PROBE = `(() => {
     if (hit && !slot.contains(hit)) {
       covered = true;
       break;
+    }
+  }
+  // A menu or dialog can cover part of the slot between the samples (the
+  // Device list sits 4 px inside the top-right sample), so an open overlay
+  // whose box meets the slot's box covers it too. Tooltips are not overlays.
+  if (!covered) {
+    const overlays = document.querySelectorAll('.ss-content.ss-open, [popover]:popover-open, dialog[open], [role="dialog"], [role="listbox"], [role="menu"]');
+    for (const el of overlays) {
+      if (slot.contains(el) || el.contains(slot)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0 && r.left < x + width && r.right > x && r.top < y + height && r.bottom > y) {
+        covered = true;
+        break;
+      }
     }
   }
   return {

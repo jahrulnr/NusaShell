@@ -30,6 +30,25 @@ func installShortcut(url string) error {
 	return os.WriteFile(link, []byte(internetShortcut(url)), 0o644)
 }
 
+// InstalledDesktopPath is the NusaShell Desktop executable when it is
+// installed — the per-user NSIS install places it under %LOCALAPPDATA% —
+// and "" otherwise.
+func InstalledDesktopPath() string {
+	local, err := localAppData()
+	if err != nil {
+		return ""
+	}
+	path := filepath.Join(local, "Programs", "nusashell-desktop", "nusashell-desktop.exe")
+	if _, err := os.Stat(path); err != nil {
+		return ""
+	}
+	return path
+}
+
+// desktopInstalled reports whether NusaShell Desktop is installed. Tests
+// replace it.
+var desktopInstalled = func() bool { return InstalledDesktopPath() != "" }
+
 // removeShortcut deletes the Start Menu entry. A missing file is not
 // an error.
 func removeShortcut() error {

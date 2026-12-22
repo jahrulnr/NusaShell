@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
+import vm from 'node:vm';
 import {
-  FETCH_QUEUE_CAP, NAV_RING_CAP, MAX_PROFILES, ProfileSessions, fetchAnswerPlan, fetchContinueAll, fetchPause,
+  FETCH_QUEUE_CAP, NAV_RING_CAP, MAX_PROFILES, PROBE, ProfileSessions, fetchAnswerPlan, fetchContinueAll, fetchPause,
   fetchTakeAnswer, fetchWait, identityCommands, inputGate, listGate, navEvent, navListeners, operationGate, placeNativeView,
   profileApplyPlan, ringDrain, unpackedExtension, validProfileName,
 } from '../src/native-browser.cjs';
@@ -454,4 +455,88 @@ test('unpackedExtension loads only absolute directories holding a manifest', () 
   });
   assert.deepEqual(plan.loads, ['/ok']);
   assert.deepEqual(plan.skips, ['/file', '/nomanifest'], 'non-directories and manifest-less dirs are reported, not dropped');
+});
+
+// ---------- PROBE ----------
+
+// probeRun evaluates the real PROBE string against a stub DOM: one slot at
+// the measured Browser-pane rect (x 863.7–1400, y 228–900 on a 1400x900
+// viewport), every sample point hitting a child the slot contains unless
+// outsideCenter is set, and the case's overlay stubs.
+const SLOT_RECT = { left: 863.734375, top: 228, right: 1400, bottom: 900, width: 536.265625, height: 672 };
+
+function probeRun({ overlays = [], outsideCenter = false } = {}) {
+  const child = {};
+  const outsider = {};
+  const slot = {
+    dataset: { conversationId: 'room-a', tabId: 'tab-1' },
+    getBoundingClientRect: () => SLOT_RECT,
+    contains: (el) => el === child || el?.insideSlot === true,
+  };
+  const x = Math.max(0, SLOT_RECT.left);
+  const y = Math.max(0, SLOT_RECT.top);
+  const w = Math.min(1400, SLOT_RECT.right) - x;
+  const h = Math.min(900, SLOT_RECT.bottom) - y;
+  const centerX = x + w / 2;
+  const centerY = y + h / 2;
+  const document = {
+    querySelector: (sel) => (sel === '[data-native-browser-slot]' ? slot : null),
+    querySelectorAll: () => overlays.map((o) => o.el),
+    elementFromPoint: (px, py) =>
+      outsideCenter && Math.abs(px - centerX) < 0.001 && Math.abs(py - centerY) < 0.001 ? outsider : child,
+  };
+  const window = { innerWidth: 1400, innerHeight: 900 };
+  return vm.runInNewContext(PROBE, { document, window });
+}
+
+function overlay(rect, { insideSlot = false, containsSlot = false } = {}) {
+  return {
+    el: {
+      insideSlot,
+      getBoundingClientRect: () => rect,
+      contains: (el) => containsSlot && el != null,
+    },
+  };
+}
+
+test('PROBE covers the slot when an open overlay intersects it between the samples', () => {
+  // The measured Device-list geometry: its box meets the slot's top-right
+  // corner yet misses every one of the five sample points.
+  const r = probeRun({ overlays: [overlay({ left: 1264, top: 183.5, right: 1392, bottom: 313.5, width: 128, height: 130 })] });
+  assert.equal(r.covered, true);
+});
+
+test('PROBE ignores an overlay that does not reach the slot', () => {
+  // The measured Profile-list geometry sits fully above the slot.
+  const r = probeRun({ overlays: [overlay({ left: 1100.484375, top: 78.5, right: 1212.484375, bottom: 112.5, width: 112, height: 34 })] });
+  assert.equal(r.covered, false);
+});
+
+test('PROBE ignores a zero-size overlay inside the slot area', () => {
+  const r = probeRun({ overlays: [overlay({ left: 900, top: 300, right: 900, bottom: 300, width: 0, height: 0 })] });
+  assert.equal(r.covered, false);
+});
+
+test('PROBE ignores an overlay inside the slot', () => {
+  const r = probeRun({ overlays: [overlay({ left: 900, top: 300, right: 1200, bottom: 500, width: 300, height: 200 }, { insideSlot: true })] });
+  assert.equal(r.covered, false);
+});
+
+test('PROBE ignores an overlay that contains the slot', () => {
+  const r = probeRun({ overlays: [overlay({ left: 0, top: 0, right: 1400, bottom: 900, width: 1400, height: 900 }, { containsSlot: true })] });
+  assert.equal(r.covered, false);
+});
+
+test('PROBE reports the clipped slot rect when nothing covers it', () => {
+  const r = probeRun();
+  assert.equal(r.covered, false);
+  assert.deepEqual({ x: r.x, y: r.y, width: r.width, height: r.height },
+    { x: 863.734375, y: 228, width: 536.265625, height: 672 });
+  assert.equal(r.conversationId, 'room-a');
+  assert.equal(r.tabId, 'tab-1');
+});
+
+test('PROBE covers on a non-slot sample hit', () => {
+  const r = probeRun({ outsideCenter: true });
+  assert.equal(r.covered, true);
 });

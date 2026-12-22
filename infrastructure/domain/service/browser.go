@@ -107,10 +107,12 @@ type BrowserState struct {
 
 // BrowserAnnotation is the annotate mode a live native lease reports:
 // Armed while the in-page picker listens for the owner's click, Pick
-// the last point it recorded (viewport CSS pixels, growing seq).
+// the last point it recorded (viewport CSS pixels, growing seq), and
+// Result the comment card's answer while one waits.
 type BrowserAnnotation struct {
-	Armed bool                   `json:"armed"`
-	Pick  *BrowserAnnotationPick `json:"pick,omitempty"`
+	Armed  bool                     `json:"armed"`
+	Pick   *BrowserAnnotationPick   `json:"pick,omitempty"`
+	Result *BrowserAnnotationResult `json:"result,omitempty"`
 }
 
 // BrowserAnnotationPick is one recorded picker pick: an element at a
@@ -122,6 +124,15 @@ type BrowserAnnotationPick struct {
 	Kind   string  `json:"kind"`
 	Width  int     `json:"width,omitempty"`
 	Height int     `json:"height,omitempty"`
+}
+
+// BrowserAnnotationResult is the owner's answer in the page's annotate
+// card: the comment submitted for the pending pick, or its cancel.
+type BrowserAnnotationResult struct {
+	Seq        int    `json:"seq"`
+	Action     string `json:"action"`
+	Comment    string `json:"comment,omitempty"`
+	Screenshot bool   `json:"screenshot"`
 }
 
 // BrowserPointer is a spot the agent acted on, in viewport CSS pixels.

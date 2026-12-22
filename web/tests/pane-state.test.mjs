@@ -11,8 +11,10 @@ import assert from 'node:assert/strict';
 
 const { html, render } = await import('/vendor/preact/htm-preact.mjs');
 const { parentOf, nearestListable } = await import('../lib/pane-state.js');
+const { drivesAbove, rootOf } = await import('../lib/place.js');
 const { viewOf, applyView, PANE_MESSAGE_MAX } = await import('../lib/views.js');
 const { FilesPane } = await import('../components/sidepane.js');
+const { rootOptions } = await import('../components/pickers.js');
 const { GitPane } = await import('../components/git.js');
 
 beforeEach(() => {
@@ -131,6 +133,28 @@ test('V7 a kept board slice survives the view landing before the project id is k
   assert.equal(fresh.panes.board?.scrollTop, 40);
 });
 
+// ---------- place.js ----------
+
+// rootOf holds a path below a folder after either separator, so a Windows
+// room folder matches the way a unix one does (#351).
+test('R1 rootOf matches below a folder on either separator, never a sibling prefix', () => {
+  assert.equal(rootOf(['C:\\work'], 'C:\\work\\src'), 'C:\\work');
+  assert.equal(rootOf(['C:\\work'], 'C:\\workshop'), '');
+  assert.equal(rootOf(['/work'], '/work/src'), '/work');
+  assert.equal(rootOf(['/work'], '/workshop'), '');
+  assert.equal(rootOf(['C:\\'], 'C:\\data'), 'C:\\');
+  assert.equal(rootOf(['/'], '/etc'), '/');
+});
+
+// drivesAbove is the Up rule for a drive root: only a listing with no
+// parent and more than one fs root has drives beside it (#351).
+test('R2 drivesAbove holds only at a parentless listing with 2+ roots', () => {
+  const two = [{ name: 'C:', path: 'C:\\' }, { name: 'D:', path: 'D:\\' }];
+  assert.equal(drivesAbove({ parent: '', roots: two }), true);
+  assert.equal(drivesAbove({ parent: 'C:\\', roots: two }), false);
+  assert.equal(drivesAbove({ roots: [{ name: '/', path: '/' }] }), false);
+});
+
 // ---------- FilesPane ----------
 
 const listing = (path, dirs = []) => ({
@@ -161,6 +185,11 @@ const mountFiles = (r, roots) => {
   render(html`<${FilesPane} room=${r} place=${{ workspace: '/a' }} roots=${roots} />`, host);
   return host;
 };
+const pathInput = (host) => [...host.querySelectorAll('input')].find((el) => el.getAttribute('aria-label') === 'Folder path');
+const inputValue = (el) => el?.value ?? el?.getAttribute('value') ?? '';
+const listCalls = (p) => calls.filter((c) => c.method === 'GET' && c.url.startsWith('/api/fs/list')
+  && new URL(c.url, 'http://localhost').searchParams.get('path') === p);
+const isDisabled = (el) => el.disabled === true || el.hasAttribute('disabled');
 
 test('F1 a restored folder inside a root is shown and listed', async () => {
   mockApi({ 'GET /api/fs/list': fsList({ '/a/sub': listing('/a/sub', ['inner']) }) });
@@ -179,6 +208,132 @@ test('F2 a missing restored folder shows the note and the nearest parent', async
   await until(() => host.textContent.includes('That folder is gone. Showing its nearest parent.'), 'the gone note never showed');
   await until(() => host.querySelector('[data-file-row="/a/keep"]'), 'the parent listing never rendered');
   assert.equal(r.panes.files.path, '/a');
+  host.remove();
+});
+
+// F3: at a drive root with other drives beside it, Up opens the drive
+// list — the drives are folder rows, the field empties for typing, and
+// no request fires until a row or a typed path picks a place (#351).
+test('F3 Up at a drive root lists the drives; a row lists that drive', async () => {
+  const roots = [{ name: 'C:', path: 'C:\\' }, { name: 'D:', path: 'D:\\' }];
+  const win = (path) => ({ path, parent: '', roots, dirs: [], files: [], truncated: false });
+  mockApi({ 'GET /api/fs/list': fsList({ 'C:\\': win('C:\\'), 'D:\\': win('D:\\') }) });
+  const r = filesRoom({});
+  const host = mountFiles(r, filesRoots(['C:\\']));
+  const up = () => [...host.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Up one folder');
+  const box = () => pathInput(host);
+  await until(() => inputValue(box()) === 'C:\\', 'the C:\\ listing never showed');
+  assert.equal(isDisabled(up()), false, 'Up stays enabled at a drive root with drives beside it');
+  const sent = calls.filter((c) => c.url.startsWith('/api/fs/list')).length;
+  up().click();
+  await until(() => [...host.querySelectorAll('button')].some((b) => b.textContent.trim() === 'D:'), 'the drive rows never rendered');
+  assert.ok([...host.querySelectorAll('button')].some((b) => b.textContent.trim() === 'C:'), 'the C: row is missing');
+  assert.equal(inputValue(box()), '', 'the path field empties in the drive list');
+  assert.equal(box().getAttribute('placeholder'), 'Drives');
+  assert.equal(isDisabled(up()), true, 'Up is disabled inside the drive list');
+  assert.equal(calls.filter((c) => c.url.startsWith('/api/fs/list')).length, sent, 'opening the drive list sent a request');
+  assert.equal(r.panes.files.path, 'C:\\', 'the kept path stays the real folder');
+  [...host.querySelectorAll('button')].find((b) => b.textContent.trim() === 'D:').click();
+  await until(() => listCalls('D:\\').length === 1, 'the D: row never listed D:\\');
+  host.remove();
+});
+
+// F4: a single fs root stops Up at /, and no drive or root button ever
+// renders in the header — the drives live in the list, not the chrome
+// (#351).
+test('F4 Up stops at the unix root and the header has no drive buttons', async () => {
+  mockApi({ 'GET /api/fs/list': fsList({ '/': { path: '/', parent: '', roots: [{ name: '/', path: '/' }], dirs: [{ name: 'etc', path: '/etc', hidden: false }], files: [], truncated: false } }) });
+  const host = mountFiles(filesRoom({ files: { path: '/', hidden: false } }), filesRoots(['/']));
+  const up = () => [...host.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Up one folder');
+  await until(() => host.querySelector('[data-file-row="/etc"]'), 'the root listing never rendered');
+  assert.equal(isDisabled(up()), true, 'Up is disabled at the single unix root');
+  for (const t of ['C:', 'D:', '/']) {
+    assert.equal([...host.querySelectorAll('button')].some((b) => b.textContent.trim() === t), false, `a "${t}" button rendered`);
+  }
+  host.remove();
+});
+
+// F5: the path field navigates on Enter and puts the shown path back on
+// Escape, without a request for text that was never asked for (#351).
+test('F5 a typed path lists on Enter; Escape restores the shown path', async () => {
+  mockApi({ 'GET /api/fs/list': fsList({ '/a': listing('/a'), '/tmp/other': listing('/tmp/other') }) });
+  const host = mountFiles(filesRoom({}), filesRoots(['/a']));
+  await until(() => pathInput(host), 'the path input never rendered');
+  const box = pathInput(host);
+  box.value = '/tmp/other';
+  fire(box, 'input');
+  await sleep(10);
+  fire(box, 'keydown', { key: 'Enter' });
+  await until(() => listCalls('/tmp/other').length === 1, 'Enter never listed the typed path');
+  await until(() => inputValue(pathInput(host)) === '/tmp/other', 'the field never showed the listed path');
+
+  const box2 = pathInput(host);
+  box2.value = '/tmp/elsewhere';
+  fire(box2, 'input');
+  await sleep(10);
+  const sent = calls.length;
+  fire(box2, 'keydown', { key: 'Escape' });
+  await until(() => inputValue(pathInput(host)) === '/tmp/other', 'Escape did not restore the shown path');
+  assert.equal(listCalls('/tmp/elsewhere').length, 0, 'Escape sent a request for the discarded text');
+  assert.equal(calls.length, sent, 'Escape sent a request');
+  host.remove();
+});
+
+// F6: the Folder select is the room-folder picker — only when the place
+// has two folders to pick between (#351).
+test('F6 the Folder select renders only when the place has two folders', async () => {
+  const folderSelect = (host) => [...host.querySelectorAll('select')].find((el) => el.getAttribute('aria-label') === 'Folder');
+  mockApi({ 'GET /api/fs/list': fsList({ '/a': listing('/a'), '/b': listing('/b') }) });
+  const two = mountFiles(filesRoom({}), filesRoots(['/a', '/b']));
+  await until(() => folderSelect(two), 'the Folder select never rendered for two folders');
+  two.remove();
+
+  mockApi({ 'GET /api/fs/list': fsList({ '/a': listing('/a') }) });
+  const one = mountFiles(filesRoom({}), filesRoots(['/a']));
+  await until(() => one.textContent.includes('This folder is empty.'), 'the one-folder listing never rendered');
+  assert.equal(folderSelect(one), undefined, 'a Folder select rendered for a single folder');
+  one.remove();
+});
+
+// F7: rootOptions names each root by its last segment on either separator,
+// with an "Other folder" row first when path sits outside every root.
+test('F7 rootOptions leads with Other folder outside the roots and splits on both separators', () => {
+  assert.deepEqual(rootOptions(['/a/b', 'D:\\data'], '/x').map((o) => o.text), ['Other folder', 'b', 'data']);
+  assert.deepEqual(rootOptions(['/a/b', 'D:\\data'], '/a/b/c').map((o) => o.text), ['b', 'data']);
+});
+
+// F8: a Windows path inside a room folder marks that folder in the Folder
+// select — rootOf's either-separator match is what keeps it off "Other
+// folder" (#351).
+test('F8 the Folder select marks the Windows root a listed path sits in', async () => {
+  mockApi({ 'GET /api/fs/list': fsList({ 'D:\\data\\sub': { path: 'D:\\data\\sub', dirs: [], files: [], truncated: false } }) });
+  const r = filesRoom({ files: { path: 'D:\\data\\sub', hidden: false } });
+  const host = mountFiles(r, filesRoots(['C:\\work', 'D:\\data']));
+  const picked = await until(() => {
+    const s = [...host.querySelectorAll('select')].find((el) => el.getAttribute('aria-label') === 'Folder');
+    return s?._slim?.data?.find((o) => o.selected)?.value;
+  }, 'the Folder select never marked a root');
+  assert.equal(picked, 'D:\\data');
+  host.remove();
+});
+
+// F9: the drive list's empty field still navigates — a typed path lists
+// on Enter and leaves the drive list (#351).
+test('F9 a typed path from the drive list lists on Enter', async () => {
+  const roots = [{ name: 'C:', path: 'C:\\' }, { name: 'D:', path: 'D:\\' }];
+  const win = (path, parent = '') => ({ path, parent, roots, dirs: [], files: [], truncated: false });
+  mockApi({ 'GET /api/fs/list': fsList({ 'C:\\': win('C:\\'), 'D:\\x': win('D:\\x', 'D:\\') }) });
+  const host = mountFiles(filesRoom({}), filesRoots(['C:\\']));
+  const up = () => [...host.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Up one folder');
+  const box = () => pathInput(host);
+  await until(() => inputValue(box()) === 'C:\\', 'the C:\\ listing never showed');
+  up().click();
+  await until(() => box().getAttribute('placeholder') === 'Drives', 'the drive list never opened');
+  box().value = 'D:\\x';
+  fire(box(), 'input');
+  await sleep(10);
+  fire(box(), 'keydown', { key: 'Enter' });
+  await until(() => listCalls('D:\\x').length === 1, 'Enter never listed the typed path');
   host.remove();
 });
 

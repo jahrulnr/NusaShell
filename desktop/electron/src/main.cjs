@@ -103,7 +103,7 @@ async function startApplication() {
       applicationURL = await startBackendOrUseConfiguredURL();
       break;
     } catch (error) {
-      if (error?.code === 'core_not_installed') {
+      if (error?.code === 'core_not_installed' || error?.code === 'core_not_started') {
         if (await showCoreInstallDialog(error)) continue;
         app.quit();
         return;
@@ -213,7 +213,7 @@ async function showCoreInstallDialog(error) {
     const result = await dialog.showMessageBox({
       type: 'warning',
       title: 'NusaShell Core belum terinstall',
-      message: 'NusaShell Desktop membutuhkan NusaShell Core untuk berjalan.',
+      message: 'NusaShell membutuhkan NusaShell Core untuk berjalan.',
       detail: `${error.message}\n\nJalankan command berikut di terminal:\n\n${command}`,
       buttons: ['Copy command', 'Open installation docs', 'Retry', 'Quit'],
       defaultId: 2,
@@ -303,11 +303,23 @@ async function restartDesktop() {
 // never emits 'click', while Windows and macOS pop it on 'click'; a
 // double-click always shows the window.
 function createTray() {
-  const icon = nativeImage.createFromPath(app.isPackaged
-    ? path.join(process.resourcesPath, 'tray-icon.png')
-    : path.join(repositoryRoot, 'infrastructure', 'repository', 'appicon', 'nusashell.png'));
+  let iconPath;
+  if (process.platform === 'darwin') {
+    // The macOS menu bar is 22pt tall: the glyph at 18pt, without the dark tile, reads like other menu bar items.
+    iconPath = app.isPackaged
+      ? path.join(process.resourcesPath, 'tray-icon-mac.png')
+      : path.join(repositoryRoot, 'infrastructure', 'repository', 'appicon', 'nusashell-glyph.png');
+  } else {
+    iconPath = app.isPackaged
+      ? path.join(process.resourcesPath, 'tray-icon.png')
+      : path.join(repositoryRoot, 'infrastructure', 'repository', 'appicon', 'nusashell.png');
+  }
+  let icon = nativeImage.createFromPath(iconPath);
+  if (process.platform === 'darwin') {
+    icon = icon.resize({ width: 18, height: 18 });
+  }
   const indicator = new Tray(icon);
-  indicator.setToolTip('NusaShell Desktop');
+  indicator.setToolTip('NusaShell');
   const menu = Menu.buildFromTemplate(buildTrayMenuTemplate({
     onShow: showMainWindow,
     onOpenBoss: () => trayOpenHash('#/boss'),

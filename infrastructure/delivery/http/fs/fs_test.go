@@ -100,6 +100,32 @@ func TestBrowseStatPermissionIsNotNotFound(t *testing.T) {
 	}
 }
 
+// The Files pane's drive buttons come from the same roots browse answers:
+// "/" on unix, the present drive letters on Windows.
+func TestListRoots(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("drive roots differ on Windows")
+	}
+	gin.SetMode(gin.TestMode)
+	dir := t.TempDir()
+	r := gin.New()
+	Register(r.Group("/api"), repofiletree.NewLocal(), nil)
+
+	req := httptest.NewRequest("GET", "/api/fs/list?path="+dir, nil)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var out listDTO
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Roots) != 1 || out.Roots[0].Name != "/" || out.Roots[0].Path != "/" {
+		t.Fatalf("roots = %+v, want [{Name:/ Path:/}]", out.Roots)
+	}
+}
+
 // permTree denies every path — the shape of a directory the picker can
 // see but not open.
 type permTree struct{}

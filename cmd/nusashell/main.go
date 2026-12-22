@@ -212,8 +212,8 @@ Usage:
   ` + admin.CLIName + ` python [args...] run Python; reuse a suitable host interpreter or download a private standalone runtime
   ` + admin.CLIName + ` conversation repair <id> --discard-duplicate|--commit|--finish-rewrite (offline recovery)
   ` + admin.CLIName + ` serve [--port N] WebUI on server.bind:server.port; login per server.auth
-  ` + admin.CLIName + ` serve install|start|stop|status
-                               install the WebUI for the current user; manage the host service
+  ` + admin.CLIName + ` serve install|start|stop|status|shortcut
+                               install the WebUI for the current user; manage the host service and launcher entry
   ` + admin.CLIName + ` mcp <...>        manage MCP servers — list/show/add/set/remove
   ` + admin.CLIName + ` plugin <...>     install plugins packaged for other agent harnesses
   ` + admin.CLIName + ` browser <...>    find or install the Chrome the threads' browser runs — status/install

@@ -10,6 +10,7 @@ NusaShell Desktop releases separately; its notes are in [desktop/electron/CHANGE
 
 ### Added
 
+- Installers offer NusaShell Desktop after Core when a graphical session is available (Linux amd64: from the NusaShell APT repository, so `apt upgrade` keeps it current; Windows x64: NSIS installer; macOS: the release zip into `~/Applications/NusaShell.app`, untested on a real Mac); --desktop/--no-desktop (-Desktop/-NoDesktop on Windows) choose explicitly. With Desktop installed, the NusaShell launcher entry opens Desktop instead of the WebUI; `nusashell serve shortcut` re-syncs it. On Windows and macOS, Settings → About also updates Desktop: Core downloads the Desktop release file, verifies it against the release checksums, and runs the installer (Windows) or swaps the app bundle (macOS); the Desktop window reopens on the new version while Core keeps running (new `/api/update/desktop` routes). The release check now reads only `X.Y.Z` tags for Core and `desktop-vX.Y.Z` tags for Desktop. Windows notifications carry the NusaShell mark without its dark tile, so the notification header no longer shows the icon color-inverted.
 - **Edit or delete your board comments.** Correct a comment in place without losing its attachments, or confirm deletion of the comment and its attachments. Other open board views update without reloading earlier comment pages. (#340)
 - **Releases include macOS binaries.** Every release now ships `nusashell-darwin-amd64` and `nusashell-darwin-arm64` beside the Linux and Windows ones, and `scripts/install.sh` installs them on macOS. **Known limitation: macOS support is untested** — no maintainer has run NusaShell on a Mac yet. No data or API change.
 - **NusaShell runs as a background service on macOS.** `nusashell serve install` registers a per-user launchd LaunchAgent (`ai.nusashell.agent`) that starts at login and restarts after a failure, and in-app update installs new releases there as it does on Linux and Windows. This is covered by unit tests on Linux only and is untested on a real Mac. No data or API change.
@@ -34,6 +35,8 @@ NusaShell Desktop releases separately; its notes are in [desktop/electron/CHANGE
 - **Manual WhatsApp text sends can mention people or the whole group.** `nusashell channel whatsapp send` (and `POST /api/channels/whatsapp/send`) now applies the same outbound mention rules as a room reply to `type:"text"` and `type:"reply"`: in a group, `@<digits>` resolves against participants with PN/LID marker rewriting, and a standalone lowercase `@all` sends the native `NonJIDMentions` group-wide signal without expanding participants. Unknown digits, other spellings, and direct chats stay plain text; quote metadata is preserved on replies, and media captions/polls still carry no mention. No stored data changes; no migration.
 
 - **Project memory gates keep agents out of the scopes the owner turns off.** The create/edit project dialog gains **Enable global memory** and **Enable project memory**, both on by default and carried on the project API as `memoryGlobalEnabled` / `memoryProjectEnabled`. While one is off, agents in that project's threads cannot see or use that scope through memory save/recall/mark/forget or composer memory references, with no silent retargeting; thread memory is unaffected, stored memories are not deleted, and the owner can still manage them in Settings → Memory. The gates cover saved global/project scope rows, not the separate short-memory topics or learned profile lines. A full project edit now requires both booleans so a missing Go zero-value cannot silently disable memory. `migration/0065_project_memory_access.sql` defaults existing projects, backups, and imported projects to enabled; the default enabled state keeps the released NusaMation project digest encoding, so pre-upgrade migration receipts remain resumable and verifiable.
+
+- File preview popup has a Reference in message action.
 
 ### Changed
 
@@ -62,6 +65,10 @@ NusaShell Desktop releases separately; its notes are in [desktop/electron/CHANGE
 
 ### Fixed
 
+- Tool-result image strips fit the picture in the collapsed step group.
+- Message image attachments fit the picture.
+- Tool-result images stay referenceable after a live resync.
+- Conversations saved by the first releases (0.1.0 and 0.1.1) keep their agent options after upgrade: a startup migration rewrites the old map-shaped `agentOptions` in each `meta.json` to the current list shape. (#350)
 - **Reference actions no longer overlap nearby controls.** MCP server toggles, skill rows, and adjacent attachments reserve space for their reference menus.
 - **Fusion leads can answer native sidekick questions.** Blocking and non-blocking questions now include their choices and answer format; an unsuccessful answer lets the next wait present an open question again. (#339)
 - Voice input now accepts an installed offline Whisper model without requiring a cloud transcription model.
@@ -118,9 +125,12 @@ NusaShell Desktop releases separately; its notes are in [desktop/electron/CHANGE
 - Saving a memory no longer waits on unbounded embedding calls: the memory's vector and the similar-memory look now share a ten-second budget, so a slow or dead embedding endpoint cannot stall a save. (#341)
 - A bare host on your local network (`localhost`, a private or loopback IP, a single-label name, or a `.local`/`.lan` name) now opens over `http://`; any other bare host still opens over `https://`. (#344)
 - The desktop browser no longer fails silently on an untrusted certificate: the tab shows a "Certificate not trusted" banner with **Trust and reload**, and trust is kept per profile and certificate. A page that asks for HTTP sign-in now shows a sign-in dialog, with an option to save the login for that site. (#344)
-- **Annotate in the desktop native browser keeps the picked element marked.** The outline used to vanish on click, the comment box opened at the top of the view, and the hover outline flickered; the picked box now keeps a solid accent outline in the slot while its comment is open, the comment anchors just below the box (above it when there is no room), and the in-page hover stays still until the comment closes. No contract or stored-data change. (#346)
+- **Annotate in the desktop native browser keeps the page visible.** The comment card now opens inside the page, next to the picked element, with its outline held while you type. The page no longer goes blank during annotation, and Enter adds the mark while Escape cancels. (#346)
 - **The browser toolbar's saved-login hint no longer overflows the row.** The helper text under the Fill login select pushed the device picker past the panel edge; the wording now lives on the control's tooltip, and the annotate and recording rows keep their buttons at full size while their labels truncate. (#348)
 - The thread header shows one right-panel toggle in place of the browser, files, git, board, terminal, and links icons; the linked-chat menu moved into the Thread actions menu. Empty space in the header and sidebar top row drags the desktop window. (#347)
+- The project folder picker takes a typed path, like the workspace picker, so a folder can be entered by hand. (#351)
+- Browser: the native annotate controls share one toolbar line with Record and Recordings; the annotate hint moved to the Annotate tooltip.
+- The Files pane takes a typed path, and on Windows Up from a drive root lists every drive (C:, D:, …) as folders, so a folder on another drive is reachable. The folder picker works the same way. (#351)
 
 ## [0.2.0] - 2026-12-18
 

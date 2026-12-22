@@ -1,20 +1,15 @@
-// Package repoappicon keeps the NusaShell icon as a file. A desktop
-// notification names its icon by path, and the daemon or the shell that draws
-// it reads that file itself, so the embedded PNG has to exist on disk.
+// Package repoappicon keeps the NusaShell notification icon as a file. A
+// desktop notification names its icon by path, and the daemon or the shell
+// that draws it reads that file itself, so the embedded PNG has to exist on
+// disk. Which image that is depends on the platform (icon_windows.go,
+// icon_other.go).
 package repoappicon
 
 import (
 	"bytes"
-	_ "embed"
 	"os"
 	"path/filepath"
 )
-
-//go:embed nusashell.png
-var icon []byte
-
-// File is the icon's name inside the directory it is written to.
-const File = "nusashell.png"
 
 // Write puts the icon in dir and returns its path. A file already holding the
 // icon is left alone; a different or damaged one is replaced through a staged

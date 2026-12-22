@@ -12,9 +12,14 @@ On launch the shell picks one of three backends:
 - A healthy Core already answering at the default URL
   (`http://127.0.0.1:10994/`, or the port `NUSASHELL_ELECTRON_CORE_PORT`
   names) → attached, nothing spawned.
-- Otherwise it spawns `<backend> serve --port <port>` itself. The backend
-  resolves from `NUSASHELL_ELECTRON_BACKEND`, then `bin/nusashell` in a
-  checkout, then the installed locations `nusashell serve install` uses.
+- Otherwise, in a packaged app, it runs the installed Core's own service
+  once (`<backend> serve start`) and waits for the URL — Desktop never
+  owns Core as a child, so closing the app leaves Core running, and the
+  same startup fires `<backend> serve shortcut` once to re-sync the
+  NusaShell launcher entry. In development it still spawns
+  `<backend> serve --port <port>` as a child. The backend resolves from
+  `NUSASHELL_ELECTRON_BACKEND`, then `bin/nusashell` in a checkout, then
+  the installed locations `nusashell serve install` uses.
 
 Every path gets the desktop-native browser below: attached or spawned,
 the shell runs one native bridge and registers it with whichever Core is
@@ -40,6 +45,29 @@ zip), and macOS (dmg, zip, unsigned), and publishes a GitHub release
 that is never marked "latest", so Core's installer and `nusashell
 update` keep following Core releases, which are independent and
 unaffected.
+
+`scripts/install.sh` offers this package on Linux amd64 graphical
+sessions: after Core it adds the NusaShell APT repository
+(`deb [arch=amd64 signed-by=/usr/share/keyrings/nusashell.gpg]
+https://jahrulnr.github.io/NusaShell/apt stable main`) and installs
+`nusashell-desktop` through `apt`, so `sudo apt update && sudo apt
+upgrade` keeps it current. Remove it with `sudo apt remove
+nusashell-desktop`, `sudo rm /etc/apt/sources.list.d/nusashell.list
+/usr/share/keyrings/nusashell.gpg`, then `nusashell serve shortcut`.
+`scripts/install.ps1` does the same on Windows x64 desktop sessions with
+the `NusaShell-Desktop-<version>-win-x64.exe` NSIS installer (per-user,
+run with `/S`). `--desktop`/`--no-desktop` (`-Desktop`/`-NoDesktop` on
+Windows) choose explicitly. On macOS, `scripts/install.sh` unpacks the
+newest release's `NusaShell-Desktop-<version>-mac-<arm64|x64>.zip` into
+`~/Applications/NusaShell.app` when run in a login session. The mac build
+is ad-hoc signed (`identity: "-"`, no notarization), so a `.dmg` opened
+from a browser download needs System Settings → Privacy & Security →
+Open Anyway once; the installer and the in-app update are not
+quarantined. On Windows and macOS, Core's Settings → About updates
+Desktop. Installing Desktop also hands the `NusaShell`
+launcher entry to Desktop: Core's `serve install` and `nusashell serve
+shortcut` remove the WebUI entry while Desktop is installed, and
+`nusashell serve shortcut` restores it once Desktop is gone.
 
 ## Desktop-native browser
 
@@ -240,9 +268,9 @@ event. The icon is `appicon/nusashell.png` in development and
 `tray-icon.png` from `extraResources` when packaged; creation failure is
 logged and the app continues without a tray.
 
-Restart relaunches the whole shell: `restartDesktop` stops the spawned
-Core and waits for its exit (up to ten seconds, then SIGKILL) before
-`app.relaunch()` and `app.exit(0)`, so the new instance can bind the same
-port. Quit runs `app.quit()`, whose before-quit teardown stops the
-spawned Core the same way. A Core the shell attached to rather than
-spawned is never stopped — it keeps running across both.
+Restart relaunches the whole shell: `restartDesktop` runs the same quit
+teardown — releasing the bridge lease, closing the bridge and native
+browser, and stopping the backend — before `app.relaunch()` and
+`app.exit(0)`. Only a development run owns a Core child to stop; a
+packaged app attached to the Core service, so Quit and Restart leave
+Core running, exactly like quit.

@@ -25,7 +25,7 @@
   },
   "build": {
     "appId": "com.jahrulnr.nusashell",
-    "productName": "NusaShell Desktop",
+    "productName": "NusaShell",
     "executableName": "nusashell-desktop",
     "artifactName": "NusaShell-Desktop-${version}-${os}-${arch}.${ext}",
     "asar": true,
@@ -53,10 +53,17 @@
       ]
     },
     "mac": {
-      "icon": "../../infrastructure/repository/appicon/nusashell.png",
+      "icon": "../../infrastructure/repository/appicon/nusashell-512.png",
+      "executableName": "NusaShell",
+      "category": "public.app-category.developer-tools",
+      "identity": "-",
+      "hardenedRuntime": false,
       "target": [
-        "dmg",
-        "zip"
+        { "target": "zip", "arch": ["arm64", "x64"] },
+        { "target": "dmg", "arch": ["arm64", "x64"] }
+      ],
+      "extraResources": [
+        { "from": "../../infrastructure/repository/appicon/nusashell-glyph.png", "to": "tray-icon-mac.png" }
       ]
     },
     "win": {

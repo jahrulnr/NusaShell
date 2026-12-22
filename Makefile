@@ -1,4 +1,4 @@
-.PHONY: build build-windows serve install test check check-full fmt-check lint-go deadcode lint-web test-web check-web provider-add memory-eval skill-eval docs-serve docs-build
+.PHONY: build build-windows serve install test test-install check check-full fmt-check lint-go deadcode lint-web test-web check-web provider-add memory-eval skill-eval docs-serve docs-build
 
 # The build version comes from the VERSION file. A checkout without one builds
 # as "dev", and "dev" turns the update check off.
@@ -32,7 +32,7 @@ test: build
 # sources — a check that mutates its subject cannot report on it.
 # A failing platform names itself in the output; `GOOS=X go build ./...`
 # leaves no binary behind because it covers more than one package.
-check: artifacts fmt-check lint-go check-web docs-build
+check: artifacts fmt-check lint-go check-web docs-build test-install
 	go build ./...
 	go vet ./...
 	go vet -tags memoryeval ./cmd/nusashell/
@@ -84,6 +84,11 @@ WEB_TEST_CONCURRENCY ?= 4
 # process RSS cap.
 WEB_TEST_HEAP_MB ?= 1024
 WEB_TEST_TIMEOUT_MS ?= 60000
+
+# Stubbed tests for scripts/install.sh — flags, the Desktop offer, the
+# APT path — with no network, root, or package manager.
+test-install:
+	bash scripts/install_test.sh
 
 # Syntax-checks the WebUI sources (vendored files excluded), then runs the
 # controller and projection tests under Node's built-in runner.

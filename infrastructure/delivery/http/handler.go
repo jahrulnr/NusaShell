@@ -186,6 +186,9 @@ type Deps struct {
 	// Updates answers GET /api/update and POST /api/update/check; nil
 	// leaves both routes unregistered.
 	Updates update.Checker
+	// DesktopUpdates answers the /api/update/desktop routes; nil leaves them
+	// unregistered.
+	DesktopUpdates update.Checker
 	// Backup serves the storage archive's preflight, job, download, and
 	// discard; nil registers nothing.
 	Backup httpbackup.Service
@@ -297,7 +300,7 @@ func NewHandler(d Deps) *gin.Engine {
 	provider.Register(api, provider.Deps{Reads: d.Providers, Writes: d.ProviderWrites, SignIn: d.ProviderSignIn, Media: d.MediaOptions, Jobs: d.Jobs})
 	setting.Register(api, setting.Deps{Reads: d.Settings, Writes: d.SettingsWriter})
 	tool.Register(api, tool.Deps{Tools: d.Tools})
-	update.Register(api, update.Deps{Checks: d.Updates})
+	update.Register(api, update.Deps{Checks: d.Updates, Desktop: d.DesktopUpdates})
 	httpbackup.Register(api, httpbackup.Deps{Backup: d.Backup})
 	httprestore.Register(api, httprestore.Deps{Restore: d.Restore})
 	httpmcp.Register(api, d.MCP)

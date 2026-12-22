@@ -241,3 +241,22 @@ jobs:
           fi
       - name: Publish draft release
         run: gh release edit "$TAG" --draft=false --latest=false
+
+  pages:
+    name: Deploy Pages with APT repository
+    needs: [tag, publish]
+    # Same gate as publish plus proof it ran: only a Desktop release that
+    # just went public redeploys Pages so apt/ picks up the new .deb.
+    if: >-
+      success() &&
+      needs.publish.result == 'success' &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/master' &&
+      needs.tag.outputs.version != ''
+    uses: ./.github/workflows/pages.yml
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    secrets:
+      APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}

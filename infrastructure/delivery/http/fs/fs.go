@@ -99,6 +99,7 @@ func putConsent(c *gin.Context, consent ConsentService) {
 type listDTO struct {
 	Path      string     `json:"path"`
 	Parent    string     `json:"parent,omitempty"`
+	Roots     []rootDTO  `json:"roots"`
 	Dirs      []entryDTO `json:"dirs"`
 	Files     []fileDTO  `json:"files"`
 	Truncated bool       `json:"truncated,omitempty"`
@@ -127,7 +128,7 @@ func list(c *gin.Context, tree drepo.FileTree) {
 		transport.WriteProblem(c, 403, "forbidden_origin", "directory is not readable")
 		return
 	}
-	out := listDTO{Path: dir, Dirs: []entryDTO{}, Files: []fileDTO{}}
+	out := listDTO{Path: dir, Roots: roots(tree), Dirs: []entryDTO{}, Files: []fileDTO{}}
 	if parent := filepath.Dir(dir); parent != dir {
 		out.Parent = parent
 	}

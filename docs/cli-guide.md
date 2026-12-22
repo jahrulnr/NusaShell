@@ -107,7 +107,29 @@ irm https://raw.githubusercontent.com/jahrulnr/NusaShell/master/scripts/install.
 powershell -ExecutionPolicy Bypass -File install.ps1 -NoService
 ```
 
-> **Known limitation — macOS is untested.** The release binaries, `scripts/install.sh`, the launchd LaunchAgent, and in-app update for macOS are built and unit-tested on Linux only. No maintainer has run them on a Mac.
+> **Known limitation — macOS is untested.** The release binaries, `scripts/install.sh` (including the NusaShell Desktop offer), the launchd LaunchAgent, and in-app update of Core and Desktop for macOS are built and unit-tested on Linux only. No maintainer has run them on a Mac.
+
+On Linux amd64, Windows x64, and macOS with a graphical session, the
+installers offer **NusaShell Desktop** after Core: on Linux from the signed
+NusaShell APT repository (`sudo apt update && sudo apt upgrade` keeps it
+current), on Windows x64 the newest `desktop-v*` release's NSIS `.exe`
+(per-user, no elevation), on macOS (a login session, where `launchctl
+managername` answers `Aqua`) the newest release's
+`NusaShell-Desktop-<version>-mac-<arm64|x64>.zip`, unpacked into
+`~/Applications/NusaShell.app`. Downloads are checksum-verified before
+install. The macOS app is ad-hoc signed, not notarized: installed through
+`install.sh` or updated from About it opens normally, but a `.dmg`
+downloaded with a browser is quarantined, so macOS asks you to allow it
+once in System Settings → Privacy & Security → Open Anyway. The prompt
+defaults to yes on Enter; `n` installs Core only, and headless or
+non-interactive runs install Core without waiting for input.
+`scripts/install.sh` takes `--desktop` to force the Desktop install and
+fails with a clear error when the machine cannot take it, and
+`--no-desktop` to skip the offer; `scripts/install.ps1` takes the
+equivalent `-Desktop` and `-NoDesktop` switches. The installers consume
+these flags — they are never forwarded to `serve install`. Because
+`irm | iex` cannot pass parameters, the PowerShell automation form is
+`& ([scriptblock]::Create((irm https://raw.githubusercontent.com/jahrulnr/NusaShell/master/scripts/install.ps1))) -Desktop`.
 
 Install that same binary for the current user. `nusashell serve install`
 copies it to `~/.local/bin/nusashell` on Linux and macOS and to
@@ -151,7 +173,9 @@ exists. If the current shell does not see it, install prints the line to add
 files.
 
 `nusashell serve start`, `stop`, and `status` manage that service through the
-same manager port, and `nusashell uninstall` removes it along with the binary.
+same manager port, `nusashell serve shortcut` re-syncs the menu launcher
+entry described below, and `nusashell uninstall` removes the service and
+the binary.
 Before `start` (and during `install`) the CLI applies the owner-password
 policy the service's config requires: when login is needed and no password
 exists it generates one and prints it once on stdout with the reset hint —
@@ -173,6 +197,14 @@ icon under `~/.local/share/icons/hicolor/256x256/apps/`) and a
 `%APPDATA%\Microsoft\Windows\Start Menu\Programs\NusaShell.url` shortcut on
 Windows. `uninstall` removes both. There is no system-wide unit. The listener
 stays on loopback; open the URL install prints, or use `serve --open`.
+
+When NusaShell Desktop is installed the `NusaShell` launcher entry opens
+Desktop instead of the WebUI — `serve install` and `serve shortcut` write
+the WebUI entry only while Desktop is absent, and removing Desktop leaves
+the menu without a WebUI entry until `nusashell serve shortcut` writes it
+back. On Linux, remove Desktop with `sudo apt remove nusashell-desktop`,
+`sudo rm /etc/apt/sources.list.d/nusashell.list /usr/share/keyrings/nusashell.gpg`,
+then `nusashell serve shortcut`.
 
 On Windows the service is a hidden Task Scheduler logon task:
 
@@ -235,6 +267,8 @@ The restart depends on how the WebUI runs:
   to the client is durable through the room's stream journal and is recovered
   as interrupted history on the next boot; whether the turn continues is the
   ordinary restart/auto-continue decision.
+
+**NusaShell Desktop** has its own section in About on Windows and macOS. It compares the installed Desktop with the newest `desktop-vX.Y.Z` release. **Install & reopen** downloads the release file for this machine and checks it against that release's `SHA256SUMS`. On Windows it runs `NusaShell-Desktop-<version>-win-x64.exe` silently; on macOS it unpacks `NusaShell-Desktop-<version>-mac-<arm64|x64>.zip`, quits Desktop, and swaps `~/Applications/NusaShell.app`. Either way the Desktop window closes and reopens on the new version, and Core keeps running. On Linux, Desktop comes from the NusaShell APT repository, so `sudo apt update && sudo apt upgrade` updates it.
 
 There is no rollback. If the new binary does not start, install the previous
 release's binary from its GitHub release page with `nusashell serve install`.

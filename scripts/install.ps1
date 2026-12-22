@@ -13,17 +13,27 @@
     Quick install (latest release):
         irm https://raw.githubusercontent.com/jahrulnr/NusaShell/master/scripts/install.ps1 | iex
 
+    On Windows x64 with an interactive desktop session the installer offers
+    NusaShell Desktop after Core finishes — the NSIS .exe, installed
+    per-user without elevation. -Desktop and -NoDesktop choose explicitly.
+    `irm | iex` cannot pass parameters; for automation use:
+        & ([scriptblock]::Create((irm https://raw.githubusercontent.com/jahrulnr/NusaShell/master/scripts/install.ps1))) -Desktop
+
     Binary only, no scheduled task:
         powershell -ExecutionPolicy Bypass -File install.ps1 -NoService
 
     Uninstall (keeps config and data):
         powershell -ExecutionPolicy Bypass -File install.ps1 -Uninstall
+
+    NUSASHELL_RELEASE_MIRROR=<base URL> points every download and the releases API at a server laid out like github.com, for testing with scripts/release-mirror.ps1.
 #>
 [CmdletBinding()]
 param(
     [string]$Version,
     [switch]$NoService,
-    [switch]$Uninstall
+    [switch]$Uninstall,
+    [switch]$Desktop,
+    [switch]$NoDesktop
 )
 
 $ErrorActionPreference = 'Stop'
@@ -34,8 +44,18 @@ $ErrorActionPreference = 'Stop'
 if ($IsWindows -eq $false) {
     throw 'install.ps1 supports Windows only; on Linux run: curl -fsSL https://raw.githubusercontent.com/jahrulnr/NusaShell/master/scripts/install.sh | bash'
 }
+if ($Desktop -and $NoDesktop) {
+    throw 'use only one of -Desktop or -NoDesktop'
+}
 
 $repo = 'jahrulnr/NusaShell'
+$mirror = $env:NUSASHELL_RELEASE_MIRROR
+$githubUrl = 'https://github.com'
+$githubApiUrl = 'https://api.github.com'
+if (-not [string]::IsNullOrWhiteSpace($mirror)) {
+    $githubUrl = $mirror
+    $githubApiUrl = $mirror
+}
 $taskName = 'nusashell'
 $installDir = Join-Path $env:LOCALAPPDATA 'NusaShell\bin'
 $binary = Join-Path $installDir 'nusashell.exe'
@@ -45,12 +65,34 @@ $shortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\NusaSh
 
 function Get-ReleaseUrl([string]$Asset) {
     if ([string]::IsNullOrWhiteSpace($Version) -or $Version -eq 'latest') {
-        "https://github.com/$repo/releases/latest/download/$Asset"
+        "$githubUrl/$repo/releases/latest/download/$Asset"
     } else {
         # CI tags bare semver (0.1.0), no v prefix.
         $tag = $Version.TrimStart('v')
-        "https://github.com/$repo/releases/download/$tag/$Asset"
+        "$githubUrl/$repo/releases/download/$tag/$Asset"
     }
+}
+
+# Newest desktop-vX.Y.Z release version, or $null when the releases API
+# cannot be read or lists no Desktop release.
+function Resolve-DesktopRelease {
+    $api = "$githubApiUrl/repos/$repo/releases?per_page=100"
+    try {
+        $releases = Invoke-WebRequest -Uri $api -UseBasicParsing |
+            Select-Object -ExpandProperty Content | ConvertFrom-Json
+    } catch {
+        return $null
+    }
+    $best = $null
+    foreach ($release in @($releases)) {
+        $tag = [string]$release.tag_name
+        if ($tag -match '^desktop-v(\d+)\.(\d+)\.(\d+)$') {
+            $v = [version]("{0}.{1}.{2}" -f $Matches[1], $Matches[2], $Matches[3])
+            if ($null -eq $best -or $v -gt $best) { $best = $v }
+        }
+    }
+    if ($null -eq $best) { return $null }
+    return $best.ToString()
 }
 
 # Wait until the installed image accepts a writer — a running .exe is
@@ -106,6 +148,27 @@ switch ($procArch.ToUpperInvariant()) {
     default { throw "unsupported architecture: $procArch" }
 }
 
+$isX64 = $arch -eq 'amd64'
+$desktopVersion = $null
+$desktopInstall = $false
+
+# -Desktop is an explicit request: every precondition is checked up front
+# so an impossible install fails before Core is touched.
+if ($Desktop) {
+    if (-not $isX64) {
+        throw '-Desktop: Desktop has no Windows x64 build for this machine'
+    }
+    $session = $env:SESSIONNAME
+    if (-not ($session -eq 'Console' -or $session -like 'RDP-*')) {
+        throw '-Desktop needs an interactive desktop session (SESSIONNAME is not Console or RDP-*)'
+    }
+    $desktopVersion = Resolve-DesktopRelease
+    if (-not $desktopVersion) {
+        throw '-Desktop: no NusaShell Desktop release is published'
+    }
+    $desktopInstall = $true
+}
+
 $assetName = "nusashell-windows-$arch.exe"
 $tmp = Join-Path $env:TEMP ("nusashell-" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $tmp | Out-Null
@@ -154,6 +217,70 @@ try {
 }
 finally {
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+# -NoDesktop already forced Core only; -Desktop forced the install above.
+# With neither switch, offer Desktop only on Windows x64 in an interactive
+# desktop session with a terminal and a published Desktop release.
+if (-not $Desktop -and -not $NoDesktop -and $isX64) {
+    $offerVersion = Resolve-DesktopRelease
+    if ($offerVersion) {
+        $desktopSession = ($env:SESSIONNAME -eq 'Console' -or $env:SESSIONNAME -like 'RDP-*')
+        $desktopTerminal = -not [Console]::IsInputRedirected
+        if ($desktopSession -and $desktopTerminal) {
+            $answered = $false
+            while (-not $answered) {
+                Write-Host 'Do you want desktop app? [y/n, default: y]: ' -NoNewline
+                $answer = [Console]::ReadLine()
+                if ($null -eq $answer) { break }
+                switch ($answer) {
+                    { $_ -in '', 'y', 'Y', 'yes', 'Yes' } { $desktopInstall = $true; $desktopVersion = $offerVersion; $answered = $true }
+                    { $_ -in 'n', 'N', 'no', 'No' } { $answered = $true }
+                    default { Write-Host 'Please answer y or n.' }
+                }
+            }
+        } elseif (-not $desktopSession -or -not $desktopTerminal) {
+            Write-Host 'NusaShell Desktop skipped (no desktop session or no terminal). Re-run with -Desktop when one is available.'
+        }
+    }
+}
+
+if ($desktopInstall) {
+    $exeName = "NusaShell-Desktop-$desktopVersion-win-x64.exe"
+    $assetBase = "$githubUrl/$repo/releases/download/desktop-v$desktopVersion"
+    $dtmp = Join-Path $env:TEMP ("nusashell-desktop-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $dtmp | Out-Null
+    try {
+        Write-Host "nusashell install: downloading $exeName"
+        Invoke-WebRequest -Uri "$assetBase/$exeName" -OutFile (Join-Path $dtmp $exeName) -UseBasicParsing
+        Invoke-WebRequest -Uri "$assetBase/SHA256SUMS" -OutFile (Join-Path $dtmp 'SHA256SUMS') -UseBasicParsing
+
+        $expected = Get-Content (Join-Path $dtmp 'SHA256SUMS') |
+            Where-Object { ($_ -split '\s+')[-1] -eq $exeName } |
+            ForEach-Object { ($_ -split '\s+')[0] } |
+            Select-Object -First 1
+        if (-not $expected) { throw "no checksum found for $exeName in SHA256SUMS" }
+        $actual = (Get-FileHash (Join-Path $dtmp $exeName) -Algorithm SHA256).Hash
+        if ($actual -ne $expected) { throw "checksum mismatch for $exeName" }
+        Write-Host 'nusashell install: checksum verified (SHA-256)'
+
+        # electron-builder's NSIS target defaults to a per-user install, so
+        # /S needs no elevation. Start-Process -Wait holds the temp dir
+        # until the installer exits — & returns immediately for a
+        # GUI-subsystem exe and the cleanup would race it.
+        $p = Start-Process -FilePath (Join-Path $dtmp $exeName) -ArgumentList '/S' -Wait -PassThru
+        if ($p.ExitCode -ne 0) { throw "installer exited with code $($p.ExitCode)" }
+        Write-Host "NusaShell Desktop $desktopVersion installed."
+        & $binary serve shortcut
+        if ($LASTEXITCODE -ne 0) {
+            Write-Warning 'nusashell install: could not update the launcher entry; run: nusashell serve shortcut'
+        }
+    } catch {
+        Write-Host 'NusaShell Core is installed; Desktop was not. Re-run with -NoDesktop to skip it.'
+        throw "Desktop install failed: $($_.Exception.Message)"
+    } finally {
+        Remove-Item -LiteralPath $dtmp -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }
 
 Write-Host ''

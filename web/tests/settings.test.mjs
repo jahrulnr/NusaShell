@@ -688,3 +688,60 @@ test('the Embedding backfill box is off when the server sends no leaf', async ()
     host.remove();
   }
 });
+
+// Settings → About: the Desktop section is the server's word. It renders
+// only while the Desktop picture says enabled, and its install button only
+// when the server says this platform can install.
+async function renderAbout(desktopUpdate) {
+  const proto = Object.getPrototypeOf(doc.createElement('div'));
+  proto.showModal = function showModal() { this.open = true; };
+  proto.close = function close() { this.open = false; };
+  doc.body.textContent = '';
+  state.sidebarOpen = false;
+  state.auth = { phase: 'ready', required: false, hasPassword: false, error: null };
+  state.providers = { items: [], status: 'ready', error: null };
+  state.projects = { items: [], status: 'ready', error: null };
+  while (state.toasts[0]) dismissToast(state.toasts[0].id);
+  state.route = { view: 'settings', section: 'about' };
+  state.update = { enabled: true, current: '0.2.0', installable: true };
+  state.desktopUpdate = desktopUpdate;
+  mockApi({ 'GET /api/skills': [404, { code: 'not_found', detail: 'no such skill' }] });
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${SettingsView} />`, host);
+  await until(() => doc.body.textContent.includes('About NusaShell'), 'the About page did not render');
+  return host;
+}
+
+test('About hides the Desktop section when the server reports it disabled', async () => {
+  const host = await renderAbout({ enabled: false, current: '' });
+  try {
+    assert.ok(!doc.body.textContent.includes('Desktop app'), 'a disabled Desktop still rendered its section');
+  } finally {
+    render(null, host);
+    host.remove();
+    state.update = null;
+    state.desktopUpdate = null;
+  }
+});
+
+test('About offers the Desktop install when the server says it can run', async () => {
+  const host = await renderAbout({
+    enabled: true, available: true, installable: true,
+    current: '0.2.0', latest: '0.2.1',
+    releaseUrl: 'https://github.test/r/desktop-v0.2.1',
+    checkedAt: '2026-10-28T01:00:00Z', installCommand: '', error: '',
+  });
+  try {
+    assert.ok(doc.body.textContent.includes('Desktop app'), 'the Desktop section is missing');
+    assert.ok(doc.body.textContent.includes('Update to 0.2.1'), 'the Desktop update title is missing');
+    const install = [...doc.querySelectorAll('button')].find((el) => el.textContent.includes('Install & reopen'));
+    assert.ok(install, 'the Install & reopen button is missing');
+    assert.ok(!doc.body.textContent.includes('sudo apt'), 'an installable Desktop showed the fallback command');
+  } finally {
+    render(null, host);
+    host.remove();
+    state.update = null;
+    state.desktopUpdate = null;
+  }
+});

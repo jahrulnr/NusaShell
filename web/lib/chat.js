@@ -1137,10 +1137,18 @@ export async function refreshUsage(kind, subjectId) {
 }
 
 async function checkUpdate() {
+  // Core and Desktop are separate reads: one failing must not hide the other.
   try {
     const u = await api.update();
-    if (same(state.update, u)) return;
-    state.update = u;
+    if (!same(state.update, u)) {
+      state.update = u;
+      emit();
+    }
+  } catch { /* the About page surfaces errors */ }
+  try {
+    const d = await api.desktopUpdate();
+    if (same(state.desktopUpdate, d)) return;
+    state.desktopUpdate = d;
     emit();
   } catch { /* the About page surfaces errors */ }
 }

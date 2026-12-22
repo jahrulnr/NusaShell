@@ -129,7 +129,7 @@ func freePort(t *testing.T) int {
 }
 
 func TestServeLifecycle(t *testing.T) {
-	for _, arg := range []string{"install", "start", "stop", "status"} {
+	for _, arg := range []string{"install", "start", "stop", "status", "shortcut"} {
 		if !IsServeAdmin(arg) {
 			t.Fatalf("IsServeAdmin(%q) = false", arg)
 		}
@@ -639,6 +639,92 @@ func TestInstallLingerFailureStillSucceeds(t *testing.T) {
 		return
 	}
 	t.Fatalf("PersistAcrossLogout never called: %v", svc.calls)
+}
+
+func TestSyncShortcutRemovesEntryWhenDesktopInstalled(t *testing.T) {
+	home := isolateInstallHome(t)
+	shortcuts := []string{
+		filepath.Join(home, ".local", "share", "applications", "nusashell.desktop"),
+		filepath.Join(home, ".local", "share", "icons", "hicolor", "256x256", "apps", "nusashell.png"),
+	}
+	for _, path := range shortcuts {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := desktopInstalled
+	desktopInstalled = func() bool { return true }
+	t.Cleanup(func() { desktopInstalled = old })
+	if err := syncShortcut("http://127.0.0.1:10994/"); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range shortcuts {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("%s still present with Desktop installed: %v", path, err)
+		}
+	}
+}
+
+func TestSyncShortcutWritesEntryWithoutDesktop(t *testing.T) {
+	home := isolateInstallHome(t)
+	old := desktopInstalled
+	desktopInstalled = func() bool { return false }
+	t.Cleanup(func() { desktopInstalled = old })
+	if err := syncShortcut("http://127.0.0.1:10994/"); err != nil {
+		t.Fatal(err)
+	}
+	desktop := filepath.Join(home, ".local", "share", "applications", "nusashell.desktop")
+	body, err := os.ReadFile(desktop)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), "Exec=xdg-open http://127.0.0.1:10994/") {
+		t.Fatalf("desktop entry = %q", body)
+	}
+}
+
+func TestServeShortcutWritesEntry(t *testing.T) {
+	home := isolateInstallHome(t)
+	writeServeConfig(t, home, 1234)
+	old := desktopInstalled
+	desktopInstalled = func() bool { return false }
+	t.Cleanup(func() { desktopInstalled = old })
+	var out, errs bytes.Buffer
+	if code := ServeAdmin([]string{"shortcut"}, nil, &out, &errs, &fakeService{}); code != 0 {
+		t.Fatalf("shortcut exit %d\n%s", code, errs.String())
+	}
+	desktop := filepath.Join(home, ".local", "share", "applications", "nusashell.desktop")
+	body, err := os.ReadFile(desktop)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), "Exec=xdg-open http://127.0.0.1:1234/") {
+		t.Fatalf("desktop entry = %q, want the configured port", body)
+	}
+}
+
+func TestServeShortcutRejectsExtraArgs(t *testing.T) {
+	isolateInstallHome(t)
+	var out, errs bytes.Buffer
+	if code := ServeAdmin([]string{"shortcut", "extra"}, nil, &out, &errs, &fakeService{}); code != 2 {
+		t.Fatalf("shortcut extra-arg exit %d, want 2", code)
+	}
+}
+
+func TestServeShortcutSurfacesError(t *testing.T) {
+	isolateInstallHome(t)
+	t.Setenv("HOME", "")
+	t.Setenv("XDG_DATA_HOME", "")
+	var out, errs bytes.Buffer
+	if code := ServeAdmin([]string{"shortcut"}, nil, &out, &errs, &fakeService{}); code != 1 {
+		t.Fatalf("shortcut exit %d, want 1", code)
+	}
+	if !strings.HasPrefix(errs.String(), CLIName+":") {
+		t.Fatalf("stderr = %q, want the nusashell: prefix", errs.String())
+	}
 }
 
 func TestUninstallKeepsConfigAndData(t *testing.T) {

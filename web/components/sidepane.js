@@ -7,17 +7,18 @@ import { api, errorText, placeFileURL } from '../lib/api.js';
 import { state, emit } from '../lib/store.js';
 import { nearestListable } from '../lib/pane-state.js';
 import { Icon } from './icons.js';
-import { cx, IconButton, Spinner, ErrorBlock, Popover } from './ui.js';
+import { cx, IconButton, Spinner, ErrorBlock, Popover, Select } from './ui.js';
 import { PaneSplitter } from './splitter.js';
 import { BrowserPanel } from './browser.js';
 import { TerminalPane } from './terminal.js';
 import { BoardPane } from './board.js';
 import { GitPane } from './git.js';
 import { WorkersPane } from './workers.js';
-import { RootPicker } from './pickers.js';
+import { rootOptions } from './pickers.js';
+import { PathInput } from './folders.js';
 import { repoChoices, useGitRepos } from '../lib/git.js';
 import { openPreview } from './preview.js';
-import { placeParams, rootOf } from '../lib/place.js';
+import { drivesAbove, placeParams, rootOf } from '../lib/place.js';
 import { fileCandidate } from '../lib/references.js';
 import { ReferenceSource, ReferenceMenuItem } from './reference-source.js';
 import { attachWorkspaceFile, studioIntakeState } from '../lib/chat.js';
@@ -146,6 +147,8 @@ export function FilesPane({ room: r, place, roots }) {
   const [path, setPath] = useState('');
   const [dir, setDir] = useState({ status: 'idle' });
   const [hidden, setHidden] = useState(false);
+  const [typed, setTyped] = useState('');
+  const [drives, setDrives] = useState(false);
   const [gone, setGone] = useState(false);
   const [decided, setDecided] = useState(false);
   const latest = useRef(0);
@@ -177,6 +180,7 @@ export function FilesPane({ room: r, place, roots }) {
     setDecided(true);
     setGone(note);
     setHidden(h);
+    setDrives(false);
     setPath(p);
     writeFiles(p, h);
   };
@@ -204,7 +208,14 @@ export function FilesPane({ room: r, place, roots }) {
     }
     show(roots.list[0] || '', h);
   }, [decided, roots.status, roots.list, r.view?.ready]);
-  const preview = (f) => openPreview(placeFileURL(r, f.path, place), f.name);
+  // shown is the folder the pane lists — the server's cleaned path once a
+  // listing lands, the asked path while it loads or after it fails. typed
+  // mirrors it: a landed listing or a navigation puts the shown path back
+  // into the field, while text the owner is still typing survives a refresh
+  // of the same folder.
+  const shown = dir.path || path;
+  useEffect(() => { setTyped(shown); }, [shown]);
+  const preview = (f, candidate) => openPreview(placeFileURL(r, f.path, place), f.name, 0, null, candidate);
   // The Attach button asks the shared intake rule: a studio room takes the
   // file kinds its medium accepts — saved rooms included — and a chat room
   // takes none, its files being references instead.
@@ -220,8 +231,10 @@ export function FilesPane({ room: r, place, roots }) {
   if (!path) return html`<p class="p-4 text-[13px] text-muted">This thread has no folder to show. Pick a workspace for it first.</p>`;
   return html`
     <div class="flex items-center gap-1 h-9 px-2 border-b border-line shrink-0">
-      <${IconButton} icon="chevronUp" size=${14} label="Up one folder" disabled=${!dir.parent} onClick=${() => go(dir.parent)} class="size-7" />
-      <div class="flex-1 min-w-0"><${RootPicker} roots=${roots} path=${dir.path || path} onPick=${go} /></div>
+      <${IconButton} icon="chevronUp" size=${14} label="Up one folder" disabled=${drives || (!dir.parent && !drivesAbove(dir))}
+        onClick=${() => { if (!dir.parent && drivesAbove(dir)) { setDrives(true); setTyped(''); } else go(dir.parent); }} class="size-7" />
+      ${roots.list.length >= 2 && html`<${Select} dense label="Folder" class="w-32 shrink-0" value=${rootOf(roots.list, shown)} onChange=${go} options=${rootOptions(roots.list, shown)} />`}
+      <${PathInput} value=${typed} shown=${drives ? '' : shown} onChange=${setTyped} onGo=${go} placeholder=${drives ? 'Drives' : undefined} class="flex-1 min-w-0" />
       <${IconButton} icon="eye" size=${14} label=${hidden ? 'Hide dotfiles' : 'Show dotfiles'} active=${hidden} aria-pressed=${hidden} onClick=${() => { const h = !hidden; setHidden(h); writeFiles(path, h); }} class="size-7" />
       <${IconButton} icon="refresh" size=${14} label="Refresh" onClick=${() => load()} class="size-7" />
     </div>
@@ -229,7 +242,11 @@ export function FilesPane({ room: r, place, roots }) {
     <div class="flex-1 min-h-0 overflow-y-auto py-1 text-[13px]">
       ${dir.status === 'loading' && !dir.dirs && html`<div class="flex items-center gap-2 px-3 py-3 text-muted"><${Spinner} size=${12} /> Loading…</div>`}
       ${dir.status === 'error' && html`<div class="p-3"><${ErrorBlock} title="Could not open this folder" message=${dir.error} onRetry=${() => load()} /></div>`}
-      ${dir.dirs && html`
+      ${drives && (dir.roots || []).map((d) => html`<div key=${d.path} class="flex items-center w-full rounded-lg hover:bg-hover">
+        <button type="button" onClick=${() => go(d.path)} title=${d.path}
+          class="flex-1 min-w-0 flex items-center gap-2 px-3 h-8 text-left"><${Icon} name="folder" size=${14} class="text-muted shrink-0" /><span class="truncate">${d.name}</span></button>
+      </div>`)}
+      ${!drives && dir.dirs && html`
         ${dir.dirs.filter(visible).map((d) => {
           const candidate = fileCandidate(roots, 'folder', d);
           return html`<${ReferenceSource} key=${d.path} candidate=${candidate} data-file-row=${d.path} class="group/row flex items-center w-full rounded-lg hover:bg-hover">
@@ -241,7 +258,7 @@ export function FilesPane({ room: r, place, roots }) {
         ${dir.files.filter(visible).map((f) => {
           const candidate = fileCandidate(roots, 'file', f);
           return html`<${ReferenceSource} key=${f.path} candidate=${candidate} data-file-row=${f.path} class="group/row flex items-center min-w-0 rounded-lg hover:bg-hover">
-          <button type="button" onClick=${() => preview(f)} title=${f.path}
+          <button type="button" onClick=${() => preview(f, candidate)} title=${f.path}
             class="flex-1 min-w-0 flex items-center gap-2 px-3 h-8 text-left"><${Icon} name="file" size=${14} class="text-faint shrink-0" /><span class="flex-1 truncate">${f.name}</span><span class="text-xs text-faint shrink-0">${fmtSize(f.size)}</span></button>
           ${canAttachFile(f) && html`<${IconButton} icon="paperclip" size=${14} label=${'Attach ' + f.name} class="size-8 mr-1 shrink-0" onClick=${() => attachWorkspaceFile(r, f, place)} />`}
           <${RowMenu} candidate=${candidate} />

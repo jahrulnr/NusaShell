@@ -221,6 +221,15 @@ pageH:Math.max(de?de.scrollHeight:0,document.body?document.body.scrollHeight:0)}
 // overlay (__nusaAnnotateOverlay) is fixed, pointer-events none, and
 // draws the MarkOverlay-style outline and chip; it dies with the
 // document on navigation.
+//
+// A recorded pick opens the comment card: a shadow-root UI on
+// __nusaAnnotateCard that keeps the pick's outline on the picker box
+// (solid for an element, dashed for a region), tracks the element on
+// scroll and resize, and writes the owner's answer once to
+// window.__nusaAnnotateResult — {seq, action: 'add'|'cancel', comment,
+// screenshot} — for the status read. While a pick stands no new pick
+// records, the hover stays dark, and the card's own events never reach
+// the picker listeners; the web side's clear consumes both records.
 const AnnotatePicker = `(() => {
   const prev = window.__nusaAnnotatePicker;
   if (prev && prev.offs) return true;
@@ -250,6 +259,7 @@ const AnnotatePicker = `(() => {
     box.style.left = x + 'px'; box.style.top = y + 'px';
     box.style.width = Math.max(2, w) + 'px'; box.style.height = Math.max(2, h) + 'px';
     box.style.borderStyle = dashed ? 'dashed' : 'solid';
+    box.style.background = 'color-mix(in srgb,#5fb8a6 3%,transparent)';
   };
   const showChip = (x, y, tag, text) => {
     chip.style.display = 'block';
@@ -277,13 +287,14 @@ const AnnotatePicker = `(() => {
       if (!inner || inner === el) break;
       el = inner;
     }
-    if (el && el.closest && el.closest('#__nusaAnnotateOverlay')) el = null;
+    if (el && el.closest && (el.closest('#__nusaAnnotateOverlay') || el.id === '__nusaAnnotateCard')) el = null;
     return el && el.nodeType === 1 ? el : null;
   };
   const hover = (x, y) => {
     // A recorded pick owns the outline until the web side consumes it:
-    // redrawing the hover over the pending mark reads as flicker.
-    if (window.__nusaAnnotate) { hide(); return; }
+    // redrawing — or hiding — the hover over the pending mark reads
+    // as flicker, so the move does nothing while one stands.
+    if (window.__nusaAnnotate) return;
     const el = hit(x, y);
     if (!el) { hide(); return; }
     const r = el.getBoundingClientRect();
@@ -291,11 +302,113 @@ const AnnotatePicker = `(() => {
     showBox(r.left, r.top, r.width, r.height, false);
     showChip(r.left, r.top, l.tag, l.text);
   };
+  // The pending pick's comment card: a shadow-root UI on its own host
+  // so page styles cannot reach it, and so every picker listener can
+  // ignore the card's events by composed path. The pick's outline
+  // stays on the picker box — solid for an element, dashed for a
+  // region — and the card sits 10px below it, above when there is no
+  // room, centered and clamped inside the viewport.
+  let cardHost = null, cardEl = null, cardTA = null, cardShot = null;
+  let pickEl = null, pickRect = null, pickSeq = 0, pickDone = false;
+  const inCard = (e) => {
+    if (!cardHost || !e.composedPath) return false;
+    try { return e.composedPath().includes(cardHost); } catch (_) { return false; }
+  };
+  const cardRemove = () => {
+    if (cardHost) { try { cardHost.remove(); } catch (_) {} }
+    cardHost = cardEl = cardTA = cardShot = null;
+    pickEl = pickRect = null; pickDone = false;
+  };
+  const placeCard = (r) => {
+    if (!cardEl) return;
+    const vw = window.innerWidth || 0, vh = window.innerHeight || 0;
+    const cw = 264, ch = cardEl.offsetHeight || 140;
+    const left = Math.max(8, Math.min(r.x + r.width / 2 - cw / 2, Math.max(8, vw - cw - 8)));
+    let top = r.y + r.height + 10;
+    if (top + ch > vh - 8) top = r.y - ch - 10;
+    top = Math.max(8, Math.min(top, Math.max(8, vh - ch - 8)));
+    cardEl.style.left = left + 'px'; cardEl.style.top = top + 'px';
+  };
+  const drawPick = (r, dashed) => {
+    showBox(r.x, r.y, r.width, r.height, dashed);
+    box.style.background = 'rgba(95,184,166,0.04)';
+    chip.style.display = 'none';
+  };
+  const finishCard = (action) => {
+    if (pickDone || !cardHost || !window.__nusaAnnotate) return;
+    pickDone = true;
+    if (action === 'add') {
+      window.__nusaAnnotateResult = {seq: pickSeq, action: 'add',
+        comment: String(cardTA ? cardTA.value : '').trim(),
+        screenshot: !!(cardShot && cardShot.checked)};
+    } else {
+      window.__nusaAnnotateResult = {seq: pickSeq, action: 'cancel', comment: '', screenshot: false};
+    }
+    cardRemove();
+  };
+  const openCard = (seq, kind, r, el) => {
+    cardRemove();
+    pickDone = false;
+    pickSeq = seq;
+    pickEl = el || null;
+    pickRect = el ? null : r;
+    const chost = document.createElement('div');
+    chost.id = '__nusaAnnotateCard';
+    chost.setAttribute('style', 'position:fixed;left:0;top:0;width:0;height:0;z-index:2147483647;pointer-events:none;');
+    const root = chost.attachShadow({mode: 'open'});
+    root.innerHTML = '<style>.nac-card{position:fixed;width:264px;box-sizing:border-box;margin:0;padding:10px;background:#fff;color:rgb(28,28,28);border:1px solid rgba(0,0,0,.1);border-radius:10px;box-shadow:0 10px 28px rgba(0,0,0,.2);font:13px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;z-index:2147483647}.nac-head{margin-bottom:8px;font:600 11px/1.3 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:rgb(100,100,100);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.nac-ta{display:block;width:100%;box-sizing:border-box;margin:0;resize:none;border:1px solid rgba(0,0,0,.15);border-radius:6px;padding:6px 8px;font:13px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;color:inherit;background:#fff;outline:none}.nac-ta:focus{border-color:#5fb8a6;box-shadow:0 0 0 2px rgba(95,184,166,.25)}.nac-shot{display:flex;align-items:center;gap:6px;margin-top:8px;font-size:12px;color:rgb(100,100,100);cursor:pointer;user-select:none}.nac-shot input{margin:0}.nac-btns{display:flex;justify-content:flex-end;gap:8px;margin-top:10px}.nac-btns button{padding:5px 12px;font:12px/1.2 system-ui,-apple-system,"Segoe UI",sans-serif;color:rgb(28,28,28);background:#fff;border:1px solid rgba(0,0,0,.15);border-radius:6px;cursor:pointer}.nac-btns button:hover{background:rgb(246,246,246)}.nac-add{background:#5fb8a6;border-color:#5fb8a6;color:#fff}.nac-add:hover{background:#54a996}</style>' +
+      '<div class="nac-card" style="left:0;top:0">' +
+      '<div class="nac-head"></div>' +
+      '<textarea class="nac-ta" rows="2" maxlength="2000" placeholder="Comment for the agent…"></textarea>' +
+      '<label class="nac-shot"><input type="checkbox" checked>Include screenshot</label>' +
+      '<div class="nac-btns"><button type="button" class="nac-cancel">Cancel</button><button type="button" class="nac-add">Add to message</button></div>' +
+      '</div>';
+    const card = root.querySelector('.nac-card');
+    const ta = root.querySelector('.nac-ta');
+    const head = root.querySelector('.nac-head');
+    if (kind === 'region') {
+      head.textContent = 'region';
+    } else {
+      const l = el ? label(el) : {tag: 'element', text: ''};
+      head.textContent = l.tag + (l.text ? ' "' + l.text + '"' : '');
+    }
+    ta.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+        e.preventDefault(); e.stopPropagation(); finishCard('add');
+      } else if (e.key === 'Escape') {
+        e.preventDefault(); e.stopPropagation(); finishCard('cancel');
+      } else if (e.key === 'Enter') {
+        e.stopPropagation();
+      }
+    });
+    root.querySelector('.nac-cancel').addEventListener('click', () => finishCard('cancel'));
+    root.querySelector('.nac-add').addEventListener('click', () => finishCard('add'));
+    cardHost = chost; cardEl = card; cardTA = ta;
+    cardShot = root.querySelector('.nac-shot input');
+    (document.documentElement || document.body).appendChild(chost);
+    placeCard(r);
+    try { ta.focus(); } catch (_) {}
+  };
+  const reflow = () => {
+    if (!cardHost) return;
+    if (!cardHost.isConnected) { cardRemove(); return; }
+    if (pickEl) {
+      if (!pickEl.isConnected) { finishCard('cancel'); return; }
+      const r = pickEl.getBoundingClientRect();
+      drawPick({x: r.left, y: r.top, width: r.width, height: r.height}, false);
+      placeCard({x: r.left, y: r.top, width: r.width, height: r.height});
+    } else if (pickRect) {
+      placeCard(pickRect);
+    }
+  };
   const down = (e) => {
+    if (inCard(e)) return;
     stop(e);
+    if (window.__nusaAnnotate) return;
     if (e.button === 0) press = {x: e.clientX, y: e.clientY};
   };
   const move = (e) => {
+    if (inCard(e)) return;
     if (e.type === 'mousemove' && window.PointerEvent) return;
     if (press) {
       const x1 = e.clientX, y1 = e.clientY;
@@ -310,38 +423,68 @@ const AnnotatePicker = `(() => {
     hover(e.clientX, e.clientY);
   };
   const up = (e) => {
+    if (inCard(e)) return;
     stop(e);
-    if (e.button === 0 && press) {
-      if (drag) {
-        n += 1;
-        window.__nusaAnnotate = {seq: n, kind: 'region',
-          x: Math.round(Math.min(press.x, e.clientX)), y: Math.round(Math.min(press.y, e.clientY)),
-          width: Math.max(1, Math.round(Math.abs(e.clientX - press.x))),
-          height: Math.max(1, Math.round(Math.abs(e.clientY - press.y)))};
-      } else {
-        n += 1;
-        window.__nusaAnnotate = {seq: n, kind: 'element', x: e.clientX, y: e.clientY};
-      }
+    const p = press, d = drag;
+    press = null; drag = null;
+    if (e.button !== 0 || !p || window.__nusaAnnotate) {
+      if (!window.__nusaAnnotate) hide();
+      return;
     }
-    press = null; drag = null; hide();
+    n += 1;
+    let rec, r, el = null, dashed = false;
+    if (d) {
+      rec = {seq: n, kind: 'region',
+        x: Math.round(Math.min(p.x, e.clientX)), y: Math.round(Math.min(p.y, e.clientY)),
+        width: Math.max(1, Math.round(Math.abs(e.clientX - p.x))),
+        height: Math.max(1, Math.round(Math.abs(e.clientY - p.y)))};
+      r = {x: rec.x, y: rec.y, width: rec.width, height: rec.height};
+      dashed = true;
+    } else {
+      rec = {seq: n, kind: 'element', x: e.clientX, y: e.clientY};
+      el = hit(e.clientX, e.clientY);
+      const b = el ? el.getBoundingClientRect() : null;
+      r = b ? {x: b.left, y: b.top, width: b.width, height: b.height}
+        : {x: e.clientX, y: e.clientY, width: 0, height: 0};
+    }
+    window.__nusaAnnotate = rec;
+    drawPick(r, dashed);
+    openCard(n, d ? 'region' : 'element', r, el);
   };
-  const cancel = (e) => { stop(e); press = null; drag = null; hide(); };
-  const out = (e) => { if (!e.relatedTarget) hide(); };
+  const cancel = (e) => {
+    if (inCard(e)) return;
+    stop(e);
+    press = null; drag = null;
+    if (!window.__nusaAnnotate) hide();
+  };
+  const out = (e) => {
+    if (inCard(e)) return;
+    if (window.__nusaAnnotate) return;
+    if (!e.relatedTarget) hide();
+  };
+  const swallow = (e) => { if (!inCard(e)) stop(e); };
   const offs = [];
   const on = (t, f) => { window.addEventListener(t, f, true); offs.push([t, f]); };
-  on('pointerdown', down); on('mousedown', stop);
-  on('pointerup', up); on('mouseup', stop);
+  on('pointerdown', down); on('mousedown', swallow);
+  on('pointerup', up); on('mouseup', swallow);
   on('pointercancel', cancel);
-  on('click', stop); on('dragstart', stop);
+  on('click', swallow); on('dragstart', swallow);
   on('pointermove', move); on('mousemove', move);
   on('mouseout', out);
+  // The pending outline and card follow the element or re-clamp on a
+  // resize; a region keeps its saved viewport rect on scroll.
+  window.addEventListener('scroll', reflow, {capture: true, passive: true});
+  offs.push(['scroll', reflow]);
+  window.addEventListener('resize', reflow, true);
+  offs.push(['resize', reflow]);
   window.__nusaAnnotatePicker = {offs: offs};
   return true;
 })()`
 
 // AnnotatePickerOff removes every listener the install added, takes the
-// overlay down, and deletes the recorded pick. A picker installed by an
-// older build stored the click handler itself — it is removed too.
+// overlay and the comment card down, and deletes the recorded pick and
+// its result. A picker installed by an older build stored the click
+// handler itself — it is removed too.
 const AnnotatePickerOff = `(() => {
   const p = window.__nusaAnnotatePicker;
   if (p && p.offs) {
@@ -352,21 +495,31 @@ const AnnotatePickerOff = `(() => {
   delete window.__nusaAnnotatePicker;
   const o = document.getElementById('__nusaAnnotateOverlay');
   if (o) o.remove();
+  const c = document.getElementById('__nusaAnnotateCard');
+  if (c) c.remove();
   delete window.__nusaAnnotate;
+  delete window.__nusaAnnotateResult;
   return true;
 })()`
 
 // AnnotatePickerRead answers the last recorded pick, or null.
 const AnnotatePickerRead = `(window.__nusaAnnotate || null)`
 
-// AnnotatePickClear consumes the recorded pick — the pending comment
-// closed — so the picker's suppressed hover draws again on the next
-// pointer move. The badge goes down with it, like MarkerRemove; the
-// picker itself stays armed.
+// AnnotatePickerResultRead answers the comment card's recorded answer —
+// {seq, action, comment, screenshot} — or null while none waits.
+const AnnotatePickerResultRead = `(window.__nusaAnnotateResult || null)`
+
+// AnnotatePickClear consumes the recorded pick and the card's answer —
+// the pending comment closed — so the picker's suppressed hover draws
+// again on the next pointer move. The badge and the card go down with
+// it, like MarkerRemove; the picker itself stays armed.
 const AnnotatePickClear = `(function(){
   delete window.__nusaAnnotate;
+  delete window.__nusaAnnotateResult;
   var m = document.getElementById('__nusashell_marker');
   if (m) m.remove();
+  var c = document.getElementById('__nusaAnnotateCard');
+  if (c) c.remove();
   return true;
 })()`
 

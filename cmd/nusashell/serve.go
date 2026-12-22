@@ -101,13 +101,14 @@ import (
 )
 
 const serveUsage = `Usage: ` + admin.CLIName + ` serve [--port N] [--open]
-       ` + admin.CLIName + ` serve install|start|stop|status
+       ` + admin.CLIName + ` serve install|start|stop|status|shortcut
 
 Local WebUI — embedded browser UI, HTTP API, and WebSocket turn channel.
 Binds server.bind (127.0.0.1 by default) on server.port. A login is
 required when the server is reachable beyond this machine (server.auth).
 install/start/stop/status manage the host service that runs this same
-binary; ` + admin.CLIName + ` uninstall removes it.
+binary; ` + admin.CLIName + ` uninstall removes it. shortcut syncs the
+NusaShell launcher entry: Desktop when it is installed, the WebUI otherwise.
 
 Flags:
   --port N   port for this process (1..65535)
@@ -627,15 +628,16 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		LoginFocus:        pagescript.LoginFocus,
 		LoginCommit:       pagescript.LoginCommit,
 		Annotate: appbrowser.AnnotateScripts{
-			DescribeAt:   pagescript.AnnotateDescribeAt,
-			Picker:       pagescript.AnnotatePicker,
-			PickerOff:    pagescript.AnnotatePickerOff,
-			PickerRead:   pagescript.AnnotatePickerRead,
-			PickerClear:  pagescript.AnnotatePickClear,
-			PageInfo:     pagescript.AnnotatePageInfo,
-			MarkerPaint:  pagescript.AnnotateMarkerPaint,
-			RegionPaint:  pagescript.AnnotateRegionPaint,
-			MarkerRemove: pagescript.AnnotateMarkerRemove,
+			DescribeAt:       pagescript.AnnotateDescribeAt,
+			Picker:           pagescript.AnnotatePicker,
+			PickerOff:        pagescript.AnnotatePickerOff,
+			PickerRead:       pagescript.AnnotatePickerRead,
+			PickerClear:      pagescript.AnnotatePickClear,
+			PickerResultRead: pagescript.AnnotatePickerResultRead,
+			PageInfo:         pagescript.AnnotatePageInfo,
+			MarkerPaint:      pagescript.AnnotateMarkerPaint,
+			RegionPaint:      pagescript.AnnotateRegionPaint,
+			MarkerRemove:     pagescript.AnnotateMarkerRemove,
 		},
 	})
 	browsers.UseAnnotations(eng.uploads, eng.picks)
@@ -1005,7 +1007,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 			return closeLogger()
 		},
 	})
-	updates, err := newUpdates(svc, ctx, restartHook(shutdown, &restarting))
+	updates, desktopUpdates, err := newUpdates(svc, ctx, restartHook(shutdown, &restarting))
 	if err != nil {
 		return err
 	}
@@ -1160,6 +1162,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		Views:              eng.conversations,
 		Feedback:           eng.conversations,
 		Updates:            updates,
+		DesktopUpdates:     desktopUpdates,
 		Backup:             backups,
 		Restore:            restores,
 		PlanUsage:          planUsage,

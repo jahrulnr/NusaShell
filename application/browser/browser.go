@@ -103,6 +103,9 @@ type AnnotateScripts struct {
 	// PickerClear consumes the recorded pick — the pending comment
 	// closed — and removes the badge, leaving the picker armed.
 	PickerClear string
+	// PickerResultRead answers window.__nusaAnnotateResult or null —
+	// the comment card's submitted answer while one waits.
+	PickerResultRead string
 	// PageInfo is the region/page half of the descriptor.
 	PageInfo string
 	// MarkerPaint and RegionPaint are the badge painter functions,

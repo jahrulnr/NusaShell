@@ -141,7 +141,7 @@ export const KIND_LABEL = { file: 'file', folder: 'folder', skill: 'skill', mcp:
 // path it has is the only name the row has.
 export function fileCandidate(roots, kind, f) {
   const root = rootOf(roots?.list || [], f.path);
-  return { kind, id: f.path, name: f.name, detail: root ? f.path.slice(root.length + 1) : f.path };
+  return { kind, id: f.path, name: f.name, detail: root ? f.path.slice(root.length).replace(/^[\\/]/, '') : f.path };
 }
 
 // attachmentCandidate is the file reference a transcript or studio media

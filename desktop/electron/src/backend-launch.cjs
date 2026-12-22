@@ -9,7 +9,6 @@
 // returns.
 
 const { spawn } = require('node:child_process');
-const path = require('node:path');
 
 const {
   buildBackendEnvironment,
@@ -41,6 +40,13 @@ const ATTACH_RETRY_TIMEOUT_MS = 3000;
 //   hooks.onReady()        called once the spawned Core answers healthy
 //   platform       process.platform stand-in for the .cmd spawn branch
 //
+// Packaged mode never owns a Core child: the installed Core's own
+// service is started through `<core> serve start` and outlives the
+// shell, so closing Desktop leaves Core running. The same run also
+// fires `<core> serve shortcut` once so the NusaShell launcher entry
+// follows whichever backend is installed. Dev mode keeps the spawned
+// `serve --port` child and its quit-time stop.
+//
 // Returns { url, child }:
 //   url     the Core URL the window loads (a URL object)
 //   child   the spawned process, or null when an existing Core is used —
@@ -71,15 +77,25 @@ async function launchCoreBackend({
   }
 
   const url = coreURL(env);
+  // Packaged mode needs the Core path even when a Core is already
+  // healthy: `serve shortcut` re-syncs the launcher entry on startup.
+  const packagedPath = isPackaged
+    ? resolvePath({
+        explicitPath: env.NUSASHELL_ELECTRON_BACKEND,
+        packaged: true,
+        repositoryRoot,
+      })
+    : '';
   try {
     await probe(url);
+    if (packagedPath) runServeCommand(packagedPath, 'shortcut', { spawnImpl, platform });
     return { url, child: null };
   } catch {
     // The installed core (or its service) is not running. Electron may own
     // a fallback core, but only when the core binary exists — otherwise the
     // install dialog tells the owner how to get it.
   }
-  const backendPath = resolvePath({
+  const backendPath = packagedPath || resolvePath({
     explicitPath: env.NUSASHELL_ELECTRON_BACKEND,
     packaged: isPackaged,
     repositoryRoot,
@@ -92,10 +108,26 @@ async function launchCoreBackend({
     throw error;
   }
 
+  if (isPackaged) {
+    // The service belongs to Core's installer, not to this process:
+    // start it, wait for the URL, and hand back no child to stop.
+    const started = await runServeCommand(backendPath, 'start', {
+      spawnImpl, platform, waitForExit: true, timeoutMs,
+    });
+    if (!started) throw coreNotStartedError();
+    runServeCommand(backendPath, 'shortcut', { spawnImpl, platform });
+    try {
+      await waitCore(url, { timeoutMs });
+    } catch {
+      throw coreNotStartedError();
+    }
+    return { url, child: null };
+  }
+
   const childEnv = buildEnv(env, { packaged: isPackaged });
 
   const spawnOptions = {
-    cwd: isPackaged ? path.dirname(backendPath) : repositoryRoot,
+    cwd: repositoryRoot,
     env: childEnv,
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
@@ -137,6 +169,68 @@ async function launchCoreBackend({
   }
   hooks.onReady?.();
   return { url, child };
+}
+
+function coreNotStartedError() {
+  const error = new Error(
+    'NusaShell Core is installed but its service did not start. Re-run the NusaShell installer to register the service.',
+  );
+  error.code = 'core_not_started';
+  return error;
+}
+
+// runServeCommand runs `<core> serve <verb>` against the installed Core.
+// `shortcut` is fire-and-forget: errors are logged and otherwise ignored.
+// `start` is awaited for its exit code — a non-zero exit or a run that
+// outlives timeoutMs resolves false. Both stay hidden with ignored
+// stdio; only the .cmd/.bat launcher branch uses a shell, matching the
+// spawn rule below.
+function runServeCommand(backendPath, verb, {
+  spawnImpl,
+  platform,
+  waitForExit = false,
+  timeoutMs = STARTUP_TIMEOUT_MS,
+} = {}) {
+  const options = { stdio: 'ignore', windowsHide: true };
+  if (platform === 'win32' && /\.(?:cmd|bat)$/i.test(backendPath)) {
+    options.shell = true;
+  }
+  let child;
+  try {
+    child = spawnImpl(backendPath, ['serve', verb], options);
+  } catch (error) {
+    console.error(`[nusashell-desktop] serve ${verb} failed:`, error);
+    return waitForExit ? Promise.resolve(false) : undefined;
+  }
+  if (!waitForExit) {
+    child?.once?.('error', (error) => {
+      console.error(`[nusashell-desktop] serve ${verb} failed:`, error);
+    });
+    child?.once?.('exit', (code) => {
+      if (code !== 0) {
+        console.error(`[nusashell-desktop] serve ${verb} exited with code ${code}`);
+      }
+    });
+    return undefined;
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(ok);
+    };
+    const timer = setTimeout(() => {
+      try { child?.kill?.(); } catch { /* already gone */ }
+      finish(false);
+    }, timeoutMs);
+    child?.once?.('error', (error) => {
+      console.error(`[nusashell-desktop] serve ${verb} failed:`, error);
+      finish(false);
+    });
+    child?.once?.('exit', (code) => finish(code === 0));
+  });
 }
 
 module.exports = { ATTACH_RETRY_TIMEOUT_MS, STARTUP_TIMEOUT_MS, launchCoreBackend };

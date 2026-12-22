@@ -12,6 +12,7 @@ import { Player } from './player.js';
 import { DiagramPreview } from './diagramview.js';
 import { ZoomView } from './zoom.js';
 import { cx, Dialog, Spinner } from './ui.js';
+import { referenceInMessage } from '../lib/reference-target.js';
 
 const CAP = 1024 * 1024; // text window, 1 MB
 const LINE_CAP = 8 * 1024 * 1024; // larger window when jumping to a line
@@ -24,12 +25,14 @@ function previewSnapshot(p) {
 }
 
 // openPreview shows a file; url serves it, line (1-based) is highlighted,
-// trigger is the element focus returns to when the overlay closes. A
-// preview opened over another one keeps it, so Back returns to it.
-export function openPreview(url, name, line = 0, trigger = null) {
+// trigger is the element focus returns to when the overlay closes, and
+// candidate — the reference the file can be mentioned as — adds the
+// footer's "Reference in message" action. A preview opened over another
+// one keeps it, so Back returns to it.
+export function openPreview(url, name, line = 0, trigger = null, candidate = null) {
   const prev = state.preview;
   const back = prev ? [...(prev.back || []), previewSnapshot(prev)] : [];
-  state.preview = { url, name: name || url.split('/').pop() || 'File', line, key: Date.now(), back, trigger };
+  state.preview = { url, name: name || url.split('/').pop() || 'File', line, key: Date.now(), back, trigger, candidate };
   emit();
 }
 
@@ -253,6 +256,8 @@ export function FilePreview() {
         ${st.truncated && html`<span class="text-xs text-faint">Showing the first ${fmtSize(st.shown)} of ${fmtSize(st.total)}.</span>`}
       </div>
       ${p.url && html`<a href=${p.url} target="_blank" rel="noopener" class="h-8 px-3 inline-flex items-center rounded-lg border border-line text-[13px] hover:bg-hover">Open original</a>`}
+      ${p.candidate && html`<button type="button" onClick=${() => { if (referenceInMessage(p.candidate)) close(); }}
+        class="h-8 px-3 inline-flex items-center gap-1.5 rounded-lg border border-line text-[13px] hover:bg-hover"><${Icon} name="message" size=${14} /> Reference in message</button>`}
       ${p.url && html`<a href=${download} download=${p.name} class="h-8 px-3 inline-flex items-center gap-1.5 rounded-lg bg-fg text-bg text-[13px] hover:opacity-90"><${Icon} name="download" size=${14} /> Download</a>`}`}>
     ${body}
   </${Dialog}>`;

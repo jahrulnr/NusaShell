@@ -138,3 +138,80 @@ test('a missing backend binary fails with core_not_installed', async () => {
   await assert.rejects(launchCoreBackend(d), (error) => error.code === 'core_not_installed');
   assert.deepEqual(d.calls, ['probe']);
 });
+
+// recordSpawns replaces spawnImpl with one that logs every spawn as
+// { file, args, options } and returns a child that exits with exitCode
+// on the next tick — `serve start` is awaited on that exit.
+function recordSpawns(d, { exitCode = 0 } = {}) {
+  d.spawns = [];
+  d.spawnImpl = (file, args, options) => {
+    d.spawns.push({ file, args, options });
+    const child = fakeChild();
+    setImmediate(() => child.emit('exit', exitCode));
+    return child;
+  };
+}
+
+test('packaged + Core down: serve start runs once, serve shortcut once, no serve --port child', async () => {
+  const d = deps({ isPackaged: true });
+  recordSpawns(d);
+  const result = await launchCoreBackend(d);
+  assert.equal(result.url, CORE_URL);
+  assert.equal(result.child, null);
+  assert.deepEqual(
+    d.spawns.map((s) => s.args.join(' ')),
+    ['serve start', 'serve shortcut'],
+  );
+  assert.ok(d.spawns.every((s) => s.file === '/fake/nusashell'));
+  assert.ok(d.spawns.every((s) => s.options.stdio === 'ignore' && s.options.windowsHide === true));
+  assert.deepEqual(d.calls, ['probe', 'waitCore']);
+});
+
+test('packaged + serve start exits non-zero: core_not_started with the exact message', async () => {
+  const d = deps({ isPackaged: true });
+  recordSpawns(d, { exitCode: 1 });
+  await assert.rejects(launchCoreBackend(d), (error) => {
+    assert.equal(error.code, 'core_not_started');
+    assert.equal(
+      error.message,
+      'NusaShell Core is installed but its service did not start. Re-run the NusaShell installer to register the service.',
+    );
+    return true;
+  });
+  assert.deepEqual(d.spawns.map((s) => s.args.join(' ')), ['serve start']);
+});
+
+test('packaged + serve start ok but Core never healthy: core_not_started', async () => {
+  const d = deps({
+    isPackaged: true,
+    waitCore: async () => { d.calls.push('waitCore'); throw new Error('Timed out waiting for NusaShell core'); },
+  });
+  recordSpawns(d);
+  await assert.rejects(launchCoreBackend(d), (error) => error.code === 'core_not_started');
+});
+
+test('packaged + Core already healthy: no serve start, serve shortcut runs once', async () => {
+  const d = deps({
+    isPackaged: true,
+    probe: async () => { d.calls.push('probe'); },
+  });
+  recordSpawns(d);
+  const result = await launchCoreBackend(d);
+  assert.equal(result.child, null);
+  assert.deepEqual(d.calls, ['probe']);
+  assert.deepEqual(d.spawns.map((s) => s.args.join(' ')), ['serve shortcut']);
+});
+
+test('packaged + missing Core binary keeps core_not_installed', async () => {
+  const d = deps({ isPackaged: true, resolvePath: () => '' });
+  await assert.rejects(launchCoreBackend(d), (error) => error.code === 'core_not_installed');
+  assert.deepEqual(d.spawns ?? [], []);
+});
+
+test('dev mode + Core down still spawns serve --port and never runs serve commands', async () => {
+  const d = deps();
+  recordSpawns(d);
+  const result = await launchCoreBackend(d);
+  assert.ok(result.child);
+  assert.deepEqual(d.spawns.map((s) => s.args.join(' ')), ['serve --port 23194']);
+});

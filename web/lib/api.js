@@ -582,6 +582,10 @@ export const api = {
   checkUpdate: () => request('POST', '/api/update/check', { timeout: 60_000 }),
   installUpdate: () => request('POST', '/api/update/install'),
   installProgress: () => request('GET', '/api/update/install'),
+  desktopUpdate: () => request('GET', '/api/update/desktop'),
+  checkDesktopUpdate: () => request('POST', '/api/update/desktop/check', { timeout: 60_000 }),
+  installDesktopUpdate: () => request('POST', '/api/update/desktop/install'),
+  desktopInstallProgress: () => request('GET', '/api/update/desktop/install'),
 };
 
 export function errorText(err) {

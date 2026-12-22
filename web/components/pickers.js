@@ -1072,9 +1072,9 @@ export function WorkspaceBody({ room, studio, onDone }) {
     }
     pick(path);
   };
-  return html`<div class="flex flex-col">
-    ${studio && html`<div class="px-3 pt-2.5 text-xs text-faint truncate">Default: ${base}/${outDir}</div>`}
-    <div role="tablist" aria-label="Folder picker" class="flex gap-1 px-3 pt-2 border-b border-line">
+  return html`<div class="flex flex-col flex-1 min-h-0">
+    ${studio && html`<div class="px-3 pt-2.5 text-xs text-faint truncate shrink-0">Default: ${base}/${outDir}</div>`}
+    <div role="tablist" aria-label="Folder picker" class="flex gap-1 px-3 pt-2 border-b border-line shrink-0">
       ${[['browse', 'Browse'], ['recent', 'Recent']].map(([id, label]) => html`<button key=${id} type="button" role="tab" aria-selected=${tab === id}
         class=${cx('inline-flex items-center h-8 px-2.5 -mb-px border-b-2 text-[13px] whitespace-nowrap', tab === id ? 'border-accent text-fg font-medium' : 'border-transparent text-muted hover:text-fg')}
         onClick=${() => { setTab(id); setRecentError(null); }}>${label}</button>`)}
@@ -1082,8 +1082,8 @@ export function WorkspaceBody({ room, studio, onDone }) {
     ${tab === 'browse'
       ? html`<${FolderBrowser} scroll="panel" start=${sel.workspace || ''} title=${studio ? 'Output directory' : 'Working directory'}
           onPick=${pick} onCancel=${onDone} />`
-      : html`<div class="flex flex-col min-h-0">
-          <div class="h-72 overflow-y-auto py-1">
+      : html`<div class="flex flex-col flex-1 min-h-0">
+          <div class="flex-1 min-h-0 overflow-y-auto py-1">
             ${recentError && html`<div class="p-2"><${ErrorBlock} title=${recentError.title} message=${recentError.message} onRetry=${() => pickRecent(recentError.path)} /></div>`}
             ${!recent.length && !recentError && html`<div class="px-3 py-3 text-faint">No recent folders yet.</div>`}
             ${recent.map((p) => html`<div key=${p} class="flex items-center gap-1 pr-2 hover:bg-hover">
@@ -1096,11 +1096,11 @@ export function WorkspaceBody({ room, studio, onDone }) {
                 onClick=${() => setRecent(removeRecentFolder(p))}><${Icon} name="x" size=${14} /></button>
             </div>`)}
           </div>
-          <div class="flex items-center justify-end gap-2 px-3 py-2 border-t border-line">
+          <div class="flex items-center justify-end gap-2 px-3 py-2 border-t border-line shrink-0">
             <button type="button" onClick=${onDone} class="h-8 px-3 rounded-lg text-muted hover:bg-hover">Cancel</button>
           </div>
         </div>`}
-    ${consent.status === 'ready' && html`<label class="flex items-center gap-4 px-3 py-3 border-t border-line cursor-pointer">
+    ${consent.status === 'ready' && html`<label class="flex items-center gap-4 px-3 py-3 border-t border-line cursor-pointer shrink-0">
       <span class="flex-1 min-w-0">
         <span id="meaning-consent-name" class="block text-[13px] font-medium">Search files by meaning</span>
         <span class="block text-xs text-muted mt-0.5">Sends the text of this folder's files to the embedding model. Off by default.</span>
@@ -1157,17 +1157,26 @@ export function contextRing(room) {
   return { hollow: false, pct, text };
 }
 
+// rootOptions is the room-folder select's options: an "Other folder" row
+// when path sits outside every root, then each root by its last segment.
+export function rootOptions(list, path) {
+  const root = rootOf(list, path);
+  return [
+    ...(!root ? [{ value: '', text: 'Other folder' }] : []),
+    ...list.map((x) => ({ value: x, text: x.split(/[\\/]/).filter(Boolean).pop() || x })),
+  ];
+}
+
 // RootPicker shows the folder in use and switches between the folders it is
-// given when there is more than one. The side pane's Files and Terminal panes
-// pass the thread's folders; the Git pane passes the folders git serves.
+// given when there is more than one. The side pane's Terminal pane passes
+// the thread's folders; the Git pane passes the folders git serves.
 export function RootPicker({ roots, path, onPick }) {
   const list = roots.list || [];
   if (list.length < 2) return html`<span class="flex items-center gap-1.5 min-w-0 text-[12px] text-muted" title=${path}><${Icon} name="folder" size=${13} class="shrink-0" /><bdi class="truncate">${path}</bdi></span>`;
   const root = rootOf(list, path);
   return html`<span class="flex items-center gap-1.5 min-w-0 text-[12px] text-muted">
     <${Icon} name="folder" size=${13} class="shrink-0" />
-    <${Select} dense label="Folder" class="w-40" value=${root} onChange=${onPick}
-      options=${[...(!root ? [{ value: '', text: 'Other folder' }] : []), ...list.map((x) => ({ value: x, text: x.split('/').pop() || x }))]} />
+    <${Select} dense label="Folder" class="w-40" value=${root} onChange=${onPick} options=${rootOptions(list, path)} />
     ${path !== root && html`<bdi class="truncate" title=${path}>${root ? path.slice(root.length) : path}</bdi>`}
   </span>`;
 }
