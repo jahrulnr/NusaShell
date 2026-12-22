@@ -3,9 +3,9 @@ import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import vm from 'node:vm';
 import {
-  FETCH_QUEUE_CAP, NAV_RING_CAP, MAX_PROFILES, NativeBrowser, PROBE, ProfileSessions, fetchAnswerPlan, fetchContinueAll, fetchPause,
-  fetchTakeAnswer, fetchWait, identityCommands, inputGate, listGate, navEvent, navListeners, operationGate, placeNativeView,
-  profileApplyPlan, ringDrain, unpackedExtension, validProfileName,
+  FETCH_QUEUE_CAP, NAV_RING_CAP, MAX_PROFILES, NativeBrowser, PROBE, ProfileSessions, STILL_CLEAR, fetchAnswerPlan,
+  fetchContinueAll, fetchPause, fetchTakeAnswer, fetchWait, identityCommands, inputGate, listGate, navEvent, navListeners,
+  operationGate, placeNativeView, profileApplyPlan, ringDrain, unpackedExtension, validProfileName,
 } from '../src/native-browser.cjs';
 
 const tabs = [
@@ -28,6 +28,7 @@ test('a matching tab gets the probed bounds at zoom 1', () => {
     tabId: 'tab-1',
     bounds: { x: 100, y: 80, width: 640, height: 480 },
     scale: null,
+    covered: false,
   });
 });
 
@@ -36,6 +37,7 @@ test('window zoom 1.25 scales the responsive bounds without a device scale', () 
     tabId: 'tab-1',
     bounds: { x: 125, y: 100, width: 800, height: 600 },
     scale: null,
+    covered: false,
   });
 });
 
@@ -45,7 +47,7 @@ test('responsive device fills the slot at scale 1', () => {
     tabs: [{ id: 'tab-1', roomId: 'room-a', device: { responsive: true, width: 0, height: 0 } }],
     zoomFactor: 1,
   }), {
-    tabId: 'tab-1', bounds: { x: 10, y: 20, width: 1000, height: 600 }, scale: null,
+    tabId: 'tab-1', bounds: { x: 10, y: 20, width: 1000, height: 600 }, scale: null, covered: false,
   });
 });
 
@@ -55,7 +57,7 @@ test('responsive device fills the scaled slot at window zoom 2', () => {
     tabs: [{ id: 'tab-1', roomId: 'room-a', device: { responsive: true, width: 0, height: 0 } }],
     zoomFactor: 2,
   }), {
-    tabId: 'tab-1', bounds: { x: 20, y: 40, width: 2000, height: 1200 }, scale: null,
+    tabId: 'tab-1', bounds: { x: 20, y: 40, width: 2000, height: 1200 }, scale: null, covered: false,
   });
 });
 
@@ -65,7 +67,7 @@ test('a portrait device is centered and scaled to fit the slot', () => {
     tabs: [{ id: 'tab-1', roomId: 'room-a', device: { responsive: false, width: 400, height: 800 } }],
     zoomFactor: 1,
   }), {
-    tabId: 'tab-1', bounds: { x: 360, y: 20, width: 300, height: 600 }, scale: 0.75,
+    tabId: 'tab-1', bounds: { x: 360, y: 20, width: 300, height: 600 }, scale: 0.75, covered: false,
   });
 });
 
@@ -75,7 +77,7 @@ test('a wide device is centered and scaled to fit the slot', () => {
     tabs: [{ id: 'tab-1', roomId: 'room-a', device: { responsive: false, width: 1200, height: 800 } }],
     zoomFactor: 1,
   }), {
-    tabId: 'tab-1', bounds: { x: 60, y: 20, width: 900, height: 600 }, scale: 0.75,
+    tabId: 'tab-1', bounds: { x: 60, y: 20, width: 900, height: 600 }, scale: 0.75, covered: false,
   });
 });
 
@@ -85,7 +87,7 @@ test('a smaller device is centered without scaling up', () => {
     tabs: [{ id: 'tab-1', roomId: 'room-a', device: { responsive: false, width: 800, height: 500 } }],
     zoomFactor: 1,
   }), {
-    tabId: 'tab-1', bounds: { x: 110, y: 70, width: 800, height: 500 }, scale: 1,
+    tabId: 'tab-1', bounds: { x: 110, y: 70, width: 800, height: 500 }, scale: 1, covered: false,
   });
 });
 
@@ -95,7 +97,7 @@ test('a device equal to the slot remains at scale 1', () => {
     tabs: [{ id: 'tab-1', roomId: 'room-a', device: { responsive: false, width: 1000, height: 600 } }],
     zoomFactor: 1,
   }), {
-    tabId: 'tab-1', bounds: { x: 10, y: 20, width: 1000, height: 600 }, scale: 1,
+    tabId: 'tab-1', bounds: { x: 10, y: 20, width: 1000, height: 600 }, scale: 1, covered: false,
   });
 });
 
@@ -105,12 +107,17 @@ test('window zoom scales slot and device before fitting', () => {
     tabs: [{ id: 'tab-1', roomId: 'room-a', device: { responsive: false, width: 400, height: 800 } }],
     zoomFactor: 2,
   }), {
-    tabId: 'tab-1', bounds: { x: 720, y: 40, width: 600, height: 1200 }, scale: 1.5,
+    tabId: 'tab-1', bounds: { x: 720, y: 40, width: 600, height: 1200 }, scale: 1.5, covered: false,
   });
 });
 
-test('a covered probe returns null', () => {
-  assert.equal(placeNativeView({ probe: { ...probe, covered: true }, tabs, zoomFactor: 1 }), null);
+test('a covered probe returns the uncovered placement with covered set', () => {
+  assert.deepEqual(placeNativeView({ probe: { ...probe, covered: true }, tabs, zoomFactor: 1 }), {
+    tabId: 'tab-1',
+    bounds: { x: 100, y: 80, width: 640, height: 480 },
+    scale: null,
+    covered: true,
+  });
 });
 
 test('a wrong conversationId returns null', () => {
@@ -132,11 +139,19 @@ test('a tabs list with no matching roomId returns null', () => {
 // placeBrowser is the fake-tab setup the place() tests share: a debugger
 // that records every sendCommand, a view that records bounds and
 // visibility, and one opened tab. sent is cleared by each test after the
-// open-time commands so only place()'s own sends are asserted.
-const placeBrowser = async () => {
+// open-time commands so only place()'s own sends are asserted. ctl holds
+// the cover seams: programs are the executeJavaScript calls the host
+// window saw, captureCount counts capturePage calls, and capture is the
+// capturePage implementation a test swaps for a reject or a stall.
+const placeBrowser = async (host) => {
   const sent = [];
   const boundsCalls = [];
   const visibilityCalls = [];
+  const ctl = {
+    programs: [],
+    captureCount: 0,
+    capture: async () => ({ isEmpty: () => false, toJPEG: () => Buffer.from('jpeg-frame') }),
+  };
   const contents = {
     debugger: {
       isAttached: () => false,
@@ -156,6 +171,10 @@ const placeBrowser = async () => {
     getURL: () => 'https://example.test/',
     getTitle: () => 'Example',
     isLoadingMainFrame: () => false,
+    capturePage: () => {
+      ctl.captureCount++;
+      return ctl.capture();
+    },
   };
   const view = {
     webContents: contents,
@@ -167,10 +186,23 @@ const placeBrowser = async () => {
     profiles: { entry: () => ({ session: {} }) },
     viewFactory: () => view,
   });
-  browser.attach({ isDestroyed: () => false, contentView: { addChildView: () => {} } });
+  browser.attach(host ?? {
+    isDestroyed: () => false,
+    contentView: { addChildView: () => {}, removeChildView: () => {} },
+    webContents: {
+      executeJavaScript: (program) => {
+        ctl.programs.push(program);
+        return Promise.resolve(true);
+      },
+    },
+  });
   const opened = await browser.open({ roomId: 'room-a', url: 'https://example.test/', profile: 'work' });
-  return { browser, opened, sent, boundsCalls, visibilityCalls };
+  return { browser, opened, sent, boundsCalls, visibilityCalls, ctl };
 };
+
+// settleCover waits out the capture and paint promises a covered place()
+// leaves in flight, so assertions see the finished state.
+const settleCover = () => delay(20);
 
 test('NativeBrowser.place sets responsive bounds and visibility without a scale override', async () => {
   const { browser, opened, sent, boundsCalls, visibilityCalls } = await placeBrowser();
@@ -216,6 +248,211 @@ test('NativeBrowser.place sends a device tab scale through setDeviceMetricsOverr
     'Emulation.setDeviceMetricsOverride',
     { width: 400, height: 800, deviceScaleFactor: 2, mobile: true, scale: 0.5 },
   ]);
+});
+
+// A covered probe keeps the shown view up while its still is captured
+// and painted, then hides it — the slot's CSS background is the page.
+test('a covered probe keeps the shown view up until the still paints, then hides it', async () => {
+  const { browser, opened, visibilityCalls, ctl } = await placeBrowser();
+  const slot = {
+    conversationId: 'room-a', tabId: opened.tabId,
+    x: 10, y: 20, width: 1000, height: 600, covered: false,
+  };
+  browser.place(slot, 1);
+  visibilityCalls.length = 0;
+
+  browser.place({ ...slot, covered: true }, 1);
+  assert.deepEqual(visibilityCalls, [], 'the covered probe hid the view before its still');
+
+  await settleCover();
+  assert.equal(ctl.captureCount, 1, 'the cover never captured the page');
+  const paint = ctl.programs.find((p) => p.includes('data:image/jpeg;base64,'));
+  assert.ok(paint, 'no still paint reached the host window');
+  assert.ok(paint.includes(opened.tabId), 'the still paint does not name the tab');
+  assert.deepEqual(visibilityCalls, [false], 'the view did not hide after the still');
+});
+
+test('repeated covered probes run exactly one capture, in flight or after', async () => {
+  const { browser, opened, ctl } = await placeBrowser();
+  const covered = {
+    conversationId: 'room-a', tabId: opened.tabId,
+    x: 10, y: 20, width: 1000, height: 600, covered: true,
+  };
+  browser.place({ ...covered, covered: false }, 1);
+
+  browser.place(covered, 1);
+  browser.place(covered, 1);
+  browser.place(covered, 1);
+  await settleCover();
+  assert.equal(ctl.captureCount, 1, 'covered probes while the run was in flight captured again');
+
+  browser.place(covered, 1);
+  browser.place(covered, 1);
+  await settleCover();
+  assert.equal(ctl.captureCount, 1, 'a covered probe after the run captured again');
+});
+
+test('an uncovered probe before the capture resolves never hides the view or paints', async () => {
+  const { browser, opened, visibilityCalls, ctl } = await placeBrowser();
+  const slot = {
+    conversationId: 'room-a', tabId: opened.tabId,
+    x: 10, y: 20, width: 1000, height: 600, covered: false,
+  };
+  browser.place(slot, 1);
+  visibilityCalls.length = 0;
+
+  let release;
+  ctl.capture = () => new Promise((resolve) => {
+    release = () => resolve({ isEmpty: () => false, toJPEG: () => Buffer.from('jpeg-frame') });
+  });
+  browser.place({ ...slot, covered: true }, 1);
+  browser.place(slot, 1);
+  release();
+  await settleCover();
+
+  assert.ok(!visibilityCalls.includes(false), 'the live view was hidden for a still that never painted');
+  assert.equal(ctl.programs.length, 0, 'a still painted after the slot moved on');
+});
+
+test('the still clears one probe tick after the live view returns, and only once', async () => {
+  const { browser, opened, visibilityCalls, ctl } = await placeBrowser();
+  const slot = {
+    conversationId: 'room-a', tabId: opened.tabId,
+    x: 10, y: 20, width: 1000, height: 600, covered: false,
+  };
+  browser.place(slot, 1);
+  browser.place({ ...slot, covered: true }, 1);
+  await settleCover();
+  const clears = () => ctl.programs.filter((p) => p === STILL_CLEAR).length;
+  assert.equal(clears(), 0);
+
+  visibilityCalls.length = 0;
+  browser.place(slot, 1);
+  assert.equal(clears(), 0, 'the still cleared in the tick the live view returned');
+  assert.deepEqual(visibilityCalls, [true]);
+
+  browser.place(slot, 1);
+  assert.equal(clears(), 1, 'the still did not clear on the next probe');
+  browser.place(slot, 1);
+  assert.equal(clears(), 1, 'the still cleared twice');
+});
+
+test('a covered probe for a tab that was not shown hides it without a capture', async () => {
+  const { browser, opened, ctl } = await placeBrowser();
+  const other = await browser.open({ roomId: 'room-b', url: 'https://b.test/', profile: 'work' });
+  browser.place({
+    conversationId: 'room-a', tabId: opened.tabId,
+    x: 10, y: 20, width: 1000, height: 600, covered: false,
+  }, 1);
+
+  browser.place({
+    conversationId: 'room-b', tabId: other.tabId,
+    x: 10, y: 20, width: 1000, height: 600, covered: true,
+  }, 1);
+  await settleCover();
+
+  assert.equal(ctl.captureCount, 0, 'a covered probe captured a tab that was never shown');
+});
+
+test('a rejected or stalled capture still hides the covered view', async () => {
+  const first = await placeBrowser();
+  const slot = {
+    conversationId: 'room-a', tabId: first.opened.tabId,
+    x: 10, y: 20, width: 1000, height: 600, covered: false,
+  };
+  first.browser.place(slot, 1);
+  first.visibilityCalls.length = 0;
+  first.ctl.capture = async () => { throw new Error('no frame'); };
+  first.browser.place({ ...slot, covered: true }, 1);
+  await settleCover();
+  assert.deepEqual(first.visibilityCalls, [false], 'a rejected capture left the view up');
+  assert.equal(first.ctl.programs.length, 0, 'a rejected capture painted a still');
+
+  const second = await placeBrowser();
+  const stalled = { ...slot, tabId: second.opened.tabId };
+  second.browser.place(stalled, 1);
+  second.visibilityCalls.length = 0;
+  second.ctl.capture = () => new Promise(() => {});
+  second.browser.place({ ...stalled, covered: true }, 1);
+  await delay(500);
+  assert.deepEqual(second.visibilityCalls, [false], 'a stalled capture left the view up past the deadline');
+  assert.equal(second.ctl.programs.length, 0, 'a stalled capture painted a still');
+});
+
+test('a covered probe naming another tab clears the still on the slot', async () => {
+  const { browser, opened, ctl } = await placeBrowser();
+  const other = await browser.open({ roomId: 'room-b', url: 'https://b.test/', profile: 'work' });
+  const slot = {
+    conversationId: 'room-a', tabId: opened.tabId,
+    x: 10, y: 20, width: 1000, height: 600, covered: false,
+  };
+  browser.place(slot, 1);
+  browser.place({ ...slot, covered: true }, 1);
+  await settleCover();
+  const clears = () => ctl.programs.filter((p) => p === STILL_CLEAR).length;
+  assert.equal(clears(), 0);
+
+  browser.place({
+    conversationId: 'room-b', tabId: other.tabId,
+    x: 10, y: 20, width: 1000, height: 600, covered: true,
+  }, 1);
+  assert.equal(clears(), 1, "another tab's covered probe kept the still");
+});
+
+test('the still paint positions the captured frame in CSS pixels at the view\'s place', async () => {
+  const { browser, opened, ctl } = await placeBrowser();
+  await browser.device({
+    roomId: 'room-a', tabId: opened.tabId,
+    width: 400, height: 800, dpr: 2, mobile: true,
+    touch: false, userAgent: '', responsive: false,
+  });
+  const slot = {
+    conversationId: 'room-a', tabId: opened.tabId,
+    x: 100, y: 80, width: 640, height: 480, covered: false,
+  };
+  browser.place(slot, 1.25);
+  browser.place({ ...slot, covered: true }, 1.25);
+  await settleCover();
+
+  const paint = ctl.programs.find((p) => p.includes('data:image/jpeg;base64,'));
+  assert.ok(paint, 'no still paint reached the host window');
+  const still = JSON.parse(/const still = (\{[^\n]*\});/.exec(paint)[1]);
+  assert.equal(still.tabId, opened.tabId);
+  assert.ok(still.url.startsWith('data:image/jpeg;base64,'));
+  // Device 400x800 fit into the 640x480 slot at zoom 1.25 shows as
+  // 240x480 CSS px centered in it: x 200, y 0 from the slot's corner.
+  assert.deepEqual(
+    { x: still.x, y: still.y, width: still.width, height: still.height },
+    { x: 200, y: 0, width: 240, height: 480 },
+  );
+});
+
+test('a host without webContents or a refused paint still hides the covered view', async () => {
+  const bare = await placeBrowser({
+    isDestroyed: () => false,
+    contentView: { addChildView: () => {}, removeChildView: () => {} },
+  });
+  const slot = {
+    conversationId: 'room-a', tabId: bare.opened.tabId,
+    x: 10, y: 20, width: 1000, height: 600, covered: false,
+  };
+  bare.browser.place(slot, 1);
+  bare.visibilityCalls.length = 0;
+  bare.browser.place({ ...slot, covered: true }, 1);
+  await settleCover();
+  assert.deepEqual(bare.visibilityCalls, [false], 'a missing host webContents left the view up');
+
+  const refused = await placeBrowser({
+    isDestroyed: () => false,
+    contentView: { addChildView: () => {}, removeChildView: () => {} },
+    webContents: { executeJavaScript: () => Promise.reject(new Error('no window')) },
+  });
+  const other = { ...slot, tabId: refused.opened.tabId };
+  refused.browser.place(other, 1);
+  refused.visibilityCalls.length = 0;
+  refused.browser.place({ ...other, covered: true }, 1);
+  await settleCover();
+  assert.deepEqual(refused.visibilityCalls, [false], 'a refused paint left the view up');
 });
 
 test('a degenerate visible rect returns null', () => {

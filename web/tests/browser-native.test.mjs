@@ -9,21 +9,11 @@ import { doc, installDOM, Ev } from './dom.mjs';
 
 installDOM();
 
-// The DOM harness has no sessionStorage; the identity notice's dismissal is
-// session-scoped, so the test gets a Map-backed one it can clear per test.
-const sessionStore = new Map();
-globalThis.sessionStorage = {
-  getItem: (k) => (sessionStore.has(k) ? sessionStore.get(k) : null),
-  setItem: (k, v) => { sessionStore.set(k, String(v)); },
-  removeItem: (k) => { sessionStore.delete(k); },
-  clear: () => sessionStore.clear(),
-};
-
 const { html, render } = await import('/vendor/preact/htm-preact.mjs');
 const { state, emit } = await import('../lib/store.js');
 const { BrowserPanel, useBrowser } = await import('../components/browser.js');
 const { inDesktopShell } = await import('../lib/desktopshell.js');
-const { room } = await import('../lib/chat.js');
+const { room, freshRoom } = await import('../lib/chat.js');
 
 const DESKTOP_UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130 Safari/537.36 NusaShellDesktop/0.5.0';
 const WEB_UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130 Safari/537.36';
@@ -117,7 +107,6 @@ beforeEach(() => {
   state.sidebarOpen = false;
   state.toasts = [];
   state.confirm = null;
-  sessionStore.clear();
   setUA(WEB_UA);
   mockApi({
     'GET /api/conversations/': { data: [] },
@@ -792,6 +781,55 @@ test('native annotate controls sit in the toolbar; the hint is a tooltip', async
   } finally { done(); }
 });
 
+// A draft thread has no id yet, but its browser already does — the id
+// its first send carries. Annotate, Record, and Recordings ride that
+// id, so the controls work before the first message.
+test('a native draft gets annotate, record, and recordings on its browser id', async () => {
+  setUA(DESKTOP_UA);
+  const DRAFT = 'c_draft1';
+  const r = freshRoom();
+  r.draftBrowserId = DRAFT;
+  r.files = [];
+  mockApi({
+    [`PUT /api/conversations/${DRAFT}/browser/annotate/mode`]: { open: true, native: true, annotation: { armed: true } },
+    [`POST /api/conversations/${DRAFT}/browser/annotate`]: PICK,
+    [`POST /api/conversations/${DRAFT}/browser/annotate/clear`]: null,
+    [`GET /api/conversations/${DRAFT}/recordings`]: { data: [] },
+  });
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  const show = (ann) => render(html`<${BrowserPanel} room=${r} browser=${browser({ id: DRAFT, native: true, tabs: TABS, annotation: ann })} />`, host);
+  show({ armed: false });
+  await sleep(30);
+  try {
+    assert.equal(r.id, null, 'the draft is not a thread');
+    assert.ok(textButton(host, 'Annotate'), 'Annotate missing on a native draft');
+    assert.ok(textButton(host, 'Record'), 'Record missing on a native draft');
+    await openOptions(host);
+    const recItem = menuItem(host, 'Recordings…');
+    assert.ok(recItem, 'Recordings… missing on a native draft');
+    recItem.dispatchEvent(new Ev('click'));
+    await until('the recordings read', () => calls.some((c) => c.method === 'GET' && c.url === `/api/conversations/${DRAFT}/recordings`));
+
+    // The toggle PUTs the mode on the draft browser id.
+    textButton(host, 'Annotate').dispatchEvent(new Ev('click'));
+    await until('the mode PUT', () => calls.some((c) => c.method === 'PUT' && c.url === `/api/conversations/${DRAFT}/browser/annotate/mode`));
+    const put = calls.find((c) => c.method === 'PUT' && c.url === `/api/conversations/${DRAFT}/browser/annotate/mode`);
+    assert.deepEqual(put.body, { armed: true });
+
+    // A pick the page recorded POSTs annotate on that id, and the
+    // card's add lands the mark in the draft's files.
+    show({ armed: true, pick: { x: 125, y: 90, seq: 1 } });
+    await until('the annotate POST', () => calls.some((c) => c.method === 'POST' && c.url === `/api/conversations/${DRAFT}/browser/annotate`));
+    const post = calls.find((c) => c.method === 'POST' && c.url === `/api/conversations/${DRAFT}/browser/annotate`);
+    assert.deepEqual(post.body, { kind: 'element', x: 125, y: 90, marker: 1 });
+    show({ armed: true, pick: { x: 125, y: 90, seq: 1 }, result: { seq: 1, action: 'add', comment: 'draft mark', screenshot: true } });
+    await until('the mark in the draft', () => r.files.length === 1);
+    assert.equal(r.files[0].comment, 'draft mark');
+    assert.equal(r.files[0].pickId, 'p1');
+  } finally { render(null, host); host.remove(); }
+});
+
 // ---------- P3b3: native recording bar + console ----------
 
 // mountRec renders the panel with a given status recording, the way the
@@ -1237,7 +1275,7 @@ test('chromedp login chip sends the socket frames', async () => {
   } finally { done(); }
 });
 
-// ---------- P4c3: native profile picker + identity notice ----------
+// ---------- P4c3: native profile picker ----------
 
 const PROFILES = {
   data: [
@@ -1246,7 +1284,6 @@ const PROFILES = {
   ],
 };
 const profilePut = () => calls.filter((c) => c.method === 'PUT' && c.url === '/api/conversations/c1/browser/profile');
-const identityNotice = (host) => host.textContent.includes('A profile is your own signed-in identity');
 
 test('the options menu lists Profile, Device, console, recordings, and End session', async () => {
   setUA(DESKTOP_UA);
@@ -1365,36 +1402,4 @@ test('the options menu End session DELETEs the browser session', async () => {
     menuItem(host, 'End session').dispatchEvent(new Ev('click'));
     await until('the close DELETE', () => calls.some((c) => c.method === 'DELETE' && c.url === '/api/conversations/c1/browser'));
   } finally { done(); }
-});
-
-test('the native identity notice follows the profile entry, chromedp copy', async () => {
-  setUA(DESKTOP_UA);
-  const profilesGet = () => calls.some((c) => c.method === 'GET' && c.url === '/api/browser/profiles');
-  // notApplied non-empty: the notice shows, same copy and dismiss as chromedp.
-  mockApi({ 'GET /api/browser/profiles': PROFILES });
-  const shown = await mountNative({ profile: 'work', tabs: [TABS[0]] });
-  try {
-    await until('the identity notice', () => identityNotice(shown.host));
-    assert.ok(identityNotice(shown.host), 'the notice hid with notApplied set');
-    const dismiss = textButton(shown.host, 'Dismiss');
-    assert.ok(dismiss, 'the notice lost its dismiss');
-  } finally { shown.done(); }
-  // Identity settings alone also show it.
-  mockApi({
-    'GET /api/browser/profiles': { data: [{ name: 'work', settings: { locale: 'id-ID' }, running: true, tabs: 1, notApplied: [] }] },
-  });
-  const ident = await mountNative({ profile: 'work', tabs: [TABS[0]] });
-  try {
-    await until('the identity notice', () => identityNotice(ident.host));
-  } finally { ident.done(); }
-  // Empty notApplied and no identity settings: the notice stays away.
-  mockApi({
-    'GET /api/browser/profiles': { data: [{ name: 'work', settings: {}, running: true, tabs: 1, notApplied: [] }] },
-  });
-  const hidden = await mountNative({ profile: 'work', tabs: [TABS[0]] });
-  try {
-    await until('the profile list', profilesGet);
-    await sleep(50);
-    assert.equal(identityNotice(hidden.host), false, 'the notice showed with nothing to disclose');
-  } finally { hidden.done(); }
 });

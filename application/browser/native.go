@@ -469,19 +469,19 @@ func (a *App) nativeTabs(ctx context.Context, convID string, nb dservice.NativeB
 	return tabs, cur, nil
 }
 
-// nativeTarget is the desktop-native address rule: http or https without
-// credentials — about:blank and every other shape are refused before
-// the bridge sees them.
+// nativeTarget is the desktop-native address rule: normalizeURL's — a
+// bare host gets its scheme — minus the two shapes the bridge refuses,
+// about:blank and an address with credentials.
 func nativeTarget(raw string) (string, error) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return "", apperror.New(http.StatusBadRequest, "url is required", nil)
+	target, err := normalizeURL(raw)
+	if err != nil {
+		return "", err
 	}
-	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil {
+	u, err := url.Parse(target)
+	if err != nil || u.Host == "" || u.User != nil {
 		return "", errNativeBadURL
 	}
-	return u.String(), nil
+	return target, nil
 }
 
 // nativeGo opens target in the room's current tab, or a new tab when

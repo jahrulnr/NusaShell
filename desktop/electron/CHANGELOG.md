@@ -29,4 +29,4 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - A device preset in NusaShell Desktop now shows the page at its device size, centered in the Browser panel and scaled down to fit when the panel is smaller, as the chromedp view does. Before, the page sat at the panel's top-left and was clipped.
-- A select, menu, or dialog that overlaps the native browser page, such as the Device list, now shows in full: the page hides while it is open and returns when it closes. (#352)
+- A select, menu, or dialog that overlaps the native browser page, such as the Device list or the address suggestions, now shows in full over a still picture of the page, and the live page returns when it closes. (#352)

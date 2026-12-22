@@ -10,14 +10,6 @@ import { doc, installDOM, Ev } from './dom.mjs';
 
 installDOM();
 
-const sessionStore = new Map();
-globalThis.sessionStorage = {
-  getItem: (k) => (sessionStore.has(k) ? sessionStore.get(k) : null),
-  setItem: (k, v) => { sessionStore.set(k, String(v)); },
-  removeItem: (k) => { sessionStore.delete(k); },
-  clear: () => sessionStore.clear(),
-};
-
 const { html, render } = await import('/vendor/preact/htm-preact.mjs');
 const { BrowserPanel } = await import('../components/browser.js');
 
@@ -85,7 +77,6 @@ const routes = (extra = {}) => ({
 
 beforeEach(() => {
   calls.length = 0;
-  sessionStore.clear();
   mockApi(routes());
 });
 

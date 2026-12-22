@@ -115,6 +115,9 @@ func TestAnnotatePickerCard(t *testing.T) {
 		"'resize'",
 		"264",                   // card width
 		"rgba(95,184,166,0.04)", // pending outline fill
+		"pointer-events:auto",   // the card takes clicks the none-host passes through
+		".nac-btns .nac-add{",   // the primary rule out-specifies .nac-btns button
+		"chost.addEventListener(t, (e) => e.stopPropagation())", // the page never sees the card's input
 	} {
 		if !strings.Contains(p, want) {
 			t.Errorf("picker card lacks %q", want)

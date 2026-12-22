@@ -14,11 +14,6 @@ import { Icon } from './icons.js';
 import { cx, Button, Checkbox, ErrorBlock, IconButton, Marker, Popover, usePopoverOpen } from './ui.js';
 import { ReferenceSource, ReferenceMenuItem } from './reference-source.js';
 import { openPreview } from './preview.js';
-import { BROWSER_IDENTITY } from '../lib/disclosures.js';
-
-// The profile identity notice dismisses for the rest of the browser session
-// only — sessionStorage, never the server or localStorage (#140).
-const BROWSER_IDENTITY_SEEN = 'nusashell.browserIdentitySeen';
 
 // useBrowser follows the thread's browser session: often while a turn
 // runs or its tab shows, rarely otherwise. pane/setPane is the thread's
@@ -364,8 +359,7 @@ export function BrowserPanel({ room: r, browser: b }) {
   // none of the socket-driven state or controls below.
   const native = !!b.native;
   // The profile the session runs in: the socket's state frame under
-  // chromedp, the status route's under a desktop lease — the picker and
-  // the identity notice read this one value either way.
+  // chromedp, the status route's under a desktop lease.
   const currentProfile = native ? b.profile : st?.profile;
   const desktopShell = inDesktopShell();
   const page = st?.page || b.page || {};
@@ -383,15 +377,6 @@ export function BrowserPanel({ room: r, browser: b }) {
   }, [page.url]);
   // Saved logins for the page the tab is on, to fill on the owner's pick.
   const [logins, setLogins] = useState([]);
-  // The identity notice is dismissed per browser session; a storage that is
-  // missing or throws leaves it visible and the dismissal still applies.
-  const [identitySeen, setIdentitySeen] = useState(() => {
-    try { return sessionStorage.getItem(BROWSER_IDENTITY_SEEN) === '1'; } catch { return false; }
-  });
-  const dismissIdentity = () => {
-    setIdentitySeen(true);
-    try { sessionStorage.setItem(BROWSER_IDENTITY_SEEN, '1'); } catch { /* session-only dismissal still holds */ }
-  };
   useEffect(() => {
     if (!b.open || !b.panel || !page.url) return;
     api.pageLogins(b.id).then((res) => setLogins(res.data || []), () => setLogins([]));
@@ -407,7 +392,7 @@ export function BrowserPanel({ room: r, browser: b }) {
   // it recorded, result the page card's answer — all read inside
   // useAnnotate and the pick effect below.
   const ann = native ? b.annotation || null : null;
-  const mark = useAnnotate(r, live.conn === 'open' && !!b.open && !!b.panel, ann?.result || null);
+  const mark = useAnnotate(r, b.id, live.conn === 'open' && !!b.open && !!b.panel, ann?.result || null);
   const lease = st?.lease || {};
   const driving = !!live.viewer && lease.controller === live.viewer && !lease.agentLock;
   // A session the owner started from the panel is theirs to drive.
@@ -446,7 +431,7 @@ export function BrowserPanel({ room: r, browser: b }) {
     if (!annArmed) { triedPick.current = { armed: false, seq: 0 }; return; }
     if (!triedPick.current.armed) triedPick.current = { armed: true, seq: 0 };
     if (!annPick) { triedPick.current.seq = 0; return; }
-    if (!r.id || annPick.seq <= triedPick.current.seq) return;
+    if (annPick.seq <= triedPick.current.seq) return;
     if (mark.picking || mark.pending) return; // drains when the mark settles
     // A region pick posts the same body the chromedp drag posts; one
     // missing its size is malformed and is ignored.
@@ -458,14 +443,14 @@ export function BrowserPanel({ room: r, browser: b }) {
     }
     triedPick.current.seq = annPick.seq;
     mark.pickNative({ kind: 'element', x: annPick.x, y: annPick.y }, annPick.seq);
-  }, [annArmed, annPick?.seq, annPick?.kind, annPick?.x, annPick?.y, annPick?.width, annPick?.height, mark.picking, mark.pending, r.id]);
+  }, [annArmed, annPick?.seq, annPick?.kind, annPick?.x, annPick?.y, annPick?.width, annPick?.height, mark.picking, mark.pending, b.id]);
   // Disarming mirrors the chromedp toggle-off: the mode PUT answers the
   // status, which the panel renders directly, and the badge clear rides
   // along best-effort like mark.set(false) does.
   const setAnnotateMode = (armed) => run('annotateMode', () =>
     api.setBrowserAnnotateMode(b.id, armed).then((res) => {
       if (b.applyStatus) b.applyStatus(res); else b.reload();
-      if (!armed && r.id) api.clearAnnotate(b.id).catch(() => {});
+      if (!armed) api.clearAnnotate(b.id).catch(() => {});
     }));
   // Native recording: the status's recording field is the bar's truth —
   // there is no socket state frame under a lease. The chromedp bar keeps
@@ -679,13 +664,6 @@ export function BrowserPanel({ room: r, browser: b }) {
     try { await api.switchBrowserProfile(b.id, name); } catch (e) { toast(errorText(e), 'error'); }
   };
   const profileOptions = [...new Set([...(profiles || []).map((p) => p.name), currentProfile].filter(Boolean))].map((n) => ({ value: n, text: n }));
-  // The identity notice is the chromedp pane's: under a lease it shows
-  // when the profile carries identity settings or settings the runtime
-  // cannot apply — the same copy either way. While the profile list is
-  // still loading the notice waits rather than flash and retract.
-  const profileEntry = native ? (profiles || []).find((p) => p.name === currentProfile) : null;
-  const hasIdentity = !!(profileEntry?.settings?.userAgent || profileEntry?.settings?.locale || profileEntry?.settings?.timezone);
-  const showIdentity = !native || (profiles !== null && (!profileEntry || hasIdentity || (profileEntry.notApplied || []).length > 0));
   const pointer = mark.on ? mark.pointer(point) : {
     onPointerDown: (e) => { if (!driving) return; e.preventDefault(); img.current.setPointerCapture(e.pointerId); typing.current?.focus({ preventScroll: true }); live.send({ type: 'down', ...point(e), button: BUTTON[e.button] || 'left', clickCount: e.detail || 1 }); },
     onPointerUp: (e) => { if (!driving) return; live.send({ type: 'up', ...point(e), button: BUTTON[e.button] || 'left', clickCount: e.detail || 1 }); },
@@ -726,10 +704,6 @@ export function BrowserPanel({ room: r, browser: b }) {
   };
 
   return html`<div class="browser-split-view relative flex-1 min-h-0 flex flex-col">
-    ${currentProfile && !identitySeen && showIdentity && html`<div class="flex items-center gap-2 px-3 py-1.5 border-b border-line bg-raised/40 text-[12px] shrink-0">
-      <span class="flex-1 min-w-0 text-muted">${BROWSER_IDENTITY}</span>
-      <button type="button" class="h-6 px-2 rounded-md text-muted hover:bg-hover shrink-0" onClick=${dismissIdentity}>Dismiss</button>
-    </div>`}
     <div role="tablist" aria-label="Browser tabs" onKeyDown=${tabKeys}
       class="browser-tabs flex items-end gap-1 px-2 pt-1.5 border-b border-line shrink-0 overflow-x-auto min-w-0">
       ${tabs.map((t) => {
@@ -777,21 +751,21 @@ export function BrowserPanel({ room: r, browser: b }) {
         <${LoginChip} offer=${offer} logins=${logins} host=${pageHost} profile=${currentProfile} canType=${native || driving}
           offerBusy=${!!pending.loginOffer} autofillBusy=${!!pending.autofill} onDecide=${decideOffer} onAutofill=${fillLogin} />
       </form>
-      ${!!r.id && (!native || ann) && html`<button type="button" aria-label="Annotate" aria-pressed=${native ? annArmed : mark.on}
+      ${(!native || ann) && html`<button type="button" aria-label="Annotate" aria-pressed=${native ? annArmed : mark.on}
         disabled=${native ? !!pending.annotateMode : (live.conn !== 'open' || !!st?.recording)}
         title=${native ? (annArmed ? 'Click an element in the page to annotate it' : 'Annotate marks the page for your next message')
           : (st?.recording ? 'Stop recording to annotate' : 'Mark elements, regions or the page for your next message')}
         onClick=${() => native ? setAnnotateMode(!annArmed) : mark.set(!mark.on)}
         class=${cx('h-6 px-2 rounded-md border inline-flex items-center gap-1 disabled:opacity-50 shrink-0', (native ? annArmed : mark.on) ? 'border-accent bg-accent/15 text-accent' : 'border-line hover:bg-hover')}>
         <${Icon} name="pin" size=${12} /><span class="browser-tool-label">Annotate</span></button>`}
-      ${native && ann && !!r.id && annArmed && !mark.picking && html`<button type="button" class="h-6 px-2 rounded-md border border-line hover:bg-hover disabled:opacity-50 shrink-0" disabled=${mark.picking || !!mark.pending}
+      ${native && ann && annArmed && !mark.picking && html`<button type="button" class="h-6 px-2 rounded-md border border-line hover:bg-hover disabled:opacity-50 shrink-0" disabled=${mark.picking || !!mark.pending}
         onClick=${() => mark.pickNative({ kind: 'page' })} title="Annotate the whole page">Whole page</button>`}
-      ${native && ann && !!r.id && mark.picking && html`<span class="text-muted text-[12px] shrink-0">Marking…</span>`}
-      ${!rec && !!r.id && html`<button type="button" aria-label="Record" disabled=${mark.on || (native && !!pending.recording)} title=${mark.on ? 'Stop annotating to record' : ''}
+      ${native && ann && mark.picking && html`<span class="text-muted text-[12px] shrink-0">Marking…</span>`}
+      ${!rec && html`<button type="button" aria-label="Record" disabled=${mark.on || (native && !!pending.recording)} title=${mark.on ? 'Stop annotating to record' : ''}
         onClick=${() => native ? recordAct('start') : live.send({ type: 'record' })}
         class="h-6 px-2 rounded-md border border-line hover:bg-hover inline-flex items-center gap-1.5 disabled:opacity-50 shrink-0">
         <span class="size-2 rounded-full bg-bad"></span><span class="browser-tool-label">Record</span></button>`}
-      <${BrowserOptionsMenu} room=${r} rec=${rec} mode=${mode}
+      <${BrowserOptionsMenu} room=${r} id=${b.id} rec=${rec} mode=${mode}
         profileDisabled=${!linked || !!pending.profile} deviceDisabled=${native ? (!mode || !!pending.device) : (!driving || live.conn !== 'open' || !mode)}
         currentProfile=${currentProfile} profileOptions=${profileOptions}
         consoleOpen=${consoleOpen} onConsole=${() => setConsoleOpen(!consoleOpen)}
@@ -918,7 +892,7 @@ function LoginChip({ offer, logins, host, profile, canType, offerBusy, autofillB
 // and End session. Profile and device picks keep the selects' old
 // disabled rules; Custom stays listed only while it is the mode, and is
 // never selectable.
-function BrowserOptionsMenu({ room: r, rec, mode, profileDisabled, deviceDisabled, currentProfile, profileOptions, consoleOpen, onConsole, onProfile, onDevice, onEnd }) {
+function BrowserOptionsMenu({ room: r, id, rec, mode, profileDisabled, deviceDisabled, currentProfile, profileOptions, consoleOpen, onConsole, onProfile, onDevice, onEnd }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [recOpen, setRecOpen] = useState(false);
   const item = 'w-full flex items-center gap-2 px-3 h-9 text-left text-[13px] hover:bg-hover disabled:opacity-50 disabled:hover:bg-transparent';
@@ -946,17 +920,17 @@ function BrowserOptionsMenu({ room: r, rec, mode, profileDisabled, deviceDisable
         </div>
         <button type="button" role="menuitem" onClick=${pick(() => setMenuOpen(false), onConsole)} class=${item}>
           <span class="w-4 shrink-0"></span><span>${consoleOpen ? 'Hide console' : 'Show console'}</span></button>
-        ${r.id && html`<button type="button" role="menuitem" onClick=${() => { setMenuOpen(false); setRecOpen(true); }} class=${item}>
-          <span class="w-4 shrink-0"></span><span>Recordings…</span></button>`}
+        <button type="button" role="menuitem" onClick=${() => { setMenuOpen(false); setRecOpen(true); }} class=${item}>
+          <span class="w-4 shrink-0"></span><span>Recordings…</span></button>
         <div role="separator" class="my-1 border-t border-line"></div>
         <button type="button" role="menuitem" onClick=${pick(() => setMenuOpen(false), onEnd)} class=${cx(item, 'text-bad')}>
           <span class="w-4 shrink-0"></span><span>End session</span></button>
       </div>
     </${Popover}>
-    ${r.id && html`<${Popover} open=${recOpen} onClose=${() => setRecOpen(false)} label="Recordings" placement="bottom-end" layer="top" class="w-72 py-1">
+    <${Popover} open=${recOpen} onClose=${() => setRecOpen(false)} label="Recordings" placement="bottom-end" layer="top" class="w-72 py-1">
       <div class="px-3 pt-2 pb-1 text-[13px] font-medium">Recordings</div>
-      <${RecordingList} room=${r} rec=${rec} onDone=${() => setRecOpen(false)} />
-    </${Popover}>`}
+      <${RecordingList} room=${r} id=${id} rec=${rec} onDone=${() => setRecOpen(false)} />
+    </${Popover}>
   </span>`;
 }
 
@@ -964,20 +938,20 @@ function BrowserOptionsMenu({ room: r, rec, mode, profileDisabled, deviceDisable
 // finished recordings, each opening its summary or attaching to the next
 // message. It loads when the popover mounts and refreshes while a
 // recording's status moves.
-function RecordingList({ room: r, rec, onDone }) {
+function RecordingList({ room: r, id, rec, onDone }) {
   const [list, setList] = useState(null);
   useEffect(() => {
     let live = true;
-    api.recordings(r.id).then((res) => { if (live) setList(res.data || []); }, () => { if (live) setList([]); });
+    api.recordings(id).then((res) => { if (live) setList(res.data || []); }, () => { if (live) setList([]); });
     return () => { live = false; };
-  }, [r.id, rec?.status]);
+  }, [id, rec?.status]);
   const done = (list || []).filter((x) => x.status === 'completed' || x.status === 'interrupted');
   if (list === null) return html`<div class="px-3 py-2 text-[12px] text-muted">Loading…</div>`;
   if (!done.length) return html`<div class="px-3 py-2 text-[12px] text-faint">No recordings yet</div>`;
   return html`<div class="flex flex-col pb-1">${done.map((x) => html`<div key=${x.id} class="flex items-center gap-2 px-3 py-1.5">
     <span class="flex-1 min-w-0 truncate text-[12px] text-muted">${new Date(x.createdAt).toLocaleString()} · ${x.counts?.events || 0} events${x.status === 'interrupted' ? ' · cut off' : ''}</span>
     <button type="button" class="h-6 px-2 rounded-md text-[12px] text-muted hover:bg-hover shrink-0"
-      onClick=${() => openPreview(api.recordingSummaryURL(r.id, x.id), 'Recording summary.txt')}>Open summary</button>
+      onClick=${() => openPreview(api.recordingSummaryURL(id, x.id), 'Recording summary.txt')}>Open summary</button>
     <button type="button" class="h-6 px-2 rounded-md text-[12px] text-muted hover:bg-hover shrink-0"
       onClick=${() => {
         r.recording = { id: x.id, status: x.status || '', label: 'Recording ' + new Date(x.createdAt || 0).toLocaleString() };
@@ -1200,7 +1174,7 @@ function RecordingBar({ rec, send, act, busy }) {
 // element under the pointer, a click to mark it, a drag to mark a region,
 // or the whole page; each mark then takes a comment before it joins the
 // draft. Marks run one at a time; a hover never waits for one.
-function useAnnotate(r, ready, annResult) {
+function useAnnotate(r, id, ready, annResult) {
   const [on, setOn] = useState(false);
   const [hover, setHover] = useState(null);
   const [drag, setDrag] = useState(null);
@@ -1217,7 +1191,7 @@ function useAnnotate(r, ready, annResult) {
   const handledResult = useRef(0);
   const set = (v) => {
     setOn(v); setHover(null); setDrag(null); setPending(null);
-    if (!v && r.id) api.clearAnnotate(r.id).catch(() => {});
+    if (!v) api.clearAnnotate(id).catch(() => {});
   };
   useEffect(() => { if (!ready && on) set(false); }, [ready]);
   useEffect(() => {
@@ -1234,13 +1208,13 @@ function useAnnotate(r, ready, annResult) {
     if (picking || pending) return false;
     setPicking(true); setHover(null);
     try {
-      const res = await api.annotatePage(r.id, { ...body, marker: nextMarker(r) });
+      const res = await api.annotatePage(id, { ...body, marker: nextMarker(r) });
       // A native page mark has no card to answer — the page picker only
       // records element and region picks — so it commits at once with
       // no comment and the default screenshot.
       if (nativePick && body.kind === 'page') {
         annotate(r, res, '', true);
-        if (r.id) api.clearAnnotate(r.id).catch(() => {});
+        api.clearAnnotate(id).catch(() => {});
         return true;
       }
       setPending({ pick: res, native: !!nativePick });
@@ -1282,7 +1256,7 @@ function useAnnotate(r, ready, annResult) {
       lastProbe.current = Date.now();
       const p = point(e);
       const n = ++seq.current;
-      api.previewAnnotate(r.id, p.x, p.y).then((res) => {
+      api.previewAnnotate(id, p.x, p.y).then((res) => {
         if (n !== seq.current || res.skipped) return;
         setHover(res.missed ? null : res);
       }, () => {});
@@ -1307,7 +1281,7 @@ function useAnnotate(r, ready, annResult) {
   // comment settles — the same clear disarm sends — so the picker's
   // suppressed hover draws again on the next pointer move.
   const consumePick = () => {
-    if (pending?.native && r.id) api.clearAnnotate(r.id).catch(() => {});
+    if (pending?.native) api.clearAnnotate(id).catch(() => {});
   };
   const commit = (comment, screenshot) => {
     if (!pending) return;
@@ -1334,8 +1308,8 @@ function useAnnotate(r, ready, annResult) {
     // The describe refused while the owner answered the card: the
     // comment is lost, the page record still clears — once, no retry.
     handledResult.current = res.seq;
-    if (r.id) api.clearAnnotate(r.id).catch(() => {});
-  }, [annResult, pending, picking, r.id]);
+    api.clearAnnotate(id).catch(() => {});
+  }, [annResult, pending, picking, id]);
   return { on, set, hover, drag, pending, picking, pointer, page, commit, discard, pickNative };
 }
 

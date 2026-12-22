@@ -70,8 +70,7 @@ export const GRANT_MCP_RULE = 'A bundled server attaches only for memory with ow
 
 export const GRANT_NO_PROMISE = 'A grant says what a contact may reach; it does not sandbox what it reaches.';
 
-// The browser panel, the profiles page, and the policy Browser grant row share
-// this sentence (ticket #140 renders it on the first two).
+// The profiles page and the policy Browser grant row share this sentence.
 export const BROWSER_IDENTITY = 'A profile is your own signed-in identity: its cookies and logins persist across restarts, and a click, a form fill, a saved login, or a script in it acts as you on every site that profile is signed into.';
 
 // What one auto-continue attempt buys a cut provider turn — the sentence the

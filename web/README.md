@@ -288,7 +288,9 @@ not-found view (`MissingView`).
   inline retry on failure) while the line being read stays in place.
 - **Browser panel.** The tab strip is always shown, even for one tab.
   One toolbar row holds Back, Forward, Reload/Stop, the address bar,
-  Annotate, Record, and the ⋯ Browser options menu. The address bar
+  Annotate, Record, and the ⋯ Browser options menu — all of them in a
+  draft too, whose browser is already named by the id its first send
+  carries. The address bar
   carries a site chip on the left — a lock for https, "Not secure" for
   http or an untrusted certificate, read only from `page.url` and the
   status's `certificate` — whose site-information popover offers
@@ -315,9 +317,11 @@ not-found view (`MissingView`).
   When the status reports `native` — a desktop bridge lease answers —
   the panel body is instead one `[data-native-browser-slot]` element
   carrying the thread and active-tab ids that NusaShell Desktop draws
-  its tab over; the live-view socket, canvas, and input controls stay
-  off, while the address bar (a status POST), the tab strip, and the
-  toolbar keep working. The same status outside the desktop shell
+  its tab over; while an overlay covers the slot, Desktop hides the tab
+  and paints a still of the page as the slot's background, so nothing
+  here may style that element's background. The live-view socket, canvas,
+  and input controls stay off, while the address bar (a status POST), the
+  tab strip, and the toolbar keep working. The same status outside the desktop shell
   (`inDesktopShell()`) shows "This browser runs in NusaShell Desktop." in
   place of the slot.
 - **Window controls.** Inside NusaShell Desktop the window has no native

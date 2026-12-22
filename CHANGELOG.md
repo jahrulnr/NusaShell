@@ -68,9 +68,11 @@ NusaShell Desktop releases separately; its notes are in [desktop/electron/CHANGE
 - **Browser tools wait up to 4 minutes.** Launching the browser, opening a tab, each page call, and waiting for a page to load now allow up to 4 minutes (was 15–45 s), the same as the tool-call ceiling, so a slow page or one behind a sign-in no longer fails early with "timed out after 15s waiting for the browser". Calls to NusaShell Desktop's native browser get the same 4 minutes. No data or API change.
 
 - **The thread browser looks and works like a browser.** One toolbar holds Back, Forward, Reload, the address bar, Annotate, Record, and a Browser options menu (profile, device, console, recordings, End session). The address bar shows the site's security and a key for saved logins: "Save login?" offers to save what you just typed, and the key fills a saved login. HTTP sign-in opens a sign-in card over the page with a show-password toggle and your saved login, and an untrusted certificate shows a "Your connection is not private" card.
+- **The Browser panel no longer shows the "A profile is your own signed-in identity" notice.** The sentence stays where profiles are managed, in Settings → Tools' browser profiles page, and beside a contact policy's Browser grant. No data change; no migration.
 
 ### Fixed
 
+- **The Browser panel works before the first message, and on Desktop it takes a plain address.** Annotate, Record, and Recordings now show in a new thread's draft; before, they appeared only after the first message was sent. In NusaShell Desktop an address without `http://` or `https://` opens like it does in the Core browser (`example.com` gets `https://`, `localhost:3000` gets `http://`) instead of being refused, and the buttons and checkbox on the page's annotation card take clicks — before, only the keyboard worked. No data change; no migration.
 - **Scrolling the live browser view no longer crashes the server.** A wheel event that reached a tab which had just closed — for example after a page's Apply button replaced it — dereferenced a missing browser target and stopped NusaShell; it now answers "the browser session ended".
 - Tool-result image strips fit the picture in the collapsed step group.
 - Message image attachments fit the picture.

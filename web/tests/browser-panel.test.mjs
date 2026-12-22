@@ -7,18 +7,9 @@ import { doc, installDOM, Ev } from './dom.mjs';
 
 installDOM();
 
-// The DOM harness has no sessionStorage; the identity notice's dismissal is
-// session-scoped, so the test gets a Map-backed one it can clear per test.
-const sessionStore = new Map();
-globalThis.sessionStorage = {
-  getItem: (k) => (sessionStore.has(k) ? sessionStore.get(k) : null),
-  setItem: (k, v) => { sessionStore.set(k, String(v)); },
-  removeItem: (k) => { sessionStore.delete(k); },
-  clear: () => sessionStore.clear(),
-};
-
 const { html, render } = await import('/vendor/preact/htm-preact.mjs');
 const { state } = await import('../lib/store.js');
+const { freshRoom } = await import('../lib/chat.js');
 const { BrowserPanel } = await import('../components/browser.js');
 
 function browser() {
@@ -66,7 +57,6 @@ beforeEach(() => {
   calls.length = 0;
   state.sidebarOpen = false;
   state.toasts = [];
-  sessionStore.clear();
   mockApi({
     'GET /api/conversations/': { data: [] },
     'GET /api/browser/profiles': { data: [] },
@@ -128,17 +118,30 @@ test('a text paste sends text, and a file paste sends paste_files as base64', as
   } finally { done(); }
 });
 
-test('the profile identity notice dismisses for the rest of the session', async () => {
-  const first = await mountPanel();
+test('a draft thread shows Annotate on its browser id before the first send', async () => {
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  const r = freshRoom();
+  r.draftBrowserId = 'c_draft2';
+  const opened = sockets.length;
+  render(html`<${BrowserPanel} room=${r} browser=${browser({ id: 'c_draft2' })} />`, host);
   try {
-    assert.match(first.host.textContent, /signed-in identity/);
-    textButton(first.host, 'Dismiss').click();
-    await until('the notice to leave', () => !first.host.textContent.includes('signed-in identity'));
-  } finally { first.done(); }
-  const second = await mountPanel();
-  try {
-    assert.equal(second.host.textContent.includes('signed-in identity'), false, 'a remount showed the dismissed notice');
-  } finally { second.done(); }
+    assert.equal(r.id, null, 'the draft is not a thread');
+    await until('the live socket', () => sockets.length > opened);
+    const sock = sockets.at(-1);
+    sock.open();
+    sock.serve({ type: 'hello', viewer: 'v1' });
+    sock.serve({
+      type: 'state',
+      page: { url: 'https://example.test/', width: 1280, height: 800, loading: false },
+      device: { preset: 'desktop', width: 1280, height: 800 },
+      lease: { controller: 'v1', agentLock: false },
+      profile: 'default',
+    });
+    await until('the Annotate control', () => textButton(host, 'Annotate'));
+    textButton(host, 'Annotate').dispatchEvent(new Ev('click'));
+    await until('annotate mode on', () => textButton(host, 'Annotate')?.getAttribute('aria-pressed') === 'true');
+  } finally { render(null, host); host.remove(); }
 });
 
 test('a paste over the file or byte cap sends nothing and explains itself', async () => {

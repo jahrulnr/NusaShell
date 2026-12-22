@@ -2082,15 +2082,16 @@ func TestChromedpStatusNativeFalse(t *testing.T) {
 	}
 }
 
-// The native address rule refuses anything but http(s) without
-// credentials — before the bridge sees it.
+// The native address rule is normalizeURL's minus about:blank and
+// credentialed addresses — everything else bad is refused before the
+// bridge sees it.
 func TestNativeRoomBadURL(t *testing.T) {
 	app, conn, cf, _ := nativeFixture(t)
 	ctx := context.Background()
 	nb := conn.live(t)
 	for _, raw := range []string{
 		"about:blank", "ftp://x.test/", "https://user:pw@x.test/",
-		"example.com", "javascript:alert(1)", "//x.test/path", "",
+		"user:pw@x.test", "javascript:alert(1)", "//x.test/path", "",
 	} {
 		_, err := app.Navigate(ctx, "c1", raw)
 		ae := appErr(t, err)
@@ -2100,6 +2101,53 @@ func TestNativeRoomBadURL(t *testing.T) {
 	}
 	if nb.len() != 0 {
 		t.Fatalf("bad URLs reached the bridge: %v", nb.calls)
+	}
+	cf.assertQuiet(t)
+}
+
+// A bare host reaches the bridge with its guessed scheme — a public
+// name https, a local one http — and an uppercase scheme normalizes
+// the same way, on Navigate, Start, and NewTab alike.
+func TestNativeRoomNormalizesAddress(t *testing.T) {
+	app, conn, cf, _ := nativeFixture(t)
+	ctx := context.Background()
+	nb := conn.live(t)
+
+	// Navigate on an empty room opens the tab; the bare host arrives
+	// as https.
+	if _, err := app.Navigate(ctx, "c1", "example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if url, _ := nb.argsOf("Open"); url != "https://example.com" {
+		t.Fatalf("Open url = %v, want https://example.com", url)
+	}
+
+	// The next Navigate reuses the tab; localhost arrives as http.
+	nb.reset()
+	if _, err := app.Navigate(ctx, "c1", "localhost:3000/a"); err != nil {
+		t.Fatal(err)
+	}
+	if url, _ := nb.argsOf("Navigate"); url != "http://localhost:3000/a" {
+		t.Fatalf("Navigate url = %v, want http://localhost:3000/a", url)
+	}
+
+	// Start navigates the current tab the same way; the scheme's case
+	// folds to lower.
+	nb.reset()
+	if err := app.Start(ctx, "c1", "HTTPS://example.com/x"); err != nil {
+		t.Fatal(err)
+	}
+	if url, _ := nb.argsOf("Navigate"); url != "https://example.com/x" {
+		t.Fatalf("Start navigate url = %v, want https://example.com/x", url)
+	}
+
+	// NewTab opens another tab on the normalized target.
+	nb.reset()
+	if _, err := app.NewTab(ctx, "c1", "example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if url, _ := nb.argsOf("Open"); url != "https://example.com" {
+		t.Fatalf("NewTab Open url = %v, want https://example.com", url)
 	}
 	cf.assertQuiet(t)
 }

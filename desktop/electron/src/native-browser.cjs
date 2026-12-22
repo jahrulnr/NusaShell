@@ -20,6 +20,10 @@ const OPERATION_TIMEOUT_MS = 240000;
 // The sign-in prompt's safety timer: an unanswered HTTP auth challenge
 // is cancelled after four minutes and Chromium shows the server's 401.
 const AUTH_PROMPT_TIMEOUT_MS = 240000;
+// STILL_TIMEOUT_MS bounds each half of covering a tab — the capture and
+// the paint. Past it the view hides with whatever the slot shows, so an
+// overlay is never held under the page by a slow renderer.
+const STILL_TIMEOUT_MS = 400;
 // Per-profile certificate trust documents live under the shell's
 // userData directory: <userData>/browser-trust/<profile>.json.
 const TRUST_DIR = 'browser-trust';
@@ -79,6 +83,30 @@ const PROBE = `(() => {
     height,
     covered,
   };
+})()`;
+
+// stillPaint is the program that puts a picture of the page behind a
+// covered slot, at the place the view had. It resolves after the paint,
+// so the view can hide without a blank frame, and does nothing when the
+// slot has moved on to another tab. The values are JSON-encoded.
+const stillPaint = (still) => `(async () => {
+  const still = ${JSON.stringify(still)};
+  const img = new Image();
+  img.src = still.url;
+  await img.decode();
+  const slot = document.querySelector('[data-native-browser-slot]');
+  if (!slot || slot.dataset.tabId !== still.tabId) return false;
+  slot.style.background = 'url("' + still.url + '") ' + still.x + 'px ' + still.y + 'px / '
+    + still.width + 'px ' + still.height + 'px no-repeat';
+  await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+  return true;
+})()`;
+
+// STILL_CLEAR takes the picture off again.
+const STILL_CLEAR = `(() => {
+  const slot = document.querySelector('[data-native-browser-slot]');
+  if (slot) slot.style.background = '';
+  return true;
 })()`;
 
 function pageURL(value) {
@@ -531,15 +559,18 @@ function fetchAnswerPlan(entry, args) {
 // probed slot: responsive tabs fill it; device tabs are centered and fit
 // at their device size. Pure — the probe result and tab table are the only
 // inputs, so the rule is unit tested without Electron.
-// Returns { tabId, bounds, scale } or null to hide everything — scale is
-// the page's visual scale for a device tab (window zoom times fit), null
-// for a responsive tab that needs no metrics override.
+// Returns { tabId, bounds, scale, covered } or null to hide everything —
+// scale is the page's visual scale for a device tab (window zoom times
+// fit), null for a responsive tab that needs no metrics override. A
+// covered probe still gets its placement, with covered set, so place()
+// can cover the slot with the page's own still instead of a black hide.
 function placeNativeView({ probe, tabs, zoomFactor }) {
-  if (!probe || probe.covered) return null;
+  if (!probe) return null;
   const tab = tabs.find((t) => t.roomId === probe.conversationId && t.id === probe.tabId);
   if (!tab) return null;
   const { x, y, width, height } = probe;
   if (![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0) return null;
+  const covered = Boolean(probe.covered);
   const windowZoom = Number.isFinite(zoomFactor) && zoomFactor > 0 ? zoomFactor : 1;
   if (tab.device.responsive) {
     return {
@@ -551,6 +582,7 @@ function placeNativeView({ probe, tabs, zoomFactor }) {
         height: Math.round(height * windowZoom),
       },
       scale: null,
+      covered,
     };
   }
   const sx = Math.round(x * windowZoom);
@@ -571,6 +603,7 @@ function placeNativeView({ probe, tabs, zoomFactor }) {
       height: boundsHeight,
     },
     scale: windowZoom * fit,
+    covered,
   };
 }
 
@@ -768,6 +801,11 @@ class NativeBrowser {
   #tabs = new Map();
   #host = null;
   #shown = null;
+  // #covering is the cover run in flight — { tabId }, compared by
+  // identity so an abandoned run never hides a newer placement; #still
+  // is the tab id whose captured frame still sits on the slot.
+  #covering = null;
+  #still = null;
   #lastProbe;
   #lastZoom;
   #stopped = false;
@@ -1519,12 +1557,61 @@ class NativeBrowser {
     return deadline(tab.contents.debugger.sendCommand(method, params), ms);
   }
 
+  // #hostJS runs one program in the host window's page — the still
+  // paint and its clear — and never rejects: a missing or destroyed
+  // host, or a refused evaluate, resolves false so the cover flow
+  // hides the view exactly as it would without a still.
+  #hostJS(program) {
+    const host = this.#host;
+    try {
+      if (!host || host.isDestroyed() || typeof host.webContents?.executeJavaScript !== 'function') {
+        return Promise.resolve(false);
+      }
+      return Promise.resolve(host.webContents.executeJavaScript(program)).then(() => true, () => false);
+    } catch {
+      return Promise.resolve(false);
+    }
+  }
+
+  // #cover paints the covered slot's still: the tab's last frame as a
+  // JPEG becomes the slot's CSS background at the place the view had,
+  // so hiding the view leaves no black frame. `run` is the #covering
+  // token place() handed out — a probe that moved on abandons the run,
+  // and the finally only hides what is still this run's to hide.
+  async #cover(tab, placement, probe, zoomFactor, run) {
+    const z = Number.isFinite(zoomFactor) && zoomFactor > 0 ? zoomFactor : 1;
+    try {
+      const image = await deadline(tab.contents.capturePage(), STILL_TIMEOUT_MS);
+      if (!image.isEmpty() && this.#covering === run) {
+        this.#still = tab.id;
+        await deadline(this.#hostJS(stillPaint({
+          tabId: tab.id,
+          url: 'data:image/jpeg;base64,' + image.toJPEG(90).toString('base64'),
+          width: placement.bounds.width / z,
+          height: placement.bounds.height / z,
+          x: placement.bounds.x / z - probe.x,
+          y: placement.bounds.y / z - probe.y,
+        })), STILL_TIMEOUT_MS);
+      }
+    } catch {
+      // No still: the slot shows whatever is under the overlay.
+    } finally {
+      if (this.#covering === run) {
+        this.#covering = null;
+        if (!tab.contents.isDestroyed()) tab.view.setVisible(false);
+        if (this.#shown === tab.id) this.#shown = null;
+      }
+    }
+  }
+
   // place applies one probe result: the matched tab's view takes the
   // computed bounds and shows — a device tab's page also gets its visual
   // scale through Emulation.setDeviceMetricsOverride's scale parameter —
-  // and every other view hides. A null probe — no slot, a covered slot,
-  // or no matching tab — hides everything. The last probe and zoom are
-  // kept so device() can re-place immediately after a device change.
+  // and every other view hides. A covered slot keeps its tab's view up
+  // while #cover paints the page into the slot's background, then hides
+  // it; a null probe — no slot or no matching tab — hides everything.
+  // The last probe and zoom are kept so device() can re-place
+  // immediately after a device change.
   place(probe, zoomFactor) {
     this.#lastProbe = probe;
     this.#lastZoom = zoomFactor;
@@ -1533,25 +1620,43 @@ class NativeBrowser {
       tabs: [...this.#tabs.values()],
       zoomFactor,
     });
+    const wasShown = this.#shown;
+    const live = placement && !placement.covered ? placement : null;
+    const covering = placement?.covered && wasShown === placement.tabId;
+    if (!covering) this.#covering = null;
     for (const tab of this.#tabs.values()) {
-      if (placement && tab.id === placement.tabId) {
-        tab.view.setBounds(placement.bounds);
+      if (live && tab.id === live.tabId) {
+        tab.view.setBounds(live.bounds);
         tab.view.setVisible(true);
-        if (placement.scale !== null && placement.scale !== tab.appliedScale) {
-          tab.appliedScale = placement.scale;
+        if (live.scale !== null && live.scale !== tab.appliedScale) {
+          tab.appliedScale = live.scale;
           this.#send(tab, 'Emulation.setDeviceMetricsOverride', {
             width: tab.device.width,
             height: tab.device.height,
             deviceScaleFactor: tab.device.dpr,
             mobile: tab.device.mobile,
-            scale: placement.scale,
+            scale: live.scale,
           }).catch((error) => this.#log(`native browser scale: ${error?.message ?? error}`));
         }
-      } else {
+      } else if (!(covering && tab.id === placement.tabId)) {
         tab.view.setVisible(false);
       }
     }
-    this.#shown = placement ? placement.tabId : null;
+    this.#shown = live || covering ? placement.tabId : null;
+    // The still leaves one probe tick after the live view is back —
+    // never in the tick that shows it — or the tick a different tab's
+    // placement names.
+    if (this.#still && (this.#still !== placement?.tabId || (live && wasShown === live.tabId))) {
+      this.#still = null;
+      this.#hostJS(STILL_CLEAR);
+    }
+    if (covering && !this.#covering) {
+      const tab = [...this.#tabs.values()].find((t) => t.id === placement.tabId);
+      if (tab) {
+        this.#covering = { tabId: placement.tabId };
+        this.#cover(tab, placement, probe, zoomFactor, this.#covering);
+      }
+    }
   }
 
   // #drop forgets one tab and detaches its view: out of the host's view
@@ -1561,6 +1666,7 @@ class NativeBrowser {
   #drop(tab) {
     if (!this.#tabs.delete(tab.id)) return;
     if (this.#shown === tab.id) this.#shown = null;
+    if (this.#covering?.tabId === tab.id) this.#covering = null;
     fetchContinueAll(tab);
     settleAuthPrompt(tab);
     const waiter = tab.fetch?.waiter;
@@ -1621,6 +1727,7 @@ class NativeBrowser {
     this.#stopped = true;
     for (const tab of [...this.#tabs.values()]) this.#drop(tab);
     this.#shown = null;
+    this.#covering = null;
   }
 }
 
@@ -1629,4 +1736,5 @@ module.exports = {
   fetchAnswerPlan, fetchContinueAll, fetchPause, fetchTakeAnswer, fetchWait, identityCommands, inputGate,
   listGate, navEvent, navListeners, operationGate, placeNativeView, profileApplyPlan, ringDrain, ringPush,
   settleAuthPrompt, trustMatch, trustRead, trustWrite, unpackedExtension, urlHost, urlOrigin, validProfileName, PROBE,
+  stillPaint, STILL_CLEAR,
 };

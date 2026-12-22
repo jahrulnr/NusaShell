@@ -112,8 +112,12 @@ private MCP bridge — the same bridge the
 [Desktop-native browser](#desktop-native-browser) lease registers with
 the Core. Every 100 ms the shell reads the slot element the web UI draws
 — `[data-native-browser-slot]` with `data-conversation-id` and
-`data-tab-id` — and shows only the matching tab's view; a missing or
-covered slot hides them all. The shell's preload exposes only
+`data-tab-id` — and shows only the matching tab's view; a missing slot
+hides them all. A native view paints above every DOM element, so a slot
+that a menu, popover, or dialog covers hides the view too — after the
+shell has captured the page and painted that still as the slot's
+background, so the page stays in sight behind the overlay. The still goes
+away once the view is back. The shell's preload exposes only
 `window.nusashellDesktop.windowControl(action)`; the page is still
 trusted for the native slot only through the slot's two data attributes.
 The main window's user agent carries
