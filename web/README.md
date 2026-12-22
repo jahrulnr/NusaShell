@@ -286,21 +286,40 @@ not-found view (`MissingView`).
 - **History paging.** A thread opens on its newest 60 messages; older pages
   load automatically as the reader nears the top (skeleton placeholder,
   inline retry on failure) while the line being read stays in place.
-- **Browser panel.** The address bar suggests pages the session's profile
-  visited (recent on focus, matching while typing; arrows and Enter pick,
-  Esc closes), and so does the start form. **Console** opens a drawer
-  under the live view with the page's log, polled every 2 s and starting
-  over with each page, and a prompt that runs JavaScript in the page
-  (Enter runs, Shift+Enter adds a line, ↑/↓ recall). When the agent
-  clicks, hovers, or scrolls, a labeled cursor glides to the spot and
-  fades after 3.5 s of stillness. When the status reports `native` — a
-  desktop bridge lease answers — the panel body is instead one
-  `[data-native-browser-slot]` element carrying the thread and active-tab
-  ids that NusaShell Desktop draws its tab over; the live-view socket,
-  canvas, and input controls stay off, while the address bar (a status
-  POST), a strip shown only with several tabs, and End session keep
-  working. The same status outside the desktop shell (`inDesktopShell()`)
-  shows "This browser runs in NusaShell Desktop." in place of the slot.
+- **Browser panel.** The tab strip is always shown, even for one tab.
+  One toolbar row holds Back, Forward, Reload/Stop, the address bar,
+  Annotate, Record, and the ⋯ Browser options menu. The address bar
+  carries a site chip on the left — a lock for https, "Not secure" for
+  http or an untrusted certificate, read only from `page.url` and the
+  status's `certificate` — whose site-information popover offers
+  "Trust and reload" for a certificate, and a login chip on the right,
+  shown only while the thread can type: "Save login?" opens the save
+  popover (Not now / Save login) while an offer is pending, and the key
+  opens the page's saved logins with a Fill each. The ⋯ menu holds the
+  Profile and Device radio groups, Show console, Recordings… (finished
+  recordings with Open summary and Attach), and End session. A
+  recording shows its row only while one runs; the toolbar's Record
+  starts one. An HTTP sign-in prompt is a sign-in card over the page
+  area — `role="dialog"`, Esc cancels, Enter submits, a show/hide
+  password toggle, "Use saved login · {username}" for a matching saved
+  login — and an untrusted certificate is a "Your connection is not
+  private" card with Dismiss and Trust and reload; both are
+  panel-scoped overlays, not the app Dialog. The address bar suggests
+  pages the session's profile visited (recent on focus, matching while
+  typing; arrows and Enter pick, Esc closes), and so does the start
+  form. **Console** opens a drawer under the live view with the page's
+  log, polled every 2 s and starting over with each page, and a prompt
+  that runs JavaScript in the page (Enter runs, Shift+Enter adds a
+  line, ↑/↓ recall). When the agent clicks, hovers, or scrolls, a
+  labeled cursor glides to the spot and fades after 3.5 s of stillness.
+  When the status reports `native` — a desktop bridge lease answers —
+  the panel body is instead one `[data-native-browser-slot]` element
+  carrying the thread and active-tab ids that NusaShell Desktop draws
+  its tab over; the live-view socket, canvas, and input controls stay
+  off, while the address bar (a status POST), the tab strip, and the
+  toolbar keep working. The same status outside the desktop shell
+  (`inDesktopShell()`) shows "This browser runs in NusaShell Desktop." in
+  place of the slot.
 - **Window controls.** Inside NusaShell Desktop the window has no native
   frame; each page header's right edge is the drag region, with Minimize,
   Maximize (a toggle — it restores a maximized window), and Close in a
@@ -314,7 +333,7 @@ not-found view (`MissingView`).
   next to the chat; the handle also takes arrow keys (Shift for bigger
   steps, Home/End for the bounds), and the width is remembered. The chat
   keeps at least the space its CSS reserves. The browser panel's device
-  picker tracks the session's preset from the live-state socket: Responsive
+  options track the session's preset from the live-state socket: Responsive
   sizes the tab to the pane and follows it as the pane resizes, while the
   fixed presets and Custom keep their viewport. On narrow screens the
   sidebar is a drawer (under `md`) and the side pane an overlay (under

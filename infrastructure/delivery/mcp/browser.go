@@ -123,9 +123,11 @@ func Browser(app *appbrowser.App) Catalog {
 				InputSchema: schema(map[string]any{"pattern": str("URL glob"), "target": str("ws:// or wss:// URL"), "reload": flag("Reload the page")}, "pattern", "target")},
 			{Name: "browser_route_ws_clear", Description: "Remove every WebSocket route. reload (default true) reloads the page so it stops using them.",
 				InputSchema: schema(map[string]any{"reload": flag("Reload the page")})},
-			{Name: "browser_vault_fill", Description: oneLine(`Fill the page's login form from a login saved in this browser profile for the
-				page's exact origin: the one for username, or the most recent. Only whether it filled comes back — never the password.
-				It does not submit the form or overwrite a different value already typed.`),
+			{Name: "browser_vault_fill", Description: oneLine(`Sign in from a login saved in this browser profile: the one for username,
+				or the most recent. When the page waits on an HTTP sign-in prompt (Basic Auth), it answers that prompt with a login
+				saved for the prompt's origin and the page continues loading. Otherwise it fills the page's login form for the
+				page's exact origin, without submitting it or overwriting a different value already typed. Only whether it signed
+				in or filled comes back — never the password.`),
 				InputSchema: schema(map[string]any{"username": str("Username of the saved login for this origin; omit for the most recent")})},
 			{Name: "browser_get_recording_status", ReadOnly: true, Description: "Return this thread's newest browser recording: id, status, event/annotation/error counts, and times. Says so when the thread was never recorded.",
 				InputSchema: schema(map[string]any{})},

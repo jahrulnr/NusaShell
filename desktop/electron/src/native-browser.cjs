@@ -12,9 +12,14 @@ const MAX_PNG_BYTES = 4 * 1024 * 1024;
 // The profile name rule the bridge re-checks on open: the partition name
 // is built from it, so it stays inside the validator's own character set.
 const PROFILE_NAME = /^[A-Za-z0-9_-]{1,64}$/;
+// OPERATION_TIMEOUT_MS bounds one native browser operation — a page load,
+// history move, script run, or page command. It matches the Core's
+// 4-minute tool-call ceiling, so a slow page or one waiting on a sign-in
+// prompt is not cut off early.
+const OPERATION_TIMEOUT_MS = 240000;
 // The sign-in prompt's safety timer: an unanswered HTTP auth challenge
-// is cancelled after two minutes and Chromium shows the server's 401.
-const AUTH_PROMPT_TIMEOUT_MS = 120000;
+// is cancelled after four minutes and Chromium shows the server's 401.
+const AUTH_PROMPT_TIMEOUT_MS = 240000;
 // Per-profile certificate trust documents live under the shell's
 // userData directory: <userData>/browser-trust/<profile>.json.
 const TRUST_DIR = 'browser-trust';
@@ -106,10 +111,14 @@ function sleep(ms) {
 // page loads (state, show, close, reload, stop) — never wait on a busy
 // or loading tab and never mark it busy, so they also run while a
 // navigate holds the tab. Every other call refuses a busy or loading
-// tab and marks it busy for the run's duration.
+// tab and marks it busy for the run's duration — except while the
+// tab's sign-in prompt is open: that load is parked on the credential
+// challenge, not rendering, so the loading check lifts and the ops the
+// prompt flow needs (the navigate screenshot, a fresh tab's init
+// scripts) run against the page the prompt paused.
 function operationGate(tab, live) {
   if (live) return { blocked: false, mark: false };
-  if (tab.busy || tab.contents.isLoadingMainFrame()) return { blocked: true };
+  if (tab.busy || (tab.contents.isLoadingMainFrame() && !tab.authPrompt)) return { blocked: true };
   return { blocked: false, mark: true };
 }
 
@@ -930,8 +939,15 @@ class NativeBrowser {
 
   async #load(tab, target) {
     tab.navTarget = target.href;
+    // login() resolves the wait the moment the tab's sign-in prompt
+    // opens: the load keeps running underneath — the answer resumes
+    // it — and its late rejection is swallowed here so nothing floats
+    // unhandled once the race has moved on.
+    const prompted = new Promise((resolve) => { tab.authPromptNotify = resolve; });
     try {
-      await deadline(tab.contents.loadURL(target.href), 20000, () => {
+      const loading = tab.contents.loadURL(target.href);
+      loading.catch(() => {});
+      await deadline(Promise.race([loading, prompted]), OPERATION_TIMEOUT_MS, () => {
         if (!tab.contents.isDestroyed()) tab.contents.stop();
       });
     } catch (error) {
@@ -942,6 +958,8 @@ class NativeBrowser {
         );
       }
       throw new BrowserToolError('navigation_failed: The native browser could not load the page');
+    } finally {
+      tab.authPromptNotify = null;
     }
   }
 
@@ -955,7 +973,7 @@ class NativeBrowser {
       }
       const navigated = this.#waitNav(tab);
       if (delta < 0) history.goBack(); else history.goForward();
-      await deadline(navigated, 20000, () => {
+      await deadline(navigated, OPERATION_TIMEOUT_MS, () => {
         if (!tab.contents.isDestroyed()) tab.contents.stop();
       });
       return this.#pageResult(tab);
@@ -1006,7 +1024,7 @@ class NativeBrowser {
     return this.#operation(tab, async () => {
       const response = await deadline(tab.contents.debugger.sendCommand('Runtime.evaluate', {
         expression, awaitPromise, returnByValue: true, userGesture: false,
-      }), 15000);
+      }), OPERATION_TIMEOUT_MS);
       const exception = response?.exceptionDetails;
       if (exception) {
         const text = String(exception.exception?.description ?? exception.text ?? 'evaluation failed')
@@ -1024,8 +1042,8 @@ class NativeBrowser {
   async addInitScript({ roomId, tabId, source, runImmediately }) {
     const tab = this.#tab(roomId, tabId);
     return this.#operation(tab, async () => {
-      await deadline(tab.contents.debugger.sendCommand('Page.enable'), 10000);
-      const response = await deadline(tab.contents.debugger.sendCommand('Page.addScriptToEvaluateOnNewDocument', { source }), 10000);
+      await deadline(tab.contents.debugger.sendCommand('Page.enable'), OPERATION_TIMEOUT_MS);
+      const response = await deadline(tab.contents.debugger.sendCommand('Page.addScriptToEvaluateOnNewDocument', { source }), OPERATION_TIMEOUT_MS);
       const identifier = response?.identifier;
       if (typeof identifier !== 'string' || identifier.length === 0) {
         throw new BrowserToolError('browser_failed: The browser did not return an init script identifier');
@@ -1034,7 +1052,7 @@ class NativeBrowser {
       if (runImmediately) {
         const evaluated = await deadline(tab.contents.debugger.sendCommand('Runtime.evaluate', {
           expression: source, awaitPromise: false, returnByValue: false, userGesture: false,
-        }), 15000);
+        }), OPERATION_TIMEOUT_MS);
         const exception = evaluated?.exceptionDetails;
         if (exception) {
           const text = String(exception.exception?.description ?? exception.text ?? 'evaluation failed')
@@ -1066,7 +1084,7 @@ class NativeBrowser {
     const tab = this.#tab(roomId, tabId);
     return this.#operation(tab, async () => {
       if (!tab.initIds.has(identifier)) return { removed: false };
-      await deadline(tab.contents.debugger.sendCommand('Page.removeScriptToEvaluateOnNewDocument', { identifier }), 10000);
+      await deadline(tab.contents.debugger.sendCommand('Page.removeScriptToEvaluateOnNewDocument', { identifier }), OPERATION_TIMEOUT_MS);
       tab.initIds.delete(identifier);
       return { removed: true };
     });
@@ -1324,7 +1342,7 @@ class NativeBrowser {
   async screenshot({ roomId, tabId, format }) {
     const tab = this.#tab(roomId, tabId);
     return this.#operation(tab, async () => {
-      const image = await deadline(tab.contents.capturePage(), 5000);
+      const image = await deadline(tab.contents.capturePage(), OPERATION_TIMEOUT_MS);
       if (image.isEmpty()) throw new BrowserToolError('capture_failed: The native tab has no frame to capture');
       const data = format === 'jpeg' ? image.toJPEG(75) : image.toPNG();
       if (data.length > MAX_PNG_BYTES) throw new BrowserToolError('capture_too_large: Resize the tab and try again');
@@ -1395,6 +1413,7 @@ class NativeBrowser {
     tab.authPrompt = prompt;
     prompt.timer = setTimeout(() => this.#authTimeout(tab, prompt), AUTH_PROMPT_TIMEOUT_MS);
     prompt.timer.unref?.();
+    tab.authPromptNotify?.();
   }
 
   // #authTimeout is the sign-in prompt's safety timer: it fires only
@@ -1496,7 +1515,7 @@ class NativeBrowser {
     ]);
   }
 
-  #send(tab, method, params = {}, ms = 5000) {
+  #send(tab, method, params = {}, ms = OPERATION_TIMEOUT_MS) {
     return deadline(tab.contents.debugger.sendCommand(method, params), ms);
   }
 

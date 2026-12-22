@@ -31,8 +31,12 @@ import (
 )
 
 const (
-	callWait      = 15 * time.Second
-	navWait       = 20 * time.Second
+	// callWait bounds one DevTools call; it matches the 4-minute
+	// tool-call ceiling so a slow page is not cut off early.
+	callWait = 4 * time.Minute
+	// navWait bounds the load-event wait inside Navigate and History,
+	// at the same 4-minute ceiling.
+	navWait       = 4 * time.Minute
 	castQuality   = 60
 	shotQuality   = 75
 	watcherBuffer = 4
@@ -62,6 +66,11 @@ type Session struct {
 	used       time.Time
 	watchers   map[chan dservice.BrowserFrame]struct{}
 	castStop   context.CancelFunc
+	// authPrompt is the tab's open HTTP sign-in challenge; promptWake is
+	// closed and replaced each time one opens, so a waiting Navigate
+	// wakes. Guarded by mu.
+	authPrompt *authPrompt
+	promptWake chan struct{}
 
 	// identity is what the tab presents, fixed at attach.
 	identity tabIdentity
@@ -76,12 +85,11 @@ type Session struct {
 	// detach ends the watch streams of this tab without ending the tab; each
 	// detachViewers call closes it and installs a fresh one. Guarded by mu.
 	detach chan struct{}
-	// routeMu guards the request routes, the Fetch domain's state, and
-	// respOps; routeWatching means a dispatcher already runs.
+	// routeMu guards the request routes, the Fetch domain's mode, and
+	// respOps; routeWatching means the Fetch watchers already run.
 	routeMu       sync.Mutex
 	routes        []*dservice.RouteEntry
-	routeArmed    bool
-	responseArmed bool
+	fetchMode     fetchMode
 	routeWatching bool
 	// respOps holds the response-stage header ops of a route rule that
 	// continued a request, until that request's response pauses.
@@ -112,7 +120,7 @@ func newSession(id, profile string, tabCtx context.Context, cancel context.Cance
 	s := &Session{id: id, profile: profile, ctx: tabCtx, cancel: cancel, mainFrame: mainFrame, log: log.With("conversation", id),
 		page: dservice.BrowserPage{URL: "about:blank"}, used: time.Now(), onPageChange: onPageChange,
 		watchers: map[chan dservice.BrowserFrame]struct{}{}, netPending: map[network.RequestID]*NetEntry{},
-		detach: make(chan struct{})}
+		detach: make(chan struct{}), promptWake: make(chan struct{})}
 	go s.followNavigation(onLoad)
 	s.watchNetLog()
 	return s
@@ -123,6 +131,7 @@ func newID(prefix string) string { return prefix + "_" + strings.ToLower(rand.Te
 // Reload reloads the page. Loading progress is the navigation events' state,
 // so the command returns as soon as Chromium accepts it.
 func (s *Session) Reload(ctx context.Context) error {
+	s.cancelAuthPrompt(ctx)
 	c, cancel := s.call(ctx, callWait)
 	defer cancel()
 	_, err := chromedp.Call(c, page.Reload, page.ReloadParams{})
@@ -265,7 +274,7 @@ func (s *Session) State() dservice.BrowserState {
 }
 
 func (s *Session) stateLocked() dservice.BrowserState {
-	return dservice.BrowserState{Page: s.page, Device: s.device, Lease: s.lease, Profile: s.profile, LoginOffer: s.offer, Recording: s.recState, AgentPointer: s.pointer, Tabs: s.tabs}
+	return dservice.BrowserState{Page: s.page, Device: s.device, Lease: s.lease, Profile: s.profile, LoginOffer: s.offer, Recording: s.recState, AgentPointer: s.pointer, Tabs: s.tabs, AuthPrompt: authPromptView(s.authPrompt)}
 }
 
 // ShowAgentPointer tells viewers where the agent acts next.
@@ -394,6 +403,11 @@ func (s *Session) ended() bool { return s.ctx.Err() != nil }
 
 func (s *Session) close() {
 	s.cancel()
+	s.mu.Lock()
+	if s.authPrompt != nil && s.authPrompt.timer != nil {
+		s.authPrompt.timer.Stop()
+	}
+	s.mu.Unlock()
 	s.pasteMu.Lock()
 	dir := s.pasteDir
 	s.pasteDir = ""
@@ -597,26 +611,70 @@ func (s *Session) detachViewers() {
 }
 
 // Navigate loads url and waits for its load event (a slow page resolves at
-// the timeout).
+// the timeout). An open sign-in prompt resolves the wait the same way:
+// the load is parked on the challenge, and the prompt's state is what the
+// caller answers.
 func (s *Session) Navigate(ctx context.Context, url string) error {
 	c, cancel := s.call(ctx, navWait+5*time.Second)
 	defer cancel()
+	// A prompt left open belongs to the old page; the new navigation
+	// declines it before its own challenge can open.
+	s.cancelAuthPrompt(ctx)
 	// Subscribe before navigating so the load event cannot be missed; a
 	// slow page resolves when the wait runs out.
 	subCtx, unsub := context.WithTimeout(c, navWait)
 	defer unsub()
 	loaded := chromedp.Events(subCtx, page.LoadEventFired)
-	res, err := chromedp.Call(c, page.Navigate, page.NavigateParams{URL: url})
-	if err != nil {
-		return s.fail(err)
+	wake := s.promptSignal()
+	// Chrome holds the navigate reply while a sign-in challenge parks the
+	// load, so the call runs beside the wait: a prompt that opens first
+	// ends Navigate with the prompt already in state. The deferred cancel
+	// ends the goroutine's wait when Navigate returns early; the command
+	// itself was already sent and the navigation proceeds.
+	type navReply struct {
+		res page.NavigateResult
+		err error
+	}
+	replies := make(chan navReply, 1)
+	go func() {
+		res, err := chromedp.Call(c, page.Navigate, page.NavigateParams{URL: url})
+		replies <- navReply{res, err}
+	}()
+	var res page.NavigateResult
+	select {
+	case r := <-replies:
+		if r.err != nil {
+			return s.fail(r.err)
+		}
+		res = r.res
+	case <-wake:
+		return nil
+	case <-subCtx.Done():
+		s.refresh()
+		return nil
 	}
 	if res.ErrorText != "" {
 		s.setLoading(false)
 		return fmt.Errorf("navigation failed: %s", res.ErrorText)
 	}
 	if res.LoaderID != "" {
-		for range loaded {
-			break
+		fired := make(chan struct{}, 1)
+		go func() {
+			for _, err := range loaded {
+				if err != nil {
+					return
+				}
+				select {
+				case fired <- struct{}{}:
+				default:
+				}
+				return
+			}
+		}()
+		select {
+		case <-fired:
+		case <-wake:
+		case <-subCtx.Done():
 		}
 	}
 	s.refresh()
@@ -625,6 +683,7 @@ func (s *Session) Navigate(ctx context.Context, url string) error {
 
 // History moves back or forward one entry.
 func (s *Session) History(ctx context.Context, step int) error {
+	s.cancelAuthPrompt(ctx)
 	c, cancel := s.call(ctx, navWait+5*time.Second)
 	defer cancel()
 	hist, err := chromedp.Call(c, page.GetNavigationHistory, cdp.Empty{})
@@ -899,7 +958,14 @@ func (s *Session) Scroll(ctx context.Context, x, y, dx, dy float64) error {
 		DeltaX float64                      `json:"deltaX"`
 		DeltaY float64                      `json:"deltaY"`
 	}{Type: input.DispatchMouseEventTypeMouseWheel, X: x, Y: y, DeltaX: dx, DeltaY: dy}
-	return s.fail(chromedp.FromContext(c).Target.Call(c, "Input.dispatchMouseEvent", params, nil))
+	// On an ended tab s.call hands back a plain cancelled context with no
+	// chromedp target; that answers "session ended" rather than
+	// dereferencing a nil target.
+	cc := chromedp.FromContext(c)
+	if cc == nil || cc.Target == nil {
+		return s.fail(context.Canceled)
+	}
+	return s.fail(cc.Target.Call(c, "Input.dispatchMouseEvent", params, nil))
 }
 
 // Watch streams frames to one viewer. The screencast runs while anyone

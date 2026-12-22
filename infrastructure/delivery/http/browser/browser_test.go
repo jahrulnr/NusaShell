@@ -766,6 +766,8 @@ func TestAuthRoute(t *testing.T) {
 			apperror.NewCoded(http.StatusBadRequest, "invalid_argument", "browser sign-in needs a username and a password", nil)},
 		{"saved login missing", `{"id":"p","loginId":"login_x"}`, 404, "the saved login is not found",
 			apperror.New(http.StatusNotFound, "the saved login is not found", nil)},
+		{"no browser session", `{"id":"p","cancel":true}`, 404, "browser session not found",
+			apperror.NewNotFoundError("browser session", nil)},
 	} {
 		svc := &securityService{authErr: tc.err}
 		w := call(t, svc, http.MethodPost, "/api/conversations/c_1/browser/auth", tc.body)
@@ -782,8 +784,9 @@ func TestAuthRoute(t *testing.T) {
 	}
 }
 
-// The status read carries certificate and authPrompt in both modes —
-// desktop-native fields, absent when none waits.
+// The status read carries certificate and authPrompt — the certificate
+// is desktop-native only, the prompt waits in both modes; both absent
+// when none waits.
 func TestStatusSecurityFields(t *testing.T) {
 	st := dservice.BrowserState{
 		Certificate: &dservice.BrowserCertificate{Host: "bad.test", Code: "net::ERR_CERT_AUTHORITY_INVALID"},

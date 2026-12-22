@@ -262,6 +262,20 @@ export function Popover({ open, onClose, children, class: cls = '', placement = 
       if (frame) cancelAnimationFrame(frame);
     };
   }, [open, layer, placement, scroll]);
+  // A panel whose box settles after the first placeTop — a utility class
+  // generated in-page, or rows that load in — would keep its stale left and
+  // overflow the window; the observer re-places it on every resize.
+  useEffect(() => {
+    if (!open || !useTop(layer) || typeof ResizeObserver === 'undefined') return;
+    const el = ref.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => {
+      const panel = ref.current;
+      if (panel && placeTop(panel, placement, scroll) === 'gone') onClose();
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [open, layer, placement, scroll]);
   // Flow mode still closes itself. Top mode leaves light dismiss, Escape, and
   // a second popover to the browser, so this listener must not also run.
   useEffect(() => {

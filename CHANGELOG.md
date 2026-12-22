@@ -38,6 +38,8 @@ NusaShell Desktop releases separately; its notes are in [desktop/electron/CHANGE
 
 - File preview popup has a Reference in message action.
 
+- **Agents sign in to HTTP Basic Auth pages from the login vault.** When a browser tab waits on an HTTP sign-in prompt, `browser_navigate` returns right away and says so, and `browser_vault_fill` answers the prompt with a login saved for that site — the agent never sees the password. Answer the prompt once in the Browser panel with Save; after that agents sign in alone. The headless browser now raises the same prompt instead of failing the load with `ERR_INVALID_AUTH_CREDENTIALS`, so `authPrompt` and `POST /api/conversations/{id}/browser/auth` work without NusaShell Desktop too. No stored data changes; no migration. (#356)
+
 ### Changed
 
 - **`web_search_media` pages its results and links Internet Archive files directly.** The tool takes a `page` argument (1 to 10, default 1), and `limit` now means results per kind on that page: default 5, at most 20 (it was the configured search limit, at most 50), so one call stays small. The output carries the `page` it answered, and an empty `results` on page 2 or later means there are no more. Internet Archive results now carry `mediaUrl`, a direct download link to the item's best file, and a thumbnail for every kind; a lookup that finds no usable file leaves `mediaUrl` out. Pages are stateless, so a result can repeat across pages when a source reorders. NusaShell bumps `github.com/jahrulnr/searchwire` to the release that does this. No stored data changes; no migration.
@@ -63,8 +65,13 @@ NusaShell Desktop releases separately; its notes are in [desktop/electron/CHANGE
 
 - **The desktop browser shows in the Browser panel.** In NusaShell Desktop, a thread's Chromium tabs render inside the Browser panel where the live view sits, instead of in a separate window. `GET /api/conversations/{id}/browser` adds `native`, and native status lists its tabs even when there is one. No stored data changes; no migration.
 
+- **Browser tools wait up to 4 minutes.** Launching the browser, opening a tab, each page call, and waiting for a page to load now allow up to 4 minutes (was 15–45 s), the same as the tool-call ceiling, so a slow page or one behind a sign-in no longer fails early with "timed out after 15s waiting for the browser". Calls to NusaShell Desktop's native browser get the same 4 minutes. No data or API change.
+
+- **The thread browser looks and works like a browser.** One toolbar holds Back, Forward, Reload, the address bar, Annotate, Record, and a Browser options menu (profile, device, console, recordings, End session). The address bar shows the site's security and a key for saved logins: "Save login?" offers to save what you just typed, and the key fills a saved login. HTTP sign-in opens a sign-in card over the page with a show-password toggle and your saved login, and an untrusted certificate shows a "Your connection is not private" card.
+
 ### Fixed
 
+- **Scrolling the live browser view no longer crashes the server.** A wheel event that reached a tab which had just closed — for example after a page's Apply button replaced it — dereferenced a missing browser target and stopped NusaShell; it now answers "the browser session ended".
 - Tool-result image strips fit the picture in the collapsed step group.
 - Message image attachments fit the picture.
 - Tool-result images stay referenceable after a live resync.

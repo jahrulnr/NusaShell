@@ -7394,7 +7394,7 @@ paths:
       tags: [browser]
       summary: Answer the sign-in prompt the status shows
       description: |
-        Desktop native browser only. Answers the prompt the status read
+        Answers the prompt the status read
         reports as `authPrompt`. Exactly one answer kind: `cancel` true
         declines the challenge (the server's own 401 page shows); a
         saved `loginId` for the prompt's origin answers with its stored
@@ -7428,7 +7428,6 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
         "500": { $ref: "#/components/responses/Internal" }
-        "501": { $ref: "#/components/responses/NotImplemented" }
 
   /api/conversations/{conversationId}/browser/logins/{loginId}/autofill:
     parameters:
@@ -14383,7 +14382,7 @@ components:
             code: { type: string, description: The bridge's certificate error code, such as net::ERR_CERT_AUTHORITY_INVALID. }
         authPrompt:
           type: object
-          description: "A sign-in the current tab's page waits on — desktop native browser only, absent when none is open. Answer it with POST …/browser/auth."
+          description: "A sign-in the current tab waits on, absent when none is open. Answer it with POST …/browser/auth."
           required: [id, origin, realm]
           properties:
             id: { type: string }

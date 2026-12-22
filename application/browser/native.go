@@ -620,7 +620,24 @@ func (a *App) nativeNavigate(ctx context.Context, convID, raw string, nb dservic
 	if err != nil {
 		return Result{}, err
 	}
-	return a.nativeShot(ctx, convID, tab.ID, tab.Page, nb)
+	// A load parked on a sign-in prompt still reports as loading; the
+	// prompt's origin and realm ride the result text so the agent
+	// knows browser_vault_fill can answer it. A failed read leaves the
+	// navigation result unchanged.
+	sctx, cancel := context.WithTimeout(ctx, nativeStateWait)
+	state, stateErr := nb.State(sctx, convID, tab.ID)
+	cancel()
+	res, err := a.nativeShot(ctx, convID, tab.ID, tab.Page, nb)
+	if err != nil {
+		return Result{}, err
+	}
+	if stateErr == nil && state.AuthPrompt != nil {
+		if res.Text != "" {
+			res.Text += "\n"
+		}
+		res.Text += authPromptText(state.AuthPrompt)
+	}
+	return res, nil
 }
 
 // nativeStart is Start on the native bridge: like Navigate but with

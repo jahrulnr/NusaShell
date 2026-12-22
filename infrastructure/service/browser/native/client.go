@@ -32,8 +32,9 @@ const (
 	serverName = "nusashell-electron-browser"
 	// maxResponseBytes caps one JSON response body.
 	maxResponseBytes = 6 << 20
-	// callTimeout bounds one POST, response body included.
-	callTimeout = 25 * time.Second
+	// callTimeout bounds one POST, response body included; it matches
+	// the 4-minute tool-call ceiling so a slow page is not cut off early.
+	callTimeout = 4 * time.Minute
 )
 
 var _ dservice.NativeBrowser = (*Client)(nil)

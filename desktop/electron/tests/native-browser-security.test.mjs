@@ -329,9 +329,9 @@ test('auth_answer cancel declines the prompt without credentials', async (t) => 
   assert.deepEqual(calls, [[]], 'cancel must invoke the callback with no arguments');
 });
 
-// D8: the 120000 ms safety timer fires the callback once and the prompt
+// D8: the 240000 ms safety timer fires the callback once and the prompt
 // leaves the state surface.
-test('the sign-in prompt times out after 120000 ms', async (t) => {
+test('the sign-in prompt times out after 240000 ms', async (t) => {
   mock.timers.enable({ apis: ['setTimeout'] });
   t.after(() => mock.timers.reset());
   const { nb, contents } = setup(t);
@@ -340,7 +340,7 @@ test('the sign-in prompt times out after 120000 ms', async (t) => {
   nb.login(evt(), contents[0], { url: 'https://app.test/' }, { isProxy: false, realm: 'R' }, (...args) => calls.push(args));
   const state = await nb.state({ roomId: ROOM, tabId: opened.tabId });
   assert.ok(state.authPrompt, 'the prompt never reached the state surface');
-  mock.timers.tick(120000);
+  mock.timers.tick(240000);
   mock.timers.reset();
   assert.deepEqual(calls, [[]], 'the timeout must cancel the challenge once');
   const after = await nb.state({ roomId: ROOM, tabId: opened.tabId });
@@ -385,4 +385,64 @@ test('app-level events pass proxy challenges and non-tab webContents through', a
   const state = await nb.state({ roomId: ROOM, tabId: opened.tabId });
   assert.equal('authPrompt' in state, false);
   assert.equal('certificate' in state, false);
+});
+
+// E1 (#356): a navigation whose load meets a sign-in challenge returns
+// with the prompt instead of waiting out the load — the load keeps
+// running underneath and contents.stop is never called.
+test('navigate returns when the sign-in prompt opens while the load runs', async (t) => {
+  const AUTH_URL = 'https://auth.test/private';
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const { nb, contents } = setup(t, {
+    load: (browser, wc, href) => {
+      if (href !== AUTH_URL) return defaultLoad(browser, wc, href);
+      browser.login(evt(), wc, { url: href }, { isProxy: false, realm: 'Staff Only' }, () => {});
+      return gate;
+    },
+  });
+  const opened = await openGood(nb);
+  let stopped = false;
+  contents[0].stop = () => { stopped = true; };
+  const result = await nb.navigate(navArgs(opened.tabId, AUTH_URL));
+  assert.equal(result.authPrompt.origin, 'https://auth.test');
+  assert.equal(result.authPrompt.realm, 'Staff Only');
+  assert.match(result.authPrompt.id, /^[0-9a-f]{16}$/);
+  assert.equal(stopped, false, 'the parked load must not be stopped');
+  release();
+});
+
+// E2 (#356): the load a sign-in prompt set free can still fail later —
+// its rejection is handled, never an unhandledRejection.
+test('the load left running by a sign-in prompt rejects without an unhandled rejection', async (t) => {
+  const AUTH_URL = 'https://auth.test/private';
+  let fail;
+  const gate = new Promise((_, reject) => { fail = reject; });
+  const { nb } = setup(t, {
+    load: (browser, wc, href) => {
+      if (href !== AUTH_URL) return defaultLoad(browser, wc, href);
+      browser.login(evt(), wc, { url: href }, { isProxy: false }, () => {});
+      return gate;
+    },
+  });
+  const opened = await openGood(nb);
+  const result = await nb.navigate(navArgs(opened.tabId, AUTH_URL));
+  assert.ok(result.authPrompt, 'the prompt did not reach the navigate result');
+  let unhandled = null;
+  const onUnhandled = (reason) => { unhandled = reason; };
+  process.on('unhandledRejection', onUnhandled);
+  t.after(() => process.removeListener('unhandledRejection', onUnhandled));
+  fail(new Error('net::ERR_ABORTED'));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(unhandled, null, 'the parked load raised an unhandled rejection');
+});
+
+// E3 (#356): a navigation with no sign-in challenge answers exactly as
+// before — the page result, no authPrompt key.
+test('navigate without a sign-in challenge is unchanged', async (t) => {
+  const { nb } = setup(t);
+  const opened = await openGood(nb);
+  const result = await nb.navigate(navArgs(opened.tabId, 'https://plain.test/'));
+  assert.equal(result.page.url, 'https://plain.test/');
+  assert.equal('authPrompt' in result, false);
 });

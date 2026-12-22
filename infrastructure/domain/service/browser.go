@@ -492,6 +492,11 @@ type BrowserSession interface {
 	// replace it overwrites what is there; otherwise it fills only empty or
 	// matching fields. It reports whether it filled.
 	FillLogin(ctx context.Context, origin, username, password string, replace bool) (bool, error)
+	// AnswerAuth answers the tab's open HTTP sign-in prompt named by id:
+	// cancel declines it and the server's 401 shows; otherwise username
+	// and password go to the prompt's origin and the load continues.
+	// ErrNoAuthPrompt when id is not the open prompt.
+	AnswerAuth(ctx context.Context, id string, cancel bool, username, password string) error
 	// AddRoute intercepts requests matching a rule; rules match first-wins.
 	AddRoute(rule BrowserRouteRule) (BrowserRouteState, error)
 	// ClearRoutes removes one rule, or all with "", and reports how many.

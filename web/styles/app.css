@@ -387,12 +387,11 @@
   #app:has(.thread-sidepane) .pane-splitter--left { visibility: hidden; }
 }
 
-/* The live view's toolbar wraps its pickers below the address row when the
-   pane is too narrow to hold them in line. */
+/* In a narrow pane the toolbar's Annotate and Record buttons drop their text
+   and keep their icons, so the address bar keeps its room. */
 .browser-split-view { container: browser-pane / inline-size; }
-@container browser-pane (inline-size < 440px) {
-  .browser-toolbar { flex-wrap: wrap; height: auto; min-height: 40px; padding-block: 6px; }
-  .browser-device-tools { flex-basis: 100%; justify-content: flex-end; }
+@container browser-pane (inline-size < 640px) {
+  .browser-tool-label { display: none; }
 }
 
 /* Settings → Skills shares one pane between the catalog and the detail.

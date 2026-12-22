@@ -241,7 +241,7 @@ export function BrowserLogins() {
   };
   return html`<section class="mb-8">
     <div class="mb-4"><h2 class="text-[17px] font-semibold">Browser logins</h2>
-      <p class="text-muted text-[13px] mt-0.5">Saved when you agree in a thread’s browser. They fill the page again; agents fill them with browser_vault_fill and never see the password.</p></div>
+      <p class="text-muted text-[13px] mt-0.5">Saved when you agree in a thread’s browser. They fill the page again; agents fill them — and answer HTTP sign-in prompts — with browser_vault_fill and never see the password.</p></div>
     <div class="rounded-xl border border-line bg-panel divide-y divide-line">
       ${list.status === 'loading' && html`<div class="px-4 py-3 flex items-center gap-2 text-muted text-[13px]"><${Spinner} size=${12} /> Loading logins…</div>`}
       ${list.status === 'error' && html`<div class="p-3"><${ErrorBlock} title="Could not load logins" message=${list.error} onRetry=${load} /></div>`}

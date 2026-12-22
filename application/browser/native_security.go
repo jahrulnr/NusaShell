@@ -94,19 +94,45 @@ func (a *App) TrustCertificate(ctx context.Context, convID, host string) (dservi
 	return a.nativeStatus(ctx, convID, nb)
 }
 
-// AnswerAuth resolves the current tab's open sign-in prompt through the
-// desktop bridge. A saved login must belong to the tab's profile and the
+// AnswerAuth resolves the current tab's open sign-in prompt — the
+// desktop bridge's under a native lease, the chromedp session's
+// otherwise. A saved login must belong to the tab's profile and the
 // prompt's origin; a typed login marked Save is stored first — a failed
 // store answers 500 and leaves the prompt open. It answers the room's
-// state like the other native status reads.
+// state like the other status reads.
 func (a *App) AnswerAuth(ctx context.Context, convID string, in AuthAnswer) (dservice.BrowserState, bool, error) {
 	if err := in.validate(); err != nil {
 		return dservice.BrowserState{}, false, err
 	}
-	nb, ok := a.nativeLive()
-	if !ok {
-		return dservice.BrowserState{}, false, errNativeUnsupported
+	if nb, ok := a.nativeLive(); ok {
+		return a.nativeAnswerAuth(ctx, convID, in, nb)
 	}
+	s, ok := a.browser.Session(convID)
+	if !ok {
+		return dservice.BrowserState{}, false, apperror.NewNotFoundError("browser session", nil)
+	}
+	state := s.State()
+	prompt := state.AuthPrompt
+	if prompt == nil {
+		return dservice.BrowserState{}, false, apperror.New(http.StatusConflict,
+			"the sign-in prompt is no longer open", dservice.ErrNoAuthPrompt)
+	}
+	username, password, err := a.authCredentials(ctx, in, s.Profile(), prompt.Origin)
+	if err != nil {
+		return dservice.BrowserState{}, false, err
+	}
+	if err := s.AnswerAuth(ctx, in.ID, in.Cancel, username, password); err != nil {
+		if errors.Is(err, dservice.ErrNoAuthPrompt) {
+			return dservice.BrowserState{}, false, apperror.New(http.StatusConflict,
+				"the sign-in prompt is no longer open", err)
+		}
+		return dservice.BrowserState{}, false, err
+	}
+	return s.State(), true, nil
+}
+
+// nativeAnswerAuth is AnswerAuth on the desktop bridge.
+func (a *App) nativeAnswerAuth(ctx context.Context, convID string, in AuthAnswer, nb dservice.NativeBrowser) (dservice.BrowserState, bool, error) {
 	_, cur, err := a.nativeTabs(ctx, convID, nb)
 	if err != nil {
 		return dservice.BrowserState{}, false, err
@@ -128,26 +154,9 @@ func (a *App) AnswerAuth(ctx context.Context, convID string, in AuthAnswer) (dse
 		return dservice.BrowserState{}, false, apperror.New(http.StatusConflict,
 			"the sign-in prompt is no longer open", dservice.ErrNoAuthPrompt)
 	}
-	profile := a.nativeProfileOf(convID, cur.ID)
-	var username, password string
-	switch {
-	case in.LoginID != "":
-		l, err := a.savedAuthLogin(ctx, in.LoginID, profile, prompt.Origin)
-		if err != nil {
-			return dservice.BrowserState{}, false, err
-		}
-		pw, err := a.logins.Password(ctx, l.ID())
-		if err != nil {
-			return dservice.BrowserState{}, false, err
-		}
-		username, password = l.Username(), pw
-	case !in.Cancel:
-		username, password = in.Username, in.Password
-		if in.Save {
-			if err := a.saveAuthLogin(ctx, profile, prompt.Origin, username, password); err != nil {
-				return dservice.BrowserState{}, false, err
-			}
-		}
+	username, password, err := a.authCredentials(ctx, in, a.nativeProfileOf(convID, cur.ID), prompt.Origin)
+	if err != nil {
+		return dservice.BrowserState{}, false, err
 	}
 	if err := nb.AnswerAuth(ctx, convID, cur.ID, in.ID, in.Cancel, username, password); err != nil {
 		if errors.Is(err, dservice.ErrNoAuthPrompt) {
@@ -157,6 +166,33 @@ func (a *App) AnswerAuth(ctx context.Context, convID string, in AuthAnswer) (dse
 		return dservice.BrowserState{}, false, a.nativeDo(convID, cur.ID, err)
 	}
 	return a.nativeStatus(ctx, convID, nb)
+}
+
+// authCredentials resolves the answer's credentials for the prompt's
+// profile and origin: a saved login must belong to both — a credential
+// never crosses to a site it was not saved for — and a typed login
+// marked Save is stored first. A cancel resolves to no credentials.
+func (a *App) authCredentials(ctx context.Context, in AuthAnswer, profile, origin string) (username, password string, err error) {
+	switch {
+	case in.LoginID != "":
+		l, err := a.savedAuthLogin(ctx, in.LoginID, profile, origin)
+		if err != nil {
+			return "", "", err
+		}
+		pw, err := a.logins.Password(ctx, l.ID())
+		if err != nil {
+			return "", "", err
+		}
+		return l.Username(), pw, nil
+	case !in.Cancel:
+		if in.Save {
+			if err := a.saveAuthLogin(ctx, profile, origin, in.Username, in.Password); err != nil {
+				return "", "", err
+			}
+		}
+		return in.Username, in.Password, nil
+	}
+	return "", "", nil
 }
 
 // savedAuthLogin reads the login an auth answer names: missing, another

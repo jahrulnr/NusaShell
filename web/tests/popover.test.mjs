@@ -196,6 +196,70 @@ test('a re-render leaves a scrolled panel where the owner scrolled it', () => in
   }
 }));
 
+const EndHost = ({ open }) => html`<div><${ui.Popover} open=${open} layer="top" placement="bottom-end" label="Probe"><p>content</p></${ui.Popover}></div>`;
+
+test('a top-layer panel re-places when its width settles after it opens', () => inLayout('desktop', async () => {
+  const size = { w: 120, h: 100 };
+  const real = {};
+  for (const key of ['offsetWidth', 'offsetHeight', 'clientHeight', 'scrollHeight']) {
+    real[key] = Object.getOwnPropertyDescriptor(Element.prototype, key);
+    const px = key === 'offsetWidth' ? 'w' : 'h';
+    Object.defineProperty(Element.prototype, key, { configurable: true, get() { return this.getAttribute('role') === 'dialog' ? size[px] : 0; } });
+  }
+  const prevHtml = globalThis.HTMLElement;
+  const prevWidth = globalThis.innerWidth;
+  const prevMatch = globalThis.matchMedia;
+  const prevRO = globalThis.ResizeObserver;
+  const observers = [];
+  globalThis.HTMLElement = Element;
+  globalThis.innerWidth = 400;
+  globalThis.matchMedia = (query) => ({
+    matches: query.includes('min-width'),
+    addEventListener() {},
+    removeEventListener() {},
+  });
+  globalThis.ResizeObserver = class {
+    constructor(cb) { this.cb = cb; observers.push(this); }
+    observe() {}
+    unobserve() {}
+    disconnect() { this.disconnected = true; }
+  };
+  Object.defineProperty(Element.prototype, 'popover', {
+    configurable: true,
+    get() { return this.getAttribute('popover'); },
+    set(v) { if (v == null || v === false) this.removeAttribute('popover'); else this.setAttribute('popover', v === true ? 'auto' : String(v)); },
+  });
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  try {
+    render(html`<${EndHost} open=${false} />`, host);
+    // The anchor's right edge sits 20px inside the 400px window.
+    host.firstChild.getBoundingClientRect = () => ({ top: 200, bottom: 230, left: 340, right: 380, width: 40, height: 30 });
+    render(html`<${EndHost} open=${true} />`, host);
+    await sleep(5);
+    const panel = doc.querySelector('[role="dialog"]');
+    assert.equal(observers.length, 1, 'the open panel is observed');
+    assert.equal(panel.style.left, '260px');
+    // The width settles after the first placeTop (a utility class generated
+    // in-page, rows that load in): without a re-place the stale left would
+    // push the panel's right edge past the window.
+    size.w = 240;
+    observers[0].cb();
+    const left = parseFloat(panel.style.left);
+    assert.ok(left + 240 <= innerWidth - 8, `left ${left} + width 240 stays inside the window`);
+    assert.equal(panel.style.left, '140px');
+  } finally {
+    for (const [key, desc] of Object.entries(real)) Object.defineProperty(Element.prototype, key, desc);
+    delete Element.prototype.popover;
+    delete Element.prototype.showPopover;
+    globalThis.HTMLElement = prevHtml;
+    globalThis.innerWidth = prevWidth;
+    globalThis.matchMedia = prevMatch;
+    if (prevRO === undefined) delete globalThis.ResizeObserver; else globalThis.ResizeObserver = prevRO;
+    render(null, host);
+  }
+}));
+
 const ListHost = ({ open }) => html`<div><${ui.Popover} open=${open} layer="flow" scroll="list" placement="top-end" label="Probe"><header>Head</header><div data-scroll="list"><p>row</p></div></${ui.Popover}></div>`;
 
 test('a re-render writes no scroll position into a list panel', () => inLayout('desktop', async () => {

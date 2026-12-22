@@ -11,7 +11,7 @@ import { wasStable } from '../lib/socket.js';
 import { tabLabel, tabsForStrip, browserTabCandidate } from '../lib/browsertabs.js';
 import { inDesktopShell } from '../lib/desktopshell.js';
 import { Icon } from './icons.js';
-import { cx, Button, Checkbox, Dialog, ErrorBlock, IconButton, Marker, Select, Popover } from './ui.js';
+import { cx, Button, Checkbox, ErrorBlock, IconButton, Marker, Popover, usePopoverOpen } from './ui.js';
 import { ReferenceSource, ReferenceMenuItem } from './reference-source.js';
 import { openPreview } from './preview.js';
 import { BROWSER_IDENTITY } from '../lib/disclosures.js';
@@ -276,7 +276,7 @@ function useLiveView(convID, on, onClosed) {
         }
         const m = JSON.parse(e.data);
         if (m.type === 'hello') setV((x) => ({ ...x, viewer: m.viewer }));
-        else if (m.type === 'state') setV((x) => ({ ...x, state: { page: m.page, device: m.device, lease: m.lease, profile: m.profile, tabs: m.tabs, loginOffer: m.loginOffer, recording: m.recording, agentPointer: m.agentPointer } }));
+        else if (m.type === 'state') setV((x) => ({ ...x, state: { page: m.page, device: m.device, lease: m.lease, profile: m.profile, tabs: m.tabs, loginOffer: m.loginOffer, recording: m.recording, agentPointer: m.agentPointer, authPrompt: m.authPrompt } }));
         else if (m.type === 'refused') toast(m.message, 'error');
         else if (m.type === 'keyboard') keyboard.current(m.editable);
         else if (m.type === 'closed') { onClosed(); sock.close(); }
@@ -369,6 +369,12 @@ export function BrowserPanel({ room: r, browser: b }) {
   const currentProfile = native ? b.profile : st?.profile;
   const desktopShell = inDesktopShell();
   const page = st?.page || b.page || {};
+  // The certificate banner is desktop-native only; the sign-in dialog
+  // shows in both modes. The status carries them for the current tab
+  // and the panel renders exactly what it carries — nothing is
+  // inferred from the URL, a 401 page, or an error string.
+  const cert = native ? b.certificate || null : null;
+  const prompt = native ? b.authPrompt || null : st?.authPrompt || null;
   useEffect(() => { if (!editingUrl) setUrl(page.url || ''); }, [page.url, editingUrl]);
   // The last real page is kept with the thread's view, so the start form
   // offers it again once this session has closed.
@@ -377,8 +383,6 @@ export function BrowserPanel({ room: r, browser: b }) {
   }, [page.url]);
   // Saved logins for the page the tab is on, to fill on the owner's pick.
   const [logins, setLogins] = useState([]);
-  // A pick resets its list to its prompt, which a new key remounts.
-  const [fillKey, setFillKey] = useState(0);
   // The identity notice is dismissed per browser session; a storage that is
   // missing or throws leaves it visible and the dismissal still applies.
   const [identitySeen, setIdentitySeen] = useState(() => {
@@ -391,7 +395,7 @@ export function BrowserPanel({ room: r, browser: b }) {
   useEffect(() => {
     if (!b.open || !b.panel || !page.url) return;
     api.pageLogins(b.id).then((res) => setLogins(res.data || []), () => setLogins([]));
-  }, [page.url, currentProfile, st?.loginOffer?.id, b.loginOffer?.id, b.authPrompt?.id, b.certificate?.host, b.open, b.panel]);
+  }, [page.url, currentProfile, st?.loginOffer?.id, b.loginOffer?.id, prompt?.id, cert?.host, b.open, b.panel]);
   useEffect(() => {
     if (!b.open || !b.panel || profiles) return;
     api.browserProfiles().then((res) => setProfiles(res.data || []), () => setProfiles([]));
@@ -490,12 +494,21 @@ export function BrowserPanel({ room: r, browser: b }) {
     api.browserLoginOffer(b.id, { id: offer.id, save }).then((res) => {
       if (b.applyStatus) b.applyStatus(res); else b.reload();
     }));
-  // The certificate banner and the sign-in dialog are desktop-native
-  // only: the status carries them for the current tab and the panel
-  // renders exactly what it carries — nothing is inferred from the URL,
-  // a 401 page, or an error string.
-  const cert = native ? b.certificate || null : null;
-  const prompt = native ? b.authPrompt || null : null;
+  // The login chip's save and fill are the banner's and select's old
+  // calls: native answers REST, chromedp sends the socket frame.
+  const decideOffer = (save) => {
+    if (native) { decideLogin(save); return; }
+    if (offer) live.send({ type: 'login', id: offer.id, save });
+  };
+  const fillLogin = (id) => {
+    if (native) {
+      run('autofill', () => api.browserAutofill(b.id, id).then((res) => {
+        if (b.applyStatus) b.applyStatus(res); else b.reload();
+      }));
+      return;
+    }
+    live.send({ type: 'autofill', id });
+  };
   const [certDismissed, setCertDismissed] = useState(null);
   const [certError, setCertError] = useState('');
   const [auth, setAuth] = useState(null);
@@ -520,7 +533,7 @@ export function BrowserPanel({ room: r, browser: b }) {
         authWasOpen.current = true;
         authAnswered.current = false;
         setAuthTimeout(false);
-        setAuth({ id: prompt.id, origin: prompt.origin || '', realm: prompt.realm || '', user: '', pass: '', save: false, err: '' });
+        setAuth({ id: prompt.id, origin: prompt.origin || '', realm: prompt.realm || '', user: '', pass: '', save: false, err: '', showPass: false });
       }
     } else {
       if (authWasOpen.current && !authAnswered.current) setAuthTimeout(true);
@@ -617,6 +630,8 @@ export function BrowserPanel({ room: r, browser: b }) {
   const tabs = tabsForStrip(serverTabs, page);
   const single = !serverTabs?.length;
   const linked = native || live.conn === 'open';
+  // The login chip's saved-logins popover names the page's host.
+  const pageHost = (() => { try { return new URL(page.url || '').host; } catch { return ''; } })();
   // The shell composites the tab the status marks active; with none, or
   // outside the desktop app, the panel body gets no slot at all.
   const activeTab = native ? (serverTabs || []).find((t) => t.active) || null : null;
@@ -711,19 +726,11 @@ export function BrowserPanel({ room: r, browser: b }) {
   };
 
   return html`<div class="browser-split-view relative flex-1 min-h-0 flex flex-col">
-    <div class="flex items-center justify-end gap-2 h-9 px-3 border-b border-line shrink-0 min-w-0">
-      ${currentProfile && html`<${Select} dense label="Browser profile" deferSelection disabled=${!linked || !!pending.profile} value=${currentProfile} onChange=${switchProfile}
-        class="min-w-0! w-28 shrink-0" options=${profileOptions} />`}
-      <button type="button" aria-pressed=${consoleOpen} onClick=${() => setConsoleOpen(!consoleOpen)} title="Page console: logs, errors, and scripts" aria-label="Console"
-        class=${cx('h-6 px-2 rounded-md text-[12px] inline-flex items-center gap-1 hover:bg-hover shrink-0', consoleOpen ? 'text-accent' : 'text-muted hover:text-fg')}>
-        <${Icon} name="terminal" size=${12} /><span class="hidden sm:inline">Console</span></button>
-      <button type="button" onClick=${end} class="h-6 px-2 rounded-md text-[12px] text-muted hover:text-bad hover:bg-hover shrink-0">End session</button>
-    </div>
     ${currentProfile && !identitySeen && showIdentity && html`<div class="flex items-center gap-2 px-3 py-1.5 border-b border-line bg-raised/40 text-[12px] shrink-0">
       <span class="flex-1 min-w-0 text-muted">${BROWSER_IDENTITY}</span>
       <button type="button" class="h-6 px-2 rounded-md text-muted hover:bg-hover shrink-0" onClick=${dismissIdentity}>Dismiss</button>
     </div>`}
-    ${(!native || tabs.length > 1) && html`<div role="tablist" aria-label="Browser tabs" onKeyDown=${tabKeys}
+    <div role="tablist" aria-label="Browser tabs" onKeyDown=${tabKeys}
       class="browser-tabs flex items-end gap-1 px-2 pt-1.5 border-b border-line shrink-0 overflow-x-auto min-w-0">
       ${tabs.map((t) => {
         const label = tabLabel(t);
@@ -746,7 +753,7 @@ export function BrowserPanel({ room: r, browser: b }) {
       })}
       <button type="button" aria-label="New tab" title="New tab" disabled=${!linked} onClick=${newTab}
         class="h-7 px-2 mb-0.5 rounded-md text-[13px] text-muted hover:text-fg hover:bg-hover shrink-0 disabled:opacity-50">+</button>
-    </div>`}
+    </div>
     <div class="browser-toolbar relative flex items-center gap-1 px-2 h-10 border-b border-line shrink-0">
       <${IconButton} icon="arrowLeft" size=${15} label="Back"
         disabled=${native ? !!pending.back : !driving}
@@ -761,29 +768,34 @@ export function BrowserPanel({ room: r, browser: b }) {
           run(page.loading ? 'stop' : 'reload', () => (page.loading ? api.browserStop(b.id) : api.browserReload(b.id)).then(() => b.reload()));
         }} />
       ${page.loading && html`<span class="browser-loading" aria-hidden="true"></span>`}
-      <form noValidate class="flex-1 min-w-0 flex" onSubmit=${(e) => { e.preventDefault(); navigate(url); }}>
+      <form noValidate class="flex-1 min-w-0 flex items-center gap-1 h-7 rounded-md bg-raised border border-line px-1" onSubmit=${(e) => { e.preventDefault(); navigate(url); }}>
+        <${SiteChip} url=${page.url} cert=${cert} certCode=${certCode} certError=${certError} certBusy=${!!pending.certificate} onTrust=${trustCert} />
         <${AddressInput} id="browser-address" value=${url} readOnly=${!native && !driving} aria-label="Address" profile=${currentProfile}
           onFocus=${() => (driving || native) && setEditingUrl(true)} onBlur=${() => setEditingUrl(false)} onInput=${setUrl}
           onGo=${(u) => { setUrl(u); navigate(u); }}
-          class=${cx('w-full h-7 rounded-md bg-raised border border-line px-2 text-[12px] font-mono outline-none focus:border-accent', !(driving || native) && 'text-faint')} />
+          class=${cx('w-full h-6 px-1.5 text-[12px] font-mono outline-none bg-transparent border-0', !(driving || native) && 'text-faint')} />
+        <${LoginChip} offer=${offer} logins=${logins} host=${pageHost} profile=${currentProfile} canType=${native || driving}
+          offerBusy=${!!pending.loginOffer} autofillBusy=${!!pending.autofill} onDecide=${decideOffer} onAutofill=${fillLogin} />
       </form>
-      <div class="browser-device-tools flex items-center gap-1 shrink-0">
-        ${logins.length > 0 && (native || driving) && html`<div title="The saved credential is typed into the page this thread is driving"><${Select} dense key=${'login' + fillKey} label="Fill a saved login" class="min-w-0! w-24" value="" disabled=${!!pending.autofill}
-          onChange=${(id) => {
-            if (!id) return;
-            if (native) run('autofill', () => api.browserAutofill(b.id, id).then((res) => {
-              if (b.applyStatus) b.applyStatus(res); else b.reload();
-            }));
-            else live.send({ type: 'autofill', id });
-            setFillKey((k) => k + 1);
-          }}
-          options=${[{ value: '', text: 'Fill login…' }, ...logins.map((l) => ({ value: l.id, text: l.username || '(no username)' }))]} /></div>`}
-        <div title=${mode === 'responsive' ? 'The page is sized to the live view pane' : ''}>
-          <${Select} dense label="Device" class="min-w-0! w-32" deferSelection
-            disabled=${native ? (!mode || !!pending.device) : (!driving || live.conn !== 'open' || !mode)} value=${mode} onChange=${chooseDevice}
-            options=${[...(mode === 'custom' ? [{ value: 'custom', text: 'Custom' }] : []), ...(mode === '' ? [{ value: '', text: 'Loading device…' }] : []), ...DEVICES.map((d) => ({ value: d.value, text: d.text }))]} />
-        </div>
-      </div>
+      ${!!r.id && (!native || ann) && html`<button type="button" aria-label="Annotate" aria-pressed=${native ? annArmed : mark.on}
+        disabled=${native ? !!pending.annotateMode : (live.conn !== 'open' || !!st?.recording)}
+        title=${native ? (annArmed ? 'Click an element in the page to annotate it' : 'Annotate marks the page for your next message')
+          : (st?.recording ? 'Stop recording to annotate' : 'Mark elements, regions or the page for your next message')}
+        onClick=${() => native ? setAnnotateMode(!annArmed) : mark.set(!mark.on)}
+        class=${cx('h-6 px-2 rounded-md border inline-flex items-center gap-1 disabled:opacity-50 shrink-0', (native ? annArmed : mark.on) ? 'border-accent bg-accent/15 text-accent' : 'border-line hover:bg-hover')}>
+        <${Icon} name="pin" size=${12} /><span class="browser-tool-label">Annotate</span></button>`}
+      ${native && ann && !!r.id && annArmed && !mark.picking && html`<button type="button" class="h-6 px-2 rounded-md border border-line hover:bg-hover disabled:opacity-50 shrink-0" disabled=${mark.picking || !!mark.pending}
+        onClick=${() => mark.pickNative({ kind: 'page' })} title="Annotate the whole page">Whole page</button>`}
+      ${native && ann && !!r.id && mark.picking && html`<span class="text-muted text-[12px] shrink-0">Marking…</span>`}
+      ${!rec && !!r.id && html`<button type="button" aria-label="Record" disabled=${mark.on || (native && !!pending.recording)} title=${mark.on ? 'Stop annotating to record' : ''}
+        onClick=${() => native ? recordAct('start') : live.send({ type: 'record' })}
+        class="h-6 px-2 rounded-md border border-line hover:bg-hover inline-flex items-center gap-1.5 disabled:opacity-50 shrink-0">
+        <span class="size-2 rounded-full bg-bad"></span><span class="browser-tool-label">Record</span></button>`}
+      <${BrowserOptionsMenu} room=${r} rec=${rec} mode=${mode}
+        profileDisabled=${!linked || !!pending.profile} deviceDisabled=${native ? (!mode || !!pending.device) : (!driving || live.conn !== 'open' || !mode)}
+        currentProfile=${currentProfile} profileOptions=${profileOptions}
+        consoleOpen=${consoleOpen} onConsole=${() => setConsoleOpen(!consoleOpen)}
+        onProfile=${switchProfile} onDevice=${chooseDevice} onEnd=${end} />
     </div>
     ${!native && html`<div class="flex items-center gap-2 px-3 py-1.5 border-b border-line text-[12px] shrink-0">
       <span class=${cx('size-1.5 rounded-full', live.conn === 'open' ? 'bg-ok' : 'bg-warn')}></span>
@@ -792,73 +804,252 @@ export function BrowserPanel({ room: r, browser: b }) {
       </span>
       ${mark.on && html`<button type="button" class="h-6 px-2 rounded-md border border-line hover:bg-hover disabled:opacity-50 shrink-0" disabled=${mark.picking || !!mark.pending}
         onClick=${mark.page} title="Annotate the whole page">Whole page</button>`}
-      ${!!r.id && html`<button type="button" aria-pressed=${mark.on} disabled=${live.conn !== 'open' || !!st?.recording}
-        title=${st?.recording ? 'Stop recording to annotate' : 'Mark elements, regions or the page for your next message'}
-        onClick=${() => mark.set(!mark.on)}
-        class=${cx('h-6 px-2 rounded-md border inline-flex items-center gap-1 disabled:opacity-50 shrink-0', mark.on ? 'border-accent bg-accent/15 text-accent' : 'border-line hover:bg-hover')}>
-        <${Icon} name="pin" size=${12} /> Annotate</button>`}
       ${mark.on ? null : driving
         ? html`<button type="button" class="h-6 px-2 rounded-md border border-line hover:bg-hover shrink-0" onClick=${() => live.send({ type: 'release' })}>Release</button>`
         : html`<button type="button" class="h-6 px-2 rounded-md bg-accent text-accent-fg hover:opacity-90 shrink-0" onClick=${() => live.send({ type: 'takeover' })}>Take over</button>`}
     </div>`}
-    ${!!r.id && html`<${RecordingBar} room=${r} rec=${rec} send=${live.send} act=${native ? recordAct : null} busy=${!!pending.recording} disabled=${mark.on}
-      lead=${native && ann && !!r.id ? html`<button type="button" aria-pressed=${annArmed} disabled=${!!pending.annotateMode}
-        title=${annArmed ? 'Click an element in the page to annotate it' : 'Annotate marks the page for your next message'}
-        onClick=${() => setAnnotateMode(!annArmed)}
-        class=${cx('h-6 px-2 rounded-md border inline-flex items-center gap-1 disabled:opacity-50 shrink-0', annArmed ? 'border-accent bg-accent/15 text-accent' : 'border-line hover:bg-hover')}>
-        <${Icon} name="pin" size=${12} /> Annotate</button>
-      ${annArmed && !mark.picking && html`<button type="button" class="h-6 px-2 rounded-md border border-line hover:bg-hover disabled:opacity-50 shrink-0" disabled=${mark.picking || !!mark.pending}
-        onClick=${() => mark.pickNative({ kind: 'page' })} title="Annotate the whole page">Whole page</button>`}
-      ${mark.picking && html`<span class="text-muted">Marking…</span>`}` : null} />`}
-    ${cert && !certHidden && html`<div class="px-3 py-2 border-b border-line bg-warn/10 text-[12px] shrink-0" role="alert">
-      <div class="font-medium text-fg">Certificate not trusted</div>
-      <div class="text-muted mt-0.5">${cert.host} uses a certificate this browser does not trust (${certCode}). Trust it only if you know this server.</div>
-      ${certError && html`<${ErrorBlock} class="mt-2" title="The certificate was not trusted" message=${certError} />`}
-      <div class="flex items-center gap-2 mt-2">
-        <button type="button" class="h-6 px-2 rounded-md bg-accent text-accent-fg disabled:opacity-50" disabled=${!!pending.certificate} onClick=${trustCert}>Trust and reload</button>
-        <button type="button" class="h-6 px-2 rounded-md text-muted hover:bg-hover" onClick=${() => setCertDismissed({ host: cert.host, code: cert.code })}>Dismiss</button>
-      </div>
-    </div>`}
+    ${rec && html`<${RecordingBar} rec=${rec} send=${live.send} act=${native ? recordAct : null} busy=${!!pending.recording} />`}
     ${authTimeout && html`<div class="flex items-center px-3 py-1.5 border-b border-line text-[12px] shrink-0" role="status">
       <span class="flex-1 min-w-0 text-muted">The sign-in prompt timed out. Reload the page to try again.</span>
     </div>`}
-    ${offer && html`<div class="flex items-center gap-2 px-3 py-2 border-b border-line bg-accent/10 text-[12px] shrink-0" role="alert">
-      <${Icon} name="key" size=${14} class="text-accent shrink-0" />
-      <span class="flex-1 min-w-0">Save the login${offer.username ? html` for <b>${offer.username}</b>` : ''} at <span class="font-mono">${offer.origin}</span> in the ${currentProfile} profile? The credential is typed into the page this thread is driving.</span>
-      <button type="button" class="h-6 px-2 rounded-md text-muted hover:bg-hover" disabled=${!!pending.loginOffer} onClick=${() => native ? decideLogin(false) : live.send({ type: 'login', id: offer.id, save: false })}>Not now</button>
-      <button type="button" class="h-6 px-2 rounded-md bg-accent text-accent-fg" disabled=${!!pending.loginOffer} onClick=${() => native ? decideLogin(true) : live.send({ type: 'login', id: offer.id, save: true })}>Save</button>
-    </div>`}
-    ${nativeSlot && html`<div data-native-browser-slot data-conversation-id=${b.id} data-tab-id=${nativeSlot.id} class="flex-1 min-h-0 min-w-0 ml-2"></div>`}
-    ${native && !nativeSlot && html`<div class="flex-1 min-h-0 grid place-items-center w-full">${!desktopShell && html`<span class="text-muted text-[13px]">This browser runs in NusaShell Desktop.</span>`}</div>`}
-    ${!native && html`<div ref=${view} class=${cx('flex-1 min-h-0 flex items-center justify-center bg-raised/40 relative overflow-hidden', fitting ? 'p-0' : 'p-3')}>
-      ${live.frame
-        ? html`<img ref=${img} src=${live.frame} alt=${'Live view of ' + (page.title || page.url || 'the browser')} draggable="false" ...${pointer}
-            class=${cx('max-w-full max-h-full border bg-white select-none touch-none', !fitting && 'rounded-lg', mark.on ? 'border-accent cursor-crosshair' : driving ? 'border-accent cursor-default' : 'border-line')} />`
-        : html`<span class="text-muted text-[13px]">Waiting for the first frame…</span>`}
-      ${mark.on && html`<${MarkOverlay} mark=${mark} onView=${onView} room=${r} />`}
-      ${live.frame && st?.agentPointer && html`<${AgentPointer} pointer=${st.agentPointer} onView=${onView} />`}
-      <textarea ref=${typing} aria-label="Type into the page" autocomplete="off" autocapitalize="off" spellcheck="false"
-        onKeyDown=${onKeyDown} onInput=${onInput} onPaste=${onPaste}
-        class="absolute left-0 bottom-0 w-px h-px opacity-0 pointer-events-none"></textarea>
-    </div>`}
+    <div class="relative flex-1 min-h-0 min-w-0 flex flex-col">
+      ${nativeSlot && html`<div data-native-browser-slot data-conversation-id=${b.id} data-tab-id=${nativeSlot.id} class="flex-1 min-h-0 min-w-0 ml-2"></div>`}
+      ${native && !nativeSlot && html`<div class="flex-1 min-h-0 grid place-items-center w-full">${!desktopShell && html`<span class="text-muted text-[13px]">This browser runs in NusaShell Desktop.</span>`}</div>`}
+      ${!native && html`<div ref=${view} class=${cx('flex-1 min-h-0 flex items-center justify-center bg-raised/40 relative overflow-hidden', fitting ? 'p-0' : 'p-3')}>
+        ${live.frame
+          ? html`<img ref=${img} src=${live.frame} alt=${'Live view of ' + (page.title || page.url || 'the browser')} draggable="false" ...${pointer}
+              class=${cx('max-w-full max-h-full border bg-white select-none touch-none', !fitting && 'rounded-lg', mark.on ? 'border-accent cursor-crosshair' : driving ? 'border-accent cursor-default' : 'border-line')} />`
+          : html`<span class="text-muted text-[13px]">Waiting for the first frame…</span>`}
+        ${mark.on && html`<${MarkOverlay} mark=${mark} onView=${onView} room=${r} />`}
+        ${live.frame && st?.agentPointer && html`<${AgentPointer} pointer=${st.agentPointer} onView=${onView} />`}
+        <textarea ref=${typing} aria-label="Type into the page" autocomplete="off" autocapitalize="off" spellcheck="false"
+          onKeyDown=${onKeyDown} onInput=${onInput} onPaste=${onPaste}
+          class="absolute left-0 bottom-0 w-px h-px opacity-0 pointer-events-none"></textarea>
+      </div>`}
+      ${cert && !certHidden && html`<${CertificateCard} cert=${cert} code=${certCode} error=${certError} busy=${!!pending.certificate}
+        onTrust=${trustCert} onDismiss=${() => setCertDismissed({ host: cert.host, code: cert.code })} />`}
+      ${auth && html`<${SignInCard} auth=${auth} busy=${!!pending.auth} host=${authHost} login=${authLogin}
+        onAnswer=${answerAuth} onPatch=${(patch) => setAuth((a) => (a ? { ...a, ...patch } : a))} />`}
+    </div>
     ${consoleOpen && html`<${ConsolePanel} id=${b.id} page=${page} onClose=${() => setConsoleOpen(false)} />`}
-    ${auth && html`<${Dialog} open=${true} onClose=${() => answerAuth({ cancel: true })} title=${'Sign in to ' + authHost}
-      footer=${html`<${Button} kind="ghost" disabled=${!!pending.auth} onClick=${() => answerAuth({ cancel: true })}>Cancel</${Button}>
-        <${Button} kind="primary" disabled=${!!pending.auth || !auth.user || !auth.pass} onClick=${() => answerAuth({ username: auth.user, password: auth.pass, save: auth.save })}>Sign in</${Button}>`}>
-      <div class="flex flex-col gap-4">
-        <p class="text-[13px] text-muted">${auth.realm ? auth.realm + ' asks for a username and password.' : 'This site asks for a username and password.'}</p>
-        ${auth.err && html`<p class="text-[12px] text-bad" role="alert">${auth.err}</p>`}
-        ${authLogin && html`<${Button} class="self-start" disabled=${!!pending.auth}
-          onClick=${() => answerAuth({ loginId: authLogin.id })}>Use saved login · ${authLogin.username || '(no username)'}</${Button}>`}
-        <label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">Username</span>
-          <input class=${inputCls} type="text" autocomplete="username" value=${auth.user} disabled=${!!pending.auth}
-            onInput=${(e) => setAuth((a) => a && { ...a, user: e.target.value })} /></label>
-        <label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">Password</span>
-          <input class=${inputCls} type="password" autocomplete="off" value=${auth.pass} disabled=${!!pending.auth}
-            onInput=${(e) => setAuth((a) => a && { ...a, pass: e.target.value })} /></label>
-        <${Checkbox} checked=${auth.save} onChange=${(v) => setAuth((a) => a && { ...a, save: v })}>Save this login</${Checkbox}>
+  </div>`;
+}
+
+// SiteChip is the address bar's left chip: the page's security state read
+// only from page.url's scheme and host and the certificate the status
+// carries — nothing else is inferred. Its site-information popover never
+// opens on its own.
+function SiteChip({ url, cert, certCode, certError, certBusy, onTrust }) {
+  let proto = '', host = '';
+  try { const u = new URL(url || ''); proto = u.protocol; host = u.host; } catch { /* no chip */ }
+  const kind = cert ? 'cert' : proto === 'http:' ? 'http' : proto === 'https:' ? 'https' : null;
+  const [open, setOpen] = usePopoverOpen(!!kind);
+  if (!kind) return null;
+  const title = host || (kind === 'cert' ? cert.host : '');
+  return html`<span class="relative shrink-0">
+    <button type="button" onClick=${() => setOpen(!open)}
+      aria-label=${kind === 'https' ? 'View site information' : 'Not secure, view site information'}
+      class=${cx('h-5 px-1.5 rounded-md inline-flex items-center justify-center gap-1 text-[11px] font-medium hover:bg-hover', kind === 'cert' ? 'text-bad' : 'text-muted')}>
+      ${kind === 'https' ? html`<${Icon} name="lock" size=${11} />` : 'Not secure'}
+    </button>
+    <${Popover} open=${open} onClose=${() => setOpen(false)} label="Site information" placement="bottom-start" layer="top" class="w-64 p-0">
+      <div class="px-3 py-2.5 flex flex-col gap-1">
+        <div class="text-[13px] font-medium truncate">${title}</div>
+        ${kind === 'https' && html`<div class="text-[12px] text-muted">Connection is secure</div>`}
+        ${kind === 'http' && html`<div class="text-[12px] text-muted">Connection is not secure</div>
+          <div class="text-[12px] text-muted">Don't enter passwords or other sensitive information on this site.</div>`}
+        ${kind === 'cert' && html`<div class="text-[12px] font-medium text-bad">Certificate not trusted</div>
+          <div class="text-[12px] text-muted">${cert.host} uses a certificate this browser does not trust (${certCode}). Trust it only if you know this server.</div>
+          ${certError && html`<${ErrorBlock} class="mt-1" title="The certificate was not trusted" message=${certError} />`}
+          <div class="mt-1.5"><button type="button" disabled=${certBusy}
+            onClick=${onTrust}
+            class="h-7 px-2.5 rounded-md bg-accent text-accent-fg text-[12px] font-medium disabled:opacity-50">Trust and reload</button></div>`}
       </div>
-    </${Dialog}>`}
+    </${Popover}>
+  </span>`;
+}
+
+// LoginChip is the address bar's right chip: the save-login offer as an
+// accent pill, or the key that opens the page's saved logins. It shows
+// only while the thread can type into the page, and its popovers never
+// open on their own.
+function LoginChip({ offer, logins, host, profile, canType, offerBusy, autofillBusy, onDecide, onAutofill }) {
+  const show = canType && (!!offer || logins.length > 0);
+  const [open, setOpen] = usePopoverOpen(show);
+  if (!show) return null;
+  let offerHost = '';
+  try { offerHost = new URL(offer?.origin || '').host || offer?.origin || ''; } catch { offerHost = offer?.origin || ''; }
+  return html`<span class="relative shrink-0">
+    ${offer
+      ? html`<button type="button" onClick=${() => setOpen(!open)} aria-label="Save login?"
+        class="h-5 px-1.5 rounded-md inline-flex items-center gap-1 text-[11px] font-medium bg-accent/15 text-accent hover:bg-accent/25">
+        <${Icon} name="key" size=${11} /> Save login?</button>`
+      : html`<button type="button" onClick=${() => setOpen(!open)} aria-label="Saved logins"
+        class="h-5 px-1 rounded-md inline-flex items-center justify-center text-muted hover:bg-hover hover:text-fg">
+        <${Icon} name="key" size=${12} /></button>`}
+    <${Popover} open=${open} onClose=${() => setOpen(false)}
+      label=${offer ? 'Save this login?' : `Saved logins for ${host}`} placement="bottom-end" layer="top" class="w-64 py-1">
+      ${offer
+        ? html`<div class="px-3 pt-2.5 pb-1 flex flex-col gap-0.5">
+            <div class="text-[13px] font-medium">Save this login?</div>
+            <div class="text-[12px] truncate">${offer.username ? `${offer.username} · ${offerHost}` : offerHost}</div>
+            <div class="text-[12px] text-muted">Saved in the ${profile} profile.</div>
+          </div>
+          <div class="flex justify-end gap-2 px-3 pb-2.5 pt-1.5">
+            <button type="button" disabled=${offerBusy} onClick=${() => { setOpen(false); onDecide(false); }}
+              class="h-7 px-2.5 rounded-md text-[12px] text-muted hover:bg-hover disabled:opacity-50">Not now</button>
+            <button type="button" disabled=${offerBusy} onClick=${() => { setOpen(false); onDecide(true); }}
+              class="h-7 px-2.5 rounded-md bg-accent text-accent-fg text-[12px] font-medium disabled:opacity-50">Save login</button>
+          </div>`
+        : html`<div class="px-3 pt-2 pb-1 text-[13px] font-medium">Saved logins for ${host}</div>
+          <div class="flex flex-col">
+            ${logins.map((l) => html`<div key=${l.id} class="flex items-center gap-2 px-3 py-1.5">
+              <span class="flex-1 min-w-0 truncate text-[12px]">${l.username || '(no username)'}</span>
+              <button type="button" disabled=${autofillBusy} onClick=${() => { setOpen(false); onAutofill(l.id); }}
+                class="h-6 px-2 rounded-md text-[12px] text-muted hover:bg-hover disabled:opacity-50 shrink-0">Fill</button>
+            </div>`)}
+          </div>`}
+    </${Popover}>
+  </span>`;
+}
+
+// BrowserOptionsMenu is the toolbar's ⋯ menu: the session's profile and
+// device as radio groups, the console toggle, the recordings popover,
+// and End session. Profile and device picks keep the selects' old
+// disabled rules; Custom stays listed only while it is the mode, and is
+// never selectable.
+function BrowserOptionsMenu({ room: r, rec, mode, profileDisabled, deviceDisabled, currentProfile, profileOptions, consoleOpen, onConsole, onProfile, onDevice, onEnd }) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [recOpen, setRecOpen] = useState(false);
+  const item = 'w-full flex items-center gap-2 px-3 h-9 text-left text-[13px] hover:bg-hover disabled:opacity-50 disabled:hover:bg-transparent';
+  const pick = (close, fn) => () => { close(); fn(); };
+  const radio = (o, fn) => html`<button type="button" role="menuitemradio" aria-checked=${o.checked} disabled=${o.disabled}
+    onClick=${pick(() => setMenuOpen(false), () => fn(o.value))} class=${item}>
+    <span class="w-4 shrink-0 flex justify-center">${o.checked && html`<${Icon} name="check" size=${13} />`}</span>
+    <span class="truncate">${o.text}</span></button>`;
+  const deviceItems = [
+    ...(mode === 'custom' ? [{ value: 'custom', text: 'Custom', checked: true, disabled: true }] : []),
+    ...(mode === '' ? [{ value: '', text: 'Loading device…', checked: false, disabled: true }] : []),
+    ...DEVICES.map((d) => ({ value: d.value, text: d.text, checked: mode === d.value, disabled: deviceDisabled })),
+  ];
+  return html`<span class="relative shrink-0">
+    <${IconButton} icon="more" size=${15} label="Browser options" onClick=${() => { setRecOpen(false); setMenuOpen(!menuOpen); }} />
+    <${Popover} open=${menuOpen} onClose=${() => setMenuOpen(false)} label="Browser options" placement="bottom-end" layer="top" class="w-60 py-1">
+      <div role="menu">
+        ${profileOptions.length > 0 && html`<div role="group" aria-label="Profile">
+          <div class="px-3 pt-2 pb-1 text-[11px] font-medium uppercase tracking-wide text-faint">Profile</div>
+          ${profileOptions.map((o) => radio({ value: o.value, text: o.text, checked: o.value === currentProfile, disabled: profileDisabled }, onProfile))}
+        </div>`}
+        <div role="group" aria-label="Device">
+          <div class="px-3 pt-2 pb-1 text-[11px] font-medium uppercase tracking-wide text-faint">Device</div>
+          ${deviceItems.map((o) => radio(o, onDevice))}
+        </div>
+        <button type="button" role="menuitem" onClick=${pick(() => setMenuOpen(false), onConsole)} class=${item}>
+          <span class="w-4 shrink-0"></span><span>${consoleOpen ? 'Hide console' : 'Show console'}</span></button>
+        ${r.id && html`<button type="button" role="menuitem" onClick=${() => { setMenuOpen(false); setRecOpen(true); }} class=${item}>
+          <span class="w-4 shrink-0"></span><span>Recordings…</span></button>`}
+        <div role="separator" class="my-1 border-t border-line"></div>
+        <button type="button" role="menuitem" onClick=${pick(() => setMenuOpen(false), onEnd)} class=${cx(item, 'text-bad')}>
+          <span class="w-4 shrink-0"></span><span>End session</span></button>
+      </div>
+    </${Popover}>
+    ${r.id && html`<${Popover} open=${recOpen} onClose=${() => setRecOpen(false)} label="Recordings" placement="bottom-end" layer="top" class="w-72 py-1">
+      <div class="px-3 pt-2 pb-1 text-[13px] font-medium">Recordings</div>
+      <${RecordingList} room=${r} rec=${rec} onDone=${() => setRecOpen(false)} />
+    </${Popover}>`}
+  </span>`;
+}
+
+// RecordingList is the ⋯ menu's recordings popover body: the thread's
+// finished recordings, each opening its summary or attaching to the next
+// message. It loads when the popover mounts and refreshes while a
+// recording's status moves.
+function RecordingList({ room: r, rec, onDone }) {
+  const [list, setList] = useState(null);
+  useEffect(() => {
+    let live = true;
+    api.recordings(r.id).then((res) => { if (live) setList(res.data || []); }, () => { if (live) setList([]); });
+    return () => { live = false; };
+  }, [r.id, rec?.status]);
+  const done = (list || []).filter((x) => x.status === 'completed' || x.status === 'interrupted');
+  if (list === null) return html`<div class="px-3 py-2 text-[12px] text-muted">Loading…</div>`;
+  if (!done.length) return html`<div class="px-3 py-2 text-[12px] text-faint">No recordings yet</div>`;
+  return html`<div class="flex flex-col pb-1">${done.map((x) => html`<div key=${x.id} class="flex items-center gap-2 px-3 py-1.5">
+    <span class="flex-1 min-w-0 truncate text-[12px] text-muted">${new Date(x.createdAt).toLocaleString()} · ${x.counts?.events || 0} events${x.status === 'interrupted' ? ' · cut off' : ''}</span>
+    <button type="button" class="h-6 px-2 rounded-md text-[12px] text-muted hover:bg-hover shrink-0"
+      onClick=${() => openPreview(api.recordingSummaryURL(r.id, x.id), 'Recording summary.txt')}>Open summary</button>
+    <button type="button" class="h-6 px-2 rounded-md text-[12px] text-muted hover:bg-hover shrink-0"
+      onClick=${() => {
+        r.recording = { id: x.id, status: x.status || '', label: 'Recording ' + new Date(x.createdAt || 0).toLocaleString() };
+        toast('Recording attached to your next message.', 'info');
+        emit();
+        onDone?.();
+      }}>Attach</button>
+  </div>`)}</div>`;
+}
+
+// SignInCard is the HTTP sign-in prompt as a card over the page area —
+// panel-scoped, not the app-wide dialog. Esc cancels like Cancel, Enter
+// in the form submits, and every answer clears the password.
+function SignInCard({ auth, busy, host, login, onAnswer, onPatch }) {
+  const userRef = useRef();
+  // A new prompt id earns one focus on the username field — polls of the
+  // same prompt never pull focus back, and Esc reaches the card's own
+  // keydown from there.
+  useEffect(() => { userRef.current?.focus({ preventScroll: true }); }, [auth.id]);
+  const submit = (e) => {
+    e.preventDefault();
+    if (busy || !auth.user || !auth.pass) return;
+    onAnswer({ username: auth.user, password: auth.pass, save: auth.save });
+  };
+  return html`<div class="absolute inset-0 z-20 flex items-center justify-center bg-black/40 p-4"
+    onKeyDown=${(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onAnswer({ cancel: true }); } }}>
+    <div role="dialog" aria-modal="true" aria-label=${'Sign in to ' + host}
+      class="w-full max-w-sm rounded-2xl border border-line bg-panel shadow-pop p-5 flex flex-col gap-3">
+      <h2 class="text-[15px] font-semibold">Sign in to ${host}</h2>
+      <p class="text-[13px] text-muted">${auth.realm ? auth.realm + ' asks for a username and password.' : 'This site asks for a username and password.'}</p>
+      ${auth.origin.startsWith('http:') && html`<p class="text-[12px] text-muted">Your connection to this site is not private.</p>`}
+      ${auth.err && html`<p class="text-[12px] text-bad" role="alert">${auth.err}</p>`}
+      ${login && html`<${Button} kind="primary" class="self-start" disabled=${busy} onClick=${() => onAnswer({ loginId: login.id })}>Use saved login · ${login.username || '(no username)'}</${Button}>`}
+      <form noValidate onSubmit=${submit} class="flex flex-col gap-3">
+        <label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">Username</span>
+          <input ref=${userRef} class=${inputCls} type="text" autocomplete="username" value=${auth.user} disabled=${busy}
+            onInput=${(e) => onPatch({ user: e.target.value })} /></label>
+        <label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">Password</span>
+          <span class="relative block">
+            <input class=${cx(inputCls, 'pr-8')} type=${auth.showPass ? 'text' : 'password'} autocomplete="off" value=${auth.pass} disabled=${busy}
+              onInput=${(e) => onPatch({ pass: e.target.value })} />
+            <button type="button" aria-label=${auth.showPass ? 'Hide password' : 'Show password'} disabled=${busy}
+              onClick=${() => onPatch({ showPass: !auth.showPass })}
+              class="absolute right-1.5 top-1/2 -translate-y-1/2 size-6 rounded inline-flex items-center justify-center text-muted hover:text-fg hover:bg-hover">
+              <${Icon} name=${auth.showPass ? 'eyeOff' : 'eye'} size=${14} /></button>
+          </span></label>
+        <${Checkbox} checked=${auth.save} onChange=${(v) => onPatch({ save: v })}>Save this login</${Checkbox}>
+        <div class="flex justify-end gap-2">
+          <${Button} kind="ghost" disabled=${busy} onClick=${() => onAnswer({ cancel: true })}>Cancel</${Button}>
+          <${Button} kind="primary" type="submit" disabled=${busy || !auth.user || !auth.pass}>Sign in</${Button}>
+        </div>
+      </form>
+    </div>
+  </div>`;
+}
+
+// CertificateCard is the untrusted-certificate prompt as a card over the
+// page area, native lease only — the status's certificate field is its
+// only input. Dismiss hides it for the same host and code; the site chip
+// still offers Trust and reload.
+function CertificateCard({ cert, code, error, busy, onTrust, onDismiss }) {
+  return html`<div class="absolute inset-0 z-20 flex items-center justify-center bg-black/40 p-4">
+    <div role="dialog" aria-modal="true" aria-label="Your connection is not private"
+      class="w-full max-w-sm rounded-2xl border border-line bg-panel shadow-pop p-5 flex flex-col gap-3">
+      <h2 class="text-[15px] font-semibold">Your connection is not private</h2>
+      <p class="text-[13px] text-muted">${cert.host} uses a certificate this browser does not trust (${code}). Trust it only if you know this server.</p>
+      ${error && html`<${ErrorBlock} title="The certificate was not trusted" message=${error} />`}
+      <div class="flex justify-end gap-2">
+        <${Button} kind="ghost" onClick=${onDismiss}>Dismiss</${Button}>
+        <${Button} kind="primary" disabled=${busy} onClick=${onTrust}>Trust and reload</${Button}>
+      </div>
+    </div>
   </div>`;
 }
 
@@ -985,49 +1176,23 @@ function ConsolePanel({ id, page, onClose }) {
   </section>`;
 }
 
-// RecordingBar records the tab: start, pause, resume, stop, and the
-// thread's earlier recordings with their summaries. `send` carries the
-// live socket's frames (chromedp); `act` is the native lease's REST
-// verb — the route answers the status read, and `busy` disables the
-// controls while one call is in flight.
-function RecordingBar({ room: r, rec, send, act, busy, disabled, lead }) {
-  const [list, setList] = useState(null);
-  const [openKey, setOpenKey] = useState(0); // a pick resets the list to its prompt
-  const load = () => api.recordings(r.id).then((res) => setList(res.data || []), () => setList([]));
-  useEffect(() => { if (list) load(); }, [rec?.status]);
-  const done = (list || []).filter((x) => x.status === 'completed' || x.status === 'interrupted');
+// RecordingBar is the row a live recording earns: its status, pause or
+// resume, and stop. It renders only while `rec` is set — the idle Record
+// button lives in the toolbar and the finished recordings in the ⋯
+// menu's Recordings popover. `send` carries the live socket's frames
+// (chromedp); `act` is the native lease's REST verb — the route answers
+// the status read, and `busy` disables the controls while one call is in
+// flight.
+function RecordingBar({ rec, send, act, busy }) {
   const off = !!act && !!busy;
   const press = (verb, frame) => (act ? act(verb) : send(frame));
   return html`<div class="flex items-center gap-2 px-3 py-1.5 border-b border-line text-[12px] shrink-0">
-    ${lead}
-    ${rec
-      ? html`<span class=${cx('size-2 rounded-full', rec.status === 'recording' ? 'bg-bad animate-pulse' : 'bg-warn')}></span>
-          <span class="flex-1 min-w-0 truncate">${rec.status === 'recording' ? 'Recording this tab' : 'Recording paused'}</span>
-          ${rec.status === 'recording'
-            ? html`<button type="button" class="h-6 px-2 rounded-md border border-line hover:bg-hover disabled:opacity-50 shrink-0" disabled=${off} onClick=${() => press('pause', { type: 'pause_recording' })}>Pause</button>`
-            : html`<button type="button" class="h-6 px-2 rounded-md border border-line hover:bg-hover disabled:opacity-50 shrink-0" disabled=${off} onClick=${() => press('resume', { type: 'resume_recording' })}>Resume</button>`}
-          <button type="button" class="h-6 px-2 rounded-md border border-line hover:bg-hover disabled:opacity-50 shrink-0" disabled=${off} onClick=${() => press('stop', { type: 'stop_recording' })}>Stop</button>`
-      : html`<button type="button" disabled=${disabled || off} title=${disabled ? 'Stop annotating to record' : ''} class="h-6 px-2 rounded-md border border-line hover:bg-hover inline-flex items-center gap-1.5 disabled:opacity-50 shrink-0" onClick=${() => press('start', { type: 'record' })}>
-            <span class="size-2 rounded-full bg-bad"></span> Record</button>
-          <span class="flex-1"></span>
-          ${list === null
-            ? html`<button type="button" class="h-6 px-2 rounded-md text-muted hover:text-fg hover:bg-hover shrink-0" onClick=${load}>Recordings</button>`
-            : done.length === 0 ? html`<span class="text-faint">No recordings yet</span>`
-            : html`<${Select} dense key=${'rec' + openKey} label="Open a recording summary" class="w-40" value=""
-                onChange=${(id) => { if (id) { openPreview(api.recordingSummaryURL(r.id, id), 'Recording summary.txt'); setOpenKey((k) => k + 1); } }}
-                options=${[{ value: '', text: `Recordings (${done.length})…` },
-                  ...done.map((x) => ({ value: x.id, text: `${new Date(x.createdAt).toLocaleString()} · ${x.counts?.events || 0} events${x.status === 'interrupted' ? ' · cut off' : ''}` }))]} />
-                <${Select} dense key=${'attach' + openKey} label="Attach a recording to the next message" class="w-28" value=""
-                onChange=${(id) => {
-                  if (!id) return;
-                  const x = done.find((d) => d.id === id);
-                  r.recording = { id, status: x?.status || '', label: 'Recording ' + new Date(x?.createdAt || 0).toLocaleString() };
-                  setOpenKey((k) => k + 1);
-                  toast('Recording attached to your next message.', 'info');
-                  emit();
-                }}
-                options=${[{ value: '', text: 'Attach…' },
-                  ...done.map((x) => ({ value: x.id, text: new Date(x.createdAt).toLocaleString() }))]} />`}`}
+    <span class=${cx('size-2 rounded-full', rec.status === 'recording' ? 'bg-bad animate-pulse' : 'bg-warn')}></span>
+    <span class="flex-1 min-w-0 truncate">${rec.status === 'recording' ? 'Recording this tab' : 'Recording paused'}</span>
+    ${rec.status === 'recording'
+      ? html`<button type="button" class="h-6 px-2 rounded-md border border-line hover:bg-hover disabled:opacity-50 shrink-0" disabled=${off} onClick=${() => press('pause', { type: 'pause_recording' })}>Pause</button>`
+      : html`<button type="button" class="h-6 px-2 rounded-md border border-line hover:bg-hover disabled:opacity-50 shrink-0" disabled=${off} onClick=${() => press('resume', { type: 'resume_recording' })}>Resume</button>`}
+    <button type="button" class="h-6 px-2 rounded-md border border-line hover:bg-hover disabled:opacity-50 shrink-0" disabled=${off} onClick=${() => press('stop', { type: 'stop_recording' })}>Stop</button>
   </div>`;
 }
 

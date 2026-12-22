@@ -229,6 +229,17 @@ func withShot(ctx context.Context, s dservice.BrowserSession) (Result, error) {
 	return Result{Page: s.Page(), Image: shot}, nil
 }
 
+// authPromptText is the result-text line an open sign-in prompt adds to a
+// navigation, on both browser paths: the agent learns the challenge's
+// origin and realm and that browser_vault_fill can answer it.
+func authPromptText(prompt *dservice.BrowserAuthPrompt) string {
+	text := "the page waits on an HTTP sign-in for " + prompt.Origin
+	if prompt.Realm != "" {
+		text += fmt.Sprintf(" (realm %q)", prompt.Realm)
+	}
+	return text + ": call browser_vault_fill to answer it with a saved login, or ask the owner to answer it in the Browser panel"
+}
+
 // UseToolOutputs sets the thread-owned store a result's image is kept in;
 // without it an imaged result cannot be answered.
 func (a *App) UseToolOutputs(outputs drepo.ToolOutput) { a.outputs = outputs }
@@ -271,7 +282,20 @@ func (a *App) Navigate(ctx context.Context, convID, raw string) (Result, error) 
 	if err := s.Navigate(ctx, target); err != nil {
 		return Result{}, err
 	}
-	return withShot(ctx, s)
+	res, err := withShot(ctx, s)
+	if err != nil {
+		return Result{}, err
+	}
+	// A load parked on a sign-in prompt still reports as loading; the
+	// prompt's origin and realm ride the result text so the agent knows
+	// browser_vault_fill can answer it.
+	if prompt := s.State().AuthPrompt; prompt != nil {
+		if res.Text != "" {
+			res.Text += "\n"
+		}
+		res.Text += authPromptText(prompt)
+	}
+	return res, nil
 }
 
 // Start opens the thread's browser for its owner, who may want to drive it

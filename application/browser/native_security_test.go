@@ -25,7 +25,7 @@ func appStatus(t *testing.T, err error) int {
 // on a cancel, no saved/typed mix, fields within the bridge's bounds —
 // all refused before any side effect.
 func TestAnswerAuthValidation(t *testing.T) {
-	app := New(nil, nil, nil, nil, nil)
+	app := New(&chromedpFake{}, nil, nil, nil, nil)
 	ctx := context.Background()
 	long := strings.Repeat("x", 1100)
 	tests := []struct {
@@ -49,12 +49,12 @@ func TestAnswerAuthValidation(t *testing.T) {
 		{"username too long", AuthAnswer{ID: "p", Username: long[:257], Password: "p"}, http.StatusBadRequest, "browser sign-in username is too long"},
 		{"password too long", AuthAnswer{ID: "p", Username: "u", Password: long[:1025]}, http.StatusBadRequest, "browser sign-in password is too long"},
 		{"login id too long", AuthAnswer{ID: "p", LoginID: strings.Repeat("x", 129)}, http.StatusBadRequest, "browser sign-in login id is too long"},
-		// Valid shapes pass validation and reach the (absent) native
-		// lease, which refuses them as unsupported.
-		{"cancel", AuthAnswer{ID: "p", Cancel: true}, http.StatusNotImplemented, ""},
-		{"saved login", AuthAnswer{ID: "p", LoginID: "l"}, http.StatusNotImplemented, ""},
-		{"typed login", AuthAnswer{ID: "p", Username: "u", Password: "p"}, http.StatusNotImplemented, ""},
-		{"typed login save", AuthAnswer{ID: "p", Username: "u", Password: "p", Save: true}, http.StatusNotImplemented, ""},
+		// Valid shapes pass validation and reach the session lookup,
+		// which finds no browser session and refuses them as missing.
+		{"cancel", AuthAnswer{ID: "p", Cancel: true}, http.StatusNotFound, ""},
+		{"saved login", AuthAnswer{ID: "p", LoginID: "l"}, http.StatusNotFound, ""},
+		{"typed login", AuthAnswer{ID: "p", Username: "u", Password: "p"}, http.StatusNotFound, ""},
+		{"typed login save", AuthAnswer{ID: "p", Username: "u", Password: "p", Save: true}, http.StatusNotFound, ""},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

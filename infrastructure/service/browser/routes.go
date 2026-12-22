@@ -1,9 +1,11 @@
 package browser
 
 // Network routing for the browser_use agent: Playwright-style page.route on
-// top of CDP's Fetch domain. Rules are session-scoped. Interception is armed
-// when the first rule is added and disarmed when the last one is cleared, so
-// a session that never routes pays no per-request cost.
+// top of CDP's Fetch domain. Rules are session-scoped. Fetch stays armed on
+// every tab for the tab's whole life — the document-only pattern alone
+// catches HTTP sign-in challenges — and widens to every request while a
+// route or profile header rule needs interception, to both stages while a
+// response op exists.
 //
 // The rule decisions — validation, matching, header ops, and the answer a
 // pause gets — live in the domain (dservice.BrowserRouteRule's siblings in
@@ -141,44 +143,64 @@ func (s *Session) armRoutes() error {
 	return s.syncFetchLocked()
 }
 
-// syncFetchLocked enables Fetch interception while a route or a profile
-// header rule needs it, disables it when nothing does, and re-enables it
-// when the response stage is needed or no longer is. The call stays under
-// routeMu so a second add cannot observe a half-armed session and report
-// success before the domain is actually on.
+// fetchMode is how much of the tab's traffic Fetch pauses: documents
+// only — the sign-in prompt minimum — every request, or every request at
+// both stages while a response op exists. fetchOff is the zero value: a
+// session that never synced still arms.
+type fetchMode int
+
+const (
+	fetchOff fetchMode = iota
+	fetchDoc
+	fetchAll
+	fetchAllResponse
+)
+
+// syncFetchLocked re-arms Fetch when the needed pattern set changes.
+// Interception is never disarmed: the document stage alone still catches
+// HTTP sign-in challenges. The call stays under routeMu so a second add
+// cannot observe a half-armed session and report success before the
+// domain is actually on.
 func (s *Session) syncFetchLocked() error {
 	want, response := dservice.NeedsFetch(s.routes, s.identity.headers)
-	if want == s.routeArmed && (!want || response == s.responseArmed) {
+	mode := fetchDoc
+	if want {
+		mode = fetchAll
+		if response {
+			mode = fetchAllResponse
+		}
+	}
+	if mode == s.fetchMode {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(s.ctx, routeDispositionTimeout)
 	defer cancel()
-	if !want {
-		if _, err := chromedp.Call(ctx, fetch.Disable, cdp.Empty{}); err != nil {
-			return fmt.Errorf("%w: %v", ErrUnavailable, err)
-		}
-		s.routeArmed, s.responseArmed = false, false
-		return nil
-	}
-	// Enable without patterns pauses every request at the request stage.
-	// Matching happens in our dispatcher, so a rule change never needs a
-	// re-enable; the response stage is armed only while a response op exists.
-	params := fetch.EnableParams{}
-	if response {
+	params := fetch.EnableParams{HandleAuthRequests: new(true)}
+	switch mode {
+	case fetchDoc:
+		params.Patterns = []*fetch.RequestPattern{{
+			URLPattern:   "*",
+			ResourceType: network.ResourceTypeDocument,
+			RequestStage: fetch.RequestStageRequest,
+		}}
+	case fetchAllResponse:
 		params.Patterns = []*fetch.RequestPattern{
 			{URLPattern: "*", RequestStage: fetch.RequestStageRequest},
 			{URLPattern: "*", RequestStage: fetch.RequestStageResponse},
 		}
 	}
+	// fetchAll carries no patterns: every request pauses at the request
+	// stage, and matching stays in the dispatcher.
 	if _, err := chromedp.Call(ctx, fetch.Enable, params); err != nil {
 		return fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
-	s.routeArmed, s.responseArmed = true, response
-	// The dispatcher outlives a disable/re-enable cycle on the same tab: a
-	// second goroutine would handle every event twice.
+	s.fetchMode = mode
+	// The watchers outlive a pattern change on the same tab: a second
+	// goroutine would handle every event twice.
 	if !s.routeWatching {
 		s.routeWatching = true
 		go s.watchRoutes(s.ctx)
+		go s.watchAuth(s.ctx)
 	}
 	return nil
 }

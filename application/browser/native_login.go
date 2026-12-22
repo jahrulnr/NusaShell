@@ -128,9 +128,10 @@ func (a *App) nativeLoginSweep(ctx context.Context, convID string, nb dservice.N
 	}
 }
 
-// nativePageLogins lists the saved logins for the page's origin in the
-// tab's profile — PageLogins' native half.
-func (a *App) nativePageLogins(ctx context.Context, profile, pageURL string) ([]LoginView, error) {
+// pageLoginsFor lists the saved logins for an origin or page URL in a
+// profile — the one lookup PageLogins, the form fill, and the sign-in
+// prompt answer share.
+func (a *App) pageLoginsFor(ctx context.Context, profile, pageURL string) ([]LoginView, error) {
 	origin, ok := aggregate.NormalizeOrigin(pageURL)
 	if !ok || a.logins == nil {
 		return []LoginView{}, nil
@@ -266,11 +267,24 @@ func (a *App) nativeVaultFill(ctx context.Context, convID, username string, nb d
 	if cur.ID == "" {
 		return Result{}, errNativeNoTab
 	}
+	// An open sign-in prompt is answered from the vault, not filled:
+	// the prompt's origin picks the saved login and AnswerAuth carries
+	// the credentials to the bridge — the password never reaches a
+	// result.
+	sctx, cancel := context.WithTimeout(ctx, nativeStateWait)
+	state, err := nb.State(sctx, convID, cur.ID)
+	cancel()
+	if err != nil {
+		return Result{}, a.nativeDo(convID, cur.ID, err)
+	}
+	if prompt := state.AuthPrompt; prompt != nil {
+		return a.vaultAuthAnswer(ctx, convID, a.nativeProfileOf(convID, cur.ID), prompt, username, state.Page)
+	}
 	page := cur.Page
 	if a.logins == nil {
 		return Result{Page: page, Text: "no saved logins"}, nil
 	}
-	views, err := a.nativePageLogins(ctx, a.nativeProfileOf(convID, cur.ID), cur.Page.URL)
+	views, err := a.pageLoginsFor(ctx, a.nativeProfileOf(convID, cur.ID), cur.Page.URL)
 	if err != nil {
 		return Result{}, err
 	}

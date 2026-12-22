@@ -20,7 +20,7 @@ globalThis.sessionStorage = {
 };
 
 const { html, render } = await import('/vendor/preact/htm-preact.mjs');
-const { state } = await import('../lib/store.js');
+const { state, emit } = await import('../lib/store.js');
 const { BrowserPanel, useBrowser } = await import('../components/browser.js');
 const { inDesktopShell } = await import('../lib/desktopshell.js');
 const { room } = await import('../lib/chat.js');
@@ -66,6 +66,17 @@ const slot = (host) => host.querySelector('[data-native-browser-slot]');
 const addressInput = (host) => [...host.querySelectorAll('input')].find((el) => el.getAttribute('aria-label') === 'Address');
 const typeOverlay = (host) => [...host.querySelectorAll('textarea')].find((el) => el.getAttribute('aria-label') === 'Type into the page');
 const selectLabelled = (host, label) => [...host.querySelectorAll('select')].find((el) => el.getAttribute('aria-label') === label);
+// Popovers and the options menu are role="dialog" panels; several can be
+// open at once (a chip popover over the sign-in card), so they are found
+// by their aria-label, never by position.
+const dialogs = (host) => [...host.querySelectorAll('[role="dialog"]')];
+const dialogLabelled = (host, label) => dialogs(host).find((el) => el.getAttribute('aria-label') === label);
+const menuButtons = (host) => [...(host.querySelector('[role="menu"]')?.querySelectorAll('button') || [])];
+const menuItem = (host, text) => menuButtons(host).find((el) => el.textContent.trim() === text);
+const openOptions = async (host) => {
+  labelled(host, 'Browser options').dispatchEvent(new Ev('click'));
+  await until('the options menu', () => host.querySelector('[role="menu"]'));
+};
 
 // mountNative renders the panel with a desktop-lease status: no socket is
 // expected, so the wait is a settle, not a connection.
@@ -97,7 +108,7 @@ async function mountLive(tabs) {
     profile: 'default',
     tabs,
   });
-  await until('the toolbar', () => labelled(host, 'Reload') && selectLabelled(host, 'Device'));
+  await until('the toolbar', () => labelled(host, 'Reload') && labelled(host, 'Browser options'));
   return { host, sock, done: () => { render(null, host); host.remove(); } };
 }
 
@@ -105,6 +116,7 @@ beforeEach(() => {
   calls.length = 0;
   state.sidebarOpen = false;
   state.toasts = [];
+  state.confirm = null;
   sessionStore.clear();
   setUA(WEB_UA);
   mockApi({
@@ -186,17 +198,18 @@ test('outside the desktop shell the panel points at NusaShell Desktop instead of
   } finally { done(); }
 });
 
-test('a single native tab hides the strip; several show it enabled', async () => {
+test('the tab strip renders even for a single native tab', async () => {
   setUA(DESKTOP_UA);
   const one = await mountNative({ tabs: [TABS[0]] });
   try {
-    assert.equal(one.host.querySelector('[role="tablist"]'), null, 'the strip showed for one tab');
-    assert.equal(one.host.querySelector('[id="browser-tab-t1"]'), null);
+    const strip = one.host.querySelector('[role="tablist"]');
+    assert.ok(strip, 'the strip hid for one tab');
+    assert.ok(one.host.querySelector('[id="browser-tab-t1"]'), 'the tab is missing');
+    assert.ok(labelled(one.host, 'New tab'), 'New tab is missing');
+    assert.ok(!labelled(one.host, 'New tab')?.disabled, 'New tab disabled under a lease');
   } finally { one.done(); }
   const many = await mountNative();
   try {
-    const strip = many.host.querySelector('[role="tablist"]');
-    assert.ok(strip, 'the strip hid for two tabs');
     assert.ok(many.host.querySelector('[id="browser-tab-t1"]'));
     assert.ok(many.host.querySelector('[id="browser-tab-t2"]'));
     assert.ok(!many.host.querySelector('[id="browser-tab-t1"]').disabled, 'a native tab cannot be selected');
@@ -204,31 +217,34 @@ test('a single native tab hides the strip; several show it enabled', async () =>
   } finally { many.done(); }
 });
 
-test('native shows the P1 controls and hides the rest from the DOM', async () => {
+test('native shows the toolbar controls and hides the rest from the DOM', async () => {
   setUA(DESKTOP_UA);
   const { host, done } = await mountNative({ device: { preset: 'desktop', width: 1280, height: 800 } });
   try {
-    // The shown set: history, reload/stop, the device picker, address bar,
-    // tabs, Console, the recording bar, End session — the Desktop slot aside.
-    for (const label of ['Back', 'Forward', 'Reload', 'Console']) assert.ok(labelled(host, label), label + ' missing');
-    assert.ok(selectLabelled(host, 'Device'), 'the device picker missing');
+    // The toolbar: history, reload, the address bar with its site chip,
+    // Record, and the Browser options menu — Console, profile, device,
+    // and End session live inside that menu, not on rows of their own.
+    for (const label of ['Back', 'Forward', 'Reload']) assert.ok(labelled(host, label), label + ' missing');
+    assert.ok(labelled(host, 'View site information'), 'the https site chip missing');
     const address = addressInput(host);
     assert.ok(address, 'the address bar is gone');
     assert.ok(!address.readOnly, 'the address bar stayed read-only');
-    assert.ok(textButton(host, 'End session'), 'End session is gone');
-    assert.ok(textButton(host, 'Record'), 'the recording bar is gone');
-    assert.ok(host.querySelector('[role="tablist"]'), 'the tab strip is gone with two tabs');
+    assert.ok(labelled(host, 'Browser options'), 'the options menu button missing');
+    assert.ok(textButton(host, 'Record'), 'the Record button is gone');
+    assert.ok(host.querySelector('[role="tablist"]'), 'the tab strip is gone');
     // The hidden set is absent, not disabled.
-    for (const label of ['Annotate']) assert.ok(!labelled(host, label) && !textButton(host, label), label + ' still rendered');
-    assert.equal(selectLabelled(host, 'Browser profile'), undefined, 'the profile picker rendered');
-    assert.equal(selectLabelled(host, 'Fill a saved login'), undefined, 'the login-fill picker rendered');
-    for (const text of ['Take over', 'Release', 'Whole page', 'Not now', 'Save']) {
-      assert.ok(!textButton(host, text), text + ' still rendered');
+    for (const label of ['Annotate', 'Console']) assert.ok(!labelled(host, label) && !textButton(host, label), label + ' still rendered');
+    for (const label of ['Browser profile', 'Fill a saved login', 'Device']) {
+      assert.ok(!selectLabelled(host, label), label + ' still rendered');
     }
-    assert.equal(host.querySelector('.browser-console'), null, 'the console panel rendered');
-    assert.equal(host.querySelector('img'), null, 'a live frame rendered');
-    assert.equal(typeOverlay(host), undefined, 'the input overlay rendered');
-    assert.equal(host.querySelector('textarea[aria-label="Run JavaScript in the page"]'), null, 'the console prompt rendered');
+    for (const text of ['Take over', 'Release', 'Whole page', 'Not now', 'Save login', 'Save login?', 'Saved logins', 'End session', 'Show console']) {
+      assert.ok(!textButton(host, text) && !labelled(host, text), text + ' still rendered');
+    }
+    assert.ok(!host.querySelector('[role="alert"]'), 'a banner still renders');
+    assert.ok(!host.querySelector('.browser-console'), 'the console panel rendered');
+    assert.ok(!host.querySelector('img'), 'a live frame rendered');
+    assert.ok(!typeOverlay(host), 'the input overlay rendered');
+    assert.ok(!host.querySelector('textarea[aria-label="Run JavaScript in the page"]'), 'the console prompt rendered');
   } finally { done(); }
 });
 
@@ -267,7 +283,7 @@ test('native Reload becomes Stop while the page loads', async () => {
   } finally { loading.done(); }
 });
 
-test('native device select PUTs the preset and disables while in flight', async () => {
+test('native device pick in the options menu PUTs the preset', async () => {
   setUA(DESKTOP_UA);
   let release;
   const gate = new Promise((resolve) => { release = resolve; });
@@ -279,17 +295,18 @@ test('native device select PUTs the preset and disables while in flight', async 
   });
   const { host, done } = await mountNative({ device: { preset: 'responsive', width: 1280, height: 800 } });
   try {
-    const sel = selectLabelled(host, 'Device');
-    assert.ok(sel, 'the device picker missing');
-    // slim-select picks through its events seam, as the other tests do.
-    sel._slim.events.beforeChange([{ value: 'mobile' }]);
+    await openOptions(host);
+    const phone = menuItem(host, 'Phone');
+    assert.ok(phone, 'the Phone device item missing');
+    assert.equal(phone.getAttribute('role'), 'menuitemradio');
+    phone.dispatchEvent(new Ev('click'));
     await until('the device PUT', () => calls.some((c) => c.method === 'PUT' && c.url === '/api/conversations/c1/browser/device'));
     const put = calls.find((c) => c.method === 'PUT' && c.url === '/api/conversations/c1/browser/device');
     assert.deepEqual(put.body, { preset: 'mobile' });
-    // slim-select owns the disabled state; the bare <select> never gets it.
-    await until('the picker to disable', () => selectLabelled(host, 'Device')?._slim?.disabled === true);
+    // While the call is in flight the reopened menu's radios stay disabled.
+    await openOptions(host);
+    await until('the radios to disable', () => menuItem(host, 'Phone')?.getAttribute('disabled') != null);
     release();
-    await until('the picker to re-enable', () => selectLabelled(host, 'Device')?._slim?.disabled === false);
   } finally { done(); }
 });
 
@@ -350,18 +367,86 @@ test('the native address bar navigates through the status POST, not a socket', a
   } finally { done(); }
 });
 
+// ---------- site chip: the address bar's security readout ----------
+
+test('an https page shows the lock chip and a secure site popover', async () => {
+  setUA(DESKTOP_UA);
+  const { host, done } = await mountNative();
+  try {
+    const chip = labelled(host, 'View site information');
+    assert.ok(chip, 'the https chip missing');
+    assert.ok(!host.textContent.includes('Not secure'), 'Not secure showed on https');
+    chip.dispatchEvent(new Ev('click'));
+    await until('the site popover', () => dialogLabelled(host, 'Site information'));
+    const pop = dialogLabelled(host, 'Site information');
+    assert.equal(pop.getAttribute('role'), 'dialog', 'the popover is not a dialog for the probe');
+    assert.ok(pop.textContent.includes('a.test'), 'the host missing');
+    assert.ok(pop.textContent.includes('Connection is secure'), 'the secure line missing');
+    assert.ok(!pop.textContent.includes('Trust and reload'), 'a trust action showed on plain https');
+  } finally { done(); }
+});
+
+test('an http page shows Not secure and the warning popover', async () => {
+  setUA(DESKTOP_UA);
+  const { host, done } = await mountNative({ page: { url: 'http://a.test/', width: 1280, height: 800 } });
+  try {
+    const chip = labelled(host, 'Not secure, view site information');
+    assert.ok(chip, 'the http chip missing');
+    assert.ok(chip.textContent.includes('Not secure'), 'the chip lost its text');
+    chip.dispatchEvent(new Ev('click'));
+    await until('the site popover', () => dialogLabelled(host, 'Site information'));
+    const text = dialogLabelled(host, 'Site information').textContent;
+    assert.ok(text.includes('Connection is not secure'), 'the insecure line missing');
+    assert.ok(text.includes("Don't enter passwords or other sensitive information on this site."), 'the warning missing');
+  } finally { done(); }
+});
+
+test('a certificate shows the bad Not secure chip whose popover offers trust', async () => {
+  setUA(DESKTOP_UA);
+  const CERT = { host: 'bad.test', code: 'net::ERR_CERT_AUTHORITY_INVALID' };
+  mockApi({
+    'GET /api/conversations/': { data: [] },
+    'GET /api/browser/profiles': { data: [] },
+    'POST /api/conversations/c1/browser/certificate': { open: true, native: true },
+    'POST /api/conversations/c1/browser/reload': { open: true, native: true },
+  });
+  const { host, done } = await mountNative({ certificate: CERT, page: { url: 'https://bad.test/', width: 1280, height: 800 } });
+  try {
+    const chip = labelled(host, 'Not secure, view site information');
+    assert.ok(chip, 'the certificate chip missing');
+    assert.ok(chip.className.includes('text-bad'), 'the chip is not bad-colored');
+    chip.dispatchEvent(new Ev('click'));
+    await until('the site popover', () => dialogLabelled(host, 'Site information'));
+    const pop = dialogLabelled(host, 'Site information');
+    const text = pop.textContent;
+    assert.ok(text.includes('Certificate not trusted'), 'the cert line missing');
+    assert.ok(text.includes('bad.test uses a certificate this browser does not trust (ERR_CERT_AUTHORITY_INVALID)'), 'the cert body missing');
+    assert.ok(textButton(pop, 'Trust and reload'), 'the trust button missing');
+    textButton(pop, 'Trust and reload').dispatchEvent(new Ev('click'));
+    await until('both posts', () => calls.some((c) => c.url.endsWith('/browser/certificate')) && calls.some((c) => c.url.endsWith('/browser/reload')));
+    const cert = calls.find((c) => c.url.endsWith('/browser/certificate'));
+    const reload = calls.find((c) => c.url.endsWith('/browser/reload'));
+    assert.deepEqual(cert.body, { host: 'bad.test', trust: true });
+    assert.ok(calls.indexOf(cert) < calls.indexOf(reload), 'reload before certificate');
+  } finally { done(); }
+});
+
 test('the chromedp panel keeps its socket, controls, and socket navigate', async () => {
   const { host, sock, done } = await mountLive(TABS);
   try {
-    assert.equal(slot(host), null);
-    for (const label of ['Console', 'Back', 'Forward', 'Reload']) assert.ok(labelled(host, label), label + ' missing');
-    assert.ok(selectLabelled(host, 'Device'), 'the device picker missing');
-    assert.ok(selectLabelled(host, 'Browser profile'), 'the profile picker missing');
+    assert.ok(!slot(host));
+    for (const label of ['Back', 'Forward', 'Reload']) assert.ok(labelled(host, label), label + ' missing');
     assert.ok(textButton(host, 'Annotate'), 'Annotate missing');
     assert.ok(textButton(host, 'Take over') || textButton(host, 'Release'), 'the drive control missing');
-    assert.ok(textButton(host, 'End session'));
+    assert.ok(textButton(host, 'Record'), 'Record missing');
+    assert.ok(labelled(host, 'Browser options'), 'the options menu missing');
     assert.ok(host.querySelector('[role="tablist"]'), 'the tab strip missing');
     assert.ok(typeOverlay(host), 'the input overlay missing');
+    // Console, profile, device, and End session live in the options menu.
+    await openOptions(host);
+    assert.ok(host.querySelector('[role="menu"]'), 'the menu has no menu role');
+    for (const text of ['Show console', 'End session', 'Recordings…']) assert.ok(menuItem(host, text), text + ' missing');
+    assert.ok(menuButtons(host).some((el) => el.getAttribute('role') === 'menuitemradio'), 'no radio items in the menu');
     // The chromedp strip shows even for the synthesized single tab.
     const single = await mountLive();
     try { assert.ok(single.host.querySelector('[role="tablist"]'), 'the single-tab strip hid'); } finally { single.done(); }
@@ -685,7 +770,7 @@ test('only one native annotate POST is in flight; a second pick queues behind it
   } finally { done(); }
 });
 
-test('native annotate controls share the recording row; the hint is a tooltip', async () => {
+test('native annotate controls sit in the toolbar; the hint is a tooltip', async () => {
   setUA(DESKTOP_UA);
   const { host, show, done } = await mountAnn({ armed: false });
   try {
@@ -693,7 +778,8 @@ test('native annotate controls share the recording row; the hint is a tooltip', 
     const record = textButton(host, 'Record');
     assert.ok(annotate, 'Annotate missing under a native lease');
     assert.ok(record, 'Record missing');
-    assert.equal(annotate.parentElement, record.parentElement, 'Annotate and Record are not in the same row');
+    assert.ok(annotate.closest('.browser-toolbar'), 'Annotate left the toolbar');
+    assert.ok(record.closest('.browser-toolbar'), 'Record left the toolbar');
     for (const text of ['Annotate marks the page for your next message', 'Click an element in the page to annotate it.']) {
       assert.ok(!host.textContent.includes(text), text + ' still renders as visible text');
     }
@@ -702,7 +788,7 @@ test('native annotate controls share the recording row; the hint is a tooltip', 
     await until('the armed title', () => textButton(host, 'Annotate')?.getAttribute('title') === 'Click an element in the page to annotate it');
     const whole = textButton(host, 'Whole page');
     assert.ok(whole, 'Whole page missing while armed');
-    assert.equal(whole.parentElement, textButton(host, 'Record').parentElement, 'Whole page left the recording row');
+    assert.ok(whole.closest('.browser-toolbar'), 'Whole page left the toolbar');
   } finally { done(); }
 });
 
@@ -725,7 +811,9 @@ test('native RecordingBar shows Record, Pause+Stop, Resume+Stop by the status fi
   setUA(DESKTOP_UA);
   const idle = await mountRec(null);
   try {
+    // Idle: the toolbar's Record button, and no recording row at all.
     assert.ok(textButton(idle.host, 'Record'), 'Record missing while not recording');
+    assert.ok(!idle.host.textContent.includes('Recording this tab'), 'a recording row rendered while idle');
     assert.equal(textButton(idle.host, 'Pause'), undefined);
     assert.equal(textButton(idle.host, 'Resume'), undefined);
     assert.equal(textButton(idle.host, 'Stop'), undefined);
@@ -825,25 +913,70 @@ test('only one native recording call is in flight; the controls disable', async 
   } finally { done(); }
 });
 
-test('native Console button opens the panel with the page console entries', async () => {
+test('the options menu Recordings popover lists finished recordings with Open summary and Attach', async () => {
+  setUA(DESKTOP_UA);
+  mockApi({
+    'GET /api/conversations/c1/recordings': { data: [
+      { id: 'rec_done', status: 'completed', createdAt: '2026-01-02T03:04:05Z', counts: { events: 3 } },
+      { id: 'rec_cut', status: 'interrupted', createdAt: '2026-01-01T00:00:00Z', counts: { events: 1 } },
+      { id: 'rec_live', status: 'recording', createdAt: '2026-01-03T00:00:00Z', counts: { events: 9 } },
+    ] },
+  });
+  const { host, done } = await mountRec(null);
+  try {
+    await openOptions(host);
+    menuItem(host, 'Recordings…').dispatchEvent(new Ev('click'));
+    await until('the recordings popover', () => dialogLabelled(host, 'Recordings'));
+    const pop = dialogLabelled(host, 'Recordings');
+    assert.ok(pop, 'the recordings popover missing');
+    assert.ok(pop.textContent.includes('cut off'), 'the interrupted marker missing');
+    assert.ok(!pop.textContent.includes('9 events'), 'a live recording leaked into the list');
+    const summaries = [...pop.querySelectorAll('button')].filter((el) => el.textContent.trim() === 'Open summary');
+    const attaches = [...pop.querySelectorAll('button')].filter((el) => el.textContent.trim() === 'Attach');
+    assert.equal(summaries.length, 2, 'one Open summary per finished recording');
+    assert.equal(attaches.length, 2, 'one Attach per finished recording');
+    summaries[0].dispatchEvent(new Ev('click'));
+    await until('the summary preview', () => state.preview?.url === '/api/conversations/c1/recordings/rec_done/summary');
+    assert.equal(state.preview.name, 'Recording summary.txt');
+    state.preview = null; emit();
+    attaches[0].dispatchEvent(new Ev('click'));
+    await until('the attach toast', () => state.toasts.some((t) => /Recording attached/.test(t.text || t.message || '')));
+  } finally { done(); state.preview = null; }
+});
+
+test('the recordings popover says No recordings yet when empty', async () => {
+  setUA(DESKTOP_UA);
+  mockApi({ 'GET /api/conversations/c1/recordings': { data: [] } });
+  const { host, done } = await mountRec(null);
+  try {
+    await openOptions(host);
+    menuItem(host, 'Recordings…').dispatchEvent(new Ev('click'));
+    await until('the recordings popover', () => dialogLabelled(host, 'Recordings'));
+    assert.ok(dialogLabelled(host, 'Recordings').textContent.includes('No recordings yet'), 'the empty copy missing');
+  } finally { done(); }
+});
+
+test('the options menu Show console opens the panel with the page console entries', async () => {
   setUA(DESKTOP_UA);
   mockApi({
     'GET /api/conversations/c1/browser/console': { data: [{ level: 'log', text: 'native-hello', ts: 1 }] },
   });
   const { host, done } = await mountNative();
   try {
-    const btn = labelled(host, 'Console');
-    assert.ok(btn, 'the Console button missing under a native lease');
-    assert.equal(host.querySelector('.browser-console'), null, 'the panel opened unasked');
-    btn.dispatchEvent(new Ev('click'));
+    assert.ok(!host.querySelector('.browser-console'), 'the panel opened unasked');
+    await openOptions(host);
+    menuItem(host, 'Show console').dispatchEvent(new Ev('click'));
     await until('the console panel', () => host.querySelector('.browser-console'));
     await until('the console entry', () => host.textContent.includes('native-hello'));
     const prompt = [...host.querySelectorAll('textarea')].find((el) => el.getAttribute('aria-label') === 'Run JavaScript in the page');
     assert.ok(prompt, 'the eval prompt missing');
+    // The item flips to Hide console while the panel is open.
+    await openOptions(host);
+    assert.ok(menuItem(host, 'Hide console'), 'the item did not flip to Hide console');
   } finally { done(); }
 });
 
-// ---------- P4b: login offer banner and login-fill select in native ----------
+// ---------- P4b: login offer pill and saved-logins chip ----------
 
 // The offer and the page's saved logins, shared by the native REST
 // checks and the chromedp socket check so the two bodies compare.
@@ -856,6 +989,7 @@ const PAGE_LOGINS = {
 };
 const offerPost = () => calls.filter((c) => c.method === 'POST' && c.url === '/api/conversations/c1/browser/login-offer');
 const autofillPost = () => calls.filter((c) => c.method === 'POST' && c.url.includes('/browser/logins/') && c.url.endsWith('/autofill'));
+const loginsGet = () => calls.some((c) => c.method === 'GET' && c.url === '/api/conversations/c1/browser/logins');
 
 // mountLogin renders the panel with a given status loginOffer, the way
 // the 1s native poll (or the socket's state frame) delivers it; show()
@@ -869,25 +1003,41 @@ async function mountLogin(offer, extra = {}) {
   return { host, show, done: () => { render(null, host); host.remove(); } };
 }
 
-test('native loginOffer shows the banner with the offer origin and username', async () => {
+// The save popover's buttons, once it is open.
+const savePopover = async (host) => {
+  await until('the save popover', () => dialogLabelled(host, 'Save this login?'));
+  return dialogLabelled(host, 'Save this login?');
+};
+const openSavePopover = async (host) => {
+  labelled(host, 'Save login?').dispatchEvent(new Ev('click'));
+  return savePopover(host);
+};
+
+test('native loginOffer shows the Save login? pill in the address bar, not a banner', async () => {
   setUA(DESKTOP_UA);
   const { host, done } = await mountLogin(LOGIN_OFFER, { profile: 'default' });
   try {
-    const banner = [...host.querySelectorAll('[role="alert"]')].find((el) => el.textContent.includes('Save the login'));
-    assert.ok(banner, 'the offer banner did not render');
-    const text = banner.textContent;
+    const pill = labelled(host, 'Save login?');
+    assert.ok(pill, 'the save pill missing');
+    assert.ok(pill.closest('form'), 'the pill left the address bar');
+    assert.ok(!host.querySelector('[role="alert"]'), 'a save banner still renders');
+    const pop = await openSavePopover(host);
+    assert.equal(pop.getAttribute('role'), 'dialog', 'the popover is not a dialog for the probe');
+    const text = pop.textContent;
+    assert.ok(text.includes('Save this login?'), `title missing: ${text}`);
     assert.ok(text.includes('e2e-user'), `username missing: ${text}`);
-    assert.ok(text.includes('https://a.test'), `origin missing: ${text}`);
-    assert.ok(text.includes('default profile'), `profile missing: ${text}`);
-    assert.ok(textButton(host, 'Not now'), 'dismiss missing');
-    assert.ok(textButton(host, 'Save'), 'save missing');
+    assert.ok(text.includes('a.test'), `host missing: ${text}`);
+    assert.ok(text.includes('Saved in the default profile.'), `profile missing: ${text}`);
+    assert.ok(textButton(pop, 'Not now'), 'dismiss missing');
+    assert.ok(textButton(pop, 'Save login'), 'save missing');
   } finally { done(); }
 });
 
-test('native Save POSTs login-offer save:true — the WS frame fields', async () => {
+test('native Save login POSTs login-offer save:true — the WS frame fields', async () => {
   setUA(DESKTOP_UA);
-  // Chromedp side first: the same offer over the socket's state frame,
-  // the Save click's frame is the body the REST route mirrors.
+  // Chromedp side first: the same offer over the socket's state frame
+  // while the viewer drives; the Save click's frame is the body the REST
+  // route mirrors.
   const live = await mountLive(TABS);
   let frame;
   try {
@@ -895,13 +1045,14 @@ test('native Save POSTs login-offer save:true — the WS frame fields', async ()
       type: 'state',
       page: { url: 'https://a.test/', width: 1280, height: 800, loading: false },
       device: { preset: 'desktop', width: 1280, height: 800 },
-      lease: { controller: null, agentLock: false },
+      lease: { controller: 'v1', agentLock: false },
       profile: 'default',
       tabs: TABS,
       loginOffer: LOGIN_OFFER,
     });
-    await until('the chromedp banner', () => textButton(live.host, 'Save'));
-    textButton(live.host, 'Save').dispatchEvent(new Ev('click'));
+    await until('the chromedp pill', () => labelled(live.host, 'Save login?'));
+    const pop = await openSavePopover(live.host);
+    textButton(pop, 'Save login').dispatchEvent(new Ev('click'));
     frame = live.sock.sent.find((f) => f.type === 'login');
     assert.deepEqual(frame, { type: 'login', id: 'offer_1', save: true });
   } finally { live.done(); }
@@ -914,7 +1065,8 @@ test('native Save POSTs login-offer save:true — the WS frame fields', async ()
   });
   const { host, done } = await mountLogin(LOGIN_OFFER, { applyStatus: (res) => applied.push(res) });
   try {
-    textButton(host, 'Save').dispatchEvent(new Ev('click'));
+    const pop = await openSavePopover(host);
+    textButton(pop, 'Save login').dispatchEvent(new Ev('click'));
     await until('the offer POST', () => offerPost().length === 1);
     const post = offerPost()[0];
     assert.equal(post.method, 'POST');
@@ -934,28 +1086,47 @@ test('native Not now POSTs login-offer save:false', async () => {
   });
   const { host, done } = await mountLogin(LOGIN_OFFER, { applyStatus: (res) => applied.push(res) });
   try {
-    textButton(host, 'Not now').dispatchEvent(new Ev('click'));
+    const pop = await openSavePopover(host);
+    textButton(pop, 'Not now').dispatchEvent(new Ev('click'));
     await until('the dismiss POST', () => offerPost().length === 1);
     assert.deepEqual(offerPost()[0].body, { id: 'offer_1', save: false });
     await until('the status applied', () => applied.length === 1);
   } finally { done(); }
 });
 
-test('a refused offer decision toasts the server text and keeps the banner', async () => {
+test('closing the save popover without a choice keeps the offer and the pill', async () => {
+  setUA(DESKTOP_UA);
+  const { host, done } = await mountLogin(LOGIN_OFFER);
+  try {
+    await openSavePopover(host);
+    // Light dismiss: a pointerdown outside the popover and its anchor.
+    doc.body.dispatchEvent(new Ev('pointerdown', { bubbles: true }));
+    await until('the popover to close', () => !dialogLabelled(host, 'Save this login?'));
+    assert.ok(labelled(host, 'Save login?'), 'the pill went away with the popover');
+    assert.equal(offerPost().length, 0, 'closing sent a decision');
+    // Reopening still offers the choice.
+    const again = await openSavePopover(host);
+    assert.ok(textButton(again, 'Save login'));
+  } finally { done(); }
+});
+
+test('a refused offer decision toasts the server text and keeps the pill', async () => {
   setUA(DESKTOP_UA);
   mockApi({
     'POST /api/conversations/c1/browser/login-offer': [409, { code: 'conflict', detail: 'that login is not for this page' }],
   });
   const { host, done } = await mountLogin(LOGIN_OFFER);
   try {
-    textButton(host, 'Save').dispatchEvent(new Ev('click'));
+    const pop = await openSavePopover(host);
+    textButton(pop, 'Save login').dispatchEvent(new Ev('click'));
     await until('the refusal toast', () => state.toasts.some((t) => /not for this page/.test(t.text || t.message || '')));
-    assert.ok(textButton(host, 'Save'), 'the banner went away on a refusal');
-    assert.ok(textButton(host, 'Not now'), 'the banner lost its dismiss');
+    assert.ok(labelled(host, 'Save login?'), 'the pill went away on a refusal');
+    const again = await openSavePopover(host);
+    assert.ok(textButton(again, 'Save login'), 'the popover lost its save');
   } finally { done(); }
 });
 
-test('the native login-fill select lists page logins and POSTs autofill once', async () => {
+test('saved logins show the key chip; Fill POSTs autofill once', async () => {
   setUA(DESKTOP_UA);
   const applied = [];
   mockApi({
@@ -964,19 +1135,26 @@ test('the native login-fill select lists page logins and POSTs autofill once', a
   });
   const { host, done } = await mountNative({ applyStatus: (res) => applied.push(res) });
   try {
-    await until('the fill select', () => selectLabelled(host, 'Fill a saved login'));
-    const sel = selectLabelled(host, 'Fill a saved login');
-    sel._slim.events.afterChange([{ value: 'login_1' }]);
+    await until('the saved-logins chip', () => labelled(host, 'Saved logins'));
+    assert.ok(!labelled(host, 'Save login?'), 'the offer pill showed without an offer');
+    assert.ok(!selectLabelled(host, 'Fill a saved login'), 'the fill select still renders');
+    labelled(host, 'Saved logins').dispatchEvent(new Ev('click'));
+    await until('the logins popover', () => dialogLabelled(host, 'Saved logins for a.test'));
+    const pop = dialogLabelled(host, 'Saved logins for a.test');
+    assert.equal(pop.getAttribute('role'), 'dialog', 'the popover is not a dialog for the probe');
+    assert.ok(pop.textContent.includes('e2e-user'), 'the username missing');
+    assert.ok(pop.textContent.includes('(no username)'), 'the empty username fallback missing');
+    const fills = [...pop.querySelectorAll('button')].filter((el) => el.textContent.trim() === 'Fill');
+    assert.equal(fills.length, 2, 'one Fill per login');
+    fills[0].dispatchEvent(new Ev('click'));
     await until('the autofill POST', () => autofillPost().length === 1);
     assert.equal(autofillPost()[0].url, '/api/conversations/c1/browser/logins/login_1/autofill');
     assert.equal(autofillPost()[0].body, undefined, 'the autofill route takes no body');
     await sleep(40);
     assert.equal(autofillPost().length, 1, 'a second autofill stacked');
     await until('the status applied', () => applied.length === 1);
-    // The hint moved off the row and onto the fill control's tooltip.
-    assert.ok(!host.textContent.includes('The saved credential is typed into the page this thread is driving'));
-    assert.equal(selectLabelled(host, 'Fill a saved login').closest('[title]')?.getAttribute('title'),
-      'The saved credential is typed into the page this thread is driving');
+    // Fill closes the popover.
+    await until('the popover to close', () => !dialogLabelled(host, 'Saved logins for a.test'));
   } finally { done(); }
 });
 
@@ -988,19 +1166,59 @@ test('a refused autofill toasts the server text', async () => {
   });
   const { host, done } = await mountNative();
   try {
-    await until('the fill select', () => selectLabelled(host, 'Fill a saved login'));
-    selectLabelled(host, 'Fill a saved login')._slim.events.afterChange([{ value: 'login_1' }]);
+    await until('the saved-logins chip', () => labelled(host, 'Saved logins'));
+    labelled(host, 'Saved logins').dispatchEvent(new Ev('click'));
+    await until('the logins popover', () => dialogLabelled(host, 'Saved logins for a.test'));
+    const fill = [...dialogLabelled(host, 'Saved logins for a.test').querySelectorAll('button')].find((el) => el.textContent.trim() === 'Fill');
+    fill.dispatchEvent(new Ev('click'));
     await until('the refusal toast', () => state.toasts.some((t) => /no login form/.test(t.text || t.message || '')));
   } finally { done(); }
 });
 
-test('chromedp login controls still send the socket frames', async () => {
+test('a chromedp viewer that is not driving sees no login chip', async () => {
   setUA(DESKTOP_UA);
   mockApi({ 'GET /api/conversations/c1/browser/logins': PAGE_LOGINS });
   const { host, sock, done } = await mountLive(TABS);
   try {
-    // The owner holds the lease, so the fill select shows; the offer
-    // rides the state frame like before.
+    // Watching, not driving: the offer and the saved logins stay hidden.
+    sock.serve({
+      type: 'state',
+      page: { url: 'https://a.test/', width: 1280, height: 800, loading: false },
+      device: { preset: 'desktop', width: 1280, height: 800 },
+      lease: { controller: null, agentLock: false },
+      profile: 'default',
+      tabs: TABS,
+      loginOffer: LOGIN_OFFER,
+    });
+    await until('the logins fetch', loginsGet);
+    await sleep(50);
+    assert.ok(!labelled(host, 'Save login?'), 'the offer pill showed to a watcher');
+    assert.ok(!labelled(host, 'Saved logins'), 'the saved-logins chip showed to a watcher');
+  } finally { done(); }
+});
+
+test('chromedp login chip sends the socket frames', async () => {
+  setUA(DESKTOP_UA);
+  mockApi({ 'GET /api/conversations/c1/browser/logins': PAGE_LOGINS });
+  const { host, sock, done } = await mountLive(TABS);
+  try {
+    // The viewer drives, so the chip shows; the offer rides a later state frame.
+    sock.serve({
+      type: 'state',
+      page: { url: 'https://a.test/', width: 1280, height: 800, loading: false },
+      device: { preset: 'desktop', width: 1280, height: 800 },
+      lease: { controller: 'v1', agentLock: false },
+      profile: 'default',
+      tabs: TABS,
+    });
+    await until('the saved-logins chip', () => labelled(host, 'Saved logins'));
+    labelled(host, 'Saved logins').dispatchEvent(new Ev('click'));
+    await until('the logins popover', () => dialogLabelled(host, 'Saved logins for a.test'));
+    const fill = [...dialogLabelled(host, 'Saved logins for a.test').querySelectorAll('button')].find((el) => el.textContent.trim() === 'Fill');
+    fill.dispatchEvent(new Ev('click'));
+    await until('the autofill frame', () => sock.sent.some((f) => f.type === 'autofill'));
+    assert.deepEqual(sock.sent.find((f) => f.type === 'autofill'), { type: 'autofill', id: 'login_1' });
+    // Now the offer arrives on the state frame: the pill takes the key's place.
     sock.serve({
       type: 'state',
       page: { url: 'https://a.test/', width: 1280, height: 800, loading: false },
@@ -1010,12 +1228,10 @@ test('chromedp login controls still send the socket frames', async () => {
       tabs: TABS,
       loginOffer: LOGIN_OFFER,
     });
-    await until('the chromedp fill select', () => selectLabelled(host, 'Fill a saved login'));
-    selectLabelled(host, 'Fill a saved login')._slim.events.afterChange([{ value: 'login_1' }]);
-    await until('the autofill frame', () => sock.sent.some((f) => f.type === 'autofill'));
-    assert.deepEqual(sock.sent.find((f) => f.type === 'autofill'), { type: 'autofill', id: 'login_1' });
-    textButton(host, 'Not now').dispatchEvent(new Ev('click'));
-    await until('the login frame', () => sock.sent.some((f) => f.type === 'login' && f.save === false));
+    await until('the save pill', () => labelled(host, 'Save login?'));
+    const pop = await openSavePopover(host);
+    textButton(pop, 'Not now').dispatchEvent(new Ev('click'));
+    await until('the login frame', () => sock.sent.some((f) => f.type === 'login'));
     assert.deepEqual(sock.sent.find((f) => f.type === 'login'), { type: 'login', id: 'offer_1', save: false });
     assert.equal(autofillPost().length + offerPost().length, 0, 'chromedp sent a REST login call');
   } finally { done(); }
@@ -1032,22 +1248,29 @@ const PROFILES = {
 const profilePut = () => calls.filter((c) => c.method === 'PUT' && c.url === '/api/conversations/c1/browser/profile');
 const identityNotice = (host) => host.textContent.includes('A profile is your own signed-in identity');
 
-test('native shows the profile picker with the list and the status profile', async () => {
+test('the options menu lists Profile, Device, console, recordings, and End session', async () => {
   setUA(DESKTOP_UA);
   mockApi({ 'GET /api/browser/profiles': PROFILES });
-  const { host, done } = await mountNative({ profile: 'work', tabs: [TABS[0]] });
+  const { host, done } = await mountNative({ profile: 'work', tabs: [TABS[0]], device: { preset: 'desktop', width: 1280, height: 800 } });
   try {
-    const sel = selectLabelled(host, 'Browser profile');
-    assert.ok(sel, 'the profile picker missing under a lease');
-    // _data is the option list the component pushed into slim-select.
-    await until('the profile options', () => sel._data && sel._data.includes('"default"') && sel._data.includes('"work"'));
+    await openOptions(host);
+    const menu = host.querySelector('[role="menu"]');
+    assert.ok(menu, 'the menu panel missing');
+    for (const group of ['Profile', 'Device']) assert.ok(menu.textContent.includes(group), `the ${group} group missing`);
+    for (const item of ['Show console', 'Recordings…', 'End session']) assert.ok(menuItem(host, item), `${item} missing`);
+    const radios = menuButtons(host).filter((el) => el.getAttribute('role') === 'menuitemradio');
+    const names = radios.map((el) => el.textContent.trim());
+    assert.ok(names.includes('default') && names.includes('work'), `profile radios missing: ${names}`);
+    const work = radios.find((el) => el.textContent.trim() === 'work');
+    assert.equal(work.getAttribute('aria-checked'), 'true', 'the status profile is not checked');
+    const def = radios.find((el) => el.textContent.trim() === 'default');
+    assert.equal(def.getAttribute('aria-checked'), 'false', 'the other profile reads checked');
     assert.ok(calls.some((c) => c.method === 'GET' && c.url === '/api/browser/profiles'), 'the profile list was not fetched');
-    assert.equal(sel._value, 'work', 'the picker does not show the status profile');
-    assert.ok(!sel._slim.disabled, 'the picker disabled without a call in flight');
+    assert.ok(!radios.some((el) => el.getAttribute('disabled') != null), 'a radio disabled without a call in flight');
   } finally { done(); }
 });
 
-test('a native profile pick PUTs {profile} once and applies the answered status', async () => {
+test('a native profile pick with one tab PUTs {profile} without asking', async () => {
   setUA(DESKTOP_UA);
   const applied = [];
   mockApi({
@@ -1056,17 +1279,57 @@ test('a native profile pick PUTs {profile} once and applies the answered status'
   });
   const { host, done } = await mountNative({ profile: 'default', tabs: [TABS[0]], applyStatus: (res) => applied.push(res) });
   try {
-    const sel = selectLabelled(host, 'Browser profile');
-    assert.ok(sel, 'the profile picker missing under a lease');
-    await until('the profile options', () => sel._data && sel._data.includes('"work"'));
-    sel._slim.events.beforeChange([{ value: 'work' }]);
+    await openOptions(host);
+    const work = menuButtons(host).find((el) => el.getAttribute('role') === 'menuitemradio' && el.textContent.trim() === 'work');
+    assert.ok(work, 'the work profile radio missing');
+    work.dispatchEvent(new Ev('click'));
     await until('the profile PUT', () => profilePut().length === 1);
     assert.deepEqual(profilePut()[0].body, { profile: 'work' });
+    assert.ok(!state.confirm, 'a single-tab switch still asked to confirm');
     await until('the answered status applied', () => applied.length === 1);
     assert.equal(applied[0].profile, 'work', 'the route answer was not applied');
     await sleep(40);
     assert.equal(profilePut().length, 1, 'a second PUT stacked on the pick');
   } finally { done(); }
+});
+
+test('a native profile pick with two tabs asks to confirm, then PUTs', async () => {
+  setUA(DESKTOP_UA);
+  const applied = [];
+  mockApi({
+    'GET /api/browser/profiles': PROFILES,
+    'PUT /api/conversations/c1/browser/profile': { data: { open: true, native: true, profile: 'work', page: { url: 'https://a.test/' }, tabs: [{ id: 't9', url: 'https://a.test/', title: 'Alpha', active: true }] } },
+  });
+  const { host, done } = await mountNative({ profile: 'default', applyStatus: (res) => applied.push(res) });
+  try {
+    await openOptions(host);
+    const work = menuButtons(host).find((el) => el.getAttribute('role') === 'menuitemradio' && el.textContent.trim() === 'work');
+    assert.ok(work, 'the work profile radio missing');
+    work.dispatchEvent(new Ev('click'));
+    await until('the confirm', () => state.confirm);
+    assert.equal(state.confirm.title, 'Switch to work?');
+    assert.equal(profilePut().length, 0, 'the PUT fired before the confirm');
+    state.confirm.resolve(true);
+    await until('the profile PUT', () => profilePut().length === 1);
+    assert.deepEqual(profilePut()[0].body, { profile: 'work' });
+    await until('the answered status applied', () => applied.length === 1);
+    assert.equal(applied[0].profile, 'work');
+  } finally { done(); state.confirm = null; }
+});
+
+test('declining the profile confirm sends nothing', async () => {
+  setUA(DESKTOP_UA);
+  mockApi({ 'GET /api/browser/profiles': PROFILES });
+  const { host, done } = await mountNative({ profile: 'default' });
+  try {
+    await openOptions(host);
+    const work = menuButtons(host).find((el) => el.getAttribute('role') === 'menuitemradio' && el.textContent.trim() === 'work');
+    work.dispatchEvent(new Ev('click'));
+    await until('the confirm', () => state.confirm);
+    state.confirm.resolve(false);
+    await sleep(50);
+    assert.equal(profilePut().length, 0, 'a declined switch still PUT');
+  } finally { done(); state.confirm = null; }
 });
 
 test('a refused native profile switch toasts the server text and keeps the value', async () => {
@@ -1078,27 +1341,40 @@ test('a refused native profile switch toasts the server text and keeps the value
   });
   const { host, done } = await mountNative({ profile: 'default', tabs: [TABS[0]], applyStatus: (res) => applied.push(res) });
   try {
-    const sel = selectLabelled(host, 'Browser profile');
-    assert.ok(sel, 'the profile picker missing under a lease');
-    await until('the profile options', () => sel._data && sel._data.includes('"work"'));
-    sel._slim.events.beforeChange([{ value: 'work' }]);
+    await openOptions(host);
+    const work = menuButtons(host).find((el) => el.getAttribute('role') === 'menuitemradio' && el.textContent.trim() === 'work');
+    work.dispatchEvent(new Ev('click'));
+    await until('the profile PUT', () => profilePut().length === 1);
     await until('the refusal toast', () => state.toasts.some((t) => /could not switch profiles/.test(t.text || t.message || '')));
-    assert.equal(profilePut().length, 1);
     assert.equal(applied.length, 0, 'a refused switch applied a status');
-    assert.equal(sel._value, 'default', 'the picker moved to the refused profile');
+    // The menu reopens on the profile the session still runs.
+    await openOptions(host);
+    const radios = menuButtons(host).filter((el) => el.getAttribute('role') === 'menuitemradio');
+    const def = radios.find((el) => el.textContent.trim() === 'default');
+    const refused = radios.find((el) => el.textContent.trim() === 'work');
+    assert.equal(def.getAttribute('aria-checked'), 'true', 'the picker moved to the refused profile');
+    assert.equal(refused.getAttribute('aria-checked'), 'false');
+  } finally { done(); }
+});
+
+test('the options menu End session DELETEs the browser session', async () => {
+  setUA(DESKTOP_UA);
+  const { host, done } = await mountNative();
+  try {
+    await openOptions(host);
+    menuItem(host, 'End session').dispatchEvent(new Ev('click'));
+    await until('the close DELETE', () => calls.some((c) => c.method === 'DELETE' && c.url === '/api/conversations/c1/browser'));
   } finally { done(); }
 });
 
 test('the native identity notice follows the profile entry, chromedp copy', async () => {
   setUA(DESKTOP_UA);
+  const profilesGet = () => calls.some((c) => c.method === 'GET' && c.url === '/api/browser/profiles');
   // notApplied non-empty: the notice shows, same copy and dismiss as chromedp.
   mockApi({ 'GET /api/browser/profiles': PROFILES });
   const shown = await mountNative({ profile: 'work', tabs: [TABS[0]] });
   try {
-    await until('the profile options', () => {
-      const sel = selectLabelled(shown.host, 'Browser profile');
-      return sel && sel._data && sel._data.includes('"work"');
-    });
+    await until('the identity notice', () => identityNotice(shown.host));
     assert.ok(identityNotice(shown.host), 'the notice hid with notApplied set');
     const dismiss = textButton(shown.host, 'Dismiss');
     assert.ok(dismiss, 'the notice lost its dismiss');
@@ -1117,11 +1393,8 @@ test('the native identity notice follows the profile entry, chromedp copy', asyn
   });
   const hidden = await mountNative({ profile: 'work', tabs: [TABS[0]] });
   try {
-    await until('the profile options', () => {
-      const sel = selectLabelled(hidden.host, 'Browser profile');
-      return sel && sel._data && sel._data.includes('"work"');
-    });
-    await sleep(30);
+    await until('the profile list', profilesGet);
+    await sleep(50);
     assert.equal(identityNotice(hidden.host), false, 'the notice showed with nothing to disclose');
   } finally { hidden.done(); }
 });

@@ -230,6 +230,7 @@ test('a degenerate visible rect returns null', () => {
 const idleTab = { busy: false, contents: { isLoadingMainFrame: () => false } };
 const busyTab = { busy: true, contents: { isLoadingMainFrame: () => false } };
 const loadingTab = { busy: false, contents: { isLoadingMainFrame: () => true } };
+const promptTab = { busy: false, authPrompt: {}, contents: { isLoadingMainFrame: () => true } };
 
 test('live operations never gate on busy or loading and never mark busy', () => {
   for (const tab of [idleTab, busyTab, loadingTab]) {
@@ -261,6 +262,16 @@ test('the live gate class admits busy and loading tabs for live ops only', () =>
   }
   assert.deepEqual(operationGate(busyTab, false), { blocked: true });
   assert.deepEqual(operationGate(loadingTab, false), { blocked: true });
+});
+
+// #356: a tab parked on its sign-in prompt is not rendering — the load
+// waits on credentials — so the loading check lifts for ordinary ops
+// while busy still refuses and a loading tab without a prompt still
+// blocks.
+test('an open sign-in prompt lifts the loading gate but not the busy one', () => {
+  assert.deepEqual(operationGate(promptTab, false), { blocked: false, mark: true });
+  assert.deepEqual(operationGate({ ...promptTab, busy: true }, false), { blocked: true });
+  assert.deepEqual(operationGate({ ...promptTab, authPrompt: null }, false), { blocked: true });
 });
 
 // The hidden-tab input rule: mouse, wheel, key_event, and insert_text

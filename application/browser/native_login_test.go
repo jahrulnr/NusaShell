@@ -519,3 +519,94 @@ func TestNativeVaultFillNoLoginsStore(t *testing.T) {
 		t.Fatalf("text = %q", res.Text)
 	}
 }
+
+// #356: an open sign-in prompt is answered through AnswerAuth with the
+// vault's login for the prompt's origin — the password reaches only the
+// bridge, never the result text.
+func TestNativeVaultFillAuthPrompt(t *testing.T) {
+	repo := newLoginRepoFake()
+	repo.add(t, "default", "https://a.test", "ops", "s3cret-pw")
+	app, _, _, nb := nativeLoginFixture(t, repo)
+	ctx := context.Background()
+	if _, err := app.Navigate(ctx, "c1", "https://a.test/"); err != nil {
+		t.Fatal(err)
+	}
+	nb.statePrompt = &dservice.BrowserAuthPrompt{ID: "prompt-1", Origin: "https://a.test", Realm: "staff"}
+
+	res, err := app.VaultFill(ctx, "c1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "answered the HTTP sign-in for https://a.test with the saved login for ops; the page continues loading"
+	if res.Text != want {
+		t.Fatalf("text = %q, want %q", res.Text, want)
+	}
+	if strings.Contains(res.Text, "s3cret-pw") {
+		t.Fatalf("password leaked into the result: %q", res.Text)
+	}
+	if res.Page.URL != "https://a.test/" {
+		t.Fatalf("page = %+v", res.Page)
+	}
+	if len(nb.authAnswers) != 1 {
+		t.Fatalf("authAnswers = %+v", nb.authAnswers)
+	}
+	got := nb.authAnswers[0]
+	if got.promptID != "prompt-1" || got.cancel || got.username != "ops" || got.password != "s3cret-pw" {
+		t.Fatalf("auth answer = %+v", got)
+	}
+}
+
+// The username argument picks the matching saved login when several
+// exist for the prompt's origin.
+func TestNativeVaultFillAuthPromptUsername(t *testing.T) {
+	repo := newLoginRepoFake()
+	repo.add(t, "default", "https://a.test", "a", "pw-a")
+	repo.add(t, "default", "https://a.test", "b", "pw-b")
+	app, _, _, nb := nativeLoginFixture(t, repo)
+	ctx := context.Background()
+	if _, err := app.Navigate(ctx, "c1", "https://a.test/"); err != nil {
+		t.Fatal(err)
+	}
+	nb.statePrompt = &dservice.BrowserAuthPrompt{ID: "prompt-1", Origin: "https://a.test"}
+
+	res, err := app.VaultFill(ctx, "c1", "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "answered the HTTP sign-in for https://a.test with the saved login for b; the page continues loading"
+	if res.Text != want {
+		t.Fatalf("text = %q, want %q", res.Text, want)
+	}
+	if len(nb.authAnswers) != 1 {
+		t.Fatalf("authAnswers = %+v", nb.authAnswers)
+	}
+	got := nb.authAnswers[0]
+	if got.cancel || got.username != "b" || got.password != "pw-b" {
+		t.Fatalf("auth answer = %+v", got)
+	}
+}
+
+// A prompt whose origin has no saved login answers nothing and points
+// the agent at the owner.
+func TestNativeVaultFillAuthPromptNoLogin(t *testing.T) {
+	repo := newLoginRepoFake()
+	repo.add(t, "default", "https://other.test", "ops", "pw")
+	app, _, _, nb := nativeLoginFixture(t, repo)
+	ctx := context.Background()
+	if _, err := app.Navigate(ctx, "c1", "https://a.test/"); err != nil {
+		t.Fatal(err)
+	}
+	nb.statePrompt = &dservice.BrowserAuthPrompt{ID: "prompt-1", Origin: "https://a.test"}
+
+	res, err := app.VaultFill(ctx, "c1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "the page waits on an HTTP sign-in for https://a.test, but no login is saved for it; ask the owner to answer the prompt in the Browser panel and save the login"
+	if res.Text != want {
+		t.Fatalf("text = %q, want %q", res.Text, want)
+	}
+	if len(nb.authAnswers) != 0 {
+		t.Fatalf("AnswerAuth ran with no matching login: %+v", nb.authAnswers)
+	}
+}

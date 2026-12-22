@@ -1314,6 +1314,63 @@ func TestNativeRoomPortedOps(t *testing.T) {
 	cf.assertQuiet(t)
 }
 
+// #356: a navigate that lands on an open sign-in prompt says so in the
+// result text — the realm quoted when the challenge carries one — and a
+// state read that fails leaves the navigation result unchanged.
+func TestNativeNavigateAuthPrompt(t *testing.T) {
+	app, conn, cf, _ := nativeFixture(t)
+	ctx := context.Background()
+	nb := conn.live(t)
+	if _, err := app.Navigate(ctx, "c1", "https://a.test/"); err != nil {
+		t.Fatal(err)
+	}
+
+	// With a realm.
+	nb.statePrompt = &dservice.BrowserAuthPrompt{ID: "p1", Origin: "https://a.test", Realm: "staff"}
+	r, err := app.Navigate(ctx, "c1", "https://a.test/private")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `the page waits on an HTTP sign-in for https://a.test (realm "staff"): call browser_vault_fill to answer it with a saved login, or ask the owner to answer it in the Browser panel`
+	if r.Text != want {
+		t.Fatalf("realm text = %q, want %q", r.Text, want)
+	}
+
+	// Without one.
+	nb.statePrompt.Realm = ""
+	r, err = app.Navigate(ctx, "c1", "https://a.test/other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = `the page waits on an HTTP sign-in for https://a.test: call browser_vault_fill to answer it with a saved login, or ask the owner to answer it in the Browser panel`
+	if r.Text != want {
+		t.Fatalf("no-realm text = %q, want %q", r.Text, want)
+	}
+
+	// No prompt: the text stays empty.
+	nb.statePrompt = nil
+	r, err = app.Navigate(ctx, "c1", "https://a.test/plain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Text != "" {
+		t.Fatalf("plain navigate text = %q, want empty", r.Text)
+	}
+
+	// A failed state read does not fail the navigate.
+	nb.statePrompt = &dservice.BrowserAuthPrompt{ID: "p1", Origin: "https://a.test", Realm: "staff"}
+	nb.failCall("State", errors.New("state read failed"))
+	r, err = app.Navigate(ctx, "c1", "https://a.test/down")
+	if err != nil {
+		t.Fatalf("navigate must survive a failed state read: %v", err)
+	}
+	if r.Text != "" {
+		t.Fatalf("failed-read text = %q, want empty", r.Text)
+	}
+	nb.healCall("State")
+	cf.assertQuiet(t)
+}
+
 // evalJSON marshals a canned Evaluate answer.
 func evalJSON(v any) json.RawMessage {
 	b, _ := json.Marshal(v)

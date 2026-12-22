@@ -41,9 +41,10 @@ var (
 	// trust_certificate: no untrusted certificate for that host waits on
 	// the tab.
 	ErrNoPendingCertificate = errors.New("native browser has no pending certificate for that host")
-	// ErrNoAuthPrompt is the bridge's no_auth_prompt tool error: the
-	// sign-in prompt the answer named is no longer open.
-	ErrNoAuthPrompt = errors.New("native browser sign-in prompt is no longer open")
+	// ErrNoAuthPrompt is the bridge's no_auth_prompt tool error and the
+	// chromedp session's stale-answer error: the sign-in prompt the
+	// answer named is no longer open.
+	ErrNoAuthPrompt = errors.New("no open sign-in prompt")
 	// ErrNoHistoryEntry is the bridge's no_history_entry tool error: the
 	// requested history step has no entry. It is not a failure — the
 	// caller reports the unchanged page, as the chromedp path does.

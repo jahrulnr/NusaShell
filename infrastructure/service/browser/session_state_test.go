@@ -3,6 +3,7 @@ package browser
 import (
 	"context"
 	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/chromedp/cdproto/network"
@@ -55,5 +56,18 @@ func TestLatestStateReachesAFloodedViewer(t *testing.T) {
 			}
 			return
 		}
+	}
+}
+
+// A viewer's wheel on a tab that already ended answers "session ended";
+// it used to dereference the nil chromedp target of the cancelled call
+// context and take the whole server down.
+func TestScrollOnEndedSessionAnswersSessionEnded(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	s := &Session{ctx: ctx, cancel: cancel}
+	err := s.Scroll(context.Background(), 10, 10, 0, 120)
+	if err == nil || !strings.Contains(err.Error(), "session ended") {
+		t.Fatalf("Scroll on an ended session = %v, want session ended", err)
 	}
 }
