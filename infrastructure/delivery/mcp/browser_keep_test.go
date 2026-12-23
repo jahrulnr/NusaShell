@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -22,6 +21,22 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/service/mcp"
 	toolmcp "github.com/jahrulnr/nusashell/infrastructure/service/tool/mcp"
 )
+
+func TestBrowserCatalogRemovesRecordingToolsAndKeepsAnnotation(t *testing.T) {
+	catalog := Browser(nil)
+	tools := make(map[string]bool, len(catalog.Tools))
+	for _, tool := range catalog.Tools {
+		tools[tool.Name] = true
+	}
+	for _, retired := range []string{"browser_get_recording_status", "browser_get_recording_summary", "browser_get_timeline", "browser_get_artifact"} {
+		if tools[retired] {
+			t.Errorf("retired browser tool remains: %s", retired)
+		}
+	}
+	if !tools["browser_get_annotation"] {
+		t.Fatal("browser_get_annotation is missing")
+	}
+}
 
 // shotBrowser is a dservice.Browser whose one session answers a fixed
 // screenshot; Tabs stays empty so the catalog adds no tab line.
@@ -64,7 +79,7 @@ func shotFixture(t *testing.T, shot []byte, shotErr error) (*appbrowser.App, dre
 	if err != nil {
 		t.Fatal(err)
 	}
-	app := appbrowser.New(shotBrowser{session: &shotSession{shot: shot, shotErr: shotErr, snap: "page tree"}}, nil, nil, nil, nil)
+	app := appbrowser.New(shotBrowser{session: &shotSession{shot: shot, shotErr: shotErr, snap: "page tree"}}, nil, nil, nil)
 	app.UseToolOutputs(outputs)
 	return app, outputs, root, convID
 }
@@ -297,78 +312,10 @@ func TestBrowserImageKeepFailureIsAnError(t *testing.T) {
 // Without the tool-output store an imaged result is refused, not inlined
 // into thin air.
 func TestBrowserImageWithoutStoreIsUnavailable(t *testing.T) {
-	app := appbrowser.New(shotBrowser{session: &shotSession{shot: []byte{1, 2, 3}}}, nil, nil, nil, nil)
+	app := appbrowser.New(shotBrowser{session: &shotSession{shot: []byte{1, 2, 3}}}, nil, nil, nil)
 
 	_, err := Browser(app).Call(context.Background(), "c_shot", "browser_take_screenshot", nil)
 	if err == nil || !strings.Contains(err.Error(), "browser image storage is unavailable") {
 		t.Fatalf("unwired keep = %v", err)
-	}
-}
-
-// shotRecordings is a drepo.Recordings answering one reader whose artifact
-// is a fixed image.
-type shotRecordings struct {
-	drepo.Recordings
-	convID string
-	data   []byte
-	mime   string
-}
-
-func (f shotRecordings) List(string) []drepo.RecordingMeta {
-	return []drepo.RecordingMeta{{ID: "rec_1"}}
-}
-func (f shotRecordings) Get(string) (drepo.RecordingReader, error) {
-	return shotReader{convID: f.convID, data: f.data, mime: f.mime}, nil
-}
-
-type shotReader struct {
-	drepo.RecordingReader
-	convID string
-	data   []byte
-	mime   string
-}
-
-func (f shotReader) Meta() drepo.RecordingMeta {
-	return drepo.RecordingMeta{ID: "rec_1", ConversationID: f.convID}
-}
-func (f shotReader) Artifact(string) ([]byte, string, error) { return f.data, f.mime, nil }
-
-// An image artifact — a recording's screenshot — is kept through the same
-// success boundary as a viewport screenshot.
-func TestBrowserArtifactImageIsKept(t *testing.T) {
-	root := t.TempDir()
-	convID := "c_shot"
-	if err := os.Mkdir(filepath.Join(root, convID), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	outputs, err := repoconversation.NewToolOutputRepository(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	shot := []byte{0x89, 0x50, 0x4E, 0x47, 9, 9, 9}
-	app := appbrowser.New(shotBrowser{session: &shotSession{}}, nil, nil,
-		shotRecordings{convID: convID, data: shot, mime: "image/png"}, nil)
-	app.UseToolOutputs(outputs)
-
-	res, err := Browser(app).Call(context.Background(), convID, "browser_get_artifact",
-		json.RawMessage(`{"name":"downloads/shot.png"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	kept := keptImageMeta(t, res)
-	if kept.MediaType != "image/png" || !strings.HasPrefix(kept.Name, "image-browser-") {
-		t.Fatalf("kept identity = %+v", kept)
-	}
-	path := savedPathLine(t, res)
-	raw, err := os.ReadFile(path)
-	if err != nil || !bytes.Equal(raw, shot) {
-		t.Fatalf("saved artifact = %d bytes, err %v", len(raw), err)
-	}
-	blocks := imageBlocks(res)
-	if len(blocks) != 1 || blocks[0].MimeType != "image/png" {
-		t.Fatalf("inline blocks = %+v", blocks)
-	}
-	if files := keptFiles(t, root, convID); len(files) != 1 {
-		t.Fatalf("tool output files = %v, want exactly one", files)
 	}
 }

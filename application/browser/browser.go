@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
@@ -40,6 +41,7 @@ type PageScripts struct {
 	Fill              func(fields []dservice.BrowserField) string
 	Select            func(ref string, values []string) string
 	WaitText          func(text string, gone bool) string
+	Find              func(query string, step int) string
 	SnapshotText      func(raw json.RawMessage) (string, error)
 	ActionPointDecode func(ref string, raw json.RawMessage) (float64, float64, error)
 	FocusDecode       func(ref string, raw json.RawMessage) (bool, error)
@@ -55,11 +57,6 @@ type PageScripts struct {
 	// WSShim builds the document-start WebSocket rewrite shim for a
 	// rule set; nil leaves native WebSocket routing unwired.
 	WSShim func(rules []dservice.BrowserWSShimRule) string
-	// RecordingTap is the in-page event tap a native recording installs
-	// on every live tab; RecordingDrain is the expression the capture
-	// loop evaluates on its tick. Empty leaves native recording unwired.
-	RecordingTap   string
-	RecordingDrain string
 	// SecretPrep is the secret-type prepare expression (validation,
 	// focus proof, staged replacement) and SecretFinish reads the
 	// element's text back for the caller's compare — the secret never
@@ -118,16 +115,15 @@ type AnnotateScripts struct {
 
 // App drives the threads' browser sessions.
 type App struct {
-	browser    dservice.Browser
-	secrets    Secrets
-	logins     drepo.BrowserLogin
-	recordings drepo.Recordings
-	uploads    drepo.Uploads
-	picks      drepo.Picks
-	outputs    drepo.ToolOutput
-	installer  dservice.BrowserInstaller
-	history    drepo.BrowserHistory
-	profiles   drepo.BrowserProfiles
+	browser   dservice.Browser
+	secrets   Secrets
+	logins    drepo.BrowserLogin
+	uploads   drepo.Uploads
+	picks     drepo.Picks
+	outputs   drepo.ToolOutput
+	installer dservice.BrowserInstaller
+	history   drepo.BrowserHistory
+	profiles  drepo.BrowserProfiles
 
 	// nativeConnector turns a registered bridge's coordinates into a
 	// connection; nil leaves RegisterNative unavailable.
@@ -140,12 +136,11 @@ type App struct {
 	pageScripts PageScripts
 
 	mu          sync.Mutex
-	live        map[string]drepo.RecordingWriter // thread → its live recording
-	masks       map[string]map[string]string     // thread → typed secret → its tag
-	pending     map[string]*pendingLogin         // thread → login waiting for the owner
-	nativeLease *nativeLease                     // live desktop bridge registration
-	nativeRooms map[string]*nativeRoom           // thread → remembered native tabs
-	now         func() time.Time                 // clock seam; tests set it
+	masks       map[string]map[string]string // thread → typed secret → its tag
+	pending     map[string]*pendingLogin     // thread → login waiting for the owner
+	nativeLease *nativeLease                 // live desktop bridge registration
+	nativeRooms map[string]*nativeRoom       // thread → remembered native tabs
+	now         func() time.Time             // clock seam; tests set it
 	// routeDeadline overrides the native route disposition budget in
 	// tests; zero uses nativeRouteDeadline.
 	routeDeadline time.Duration
@@ -153,10 +148,6 @@ type App struct {
 	// caller — the chromedp session's routeMu role — so a clear and an
 	// add cannot interleave a tab's enable and disable.
 	routeSyncMu sync.Mutex
-	// recTick overrides the native recording drain cadence in tests;
-	// zero uses dservice.RecordingDrainInterval — the same interval the
-	// chromedp capture drains on.
-	recTick time.Duration
 	// loginTick overrides the native login-capture drain cadence in
 	// tests; zero uses nativeLoginPoll.
 	loginTick time.Duration
@@ -166,14 +157,15 @@ type App struct {
 	// nativeProfileApply is the last profile_apply answer per profile —
 	// the notApplied source the profile list reports under a lease.
 	nativeProfileApply map[string]dservice.NativeProfileApply
+	// chats is the browser contacts' chats drive; nil refuses them.
+	chats *App
 }
 
 // New wires the use case. secrets may be nil (references are refused);
-// logins and recordings may be nil (no vault, no recordings); profiles may be
-// nil (no stored profile settings).
-func New(b dservice.Browser, secrets Secrets, logins drepo.BrowserLogin, recordings drepo.Recordings, profiles drepo.BrowserProfiles) *App {
-	a := &App{browser: b, secrets: secrets, logins: logins, recordings: recordings, profiles: profiles, masks: map[string]map[string]string{},
-		pending: map[string]*pendingLogin{}, live: map[string]drepo.RecordingWriter{}, now: time.Now}
+// logins may be nil (no vault); profiles may be nil (no stored profile settings).
+func New(b dservice.Browser, secrets Secrets, logins drepo.BrowserLogin, profiles drepo.BrowserProfiles) *App {
+	a := &App{browser: b, secrets: secrets, logins: logins, profiles: profiles, masks: map[string]map[string]string{},
+		pending: map[string]*pendingLogin{}, now: time.Now}
 	if b != nil {
 		b.OnLogin(a.CaptureLogin)
 	}
@@ -229,6 +221,29 @@ func withShot(ctx context.Context, s dservice.BrowserSession) (Result, error) {
 	return Result{Page: s.Page(), Image: shot}, nil
 }
 
+// shotWithPrompt is the result a waited load returns — Navigate and
+// ReloadPage share it: the page, its screenshot, and the sign-in prompt
+// line when the load parked on one. A page that failed to load is an error.
+func shotWithPrompt(ctx context.Context, s dservice.BrowserSession) (Result, error) {
+	if _, err := Reached(Result{Page: s.Page()}, nil); err != nil {
+		return Result{}, err
+	}
+	res, err := withShot(ctx, s)
+	if err != nil {
+		return Result{}, err
+	}
+	// A load parked on a sign-in prompt still reports as loading; the
+	// prompt's origin and realm ride the result text so the agent knows
+	// browser_vault_fill can answer it.
+	if prompt := s.State().AuthPrompt; prompt != nil {
+		if res.Text != "" {
+			res.Text += "\n"
+		}
+		res.Text += authPromptText(prompt)
+	}
+	return res, nil
+}
+
 // authPromptText is the result-text line an open sign-in prompt adds to a
 // navigation, on both browser paths: the agent learns the challenge's
 // origin and realm and that browser_vault_fill can answer it.
@@ -266,7 +281,20 @@ func (a *App) KeepImage(ctx context.Context, convID string, r Result) (Result, e
 	return r, nil
 }
 
-// Navigate opens url; a bare host gets https://.
+// Reached is an agent's answer to a call that loads a page: one that
+// failed to load is that call's error. The owner's calls leave the
+// failure on the page, where the Browser panel shows it.
+func Reached(r Result, err error) (Result, error) {
+	if err != nil {
+		return Result{}, err
+	}
+	if r.Page.Error != nil {
+		return Result{}, apperror.New(502, "navigation failed: "+r.Page.Error.Code, nil)
+	}
+	return r, nil
+}
+
+// Navigate opens url for an agent; a bare host gets https://.
 func (a *App) Navigate(ctx context.Context, convID, raw string) (Result, error) {
 	if nb, ok := a.nativeLive(); ok {
 		return a.nativeNavigate(ctx, convID, raw, nb)
@@ -282,20 +310,7 @@ func (a *App) Navigate(ctx context.Context, convID, raw string) (Result, error) 
 	if err := s.Navigate(ctx, target); err != nil {
 		return Result{}, err
 	}
-	res, err := withShot(ctx, s)
-	if err != nil {
-		return Result{}, err
-	}
-	// A load parked on a sign-in prompt still reports as loading; the
-	// prompt's origin and realm ride the result text so the agent knows
-	// browser_vault_fill can answer it.
-	if prompt := s.State().AuthPrompt; prompt != nil {
-		if res.Text != "" {
-			res.Text += "\n"
-		}
-		res.Text += authPromptText(prompt)
-	}
-	return res, nil
+	return shotWithPrompt(ctx, s)
 }
 
 // Start opens the thread's browser for its owner, who may want to drive it
@@ -385,18 +400,36 @@ func (a *App) History(ctx context.Context, convID string, step int) (Result, err
 	return done(s, "")
 }
 
-// Reload reloads the current tab.
-func (a *App) Reload(ctx context.Context, convID string) error {
+// Reload reloads the current tab; hard bypasses the browser cache. It
+// does not wait for the page to load.
+func (a *App) Reload(ctx context.Context, convID string, hard bool) error {
 	if nb, ok := a.nativeLive(); ok {
 		return a.nativePageCall(ctx, convID, nb, func(tabID string) (dservice.BrowserPage, error) {
-			return nb.Reload(ctx, convID, tabID)
+			return nb.Reload(ctx, convID, tabID, dservice.BrowserReload{Hard: hard})
 		})
 	}
 	s, err := a.openSession(convID)
 	if err != nil {
 		return err
 	}
-	return s.Reload(ctx)
+	return s.Reload(ctx, dservice.BrowserReload{Hard: hard})
+}
+
+// ReloadPage reloads the current tab and answers the page once it has
+// loaded, the same result Navigate returns. Like Reload it acts on an
+// open browser only and never starts one.
+func (a *App) ReloadPage(ctx context.Context, convID string, hard bool) (Result, error) {
+	if nb, ok := a.nativeLive(); ok {
+		return a.nativeReloadPage(ctx, convID, hard, nb)
+	}
+	s, err := a.openSession(convID)
+	if err != nil {
+		return Result{}, err
+	}
+	if err := s.Reload(ctx, dservice.BrowserReload{Hard: hard, Wait: true}); err != nil {
+		return Result{}, err
+	}
+	return shotWithPrompt(ctx, s)
 }
 
 // StopLoading stops the current tab's load.
@@ -856,6 +889,9 @@ func patchDevice(d dservice.BrowserDevice, p DevicePatch) (dservice.BrowserDevic
 			return d, apperror.New(400, "give a preset or device fields", nil)
 		}
 		d.Preset = "custom"
+		if p.Width != nil || p.Height != nil || p.DPR != nil {
+			d.Zoom = 0 // the caller asked for that exact viewport
+		}
 	default:
 		base, ok := Presets[p.Preset]
 		if !ok {
@@ -941,6 +977,76 @@ func (a *App) SetDevicePreset(ctx context.Context, convID, preset string) error 
 	return applyDevicePatch(ctx, s, p)
 }
 
+// SetZoom sets the page zoom, in percent. It belongs to the device: a preset
+// or an exact viewport brings it back to 100.
+func (a *App) SetZoom(ctx context.Context, convID string, percent int) error {
+	if percent < dservice.MinBrowserZoom || percent > dservice.MaxBrowserZoom {
+		return apperror.New(400, fmt.Sprintf("zoom is %d to %d percent", dservice.MinBrowserZoom, dservice.MaxBrowserZoom), nil)
+	}
+	if percent == 100 {
+		percent = 0
+	}
+	if nb, ok := a.nativeLive(); ok {
+		d := a.nativeRoomDevice(convID)
+		d.Zoom = percent
+		_, err := a.nativeDevice(ctx, convID, d, nb)
+		return err
+	}
+	s, err := a.openSession(convID)
+	if err != nil {
+		return err
+	}
+	return s.UpdateDevice(ctx, func(d dservice.BrowserDevice) (dservice.BrowserDevice, error) {
+		d.Zoom = percent
+		return d, nil
+	})
+}
+
+// maxFindQuery is the longest text Find looks for, in characters.
+const maxFindQuery = 200
+
+// Find marks query's matches in the page and moves step matches from the
+// current one: 1 next, -1 previous, 0 stay. An empty query clears the marks.
+func (a *App) Find(ctx context.Context, convID, query string, step int) (dservice.BrowserFind, error) {
+	if utf8.RuneCountInString(query) > maxFindQuery {
+		return dservice.BrowserFind{}, apperror.New(400, fmt.Sprintf("find takes at most %d characters", maxFindQuery), nil)
+	}
+	if step < -1 || step > 1 {
+		return dservice.BrowserFind{}, apperror.New(400, "find step must be -1, 0, or 1", nil)
+	}
+	scripts, err := a.scripts()
+	if err != nil {
+		return dservice.BrowserFind{}, err
+	}
+	var raw json.RawMessage
+	if nb, ok := a.nativeLive(); ok {
+		_, cur, err := a.nativeTabs(ctx, convID, nb)
+		if err != nil {
+			return dservice.BrowserFind{}, err
+		}
+		if cur.ID == "" {
+			return dservice.BrowserFind{}, errNativeNoTab
+		}
+		// Live: the page may still load a slow image while its text is read.
+		if raw, err = a.nativeEvalLive(ctx, convID, cur.ID, scripts.Find(query, step), nb); err != nil {
+			return dservice.BrowserFind{}, err
+		}
+	} else {
+		s, err := a.openSession(convID)
+		if err != nil {
+			return dservice.BrowserFind{}, err
+		}
+		if raw, err = s.Eval(ctx, scripts.Find(query, step)); err != nil {
+			return dservice.BrowserFind{}, err
+		}
+	}
+	var found dservice.BrowserFind
+	if json.Unmarshal(raw, &found) != nil || found.Matches < 0 || found.Matches > dservice.MaxBrowserFindMatches || found.Active < 0 || found.Active > found.Matches {
+		return dservice.BrowserFind{}, apperror.New(502, "the page did not answer the search", nil)
+	}
+	return found, nil
+}
+
 // Profile moves the thread's tab to a profile ("" or default for the
 // default one); the page reloads there.
 func (a *App) Profile(ctx context.Context, convID, profile string) (Result, error) {
@@ -993,6 +1099,8 @@ type Input struct {
 	Files      []dservice.PastedFile `json:"files"`
 	URL        string                `json:"url"`
 	Preset     string                `json:"preset"`
+	// Hard makes a "reload" bypass the browser cache.
+	Hard bool `json:"hard"`
 	// Width and Height are the viewport a "fit" asks for: the viewer's pane.
 	Width  int `json:"width"`
 	Height int `json:"height"`
@@ -1045,16 +1153,6 @@ func (a *App) drive(ctx context.Context, convID string, s dservice.BrowserSessio
 	case "login":
 		// Answering the save question is the owner's, lease or not.
 		return false, a.DecideLogin(ctx, convID, in.ID, in.Save, in.Username, in.Password)
-	case "record":
-		_, err := a.StartRecording(ctx, convID, "")
-		return false, err
-	case "pause_recording":
-		return false, a.PauseRecording(convID)
-	case "resume_recording":
-		return false, a.ResumeRecording(convID)
-	case "stop_recording":
-		_, err := a.StopRecording(convID)
-		return false, err
 	}
 	if l := s.Lease(); l.AgentLock || l.Controller != viewer {
 		return false, ErrNotDriving
@@ -1090,7 +1188,7 @@ func (a *App) drive(ctx context.Context, convID string, s dservice.BrowserSessio
 		}
 		err = s.History(ctx, step)
 	case "reload":
-		err = s.Reload(ctx)
+		err = s.Reload(ctx, dservice.BrowserReload{Hard: in.Hard})
 	case "stop":
 		err = s.StopLoading(ctx)
 	case "paste_files":
@@ -1179,14 +1277,10 @@ func (a *App) followTabs(ctx context.Context, convID string, cur *atomic.Pointer
 	}
 }
 
-// Close ends the thread's browser session, finishing its recording, and
-// forgets its secrets.
+// Close ends the thread's browser session and forgets its secrets.
 func (a *App) Close(convID string) {
 	if nb, ok := a.nativeLive(); ok {
 		a.nativeClose(convID, nb)
-	}
-	if _, err := a.liveRecording(convID); err == nil {
-		_, _ = a.StopRecording(convID)
 	}
 	a.browser.Close(convID)
 	a.mu.Lock()

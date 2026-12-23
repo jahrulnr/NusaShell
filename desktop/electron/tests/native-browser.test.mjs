@@ -136,23 +136,64 @@ test('a tabs list with no matching roomId returns null', () => {
   assert.equal(placeNativeView({ probe, tabs: [{ id: 'tab-9', roomId: 'room-c' }], zoomFactor: 1 }), null);
 });
 
+// fakeWindow is the window shape attach/place/#drop touch: a contentView
+// that records which window holds each view, the visibility and
+// minimize state the host probe reads, a 'closed' emitter, and destroy
+// tracking. The stash is the same shape — a window that is never shown.
+const fakeWindow = (name) => {
+  const win = {
+    name,
+    destroyed: false,
+    visible: true,
+    minimized: false,
+    closedHandlers: [],
+    added: [],
+    removed: [],
+    contentView: null,
+    isDestroyed() { return win.destroyed; },
+    isVisible() { return win.visible; },
+    isMinimized() { return win.minimized; },
+    once(event, fn) { if (event === 'closed') win.closedHandlers.push(fn); },
+    close() { for (const fn of [...win.closedHandlers]) fn(); },
+    destroy() { win.destroyed = true; },
+    webContents: { executeJavaScript: () => Promise.resolve(true) },
+  };
+  win.contentView = {
+    addChildView(view) { win.added.push(view); view.parent = win; },
+    removeChildView(view) { win.removed.push(view); if (view.parent === win) view.parent = null; },
+  };
+  return win;
+};
+
 // placeBrowser is the fake-tab setup the place() tests share: a debugger
 // that records every sendCommand, a view that records bounds and
-// visibility, and one opened tab. sent is cleared by each test after the
-// open-time commands so only place()'s own sends are asserted. ctl holds
-// the cover seams: programs are the executeJavaScript calls the host
-// window saw, captureCount counts capturePage calls, and capture is the
-// capturePage implementation a test swaps for a reject or a stall.
-const placeBrowser = async (host) => {
+// visibility and knows which window holds it, and one opened tab —
+// stashed on open, like the real shell. sent is cleared by each test
+// after the open-time commands so only place()'s own sends are asserted.
+// ctl holds the cover and capture seams: programs are the
+// executeJavaScript calls the host window saw, captureCount counts
+// capturePage calls, and capture is the capturePage implementation a
+// test swaps for a reject, a stall, or an empty frame. stashes lists the
+// stash windows the factory made; host and view are the live handles.
+const placeBrowser = async (host, options = {}) => {
   const sent = [];
   const boundsCalls = [];
   const visibilityCalls = [];
+  let visible = false;
+  let bounds = { x: 0, y: 0, width: 0, height: 0 };
   const ctl = {
     programs: [],
+    handlers: {},
+    throttled: true,
     captureCount: 0,
-    capture: async () => ({ isEmpty: () => false, toJPEG: () => Buffer.from('jpeg-frame') }),
+    capture: async () => ({
+      isEmpty: () => false,
+      toJPEG: () => Buffer.from('jpeg-frame'),
+      toPNG: () => Buffer.from('png-frame'),
+    }),
   };
   const contents = {
+    destroyed: false,
     debugger: {
       isAttached: () => false,
       attach: () => {},
@@ -163,41 +204,58 @@ const placeBrowser = async (host) => {
       },
     },
     once: () => {},
-    on: () => {},
-    isDestroyed: () => false,
+    on: (name, fn) => {
+      const earlier = ctl.handlers[name];
+      ctl.handlers[name] = earlier ? (...args) => { earlier(...args); fn(...args); } : fn;
+    },
+    setBackgroundThrottling: (allowed) => { ctl.throttled = allowed; },
+    isDestroyed: () => contents.destroyed,
     getUserAgent: () => 'SmokeBrowser/1.0',
     setWindowOpenHandler: () => {},
     loadURL: async () => {},
     getURL: () => 'https://example.test/',
     getTitle: () => 'Example',
     isLoadingMainFrame: () => false,
+    navigationHistory: { canGoBack: () => false, canGoForward: () => false },
+    navigationHistory: {
+      canGoBack: () => false, canGoForward: () => false, goBack() {}, goForward() {},
+    },
     capturePage: () => {
       ctl.captureCount++;
       return ctl.capture();
     },
+    close() { contents.destroyed = true; },
+    stop() {},
+    focus() {},
   };
   const view = {
     webContents: contents,
-    setVisible: (visible) => visibilityCalls.push(visible),
-    setBounds: (bounds) => boundsCalls.push(bounds),
-    getBounds: () => ({ width: 1000, height: 600 }),
+    parent: null,
+    setVisible: (next) => { visible = next; visibilityCalls.push(next); },
+    getVisible: () => visible,
+    setBounds: (next) => { boundsCalls.push(next); bounds = next; },
+    getBounds: () => bounds,
   };
+  const stashes = [];
   const browser = new NativeBrowser({
     profiles: { entry: () => ({ session: {} }) },
     viewFactory: () => view,
-  });
-  browser.attach(host ?? {
-    isDestroyed: () => false,
-    contentView: { addChildView: () => {}, removeChildView: () => {} },
-    webContents: {
-      executeJavaScript: (program) => {
-        ctl.programs.push(program);
-        return Promise.resolve(true);
-      },
+    spacerFactory: () => ({ spacer: true }),
+    stashFactory: () => {
+      const win = fakeWindow('stash');
+      stashes.push(win);
+      return win;
     },
+    ...options,
   });
+  const hostWin = fakeWindow('host');
+  hostWin.webContents.executeJavaScript = (program) => {
+    ctl.programs.push(program);
+    return Promise.resolve(true);
+  };
+  browser.attach(host ?? hostWin);
   const opened = await browser.open({ roomId: 'room-a', url: 'https://example.test/', profile: 'work' });
-  return { browser, opened, sent, boundsCalls, visibilityCalls, ctl };
+  return { browser, opened, sent, boundsCalls, visibilityCalls, ctl, host: host ?? hostWin, stashes, view, contents };
 };
 
 // settleCover waits out the capture and paint promises a covered place()
@@ -213,8 +271,11 @@ test('NativeBrowser.place sets responsive bounds and visibility without a scale 
     x: 10, y: 20, width: 1000, height: 600, covered: false,
   }, 1);
 
-  assert.deepEqual(boundsCalls, [{ x: 10, y: 20, width: 1000, height: 600 }]);
-  assert.deepEqual(visibilityCalls, [false, true]);
+  assert.deepEqual(boundsCalls, [
+    { x: 0, y: 0, width: 1280, height: 800 },
+    { x: 10, y: 20, width: 1000, height: 600 },
+  ]);
+  assert.deepEqual(visibilityCalls, [true, true]);
   assert.deepEqual(sent, [], 'place sent a CDP command for a responsive tab');
 });
 
@@ -223,7 +284,7 @@ test('NativeBrowser.place sends a device tab scale through setDeviceMetricsOverr
   await browser.device({
     roomId: 'room-a', tabId: opened.tabId,
     width: 400, height: 800, dpr: 2, mobile: true,
-    touch: false, userAgent: '', responsive: false,
+    touch: false, userAgent: '', responsive: false, zoom: 100,
   });
   sent.length = 0;
   const slot = {
@@ -233,7 +294,11 @@ test('NativeBrowser.place sends a device tab scale through setDeviceMetricsOverr
 
   browser.place(slot, 1);
 
-  assert.deepEqual(boundsCalls, [{ x: 360, y: 20, width: 300, height: 600 }]);
+  assert.deepEqual(boundsCalls, [
+    { x: 0, y: 0, width: 1280, height: 800 },
+    { x: 0, y: 0, width: 400, height: 800 },
+    { x: 360, y: 20, width: 300, height: 600 },
+  ]);
   assert.deepEqual(sent, [[
     'Emulation.setDeviceMetricsOverride',
     { width: 400, height: 800, deviceScaleFactor: 2, mobile: true, scale: 0.75 },
@@ -248,6 +313,100 @@ test('NativeBrowser.place sends a device tab scale through setDeviceMetricsOverr
     'Emulation.setDeviceMetricsOverride',
     { width: 400, height: 800, deviceScaleFactor: 2, mobile: true, scale: 0.5 },
   ]);
+});
+
+test('page zoom lays the page out on fewer pixels and draws them larger, placed, resized, and stashed', async () => {
+  const { browser, opened, sent } = await placeBrowser();
+  const id = opened.tabId;
+  const device = (fields) => browser.device({
+    roomId: 'room-a', tabId: id, width: 0, height: 0, dpr: 1, mobile: false, touch: false, userAgent: '', responsive: true, zoom: 100, ...fields,
+  });
+  const slot = { conversationId: 'room-a', tabId: id, x: 0, y: 0, width: 800, height: 600, covered: false };
+  const metrics = () => sent.filter(([method]) => method.endsWith('DeviceMetricsOverride')).map(([, params]) => params);
+  browser.place(slot, 1);
+  sent.length = 0;
+
+  await device({ zoom: 200 });
+  const zoomed = { width: 400, height: 300, deviceScaleFactor: 0, mobile: false, scale: 2 };
+  assert.deepEqual(metrics(), [zoomed], 'the zoom was sent twice, or not at all');
+  await browser.mouse({ roomId: 'room-a', tabId: id, type: 'move', x: 100, y: 50 });
+  const { x, y } = sent.filter(([method]) => method === 'Input.dispatchMouseEvent').at(-1)[1];
+  assert.deepEqual({ x, y }, { x: 200, y: 100 }, 'input missed the zoomed page');
+  browser.place({ ...slot, width: 1000 }, 1);
+  assert.deepEqual(metrics().at(-1), { ...zoomed, width: 500 }, 'a resized panel kept the old page width');
+  browser.place({ ...slot, width: 1000 }, 1);
+  assert.equal(metrics().length, 2, 'an unchanged placement sent the zoom again');
+
+  await device({ responsive: false, width: 400, height: 800, dpr: 2, mobile: true, zoom: 125 });
+  assert.deepEqual(metrics().at(-1), { width: 320, height: 640, deviceScaleFactor: 2.5, mobile: true, scale: 0.9375 });
+  await device({ zoom: 100 });
+  assert.deepEqual(metrics().at(-1), {}, 'a responsive tab at 100% kept a metrics override');
+});
+
+test("Ctrl+F in the page opens the panel's find, but an agent's own keys stay in the page", async () => {
+  const { browser, opened, ctl, host, contents } = await placeBrowser();
+  let focused = 0;
+  host.webContents.focus = () => { focused++; };
+  const press = (input) => {
+    let kept = true;
+    ctl.handlers['before-input-event']({ preventDefault: () => { kept = false; } }, { type: 'keyDown', key: 'f', control: true, meta: false, alt: false, shift: false, ...input });
+    return kept;
+  };
+  assert.equal(press({}), true, 'a tab the panel does not show took the shortcut');
+  browser.place({ conversationId: 'room-a', tabId: opened.tabId, x: 0, y: 0, width: 800, height: 600, covered: false }, 1);
+  ctl.programs.length = 0;
+  for (const input of [{ control: false }, { shift: true }, { key: 'g' }, { type: 'keyUp' }]) assert.equal(press(input), true);
+  assert.equal(press({}), false);
+  assert.equal(press({ control: false, meta: true, key: 'F' }), false);
+  assert.equal(focused, 2);
+  assert.equal(ctl.programs.filter((p) => p.includes('nusashell:browser-find')).length, 2);
+  let during;
+  const debug = contents.debugger;
+  const send = debug.sendCommand;
+  debug.sendCommand = (method, params) => {
+    if (method === 'Input.dispatchKeyEvent') during = press({});
+    return send(method, params);
+  };
+  await browser.keyEvent({ roomId: 'room-a', tabId: opened.tabId, type: 'keyDown', key: 'f', code: 'KeyF', text: '', windowsVirtualKeyCode: 70, modifiers: 2 });
+  assert.equal(during, true, "an agent's Ctrl+F opened the owner's find");
+});
+
+test('native mouse and wheel scale page CSS coordinates using the current placement', async () => {
+  const { browser, opened, sent } = await placeBrowser();
+  const id = opened.tabId;
+  const device = (width, height, responsive = false) => browser.device({
+    roomId: 'room-a', tabId: id, width, height, dpr: 2, mobile: !responsive,
+    touch: !responsive, userAgent: '', responsive, zoom: 100,
+  });
+  const place = (width, height) => browser.place({
+    conversationId: 'room-a', tabId: id, x: 0, y: 0, width, height, covered: false,
+  }, 1);
+  const lastInput = () => sent.filter(([method]) => method === 'Input.dispatchMouseEvent').at(-1)[1];
+
+  await device(400, 800);
+  place(500, 500);
+  for (const type of ['move', 'press', 'release']) {
+    await browser.mouse({ roomId: 'room-a', tabId: id, type, x: 125, y: 90, button: 'left', clickCount: 1 });
+    assert.deepEqual(lastInput(), {
+      type: { move: 'mouseMoved', press: 'mousePressed', release: 'mouseReleased' }[type],
+      x: 78.125, y: 56.25, ...(type === 'move' ? {} : { button: 'left', clickCount: 1 }),
+    }, `${type} did not map page CSS pixels through scale 0.625`);
+  }
+  await browser.wheel({ roomId: 'room-a', tabId: id, x: 125, y: 90, deltaX: 0, deltaY: 300 });
+  assert.deepEqual(lastInput(), {
+    type: 'mouseWheel', x: 78.125, y: 56.25, deltaX: 0, deltaY: 300, pointerType: 'mouse',
+  });
+
+  await device(0, 0, true);
+  place(500, 500);
+  await browser.mouse({ roomId: 'room-a', tabId: id, type: 'move', x: 125, y: 90 });
+  assert.deepEqual(lastInput(), { type: 'mouseMoved', x: 125, y: 90 }, 'responsive input was changed');
+
+  await device(400, 800);
+  place(500, 500);
+  await device(800, 1000);
+  await browser.mouse({ roomId: 'room-a', tabId: id, type: 'move', x: 125, y: 90 });
+  assert.deepEqual(lastInput(), { type: 'mouseMoved', x: 62.5, y: 45 }, 'a device re-place did not use its new scale 0.5');
 });
 
 // A covered probe keeps the shown view up while its still is captured
@@ -404,7 +563,7 @@ test('the still paint positions the captured frame in CSS pixels at the view\'s 
   await browser.device({
     roomId: 'room-a', tabId: opened.tabId,
     width: 400, height: 800, dpr: 2, mobile: true,
-    touch: false, userAgent: '', responsive: false,
+    touch: false, userAgent: '', responsive: false, zoom: 100,
   });
   const slot = {
     conversationId: 'room-a', tabId: opened.tabId,
@@ -430,6 +589,9 @@ test('the still paint positions the captured frame in CSS pixels at the view\'s 
 test('a host without webContents or a refused paint still hides the covered view', async () => {
   const bare = await placeBrowser({
     isDestroyed: () => false,
+    isVisible: () => true,
+    isMinimized: () => false,
+    once: () => {},
     contentView: { addChildView: () => {}, removeChildView: () => {} },
   });
   const slot = {
@@ -444,6 +606,9 @@ test('a host without webContents or a refused paint still hides the covered view
 
   const refused = await placeBrowser({
     isDestroyed: () => false,
+    isVisible: () => true,
+    isMinimized: () => false,
+    once: () => {},
     contentView: { addChildView: () => {}, removeChildView: () => {} },
     webContents: { executeJavaScript: () => Promise.reject(new Error('no window')) },
   });
@@ -977,4 +1142,249 @@ test('native_desktop_notify fails when notifications are unsupported', async () 
   }
   const browser = new NativeBrowser({ Notification: FakeNotification });
   await assert.rejects(browser.notify({ title: 'T', body: 'B' }), /desktop notifications are not supported here/);
+});
+
+// ---------- #364: the stash — off-screen tabs get a real page size ----------
+
+const slotFor = (tabId, over = {}) => ({
+  conversationId: 'room-a', tabId,
+  x: 10, y: 20, width: 1000, height: 600, covered: false, ...over,
+});
+
+test('open stashes the view at the default size and input refuses it', async () => {
+  const { browser, opened, view, stashes, host } = await placeBrowser();
+  assert.equal(stashes.length, 1, 'open did not create the stash window');
+  assert.equal(view.parent, stashes[0], 'the view is not inside the stash');
+  assert.notEqual(view.parent, host);
+  assert.deepEqual(view.getBounds(), { x: 0, y: 0, width: 1280, height: 800 });
+  assert.equal(view.getVisible(), true);
+  await assert.rejects(
+    browser.mouse({ roomId: 'room-a', tabId: opened.tabId, type: 'move', x: 10, y: 10 }),
+    /tab_hidden/,
+  );
+});
+
+test('place moves a stashed tab to the host once and input reaches it', async () => {
+  const { browser, opened, view, host, stashes, sent } = await placeBrowser();
+  const slot = slotFor(opened.tabId);
+  browser.place(slot, 1);
+  assert.equal(view.parent, host);
+  assert.equal(view.getVisible(), true);
+  browser.place(slot, 1);
+  // The spacer goes in and out once, after the view: without it the page
+  // keeps visibilityState 'hidden' after the move.
+  assert.equal(host.added.length, 2, 'the second identical place re-added the view');
+  assert.equal(host.added[0], view);
+  assert.equal(host.added[1].spacer, true);
+  assert.deepEqual(host.removed, [host.added[1]]);
+  assert.equal(stashes[0].removed.length, 0);
+  sent.length = 0;
+  await browser.mouse({ roomId: 'room-a', tabId: opened.tabId, type: 'move', x: 10, y: 10 });
+  assert.equal(sent.filter(([method]) => method === 'Input.dispatchMouseEvent').length, 1);
+});
+
+test('a hidden tab is captured from the stash at its pane size and placed back', async () => {
+  const { browser, opened, view, host, stashes } = await placeBrowser();
+  const slot = slotFor(opened.tabId);
+  browser.place(slot, 1);
+  browser.place(null, 1);
+  assert.equal(view.parent, host);
+  assert.equal(view.getVisible(), false);
+  const shot = await browser.screenshot({ roomId: 'room-a', tabId: opened.tabId, format: 'jpeg' });
+  assert.equal(shot.mimeType, 'image/jpeg');
+  assert.equal(view.parent, stashes[0], 'the capture did not move the view to the stash');
+  assert.deepEqual(view.getBounds(), { x: 0, y: 0, width: 1000, height: 600 },
+    'the stash did not use the last pane size');
+  browser.place(slot, 1);
+  assert.equal(view.parent, host);
+  assert.equal(view.getVisible(), true);
+});
+
+test('a stashed capture retries an empty frame', async () => {
+  const { browser, opened, ctl } = await placeBrowser();
+  let calls = 0;
+  ctl.capture = async () => {
+    calls += 1;
+    return calls < 3
+      ? { isEmpty: () => true, toJPEG: () => Buffer.alloc(0) }
+      : { isEmpty: () => false, toJPEG: () => Buffer.from('jpeg-frame') };
+  };
+  const shot = await browser.screenshot({ roomId: 'room-a', tabId: opened.tabId, format: 'jpeg' });
+  assert.equal(shot.mimeType, 'image/jpeg');
+  assert.equal(calls, 3);
+});
+
+test('a stashed capture retries a rejected attempt', async () => {
+  const { browser, opened, ctl } = await placeBrowser();
+  let calls = 0;
+  ctl.capture = async () => {
+    calls += 1;
+    if (calls === 1) throw new Error('UnknownVizError: no frame yet');
+    return { isEmpty: () => false, toJPEG: () => Buffer.from('jpeg-frame') };
+  };
+  const shot = await browser.screenshot({ roomId: 'room-a', tabId: opened.tabId, format: 'jpeg' });
+  assert.equal(shot.mimeType, 'image/jpeg');
+  assert.equal(calls, 2);
+});
+
+test('a stashed capture that never answers fails at its limit', async () => {
+  const { browser, opened, ctl } = await placeBrowser(null, { stashAttemptMs: 30, stashCaptureMs: 120 });
+  ctl.capture = () => new Promise(() => {});
+  await assert.rejects(
+    browser.screenshot({ roomId: 'room-a', tabId: opened.tabId, format: 'jpeg' }),
+    /capture_failed: The native tab has no frame to capture/,
+  );
+});
+
+test('an on-screen capture is a single attempt and an empty frame fails at once', async () => {
+  const { browser, opened, view, host, ctl, boundsCalls } = await placeBrowser();
+  browser.place(slotFor(opened.tabId), 1);
+  const boundsBefore = boundsCalls.length;
+  let calls = 0;
+  ctl.capture = async () => {
+    calls += 1;
+    return { isEmpty: () => true, toJPEG: () => Buffer.alloc(0) };
+  };
+  await assert.rejects(
+    browser.screenshot({ roomId: 'room-a', tabId: opened.tabId, format: 'jpeg' }),
+    /capture_failed/,
+  );
+  assert.equal(calls, 1, 'the on-screen capture retried');
+  assert.equal(view.parent, host, 'the on-screen capture moved the view');
+  assert.equal(boundsCalls.length, boundsBefore, 'the on-screen capture changed the bounds');
+});
+
+test('a hidden host stashes captures while a minimized one stays on screen', async () => {
+  const hidden = await placeBrowser();
+  hidden.browser.place(slotFor(hidden.opened.tabId), 1);
+  hidden.host.visible = false;
+  hidden.host.minimized = false;
+  hidden.browser.place(slotFor(hidden.opened.tabId), 1);
+  assert.equal(hidden.view.getVisible(), false, 'the hidden host still showed the tab');
+  assert.equal(hidden.view.parent, hidden.host);
+  await hidden.browser.screenshot({ roomId: 'room-a', tabId: hidden.opened.tabId, format: 'jpeg' });
+  assert.equal(hidden.view.parent, hidden.stashes[0], 'the hidden-host capture stayed in the host');
+
+  const mini = await placeBrowser();
+  mini.browser.place(slotFor(mini.opened.tabId), 1);
+  mini.host.visible = false;
+  mini.host.minimized = true;
+  mini.browser.place(slotFor(mini.opened.tabId), 1);
+  assert.equal(mini.view.getVisible(), true, 'a minimized host hid the tab');
+  mini.ctl.captureCount = 0;
+  await mini.browser.screenshot({ roomId: 'room-a', tabId: mini.opened.tabId, format: 'jpeg' });
+  assert.equal(mini.ctl.captureCount, 1);
+  assert.equal(mini.view.parent, mini.host, 'the minimized tab left the host');
+});
+
+test('a stashed tab draws unthrottled until the panel takes it back', async () => {
+  const { browser, opened, ctl } = await placeBrowser();
+  const navigated = () => ctl.handlers['did-navigate']({}, 'https://example.test/', 200, 'OK');
+  assert.equal(ctl.throttled, false, 'the stashed tab was left throttled');
+  // A new renderer and an error page start throttled again.
+  ctl.throttled = true;
+  navigated();
+  assert.equal(ctl.throttled, false, 'a navigation in the stash left the tab throttled');
+  ctl.throttled = true;
+  await browser.screenshot({ roomId: 'room-a', tabId: opened.tabId, format: 'jpeg' });
+  assert.equal(ctl.throttled, false, 'the capture ran on a throttled tab');
+
+  browser.place(slotFor(opened.tabId), 1);
+  assert.equal(ctl.throttled, true, 'the tab in the panel is not throttled again');
+  navigated();
+  assert.equal(ctl.throttled, true, 'a navigation in the panel turned throttling off');
+});
+
+test('a stashed capture waits for the page to draw first', async () => {
+  const { browser, opened, sent, ctl } = await placeBrowser();
+  sent.length = 0;
+  let before = null;
+  const { capture } = ctl;
+  ctl.capture = () => {
+    before = sent.filter(([method]) => method === 'Runtime.evaluate').map(([, params]) => params.expression);
+    return capture();
+  };
+  await browser.screenshot({ roomId: 'room-a', tabId: opened.tabId, format: 'jpeg' });
+  assert.equal(before.length, 1);
+  assert.match(before[0], /requestAnimationFrame/);
+});
+
+test('a stashed device tab captures at device size without scale and re-places with it', async () => {
+  const { browser, opened, view, stashes, sent, host } = await placeBrowser();
+  const slot = slotFor(opened.tabId, { width: 500, height: 500 });
+  await browser.device({
+    roomId: 'room-a', tabId: opened.tabId,
+    width: 400, height: 800, dpr: 2, mobile: true,
+    touch: false, userAgent: '', responsive: false, zoom: 100,
+  });
+  browser.place(slot, 1);
+  sent.length = 0;
+  host.visible = false;
+  host.minimized = false;
+  browser.place(slot, 1);
+  await browser.screenshot({ roomId: 'room-a', tabId: opened.tabId, format: 'jpeg' });
+  assert.equal(view.parent, stashes[0]);
+  assert.deepEqual(view.getBounds(), { x: 0, y: 0, width: 400, height: 800 });
+  const overrides = sent.filter(([method]) => method === 'Emulation.setDeviceMetricsOverride');
+  assert.equal(overrides.length, 1);
+  assert.deepEqual(overrides[0][1],
+    { width: 400, height: 800, deviceScaleFactor: 2, mobile: true },
+    'the stash override kept a scale');
+  host.visible = true;
+  browser.place(slot, 1);
+  const scaled = sent.filter(([method, params]) =>
+    method === 'Emulation.setDeviceMetricsOverride' && params.scale !== undefined);
+  assert.equal(scaled.length, 1, 'place did not send the scale again');
+  assert.equal(scaled[0][1].scale, 0.625);
+});
+
+test('device back to responsive restores the pane size or the default in the stash', async () => {
+  const first = await placeBrowser();
+  await first.browser.device({
+    roomId: 'room-a', tabId: first.opened.tabId,
+    width: 400, height: 800, dpr: 2, mobile: true,
+    touch: false, userAgent: '', responsive: false, zoom: 100,
+  });
+  assert.deepEqual(first.view.getBounds(), { x: 0, y: 0, width: 400, height: 800 });
+  await first.browser.device({
+    roomId: 'room-a', tabId: first.opened.tabId,
+    width: 0, height: 0, dpr: 1, mobile: false,
+    touch: false, userAgent: '', responsive: true, zoom: 100,
+  });
+  assert.deepEqual(first.view.getBounds(), { x: 0, y: 0, width: 1280, height: 800 });
+
+  const second = await placeBrowser();
+  second.browser.place(slotFor(second.opened.tabId), 1);
+  second.browser.place(null, 1);
+  await second.browser.screenshot({ roomId: 'room-a', tabId: second.opened.tabId, format: 'jpeg' });
+  await second.browser.device({
+    roomId: 'room-a', tabId: second.opened.tabId,
+    width: 400, height: 800, dpr: 2, mobile: true,
+    touch: false, userAgent: '', responsive: false, zoom: 100,
+  });
+  assert.deepEqual(second.view.getBounds(), { x: 0, y: 0, width: 400, height: 800 });
+  await second.browser.device({
+    roomId: 'room-a', tabId: second.opened.tabId,
+    width: 0, height: 0, dpr: 1, mobile: false,
+    touch: false, userAgent: '', responsive: true, zoom: 100,
+  });
+  assert.deepEqual(second.view.getBounds(), { x: 0, y: 0, width: 1000, height: 600 });
+});
+
+test('the host closing drops every tab and destroys the stash', async () => {
+  const { browser, opened, view, host, stashes } = await placeBrowser();
+  assert.equal(view.parent, stashes[0]);
+  host.close();
+  assert.equal(browser.tabCount, 0);
+  assert.equal(view.parent, null);
+  assert.equal(stashes[0].destroyed, true);
+});
+
+test('a stashed tab close leaves the stash and shutdown destroys it', async () => {
+  const { browser, opened, view, stashes } = await placeBrowser();
+  await browser.close({ roomId: 'room-a', tabId: opened.tabId });
+  assert.equal(view.parent, null);
+  assert.deepEqual(stashes[0].removed, [view]);
+  browser.shutdown();
+  assert.equal(stashes[0].destroyed, true);
 });

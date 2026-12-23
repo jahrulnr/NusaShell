@@ -77,6 +77,13 @@ test('a first send goes out from the home view with the chosen model', () => {
   assert.deepEqual([cmd.payload.content, cmd.payload.providerId, cmd.payload.modelId], ['hello', 'p', 'm']);
 });
 
+test('an empty draft with no files is not sendable', () => {
+  const home = chat.freshRoom();
+  assert.equal(chat.submit(home, ''), false);
+  assert.equal(sentTurns().length, 0);
+  assert.equal(inputCalls().length, 0);
+});
+
 test('a first send without a model asks for one and sends nothing', () => {
   state.prefs = { ...state.prefs, lastModel: undefined };
   const home = chat.freshRoom();
@@ -859,7 +866,6 @@ test('an edit or a retry in an agent thread carries no agent, a send does', asyn
       id: 'm1', role: 'user', content: 'first',
       attachments: [{ uri: 'file:///tmp/note.pdf', name: 'note.pdf', mediaType: 'application/pdf' }],
       annotations: [{ pickId: 'p1', label: 'page' }],
-      recording: { id: 'rec1', status: 'ready' },
     }],
     info: { runtime: 'agent', agentId: 'claude', modelId: 'opus' },
   }, {
@@ -874,7 +880,6 @@ test('an edit or a retry in an agent thread carries no agent, a send does', asyn
   assert.deepEqual(edit.payload, { messageId: 'm1', content: 'first, reworded', keepAttachments: [0] });
   assert.equal(r.pendingOpen.attachments[0].name, 'note.pdf');
   assert.equal(r.pendingOpen.annotations[0].pickId, 'p1');
-  assert.equal(r.pendingOpen.recording.id, 'rec1');
 
   r.pendingOpen = null;
   chat.retry(r);

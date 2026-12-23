@@ -92,8 +92,12 @@ func TestUserTextHeadsAChatLine(t *testing.T) {
 	if got := UserText(p); got != "hi" {
 		t.Fatalf("a private chat line from someone else = %q, want the words alone", got)
 	}
-	long := valueobject.NewChatSource("telegram", "", false, strings.Repeat("x", 300), 0)
-	if n := len([]rune(long.Quote)); n != 120 || !strings.HasSuffix(long.Quote, "…") {
+	long := valueobject.NewChatSource("telegram", "", false, strings.Repeat("x", 5000), 0)
+	if n := len([]rune(long.Quote)); n != 4096 || !strings.HasSuffix(long.Quote, "…") {
 		t.Fatalf("quote kept %d runes: %q", n, long.Quote)
+	}
+	whole := valueobject.NewChatSource("telegram", "", false, strings.Repeat("x", 4096), 0)
+	if got := whole.Quote; got != strings.Repeat("x", 4096) {
+		t.Fatalf("a 4096-rune quote = %d runes, want it kept whole", len([]rune(got)))
 	}
 }

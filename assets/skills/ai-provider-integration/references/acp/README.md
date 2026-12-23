@@ -90,8 +90,9 @@ is the source for other update variants.
 
 ## Verify the application, not just the handshake
 
-First use a local fake agent: verify initialization and the session handle,
-that partial text reaches the application before the prompt completes, and
+First use a local fake agent (`fakeagents acp` from
+[FakeAgents](../_shared/verification.md#local-fake-provider) is one): verify
+initialization and the session handle, that partial text reaches the application before the prompt completes, and
 that cancel targets the right session and settles the pending prompt. Add
 fixtures for permission refusal, agent exit, or replay only if the app uses
 those paths. Then smoke-test the actual agent/version the owner will run:

@@ -153,13 +153,13 @@ func (s *Session) Annotate(ctx context.Context, m dservice.BrowserMark) (valueob
 	if _, err := chromedp.Call(c, cdpruntime.Evaluate, cdpruntime.EvaluateParams{Expression: paint, AwaitPromise: new(true)}); err != nil {
 		s.log.Warn("annotation badge not painted; the screenshot is unmarked", "error", err)
 	}
-	shot, err := chromedp.Call(c, page.CaptureScreenshot, page.CaptureScreenshotParams{Format: page.CaptureScreenshotFormatPng})
+	shot, err := s.capture(c, page.CaptureScreenshotParams{Format: page.CaptureScreenshotFormatPng})
 	// Its own budget: the capture may have spent c's.
 	s.removeBadge(context.WithoutCancel(ctx))
 	if err != nil {
-		return d, nil, s.fail(err)
+		return d, nil, err
 	}
-	return d, shot.Data, nil
+	return d, shot, nil
 }
 
 // ClearAnnotate is best-effort. A mark in flight owns its badge, so a

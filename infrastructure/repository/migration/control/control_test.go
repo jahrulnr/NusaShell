@@ -181,6 +181,29 @@ func TestValidateBundleReplaysReservationAndCommit(t *testing.T) {
 	}
 }
 
+func TestLegacyBrowserRecordingReceiptBundleStillValidates(t *testing.T) {
+	receipt := validReceipt(t)
+	receipt.Selection = Selection{Requested: []SurfaceID{SurfaceBrowserRecordings}, Effective: []SurfaceID{SurfaceBrowserRecordings}}
+	receipt.Surfaces = NewSurfaceResults()
+	receipt.Surfaces[SurfaceBrowserRecordings] = SurfaceResult{State: SurfaceComplete, Counts: Counts{Source: 1, Imported: 1}, Issues: []Issue{}}
+	now := time.Now().UTC()
+	source := SourceRef{Kind: "browser_recording", IDParts: []string{"rec1"}}
+	target := TargetRef{Kind: "browser-recording", ID: "rec1"}
+	digest := strings.Repeat("f", 64)
+	idMap := IDMap{FormatVersion: FormatVersion, MigrationID: receipt.MigrationID, PlanDigest: receipt.PlanDigest, UpdatedAt: now,
+		Bindings: []IDBinding{{Source: source, Target: target, Status: BindingCommitted, ObjectDigest: digest}}}
+	ledger := []LedgerEntry{
+		{FormatVersion: FormatVersion, MigrationID: receipt.MigrationID, Seq: 1, At: now, Surface: string(SurfaceBrowserRecordings), Source: source, Target: target, Operation: OperationReserve, State: LedgerReserved, PlanDigest: receipt.PlanDigest, ObjectDigest: digest},
+		{FormatVersion: FormatVersion, MigrationID: receipt.MigrationID, Seq: 2, At: now, Surface: string(SurfaceBrowserRecordings), Source: source, Target: target, Operation: OperationCommit, State: LedgerCommitted, PlanDigest: receipt.PlanDigest, ObjectDigest: digest},
+	}
+	if err := ValidateBundle(receipt, idMap, ledger); err != nil {
+		t.Fatalf("control ValidateBundle rejected released browser-recording bundle: %v", err)
+	}
+	if err := migration.ValidateBundle(DomainReceipt(receipt), DomainIDMap(idMap), DomainLedger(ledger)); err != nil {
+		t.Fatalf("domain ValidateBundle rejected released browser-recording bundle: %v", err)
+	}
+}
+
 func TestUnmarshalReceiptRequiresNormativeFields(t *testing.T) {
 	receipt := validReceipt(t)
 	receipt.Surfaces[SurfaceAgents] = SurfaceResult{State: SurfacePartial, Counts: Counts{Source: 1, Unsupported: 1}, Issues: []Issue{{Code: "UNSUPPORTED_FIELD", Field: "x", Message: "synthetic", Retryable: false}}}

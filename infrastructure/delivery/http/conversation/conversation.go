@@ -55,7 +55,7 @@ type Writer interface {
 	// opens a fresh one. A lead without one is already reset.
 	ResetSidekick(ctx context.Context, leadID string) error
 	// DeleteAll removes every conversation and purges the artifacts only
-	// threads own (uploads, picks, recordings, views); it answers with
+	// threads own (uploads, picks, views); it answers with
 	// the deleted count, or a partial count plus error.
 	DeleteAll(ctx context.Context) (int, error)
 }
@@ -115,13 +115,12 @@ type InputSurface interface {
 	ResumeAcceptedInput(ctx context.Context, convID, inputID string) error
 	QueueInput(ctx context.Context, convID, providerID, modelID, text string, attachments []valueobject.Attachment, opts appjob.SendOptions, inputID string) (int, bool, error)
 	// InputRestore resolves a stored document's draft-restorable fields —
-	// live upload refs, annotation notes, the recording, and what is
+	// live upload refs, annotation notes, and what is
 	// missing. The list item carries it so a recalled input returns to
 	// the draft as it was sent.
 	InputRestore(ctx context.Context, convID string, doc appjob.InputDoc) (*appconversation.StoredInput, error)
 	Uploaded(ctx context.Context, ids []string) ([]valueobject.Attachment, error)
 	Annotated(ctx context.Context, convID string, in []appconversation.AnnotationInput) ([]valueobject.Annotation, []valueobject.Attachment, error)
-	Recorded(ctx context.Context, convID, id string) (*valueobject.RecordingRef, error)
 }
 
 // Deps wires the use cases; Reads and Writes are optional — nil leaves

@@ -1411,29 +1411,6 @@ func TestMessageIDRoundtrip(t *testing.T) {
 	}
 }
 
-// A user message's recording ref — id, status, send-time summary —
-// survives a roundtrip.
-func TestRecordingRoundtrip(t *testing.T) {
-	repo := NewConversationRepository(t.TempDir())
-	conv, _ := aggregate.NewConversation("rec")
-	if err := repo.Save(t.Context(), conv); err != nil {
-		t.Fatal(err)
-	}
-	m, _ := entity.NewUserMessage(valueobject.UserInput{Text: "look",
-		Recording: &valueobject.RecordingRef{ID: "rec_1", Status: "completed", Summary: "navigated the form"}})
-	if _, err := repo.AppendMessage(t.Context(), "rec", m); err != nil {
-		t.Fatal(err)
-	}
-	got, err := repo.Load(t.Context(), "rec")
-	if err != nil {
-		t.Fatal(err)
-	}
-	rec := got.Last().Recording()
-	if rec == nil || rec.ID != "rec_1" || rec.Status != "completed" || rec.Summary != "navigated the form" {
-		t.Fatalf("recording = %+v", rec)
-	}
-}
-
 // messageLine marshals a stored message line — the jsonl envelope the writer
 // produces — so the tail-shape tests can seed active.jsonl by hand.
 func messageLine(t *testing.T, content string) []byte {

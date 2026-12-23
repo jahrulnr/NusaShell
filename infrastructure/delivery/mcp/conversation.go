@@ -133,8 +133,7 @@ func Conversation(app *appcontrol.App) Catalog {
 					"notify":    map[string]any{"type": "boolean", "description": "Also send the settlement to this thread's origin chat"}}, "prompt")},
 			{Name: "delete", Description: oneLine(`Delete one disposable thread and its room-scoped artifacts. Only the resident
 				assistant may call it; every other thread is refused. A busy thread is refused unless force is set, which
-				interrupts its running turn first. The answer counts what was removed — messages, pick screenshots, pick
-				records, and browser recordings; ordinary uploads stay. The resident room itself cannot be deleted.`),
+				interrupts its running turn first. The answer counts what was removed — messages, pick screenshots, and pick records; ordinary uploads stay. The resident room itself cannot be deleted.`),
 				InputSchema: schema(map[string]any{
 					"thread": thread,
 					"force":  map[string]any{"type": "boolean", "default": false, "description": "Interrupt the thread's running turn and delete anyway"},

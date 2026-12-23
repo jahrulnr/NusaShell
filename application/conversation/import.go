@@ -452,7 +452,7 @@ func (app *ConversationApp) importPreview(comp importComputation) ImportPreview 
 	prev.Busy = comp.plan.EphemeralWorker || app.importAdmissionBusy(ids...)
 	if prev.WillOverwrite {
 		prev.Warnings = append(prev.Warnings,
-			"overwrite replaces the existing room: its picks and their screenshots, recordings, saved thread view, and media descriptions are removed and nothing merges; uploads not linked to picks remain")
+			"overwrite replaces the existing room: its picks and their screenshots, saved thread view, and media descriptions are removed and nothing merges; uploads not linked to picks remain")
 		if comp.plan.Sidekick != nil {
 			prev.Warnings = append(prev.Warnings,
 				"the attached sidekick room "+comp.plan.Sidekick.ID+" is deleted with the overwrite")

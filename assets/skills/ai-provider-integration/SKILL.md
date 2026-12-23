@@ -37,9 +37,10 @@ because they can use the same model.
    don't ask the user to paste a secret. Never build a sign-in that spends an
    Anthropic Claude consumer subscription (Free, Pro, Max) or a Google
    Antigravity/Gemini CLI account's OAuth token from third-party code: both
-   vendors forbid it. The Antigravity CLI's own `usage` command is the
-   supported plan-usage read; NusaShell runs that command and never reads
-   the token. Use an API key or cloud provider, or run the vendor's own
+   vendors forbid it. Read plan usage through the vendor's own agent — the
+   Antigravity CLI's `usage` command, or ACP `quota/status` on Claude and
+   Codex agents; NusaShell never reads those tokens. Use an API key or
+   cloud provider, or run the vendor's own
    agent over ACP (NusaShell: `docs/adr/0017-subscription-sign-in-policy.md`).
 3. Wire one path from the app action to the AI boundary and back. A summarizer
    should return its usable result from one real request shape. An agent task
@@ -50,6 +51,9 @@ because they can use the same model.
    smoke test, then assert what the app delivers: result, error, and, when
    relevant, partial output, cancellation, or recovery without duplicate
    work. Report what the fixture cannot tell you about a real model/agent.
+   Without a fixture of your own, [FakeAgents](https://github.com/jahrulnr/FakeAgents)
+   fakes OpenAI, Anthropic, OpenRouter and ACP locally, with no key or token
+   spend (`references/_shared/verification.md`).
 
 ## Provider API routes
 

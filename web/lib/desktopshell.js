@@ -16,3 +16,17 @@ export function hasWindowControls() {
 export function windowControl(action) {
   return window.nusashellDesktop.windowControl(action);
 }
+
+// The desktop pet lives in the shell, not the server: its settings and
+// imported pets go through this bridge, and a browser has none.
+export function hasDesktopPet() {
+  return typeof window !== 'undefined' && typeof window.nusashellDesktop?.pet === 'function';
+}
+
+export function desktopPet(action, arg) {
+  return window.nusashellDesktop.pet(action, arg);
+}
+
+export function onDesktopPetChanged(fn) {
+  return window.nusashellDesktop.onPetChanged(fn);
+}

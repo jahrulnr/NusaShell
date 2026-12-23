@@ -204,7 +204,7 @@ func (j *Resume) Execute(execCtx context.Context) (err error) {
 					if m.Role() != enum.RoleUser || !m.UserType().OwnerInput() {
 						continue
 					}
-					scope.setRequest(m.Content())
+					scope.setRequest(m.Chat().Asked(m.Content()))
 					// An input-denied turn stays denied when it resumes: its
 					// guard line sits after the input it judged, so the hard
 					// tool block holds without another guard call.

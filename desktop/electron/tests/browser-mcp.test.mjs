@@ -57,7 +57,7 @@ test('validateArguments accepts valid input and rejects every schema violation',
   assert.match(validateArguments({ ...valid, kind: 'c' }, properties), /"kind" must be one of a, b/);
 });
 
-test('private browser MCP negotiates the stateless JSON transport and advertises the 30 contract tools', async (t) => {
+test('private browser MCP negotiates the stateless JSON transport and advertises the 31 contract tools', async (t) => {
   const bridge = await startBrowserMCP({}, token);
   t.after(() => bridge.close());
   const initialized = await post(bridge.url, rpc('initialize', {
@@ -74,7 +74,7 @@ test('private browser MCP negotiates the stateless JSON transport and advertises
     'native_browser_add_init_script', 'native_browser_auth_answer', 'native_browser_close',
     'native_browser_device', 'native_browser_evaluate', 'native_browser_fetch_answer',
     'native_browser_fetch_disable', 'native_browser_fetch_enable', 'native_browser_fetch_wait',
-    'native_browser_history', 'native_browser_identity', 'native_browser_insert_text',
+    'native_browser_history', 'native_browser_icon', 'native_browser_identity', 'native_browser_insert_text',
     'native_browser_key_event', 'native_browser_list', 'native_browser_mouse', 'native_browser_nav_drain',
     'native_browser_navigate', 'native_browser_net_drain', 'native_browser_open',
     'native_browser_profile_apply', 'native_browser_profile_clear', 'native_browser_reload',
@@ -113,7 +113,7 @@ test('private browser MCP negotiates the stateless JSON transport and advertises
   assert.equal(device.inputSchema.properties.userAgent.maxLength, 512);
   assert.equal(device.inputSchema.properties.responsive.type, 'boolean');
   assert.deepEqual(device.inputSchema.required,
-    ['roomId', 'tabId', 'width', 'height', 'dpr', 'mobile', 'touch', 'userAgent', 'responsive']);
+    ['roomId', 'tabId', 'width', 'height', 'dpr', 'mobile', 'touch', 'userAgent', 'responsive', 'zoom']);
   const shot = list.reply.result.tools.find(({ name }) => name === 'native_browser_screenshot');
   assert.deepEqual(shot.inputSchema.properties.format.enum, ['png', 'jpeg']);
   const addInit = list.reply.result.tools.find(({ name }) => name === 'native_browser_add_init_script');
@@ -143,6 +143,8 @@ test('private browser MCP negotiates the stateless JSON transport and advertises
   assert.equal(fetchWait.inputSchema.properties.timeoutMs.maximum, 1000);
   const fetchAnswer = list.reply.result.tools.find(({ name }) => name === 'native_browser_fetch_answer');
   assert.deepEqual(fetchAnswer.inputSchema.required, ['roomId', 'tabId', 'requestId', 'action']);
+  const reload = list.reply.result.tools.find(({ name }) => name === 'native_browser_reload');
+  assert.deepEqual(reload.inputSchema.required, ['roomId', 'tabId', 'hard', 'wait']);
   assert.equal(fetchAnswer.inputSchema.properties.requestId.maxLength, 128);
   assert.equal(fetchAnswer.inputSchema.properties.requestId.pattern, undefined);
   assert.deepEqual(fetchAnswer.inputSchema.properties.action.enum, ['fulfill', 'fail', 'continue', 'continueResponse']);
@@ -282,6 +284,11 @@ test('tools/call validates every tool\'s arguments before dispatch', async (t) =
   const wideHeaders = Object.fromEntries(Array.from({ length: 65 }, (_, i) => [`h${i}`, 'v']));
   await invalid('native_browser_fetch_answer', { ...tab, requestId: 'r', action: 'continue', headers: wideHeaders }, /"headers" must have at most 64 entries/);
   await invalid('native_browser_fetch_answer', { ...tab, requestId: 'r', action: 'continue', extra: 1 }, /unknown argument "extra"/);
+  await invalid('native_browser_reload', tab, /invalid_arguments: missing argument "hard"/);
+  await invalid('native_browser_reload', { ...tab, hard: false }, /invalid_arguments: missing argument "wait"/);
+  await invalid('native_browser_reload', { ...tab, wait: false }, /invalid_arguments: missing argument "hard"/);
+  await invalid('native_browser_reload', { ...tab, hard: 'yes', wait: false }, /invalid_arguments: "hard" must be a boolean/);
+  await invalid('native_browser_reload', { ...tab, hard: false, wait: 'yes' }, /invalid_arguments: "wait" must be a boolean/);
   assert.deepEqual(seen, []);
 
   assert.deepEqual((await call('native_browser_list', { roomId: 'r1' })).result.structuredContent, { tabs: [] });

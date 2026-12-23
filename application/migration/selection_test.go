@@ -19,7 +19,7 @@ func TestResolveSelectionExpandsTransitiveDependencies(t *testing.T) {
 	want := []domain.SurfaceID{
 		domain.SurfaceAgents, domain.SurfaceSecrets, domain.SurfaceProjects,
 		domain.SurfaceWorkspace, domain.SurfaceConversations, domain.SurfaceLabels, domain.SurfaceUploads,
-		domain.SurfaceBrowserRecordings, domain.SurfaceMessages,
+		domain.SurfaceMessages,
 	}
 	if !reflect.DeepEqual(selection.Effective, want) {
 		t.Fatalf("effective = %v, want %v", selection.Effective, want)
@@ -43,6 +43,21 @@ func TestResolveSelectionRejectsInvalidOnlyLists(t *testing.T) {
 		_, err := ResolveSelection(tc.only, true)
 		if ErrorCode(err) != tc.code {
 			t.Fatalf("only=%q error=%v, want %s", tc.only, err, tc.code)
+		}
+	}
+}
+
+func TestBrowserRecordingsAreExcludedFromNewSelections(t *testing.T) {
+	if _, err := ResolveSelection("browser-recordings", true); ErrorCode(err) != "MIGRATION_SELECTION_CONFLICT" {
+		t.Fatalf("browser-recordings selection error = %v, want MIGRATION_SELECTION_CONFLICT", err)
+	}
+	selection, err := DefaultSelection()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, surface := range selection.Effective {
+		if surface == domain.SurfaceBrowserRecordings {
+			t.Fatalf("default selection includes retired surface: %v", selection.Effective)
 		}
 	}
 }

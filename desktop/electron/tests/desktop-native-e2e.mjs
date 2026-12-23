@@ -14,12 +14,11 @@
 // hygiene.
 //
 // Isolation: the Core's storage lease refuses tmpfs and non-certified
-// filesystems, so the runtime scratch (storage dir) lives on the
-// ext4 home disk while HOME/XDG_DATA_HOME/evidence live under
-// /tmp/opusflash. Core and Electron share HOME and XDG_DATA_HOME so
-// they share the credential file exactly like a real install. Only the
-// exact PIDs this script spawns are signalled; a Core on :10994 is
-// only ever read, never touched.
+// filesystems, so the runtime scratch (storage dir) lives on the ext4 home
+// disk while HOME/XDG_DATA_HOME/evidence live under the isolated run root.
+// Core and Electron share HOME and XDG_DATA_HOME so they share the
+// credential file exactly like a real install. Only the exact PIDs this
+// script spawns are signalled; no owner server is contacted.
 //
 // Usage:
 //   xvfb-run -a -s '-screen 0 1600x1080x24' \
@@ -70,7 +69,8 @@ const ELECTRON = resolveElectron();
 // ---------- scratch ----------
 
 const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-const runRoot = `/tmp/opusflash/e2e-${stamp}`;
+const e2eRoot = process.env.NUSASHELL_E2E_ROOT || '/tmp/opusflash';
+const runRoot = path.join(e2eRoot, `e2e-${stamp}`);
 const evidenceDir = path.join(runRoot, 'evidence');
 fs.mkdirSync(evidenceDir, { recursive: true });
 
@@ -91,7 +91,7 @@ fs.mkdirSync(storageDir, { recursive: true });
 fs.mkdirSync(wsDir, { recursive: true });
 
 const keyFile = path.join(xdg, 'nusashell', 'desktop-bridge.key');
-const coreBin = '/tmp/opusflash/nusashell';
+const coreBin = path.join(e2eRoot, 'nusashell');
 
 console.log(`evidence: ${evidenceDir}`);
 console.log(`scratch:  ${diskRoot} (storage; ext4)`);
@@ -378,24 +378,17 @@ document.getElementById('reveal').addEventListener('click', () => {
 </script></body></html>`);
       return;
     }
-    // P3b2b recording pages: /seed and /page2 give the recording
-    // scenarios two navigations; /page2 carries a click probe the tap
-    // records as a dom event. /fetch-json is the fetch the page issues
-    // for the network sidecar.
-    if (pathname === '/seed' || pathname === '/page2') {
-      const title = pathname === '/seed' ? 'E2E Seed' : 'E2E Page Two';
-      const probe = pathname === '/page2' ? `<button id="recbtn" type="button">Rec</button><span id="recmarker">0</span>
-<script>let recs = 0;
-document.getElementById('recbtn').addEventListener('click', () => {
-  recs += 1;
-  document.getElementById('recmarker').textContent = String(recs);
-});</script>` : '';
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(`<!doctype html><html><head><meta charset="utf-8"><title>${title}</title></head><body><h1>${title}</h1>${probe}</body></html>`);
-      return;
-    }
-    if (pathname === '/fetch-json') {
-      res.writeHead(200, { 'Content-Type': 'application/json' })
-        .end(JSON.stringify({ ok: true, seed: 'e2e' }));
+    // P1 scale probe: pointer coordinates and wheel distance are recorded
+    // by the page itself so device fitting cannot hide a missed target.
+    if (pathname === '/scaled') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(`<!doctype html><html><head><meta charset="utf-8"><title>E2E Scaled Input</title><style>body{margin:0;height:3200px}#scaled-target{position:absolute;left:85px;top:65px;width:80px;height:50px}</style></head><body>
+<button id="scaled-target" type="button">Scale target</button>
+<script>
+window.lastScaledClick = null; window.lastScaledMove = null;
+const target = document.getElementById('scaled-target');
+target.addEventListener('click', (e) => { window.lastScaledClick = { x: e.clientX, y: e.clientY }; });
+target.addEventListener('mousemove', (e) => { window.lastScaledMove = { x: e.clientX, y: e.clientY }; });
+</script></body></html>`);
       return;
     }
     // P4a login page: a real form whose submit handler stays on the
@@ -794,6 +787,30 @@ async function p1Click(convID, selector, tabId) {
   await bridgeMcp(p1Endpoint(), bridgeTokenOverride, 'native_browser_mouse', { ...base, type: 'move' });
   await bridgeMcp(p1Endpoint(), bridgeTokenOverride, 'native_browser_mouse', { ...base, type: 'press' });
   await bridgeMcp(p1Endpoint(), bridgeTokenOverride, 'native_browser_mouse', { ...base, type: 'release' });
+  return pt;
+}
+
+async function p1Move(convID, selector, tabId) {
+  tabId = tabId || await p1TabId(convID);
+  const pt = await p1Eval(convID, `(() => {
+    const el = document.querySelector(${JSON.stringify(selector)});
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+  })()`, tabId);
+  assert.ok(pt && Number.isFinite(pt.x) && Number.isFinite(pt.y), `no point for ${selector}`);
+  await bridgeMcp(p1Endpoint(), bridgeTokenOverride, 'native_browser_mouse', {
+    roomId: convID, tabId, type: 'move', x: pt.x, y: pt.y, button: 'left', clickCount: 1,
+  });
+  return pt;
+}
+
+async function p1Wheel(convID, deltaY, tabId) {
+  tabId = tabId || await p1TabId(convID);
+  await bridgeMcp(p1Endpoint(), bridgeTokenOverride, 'native_browser_wheel', {
+    roomId: convID, tabId, x: 200, y: 300, deltaX: 0, deltaY,
+  });
+  return tabId;
 }
 
 async function p1ShotSize(convID) {
@@ -889,21 +906,6 @@ const browserSelectTab = (convID, tab) => httpJSON(
 const threadViewPut = (convID, document) => httpJSON(
   `${coreOrigin()}/api/conversations/${convID}/view`,
   { method: 'PUT', headers: apiHeaders(), body: JSON.stringify({ document }) });
-
-// P3b2b: the recording controls take no body and answer the browser
-// status; the read routes page the stored recording — events are the
-// timeline, network the request-metadata sidecar.
-const recordingCtl = (convID, verb) => httpJSON(
-  `${coreOrigin()}/api/conversations/${convID}/recording/${verb}`,
-  { method: 'POST', headers: apiHeaders() });
-const recordingsList = (convID) => httpJSON(
-  `${coreOrigin()}/api/conversations/${convID}/recordings`, { headers: apiHeaders() });
-const recordingEvents = (convID, rec, query = '') => httpJSON(
-  `${coreOrigin()}/api/conversations/${convID}/recordings/${rec}/events${query}`,
-  { headers: apiHeaders() });
-const recordingNetwork = (convID, rec, query = '') => httpJSON(
-  `${coreOrigin()}/api/conversations/${convID}/recordings/${rec}/network${query}`,
-  { headers: apiHeaders() });
 
 // ---------- P1c3-B2 pane captures ----------
 //
@@ -1118,8 +1120,6 @@ let shotTabId = '';
 // The Browser panel slot rect the C7b/C8b checks inject into the shell
 // window — inside the 1440x960 main window, clear of window chrome.
 const SLOT_RECT = { x: 120, y: 90, width: 800, height: 500 };
-let healthBefore = null;
-let healthAfter = null;
 
 try {
   console.log('== fixtures ==');
@@ -1128,13 +1128,6 @@ try {
   cleanup.push(() => fixtureServer?.close(), () => providerServer?.close());
   console.log(`fixture:  ${fixtureOrigin}`);
   console.log(`provider: ${providerOrigin}`);
-
-  console.log('== owner Core health (read-only) ==');
-  healthBefore = await httpJSON('http://127.0.0.1:10994/api/health', { signal: AbortSignal.timeout(3000) })
-    .then((r) => ({ status: r.status, body: r.body }))
-    .catch((e) => ({ error: String(e?.message || e) }));
-  evidence('health-10994-before.json', healthBefore);
-  console.log(`  10994 health: ${JSON.stringify(healthBefore).slice(0, 200)}`);
 
   console.log('== build core ==');
   fs.mkdirSync(path.dirname(coreBin), { recursive: true });
@@ -1535,6 +1528,193 @@ try {
     return 'marker=1 after mouse press/release through the bridge';
   });
 
+  await check('P1-S6b scaled mouse click, hover, wheel, and full-viewport screenshot', async () => {
+    const cdpWS = cdpBrowserWS('electron1.log');
+    assert.ok(cdpWS, 'no DevTools websocket URL in electron1.log');
+    const pages = await cdpPageTargets(cdpWS);
+    const mainPage = pages.find((t) => t.url.startsWith(coreURL));
+    assert.ok(mainPage, 'shell page target missing');
+    const winId = shellWindowId(electron1.pid);
+    const setWindow = (width, height) => execFileSync('xdotool', ['windowsize', '--sync', winId, String(width), String(height)]);
+    const scaleMetrics = async () => {
+      const slot = await cdpEvaluate(mainPage.webSocketDebuggerUrl, `(() => {
+        const el = document.querySelector('[data-native-browser-slot]');
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { width: r.width, height: r.height };
+      })()`);
+      const device = await p1Eval(convA, '({ width: window.innerWidth, height: window.innerHeight })');
+      assert.ok(device?.width > 0 && device?.height > 0, `no page device metrics: ${JSON.stringify(device)}`);
+      assert.ok(slot?.width > 0 && slot?.height > 0, `native browser slot is missing: ${JSON.stringify(slot)}`);
+      return { width: Math.min(1, slot.width / device.width, slot.height / device.height), slot, device };
+    };
+    const setNativeDevice = async (width, height) => {
+      const tabId = await p1TabId(convA);
+      return bridgeMcp(p1Endpoint(), bridgeTokenOverride, 'native_browser_device', {
+        roomId: convA, tabId, width, height, dpr: 1, mobile: false, touch: false, userAgent: '', responsive: false, zoom: 100,
+      });
+    };
+    const wheelScroll = async () => {
+      await p1Eval(convA, 'window.scrollTo(0, 0); window.scrollY');
+      await p1Wheel(convA, 300);
+      return waitFor('scaled page scroll', async () => {
+        const y = await p1Eval(convA, 'window.scrollY');
+        return y > 0 ? y : null;
+      }, 3000, 100);
+    };
+    const inputAtScale = async (label, scale) => {
+      const point = await p1Click(convA, '#scaled-target');
+      const click = await p1Eval(convA, 'window.lastScaledClick');
+      assert.deepEqual(click, point, `${label} click landed at ${JSON.stringify(click)}, input was ${JSON.stringify(point)}`);
+      await p1Eval(convA, 'window.lastScaledMove = null');
+      const hoverPoint = await p1Move(convA, '#scaled-target');
+      const hover = await p1Eval(convA, 'window.lastScaledMove');
+      assert.deepEqual(hover, hoverPoint, `${label} hover landed at ${JSON.stringify(hover)}, input was ${JSON.stringify(hoverPoint)}`);
+      return { scale, clickInput: point, click, hoverInput: hoverPoint, hover };
+    };
+
+    try {
+      setWindow(1040, 760);
+      const nav = await navigate(convA, `${fixtureOrigin}/scaled`);
+      assert.equal(nav.status, 200, `scaled fixture nav -> ${nav.status}`);
+      await waitTitle(convA, 'E2E Scaled Input');
+      await setNativeDevice(160, 200);
+      const atOne = await waitFor('scale 1 placement', async () => {
+        const x = await scaleMetrics();
+        return x.device.width === 160 && x.device.height === 200 && x.width >= 0.999 ? x : null;
+      }, 5000, 100);
+      const scaleOneInput = await inputAtScale('scale 1', atOne.width);
+      const wheelAtOne = await wheelScroll();
+
+      await setNativeDevice(800, 1000);
+      const belowOne = await waitFor('placement below scale 1', async () => {
+        const x = await scaleMetrics();
+        return x.device.width === 800 && x.device.height === 1000 && x.width > 0 && x.width < 0.999 ? x : null;
+      }, 5000, 100);
+      const scaledInput = await inputAtScale('scaled', belowOne.width);
+      const wheelScaled = await wheelScroll();
+      const shot = await p1ShotSize(convA);
+      const result = {
+        scaleOne: atOne.width, scaleOneSlot: atOne.slot, scaleOneDevice: atOne.device,
+        scaleBelowOne: belowOne.width, scaleBelowOneSlot: belowOne.slot, scaleBelowOneDevice: belowOne.device,
+        scaleOneInput, scaledInput, wheelDeltaY: 300, wheelAtOne, wheelScaled,
+        screenshot: { width: shot.width, height: shot.height,
+          matchesDeviceViewport: shot.width === belowOne.device.width && shot.height === belowOne.device.height },
+      };
+      evidence('p1-scaled-input.json', result);
+      assert.equal(wheelScaled, wheelAtOne,
+        `wheel scroll changed under scale: scale 1 ${wheelAtOne}px vs scale ${belowOne.width} ${wheelScaled}px`);
+      return `scale 1 click/hover ${JSON.stringify(scaleOneInput.click)}; scale ${belowOne.width.toFixed(3)} click/hover ${JSON.stringify(scaledInput.click)}; wheel 300 -> ${wheelAtOne}px / ${wheelScaled}px; screenshot ${shot.width}x${shot.height} (device ${belowOne.device.width}x${belowOne.device.height}, exact viewport=${result.screenshot.matchesDeviceViewport})`;
+    } finally {
+      setWindow(1040, 760);
+      await setNativeDevice(1280, 800).catch(() => {});
+      await browserDevice(convA, 'desktop').catch(() => {});
+      await navigate(convA, `${fixtureOrigin}/ctl-b`).catch(() => {});
+      await waitTitle(convA, 'E2E Control B').catch(() => {});
+    }
+  });
+
+  await check('P1-S6c a page that fails to load keeps its tab, reports why, and reloads', async () => {
+    // A port nothing listens on, until the reload below gives it a server.
+    const probe = http.createServer().listen(0, '127.0.0.1');
+    await once(probe, 'listening');
+    const { port } = probe.address();
+    await new Promise((done) => probe.close(done));
+    const url = `http://127.0.0.1:${port}/late`;
+    const post = (what, body) => httpJSON(`${coreOrigin()}/api/conversations/${convA}/browser/${what}`, {
+      method: 'POST', headers: apiHeaders(), body: JSON.stringify(body),
+    });
+    const page = async () => (await browserStatus(convA)).body.page;
+    const before = await page();
+    let late = null;
+    let tabId = '';
+    try {
+      const opened = await browserNewTab(convA, url);
+      assert.ok([200, 201].includes(opened.status), `new tab on a dead port -> ${opened.status} ${JSON.stringify(opened.body)}`);
+      const failed = await waitFor('the load error', async () => { const p = await page(); return p?.error && !p.loading ? p : null; });
+      const tabs = (await browserTabsList(convA)).body.data;
+      const mine = tabs.find((t) => t.active);
+      tabId = mine.id;
+      assert.deepEqual(failed.error, { url, code: 'ERR_CONNECTION_REFUSED' });
+      assert.equal(mine.url, url, 'the tab does not list the address that failed');
+      assert.deepEqual([!!failed.canGoBack, !!failed.canGoForward], [false, false]);
+
+      assert.equal(mine.icon, undefined, 'a page that failed to load shows an icon');
+
+      const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+      late = http.createServer((req, res) => (req.url === '/favicon.ico'
+        ? res.writeHead(200, { 'Content-Type': 'image/png' }).end(png)
+        : res.writeHead(200, { 'Content-Type': 'text/html' }).end(`<!doctype html><title>Late ${req.url}</title>`))).listen(port, '127.0.0.1');
+      await once(late, 'listening');
+      assert.ok((await post('reload', {})).status < 300, 'reload was refused');
+      const back = await waitTitle(convA, 'Late /late');
+      assert.equal(back.error, undefined);
+      assert.equal(back.url, url);
+      const icon = await waitFor('the site icon', async () => (await browserTabsList(convA)).body.data.find((t) => t.id === tabId)?.icon);
+      const served = await fetch(`${coreOrigin()}/api/conversations/${convA}/browser/tabs/${tabId}/icon/${icon}`, { headers: apiHeaders() });
+      assert.equal(served.headers.get('content-type'), 'image/png');
+      assert.deepEqual(Buffer.from(await served.arrayBuffer()), png);
+
+      assert.equal((await navigate(convA, `http://127.0.0.1:${port}/next`)).status, 200);
+      const next = await waitTitle(convA, 'Late /next');
+      assert.deepEqual([!!next.canGoBack, !!next.canGoForward], [true, false]);
+      assert.ok((await post('history', { delta: -1 })).status < 300, 'back was refused');
+      const first = await waitTitle(convA, 'Late /late');
+      assert.deepEqual([!!first.canGoBack, !!first.canGoForward], [false, true]);
+      evidence('p1-load-error.json', { failed, tabs, back, next, first });
+      return `${failed.error.code} on ${url}, tab kept, reload recovered it with its site icon, history flags follow`;
+    } finally {
+      if (late) { late.closeAllConnections(); late.close(); }
+      if (tabId) {
+        await httpJSON(`${coreOrigin()}/api/conversations/${convA}/browser/tabs/${tabId}`,
+          { method: 'DELETE', headers: apiHeaders() }).catch(() => {});
+      }
+      const now = await page().catch(() => null);
+      if (now?.url !== before.url) await navigate(convA, before.url).catch(() => {});
+    }
+  });
+
+  await check('P1-S6d zoom and find in page on the native tab', async () => {
+    const send = (method, what, body) => httpJSON(`${coreOrigin()}/api/conversations/${convA}/browser/${what}`, {
+      method, headers: apiHeaders(), body: JSON.stringify(body),
+    });
+    const viewport = () => p1Eval(convA, '({ width: innerWidth, height: innerHeight })');
+    try {
+      await browserDevice(convA, 'responsive');
+      await navigate(convA, `${fixtureOrigin}/scaled`);
+      await waitTitle(convA, 'E2E Scaled Input');
+      const full = await waitFor('the panel size', async () => { const v = await viewport(); return v.width > 100 ? v : null; });
+      let zoomed, point;
+      for (const percent of [50, 150, 200]) {
+        const status = await send('PUT', 'zoom', { percent });
+        assert.equal(status.status, 200, JSON.stringify(status.body));
+        assert.equal(status.body.device.zoom, percent);
+        zoomed = await waitFor(`the layout at ${percent}%`, async () => {
+          const v = await viewport(), scale = percent / 100;
+          return Math.abs(v.width - full.width / scale) <= 1 && Math.abs(v.height - full.height / scale) <= 1 ? v : null;
+        });
+        await p1Eval(convA, 'window.lastScaledClick = null');
+        point = await p1Click(convA, '#scaled-target');
+        assert.deepEqual(await p1Eval(convA, 'window.lastScaledClick'), point, `a click missed its point at ${percent}%`);
+      }
+      const shot = await p1ShotSize(convA);
+      const find = await send('POST', 'find', { query: 'scale target', step: 0 });
+      assert.deepEqual([find.status, find.body], [200, { matches: 1, active: 1 }]);
+      assert.equal(await p1Eval(convA, `CSS.highlights.get('nusa-find-active').size`), 1);
+      assert.deepEqual((await send('POST', 'find', { query: '' })).body, { matches: 0, active: 0 });
+      assert.equal(await p1Eval(convA, 'CSS.highlights.size'), 0);
+      assert.equal((await send('PUT', 'zoom', { percent: 100 })).body.device.zoom, undefined);
+      await waitFor('the full layout', async () => { const v = await viewport(); return v.width === full.width && v.height === full.height ? v : null; });
+      evidence('p1-find-zoom.json', { full, zoomed, point, shot, find: find.body });
+      return `layout ${full.width}x${full.height} -> ${zoomed.width}x${zoomed.height} at 200% and back; clicks landed at 50, 150, and 200%; find 1 of 1`;
+    } finally {
+      await send('PUT', 'zoom', { percent: 100 }).catch(() => {});
+      await browserDevice(convA, 'desktop').catch(() => {});
+      await navigate(convA, `${fixtureOrigin}/ctl-b`).catch(() => {});
+      await waitTitle(convA, 'E2E Control B').catch(() => {});
+    }
+  });
+
   await check('P1-S7 insert_text + Enter key reaches the fixture form', async () => {
     await p1Eval(convA, `document.getElementById('in').focus()`);
     const tabId = await p1TabId(convA);
@@ -1875,16 +2055,14 @@ try {
     return main;
   };
   const p327DiscardPaneMark = async () => {
-    const main = await p327PanePage();
-    const ws = main.webSocketDebuggerUrl;
-    await waitFor('the pane comment dialog', async () =>
-      cdpEvaluate(ws, `!!document.querySelector('[role="dialog"]')`).catch(() => false),
-      15000, 300);
-    await cdpEvaluate(ws,
-      `[...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent.trim() === 'Cancel')?.click(); true`);
-    await waitFor('the comment dialog dismissed', async () =>
-      cdpEvaluate(ws, `!document.querySelector('[role="dialog"]')`).catch(() => false),
-      10000, 200);
+    const cardCancel = `document.querySelector('#__nusaAnnotateCard')?.shadowRoot?.querySelector('.nac-cancel')`;
+    await waitFor('the native page annotation card', async () =>
+      p1Eval(convA, `!!(${cardCancel})`), 15000, 300);
+    await p1Eval(convA, `(${cardCancel})?.click(); true`);
+    await waitFor('the native annotation card dismissed', async () =>
+      !(await p1Eval(convA, `!!document.querySelector('#__nusaAnnotateCard')`)), 10000, 200);
+    await waitFor('the native pick cleared', async () =>
+      !(await browserStatus(convA)).body?.annotation?.pick, 10000, 200);
   };
 
   await check('P327-H1 hover outlines #target and the chip names it', async () => {
@@ -2021,7 +2199,7 @@ try {
     captureWindow(winId, path.join(dir, 'cap-hover-480x360.png'));
 
     // Leave the room the way the earlier scenarios found it: disarmed,
-    // back on /ctl-b for the recording and pane captures that follow.
+    // back on /ctl-b for the pane captures that follow.
     const off = await browserAnnotateMode(convA, false);
     assert.equal(off.status, 200, `disarm -> ${off.status}: ${JSON.stringify(off.body).slice(0, 200)}`);
     assert.equal(off.body?.annotation?.armed, false,
@@ -2030,40 +2208,6 @@ try {
     assert.equal(nav.status, 200, `nav /ctl-b -> ${nav.status}`);
     await waitTitle(convA, 'E2E Control B');
     return `hover overlay PNGs -> ${dir}/cap-hover-1040x760.png + cap-hover-480x360.png`;
-  });
-
-  await check('P3b3-CAPTURE recording bar in the recording state at 1040x760', async () => {
-    const dir = path.join(CAPTURE_DIR, `p3b3-${stamp}`);
-    const cdpWS = cdpBrowserWS('electron1.log');
-    assert.ok(cdpWS, 'no DevTools websocket URL in electron1.log');
-    const winId = shellWindowId(electron1.pid);
-
-    // Start through the owner REST route, open the pane, and wait for
-    // the pane's own 1 s status poll to render the bar's recording
-    // state — the capture must show Pause/Stop, not just the REST answer.
-    const start = await recordingCtl(convA, 'start');
-    assert.equal(start.status, 200, `recording start -> ${start.status}: ${JSON.stringify(start.body).slice(0, 200)}`);
-    assert.equal(start.body?.recording?.status, 'recording',
-      `start recording: ${JSON.stringify(start.body?.recording)}`);
-    const mainPage = await openBrowserPane(cdpWS, convA);
-    await waitFor('pane shows the recording bar in the recording state', async () =>
-      cdpEvaluate(mainPage.webSocketDebuggerUrl,
-        `[...document.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Pause') && document.body.innerText.includes('Recording this tab')`
-      ).catch(() => false), 15000, 300);
-
-    execFileSync('xdotool', ['windowsize', '--sync', winId, '1040', '760']);
-    await delay(600);
-    captureWindow(winId, path.join(dir, 'cap-recording-1040x760.png'));
-
-    // Stop so the pane returns to the Record state for the captures
-    // and the chromedp fallback checks that follow.
-    const stop = await recordingCtl(convA, 'stop');
-    assert.equal(stop.status, 200, `recording stop -> ${stop.status}: ${JSON.stringify(stop.body).slice(0, 200)}`);
-    await waitFor('pane back to the Record state', async () =>
-      cdpEvaluate(mainPage.webSocketDebuggerUrl,
-        `!document.body.innerText.includes('Recording this tab')`
-      ).catch(() => false), 15000, 300);
-    return `recording-state PNG -> ${dir}/cap-recording-1040x760.png`;
   });
 
   await check('P1-CAPTURES six Browser pane PNGs at 1040x760 and 480x360', async () => {
@@ -2183,7 +2327,7 @@ try {
   console.log('== P1c5: blank native page in window captures — diagnose ==');
   await check('P1c5-DIAG probe/bounds/bridge-shot vs X11 capture', async () => {
     // Room A: two tabs, /one active on tab 1, pane open, view placed.
-    const diagDir = '/tmp/native-parity/p1c5';
+    const diagDir = path.join(CAPTURE_DIR, 'p1c5');
     fs.mkdirSync(diagDir, { recursive: true });
     const cdpWS = cdpBrowserWS('electron1.log');
     assert.ok(cdpWS, 'no DevTools websocket URL');
@@ -2275,133 +2419,6 @@ try {
     const r = report.x11.rootCrop?.ink;
     return `probe=${JSON.stringify(probes[4])} views=${JSON.stringify(viewStates)} ` +
       `bridgeInk=${b} windowInk=${w} rootCropInk=${r} bridgeErr=${bridgeErr} -> ${diagDir}/diag.json`;
-  });
-
-  console.log('== P3b2b: recording controls, status field, stored events (room A, native) ==');
-
-  await check('P3b2b-R1 recording/start -> 200, status.recording live', async () => {
-    const r = await recordingCtl(convA, 'start');
-    assert.equal(r.status, 200, `start -> ${r.status}: ${JSON.stringify(r.body).slice(0, 300)}`);
-    const rec = r.body?.recording;
-    assert.ok(rec?.id && rec?.status === 'recording',
-      `start status.recording: ${JSON.stringify(r.body).slice(0, 300)}`);
-    const st = await browserStatus(convA);
-    assert.equal(st.body?.recording?.id, rec.id, 'GET status recording id drifted');
-    assert.equal(st.body?.recording?.status, 'recording', 'GET status recording status');
-    return `recording ${rec.id} status=recording on start answer and GET status`;
-  });
-
-  await check('P3b2b-R2 navigate /seed -> /page2, bridge click, page fetch', async () => {
-    // Two navigations plus a click and a fetch inside the recording
-    // window; the 2.5s wait spans two one-second capture drains.
-    let nav = await navigate(convA, `${fixtureOrigin}/seed`);
-    assert.equal(nav.status, 200, `nav /seed -> ${nav.status}`);
-    await waitTitle(convA, 'E2E Seed');
-    nav = await navigate(convA, `${fixtureOrigin}/page2`);
-    assert.equal(nav.status, 200, `nav /page2 -> ${nav.status}`);
-    await waitTitle(convA, 'E2E Page Two');
-    const tabId = await p1ActiveTabId(convA);
-    await p1Click(convA, '#recbtn', tabId);
-    const marker = await waitFor('recmarker text 1', async () => {
-      const v = await p1Eval(convA, `document.getElementById('recmarker').textContent`, tabId);
-      return v === '1' ? v : null;
-    }, 5000, 100);
-    assert.equal(marker, '1');
-    const fetched = await bridgeMcp(p1Endpoint(), bridgeTokenOverride, 'native_browser_evaluate',
-      { roomId: convA, tabId, expression: 'fetch("/fetch-json").then(r => r.status)', awaitPromise: true, live: false });
-    assert.equal(fetched.structuredContent?.value, 200,
-      `fetch-json status: ${JSON.stringify(fetched.structuredContent)}`);
-    await delay(2500);
-    return 'nav /seed + /page2, #recbtn marker=1, /fetch-json 200; drained 2.5s';
-  });
-
-  await check('P3b2b-R3 stored recording lists /native and carries nav+net+dom', async () => {
-    const st = await browserStatus(convA);
-    const recID = st.body?.recording?.id;
-    assert.ok(recID, `no live recording in status: ${JSON.stringify(st.body).slice(0, 200)}`);
-    const list = await recordingsList(convA);
-    assert.equal(list.status, 200, `recordings -> ${list.status}`);
-    const meta = (list.body?.data || []).find((m) => m.id === recID);
-    assert.ok(meta, `recordings list missing ${recID}: ${JSON.stringify(list.body).slice(0, 300)}`);
-    assert.ok(String(meta.sessionId || '').endsWith('/native'), `sessionId ${meta.sessionId}`);
-    assert.equal(meta.profile, 'native', `profile ${meta.profile}`);
-    const ev = await recordingEvents(convA, recID, '?limit=1000');
-    assert.equal(ev.status, 200, `events -> ${ev.status}`);
-    const events = ev.body?.events || [];
-    const navUrls = events
-      .filter((e) => e.origin === 'browser' && e.type === 'navigate')
-      .map((e) => e.data?.url || '');
-    assert.ok(navUrls.some((u) => u.endsWith('/seed')), `no /seed navigate: ${navUrls.join(',')}`);
-    assert.ok(navUrls.some((u) => u.endsWith('/page2')), `no /page2 navigate: ${navUrls.join(',')}`);
-    // Request metadata lives in the network.jsonl sidecar, not the
-    // timeline — the events endpoint carries timeline events only.
-    const net = await recordingNetwork(convA, recID, '?limit=1000');
-    assert.equal(net.status, 200, `network -> ${net.status}`);
-    const lines = (net.body?.lines || []).map((l) => (typeof l === 'string' ? JSON.parse(l) : l));
-    assert.ok(lines.some((l) => /\/fetch-json$/.test(l.url || '')),
-      `no /fetch-json network line: ${JSON.stringify(lines).slice(0, 300)}`);
-    const click = events.find((e) => e.origin === 'dom' && e.type === 'click');
-    assert.ok(click, `no dom click event from the tap: ${events.map((e) => e.origin + '/' + e.type).join(',')}`);
-    evidence('p3b2b-r3-events.json', { recID, meta, navUrls, netLines: lines.length, clickSeq: click.seq });
-    return `rec ${recID} sessionId=${meta.sessionId}: ${navUrls.length} navigates, ${lines.length} net lines, dom click seq=${click.seq}`;
-  });
-
-  await check('P3b2b-R4 pause/resume flip status.recording; wrong-step 409s', async () => {
-    let r = await recordingCtl(convA, 'pause');
-    assert.equal(r.status, 200, `pause -> ${r.status}: ${JSON.stringify(r.body).slice(0, 300)}`);
-    assert.equal(r.body?.recording?.status, 'paused', `pause status: ${JSON.stringify(r.body?.recording)}`);
-    await delay(1500); // a drain tick passes while paused; writes drop at the Recorder
-    r = await recordingCtl(convA, 'pause');
-    assert.equal(r.status, 409, `second pause -> ${r.status}`);
-    assert.ok(JSON.stringify(r.body).includes('the recording cannot do that now: recording is paused'),
-      `second pause text: ${JSON.stringify(r.body).slice(0, 200)}`);
-    r = await recordingCtl(convA, 'resume');
-    assert.equal(r.status, 200, `resume -> ${r.status}: ${JSON.stringify(r.body).slice(0, 300)}`);
-    assert.equal(r.body?.recording?.status, 'recording', `resume status: ${JSON.stringify(r.body?.recording)}`);
-    r = await recordingCtl(convA, 'resume');
-    assert.equal(r.status, 409, `second resume -> ${r.status}`);
-    assert.ok(JSON.stringify(r.body).includes('the recording cannot do that now: recording is recording'),
-      `second resume text: ${JSON.stringify(r.body).slice(0, 200)}`);
-    return 'recording -> paused -> recording; double-pause and resume-while-running 409 exact texts';
-  });
-
-  await check('P3b2b-R5 stop finalizes; last navigate survived the flush', async () => {
-    // A navigation right before stop lands in the ring after the last
-    // scheduled drain — stop's final flush must still write it.
-    const nav = await navigate(convA, `${fixtureOrigin}/ctl`);
-    assert.equal(nav.status, 200, `nav /ctl -> ${nav.status}`);
-    await waitTitle(convA, 'E2E Control');
-    await delay(300);
-    const r = await recordingCtl(convA, 'stop');
-    assert.equal(r.status, 200, `stop -> ${r.status}: ${JSON.stringify(r.body).slice(0, 300)}`);
-    assert.equal(r.body?.recording, undefined, `stop still reports recording: ${JSON.stringify(r.body?.recording)}`);
-    const st = await browserStatus(convA);
-    assert.equal(st.body?.recording, undefined, `status still reports recording: ${JSON.stringify(st.body?.recording)}`);
-    const recID = (await recordingsList(convA)).body?.data?.[0]?.id;
-    assert.ok(recID, 'no recording in list after stop');
-    const ev = await recordingEvents(convA, recID, '?limit=1000');
-    const navs = (ev.body?.events || [])
-      .filter((e) => e.origin === 'browser' && e.type === 'navigate')
-      .map((e) => e.data?.url || '');
-    assert.ok(navs.length > 0 && navs[navs.length - 1].endsWith('/ctl'),
-      `last navigate not /ctl: ${navs.slice(-3).join(',')}`);
-    // R6a: stopping again with nothing live is the liveRecording 409.
-    const again = await recordingCtl(convA, 'stop');
-    assert.equal(again.status, 409, `stop again -> ${again.status}`);
-    assert.ok(JSON.stringify(again.body).includes('no recording is running in this thread'),
-      `stop-again text: ${JSON.stringify(again.body).slice(0, 200)}`);
-    evidence('p3b2b-r5-stop.json', { recID, lastNavs: navs.slice(-3) });
-    return `stop 200, status clear, last navigate=${navs[navs.length - 1]}; stop-again 409`;
-  });
-
-  await check('P3b2b-R7 stopped recording finalized as completed', async () => {
-    const list = await recordingsList(convA);
-    assert.equal(list.status, 200, `recordings -> ${list.status}`);
-    const rec = (list.body?.data || []).find((m) => String(m.sessionId || '').endsWith('/native'));
-    assert.ok(rec, `no /native recording: ${JSON.stringify(list.body).slice(0, 300)}`);
-    assert.equal(rec.status, 'completed', `recording status ${rec.status}`);
-    assert.ok(rec.endedAt, `no endedAt: ${JSON.stringify(rec).slice(0, 200)}`);
-    return `recording ${rec.id} status=${rec.status} endedAt=${rec.endedAt}`;
   });
 
   console.log('== P4a: logins and vault on native tabs (room A, native) ==');
@@ -2534,15 +2551,15 @@ try {
     return 'unknown offer id -> 404 "login offer not found"';
   });
 
-  await check('P4b-CAPTURE login-offer banner PNG at 1040x760, dismissed via UI', async () => {
+  await check('P4b-CAPTURE login-offer chip/popover PNG at 1040x760, dismissed via UI', async () => {
     const dir = path.join(CAPTURE_DIR, `p4b-${stamp}`);
     const cdpWS = cdpBrowserWS('electron1.log');
     assert.ok(cdpWS, 'no DevTools websocket URL in electron1.log');
     const winId = shellWindowId(electron1.pid);
 
     // L1's submit flow leaves a pending offer (the vault is empty again
-    // after L4). The pane's 1 s status poll renders the banner — the
-    // capture must show it, not just the REST read.
+    // after L4). The pane's 1 s status poll renders the address-bar chip;
+    // open its popover for the capture, then dismiss through its own UI.
     let nav = await navigate(convA, `${fixtureOrigin}/login`);
     assert.equal(nav.status, 200, `nav /login -> ${nav.status}`);
     await waitTitle(convA, 'E2E Login');
@@ -2573,13 +2590,19 @@ try {
     // capture before the pane opens, not after.
     execFileSync('xdotool', ['windowsize', '--sync', winId, '1040', '760']);
     const mainPage = await openBrowserPane(cdpWS, convA);
-    await waitFor('pane shows the offer banner', async () =>
+    await waitFor('pane shows the Save login? chip', async () =>
       cdpEvaluate(mainPage.webSocketDebuggerUrl,
-        `[...document.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Save') && document.body.innerText.includes('Save the login')`
+        `!!document.querySelector('button[aria-label="Save login?"]')`
       ).catch(() => false), 15000, 300);
+    await cdpEvaluate(mainPage.webSocketDebuggerUrl,
+      `document.querySelector('button[aria-label="Save login?"]')?.click(); true`);
+    await waitFor('Save this login popover', async () =>
+      cdpEvaluate(mainPage.webSocketDebuggerUrl,
+        `[...document.querySelectorAll('[role="dialog"]')].some((d) => d.getAttribute('aria-label') === 'Save this login?') && [...document.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Save login')`
+      ).catch(() => false), 10000, 200);
 
     await delay(600);
-    captureWindow(winId, path.join(dir, 'cap-login-offer-1040x760.png'));
+    captureWindow(winId, path.join(dir, 'cap-login-offer-chip-1040x760.png'));
 
     // Dismiss through the pane's own button — the UI path, not REST —
     // so no offer is left pending for the chromedp fallback checks.
@@ -2695,16 +2718,16 @@ try {
     return results.join('; ');
   });
 
-  await check('P4C3-CAPTURE profile picker in the Browser pane at 1040x760', async () => {
+  await check('P4C3-CAPTURE profile picker in Browser options at 1040x760', async () => {
     const dir = path.join(CAPTURE_DIR, `p4c3-${stamp}`);
     const cdpWS = cdpBrowserWS('electron1.log');
     assert.ok(cdpWS, 'no DevTools websocket URL in electron1.log');
     const winId = shellWindowId(electron1.pid);
 
     // convB still holds the only default-profile tab after P4C-E, so
-    // its status names profile "default": the pane's picker lists the
-    // profiles and shows it. The DOM read proves the select rendered
-    // before the window capture. The pane-open steps mirror
+    // its status names profile "default": the Browser options menu's
+    // profile radio group lists and checks it. The DOM read proves the
+    // menu opened before the window capture. The pane-open steps mirror
     // openBrowserPane but keep the last DOM read for the failure text.
     // The window must be wide before convB's first load: under 1024px
     // the kept view parks pane:"browser" in paneKept and the pane
@@ -2712,22 +2735,43 @@ try {
     execFileSync('xdotool', ['windowsize', '--sync', winId, '1040', '760']);
     const st = await browserStatus(convB);
     assert.equal(st.body?.open, true, `convB status: ${JSON.stringify(st.body).slice(0, 200)}`);
-    const put = await threadViewPut(convB, { pane: 'browser' });
-    assert.equal(put.status, 200, `view PUT -> ${put.status}: ${JSON.stringify(put.body).slice(0, 200)}`);
-    const pages = await cdpPageTargets(cdpWS);
-    const mainPage = pages.find((t) => t.url.startsWith(coreURL));
-    assert.ok(mainPage, 'shell page target missing');
-    await cdpEvaluate(mainPage.webSocketDebuggerUrl,
-      'document.querySelectorAll("[data-native-browser-slot]").forEach((el) => el.remove()); true');
-    await cdpEvaluate(mainPage.webSocketDebuggerUrl,
-      `location.href = ${JSON.stringify(`${coreOrigin()}/#/c/${convB}`)}`);
+    const mainPage = await openBrowserPane(cdpWS, convB);
+    const expectedTabId = (st.body?.tabs || []).find((t) => t.active)?.id;
+    assert.ok(expectedTabId, `convB has no active native tab: ${JSON.stringify(st.body?.tabs)}`);
+    await waitFor('convB slot and visible Browser options button', async () =>
+      cdpEvaluate(mainPage.webSocketDebuggerUrl, `(() => {
+        const slot = document.querySelector('[data-native-browser-slot]');
+        const button = [...document.querySelectorAll('button')].find((b) => {
+          const r = b.getBoundingClientRect(), s = getComputedStyle(b);
+          return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'
+            && (b.getAttribute('aria-label') === 'Browser options' || b.title === 'Browser options');
+        });
+        return !!slot && slot.getAttribute('data-tab-id') === ${JSON.stringify(expectedTabId)} && !!button;
+      })()`).catch(() => false), 15000, 300);
 
+    const openMenu = await cdpEvaluate(mainPage.webSocketDebuggerUrl, `(() => {
+      const buttons = [...document.querySelectorAll('button')];
+      const visible = (b) => {
+        const r = b.getBoundingClientRect();
+        const s = getComputedStyle(b);
+        return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none';
+      };
+      const button = buttons.find((b) => visible(b) && (b.getAttribute('aria-label') === 'Browser options' || b.getAttribute('title') === 'Browser options'));
+      button?.click();
+      return { found: !!button, buttons: buttons.filter((b) => visible(b) && (b.getAttribute('aria-label') || b.title)).map((b) => ({ label: b.getAttribute('aria-label'), title: b.title })).slice(-20) };
+    })()`);
+    assert.ok(openMenu.found, `Browser options trigger missing: ${JSON.stringify(openMenu)}`);
     const diagExpr = `(() => {
-      const s = document.querySelector('select[aria-label="Browser profile"]');
       const slot = document.querySelector('[data-native-browser-slot]');
+      const menu = document.querySelector('[role="menu"]');
+      const profileItems = [...document.querySelectorAll('[role="menuitemradio"]')];
+      const buttons = [...document.querySelectorAll('button')];
       return {
         slot: !!slot, slotTab: slot ? slot.getAttribute('data-tab-id') : null,
-        profile: s ? s._value : null, options: s ? (s._data || '').slice(0, 160) : null,
+        menu: !!menu,
+        menuButton: buttons.some((b) => b.getAttribute('aria-label') === 'Browser options' || b.getAttribute('title') === 'Browser options'),
+        profile: profileItems.some((el) => el.textContent.trim() === 'default'),
+        options: profileItems.map((el) => el.textContent.trim()),
         paneText: document.body.innerText.slice(0, 160),
       };
     })()`;
@@ -2735,11 +2779,11 @@ try {
     const deadline = Date.now() + 15000;
     while (Date.now() < deadline) {
       seen = await cdpEvaluate(mainPage.webSocketDebuggerUrl, diagExpr).catch((e) => ({ err: String(e) }));
-      if (seen?.slot && seen.profile === 'default' && (seen.options || '').includes('default')) break;
+      if (seen?.slot && seen.menu && seen.profile) break;
       await delay(300);
     }
-    assert.ok(seen?.slot && seen.profile === 'default' && (seen.options || '').includes('default'),
-      `profile picker never showed: ${JSON.stringify(seen)}`);
+    assert.ok(seen?.slot && seen.menu && seen.profile,
+      `profile picker in Browser options never showed: ${JSON.stringify(seen)}`);
 
     execFileSync('xdotool', ['windowsize', '--sync', winId, '1040', '760']);
     await delay(600);
@@ -2864,30 +2908,6 @@ try {
     return `room C: ${seen.join(', ')}; status open=false, tabs ${tabs.status}`;
   });
 
-  await check('P3b2b-R6 recording controls on a room with no browser -> 409', async () => {
-    // Same chromedp-path room C as P1-D: the lease is dead, no session
-    // exists. start must refuse with errNoBrowser rather than launch
-    // Chrome; pause/resume/stop find no live recording first, so they
-    // answer the liveRecording text — the same order the App methods
-    // already enforce.
-    const room = await mintRoom(coreURL, corePort, 'gw-e2e', 'm1', wsDir);
-    const convD = room.convID;
-    const start = await recordingCtl(convD, 'start');
-    assert.equal(start.status, 409, `start -> ${start.status}: ${JSON.stringify(start.body).slice(0, 200)}`);
-    assert.ok(JSON.stringify(start.body).includes('the thread has no browser open'),
-      `start text: ${JSON.stringify(start.body).slice(0, 200)}`);
-    for (const verb of ['pause', 'resume', 'stop']) {
-      const r = await recordingCtl(convD, verb);
-      assert.equal(r.status, 409, `${verb} -> ${r.status}: ${JSON.stringify(r.body).slice(0, 200)}`);
-      assert.ok(JSON.stringify(r.body).includes('no recording is running in this thread'),
-        `${verb} text: ${JSON.stringify(r.body).slice(0, 200)}`);
-    }
-    const st = await browserStatus(convD);
-    assert.equal(st.body?.open, false, `room D status open=${st.body?.open}`);
-    assert.equal(st.body?.recording, undefined, 'status reports a recording with no browser');
-    return 'start 409 no-browser; pause/resume/stop 409 no-recording; status open=false, no recording field';
-  });
-
   console.log('== C13: secret hygiene ==');
   await check('C13 key and bridge token absent from every log and evidence file', async () => {
     const needles = [bridgeKey, bridgeTokenOverride].filter(Boolean);
@@ -2917,11 +2937,6 @@ try {
     try { process.kill(pid, 'SIGTERM'); } catch {}
   }
   if (xvfb) { try { xvfb.kill('SIGTERM'); } catch {} }
-
-  healthAfter = await httpJSON('http://127.0.0.1:10994/api/health', { signal: AbortSignal.timeout(3000) })
-    .then((r) => ({ status: r.status, body: r.body }))
-    .catch((e) => ({ error: String(e?.message || e) }));
-  evidence('health-10994-after.json', healthAfter);
 
   evidence('fixture-log.json', fixtureLog);
   evidence('summary.json', { results, evidenceDir, diskRoot });

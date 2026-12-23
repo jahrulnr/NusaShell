@@ -147,8 +147,8 @@ export const api = {
   // A delete waits for the room's running turn to stop, and an agent may take
   // a while to answer the stop, so it gets longer than a plain call.
   remove: (cid) => request('DELETE', `/api/conversations/${id(cid)}`, { timeout: 2 * 60_000 }),
-  // A purge can run a while — every thread, its uploads, picks,
-  // recordings, and views. The confirm word is the contract's own check.
+  // A purge can run a while — every thread, its uploads, page marks,
+  // and saved views. The confirm word is the contract's own check.
   deleteAllConversations: () => request('DELETE', '/api/conversations', { body: { confirm: 'DELETE' }, timeout: LONG_TIMEOUT_MS }),
   // commands is the room's slash-command catalog: the native commands plus the
   // room's agent commands, native first, each with this room's availability.
@@ -435,6 +435,7 @@ export const api = {
   importBrowserProfile: (body) => request('POST', '/api/browser/imports', { body, timeout: 5 * 60_000 }),
   switchBrowserProfile: (cid, profile) => request('PUT', `/api/conversations/${id(cid)}/browser/profile`, { body: { profile }, timeout: 60_000 }),
   // Tabs of the thread's browser: the active one is the browser's target.
+  browserTabIconURL: (cid, tab, icon) => `/api/conversations/${id(cid)}/browser/tabs/${id(tab)}/icon/${id(icon)}`,
   browserTabs: (cid) => request('GET', `/api/conversations/${id(cid)}/browser/tabs`),
   newBrowserTab: (cid, url) => request('POST', `/api/conversations/${id(cid)}/browser/tabs`, { body: url ? { url } : {}, timeout: 60_000 }),
   selectBrowserTab: (cid, tab) => request('PUT', `/api/conversations/${id(cid)}/browser/tabs/${id(tab)}/active`),
@@ -444,6 +445,8 @@ export const api = {
   browserHistoryStep: (cid, delta) => request('POST', `/api/conversations/${id(cid)}/browser/history`, { body: { delta } }),
   browserReload: (cid) => request('POST', `/api/conversations/${id(cid)}/browser/reload`),
   browserStop: (cid) => request('POST', `/api/conversations/${id(cid)}/browser/stop`),
+  setBrowserZoom: (cid, percent) => request('PUT', `/api/conversations/${id(cid)}/browser/zoom`, { body: { percent } }),
+  browserFind: (cid, query, step) => request('POST', `/api/conversations/${id(cid)}/browser/find`, { body: { query, step } }),
   setBrowserDevice: (cid, preset) => request('PUT', `/api/conversations/${id(cid)}/browser/device`, { body: { preset } }),
   // annotateMode arms the native in-page pick listener; it answers the
   // status read with the annotation field included.
@@ -451,10 +454,6 @@ export const api = {
   browserInstallOffer: () => request('GET', '/api/browser/install'),
   // The server gives an install 15 minutes.
   browserInstall: (method) => request('POST', '/api/browser/install', { body: { method }, timeout: 16 * 60_000 }),
-  recordings: (cid) => request('GET', `/api/conversations/${id(cid)}/recordings`),
-  recordingSummaryURL: (cid, rid) => `/api/conversations/${id(cid)}/recordings/${id(rid)}/summary`,
-  // The recording controls take no body; each answers the status read.
-  recordingControl: (cid, verb) => request('POST', `/api/conversations/${id(cid)}/recording/${verb}`),
   pageLogins: (cid) => request('GET', `/api/conversations/${id(cid)}/browser/logins`),
   // The login-offer decision and the picked-login fill — REST twins of
   // the live view's login/autofill frames; each answers the status read.

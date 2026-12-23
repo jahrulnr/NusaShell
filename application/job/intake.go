@@ -51,8 +51,9 @@ func (d Deps) steerAdmits(ctx context.Context, convID string, turnAccess valueob
 		return false
 	}
 	scope := newGuardScope(convID, *in.Chat, adm)
-	scope.setRequest(in.Text)
-	return d.guardDecide(ctx, scope, scope.query(enum.GuardInput, in.Text, "")) == nil
+	asked := in.Chat.Asked(in.Text)
+	scope.setRequest(asked)
+	return d.guardDecide(ctx, scope, scope.query(enum.GuardInput, asked, "")) == nil
 }
 
 // ownerTurnAccess is what a turn no channel contact started runs with: the

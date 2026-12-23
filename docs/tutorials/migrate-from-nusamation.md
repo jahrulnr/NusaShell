@@ -4,7 +4,7 @@ This tutorial imports an existing NusaMation installation into NusaShell: agents
 
 The import only reads NusaMation's data directory and never changes it, so the original stays in place as your fallback. The full flag list and exit codes are in the [CLI guide](../cli-guide.md#migrating-from-nusamation).
 
-Some things do not come over. WhatsApp's message history always comes over, but the linked device itself is left alone by default: pair it again after the import. On Windows you can copy the device store instead (see *Keep the WhatsApp device paired* below). Sessions, live browser profiles, pending approvals, and generated caches are excluded by design, so log in and approve again when asked.
+Some things do not come over. WhatsApp's message history always comes over, but the linked device itself is left alone by default: pair it again after the import. On Windows you can copy the device store instead (see *Keep the WhatsApp device paired* below). Sessions, live browser profiles, browser recordings, pending approvals, and generated caches are excluded by design, so log in and approve again when asked.
 
 If you are installing NusaShell on this machine right now, the installer can run this import for you. See [Install and open NusaShell](first-run.md#if-you-used-nusamation).
 
@@ -103,7 +103,6 @@ Start NusaShell again with `nusashell serve start` for the installed service, or
 - **Automations:** they keep their schedules, and their next run is recalculated. The import runs nothing. Once NusaShell is running, the schedules run as usual.
 - **Channels:** pair WhatsApp again in Settings → Channels. The imported WhatsApp message history is already searchable. Telegram credentials are re-sealed in NusaShell's secret store, and no secret is printed.
 - **Browser:** saved logins come over with their passwords re-sealed. Live sessions do not, so a site may ask you to sign in again.
-- **Recordings:** imported recordings keep their original timestamps, so the normal seven-day recording retention can remove old ones at the next start.
 
 Running the same import again after a complete run changes nothing. It reports `Result: idempotent no-op`.
 

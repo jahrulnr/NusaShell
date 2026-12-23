@@ -156,7 +156,8 @@ func (a *App) Confirm(ctx context.Context, req ConfirmRequest) (Progress, error)
 
 	var categories []valueobject.BackupCategory
 	var renames []valueobject.RoomRename
-	filesTotal, bytesTotal := base.fileCount, base.bytesTotal
+	var filesTotal int
+	var bytesTotal int64
 	if mode == "extend" {
 		cats, err := extendCategories(req.Categories, base.declared)
 		if err != nil {
@@ -201,6 +202,11 @@ func (a *App) Confirm(ctx context.Context, req ConfirmRequest) (Progress, error)
 		}
 	} else {
 		categories = valueobject.AllBackupCategories
+		entries := reporestore.ReplaceEntries(base.entries)
+		filesTotal = len(entries)
+		for _, f := range entries {
+			bytesTotal += f.Size
+		}
 	}
 	job := &confirmJob{
 		prog: Progress{

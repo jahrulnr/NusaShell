@@ -42,7 +42,106 @@ func FileMigrationSteps() []filemigration.Step {
 			Name:    "agent_options_map_to_list",
 			Apply:   migrateAgentOptionsToList,
 		},
+		{
+			Version: 4,
+			Name:    "browser_recording_takeout",
+			Apply:   migrateBrowserRecordingTakeout,
+		},
 	}
+}
+
+// migrateBrowserRecordingTakeout removes the released browser-recording field
+// from every stored message copy and then retires the room recording store.
+func migrateBrowserRecordingTakeout(ctx context.Context, storageDir, backupDir string) error {
+	root := filepath.Join(storageDir, "conversations")
+	entries, err := os.ReadDir(root)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !entry.IsDir() {
+			continue
+		}
+		room := filepath.Join(root, entry.Name())
+		files, err := historyFiles(room)
+		if err != nil {
+			return fmt.Errorf("conversation %s: %w", entry.Name(), err)
+		}
+		for _, path := range files {
+			lines, err := readLines(path)
+			if err != nil {
+				return fmt.Errorf("conversation %s: %w", entry.Name(), err)
+			}
+			var out strings.Builder
+			changed := false
+			for _, line := range lines {
+				var envelope map[string]json.RawMessage
+				if err := json.Unmarshal(line, &envelope); err != nil {
+					return fmt.Errorf("%s: corrupt line: %w", filepath.Base(path), err)
+				}
+				if string(envelope["type"]) == `"message"` {
+					var data map[string]json.RawMessage
+					if err := json.Unmarshal(envelope["data"], &data); err != nil {
+						return fmt.Errorf("%s: corrupt message data: %w", filepath.Base(path), err)
+					}
+					if raw, ok := data["recording"]; ok {
+						changed = true
+						var recording struct {
+							ID      string `json:"id"`
+							Status  string `json:"status"`
+							Summary string `json:"summary"`
+						}
+						if err := json.Unmarshal(raw, &recording); err != nil {
+							return fmt.Errorf("%s: corrupt recording reference: %w", filepath.Base(path), err)
+						}
+						var content string
+						_ = json.Unmarshal(data["content"], &content)
+						var attachments, annotations []json.RawMessage
+						_ = json.Unmarshal(data["attachments"], &attachments)
+						_ = json.Unmarshal(data["annotations"], &annotations)
+						if strings.TrimSpace(content) == "" && len(attachments) == 0 && len(annotations) == 0 && recording.ID != "" {
+							content = "Browser recording " + recording.ID
+							if recording.Status != "" {
+								content += " (" + recording.Status + ")"
+							}
+							if summary := strings.TrimSpace(recording.Summary); summary != "" {
+								content += "\n\n" + summary
+							}
+							encoded, _ := json.Marshal(content)
+							data["content"] = encoded
+						}
+						delete(data, "recording")
+						encoded, err := json.Marshal(data)
+						if err != nil {
+							return err
+						}
+						envelope["data"] = encoded
+						line, err = json.Marshal(envelope)
+						if err != nil {
+							return err
+						}
+					}
+				}
+				out.Write(line)
+				out.WriteByte('\n')
+			}
+			if changed {
+				if err := backupMigrationFile(backupDir, entry.Name(), path); err != nil {
+					return err
+				}
+				if err := writeFileAtomic(path, []byte(out.String()), 0o600); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if err := os.RemoveAll(filepath.Join(storageDir, "recordings")); err != nil {
+		return err
+	}
+	return nil
 }
 
 // migrateInjectionToReminder carries stored injection records into the

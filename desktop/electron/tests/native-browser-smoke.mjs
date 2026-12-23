@@ -218,9 +218,9 @@ try {
   assert.equal(version, '2025-06-18');
   assert.equal((await request({ method: 'notifications/initialized' })).status, 202);
   const toolNames = (await rpc('tools/list')).tools.map(({ name }) => name).sort();
-  assert.equal(toolNames.length, 30);
+  assert.equal(toolNames.length, 31);
   assert.ok(!toolNames.includes('native_browser_snapshot'), 'snapshot must be removed');
-  console.log(`MCP ${version}: initialize, initialized, list (30 tools); auth and Origin checks passed`);
+  console.log(`MCP ${version}: initialize, initialized, list (31 tools); auth and Origin checks passed`);
 
   const roomId = 'room-a';
   await call('open', { roomId, url: 'file:///native-browser-smoke.txt', profile: 'work' }, /^unsupported_url:/);
@@ -380,7 +380,7 @@ try {
   let responsiveBefore = true;
   const before = await call('state', target);
   const emulated = await call('device', {
-    ...target, width: 320, height: 480, dpr: 2, mobile: true, touch: true, userAgent: 'SmokeBot/1.0', responsive: false,
+    ...target, width: 320, height: 480, dpr: 2, mobile: true, touch: true, userAgent: 'SmokeBot/1.0', responsive: false, zoom: 100,
   });
   assert.equal(emulated.page.width, 320);
   assert.equal(emulated.page.height, 480);
@@ -388,7 +388,7 @@ try {
   await until(async () => /SmokeBot\/1\.0/.test((await evaluate(target, 'navigator.userAgent')).value) ? true : null);
   await call('device', {
     ...target, width: before.page.width, height: before.page.height, dpr: 1, mobile: false, touch: false, userAgent: '',
-    responsive: responsiveBefore,
+    responsive: responsiveBefore, zoom: 100,
   });
   await until(async () => (await evaluate(target, 'innerWidth')).value === before.page.width ? true : null);
   const restoredState = await call('state', target);
@@ -413,7 +413,7 @@ try {
   console.log('history -> back to /seed, forward to /page2, no_history_entry at the edge');
 
   // reload returns page state; stop cancels an in-flight load.
-  const reloaded = await call('reload', target);
+  const reloaded = await call('reload', { ...target, hard: false, wait: false });
   assert.ok(reloaded.page.url.endsWith('/page2'));
   await until(async () => {
     const s = await call('state', target);
@@ -480,7 +480,7 @@ try {
     const s = await call('state', target);
     return s.page.loading === true ? true : null;
   }, 6000);
-  await call('reload', target);
+  await call('reload', { ...target, hard: false, wait: false });
   const navReply2 = await pendingNav2;
   assert.equal(navReply2.isError, true, 'reload did not settle the pending navigate');
   assert.match(navReply2.content[0].text, /^navigation_failed:/);
@@ -541,13 +541,13 @@ try {
     // at Chromium's 980 px fallback. Measure presets on the seed page.
     await call('navigate', { ...target, url: `${origin}/seed` });
     const phone = await presetCase('PHONE', {
-      width: 390, height: 844, dpr: 3, mobile: true, touch: true, userAgent: PHONE_USER_AGENT, responsive: false,
+      width: 390, height: 844, dpr: 3, mobile: true, touch: true, userAgent: PHONE_USER_AGENT, responsive: false, zoom: 100,
     }, 'phone.png');
     const desktop = await presetCase('DESKTOP', {
-      width: 1280, height: 800, dpr: 1, mobile: false, touch: false, userAgent: '', responsive: false,
+      width: 1280, height: 800, dpr: 1, mobile: false, touch: false, userAgent: '', responsive: false, zoom: 100,
     }, 'desktop.png');
     await presetCase('RESTORE', {
-      width: 640, height: 480, dpr: 1, mobile: false, touch: false, userAgent: '', responsive: true,
+      width: 640, height: 480, dpr: 1, mobile: false, touch: false, userAgent: '', responsive: true, zoom: 100,
     });
     await writePresetResults();
     assert.equal(phone.devicePixelRatio, 3);
@@ -745,11 +745,13 @@ try {
   await call('navigate', { roomId: 'room-b', tabId: opened.tabId, url: `${origin}/seed` }, /^tab_not_found:/);
   await call('navigate', { ...target, url: `${origin}/redirect` });
   await until(async () => (await evaluate(target, `document.getElementById('state')?.textContent`)).value === 'Room cookie present' ? true : null);
-  await call('navigate', { ...target, url: `${origin}/redirect-file` }, /^navigation_failed:/);
-  // The rejected file:// redirect leaves Chromium's error page, which
-  // keeps the failed URL — show still reports the live page shape.
+  // The rejected file:// redirect leaves Chromium's error page: the answer
+  // and every later page shape name the address that failed and its code.
+  const refused = await call('navigate', { ...target, url: `${origin}/redirect-file` });
+  assert.equal(refused.page.error?.url, `${origin}/redirect-file`, JSON.stringify(refused.page));
+  assert.match(refused.page.error.code, /^ERR_/);
   const shown = await call('show', target);
-  assert.ok(shown.page.url.endsWith('/redirect-file'), shown.page.url);
+  assert.deepEqual(shown.page.error, refused.page.error);
   assert.deepEqual(await call('close', target), { closed: true });
   assert.deepEqual((await call('list', { roomId })).tabs, []);
   await call('state', target, /^tab_not_found:/);

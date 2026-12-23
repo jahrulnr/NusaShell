@@ -26,7 +26,7 @@ func (p AccessPolicy) Rules() valueobject.AccessRules { return p.rules.Clone() }
 // read-only and rejected here.
 func NewAccessPolicy(id valueobject.PolicyID, rules valueobject.AccessRules) (AccessPolicy, error) {
 	if _, ok := valueobject.ParseContactPolicy(id.String()); !ok {
-		return AccessPolicy{}, errors.New("invalid access policy id")
+		return AccessPolicy{}, errors.New("a policy id is 1-80 lowercase letters, digits, or hyphens, starting with a letter")
 	}
 	if _, ok := BuiltinAccessPolicy(id); ok {
 		return AccessPolicy{}, errors.New("built-in access policies are read-only")

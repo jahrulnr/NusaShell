@@ -28,6 +28,7 @@ nav = [
     { "WhatsApp and Telegram" = "tutorials/chat-channels.md" },
     { "Use the browser" = "tutorials/browser.md" },
     { "Let a thread use this computer" = "tutorials/computer-use.md" },
+    { "Keep a pet on the desktop" = "tutorials/desktop-pet.md" },
     { "Schedule automations" = "tutorials/automations.md" },
     { "See how models rank" = "tutorials/leaderboard.md" },
   ] },
@@ -102,6 +103,7 @@ Overview = [
   { "tutorials/chat-channels.md" = "Continue conversations in WhatsApp or Telegram" },
   { "tutorials/browser.md" = "Use the built-in browser" },
   { "tutorials/computer-use.md" = "Let a thread see this computer's screen and use its mouse and keyboard" },
+  { "tutorials/desktop-pet.md" = "Keep a pet on the desktop that shows threads working and opens a chat" },
   { "tutorials/automations.md" = "Schedule an automation" },
 ]
 Reference = [

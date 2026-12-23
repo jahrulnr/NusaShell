@@ -31,7 +31,6 @@ type MigrationSourceReader interface {
 	ChatHistory(ctx context.Context, root string) ([]ChannelHistoryRecord, []Issue, error)
 	BrowserHistory(ctx context.Context, root string) ([]BrowserHistoryRecord, []Issue, error)
 	BrowserLogins(ctx context.Context, root string) ([]BrowserLoginRecord, []Issue, error)
-	BrowserRecordings(ctx context.Context, root string) ([]BrowserRecordingRecord, []Issue, error)
 	WhatsAppDevice(ctx context.Context, root string) ([]WhatsAppDeviceRecord, []Issue, error)
 }
 

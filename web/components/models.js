@@ -4,11 +4,12 @@
 import { html, useEffect, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, toast } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
-import { readingConsent, rolePatch, offlineRolePatch, setReadingConsent, setRoleEffort, useSettingsDoc } from '../lib/settings.js';
+import { readingConsent, rolePatch, offlineRolePatch, setReadingConsent, setRoleEffort, useSettingsDoc, fallbackHint, getPath, roleValue } from '../lib/settings.js';
 import { offlineSnapshot, subscribeOffline, loadOffline } from '../lib/offline.js';
 import { applyModelSettings, loadAgentModels, loadFusions, setProviderModelOptions, navigate } from '../lib/chat.js';
 import { modelPresets, presetHref } from '../lib/modelpresets.js';
-import { ACP_CONTACT_NOTICE, ROLE_OFF, STUDIO_NEEDS_PROVIDER } from '../lib/disclosures.js';
+import { ACP_CONTACT_NOTICE, ROLE_NEEDS_PROVIDER, ROLE_OFF, STUDIO_NEEDS_PROVIDER } from '../lib/disclosures.js';
+import { SettingField } from './settings.js';
 import { Icon } from './icons.js';
 import { Button, Checkbox, cx, ErrorBlock, Popover, Select, Spinner, TabIntro, Tabs, Toggle, usePopoverTrigger } from './ui.js';
 import { MediaOptions } from './media-options.js';
@@ -33,6 +34,19 @@ export const ROLES = [
   { id: 'utility', tab: 'text', icon: 'spark', title: 'Utility', agents: true, kinds: ['text'],
     desc: 'Small jobs for the app: names a thread after its first reply. An agent or a fast, cheap model is enough.',
     none: 'Off' },
+  // The skill pass and the skill builder room keep their model picks under
+  // skills.* — not models.* — so path names the section and clearsAgent
+  // keeps the agent leaf writable for clearing a CLI-set agent. Neither
+  // takes an agent, an effort, or a fusion; each falls back to a models
+  // role while its own pick is empty.
+  { id: 'skill-review', tab: 'text', path: 'skills.review.model', clearsAgent: true, icon: 'refresh', title: 'Skill review', kinds: ['text'],
+    fallback: { role: 'utility', title: 'Utility', stops: 'skill review does not run' },
+    desc: 'Reviews finished work and writes or updates learned skills. Passes run often and can use many tokens. A model only, not an agent.',
+    none: 'Same as Utility' },
+  { id: 'skill-builder', tab: 'text', path: 'skills.builder.model', clearsAgent: true, icon: 'file', title: 'Skill builder', kinds: ['text'],
+    fallback: { role: 'chat', title: 'Chat channels', stops: 'skill builds do not start' },
+    desc: 'Builds a new skill when you or a review pass asks for one: it researches, writes, and checks it. A model only, not an agent.',
+    none: 'Same as Chat channels' },
   { id: 'guard', tab: 'text', icon: 'shield', title: 'Guard', kinds: ['decision'],
     desc: 'A decision model judges what a contact’s turn may do — their message, sensitive tool calls, and the reply — before it happens. It only picks allow or deny; an unsure allow is a deny. OpenRouter serves them, and so does any host that speaks System One (TypeSafe, Liquid, Ollama).',
     none: 'Off · every guarded checkpoint denies' },
@@ -128,7 +142,7 @@ export function Models({ arg }) {
     ${(doc.status === 'loading' || lists) && html`<div class="flex flex-col gap-2">${roles.map((r) => html`<div key=${r.id} class="skeleton h-[92px] rounded-xl"></div>`)}</div>`}
     ${doc.status === 'error' && html`<${ErrorBlock} title="Could not load settings" message=${doc.error} onRetry=${reload} />`}
     ${doc.status === 'ready' && !lists && html`<div class="flex flex-col gap-3">
-      ${roles.map((role) => html`<${RoleCard} key=${role.id} role=${role} value=${doc.d.models?.[role.id]}
+      ${roles.map((role) => html`<${RoleCard} key=${role.id} role=${role} value=${roleValue(role, doc.d)}
         d=${doc.d} onSaved=${saved} />`)}
       ${tab.id === 'text' && html`<${ReadingConsent} d=${doc.d} onSaved=${saved} />`}
       ${tab.id === 'audio' && html`<${OfflineSpeech} onSaved=${saved} /><${OfflineVoice} />`}
@@ -141,10 +155,10 @@ export function Models({ arg }) {
 // which cannot open without one. Each row pairs a
 // short label — the only link, named for the role — with the consequence
 // sentence beside it, so the list scans by name instead of reading eleven
-// accent sentences. The rows derive from ROLES and ROLE_OFF so the list
-// cannot drift from the cards below; utility is the exception — it takes
-// an agent since #132, so its row shows only while models.utility is not
-// agent-bound. threads and chat never appear: both run on agents.
+// accent sentences. The rows derive from ROLES and the consequence maps so
+// the list cannot drift from the cards below; utility is the exception — it
+// takes an agent since #132, so its row shows only while models.utility is
+// not agent-bound. threads and chat never appear: both run on agents.
 function NoProviderSummary({ utilityAgent }) {
   const rows = ROLES.filter((r) => !r.agents || r.id === 'utility')
     .filter((r) => r.id !== 'utility' || !utilityAgent);
@@ -160,7 +174,7 @@ function NoProviderSummary({ utilityAgent }) {
     }));
   };
   const items = [
-    ...rows.map((role) => ({ key: role.id, label: role.title, text: ROLE_OFF[role.id], href: tabHref(role), onClick: jump(role) })),
+    ...rows.map((role) => ({ key: role.id, label: role.title, text: ROLE_OFF[role.id] || ROLE_NEEDS_PROVIDER[role.id], href: tabHref(role), onClick: jump(role) })),
     { key: 'studio', label: 'Studio rooms', text: STUDIO_NEEDS_PROVIDER, href: '#/settings/providers' },
   ];
   return html`<section aria-label="No API provider connected" class="rounded-xl border border-line bg-panel px-4 py-3.5 mb-5">
@@ -226,9 +240,9 @@ export function rolePicker(role, providers = [], agentList = [], value = null, f
     return [...options, { value: cur, text: `${fusion?.name || value.fusion}${gone ? ' (no longer offered)' : ''}` }];
   }
 
-  // The free filter hides the agent list, but an assigned agent keeps its
-  // own entry rather than vanishing from the select.
-  if (value.agent && freeOnly) {
+  // The free filter, and a role that takes no agent, hide the agent list, but
+  // an assigned agent keeps its own entry and name.
+  if (value.agent && (freeOnly || !role.agents)) {
     const agent = agentList.find((a) => a.id === value.agent);
     if (agent) return [...options, { value: cur, text: agent.name || agent.id }];
   }
@@ -471,9 +485,15 @@ function RoleCard({ role, value, d, onSaved }) {
     && !(role.agents && s.agents.items.length)
     && !(role.fusions && (s.fusions.status !== 'ready' || s.fusions.items.length));
 
-  // An agent offers its models only once it runs; ask when one is picked.
-  useEffect(() => { if (agentId) loadAgentModels(agentId); }, [agentId]);
-  const am = agentId ? s.agentModels[agentId] : null;
+  // An agent offers its models only once it runs; ask when one is picked —
+  // and only for a role that takes one: a clearsAgent role can still hold a
+  // CLI-set agent, which its hint names rather than its picker serves.
+  useEffect(() => { if (role.agents && agentId) loadAgentModels(agentId); }, [role.agents, agentId]);
+  const am = role.agents && agentId ? s.agentModels[agentId] : null;
+  // A fallback role says which model it really runs on — its own pick, the
+  // fallback's provider model, or why nothing can serve it — so an empty
+  // pick never reads as off.
+  const hint = fallbackHint(role, d);
 
   return html`<section id=${'role-' + role.id} tabindex="-1" class="rounded-xl border border-line bg-panel px-4 py-3.5 flex flex-col gap-3">
     <div class="flex items-start gap-3">
@@ -494,12 +514,19 @@ function RoleCard({ role, value, d, onSaved }) {
       ${!agentId && !fusionId && takesEffort && html`<${Select} label=${role.title + ' effort'} class="sm:w-44" value=${effort}
         options=${effortOptions}
         onChange=${saveEffort} />`}
-      ${agentId && html`<${Select} label=${role.title + ' agent model'} class=${cx('sm:w-56', am?.status === 'loading' && 'opacity-60')}
+      ${role.agents && agentId && html`<${Select} label=${role.title + ' agent model'} class=${cx('sm:w-56', am?.status === 'loading' && 'opacity-60')}
         value=${value.model || ''}
         options=${[{ value: '', text: am?.status === 'loading' ? 'Loading models…' : 'Agent’s default model' },
           ...(am?.list || []).map((m) => ({ value: m.id, text: m.name || m.id }))]}
         onChange=${(m) => save({ agent: agentId, provider: '', model: m }, (am?.list || []).find((x) => x.id === m)?.name || m || 'Agent’s default model')} />`}
     </div>
+    ${hint && html`<p class="text-xs ${hint.warn ? 'text-warn' : 'text-faint'} sm:pl-11">${hint.text}</p>`}
+    ${role.id === 'skill-review' && html`<div class="-mx-4 sm:pl-11">
+      <${SettingField} field=${{ key: 'skills.review.cadence', label: 'Review every', type: 'int',
+        desc: 'Tool calls a thread makes before its next review. A higher number means fewer reviews and fewer tokens. 0 turns review off.' }}
+        value=${getPath(d, 'skills.review.cadence')}
+        onSaved=${(next) => { applyModelSettings(next); onSaved(next); }} />
+    </div>`}
     ${role.id === 'embedding' && html`<label class="sm:pl-11 flex items-center gap-4 min-h-11 cursor-pointer">
       <span class="flex-1 min-w-0">
         <span id="role-embedding-backfill" class="block text-[13px] font-medium">Search older threads by meaning</span>

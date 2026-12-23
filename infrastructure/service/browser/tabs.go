@@ -105,7 +105,8 @@ func tabList(tabs []*Session, active *Session) []dservice.BrowserTab {
 	out := make([]dservice.BrowserTab, 0, len(tabs))
 	for _, t := range tabs {
 		p := t.Page()
-		out = append(out, dservice.BrowserTab{ID: t.tabID, URL: p.URL, Title: p.Title, Active: t == active})
+		icon, _ := t.Icon()
+		out = append(out, dservice.BrowserTab{ID: t.tabID, URL: p.Address(), Title: p.Title, Active: t == active, Icon: icon.ID})
 	}
 	return out
 }
@@ -135,7 +136,11 @@ func (m *Manager) Open(ctx context.Context, conversationID string) (dservice.Bro
 	if s, ok := m.Session(conversationID); ok {
 		return s, nil
 	}
-	s, err := m.startTab(ctx, conversationID, DefaultProfile, nil, defaultDevice())
+	profile, err := m.homeProfile(conversationID)
+	if err != nil {
+		return nil, err
+	}
+	s, err := m.startTab(ctx, conversationID, profile, nil, defaultDevice())
 	if err != nil {
 		return nil, err
 	}
@@ -144,6 +149,19 @@ func (m *Manager) Open(ctx context.Context, conversationID string) (dservice.Bro
 		return nil, err
 	}
 	return active, nil
+}
+
+// TabIcon returns the icon of the site a tab shows.
+func (m *Manager) TabIcon(conversationID, id string) (dservice.BrowserIcon, bool) {
+	m.mu.Lock()
+	tabs, _ := m.tabsOf(conversationID)
+	m.mu.Unlock()
+	for _, t := range tabs {
+		if t.tabID == id {
+			return t.Icon()
+		}
+	}
+	return dservice.BrowserIcon{}, false
 }
 
 // NewTab opens a tab in the active tab's profile, carrying its device, routes,
@@ -156,11 +174,17 @@ func (m *Manager) NewTab(ctx context.Context, conversationID, url string) (dserv
 	if len(live) >= maxTabsPerThread {
 		return nil, apperror.New(409, fmt.Sprintf("a thread can hold at most %d tabs", maxTabsPerThread), nil)
 	}
-	profile, opener, device := DefaultProfile, (*Session)(nil), defaultDevice()
+	opener, device := (*Session)(nil), defaultDevice()
+	var profile string
 	mode := publishOpen
 	if active != nil {
 		profile, opener, device = active.Profile(), active, active.Device()
 		mode = publishAdd
+	} else {
+		var err error
+		if profile, err = m.homeProfile(conversationID); err != nil {
+			return nil, err
+		}
 	}
 	s, err := m.startTab(ctx, conversationID, profile, opener, device)
 	if err != nil {

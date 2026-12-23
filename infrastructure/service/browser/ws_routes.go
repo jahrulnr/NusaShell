@@ -103,7 +103,7 @@ func (s *Session) AddWSRoute(ctx context.Context, in WSRouteRule, reload bool) (
 		return WSRouteState{}, err
 	}
 	if reload {
-		if err := s.Reload(ctx); err != nil {
+		if err := s.Reload(ctx, dservice.BrowserReload{}); err != nil {
 			return WSRouteState{}, err
 		}
 	}
@@ -122,7 +122,7 @@ func (s *Session) ClearWSRoutes(ctx context.Context, reload bool) (int, error) {
 		return 0, err
 	}
 	if reload && removed > 0 {
-		if err := s.Reload(ctx); err != nil {
+		if err := s.Reload(ctx, dservice.BrowserReload{}); err != nil {
 			return removed, err
 		}
 	}

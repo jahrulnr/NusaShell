@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { html, render } from '/vendor/preact/htm-preact.mjs';
 import { dismissToast, state } from '../lib/store.js';
 import { errorText } from '../lib/api.js';
-import { readingConsent, roleLeaves, rolePatch, setReadingConsent, setRoleEffort } from '../lib/settings.js';
+import { fallbackHint, readingConsent, roleLeaves, rolePatch, setReadingConsent, setRoleEffort } from '../lib/settings.js';
 import { Models, ROLES, rolePicker } from '../components/models.js';
 
 installDOM();
@@ -222,6 +222,75 @@ test('the threads picker offers fusions, and only the threads role', () => {
   // and a catalog that never read offers nothing at all
   assert.ok(!rolePicker(role('threads'), [], [], null, { status: 'error', items: [], error: 'boom' })
     .some((o) => o.label === 'Fusions'), 'a failed first read invents no fusion options');
+});
+
+// ---------- the skill roles (#368) ----------
+
+// The skill review pass and the skill builder room keep their model picks
+// under skills.*, not models.* — rolePath is what lets one picker write both
+// shapes. clearsAgent keeps the agent leaf in every pick so a CLI-set agent
+// is cleared by the next choice, the empty "Same as …" one included.
+test('the skill roles write their skills.* leaves and clear the agent on every pick', () => {
+  const review = role('skill-review');
+  const builder = role('skill-builder');
+  assert.equal(review.path, 'skills.review.model');
+  assert.equal(builder.path, 'skills.builder.model');
+  assert.equal(review.clearsAgent, true);
+  assert.equal(builder.clearsAgent, true);
+  assert.deepEqual(roleLeaves(review),
+    ['skills.review.model.provider', 'skills.review.model.model', 'skills.review.model.agent']);
+  assert.deepEqual(roleLeaves(builder),
+    ['skills.builder.model.provider', 'skills.builder.model.model', 'skills.builder.model.agent']);
+  assert.deepEqual(rolePatch(review, { agent: '', provider: 'or', model: 'm1', fusion: '' }), {
+    'skills.review.model.provider': 'or',
+    'skills.review.model.model': 'm1',
+    'skills.review.model.agent': '',
+  });
+  assert.deepEqual(rolePatch(builder, { agent: '', provider: '', model: '', fusion: '' }), {
+    'skills.builder.model.provider': '',
+    'skills.builder.model.model': '',
+    'skills.builder.model.agent': '',
+  });
+  // No effort or fusion leaf exists for them, so neither select writes one.
+  assert.equal(setRoleEffort(review, 'high'), null, 'the skill roles take no effort');
+  assert.equal(rolePatch(review, { agent: '', provider: 'or', model: 'm1' })['skills.review.model.effort'], undefined);
+});
+
+// fallbackHint answers what a fallback role really runs on. warn marks the
+// states that cannot run; the "now using" answer stays faint. Order matters:
+// the role's own agent beats its own model, and the fallback's agent beats
+// its model.
+test('fallbackHint names the model a fallback role runs on, or why none can', () => {
+  const review = role('skill-review');
+  const builder = role('skill-builder');
+
+  // a role with no fallback never hints
+  assert.equal(fallbackHint(role('utility'), {}), null);
+
+  // (a) the role's own agent is stored but cannot serve it
+  assert.deepEqual(fallbackHint(review, { skills: { review: { model: { agent: 'claude' } } } }),
+    { warn: true, text: 'An agent cannot run this. Pick a model, or choose “Same as Utility” to clear it.' });
+  assert.deepEqual(fallbackHint(builder, { skills: { builder: { model: { agent: 'claude' } } } }),
+    { warn: true, text: 'An agent cannot run this. Pick a model, or choose “Same as Chat channels” to clear it.' });
+
+  // (b) the role's own provider+model answers for itself — nothing to say
+  assert.equal(fallbackHint(review, { skills: { review: { model: { provider: 'or', model: 'm1' } } } }), null);
+
+  // (c) the fallback is an agent — it cannot serve the skills jobs either
+  assert.deepEqual(fallbackHint(review, { models: { utility: { agent: 'claude' } } }),
+    { warn: true, text: 'Utility is an agent, which cannot run this. Pick a model here.' });
+
+  // (d) the fallback's provider model is what runs — the quiet answer
+  assert.deepEqual(fallbackHint(review, { models: { utility: { provider: 'or', model: 'm1' } } }),
+    { warn: false, text: 'Now using or / m1, from Utility.' });
+  assert.deepEqual(fallbackHint(builder, { models: { chat: { provider: 'or', model: 'm2' } } }),
+    { warn: false, text: 'Now using or / m2, from Chat channels.' });
+
+  // (e) the fallback has no model either — name what stops
+  assert.deepEqual(fallbackHint(review, {}),
+    { warn: true, text: 'Utility has no model, so skill review does not run. Pick a model here or for Utility.' });
+  assert.deepEqual(fallbackHint(builder, { models: { chat: {} } }),
+    { warn: true, text: 'Chat channels has no model, so skill builds do not start. Pick a model here or for Chat channels.' });
 });
 
 // Settings → Notifications: the category rows come from the server's

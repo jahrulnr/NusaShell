@@ -1,11 +1,13 @@
 package browser
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"log/slog"
 	"os"
 	"strings"
@@ -40,6 +42,12 @@ const (
 	castQuality   = 60
 	shotQuality   = 75
 	watcherBuffer = 4
+	// firstShotWait bounds the screenshot a viewer starts from: Chrome never
+	// answers one taken of a tab that is leaving its blank page.
+	firstShotWait = 10 * time.Second
+	// shotTurnWait is how long a screenshot or a device change waits for the
+	// one before it. A screenshot Chrome never answers must not block them.
+	shotTurnWait = 2 * time.Second
 )
 
 // ErrUnavailable is a browser that could not do what was asked.
@@ -54,6 +62,9 @@ type Session struct {
 	log     *slog.Logger
 
 	emuMu sync.Mutex // one device change at a time
+	// shotTurn holds one token: a screenshot puts the screen size it started
+	// with back when it ends, which would undo a device change made meanwhile.
+	shotTurn chan struct{}
 	// annotating is a mark in flight; marks run one at a time.
 	annotating atomic.Bool
 	mu         sync.Mutex
@@ -61,7 +72,6 @@ type Session struct {
 	device     dservice.BrowserDevice
 	lease      dservice.BrowserLease
 	offer      *dservice.BrowserLoginOffer
-	recState   *dservice.BrowserRecording
 	pointer    *dservice.BrowserPointer
 	used       time.Time
 	watchers   map[chan dservice.BrowserFrame]struct{}
@@ -78,6 +88,23 @@ type Session struct {
 	tabID     string
 	targetID  target.ID
 	mainFrame cdp.FrameID
+	// loader is the load of the page on screen, and docErrors the error
+	// text of each document load that failed since: its failure and the
+	// error page it ends on are separate events. Guarded by mu.
+	loader    cdp.LoaderID
+	docErrors map[cdp.LoaderID]string
+	// historyMu orders the reads of the tab's history, so the last one to
+	// finish is the newest.
+	historyMu sync.Mutex
+	// icon is the icon of the site on screen, guarded by mu. iconMu orders
+	// its lookups and guards iconFrom, the addresses the last one read.
+	icon     dservice.BrowserIcon
+	iconMu   sync.Mutex
+	iconFrom string
+	// iconWaiting means a title's lookup has not started reading yet.
+	iconWaiting atomic.Bool
+	// zoomPicture means a picture of a new zoom is about to be taken.
+	zoomPicture atomic.Bool
 	// tabs is the thread's tab list, set on the active tab only; guarded by mu.
 	tabs []dservice.BrowserTab
 	// onPageChange runs after the page's URL or title moved, never under mu.
@@ -104,9 +131,6 @@ type Session struct {
 	// until this tab closes.
 	pasteMu  sync.Mutex
 	pasteDir string
-	// recCap is the live recording's capture, nil while not recording.
-	recCap *recCapture
-	rec    dservice.RecordingSink
 	// netMu guards the network log.
 	netMu      sync.Mutex
 	netLog     []*NetEntry
@@ -120,7 +144,9 @@ func newSession(id, profile string, tabCtx context.Context, cancel context.Cance
 	s := &Session{id: id, profile: profile, ctx: tabCtx, cancel: cancel, mainFrame: mainFrame, log: log.With("conversation", id),
 		page: dservice.BrowserPage{URL: "about:blank"}, used: time.Now(), onPageChange: onPageChange,
 		watchers: map[chan dservice.BrowserFrame]struct{}{}, netPending: map[network.RequestID]*NetEntry{},
+		docErrors: map[cdp.LoaderID]string{}, shotTurn: make(chan struct{}, 1),
 		detach: make(chan struct{}), promptWake: make(chan struct{})}
+	s.watchDocument()
 	go s.followNavigation(onLoad)
 	s.watchNetLog()
 	return s
@@ -128,14 +154,78 @@ func newSession(id, profile string, tabCtx context.Context, cancel context.Cance
 
 func newID(prefix string) string { return prefix + "_" + strings.ToLower(rand.Text()[:10]) }
 
-// Reload reloads the page. Loading progress is the navigation events' state,
-// so the command returns as soon as Chromium accepts it.
-func (s *Session) Reload(ctx context.Context) error {
+// Reload reloads the page as r says. Without Wait the command returns as
+// soon as Chromium accepts it; with Wait it resolves on the page's load
+// event, an open sign-in prompt, or the wait's end. A page that failed to
+// load is on Page, as after Navigate.
+func (s *Session) Reload(ctx context.Context, r dservice.BrowserReload) error {
 	s.cancelAuthPrompt(ctx)
-	c, cancel := s.call(ctx, callWait)
+	if !r.Wait {
+		c, cancel := s.call(ctx, callWait)
+		defer cancel()
+		_, err := chromedp.Call(c, page.Reload, page.ReloadParams{IgnoreCache: &r.Hard})
+		return s.fail(err)
+	}
+	c, cancel := s.call(ctx, navWait+5*time.Second)
 	defer cancel()
-	_, err := chromedp.Call(c, page.Reload, page.ReloadParams{})
-	return s.fail(err)
+	// Subscribe before reloading so the commit, the load event, and a
+	// sign-in prompt cannot be missed; a slow page resolves when the wait
+	// runs out.
+	subCtx, unsub := context.WithTimeout(c, navWait)
+	defer unsub()
+	loaded := chromedp.Events(subCtx, page.LoadEventFired)
+	navigated := chromedp.Events(subCtx, page.FrameNavigated)
+	wake := s.promptSignal()
+	committed := make(chan struct{}, 1)
+	go func() {
+		for ev, err := range navigated {
+			if err != nil {
+				return
+			}
+			if ev.Frame != nil && ev.Frame.ParentID == "" {
+				committed <- struct{}{}
+				return
+			}
+		}
+	}()
+	// Chrome holds the reload reply while a sign-in challenge parks the
+	// load, so — as in Navigate — the call runs beside the wait: a prompt
+	// that opens first ends Reload with the prompt already in state. The
+	// deferred cancel ends the goroutine's wait when Reload returns
+	// early; the command itself was already sent and the reload proceeds.
+	replies := make(chan error, 1)
+	go func() {
+		_, err := chromedp.Call(c, page.Reload, page.ReloadParams{IgnoreCache: &r.Hard})
+		replies <- err
+	}()
+	select {
+	case err := <-replies:
+		if err != nil {
+			return s.fail(err)
+		}
+	case <-wake:
+		return nil
+	case <-subCtx.Done():
+		s.refresh()
+		return nil
+	}
+	// The commit decides whether the page loaded, so it is awaited before
+	// the load. An error page is waited out too: Chrome refuses the next
+	// command while that page is still attaching.
+	select {
+	case <-committed:
+	case <-wake:
+		return nil
+	case <-subCtx.Done():
+		s.refresh()
+		return nil
+	}
+	waitLoad(loaded, wake, subCtx)
+	if s.Page().Error != nil {
+		s.setLoading(false)
+	}
+	s.refresh()
+	return nil
 }
 
 // StopLoading stops the page's current load.
@@ -274,7 +364,7 @@ func (s *Session) State() dservice.BrowserState {
 }
 
 func (s *Session) stateLocked() dservice.BrowserState {
-	return dservice.BrowserState{Page: s.page, Device: s.device, Lease: s.lease, Profile: s.profile, LoginOffer: s.offer, Recording: s.recState, AgentPointer: s.pointer, Tabs: s.tabs, AuthPrompt: authPromptView(s.authPrompt)}
+	return dservice.BrowserState{Page: s.page, Device: s.device, Lease: s.lease, Profile: s.profile, LoginOffer: s.offer, AgentPointer: s.pointer, Tabs: s.tabs, AuthPrompt: authPromptView(s.authPrompt)}
 }
 
 // ShowAgentPointer tells viewers where the agent acts next.
@@ -325,8 +415,12 @@ func (s *Session) UpdateDevice(ctx context.Context, change func(dservice.Browser
 	}
 	c, cancel := s.call(ctx, callWait)
 	defer cancel()
-	if _, err := chromedp.Call(c, emulation.SetDeviceMetricsOverride, emulation.SetDeviceMetricsOverrideParams{
-		Width: int64(d.Width), Height: int64(d.Height), DeviceScaleFactor: d.DPR, Mobile: d.Mobile}); err != nil {
+	width, height, dpr := d.Layout()
+	done := s.takeShotTurn(c)
+	_, err = chromedp.Call(c, emulation.SetDeviceMetricsOverride, emulation.SetDeviceMetricsOverrideParams{
+		Width: int64(width), Height: int64(height), DeviceScaleFactor: dpr, Mobile: d.Mobile})
+	done()
+	if err != nil {
 		return s.fail(err)
 	}
 	if d.UserAgent != prev.UserAgent {
@@ -346,10 +440,58 @@ func (s *Session) UpdateDevice(ctx context.Context, change func(dservice.Browser
 	}
 	s.mu.Lock()
 	s.device = d
-	s.page.Width, s.page.Height = d.Width, d.Height
+	s.page.Width, s.page.Height = width, height
 	s.mu.Unlock()
 	s.changed()
+	// The screencast may stay silent when only the zoom moved, because the
+	// picture kept its size.
+	if d.Zoom != prev.Zoom && s.zoomPicture.CompareAndSwap(false, true) {
+		go s.sendPicture()
+	}
 	return nil
+}
+
+// takeShotTurn waits for the screenshot or device change in progress, at most
+// shotTurnWait. The caller calls the returned function when it is done.
+func (s *Session) takeShotTurn(ctx context.Context) func() {
+	wait := time.NewTimer(shotTurnWait)
+	defer wait.Stop()
+	select {
+	case s.shotTurn <- struct{}{}:
+		return func() { <-s.shotTurn }
+	case <-wait.C:
+	case <-ctx.Done():
+	}
+	return func() {}
+}
+
+// capture takes a screenshot in its turn.
+func (s *Session) capture(ctx context.Context, params page.CaptureScreenshotParams) ([]byte, error) {
+	defer s.takeShotTurn(ctx)()
+	res, err := chromedp.Call(ctx, page.CaptureScreenshot, params)
+	if err != nil {
+		return nil, s.fail(err)
+	}
+	return res.Data, nil
+}
+
+// sendPicture sends the viewers a screenshot of the page as it is now. The
+// device lock makes it wait for a change in progress.
+func (s *Session) sendPicture() {
+	s.emuMu.Lock()
+	s.zoomPicture.Store(false)
+	s.emuMu.Unlock()
+	s.mu.Lock()
+	watched := len(s.watchers) > 0
+	s.mu.Unlock()
+	if !watched {
+		return
+	}
+	c, cancel := context.WithTimeout(s.ctx, zoomShotWait)
+	defer cancel()
+	if shot, err := s.Screenshot(c); err == nil {
+		s.broadcast(dservice.BrowserFrame{JPEG: shot})
+	}
 }
 
 // Lease is who drives input now.
@@ -487,11 +629,83 @@ func (s *Session) setLoading(on bool) {
 	s.changed()
 }
 
-// followNavigation keeps Page current when the page moves on its own (a
-// click that navigates) and tells viewers; each finished load is reported
-// to onLoad's handler.
+// watchDocument keeps Page's address and load error on the document the
+// main frame shows, also when the page moves on its own. One ordered
+// listener sees them before the command that follows the commit returns.
+func (s *Session) watchDocument() {
+	err := chromedp.Listen(s.ctx, func(ev any) {
+		switch ev := ev.(type) {
+		case *network.EventLoadingFailed:
+			if ev.Type == network.ResourceTypeDocument && !ev.Canceled {
+				s.documentFailed(cdp.LoaderID(ev.RequestID), ev.ErrorText)
+			}
+			return
+		case *page.EventFrameNavigated:
+			if ev.Frame == nil || ev.Frame.ParentID != "" {
+				return
+			}
+			s.mu.Lock()
+			s.mainFrame, s.loader = ev.Frame.ID, ev.Frame.LoaderID
+			if ev.Frame.UnreachableURL != "" || !sameOrigin(s.page.URL, ev.Frame.URL) {
+				s.icon = dservice.BrowserIcon{}
+			}
+			s.page.URL, s.page.Error = ev.Frame.URL, nil
+			if ev.Frame.UnreachableURL != "" {
+				s.page.Error = dservice.NewBrowserLoadError(ev.Frame.UnreachableURL, s.docErrors[s.loader])
+			}
+			clear(s.docErrors)
+			s.mu.Unlock()
+		case *page.EventNavigatedWithinDocument:
+			s.mu.Lock()
+			main := ev.FrameID == s.mainFrame
+			if main {
+				s.page.URL = ev.URL
+			}
+			s.mu.Unlock()
+			if !main {
+				return
+			}
+		default:
+			return
+		}
+		// changed() must run even when URL and title are unchanged: a
+		// second failure on the same host looks identical to refresh(), so
+		// only the pushed state carries the new failed address.
+		go func() {
+			s.changed()
+			s.pageChanged()
+			s.refresh()
+		}()
+	})
+	if err != nil {
+		s.log.Warn("browser navigation events unavailable", "error", err)
+	}
+}
+
+// documentFailed records why the document of load id could not load. The
+// error page it ends on may be on screen already, or still to come.
+func (s *Session) documentFailed(id cdp.LoaderID, reason string) {
+	if dservice.BrowserLoadAborted(reason) {
+		return
+	}
+	s.mu.Lock()
+	if s.loader != id || s.page.Error == nil {
+		s.docErrors[id] = reason
+		s.mu.Unlock()
+		return
+	}
+	next := dservice.NewBrowserLoadError(s.page.Error.URL, reason)
+	same := *next == *s.page.Error
+	s.page.Error = next
+	s.mu.Unlock()
+	if !same {
+		go s.changed()
+	}
+}
+
+// followNavigation keeps Page's loading state and tells viewers; each
+// finished load is reported to onLoad's handler.
 func (s *Session) followNavigation(onLoad func() func(dservice.BrowserLoaded)) {
-	nav := chromedp.Events(s.ctx, page.FrameNavigated)
 	load := chromedp.Events(s.ctx, page.LoadEventFired)
 	started := chromedp.Events(s.ctx, page.FrameStartedLoading)
 	stopped := chromedp.Events(s.ctx, page.FrameStoppedLoading)
@@ -504,8 +718,9 @@ func (s *Session) followNavigation(onLoad func() func(dservice.BrowserLoaded)) {
 			if !s.refresh() {
 				continue
 			}
-			if fn := onLoad(); fn != nil {
-				p := s.Page()
+			go s.refreshIcon(true)
+			p := s.Page()
+			if fn := onLoad(); fn != nil && p.Error == nil {
 				fn(dservice.BrowserLoaded{ConversationID: s.id, Profile: s.Profile(), URL: p.URL, Title: p.Title})
 			}
 		}
@@ -530,27 +745,43 @@ func (s *Session) followNavigation(onLoad func() func(dservice.BrowserLoaded)) {
 			}
 		}
 	}()
-	for ev, err := range nav {
-		if err != nil {
-			return
-		}
-		if ev.Frame != nil && ev.Frame.ParentID == "" {
-			s.mu.Lock()
-			s.mainFrame = ev.Frame.ID
-			s.page.URL = ev.Frame.URL
-			s.mu.Unlock()
-			s.note("browser", "navigate", map[string]any{"url": ev.Frame.URL})
-			s.pageChanged()
-			go s.refresh()
-		}
+}
+
+// refreshHistory reads whether the tab can go back and forward, and tells
+// viewers when that changed.
+func (s *Session) refreshHistory(ctx context.Context) {
+	s.historyMu.Lock()
+	defer s.historyMu.Unlock()
+	hist, err := chromedp.Call(ctx, page.GetNavigationHistory, cdp.Empty{})
+	if err != nil {
+		return
+	}
+	back, forward := historyEntry(hist, -1) != nil, historyEntry(hist, 1) != nil
+	s.mu.Lock()
+	same := s.page.CanGoBack == back && s.page.CanGoForward == forward
+	s.page.CanGoBack, s.page.CanGoForward = back, forward
+	s.mu.Unlock()
+	if !same {
+		s.changed()
 	}
 }
 
-// refresh reads the page's url and title and tells viewers; false when
-// the page did not answer.
+// historyEntry is the entry step away from the current one, nil when the
+// tab has none. The blank page a tab opens on is not a place to go back to.
+func historyEntry(hist page.GetNavigationHistoryResult, step int) *page.NavigationEntry {
+	i := int(hist.CurrentIndex) + step
+	if i < 0 || i >= len(hist.Entries) || (i == 0 && step < 0 && hist.Entries[0].URL == "about:blank") {
+		return nil
+	}
+	return hist.Entries[i]
+}
+
+// refresh reads the page's url, title, and history and tells viewers;
+// false when the page did not answer.
 func (s *Session) refresh() bool {
 	c, cancel := context.WithTimeout(s.ctx, 5*time.Second)
 	defer cancel()
+	s.refreshHistory(c)
 	res, err := chromedp.Call(c, cdpruntime.Evaluate, cdpruntime.EvaluateParams{
 		Expression: `({url: location.href, title: document.title})`, ReturnByValue: new(true)})
 	if err != nil || res.Result == nil {
@@ -613,7 +844,8 @@ func (s *Session) detachViewers() {
 // Navigate loads url and waits for its load event (a slow page resolves at
 // the timeout). An open sign-in prompt resolves the wait the same way:
 // the load is parked on the challenge, and the prompt's state is what the
-// caller answers.
+// caller answers. A page that failed to load is not an error here: Page
+// carries it.
 func (s *Session) Navigate(ctx context.Context, url string) error {
 	c, cancel := s.call(ctx, navWait+5*time.Second)
 	defer cancel()
@@ -653,32 +885,52 @@ func (s *Session) Navigate(ctx context.Context, url string) error {
 		s.refresh()
 		return nil
 	}
-	if res.ErrorText != "" {
+	if dservice.BrowserLoadAborted(res.ErrorText) {
 		s.setLoading(false)
-		return fmt.Errorf("navigation failed: %s", res.ErrorText)
+		return fmt.Errorf("navigation failed: %s", strings.TrimPrefix(res.ErrorText, "net::"))
 	}
-	if res.LoaderID != "" {
-		fired := make(chan struct{}, 1)
-		go func() {
-			for _, err := range loaded {
-				if err != nil {
-					return
-				}
-				select {
-				case fired <- struct{}{}:
-				default:
-				}
-				return
-			}
-		}()
-		select {
-		case <-fired:
-		case <-wake:
-		case <-subCtx.Done():
-		}
+	if res.ErrorText != "" {
+		s.documentFailed(res.LoaderID, res.ErrorText)
+		s.waitErrorPage(subCtx, loaded, wake)
+		s.setLoading(false)
+	} else if res.LoaderID != "" {
+		waitLoad(loaded, wake, subCtx)
 	}
 	s.refresh()
 	return nil
+}
+
+// waitErrorPage lets the browser's error page settle, because Chrome
+// refuses commands while it attaches. It is a local page, so the wait is
+// short.
+func (s *Session) waitErrorPage(ctx context.Context, loaded iter.Seq2[page.EventLoadEventFired, error], wake <-chan struct{}) {
+	c, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	waitLoad(loaded, wake, c)
+}
+
+// waitLoad parks until the next event in loaded, the tab's sign-in
+// prompt, or subCtx's end — whichever comes first. Navigate and Reload
+// share the wait.
+func waitLoad(loaded iter.Seq2[page.EventLoadEventFired, error], wake <-chan struct{}, subCtx context.Context) {
+	fired := make(chan struct{}, 1)
+	go func() {
+		for _, err := range loaded {
+			if err != nil {
+				return
+			}
+			select {
+			case fired <- struct{}{}:
+			default:
+			}
+			return
+		}
+	}()
+	select {
+	case <-fired:
+	case <-wake:
+	case <-subCtx.Done():
+	}
 }
 
 // History moves back or forward one entry.
@@ -690,20 +942,48 @@ func (s *Session) History(ctx context.Context, step int) error {
 	if err != nil {
 		return s.fail(err)
 	}
-	i := int(hist.CurrentIndex) + step
-	if i < 0 || i >= len(hist.Entries) {
+	entry := historyEntry(hist, step)
+	if entry == nil {
 		return nil
 	}
 	subCtx, unsub := context.WithTimeout(c, navWait)
 	defer unsub()
-	committed := chromedp.Events(subCtx, page.FrameNavigated)
-	if _, err := chromedp.Call(c, page.NavigateToHistoryEntry, page.NavigateToHistoryEntryParams{EntryID: hist.Entries[i].ID}); err != nil {
+	loaded := chromedp.Events(subCtx, page.LoadEventFired)
+	wake := s.promptSignal()
+	// An entry the page itself added (pushState) moves within the document.
+	moved := make(chan struct{}, 1)
+	if err := chromedp.Listen(subCtx, func(ev any) {
+		switch ev := ev.(type) {
+		case *page.EventFrameNavigated:
+			if ev.Frame == nil || ev.Frame.ParentID != "" {
+				return
+			}
+		case *page.EventNavigatedWithinDocument:
+			if !s.mainFrameLoading(ev.FrameID) {
+				return
+			}
+		default:
+			return
+		}
+		select {
+		case moved <- struct{}{}:
+		default:
+		}
+	}); err != nil {
 		return s.fail(err)
 	}
-	for ev, err := range committed {
-		if err != nil || ev.Frame == nil || ev.Frame.ParentID == "" {
-			break
+	if _, err := chromedp.Call(c, page.NavigateToHistoryEntry, page.NavigateToHistoryEntryParams{EntryID: entry.ID}); err != nil {
+		return s.fail(err)
+	}
+	select {
+	case <-moved:
+		if s.Page().Error != nil {
+			s.waitErrorPage(subCtx, loaded, wake)
+			s.setLoading(false)
 		}
+	case <-wake:
+		return nil
+	case <-subCtx.Done():
 	}
 	s.refresh()
 	return nil
@@ -755,11 +1035,7 @@ func (s *Session) Screenshot(ctx context.Context) ([]byte, error) {
 	c, cancel := s.call(ctx, callWait)
 	defer cancel()
 	q := int64(shotQuality)
-	res, err := chromedp.Call(c, page.CaptureScreenshot, page.CaptureScreenshotParams{Format: page.CaptureScreenshotFormatJpeg, Quality: &q})
-	if err != nil {
-		return nil, s.fail(err)
-	}
-	return res.Data, nil
+	return s.capture(c, page.CaptureScreenshotParams{Format: page.CaptureScreenshotFormatJpeg, Quality: &q})
 }
 
 // Point resolves a ref to the center of its element.
@@ -985,15 +1261,24 @@ func (s *Session) Watch(ctx context.Context) <-chan dservice.BrowserFrame {
 	detach := s.detach
 	s.mu.Unlock()
 	// A still page sends no screencast frame, so every viewer starts from
-	// a screenshot.
-	if shot, err := s.Screenshot(ctx); err == nil {
+	// a screenshot. It may take firstShotWait, so nothing waits for it.
+	go func() {
+		c, cancel := context.WithTimeout(ctx, firstShotWait)
+		defer cancel()
+		shot, err := s.Screenshot(c)
+		if err != nil {
+			return
+		}
 		s.mu.Lock()
+		defer s.mu.Unlock()
+		if _, watching := s.watchers[ch]; !watching {
+			return
+		}
 		select {
 		case ch <- dservice.BrowserFrame{JPEG: shot}:
 		default:
 		}
-		s.mu.Unlock()
-	}
+	}()
 	if first {
 		s.startCast()
 	}
@@ -1047,6 +1332,9 @@ func (s *Session) broadcastLocked(f dservice.BrowserFrame) {
 	}
 }
 
+// zoomShotWait bounds the screenshot that stands in for a screencast frame.
+const zoomShotWait = 4 * time.Second
+
 // startCast runs the screencast until castStop.
 func (s *Session) startCast() {
 	ctx, stop := context.WithCancel(s.ctx)
@@ -1067,12 +1355,34 @@ func (s *Session) startCast() {
 			_, _ = chromedp.Call(c, page.StopScreencast, cdp.Empty{})
 			cancel()
 		}()
+		// Screencast frames are one pixel per CSS px, too coarse for a page
+		// zoomed in: there a frame only says the page changed, and the
+		// picture is a screenshot. Taking one may bring the same frame again.
+		var last []byte
 		for ev, err := range frames {
 			if err != nil || ctx.Err() != nil {
 				return
 			}
+			picture := ev.Data
+			if s.Device().Zoom > 100 {
+				same := bytes.Equal(ev.Data, last)
+				last = ev.Data
+				if same {
+					picture = nil
+				} else {
+					c, cancel := context.WithTimeout(ctx, zoomShotWait)
+					shot, err := s.Screenshot(c)
+					cancel()
+					if err != nil {
+						last = nil // the next frame tries again
+					}
+					picture = shot
+				}
+			}
 			_, _ = chromedp.Call(ctx, page.ScreencastFrameAck, page.ScreencastFrameAckParams{SessionID: ev.SessionID})
-			s.broadcast(dservice.BrowserFrame{JPEG: ev.Data})
+			if picture != nil {
+				s.broadcast(dservice.BrowserFrame{JPEG: picture})
+			}
 		}
 	}()
 }
@@ -1096,6 +1406,12 @@ func (s *Session) watchTitles() {
 			continue
 		}
 		s.setPage(p.URL, p.Title)
+		// A site that changes its title on its own, a chat with a new
+		// message, often changes its icon too. One waiting lookup reads
+		// whatever changed until it starts.
+		if s.iconWaiting.CompareAndSwap(false, true) {
+			go s.refreshIcon(false)
+		}
 	}
 }
 
@@ -1182,42 +1498,4 @@ func (s *Session) FillLogin(ctx context.Context, origin, username, password stri
 		return false, errors.New("the login form could not be filled")
 	}
 	return string(res.Result.Value) == `"filled"`, nil
-}
-
-// Record feeds the tab's events into sink until it is done.
-func (s *Session) Record(sink dservice.RecordingSink) {
-	s.mu.Lock()
-	s.rec = sink
-	s.mu.Unlock()
-	s.startRecordingCapture(sink)
-	go func() {
-		<-sink.Done()
-		s.mu.Lock()
-		if s.rec == sink {
-			s.rec = nil
-		}
-		s.mu.Unlock()
-	}()
-	d := s.Device()
-	sink.Append("system", "viewport", map[string]any{"width": d.Width, "height": d.Height, "dpr": d.DPR, "mobile": d.Mobile})
-	pg := s.Page()
-	sink.Append("browser", "navigate", map[string]any{"url": pg.URL, "title": pg.Title})
-}
-
-// note appends to the live recording, if any.
-func (s *Session) note(origin, typ string, data any) {
-	s.mu.Lock()
-	r := s.rec
-	s.mu.Unlock()
-	if r != nil {
-		r.Append(origin, typ, data)
-	}
-}
-
-// SetRecording shows or clears the live recording.
-func (s *Session) SetRecording(rec *dservice.BrowserRecording) {
-	s.mu.Lock()
-	s.recState = rec
-	s.mu.Unlock()
-	s.changed()
 }

@@ -56,8 +56,13 @@ func (d Deps) bindContactAccess(ctx context.Context, conv *aggregate.Conversatio
 		return ctx, adm, apperror.NewCoded(403, "channel_access", "this contact cannot write studio output", nil)
 	}
 	// The turn's guard scope rides the same bound context: every channel
-	// turn this admits carries its prefilled guard query.
+	// turn this admits carries its prefilled guard query. A verified chat
+	// also names its own browser profile, so a browser grant below the
+	// owner's reach drives that chat's browser, never the owner's.
 	bound := withGuardScope(ctx, newGuardScope(conv.ID(), source, adm))
+	if profile := source.BrowserProfile(); profile != "" {
+		bound = dservice.WithBrowserChat(bound, profile)
+	}
 	return dservice.WithContactBrief(dservice.WithContactAccess(bound, rules), adm.Brief()), adm, nil
 }
 
@@ -133,6 +138,12 @@ func restrictedToolAllowed(ctx context.Context, schema valueobject.ToolSchema) b
 	has := rules.AllowsTool
 	workspace := dservice.WorkspaceDir(ctx) != "" && rules.AllowsFolder(dservice.WorkspaceDir(ctx))
 	if server := schema.MCPServer(); server != "" {
+		// The four own-browser tools act on the owner's browser alone;
+		// a turn that may only drive its chat's browser never reaches
+		// them, whatever the grant says.
+		if server == "browser" && schema.MCPTransport() == "" && !dservice.OwnBrowser(ctx) && dservice.OwnBrowserTool(schema.Name()) {
+			return false
+		}
 		return rules.AllowsMCPServer(server, schema.MCPTransport() == "", schema.MCPTransport())
 	}
 	switch schema.Name() {

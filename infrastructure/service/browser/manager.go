@@ -28,7 +28,6 @@ import (
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
-	"github.com/jahrulnr/nusashell/infrastructure/service/browser/pagescript"
 )
 
 // Default viewport of a new tab.
@@ -62,7 +61,21 @@ type Options struct {
 	// Settings holds each profile's settings; nil gives every profile zero
 	// settings.
 	Settings drepo.BrowserProfiles
-	Log      *slog.Logger
+	// Chats makes this the browser contacts' chats drive; nil is the
+	// owner's browser.
+	Chats *ChatOptions
+	Log   *slog.Logger
+}
+
+// ChatOptions confines a browser to contacts' chats. The session key is the
+// chat's profile name, so every chat runs in its own persistent profile and
+// its own browser process, and no chat can move to another profile.
+type ChatOptions struct {
+	// Proxy carries every request, loopback included. Without one no
+	// browser starts.
+	Proxy string
+	// MaxBrowsers bounds the browser processes running at once.
+	MaxBrowsers int
 }
 
 // Manager owns the browser process and the sessions.
@@ -86,6 +99,9 @@ type proc struct {
 	ctx       context.Context
 	stop      func()
 	userAgent string
+	// used is the last launch or warm return, read under m.mu; the chats
+	// browser's idle-process rules age it.
+	used time.Time
 }
 
 // DefaultProfile is the profile a new session opens in.
@@ -113,6 +129,9 @@ func New(opts Options) *Manager {
 }
 
 func (m *Manager) SwitchProfile(ctx context.Context, conversationID, profile string) (dservice.BrowserSession, error) {
+	if m.opts.Chats != nil {
+		return nil, apperror.New(403, "a chat's browser keeps its one profile", nil)
+	}
 	if profile == "" {
 		profile = DefaultProfile
 	}
@@ -127,7 +146,7 @@ func (m *Manager) SwitchProfile(ctx context.Context, conversationID, profile str
 		if old.Profile() == profile {
 			return old, nil
 		}
-		url, device = old.Page().URL, old.Device()
+		url, device = old.Page().Address(), old.Device()
 	}
 	s, err := m.startTab(ctx, conversationID, profile, old, device)
 	if err != nil {
@@ -359,12 +378,12 @@ func (m *Manager) attachTab(ctx context.Context, browserCtx context.Context, tar
 	stopSetup := context.AfterFunc(ctx, setupCancel)
 	defer stopSetup()
 	defer setupCancel()
-	hooks := ConsoleTapJS + ";\n" + selectShimJS + ";\n" + LoginTapJS + ";\n" + pagescript.RecordingTap + ";\n" + titleTapJS
+	hooks := ConsoleTapJS + ";\n" + selectShimJS + ";\n" + LoginTapJS + ";\n" + titleTapJS
 	setup := func() error {
 		if _, err := chromedp.Call(setupCtx, network.Enable, network.EnableParams{}); err != nil {
 			return err
 		}
-		for _, name := range []string{loginBinding, titleBinding, "__nusaRecPush"} {
+		for _, name := range []string{loginBinding, titleBinding} {
 			if _, err := chromedp.Call(setupCtx, cdpruntime.AddBinding, cdpruntime.AddBindingParams{Name: name}); err != nil {
 				return err
 			}
@@ -467,6 +486,9 @@ func (m *Manager) Shutdown() {
 // leftover Chrome from a previous run is reaped so the singleton lock can't
 // stall the fresh launch.
 func (m *Manager) launch(ctx context.Context, profile string, settings valueobject.BrowserProfileSettings) (*proc, error) {
+	if m.opts.Chats != nil && m.opts.Chats.Proxy == "" {
+		return nil, apperror.New(503, "chat browsers have no proxy", nil)
+	}
 	if err := settings.Validate(); err != nil {
 		return nil, apperror.New(400, "profile "+profile+": "+err.Error(), err)
 	}
@@ -476,6 +498,7 @@ func (m *Manager) launch(ctx context.Context, profile string, settings valueobje
 		return nil, apperror.New(503, "the server is shutting down", nil)
 	}
 	if p := m.browsers[profile]; p != nil && p.ctx.Err() == nil {
+		p.used = time.Now()
 		m.mu.Unlock()
 		return p, nil
 	}
@@ -494,12 +517,18 @@ func (m *Manager) launch(ctx context.Context, profile string, settings valueobje
 		return nil, apperror.New(503, "the server is shutting down", nil)
 	}
 	if p := m.browsers[profile]; p != nil && p.ctx.Err() == nil {
+		p.used = time.Now()
 		m.mu.Unlock()
 		return p, nil
 	}
 	m.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if m.opts.Chats != nil {
+		if err := m.makeRoom(); err != nil {
+			return nil, err
+		}
 	}
 
 	configured, source := m.opts.ExecPath, "browser.exec"
@@ -529,7 +558,18 @@ func (m *Manager) launch(ctx context.Context, profile string, settings valueobje
 	} else {
 		opts = append(opts, chromedp.Headless, chromedp.DisableGPU)
 	}
-	if settings.Proxy != "" {
+	if m.opts.Chats != nil {
+		// Every request — loopback included — goes through the public-only
+		// proxy: without the bypass-list entry Chrome would send local
+		// addresses around it, and without the WebRTC policies UDP would
+		// leak outside it entirely.
+		opts = append(opts,
+			chromedp.ProxyServer(m.opts.Chats.Proxy),
+			chromedp.Flag("proxy-bypass-list", "<-loopback>"),
+			chromedp.Flag("force-webrtc-ip-handling-policy", "disable_non_proxied_udp"),
+			chromedp.Flag("webrtc-ip-handling-policy", "disable_non_proxied_udp"),
+		)
+	} else if settings.Proxy != "" {
 		opts = append(opts, chromedp.ProxyServer(settings.Proxy))
 	}
 	if settings.Locale != "" {
@@ -606,6 +646,15 @@ func (m *Manager) launch(ctx context.Context, profile string, settings valueobje
 	}
 	m.log.Info("browser started", "exec", path, "profile", profile,
 		"took", time.Since(start).Round(time.Millisecond))
+	if m.opts.Chats != nil {
+		// Downloads are denied for the whole browser — tabs and popups
+		// opened later included — so a chat's files never land on this
+		// computer.
+		if _, err := chromedp.CallBrowser(browserCtx, browser.SetDownloadBehavior, browser.SetDownloadBehaviorParams{Behavior: browser.SetDownloadBehaviorBehaviorDeny}); err != nil {
+			stop()
+			return nil, apperror.New(503, "the browser could not be confined", err)
+		}
+	}
 	// Popups: a page another tab opened (window.open, a target=_blank link)
 	// is a tab of that tab's thread. chromedp turns target discovery on for
 	// the browser at its first attach; asking again makes it certain.
@@ -627,7 +676,7 @@ func (m *Manager) launch(ctx context.Context, profile string, settings valueobje
 		stop()
 		return nil, apperror.New(503, "the browser did not report its tabs", err)
 	}
-	p := &proc{ctx: browserCtx, stop: stop, userAgent: userAgent}
+	p := &proc{ctx: browserCtx, stop: stop, userAgent: userAgent, used: time.Now()}
 	m.mu.Lock()
 	m.browsers[profile] = p
 	m.mu.Unlock()
@@ -680,6 +729,9 @@ func (m *Manager) reap() {
 		case <-t.C:
 		}
 		m.reapIdle(m.opts.Idle)
+		if m.opts.Chats != nil {
+			m.stopTabless()
+		}
 	}
 }
 

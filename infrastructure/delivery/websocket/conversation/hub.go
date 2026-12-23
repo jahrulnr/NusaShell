@@ -84,7 +84,6 @@ type Sender interface {
 type Uploads interface {
 	Uploaded(ctx context.Context, ids []string) ([]valueobject.Attachment, error)
 	Annotated(ctx context.Context, convID string, in []appconversation.AnnotationInput) ([]valueobject.Annotation, []valueobject.Attachment, error)
-	Recorded(ctx context.Context, convID, id string) (*valueobject.RecordingRef, error)
 }
 
 // PlanSink binds one room's update_plan calls to the running turn's
@@ -542,7 +541,6 @@ func (h *Hub) turnSend(c *conn, cmd command) {
 	}
 	opts.References = in.References
 	opts.Annotations = in.Annotations
-	opts.Recording = in.Recording
 	h.admitAndRun(c, cmd.RequestID, convID, turn{
 		kind: turnSend, providerID: payload.ProviderID, modelID: payload.ModelID, content: in.Text, attachments: in.Attachments, opts: opts,
 	})

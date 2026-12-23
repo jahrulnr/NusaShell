@@ -50,7 +50,7 @@ Preflight releases its lease without writing target data. The write lifecycle re
 
 Target IDs are minted through target domain rules and reserved durably before object writes. The ID map is keyed by `(source kind, source ID parts)`, so composite source identities such as `(chat_jid, message_id)` and `(profile, url)` cannot collide.
 
-Every foreign key, transcript reference, attachment, recording reference, channel link, automation binding, and secret owner is rewritten through this map. Source IDs remain in the map/ledger for audit and deduplication, never as target path elements.
+Every foreign key, transcript reference, attachment, channel link, automation binding, and secret owner is rewritten through this map. Source IDs remain in the map/ledger for audit and deduplication, never as target path elements.
 
 A reservation ledger entry is fsynced before an object write; a committed entry follows it. If a crash lands between those records, resume reconciles the deterministic target identity and object digest. This is deliberately not described as a distributed transaction across SQLite, JSONL, files, and the secret store.
 
@@ -58,7 +58,7 @@ A reservation ledger entry is fsynced before an object write; a committed entry 
 
 The neutral model carries typed records plus explicit `Unsupported` items naming source kind, source ID, field path, and reason code. Unknown JSON fields/enums are not silently discarded or coerced and produce partial results. Known fields with no target equivalent are skipped with an explicit `FIELD_NOT_PORTABLE` issue rather than silently lost. An object with unsupported required semantics is not written.
 
-Expected policy exclusions (web sessions, live ACP/turns, pending approvals, browser profiles/grants/tokens, picks, executables/cache) appear as `excluded` in the receipt and do not make an otherwise complete migration partial. Selected item-level failures and unsupported imported-object fields do.
+Expected policy exclusions (web sessions, live ACP/turns, pending approvals, browser profiles/grants/tokens, browser recordings, picks, executables/cache) appear as `excluded` in the receipt and do not make an otherwise complete migration partial. Selected item-level failures and unsupported imported-object fields do.
 
 ### 6. Secrets are decrypted in memory and sealed by the target
 
@@ -80,9 +80,9 @@ Import order is:
 2. agents, MCP servers, and their secrets;
 3. settings that depend on agents, projects, and the selected workspace;
 4. projects and workspace assets;
-5. conversations and labels, uploads, historical recordings, then messages;
+5. conversations and labels, uploads, then messages;
 6. automations and historical runs, exact-equivalent approval rules, channel links and channel history;
-7. browser history/logins/recordings;
+7. browser history/logins;
 8. opt-in WhatsApp device snapshot last.
 
 No step starts a server, resumes an ACP session, runs an automation, recreates a pending approval, or sends an external message.
@@ -114,7 +114,6 @@ Current target ports are sufficient for many records but not all migration seman
 - conversation import must preserve source IDs, labels, counters, and timestamps instead of stamping `time.Now`;
 - upload import must accept a reserved target ID and stream/hash rather than mint an ID after writing;
 - browser history needs snapshot import with exact `visits`, not repeated `Record` calls;
-- recordings need historical import with reserved ID, interrupted status, and exact files/timestamps, not live `Start`;
 - any channel-link or other record whose current constructor stamps time needs an equivalent hydration/import path if its timestamp is verified.
 
 These capabilities belong to target repository/domain seams. The migrator must not work around them with direct SQL or private struct mutation.

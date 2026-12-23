@@ -406,6 +406,56 @@ func TestWriterResumeReconcilesReservedPresentObject(t *testing.T) {
 	}
 }
 
+func TestVerifyRunAcceptsReleasedBrowserRecordingBinding(t *testing.T) {
+	root := t.TempDir()
+	now := time.Now().UTC()
+	id := strings.Repeat("1", 32)
+	plan := strings.Repeat("a", 64)
+	digest := strings.Repeat("f", 64)
+	surfaces := domain.NewSurfaceResults()
+	surfaces[domain.SurfaceBrowserRecordings] = domain.SurfaceResult{State: domain.SurfaceComplete, Counts: domain.Counts{Source: 1, Imported: 1}, Issues: []domain.Issue{}}
+	finished := now
+	receipt := domain.Receipt{
+		FormatVersion: domain.FormatVersion, MigrationID: id, Revision: 1, Status: domain.ReceiptComplete,
+		Source: domain.SourceDescriptor{Kind: domain.SourceKind, Root: filepath.Join(root, "source"), SchemaVersion: 14,
+			Fingerprint: domain.SourceFingerprint{DBSHA256: strings.Repeat("b", 64), ManifestSHA256: strings.Repeat("c", 64), SecretKeyHMAC: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", SchemaVersion: 14}},
+		Target:     domain.TargetDescriptor{Identity: domain.StorageIdentity{Path: root, Volume: "dev", File: "inode"}, StorageRoot: root, WorkspaceRoot: filepath.Join(root, "workspace"), WorkspaceChild: filepath.Join(root, "workspace", "source")},
+		Selection:  domain.Selection{Requested: []domain.SurfaceID{domain.SurfaceBrowserRecordings}, Effective: []domain.SurfaceID{domain.SurfaceBrowserRecordings}},
+		PlanDigest: plan, StartedAt: now.Add(-time.Second), UpdatedAt: now, FinishedAt: &finished,
+		Surfaces: surfaces, Verify: domain.VerifyResult{Status: domain.VerifyPass, Checks: []domain.VerifyCheck{}},
+	}
+	source := domain.SourceRef{Kind: "browser_recording", IDParts: []string{"rec1"}}
+	target := domain.TargetRef{Kind: "browser-recording", ID: "rec1"}
+	idMap := domain.IDMap{FormatVersion: domain.FormatVersion, MigrationID: id, PlanDigest: plan, UpdatedAt: now,
+		Bindings: []domain.IDBinding{{Source: source, Target: target, Status: domain.BindingCommitted, ObjectDigest: digest}}}
+	ledger := []domain.LedgerEntry{
+		{FormatVersion: domain.FormatVersion, MigrationID: id, Seq: 1, At: now, Surface: string(domain.SurfaceBrowserRecordings), Source: source, Target: target, Operation: domain.OperationReserve, State: domain.LedgerReserved, PlanDigest: plan, ObjectDigest: digest},
+		{FormatVersion: domain.FormatVersion, MigrationID: id, Seq: 2, At: now, Surface: string(domain.SurfaceBrowserRecordings), Source: source, Target: target, Operation: domain.OperationCommit, State: domain.LedgerCommitted, PlanDigest: plan, ObjectDigest: digest},
+	}
+	store := control.NewStore(root)
+	if err := store.WriteReceipt(receipt); err != nil {
+		t.Fatalf("write old receipt: %v", err)
+	}
+	if err := store.WriteIDMap(idMap); err != nil {
+		t.Fatalf("write old ID map: %v", err)
+	}
+	if err := store.CreateLedger(); err != nil {
+		t.Fatalf("create old ledger: %v", err)
+	}
+	for _, entry := range ledger {
+		if err := store.AppendLedger(entry); err != nil {
+			t.Fatalf("append old ledger: %v", err)
+		}
+	}
+	verify, err := NewRepository().VerifyRun(t.Context(), root)
+	if err != nil {
+		t.Fatalf("VerifyRun rejected old recording binding: %v", err)
+	}
+	if verify.Status != domain.VerifyPass {
+		t.Fatalf("VerifyRun status = %s; checks=%+v", verify.Status, verify.Checks)
+	}
+}
+
 func TestWriterResumeRefusesDigestConflict(t *testing.T) {
 	ctx := context.Background()
 	root := scratchDir(t)
@@ -1132,56 +1182,5 @@ func TestWriterCrashWindowResumeReplaysLedger(t *testing.T) {
 	finalLedger, _, _ := store.ReadLedger()
 	if err := domain.ValidateBundle(receipt, finalMap, finalLedger); err != nil {
 		t.Fatalf("final bundle invalid: %v", err)
-	}
-}
-
-func TestWriterRecordingConflictRefusesOverwrite(t *testing.T) {
-	ctx := context.Background()
-	root := scratchDir(t)
-	lease := acquireWriterLease(t, root)
-	input := writerRunStart(t, lease, root)
-	input.Selection = domain.Selection{
-		Requested: []domain.SurfaceID{domain.SurfaceBrowserRecordings},
-		Effective: []domain.SurfaceID{domain.SurfaceBrowserRecordings},
-	}
-	// Pre-create a conflicting target directory for the deterministic id.
-	conflict := filepath.Join(root, "recordings", "rec1")
-	if err := os.MkdirAll(conflict, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(conflict, "meta.json"), []byte(`{"id":"rec1","status":"completed"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	writer := NewRepository()
-	if _, err := writer.StartRun(ctx, input); err != nil {
-		t.Fatalf("StartRun: %v", err)
-	}
-	source := t.TempDir()
-	recDir := filepath.Join(source, "rec1")
-	if err := os.MkdirAll(recDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	meta := []byte(`{"id":"rec1","sessionId":"s1","conversationId":"","profile":"default","status":"completed","env":"local","createdAt":1,"startedAt":1,"lastSeq":0,"counts":{}}`)
-	if err := os.WriteFile(filepath.Join(recDir, "meta.json"), meta, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	record := domain.BrowserRecordingRecord{
-		Source:    domain.SourceRef{Kind: "browser_recording", IDParts: []string{"rec1"}},
-		SourceDir: recDir, Profile: "default", Status: "completed", Env: "local",
-		Manifest: []domain.AssetRef{
-			{RelativePath: "meta.json", Size: int64(len(meta)), SHA256: "unused"},
-		},
-	}
-	_, err := writer.ImportSurface(ctx, domain.SurfaceInput{Surface: domain.SurfaceBrowserRecordings, Payload: domain.SurfacePayload{BrowserRecordings: []domain.BrowserRecordingRecord{record}}})
-	if !errors.Is(err, domain.ErrTargetObjectConflict) {
-		t.Fatalf("err = %v, want TARGET_OBJECT_CONFLICT", err)
-	}
-	// The conflicting directory is untouched.
-	raw, readErr := os.ReadFile(filepath.Join(conflict, "meta.json"))
-	if readErr != nil || string(raw) != `{"id":"rec1","status":"completed"}` {
-		t.Fatalf("conflict directory modified: %v %q", readErr, raw)
-	}
-	if entries, _ := os.ReadDir(conflict); len(entries) != 1 {
-		t.Fatalf("conflict directory entries = %d, want 1", len(entries))
 	}
 }

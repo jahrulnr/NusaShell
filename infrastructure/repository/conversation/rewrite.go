@@ -202,8 +202,8 @@ func (r *ConversationRepository) RewriteFrom(ctx context.Context, convID, msgID 
 
 // rewriteCut finds msgID among message lines and returns the stream cut
 // right after it, with the target's text, references, and attachments
-// patched in place — annotations, recording, and provenance stay as
-// stored. Non-message lines keep their position — a tool_output patch
+// patched in place — annotations and provenance stay as stored. Non-message
+// lines keep their position — a tool_output patch
 // preceding the cut still applies. found=false means the id isn't in this
 // stream at all. A patch without a retained call is ignored when the
 // stream is read.

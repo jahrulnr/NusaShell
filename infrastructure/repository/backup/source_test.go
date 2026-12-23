@@ -76,7 +76,6 @@ func newTestLayout(t *testing.T) *testLayout {
 		"uploads/u_1/blob.bin":                                  "blob",
 		"picks/p_1/pick.json":                                   `{"id":"p_1"}`,
 		"logs/app-2025.jsonl":                                   "{}\n",
-		"recordings/rec_1.wav":                                  "RIFF",
 		"browser/default/Default/Preferences":                   "prefs",
 		"browser/default/Default/Cookies":                       "cookies",
 		"browser/default/Default/Login Data":                    "logins",
@@ -205,18 +204,18 @@ func TestSourceUnitsPerCategory(t *testing.T) {
 		{[]valueobject.BackupCategory{valueobject.BackupCredentials}, false,
 			[]string{"db:secrets.db", "file:secrets.key", "db:whatsapp.db", "tree:browser"}},
 		{[]valueobject.BackupCategory{valueobject.BackupLogs}, false,
-			[]string{"tree:logs", "tree:recordings"}},
+			[]string{"tree:logs"}},
 		{allCats, false,
 			[]string{"config", "tree:providers", "tree:agents",
 				"domain:projects", "domain:automations", "domain:mcp_servers:secrets", "domain:channel_settings",
 				"room:c_room1", "domain:memories",
 				"tree:uploads", "tree:picks", "db:secrets.db", "file:secrets.key",
-				"db:whatsapp.db", "tree:browser", "tree:logs", "tree:recordings"}},
+				"db:whatsapp.db", "tree:browser", "tree:logs"}},
 		{allCats, true,
 			[]string{"config", "tree:providers", "tree:agents", "db:nusashell.db",
 				"room:c_room1", "tree:uploads", "tree:picks", "db:secrets.db",
 				"file:secrets.key", "db:whatsapp.db", "tree:browser",
-				"tree:logs", "tree:recordings"}},
+				"tree:logs"}},
 	}
 	for _, tc := range cases {
 		units, err := l.source.Units(l.ctx, sel(tc.cats, tc.whole))
@@ -345,7 +344,6 @@ func TestSourceSnapshotArchive(t *testing.T) {
 		"storage/browser/default/Default/Login Data":                valueobject.BackupCredentials,
 		"storage/browser/default/Default/Service Worker/Database/x": valueobject.BackupCredentials,
 		"storage/logs/app-2025.jsonl":                               valueobject.BackupLogs,
-		"storage/recordings/rec_1.wav":                              valueobject.BackupLogs,
 	}
 	catByName := map[string]valueobject.BackupCategory{}
 	for _, f := range manifest.Files {

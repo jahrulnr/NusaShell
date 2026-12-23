@@ -25,7 +25,7 @@ func appStatus(t *testing.T, err error) int {
 // on a cancel, no saved/typed mix, fields within the bridge's bounds —
 // all refused before any side effect.
 func TestAnswerAuthValidation(t *testing.T) {
-	app := New(&chromedpFake{}, nil, nil, nil, nil)
+	app := New(&chromedpFake{}, nil, nil, nil)
 	ctx := context.Background()
 	long := strings.Repeat("x", 1100)
 	tests := []struct {

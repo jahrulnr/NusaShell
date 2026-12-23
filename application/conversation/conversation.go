@@ -116,9 +116,8 @@ type ConversationApp struct {
 	// keeping one of its own. Cleared when the send returns.
 	steering map[string]map[string]*appjob.SteeringInput
 
-	uploads    drepo.Uploads
-	picks      drepo.Picks
-	recordings drepo.Recordings
+	uploads drepo.Uploads
+	picks   drepo.Picks
 	// mediaDescriptions remembers read_media's readings per room; a deleted
 	// room must not leave the text it lifted from its files behind.
 	mediaDescriptions dservice.MediaDescriptions

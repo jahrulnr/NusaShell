@@ -170,63 +170,6 @@ func collectInventory(ctx context.Context, db *sql.DB, root string, effective []
 		rows.Close()
 	}
 
-	if selected[domain.SurfaceBrowserRecordings] {
-		recordingsRoot := filepath.Join(root, "browser-recordings")
-		if info, err := os.Lstat(recordingsRoot); err == nil {
-			if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-				return nil, fail("SOURCE_PATH_ESCAPE", "browser recording root must be a real directory, not a symlink/junction. No target data was changed.")
-			}
-			entries, err := os.ReadDir(recordingsRoot)
-			if err != nil {
-				return nil, fail("SOURCE_PATH_ESCAPE", "browser recordings cannot be inspected. No target data was changed.")
-			}
-			for _, entry := range entries {
-				if entry.Type()&os.ModeSymlink != 0 {
-					return nil, fail("SOURCE_PATH_ESCAPE", "browser recording is a symlink/junction; symlinks are not followed. No target data was changed.")
-				}
-				if !entry.IsDir() {
-					return nil, fail("SOURCE_PATH_ESCAPE", "browser recording root contains a non-directory object. No target data was changed.")
-				}
-				recordingRoot := filepath.Join(recordingsRoot, entry.Name())
-				counts := snapshot.Counts[domain.SurfaceBrowserRecordings]
-				counts.Source++
-				metaPath := filepath.Join(recordingRoot, "meta.json")
-				metaInfo, err := os.Lstat(metaPath)
-				if err != nil || metaInfo.Mode()&os.ModeSymlink != 0 || !metaInfo.Mode().IsRegular() {
-					counts.Blocked++
-					snapshot.addIssue(domain.SurfaceBrowserRecordings, "SOURCE_FILE_MISSING", "meta.json", "browser recording metadata is absent or not a regular file", &domain.SourceRef{Kind: "browser-recording", IDParts: []string{entry.Name()}})
-				} else {
-					counts.Imported++
-				}
-				snapshot.Counts[domain.SurfaceBrowserRecordings] = counts
-				err = filepath.WalkDir(recordingRoot, func(path string, item fs.DirEntry, walkErr error) error {
-					if walkErr != nil {
-						return fail("SOURCE_PATH_ESCAPE", "browser recording files cannot be inspected. No target data was changed.")
-					}
-					if item.Type()&os.ModeSymlink != 0 {
-						return fail("SOURCE_PATH_ESCAPE", "browser recording contains a symlink/junction. No target data was changed.")
-					}
-					if item.IsDir() {
-						return nil
-					}
-					if !item.Type().IsRegular() {
-						return fail("SOURCE_PATH_ESCAPE", "browser recording contains a non-regular object. No target data was changed.")
-					}
-					relative, err := filepath.Rel(root, path)
-					if err != nil {
-						return err
-					}
-					return addFile(path, relative)
-				})
-				if err != nil {
-					return nil, err
-				}
-			}
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return nil, fail("SOURCE_PATH_ESCAPE", "browser recording root cannot be inspected. No target data was changed.")
-		}
-	}
-
 	if selected[domain.SurfaceWhatsAppDevice] {
 		path := filepath.Join(root, "whatsapp.db")
 		if _, err := os.Lstat(path); err == nil {
@@ -317,6 +260,16 @@ func scanExcluded(ctx context.Context, db *sql.DB, tables map[string]bool, snaps
 			}
 		}
 		snapshot.Counts[domain.SurfaceBrowserProfiles] = counts
+	}
+	if entries, err := os.ReadDir(filepath.Join(snapshot.Root, "browser-recordings")); err == nil {
+		counts := snapshot.Counts[domain.SurfaceBrowserRecordings]
+		for _, entry := range entries {
+			if entry.IsDir() {
+				counts.Source++
+				counts.Skipped++
+			}
+		}
+		snapshot.Counts[domain.SurfaceBrowserRecordings] = counts
 	}
 }
 

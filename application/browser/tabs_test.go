@@ -35,7 +35,7 @@ func TestWatchFollowsActiveTab(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
-	app := New(m, nil, nil, nil, nil)
+	app := New(m, nil, nil, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 	if _, err := app.Navigate(ctx, "c1", srv.URL+"/"); err != nil {

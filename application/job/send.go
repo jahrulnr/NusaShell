@@ -190,9 +190,6 @@ type SendOptions struct {
 	// Annotations are the marks the owner made on the live page; their
 	// screenshots ride among the attachments.
 	Annotations []valueobject.Annotation
-	// Recording is the browser recording the owner attached; resolved
-	// before the send so the message stores the ref read at send time.
-	Recording *valueobject.RecordingRef
 	// Steering binds an exact-turn input mailbox owned by the caller —
 	// a transport can submit steering into a send that is still queued
 	// on the room worker without touching whatever job is running.
@@ -608,7 +605,7 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 			}
 			ctx = bound
 			if scope := guardScopeFrom(ctx); scope != nil {
-				scope.setRequest(j.Message)
+				scope.setRequest(source.Asked(j.Message))
 			}
 			if f := fact.fact.Channel; f != nil {
 				f.Access = adm.Access
@@ -671,7 +668,6 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 				References:  j.Opts.References,
 				Attachments: j.Attachments,
 				Annotations: j.Opts.Annotations,
-				Recording:   j.Opts.Recording,
 				Handoff:     j.Opts.Handoff,
 				Chat:        j.Opts.Chat,
 			})
@@ -765,7 +761,6 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 					Attachments: j.Attachments,
 					References:  j.Opts.References,
 					Annotations: j.Opts.Annotations,
-					Recording:   j.Opts.Recording,
 					Chat:        j.Opts.Chat,
 					InputID:     inputID,
 				}
@@ -824,7 +819,7 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 			// the assistant's own refusal — never a held queue item and
 			// never a transport line.
 			if scope := guardScopeFrom(ctx); scope != nil && scope.on(enum.GuardInput) {
-				subject := j.Message
+				subject := source.Asked(j.Message)
 				if len(j.Attachments) > 0 {
 					names := make([]string, 0, len(j.Attachments))
 					for _, att := range j.Attachments {

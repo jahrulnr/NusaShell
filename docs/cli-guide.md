@@ -396,13 +396,13 @@ Surfaces (dependencies pull each other in automatically):
 | `automations`, `automation-runs` | definitions with the next run recalculated, terminal run history |
 | `approval-rules` | only rules that map exactly; anything broader is reported, never widened |
 | `channel-links`, `channel-history` | chat links and the searchable WhatsApp message index |
-| `browser-history`, `browser-logins`, `browser-recordings` | exact visit rows, saved logins (passwords re-sealed), recording directories |
+| `browser-history`, `browser-logins` | exact visit rows, saved logins (passwords re-sealed) |
 
 `whatsapp-device` is not migrated: transferring a linked-device identity is
 not supported yet (the surface stays refused by policy), so re-pair the device
 after migrating.
-Sessions, pending approvals, ACP session handles, browser profiles, and
-generated caches are excluded by design — log in again and re-approve.
+Sessions, pending approvals, ACP session handles, browser profiles, browser
+recordings, and generated caches are excluded by design — log in again and re-approve.
 
 Control files land in `<storage>/migrations/nusamation/`: `receipt.json`,
 `id-map.json`, `ledger.jsonl`, and immutable `revisions/`. Keep them; a
@@ -415,8 +415,9 @@ Notes that matter in practice:
 
 - A source with `nusamation.db-wal` or `-shm` is refused (`SOURCE_SNAPSHOT_NOT_CLEAN`):
   stop NusaMation first.
-- Imported recordings keep their original timestamps, so NusaShell's normal
-  seven-day recording retention may sweep old ones at the next start.
+- An import that an earlier release started with the `browser-recordings`
+  surface cannot be resumed or checked with `--verify` here
+  (`MIGRATION_SELECTION_CONFLICT`): finish it with the release that started it.
 - Telegram and channel credentials are re-sealed into the target secret store;
   nothing is printed, and the CLI and control files never contain a secret
   value.
@@ -1234,8 +1235,10 @@ session options stay in Settings → Providers → ACP agents.
 allowance is spent, as the running server last read it from the provider
 (the same readings as the rings in the WebUI and `GET /api/usage`). Each
 window shows its percent used and when it resets — `5h`, `7d`, `30d`, or a
-named bucket such as Cursor's `Auto` and `API`. Nothing is sent to a model
-and no agent is started, so it costs no quota to ask.
+named bucket such as Cursor's `Auto` and `API`. Nothing is sent to a model,
+so it costs no quota to ask; a refresh may start the Claude or Codex agent
+to ask it for its usage, or run `cursor-agent models` so Cursor renews an
+expired sign-in.
 
 - `nusashell usage agent:<id>` or `provider:<id>` prints one subject.
 - `--refresh` reads from the provider again first: the named subject, or
@@ -1247,7 +1250,9 @@ A subject whose provider reports no usage prints `no usage meter`. A
 failed read prints its error, and the last good windows are marked stale.
 A window whose reset time has already passed is from the previous window;
 `--refresh` reads the new one. A named subject the server does not know,
-or whose refresh fails, exits 1.
+or whose refresh fails, exits 1. A provider that is limiting usage
+checks is not asked again until its wait is over, so `--refresh` fails
+the same way until then.
 
 The ChatGPT sign-in provider shows the same 5-hour and weekly windows as
 the Codex agent, read with the sign-in NusaShell holds. The endpoint is
@@ -1256,6 +1261,12 @@ not documented by OpenAI.
 The Antigravity agent shows its weekly Gemini quota, and any 5-hour
 window the CLI reports, read through the Antigravity CLI's own `usage`
 command. NusaShell never reads the sign-in token.
+
+The Devin agent shows its daily and weekly quota, read with the sign-in the
+Devin CLI keeps on this machine and sent only to the Devin server that
+sign-in names. The endpoint is the one Devin's own apps use; it is not a
+documented API. A Devin plan billed in credits or ACUs has no such windows
+and shows no usage meter.
 
 A billing-based provider shows its balance and, when set, its warn and
 bad levels; `nusashell usage` prints `balance` and `spend` for these
@@ -1584,7 +1595,7 @@ on stdout.
 Categories: `settings` (config.json, providers, agents, projects,
 automations, MCP servers, channel settings), `chats` (conversations),
 `memory`, `uploads` (uploads + picks), `credentials` (secrets.db,
-secrets.key, whatsapp.db, browser profiles), `logs` (logs + recordings).
+secrets.key, whatsapp.db, browser profiles), `logs`.
 The default is all six — a full backup. Only a full backup copies
 `nusashell.db` whole; any partial selection exports the DB-backed parts
 of `settings` and `memory` as `domains/*.json` documents instead, so a
@@ -1661,7 +1672,7 @@ the effective room (`id`, `title`, `label`, binding ids, `runtime`),
 `warnings`, `missingUploads` (exported files this install does not
 store — they import as unavailable), and `state`, the opaque token the
 confirm needs. Read the plan before confirming: an overwrite replaces
-the stored room — picks and their screenshots, recordings, the saved
+the stored room — picks and their screenshots, the saved
 thread view, and media descriptions are removed and nothing merges.
 
 `confirm --file PATH --state STATE --yes` sends the **same file** to

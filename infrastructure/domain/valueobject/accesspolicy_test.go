@@ -299,6 +299,61 @@ func TestAllowsMCPServerKeepsAmbientBuiltinCatalogsClosed(t *testing.T) {
 	}
 }
 
+// The browser grant delegates the bundled server on the browser and
+// network categories alone — no MCP server entry, no whole-host reach:
+// which browser a call drives is decided per call. Built-in trusted and
+// guest shapes stay closed (trusted has network but no browser, guest
+// neither), an external server named "browser" keeps the external rule,
+// and a group ceiling that drops the browser category closes it again.
+func TestAllowsMCPServerBrowserChatGrant(t *testing.T) {
+	chat := AccessRules{Tools: []AccessCategory{AccessBrowser, AccessNetwork}}
+	if !chat.AllowsMCPServer("browser", true, "") {
+		t.Fatal("browser+network without an mcpServers entry must allow the bundled browser")
+	}
+	for name, rules := range map[string]AccessRules{
+		"browser without network": {Tools: []AccessCategory{AccessBrowser}},
+		"network without browser": {Tools: []AccessCategory{AccessNetwork}},
+		"trusted builtin":         {Tools: []AccessCategory{AccessReadWorkspace, AccessWriteWorkspace, AccessNetwork, AccessSendFiles}},
+		"guest builtin":           {Tools: []AccessCategory{AccessReadWorkspace, AccessWriteWorkspace, AccessSendFiles}},
+	} {
+		if rules.AllowsMCPServer("browser", true, "") {
+			t.Errorf("%s reached the bundled browser", name)
+		}
+	}
+	owner := AccessRules{
+		Tools: []AccessCategory{
+			AccessReadWorkspace, AccessWriteWorkspace, AccessExec, AccessNetwork,
+			AccessSendFiles, AccessBrowser, AccessMemory,
+		},
+		MCPServers: []string{"*"}, Folders: []string{"*"}, Projects: []string{"*"},
+		Runtimes:    []enum.Runtime{enum.RuntimeHarness, enum.RuntimeAgent, enum.RuntimeStudio},
+		MemoryScope: MemoryScopeOwner,
+	}
+	if !owner.AllowsMCPServer("browser", true, "") {
+		t.Error("the owner policy must allow the bundled browser")
+	}
+
+	// An external server that happens to be named "browser" is not the
+	// bundled one: it keeps the external rule — remote transport plus
+	// network, never stdio.
+	external := AccessRules{
+		Tools:      []AccessCategory{AccessBrowser, AccessNetwork},
+		MCPServers: []string{"browser"},
+	}
+	if external.AllowsMCPServer("browser", false, enum.MCPStdio) {
+		t.Error("an external stdio server named browser must stay refused")
+	}
+	if !external.AllowsMCPServer("browser", false, enum.MCPHTTP) {
+		t.Error("an external remote server named browser keeps the external rule")
+	}
+
+	// A group ceiling that lacks the browser category intersects it away.
+	ceiling := AccessRules{Tools: []AccessCategory{AccessNetwork}}
+	if chat.Intersect(ceiling).AllowsMCPServer("browser", true, "") {
+		t.Error("a ceiling without browser must close the bundled browser")
+	}
+}
+
 // Within is the fold's "no broader than the sender" test (ADR-0015 §7): a
 // turn's access must grant nothing the sender's own does not.
 func TestAccessRulesWithin(t *testing.T) {

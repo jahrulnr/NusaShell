@@ -76,7 +76,7 @@ func TestControlsRefuseNoBrowser(t *testing.T) {
 	ctx := context.Background()
 	for name, call := range map[string]func() error{
 		"history": func() error { _, err := app.History(ctx, "c_1", -1); return err },
-		"reload":  func() error { return app.Reload(ctx, "c_1") },
+		"reload":  func() error { return app.Reload(ctx, "c_1", false) },
 		"stop":    func() error { return app.StopLoading(ctx, "c_1") },
 		"device":  func() error { return app.SetDevicePreset(ctx, "c_1", "mobile") },
 	} {

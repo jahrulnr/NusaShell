@@ -310,13 +310,13 @@ func schemaLeaf(key string) (any, error) {
 	}
 	segments := strings.Split(key, ".")
 	node := doc
-	for _, seg := range segments {
+	for i, seg := range segments {
 		next, ok := node[seg]
 		if !ok {
 			return nil, apperror.New(400, "unknown setting",
 				fmt.Errorf("config key %q does not exist", key))
 		}
-		if seg == segments[len(segments)-1] {
+		if i == len(segments)-1 {
 			if _, isSection := next.(map[string]any); isSection {
 				return nil, apperror.New(400, "not a leaf",
 					fmt.Errorf("config key %q is a section — set a leaf like %s.<field>", key, key))

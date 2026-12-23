@@ -306,7 +306,6 @@ type messageRecord struct {
 	Attachments     []attachmentRecord  `json:"attachments,omitempty"`
 	References      []referenceRecord   `json:"references,omitempty"`
 	Annotations     []annotationRecord  `json:"annotations,omitempty"`
-	Recording       *recordingRecord    `json:"recording,omitempty"`
 	OptionalContent map[string]string   `json:"optionalContent,omitempty"`
 	SentFiles       []attachmentRecord  `json:"sentFiles,omitempty"`
 	Receipt         string              `json:"receipt,omitempty"`
@@ -342,14 +341,6 @@ type annotationRecord struct {
 	Comment    string                           `json:"comment,omitempty"`
 	Screenshot bool                             `json:"screenshot,omitempty"`
 	Descriptor valueobject.AnnotationDescriptor `json:"descriptor"`
-}
-
-// recordingRecord is the browser recording a user message attached — the
-// ref as it read at send time, summary included.
-type recordingRecord struct {
-	ID      string `json:"id"`
-	Status  string `json:"status"`
-	Summary string `json:"summary,omitempty"`
 }
 
 type messagePartRecord struct {
@@ -480,9 +471,6 @@ func encodeMessage(m entity.Message) messageRecord {
 	r.References = encodeReferences(m.References())
 	for _, an := range m.Annotations() {
 		r.Annotations = append(r.Annotations, annotationRecord{Marker: an.Marker, Comment: an.Comment, Screenshot: an.Screenshot, Descriptor: an.Descriptor})
-	}
-	if rec := m.Recording(); rec != nil {
-		r.Recording = &recordingRecord{ID: rec.ID, Status: rec.Status, Summary: rec.Summary}
 	}
 	r.SentFiles = encodeAttachments(m.SentFiles())
 	r.Receipt = string(m.Receipt())
@@ -707,9 +695,6 @@ func decodeMessage(r messageRecord) (entity.Message, error) {
 			anns = append(anns, valueobject.Annotation{Marker: rec.Marker, Comment: rec.Comment, Screenshot: rec.Screenshot, Descriptor: rec.Descriptor})
 		}
 		m.SetAnnotations(anns)
-	}
-	if r.Recording != nil {
-		m.SetRecording(&valueobject.RecordingRef{ID: r.Recording.ID, Status: r.Recording.Status, Summary: r.Recording.Summary})
 	}
 	parts := make([]entity.MessagePart, 0, len(r.Parts))
 	for _, rec := range r.Parts {

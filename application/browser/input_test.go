@@ -11,11 +11,16 @@ import (
 type inputSession struct {
 	fitSession
 	reloads int
+	reload  dservice.BrowserReload
 	stops   int
 	pasted  []dservice.PastedFile
 }
 
-func (s *inputSession) Reload(context.Context) error { s.reloads++; return nil }
+func (s *inputSession) Reload(_ context.Context, r dservice.BrowserReload) error {
+	s.reloads++
+	s.reload = r
+	return nil
+}
 func (s *inputSession) StopLoading(context.Context) error {
 	s.stops++
 	return nil
@@ -47,5 +52,24 @@ func TestDriveReloadStopAndPasteFilesNeedTheLease(t *testing.T) {
 	}
 	if s.reloads != 1 || s.stops != 1 || len(s.pasted) != 1 {
 		t.Fatalf("a non-driver reached the session: reloads %d stops %d pasted %d", s.reloads, s.stops, len(s.pasted))
+	}
+}
+
+// A viewer's reload carries hard through to the session; the wait flag
+// stays off — the live view never waits for the load.
+func TestDriveReloadPassesHard(t *testing.T) {
+	s := &inputSession{lease: dservice.BrowserLease{Controller: "v1"}}
+	app := &App{}
+	if _, err := app.drive(context.Background(), "c1", s, "v1", Input{Type: "reload"}); err != nil {
+		t.Fatal(err)
+	}
+	if s.reload != (dservice.BrowserReload{}) {
+		t.Fatalf("reload = %+v, want the zero value", s.reload)
+	}
+	if _, err := app.drive(context.Background(), "c1", s, "v1", Input{Type: "reload", Hard: true}); err != nil {
+		t.Fatal(err)
+	}
+	if s.reload != (dservice.BrowserReload{Hard: true}) {
+		t.Fatalf("reload = %+v, want {Hard:true}", s.reload)
 	}
 }

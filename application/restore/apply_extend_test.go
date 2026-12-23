@@ -221,7 +221,6 @@ func extendFixture(t *testing.T) (storage string, files map[string]string, renam
 	writeRoom(t, storage, "c2", "taken", "Taken Title", "LIVE-c2")
 	write("uploads/existing.txt", "keep-me")
 	write("picks/live-pick.txt", "live-pick")
-	write("recordings/live-rec/x.bin", "live-rec")
 	write("logs/existing.log", "old-log")
 
 	files = map[string]string{
@@ -231,7 +230,6 @@ func extendFixture(t *testing.T) (storage string, files map[string]string, renam
 		"conversations/c3/payload.txt": "ARCHIVE-c3",
 		"uploads/new.txt":              "new-upload",
 		"picks/p1.txt":                 "new-pick",
-		"recordings/rec1/blob.bin":     "new-rec",
 		"logs/app.log":                 "archive-log",
 		"logs/sub/x.log":               "archive-sub",
 	}
@@ -312,7 +310,6 @@ func TestApplyExtendSuccess(t *testing.T) {
 	for _, p := range []string{
 		"uploads/new.txt", "uploads/existing.txt",
 		"picks/p1.txt", "picks/live-pick.txt",
-		"recordings/rec1/blob.bin", "recordings/live-rec/x.bin",
 		"logs/existing.log",
 	} {
 		if _, err := os.Stat(filepath.Join(storage, filepath.FromSlash(p))); err != nil {
@@ -356,7 +353,7 @@ func TestApplyExtendSuccess(t *testing.T) {
 		res.Renames[0].OldTitle != "Taken Title" || res.Renames[0].NewTitle != "Taken Title (2)" {
 		t.Fatalf("renames %+v", res.Renames)
 	}
-	wantCounts := map[string]int{"chats": 2, "uploads": 2, "logs": 2}
+	wantCounts := map[string]int{"chats": 2, "uploads": 2, "logs": 1}
 	for k, v := range wantCounts {
 		if res.Counts[k] != v {
 			t.Fatalf("counts[%s]=%d want %d (all %+v)", k, res.Counts[k], v, res.Counts)
@@ -380,7 +377,7 @@ func TestApplyExtendCrashThenRecover(t *testing.T) {
 		"read", "mark",
 		"item:conversations/c1", "item:conversations/c3",
 		"item:logs/restored-" + now.UTC().Format("20060102T150405Z"),
-		"item:picks/p1.txt", "item:recordings/rec1", "item:uploads/new.txt",
+		"item:picks/p1.txt", "item:uploads/new.txt",
 		"result", "cleanup",
 	}
 	for _, step := range crashAt {

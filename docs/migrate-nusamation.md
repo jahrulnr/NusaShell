@@ -22,8 +22,8 @@ Deviations from the text below, chosen deliberately:
   records, room files, room metadata) instead of getting ledger lines of their own; a room and its messages are one
   atomic object. `ValidateBundle` exempts those three surfaces, and `--verify` checks them against the target itself
   (resolved secret values, message lines in `active.jsonl`, labelled rooms).
-- **Natural target ids** for `setting`, `channel-link`, `channel-message`, `browser-history`, and
-  `browser-recording` (their target identity is already the natural key); every other object gets a deterministic
+- **Natural target ids** for `setting`, `channel-link`, `channel-message`, and `browser-history`
+  (their target identity is already the natural key); every other object gets a deterministic
   `prefix_<hash>` id derived from its source identity, so a resume mints the same ids.
 - **Verify** compares receipt/ledger/ID-map consistency, re-reads each committed object through its owning repository
   and compares the recorded digest, re-reads imported secret values in memory, and checks the derived-surface counts.
@@ -235,7 +235,7 @@ SIGINT/SIGTERM stop at a durable object boundary, close target handles, release 
 | `SOURCE_SNAPSHOT_NOT_CLEAN` | 1 | WAL/SHM or unstable source requires a clean offline copy |
 | `SOURCE_FINGERPRINT_MISMATCH` | 1 | Source changed or differs from receipt |
 | `SOURCE_SECRET_UNREADABLE` | 1 | Key/ciphertext invalid; generic message only |
-| `SOURCE_FILE_MISSING` | 3 | Selected upload/workspace/recording file absent; item partial |
+| `SOURCE_FILE_MISSING` | 3 | Selected upload/workspace file absent; item partial |
 | `SOURCE_PATH_ESCAPE` | 1 | Traversal/symlink/junction leaves source root |
 | `STORAGE_LEASE_BUSY` | 1 | BL-36 active holder; no storage open |
 | `STORAGE_LEASE_UNSUPPORTED` | 1 | storage directory could not be locked |
@@ -340,7 +340,6 @@ MigrationPlan
 | `ChannelHistory` | `{source:{kind:"channel-message",idParts:[channel,chatJid,messageID]},channel,chatID,sender,senderName,chatName,atMs,fromMe,group,text,raw,live,receipt}` |
 | `BrowserHistory` | `{source:{kind:"browser-history",idParts:[profile,url]},profile,url,title,visits,visitedAtMs}` |
 | `BrowserLogin` | `{source,profile,origin,username,password SecretPayload,createdAtMs,updatedAtMs}` |
-| `BrowserRecording` | `{source,sessionID,conversation,profile,status,env,createdAtMs,startedAtMs,endedAtMs?,lastSeq,counts,interruptedReason?,truncated,events,network?,summary?,artifacts[]}` |
 | `WhatsAppDevice` | `{source:{kind:"whatsapp-device",idParts:["whatsapp.db"]},asset,whatsmeowVersion,cleanSnapshot:true}`; a store with no `whatsmeow_device` row is a `WHATSAPP_DEVICE_UNPAIRED` issue, not a record |
 
 `SecretNamed = {name,payload SecretPayload,hasValue}`.
@@ -386,7 +385,7 @@ Unknown role/kind/content blocks the message and produces partial. Tool output i
 
 Legacy fallback is field-specific: agent/MCP secret-list JSON and Telegram `sealed:` tokens may accept their documented legacy plaintext form; browser credentials may not.
 
-**Browser recording.** Files/hashes and room IDs preserve through historical import. `recording`/`paused` becomes `interrupted`; no recorder starts. Unknown event schema is explicit partial.
+**Browser recording.** Excluded: NusaShell has no browser recordings. Releases up to 0.2.0 imported them, so receipts, ID maps, and ledgers those releases wrote may name the `browser-recordings` surface and the `browser-recording` target kind; both stay valid in stored control files. Such a receipt's selection no longer equals any selection this release can make, so resuming or verifying it answers `MIGRATION_SELECTION_CONFLICT`: finish it with the release that started it.
 
 **WhatsApp device.** Excluded by default. Explicit selection is Windows-only and clean-offline-snapshot-only: the
 store is copied byte for byte, must contain the `whatsmeow_device` table, and a store without a paired row is skipped
@@ -459,7 +458,7 @@ Require same migration ID, target identity, source fingerprint, plan digest, sel
 
 ### Verify
 
-Read-only, matching terminal receipt required. Compare fingerprint/identity/schema/plan, ID-map cardinality, per-surface counts, room/message counts and FK closure, seq/timestamps, supported bindings/options/labels, upload/workspace/recording hashes and refs, automation definitions/history/replanned policy, exact browser visits, target FTS corpus, and in-memory secret round-trip. No repair. WhatsApp device is structural only.
+Read-only, matching terminal receipt required. Compare fingerprint/identity/schema/plan, ID-map cardinality, per-surface counts, room/message counts and FK closure, seq/timestamps, supported bindings/options/labels, upload/workspace hashes and refs, automation definitions/history/replanned policy, exact browser visits, target FTS corpus, and in-memory secret round-trip. No repair. WhatsApp device is structural only.
 
 ## 4. Surface catalog and `--only` closure
 
@@ -474,7 +473,7 @@ Read-only, matching terminal receipt required. Compare fingerprint/identity/sche
 | `projects` | `projects` | project folders | transform | — |
 | `workspace` | `workspace/` | source-named workspace child | transform | — |
 | `conversations` | `conversations` | room meta/bindings | transform | `agents`,`projects`,`workspace`,`secrets` |
-| `messages` | `messages` | room JSONL | transform | `conversations`,`uploads`,`browser-recordings` |
+| `messages` | `messages` | room JSONL | transform | `conversations`,`uploads` |
 | `labels` | `conversations.label` | room label | transform | `conversations` |
 | `uploads` | uploads table/files | upload store + refs | transform | — |
 | `automations` | `automations` | definitions | transform | `agents`,`projects`,`conversations`,`channel-links` |
@@ -484,7 +483,6 @@ Read-only, matching terminal receipt required. Compare fingerprint/identity/sche
 | `channel-history` | `whatsapp_messages` | chat index/FTS | transform | — |
 | `browser-history` | `browser_history` | exact visit snapshot | conditional 1:1 | — |
 | `browser-logins` | `browser_credentials` | login + sealed password | transform | `secrets` |
-| `browser-recordings` | `browser-recordings/` | historical recording | transform | `conversations` |
 | `whatsapp-device` | `whatsapp.db` | device store | opt-in conditional 1:1 | Windows + clean snapshot |
 
 `secrets` requires an owner surface (`agents`, `mcp`, `browser-logins`, or `settings`); `--only secrets` is a usage error. Dependencies are transitive and reported in `selection.effective`. Zero-record dependencies still appear complete.
@@ -501,6 +499,7 @@ Reported in receipt, invalid as `--only` values:
 | `browser-profiles` | browser profiles | OS/process-bound |
 | `browser-grants` | grants/tokens | re-establish credentials |
 | `picks` | file/historical picks | temporary live-page state |
+| `browser-recordings` | `browser-recordings/` | NusaShell has no browser recordings |
 | `executables-cache` | binaries/cache/generated docs/logs | setup/diagnostic artifacts |
 
 Expected exclusions do not make a complete migration partial; counts/reasons remain visible.
@@ -528,10 +527,10 @@ Expected exclusions do not make a complete migration partial; counts/reasons rem
 3. dependent settings;
 4. projects/workspace;
 5. conversations/labels;
-6. uploads/recordings;
+6. uploads;
 7. messages by `(conversation,seq)`;
 8. automations/runs/approvals/links/history;
-9. browser history/logins/recordings;
+9. browser history/logins;
 10. optional WhatsApp device last.
 
 All edges resolve through the ID map. Missing required parent blocks dependent write.
@@ -542,7 +541,7 @@ All edges resolve through the ID map. Missing required parent blocks dependent w
 
 Use scratch source/target outside repo. Set/verify `CONFIG_PATH`, `HOME`, port, and `storage.dir`; never inherit owner config. Target is a persistent filesystem (tmpfs is lost at reboot). Hash source before/after. Keep guest credentials out of all artifacts.
 
-Real sample includes: two agents with encrypted env; MCP with encrypted env/header; two projects/workspace tree; two conversations with text/thought/tool/error/notice/labels/refs; two referenced uploads; Telegram token/browser password; repeating automation + terminal run + exact and non-equivalent approval; WhatsApp history; browser row with `visits>1`; recording; unknown field/enum; device DB excluded by default. Use synthetic canary secrets never printed.
+Real sample includes: two agents with encrypted env; MCP with encrypted env/header; two projects/workspace tree; two conversations with text/thought/tool/error/notice/labels/refs; two referenced uploads; Telegram token/browser password; repeating automation + terminal run + exact and non-equivalent approval; WhatsApp history; browser row with `visits>1`; recording directory excluded; unknown field/enum; device DB excluded by default. Use synthetic canary secrets never printed.
 
 ### Required proof
 
@@ -595,13 +594,12 @@ One real NTFS migration is mandatory; cross-build is insufficient.
 |---|---|
 | settings/agents/MCP/secrets | definitions, exact policies/transports, secret round-trip; no values |
 | projects/workspace | folders, source-named child, path/size/SHA-256, no root overwrite |
-| conversations/messages/labels | counts, refs, seq, exact ms→ns, options/routing/labels, attachments/recordings |
+| conversations/messages/labels | counts, refs, seq, exact ms→ns, options/routing/labels, attachments |
 | uploads | map, name/type, size/hash, transcript refs |
 | automations/runs | definitions, timezone/schedule, replanned next run, historical/interrupted status |
 | approval rules | exact room/action set; non-equivalent absent |
 | channel links/history | chat refs, composite rows, FTS corpus, zero outbound |
 | browser history/logins | exact visits/timestamp; metadata/password round-trip |
-| recordings | mapped room, interrupted status, file hashes |
 | WhatsApp device | file digest plus a structural read-only open; pairing not claimed |
 
 Done requires real sample, A1–A17, `win11`, and QA verdict. Unproven Windows/WhatsApp claims remain unverified.

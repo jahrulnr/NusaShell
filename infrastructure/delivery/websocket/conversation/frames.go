@@ -73,8 +73,8 @@ type (
 // plus the same optional per-turn selections as sendPayload: a rewrite
 // re-runs the turn under the picker's current choice, not necessarily
 // the binding the prior turn used. "" keeps the stored binding;
-// environment never crosses on an edit. Annotations and recordings are
-// not part of an edit — they stay with the message as stored.
+// environment never crosses on an edit. Annotations are not part of an edit
+// — they stay with the message as stored.
 type editPayload struct {
 	MessageID       string                       `json:"messageId"`
 	Content         string                       `json:"content"`

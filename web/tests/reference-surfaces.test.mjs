@@ -314,8 +314,7 @@ test('no surface file keeps an ad-hoc drag hint or drag wiring', () => {
     // The dnd payload writer may only be imported by the shared wrapper.
     assert.equal(/import\s*\{[^}]*\bsetDrag\b[^}]*\}\s*from\s*'\.\.\/lib\/dnd\.js'/.test(s), false, name + ' still imports setDrag');
   }
-  // browser.js keeps only the live image's explicit draggable="false" opt-out
-  // and its own annotation-drag state setter, neither a reference drag.
-  assert.equal((src('browser.js').match(/draggable=/g) || []).length, 1, 'browser.js gained another draggable attribute');
-  assert.ok(src('browser.js').includes('draggable="false"'), 'the live image lost its drag opt-out');
+  // browser.js only opts out: the live image and a tab's site icon are
+  // pictures the browser would otherwise drag on its own.
+  assert.deepEqual([...new Set(src('browser.js').match(/draggable=\S+/g))], ['draggable="false"'], 'browser.js gained another draggable attribute');
 });

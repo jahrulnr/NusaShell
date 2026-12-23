@@ -1,7 +1,8 @@
 'use strict';
 
-const { app, BrowserWindow, Menu, Tray, clipboard, dialog, ipcMain, nativeImage, Notification, session, shell } = require('electron');
+const { app, BrowserWindow, Menu, Tray, clipboard, dialog, ipcMain, nativeImage, Notification, screen, session, shell } = require('electron');
 const { randomBytes } = require('node:crypto');
+const os = require('node:os');
 const path = require('node:path');
 const { buildContextMenuTemplate } = require('./context-menu.cjs');
 const { startBrowserMCP, TOKEN_ENV } = require('./browser-mcp.cjs');
@@ -10,6 +11,7 @@ const { launchCoreBackend } = require('./backend-launch.cjs');
 const { startBridgeRegistration } = require('./desktop-bridge.cjs');
 const { applyWindowAction } = require('./window-controls.cjs');
 const { buildTrayMenuTemplate } = require('./tray.cjs');
+const { Companion, petsSupported } = require('./pets/companion.cjs');
 
 // Only main consumes this development credential; don't pass it to the Core
 // child or put it in renderer configuration, preload, or logs.
@@ -45,6 +47,8 @@ let bridgeRegistration = null;
 // The tray indicator: held at module scope so Electron never garbage
 // collects it while the app runs.
 let tray = null;
+// The desktop pet and its chat popup; null where the display cannot host it.
+let companion = null;
 // The Browser panel slot probe interval and its in-flight guard.
 let placementTimer = null;
 let placementBusy = false;
@@ -143,6 +147,26 @@ async function startApplication() {
     token: bridgeToken,
     log: console,
   });
+  if (petsSupported({ ozonePlatform: app.commandLine.getSwitchValue('ozone-platform') })) {
+    companion = new Companion({
+      electron: { BrowserWindow, Menu, screen, session },
+      coreURL: applicationURL,
+      dataDir: app.getPath('userData'),
+      codexHome: process.env.CODEX_HOME || path.join(os.homedir(), '.codex'),
+      openMain: (hash) => (hash ? trayOpenHash(hash) : showMainWindow()),
+      webPreferences: popupWebPreferences(),
+      onChange: petChanged,
+    });
+  }
+  // Settings → Pet asks here. Only the app's own page may: the popup has
+  // no preload, and a frame from elsewhere is refused.
+  ipcMain.handle('nusashell:pet', (event, action, arg) => {
+    if (event.sender !== mainWindow?.webContents || !isSameOriginURL(event.senderFrame?.url, applicationURL)) {
+      throw new Error('forbidden');
+    }
+    if (!companion) return action === 'list' ? null : undefined;
+    return companion.handle(action, arg);
+  });
   mainWindow = createMainWindow(applicationURL);
   // The tray is best-effort: a platform without a status notifier still
   // gets the full windowed app.
@@ -152,6 +176,7 @@ async function startApplication() {
   } catch (error) {
     console.error('[nusashell] tray unavailable:', error);
   }
+  companion?.start();
 }
 
 // quitDesktop releases the Core lease, closes the loopback bridge and
@@ -159,6 +184,7 @@ async function startApplication() {
 // before-quit performs before the app quits again.
 async function quitDesktop() {
   try { await bridgeRegistration?.stop(); } catch { /* the lease expires on its own */ }
+  try { companion?.hide(); } catch { /* already gone */ }
   try { bridge?.close(); } catch { /* already closed */ }
   if (placementTimer !== null) {
     clearInterval(placementTimer);
@@ -320,17 +346,34 @@ function createTray() {
   }
   const indicator = new Tray(icon);
   indicator.setToolTip('NusaShell');
-  const menu = Menu.buildFromTemplate(buildTrayMenuTemplate({
+  setTrayMenu(indicator);
+  indicator.on('click', () => indicator.popUpContextMenu());
+  indicator.on('double-click', showMainWindow);
+  return indicator;
+}
+
+function setTrayMenu(indicator) {
+  indicator.setContextMenu(Menu.buildFromTemplate(buildTrayMenuTemplate({
     onShow: showMainWindow,
     onOpenBoss: () => trayOpenHash('#/boss'),
     onNewThread: () => trayOpenHash('#/'),
+    pet: companion && {
+      shown: companion.enabled,
+      onToggle: () => companion.setEnabled(!companion.enabled),
+    },
     onRestart: () => { void restartDesktop(); },
     onQuit: () => app.quit(),
-  }));
-  indicator.setContextMenu(menu);
-  indicator.on('click', () => indicator.popUpContextMenu(menu));
-  indicator.on('double-click', showMainWindow);
-  return indicator;
+  })));
+}
+
+// petChanged keeps the tray's checkbox and an open Settings page on the
+// pet's real state. Hiding the pet brings back a window it was standing in
+// for, so the app is never left with nothing on screen.
+function petChanged() {
+  if (tray) setTrayMenu(tray);
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.webContents.send('nusashell:pet-changed');
+  if (!companion.enabled && !mainWindow.isVisible()) showMainWindow();
 }
 
 function createMainWindow(url) {
@@ -350,6 +393,12 @@ function createMainWindow(url) {
   window.webContents.setUserAgent(`${window.webContents.getUserAgent()} NusaShellDesktop/${app.getVersion()}`);
 
   window.once('ready-to-show', () => window.show());
+  // While the pet is out, closing the window leaves the app with the pet.
+  window.on('close', (event) => {
+    if (applicationQuitting || !companion?.enabled) return;
+    event.preventDefault();
+    window.hide();
+  });
   window.on('closed', () => {
     if (mainWindow === window) mainWindow = null;
   });
@@ -384,13 +433,18 @@ function startPlacementProbe() {
 }
 
 function secureWebPreferences() {
+  return { ...popupWebPreferences(), preload: path.join(__dirname, 'preload.cjs') };
+}
+
+// The pet's chat popup shows the same web app without the preload: no
+// window controls in its narrow header, and no pet settings.
+function popupWebPreferences() {
   return {
     contextIsolation: true,
     nodeIntegration: false,
     sandbox: true,
     webSecurity: true,
     spellcheck: true,
-    preload: path.join(__dirname, 'preload.cjs'),
   };
 }
 

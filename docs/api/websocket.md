@@ -112,8 +112,7 @@ Common envelope fields:
     "workspace": "/home/alice/project",
     "references": [{ "kind": "file", "id": "/home/alice/project/cache.go", "label": "/cache.go", "start": 0, "end": 9 }],
     "uploads": ["u_7Q2…"],
-    "annotations": [{ "pickId": "pk_3F…", "comment": "this overflows", "screenshot": true }],
-    "recordingId": "rec_9H…"
+    "annotations": [{ "pickId": "pk_3F…", "comment": "this overflows", "screenshot": true }]
   }
 }
 ```
@@ -191,7 +190,7 @@ Common envelope fields:
   `duration` 0–600 seconds, and `generateAudio` may be `null`; constructor
   violations are rejected at command validation.
 - `payload.content` — the text. It may be empty only when the message
-  carries uploads, annotations, or a recording. No `file://` or `data:`
+  carries uploads or annotations. No `file://` or `data:`
   URIs cross the socket: files arrive through `POST /api/uploads` first.
 - `payload.references` — optional selections the owner made in `content`
   (`@` and `/` in the composer), each `{kind, id, label, start, end}` with
@@ -218,14 +217,6 @@ Common envelope fields:
   `<annotation-context>` note with one `[N]` line per mark; each kept
   screenshot (the page with badge N painted on it) rides after the
   uploads, in order.
-- `payload.recordingId` — optional id of one of the thread's browser
-  recordings (`GET /api/conversations/{id}/recordings`). A recording from
-  another thread, or an unknown id, is `invalid_argument`. The message
-  stores the id, status, and a summary read at send time — a live
-  recording's is a brief of its counts, since its summary is written at
-  stop — and the model reads a `<recording-context>` note after the
-  text. `turn.steer` rejects a `recordingId`: a recording belongs to a
-  new message.
 - A command that fails **syntactic validation** — unparseable JSON,
   unknown `type`, missing or ill-typed required fields, a non-path-safe
   `conversationId`, empty `content`, or an unknown `effort` or `environment`
@@ -298,8 +289,8 @@ Common envelope fields:
   attachments. Rewritten attachment order: kept files in stored order,
   then the new uploads, then the message's annotation screenshots —
   which are never selectable and stay exactly as stored, along with the
-  message's annotations and recording (the payload carries no
-  `annotations` or `recordingId`; those belong to the stored message).
+  message's annotations (the payload carries no `annotations`; those
+  belong to the stored message).
   A message's file attachments are its stored attachments minus the
   trailing annotation screenshots.
 - `payload.providerId`, `payload.modelId`, `payload.effort`,
@@ -422,8 +413,7 @@ Common envelope fields:
 - The payload uses the same user input as `turn.send`: `content`,
   selected `references` (UTF-8 byte offsets), `uploads`, and
   `annotations`. A message can contain only attachments or
-  annotations. `recordingId` is refused (`invalid_argument` — a
-  recording belongs to a new message; stop the turn and send it).
+  annotations.
 - The command's `requestId` **is the input's `inputId`** — every ack,
   recall, fold frame, and snapshot names it. `requestId` is bounded to
   128 bytes on steering controls (a hard `invalid_argument` past it).
@@ -464,9 +454,9 @@ Common envelope fields:
   was already gone), `invalid_argument` `"that turn does not take
   steering"` (declared not steerable, or the worker refused), and
   `queue_full` when the room's send queue still accepts. The server
-  stored nothing and does not also queue. A malformed payload, a
-  recording, or a room queue that is also full stays an error — no
-  queue action answers those.
+  stored nothing and does not also queue. A malformed payload
+  or a room queue that is also full stays an error — no queue action
+  answers those.
 
 ### `turn.steer_recall` — withdraw a pending steering input
 
@@ -809,10 +799,11 @@ reproduces it.
 
 `plan.usage` — a server-level notice **broadcast to every connected
 socket** when a subject's cached subscription-usage reading changes: after
-a boot or post-turn read, after a manual refresh, or when a read failure
-first makes the reading stale. It carries no `conversationId`, no `seq`,
-and is never journaled; late sockets read the current set with
-`GET /api/usage` instead of replaying frames.
+a boot or post-turn read, once a usage window's reset time has passed,
+after a manual refresh, or when a read failure first makes the reading
+stale. It carries no `conversationId`, no `seq`, and is never journaled;
+late sockets read the current set with `GET /api/usage` instead of
+replaying frames.
 
 ```json
 {

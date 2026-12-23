@@ -78,7 +78,6 @@ import (
 	repoguard "github.com/jahrulnr/nusashell/infrastructure/repository/guard"
 	repoleaderboard "github.com/jahrulnr/nusashell/infrastructure/repository/leaderboard"
 	repomcpserver "github.com/jahrulnr/nusashell/infrastructure/repository/mcpserver"
-	reporecording "github.com/jahrulnr/nusashell/infrastructure/repository/recording"
 	reporestore "github.com/jahrulnr/nusashell/infrastructure/repository/restore"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/storagelease"
 	repothreadview "github.com/jahrulnr/nusashell/infrastructure/repository/threadview"
@@ -89,6 +88,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/service/channel/telegram"
 	"github.com/jahrulnr/nusashell/infrastructure/service/channel/whatsapp"
 	gitlocal "github.com/jahrulnr/nusashell/infrastructure/service/git"
+	servicenetwork "github.com/jahrulnr/nusashell/infrastructure/service/network"
 	"github.com/jahrulnr/nusashell/infrastructure/service/notify"
 	"github.com/jahrulnr/nusashell/infrastructure/service/shell"
 	toolmcp "github.com/jahrulnr/nusashell/infrastructure/service/tool/mcp"
@@ -293,8 +293,9 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	// socket sees the same engine/model/verify frames.
 	eng.offline.UseProgress(func(ev appmedia.OfflineInstallEvent) { hub.OfflineInstall(ev) })
 	eng.computer.UseProgress(func(ev appcomputer.InstallEvent) { hub.ComputerInstall(ev) })
-	planUsage := newPlanUsage(ctx, eng.agentRepo, eng.providerRepo, b.Providers(), hub.PlanUsage)
+	planUsage := newPlanUsage(ctx, eng.agentRepo, eng.providerRepo, b.Providers(), eng.agentQuota, hub.PlanUsage)
 	go planUsage.RefreshAll(ctx)
+	go planUsage.WatchResets(ctx)
 	hub.OnFinished(func(convID, _ string, _ valueobject.TurnOrigin, _ bool, _ error, _ valueobject.TurnFact) {
 		info, err := eng.conversations.Info(ctx, convID)
 		if err != nil {
@@ -551,9 +552,6 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	// built-in MCP servers. The model runtime reaches them over an
 	// in-process connection; agents start this binary as a relay that
 	// calls back here with the thread's token.
-	recordings := reporecording.NewStore(filepath.Join(eng.storageDir, "recordings"), slog.Default())
-	stopRecordings := sync.OnceFunc(func() { recordings.Shutdown() })
-	defer stopRecordings()
 	profileDir := browserProfileDir(b.Config().Browser.Dir, eng.storageDir)
 	if strings.TrimSpace(b.Config().Browser.Dir) == "" {
 		var moved bool
@@ -576,7 +574,21 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	// processes for a browser nobody opened; the cold start it bought is
 	// 208 ms–1.95 s, paid once, by the thread that asked. On a machine that has
 	// already lost a session to memory pressure that trade is not close.
-	stopBrowser := sync.OnceFunc(func() { browserMgr.Shutdown() })
+	var chatBrowser *servicebrowser.Manager
+	var chatProxy *servicenetwork.PublicProxy
+	stopBrowser := sync.OnceFunc(func() {
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() { defer wg.Done(); browserMgr.Shutdown() }()
+		if chatBrowser != nil {
+			wg.Add(1)
+			go func() { defer wg.Done(); chatBrowser.Shutdown() }()
+		}
+		wg.Wait()
+		if chatProxy != nil {
+			chatProxy.Close()
+		}
+	})
 	defer stopBrowser()
 	// [[env:NAME]] in typed text resolves against the thread's agent's
 	// saved environment; a model thread has none.
@@ -590,7 +602,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 			return nil, err
 		}
 		return a.Env(), nil
-	}, repobrowserlogin.New(eng.db, b.Secrets()), recordings, profileSettings)
+	}, repobrowserlogin.New(eng.db, b.Secrets()), profileSettings)
 	defer browsers.StopNative()
 	// The desktop shell registers its private browser bridge as a lease;
 	// while one is live every room's browser calls route to it.
@@ -609,6 +621,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		Fill:              pagescript.Fill,
 		Select:            pagescript.Select,
 		WaitText:          pagescript.WaitText,
+		Find:              pagescript.Find,
 		SnapshotText:      pagescript.SnapshotText,
 		ActionPointDecode: pagescript.ActionPointDecode,
 		FocusDecode:       pagescript.FocusDecode,
@@ -618,8 +631,6 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		ConsoleTap:        servicebrowser.ConsoleTapJS,
 		ConsoleRead:       servicebrowser.ConsoleRead,
 		WSShim:            pagescript.WSShim,
-		RecordingTap:      pagescript.RecordingTap,
-		RecordingDrain:    pagescript.RecordingDrain,
 		SecretPrep:        pagescript.SecretPrep,
 		SecretFinish:      pagescript.SecretFinish,
 		LoginTap:          servicebrowser.LoginTapJS,
@@ -641,10 +652,23 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		},
 	})
 	browsers.UseAnnotations(eng.uploads, eng.picks)
-	eng.conversations.UseRecordings(recordings)
 	browsers.UseInstaller(browserMgr)
 	browsers.UseHistory(repobrowserhistory.New(eng.db))
 	browsers.UseToolOutputs(eng.toolOutputs)
+	// Contacts' chats drive a browser of their own: separate processes and
+	// profiles beside the owner's, public addresses only, and none of the
+	// owner's logins, secrets, history, or Desktop tabs wired in.
+	if proxy, err := servicenetwork.StartPublicProxy(); err != nil {
+		slog.Warn("contacts' chats have no browser: its proxy did not start", "err", err)
+	} else {
+		chatProxy = proxy
+		chatBrowser = servicebrowser.New(servicebrowser.Options{
+			ExecPath: b.Config().Browser.Exec, InstallDir: filepath.Join(eng.storageDir, "chrome"),
+			ProfileDir: filepath.Clean(profileDir) + "-chats", Idle: 10 * time.Minute,
+			Chats: &servicebrowser.ChatOptions{Proxy: proxy.URL(), MaxBrowsers: 4},
+		})
+		browsers.UseChats(appbrowser.New(chatBrowser, nil, nil, nil))
+	}
 	control := appcontrol.New(context.WithoutCancel(ctx), eng.conversations, hub, eng.conversations, eng.conversations, eng.conversations, eng.uploads, eng.projectRepo, eng.projects, chats, eng.toolOutputs, slog.Default(), eng.agentCatalog, eng.personaRepo,
 		appcontrol.WorkerCaps{MaxConcurrent: b.Config().Conversation.WorkersMaxConcurrent, MaxPerTurn: b.Config().Conversation.WorkersMaxPerTurn})
 	control.UseFusions(eng.fusionRepo, eng.conversations)
@@ -989,7 +1013,6 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		FlushWriters: func(phaseCtx context.Context) error {
 			stopChats()
 			stopBoss()
-			stopRecordings()
 			stopBrowser()
 			closeMCPPool()
 			closeMCPTools()

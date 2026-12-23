@@ -5,7 +5,7 @@ package browser
 // infrastructure/domain/service (browser_script.go) so the desktop-native
 // path runs the same text; what stays here is installed into the page
 // itself: console_messages reads the buffer ConsoleTapJS fills, the select
-// shim replaces the native popup, and the login/recording/title taps feed
+// shim replaces the native popup, and the login/title taps feed
 // their bindings.
 
 // ConsoleTapJS is installed with addScriptToEvaluateOnNewDocument so it runs

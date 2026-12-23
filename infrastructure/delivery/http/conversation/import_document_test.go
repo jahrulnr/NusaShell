@@ -141,7 +141,6 @@ func importMessages(t *testing.T) []messageDTO {
 			Selector: "#target",
 		},
 	}})
-	user.SetRecording(&valueobject.RecordingRef{ID: "rec_1", Status: "ready"})
 
 	assistant, err := entity.NewMessage(enum.RoleAssistant, "done")
 	if err != nil {
@@ -283,10 +282,6 @@ func TestDecodeImportDocumentCurrentShape(t *testing.T) {
 	if len(u.Annotations()) != 1 || u.Annotations()[0].Marker != 1 || u.Annotations()[0].Descriptor.Selector != "#target" {
 		t.Fatalf("annotations = %+v", u.Annotations())
 	}
-	if rec := u.Recording(); rec == nil || rec.ID != "rec_1" || rec.Status != "ready" {
-		t.Fatalf("recording = %+v", rec)
-	}
-
 	a := doc.Messages[1]
 	if a.ID() != "m_a1" || a.Role() != enum.RoleAssistant {
 		t.Fatalf("assistant head = %q %q", a.ID(), a.Role())

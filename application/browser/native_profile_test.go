@@ -74,7 +74,7 @@ func nativeProfileFixture(t *testing.T) (*App, *connectorFake, *chromedpFake, *n
 	t.Helper()
 	conn, cf := &connectorFake{}, &chromedpFake{}
 	logins, hist, profs := newLoginRepoFake(), &memHistory{}, newProfilesFake()
-	app := New(cf, nil, logins, nil, profs)
+	app := New(cf, nil, logins, profs)
 	app.now = newTestClock().Now
 	app.UseNativeConnector(conn.connect)
 	app.UseKeyEvents(testKeyEvents)
@@ -261,7 +261,7 @@ func TestNativeProfileHeaderRulesFeedFetch(t *testing.T) {
 func TestNativeProfileNotApplied(t *testing.T) {
 	// Chromedp side: no lease, the manager's list passes through empty.
 	cf := &chromedpFake{profiles: []dservice.BrowserProfile{{Name: "default"}, {Name: "work"}}}
-	app := New(cf, nil, nil, nil, newProfilesFake())
+	app := New(cf, nil, nil, newProfilesFake())
 	for _, p := range app.Profiles() {
 		if p.NotApplied == nil || len(p.NotApplied) != 0 {
 			t.Fatalf("chromedp profile %s notApplied = %v", p.Name, p.NotApplied)

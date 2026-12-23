@@ -1486,16 +1486,24 @@ func TestReplyQuoteReachesTheRoom(t *testing.T) {
 		t.Fatalf("media reply = %q, want %q", got, want)
 	}
 
-	// A long quote is cut, and a message that replies to nothing is as before.
+	// A quote under the bound arrives whole; past it the quote is cut, and
+	// a message that replies to nothing is as before.
 	in = msg("42", "3", "ok")
 	in.Quote = strings.Repeat("x", 300)
 	app.process(ctx, in)
-	want := "[In reply to: " + strings.Repeat("x", 119) + "…]\nok"
+	want := "[In reply to: " + strings.Repeat("x", 300) + "]\nok"
 	if got := runner.calls[2].content; got != want {
+		t.Fatalf("quote = %q", got)
+	}
+	in = msg("42", "4", "ok")
+	in.Quote = strings.Repeat("x", 5000)
+	app.process(ctx, in)
+	want = "[In reply to: " + strings.Repeat("x", 4095) + "…]\nok"
+	if got := runner.calls[3].content; got != want {
 		t.Fatalf("long quote = %q", got)
 	}
-	app.process(ctx, msg("42", "4", "plain"))
-	if got := runner.calls[3].content; got != "plain" {
+	app.process(ctx, msg("42", "5", "plain"))
+	if got := runner.calls[4].content; got != "plain" {
 		t.Fatalf("plain message = %q", got)
 	}
 }

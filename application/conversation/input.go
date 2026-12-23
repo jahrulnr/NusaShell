@@ -260,7 +260,6 @@ func (app *ConversationApp) acceptOwnerInputAs(ctx context.Context, convID strin
 		Attachments: j.Attachments,
 		References:  j.Opts.References,
 		Annotations: j.Opts.Annotations,
-		Recording:   j.Opts.Recording,
 		Relay:       j.Opts.Relay,
 		Event:       j.Opts.Event,
 		Handoff:     j.Opts.Handoff,
@@ -461,7 +460,6 @@ func replayAcceptedInput(deps appjob.Deps, convID string, rec entity.AcceptedInp
 			Origin:         doc.Origin,
 			References:     refs,
 			Annotations:    doc.Annotations,
-			Recording:      doc.Recording,
 			Relay:          doc.Relay,
 			Event:          doc.Event,
 			Handoff:        doc.Handoff,
@@ -640,13 +638,11 @@ func (app *ConversationApp) recoverInputs(ctx context.Context) {
 // live upload refs for what still exists, one readable note per
 // annotation — the pick id is gone at resolve time, so a mark returns
 // as text and its screenshot as a file chip, never as a live annotation —
-// the recording ref while it still resolves, and Missing naming
-// everything that could not come back.
+// and Missing naming everything that could not come back.
 type StoredInput struct {
 	References  []appjob.InputReference `json:"references,omitempty"`
 	Attachments []Upload                `json:"attachments,omitempty"`
 	Notes       []InputNote             `json:"notes,omitempty"`
-	Recording   *RecordingRestore       `json:"recording,omitempty"`
 	Missing     []string                `json:"missing,omitempty"`
 }
 
@@ -655,13 +651,6 @@ type StoredInput struct {
 type InputNote struct {
 	Text       string  `json:"text"`
 	Screenshot *Upload `json:"screenshot,omitempty"`
-}
-
-// RecordingRestore is the recording ref a draft chip carries back.
-type RecordingRestore struct {
-	ID      string `json:"id"`
-	Status  string `json:"status"`
-	Summary string `json:"summary,omitempty"`
 }
 
 // InputRestore resolves a stored input document's client-meaningful
@@ -720,14 +709,6 @@ func (app *ConversationApp) InputRestore(ctx context.Context, convID string, doc
 			}
 		}
 		out.Notes = append(out.Notes, note)
-	}
-	if doc.Recording != nil && doc.Recording.ID != "" {
-		rec, err := app.Recorded(ctx, convID, doc.Recording.ID)
-		if err != nil || rec == nil {
-			missing = append(missing, "browser recording")
-		} else {
-			out.Recording = &RecordingRestore{ID: rec.ID, Status: rec.Status, Summary: rec.Summary}
-		}
 	}
 	out.Missing = missing
 	return out, nil

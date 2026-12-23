@@ -521,9 +521,6 @@ type messageDTO struct {
 	Attachments    []attachmentDTO `json:"attachments,omitempty"`
 	References     []referenceDTO  `json:"references,omitempty"`
 	Annotations    []annotationDTO `json:"annotations,omitempty"`
-	// Recording is the browser recording a user message attached; only
-	// id and status reach the UI — the summary is model context.
-	Recording *recordingDTO `json:"recording,omitempty"`
 	// SentFiles went to a chat with this reply; Receipt is how far the
 	// chat confirmed it ("delivered" or "read").
 	SentFiles []attachmentDTO `json:"sentFiles,omitempty"`
@@ -672,19 +669,10 @@ func toMessage(m entity.Message, ratings map[string]valueobject.MessageFeedback)
 	for _, an := range m.Annotations() {
 		out.Annotations = append(out.Annotations, annotationDTO{Marker: an.Marker, Comment: an.Comment, Screenshot: an.Screenshot, Descriptor: an.Descriptor})
 	}
-	if rec := m.Recording(); rec != nil {
-		out.Recording = &recordingDTO{ID: rec.ID, Status: rec.Status}
-	}
 	for _, r := range m.References() {
 		out.References = append(out.References, referenceDTO{Kind: r.Kind().String(), ID: r.ID(), Label: r.Label(), URL: r.URL(), Start: r.Start(), End: r.End()})
 	}
 	return out
-}
-
-// recordingDTO is the browser recording a user message carried.
-type recordingDTO struct {
-	ID     string `json:"id"`
-	Status string `json:"status"`
 }
 
 // annotationDTO is a live-page mark a user message carried.

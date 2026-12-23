@@ -315,7 +315,6 @@ func (s *Session) dispatchPaused(ctx context.Context, ev fetch.EventRequestPause
 		_ = sendContinueRequest(fctx, ev.RequestID, dservice.DecideRoute(pause, nil, s.identity.headers, nil))
 		fcancel()
 	}
-	s.noteRouteHit(rule, ev)
 }
 
 // sendContinueRequest releases a paused request per the decision: a
@@ -409,7 +408,3 @@ func (s *Session) noteRouteError(id string, err error) {
 		}
 	}
 }
-
-// noteRouteHit is where a recording notes a rule's first hit; recordings
-// are not kept yet.
-func (s *Session) noteRouteHit(rule *dservice.RouteEntry, ev fetch.EventRequestPaused) {}

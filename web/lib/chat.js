@@ -91,7 +91,7 @@ function blankRoom(key, id) {
     // and its agent's own, with availability. Both follow the room, not a tab.
     // null: no command running; a receipt object while one is (see runCommand).
     command: null, catalog: { status: 'idle', items: [], error: null }, catalogAt: 0,
-    draft: '', refs: [], files: [], sel: {}, ctx: null, recording: null,
+    draft: '', refs: [], files: [], sel: {}, ctx: null,
     // quotes are passages picked from a transcript to answer, each with
     // the owner's reply to it, riding above the draft until it is sent.
     quotes: [],
@@ -108,7 +108,9 @@ function blankRoom(key, id) {
     // the kept view decides; paneKept is a kept one a narrow screen did
     // not open), browserUrl the last page its browser showed, and view the
     // bookkeeping that keeps them, and the draft, on the server (views.js).
-    pane: undefined, paneKept: '', browserUrl: '', view: null,
+    // dismissedAsks the ids of closed questions the owner dismissed from
+    // the dock, kept on the server with the rest of the view.
+    pane: undefined, paneKept: '', browserUrl: '', view: null, dismissedAsks: [],
     // agentOptions is the agent session options of this room: the one list the
     // composer's chip and the picker's Session Mode both read (see
     // loadAgentOptions). A room without an id keeps the agent's own probe here
@@ -2369,10 +2371,8 @@ const MAX_FILES = 10;
 const MAX_UPLOAD = 25 * 1024 * 1024;
 
 // restoreDraft puts text the server did not take back at the head of the
-// draft, with its selections (byte offsets into text) and the recording
-// chip a failed send was carrying.
-function restoreDraft(r, text, references, files, recording) {
-  if (recording && !r.recording) r.recording = recording;
+// draft, with its selections (byte offsets into text) and files.
+function restoreDraft(r, text, references, files) {
   prependDraft(r, text, referencesToDraft(text || '', references), files);
 }
 
@@ -2430,7 +2430,6 @@ function holdForCatalog(r, text, refs, files, steerTurnId, queue) {
         r.refs = [];
         r.files = [];
         r.quotes = [];
-        r.recording = null;
         r.caret = 0;
         emit();
       }
@@ -2462,8 +2461,8 @@ export function submit(r, text, refs = [], files = [], steerTurnId = '', queue =
   }
   if (cmd && isNativeCommand(r, cmd.name)) {
     // The command is spent from the draft here, once: submit is the only
-    // place that knows the text it sent. What it carried — attachments,
-    // quotes, a recording — belongs to the next message, not to the command.
+    // place that knows the text it sent. What it carried — attachments
+    // and quotes — belongs to the next message, not to the command.
     const sent = String(text || '').trim();
     r.draft = '';
     r.refs = [];
@@ -2482,7 +2481,7 @@ export function submit(r, text, refs = [], files = [], steerTurnId = '', queue =
   files = files.filter((f) => f.status === 'ready');
   const references = referencesForSend(text, refs);
   text = text.trim();
-  if (!text && !files.length && !r.recording) return false;
+  if (!text && !files.length) return false;
   // Capability evidence gates only positive refusals. A missing, loading,
   // failed, or unknown report stays unverified and may send; the server
   // remains the final validator, and a stale answer whose refresh failed is
@@ -2492,18 +2491,12 @@ export function submit(r, text, refs = [], files = [], steerTurnId = '', queue =
     toast(studioBlock, 'error');
     return false;
   }
-  const message = { text, references, files, recording: r.recording };
+  const message = { text, references, files };
   const target = steerTurnId && r.live?.turnId === steerTurnId && !r.live.terminal ? r.live : null;
   // Only the declaration sends turn.steer. A live turn whose flag is false
   // or absent, and a turn that has already ended, fall through and become
   // one ordinary send. Nothing was accepted, so there is no toast.
   if (target && canSteer(target)) {
-    if (message.recording) {
-      // A recording belongs to a new message — the server refuses it in
-      // a steer. Keep the draft and the chip; the owner stops the turn.
-      toast('A recording goes with a new message — wait for the turn to end or remove it.', 'info');
-      return false;
-    }
     const inputId = command(r, 'steer', { type: 'turn.steer', conversationId: r.id, turnId: steerTurnId, payload: messagePayload(message) }, text);
     if (!inputId) return false;
     r.steers.push({ ...message, inputId, turnId: steerTurnId, state: 'sending' });
@@ -2539,7 +2532,7 @@ function queueAccepted(r, message) {
     recordRecentModel(payload.modelId);
     loadInputs(r);
   }, (err) => {
-    restoreDraft(r, message.text, message.references, message.files, message.recording);
+    restoreDraft(r, message.text, message.references, message.files);
     if (err instanceof ApiError && err.status === 429 && err.code === 'queue_full') toast("This room's queue is full.", 'error');
     else toast(errorText(err), 'error');
     emit();
@@ -2559,17 +2552,15 @@ function steerUnaccepted(f) {
 }
 
 // messagePayload is the wire body every mode shares: text, selections
-// (byte offsets), uploads, live-page annotations (the items with a
-// pickId), and a browser recording. Annotation screenshots ride after
-// the files, in order.
-function messagePayload({ text, references = [], files = [], recording = null }) {
+// (byte offsets), uploads, and live-page annotations (the items with a
+// pickId). Annotation screenshots ride after the files, in order.
+function messagePayload({ text, references = [], files = [] }) {
   const extra = { content: text };
   if (references.length) extra.references = references;
   const uploads = files.filter((f) => !f.pickId).map((f) => f.id);
   const notes = files.filter((f) => f.pickId).map((f) => ({ pickId: f.pickId, comment: f.comment || undefined, screenshot: !!f.screenshot }));
   if (uploads.length) extra.uploads = uploads;
   if (notes.length) extra.annotations = notes;
-  if (recording?.id) extra.recordingId = recording.id;
   return extra;
 }
 
@@ -2594,7 +2585,7 @@ function sendNow(r, message) {
     payload: turnPayload(r, extra),
   }, text, resolved.reconcile ? { reconcile: resolved.reconcile } : null);
   if (!requestId) return false;
-  r.pendingOpen = { requestId, text, references: message.references || [], files: message.files || [], recording: message.recording || null, kind: 'send', modelId: s.modelId };
+  r.pendingOpen = { requestId, text, references: message.references || [], files: message.files || [], kind: 'send', modelId: s.modelId };
   r.failed = null;
   emit();
   return true;
@@ -2862,8 +2853,7 @@ export function retry(r) {
 // the file indexes keepAttachments keeps — always sent, [] drops them
 // all — and new upload ids. files is those references in wire order (kept
 // stored files then additions), so a studio regeneration faces the same
-// positive-evidence gate as a new send. Annotations and the recording stay
-// with the message; the payload never names them.
+// positive-evidence gate as a new send. Annotations stay with the message; the payload never names them.
 export function editMessage(r, msg, edit, files = []) {
   const text = (edit.text || '').trim();
   const keep = edit.keep || [];
@@ -2881,7 +2871,7 @@ export function editMessage(r, msg, edit, files = []) {
   if (!requestId) return false;
   r.pendingOpen = {
     requestId, text, kind: 'edit', messageId: msg.id,
-    attachments: fileAttachments(msg), annotations: msg.annotations || [], recording: msg.recording || null,
+    attachments: fileAttachments(msg), annotations: msg.annotations || [],
   };
   r.failed = null;
   emit();
@@ -2918,15 +2908,15 @@ export async function recallQueuedInput(r, item) {
 
 // editQueuedInput is the tray row's ↩: recall, then put the item's stored
 // input back into the draft — text, references, attachments and
-// annotation screenshots as file chips, annotation marks as note lines,
-// and the recording. The server resolved what still exists; what it
-// could not restore is named in input.missing and said, not dropped.
+// annotation screenshots as file chips, annotation marks as note lines.
+// The server resolved what still exists; what it could not restore is
+// named in input.missing and said, not dropped.
 export async function editQueuedInput(r, item) {
   if (!await recallQueuedInput(r, item)) return false;
   const input = item.input || {};
   const notes = (Array.isArray(input.notes) ? input.notes : []).map((n) => n?.text).filter(Boolean);
   const text = [item.text, ...notes].filter(Boolean).join('\n');
-  restoreDraft(r, text, input.references, queuedFileChips(item.inputId, input), storedRecording(input.recording));
+  restoreDraft(r, text, input.references, queuedFileChips(item.inputId, input));
   const missing = (Array.isArray(input.missing) ? input.missing : []).filter(Boolean);
   if (missing.length) toast(`Some parts couldn't be restored: ${missing.join(', ')}`, 'info');
   emit();
@@ -2946,15 +2936,6 @@ function queuedFileChips(inputId, input) {
   (Array.isArray(input.attachments) ? input.attachments : []).forEach((a, i) => push('q', a, i));
   (Array.isArray(input.notes) ? input.notes : []).forEach((n, i) => { if (n?.screenshot) push('qs', n.screenshot, i); });
   return files;
-}
-
-// storedRecording maps the kept recording ref back to the draft chip's
-// shape — its summary is the model's note, not the chip's label.
-function storedRecording(raw) {
-  if (!raw || typeof raw !== 'object') return null;
-  const id = raw.id;
-  if (!id) return null;
-  return { id, status: raw.status || '', label: 'Browser recording' };
 }
 
 // resumeHeldInputs is the banner's Resume: each held record returns to
@@ -3070,7 +3051,7 @@ function reattach() {
     }
     if (r.pendingOpen) {
       requests.delete(r.pendingOpen.requestId);
-      restoreDraft(r, r.pendingOpen.text, r.pendingOpen.references, r.pendingOpen.files, r.pendingOpen.recording);
+      restoreDraft(r, r.pendingOpen.text, r.pendingOpen.references, r.pendingOpen.files);
       if (r.pendingOpen.kind === 'resume') {
         r.unconfirmedRetry = { requestId: r.pendingOpen.requestId, failure: r.failed };
       }
@@ -3322,7 +3303,6 @@ function onOpened(f) {
   r.live.userRefs = req.kind === 'send' ? r.pendingOpen?.references || null : null;
   r.live.userFiles = req.kind === 'send' ? r.pendingOpen?.files || null : req.kind === 'edit' ? r.pendingOpen?.attachments || null : null;
   r.live.userAnnotations = req.kind === 'edit' ? r.pendingOpen?.annotations || null : null;
-  r.live.userRecording = req.kind === 'send' || req.kind === 'edit' ? r.pendingOpen?.recording || null : null;
   r.live.editOf = req.kind === 'edit' ? r.pendingOpen?.messageId : null;
   // An accepted send is the only moment a model becomes a recent: a refused
   // or failed one restores the draft and records nothing.
@@ -3352,7 +3332,7 @@ function onError(f) {
   if (req.kind === 'send' || req.kind === 'edit' || req.kind === 'resume') {
     const mine = r.pendingOpen?.requestId === f.requestId ? r.pendingOpen : null;
     if (mine) r.pendingOpen = null;
-    if (req.kind === 'send') restoreDraft(r, req.text, mine?.references, mine?.files, mine?.recording);
+    if (req.kind === 'send') restoreDraft(r, req.text, mine?.references, mine?.files);
   } else if (req.kind === 'steer') {
     const s = r.steers.find((x) => x.inputId === f.requestId);
     if (s) r.steers = r.steers.filter((x) => x !== s);
@@ -3361,9 +3341,9 @@ function onError(f) {
     // place falls through to the error — the post restores the draft
     // itself when the room refuses it.
     if (s && steerUnaccepted(f) && queueAccepted(r, {
-      text: s.text, references: s.references || [], files: s.files || [], recording: s.recording || null,
+      text: s.text, references: s.references || [], files: s.files || [],
     })) return;
-    if (s) restoreDraft(r, s.text, s.references, s.files, s.recording);
+    if (s) restoreDraft(r, s.text, s.references, s.files);
   } else if (req.kind === 'watch') {
     if (r.live && !r.live.terminal) { r.live = null; r.infoPending = false; loadHistory(r); }
   }
@@ -3519,7 +3499,7 @@ async function onTerminal(r, f) {
     home.sel = { ...r.sel, ...home.sel };
     prependDraft(home, r.draft, r.refs, r.files);
     home.quotes = [...r.quotes, ...home.quotes];
-    restoreDraft(home, live.userText, live.userRefs, live.userFiles, live.userRecording);
+    restoreDraft(home, live.userText, live.userRefs, live.userFiles);
     home.steers = [...r.steers, ...home.steers];
     // The room is gone, so the server has no next turn to run. The inputs it
     // would have taken come home with the draft.
@@ -3550,8 +3530,8 @@ async function onTerminal(r, f) {
     // Leaving: the server is going away, so it cannot say the prompt failed —
     // whatever ran is in history, and a card here would offer work already done.
     const leaving = p.status === 503 && p.code === 'unavailable';
-    if (live?.kind === 'send' && (live.userText || live.userFiles?.length || live.userRecording) && unstarted) {
-      restoreDraft(r, live.userText, live.userRefs, live.userFiles, live.userRecording);
+    if (live?.kind === 'send' && (live.userText || live.userFiles?.length) && unstarted) {
+      restoreDraft(r, live.userText, live.userRefs, live.userFiles);
     }
     if (p.status === 408) {
       // A bare user stop is not a failure. An agent hold on the same

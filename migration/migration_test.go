@@ -3,6 +3,7 @@ package migration_test
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"io/fs"
 	"path/filepath"
 	"strings"
@@ -82,6 +83,225 @@ func columnNames(t *testing.T, migrations fs.FS, path, table string) []string {
 // owner's live database, which applied 0028–0030 before this change
 // existed): the brief and model columns land on both contact tables
 // with their defaults.
+// releasedRecordingInput mirrors the relevant 0.2.0 InputDoc wire shape:
+// Annotations and Attachments were omitempty slices, and Recording was a
+// pointer with omitempty. Nil slices therefore disappear from a recording-only
+// accepted payload rather than becoming JSON null or empty arrays.
+type releasedRecordingInput struct {
+	Kind        string            `json:"kind"`
+	Origin      string            `json:"origin"`
+	Annotations []json.RawMessage `json:"annotations,omitempty"`
+	Recording   *struct {
+		ID      string
+		Status  string
+		Summary string
+	} `json:"recording,omitempty"`
+	Attachments []json.RawMessage `json:"attachments,omitempty"`
+}
+
+func recordingPayload(t *testing.T, recording struct{ ID, Status, Summary string }, attachments, annotations []json.RawMessage) string {
+	t.Helper()
+	body, err := json.Marshal(releasedRecordingInput{Kind: "send", Origin: "owner", Recording: &struct {
+		ID      string
+		Status  string
+		Summary string
+	}{recording.ID, recording.Status, recording.Summary}, Attachments: attachments, Annotations: annotations})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(body)
+}
+
+func migrateFrom66(t *testing.T, seed func(*sql.DB)) *sql.DB {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "migration-0067.db")
+	db, err := store.Open(t.Context(), path, fsUpTo(t, 66))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed(db)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = store.Open(t.Context(), path, migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return db
+}
+
+func omitRecordingPayloadField(t *testing.T, payload, field string) string {
+	t.Helper()
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(payload), &doc); err != nil {
+		t.Fatal(err)
+	}
+	recording, ok := doc["recording"].(map[string]any)
+	if !ok {
+		t.Fatalf("recording payload = %s", payload)
+	}
+	delete(recording, field)
+	out, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out)
+}
+
+func insertQueue(t *testing.T, db *sql.DB, id, text, payload string) {
+	t.Helper()
+	if _, err := db.ExecContext(t.Context(), `INSERT INTO input_queue(input_id,room_id,room_generation,origin,room_seq,text,payload,payload_hash,accepted_at,status) VALUES(?,?,?,?,?,?,?,?,?,?)`, id, "room", "gen", "app", 1, text, payload, "hash-"+id, 1, "waiting"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMigration0067BrowserRecordingTakeoutThreadViews(t *testing.T) {
+	db := migrateFrom66(t, func(db *sql.DB) {
+		if _, err := db.Exec(`INSERT INTO thread_views(key,document,updated_at) VALUES('has','{"recording":{"id":"r"},"text":"draft","nested":{"keep":true}}',1),('plain','{"text":"plain","nested":{"keep":true}}',2)`); err != nil {
+			t.Fatal(err)
+		}
+	})
+	var has, plain string
+	if err := db.QueryRow(`SELECT document FROM thread_views WHERE key='has'`).Scan(&has); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT document FROM thread_views WHERE key='plain'`).Scan(&plain); err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(has), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := doc["recording"]; ok || doc["text"] != "draft" || doc["nested"].(map[string]any)["keep"] != true {
+		t.Fatalf("converted document = %s", has)
+	}
+	if plain != `{"text":"plain","nested":{"keep":true}}` {
+		t.Fatalf("unchanged document = %s", plain)
+	}
+}
+
+func TestMigration0067BrowserRecordingTakeoutQueueTextAndRecordingOnly(t *testing.T) {
+	db := migrateFrom66(t, func(db *sql.DB) {
+		insertQueue(t, db, "text", "keep this", recordingPayload(t, struct{ ID, Status, Summary string }{"r1", "done", "sum"}, nil, nil))
+		for _, tc := range []struct {
+			id   string
+			rec  struct{ ID, Status, Summary string }
+			omit string
+		}{
+			{"full", struct{ ID, Status, Summary string }{"r2", "stopped", "summary"}, ""},
+			{"no-summary", struct{ ID, Status, Summary string }{"r3", "done", ""}, "Summary"},
+			{"no-status", struct{ ID, Status, Summary string }{"r4", "", ""}, "Status"},
+		} {
+			payload := recordingPayload(t, tc.rec, nil, nil)
+			if tc.omit != "" {
+				payload = omitRecordingPayloadField(t, payload, tc.omit)
+			}
+			if strings.Contains(payload, `"attachments"`) || strings.Contains(payload, `"annotations"`) {
+				t.Fatalf("released nil slices unexpectedly serialized: %s", payload)
+			}
+			insertQueue(t, db, tc.id, "", payload)
+		}
+		insertQueue(t, db, "attachments", "", recordingPayload(t, struct{ ID, Status, Summary string }{"r5", "done", ""}, []json.RawMessage{json.RawMessage(`{"uri":"u"}`)}, nil))
+		insertQueue(t, db, "annotations", "", recordingPayload(t, struct{ ID, Status, Summary string }{"r6", "done", ""}, nil, []json.RawMessage{json.RawMessage(`{"pickId":"p"}`)}))
+	})
+	rows, err := db.Query(`SELECT input_id,text,payload FROM input_queue ORDER BY input_id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	got := map[string]struct{ text, payload string }{}
+	for rows.Next() {
+		var id string
+		var v struct{ text, payload string }
+		if err := rows.Scan(&id, &v.text, &v.payload); err != nil {
+			t.Fatal(err)
+		}
+		got[id] = v
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if got["text"].text != "keep this" {
+		t.Fatalf("text with recording changed: %#v", got["text"])
+	}
+	for id, want := range map[string]string{"full": "Browser recording r2 (stopped)\n\nsummary", "no-summary": "Browser recording r3 (done)", "no-status": "Browser recording r4", "attachments": "", "annotations": ""} {
+		if got[id].text != want {
+			t.Errorf("%s text = %q want %q", id, got[id].text, want)
+		}
+		if strings.Contains(got[id].payload, `"recording"`) {
+			t.Errorf("%s payload retains recording: %s", id, got[id].payload)
+		}
+	}
+	if strings.Contains(got["text"].payload, `"recording"`) {
+		t.Fatalf("recording key remains: %s", got["text"].payload)
+	}
+}
+
+func TestMigration0067BrowserRecordingTakeoutInvalidAndEmptyDocuments(t *testing.T) {
+	db := migrateFrom66(t, func(db *sql.DB) {
+		for i, doc := range []string{"{invalid", ""} {
+			id := []string{"invalid", "empty"}[i]
+			if _, err := db.Exec(`INSERT INTO thread_views(key,document,updated_at) VALUES(?,?,?)`, id, doc, i); err != nil {
+				t.Fatal(err)
+			}
+			insertQueue(t, db, id, "", doc)
+		}
+	})
+	for _, tc := range []struct{ table, keyCol, id string }{{"thread_views", "key", "invalid"}, {"thread_views", "key", "empty"}, {"input_queue", "input_id", "invalid"}, {"input_queue", "input_id", "empty"}} {
+		var got string
+		if err := db.QueryRow(`SELECT CASE WHEN ? = 'thread_views' THEN (SELECT document FROM thread_views WHERE key=?) ELSE (SELECT payload FROM input_queue WHERE input_id=?) END`, tc.table, tc.id, tc.id).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		want := "{invalid"
+		if tc.id == "empty" {
+			want = ""
+		}
+		if got != want {
+			t.Errorf("%s/%s = %q want %q", tc.table, tc.id, got, want)
+		}
+	}
+}
+
+func TestMigration0067BrowserRecordingTakeoutPreservesNullableDocuments(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(`CREATE TABLE thread_views(key TEXT, document TEXT, updated_at INTEGER); CREATE TABLE input_queue(text TEXT, payload TEXT); INSERT INTO thread_views VALUES('null',NULL,1),('empty','',2),('invalid','{invalid',3); INSERT INTO input_queue VALUES('',NULL),('',''),('','{invalid');`); err != nil {
+		t.Fatal(err)
+	}
+	script, err := fs.ReadFile(migration.Files, "0067_browser_recording_takeout.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(string(script)); err != nil {
+		t.Fatalf("nullable document migration: %v", err)
+	}
+	for _, tc := range []struct {
+		table, column, keyColumn, key string
+		want                          sql.NullString
+	}{
+		{"thread_views", "document", "key", "null", sql.NullString{}},
+		{"thread_views", "document", "key", "empty", sql.NullString{String: "", Valid: true}},
+		{"thread_views", "document", "key", "invalid", sql.NullString{String: "{invalid", Valid: true}},
+		{"input_queue", "payload", "rowid", "1", sql.NullString{}},
+		{"input_queue", "payload", "rowid", "2", sql.NullString{String: "", Valid: true}},
+		{"input_queue", "payload", "rowid", "3", sql.NullString{String: "{invalid", Valid: true}},
+	} {
+		var got sql.NullString
+		query := `SELECT ` + tc.column + ` FROM ` + tc.table + ` WHERE ` + tc.keyColumn + `=?`
+		if err := db.QueryRow(query, tc.key).Scan(&got); err != nil {
+			t.Fatalf("%s row %s: %v", tc.table, tc.key, err)
+		}
+		if got != tc.want {
+			t.Errorf("%s row %s = %#v, want %#v", tc.table, tc.key, got, tc.want)
+		}
+	}
+}
+
 func TestMigration0031AppliesOn0030(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "app.db")
 	db, err := store.Open(context.Background(), path, fsUpTo(t, 30))
@@ -1521,4 +1741,88 @@ func TestMigration0066ReservesMediaMCPName(t *testing.T) {
 			t.Fatal("media_rename temp table still exists")
 		}
 	})
+}
+
+// Migration 0068 strips the inert stored "browser" tool grant: the browser
+// grant now opens a per-chat browser below the owner policy, so an
+// owner-defined policy or a contact override may hold one nobody turned on
+// knowingly. Owner-policy contacts keep their override; every other field
+// of a touched document is unchanged.
+func TestMigration0068ChatBrowserGrant(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "app.db")
+	db, err := store.Open(ctx, path, fsUpTo(t, 67))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const customRules = `{"tools":["read_workspace","browser","network_egress"],"mcpServers":["x"],"folders":["/w"],"projects":["p"],"runtimes":["harness"],"memoryScope":"none","turnsPerDay":3}`
+	const plainRules = `{"tools":["read_workspace"],"mcpServers":[],"folders":[],"projects":[],"runtimes":[],"memoryScope":"none","turnsPerDay":0}`
+	if _, err := db.ExecContext(ctx, `INSERT INTO access_policies(id,rules) VALUES('custom',?),('plain',?)`, customRules, plainRules); err != nil {
+		t.Fatal(err)
+	}
+	insertOverride := func(t *testing.T, id, policy, override string) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, `INSERT INTO contacts(id,name,notes,policy,created_at,updated_at,brief,model,access_override,enabled,configured)
+			VALUES(?,?,'',?,100,200,'','{}',?,1,1)`, id, id, policy, override); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insertOverride(t, "c_trusted", "trusted", `{"tools":["read_workspace","browser","network_egress"],"note":"keep"}`)
+	insertOverride(t, "c_owner", "owner", `{"tools":["browser","network_egress"]}`)
+	insertOverride(t, "c_notools", "trusted", `{"folders":["/tmp"]}`)
+	insertOverride(t, "c_only", "guest", `{"tools":["browser"]}`)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db2, err := store.Open(ctx, path, migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db2.Close() })
+
+	// canon renders a JSON document with sorted keys so two spellings of
+	// the same document compare equal.
+	canon := func(t *testing.T, raw string) string {
+		t.Helper()
+		var doc map[string]any
+		if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+			t.Fatalf("%s: %v", raw, err)
+		}
+		out, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+	column := func(t *testing.T, query, arg string) string {
+		t.Helper()
+		var raw string
+		if err := db2.QueryRowContext(ctx, query, arg).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+
+	if got, want := column(t, `SELECT rules FROM access_policies WHERE id=?`, "custom"),
+		canon(t, `{"tools":["read_workspace","network_egress"],"mcpServers":["x"],"folders":["/w"],"projects":["p"],"runtimes":["harness"],"memoryScope":"none","turnsPerDay":3}`); canon(t, got) != want {
+		t.Fatalf("custom rules = %s, want browser stripped and every other field kept", got)
+	}
+	if got := column(t, `SELECT rules FROM access_policies WHERE id=?`, "plain"); got != plainRules {
+		t.Fatalf("plain rules = %s, want byte-identical %s", got, plainRules)
+	}
+
+	trusted := `{"tools":["read_workspace","network_egress"],"note":"keep"}`
+	if got, want := column(t, `SELECT access_override FROM contacts WHERE id=?`, "c_trusted"), canon(t, trusted); canon(t, got) != want {
+		t.Fatalf("c_trusted override = %s, want %s", got, trusted)
+	}
+	if got := column(t, `SELECT access_override FROM contacts WHERE id=?`, "c_owner"); got != `{"tools":["browser","network_egress"]}` {
+		t.Fatalf("c_owner override = %s, want the owner contact's browser grant kept", got)
+	}
+	if got := column(t, `SELECT access_override FROM contacts WHERE id=?`, "c_notools"); got != `{"folders":["/tmp"]}` {
+		t.Fatalf("c_notools override = %s, want unchanged", got)
+	}
+	if got, want := column(t, `SELECT access_override FROM contacts WHERE id=?`, "c_only"), `{"tools":[]}`; canon(t, got) != want {
+		t.Fatalf("c_only override = %s, want tools emptied to []", got)
+	}
 }

@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -70,12 +72,44 @@ func TestSessionNavigationErrorClearsLoading(t *testing.T) {
 		t.Fatal(err)
 	}
 	frames := s.Watch(ctx)
-	if err := s.Navigate(ctx, "http://"+addr+"/"); err == nil {
-		t.Fatal("a connection-refused navigation must report its error")
+	first := "http://" + addr + "/first?x=1"
+	refused := func(url string) dservice.BrowserLoadError {
+		return dservice.BrowserLoadError{URL: url, Code: "ERR_CONNECTION_REFUSED"}
 	}
+	if err := s.Navigate(ctx, first); err != nil {
+		t.Fatalf("a refused page is state, not a failed call: %v", err)
+	}
+	if e := s.Page().Error; e == nil || *e != refused(first) {
+		t.Fatalf("page error when Navigate returned = %+v", e)
+	}
+	awaitBrowserState(t, frames, func(st *dservice.BrowserState) bool { return st.Page.Error != nil && *st.Page.Error == refused(first) }, "the failed address to reach viewers")
 	awaitBrowserState(t, frames, func(st *dservice.BrowserState) bool { return !st.Page.Loading }, "loading to clear after the navigation error")
 	if s.Page().Loading {
 		t.Fatal("the session kept loading after the navigation error")
+	}
+
+	// A second failure on the same host still pushes its own address: URL
+	// and title alone would look unchanged to refresh().
+	second := "http://" + addr + "/second"
+	if err := s.Navigate(ctx, second); err != nil {
+		t.Fatal(err)
+	}
+	awaitBrowserState(t, frames, func(st *dservice.BrowserState) bool { return st.Page.Error != nil && *st.Page.Error == refused(second) }, "the second failed address to reach viewers")
+
+	// A page that loads clears the error.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<title>Back</title>`))
+	}))
+	defer srv.Close()
+	if err := s.Navigate(ctx, srv.URL+"/ok"); err != nil {
+		t.Fatal(err)
+	}
+	awaitBrowserState(t, frames, func(st *dservice.BrowserState) bool {
+		return st.Page.URL == srv.URL+"/ok" && st.Page.Error == nil
+	}, "the loaded page to clear the failed address")
+	if p := s.Page(); p.Error != nil || p.URL != srv.URL+"/ok" {
+		t.Fatalf("page after recovery = %+v", p)
 	}
 }
 
@@ -110,6 +144,112 @@ func TestSessionStopLoadingClearsLoading(t *testing.T) {
 	awaitBrowserState(t, frames, func(st *dservice.BrowserState) bool { return !st.Page.Loading }, "loading to clear on stop")
 	if s.Page().Loading {
 		t.Fatal("the session kept loading after StopLoading")
+	}
+}
+
+// A load that fails without a Navigate — a link, a reload, a history step —
+// names the same code, and a failing image names none. The history flags
+// follow the page's own entries, and a step back over one returns.
+func TestSessionLoadErrorsAndHistoryOutsideNavigate(t *testing.T) {
+	if _, _, err := resolveExec("", "browser.exec", ""); err != nil {
+		t.Skip("no Chrome or Chromium on this host")
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+	dead := "http://" + addr + "/dead"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/empty" {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<title>` + r.URL.Path + `</title><a id="dead" href="` + dead + `">dead</a><img src="` + dead + `.png">`))
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	m := New(Options{ProfileDir: dir, Settings: repobrowserprofile.New(dir)})
+	defer m.Shutdown()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	var mu sync.Mutex
+	var visited []string
+	m.OnLoad(func(l dservice.BrowserLoaded) {
+		mu.Lock()
+		visited = append(visited, l.URL)
+		mu.Unlock()
+	})
+	opened, err := m.Open(ctx, "c-load-errors")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := opened.(*Session)
+	is := func(what, path string, back, forward bool, code string) {
+		t.Helper()
+		var p dservice.BrowserPage
+		deadline := time.Now().Add(8 * time.Second)
+		for {
+			p = s.Page()
+			got := ""
+			if p.Error != nil {
+				got = p.Error.Code
+			}
+			if p.Address() == path && p.CanGoBack == back && p.CanGoForward == forward && got == code {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: page = %+v error = %+v, want %s back=%v forward=%v code=%q", what, p, p.Error, path, back, forward, code)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	do := func(what string, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	do("one", s.Navigate(ctx, srv.URL+"/one"))
+	is("first page, a failed image", srv.URL+"/one", false, false, "")
+	if tabs := m.Tabs("c-load-errors"); len(tabs) != 1 || !tabs[0].Active {
+		t.Fatalf("tabs = %+v, want the one active tab", tabs)
+	}
+	if st := s.State(); len(st.Tabs) != 1 {
+		t.Fatalf("state tabs = %+v, want the single tab listed", st.Tabs)
+	}
+	_, err = s.Eval(ctx, `document.getElementById('dead').click()`)
+	do("click", err)
+	is("a dead link", dead, true, false, "ERR_CONNECTION_REFUSED")
+	if tabs := m.Tabs("c-load-errors"); tabs[0].URL != dead {
+		t.Fatalf("a failed tab is listed as %q", tabs[0].URL)
+	}
+	do("reload", s.Reload(ctx, dservice.BrowserReload{Wait: true}))
+	is("reload of a dead page", dead, true, false, "ERR_CONNECTION_REFUSED")
+	do("back", s.History(ctx, -1))
+	is("back to a live page", srv.URL+"/one", false, true, "")
+	do("forward", s.History(ctx, 1))
+	is("forward to a dead page", dead, true, false, "ERR_CONNECTION_REFUSED")
+	do("back again", s.History(ctx, -1))
+	_, err = s.Eval(ctx, `history.pushState({}, '', '/pushed')`)
+	do("push", err)
+	is("an entry the page pushed", srv.URL+"/pushed", true, false, "")
+	do("back in page", s.History(ctx, -1))
+	is("back within the document", srv.URL+"/one", false, true, "")
+	do("past the end", s.History(ctx, -1))
+	is("a step past the end", srv.URL+"/one", false, true, "")
+	do("empty", s.Navigate(ctx, srv.URL+"/empty"))
+	is("an empty 500", srv.URL+"/empty", true, false, "ERR_HTTP_RESPONSE_CODE_FAILURE")
+	do("empty reload", s.Reload(ctx, dservice.BrowserReload{Wait: true}))
+	is("reload of an empty 500", srv.URL+"/empty", true, false, "ERR_HTTP_RESPONSE_CODE_FAILURE")
+	mu.Lock()
+	defer mu.Unlock()
+	for _, u := range visited {
+		if !strings.HasPrefix(u, srv.URL) || strings.HasSuffix(u, "/empty") {
+			t.Fatalf("a failed page was reported as loaded: %q", u)
+		}
 	}
 }
 

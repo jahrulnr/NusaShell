@@ -98,7 +98,7 @@ func newRig(t *testing.T, connErr error) *rig {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	conn := &connectorFake{err: connErr}
-	app := appbrowser.New(&browserFake{}, nil, nil, nil, nil)
+	app := appbrowser.New(&browserFake{}, nil, nil, nil)
 	app.UseNativeConnector(conn.connect)
 	engine := gin.New()
 	desktop.Register(engine.Group("/api"), desktop.Deps{Key: testKey, Bridge: app})
@@ -289,7 +289,7 @@ func TestDeleteRequiresCredential(t *testing.T) {
 func TestOriginGuard(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	conn := &connectorFake{}
-	app := appbrowser.New(&browserFake{}, nil, nil, nil, nil)
+	app := appbrowser.New(&browserFake{}, nil, nil, nil)
 	app.UseNativeConnector(conn.connect)
 	handler := httpdelivery.NewHandler(httpdelivery.Deps{
 		Authorities: []string{"127.0.0.1:9876"},
@@ -334,7 +334,7 @@ func TestOriginGuard(t *testing.T) {
 func TestBridgeOriginExemption(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	conn := &connectorFake{}
-	app := appbrowser.New(&browserFake{}, nil, nil, nil, nil)
+	app := appbrowser.New(&browserFake{}, nil, nil, nil)
 	app.UseNativeConnector(conn.connect)
 	handler := httpdelivery.NewHandler(httpdelivery.Deps{
 		Authorities: []string{"127.0.0.1:9876"},
@@ -442,7 +442,7 @@ func (loginRequiredAuth) Logout(context.Context, string) error { return nil }
 func TestBridgeBypassesSessionGate(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	conn := &connectorFake{}
-	app := appbrowser.New(&browserFake{}, nil, nil, nil, nil)
+	app := appbrowser.New(&browserFake{}, nil, nil, nil)
 	app.UseNativeConnector(conn.connect)
 	handler := httpdelivery.NewHandler(httpdelivery.Deps{
 		Authorities: []string{"127.0.0.1:9876"},

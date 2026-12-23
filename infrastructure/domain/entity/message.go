@@ -35,15 +35,12 @@ type Message struct {
 	finishReason     enum.FinishReason
 	// interruptCause is why the harness cut this reply, when it did; unset
 	// on every message a turn finished or never started.
-	interruptCause enum.InterruptCause
-	parts          []MessagePart
-	toolCalls      []ToolCall
-	attachments    []valueobject.Attachment
-	references     []valueobject.Reference
-	annotations    []valueobject.Annotation
-	// recording is the browser recording the owner attached — the ref
-	// holds id/status/summary, replayed to a model as a context note.
-	recording       *valueobject.RecordingRef
+	interruptCause  enum.InterruptCause
+	parts           []MessagePart
+	toolCalls       []ToolCall
+	attachments     []valueobject.Attachment
+	references      []valueobject.Reference
+	annotations     []valueobject.Annotation
 	optionalContent map[string]string
 	createdAt       time.Time
 	// sentFiles and receipt record the reply's trip to a chat: the files
@@ -273,7 +270,6 @@ func NewUserMessage(in valueobject.UserInput) (Message, error) {
 		m.AddAttachment(a)
 	}
 	m.SetAnnotations(in.Annotations)
-	m.SetRecording(in.Recording)
 	if in.Handoff != nil {
 		m.SetHandoff(*in.Handoff)
 	}
@@ -343,12 +339,6 @@ func (m Message) References() []valueobject.Reference { return m.references }
 func (m *Message) SetAnnotations(anns []valueobject.Annotation) { m.annotations = anns }
 
 func (m Message) Annotations() []valueobject.Annotation { return m.annotations }
-
-// SetRecording records the browser recording the owner attached to this
-// message; a ref the message replays as context.
-func (m *Message) SetRecording(ref *valueobject.RecordingRef) { m.recording = ref }
-
-func (m Message) Recording() *valueobject.RecordingRef { return m.recording }
 
 func (m Message) UserType() enum.LLMUserType     { return m.userType }
 func (m Message) Relay() valueobject.Relay       { return m.relay }
@@ -752,10 +742,10 @@ func (m *Message) SetStoredToolOutput(id, output, latency string) error {
 // folded into text for a model that did not run it.
 const delegatedReplayOutput = 2000
 
-// SelectionNote spells out the owner's selections, live-page marks, and
-// recording attached to this message; "" when there are none.
+// SelectionNote spells out the owner's selections and live-page marks;
+// "" when there are none.
 func (m Message) SelectionNote() string {
-	return strings.TrimSpace(valueobject.ReferenceNote(m.references) + "\n\n" + valueobject.AnnotationNote(m.annotations) + "\n\n" + valueobject.RecordingNote(m.recording))
+	return strings.TrimSpace(valueobject.ReferenceNote(m.references) + "\n\n" + valueobject.AnnotationNote(m.annotations))
 }
 
 // AsModelReplay returns the message as a model runtime should replay it:

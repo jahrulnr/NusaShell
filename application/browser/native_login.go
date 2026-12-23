@@ -15,17 +15,16 @@ import (
 // The native login vault: the login tap installs as a document-start
 // init script on every armed tab and buffers submits on
 // window.__nusaLogins; a per-room loop drains the buffer through a live
-// evaluate — the recording capture's shape — and feeds each payload to
-// CaptureLogin like the chromedp watchLogins binding does. Fills locate
+// evaluate and feeds each payload to CaptureLogin like the chromedp
+// watchLogins binding does. Fills locate
 // the page's fields with an expression, then focus and insert_text each
 // value: credentials never appear in a page program.
 
-// nativeLoginPoll is the capture loop's drain cadence — faster than the
-// recording tick because an offer is owner-facing, not archival.
+// nativeLoginPoll is the capture loop's owner-facing drain cadence.
 const nativeLoginPoll = 500 * time.Millisecond
 
 // nativeLogin is the room's login-capture loop: its context, cancel,
-// and done channel — the nativeRecording shape minus the writer.
+// and done channel.
 type nativeLogin struct {
 	ctx    context.Context
 	cancel context.CancelFunc

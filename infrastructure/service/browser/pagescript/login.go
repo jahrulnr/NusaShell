@@ -7,7 +7,7 @@ import (
 
 // LoginDrain is the expression the native login-capture loop evaluates
 // on its tick: it splices the tap's buffer and answers the payload
-// strings — the same splice-and-clear the recording drain performs. An
+// strings — the same splice-and-clear the capture loop performs. An
 // absent tap answers an empty array.
 const LoginDrain = `(window.__nusaLogins ? window.__nusaLogins.splice(0) : [])`
 

@@ -70,7 +70,7 @@ test('P4 nearestListable answers an empty path with the note when nothing lists'
 // viewRoom is the minimum viewOf reads: composer fields empty, panes the
 // subject.
 const viewRoom = (panes) => ({
-  draft: '', refs: [], quotes: [], files: [], recording: null,
+  draft: '', refs: [], quotes: [], files: [],
   pane: undefined, paneKept: '', browserUrl: '', panes,
 });
 

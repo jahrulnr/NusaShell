@@ -33,7 +33,7 @@ type inputDTO struct {
 	HeldAt       *time.Time `json:"heldAt,omitempty"`
 	HoldReason   string     `json:"holdReason,omitempty"`
 	// Input is the restorable submission resolved for the draft —
-	// references, live upload refs, annotation notes, the recording, and
+	// references, live upload refs, annotation notes, and
 	// what could not be restored. Absent when the document cannot be read.
 	Input *appconversation.StoredInput `json:"input,omitempty"`
 }

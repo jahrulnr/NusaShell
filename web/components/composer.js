@@ -359,8 +359,8 @@ export function Composer({ room }) {
   const studio = studioKind(r);
   const evidence = studio ? studioEvidence(r) : null;
   // A studio room's files are references, not chips: they render in the
-  // StudioReferences strip, and the chip row keeps only marks and a
-  // recording. Unknown evidence keeps the generic attachment path available;
+  // StudioReferences strip, and the chip row keeps only marks. Unknown
+  // evidence keeps the generic attachment path available;
   // only positive refusal of every possible reference kind hides it.
   const studioFiles = studio ? r.files.filter((f) => !f.pickId) : [];
   const chipFiles = studio ? r.files.filter((f) => f.pickId) : r.files;
@@ -432,7 +432,7 @@ export function Composer({ room }) {
   // answer to their own path, not the model's.
   const selNow = selection(r);
   const studioMissing = fresh && studio && !(selNow.providerId && selNow.modelId);
-  const canSend = (hasText || readyFiles.length > 0 || r.quotes.length > 0 || r.recording) && !uploading && !(studioMissing && !native);
+  const canSend = (hasText || readyFiles.length > 0 || r.quotes.length > 0) && !uploading && !(studioMissing && !native);
   // "@" and "/" open the reference picker at the caret; Tab picks, Escape
   // closes it until the caret leaves that word.
   const cmds = useCommands(r);
@@ -542,7 +542,6 @@ export function Composer({ room }) {
       r.refs = [];
       r.files = [];
       r.quotes = [];
-      r.recording = null;
       bump((n) => n + 1);
       emit();
     }
@@ -672,7 +671,7 @@ export function Composer({ room }) {
   // many quotes, files, refs or tray notes cannot push the field off screen.
   // It wraps only what it holds — no empty scroll box — and never the
   // textarea or its measure mirror, which must stay in the measured flow.
-  const stack = r.quotes.length > 0 || studioFiles.length > 0 || chipFiles.length > 0 || !!r.recording
+  const stack = r.quotes.length > 0 || studioFiles.length > 0 || chipFiles.length > 0
     || refs.length > 0 || !!r.command || !!hint;
   // placeLine names where the first send lands, read from the same fields
   // submit uses: the project the home composer was opened for — its name
@@ -709,17 +708,7 @@ export function Composer({ room }) {
         ${r.quotes.map((q) => html`<${QuoteChip} key=${q.key} room=${r} q=${q} />`)}
       </div>`}
       ${studio && studioFiles.length > 0 && html`<${StudioReferences} room=${r} files=${studioFiles} kind=${studio} />`}
-      ${(chipFiles.length > 0 || r.recording) && html`<div class="flex flex-wrap gap-1.5 px-3 pt-2.5">
-        ${r.recording && html`<span title=${'Browser recording ' + r.recording.id}
-          class="inline-flex items-center gap-1.5 h-9 max-w-60 pl-1 pr-1 rounded-lg border border-line bg-panel text-xs">
-          <span class="size-7 inline-flex items-center justify-center text-muted"><${Icon} name="video" size=${14} /></span>
-          <span class="min-w-0 flex flex-col leading-tight">
-            <span class="truncate">${r.recording.label || 'Browser recording'}</span>
-            <span class="truncate text-faint">${r.recording.status || 'recording'}</span>
-          </span>
-          <button type="button" aria-label="Remove recording" onClick=${() => { r.recording = null; bump((n) => n + 1); emit(); }}
-            class="size-6 shrink-0 inline-flex items-center justify-center rounded text-faint hover:text-fg hover:bg-hover"><${Icon} name="x" size=${12} /></button>
-        </span>`}
+      ${chipFiles.length > 0 && html`<div class="flex flex-wrap gap-1.5 px-3 pt-2.5">
         ${chipFiles.map((f) => {
           const thumb = f.pickId
             ? html`<span class="size-7 inline-flex items-center justify-center"><${Marker} n=${f.marker} /></span>`

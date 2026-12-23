@@ -460,6 +460,11 @@
 .page-tabs { scrollbar-width: none; }
 .page-tabs::-webkit-scrollbar { display: none; }
 
+/* The browser's tab strip scrolls sideways past its last tab, and the active
+   tab scrolls itself into view. */
+.browser-tabs { scrollbar-width: none; }
+.browser-tabs::-webkit-scrollbar { display: none; }
+
 /* A Git row's actions stay out of the way until the pointer rests on that row
    or the keyboard reaches it. A touch screen has no hover, so there they are
    simply visible. The rule lives here because the Tailwind browser build emits

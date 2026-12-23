@@ -305,16 +305,19 @@ test('the shell wraps the web UI without an application menu or embedded core', 
   assert.match(mainSource, /autoHideMenuBar:\s*true/);
   assert.match(launchSource, /spawnImpl\(backendPath, \['serve', '--port', String\(url\.port\)\]/);
 
-  // The only preload is the window bar's bridge: it exposes one frozen
-  // nusashellDesktop API and forwards a single allowlisted IPC channel,
-  // registered once against the sender's own window.
+  // The app window's preload exposes one frozen nusashellDesktop API over
+  // three named channels: the window bar's actions, registered once against
+  // the sender's own window, and the desktop pet's calls and change notice.
   const preloadSource = await readFile(join(electronRoot, 'src', 'preload.cjs'), 'utf8');
   assert.match(mainSource, /preload:\s*path\.join\(__dirname, 'preload\.cjs'\)/);
   assert.match(preloadSource, /const \{ contextBridge, ipcRenderer \} = require\('electron'\)/);
   assert.match(preloadSource, /exposeInMainWorld\('nusashellDesktop', Object\.freeze\(\{/);
-  assert.equal(preloadSource.match(/ipcRenderer\./g)?.length, 1, 'the preload must touch ipcRenderer once');
+  assert.deepEqual([...new Set(preloadSource.match(/'nusashell:[^']+'/g))], [
+    "'nusashell:window-control'", "'nusashell:pet'", "'nusashell:pet-changed'",
+  ]);
+  assert.match(mainSource, /event\.sender !== mainWindow\?\.webContents \|\| !isSameOriginURL\(event\.senderFrame\?\.url/);
   assert.match(preloadSource, /ipcRenderer\.invoke\('nusashell:window-control', action\)/);
-  assert.doesNotMatch(preloadSource, /ipcRenderer\.(on|send|sendSync|postMessage)/);
+  assert.doesNotMatch(preloadSource, /ipcRenderer\.(send|sendSync|postMessage)/);
   assert.equal(mainSource.match(/ipcMain\.handle\('nusashell:window-control'/g)?.length, 1);
   assert.match(mainSource, /BrowserWindow\.fromWebContents\(event\.sender\)/);
 

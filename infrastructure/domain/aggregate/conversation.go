@@ -307,8 +307,8 @@ func (c *Conversation) CanManualCompact(keepTail int) bool {
 // RewriteFrom replaces a user message's text, references, and attachments
 // and drops every message after it — the edit-and-regenerate primitive:
 // the live history ends at the edited message, so the caller resends the
-// turn from that point. Annotations, the recording, and the line's
-// provenance stay as stored: the input carries none of them. Only
+// turn from that point. Annotations and the line's provenance stay as
+// stored: the input carries none of them. Only
 // messages the aggregate currently holds are candidates; ids outside it
 // report ErrMessageNotFound (sealed archives are the repository's
 // concern — see RewriteFrom on the Conversation port).

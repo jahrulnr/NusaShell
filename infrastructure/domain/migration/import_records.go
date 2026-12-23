@@ -270,21 +270,6 @@ type BrowserLoginRecord struct {
 	UpdatedAtMs int64
 }
 
-// BrowserRecordingRecord is one source recording: the decoded meta fields
-// the writer must rewrite plus the manifest of every file the copy carries.
-// Contents never ride in memory — events.jsonl can be arbitrarily large, so
-// the writer streams from SourceDir and hashes while copying.
-type BrowserRecordingRecord struct {
-	Source       SourceRef
-	SourceDir    string
-	SessionID    string
-	Conversation *SourceRef
-	Profile      string
-	Status       string
-	Env          string
-	Manifest     []AssetRef
-}
-
 type WhatsAppDeviceRecord struct {
 	Source           SourceRef
 	Asset            AssetRef
@@ -327,25 +312,24 @@ type ConversationMessages struct {
 }
 
 type SurfacePayload struct {
-	Settings          []SettingRecord
-	Agents            []AgentRecord
-	MCPServers        []MCPServerRecord
-	Secrets           []NamedSecret
-	Projects          []ProjectRecord
-	Workspace         []WorkspaceRecord
-	Conversations     []ConversationRecord
-	Messages          []ConversationMessages
-	Labels            []LabelRecord
-	Uploads           []UploadRecord
-	Automations       []AutomationRecord
-	AutomationRuns    []AutomationRunRecord
-	ApprovalRules     []ApprovalRuleRecord
-	ChannelLinks      []ChannelLinkRecord
-	ChannelHistory    []ChannelHistoryRecord
-	BrowserHistory    []BrowserHistoryRecord
-	BrowserLogins     []BrowserLoginRecord
-	BrowserRecordings []BrowserRecordingRecord
-	WhatsAppDevice    []WhatsAppDeviceRecord
+	Settings       []SettingRecord
+	Agents         []AgentRecord
+	MCPServers     []MCPServerRecord
+	Secrets        []NamedSecret
+	Projects       []ProjectRecord
+	Workspace      []WorkspaceRecord
+	Conversations  []ConversationRecord
+	Messages       []ConversationMessages
+	Labels         []LabelRecord
+	Uploads        []UploadRecord
+	Automations    []AutomationRecord
+	AutomationRuns []AutomationRunRecord
+	ApprovalRules  []ApprovalRuleRecord
+	ChannelLinks   []ChannelLinkRecord
+	ChannelHistory []ChannelHistoryRecord
+	BrowserHistory []BrowserHistoryRecord
+	BrowserLogins  []BrowserLoginRecord
+	WhatsAppDevice []WhatsAppDeviceRecord
 }
 
 func (i SurfaceInput) Validate() error {
@@ -377,7 +361,6 @@ func (i SurfaceInput) Validate() error {
 	mark(i.Payload.ChannelHistory != nil, i.Surface == SurfaceChannelHistory)
 	mark(i.Payload.BrowserHistory != nil, i.Surface == SurfaceBrowserHistory)
 	mark(i.Payload.BrowserLogins != nil, i.Surface == SurfaceBrowserLogins)
-	mark(i.Payload.BrowserRecordings != nil, i.Surface == SurfaceBrowserRecordings)
 	mark(i.Payload.WhatsAppDevice != nil, i.Surface == SurfaceWhatsAppDevice)
 	if filled != 1 || !correct {
 		return fmt.Errorf("%w: surface payload must contain exactly the payload for %s", ErrStateConflict, i.Surface)

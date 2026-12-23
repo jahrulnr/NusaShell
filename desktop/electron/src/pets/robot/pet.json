@@ -1,0 +1,7 @@
+{
+  "id": "nusashell",
+  "displayName": "NusaShell robot",
+  "description": "A small green-and-cream robot.",
+  "spriteVersionNumber": 2,
+  "spritesheetPath": "spritesheet.webp"
+}

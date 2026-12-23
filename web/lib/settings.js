@@ -29,16 +29,27 @@ export const readingConsent = (d) => d?.media?.reading_consent === true;
 // as a boolean and never as a sentence.
 export const setReadingConsent = (on) => api.setSettings({ 'media.reading_consent': on === true });
 
+// rolePath is the settings section a role lives under — models.<id> for the
+// model roles, role.path for the skills roles that keep their picks beside
+// the rest of the skills configuration.
+export const rolePath = (role) => role.path || `models.${role.id}`;
+
+// roleValue is the role's own section of a settings document.
+export const roleValue = (role, d) => getPath(d, rolePath(role));
+
 // roleLeaves answers the settings leaves a role may write — the one place the
 // page decides that, for both the model picker and the effort select. A role
 // without an effort has no such leaf, and writing one anyway would fail the
 // whole atomic write: the server refuses a leaf it does not know, and the model
-// picked in the same change would be lost with it.
+// picked in the same change would be lost with it. A clearsAgent role takes an
+// agent leaf too — not to pick one (no agent can serve it) but so every pick,
+// the empty one included, clears an agent the CLI may have set.
 export function roleLeaves(role) {
-  const leaves = [`models.${role.id}.provider`, `models.${role.id}.model`];
-  if (role.agents) leaves.push(`models.${role.id}.agent`);
-  if (role.effort) leaves.push(`models.${role.id}.effort`);
-  if (role.fusions) leaves.push(`models.${role.id}.fusion`);
+  const base = rolePath(role);
+  const leaves = [`${base}.provider`, `${base}.model`];
+  if (role.agents || role.clearsAgent) leaves.push(`${base}.agent`);
+  if (role.effort) leaves.push(`${base}.effort`);
+  if (role.fusions) leaves.push(`${base}.fusion`);
   return leaves;
 }
 
@@ -47,16 +58,40 @@ export function roleLeaves(role) {
 // takes one, and an effort only for the roles that have one — an agent or a
 // fusion carries its own, and a role with no model cannot keep one.
 export function rolePatch(role, next) {
+  const base = rolePath(role);
   const leaves = roleLeaves(role);
   const vals = {};
-  if (leaves.includes(`models.${role.id}.provider`)) vals[`models.${role.id}.provider`] = next.provider || '';
-  if (leaves.includes(`models.${role.id}.model`)) vals[`models.${role.id}.model`] = next.model || '';
-  if (leaves.includes(`models.${role.id}.agent`)) vals[`models.${role.id}.agent`] = next.agent || '';
-  if (leaves.includes(`models.${role.id}.effort`) && (next.agent || next.fusion || !next.provider || !next.model)) {
-    vals[`models.${role.id}.effort`] = '';
+  if (leaves.includes(`${base}.provider`)) vals[`${base}.provider`] = next.provider || '';
+  if (leaves.includes(`${base}.model`)) vals[`${base}.model`] = next.model || '';
+  if (leaves.includes(`${base}.agent`)) vals[`${base}.agent`] = next.agent || '';
+  if (leaves.includes(`${base}.effort`) && (next.agent || next.fusion || !next.provider || !next.model)) {
+    vals[`${base}.effort`] = '';
   }
-  if (leaves.includes(`models.${role.id}.fusion`)) vals[`models.${role.id}.fusion`] = next.fusion || '';
+  if (leaves.includes(`${base}.fusion`)) vals[`${base}.fusion`] = next.fusion || '';
   return vals;
+}
+
+// fallbackHint is what a role with a fallback says about the model it
+// actually runs on, or null when there is nothing to say: the role's own
+// provider+model pair answers for itself, and a role with no fallback never
+// calls this. warn picks the tone — a state that cannot run is warn, the
+// "now using" answer is faint.
+export function fallbackHint(role, d) {
+  const fb = role?.fallback;
+  if (!fb) return null;
+  const own = roleValue(role, d);
+  if (own?.agent) {
+    return { warn: true, text: `An agent cannot run this. Pick a model, or choose “Same as ${fb.title}” to clear it.` };
+  }
+  if (own?.provider && own?.model) return null;
+  const via = getPath(d, `models.${fb.role}`);
+  if (via?.agent) {
+    return { warn: true, text: `${fb.title} is an agent, which cannot run this. Pick a model here.` };
+  }
+  if (via?.provider && via?.model) {
+    return { warn: false, text: `Now using ${via.provider} / ${via.model}, from ${fb.title}.` };
+  }
+  return { warn: true, text: `${fb.title} has no model, so ${fb.stops}. Pick a model here or for ${fb.title}.` };
 }
 
 // offlineRolePatch is what picking an installed offline engine writes:
@@ -66,14 +101,15 @@ export function rolePatch(role, next) {
 export function offlineRolePatch(role, id) {
   const sel = role?.offline?.select;
   if (!sel) return null;
-  return { [`models.${role.id}.provider`]: '', [`models.${role.id}.model`]: '', [sel]: id };
+  const base = rolePath(role);
+  return { [`${base}.provider`]: '', [`${base}.model`]: '', [sel]: id };
 }
 
 // setRoleEffort writes the effort a thread of that role starts on. A role with
 // no effort leaf answers null and writes nothing, so the select that offers it
 // and the write it makes read the same rule.
 export function setRoleEffort(role, effort) {
-  const leaf = `models.${role.id}.effort`;
+  const leaf = `${rolePath(role)}.effort`;
   if (!roleLeaves(role).includes(leaf)) return null;
   return api.setSettings({ [leaf]: effort || '' });
 }

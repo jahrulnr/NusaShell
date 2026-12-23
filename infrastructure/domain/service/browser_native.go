@@ -32,7 +32,8 @@ var (
 	// did not answer inside the bridge's bound.
 	ErrPageTimeout = errors.New("native browser page timed out")
 	// ErrNavigationFailed is the bridge's navigation_failed tool error:
-	// the load did not commit.
+	// the load was canceled and left the page as it was. A page that
+	// failed to load is not an error but BrowserPage.Error.
 	ErrNavigationFailed = errors.New("native browser navigation failed")
 	// ErrCertificateUntrusted is the bridge's certificate_untrusted tool
 	// error: the page's certificate is not trusted.
@@ -73,6 +74,8 @@ func (e *JSException) Error() string {
 type NativeBrowserTab struct {
 	ID   string      `json:"id"`
 	Page BrowserPage `json:"page"`
+	// Icon is the BrowserIcon.ID of the site's icon, empty when it has none.
+	Icon string `json:"icon,omitempty"`
 }
 
 // NativeTabState is a tab's page plus the security state the bridge
@@ -118,6 +121,18 @@ type NativeDevice struct {
 	Touch      bool    `json:"touch"`
 	UserAgent  string  `json:"userAgent"`
 	Responsive bool    `json:"responsive"`
+	// Zoom is the page zoom in percent, 100 for none.
+	Zoom int `json:"zoom"`
+}
+
+// NativeDeviceOf is d as the bridge takes it.
+func NativeDeviceOf(d BrowserDevice) NativeDevice {
+	zoom := d.Zoom
+	if zoom == 0 {
+		zoom = 100
+	}
+	return NativeDevice{Width: d.Width, Height: d.Height, DPR: d.DPR, Mobile: d.Mobile, Touch: d.Touch,
+		UserAgent: d.UserAgent, Responsive: d.Preset == "responsive", Zoom: zoom}
 }
 
 // NativeBrowser drives the Electron shell's own browser windows through
@@ -129,6 +144,8 @@ type NativeBrowser interface {
 	// by Core before the call.
 	Open(ctx context.Context, roomID, url, profile string) (NativeBrowserTab, error)
 	List(ctx context.Context, roomID string) ([]NativeBrowserTab, error)
+	// Icon returns the icon of the site the tab shows; false when it has none.
+	Icon(ctx context.Context, roomID, tabID string) (BrowserIcon, bool, error)
 	Show(ctx context.Context, roomID, tabID string) (BrowserPage, error)
 	Close(ctx context.Context, roomID, tabID string) error
 	State(ctx context.Context, roomID, tabID string) (NativeTabState, error)
@@ -136,7 +153,7 @@ type NativeBrowser interface {
 	// History moves one entry back (-1) or forward (1); any other delta
 	// is a Core bug and fails before the call.
 	History(ctx context.Context, roomID, tabID string, delta int) (BrowserPage, error)
-	Reload(ctx context.Context, roomID, tabID string) (BrowserPage, error)
+	Reload(ctx context.Context, roomID, tabID string, r BrowserReload) (BrowserPage, error)
 	Stop(ctx context.Context, roomID, tabID string) (BrowserPage, error)
 	Mouse(ctx context.Context, roomID, tabID string, ev NativeMouseEvent) (BrowserPage, error)
 	Wheel(ctx context.Context, roomID, tabID string, x, y, deltaX, deltaY int) (BrowserPage, error)
@@ -149,8 +166,8 @@ type NativeBrowser interface {
 	// Evaluate runs expression in the page and returns its JSON value.
 	// It is Core's own primitive — snapshot composition in P1b2 — and is
 	// not exposed to agents. live skips the bridge's busy/loading gates
-	// for read-only programs (the recording drain, the status picker
-	// read); every other caller passes false.
+	// for read-only programs (the status picker read); every other caller
+	// passes false.
 	Evaluate(ctx context.Context, roomID, tabID, expression string, awaitPromise, live bool) (json.RawMessage, error)
 	// AddInitScript installs source as a document-start script on the tab
 	// and returns the identifier RemoveInitScript takes.
@@ -162,9 +179,8 @@ type NativeBrowser interface {
 	// oldest first, at most limit. last is the last returned seq (or after
 	// when none); dropped counts the seq > after the ring evicted.
 	NetDrain(ctx context.Context, roomID, tabID string, after int64, limit int) ([]NativeNetEvent, int64, int64, error)
-	// NavDrain returns the tab's recorded main-frame navigations with
-	// seq > after under the same cursor rules as NetDrain — the
-	// recording's navigation source.
+	// NavDrain returns the tab's main-frame navigations with seq > after
+	// under the same cursor rules as NetDrain.
 	NavDrain(ctx context.Context, roomID, tabID string, after int64, limit int) (NativeNavDrain, error)
 	// FetchEnable arms the tab's request interception; responseStage also
 	// pauses responses, which response header rewrites need. Re-arming

@@ -143,17 +143,29 @@ func TestRestrictedToolAllowedGateTable(t *testing.T) {
 	}
 
 	// MCP tools classify by declared server origin first. The browser
-	// server exposes the owner's persistent profiles, vault fill, and
-	// evaluate — a named grant with browser+network alone fails closed;
-	// only a full-host grant (quota narrowing aside) delegates it.
+	// grant opens the chat's own browser below the owner's reach: the
+	// ordinary tools pass on browser+network alone, while the four that
+	// act on the owner's own browser stay refused until the grant covers
+	// the whole host.
 	browser := testSchema(t, "browser_navigate").WithMCPServer("browser")
-	if restrictedToolAllowed(limited, browser) {
-		t.Fatal("browser+network without host exec must not reach the browser server")
+	if !restrictedToolAllowed(limited, browser) {
+		t.Fatal("browser+network must allow the chat browser's tools")
+	}
+	for _, own := range []string{"browser_profile", "browser_vault_fill", "browser_get_annotation", "browser_lock"} {
+		if restrictedToolAllowed(limited, testSchema(t, own).WithMCPServer("browser")) {
+			t.Errorf("%s must stay refused on a confined turn", own)
+		}
 	}
 	hostQuota := unrestricted
 	hostQuota.TurnsPerDay = 5
-	if !restrictedToolAllowed(dservice.WithContactAccess(ctx, hostQuota), browser) {
+	hostCtx := dservice.WithContactAccess(ctx, hostQuota)
+	if !restrictedToolAllowed(hostCtx, browser) {
 		t.Fatal("full-host grant with only quota narrowing must allow browser")
+	}
+	for _, own := range []string{"browser_profile", "browser_vault_fill", "browser_get_annotation", "browser_lock"} {
+		if !restrictedToolAllowed(hostCtx, testSchema(t, own).WithMCPServer("browser")) {
+			t.Errorf("%s must pass under a whole-host grant", own)
+		}
 	}
 	memory := testSchema(t, "memory_search").WithMCPServer("memory")
 	if restrictedToolAllowed(limited, memory) {
@@ -816,6 +828,39 @@ func TestResumeUsesOriginalContactAuthority(t *testing.T) {
 			t.Fatalf("authorized=%d claims=%d calls=%d, want 1,0,0", contacts.authorized, contacts.claims, svc.calls)
 		}
 	})
+}
+
+// A channel turn whose source carries a verified chat binds that chat's
+// browser profile to the turn; a source without one binds nothing, so a
+// browser grant can never fall back to the owner's browser.
+func TestBindContactAccessBindsChatBrowserProfile(t *testing.T) {
+	dir := t.TempDir()
+	svc := &scriptedTurn{}
+	contacts := &fakeContactAccess{adm: admittedContact(contactRules(dir))}
+	d := contactJobDeps(t, svc, contacts, dir)
+	conv, err := d.Convs.Load(t.Context(), "room")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	source := channelSource()
+	bound, _, err := d.bindContactAccess(t.Context(), conv, EnvironmentBundle{}, *source, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, ok := dservice.BrowserChatFrom(bound)
+	if want := source.BrowserProfile(); !ok || profile != want || want == "" {
+		t.Fatalf("bound chat browser = %q, %v — want %q", profile, ok, want)
+	}
+
+	plain := valueobject.NewChatSource("telegram", "Ana", false, "", 0)
+	bound, _, err = d.bindContactAccess(t.Context(), conv, EnvironmentBundle{}, plain, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if profile, ok := dservice.BrowserChatFrom(bound); ok {
+		t.Fatalf("a source with no verified chat bound browser profile %q", profile)
+	}
 }
 
 // hydrationSpy is a system tool whose Execute only records that it ran.

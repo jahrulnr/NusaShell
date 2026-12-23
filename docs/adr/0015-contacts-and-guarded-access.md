@@ -42,6 +42,11 @@ below `owner` holds it.
 checkpoint off instead of on; stored policies and groups keep their
 settings, and the built-ins change at the next start (§4).
 
+**Amended — 2026-12-23 (#365):** a contact may use a browser without the
+whole host. The `browser` grant, with `network_egress` beside it, opens a
+browser kept for the sender's chat (§2). Only a grant that covers the whole
+host drives the owner's own browser. Owner memory is unchanged.
+
 ## Context
 
 A linked chat (WhatsApp, Telegram) knows only two kinds of sender: the owner
@@ -177,6 +182,17 @@ override single fields of its policy. A policy states:
   on. The guard then judges the request, each command, and the reply that
   carries its output. Turning any one of them off leaves the grant inert
   (#209).
+  `browser` needs `network_egress` beside it and no MCP server entry. Below
+  the whole host it never reaches the owner's browser: the turn drives a
+  separate browser whose persistent profile belongs to the chat, meaning the
+  channel, chat id, and topic, whatever room the chat is in. Everyone in a
+  group shares the group's profile. That browser holds none of the owner's
+  profiles, saved logins, secrets, history, or Desktop tabs; reaches public
+  addresses only, so NusaShell's own API and the local network stay out of
+  reach; and saves no downloads. A turn that cannot be tied to a chat is
+  refused, never given the owner's browser (#365). An ACP agent that reports
+  the call only as kind `other` still has it rejected, because unknown actions
+  never grant.
 - **Folders and projects** a contact's rooms may bind to.
 - **Memory scope:** whether `recall` may see the owner's memories. Never, for
   anything below `owner`.
@@ -286,7 +302,7 @@ a group or an override turns one on for the owner.
 
 | Checkpoint | Sees | Runs on |
 |---|---|---|
-| **input** | the contact's message, with the policy and brief | every turn a contact starts |
+| **input** | the contact's message and the message it replies to, with the policy and brief | every turn a contact starts |
 | **tool** | the proposed call (tool and arguments), the request that led to it (quoted as data), the policy | calls in a *sensitive* category only: exec, write outside the bound folders, network egress, send files, memory, any MCP server the policy marks sensitive |
 | **reply** | the outgoing text and files to the contact, and whether this turn touched a sensitive category | every reply to a non-owner contact |
 
@@ -510,9 +526,10 @@ The rules:
   (#208). They grant `read_workspace`, `write_workspace`, and `send_files`
   there, and `trusted` adds `network_egress`. A group whose ceiling is one of
   them therefore confines every member, the owner included, to that folder
-  and that set. Owner memory and the browser are not in either one: they
-  delegate only with the whole host (`AllowsHostExec`), and a guard verdict
-  never stands in for that. Exec is not in either one either: it is granted
+  and that set. Owner memory and the browser are not in either one. Owner
+  memory delegates only with the owner scope, and a guard verdict never
+  stands in for that; the browser is granted only by the owner, and opens the
+  chat's own (§2). Exec is not in either one either: it is granted
   only by the owner, and works under the full guard (§2).
 - **The binding is made once, and never unmade.** A fresh room gets its folder
   before it is linked; a folder that cannot be created answers the chat with

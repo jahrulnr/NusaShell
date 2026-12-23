@@ -48,7 +48,6 @@ func TestInputRestoreResolvesUploadsNotesAndMissing(t *testing.T) {
 			{Marker: 1, Comment: "fix this", Screenshot: true, Descriptor: valueobject.AnnotationDescriptor{Kind: enum.AnnotationElement, Name: "Save"}},
 			{Marker: 2, Comment: "and this"},
 		},
-		Recording: &valueobject.RecordingRef{ID: "rec_gone", Status: "done"},
 	}
 
 	out, err := app.InputRestore(t.Context(), "c_q", doc)
@@ -73,10 +72,7 @@ func TestInputRestoreResolvesUploadsNotesAndMissing(t *testing.T) {
 	if out.Notes[1].Text != "[2] and this" || out.Notes[1].Screenshot != nil {
 		t.Fatalf("plain note = %+v", out.Notes[1])
 	}
-	if out.Recording != nil {
-		t.Fatalf("gone recording restored: %+v", out.Recording)
-	}
-	wantMissing := map[string]bool{"gone.png": true, "browser recording": true}
+	wantMissing := map[string]bool{"gone.png": true}
 	if len(out.Missing) != len(wantMissing) {
 		t.Fatalf("missing = %v", out.Missing)
 	}

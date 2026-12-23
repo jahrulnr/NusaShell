@@ -75,7 +75,7 @@ lib/
   api.js              fetch wrapper → ApiError(status, code, message); timeouts
   socket.js           reconnecting turn socket
   chat.js             controller: routing, rooms, every socket command and frame
-  views.js            a thread's draft and side pane, kept on the server
+  views.js            a thread's draft, side pane, and dismissed questions, kept on the server
   turn.js             frames/history → transcript items; tool summaries
   markdown.js         block-incremental Markdown → sanitized DOM
   frontmatter.js      a document's YAML header: validated as a mapping before it becomes a table
@@ -116,7 +116,7 @@ components/
   board.js            project board pane: list, ticket view, timeline, new ticket
   git.js              Git tab: repository picker over the server's discovered repositories (nested ones too; a scan the server cut short or failed is named), status, stage/unstage/discard (+ all), commit message, diff dialog
   mdeditor.js         markdown editor: toolbar, Write/Preview, file intake
-  browser.js          thread's browser: live view, address bar with history, console, agent pointer, marks, recording, the desktop shell's native slot
+  browser.js          thread's browser: live view, address bar with history, console, agent pointer, marks, the desktop shell's native slot
   fields.js           NumberField, DateTimeField, TimeField
   player.js           video/audio player for the preview overlay
   zoom.js             the preview overlay's shared zoom view: buttons, keys, Ctrl+wheel, drag-pan
@@ -207,14 +207,13 @@ not-found view (`MissingView`).
   is `lib/dnd.js`, with one MIME type per kind (`application/x-nusashell-drag+<kind>`):
   a `dragover` may read only `dataTransfer.types`, and the data is hidden until the drop.
 - **Drafts follow the thread.** A room's unsent draft — text, references,
-  quotes, files that finished uploading, and an attached browser
-  recording (the RecordingBar's *Attach* picker in the live view; it
-  sends as `recordingId` and can never steer) — its open side pane, and the
+  quotes, and files that finished uploading — its open side pane, and the
   browser's last page are saved to the server 0.7 s after a change and on
   leaving the page (`lib/views.js`), and restored when the room first opens
   in a page: after a reload, or on another device. A draft typed before the
   kept one arrived is never replaced, and a pane is not reopened on a
-  narrow screen, where it would cover the transcript.
+  narrow screen, where it would cover the transcript. The closed questions
+  the owner dismissed are kept the same way.
 - **Failures.** `turn.failed` (except a user stop) shows a card with
   *Retry* (`turn.resume`, keeps history) and *Dismiss*. A send whose user
   line never persisted returns its text to the draft. When that send was
@@ -286,11 +285,21 @@ not-found view (`MissingView`).
 - **History paging.** A thread opens on its newest 60 messages; older pages
   load automatically as the reader nears the top (skeleton placeholder,
   inline retry on failure) while the line being read stays in place.
-- **Browser panel.** The tab strip is always shown, even for one tab.
+- **Browser panel.** The tab strip always lists the server's tabs, even
+  one, and keeps the active tab in view; closing the last ends the
+  session. A tab shows its site's icon from the server (`tab.icon`), never
+  from the site, and a globe without one. Back and Forward are enabled by `page.canGoBack` and
+  `page.canGoForward`. While `page.error` is set the panel body is the
+  "This site can't be reached" view (`lib/browsererror.js` words the
+  reason) with Reload, on both engines, and the address bar holds
+  `page.error.url`.
   One toolbar row holds Back, Forward, Reload/Stop, the address bar,
-  Annotate, Record, and the ⋯ Browser options menu — all of them in a
+  Annotate, and the ⋯ Browser options menu — all of them in a
   draft too, whose browser is already named by the id its first send
-  carries. The address bar
+  carries. The address bar takes an address whenever another viewer or
+  the agent does not hold the browser: the driving viewer sends it over
+  the live socket, and anyone else — the socket still connecting
+  included — opens it with the status POST and takes over. It also
   carries a site chip on the left — a lock for https, "Not secure" for
   http or an untrusted certificate, read only from `page.url` and the
   status's `certificate` — whose site-information popover offers
@@ -298,10 +307,13 @@ not-found view (`MissingView`).
   shown only while the thread can type: "Save login?" opens the save
   popover (Not now / Save login) while an offer is pending, and the key
   opens the page's saved logins with a Fill each. The ⋯ menu holds the
-  Profile and Device radio groups, Show console, Recordings… (finished
-  recordings with Open summary and Attach), and End session. A
-  recording shows its row only while one runs; the toolbar's Record
-  starts one. An HTTP sign-in prompt is a sign-in card over the page
+  Profile and Device radio groups, Zoom, Find in page, Show console, and
+  End session. **Find in page** (Ctrl/Cmd+F in the panel, or the shell's
+  `nusashell:browser-find` event for a key pressed in its own tab) is a row
+  under the toolbar (`components/browser-find.js`); the server searches and
+  marks the page. Live-view points map by `page.width` and `page.height`,
+  which a zoom changes, not by the device's size.
+  An HTTP sign-in prompt is a sign-in card over the page
   area — `role="dialog"`, Esc cancels, Enter submits, a show/hide
   password toggle, "Use saved login · {username}" for a matching saved
   login — and an untrusted certificate is a "Your connection is not
@@ -379,7 +391,7 @@ not-found view (`MissingView`).
 - **Delete all.** Settings → General → Data holds a "Delete all threads"
   action guarded by typing `DELETE`: `DELETE /api/conversations` removes
   every room (busy turns are preempted, not skipped) and purges uploads,
-  page marks, recordings, and saved views; only after the server confirms
+  page marks, and saved views; only after the server confirms
   does the client drop its rooms, drafts, and lists and return home — a
   failed purge keeps them all (`lib/chat.js:deleteAllRooms`).
 - **Telemetry.** The Telemetry page shows what NusaShell records locally

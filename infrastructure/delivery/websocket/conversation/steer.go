@@ -168,12 +168,6 @@ func (h *Hub) turnSteer(c *conn, cmd command) {
 		c.push(errorFrame(cmd.RequestID, "invalid_argument", "turn.steer payload is invalid"))
 		return
 	}
-	// A recording folds into its own message's context; attaching one to
-	// a steer would bind it to whichever messages the fold produced.
-	if payload.RecordingID != "" {
-		c.push(errorFrame(cmd.RequestID, "invalid_argument", "a recording belongs to a new message; stop the turn and send it"))
-		return
-	}
 	// Input resolution may read uploaded files — keep it outside h.mu.
 	in, ok := h.resolveMessageInput(c, cmd, convID, payload)
 	if !ok {

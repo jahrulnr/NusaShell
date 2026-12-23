@@ -42,7 +42,7 @@ Selectable surfaces:
   settings, agents, mcp, secrets, projects, workspace, conversations,
   messages, labels, uploads, automations, automation-runs, approval-rules,
   channel-links, channel-history, browser-history, browser-logins,
-  browser-recordings, whatsapp-device
+  whatsapp-device
 
 secrets requires agents, mcp, browser-logins, or settings. whatsapp-device is
 Windows-only and is never selected by default.

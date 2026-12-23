@@ -200,7 +200,7 @@ test('a recall answered 409 says the message already started and refetches', asy
   assert.ok(inputLists().length > before, 'the list refetches after the refusal');
 });
 
-test('Edit recalls, then restores text, references, chips, recording — and says what is missing', async () => {
+test('Edit recalls, then restores text, references, chips — and says what is missing', async () => {
   mockApi({
     'POST /api/conversations/c_tray/inputs/in_1/recall': 204,
     'GET /api/conversations/c_tray/inputs': { data: [] },
@@ -216,7 +216,6 @@ test('Edit recalls, then restores text, references, chips, recording — and say
       references: [{ kind: 'file', id: 'f_1', label: 'spec.txt', start: 5, end: 13 }],
       attachments: [{ id: 'u_1', name: 'a.txt', mediaType: 'text/plain', size: 4 }],
       notes: [{ text: '[1] fix this — Save', screenshot: { id: 'u_2', name: 'element-1.png', mediaType: 'image/png', size: 9 } }],
-      recording: { id: 'rec_1', status: 'done', summary: 's' },
       missing: ['gone.png'],
     },
   })];
@@ -229,7 +228,6 @@ test('Edit recalls, then restores text, references, chips, recording — and say
   assert.deepEqual([ref.start, ref.end], [5, 13]);
   assert.deepEqual(r.files.map((f) => f.id), ['u_1', 'u_2'], 'attachment and screenshot are file chips');
   assert.equal(r.files[0].name, 'a.txt');
-  assert.equal(r.recording?.id, 'rec_1');
   assert.equal(state.toasts.at(-1)?.message, "Some parts couldn't be restored: gone.png");
 });
 

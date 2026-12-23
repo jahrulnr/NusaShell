@@ -582,7 +582,6 @@ function EditSheet({ room, msg, text, onClose }) {
     ...draft.added,
   ];
   const annList = msg.annotations;
-  const rec = msg.recording;
   const pending = draft.added.some((f) => f.status === 'uploading' || f.status === 'error');
   const body = pending ? null : buildEditBody(msg, draft);
   const save = () => { if (body && editMessage(room, msg, body, sheetFiles)) onClose(); };
@@ -607,12 +606,9 @@ function EditSheet({ room, msg, text, onClose }) {
         </button>
       </div>`}
     </div>`}
-    ${(annList?.length || rec) && html`<div class="flex flex-col items-start gap-1 px-3 pb-1">
+    ${annList?.length > 0 && html`<div class="flex flex-col items-start gap-1 px-3 pb-1">
       <${Annotations} list=${annList} />
-      ${rec && html`<span class="inline-flex items-center gap-1.5 h-7 pl-2 pr-2.5 rounded-lg border border-line bg-panel text-[11px] text-muted" title=${'Browser recording ' + rec.id}>
-        <${Icon} name="video" size=${12} /> Browser recording · ${rec.status || 'unknown'}
-      </span>`}
-      <span class="text-xs text-faint">Marks and recording stay with this message.</span>
+      <span class="text-xs text-faint">Marks stay with this message.</span>
     </div>`}
     ${studio && canAdd && html`<p class="px-3 pb-1 text-xs text-faint">Drop files here to add them.</p>`}
     <textarea class="w-full min-h-20 resize-y bg-transparent outline-none px-2 py-1.5 text-[14px]" value=${draft.text} autofocus
@@ -642,7 +638,7 @@ function EditSheet({ room, msg, text, onClose }) {
 // by who sent it. origin is the provenance the line carries (lib/turn.js
 // provenance): the head, the chat line, and the quote are drawn from it, and
 // the text is always the sender's words alone, rendered literally.
-function UserMessage({ id, room, msg, text, refs, files, annotations, recording, pending, steer, enter = false, origin = {} }) {
+function UserMessage({ id, room, msg, text, refs, files, annotations, pending, steer, enter = false, origin = {} }) {
   const [editing, setEditing] = useState(false);
   // Where this message's uploads belong, and whether it is the owner's to
   // rewrite: the server marks a prompt from another thread (userType 'relay'),
@@ -653,10 +649,9 @@ function UserMessage({ id, room, msg, text, refs, files, annotations, recording,
   // folded into the turn that already consumed it, and the bubble drawn from
   // the journal never offers an edit.
   const canEdit = msg && !steer && own && !isBusy(room);
-  const rec = recording || msg?.recording;
   const attList = files ? files.filter((f) => !f.pickId) : msg?.attachments;
   const annList = annotations || (files ? files.filter((f) => f.pickId) : msg?.annotations);
-  const hasExtras = !!(attList?.length || annList?.length || rec);
+  const hasExtras = !!(attList?.length || annList?.length);
   if (editing) {
     return html`<div class="flex justify-end"><${EditSheet} room=${room} msg=${msg} text=${text} onClose=${() => setEditing(false)} /></div>`;
   }
@@ -670,15 +665,11 @@ function UserMessage({ id, room, msg, text, refs, files, annotations, recording,
   const quote = origin.chat?.quote || '';
   const lost = origin.chat?.lost || 0;
   const shownRefs = referencesFromStored(text, refs || msg?.references);
-  // What the message carried, and the note that it was recorded: a bubble
-  // shows them above it; a block from another thread shows them inside, under
-  // its head, where they read as its own.
+  // What the message carried: a bubble shows its extras above it; a block
+  // from another thread shows them inside, under its head, where they read as its own.
   const block = relay || handoff;
   const extras = html`<${Attachments} room=${room} list=${attList} start=${!!block} />
-    <${Annotations} list=${annList} />
-    ${rec && html`<span class="inline-flex items-center gap-1.5 h-7 pl-2 pr-2.5 rounded-lg border border-line bg-panel text-[11px] text-muted" title=${'Browser recording ' + rec.id}>
-      <${Icon} name="video" size=${12} /> Browser recording · ${rec.status || 'unknown'}
-    </span>`}`;
+    <${Annotations} list=${annList} />`;
   return html`<div class=${cx('group flex flex-col items-end gap-1', enter && 'msg-enter')}>
     ${(chat || steer) && html`<div data-user-meta class="flex items-center gap-1.5 text-[11px] text-faint">
       ${chat && html`<span class="inline-flex items-center gap-1" title=${chat.who ? `Sent by ${chat.who === 'You' ? 'you' : chat.who} through ${chat.channel}` : `Arrived through ${chat.channel}`}>
@@ -1398,7 +1389,7 @@ export function Transcript({ room, scroller, onAnchorLost }) {
       case 'ghosts': return html`<p key=${it.id} class="text-xs text-faint">${it.text}</p>`;
       case 'resync': return html`<div key=${it.id} class="text-xs text-faint">${it.text}</div>`;
       case 'approval': return html`<${ApprovalCard} key=${it.id} room=${r} seg=${it} />`;
-      case 'elicitation': return askInline(it) ? html`<${ElicitationCard} key=${it.id} room=${r} seg=${it} />` : null;
+      case 'elicitation': return askInline(r, it) ? html`<${ElicitationCard} key=${it.id} room=${r} seg=${it} />` : null;
       case 'plan': return html`<${PlanCard} key=${it.id} entries=${it.entries} />`;
       case 'media': return html`<${Attachments} key=${it.id} room=${r} list=${it.attachments} start actions=${mediaAction(r)} player />`;
       case 'delivery': return html`<${Delivery} key=${it.id} room=${r} item=${it} />`;
@@ -1446,8 +1437,8 @@ export function Transcript({ room, scroller, onAnchorLost }) {
         ${withCopy(histEnds)(it, i, false)}
       </${RecycledRow}>`;
     })}
-    ${!!(r.pendingOpen?.text || r.pendingOpen?.files?.length || r.pendingOpen?.recording) && r.pendingOpen.kind === 'send' && html`<${UserMessage} id=${'pending:' + r.id} room=${r} text=${r.pendingOpen.text} refs=${r.pendingOpen.references} files=${r.pendingOpen.files} recording=${r.pendingOpen.recording} pending enter />`}
-    ${!!(r.live?.userText || r.live?.userFiles?.length || r.live?.userAnnotations?.length || r.live?.userRecording) && html`<${UserMessage} id=${'live:' + r.id} room=${r} text=${r.live.userText} refs=${r.live.userRefs} files=${r.live.userFiles} annotations=${r.live.userAnnotations} recording=${r.live.userRecording} pending=${!r.live.terminal} />`}
+    ${!!(r.pendingOpen?.text || r.pendingOpen?.files?.length) && r.pendingOpen.kind === 'send' && html`<${UserMessage} id=${'pending:' + r.id} room=${r} text=${r.pendingOpen.text} refs=${r.pendingOpen.references} files=${r.pendingOpen.files} pending enter />`}
+    ${!!(r.live?.userText || r.live?.userFiles?.length || r.live?.userAnnotations?.length) && html`<${UserMessage} id=${'live:' + r.id} room=${r} text=${r.live.userText} refs=${r.live.userRefs} files=${r.live.userFiles} annotations=${r.live.userAnnotations} pending=${!r.live.terminal} />`}
     ${liveGroups.map((it, i) => html`<${RecycledRow} key=${'live:' + it.id} rowKey=${'live:' + it.id} scroller=${scroller} estimate=${estimateRowHeight(it)} initiallyMounted=${i >= liveGroups.length - START_ROWS}>
       ${withCopy(liveEnds)(it, i, !r.live.terminal && i === liveGroups.length - 1)}
     </${RecycledRow}>`)}

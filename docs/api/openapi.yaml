@@ -137,7 +137,7 @@ tags:
   - name: fusion
     description: Fusions — a lead runtime and one persistent sidekick runtime working one thread together.
   - name: browser
-    description: A thread's browser - live view, annotations, saved logins, recordings, and installing one.
+    description: A thread's browser - live view, annotations, saved logins, and installing one.
   - name: workspace
     description: Files, references, and uploads inside a thread's folders.
   - name: git
@@ -400,7 +400,7 @@ paths:
       description: |
         Removes every room — each delete preempts a running turn rather
         than skipping it — then purges the artifacts only rooms own:
-        uploads, page-mark picks, browser recordings, and saved views
+        uploads, page-mark picks, and saved views
         (the fresh-room view included). When any room fails to delete,
         the global purge is skipped so survivors keep their files; the
         error names the failed ids. On success the cross-thread activity
@@ -2949,7 +2949,7 @@ paths:
       operationId: refreshUsage
       tags: [usage]
       summary: Force one usage read
-      description: Reads the subject now and answers the resulting cached reading.
+      description: Reads the subject now and answers the resulting cached reading. While the provider is limiting usage checks it answers 429 without calling the provider.
       responses:
         "200":
           description: The resulting reading.
@@ -2959,6 +2959,11 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "429":
+          description: The provider is limiting usage checks; the cached reading is unchanged except for its error.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
         "500": { $ref: "#/components/responses/Internal" }
 
   /api/agents/detect:
@@ -5803,7 +5808,7 @@ paths:
         replacement commits through the live-publication seam and then
         cleans the old incarnation's attributable artifacts; warnings on
         the result name what an overwrite removed (picks and their
-        screenshots, recordings, saved thread view, media descriptions —
+        screenshots, saved thread view, media descriptions —
         uploads not linked to picks remain) and what could not be carried
         (`missingUploads`, unavailable references). Requires a same-origin
         `Origin` header.
@@ -6830,7 +6835,7 @@ paths:
       operationId: getThreadView
       tags: [conversations]
       summary: What the owner left in a thread's view
-      description: The WebUI's own document — the unsent draft and the side pane — kept so a reload or another device opens the thread as it was. `{}` with `updatedAt` 0 when nothing is kept.
+      description: The WebUI's own document — the unsent draft, the side pane, and the closed questions the owner dismissed — kept so a reload or another device opens the thread as it was. `{}` with `updatedAt` 0 when nothing is kept.
       responses:
         "200":
           description: The kept view.
@@ -7095,13 +7100,31 @@ paths:
       operationId: reloadBrowser
       tags: [browser]
       summary: Reload the current tab
-      description: Reloads the current tab and answers as the status read does. With no browser open the call answers `409 conflict` (`the thread has no browser open`); a desktop-native room with no tab answers `404 not_found`.
+      description: |
+        Reloads the current tab and answers as the status read does, without
+        waiting for the page to load. The body is optional; `hard: true`
+        bypasses the browser cache, so the page refetches its assets, and
+        leaves cookies, storage, and the profile alone. An unknown field is
+        `400 invalid_argument`. With no browser open the call answers `409
+        conflict` (`the thread has no browser open`); a desktop-native room
+        with no tab answers `404 not_found`.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                hard: { type: boolean, default: false, description: Bypass the browser cache. }
+            example: { hard: true }
       responses:
         "200":
           description: The browser status.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/BrowserStatus" }
+        "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
@@ -7125,6 +7148,77 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
         "501": { $ref: "#/components/responses/NotImplemented" }
+
+  /api/conversations/{conversationId}/browser/zoom:
+    parameters:
+      - $ref: "#/components/parameters/ConversationId"
+    put:
+      operationId: setBrowserZoom
+      tags: [browser]
+      summary: Set the page zoom
+      description: |
+        Sets the page zoom in percent and answers as the status read does.
+        The device keeps its size; the page lays out on fewer or more CSS
+        px. A device preset or an agent's explicit viewport brings the zoom
+        back to 100. With no browser open the call answers `409 conflict`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [percent]
+              properties:
+                percent: { type: integer, minimum: 50, maximum: 200 }
+            example: { percent: 125 }
+      responses:
+        "200":
+          description: The browser status with the new zoom.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BrowserStatus" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/conversations/{conversationId}/browser/find:
+    parameters:
+      - $ref: "#/components/parameters/ConversationId"
+    post:
+      operationId: findInBrowserPage
+      tags: [browser]
+      summary: Find text in the page
+      description: |
+        Marks the text's matches in the page and scrolls the current one
+        into view. The search ignores case and reads only visible text, not
+        form fields or iframes. An empty query removes the marks.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [query]
+              properties:
+                query: { type: string, maxLength: 200 }
+                step: { type: integer, enum: [-1, 0, 1], default: 0, description: "1 moves to the next match, -1 to the previous one, 0 stays." }
+            example: { query: invoice, step: 1 }
+      responses:
+        "200":
+          description: How many matches the page has and which is current.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [matches, active]
+                properties:
+                  matches: { type: integer, minimum: 0, maximum: 1000, description: Counted up to 1000. }
+                  active: { type: integer, minimum: 0, description: "The current match, from 1; 0 without matches." }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
 
   /api/conversations/{conversationId}/browser/device:
     parameters:
@@ -7456,201 +7550,6 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
 
-  /api/conversations/{conversationId}/recording/start:
-    parameters:
-      - $ref: "#/components/parameters/ConversationId"
-    post:
-      operationId: startRecording
-      tags: [browser]
-      summary: Start the thread's browser recording
-      description: |
-        Opens the thread's recording on the open browser and answers as
-        the status read does. Takes no body — a stray body is `400
-        invalid_argument` (`recording routes take no body`). With no
-        browser open the call answers `409 conflict` (`the thread has no
-        browser open`) and never launches one; a recording already
-        running answers `409` (`a recording is already running in this
-        thread`); a desktop-native room with no tab answers `404
-        not_found`. While a desktop bridge lease is live every live
-        native tab records as its own bundle.
-      responses:
-        "200":
-          description: The browser status, `recording` field included.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/BrowserStatus" }
-        "400": { $ref: "#/components/responses/BadRequest" }
-        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
-        "404": { $ref: "#/components/responses/NotFound" }
-        "409": { $ref: "#/components/responses/Conflict" }
-        "503": { $ref: "#/components/responses/Unavailable" }
-
-  /api/conversations/{conversationId}/recording/pause:
-    parameters:
-      - $ref: "#/components/parameters/ConversationId"
-    post:
-      operationId: pauseRecording
-      tags: [browser]
-      summary: Pause the thread's live recording
-      description: |
-        Holds the live recording — capture keeps running while appends
-        drop — and answers as the status read does. Takes no body. No
-        recording answers `409` (`no recording is running in this
-        thread`); one already paused answers `409` (`the recording
-        cannot do that now: recording is paused`).
-      responses:
-        "200":
-          description: The browser status, `recording.status` `paused`.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/BrowserStatus" }
-        "400": { $ref: "#/components/responses/BadRequest" }
-        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
-        "409": { $ref: "#/components/responses/Conflict" }
-
-  /api/conversations/{conversationId}/recording/resume:
-    parameters:
-      - $ref: "#/components/parameters/ConversationId"
-    post:
-      operationId: resumeRecording
-      tags: [browser]
-      summary: Resume a paused recording
-      description: |
-        Reopens appends on the paused recording and answers as the status
-        read does. Takes no body. No recording answers `409` (`no
-        recording is running in this thread`); one not paused answers
-        `409` (`the recording cannot do that now: recording is
-        recording`).
-      responses:
-        "200":
-          description: The browser status, `recording.status` `recording`.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/BrowserStatus" }
-        "400": { $ref: "#/components/responses/BadRequest" }
-        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
-        "409": { $ref: "#/components/responses/Conflict" }
-
-  /api/conversations/{conversationId}/recording/stop:
-    parameters:
-      - $ref: "#/components/parameters/ConversationId"
-    post:
-      operationId: stopRecording
-      tags: [browser]
-      summary: Stop and finalize the thread's live recording
-      description: |
-        Flushes the capture, removes the taps, and finalizes the
-        recording — summary included — then answers as the status read
-        does. Takes no body. No recording answers `409` (`no recording
-        is running in this thread`).
-      responses:
-        "200":
-          description: The browser status, `recording` absent.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/BrowserStatus" }
-        "400": { $ref: "#/components/responses/BadRequest" }
-        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
-        "409": { $ref: "#/components/responses/Conflict" }
-        "503": { $ref: "#/components/responses/Unavailable" }
-
-  /api/conversations/{conversationId}/recordings:
-    parameters:
-      - $ref: "#/components/parameters/ConversationId"
-    get:
-      operationId: listRecordings
-      tags: [browser]
-      summary: A thread's browser recordings
-      description: Recordings are kept in `recordings/` under the data folder for 7 days.
-      responses:
-        "200":
-          description: The thread's recordings.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [data]
-                properties:
-                  data: { type: array, items: { $ref: "#/components/schemas/Recording" } }
-        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
-
-  /api/conversations/{conversationId}/recordings/{recordingId}/summary:
-    parameters:
-      - $ref: "#/components/parameters/ConversationId"
-      - { name: recordingId, in: path, required: true, schema: { type: string, minLength: 1 } }
-    get:
-      operationId: getRecordingSummary
-      tags: [browser]
-      summary: A recording's summary text
-      description: Written when the recording stops; until then the body says so. Never cached.
-      responses:
-        "200":
-          description: The summary.
-          content:
-            text/plain:
-              schema: { type: string }
-        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
-        "404": { $ref: "#/components/responses/NotFound" }
-
-  /api/conversations/{conversationId}/recordings/{recordingId}/events:
-    parameters:
-      - $ref: "#/components/parameters/ConversationId"
-      - { name: recordingId, in: path, required: true, schema: { type: string, minLength: 1 } }
-    get:
-      operationId: listRecordingEvents
-      tags: [browser]
-      summary: A recording's timeline
-      description: Clicks, typing, scrolls, console errors, navigations, network lines, downloads, and the agent's browser tool calls, with secrets masked. Page through it with `after` set to the previous `next`.
-      parameters:
-        - { name: after, in: query, schema: { type: integer, minimum: 0, default: 0 }, description: Return events after this sequence number. }
-        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 1000, default: 200 } }
-        - { name: types, in: query, schema: { type: string }, description: Comma-separated event types to keep. }
-      responses:
-        "200":
-          description: A page of the timeline.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [events, next, done]
-                properties:
-                  events: { type: array, items: { $ref: "#/components/schemas/RecordingEvent" } }
-                  next: { type: integer, description: Cursor for the next page. }
-                  done: { type: boolean, description: Whether the end was reached. }
-        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
-        "404": { $ref: "#/components/responses/NotFound" }
-
-  /api/conversations/{conversationId}/recordings/{recordingId}/network:
-    parameters:
-      - $ref: "#/components/parameters/ConversationId"
-      - { name: recordingId, in: path, required: true, schema: { type: string, minLength: 1 } }
-    get:
-      operationId: listRecordingNetwork
-      tags: [browser]
-      summary: A recording's network lines
-      description: |
-        The request metadata `network.jsonl` keeps apart from the
-        timeline — stage lines with method, url, status, mime, timing,
-        and error fields, secrets masked. Page through it with `after`
-        set to the previous `next`.
-      parameters:
-        - { name: after, in: query, schema: { type: integer, minimum: 0, default: 0 }, description: Return lines after this sequence number. }
-        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 1000, default: 200 } }
-      responses:
-        "200":
-          description: A page of network lines.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [lines, next, done]
-                properties:
-                  lines: { type: array, items: { type: object }, description: One network.jsonl line per entry. }
-                  next: { type: integer, description: Cursor for the next page. }
-                  done: { type: boolean, description: Whether the end was reached. }
-        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
-        "404": { $ref: "#/components/responses/NotFound" }
-
   /api/browser/history:
     get:
       operationId: browserHistory
@@ -7822,6 +7721,27 @@ paths:
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
 
+  /api/conversations/{conversationId}/browser/tabs/{tab}/icon/{icon}:
+    parameters:
+      - { name: conversationId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: tab, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: icon, in: path, required: true, schema: { type: string, minLength: 1 }, description: "The tab's `icon`." }
+    get:
+      operationId: getConversationBrowserTabIcon
+      tags: [browser]
+      summary: A tab's site icon
+      description: The image the tab's `icon` names, at most 256 KB, loaded through the tab's own browser profile. Once the tab shows another icon this address is `404`.
+      responses:
+        "200":
+          description: The image, cacheable for good.
+          headers:
+            Cache-Control: { schema: { type: string } }
+          content:
+            image/*:
+              schema: { type: string, format: binary }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
   /api/conversations/{conversationId}/browser/tabs/{tab}:
     parameters:
       - { name: conversationId, in: path, required: true, schema: { type: string, minLength: 1 } }
@@ -7830,7 +7750,7 @@ paths:
       operationId: closeConversationBrowserTab
       tags: [browser]
       summary: Close a tab
-      description: The most recently active remaining tab becomes active. Closing the last tab ends the thread's browser. Closing the tab a recording runs on ends that recording's events.
+      description: The most recently active remaining tab becomes active. Closing the last tab ends the thread's browser.
       responses:
         "204": { description: Closed. }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
@@ -10633,6 +10553,9 @@ components:
     AccessCategory:
       type: string
       enum: [read_workspace, write_workspace, exec, network_egress, send_files, browser, memory]
+      description: >-
+        `browser` works only with `network_egress` beside it and needs no `mcpServers` entry. A grant that covers the
+        whole host drives the owner's own browser; any other grant drives a separate browser that belongs to the chat.
     AccessRuntime:
       type: string
       enum: [harness, agent, studio]
@@ -11445,8 +11368,8 @@ components:
         `targetTurnId` names the turn a steer targeted
         when it was accepted; a record is not listed while that turn is still live in this process, `origin` is the acceptance's provenance
         kind. `input` carries the restorable submission resolved for the
-        draft — references, live upload refs, annotation notes, the
-        recording, and `missing` naming what could not be restored — so
+        draft — references, live upload refs, annotation notes,
+        and `missing` naming what could not be restored — so
         a recalled input returns to the draft as it was sent.
       properties:
         inputId:
@@ -11473,8 +11396,7 @@ components:
         in `missing` instead. `notes` is one readable line per stored
         annotation — the pick id is gone, so a mark restores as text,
         never as a live annotation — with its screenshot as an upload
-        ref when it still exists. `recording` appears only while the
-        recording still resolves; what cannot come back is named in
+        ref when it still exists. What cannot come back is named in
         `missing`, never silently dropped.
       properties:
         references:
@@ -11505,17 +11427,10 @@ components:
             properties:
               text: { type: string, description: "The mark as a readable draft line — badge number, the owner's comment, and what the mark named." }
               screenshot: { $ref: "#/components/schemas/Upload" }
-        recording:
-          type: object
-          required: [id, status]
-          properties:
-            id: { type: string }
-            status: { type: string }
-            summary: { type: string }
         missing:
           type: array
           items: { type: string }
-          description: Names of stored parts that no longer resolve — deleted uploads, a gone recording, an unpaired annotation screenshot.
+          description: Names of stored parts that no longer resolve — deleted uploads, an unpaired annotation screenshot.
       additionalProperties: false
 
     QueuedInput:
@@ -11602,7 +11517,6 @@ components:
               pickId: { type: string }
               comment: { type: string }
               screenshot: { type: boolean }
-        recordingId: { type: string }
       additionalProperties: false
 
     Page:
@@ -11775,13 +11689,6 @@ components:
               descriptor:
                 type: object
                 description: What the page said about the mark (kind element, region, or page; selector, tag, name, rect, page URL, viewport, style, …).
-        recording:
-          type: object
-          required: [id, status]
-          description: The browser recording a user message attached; the summary is model context and is not served.
-          properties:
-            id: { type: string }
-            status: { type: string }
         deliveryFailures:
           type: array
           description: 'The chats that refused this reply, recorded on the reply itself, so a client draws a refusal line from the record instead of inferring delivery from the absence of a receipt.'
@@ -11834,7 +11741,7 @@ components:
         channel: { type: string, description: 'The channel that delivered it — `whatsapp` or `telegram`.' }
         sender: { type: string, description: The sender's display name in a group; empty in a private chat. }
         owner: { type: boolean, description: "The sender resolved to the owner's contact. A hint for the model, not authentication." }
-        quote: { type: string, description: 'The message this one replies to, on one line, at most 120 runes; empty when it replies to nothing.' }
+        quote: { type: string, description: 'The message this one replies to, on one line, at most 4096 runes; empty when it replies to nothing.' }
         lost: { type: integer, description: Files the sender attached that could not be passed on. }
       additionalProperties: false
 
@@ -12893,8 +12800,8 @@ components:
           additionalProperties: false
         skills:
           type: object
-          required: [improvement]
-          description: Skill improvement mode. Finished-turn hooks read it live; a PATCH applies on the next finished turn without a restart.
+          required: [improvement, review, builder]
+          description: Skill improvement mode and the skills jobs' own settings. Finished-turn hooks read them live; a PATCH applies on the next finished turn, review pass, or build without a restart.
           properties:
             improvement:
               type: string
@@ -12905,6 +12812,24 @@ components:
                 `suggest` may propose. Skills admin routes stay mounted in
                 every mode (D-37); pending proposals stay decidable. Any other
                 value is `400` and `detail` names `skills.improvement`.
+            review:
+              type: object
+              required: [cadence, model]
+              description: The skill review pass's cadence and model pick.
+              properties:
+                cadence:
+                  type: integer
+                  minimum: 0
+                  description: Tool calls a thread makes before its next review; a higher number means fewer reviews, `0` turns the pass off. Read live.
+                model: { $ref: "#/components/schemas/SkillModelRole" }
+              additionalProperties: false
+            builder:
+              type: object
+              required: [model]
+              description: The skill builder room's model pick.
+              properties:
+                model: { $ref: "#/components/schemas/SkillModelRole" }
+              additionalProperties: false
           additionalProperties: false
         memory:
           type: object
@@ -13019,6 +12944,22 @@ components:
       required: [provider, model]
       description: A provider model for an app job — provider-only, never an agent. `embedding` (vectors for memory) and `rerank` (reorders memory search, only while `memory.rerank` is on) are used by memory. `guard` judges what a contact's turn may do (ADR-0015 §4) — a provider and model, no effort. `transcription` (speech to text) is stored for later, and `image`, `video`, `speech`, `music` (media generation) pick the model each media role and studio kind runs. Settings offers each only the models whose `modelType` is the matching kind; a rerank role never takes an untyped model.
       properties:
+        provider: { type: string }
+        model: { type: string }
+      additionalProperties: false
+
+    SkillModelRole:
+      type: object
+      required: [agent, provider, model]
+      description: >-
+        The model for a skills job — the review pass (`skills.review.model`)
+        or the builder room (`skills.builder.model`). Names an agent the CLI
+        may have set — the page clears it, since no agent can serve these
+        jobs, which need the harness tool surface — or a `provider`+`model`
+        pair, never both. Empty follows the role's fallback: `models.utility`
+        for review, `models.chat` for the builder.
+      properties:
+        agent: { type: string }
         provider: { type: string }
         model: { type: string }
       additionalProperties: false
@@ -13270,7 +13211,7 @@ components:
             additionalProperties: false
         counts:
           type: object
-          description: "Extend mode only — staged items placed per backup category (`chats` counts rooms, `uploads` covers `uploads/` and `picks/`, `logs` covers `recordings/` children and the whole staged logs tree under `logs/restored-<timestamp>`, `settings`/`credentials` count their payload items) plus the merged domain-document totals (`projects`, `automations`, `mcp_servers`, `channel_settings`, `memories`). Absent for replace."
+          description: "Extend mode only — staged items placed per backup category (`chats` counts rooms, `uploads` covers `uploads/` and `picks/`, `logs` covers the whole staged logs tree under `logs/restored-<timestamp>`, `settings`/`credentials` count their payload items) plus the merged domain-document totals (`projects`, `automations`, `mcp_servers`, `channel_settings`, `memories`). Absent for replace."
           additionalProperties: { type: integer, minimum: 0 }
         skipped:
           type: array
@@ -14332,7 +14273,7 @@ components:
             agentLock: { type: boolean }
         profile: { type: string }
         native: { type: boolean, description: "True while a desktop bridge lease answers; then tabs lists every tab, one entry included, with the active one marked." }
-        tabs: { type: array, items: { $ref: "#/components/schemas/BrowserTab" }, description: "The room's tabs — present while native is true." }
+        tabs: { type: array, items: { $ref: "#/components/schemas/BrowserTab" }, description: "Every tab of the thread, one entry included." }
         annotation:
           type: object
           description: "The annotate mode — present only while a desktop bridge lease is live. `armed` while the in-page picker listens for the owner's pointer; `pick` is the last pick it recorded — element or region — absent until the first pick and after disarm or navigation."
@@ -14358,13 +14299,6 @@ components:
                 action: { type: string, enum: [add, cancel] }
                 comment: { type: string }
                 screenshot: { type: boolean }
-        recording:
-          type: object
-          description: "The live recording — present in both modes while one runs, the same object the live view's state frame carries."
-          required: [id, status]
-          properties:
-            id: { type: string }
-            status: { type: string, enum: [recording, paused] }
         loginOffer:
           type: object
           description: "A login the page just submitted, waiting for the owner's save or dismiss — present in both modes while one waits, the same object the live view's state frame carries. Answer it with POST …/browser/login-offer."
@@ -14477,15 +14411,16 @@ components:
         url: { type: string }
         title: { type: string }
         active: { type: boolean, description: "The tab the browser tools and the live view act on." }
+        icon: { type: string, description: "Names the site's icon for the tab icon route; absent when the site has none." }
     BrowserState:
       type: object
       description: The thread's open browser, as the status read reports it.
       required: [page, device, lease, profile, native]
       properties:
         native: { type: boolean, description: "True while a desktop bridge lease answers: the thread's browser is the desktop shell's Chromium tabs, shown in the Browser panel of the desktop window." }
-        tabs: { type: array, items: { $ref: "#/components/schemas/BrowserTab" }, description: "The thread's tabs on the active tab's state — under a desktop bridge lease every tab is listed, otherwise only when there is more than one." }
-        page: { type: object, properties: { url: { type: string }, title: { type: string }, width: { type: integer }, height: { type: integer }, loading: { type: boolean, description: Whether the main frame is loading. } } }
-        device: { type: object, description: preset, width, height, dpr, mobile, touch, and userAgent when set. }
+        tabs: { type: array, items: { $ref: "#/components/schemas/BrowserTab" }, description: "Every tab of the thread, one entry included, on the active tab's state." }
+        page: { type: object, properties: { url: { type: string }, title: { type: string }, width: { type: integer }, height: { type: integer }, loading: { type: boolean, description: Whether the main frame is loading. }, canGoBack: { type: boolean, description: Whether the tab has an earlier history entry. }, canGoForward: { type: boolean, description: Whether the tab has a later history entry. }, error: { type: object, required: [url, code], description: 'Present while the tab shows a page that failed to load.', properties: { url: { type: string, description: The address that failed. }, code: { type: string, description: 'Chromium''s error name without net::, for example ERR_NAME_NOT_RESOLVED.' } } } } }
+        device: { type: object, description: preset, width, height, dpr, mobile, touch, userAgent when set, and zoom in percent when it is not 100. }
         lease: { type: object, properties: { controller: { type: string }, agentLock: { type: boolean } } }
         profile: { type: string }
     BrowserLogin:
@@ -14517,37 +14452,6 @@ components:
               label: { type: string }
               detail: { type: string, description: "The exact download or command, shown before anything runs." }
               needsRoot: { type: boolean }
-    Recording:
-      type: object
-      required: [id, sessionId, conversationId, profile, status, createdAt, startedAt, lastSeq, counts]
-      properties:
-        id: { type: string }
-        sessionId: { type: string }
-        conversationId: { type: string }
-        profile: { type: string }
-        status: { type: string }
-        env: { type: string }
-        createdAt: { type: integer, format: int64, description: Unix milliseconds. }
-        startedAt: { type: integer, format: int64 }
-        endedAt: { type: integer, format: int64 }
-        lastSeq: { type: integer, format: int64 }
-        counts:
-          type: object
-          properties:
-            events: { type: integer, format: int64 }
-            annotations: { type: integer, format: int64 }
-            errors: { type: integer, format: int64 }
-        interruptedReason: { type: string }
-        truncated: { type: boolean }
-    RecordingEvent:
-      type: object
-      required: [seq, ts, origin, type]
-      properties:
-        seq: { type: integer, format: int64 }
-        ts: { type: integer, format: int64, description: Unix milliseconds. }
-        origin: { type: string }
-        type: { type: string }
-        data: { description: The event's own payload. }
     Memory:
       type: object
       required: [id, scope, type, name, description, body, source, status, freshness, createdAt, updatedAt, verifiedAt, recalls]

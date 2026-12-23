@@ -18,6 +18,21 @@ checks.
 | Privacy | Redaction and trust boundaries | Log-scrubbing assertion |
 | Live smoke | Current model/endpoint capability and auth | Minimal, cost-bounded request; never store secrets |
 
+## Local fake provider
+
+[FakeAgents](https://github.com/jahrulnr/FakeAgents) (MIT) is a deterministic
+simulator for the Contract, Parser, Failure and Agent layers: OpenAI Chat
+Completions and Responses, Anthropic Messages, and OpenRouter-style routes,
+including streaming and tool calls. `fakeagents serve` listens on
+`http://127.0.0.1:11110` (OpenAI base URL `/v1`), and `fakeagents acp` is an
+ACP agent over stdio. Force a failure with a prompt directive such as
+`[[fakeagents:rate-limit]]`, `[[fakeagents:mid-stream-abort]]` or
+`[[fakeagents:truncated]]`. Go tests can mount it as an `http.Handler`.
+
+It fabricates output and can emit real tool calls that your app will execute,
+so run tool loops against disposable data. A pass does not prove that a real
+provider or model behaves the same way.
+
 ## Minimum contract scenarios
 
 For each endpoint family, cover the scenarios it supports:

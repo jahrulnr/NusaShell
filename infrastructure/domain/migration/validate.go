@@ -252,7 +252,7 @@ func (s Selection) Validate() error {
 	for _, surfaces := range [][]SurfaceID{s.Requested, s.Effective} {
 		seen := map[SurfaceID]bool{}
 		for _, surface := range surfaces {
-			if !IsSelectable(surface) || seen[surface] {
+			if !IsKnownSurface(surface) || seen[surface] {
 				return fmt.Errorf("%w: selection surface", ErrSelectionConflict)
 			}
 			seen[surface] = true

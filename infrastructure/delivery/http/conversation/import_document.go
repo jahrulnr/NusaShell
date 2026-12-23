@@ -366,11 +366,6 @@ func importMessage(dto messageDTO) (entity.Message, error) {
 		}
 		m.SetAnnotations(anns)
 	}
-	if dto.Recording != nil {
-		// The export carries id and status only; the model-facing summary
-		// is not part of the wire shape.
-		m.SetRecording(&valueobject.RecordingRef{ID: dto.Recording.ID, Status: dto.Recording.Status})
-	}
 	return m, nil
 }
 

@@ -10,15 +10,10 @@ import (
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
-// DeleteFileReport counts the room-scoped artifacts a delete removed:
-// the screenshots picks pointed at, the pick records themselves, and
-// the room's browser recordings. Ordinary uploads are owner-scoped and
-// are never counted here — drafts and other rooms may still reference
-// them.
+// DeleteFileReport counts the room-scoped artifacts a delete removed.
 type DeleteFileReport struct {
-	Uploads    int
-	Picks      int
-	Recordings int
+	Uploads int
+	Picks   int
 }
 
 // DeleteReport is what one room delete removed: the message count read
@@ -115,9 +110,9 @@ func (app *ConversationApp) DeleteReport(ctx context.Context, convID string, req
 }
 
 // cleanupDeletedFiles removes the artifacts only the removed room owned:
-// its thread view, the media descriptions its files produced, the picks
-// its pages made — each naming the screenshot upload it points at — and
-// its browser recordings. Ordinary uploads are owner-scoped and stay;
+// its thread view, the media descriptions its files produced, and the
+// picks its pages made — each naming the screenshot upload it points at.
+// Ordinary uploads are owner-scoped and stay;
 // only a pick's own linked screenshot goes. Every cleanup runs detached
 // like the view cleanup: the room is already gone, so an abandoned caller
 // must not leave its artifacts behind, and a failure never turns a
@@ -135,7 +130,7 @@ func (app *ConversationApp) cleanupDeletedFiles(ctx context.Context, convID stri
 		_ = descriptions.Purge(convID)
 	}
 	app.mu.Lock()
-	picks, recordings, uploads, feedbacks := app.picks, app.recordings, app.uploads, app.feedbacks
+	picks, uploads, feedbacks := app.picks, app.uploads, app.feedbacks
 	app.mu.Unlock()
 	if picks != nil {
 		if removed, perr := picks.DeleteConversation(clean, convID); perr == nil {
@@ -152,11 +147,6 @@ func (app *ConversationApp) cleanupDeletedFiles(ctx context.Context, convID stri
 			}
 		}
 	}
-	if recordings != nil {
-		if n, perr := recordings.DeleteConversation(clean, convID); perr == nil {
-			files.Recordings = n
-		}
-	}
 	if feedbacks != nil {
 		_, _ = feedbacks.DeleteConversation(clean, convID)
 	}
@@ -164,7 +154,7 @@ func (app *ConversationApp) cleanupDeletedFiles(ctx context.Context, convID stri
 }
 
 // DeleteAll removes every stored conversation, then the artifacts that
-// only threads own — uploads, picks, recordings, and the saved views.
+// only threads own — uploads, picks, and the saved views.
 // Rooms delete one at a time: each Delete preempts a running turn, so a
 // busy thread is cancelled, not skipped. A room already gone between
 // List and its turn (404) still counts as deleted — the end state is the
@@ -223,11 +213,6 @@ func (app *ConversationApp) DeleteAll(ctx context.Context) (int, error) {
 	}
 	if app.picks != nil {
 		if err := app.picks.Purge(ctx); err != nil {
-			return deleted, err
-		}
-	}
-	if app.recordings != nil {
-		if err := app.recordings.Purge(ctx); err != nil {
 			return deleted, err
 		}
 	}

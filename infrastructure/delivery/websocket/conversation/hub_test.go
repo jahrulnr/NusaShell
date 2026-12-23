@@ -575,6 +575,7 @@ func TestTurnSendValidation(t *testing.T) {
 		{"send with afterSeq", `{"type":"turn.send","requestId":"r","afterSeq":3,"payload":{"content":"x"}}`, "invalid_argument", "r"},
 		{"missing payload", `{"type":"turn.send","requestId":"r"}`, "invalid_argument", "r"},
 		{"payload unknown field", `{"type":"turn.send","requestId":"r","payload":{"content":"x","extra":1}}`, "invalid_argument", "r"},
+		{"retired recordingId field", `{"type":"turn.send","requestId":"r","payload":{"content":"x","recordingId":"rec_1"}}`, "invalid_argument", "r"},
 		{"unknown environment", `{"type":"turn.send","requestId":"r","payload":{"content":"x","environment":"cloud"}}`, "invalid_argument", "r"},
 		{"bad conversationId", `{"type":"turn.send","requestId":"r","conversationId":"a/b","payload":{"content":"x"}}`, "invalid_argument", "r"},
 		{"dotdot conversationId", `{"type":"turn.send","requestId":"r","conversationId":"..","payload":{"content":"x"}}`, "invalid_argument", "r"},

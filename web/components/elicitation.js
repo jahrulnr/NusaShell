@@ -334,7 +334,7 @@ export function QuestionDock({ room }) {
             <div class="font-medium break-words">${r.message || 'The agent asked a question'}</div>
             <div class="text-muted mt-1">${CLOSED[seg.status] || ''}</div>
           </div>
-          <${Button} kind="ghost" onClick=${() => { dismissAsk(r.id); emit(); }}>Dismiss</${Button}>
+          <${Button} kind="ghost" onClick=${() => { dismissAsk(room, r.id); emit(); }}>Dismiss</${Button}>
         </div>`}
   </div>`;
 }

@@ -59,7 +59,7 @@ func (b *authBrowser) Session(string) (dservice.BrowserSession, bool) {
 // with the given session and login vault.
 func authFixture(t *testing.T, session *authSession, repo *loginRepoFake) *App {
 	t.Helper()
-	return New(&authBrowser{session: session}, nil, repo, nil, nil)
+	return New(&authBrowser{session: session}, nil, repo, nil)
 }
 
 func authPromptState() dservice.BrowserState {

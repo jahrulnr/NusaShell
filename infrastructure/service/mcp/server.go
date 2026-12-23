@@ -84,6 +84,11 @@ type Server struct {
 	Version string
 	Tools   []Tool
 	Call    func(ctx context.Context, name string, args json.RawMessage) (Result, error)
+
+	// callers, on an in-process server, binds each tools/call to the
+	// context of the client call it came from. Nil for a server on a
+	// real stream, where the serving context is the only one there is.
+	callers *callers
 }
 
 // Serve answers MCP requests from in on out until in closes; ctx bounds
@@ -168,7 +173,22 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, s Server) error {
 				} `json:"_meta"`
 			}
 			_ = json.Unmarshal(req.Params, &p)
-			callCtx, stop := context.WithCancel(ctx)
+			callCtx := ctx
+			if s.callers != nil {
+				bound, ok := s.callers.bind(ctx, string(id))
+				if !ok {
+					// Without its caller's values the call would read as
+					// an unscoped owner call; it must not run.
+					res := ErrorResult("the caller has gone")
+					if res.Content == nil {
+						res.Content = []Content{}
+					}
+					reply(id, res, nil, framed)
+					continue
+				}
+				callCtx = bound
+			}
+			callCtx, stop := context.WithCancel(callCtx)
 			// A client that names a progress token gets a reporter: the
 			// call's own progress reaches it while the handler blocks.
 			if p.Meta != nil {

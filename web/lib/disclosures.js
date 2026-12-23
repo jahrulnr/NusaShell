@@ -13,7 +13,7 @@ export const ACP_CONTACT_NOTICE = "For contacts other than the owner, NusaShell 
 // and audio sentences. threads and chat have no entry: their empty value is an
 // automatic pick, not off.
 export const ROLE_OFF = {
-  utility: 'With Utility off, NusaShell skips automatic thread titles, Git commit message drafts, and memory suggestions after compaction. Skill improvement needs its own model under skills.review.model.',
+  utility: 'With Utility off, NusaShell skips automatic thread titles, Git commit message drafts, and memory suggestions after compaction. Skill review follows Utility unless it has its own model.',
   worker: 'With Workers off, a thread’s request to spawn a worker is refused until you pick a model here.',
   guard: 'Unassigned: every guarded checkpoint denies until you pick a decision model.',
   embedding: 'With Embedding off, memory recall and thread search match words only.',
@@ -34,19 +34,29 @@ export const ROLE_OFF = {
 // worker spawns.
 export const STUDIO_NEEDS_PROVIDER = 'Bind provider image, video, speech, and music models, so none can be opened.';
 
+// What an agent-only install leaves closed for the skills roles (#368):
+// neither takes an agent, and while their fallback roles are agent-bound or
+// empty nothing provider-side can serve them. They are not ROLE_OFF rows —
+// an empty pick follows the fallback, it is not off — so the agent-only
+// summary names them here instead.
+export const ROLE_NEEDS_PROVIDER = {
+  'skill-review': 'Skill review does not run without one.',
+  'skill-builder': 'Skill builds do not start without one.',
+};
+
 // What an access policy's grants reach, keyed by tool category
 // (server: infrastructure/domain/valueobject/accesspolicy.go AccessCategory).
 // The policy detail renders one row per grant, present or absent. GRANT_INERT
 // is a grant held but not yet usable: exec runs under the whole host or every
-// guard checkpoint, browser under the whole host, and owner memory under its
-// scope (Validate refuses owner scope on any other id).
+// guard checkpoint, browser with the network grant beside it, and owner memory
+// under its scope (Validate refuses owner scope on any other id).
 export const GRANT_EFFECT = {
   read_workspace: 'read_file, read_media, search, workspace, and project_context work only inside the granted folders.',
   write_workspace: 'write_file and apply_patch may change files inside the granted folders.',
   exec: 'exec, exec_session, and write_stdin run in the room\'s folder as you, with no sandbox, while all three guard checks are on — each command is judged by the guard. The owner policy runs them unguarded.',
   network_egress: 'web_search, web_fetch, web_search_media, and web_answer reach the internet, and an external MCP server may attach over a remote transport.',
   send_files: 'A reply on a chat channel may carry a file.',
-  browser: 'The browser MCP server — only when the policy also covers the whole host.',
+  browser: 'The browser tools. The owner policy drives your own browser. On any other policy each chat gets a separate browser that keeps its own cookies and logins and opens public sites only; a group shares one. It needs a provider model there: most ACP agents’ browser calls are refused.',
   memory: 'The memory tools — only when the policy also holds the owner memory scope.',
 };
 
@@ -62,11 +72,11 @@ export const GRANT_ABSENT = {
 
 export const GRANT_INERT = {
   exec: 'Granted, and inert: commands run only while all three guard checks are on.',
-  browser: 'Granted, and inert: only the owner policy covers the whole host, so the browser server never attaches.',
+  browser: 'Granted, and inert: the browser also needs the Network grant.',
   memory: 'Granted, and inert: only the owner policy holds the owner memory scope, so no owner memory is read.',
 };
 
-export const GRANT_MCP_RULE = 'A bundled server attaches only for memory with owner memory, or browser with the whole host; every other bundled server is never handed to a contact, and an external one only over a remote transport with network granted.';
+export const GRANT_MCP_RULE = 'A bundled server attaches only for memory with owner memory, or browser with the Browser and Network grants; every other bundled server is never handed to a contact, and an external one only over a remote transport with network granted.';
 
 export const GRANT_NO_PROMISE = 'A grant says what a contact may reach; it does not sandbox what it reaches.';
 

@@ -923,77 +923,6 @@ func TestSteerRichPayload(t *testing.T) {
 	_ = readUntil(t, ws, "turn.completed")
 }
 
-// turn.steer refuses a recording: it folds into the message that owns
-// it, and several steers would share one. turn.send takes it — the ref
-// resolves through the same Recorded seam the app exposes.
-func TestSteerRejectsRecording(t *testing.T) {
-	b := newBlockedTurn()
-	h := newHub(t, stubSender{fn: b.send})
-	steerBox(h)
-	uploads := &spyUploads{}
-	h.UseUploads(uploads)
-	ws := dial(t, h)
-
-	sendCommand(t, ws, `{"type":"turn.send","requestId":"s1","conversationId":"room","payload":{"content":"x"}}`)
-	f := readUntil(t, ws, "turn.opened")
-	convID, turnID := f.ConversationID, f.TurnID
-	<-b.started
-
-	sendCommand(t, ws, fmt.Sprintf(`{"type":"turn.steer","requestId":"st-rec","conversationId":%q,"turnId":%q,"payload":{"content":"go","recordingId":"rec_1"}}`, convID, turnID))
-	if f := readFrame(t, ws); f.Type != "error" || f.Code != "invalid_argument" ||
-		f.Message != "a recording belongs to a new message; stop the turn and send it" {
-		t.Fatalf("steer with recording %+v", f)
-	}
-	if uploads.recordedCalls != 0 {
-		t.Fatalf("Recorded was called for a steer: %d", uploads.recordedCalls)
-	}
-	close(b.release)
-	_ = readUntil(t, ws, "turn.completed")
-}
-
-func TestSendResolvesRecording(t *testing.T) {
-	b := newBlockedTurn()
-	h := newHub(t, stubSender{fn: b.send})
-	steerBox(h)
-	uploads := &spyUploads{ref: &valueobject.RecordingRef{ID: "rec_9", Status: "completed", Summary: "s"}}
-	h.UseUploads(uploads)
-	ws := dial(t, h)
-
-	// An unknown recording rejects the send with the resolver's error.
-	uploads.err = fmt.Errorf("recording is gone")
-	sendCommand(t, ws, `{"type":"turn.send","requestId":"bad","conversationId":"room","payload":{"recordingId":"rec_gone"}}`)
-	if f := readFrame(t, ws); f.Type != "error" || f.Code != "invalid_argument" ||
-		!strings.Contains(f.Message, "recordingId") {
-		t.Fatalf("unknown recording %+v", f)
-	}
-	uploads.err = nil
-
-	sendCommand(t, ws, `{"type":"turn.send","requestId":"s1","conversationId":"room","payload":{"recordingId":"rec_9"}}`)
-	if f := readUntil(t, ws, "turn.opened"); f.Type != "turn.opened" {
-		t.Fatalf("recording-only send %+v", f)
-	}
-	if uploads.recordedCalls != 2 || uploads.lastID != "rec_9" {
-		t.Fatalf("Recorded calls = %d id %q", uploads.recordedCalls, uploads.lastID)
-	}
-	close(b.release)
-	_ = readUntil(t, ws, "turn.completed")
-}
-
-// spyUploads is stubUploads plus a Recorded probe.
-type spyUploads struct {
-	stubUploads
-	ref           *valueobject.RecordingRef
-	err           error
-	recordedCalls int
-	lastID        string
-}
-
-func (s *spyUploads) Recorded(_ context.Context, _, id string) (*valueobject.RecordingRef, error) {
-	s.recordedCalls++
-	s.lastID = id
-	return s.ref, s.err
-}
-
 // stubUploads resolves every named upload to one fixed attachment.
 type stubUploads struct{}
 
@@ -1008,8 +937,4 @@ func (stubUploads) Uploaded(context.Context, []string) ([]valueobject.Attachment
 
 func (stubUploads) Annotated(context.Context, string, []appconversation.AnnotationInput) ([]valueobject.Annotation, []valueobject.Attachment, error) {
 	return nil, nil, nil
-}
-
-func (stubUploads) Recorded(context.Context, string, string) (*valueobject.RecordingRef, error) {
-	return nil, nil
 }

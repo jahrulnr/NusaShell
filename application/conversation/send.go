@@ -71,10 +71,9 @@ func (app *ConversationApp) Send(
 		Attachments: attachments,
 		References:  opts.References,
 		Annotations: opts.Annotations,
-		Recording:   opts.Recording,
 	}
 	if in.Empty() {
-		return SendResult{}, apperror.New(400, "empty message", fmt.Errorf("send has no text, attachments, annotations, or recording"))
+		return SendResult{}, apperror.New(400, "empty message", fmt.Errorf("send has no text, attachments, or annotations"))
 	}
 	if err := valueobject.CheckReferences(message, opts.References); err != nil {
 		return SendResult{}, apperror.New(400, "invalid references", err)

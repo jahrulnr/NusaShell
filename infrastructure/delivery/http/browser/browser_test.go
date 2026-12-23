@@ -2,9 +2,9 @@ package httpbrowser
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -55,6 +55,7 @@ func TestStartAnswersLikeStatus(t *testing.T) {
 	svc := &fakeService{state: dservice.BrowserState{
 		Page:    dservice.BrowserPage{URL: "https://example.com/", Title: "Example"},
 		Profile: "default",
+		Tabs:    []dservice.BrowserTab{{ID: "t1", Active: true}},
 	}}
 	w := post(t, svc, `{"url":"example.com"}`)
 	if w.Code != 200 {
@@ -63,7 +64,7 @@ func TestStartAnswersLikeStatus(t *testing.T) {
 	if len(svc.started) != 1 || svc.started[0] != "c_1 example.com" {
 		t.Fatalf("started = %v", svc.started)
 	}
-	for _, want := range []string{`"open":true`, `"url":"https://example.com/"`, `"profile":"default"`} {
+	for _, want := range []string{`"open":true`, `"url":"https://example.com/"`, `"profile":"default"`, `"canGoBack":false,"canGoForward":false`, `"tabs":[{"id":"t1"`} {
 		if !strings.Contains(w.Body.String(), want) {
 			t.Errorf("body lacks %s: %s", want, w.Body)
 		}
@@ -110,7 +111,7 @@ func (h *historyService) Visited(_ context.Context, profile, query string, limit
 type controlService struct {
 	Service
 	steps   []int
-	reloads int
+	reloads []bool
 	stops   int
 	devices []string
 	err     error
@@ -121,8 +122,8 @@ func (f *controlService) History(_ context.Context, _ string, step int) (appbrow
 	return appbrowser.Result{}, f.err
 }
 
-func (f *controlService) Reload(context.Context, string) error {
-	f.reloads++
+func (f *controlService) Reload(_ context.Context, _ string, hard bool) error {
+	f.reloads = append(f.reloads, hard)
 	return f.err
 }
 
@@ -193,8 +194,40 @@ func TestReloadAndStopAnswerStatus(t *testing.T) {
 			t.Fatalf("%s: status %d: %s", path, w.Code, w.Body)
 		}
 	}
-	if svc.reloads != 1 || svc.stops != 1 {
-		t.Fatalf("reloads %d stops %d", svc.reloads, svc.stops)
+	if len(svc.reloads) != 1 || svc.stops != 1 {
+		t.Fatalf("reloads %v stops %d", svc.reloads, svc.stops)
+	}
+}
+
+// The reload body is optional; hard is its only field, and anything else
+// is refused before the service runs.
+func TestReloadHardBody(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want []bool
+	}{
+		{"", []bool{false}},
+		{`{"hard":true}`, []bool{true}},
+		{`{}`, []bool{false}},
+	} {
+		svc := &controlService{}
+		w := call(t, svc, http.MethodPost, "/api/conversations/c_1/browser/reload", tc.body)
+		if w.Code != 200 || !strings.Contains(w.Body.String(), `"open":true`) {
+			t.Fatalf("%q: status %d: %s", tc.body, w.Code, w.Body)
+		}
+		if !reflect.DeepEqual(svc.reloads, tc.want) {
+			t.Fatalf("%q: reloads = %v, want %v", tc.body, svc.reloads, tc.want)
+		}
+	}
+	for _, body := range []string{`{"hard":true,"x":1}`, `{"hard":"yes"}`} {
+		svc := &controlService{}
+		w := call(t, svc, http.MethodPost, "/api/conversations/c_1/browser/reload", body)
+		if w.Code != 400 || !strings.Contains(w.Body.String(), "invalid_argument") {
+			t.Fatalf("%s: status %d body %s", body, w.Code, w.Body)
+		}
+		if len(svc.reloads) != 0 {
+			t.Fatalf("%s: service called: %v", body, svc.reloads)
+		}
 	}
 }
 
@@ -363,174 +396,6 @@ func TestStatusWithoutAnnotationField(t *testing.T) {
 	}}
 	w := call(t, svc, http.MethodGet, "/api/conversations/c_1/browser", "")
 	if w.Code != 200 || strings.Contains(w.Body.String(), "annotation") {
-		t.Fatalf("status %d: %s", w.Code, w.Body)
-	}
-}
-
-// recordingService records the four control routes' calls and answers a
-// status carrying the live recording, like the App does once one runs.
-type recordingService struct {
-	Service
-	started, paused, resumed, stopped int
-	env                               string
-	startErr, stepErr, stopErr        error
-	state                             dservice.BrowserState
-	meta                              drepo.RecordingMeta
-	reader                            drepo.RecordingReader
-	recErr                            error
-}
-
-func (f *recordingService) StartRecording(_ context.Context, _, env string) (drepo.RecordingMeta, error) {
-	f.started++
-	f.env = env
-	return f.meta, f.startErr
-}
-func (f *recordingService) PauseRecording(string) error {
-	f.paused++
-	return f.stepErr
-}
-func (f *recordingService) ResumeRecording(string) error {
-	f.resumed++
-	return f.stepErr
-}
-func (f *recordingService) StopRecording(string) (drepo.RecordingMeta, error) {
-	f.stopped++
-	return f.meta, f.stopErr
-}
-func (f *recordingService) Status(context.Context, string) (dservice.BrowserState, bool, error) {
-	return f.state, true, nil
-}
-func (f *recordingService) Recording(_, _ string) (drepo.RecordingReader, error) {
-	return f.reader, f.recErr
-}
-
-func recordingState() dservice.BrowserState {
-	return dservice.BrowserState{
-		Page:      dservice.BrowserPage{URL: "https://example.com/"},
-		Recording: &dservice.BrowserRecording{ID: "rec_1", Status: "recording"},
-	}
-}
-
-// The four controls take no body, call one App method each, and answer
-// the status — recording field included.
-func TestRecordingControlsAnswerStatus(t *testing.T) {
-	svc := &recordingService{state: recordingState(), meta: drepo.RecordingMeta{ID: "rec_1", Status: "recording"}}
-	for _, tc := range []struct {
-		path string
-		want func(*recordingService) int
-	}{
-		{"/api/conversations/c_1/recording/start", func(s *recordingService) int { return s.started }},
-		{"/api/conversations/c_1/recording/pause", func(s *recordingService) int { return s.paused }},
-		{"/api/conversations/c_1/recording/resume", func(s *recordingService) int { return s.resumed }},
-		{"/api/conversations/c_1/recording/stop", func(s *recordingService) int { return s.stopped }},
-	} {
-		w := call(t, svc, http.MethodPost, tc.path, "")
-		if w.Code != 200 || !strings.Contains(w.Body.String(), `"open":true`) ||
-			!strings.Contains(w.Body.String(), `"recording":{"id":"rec_1","status":"recording"}`) {
-			t.Fatalf("%s: status %d: %s", tc.path, w.Code, w.Body)
-		}
-		if tc.want(svc) != 1 {
-			t.Fatalf("%s: calls %+v", tc.path, svc)
-		}
-	}
-	if svc.env != "" {
-		t.Fatalf("env = %q", svc.env)
-	}
-}
-
-// A stray body is refused before the service runs — the controls take
-// no payload.
-func TestRecordingRoutesRefuseBodies(t *testing.T) {
-	for _, path := range []string{
-		"/api/conversations/c_1/recording/start",
-		"/api/conversations/c_1/recording/pause",
-		"/api/conversations/c_1/recording/resume",
-		"/api/conversations/c_1/recording/stop",
-	} {
-		svc := &recordingService{}
-		w := call(t, svc, http.MethodPost, path, `{"env":"x"}`)
-		if w.Code != 400 || !strings.Contains(w.Body.String(), "recording routes take no body") {
-			t.Fatalf("%s: status %d: %s", path, w.Code, w.Body)
-		}
-		if svc.started+svc.paused+svc.resumed+svc.stopped != 0 {
-			t.Fatalf("%s: service ran: %+v", path, svc)
-		}
-	}
-}
-
-// The service's problems pass through with their exact texts — the
-// same codes the WS record frames answer.
-func TestRecordingControlProblems(t *testing.T) {
-	for _, tc := range []struct {
-		name, path, body string
-		err              error
-		want             int
-		text             string
-	}{
-		{"no browser", "/api/conversations/c_1/recording/start", "",
-			apperror.NewCoded(apperror.StatusConflict, "conflict", "the thread has no browser open", nil), 409, "the thread has no browser open"},
-		{"already running", "/api/conversations/c_1/recording/start", "",
-			apperror.New(409, "a recording is already running in this thread", nil), 409, "a recording is already running in this thread"},
-		{"native no tab", "/api/conversations/c_1/recording/start", "",
-			apperror.New(http.StatusNotFound, "the desktop browser preview has no open tab", nil), 404, "the desktop browser preview has no open tab"},
-		{"pause none", "/api/conversations/c_1/recording/pause", "",
-			apperror.New(409, "no recording is running in this thread", nil), 409, "no recording is running in this thread"},
-		{"pause paused", "/api/conversations/c_1/recording/pause", "",
-			apperror.New(409, "the recording cannot do that now: recording is paused", nil), 409, "recording is paused"},
-		{"resume running", "/api/conversations/c_1/recording/resume", "",
-			apperror.New(409, "the recording cannot do that now: recording is recording", nil), 409, "recording is recording"},
-		{"stop none", "/api/conversations/c_1/recording/stop", "",
-			apperror.New(409, "no recording is running in this thread", nil), 409, "no recording is running in this thread"},
-	} {
-		svc := &recordingService{startErr: tc.err, stepErr: tc.err, stopErr: tc.err}
-		w := call(t, svc, http.MethodPost, tc.path, tc.body)
-		if w.Code != tc.want || !strings.Contains(w.Body.String(), tc.text) {
-			t.Fatalf("%s: status %d: %s", tc.name, w.Code, w.Body)
-		}
-	}
-}
-
-// The status read carries recording in both modes — the same {id,
-// status} the websocket state frame sends — and omits it when none runs.
-func TestStatusRecordingField(t *testing.T) {
-	for _, native := range []bool{false, true} {
-		svc := &fakeService{open: true, state: dservice.BrowserState{
-			Native:    native,
-			Recording: &dservice.BrowserRecording{ID: "rec_9", Status: "paused"},
-		}}
-		w := call(t, svc, http.MethodGet, "/api/conversations/c_1/browser", "")
-		if w.Code != 200 || !strings.Contains(w.Body.String(), `"recording":{"id":"rec_9","status":"paused"}`) {
-			t.Fatalf("native %v: status %d: %s", native, w.Code, w.Body)
-		}
-	}
-	svc := &fakeService{open: true, state: recordingState()}
-	svc.state.Recording = nil
-	w := call(t, svc, http.MethodGet, "/api/conversations/c_1/browser", "")
-	if w.Code != 200 || strings.Contains(w.Body.String(), "recording") {
-		t.Fatalf("no recording: status %d: %s", w.Code, w.Body)
-	}
-}
-
-// The network sidecar pages like the events route.
-type networkReaderFake struct {
-	drepo.RecordingReader
-	lines []json.RawMessage
-	next  int64
-	done  bool
-}
-
-func (f *networkReaderFake) Network(int64, int) ([]json.RawMessage, int64, bool) {
-	return f.lines, f.next, f.done
-}
-
-func TestRecordingNetwork(t *testing.T) {
-	svc := &recordingService{reader: &networkReaderFake{
-		lines: []json.RawMessage{json.RawMessage(`{"stage":"request","url":"https://x.test/"}`)},
-		next:  7, done: true,
-	}}
-	w := call(t, svc, http.MethodGet, "/api/conversations/c_1/recordings/rec_1/network?after=3&limit=50", "")
-	if w.Code != 200 || !strings.Contains(w.Body.String(), `"stage":"request"`) ||
-		!strings.Contains(w.Body.String(), `"next":7`) || !strings.Contains(w.Body.String(), `"done":true`) {
 		t.Fatalf("status %d: %s", w.Code, w.Body)
 	}
 }
@@ -808,5 +673,76 @@ func TestStatusSecurityFields(t *testing.T) {
 	w := call(t, svc, http.MethodGet, "/api/conversations/c_1/browser", "")
 	if w.Code != 200 || strings.Contains(w.Body.String(), "certificate") || strings.Contains(w.Body.String(), "authPrompt") {
 		t.Fatalf("none pending: status %d: %s", w.Code, w.Body)
+	}
+}
+
+type iconService struct{ Service }
+
+func (iconService) TabIcon(_ context.Context, conv, tab, icon string) (dservice.BrowserIcon, error) {
+	if conv != "c_1" || tab != "t1" || icon != "abc" {
+		return dservice.BrowserIcon{}, apperror.NewNotFoundError("browser tab icon", nil)
+	}
+	return dservice.BrowserIcon{ID: "abc", MediaType: "image/svg+xml", Data: []byte("<svg/>")}, nil
+}
+
+// The bytes come from the site: they answer as an image that runs nothing.
+func TestTabIconIsServedInert(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	Register(r.Group("/api"), iconService{})
+	get := func(path string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		return w
+	}
+	w := get("/api/conversations/c_1/browser/tabs/t1/icon/abc")
+	h := w.Header()
+	if w.Code != 200 || w.Body.String() != "<svg/>" || h.Get("Content-Type") != "image/svg+xml" ||
+		h.Get("X-Content-Type-Options") != "nosniff" || !strings.Contains(h.Get("Content-Security-Policy"), "sandbox") ||
+		!strings.Contains(h.Get("Cache-Control"), "immutable") {
+		t.Fatalf("icon = %d %q %v", w.Code, w.Body, h)
+	}
+	if w := get("/api/conversations/c_1/browser/tabs/t1/icon/old"); w.Code != 404 || strings.Contains(w.Header().Get("Cache-Control"), "immutable") {
+		t.Fatalf("another icon = %d %v", w.Code, w.Header())
+	}
+}
+
+type findService struct {
+	Service
+	got []string
+}
+
+func (f *findService) Find(_ context.Context, conv, query string, step int) (dservice.BrowserFind, error) {
+	f.got = append(f.got, conv+" "+query+" "+strconv.Itoa(step))
+	return dservice.BrowserFind{Matches: 12, Active: 3}, nil
+}
+func (f *findService) SetZoom(_ context.Context, conv string, percent int) error {
+	f.got = append(f.got, conv+" "+strconv.Itoa(percent))
+	return nil
+}
+func (f *findService) Status(context.Context, string) (dservice.BrowserState, bool, error) {
+	return dservice.BrowserState{Device: dservice.BrowserDevice{Zoom: 150}}, true, nil
+}
+
+func TestFindAndZoomRoutes(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc := &findService{}
+	r := gin.New()
+	Register(r.Group("/api"), svc)
+	send := func(method, path, body string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(method, "/api/conversations/c_1/browser/"+path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(w, req)
+		return w
+	}
+	if w := send("POST", "find", `{"query":"a b","step":-1}`); w.Code != 200 || strings.TrimSpace(w.Body.String()) != `{"matches":12,"active":3}` {
+		t.Errorf("find = %d %s", w.Code, w.Body)
+	}
+	if w := send("PUT", "zoom", `{"percent":150}`); w.Code != 200 || !strings.Contains(w.Body.String(), `"zoom":150`) {
+		t.Errorf("zoom = %d %s", w.Code, w.Body)
+	}
+	if want := []string{"c_1 a b -1", "c_1 150"}; !reflect.DeepEqual(svc.got, want) {
+		t.Errorf("service got %v, want %v", svc.got, want)
 	}
 }

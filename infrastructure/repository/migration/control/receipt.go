@@ -246,8 +246,8 @@ func (s Selection) Validate() error {
 func validateSurfaceList(surfaces []SurfaceID, effective bool) error {
 	seen := make(map[SurfaceID]bool, len(surfaces))
 	for _, surface := range surfaces {
-		if !IsSelectable(surface) {
-			return fmt.Errorf("%q is not a selectable surface", surface)
+		if !IsKnownSurface(surface) {
+			return fmt.Errorf("%q is not a known surface", surface)
 		}
 		if seen[surface] {
 			return fmt.Errorf("%q is duplicated", surface)

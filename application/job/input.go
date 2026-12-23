@@ -45,7 +45,6 @@ type InputDoc struct {
 	Origin        valueobject.TurnOrigin       `json:"origin"`
 	References    []InputReference             `json:"references,omitempty"`
 	Annotations   []valueobject.Annotation     `json:"annotations,omitempty"`
-	Recording     *valueobject.RecordingRef    `json:"recording,omitempty"`
 	Relay         *valueobject.Relay           `json:"relay,omitempty"`
 	Event         *valueobject.SystemEvent     `json:"event,omitempty"`
 	Handoff       *valueobject.Handoff         `json:"handoff,omitempty"`
@@ -247,7 +246,6 @@ func OwnerInputPayload(j *Send) InputDoc {
 		Origin:        j.Opts.Origin,
 		References:    inputReferences(j.Opts.References),
 		Annotations:   j.Opts.Annotations,
-		Recording:     j.Opts.Recording,
 		Relay:         j.Opts.Relay,
 		Event:         j.Opts.Event,
 		Handoff:       j.Opts.Handoff,
@@ -263,7 +261,6 @@ func SteerInputPayload(in *valueobject.UserInput) InputDoc {
 		Kind:        "steer",
 		References:  inputReferences(in.References),
 		Annotations: in.Annotations,
-		Recording:   in.Recording,
 		Relay:       in.Relay,
 		Event:       in.Event,
 		Handoff:     in.Handoff,

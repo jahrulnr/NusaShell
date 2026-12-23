@@ -129,7 +129,7 @@ func (f *loginRepoFake) saveCount() int {
 func nativeLoginFixture(t *testing.T, repo drepo.BrowserLogin) (*App, *connectorFake, *chromedpFake, *nativeFake) {
 	t.Helper()
 	conn, cf, clock := &connectorFake{}, &chromedpFake{}, newTestClock()
-	app := New(cf, nil, repo, nil, nil)
+	app := New(cf, nil, repo, nil)
 	app.now = clock.Now
 	app.UseNativeConnector(conn.connect)
 	app.UseKeyEvents(testKeyEvents)
@@ -223,6 +223,18 @@ func loginOfferOf(t *testing.T, app *App, convID string) dservice.BrowserLoginOf
 // TestNativeLoginTapInstallAndDrain proves the tap lands as a
 // document-start init script on arm and the drain turns a buffered
 // submit into the pending offer status reports.
+func waitForCond(t *testing.T, name string, condition func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if condition() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", name)
+}
+
 func TestNativeLoginTapInstallAndDrain(t *testing.T) {
 	repo := newLoginRepoFake()
 	app, _, cf, nb := nativeLoginFixture(t, repo)

@@ -1,7 +1,7 @@
 // Package turninput is the one parser for the user-input body turn.send,
 // turn.steer, and POST /api/conversations/{id}/inputs share: the payload
 // shapes, the strict decode, and the resolution of references, uploads,
-// annotations, and recordings into a domain UserInput. Each transport
+// and annotations into a domain UserInput. Each transport
 // renders the resolver's error its own way — a socket error frame or an
 // HTTP 400 — but the bytes mean the same thing everywhere.
 package turninput
@@ -22,7 +22,6 @@ import (
 type Uploads interface {
 	Uploaded(ctx context.Context, ids []string) ([]valueobject.Attachment, error)
 	Annotated(ctx context.Context, convID string, in []appconversation.AnnotationInput) ([]valueobject.Annotation, []valueobject.Attachment, error)
-	Recorded(ctx context.Context, convID, id string) (*valueobject.RecordingRef, error)
 }
 
 // SendPayload carries the picker's per-turn selections beside the text:
@@ -84,9 +83,6 @@ type MessageInputPayload struct {
 	// Annotations names picks made through the live view's annotate
 	// route; each screenshot rides after the uploads, in order.
 	Annotations []AnnotationPayload `json:"annotations,omitempty"`
-	// RecordingID names a browser recording to attach; turn.steer
-	// rejects it — a recording belongs to a new message.
-	RecordingID string `json:"recordingId,omitempty"`
 }
 
 type AnnotationPayload struct {
@@ -124,8 +120,8 @@ func DecodeSend(raw json.RawMessage) (*SendPayload, error) {
 	return &payload, nil
 }
 
-// Resolve turns the payload's reference spans, uploads, annotation
-// picks, and recording into a domain UserInput: spans are validated
+// Resolve turns the payload's reference spans, uploads, and annotation
+// picks into a domain UserInput: spans are validated
 // against the text and every named file resolves through uploads — nil
 // rejects inputs that name any.
 func Resolve(ctx context.Context, convID string, p MessageInputPayload, uploads Uploads) (valueobject.UserInput, error) {
@@ -164,16 +160,6 @@ func Resolve(ctx context.Context, convID string, p MessageInputPayload, uploads 
 		}
 		in.Annotations = anns
 		in.Attachments = append(in.Attachments, shots...)
-	}
-	if p.RecordingID != "" {
-		if uploads == nil {
-			return in, InvalidError("this server takes no recordings")
-		}
-		rec, err := uploads.Recorded(ctx, convID, p.RecordingID)
-		if err != nil {
-			return in, InvalidError("payload.recordingId: " + err.Error())
-		}
-		in.Recording = rec
 	}
 	return in, nil
 }

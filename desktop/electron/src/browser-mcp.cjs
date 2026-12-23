@@ -40,12 +40,13 @@ const ERROR_REASONS = ENUM('Failed', 'Aborted', 'TimedOut', 'AccessDenied', 'Con
 const tools = [
   { name: 'native_browser_open', method: 'open', description: 'Open an HTTP(S) page in a new native browser tab in the given profile partition.', args: { roomId: ID, url: URL, profile: PROFILE } },
   { name: 'native_browser_list', method: 'list', description: 'List the native browser tabs in this room.', args: { roomId: ID } },
+  { name: 'native_browser_icon', method: 'icon', description: 'Read the bytes of the native tab\'s site icon; no data when it has none.', args: { roomId: ID, tabId: ID } },
   { name: 'native_browser_show', method: 'show', description: 'Focus a native tab when it is the displayed one and return its page state.', args: { roomId: ID, tabId: ID } },
   { name: 'native_browser_close', method: 'close', description: 'Close a native browser tab.', args: { roomId: ID, tabId: ID } },
   { name: 'native_browser_state', method: 'state', description: 'Read the live page state of a native tab.', args: { roomId: ID, tabId: ID } },
   { name: 'native_browser_navigate', method: 'navigate', description: 'Navigate a native tab to an HTTP(S) page.', args: { roomId: ID, tabId: ID, url: URL } },
   { name: 'native_browser_history', method: 'history', description: 'Move one entry back (-1) or forward (1) in the tab history.', args: { roomId: ID, tabId: ID, delta: { type: 'integer', enum: [-1, 1] } } },
-  { name: 'native_browser_reload', method: 'reload', description: 'Reload the native tab.', args: { roomId: ID, tabId: ID } },
+  { name: 'native_browser_reload', method: 'reload', description: 'Reload the native tab. hard bypasses the browser cache. wait answers once the page has loaded and fails when it cannot load; without it the call answers at once.', args: { roomId: ID, tabId: ID, hard: BOOL, wait: BOOL } },
   { name: 'native_browser_stop', method: 'stop', description: 'Stop the native tab\'s current load.', args: { roomId: ID, tabId: ID } },
   { name: 'native_browser_evaluate', method: 'evaluate', description: 'Evaluate a JavaScript expression in the native tab. live skips the busy/loading gates for read-only programs.', args: { roomId: ID, tabId: ID, expression: { type: 'string', minLength: 1, maxLength: 65536 }, awaitPromise: BOOL, live: BOOL } },
   { name: 'native_browser_add_init_script', method: 'addInitScript', description: 'Install a JavaScript program that runs at document start in the native tab.', args: { roomId: ID, tabId: ID, source: { type: 'string', minLength: 1, maxLength: 131072 }, runImmediately: BOOL } },
@@ -56,7 +57,7 @@ const tools = [
   { name: 'native_browser_wheel', method: 'wheel', description: 'Dispatch a mouse wheel event at viewport coordinates.', args: { roomId: ID, tabId: ID, x: INT(0, 100000), y: INT(0, 100000), deltaX: INT(-10000, 10000), deltaY: INT(-10000, 10000) } },
   { name: 'native_browser_key_event', method: 'keyEvent', description: 'Dispatch a raw key event (keyDown, keyUp, or char).', args: { roomId: ID, tabId: ID, type: ENUM('keyDown', 'keyUp', 'char'), key: SHORT, code: SHORT, text: TEXT16, windowsVirtualKeyCode: INT(0, 255), modifiers: INT(0, 15) } },
   { name: 'native_browser_insert_text', method: 'insertText', description: 'Insert text into the focused element of the native tab.', args: { roomId: ID, tabId: ID, text: { type: 'string', minLength: 1, maxLength: 65536 } } },
-  { name: 'native_browser_device', method: 'device', description: 'Emulate viewport size, pixel ratio, touch, and user agent. When identity also sets a user agent, the last call wins.', args: { roomId: ID, tabId: ID, width: INT(1, 16384), height: INT(1, 16384), dpr: NUM(0.1, 8), mobile: BOOL, touch: BOOL, userAgent: { type: 'string', minLength: 0, maxLength: 512 }, responsive: BOOL } },
+  { name: 'native_browser_device', method: 'device', description: 'Emulate viewport size, pixel ratio, page zoom in percent, touch, and user agent. When identity also sets a user agent, the last call wins.', args: { roomId: ID, tabId: ID, width: INT(1, 16384), height: INT(1, 16384), dpr: NUM(0.1, 8), mobile: BOOL, touch: BOOL, userAgent: { type: 'string', minLength: 0, maxLength: 512 }, responsive: BOOL, zoom: INT(25, 500) } },
   // The profile primitives: apply configures the tab's partition
   // session (proxy + unpacked extensions), identity sets the tab's
   // Emulation overrides, clear wipes the partition's storage. All are

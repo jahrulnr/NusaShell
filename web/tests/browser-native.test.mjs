@@ -2,7 +2,7 @@
 // swaps the live view for the shell's slot — or a pointer to the desktop
 // app — and drops every control the native tabs cannot take. The address
 // bar navigates through the status POST instead of the live socket.
-import { calls, mockApi, sleep, sockets } from './env.mjs';
+import { calls, mockApi, sleep, sockets, fireEvent } from './env.mjs';
 import { afterEach, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { doc, installDOM, Ev } from './dom.mjs';
@@ -10,7 +10,8 @@ import { doc, installDOM, Ev } from './dom.mjs';
 installDOM();
 
 const { html, render } = await import('/vendor/preact/htm-preact.mjs');
-const { state, emit } = await import('../lib/store.js');
+const { state } = await import('../lib/store.js');
+const { api } = await import('../lib/api.js');
 const { BrowserPanel, useBrowser } = await import('../components/browser.js');
 const { inDesktopShell } = await import('../lib/desktopshell.js');
 const { room, freshRoom } = await import('../lib/chat.js');
@@ -31,11 +32,17 @@ const TABS = [
 ];
 
 function browser(extra = {}) {
-  return {
+  const b = {
     id: 'c1', open: true, panel: true, page: { url: 'https://a.test/', width: 1280, height: 800 },
     claimed: { current: false }, liveConnected: { current: false }, reload: () => {}, setPanel: () => {},
     ...extra,
   };
+  b.start = async (url) => {
+    await api.startBrowser(b.id, url);
+    b.claimed.current = true;
+    return true;
+  };
+  return b;
 }
 
 // until waits for what the panel does next instead of guessing how long it
@@ -81,7 +88,7 @@ async function mountNative(extra = {}) {
 
 // mountLive renders the chromedp panel and answers its socket with a state
 // frame, the same drive the live-view tests use.
-async function mountLive(tabs) {
+async function mountLive(tabs, extraState = {}) {
   const host = doc.createElement('div');
   doc.body.appendChild(host);
   const opened = sockets.length;
@@ -97,6 +104,7 @@ async function mountLive(tabs) {
     lease: { controller: null, agentLock: false },
     profile: 'default',
     tabs,
+    ...extraState,
   });
   await until('the toolbar', () => labelled(host, 'Reload') && labelled(host, 'Browser options'));
   return { host, sock, done: () => { render(null, host); host.remove(); } };
@@ -134,6 +142,7 @@ test('a native status reaches the panel state with its tabs', async () => {
       open: true, native: true, profile: 'work',
       page: { url: 'https://a.test/', width: 1280, height: 800 },
       tabs: TABS,
+      recording: { id: 'stale_rec', status: 'recording' },
     },
   });
   const host = doc.createElement('div');
@@ -143,6 +152,7 @@ test('a native status reaches the panel state with its tabs', async () => {
   assert.equal(seen.open, true);
   assert.equal(seen.profile, 'work', 'the status profile did not reach the panel state');
   assert.deepEqual(seen.tabs, TABS);
+  assert.equal(seen.recording, undefined, 'stale status recording reached panel state');
   render(null, host);
   host.remove();
 });
@@ -211,7 +221,7 @@ test('native shows the toolbar controls and hides the rest from the DOM', async 
   const { host, done } = await mountNative({ device: { preset: 'desktop', width: 1280, height: 800 } });
   try {
     // The toolbar: history, reload, the address bar with its site chip,
-    // Record, and the Browser options menu — Console, profile, device,
+    // and the Browser options menu — Console, profile, device,
     // and End session live inside that menu, not on rows of their own.
     for (const label of ['Back', 'Forward', 'Reload']) assert.ok(labelled(host, label), label + ' missing');
     assert.ok(labelled(host, 'View site information'), 'the https site chip missing');
@@ -219,7 +229,6 @@ test('native shows the toolbar controls and hides the rest from the DOM', async 
     assert.ok(address, 'the address bar is gone');
     assert.ok(!address.readOnly, 'the address bar stayed read-only');
     assert.ok(labelled(host, 'Browser options'), 'the options menu button missing');
-    assert.ok(textButton(host, 'Record'), 'the Record button is gone');
     assert.ok(host.querySelector('[role="tablist"]'), 'the tab strip is gone');
     // The hidden set is absent, not disabled.
     for (const label of ['Annotate', 'Console']) assert.ok(!labelled(host, label) && !textButton(host, label), label + ' still rendered');
@@ -237,10 +246,51 @@ test('native shows the toolbar controls and hides the rest from the DOM', async 
   } finally { done(); }
 });
 
+test('stale recording objects in status and socket state render no recording UI', async () => {
+  const { host, done } = await mountLive(TABS, { recording: { id: 'stale_socket_rec', status: 'recording' } });
+  try {
+    assert.equal(textButton(host, 'Record'), undefined);
+    assert.equal(textButton(host, 'Pause'), undefined);
+    assert.equal(textButton(host, 'Resume'), undefined);
+    assert.equal(textButton(host, 'Stop'), undefined);
+    assert.ok(!host.textContent.includes('Recording this tab'));
+    await openOptions(host);
+    assert.ok(!host.querySelector('[role="menu"]')?.textContent.includes('Record'));
+  } finally { done(); }
+});
+
+test('native Back and Forward are disabled when there is no history', async () => {
+  setUA(DESKTOP_UA);
+  const { host, done } = await mountNative({ page: { url: 'https://a.test/', canGoBack: false, canGoForward: false } });
+  try {
+    for (const label of ['Back', 'Forward']) assert.notEqual(labelled(host, label).getAttribute('disabled'), null, label + ' is enabled');
+  } finally { done(); }
+});
+
+const FAILED = { url: 'chrome-error://chromewebdata/', title: '', loading: false, canGoBack: false, canGoForward: false, error: { url: 'https://down.test/a', code: 'ERR_NAME_NOT_RESOLVED' } };
+
+test('a native page that failed to load gives up its slot, shows why, and reloads', async () => {
+  setUA(DESKTOP_UA);
+  const { host, done } = await mountNative({ page: FAILED });
+  try {
+    assert.equal(slot(host), null, 'the shell would draw its tab over the message');
+    const view = host.querySelector('[role="alert"]');
+    assert.ok(view, 'no load error view');
+    for (const text of ["This site can't be reached", 'No server was found at down.test.', 'ERR_NAME_NOT_RESOLVED']) {
+      assert.ok(view.textContent.includes(text), text + ' missing: ' + view.textContent);
+    }
+    assert.equal(addressInput(host).value ?? addressInput(host).getAttribute('value'), 'https://down.test/a');
+    assert.equal(labelled(host, 'View site information'), undefined, 'a site that was not reached shows a lock');
+    textButton(host, 'Reload').dispatchEvent(new Ev('click'));
+    await until('the reload POST', () => calls.some((c) => c.method === 'POST' && c.url === '/api/conversations/c1/browser/reload'));
+  } finally { done(); }
+});
+
 test('native Back and Forward POST the history deltas', async () => {
   setUA(DESKTOP_UA);
-  const { host, done } = await mountNative();
+  const { host, done } = await mountNative({ page: { url: 'https://a.test/', canGoBack: true, canGoForward: true } });
   try {
+    for (const label of ['Back', 'Forward']) assert.equal(labelled(host, label).getAttribute('disabled'), null, label + ' is disabled');
     labelled(host, 'Back').dispatchEvent(new Ev('click'));
     await until('the back POST', () => calls.some((c) => c.url === '/api/conversations/c1/browser/history'));
     let post = calls.find((c) => c.url === '/api/conversations/c1/browser/history');
@@ -420,21 +470,21 @@ test('a certificate shows the bad Not secure chip whose popover offers trust', a
   } finally { done(); }
 });
 
-test('the chromedp panel keeps its socket, controls, and socket navigate', async () => {
+test('the chromedp panel starts by REST when nobody has the driving lease', async () => {
   const { host, sock, done } = await mountLive(TABS);
   try {
     assert.ok(!slot(host));
     for (const label of ['Back', 'Forward', 'Reload']) assert.ok(labelled(host, label), label + ' missing');
     assert.ok(textButton(host, 'Annotate'), 'Annotate missing');
     assert.ok(textButton(host, 'Take over') || textButton(host, 'Release'), 'the drive control missing');
-    assert.ok(textButton(host, 'Record'), 'Record missing');
     assert.ok(labelled(host, 'Browser options'), 'the options menu missing');
     assert.ok(host.querySelector('[role="tablist"]'), 'the tab strip missing');
     assert.ok(typeOverlay(host), 'the input overlay missing');
     // Console, profile, device, and End session live in the options menu.
     await openOptions(host);
     assert.ok(host.querySelector('[role="menu"]'), 'the menu has no menu role');
-    for (const text of ['Show console', 'End session', 'Recordings…']) assert.ok(menuItem(host, text), text + ' missing');
+    for (const text of ['Show console', 'End session']) assert.ok(menuItem(host, text), text + ' missing');
+    assert.ok(!host.querySelector('[role="menu"]')?.textContent.includes('Record'), 'recording UI remains in the menu');
     assert.ok(menuButtons(host).some((el) => el.getAttribute('role') === 'menuitemradio'), 'no radio items in the menu');
     // The chromedp strip shows even for the synthesized single tab.
     const single = await mountLive();
@@ -445,10 +495,13 @@ test('the chromedp panel keeps its socket, controls, and socket navigate', async
     address.dispatchEvent(new Ev('input'));
     await sleep(20);
     address.closest('form').dispatchEvent(new Ev('submit'));
-    await until('the navigate frame', () => sock.sent.at(-1)?.type === 'navigate');
-    assert.deepEqual(sock.sent.at(-1), { type: 'navigate', url: 'https://else.test/' });
-    assert.equal(calls.filter((c) => c.method === 'POST' && c.url === '/api/conversations/c1/browser').length, 0,
-      'the chromedp path POSTed instead of using the socket');
+    await until('REST start and takeover', () =>
+      calls.some((c) => c.method === 'POST' && c.url === '/api/conversations/c1/browser')
+      && sock.sent.some((m) => m.type === 'takeover'));
+    const start = calls.find((c) => c.method === 'POST' && c.url === '/api/conversations/c1/browser');
+    assert.deepEqual(start.body, { url: 'https://else.test/' });
+    assert.equal(sock.sent.filter((m) => m.type === 'takeover').length, 1);
+    assert.equal(sock.sent.some((m) => m.type === 'navigate'), false, 'a viewer without the lease sent navigate');
   } finally { done(); }
 });
 
@@ -764,11 +817,8 @@ test('native annotate controls sit in the toolbar; the hint is a tooltip', async
   const { host, show, done } = await mountAnn({ armed: false });
   try {
     const annotate = textButton(host, 'Annotate');
-    const record = textButton(host, 'Record');
     assert.ok(annotate, 'Annotate missing under a native lease');
-    assert.ok(record, 'Record missing');
     assert.ok(annotate.closest('.browser-toolbar'), 'Annotate left the toolbar');
-    assert.ok(record.closest('.browser-toolbar'), 'Record left the toolbar');
     for (const text of ['Annotate marks the page for your next message', 'Click an element in the page to annotate it.']) {
       assert.ok(!host.textContent.includes(text), text + ' still renders as visible text');
     }
@@ -782,9 +832,8 @@ test('native annotate controls sit in the toolbar; the hint is a tooltip', async
 });
 
 // A draft thread has no id yet, but its browser already does — the id
-// its first send carries. Annotate, Record, and Recordings ride that
-// id, so the controls work before the first message.
-test('a native draft gets annotate, record, and recordings on its browser id', async () => {
+// its first send carries. Annotation keeps working before the first message.
+test('a native draft gets annotate on its browser id', async () => {
   setUA(DESKTOP_UA);
   const DRAFT = 'c_draft1';
   const r = freshRoom();
@@ -794,7 +843,6 @@ test('a native draft gets annotate, record, and recordings on its browser id', a
     [`PUT /api/conversations/${DRAFT}/browser/annotate/mode`]: { open: true, native: true, annotation: { armed: true } },
     [`POST /api/conversations/${DRAFT}/browser/annotate`]: PICK,
     [`POST /api/conversations/${DRAFT}/browser/annotate/clear`]: null,
-    [`GET /api/conversations/${DRAFT}/recordings`]: { data: [] },
   });
   const host = doc.createElement('div');
   doc.body.appendChild(host);
@@ -804,12 +852,6 @@ test('a native draft gets annotate, record, and recordings on its browser id', a
   try {
     assert.equal(r.id, null, 'the draft is not a thread');
     assert.ok(textButton(host, 'Annotate'), 'Annotate missing on a native draft');
-    assert.ok(textButton(host, 'Record'), 'Record missing on a native draft');
-    await openOptions(host);
-    const recItem = menuItem(host, 'Recordings…');
-    assert.ok(recItem, 'Recordings… missing on a native draft');
-    recItem.dispatchEvent(new Ev('click'));
-    await until('the recordings read', () => calls.some((c) => c.method === 'GET' && c.url === `/api/conversations/${DRAFT}/recordings`));
 
     // The toggle PUTs the mode on the draft browser id.
     textButton(host, 'Annotate').dispatchEvent(new Ev('click'));
@@ -828,170 +870,6 @@ test('a native draft gets annotate, record, and recordings on its browser id', a
     assert.equal(r.files[0].comment, 'draft mark');
     assert.equal(r.files[0].pickId, 'p1');
   } finally { render(null, host); host.remove(); }
-});
-
-// ---------- P3b3: native recording bar + console ----------
-
-// mountRec renders the panel with a given status recording, the way the
-// 1s status poll delivers it; show() re-renders with a new one.
-async function mountRec(recording, extra = {}) {
-  const host = doc.createElement('div');
-  doc.body.appendChild(host);
-  const show = (rec) => render(html`<${BrowserPanel} room=${{ id: 'c1' }} browser=${browser({ native: true, tabs: TABS, recording: rec, ...extra })} />`, host);
-  show(recording);
-  await sleep(30);
-  return { host, show, done: () => { render(null, host); host.remove(); } };
-}
-
-const recPost = (verb) => calls.filter((c) => c.method === 'POST' && c.url === `/api/conversations/c1/recording/${verb}`);
-
-test('native RecordingBar shows Record, Pause+Stop, Resume+Stop by the status field', async () => {
-  setUA(DESKTOP_UA);
-  const idle = await mountRec(null);
-  try {
-    // Idle: the toolbar's Record button, and no recording row at all.
-    assert.ok(textButton(idle.host, 'Record'), 'Record missing while not recording');
-    assert.ok(!idle.host.textContent.includes('Recording this tab'), 'a recording row rendered while idle');
-    assert.equal(textButton(idle.host, 'Pause'), undefined);
-    assert.equal(textButton(idle.host, 'Resume'), undefined);
-    assert.equal(textButton(idle.host, 'Stop'), undefined);
-  } finally { idle.done(); }
-  const rec = await mountRec({ id: 'rec1', status: 'recording' });
-  try {
-    assert.equal(textButton(rec.host, 'Record'), undefined, 'Record still offered while recording');
-    assert.ok(textButton(rec.host, 'Pause'), 'Pause missing while recording');
-    assert.ok(textButton(rec.host, 'Stop'), 'Stop missing while recording');
-    assert.equal(textButton(rec.host, 'Resume'), undefined);
-    assert.ok(rec.host.textContent.includes('Recording this tab'));
-  } finally { rec.done(); }
-  const paused = await mountRec({ id: 'rec1', status: 'paused' });
-  try {
-    assert.ok(textButton(paused.host, 'Resume'), 'Resume missing while paused');
-    assert.ok(textButton(paused.host, 'Stop'), 'Stop missing while paused');
-    assert.equal(textButton(paused.host, 'Pause'), undefined);
-    assert.equal(textButton(paused.host, 'Record'), undefined);
-    assert.ok(paused.host.textContent.includes('Recording paused'));
-  } finally { paused.done(); }
-});
-
-test('native recording controls POST their verb and apply the answered status', async () => {
-  setUA(DESKTOP_UA);
-  const applied = [];
-  mockApi({
-    'POST /api/conversations/c1/recording/start': { open: true, native: true, recording: { id: 'rec1', status: 'recording' } },
-    'POST /api/conversations/c1/recording/pause': { open: true, native: true, recording: { id: 'rec1', status: 'paused' } },
-    'POST /api/conversations/c1/recording/resume': { open: true, native: true, recording: { id: 'rec1', status: 'recording' } },
-    'POST /api/conversations/c1/recording/stop': { open: true, native: true },
-  });
-  const { host, show, done } = await mountRec(null, { applyStatus: (res) => applied.push(res) });
-  try {
-    textButton(host, 'Record').dispatchEvent(new Ev('click'));
-    await until('the start POST', () => recPost('start').length === 1);
-    assert.equal(recPost('start')[0].body, undefined, 'start carried a body');
-    await until('the start status applied', () => applied.length === 1);
-    assert.equal(applied[0].recording.status, 'recording');
-
-    show({ id: 'rec1', status: 'recording' });
-    await until('the pause button', () => textButton(host, 'Pause'));
-    textButton(host, 'Pause').dispatchEvent(new Ev('click'));
-    await until('the pause POST', () => recPost('pause').length === 1);
-    await until('the pause status applied', () => applied.length === 2);
-    assert.equal(applied[1].recording.status, 'paused');
-
-    show({ id: 'rec1', status: 'paused' });
-    await until('the resume button', () => textButton(host, 'Resume'));
-    textButton(host, 'Resume').dispatchEvent(new Ev('click'));
-    await until('the resume POST', () => recPost('resume').length === 1);
-    await until('the resume status applied', () => applied.length === 3);
-    assert.equal(applied[2].recording.status, 'recording');
-
-    show({ id: 'rec1', status: 'recording' });
-    await until('the stop button', () => textButton(host, 'Stop'));
-    textButton(host, 'Stop').dispatchEvent(new Ev('click'));
-    await until('the stop POST', () => recPost('stop').length === 1);
-    await until('the stop status applied', () => applied.length === 4);
-    assert.equal(applied[3].recording, undefined, 'the stop answer still carried a recording');
-  } finally { done(); }
-});
-
-test('a refused native recording call toasts the server text and keeps state', async () => {
-  setUA(DESKTOP_UA);
-  const applied = [];
-  mockApi({
-    'POST /api/conversations/c1/recording/start': [409, { code: 'conflict', detail: 'a recording is already running in this thread' }],
-  });
-  const { host, done } = await mountRec(null, { applyStatus: (res) => applied.push(res) });
-  try {
-    textButton(host, 'Record').dispatchEvent(new Ev('click'));
-    await until('the refusal toast', () => state.toasts.some((t) => /already running/.test(t.text || t.message || '')));
-    assert.equal(applied.length, 0, 'a refused call applied a status');
-    assert.ok(textButton(host, 'Record'), 'the bar lost its state after the refusal');
-    assert.equal(textButton(host, 'Pause'), undefined);
-  } finally { done(); }
-});
-
-test('only one native recording call is in flight; the controls disable', async () => {
-  setUA(DESKTOP_UA);
-  let release;
-  const gate = new Promise((resolve) => { release = resolve; });
-  mockApi({
-    'POST /api/conversations/c1/recording/start': () => gate.then(() => ({ open: true, native: true, recording: { id: 'rec1', status: 'recording' } })),
-  });
-  const { host, done } = await mountRec(null);
-  try {
-    const rec = textButton(host, 'Record');
-    rec.dispatchEvent(new Ev('click'));
-    await until('the start POST', () => recPost('start').length === 1);
-    await until('Record to disable', () => textButton(host, 'Record')?.getAttribute('disabled') != null);
-    textButton(host, 'Record').dispatchEvent(new Ev('click'));
-    await sleep(40);
-    assert.equal(recPost('start').length, 1, 'a second start stacked on the hung one');
-    release();
-    await until('Record to re-enable', () => textButton(host, 'Record')?.getAttribute('disabled') == null);
-  } finally { done(); }
-});
-
-test('the options menu Recordings popover lists finished recordings with Open summary and Attach', async () => {
-  setUA(DESKTOP_UA);
-  mockApi({
-    'GET /api/conversations/c1/recordings': { data: [
-      { id: 'rec_done', status: 'completed', createdAt: '2026-01-02T03:04:05Z', counts: { events: 3 } },
-      { id: 'rec_cut', status: 'interrupted', createdAt: '2026-01-01T00:00:00Z', counts: { events: 1 } },
-      { id: 'rec_live', status: 'recording', createdAt: '2026-01-03T00:00:00Z', counts: { events: 9 } },
-    ] },
-  });
-  const { host, done } = await mountRec(null);
-  try {
-    await openOptions(host);
-    menuItem(host, 'Recordings…').dispatchEvent(new Ev('click'));
-    await until('the recordings popover', () => dialogLabelled(host, 'Recordings'));
-    const pop = dialogLabelled(host, 'Recordings');
-    assert.ok(pop, 'the recordings popover missing');
-    assert.ok(pop.textContent.includes('cut off'), 'the interrupted marker missing');
-    assert.ok(!pop.textContent.includes('9 events'), 'a live recording leaked into the list');
-    const summaries = [...pop.querySelectorAll('button')].filter((el) => el.textContent.trim() === 'Open summary');
-    const attaches = [...pop.querySelectorAll('button')].filter((el) => el.textContent.trim() === 'Attach');
-    assert.equal(summaries.length, 2, 'one Open summary per finished recording');
-    assert.equal(attaches.length, 2, 'one Attach per finished recording');
-    summaries[0].dispatchEvent(new Ev('click'));
-    await until('the summary preview', () => state.preview?.url === '/api/conversations/c1/recordings/rec_done/summary');
-    assert.equal(state.preview.name, 'Recording summary.txt');
-    state.preview = null; emit();
-    attaches[0].dispatchEvent(new Ev('click'));
-    await until('the attach toast', () => state.toasts.some((t) => /Recording attached/.test(t.text || t.message || '')));
-  } finally { done(); state.preview = null; }
-});
-
-test('the recordings popover says No recordings yet when empty', async () => {
-  setUA(DESKTOP_UA);
-  mockApi({ 'GET /api/conversations/c1/recordings': { data: [] } });
-  const { host, done } = await mountRec(null);
-  try {
-    await openOptions(host);
-    menuItem(host, 'Recordings…').dispatchEvent(new Ev('click'));
-    await until('the recordings popover', () => dialogLabelled(host, 'Recordings'));
-    assert.ok(dialogLabelled(host, 'Recordings').textContent.includes('No recordings yet'), 'the empty copy missing');
-  } finally { done(); }
 });
 
 test('the options menu Show console opens the panel with the page console entries', async () => {
@@ -1285,7 +1163,7 @@ const PROFILES = {
 };
 const profilePut = () => calls.filter((c) => c.method === 'PUT' && c.url === '/api/conversations/c1/browser/profile');
 
-test('the options menu lists Profile, Device, console, recordings, and End session', async () => {
+test('the options menu lists only Profile, Device, Zoom, Find, console, and End session', async () => {
   setUA(DESKTOP_UA);
   mockApi({ 'GET /api/browser/profiles': PROFILES });
   const { host, done } = await mountNative({ profile: 'work', tabs: [TABS[0]], device: { preset: 'desktop', width: 1280, height: 800 } });
@@ -1294,7 +1172,10 @@ test('the options menu lists Profile, Device, console, recordings, and End sessi
     const menu = host.querySelector('[role="menu"]');
     assert.ok(menu, 'the menu panel missing');
     for (const group of ['Profile', 'Device']) assert.ok(menu.textContent.includes(group), `the ${group} group missing`);
-    for (const item of ['Show console', 'Recordings…', 'End session']) assert.ok(menuItem(host, item), `${item} missing`);
+    for (const item of ['Show console', 'End session']) assert.ok(menuItem(host, item), `${item} missing`);
+    assert.equal(menuButtons(host).filter((el) => el.getAttribute('role') === 'menuitem').map((el) => el.textContent.trim()).join('|'), 'Find in page|Show console|End session');
+    assert.equal(menu.querySelectorAll('[role="separator"]').length, 2, 'a menu separator is missing');
+    assert.ok(!menu.textContent.includes('Record'), 'recording UI remains in the menu');
     const radios = menuButtons(host).filter((el) => el.getAttribute('role') === 'menuitemradio');
     const names = radios.map((el) => el.textContent.trim());
     assert.ok(names.includes('default') && names.includes('work'), `profile radios missing: ${names}`);
@@ -1401,5 +1282,32 @@ test('the options menu End session DELETEs the browser session', async () => {
     await openOptions(host);
     menuItem(host, 'End session').dispatchEvent(new Ev('click'));
     await until('the close DELETE', () => calls.some((c) => c.method === 'DELETE' && c.url === '/api/conversations/c1/browser'));
+  } finally { done(); }
+});
+
+test('zoom steps from the menu, which stays open, and resets', async () => {
+  setUA(DESKTOP_UA);
+  const device = { preset: 'responsive', width: 1280, height: 800, zoom: 110 };
+  const { host, done } = await mountNative({ device });
+  try {
+    await openOptions(host);
+    for (const [label, percent] of [['Zoom in', 125], ['Zoom out', 100], ['Zoom 110%, reset', 100]]) {
+      calls.length = 0;
+      await until(label + ' to enable', () => labelled(host, label)?.getAttribute('disabled') == null);
+      labelled(host, label).dispatchEvent(new Ev('click'));
+      await until('the zoom PUT', () => calls.some((c) => c.method === 'PUT'));
+      const put = calls.find((c) => c.method === 'PUT');
+      assert.deepEqual([put.url, put.body], ['/api/conversations/c1/browser/zoom', { percent }]);
+      assert.ok(host.querySelector('[role="menu"]'), 'the menu closed after a step');
+    }
+  } finally { done(); }
+});
+
+test("the shell's find shortcut opens the find row", async () => {
+  setUA(DESKTOP_UA);
+  const { host, done } = await mountNative();
+  try {
+    fireEvent('nusashell:browser-find');
+    await until('the find row', () => host.querySelector('[role="search"]'));
   } finally { done(); }
 });

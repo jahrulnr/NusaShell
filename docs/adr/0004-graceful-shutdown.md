@@ -69,8 +69,7 @@ signal, no grace, and no cleanup after that point — and on Windows an exiting
 process does not take its children with it.
 
 **What a restart costs today.** In-flight turns are killed without the restart
-text, terminal sessions and browsers become orphans on `exec`, recordings lose
-their tail, a queued send is answered 503 with its user line never written, and
+text, terminal sessions and browsers become orphans on `exec`, a queued send is answered 503 with its user line never written, and
 a pending approval disappears while its call stays in history as an
 unanswered request.
 
@@ -94,7 +93,7 @@ unanswered request.
    |---|---|---|
    | 0 | admission closed (503), alerts muted, automation ticker stopped | 0.5 s |
    | 1 | workers terminated with the restart cause; turns unwind: tool killed, head + suffix written, reply persisted | 12 s |
-   | 2 | recordings flushed, shell sessions killed, browsers and agents stopped, MCP servers closed | 5 s |
+   | 2 | shell sessions killed, browsers and agents stopped, MCP servers closed | 5 s |
    | 3 | terminal frames landed, WebSocket connections drained, HTTP listener closed | 3 s |
    | 4 | database and log closed | 1 s |
    | — | reserve | 3.5 s |

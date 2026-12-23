@@ -76,7 +76,7 @@ test('B5 sanitizeBoardSlice keeps a finite non-negative scroll only', () => {
 // viewRoom is the minimum viewOf/applyView read; info.projectId is what
 // paneProjectId resolves for a room with no place params.
 const viewRoom = (panes) => ({
-  draft: '', refs: [], quotes: [], files: [], recording: null,
+  draft: '', refs: [], quotes: [], files: [],
   pane: undefined, paneKept: '', browserUrl: '', info: { projectId: 'p1' }, panes,
 });
 

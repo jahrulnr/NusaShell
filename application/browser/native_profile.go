@@ -112,11 +112,7 @@ func (a *App) nativeApplyProfile(ctx context.Context, convID, tabID, profile str
 	// session's. The default device needs no call — it is what open
 	// already gives the tab.
 	if device != nativeDefaultDevice {
-		if _, err := nb.Device(ctx, convID, tabID, dservice.NativeDevice{
-			Width: device.Width, Height: device.Height, DPR: device.DPR,
-			Mobile: device.Mobile, Touch: device.Touch, UserAgent: device.UserAgent,
-			Responsive: device.Preset == "responsive",
-		}); err != nil {
+		if _, err := nb.Device(ctx, convID, tabID, dservice.NativeDeviceOf(device)); err != nil {
 			slog.Warn("native profile device failed", "profile", profile, "err", nativeErr(err))
 		}
 	}
@@ -263,7 +259,7 @@ func (a *App) nativeSwitchProfile(ctx context.Context, convID, profile string, n
 	}
 	target := ""
 	if cur.ID != "" {
-		if u, err := nativeTarget(cur.Page.URL); err == nil {
+		if u, err := nativeTarget(cur.Page.Address()); err == nil {
 			target = u
 		}
 	}

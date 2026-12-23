@@ -18,15 +18,13 @@ import (
 )
 
 // A contact-scoped token reaches only the built-in servers its rules
-// delegate, per request. The browser server is not an isolated capability —
-// it exposes the owner's persistent profiles — so it delegates only under a
-// full-host grant (here narrowed by quota alone); a limited contact naming
-// browser+network is refused on both verbs and its handler never runs, as
-// is memory without owner scope. The media server is refused even when the
-// grant names it: no built-in outside memory and browser delegates to a
-// scoped contact. The owner token is suspended while any scope lives, a
-// released scope is a 401, and the owner token works again after. Catalogs
-// are test echoes only.
+// delegate, per request. The browser server delegates on the browser and
+// network categories alone — no mcpServers entry, no host reach; which
+// browser a call drives is the catalog's per-call decision. Memory needs
+// owner memory, and media — like every built-in but memory and browser —
+// is refused even when the grant names it. The owner token is suspended
+// while any scope lives, a released scope is a 401, and the owner token
+// works again after. Catalogs are test echoes only.
 func TestScopedGrantEnforcesMCPPolicy(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	grants := deliverymcp.NewGrants()
@@ -61,8 +59,9 @@ func TestScopedGrantEnforcesMCPPolicy(t *testing.T) {
 
 	ownerToken := grants.Token("c_1")
 
-	// Full-host owner grant narrowed only by its daily quota: AllowsHostExec
-	// holds, so the browser server delegates.
+	// Full-host owner grant narrowed only by its daily quota: every
+	// category holds, so the browser server delegates and the turn drives
+	// the owner's own browser.
 	hostRules := valueobject.AccessRules{
 		Tools: []valueobject.AccessCategory{
 			valueobject.AccessReadWorkspace, valueobject.AccessWriteWorkspace, valueobject.AccessExec,
@@ -78,18 +77,25 @@ func TestScopedGrantEnforcesMCPPolicy(t *testing.T) {
 	hostToken, releaseHost := grants.ScopedToken(
 		dservice.WithContactAccess(context.Background(), hostRules), "c_1")
 
-	// A limited contact naming browser+network+media: no host exec, no
-	// memory scope — all three servers fail closed.
+	// A limited contact holding browser+network: the bundled browser
+	// delegates on those two categories alone; memory without owner scope
+	// and media — a built-in with ambient owner privileges — stay refused.
 	limitedRules := valueobject.AccessRules{
 		Tools:      []valueobject.AccessCategory{valueobject.AccessBrowser, valueobject.AccessNetwork},
-		MCPServers: []string{"browser", "media"},
+		MCPServers: []string{"media"},
 	}
 	limitedToken, releaseLimited := grants.ScopedToken(
 		dservice.WithContactAccess(context.Background(), limitedRules), "c_1")
 
-	// Limited scope: browser, memory, and media are refused on both verbs
-	// and no handler runs.
-	for _, path := range []string{"/api/mcp/browser", "/api/mcp/memory", "/api/mcp/media"} {
+	// Limited scope: browser lists and calls; memory and media are refused
+	// on both verbs and their handlers never run.
+	if w := do(http.MethodGet, "/api/mcp/browser", limitedToken, ""); w.Code != http.StatusOK {
+		t.Fatalf("limited GET browser = %d, want 200: %s", w.Code, w.Body.String())
+	}
+	if w := do(http.MethodPost, "/api/mcp/browser", limitedToken, `{"tool":"ping","arguments":{}}`); w.Code != http.StatusOK {
+		t.Fatalf("limited POST browser = %d: %s", w.Code, w.Body.String())
+	}
+	for _, path := range []string{"/api/mcp/memory", "/api/mcp/media"} {
 		if w := do(http.MethodGet, path, limitedToken, ""); w.Code != http.StatusForbidden {
 			t.Fatalf("limited GET %s = %d, want 403", path, w.Code)
 		}
@@ -97,19 +103,19 @@ func TestScopedGrantEnforcesMCPPolicy(t *testing.T) {
 			t.Fatalf("limited POST %s = %d, want 403", path, w.Code)
 		}
 	}
-	if browserCalls != 0 || memoryCalls != 0 || mediaCalls != 0 {
-		t.Fatalf("denied catalogs were invoked: browser=%d memory=%d media=%d", browserCalls, memoryCalls, mediaCalls)
+	if browserCalls != 1 || memoryCalls != 0 || mediaCalls != 0 {
+		t.Fatalf("catalog calls = browser:%d memory:%d media:%d, want 1,0,0", browserCalls, memoryCalls, mediaCalls)
 	}
 
-	// Host scope: browser and media list and call.
+	// Host scope: browser lists and calls.
 	if w := do(http.MethodGet, "/api/mcp/browser", hostToken, ""); w.Code != http.StatusOK {
 		t.Fatalf("host GET browser = %d: %s", w.Code, w.Body.String())
 	}
 	if w := do(http.MethodPost, "/api/mcp/browser", hostToken, `{"tool":"ping","arguments":{}}`); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "c_1") {
 		t.Fatalf("host POST browser = %d: %s", w.Code, w.Body.String())
 	}
-	if browserCalls != 1 {
-		t.Fatalf("browser calls = %d, want 1", browserCalls)
+	if browserCalls != 2 {
+		t.Fatalf("browser calls = %d, want 2", browserCalls)
 	}
 	// The quota-narrowed host grant is still a scoped contact: media is a
 	// built-in with ambient owner privileges, so it stays refused there too.

@@ -3,6 +3,7 @@ package planusage
 import (
 	"context"
 	"errors"
+	"net/http"
 	"sync"
 	"testing"
 	"time"
@@ -297,7 +298,13 @@ func TestAfterTurnThrottlesByAttemptStart(t *testing.T) {
 	if src.count() != 1 {
 		t.Fatalf("throttled read ran: calls %d", src.count())
 	}
-	now = now.Add(61 * time.Second)
+	now = now.Add(4*time.Minute + 59*time.Second)
+	app.AfterTurn(KindAgent, "claude")
+	time.Sleep(10 * time.Millisecond)
+	if src.count() != 1 {
+		t.Fatalf("read inside five minutes ran: calls %d", src.count())
+	}
+	now = now.Add(time.Second)
 	app.AfterTurn(KindAgent, "claude")
 	waitCount(t, src, 2)
 }
@@ -859,5 +866,385 @@ func TestReadingWithoutBalanceHasNoTone(t *testing.T) {
 	}
 	if len(readings) != 1 || readings[0].Usage.Balance != nil {
 		t.Fatalf("listed reading gained a balance: %+v", readings)
+	}
+}
+
+// limitedErr is the shape the service adapter answers a 429 in: an upstream
+// AppError carrying the wait the provider named, zero when it named none.
+func limitedErr(retryAfter time.Duration) error {
+	return &apperror.AppError{
+		Status:     http.StatusTooManyRequests,
+		Upstream:   true,
+		RetryDelay: retryAfter,
+		Message:    "claude is limiting usage checks; NusaShell will try again later",
+		Cause:      errors.New("plan usage: Claude answered 429 Too Many Requests"),
+	}
+}
+
+func is429(err error) bool {
+	return err != nil && apperror.As(err).StatusCode() == http.StatusTooManyRequests
+}
+
+func TestLimitedSubjectWithoutRetryAfterWaitsFiveMinutes(t *testing.T) {
+	agents := newFakeAgents("claude")
+	src := &fakeSource{usage: goodUsage()}
+	now := time.Date(2026, 12, 23, 1, 0, 0, 0, time.UTC)
+	app := New(Deps{Credentials: testCredentials{}, Agents: agents, Source: src, Now: func() time.Time { return now }})
+
+	first, err := app.Refresh(context.Background(), KindAgent, "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src.set(valueobject.PlanUsage{}, limitedErr(0))
+	reading, err := app.Refresh(context.Background(), KindAgent, "claude")
+	if !is429(err) {
+		t.Fatalf("err = %v, want a 429", err)
+	}
+	if reading.Error == "" || !reading.ReadAt.Equal(first.ReadAt) || reading.Usage.Primary == nil {
+		t.Fatalf("429 reading lost the previous windows: %+v", reading)
+	}
+
+	// Inside the quiet the source is not asked; the refusal answers the
+	// cached reading and the quiet's error.
+	now = now.Add(4*time.Minute + 59*time.Second)
+	refused, err := app.Refresh(context.Background(), KindAgent, "claude")
+	if !is429(err) {
+		t.Fatalf("err = %v, want a 429", err)
+	}
+	if src.count() != 2 {
+		t.Fatalf("refused read called the source: calls %d", src.count())
+	}
+	if refused.Error == "" || !refused.ReadAt.Equal(first.ReadAt) || refused.Usage.Primary == nil {
+		t.Fatalf("refused reading = %+v", refused)
+	}
+
+	now = now.Add(time.Second)
+	if _, err := app.Refresh(context.Background(), KindAgent, "claude"); !is429(err) {
+		t.Fatalf("err = %v", err)
+	}
+	if src.count() != 3 {
+		t.Fatalf("read after the quiet did not reach the source: calls %d", src.count())
+	}
+}
+
+func TestLimitedSubjectHonorsRetryAfter(t *testing.T) {
+	agents := newFakeAgents("claude")
+	src := &fakeSource{}
+	now := time.Date(2026, 12, 23, 1, 0, 0, 0, time.UTC)
+	app := New(Deps{Credentials: testCredentials{}, Agents: agents, Source: src, Now: func() time.Time { return now }})
+	src.set(valueobject.PlanUsage{}, limitedErr(471*time.Second))
+
+	if _, err := app.Refresh(context.Background(), KindAgent, "claude"); !is429(err) {
+		t.Fatalf("err = %v", err)
+	}
+	now = now.Add(470 * time.Second)
+	if _, err := app.Refresh(context.Background(), KindAgent, "claude"); !is429(err) || src.count() != 1 {
+		t.Fatalf("inside Retry-After: err=%v calls=%d", err, src.count())
+	}
+	now = now.Add(time.Second)
+	if _, err := app.Refresh(context.Background(), KindAgent, "claude"); !is429(err) || src.count() != 2 {
+		t.Fatalf("at Retry-After: err=%v calls=%d", err, src.count())
+	}
+}
+
+func TestLimitedSubjectBackoffDoublesToAnHour(t *testing.T) {
+	agents := newFakeAgents("claude")
+	src := &fakeSource{}
+	now := time.Date(2026, 12, 23, 1, 0, 0, 0, time.UTC)
+	app := New(Deps{Credentials: testCredentials{}, Agents: agents, Source: src, Now: func() time.Time { return now }})
+	src.set(valueobject.PlanUsage{}, limitedErr(0))
+
+	// Consecutive 429s with no Retry-After wait 5m, 10m, 20m, 40m, then the
+	// hour cap for good.
+	for i, w := range []time.Duration{5, 10, 20, 40, 60, 60} {
+		want := time.Duration(w) * time.Minute
+		if _, err := app.Refresh(context.Background(), KindAgent, "claude"); !is429(err) {
+			t.Fatalf("429 #%d: err = %v", i+1, err)
+		}
+		calls := src.count()
+		now = now.Add(want - time.Second)
+		if _, err := app.Refresh(context.Background(), KindAgent, "claude"); !is429(err) || src.count() != calls {
+			t.Fatalf("429 #%d one second early: err=%v calls=%d want %d", i+1, err, src.count(), calls)
+		}
+		now = now.Add(time.Second)
+	}
+	if src.count() != 6 {
+		t.Fatalf("source calls = %d, want six reads", src.count())
+	}
+}
+
+func TestLimitedSubjectSuccessClearsTheCount(t *testing.T) {
+	agents := newFakeAgents("claude")
+	src := &fakeSource{usage: goodUsage()}
+	now := time.Date(2026, 12, 23, 1, 0, 0, 0, time.UTC)
+	app := New(Deps{Credentials: testCredentials{}, Agents: agents, Source: src, Now: func() time.Time { return now }})
+
+	src.set(valueobject.PlanUsage{}, limitedErr(0))
+	if _, err := app.Refresh(context.Background(), KindAgent, "claude"); !is429(err) {
+		t.Fatalf("err = %v", err)
+	}
+	now = now.Add(5 * time.Minute)
+	src.set(goodUsage(), nil)
+	if _, err := app.Refresh(context.Background(), KindAgent, "claude"); err != nil {
+		t.Fatal(err)
+	}
+	// A manual refresh right after the success reaches the source: the
+	// quiet is gone.
+	if _, err := app.Refresh(context.Background(), KindAgent, "claude"); err != nil {
+		t.Fatal(err)
+	}
+	if src.count() != 3 {
+		t.Fatalf("calls = %d, want three", src.count())
+	}
+	// The next 429 starts the backoff over at five minutes, not ten.
+	src.set(valueobject.PlanUsage{}, limitedErr(0))
+	if _, err := app.Refresh(context.Background(), KindAgent, "claude"); !is429(err) {
+		t.Fatalf("err = %v", err)
+	}
+	calls := src.count()
+	now = now.Add(4*time.Minute + 59*time.Second)
+	if _, err := app.Refresh(context.Background(), KindAgent, "claude"); !is429(err) || src.count() != calls {
+		t.Fatalf("second streak did not restart at five minutes: err=%v calls=%d want %d", err, src.count(), calls)
+	}
+	now = now.Add(time.Second)
+	if _, err := app.Refresh(context.Background(), KindAgent, "claude"); !is429(err) || src.count() != calls+1 {
+		t.Fatalf("at five minutes: err=%v calls=%d want %d", err, src.count(), calls+1)
+	}
+}
+
+func TestLimitedSubjectNonLimitedFailureClearsTheQuiet(t *testing.T) {
+	agents := newFakeAgents("claude")
+	src := &fakeSource{usage: goodUsage()}
+	now := time.Date(2026, 12, 23, 1, 0, 0, 0, time.UTC)
+	app := New(Deps{Credentials: testCredentials{}, Agents: agents, Source: src, Now: func() time.Time { return now }})
+
+	src.set(valueobject.PlanUsage{}, limitedErr(0))
+	if _, err := app.Refresh(context.Background(), KindAgent, "claude"); !is429(err) {
+		t.Fatalf("err = %v", err)
+	}
+	now = now.Add(5 * time.Minute)
+	src.set(valueobject.PlanUsage{}, errors.New("network down"))
+	if _, err := app.Refresh(context.Background(), KindAgent, "claude"); err == nil || is429(err) {
+		t.Fatalf("err = %v, want the plain failure", err)
+	}
+	calls := src.count()
+	// The failure was not a 429: no quiet stands, so the next refresh asks
+	// the source at once.
+	if _, err := app.Refresh(context.Background(), KindAgent, "claude"); err == nil {
+		t.Fatal("second failure unexpectedly succeeded")
+	}
+	if src.count() != calls+1 {
+		t.Fatalf("a non-429 failure left a quiet: calls %d want %d", src.count(), calls+1)
+	}
+}
+
+func TestLimitedSubjectRetryAfterIsCutAtADay(t *testing.T) {
+	agents := newFakeAgents("claude")
+	src := &fakeSource{}
+	now := time.Date(2026, 12, 23, 1, 0, 0, 0, time.UTC)
+	app := New(Deps{Credentials: testCredentials{}, Agents: agents, Source: src, Now: func() time.Time { return now }})
+	src.set(valueobject.PlanUsage{}, limitedErr(72*time.Hour))
+
+	if _, err := app.Refresh(context.Background(), KindAgent, "claude"); !is429(err) {
+		t.Fatalf("err = %v", err)
+	}
+	calls := src.count()
+	now = now.Add(24*time.Hour - time.Second)
+	if _, err := app.Refresh(context.Background(), KindAgent, "claude"); !is429(err) || src.count() != calls {
+		t.Fatalf("inside the cut wait: err=%v calls=%d want %d", err, src.count(), calls)
+	}
+	now = now.Add(time.Second)
+	if _, err := app.Refresh(context.Background(), KindAgent, "claude"); !is429(err) || src.count() != calls+1 {
+		t.Fatalf("at the cut wait: err=%v calls=%d want %d", err, src.count(), calls+1)
+	}
+}
+
+func TestAfterTurnInsideQuietSkipsOnlyThatSubject(t *testing.T) {
+	agents := newFakeAgents("claude", "other")
+	src := &fakeSource{}
+	now := time.Date(2026, 12, 23, 1, 0, 0, 0, time.UTC)
+	app := New(Deps{Credentials: testCredentials{}, Agents: agents, Source: src, Lifetime: context.Background(), Now: func() time.Time { return now }})
+	src.set(valueobject.PlanUsage{}, limitedErr(time.Hour))
+
+	if _, err := app.Refresh(context.Background(), KindAgent, "claude"); !is429(err) {
+		t.Fatalf("err = %v", err)
+	}
+	// The throttle has lapsed but the quiet has not: AfterTurn starts no
+	// read for this subject, while another subject reads as usual.
+	now = now.Add(6 * time.Minute)
+	app.AfterTurn(KindAgent, "claude")
+	time.Sleep(10 * time.Millisecond)
+	if src.count() != 1 {
+		t.Fatalf("AfterTurn inside the quiet called the source: calls %d", src.count())
+	}
+	app.AfterTurn(KindAgent, "other")
+	waitCount(t, src, 2)
+}
+
+func TestLimitedReadInsideQuietDoesNotNotify(t *testing.T) {
+	agents := newFakeAgents("claude")
+	src := &fakeSource{usage: goodUsage()}
+	var mu sync.Mutex
+	var notes []Reading
+	app := New(Deps{
+		Credentials: testCredentials{}, Agents: agents, Source: src,
+		Notify: func(r Reading) { mu.Lock(); notes = append(notes, r); mu.Unlock() },
+	})
+
+	if _, err := app.Refresh(context.Background(), KindAgent, "claude"); err != nil {
+		t.Fatal(err)
+	}
+	src.set(valueobject.PlanUsage{}, limitedErr(0))
+	if _, err := app.Refresh(context.Background(), KindAgent, "claude"); !is429(err) {
+		t.Fatalf("err = %v", err)
+	}
+	mu.Lock()
+	if len(notes) != 2 {
+		t.Fatalf("notifications = %d, want success + the 429", len(notes))
+	}
+	mu.Unlock()
+	// The refused read changes nothing, so it must not notify again.
+	if _, err := app.Refresh(context.Background(), KindAgent, "claude"); !is429(err) {
+		t.Fatalf("err = %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(notes) != 2 {
+		t.Fatalf("a refused read notified: %d notifications", len(notes))
+	}
+}
+
+// resetUsage is a reading whose primary window resets at resetsAt — the
+// shape refreshReset watches for.
+func resetUsage(resetsAt time.Time) valueobject.PlanUsage {
+	return valueobject.PlanUsage{
+		Primary: &valueobject.UsageWindow{UsedPercent: 10, Window: 5 * time.Hour, ResetsAt: resetsAt},
+	}
+}
+
+func TestRefreshResetReadsOnceAfterTheWindowResets(t *testing.T) {
+	agents := newFakeAgents("claude")
+	resetAt := time.Date(2026, 12, 23, 2, 0, 0, 0, time.UTC)
+	src := &fakeSource{usage: resetUsage(resetAt)}
+	now := resetAt.Add(-time.Hour)
+	app := New(Deps{Credentials: testCredentials{}, Agents: agents, Source: src, Now: func() time.Time { return now }})
+
+	if _, err := app.Refresh(context.Background(), KindAgent, "claude"); err != nil {
+		t.Fatal(err)
+	}
+	if src.count() != 1 {
+		t.Fatalf("calls = %d", src.count())
+	}
+
+	// Before ResetsAt + resetGrace the window has not finished resetting.
+	now = resetAt.Add(resetGrace - time.Second)
+	app.refreshReset(context.Background())
+	if src.count() != 1 {
+		t.Fatalf("read before the grace ended: calls %d", src.count())
+	}
+
+	// At ResetsAt + resetGrace exactly one read runs.
+	now = resetAt.Add(resetGrace)
+	src.set(resetUsage(resetAt.Add(5*time.Hour)), nil)
+	app.refreshReset(context.Background())
+	if src.count() != 2 {
+		t.Fatalf("calls = %d, want the reset read", src.count())
+	}
+
+	// The fresh reading's window is hours away: no further read.
+	app.refreshReset(context.Background())
+	if src.count() != 2 {
+		t.Fatalf("a fresh reading was read again: calls %d", src.count())
+	}
+}
+
+func TestRefreshResetRetriesAnHourAfterAFailedRead(t *testing.T) {
+	agents := newFakeAgents("claude")
+	resetAt := time.Date(2026, 12, 23, 2, 0, 0, 0, time.UTC)
+	src := &fakeSource{usage: resetUsage(resetAt)}
+	now := resetAt.Add(-time.Hour)
+	app := New(Deps{Credentials: testCredentials{}, Agents: agents, Source: src, Now: func() time.Time { return now }})
+
+	if _, err := app.Refresh(context.Background(), KindAgent, "claude"); err != nil {
+		t.Fatal(err)
+	}
+	src.set(valueobject.PlanUsage{}, errors.New("provider down"))
+	now = resetAt.Add(resetGrace)
+	app.refreshReset(context.Background())
+	if src.count() != 2 {
+		t.Fatalf("the reset read did not run: calls %d", src.count())
+	}
+	// The failed read keeps the old windows, so the subject stays due —
+	// but a failed reading retries on the hour gap, not every tick.
+	now = now.Add(30 * time.Minute)
+	app.refreshReset(context.Background())
+	if src.count() != 2 {
+		t.Fatalf("retried inside the hour gap: calls %d", src.count())
+	}
+	now = now.Add(31 * time.Minute)
+	app.refreshReset(context.Background())
+	if src.count() != 3 {
+		t.Fatalf("did not retry after the hour gap: calls %d", src.count())
+	}
+}
+
+func TestRefreshResetSkipsAQuietAndAFreshReading(t *testing.T) {
+	agents := newFakeAgents("claude")
+	base := time.Date(2026, 12, 23, 1, 0, 0, 0, time.UTC)
+	resetAt := base.Add(30 * time.Minute)
+	src := &fakeSource{usage: resetUsage(resetAt)}
+	now := base
+	app := New(Deps{Credentials: testCredentials{}, Agents: agents, Source: src, Now: func() time.Time { return now }})
+
+	if _, err := app.Refresh(context.Background(), KindAgent, "claude"); err != nil {
+		t.Fatal(err)
+	}
+	// The window is due at 01:31; the source answers 429 instead.
+	now = resetAt.Add(resetGrace)
+	src.set(valueobject.PlanUsage{}, limitedErr(30*time.Minute))
+	if _, err := app.Refresh(context.Background(), KindAgent, "claude"); !is429(err) {
+		t.Fatalf("err = %v, want a 429", err)
+	}
+	if src.count() != 2 {
+		t.Fatalf("calls = %d", src.count())
+	}
+	// Inside the quiet the reset watcher does not ask either.
+	app.refreshReset(context.Background())
+	if src.count() != 2 {
+		t.Fatalf("the quiet subject was read: calls %d", src.count())
+	}
+	// Past the quiet and the failed-reading gap the read runs; the fresh
+	// reading it stores is not due.
+	now = now.Add(61 * time.Minute)
+	src.set(resetUsage(now.Add(2*time.Hour)), nil)
+	app.refreshReset(context.Background())
+	if src.count() != 3 {
+		t.Fatalf("calls = %d, want the post-quiet read", src.count())
+	}
+	app.refreshReset(context.Background())
+	if src.count() != 3 {
+		t.Fatalf("a fresh reading was read again: calls %d", src.count())
+	}
+}
+
+func TestRefreshResetReadsDueProviders(t *testing.T) {
+	providers := newFakeProviders("opencodego")
+	resetAt := time.Date(2026, 12, 23, 2, 0, 0, 0, time.UTC)
+	src := &fakeSource{usage: resetUsage(resetAt)}
+	now := resetAt.Add(-time.Hour)
+	app := New(Deps{Credentials: testCredentials{}, Providers: providers, Source: src, Now: func() time.Time { return now }})
+
+	if _, err := app.Refresh(context.Background(), KindProvider, "opencodego"); err != nil {
+		t.Fatal(err)
+	}
+	_, provs := src.kindCounts()
+	if provs != 1 {
+		t.Fatalf("provider reads = %d", provs)
+	}
+	now = resetAt.Add(resetGrace)
+	app.refreshReset(context.Background())
+	_, provs = src.kindCounts()
+	if provs != 2 {
+		t.Fatalf("provider reads after the reset = %d, want 2", provs)
 	}
 }

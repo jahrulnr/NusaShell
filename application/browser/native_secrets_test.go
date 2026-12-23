@@ -21,7 +21,7 @@ func nativeSecretsFixture(t *testing.T) (*App, *connectorFake, *chromedpFake, *n
 	conn, cf, clock := &connectorFake{}, &chromedpFake{}, newTestClock()
 	app := New(cf, func(context.Context, string) (map[string]string, error) {
 		return map[string]string{"TOKEN": "s3cr3t-sauce"}, nil
-	}, nil, nil, nil)
+	}, nil, nil)
 	app.now = clock.Now
 	app.UseNativeConnector(conn.connect)
 	app.UseKeyEvents(testKeyEvents)

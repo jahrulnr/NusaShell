@@ -57,9 +57,9 @@ conventions:
 │   └── <version>_<name>/<convID>/<file>   conversation files, by step
 ├── whatsapp.db                 WhatsApp device keys and sessions (whatsmeow) — created on first pairing
 ├── browser/<profile>/          a browser profile (Chrome user data: cookies, storage, history) — created on first use
+├── browser-chats/<chat-…>/     the browser profile of one contact's chat (beside `browser.dir` when that is set) — never in a backup; delete a folder while the server is stopped to sign that chat out everywhere
 ├── uploads/<id>/               a file the owner attached to a message (or a live-page mark's screenshot): the file and meta.json (name, media type, sha256)
 ├── picks/<id>.json             a mark made on a thread's live page, until a message carries it: descriptor, badge number, screenshot upload
-├── recordings/<id>/            a browser recording: meta.json, events.jsonl, network.jsonl, summary.txt, artifacts/ (downloads) — kept 7 days; live ones are marked interrupted at start
 ├── secrets.db                  sqlite key-value store, values sealed — file 0600
 └── secrets.key                 the AES-256 key that seals secrets.db — file 0600
 ```
@@ -126,16 +126,14 @@ by range, and easy to inspect or back up one room at a time. Relational
 state — accounts and sessions today; channels, projects, and automations
 as they arrive — lives in `nusashell.db`.
 
-Uploads, picks, recordings, and thread views are shared roots, not
+Uploads, picks, and thread views are shared roots, not
 per-conversation directories. Deleting one thread removes what is safely
 attributable to the room — its pick records and the screenshot uploads
-those picks own, its recordings (live ones finalized first), its thread
-views, and its media descriptions — while ordinary message uploads stay:
+those picks own, its thread views, and its media descriptions — while ordinary message uploads stay:
 drafts and other rooms may still reference them, so they leave only with
 their retention or a safe global purge. Deleting **every** thread
 (`DELETE /api/conversations`) first deletes each room (preempting a
-running turn), then purges all four stores — finalizing live recorders
-first — so no artifact is left behind; a room that fails to delete aborts
+running turn), then purges all three stores, so no artifact is left behind; a room that fails to delete aborts
 the global purge and leaves the survivors' files intact.
 
 Conversation and message IDs are minted as `<prefix>_<128-bit base32>`
@@ -267,7 +265,6 @@ A `message` line's `data` is a `messageRecord`:
 | `attachments` | `uri` + `mediaType`, optional `name` and `sha256` pin — stored references (`file://`, `https://`), materialized by adapters at send time. Owner uploads point into `uploads/` |
 | `references` | the owner's selections in `content`: `{kind, id, label, start, end}`, byte offsets; `kind` is `file`, `folder`, `skill`, `mcp`, `command`, `conversation`, or `project`. Checked against `content` on load; an edit of the text drops them |
 | `annotations` | live-page marks the message carried: `{marker, comment, screenshot, descriptor}`; `descriptor.kind` is `element`, `region`, or `page`. Their kept screenshots are the last `attachments`, in order |
-| `recording` | the browser recording a user message attached: `{id, status, summary}` — the summary as it read at send time (a live one's meta brief) |
 | `deliveryFailures` | the chats that refused this reply: `{channel, chat?, reason}` each — a lost message the room states rather than hides |
 | `optionalContent` | adapter-namespaced extras like `completion.reasoning_content`; domain never interprets values |
 
@@ -986,12 +983,13 @@ startup. Inside it:
   archive's whole `storage/**` plus its config document.
 - `extend/storage/` — the extend mode's staged payload tree: the
   selected categories' file payloads (`conversations/`, `uploads/`,
-  `picks/`, `recordings/`, `logs/`, `providers/`, `agents/`, `browser/`
+  `picks/`, `logs/`, `providers/`, `agents/`, `browser/`
   profiles, `whatsapp.db`), laid out as `storage/<path>` under
   `extend/`. `StageArchiveCategories` always creates
   `extend/storage` — even for a selection that staged zero entries —
   and refuses any entry whose manifest category does not own its
-  storage root.
+  storage root. `recordings/` entries, which archives written by 0.2.0
+  carry, are skipped in both modes: browser recording was removed.
 - `extend/input/` — the extend mode's merge inputs, never published as
   files: `config.json`, the scoped `domains/*.json` documents, the
   whole-archive `storage/nusashell.db` when settings, memory, or the

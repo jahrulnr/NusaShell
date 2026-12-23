@@ -48,7 +48,11 @@ func TestOperations(t *testing.T) {
 	if err != nil || page != testPage() {
 		t.Fatalf("History = %+v, %v", page, err)
 	}
-	page, err = c.Reload(ctx, testRoomID, testTabID)
+	page, err = c.Reload(ctx, testRoomID, testTabID, dservice.BrowserReload{Hard: true, Wait: true})
+	if err != nil || page != testPage() {
+		t.Fatalf("Reload = %+v, %v", page, err)
+	}
+	page, err = c.Reload(ctx, testRoomID, testTabID, dservice.BrowserReload{})
 	if err != nil || page != testPage() {
 		t.Fatalf("Reload = %+v, %v", page, err)
 	}
@@ -77,7 +81,7 @@ func TestOperations(t *testing.T) {
 		t.Fatalf("InsertText = %+v, %v", page, err)
 	}
 	page, err = c.Device(ctx, testRoomID, testTabID, dservice.NativeDevice{
-		Width: 390, Height: 844, DPR: 3, Mobile: true, Touch: true, UserAgent: "ua",
+		Width: 390, Height: 844, DPR: 3, Mobile: true, Touch: true, UserAgent: "ua", Zoom: 100,
 	})
 	if err != nil || page != testPage() {
 		t.Fatalf("Device = %+v, %v", page, err)
@@ -116,13 +120,14 @@ func TestOperations(t *testing.T) {
 		{"native_browser_state", map[string]any{"roomId": testRoomID, "tabId": testTabID}},
 		{"native_browser_navigate", map[string]any{"roomId": testRoomID, "tabId": testTabID, "url": testPageURL + "next"}},
 		{"native_browser_history", map[string]any{"roomId": testRoomID, "tabId": testTabID, "delta": float64(-1)}},
-		{"native_browser_reload", map[string]any{"roomId": testRoomID, "tabId": testTabID}},
+		{"native_browser_reload", map[string]any{"roomId": testRoomID, "tabId": testTabID, "hard": true, "wait": true}},
+		{"native_browser_reload", map[string]any{"roomId": testRoomID, "tabId": testTabID, "hard": false, "wait": false}},
 		{"native_browser_stop", map[string]any{"roomId": testRoomID, "tabId": testTabID}},
 		{"native_browser_mouse", map[string]any{"roomId": testRoomID, "tabId": testTabID, "type": "press", "x": float64(10), "y": float64(20), "button": "left", "clickCount": float64(1)}},
 		{"native_browser_wheel", map[string]any{"roomId": testRoomID, "tabId": testTabID, "x": float64(1), "y": float64(2), "deltaX": float64(0), "deltaY": float64(-120)}},
 		{"native_browser_key_event", map[string]any{"roomId": testRoomID, "tabId": testTabID, "type": "keyDown", "key": "a", "code": "KeyA", "text": "", "windowsVirtualKeyCode": float64(65), "modifiers": float64(0)}},
 		{"native_browser_insert_text", map[string]any{"roomId": testRoomID, "tabId": testTabID, "text": "hi"}},
-		{"native_browser_device", map[string]any{"roomId": testRoomID, "tabId": testTabID, "width": float64(390), "height": float64(844), "dpr": float64(3), "mobile": true, "touch": true, "userAgent": "ua", "responsive": false}},
+		{"native_browser_device", map[string]any{"roomId": testRoomID, "tabId": testTabID, "width": float64(390), "height": float64(844), "dpr": float64(3), "mobile": true, "touch": true, "userAgent": "ua", "responsive": false, "zoom": float64(100)}},
 		{"native_browser_evaluate", map[string]any{"roomId": testRoomID, "tabId": testTabID, "expression": "1+1", "awaitPromise": true, "live": false}},
 		{"native_browser_evaluate", map[string]any{"roomId": testRoomID, "tabId": testTabID, "expression": "2+2", "awaitPromise": true, "live": true}},
 		{"native_browser_screenshot", map[string]any{"roomId": testRoomID, "tabId": testTabID, "format": "png"}},
@@ -287,6 +292,49 @@ func TestOpenStructuredContent(t *testing.T) {
 				t.Fatalf("Open = %v", err)
 			}
 		})
+	}
+}
+
+// The history flags and a load error come through; a shell that sends
+// neither reads as no history and no failure.
+func TestPageHistoryAndLoadError(t *testing.T) {
+	page := cannedPage()
+	page["canGoBack"], page["error"] = true, map[string]any{"url": "https://down.test/", "code": "net::ERR_TIMED_OUT"}
+	tools := cannedTools()
+	tools["native_browser_state"] = func(json.RawMessage) any { return scResult(map[string]any{"page": page}, true) }
+	st, err := mustConnect(t, bridgeTools(t, tools)).State(context.Background(), testRoomID, testTabID)
+	if err != nil || !st.Page.CanGoBack || st.Page.CanGoForward || st.Page.Error == nil ||
+		*st.Page.Error != (dservice.BrowserLoadError{URL: "https://down.test/", Code: "ERR_TIMED_OUT"}) {
+		t.Fatalf("State = %+v error %+v, %v", st.Page, st.Page.Error, err)
+	}
+	st, err = mustConnect(t, bridgeTools(t, cannedTools())).State(context.Background(), testRoomID, testTabID)
+	if err != nil || st.Page.CanGoBack || st.Page.Error != nil {
+		t.Fatalf("State without the fields = %+v, %v", st.Page, err)
+	}
+}
+
+// The list names each tab's icon and the icon tool carries its bytes; bytes
+// that are no image are no icon.
+func TestTabIcon(t *testing.T) {
+	tab := cannedTab()
+	tab["icon"] = "0123456789abcdef"
+	data := "PHN2Zy8+" // <svg/>
+	tools := cannedTools()
+	tools["native_browser_list"] = func(json.RawMessage) any { return scResult(map[string]any{"tabs": []any{tab}}, true) }
+	tools["native_browser_icon"] = func(json.RawMessage) any { return scResult(map[string]any{"data": data}, true) }
+	c := mustConnect(t, bridgeTools(t, tools))
+	tabs, err := c.List(context.Background(), testRoomID)
+	if err != nil || len(tabs) != 1 || tabs[0].Icon != "0123456789abcdef" {
+		t.Fatalf("List = %+v, %v", tabs, err)
+	}
+	icon, ok, err := c.Icon(context.Background(), testRoomID, testTabID)
+	if err != nil || !ok || icon.MediaType != "image/svg+xml" || string(icon.Data) != "<svg/>" {
+		t.Fatalf("Icon = %+v %v %v", icon, ok, err)
+	}
+	for _, data = range []string{"", "bm90IGFuIGltYWdl"} {
+		if _, ok, err := c.Icon(context.Background(), testRoomID, testTabID); ok || err != nil {
+			t.Errorf("icon data %q = %v, %v; want none", data, ok, err)
+		}
 	}
 }
 

@@ -79,6 +79,22 @@ func (c *Client) List(ctx context.Context, roomID string) ([]dservice.NativeBrow
 	return tabs, nil
 }
 
+// Icon returns the icon of the site the tab shows; false when it has none.
+func (c *Client) Icon(ctx context.Context, roomID, tabID string) (dservice.BrowserIcon, bool, error) {
+	res, err := c.callTool(ctx, "native_browser_icon", tabArgs{RoomID: roomID, TabID: tabID})
+	if err != nil {
+		return dservice.BrowserIcon{}, false, err
+	}
+	var out struct {
+		Data []byte `json:"data"`
+	}
+	if err := structured(res.StructuredContent, &out); err != nil {
+		return dservice.BrowserIcon{}, false, err
+	}
+	icon, ok := dservice.NewBrowserIcon(out.Data)
+	return icon, ok, nil
+}
+
 // Show brings the room's tab to the foreground and returns its page.
 func (c *Client) Show(ctx context.Context, roomID, tabID string) (dservice.BrowserPage, error) {
 	return c.pageTool(ctx, "native_browser_show", tabArgs{RoomID: roomID, TabID: tabID})
@@ -148,9 +164,11 @@ func (c *Client) History(ctx context.Context, roomID, tabID string, delta int) (
 	return c.pageTool(ctx, "native_browser_history", historyArgs{RoomID: roomID, TabID: tabID, Delta: delta})
 }
 
-// Reload reloads the tab's page.
-func (c *Client) Reload(ctx context.Context, roomID, tabID string) (dservice.BrowserPage, error) {
-	return c.pageTool(ctx, "native_browser_reload", tabArgs{RoomID: roomID, TabID: tabID})
+// Reload reloads the tab's page as r says.
+func (c *Client) Reload(ctx context.Context, roomID, tabID string, r dservice.BrowserReload) (dservice.BrowserPage, error) {
+	return c.pageTool(ctx, "native_browser_reload", reloadArgs{
+		RoomID: roomID, TabID: tabID, Hard: r.Hard, Wait: r.Wait,
+	})
 }
 
 // Stop cancels the tab's load in flight.
@@ -190,7 +208,7 @@ func (c *Client) InsertText(ctx context.Context, roomID, tabID, text string) (ds
 func (c *Client) Device(ctx context.Context, roomID, tabID string, d dservice.NativeDevice) (dservice.BrowserPage, error) {
 	return c.pageTool(ctx, "native_browser_device", deviceArgs{
 		RoomID: roomID, TabID: tabID, Width: d.Width, Height: d.Height, DPR: d.DPR,
-		Mobile: d.Mobile, Touch: d.Touch, UserAgent: d.UserAgent, Responsive: d.Responsive,
+		Mobile: d.Mobile, Touch: d.Touch, UserAgent: d.UserAgent, Responsive: d.Responsive, Zoom: d.Zoom,
 	})
 }
 
@@ -299,9 +317,8 @@ func (c *Client) NetDrain(ctx context.Context, roomID, tabID string, after int64
 	return out.Events, out.Last, out.Dropped, nil
 }
 
-// NavDrain reads the tab's recorded main-frame navigations after a
-// sequence cursor — the recording's navigation source, under the same
-// cursor rules as NetDrain.
+// NavDrain reads the tab's main-frame navigation history after a sequence
+// cursor, under the same cursor rules as NetDrain.
 func (c *Client) NavDrain(ctx context.Context, roomID, tabID string, after int64, limit int) (dservice.NativeNavDrain, error) {
 	res, err := c.callTool(ctx, "native_browser_nav_drain", navDrainArgs{
 		RoomID: roomID, TabID: tabID, After: after, Limit: limit,
@@ -578,6 +595,13 @@ type historyArgs struct {
 	Delta  int    `json:"delta"`
 }
 
+type reloadArgs struct {
+	RoomID string `json:"roomId"`
+	TabID  string `json:"tabId"`
+	Hard   bool   `json:"hard"`
+	Wait   bool   `json:"wait"`
+}
+
 type mouseArgs struct {
 	RoomID     string `json:"roomId"`
 	TabID      string `json:"tabId"`
@@ -624,6 +648,7 @@ type deviceArgs struct {
 	Touch      bool    `json:"touch"`
 	UserAgent  string  `json:"userAgent"`
 	Responsive bool    `json:"responsive"`
+	Zoom       int     `json:"zoom"`
 }
 
 type screenshotArgs struct {
@@ -863,6 +888,7 @@ func toolFailure(content []mcp.Content, name string) error {
 type tabJSON struct {
 	TabID *string   `json:"tabId"`
 	Page  *pageJSON `json:"page"`
+	Icon  string    `json:"icon"`
 }
 
 func (t tabJSON) tab() (dservice.NativeBrowserTab, error) {
@@ -873,7 +899,7 @@ func (t tabJSON) tab() (dservice.NativeBrowserTab, error) {
 	if err != nil {
 		return dservice.NativeBrowserTab{}, err
 	}
-	return dservice.NativeBrowserTab{ID: *t.TabID, Page: page}, nil
+	return dservice.NativeBrowserTab{ID: *t.TabID, Page: page, Icon: t.Icon}, nil
 }
 
 // pageJSON is the bridge's page shape; pointer fields tell a missing key
@@ -884,16 +910,28 @@ type pageJSON struct {
 	Width   *int    `json:"width"`
 	Height  *int    `json:"height"`
 	Loading *bool   `json:"loading"`
+	// A shell that predates these reads as no history and no failure.
+	CanGoBack    bool `json:"canGoBack"`
+	CanGoForward bool `json:"canGoForward"`
+	Error        *struct {
+		URL  string `json:"url"`
+		Code string `json:"code"`
+	} `json:"error"`
 }
 
 func (p pageJSON) page() (dservice.BrowserPage, error) {
 	if p.URL == nil || p.Title == nil || p.Width == nil || p.Height == nil || p.Loading == nil {
 		return dservice.BrowserPage{}, dservice.ErrInvalidResponse
 	}
-	return dservice.BrowserPage{
+	page := dservice.BrowserPage{
 		URL: *p.URL, Title: *p.Title,
 		Width: *p.Width, Height: *p.Height, Loading: *p.Loading,
-	}, nil
+		CanGoBack: p.CanGoBack, CanGoForward: p.CanGoForward,
+	}
+	if p.Error != nil {
+		page.Error = dservice.NewBrowserLoadError(p.Error.URL, p.Error.Code)
+	}
+	return page, nil
 }
 
 // validImage checks the decoded bytes carry the format's signature.

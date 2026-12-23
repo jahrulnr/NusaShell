@@ -37,3 +37,13 @@ test('each tray item click calls its matching callback once', () => {
   }
   assert.deepEqual(calls, { onShow: 1, onOpenBoss: 1, onNewThread: 1, onRestart: 1, onQuit: 1 });
 });
+
+test('the pet item appears only where a pet can, and shows its state', () => {
+  let toggles = 0;
+  const pet = { shown: true, onToggle: () => { toggles += 1; } };
+  const item = buildTrayMenuTemplate({ pet }).find((entry) => entry.label === 'Show pet');
+  assert.equal(item.type, 'checkbox');
+  assert.equal(item.checked, true);
+  item.click();
+  assert.equal(toggles, 1);
+});

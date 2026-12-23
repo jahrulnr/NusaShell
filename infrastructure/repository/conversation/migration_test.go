@@ -950,15 +950,230 @@ func TestAgentOptionsSecondRunNoop(t *testing.T) {
 
 func TestAgentOptionsStepRegistered(t *testing.T) {
 	steps := FileMigrationSteps()
-	if len(steps) != 3 {
-		t.Fatalf("steps = %d, want 3", len(steps))
+	if len(steps) != 4 {
+		t.Fatalf("steps = %d, want 4", len(steps))
 	}
-	last := steps[2]
-	if last.Version != 3 || last.Name != "agent_options_map_to_list" || last.Apply == nil {
-		t.Fatalf("step 3 = %+v", last)
+	last := steps[3]
+	if last.Version != 4 || last.Name != "browser_recording_takeout" || last.Apply == nil {
+		t.Fatalf("step 4 = %+v", last)
 	}
-	if steps[1].Version != 2 || steps[1].Name != "steer_part_identity" {
-		t.Fatalf("step 2 changed: %+v", steps[1])
+	if steps[2].Version != 3 || steps[2].Name != "agent_options_map_to_list" {
+		t.Fatalf("step 3 changed: %+v", steps[2])
+	}
+}
+
+func recordingMessageLine(content string, attachments, annotations string) []byte {
+	return []byte(`{"type":"message","futureEnvelope":7,"data":{"id":"m1","role":"user","content":` + content + `,"recording":{"id":"rec1","status":"stopped","summary":"  summary text  "},"futureData":{"keep":true},"attachments":` + attachments + `,"annotations":` + annotations + `}}`)
+}
+
+func TestBrowserRecordingTakeoutPreservesContentAndUnknownFields(t *testing.T) {
+	storageDir, convDir := migStorage(t, "takeout-content")
+	backupDir := filepath.Join(t.TempDir(), "backups")
+	orig := []byte(`{"type":"message","futureEnvelope":7,"data":{"id":"m1","role":"user","content":"keep this text","recording":{"id":"rec1","status":"stopped","summary":"summary"},"futureData":{"keep":true},"attachments":[],"annotations":[]}}`)
+	if err := os.MkdirAll(convDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(convDir, activeFile)
+	if err := os.WriteFile(path, orig, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateBrowserRecordingTakeout(t.Context(), storageDir, backupDir); err != nil {
+		t.Fatal(err)
+	}
+	lines := migLines(t, path)
+	if len(lines) != 1 || lines[0]["futureEnvelope"] != float64(7) {
+		t.Fatalf("envelope = %#v", lines)
+	}
+	data := migData(t, lines[0])
+	if _, ok := data["recording"]; ok {
+		t.Fatalf("recording remains: %#v", data)
+	}
+	if data["content"] != "keep this text" || data["futureData"].(map[string]any)["keep"] != true || data["attachments"] == nil || data["annotations"] == nil {
+		t.Fatalf("data changed unexpectedly: %#v", data)
+	}
+	backup, err := os.ReadFile(filepath.Join(backupDir, "takeout-content", activeFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(backup) != string(orig) {
+		t.Fatalf("backup = %s", backup)
+	}
+}
+
+func TestBrowserRecordingTakeoutRecordingOnlyText(t *testing.T) {
+	cases := []struct{ name, recording, want string }{
+		{"with-summary", `{"id":"r1","status":"stopped","summary":"  sum  "}`, "Browser recording r1 (stopped)\n\nsum"},
+		{"without-summary", `{"id":"r2","status":"done"}`, "Browser recording r2 (done)"},
+		{"without-status", `{"id":"r3","summary":""}`, "Browser recording r3"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			storageDir, convDir := migStorage(t, "only")
+			path := filepath.Join(convDir, activeFile)
+			line := []byte(`{"type":"message","data":{"id":"m1","role":"user","content":"","recording":` + tc.recording + `}}`)
+			writeMigFile(t, path, line)
+			if err := migrateBrowserRecordingTakeout(t.Context(), storageDir, t.TempDir()); err != nil {
+				t.Fatal(err)
+			}
+			data := migData(t, migLines(t, path)[0])
+			if data["content"] != tc.want {
+				t.Fatalf("content = %#v, want %q", data["content"], tc.want)
+			}
+		})
+	}
+}
+
+func TestBrowserRecordingTakeoutKeepsEmptyTextWithAttachmentsOrAnnotations(t *testing.T) {
+	for _, tc := range []struct{ name, attachments, annotations string }{
+		{"attachments", `[{"uri":"u1"}]`, `[]`},
+		{"annotations", `[]`, `[{"pickId":"p1"}]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			storageDir, convDir := migStorage(t, "empty-"+tc.name)
+			path := filepath.Join(convDir, activeFile)
+			writeMigFile(t, path, recordingMessageLine(`""`, tc.attachments, tc.annotations))
+			if err := migrateBrowserRecordingTakeout(t.Context(), storageDir, t.TempDir()); err != nil {
+				t.Fatal(err)
+			}
+			data := migData(t, migLines(t, path)[0])
+			if data["content"] != "" {
+				t.Fatalf("content = %#v", data["content"])
+			}
+			if _, ok := data["recording"]; ok {
+				t.Fatalf("recording remains: %#v", data)
+			}
+		})
+	}
+}
+
+func TestBrowserRecordingTakeoutCleansHistoryCopies(t *testing.T) {
+	storageDir, convDir := migStorage(t, "copies")
+	backupDir := t.TempDir()
+	for _, name := range []string{"0.jsonl", activeFile, rewritePayload, "1.jsonl" + rewriteParkSuffix} {
+		writeMigFile(t, filepath.Join(convDir, name), recordingMessageLine(`"copy"`, `[]`, `[]`))
+	}
+	if err := migrateBrowserRecordingTakeout(t.Context(), storageDir, backupDir); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"0.jsonl", activeFile, rewritePayload, "1.jsonl" + rewriteParkSuffix} {
+		data := migData(t, migLines(t, filepath.Join(convDir, name))[0])
+		if _, ok := data["recording"]; ok {
+			t.Errorf("%s still has recording", name)
+		}
+		if _, err := os.Stat(filepath.Join(backupDir, "copies", name)); err != nil {
+			t.Errorf("%s backup: %v", name, err)
+		}
+	}
+	forkDir := filepath.Join(storageDir, "conversations", "fork-copy")
+	forkPath := filepath.Join(forkDir, activeFile)
+	writeMigFile(t, forkPath, recordingMessageLine(`"fork"`, `[]`, `[]`))
+	if err := migrateBrowserRecordingTakeout(t.Context(), storageDir, backupDir); err != nil {
+		t.Fatal(err)
+	}
+	fork := migData(t, migLines(t, forkPath)[0])
+	if _, ok := fork["recording"]; ok {
+		t.Fatal("fork copy retains recording")
+	}
+	if _, err := os.Stat(filepath.Join(backupDir, "fork-copy", activeFile)); err != nil {
+		t.Fatalf("fork copy backup: %v", err)
+	}
+}
+
+func TestBrowserRecordingTakeoutLeavesCleanRoomUntouchedAndCorruptFileIsSafe(t *testing.T) {
+	storageDir, convDir := migStorage(t, "clean")
+	backupDir := filepath.Join(t.TempDir(), "backups")
+	path := filepath.Join(convDir, activeFile)
+	writeMigFile(t, path, migUserLine(t, "m1", "plain"))
+	old := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, _ := os.Stat(path)
+	if err := migrateBrowserRecordingTakeout(t.Context(), storageDir, backupDir); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := os.ReadFile(path)
+	afterInfo, _ := os.Stat(path)
+	if string(after) != string(before) || !afterInfo.ModTime().Equal(info.ModTime()) {
+		t.Fatal("clean file was changed")
+	}
+	if _, err := os.Stat(filepath.Join(backupDir, "clean")); !os.IsNotExist(err) {
+		t.Fatal("clean file was backed up")
+	}
+
+	storageDir2, convDir2 := migStorage(t, "corrupt")
+	badPath := filepath.Join(convDir2, activeFile)
+	if err := os.MkdirAll(convDir2, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(storageDir2, "recordings", "nested"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(storageDir2, "recordings", "nested", "x"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bad := []byte("{not json\n{\"type\":\"message\",\"data\":{\"id\":\"m2\",\"role\":\"user\",\"content\":\"keep\"}}\n")
+	if err := os.WriteFile(badPath, bad, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err = migrateBrowserRecordingTakeout(t.Context(), storageDir2, filepath.Join(t.TempDir(), "backups"))
+	if err == nil || !strings.Contains(err.Error(), activeFile) {
+		t.Fatalf("error = %v, want filename", err)
+	}
+	got, _ := os.ReadFile(badPath)
+	if string(got) != string(bad) {
+		t.Fatal("corrupt file changed")
+	}
+	if _, err := os.Stat(filepath.Join(storageDir2, "recordings")); err != nil {
+		t.Fatalf("recordings removed on error: %v", err)
+	}
+}
+
+func TestBrowserRecordingTakeoutRemovesRecordingStoreAndIsNoop(t *testing.T) {
+	storageDir, _ := migStorage(t, "noop")
+	backupDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(storageDir, "recordings", "r1", "artifacts"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(storageDir, "recordings", "r1", "artifacts", "x"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateBrowserRecordingTakeout(t.Context(), storageDir, backupDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(storageDir, "recordings")); !os.IsNotExist(err) {
+		t.Fatal("recordings tree remains")
+	}
+	if err := migrateBrowserRecordingTakeout(t.Context(), storageDir, backupDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateBrowserRecordingTakeout(t.Context(), t.TempDir(), t.TempDir()); err != nil {
+		t.Fatalf("missing conversations: %v", err)
+	}
+}
+
+func TestBrowserRecordingTakeoutStepRegisteredAndRoomLoads(t *testing.T) {
+	steps := FileMigrationSteps()
+	if len(steps) != 4 || steps[3].Version != 4 || steps[3].Name != "browser_recording_takeout" || steps[3].Apply == nil {
+		t.Fatalf("step = %+v", steps)
+	}
+	storageDir, convDir := migStorage(t, "loaded")
+	writeMetaRaw(t, convDir, `{"id":"loaded","environment":"local","title":"room","messageCount":1,"activeCount":1,"createdAt":"2025-01-02T03:04:05Z","updatedAt":"2025-01-02T03:04:05Z"}`)
+	writeMigFile(t, filepath.Join(convDir, activeFile), recordingMessageLine(`""`, `[]`, `[]`))
+	if err := migrateBrowserRecordingTakeout(t.Context(), storageDir, t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	repo := NewConversationRepository(filepath.Join(storageDir, "conversations"))
+	conv, err := repo.Load(t.Context(), "loaded")
+	if err != nil {
+		t.Fatalf("Load converted room: %v", err)
+	}
+	if conv == nil {
+		t.Fatal("loaded room is nil")
 	}
 }
 

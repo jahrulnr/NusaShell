@@ -25,6 +25,8 @@ import { Skills } from './skills.js';
 import { WebSearch } from './websearch.js';
 import { Plugins } from './plugins.js';
 import { Computer } from './computer.js';
+import { DesktopPet } from './pet.js';
+import { hasDesktopPet } from '../lib/desktopshell.js';
 import { McpServers, BrowserSetup, BrowserLogins } from './mcp.js';
 import { BrowserProfiles } from './browserprofiles.js';
 import { Models } from './models.js';
@@ -67,6 +69,7 @@ export const SECTION_GROUPS = [
     { id: 'profile', label: 'Profile', icon: 'user', desc: 'You, and the assistant you want' },
     { id: 'personas', label: 'Personas', icon: 'compass', desc: 'How threads work: agent, creator, …' },
     { id: 'boss', label: 'NusaBoss', icon: 'shield', desc: 'Resident assistant, heartbeat' },
+    { id: 'pet', label: 'Desktop pet', icon: 'bot', desc: 'A companion that shows threads working' },
     { id: 'general', label: 'General', icon: 'sliders', desc: 'Appearance, limits, account' },
     { id: 'backup', label: 'Backup & restore', icon: 'download', desc: 'Save this install to a file, or restore one' },
     { id: 'about', label: 'About', icon: 'info', desc: 'Version and updates' },
@@ -89,10 +92,13 @@ function useSkillsRoute() {
 
 // Skills has a row only once the server has answered for it. Until then the
 // row is absent: a row that appears and then vanishes is worse than one that
-// arrives a moment late.
+// arrives a moment late. The desktop pet has one only inside the desktop
+// shell, which is the one place it can appear.
 function groupsFor(route) {
-  if (route === 'offered') return SECTION_GROUPS;
-  return SECTION_GROUPS.map((g) => ({ ...g, items: g.items.filter((item) => item.id !== 'skills') }));
+  const absent = new Set();
+  if (route !== 'offered') absent.add('skills');
+  if (!hasDesktopPet()) absent.add('pet');
+  return SECTION_GROUPS.map((g) => ({ ...g, items: g.items.filter((item) => !absent.has(item.id)) }));
 }
 
 // SettingsNav is the sidebar while Settings is open: back to the threads,
@@ -129,8 +135,8 @@ export function SettingsView() {
   const page = sectionOf(s.route.section);
   // The route itself when the page owns it as a tab, else the page's own.
   const section = page.also?.includes(s.route.section) ? s.route.section : page.id;
-  const hidden = skillsRoute === 'missing' && section === 'skills';
-  // A link to a page this server does not have lands on the first page,
+  const hidden = (skillsRoute === 'missing' && section === 'skills') || (section === 'pet' && !hasDesktopPet());
+  // A link to a page this server or shell does not have lands on the first page,
   // not on an empty one. replaceState keeps Back from returning to the dead link.
   useEffect(() => {
     if (!hidden) return;
@@ -162,6 +168,7 @@ export function SettingsView() {
         ${section === 'general' && html`<${General} />`}
         ${section === 'boss' && html`<${BossSettings} />`}
         ${section === 'profile' && html`<${Profile} />`}
+        ${!hidden && section === 'pet' && html`<${DesktopPet} />`}
         ${section === 'personas' && html`<${Personas} arg=${s.route.arg} />`}
         ${section === 'tools' && html`<${Tools} />`}
         ${section === 'backup' && html`<${BackupPage} />`}
@@ -1102,7 +1109,7 @@ function General() {
 }
 
 // DeleteAllData purges every thread and its files — uploads, page picks,
-// browser recordings, saved views — after the owner types DELETE. A
+// saved views — after the owner types DELETE. A
 // failed purge reports honestly; nothing local is cleared on error.
 function DeleteAllData() {
   const [open, setOpen] = useState(false);
@@ -1121,7 +1128,7 @@ function DeleteAllData() {
     }
   };
   return html`<section>
-    <${SectionTitle} title="Data" desc="Deleting threads removes their history, uploads, page marks, browser recordings, and saved views — everywhere, permanently." />
+    <${SectionTitle} title="Data" desc="Deleting threads removes their history, uploads, page marks, and saved views — everywhere, permanently." />
     <${Card}>
       <${Row} title="Delete all threads" desc="Every conversation and its artifacts. Running turns are cancelled first.">
         <${Button} kind="danger" onClick=${() => setOpen(true)}>Delete all…</${Button}>
@@ -1129,7 +1136,7 @@ function DeleteAllData() {
     </${Card}>
     ${open && html`<${Dialog} open title="Delete all threads?" onClose=${() => !st.busy && setOpen(false)} class="w-[min(420px,calc(100vw-24px))]">
       <div class="flex flex-col gap-3">
-        <p class="text-[13px] text-muted">This deletes every thread, its history, uploads, page marks, browser recordings, and saved views. There is no undo.</p>
+        <p class="text-[13px] text-muted">This deletes every thread, its history, uploads, page marks, and saved views. There is no undo.</p>
         <label class="flex flex-col gap-1.5 text-[13px]">
           <span class="text-muted">Type <code class="font-mono">DELETE</code> to confirm.</span>
           <input class=${inputCls} value=${text} onInput=${(e) => setText(e.target.value)} autocomplete="off" spellcheck=${false} autofocus />

@@ -2,13 +2,11 @@ package appconversation
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"mime"
 	"net/http"
 	"path/filepath"
 	"strings"
-	"time"
 
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
@@ -37,12 +35,6 @@ func (app *ConversationApp) UseMediaDescriptions(m dservice.MediaDescriptions) {
 	app.mu.Lock()
 	app.mediaDescriptions = m
 	app.mu.Unlock()
-}
-
-// UseRecordings sets where browser recordings a message can carry are
-// read; the store opens after the app, so it is a late bind.
-func (app *ConversationApp) UseRecordings(r drepo.Recordings) {
-	app.recordings = r
 }
 
 // Upload is a stored file ready to ride a message.
@@ -168,42 +160,4 @@ func (app *ConversationApp) Annotated(ctx context.Context, convID string, in []A
 		anns = append(anns, valueobject.Annotation{Marker: p.Marker, Comment: strings.TrimSpace(a.Comment), Screenshot: a.Screenshot, Descriptor: p.Descriptor})
 	}
 	return anns, shots, nil
-}
-
-// Recorded resolves the browser recording a message names to its ref —
-// the id, status, and its summary as it reads at send time. A recording
-// made in another thread is refused like an unknown one. A live
-// recording carries a meta brief in place of the summary it writes only
-// when stopped.
-func (app *ConversationApp) Recorded(ctx context.Context, convID string, id string) (*valueobject.RecordingRef, error) {
-	id = strings.TrimSpace(id)
-	if id == "" {
-		return nil, nil
-	}
-	if app.recordings == nil {
-		return nil, apperror.New(503, "recordings unavailable", nil)
-	}
-	r, err := app.recordings.Get(id)
-	// Get reports every miss — unknown id and unreadable meta — through
-	// one sentinel; a recording from another thread reads the same way.
-	if err != nil || r.Meta().ConversationID != convID {
-		return nil, apperror.New(400, "unknown recording "+id, err)
-	}
-	meta := r.Meta()
-	ref := &valueobject.RecordingRef{ID: meta.ID, Status: meta.Status}
-	summary, err := r.Summary()
-	switch {
-	case err == nil && strings.TrimSpace(summary) != "":
-		ref.Summary = summary
-	case meta.Status == "recording" || meta.Status == "paused":
-		// A live recording writes its summary at Stop; give the message
-		// the meta that exists now instead of a bare "unavailable".
-		started := ""
-		if meta.StartedAt > 0 {
-			started = " · started " + time.UnixMilli(meta.StartedAt).Format(time.RFC3339)
-		}
-		ref.Summary = fmt.Sprintf("recording %s · status %s%s · %d events, %d annotations, %d errors — summary after stop; use browser_get_timeline",
-			meta.ID, meta.Status, started, meta.Counts.Events, meta.Counts.Annotations, meta.Counts.Errors)
-	}
-	return ref, nil
 }

@@ -44,7 +44,8 @@ func ValidateBundle(receipt Receipt, idMap IDMap, ledger []LedgerEntry) error {
 		}
 		key, _ := entry.Source.Key()
 		surface := SurfaceID(entry.Surface)
-		if !IsSelectable(surface) || !selected[surface] {
+		// A stored receipt names what its release imported, which may be excluded today.
+		if !selected[surface] {
 			return fmt.Errorf("%w: ledger surface outside selection", ErrStateConflict)
 		}
 		binding, ok := bindings[key]

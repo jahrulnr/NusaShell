@@ -87,14 +87,6 @@ func (a *App) Annotate(ctx context.Context, convID string, in AnnotateInput) (An
 	if err != nil {
 		return AnnotationPick{}, err
 	}
-	// A live recording marks the pick on its timeline — by pick id, so
-	// browser_get_annotation resolves the same one.
-	a.mu.Lock()
-	w := a.live[convID]
-	a.mu.Unlock()
-	if w != nil {
-		w.Append("dom", "annotation", map[string]any{"pickId": p.ID, "marker": p.Marker, "kind": kind.String(), "label": d.Label(), "selector": d.Selector, "rect": d.Rect})
-	}
 	return AnnotationPick{PickID: p.ID, Marker: p.Marker, Descriptor: p.Descriptor, Upload: p.Upload}, nil
 }
 

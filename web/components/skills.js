@@ -1029,7 +1029,7 @@ function ReviewSection({ rows, onViewChange }) {
     ${rows.length === 0 && html`<p class="mt-3 rounded-xl border border-dashed border-line px-4 py-5 text-[13px] text-muted">${REVIEW_NEVER}</p>`}
     ${rows.length > 0 && html`<ul class="mt-3 rounded-xl border border-line bg-panel divide-y divide-line">
       ${rows.map((row) => html`<li key=${row.scope} class="px-4 py-3.5">
-        <div class="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+        <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <div class="min-w-0 flex flex-col gap-1">
             <div class="flex flex-wrap items-center gap-2">
               <span class="text-[13px] font-medium break-words">${row.label || row.scope}</span>
@@ -1038,8 +1038,8 @@ function ReviewSection({ rows, onViewChange }) {
             <p class="text-[13px] text-muted break-words">${reviewLine(row)}</p>
             ${(row.progress || []).filter((p) => p.iterations > 0).map((p) => html`<p key=${p.roomId} class="text-xs text-faint">${p.name} — ${p.iterations} ${REVIEW_SINCE}</p>`)}
           </div>
-          <div class="flex w-full sm:w-auto flex-col sm:flex-row gap-2 shrink-0">
-            ${row.roomId && html`<a class="text-xs text-accent hover:underline self-center sm:self-auto" href=${'#/c/' + encodeURIComponent(row.roomId)}>${REVIEW_OPEN_THREAD}</a>`}
+          <div class="flex w-full sm:w-auto flex-col sm:flex-row sm:items-center gap-2 shrink-0">
+            ${row.roomId && html`<a class="text-xs text-accent hover:underline self-center" href=${'#/c/' + encodeURIComponent(row.roomId)}>${REVIEW_OPEN_THREAD}</a>`}
             ${row.lastChangeId && html`<${Button} class="w-full sm:w-auto" onClick=${() => onViewChange?.(row.lastChangeId)}>${REVIEW_VIEW_CHANGE}</${Button}>`}
           </div>
         </div>

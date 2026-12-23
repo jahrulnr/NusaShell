@@ -538,12 +538,17 @@ func (r AccessRules) ApprovalAnswer(q ApprovalRequest, primary string, roots []s
 
 // AllowsMCPServer decides whether a scoped contact's turn may attach the
 // named MCP server. builtin marks a NusaShell-bundled server (stdio or
-// the local relay): only the explicitly delegable ones pass — memory
-// needs owner memory, browser needs both grants, and every other bundled
-// server can act with ambient owner privileges. An external server passes
-// only over a remote transport with network granted; an owner-configured
-// local executable is never handed to a restricted contact.
+// the local relay). The bundled browser needs the browser and network
+// grants and no server entry: which browser it opens — the owner's or the
+// chat's own — is decided per call (service.OwnBrowser). Memory needs owner
+// memory, and every other bundled server is refused because it can act with
+// ambient owner privileges. An external server passes only over a remote
+// transport with network granted; an owner-configured local executable is
+// never handed to a restricted contact.
 func (r AccessRules) AllowsMCPServer(name string, builtin bool, transport enum.MCPTransport) bool {
+	if builtin && name == "browser" {
+		return r.AllowsTool(AccessBrowser) && r.AllowsTool(AccessNetwork)
+	}
 	if !r.AllowsMCP(name) {
 		return false
 	}
@@ -556,11 +561,6 @@ func (r AccessRules) AllowsMCPServer(name string, builtin bool, transport enum.M
 	switch name {
 	case "memory":
 		return r.AllowsOwnerMemory()
-	case "browser":
-		// The browser server exposes the owner's persistent profiles,
-		// vault fill, and evaluate — a named grant alone is not an
-		// isolated capability, so it delegates only with the whole host.
-		return r.AllowsHostExec() && r.AllowsTool(AccessBrowser) && r.AllowsTool(AccessNetwork)
 	default:
 		return false
 	}

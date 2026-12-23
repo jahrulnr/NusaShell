@@ -95,9 +95,8 @@ func (a *App) Delete(ctx context.Context, self string, in DeleteInput) (result m
 		"title":    info.Title,
 		"messages": report.Messages,
 		"files": map[string]any{
-			"uploads":    report.Files.Uploads,
-			"picks":      report.Files.Picks,
-			"recordings": report.Files.Recordings,
+			"uploads": report.Files.Uploads,
+			"picks":   report.Files.Picks,
 		},
 	}
 	if in.Force && active {

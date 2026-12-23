@@ -140,6 +140,7 @@ type engine struct {
 	convs        drepo.Conversation
 	agents       *appagent.AgentApp
 	agentRuntime dservice.AgentRuntime
+	agentQuota   dservice.AgentQuotaSource
 	projects     *appproject.ProjectApp
 	projectRepo  drepo.Project
 	personas     *apppersona.App
@@ -928,6 +929,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		fusionRepo:     fusionRepo,
 		agents:         appagent.New(agentRepo, agentRuntime, serviceagent.Detector{}, slog.Default()),
 		agentRuntime:   agentRuntime,
+		agentQuota:     agentRuntime,
 		auth:           auth,
 		db:             db,
 		storageDir:     dir,

@@ -21,7 +21,7 @@ func (timeoutBrowser) OnLogin(func(dservice.BrowserLoginCapture)) {}
 // The browser catalog is the boundary whose error becomes an MCP isError
 // result, so its text is the same readable failure the model runtime records.
 func TestBrowserCatalogMapsToolTimeoutToReadableError(t *testing.T) {
-	app := appbrowser.New(timeoutBrowser{}, nil, nil, nil, nil)
+	app := appbrowser.New(timeoutBrowser{}, nil, nil, nil)
 	cat := Browser(app)
 	_, err := cat.Call(context.Background(), "c_1", "browser_navigate", json.RawMessage(`{"url":"example.com"}`))
 	if err == nil {

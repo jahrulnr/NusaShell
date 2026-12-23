@@ -347,6 +347,121 @@ func TestWorkerRoleLeaves(t *testing.T) {
 	}
 }
 
+// skills.review.model and skills.builder.model are the skill pass's model
+// picks (#368): provider, model, and an agent leaf that exists only so the
+// page can clear an agent the CLI set — no agent can serve these jobs, so
+// agent+provider together still fails validation. skills.review.cadence is
+// the pass's tool-call count, 0 or more.
+func TestSkillRoleLeaves(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	app := appsetting.New(repoconfig.NewLocal(), path)
+	r := router(Deps{Reads: app, Writes: app})
+
+	get := func() map[string]any {
+		t.Helper()
+		rec := do(r, "GET", "/api/settings")
+		if rec.Code != 200 {
+			t.Fatalf("GET /api/settings = %d: %s", rec.Code, rec.Body.String())
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+			t.Fatal(err)
+		}
+		return doc
+	}
+	patch := func(body string) *httptest.ResponseRecorder {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest("PATCH", "/api/settings", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(rec, req)
+		return rec
+	}
+	skillModel := func(doc map[string]any, section, role string) map[string]any {
+		t.Helper()
+		return doc["skills"].(map[string]any)[section].(map[string]any)["model"].(map[string]any)
+	}
+
+	// Readable before anything is set: both sections project with their
+	// empty leaves and the default cadence, and no fusion or effort keys.
+	doc := get()
+	for _, section := range []string{"review", "builder"} {
+		model := skillModel(doc, section, "model")
+		if model["agent"] != "" || model["provider"] != "" || model["model"] != "" {
+			t.Fatalf("GET skills.%s.model = %v, want the empty role", section, model)
+		}
+		if _, ok := model["fusion"]; ok {
+			t.Fatalf("GET skills.%s.model.fusion crossed the boundary: %v", section, model)
+		}
+		if _, ok := model["effort"]; ok {
+			t.Fatalf("GET skills.%s.model.effort crossed the boundary: %v", section, model)
+		}
+	}
+	if got := doc["skills"].(map[string]any)["review"].(map[string]any)["cadence"]; got != float64(15) {
+		t.Fatalf("GET skills.review.cadence = %v, want the default 15", got)
+	}
+
+	// Writable in one atomic PATCH for both roles at once.
+	rec := patch(`{"values":{"skills.review.model.provider":"openrouter","skills.review.model.model":"qwen/qwen3-coder","skills.builder.model.provider":"openrouter","skills.builder.model.model":"deepseek/deepseek-v3.2"}}`)
+	if rec.Code != 200 {
+		t.Fatalf("PATCH = %d: %s", rec.Code, rec.Body.String())
+	}
+	doc = get()
+	if m := skillModel(doc, "review", "model"); m["provider"] != "openrouter" || m["model"] != "qwen/qwen3-coder" {
+		t.Fatalf("doc after PATCH: skills.review.model = %v", m)
+	}
+	if m := skillModel(doc, "builder", "model"); m["provider"] != "openrouter" || m["model"] != "deepseek/deepseek-v3.2" {
+		t.Fatalf("doc after PATCH: skills.builder.model = %v", m)
+	}
+
+	// The agent leaf is writable so the page can clear a CLI-set agent —
+	// and an agent alone is a valid (if unusable) stored role. It lands in
+	// the same atomic write that clears the provider pair, the way the
+	// page's pick does.
+	if rec := patch(`{"values":{"skills.review.model.agent":"claude","skills.review.model.provider":"","skills.review.model.model":""}}`); rec.Code != 200 {
+		t.Fatalf("PATCH agent = %d: %s", rec.Code, rec.Body.String())
+	}
+	if m := skillModel(get(), "review", "model"); m["agent"] != "claude" || m["provider"] != "" || m["model"] != "" {
+		t.Fatalf("doc after agent PATCH: skills.review.model = %v", m)
+	}
+	// Clearing it writes the empty string back.
+	if rec := patch(`{"values":{"skills.review.model.agent":""}}`); rec.Code != 200 {
+		t.Fatalf("PATCH clear = %d: %s", rec.Code, rec.Body.String())
+	}
+	if m := skillModel(get(), "review", "model"); m["agent"] != "" || m["provider"] != "" || m["model"] != "" {
+		t.Fatalf("doc after clear PATCH: skills.review.model = %v", m)
+	}
+	// The builder role clears the same way.
+	if rec := patch(`{"values":{"skills.builder.model.provider":"","skills.builder.model.model":""}}`); rec.Code != 200 {
+		t.Fatalf("PATCH builder clear = %d: %s", rec.Code, rec.Body.String())
+	}
+	if m := skillModel(get(), "builder", "model"); m["provider"] != "" || m["model"] != "" {
+		t.Fatalf("doc after builder clear PATCH: skills.builder.model = %v", m)
+	}
+
+	// The cadence takes a positive count and an explicit 0 (off); a
+	// negative is refused naming the leaf and writes nothing.
+	for _, v := range []string{"30", "0"} {
+		if rec := patch(`{"values":{"skills.review.cadence":` + v + `}}`); rec.Code != 200 {
+			t.Fatalf("PATCH cadence %s = %d: %s", v, rec.Code, rec.Body.String())
+		}
+	}
+	if got := get()["skills"].(map[string]any)["review"].(map[string]any)["cadence"]; got != float64(0) {
+		t.Fatalf("GET skills.review.cadence = %v, want the stored 0", got)
+	}
+	rec = patch(`{"values":{"skills.review.cadence":-1}}`)
+	if rec.Code != 400 {
+		t.Fatalf("PATCH cadence -1 = %d: %s", rec.Code, rec.Body.String())
+	}
+	if detail := problemDetail(t, rec); !strings.Contains(detail, "skills.review.cadence") {
+		t.Fatalf("detail = %q, want the leaf named", detail)
+	}
+	if got := get()["skills"].(map[string]any)["review"].(map[string]any)["cadence"]; got != float64(0) {
+		t.Fatalf("a refused cadence rewrote the file: %v", got)
+	}
+}
+
 // A wrong-typed leaf must say which leaf and which type in the wire's detail:
 // the public message travels, the cause does not.
 func TestPatchNamesTheLeafAndItsType(t *testing.T) {

@@ -1,9 +1,9 @@
 'use strict';
 
-const { randomBytes, randomUUID } = require('node:crypto');
+const { createHash, randomBytes, randomUUID } = require('node:crypto');
 const { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } = require('node:fs');
 const { dirname, isAbsolute, join } = require('node:path');
-const { WebContentsView, app, session, Notification } = require('electron');
+const { BaseWindow, View, WebContentsView, app, session, Notification } = require('electron');
 const { BrowserToolError } = require('./browser-mcp.cjs');
 
 const MAX_TABS = 12;
@@ -24,6 +24,18 @@ const AUTH_PROMPT_TIMEOUT_MS = 240000;
 // the paint. Past it the view hides with whatever the slot shows, so an
 // overlay is never held under the page by a slow renderer.
 const STILL_TIMEOUT_MS = 400;
+// A tab the Browser panel has never shown gets the size Core assumes for
+// a new room (nativeDefaultDevice).
+const STASH_SIZE = { width: 1280, height: 800 };
+// A stashed page may have no frame yet: one attempt that does not answer
+// is given up after STASH_ATTEMPT_MS, the whole capture after
+// STASH_CAPTURE_MS.
+const STASH_ATTEMPT_MS = 2000;
+const STASH_CAPTURE_MS = 15000;
+// FRAMES_DRAWN answers once the page has drawn its current state: two
+// frames, then a moment for the second one to reach the capture surface.
+const FRAMES_DRAWN = `new Promise((done) => requestAnimationFrame(
+  () => requestAnimationFrame(() => setTimeout(done, 50))))`;
 // Per-profile certificate trust documents live under the shell's
 // userData directory: <userData>/browser-trust/<profile>.json.
 const TRUST_DIR = 'browser-trust';
@@ -155,12 +167,18 @@ function operationGate(tab, live) {
 // press, release, key, and text ack the debugger but never reach the
 // page, while mouseMoved and mouseWheel stall until the send deadline.
 // Refuse all four with tab_hidden before any CDP call; reads, navigate,
-// screenshot, and evaluate keep working on hidden tabs.
+// screenshot, and evaluate keep working on hidden tabs. A stashed view
+// is visible only to the compositor, so it cannot take input either.
 function inputGate(tab) {
-  if (!tab.view.getVisible()) {
+  if (tab.stashed || !tab.view.getVisible()) {
     return new BrowserToolError('tab_hidden: The native tab is not shown in the Browser panel');
   }
   return null;
+}
+
+function scaledPoint(tab, x, y) {
+  const scale = tab.appliedScale ?? 1;
+  return { x: x * scale, y: y * scale };
 }
 
 // listGate is the tab list's admission rule: the list is a live read,
@@ -178,9 +196,18 @@ function listGate(_tabs) {
 const NET_RING_CAP = 4000;
 
 // The navigation ring (P3b1) records main-frame commits and in-page
-// moves for the recording drain — 1000 entries per tab, the same
+// moves for the Core's address history — 1000 entries per tab, the same
 // cursor contract as the network ring.
 const NAV_RING_CAP = 1000;
+
+// A site icon: the Core shows none larger, and reads its type from the
+// bytes. Chromium names every icon a page offers; the first few are tried.
+const MAX_ICON_BYTES = 256 * 1024;
+const MAX_ICON_CANDIDATES = 4;
+const ICON_TIMEOUT_MS = 15000;
+
+// Chromium's ERR_ABORTED: a load that was stopped or replaced.
+const LOAD_ABORTED = -3;
 
 // The Fetch pause queue (P2b2): Electron pauses requests through the
 // debugger's Fetch domain and holds each pause until the Core answers
@@ -289,7 +316,11 @@ function navEvent(tab, kind = 'navigate') {
 // nav ring: commits and in-page moves record 'navigate', a finished
 // main-frame load records 'loaded'. Subframes never reach these
 // listeners — did-finish-load and did-navigate-in-page's main-frame flag
-// already scope them. A committed page navigation also retires the
+// already scope them. A load that ends on the browser's error page emits
+// did-fail-load in place of did-navigate, and did-finish-load after it: it
+// sets tab.loadError, which stays until another page commits, and is no
+// visit. An aborted load (-3) commits nothing and leaves the page as it was.
+// A committed page navigation also retires the
 // previous page's pending security state: the untrusted certificate
 // belonged to the load that failed, and an open sign-in prompt to a
 // challenge this navigation replaces. Only a real page URL counts — an
@@ -297,6 +328,8 @@ function navEvent(tab, kind = 'navigate') {
 // that explains the failure.
 function navListeners(contents, tab) {
   contents.on('did-navigate', (_event, url) => {
+    tab.loadError = null;
+    if (pageURL(url)?.origin !== tab.iconOrigin) dropIcon(tab);
     navEvent(tab);
     if (!pageURL(url)) return;
     tab.certificate = null;
@@ -306,7 +339,55 @@ function navListeners(contents, tab) {
   contents.on('did-navigate-in-page', (_event, _url, isMainFrame) => {
     if (isMainFrame) navEvent(tab);
   });
-  contents.on('did-finish-load', () => navEvent(tab, 'loaded'));
+  contents.on('did-fail-load', (_event, code, description, url, isMainFrame) => {
+    if (isMainFrame === false || code === LOAD_ABORTED) return;
+    tab.loadError = { url: netText(url, 4096), code: netText(description, 128) };
+    dropIcon(tab);
+  });
+  contents.on('did-finish-load', () => { if (!tab.loadError) navEvent(tab, 'loaded'); });
+}
+
+function dropIcon(tab) {
+  tab.icon = null;
+  tab.iconOrigin = null;
+  tab.iconSeq = (tab.iconSeq ?? 0) + 1;
+}
+
+// iconListener keeps tab.icon on the icon of the site the tab shows,
+// loaded through the tab's own profile session.
+function iconListener(contents, tab) {
+  contents.on('page-favicon-updated', async (_event, links) => {
+    const origin = pageURL(contents.getURL())?.origin ?? null;
+    tab.iconSeq = (tab.iconSeq ?? 0) + 1;
+    const seq = tab.iconSeq;
+    for (const link of links.slice(0, MAX_ICON_CANDIDATES)) {
+      const data = await loadIcon(tab.session, link).catch(() => null);
+      if (seq !== tab.iconSeq) return;
+      if (!data?.length) continue;
+      tab.icon = { id: createHash('sha256').update(data).digest('hex').slice(0, 16), data };
+      tab.iconOrigin = origin;
+      return;
+    }
+    tab.icon = null;
+  });
+}
+
+// loadIcon reads one icon address, null when it does not answer an image
+// the Core would show. session.fetch takes no data: address; Node's does.
+async function loadIcon(browsingSession, link) {
+  const options = { signal: AbortSignal.timeout(ICON_TIMEOUT_MS) };
+  let response;
+  if (/^data:/i.test(link)) response = await fetch(link, options);
+  else if (/^https?:/i.test(link)) response = await browsingSession.fetch(link, { ...options, credentials: 'include' });
+  if (!response?.ok || !response.body) return null;
+  const parts = [];
+  let size = 0;
+  for await (const part of response.body) {
+    size += part.length;
+    if (size > MAX_ICON_BYTES) return null;
+    parts.push(part);
+  }
+  return Buffer.concat(parts);
 }
 
 // fetchHeadersObject folds a {name: value} header map into the contract
@@ -555,13 +636,32 @@ function fetchAnswerPlan(entry, args) {
   }
 }
 
+// layoutMetrics is the viewport a tab's page lays out on when its picture
+// is size: a zoomed page gets fewer, larger px. Placing it draws them at
+// zoom times the scale, so the picture keeps its size.
+function layoutMetrics(device, size) {
+  const zoom = device.zoom ?? 1;
+  const base = device.responsive ? size : device;
+  return {
+    width: Math.round(base.width / zoom),
+    height: Math.round(base.height / zoom),
+    deviceScaleFactor: device.responsive ? 0 : device.dpr * zoom,
+    mobile: device.mobile,
+  };
+}
+
+// FIND_SHORTCUT tells the Browser panel that the reader pressed Ctrl/Cmd+F
+// while the page had the keyboard.
+const FIND_SHORTCUT = `window.dispatchEvent(new CustomEvent('nusashell:browser-find'))`;
+
 // placeNativeView decides which native tab view, if any, belongs over the
 // probed slot: responsive tabs fill it; device tabs are centered and fit
 // at their device size. Pure — the probe result and tab table are the only
 // inputs, so the rule is unit tested without Electron.
 // Returns { tabId, bounds, scale, covered } or null to hide everything —
 // scale is the page's visual scale for a device tab (window zoom times
-// fit), null for a responsive tab that needs no metrics override. A
+// fit) times its page zoom, null for a responsive tab at 100% that needs no
+// metrics override. A
 // covered probe still gets its placement, with covered set, so place()
 // can cover the slot with the page's own still instead of a black hide.
 function placeNativeView({ probe, tabs, zoomFactor }) {
@@ -571,6 +671,7 @@ function placeNativeView({ probe, tabs, zoomFactor }) {
   const { x, y, width, height } = probe;
   if (![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0) return null;
   const covered = Boolean(probe.covered);
+  const pageZoom = tab.device.zoom ?? 1;
   const windowZoom = Number.isFinite(zoomFactor) && zoomFactor > 0 ? zoomFactor : 1;
   if (tab.device.responsive) {
     return {
@@ -581,7 +682,7 @@ function placeNativeView({ probe, tabs, zoomFactor }) {
         width: Math.round(width * windowZoom),
         height: Math.round(height * windowZoom),
       },
-      scale: null,
+      scale: pageZoom === 1 ? null : pageZoom,
       covered,
     };
   }
@@ -602,7 +703,7 @@ function placeNativeView({ probe, tabs, zoomFactor }) {
       width: boundsWidth,
       height: boundsHeight,
     },
-    scale: windowZoom * fit,
+    scale: windowZoom * fit * pageZoom,
     covered,
   };
 }
@@ -811,6 +912,11 @@ class NativeBrowser {
   #stopped = false;
   #fetchPauseMs;
   #viewFactory;
+  #stashFactory;
+  #stashWindow = null;
+  #stashAttemptMs;
+  #stashCaptureMs;
+  #spacerFactory;
   #userDataPath;
   #log;
   #Notification;
@@ -818,14 +924,22 @@ class NativeBrowser {
 
   // NUSASHELL_ELECTRON_FETCH_PAUSE_TIMEOUT_MS shortens the per-pause
   // safety timer for the smoke test; production keeps the 10 s default.
-  // The options are test seams: the view factory, the profile session
-  // source, the userData directory the trust store lives under, and
-  // the warning sink a corrupt trust file reports to.
+  // The options are test seams: the view factory, the stash window
+  // factory and its capture limits, the empty view place() uses to make
+  // Chromium notice a returned tab, the profile session source, the
+  // userData directory the trust store lives under, and the warning
+  // sink a corrupt trust file reports to.
   constructor(options = {}) {
     const ms = Number(process.env.NUSASHELL_ELECTRON_FETCH_PAUSE_TIMEOUT_MS);
     this.#fetchPauseMs = Number.isFinite(ms) && ms > 0 ? ms : FETCH_PAUSE_TIMEOUT_MS;
     this.#profiles = options.profiles ?? new ProfileSessions();
     this.#viewFactory = options.viewFactory ?? ((prefs) => new WebContentsView(prefs));
+    this.#stashFactory = options.stashFactory ?? (() => new BaseWindow({
+      show: false, ...STASH_SIZE, frame: false, skipTaskbar: true, focusable: false,
+    }));
+    this.#stashAttemptMs = options.stashAttemptMs ?? STASH_ATTEMPT_MS;
+    this.#stashCaptureMs = options.stashCaptureMs ?? STASH_CAPTURE_MS;
+    this.#spacerFactory = options.spacerFactory ?? (() => new View());
     this.#userDataPath = options.userDataDir ?? null;
     this.#log = options.log ?? ((message) => console.warn(message));
     this.#Notification = options.Notification ?? Notification;
@@ -833,9 +947,17 @@ class NativeBrowser {
   }
 
   // attach names the desktop main window the tab views live inside. open
-  // refuses until it runs.
+  // refuses until it runs. The host's close ends every tab and the stash:
+  // a hidden stash window would otherwise keep 'window-all-closed' from
+  // ever firing and the app could not quit.
   attach(window) {
     this.#host = window;
+    window.once('closed', () => {
+      if (this.#host !== window) return;
+      this.#host = null;
+      for (const tab of [...this.#tabs.values()]) this.#drop(tab);
+      this.#destroyStash();
+    });
   }
 
   get tabCount() {
@@ -863,17 +985,17 @@ class NativeBrowser {
         webSecurity: true, webviewTag: false, disableDialogs: true,
       },
     });
-    view.setVisible(false);
     const contents = view.webContents;
     const tab = {
       id: randomUUID(), roomId, profile, session: browsingSession,
       device: { responsive: true, width: 0, height: 0, dpr: 1, mobile: false },
-      appliedScale: null,
+      appliedScale: null, appliedSize: '', stashed: false, paneSize: null,
       view, contents, busy: false, initIds: new Set(),
       net: { seq: 0, events: [] }, nav: { seq: 0, events: [] },
       userAgent: contents.getUserAgent(),
       fetch: { queue: [], waiter: null, seq: 0, pauseMs: this.#fetchPauseMs },
-      certificate: null, certificateFingerprint: null, authPrompt: null, navTarget: null,
+      certificate: null, certificateFingerprint: null, authPrompt: null, navTarget: null, loadError: null,
+      icon: null, iconOrigin: null, iconSeq: 0,
     };
     this.#tabs.set(tab.id, tab);
     contents.once('destroyed', () => this.#drop(tab));
@@ -900,6 +1022,19 @@ class NativeBrowser {
     // moves as 'navigate', finished loads as 'loaded' — subframe
     // navigations are not page navigations.
     navListeners(contents, tab);
+    // A navigation can bring a new renderer, which starts throttled again.
+    contents.on('did-navigate', () => {
+      if (tab.stashed) contents.setBackgroundThrottling(false);
+    });
+    iconListener(contents, tab);
+    // An agent's own keys arrive during an operation and stay in the page.
+    contents.on('before-input-event', (event, input) => {
+      if (input.type !== 'keyDown' || !(input.control || input.meta) || input.alt || input.shift) return;
+      if (input.key.toLowerCase() !== 'f' || tab.busy || tab.id !== this.#shown) return;
+      event.preventDefault();
+      this.#host.webContents.focus();
+      this.#hostJS(FIND_SHORTCUT);
+    });
     try {
       // One CDP attachment per tab, held for the tab's lifetime: every
       // primitive below goes through it. A tab something else already
@@ -918,15 +1053,17 @@ class NativeBrowser {
       // navigation's requests in the ring.
       contents.debugger.sendCommand('Page.enable').catch(() => {});
       contents.debugger.sendCommand('Network.enable').catch(() => {});
-      host.contentView.addChildView(view);
-      await this.#load(tab, target);
+      await this.#stash(tab);
+      tab.navTarget = target.href;
+      await this.#load(tab, () => tab.contents.loadURL(target.href));
       if (tab.id === this.#shown) contents.focus();
       return { tabId: tab.id, ...(await this.#pageResult(tab)) };
     } catch (error) {
       // An untrusted certificate is a pending decision, not a dead tab:
       // keep it and resolve with the certificate on the page result so
-      // the Core can trust it and reload. Every other failure drops the
-      // tab exactly as before.
+      // the Core can trust it and reload. A page that failed to load
+      // resolved already, with its error on the page; every other failure
+      // drops the tab.
       if (tab.certificate) return { tabId: tab.id, ...(await this.#pageResult(tab)) };
       this.#drop(tab);
       throw error;
@@ -940,8 +1077,15 @@ class NativeBrowser {
       throw new BrowserToolError('tab_busy: Wait for the native tab to finish');
     }
     return {
-      tabs: await Promise.all(tabs.map(async (tab) => ({ tabId: tab.id, ...(await this.#pageResult(tab)) }))),
+      tabs: await Promise.all(tabs.map(async (tab) => ({
+        tabId: tab.id, ...(tab.icon && { icon: tab.icon.id }), ...(await this.#pageResult(tab)),
+      }))),
     };
+  }
+
+  async icon({ roomId, tabId }) {
+    const tab = this.#tab(roomId, tabId);
+    return tab.icon ? { data: tab.icon.data.toString('base64') } : {};
   }
 
   async show({ roomId, tabId }) {
@@ -970,20 +1114,27 @@ class NativeBrowser {
     const target = pageURL(url);
     if (!target) throw new BrowserToolError('unsupported_url: An HTTP(S) URL without credentials is required');
     return this.#operation(tab, async () => {
-      await this.#load(tab, target);
+      tab.navTarget = target.href;
+      await this.#load(tab, () => tab.contents.loadURL(target.href));
       return this.#pageResult(tab);
     });
   }
 
-  async #load(tab, target) {
-    tab.navTarget = target.href;
+  // #load waits out one load the way navigate and a waiting reload
+  // share: start begins the load and returns its promise — loadURL's
+  // own, or reload's settle-on-did-stop-loading — and the same deadline
+  // stops the page, the same prompt race ends the wait early, and the
+  // same errors map the failure. A page that failed to load resolves too:
+  // it is the page's state, which #page reports as its error.
+  async #load(tab, start) {
+    const before = tab.loadError;
     // login() resolves the wait the moment the tab's sign-in prompt
     // opens: the load keeps running underneath — the answer resumes
     // it — and its late rejection is swallowed here so nothing floats
     // unhandled once the race has moved on.
     const prompted = new Promise((resolve) => { tab.authPromptNotify = resolve; });
     try {
-      const loading = tab.contents.loadURL(target.href);
+      const loading = start();
       loading.catch(() => {});
       await deadline(Promise.race([loading, prompted]), OPERATION_TIMEOUT_MS, () => {
         if (!tab.contents.isDestroyed()) tab.contents.stop();
@@ -995,6 +1146,7 @@ class NativeBrowser {
           `certificate_untrusted: ${tab.certificate.host} presented a certificate that is not trusted (${tab.certificate.code})`,
         );
       }
+      if (tab.loadError && tab.loadError !== before) return;
       throw new BrowserToolError('navigation_failed: The native browser could not load the page');
     } finally {
       tab.authPromptNotify = null;
@@ -1018,32 +1170,67 @@ class NativeBrowser {
     });
   }
 
-  // #waitNav resolves when the main frame commits a navigation and rejects
-  // on a main-frame load failure; the caller's deadline bounds the wait.
+  // #waitNav resolves when the main frame commits a navigation, moves
+  // within its document (an entry pushState made), or ends on the error
+  // page, and rejects on an aborted load; the caller's deadline bounds the
+  // wait.
   #waitNav(tab) {
     const contents = tab.contents;
     return new Promise((resolve, reject) => {
       const finish = (settle, value) => {
         contents.removeListener('did-navigate', onNavigate);
+        contents.removeListener('did-navigate-in-page', onInPage);
         contents.removeListener('did-fail-load', onFailLoad);
         settle(value);
       };
       const onNavigate = () => finish(resolve);
       const onFailLoad = (_event, code, description, _url, isMainFrame) => {
         if (isMainFrame === false) return;
-        finish(reject, new BrowserToolError(`navigation_failed: ${description || `the page failed to load (${code})`}`));
+        if (code !== LOAD_ABORTED) { finish(resolve); return; }
+        finish(reject, new BrowserToolError(`navigation_failed: ${description || 'the load was canceled'}`));
       };
+      const onInPage = (_event, _url, isMainFrame) => { if (isMainFrame) finish(resolve); };
       contents.once('did-navigate', onNavigate);
+      contents.on('did-navigate-in-page', onInPage);
       contents.on('did-fail-load', onFailLoad);
     });
   }
 
-  async reload({ roomId, tabId }) {
+  async reload({ roomId, tabId, hard, wait }) {
     const tab = this.#tab(roomId, tabId);
+    if (!wait) {
+      return this.#operation(tab, async () => {
+        if (hard) tab.contents.reloadIgnoringCache(); else tab.contents.reload();
+        return this.#pageResult(tab);
+      }, { live: true });
+    }
     return this.#operation(tab, async () => {
-      tab.contents.reload();
+      const contents = tab.contents;
+      // The reload's promise settles on the main frame's did-stop-loading:
+      // a main-frame did-fail-load with a real error code that lands first
+      // rejects it — -3 is the aborted load the reload itself replaces.
+      // The listeners arm before the reload call, inside start, so no
+      // settle event can be missed.
+      await this.#load(tab, () => new Promise((resolve, reject) => {
+        const finish = (settle, value) => {
+          contents.removeListener('did-stop-loading', onStop);
+          contents.removeListener('did-fail-load', onFailLoad);
+          settle(value);
+        };
+        const onStop = () => finish(resolve);
+        // A plain error, not BrowserToolError: #load maps it like a
+        // failed loadURL, so a pending certificate answers
+        // certificate_untrusted before the generic navigation_failed.
+        const onFailLoad = (_event, code, description, _url, isMainFrame) => {
+          if (isMainFrame === false || code === LOAD_ABORTED) return;
+          finish(reject, new Error(description || String(code)));
+        };
+        contents.once('did-stop-loading', onStop);
+        contents.on('did-fail-load', onFailLoad);
+        if (hard) contents.reloadIgnoringCache(); else contents.reload();
+      }));
       return this.#pageResult(tab);
-    }, { live: true });
+    });
   }
 
   async stop({ roomId, tabId }) {
@@ -1054,9 +1241,9 @@ class NativeBrowser {
     }, { live: true });
   }
 
-  // evaluate's live flag picks the gate class: live reads (the
-  // recording drain, read-only probes) skip the busy/loading gates like
-  // state/stop/reload; live:false keeps the loader gate unchanged.
+  // evaluate's live flag picks the gate class: live reads and read-only
+  // probes skip the busy/loading gates like state/stop/reload; live:false
+  // keeps the loader gate unchanged.
   async evaluate({ roomId, tabId, expression, awaitPromise, live }) {
     const tab = this.#tab(roomId, tabId);
     return this.#operation(tab, async () => {
@@ -1133,7 +1320,8 @@ class NativeBrowser {
     return this.#operation(tab, async () => {
       const hidden = inputGate(tab);
       if (hidden) throw hidden;
-      const params = { type: { move: 'mouseMoved', press: 'mousePressed', release: 'mouseReleased' }[type], x, y };
+      const point = scaledPoint(tab, x, y);
+      const params = { type: { move: 'mouseMoved', press: 'mousePressed', release: 'mouseReleased' }[type], ...point };
       if (type !== 'move') {
         params.button = button;
         params.clickCount = clickCount;
@@ -1148,7 +1336,8 @@ class NativeBrowser {
     return this.#operation(tab, async () => {
       const hidden = inputGate(tab);
       if (hidden) throw hidden;
-      await this.#send(tab, 'Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX, deltaY, pointerType: 'mouse' });
+      const point = scaledPoint(tab, x, y);
+      await this.#send(tab, 'Input.dispatchMouseEvent', { type: 'mouseWheel', ...point, deltaX, deltaY, pointerType: 'mouse' });
       return this.#pageResult(tab);
     });
   }
@@ -1175,17 +1364,15 @@ class NativeBrowser {
     });
   }
 
-  async device({ roomId, tabId, width, height, dpr, mobile, touch, userAgent, responsive }) {
+  async device({ roomId, tabId, width, height, dpr, mobile, touch, userAgent, responsive, zoom }) {
     const tab = this.#tab(roomId, tabId);
     return this.#operation(tab, async () => {
-      if (responsive) {
+      const device = { responsive, width, height, dpr, mobile, zoom: zoom / 100 };
+      if (responsive && zoom === 100) {
         await this.#send(tab, 'Emulation.clearDeviceMetricsOverride', {});
         tab.appliedScale = null;
       } else {
-        await this.#send(tab, 'Emulation.setDeviceMetricsOverride', {
-          width, height, deviceScaleFactor: dpr, mobile,
-        });
-        tab.appliedScale = null;
+        await this.#setMetrics(tab, device, tab.view.getBounds(), zoom === 100 ? null : device.zoom);
       }
       await this.#send(tab, 'Emulation.setTouchEmulationEnabled', { enabled: touch });
       // An empty userAgent restores the tab's real UA, captured at open
@@ -1193,7 +1380,10 @@ class NativeBrowser {
       await this.#send(tab, 'Emulation.setUserAgentOverride', {
         userAgent: userAgent === '' ? tab.userAgent : userAgent,
       });
-      tab.device = { responsive, width, height, dpr, mobile };
+      tab.device = device;
+      // A stashed tab takes the new device's size at once instead of
+      // waiting for the panel to place it again.
+      if (tab.stashed) await this.#stash(tab);
       // The device changed under the last known slot: re-place now so the
       // new bounds and visual scale apply without waiting for the probe.
       if (this.#lastProbe !== undefined) this.place(this.#lastProbe, this.#lastZoom);
@@ -1380,12 +1570,45 @@ class NativeBrowser {
   async screenshot({ roomId, tabId, format }) {
     const tab = this.#tab(roomId, tabId);
     return this.#operation(tab, async () => {
-      const image = await deadline(tab.contents.capturePage(), OPERATION_TIMEOUT_MS);
+      // An on-screen tab keeps the single bounded capture; any other
+      // tab is captured inside the stash, which gives the page a real
+      // size and a frame Chromium will paint.
+      const image = this.#onScreen(tab)
+        ? await deadline(tab.contents.capturePage(), OPERATION_TIMEOUT_MS)
+        : await this.#captureStashed(tab);
       if (image.isEmpty()) throw new BrowserToolError('capture_failed: The native tab has no frame to capture');
       const data = format === 'jpeg' ? image.toJPEG(75) : image.toPNG();
       if (data.length > MAX_PNG_BYTES) throw new BrowserToolError('capture_too_large: Resize the tab and try again');
       return { data, mimeType: format === 'jpeg' ? 'image/jpeg' : 'image/png' };
     });
+  }
+
+  // #captureStashed captures a tab that is not on screen. The view sits
+  // in the never-shown stash window at a real page size. Each attempt
+  // first waits until the page has drawn, so the image is never an older
+  // state of the page; an attempt a navigation cuts short is retried
+  // until the whole-capture limit.
+  async #captureStashed(tab) {
+    const end = Date.now() + this.#stashCaptureMs;
+    for (;;) {
+      if (tab.contents.isDestroyed()) {
+        throw new BrowserToolError('tab_not_found: No native browser tab with that ID in this room');
+      }
+      if (!this.#onScreen(tab)) await this.#stash(tab);
+      let image = null;
+      try {
+        await this.#send(tab, 'Runtime.evaluate',
+          { expression: FRAMES_DRAWN, awaitPromise: true }, this.#stashAttemptMs);
+        image = await deadline(tab.contents.capturePage(), this.#stashAttemptMs);
+      } catch {
+        // An unanswered or refused attempt is retried like an empty one.
+      }
+      if (image && !image.isEmpty()) return image;
+      if (Date.now() >= end) {
+        throw new BrowserToolError('capture_failed: The native tab has no frame to capture');
+      }
+      await sleep(50);
+    }
   }
 
   // certificateError is the app-level certificate-error listener's
@@ -1485,16 +1708,24 @@ class NativeBrowser {
   // cached on the tab; an unknown read falls back to that cache, or to
   // the view's bounds when nothing was ever measured. The page answer
   // never fails because of metrics.
+  // #page is where the tab is. getURL names the address that failed while
+  // the error page shows; the page's own url is the error page's, so
+  // nothing reads the failed site as reached.
   async #page(tab) {
     const contents = tab.contents;
     const { width, height } = await this.#viewport(tab);
-    return {
-      url: contents.getURL().slice(0, 4096),
-      title: contents.getTitle().slice(0, 512),
+    const failed = tab.loadError;
+    const page = {
+      url: failed ? 'chrome-error://chromewebdata/' : contents.getURL().slice(0, 4096),
+      title: failed ? '' : contents.getTitle().slice(0, 512),
       width,
       height,
       loading: contents.isLoadingMainFrame(),
+      canGoBack: contents.navigationHistory.canGoBack(),
+      canGoForward: contents.navigationHistory.canGoForward(),
     };
+    if (failed) page.error = { ...failed };
+    return page;
   }
 
   // #pageResult is every page-carrying response's shared shape: the
@@ -1604,41 +1835,127 @@ class NativeBrowser {
     }
   }
 
+  // #hostUp: the window tab views show in is usable — it exists, is not
+  // destroyed, and is visible or minimized. A minimized window still
+  // composites its views, so it counts as up.
+  #hostUp() {
+    const host = this.#host;
+    return Boolean(host) && !host.isDestroyed() && (host.isVisible() || host.isMinimized());
+  }
+
+  // #onScreen: the tab's view is the one the Browser panel is showing —
+  // the live placement, inside the host, with the host up.
+  #onScreen(tab) {
+    return tab.id === this.#shown && !tab.stashed && this.#hostUp();
+  }
+
+  // #stash moves a tab's view into the stash — one window created on
+  // first use and never shown — so an off-screen tab still gets a real
+  // page size. Chromium draws nothing in a window that is not shown
+  // unless its page turns background throttling off, so a stashed tab
+  // does; place() turns it on again. Repeated calls only re-assert that
+  // and the bounds: a failed load's error page starts throttled and
+  // reports no did-navigate. A device tab takes its device size; a responsive tab takes
+  // the last live pane size, or the size Core assumes for a new room. A
+  // live visual scale does not apply inside the stash: the metrics
+  // override goes out without scale and place() sends the scale again
+  // when the panel takes the tab back.
+  async #stash(tab) {
+    if (!this.#stashWindow || this.#stashWindow.isDestroyed()) {
+      this.#stashWindow = this.#stashFactory();
+    }
+    const stash = this.#stashWindow;
+    if (!tab.stashed) {
+      stash.contentView.addChildView(tab.view);
+      tab.stashed = true;
+    }
+    tab.contents.setBackgroundThrottling(false);
+    const size = tab.device.responsive === false
+      ? { width: tab.device.width, height: tab.device.height }
+      : tab.paneSize ?? STASH_SIZE;
+    const bounds = { x: 0, y: 0, width: size.width, height: size.height };
+    const current = tab.view.getBounds();
+    if (current.x !== bounds.x || current.y !== bounds.y ||
+      current.width !== bounds.width || current.height !== bounds.height) {
+      tab.view.setBounds(bounds);
+    }
+    tab.view.setVisible(true);
+    const zoom = tab.device.zoom ?? 1;
+    if (this.#metricsStale(tab, bounds, zoom) && !(zoom === 1 && tab.appliedScale === null)) {
+      await this.#setMetrics(tab, tab.device, bounds, zoom === 1 ? null : zoom);
+    }
+  }
+
+  // #setMetrics gives the page the viewport for a picture of size, drawn at
+  // scale; null draws it at its own size.
+  async #setMetrics(tab, device, size, scale) {
+    const metrics = layoutMetrics(device, size);
+    tab.appliedScale = scale;
+    tab.appliedSize = `${metrics.width}x${metrics.height}`;
+    await this.#send(tab, 'Emulation.setDeviceMetricsOverride', scale === null ? metrics : { ...metrics, scale });
+  }
+
+  #metricsStale(tab, size, scale) {
+    const metrics = layoutMetrics(tab.device, size);
+    return scale !== tab.appliedScale || `${metrics.width}x${metrics.height}` !== tab.appliedSize;
+  }
+
+  // #destroyStash drops the stash window. It runs after the tabs are
+  // gone — shutdown and the host's close — so the hidden window cannot
+  // keep the app alive.
+  #destroyStash() {
+    const stash = this.#stashWindow;
+    this.#stashWindow = null;
+    if (stash && !stash.isDestroyed()) stash.destroy();
+  }
+
   // place applies one probe result: the matched tab's view takes the
   // computed bounds and shows — a device tab's page also gets its visual
   // scale through Emulation.setDeviceMetricsOverride's scale parameter —
-  // and every other view hides. A covered slot keeps its tab's view up
-  // while #cover paints the page into the slot's background, then hides
-  // it; a null probe — no slot or no matching tab — hides everything.
+  // and every other non-stashed view hides; a stashed view stays visible
+  // inside the stash. A host that is hidden without being minimized
+  // counts as no placement: nothing shows. A covered slot keeps its
+  // tab's view up while #cover paints the page into the slot's
+  // background, then hides it; a null probe — no slot or no matching
+  // tab — hides everything the host was showing.
   // The last probe and zoom are kept so device() can re-place
   // immediately after a device change.
   place(probe, zoomFactor) {
     this.#lastProbe = probe;
     this.#lastZoom = zoomFactor;
-    const placement = placeNativeView({
-      probe,
-      tabs: [...this.#tabs.values()],
-      zoomFactor,
-    });
+    const placement = this.#hostUp()
+      ? placeNativeView({
+        probe,
+        tabs: [...this.#tabs.values()],
+        zoomFactor,
+      })
+      : null;
     const wasShown = this.#shown;
     const live = placement && !placement.covered ? placement : null;
     const covering = placement?.covered && wasShown === placement.tabId;
     if (!covering) this.#covering = null;
     for (const tab of this.#tabs.values()) {
       if (live && tab.id === live.tabId) {
-        tab.view.setBounds(live.bounds);
-        tab.view.setVisible(true);
-        if (live.scale !== null && live.scale !== tab.appliedScale) {
-          tab.appliedScale = live.scale;
-          this.#send(tab, 'Emulation.setDeviceMetricsOverride', {
-            width: tab.device.width,
-            height: tab.device.height,
-            deviceScaleFactor: tab.device.dpr,
-            mobile: tab.device.mobile,
-            scale: live.scale,
-          }).catch((error) => this.#log(`native browser scale: ${error?.message ?? error}`));
+        if (tab.stashed) {
+          const view = this.#host.contentView;
+          view.addChildView(tab.view);
+          // A page that comes from another window stays hidden to itself
+          // until the window's views change again, so change them once.
+          const spacer = this.#spacerFactory();
+          view.addChildView(spacer);
+          view.removeChildView(spacer);
+          tab.contents.setBackgroundThrottling(true);
+          tab.stashed = false;
         }
-      } else if (!(covering && tab.id === placement.tabId)) {
+        tab.view.setBounds(live.bounds);
+        if (tab.device.responsive) {
+          tab.paneSize = { width: live.bounds.width, height: live.bounds.height };
+        }
+        tab.view.setVisible(true);
+        if (live.scale !== null && this.#metricsStale(tab, live.bounds, live.scale)) {
+          this.#setMetrics(tab, tab.device, live.bounds, live.scale).catch((error) => this.#log(`native browser scale: ${error?.message ?? error}`));
+        }
+      } else if (!tab.stashed && !(covering && tab.id === placement.tabId)) {
         tab.view.setVisible(false);
       }
     }
@@ -1659,8 +1976,9 @@ class NativeBrowser {
     }
   }
 
-  // #drop forgets one tab and detaches its view: out of the host's view
-  // tree, its debugger released, its contents closed. Idempotent — the
+  // #drop forgets one tab and detaches its view: out of the window that
+  // holds it — the stash or the host — its debugger released, its
+  // contents closed. Idempotent — the
   // map entry is the guard, so the destroyed/render-process-gone paths
   // and close() can share it.
   #drop(tab) {
@@ -1675,10 +1993,11 @@ class NativeBrowser {
       clearTimeout(waiter.timer);
       waiter.resolve({ request: null });
     }
-    const host = this.#host;
-    if (host && !host.isDestroyed()) {
+    // The view lives in the stash or the host — whichever holds it.
+    const holder = tab.stashed ? this.#stashWindow : this.#host;
+    if (holder && !holder.isDestroyed()) {
       try {
-        host.contentView.removeChildView(tab.view);
+        holder.contentView.removeChildView(tab.view);
       } catch {
         // The view is already detached.
       }
@@ -1728,12 +2047,13 @@ class NativeBrowser {
     for (const tab of [...this.#tabs.values()]) this.#drop(tab);
     this.#shown = null;
     this.#covering = null;
+    this.#destroyStash();
   }
 }
 
 module.exports = {
   AUTH_PROMPT_TIMEOUT_MS, FETCH_QUEUE_CAP, MAX_PROFILES, NAV_RING_CAP, NativeBrowser, ProfileSessions,
-  fetchAnswerPlan, fetchContinueAll, fetchPause, fetchTakeAnswer, fetchWait, identityCommands, inputGate,
+  fetchAnswerPlan, fetchContinueAll, fetchPause, fetchTakeAnswer, fetchWait, iconListener, identityCommands, inputGate,
   listGate, navEvent, navListeners, operationGate, placeNativeView, profileApplyPlan, ringDrain, ringPush,
   settleAuthPrompt, trustMatch, trustRead, trustWrite, unpackedExtension, urlHost, urlOrigin, validProfileName, PROBE,
   stillPaint, STILL_CLEAR,

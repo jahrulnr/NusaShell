@@ -1,6 +1,7 @@
 package restore
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -28,6 +29,63 @@ func waitConfirm(t *testing.T, app *App) Progress {
 			t.Fatal("confirm did not finish")
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestReplaceProgressCountsExactlyStagedStorageEntries(t *testing.T) {
+	archive, _ := sourceArchive(t, false, "", true, allCats(), "")
+	// The real backup fixture is sparse and emits no domain document; add a
+	// valid one so the whole-archive manifest exercises both root documents.
+	archive = archiveWithFile(t, archive, "domains/projects.json", valueobject.BackupSettings, []byte(`{"projects":[]}`))
+	archive = archiveWithFile(t, archive, "storage/recordings/retired.json", valueobject.BackupLogs, []byte("retired"))
+
+	zr, err := zip.NewReader(bytes.NewReader(archive), int64(len(archive)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest valueobject.BackupManifest
+	for _, f := range zr.File {
+		if f.Name != "manifest.json" {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = json.NewDecoder(rc).Decode(&manifest)
+		rc.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		break
+	}
+	hasConfig, hasDomain, hasRetired := false, false, false
+	for _, f := range manifest.Files {
+		hasConfig = hasConfig || f.Name == "config.json"
+		hasDomain = hasDomain || strings.HasPrefix(f.Name, "domains/")
+		hasRetired = hasRetired || f.Name == "storage/recordings/retired.json"
+	}
+	if !hasConfig || !hasDomain || !hasRetired {
+		t.Fatalf("manifest entries: config=%t domain=%t retired=%t", hasConfig, hasDomain, hasRetired)
+	}
+
+	targetStorage, _, targetDB := storageTree(t, false, false)
+	targetDB.Close()
+	app, _, _ := newTargetApp(t, targetStorage, "", targetDB, false)
+	final := stageArchive(t, app, archive, "whole.zip", false)
+	if final.State != "succeeded" {
+		t.Fatalf("confirm state=%s error=%q", final.State, final.Error)
+	}
+	if final.FilesTotal <= 0 || final.FilesDone != final.FilesTotal || final.BytesDone != final.BytesTotal {
+		t.Fatalf("replace progress files=%d/%d bytes=%d/%d", final.FilesDone, final.FilesTotal, final.BytesDone, final.BytesTotal)
+	}
+	staging := app.confirm.staging
+	if _, err := os.Stat(filepath.Join(staging, "config.json")); err != nil {
+		t.Fatalf("config.json was not staged: %v", err)
+	}
+	root := filepath.Join(staging, reporestore.StagingRootName)
+	if _, err := os.Stat(filepath.Join(root, "recordings")); !os.IsNotExist(err) {
+		t.Fatalf("retired recordings root exists in staged tree: err=%v", err)
 	}
 }
 

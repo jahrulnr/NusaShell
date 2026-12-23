@@ -209,7 +209,7 @@ test('R6 Tray and the in-box stack carry the height caps only with content', asy
   const full = chatRoom('c_row_r6_full', {
     ...providerSel,
     steers: [{ inputId: 's1', text: 'steer this', state: 'pending' }],
-    recording: { id: 'rec1', label: 'Browser recording', status: 'recording' },
+    files: [{ key: 'f1', name: 'file.txt', size: 4, status: 'ready' }],
   });
   host = await mount(full);
   try {

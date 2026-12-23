@@ -98,6 +98,10 @@ func (f *chromedpFake) Tabs(string) []dservice.BrowserTab {
 	f.record("Tabs")
 	return nil
 }
+func (f *chromedpFake) TabIcon(string, string) (dservice.BrowserIcon, bool) {
+	f.record("TabIcon")
+	return dservice.BrowserIcon{}, false
+}
 func (f *chromedpFake) NewTab(context.Context, string, string) (dservice.BrowserSession, error) {
 	f.record("NewTab")
 	return nil, errors.New("chromedp must not serve a native room")
@@ -124,6 +128,9 @@ type nativeCall struct {
 // dead-bridge and per-code cases. A tab_not_found answer also drops the
 // tab, as the real bridge's room scope would.
 type nativeFake struct {
+	// failed is the load error every page the fake loads ends on.
+	failed   *dservice.BrowserLoadError
+	icon     dservice.BrowserIcon // the icon of every tab
 	mu       sync.Mutex
 	calls    []nativeCall
 	tabs     map[string][]dservice.NativeBrowserTab
@@ -209,6 +216,16 @@ func newNativeFake() *nativeFake {
 		fetchLive:   map[string]map[string]bool{},
 		fetchSignal: make(chan struct{}, 1),
 	}
+}
+
+func (f *nativeFake) lastTabID(roomID string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	tabs := f.tabs[roomID]
+	if len(tabs) == 0 {
+		return ""
+	}
+	return tabs[len(tabs)-1].ID
 }
 
 func (f *nativeFake) record(name string, args any) {
@@ -346,7 +363,7 @@ func (f *nativeFake) Open(_ context.Context, roomID, url, profile string) (dserv
 	f.seq++
 	tab := dservice.NativeBrowserTab{
 		ID:   fmt.Sprintf("tab-%d", f.seq),
-		Page: dservice.BrowserPage{URL: url, Title: "Native " + url, Width: 1280, Height: 800},
+		Page: dservice.BrowserPage{URL: url, Title: "Native " + url, Width: 1280, Height: 800, Error: f.failed},
 	}
 	f.tabs[roomID] = append(f.tabs[roomID], tab)
 	return tab, nil
@@ -360,6 +377,14 @@ func (f *nativeFake) List(_ context.Context, roomID string) ([]dservice.NativeBr
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]dservice.NativeBrowserTab(nil), f.tabs[roomID]...), nil
+}
+
+func (f *nativeFake) Icon(_ context.Context, roomID, tabID string) (dservice.BrowserIcon, bool, error) {
+	f.record("Icon", tabID)
+	if err := f.callErr("Icon", roomID, tabID); err != nil {
+		return dservice.BrowserIcon{}, false, err
+	}
+	return f.icon, f.icon.ID != "", nil
 }
 
 func (f *nativeFake) Show(_ context.Context, roomID, tabID string) (dservice.BrowserPage, error) {
@@ -416,7 +441,7 @@ func (f *nativeFake) Navigate(_ context.Context, roomID, tabID, url string) (dse
 	if !ok {
 		return dservice.BrowserPage{}, dservice.ErrTabNotFound
 	}
-	f.tabs[roomID][i].Page.URL = url
+	f.tabs[roomID][i].Page.URL, f.tabs[roomID][i].Page.Error = url, f.failed
 	return f.tabs[roomID][i].Page, nil
 }
 
@@ -431,8 +456,8 @@ func (f *nativeFake) History(_ context.Context, roomID, tabID string, delta int)
 	return f.page(roomID, tabID)
 }
 
-func (f *nativeFake) Reload(_ context.Context, roomID, tabID string) (dservice.BrowserPage, error) {
-	f.record("Reload", tabID)
+func (f *nativeFake) Reload(_ context.Context, roomID, tabID string, r dservice.BrowserReload) (dservice.BrowserPage, error) {
+	f.record("Reload", r)
 	if err := f.callErr("Reload", roomID, tabID); err != nil {
 		return dservice.BrowserPage{}, err
 	}
@@ -914,7 +939,7 @@ const (
 func nativeFixture(t *testing.T) (*App, *connectorFake, *chromedpFake, *testClock) {
 	t.Helper()
 	conn, cf, clock := &connectorFake{}, &chromedpFake{}, newTestClock()
-	app := New(cf, nil, nil, nil, nil)
+	app := New(cf, nil, nil, nil)
 	app.now = clock.Now
 	app.UseNativeConnector(conn.connect)
 	app.UseKeyEvents(testKeyEvents)
@@ -938,6 +963,7 @@ func testPageScripts() PageScripts {
 		Fill:              pagescript.Fill,
 		Select:            pagescript.Select,
 		WaitText:          pagescript.WaitText,
+		Find:              pagescript.Find,
 		SnapshotText:      pagescript.SnapshotText,
 		ActionPointDecode: pagescript.ActionPointDecode,
 		FocusDecode:       pagescript.FocusDecode,
@@ -947,8 +973,6 @@ func testPageScripts() PageScripts {
 		ConsoleTap:        servicebrowser.ConsoleTapJS,
 		ConsoleRead:       servicebrowser.ConsoleRead,
 		WSShim:            pagescript.WSShim,
-		RecordingTap:      pagescript.RecordingTap,
-		RecordingDrain:    pagescript.RecordingDrain,
 		SecretPrep:        pagescript.SecretPrep,
 		SecretFinish:      pagescript.SecretFinish,
 		LoginTap:          servicebrowser.LoginTapJS,
@@ -1371,6 +1395,82 @@ func TestNativeNavigateAuthPrompt(t *testing.T) {
 	cf.assertQuiet(t)
 }
 
+// #359: the native path's reloads carry the flags — ReloadPage waits
+// with {hard,true} and returns the page, its screenshot, and the
+// sign-in prompt line; Reload passes hard without waiting; the
+// route-driven reloads and a room with no tab answer as before.
+func TestNativeReloadFlags(t *testing.T) {
+	app, conn, cf, _ := nativeFixture(t)
+	ctx := context.Background()
+	nb := conn.live(t)
+	if _, err := app.Navigate(ctx, "c1", "https://a.test/"); err != nil {
+		t.Fatal(err)
+	}
+
+	// ReloadPage waits for the load and reports the page, its screenshot,
+	// and the open sign-in prompt.
+	nb.statePrompt = &dservice.BrowserAuthPrompt{ID: "p1", Origin: "https://a.test", Realm: "staff"}
+	r, err := app.ReloadPage(ctx, "c1", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `the page waits on an HTTP sign-in for https://a.test (realm "staff"): call browser_vault_fill to answer it with a saved login, or ask the owner to answer it in the Browser panel`
+	if r.Text != want {
+		t.Fatalf("text = %q, want %q", r.Text, want)
+	}
+	if r.Page.URL != "https://a.test/" || string(r.Image) != "JPEG-BYTES" || r.ImageType != "image/jpeg" {
+		t.Fatalf("result = %+v", r)
+	}
+
+	// Reload passes hard through without waiting.
+	if err := app.Reload(ctx, "c1", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Reload(ctx, "c1", false); err != nil {
+		t.Fatal(err)
+	}
+
+	// Route-driven reloads stay plain.
+	reload := true
+	if _, err := app.RouteWS(ctx, "c1", dservice.BrowserWSRouteRule{
+		Pattern: "wss://a.example.com/**", Target: "wss://b.example.com/ws",
+	}, &reload); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.ClearWSRoutes(ctx, "c1", &reload); err != nil {
+		t.Fatal(err)
+	}
+
+	wantArgs := []dservice.BrowserReload{
+		{Hard: true, Wait: true}, // ReloadPage
+		{Hard: true},             // Reload hard
+		{},                       // Reload plain
+		{},                       // RouteWS reload
+		{},                       // ClearWSRoutes reload
+	}
+	var got []dservice.BrowserReload
+	for _, c := range nb.callsOf("Reload") {
+		got = append(got, c.args.(dservice.BrowserReload))
+	}
+	if len(got) != len(wantArgs) {
+		t.Fatalf("reload args = %+v, want %+v", got, wantArgs)
+	}
+	for i := range wantArgs {
+		if got[i] != wantArgs[i] {
+			t.Fatalf("reload args = %+v, want %+v", got, wantArgs)
+		}
+	}
+
+	// A room with no tab gets the no-tab error on both entry points.
+	if _, err := app.ReloadPage(ctx, "c_empty", false); appErr(t, err).StatusCode() != http.StatusNotFound {
+		t.Fatalf("ReloadPage no tab = %v, want 404", err)
+	}
+	if err := app.Reload(ctx, "c_empty", false); appErr(t, err).StatusCode() != http.StatusNotFound {
+		t.Fatalf("Reload no tab = %v, want 404", err)
+	}
+	cf.assertQuiet(t)
+}
+
 // evalJSON marshals a canned Evaluate answer.
 func evalJSON(v any) json.RawMessage {
 	b, _ := json.Marshal(v)
@@ -1639,7 +1739,7 @@ func TestNativeRoomSecretRules(t *testing.T) {
 	conn, cf, clock := &connectorFake{}, &chromedpFake{}, newTestClock()
 	app := New(cf, func(context.Context, string) (map[string]string, error) {
 		return map[string]string{"TOKEN": "s3cret"}, nil
-	}, nil, nil, nil)
+	}, nil, nil)
 	app.now = clock.Now
 	app.UseNativeConnector(conn.connect)
 	app.UseKeyEvents(testKeyEvents)
@@ -2156,7 +2256,7 @@ func TestNativeRoomNormalizesAddress(t *testing.T) {
 // routes nothing.
 func TestNoLeaseRoomUsesChromedp(t *testing.T) {
 	conn, cf := &connectorFake{}, &chromedpFake{}
-	app := New(cf, nil, nil, nil, nil)
+	app := New(cf, nil, nil, nil)
 	app.UseNativeConnector(conn.connect)
 	ctx := context.Background()
 
@@ -2367,7 +2467,7 @@ func TestNativeLeaseConnectError(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			conn, cf := &connectorFake{}, &chromedpFake{}
 			conn.fail(tc.err)
-			app := New(cf, nil, nil, nil, nil)
+			app := New(cf, nil, nil, nil)
 			app.UseNativeConnector(conn.connect)
 			err := app.RegisterNative(context.Background(), nativeTestEndpoint, nativeTestToken)
 			if !errors.Is(err, tc.err) {
@@ -2386,7 +2486,7 @@ func TestNativeLeaseConnectError(t *testing.T) {
 
 // Without a connector RegisterNative is unavailable.
 func TestNativeLeaseNoConnector(t *testing.T) {
-	app := New(&chromedpFake{}, nil, nil, nil, nil)
+	app := New(&chromedpFake{}, nil, nil, nil)
 	err := app.RegisterNative(context.Background(), nativeTestEndpoint, nativeTestToken)
 	if !errors.Is(err, dservice.ErrUnavailable) {
 		t.Fatalf("RegisterNative = %v, want ErrUnavailable", err)
@@ -2398,7 +2498,7 @@ func TestNativeLeaseNoConnector(t *testing.T) {
 // winner only.
 func TestNativeLeaseConcurrentRegister(t *testing.T) {
 	conn, cf := &connectorFake{block: make(chan struct{})}, &chromedpFake{}
-	app := New(cf, nil, nil, nil, nil)
+	app := New(cf, nil, nil, nil)
 	app.UseNativeConnector(conn.connect)
 	ctx := context.Background()
 
@@ -3085,7 +3185,7 @@ func TestNotifyDesktop(t *testing.T) {
 	n := dservice.Notification{Title: "T", Body: "B", Category: "reply-ready", Key: "k"}
 
 	// No lease → (false, nil), connection never called.
-	app := New(&chromedpFake{}, nil, nil, nil, nil)
+	app := New(&chromedpFake{}, nil, nil, nil)
 	shown, err := app.NotifyDesktop(ctx, n)
 	if shown || err != nil {
 		t.Fatalf("no lease = %v, %v", shown, err)

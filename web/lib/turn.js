@@ -478,29 +478,41 @@ export function elicitationOutcome(action, by) {
 }
 
 const ANSWERED = new Set(['answered', 'declined']);
-const dismissedAsks = new Set();
 
-export function dismissAsk(id) { dismissedAsks.add(id); }
+// DISMISSED_MAX bounds the dismissed ids a room keeps, newest last.
+export const DISMISSED_MAX = 200;
+
+export function dismissAsk(room, id) {
+  if (!id) return;
+  room.dismissedAsks = [...(room.dismissedAsks || []).filter((x) => x !== id), id].slice(-DISMISSED_MAX);
+}
 
 // askInline says whether a question draws in the transcript: answered or
 // declined ones are a record there; a closed question nobody answered draws
 // there only once the owner dismissed it from the dock.
-export function askInline(seg) {
-  return ANSWERED.has(seg.status) || (seg.status !== 'pending' && dismissedAsks.has(seg.request?.id));
+export function askInline(room, seg) {
+  return ANSWERED.has(seg.status) || (seg.status !== 'pending' && !!room.dismissedAsks?.includes(seg.request?.id));
 }
 
 // openAsks lists the room's questions the owner has not answered, live
 // turn first, then the loaded history, one per request id. A pending
-// question waits; a closed one stays until dismissed.
+// question waits, and always shows, whatever the view state; a closed one
+// stays until dismissed. While the room's kept view is still loading
+// (`room.view` set, `ready` not yet) a closed one waits too, so a question
+// the server already recorded as dismissed never flashes back into the
+// dock before the kept ids land.
 export function openAsks(room) {
   const seen = new Set();
   const out = [];
   const history = historyItems(room.messages || []).flatMap((m) => m.segments || [m]);
+  const loading = !!(room.view && !room.view.ready);
   for (const s of [...(room.live?.segments || []), ...history]) {
     const id = s.request?.id;
     if (s.kind !== 'elicitation' || seen.has(id)) continue;
     seen.add(id);
-    if (!askInline(s)) out.push(s);
+    if (askInline(room, s)) continue;
+    if (loading && s.status !== 'pending') continue;
+    out.push(s);
   }
   return out;
 }

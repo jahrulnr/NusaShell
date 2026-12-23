@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { mock } from 'node:test';
-import { NativeBrowser, ProfileSessions } from '../src/native-browser.cjs';
+import { NativeBrowser, ProfileSessions, iconListener, navListeners } from '../src/native-browser.cjs';
 
 // The D cases drive the owner's behavior through the bridge's own
 // methods with fake webContents and fake app events — no Electron, no
@@ -39,6 +40,7 @@ const fakeContents = (id, loadImpl) => {
     title: '',
     destroyed: false,
     loading: false,
+    reloadCalls: [],
     on(event, fn) {
       const list = listeners.get(event) ?? [];
       list.push(fn);
@@ -63,6 +65,7 @@ const fakeContents = (id, loadImpl) => {
       for (const fn of [...(listeners.get(event) ?? [])]) fn(...args);
     },
     setWindowOpenHandler() {},
+    setBackgroundThrottling() {},
     getUserAgent: () => 'FakeBrowser/1.0',
     getURL: () => contents.url,
     getTitle: () => contents.title,
@@ -81,7 +84,9 @@ const fakeContents = (id, loadImpl) => {
       sendCommand: () => Promise.resolve({}),
     },
     close() { contents.destroyed = true; contents.emit('destroyed'); },
-    focus() {}, stop() {}, reload() {},
+    focus() {}, stop() {},
+    reload() { contents.reloadCalls.push('reload'); },
+    reloadIgnoringCache() { contents.reloadCalls.push('reloadIgnoringCache'); },
     capturePage: () => Promise.resolve({ isEmpty: () => true }),
   };
   return contents;
@@ -139,9 +144,18 @@ const makeBrowser = ({ load, log } = {}) => {
       contents.push(wc);
       return view;
     },
+    spacerFactory: () => ({}),
+    stashFactory: () => ({
+      contentView: { addChildView() {}, removeChildView() {} },
+      isDestroyed: () => false,
+      destroy() {},
+    }),
   });
   nb.attach({
     isDestroyed: () => false,
+    isVisible: () => true,
+    isMinimized: () => false,
+    once: () => {},
     contentView: { addChildView() {}, removeChildView() {} },
   });
   return { nb, contents, userDataDir, warnings };
@@ -445,4 +459,196 @@ test('navigate without a sign-in challenge is unchanged', async (t) => {
   const result = await nb.navigate(navArgs(opened.tabId, 'https://plain.test/'));
   assert.equal(result.page.url, 'https://plain.test/');
   assert.equal('authPrompt' in result, false);
+});
+
+// F1 (#359): hard picks reloadIgnoringCache, plain picks reload — the
+// two variants never mix.
+test('reload hard bypasses the cache and a plain reload does not', async (t) => {
+  const { nb, contents } = setup(t);
+  const opened = await openGood(nb);
+  await nb.reload({ roomId: ROOM, tabId: opened.tabId, hard: true, wait: false });
+  await nb.reload({ roomId: ROOM, tabId: opened.tabId, hard: false, wait: false });
+  assert.deepEqual(contents[0].reloadCalls, ['reloadIgnoringCache', 'reload']);
+});
+
+// F2 (#359): wait:false is a live op — it answers while the main frame
+// is still loading; wait:true on the same tab is refused tab_busy.
+test('reload without wait answers while the tab is loading', async (t) => {
+  const { nb, contents } = setup(t);
+  const opened = await openGood(nb);
+  contents[0].loading = true;
+  const result = await nb.reload({ roomId: ROOM, tabId: opened.tabId, hard: false, wait: false });
+  assert.equal(result.page.url, GOOD);
+  await assert.rejects(
+    nb.reload({ roomId: ROOM, tabId: opened.tabId, hard: false, wait: true }),
+    /tab_busy/,
+  );
+});
+
+// F3 (#359): wait:true holds the call until the main frame's
+// did-stop-loading — a did-fail-load with a real error code settles it
+// first, with the failure on the page; an aborted one (-3) is the reload
+// replacing the old load.
+test('reload with wait answers on did-stop-loading and on did-fail-load', async (t) => {
+  const { nb, contents } = setup(t);
+  const opened = await openGood(nb);
+  const target = { roomId: ROOM, tabId: opened.tabId, hard: false, wait: true };
+
+  let settled = false;
+  const pending = nb.reload(target).then((result) => { settled = true; return result; });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(settled, false, 'a waiting reload answered before the load settled');
+  assert.deepEqual(contents[0].reloadCalls, ['reload'], 'the listeners arm before the reload call');
+  contents[0].emit('did-stop-loading');
+  const result = await pending;
+  assert.equal(result.page.url, GOOD);
+
+  const failing = nb.reload(target);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  contents[0].emit('did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', GOOD, true);
+  assert.deepEqual((await failing).page.error, { url: GOOD, code: 'ERR_NAME_NOT_RESOLVED' });
+  contents[0].emit('did-navigate', {}, GOOD);
+
+  const aborted = nb.reload(target);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  contents[0].emit('did-fail-load', {}, -3, 'ERR_ABORTED', GOOD, true);
+  contents[0].emit('did-stop-loading');
+  assert.equal('error' in (await aborted).page, false, 'an aborted load became a page error');
+});
+
+// failingLoad ends deadUrl the way Electron does: did-fail-load on the
+// error page's commit, did-finish-load after it, and a rejected loadURL.
+const DEAD = 'https://dead.test/x';
+const failingLoad = (nb, contents, href) => {
+  if (href !== DEAD) return defaultLoad(nb, contents, href);
+  contents.emit('did-start-navigation', {}, href, false, true);
+  contents.url = href;
+  contents.title = 'dead.test/x';
+  contents.emit('did-fail-load', {}, -102, 'ERR_CONNECTION_REFUSED', href, true);
+  contents.emit('did-finish-load');
+  return Promise.reject(new Error('ERR_CONNECTION_REFUSED'));
+};
+
+// #360: a page that failed to load is the page's state. The tab stays, its
+// url is the error page's, the visit is not recorded, and another commit
+// clears it.
+test('a failed first page keeps its tab and carries the error until another page commits', async (t) => {
+  const { nb } = setup(t, { load: failingLoad });
+  const opened = await nb.open({ roomId: ROOM, url: DEAD, profile: 'default' });
+  assert.deepEqual(opened.page.error, { url: DEAD, code: 'ERR_CONNECTION_REFUSED' });
+  assert.equal(opened.page.url, 'chrome-error://chromewebdata/');
+  assert.equal(opened.page.title, '');
+  assert.equal(nb.tabCount, 1, 'the failed tab was dropped');
+  const drained = await nb.navDrain({ roomId: ROOM, tabId: opened.tabId, after: 0, limit: 10 });
+  assert.deepEqual(drained.events, [], 'a failed page was recorded as a visit');
+  const next = await nb.navigate(navArgs(opened.tabId, GOOD));
+  assert.equal(next.page.url, GOOD);
+  assert.equal('error' in next.page, false);
+});
+
+test('a subframe failure and a canceled load are not page errors', async (t) => {
+  const canceled = (nb, contents, href) => (href === DEAD
+    ? Promise.reject(new Error('ERR_ABORTED')) : defaultLoad(nb, contents, href));
+  const { nb, contents } = setup(t, { load: canceled });
+  const opened = await openGood(nb);
+  contents[0].emit('did-fail-load', {}, -102, 'ERR_CONNECTION_REFUSED', DEAD, false);
+  contents[0].emit('did-fail-load', {}, -3, 'ERR_ABORTED', DEAD, true);
+  await assert.rejects(nb.navigate(navArgs(opened.tabId, DEAD)), /navigation_failed/);
+  const { page } = await nb.state({ roomId: ROOM, tabId: opened.tabId });
+  assert.equal('error' in page, false);
+  assert.equal(page.url, GOOD);
+});
+
+// A canceled load over an error page must not answer with the old error.
+test('a canceled load over an error page is still a canceled load', async (t) => {
+  let abort = false;
+  const { nb } = setup(t, { load: (b, contents, href) => (abort ? Promise.reject(new Error('ERR_ABORTED')) : failingLoad(b, contents, href)) });
+  const opened = await nb.open({ roomId: ROOM, url: DEAD, profile: 'default' });
+  abort = true;
+  await assert.rejects(nb.navigate(navArgs(opened.tabId, GOOD)), /navigation_failed/);
+});
+
+test('history reports both directions and answers an in-page or failed step', async (t) => {
+  const { nb, contents } = setup(t);
+  const opened = await openGood(nb);
+  const target = { roomId: ROOM, tabId: opened.tabId };
+  assert.deepEqual([opened.page.canGoBack, opened.page.canGoForward], [false, false]);
+  contents[0].navigationHistory = {
+    canGoBack: () => true, canGoForward: () => true,
+    goBack: () => setImmediate(() => contents[0].emit('did-navigate-in-page', {}, GOOD, true)),
+    goForward: () => setImmediate(() => contents[0].emit('did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', DEAD, true)),
+  };
+  const back = await nb.history({ ...target, delta: -1 });
+  assert.deepEqual([back.page.canGoBack, back.page.canGoForward], [true, true]);
+  const forward = await nb.history({ ...target, delta: 1 });
+  assert.deepEqual(forward.page.error, { url: DEAD, code: 'ERR_NAME_NOT_RESOLVED' });
+});
+
+// F4 (#359): a waiting reload resolves the moment the sign-in prompt
+// opens — the parked load keeps running underneath, like navigate.
+test('reload with wait resolves when the sign-in prompt opens', async (t) => {
+  const { nb, contents } = setup(t);
+  const opened = await openGood(nb);
+  const pending = nb.reload({ roomId: ROOM, tabId: opened.tabId, hard: false, wait: true });
+  nb.login(evt(), contents[0], { url: GOOD }, { isProxy: false, realm: 'Staff' }, () => {});
+  const result = await pending;
+  assert.equal(result.authPrompt.origin, 'https://good.test');
+  assert.equal(result.authPrompt.realm, 'Staff');
+});
+
+// F5 (#359): a waiting reload whose load fails under a pending
+// certificate answers certificate_untrusted — the plain load error
+// lets #load map it like a failed loadURL, not a bare navigation_failed.
+test('a waiting reload that fails under a pending certificate answers certificate_untrusted', async (t) => {
+  const { nb, contents } = setup(t, { load: certFailingLoad(CERT_URL, FP_A) });
+  const opened = await openGood(nb);
+  await assert.rejects(nb.navigate(navArgs(opened.tabId, CERT_URL)), /certificate_untrusted/);
+  const reloading = nb.reload({ roomId: ROOM, tabId: opened.tabId, hard: false, wait: true });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  // Chromium raises the certificate challenge, then the load fails.
+  fireCertError(nb, contents[0], CERT_URL, FP_A);
+  contents[0].emit('did-fail-load', {}, -202, CERT_ERROR, CERT_URL, true);
+  await assert.rejects(reloading, /certificate_untrusted/);
+});
+
+test('the tab icon is loaded through its profile session, bounded, and dropped with the site', async () => {
+  const contents = new EventEmitter();
+  let url = 'https://a.test/x';
+  contents.getURL = () => url;
+  contents.getTitle = () => '';
+  contents.isDestroyed = () => false;
+  const asked = [];
+  const answers = {
+    'https://a.test/huge.png': () => new Response(Buffer.alloc(256 * 1024 + 1)),
+    'https://a.test/gone.png': () => new Response('', { status: 404 }),
+    'https://a.test/icon.png': () => new Response('icon'),
+    'https://a.test/slow.png': () => new Promise((resolve) => { answers.release = () => resolve(new Response('slow')); }),
+  };
+  const tab = {
+    nav: { seq: 0, events: [] }, contents, icon: null, iconOrigin: null, iconSeq: 0,
+    session: { fetch: async (link, options) => { asked.push([link, options.credentials]); return answers[link](); } },
+  };
+  navListeners(contents, tab);
+  iconListener(contents, tab);
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 20));
+  contents.emit('page-favicon-updated', {}, ['https://a.test/huge.png', 'https://a.test/gone.png', 'file:///etc/passwd', 'https://a.test/icon.png']);
+  await settled();
+  assert.deepEqual(asked, ['huge', 'gone', 'icon'].map((n) => [`https://a.test/${n}.png`, 'include']));
+  assert.equal(tab.icon.data.toString(), 'icon');
+  assert.match(tab.icon.id, /^[0-9a-f]{16}$/);
+
+  contents.emit('did-navigate', {}, 'https://a.test/y');
+  assert.ok(tab.icon, 'a page of the same site dropped the icon');
+  contents.emit('page-favicon-updated', {}, ['https://a.test/slow.png']);
+  url = 'https://b.test/';
+  contents.emit('did-navigate', {}, url);
+  assert.equal(tab.icon, null, 'another site kept the icon');
+  answers.release();
+  await settled();
+  assert.equal(tab.icon, null, 'a late icon landed on another site');
+  contents.emit('page-favicon-updated', {}, ['data:image/svg+xml,%3Csvg/%3E']);
+  await settled();
+  assert.equal(tab.icon.data.toString(), '<svg/>');
+  contents.emit('did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', url, true);
+  assert.equal(tab.icon, null, 'an error page kept the icon');
 });

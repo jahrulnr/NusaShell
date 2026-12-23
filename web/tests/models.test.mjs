@@ -3,12 +3,12 @@ import { calls, mockApi, sleep } from './env.mjs';
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseCompositeModelId, shortModelName, groupCatalogModels, modelRowId, variantModelId, variantOptions, variantRepick } from '../lib/models.js';
-import { installDOM, doc } from './dom.mjs';
+import { installDOM, doc, Ev } from './dom.mjs';
 import { html, render } from '/vendor/preact/htm-preact.mjs';
 import { state } from '../lib/store.js';
 import { Models, ROLES } from '../components/models.js';
 import { resetModelPresets } from '../lib/modelpresets.js';
-import { ACP_CONTACT_NOTICE, ROLE_OFF, STUDIO_NEEDS_PROVIDER } from '../lib/disclosures.js';
+import { ACP_CONTACT_NOTICE, ROLE_NEEDS_PROVIDER, ROLE_OFF, STUDIO_NEEDS_PROVIDER } from '../lib/disclosures.js';
 
 installDOM();
 
@@ -704,7 +704,7 @@ test('the summary rows map to ROLES: provider-only roles always, utility only wh
     const a = links.find((x) => x.textContent.trim() === role.title);
     assert.ok(a, `no summary row labelled ${role.title}`);
     assert.equal(a.getAttribute('href'), TAB_HREF[role.tab], `${role.id} links to the wrong tab`);
-    assert.ok(a.closest('li').querySelector('span')?.textContent.includes(ROLE_OFF[role.id]),
+    assert.ok(a.closest('li').querySelector('span')?.textContent.includes(ROLE_OFF[role.id] || ROLE_NEEDS_PROVIDER[role.id]),
       `${role.id} lost its consequence sentence`);
   }
   // Studio has no role card: it points at the providers page. Workers is a
@@ -1003,4 +1003,187 @@ test('R4 a value no member carries repicks to null and nothing is sent', () => {
   // and the function refuses rather than building an id (P3).
   assert.equal(variantRepick(g, sel, 'effort', 'ultra'), null);
   assert.equal(variantRepick(g, sel, 'context', '600k'), null);
+});
+
+// ---------- the skill roles (#368) ----------
+
+const skillSettings = (over = {}) => ({
+  models: over.models || {},
+  skills: {
+    review: { cadence: 15, model: over.reviewModel || {} },
+    builder: { model: over.builderModel || {} },
+  },
+});
+const setDocPath = (o, k, v) => {
+  const seg = k.split('.');
+  let n = o;
+  for (const s of seg.slice(0, -1)) n = n[s] ??= {};
+  n[seg[seg.length - 1]] = v;
+};
+// A settings mock whose PATCH lands its leaves in the document it answers,
+// so a save re-renders the page against what the server now holds.
+const liveSettings = (doc) => mockApi({
+  'GET /api/settings': () => doc,
+  'PATCH /api/settings': (call) => {
+    for (const [k, v] of Object.entries(call.body.values)) setDocPath(doc, k, v);
+    return [200, doc];
+  },
+  'GET /api/model-presets': { data: [] },
+});
+const cardSelect = (title, label) => [...(roleCard(title)?.querySelectorAll('select') || [])]
+  .find((el) => el.getAttribute('aria-label') === label);
+
+test('the Skill review and Skill builder cards sit after Utility on the text tab', async () => {
+  const { ROLES } = await import('../components/models.js');
+  const i = ROLES.findIndex((r) => r.id === 'skill-review');
+  assert.ok(i > 0, 'skill-review role missing');
+  assert.equal(ROLES[i - 1].id, 'utility', 'skill review must follow utility');
+  assert.equal(ROLES[i + 1].id, 'skill-builder');
+  assert.equal(ROLES[i + 2].id, 'guard');
+  for (const r of [ROLES[i], ROLES[i + 1]]) {
+    assert.equal(r.tab, 'text');
+    assert.deepEqual(r.kinds, ['text']);
+    assert.ok(!r.agents, `${r.id} must not take an agent`);
+    assert.ok(!r.effort, `${r.id} must not take an effort`);
+    assert.ok(!r.fusions, `${r.id} must not take a fusion`);
+    assert.equal(r.clearsAgent, true);
+  }
+  assert.equal(ROLES[i].fallback.role, 'utility');
+  assert.equal(ROLES[i + 1].fallback.role, 'chat');
+});
+
+test('an empty Skill review card warns that Utility has no model, and a Utility pick updates it live', async () => {
+  const settings = skillSettings();
+  liveSettings(settings);
+  state.providers = {
+    items: [{ id: 'or', name: 'OpenRouter', models: [{ id: 'm1', name: 'Model One', modelType: 'text' }] }],
+    status: 'ready', error: null,
+  };
+  mountModels();
+  await until(() => roleCard('Skill review'), 'the skill review card never rendered');
+
+  const review = roleCard('Skill review');
+  await until(() => review.textContent.includes('Utility has no model, so skill review does not run'),
+    'the empty-fallback hint never rendered');
+  const warn = [...review.querySelectorAll('p')].find((p) => p.textContent.includes('skill review does not run'));
+  assert.ok(warn.className.includes('text-warn'), 'the cannot-run hint is not warn');
+
+  // Pick a model on the Utility card: the review card's hint follows the
+  // answered document — no reload.
+  const picker = cardSelect('Utility', 'Utility');
+  await until(() => picker?._slim, 'the utility picker mounted');
+  picker._slim.events.afterChange([{ value: 'p:or\nm1' }]);
+  await until(() => calls.some((c) => c.method === 'PATCH' && c.url === '/api/settings'),
+    'the utility pick never saved');
+  await until(() => roleCard('Skill review').textContent.includes('Now using or / m1, from Utility.'),
+    'the review hint did not follow the utility pick');
+  const now = [...roleCard('Skill review').querySelectorAll('p')].find((p) => p.textContent.includes('Now using'));
+  assert.ok(now.className.includes('text-faint') && !now.className.includes('text-warn'),
+    'the now-using hint is not the quiet tone');
+});
+
+test('picking a model on the Skill review card writes its skills.* leaves and clears the agent', async () => {
+  const settings = skillSettings({ models: { utility: { provider: 'or', model: 'm1' } } });
+  liveSettings(settings);
+  state.providers = {
+    items: [{ id: 'or', name: 'OpenRouter', models: [{ id: 'm1', name: 'Model One', modelType: 'text' }] }],
+    status: 'ready', error: null,
+  };
+  mountModels();
+  await until(() => roleCard('Skill review'), 'the skill review card never rendered');
+  await until(() => roleCard('Skill review').textContent.includes('Now using or / m1, from Utility.'),
+    'the fallback hint never rendered');
+
+  const picker = cardSelect('Skill review', 'Skill review');
+  await until(() => picker?._slim, 'the skill review picker mounted');
+  picker._slim.events.afterChange([{ value: 'p:or\nm1' }]);
+  await until(() => calls.some((c) => c.method === 'PATCH' && c.url === '/api/settings'),
+    'the skill review pick never saved');
+
+  const patch = calls.find((c) => c.method === 'PATCH' && c.url === '/api/settings');
+  assert.deepEqual(patch.body.values, {
+    'skills.review.model.provider': 'or',
+    'skills.review.model.model': 'm1',
+    'skills.review.model.agent': '',
+  });
+  // Its own model now answers: the fallback hint is gone.
+  await until(() => !roleCard('Skill review').textContent.includes('Now using'),
+    'the fallback hint survived an own-model pick');
+});
+
+test('the Skill review card alone carries the cadence field, and it writes its leaf', async () => {
+  const settings = skillSettings();
+  liveSettings(settings);
+  state.providers = {
+    items: [{ id: 'or', name: 'OpenRouter', models: [{ id: 'm1', name: 'Model One', modelType: 'text' }] }],
+    status: 'ready', error: null,
+  };
+  mountModels();
+  await until(() => roleCard('Skill review'), 'the skill review card never rendered');
+
+  // The shim's selector parser splits on whitespace, so an aria-label with
+  // spaces cannot be selected — match the attribute in JS instead.
+  const input = [...roleCard('Skill review').querySelectorAll('input')]
+    .find((el) => el.getAttribute('aria-label') === 'Review every');
+  assert.ok(input, 'the cadence field is missing on the Skill review card');
+  assert.equal(input.getAttribute('value'), '15', 'the cadence shows the stored count');
+  assert.ok(roleCard('Skill review').textContent.includes('0 turns review off'), 'the cadence description is missing');
+  for (const title of ['Skill builder', 'Utility', 'Guard']) {
+    assert.equal([...roleCard(title).querySelectorAll('input')]
+      .find((el) => el.getAttribute('aria-label') === 'Review every'), undefined,
+      `${title} must not carry the cadence field`);
+  }
+
+  input.value = '30';
+  input.dispatchEvent(new Ev('input', { bubbles: true }));
+  const enter = new Ev('keydown', { bubbles: true });
+  enter.key = 'Enter';
+  input.dispatchEvent(enter);
+  await until(() => calls.some((c) => c.method === 'PATCH' && c.url === '/api/settings'),
+    'the cadence edit never saved');
+  const patch = calls.filter((c) => c.method === 'PATCH' && c.url === '/api/settings').at(-1);
+  assert.deepEqual(patch.body.values, { 'skills.review.cadence': 30 });
+});
+
+test('a stored agent on a skill role warns and offers no agent-model select', async () => {
+  const settings = skillSettings({ reviewModel: { agent: 'claude' } });
+  liveSettings(settings);
+  state.providers = {
+    items: [{ id: 'or', name: 'OpenRouter', models: [{ id: 'm1', name: 'Model One', modelType: 'text' }] }],
+    status: 'ready', error: null,
+  };
+  state.agents = { items: [{ id: 'claude', name: 'Claude' }], status: 'ready', error: null };
+  mountModels();
+  await until(() => roleCard('Skill review'), 'the skill review card never rendered');
+
+  const review = roleCard('Skill review');
+  await until(() => review.textContent.includes('An agent cannot run this'),
+    'the stored-agent hint never rendered');
+  const warn = [...review.querySelectorAll('p')].find((p) => p.textContent.includes('An agent cannot run this'));
+  assert.ok(warn.className.includes('text-warn'), 'the agent hint is not warn');
+  // The agent model select belongs to roles that take an agent — this one does not.
+  assert.equal(cardSelect('Skill review', 'Skill review agent model'), undefined,
+    'a skill role must not offer the agent model select');
+  assert.equal(calls.filter((c) => c.url.startsWith('/api/agents/')).length, 0,
+    'a skill role must not ask an agent for its models');
+});
+
+test('the agent-only summary lists both skill roles with their provider sentences', async () => {
+  mockApi({ 'GET /api/settings': {}, 'GET /api/model-presets': { data: [] } });
+  oneAgent();
+  mountModels();
+  await until(() => noProviderSummary(), 'the agent-only summary never rendered');
+
+  const text = noProviderSummary().textContent;
+  assert.ok(text.includes(ROLE_NEEDS_PROVIDER['skill-review']), 'the review row lost its sentence');
+  assert.ok(text.includes(ROLE_NEEDS_PROVIDER['skill-builder']), 'the builder row lost its sentence');
+  const links = [...noProviderSummary().querySelectorAll('ul a')];
+  for (const title of ['Skill review', 'Skill builder']) {
+    const a = links.find((x) => x.textContent.trim() === title);
+    assert.ok(a, `no summary row labelled ${title}`);
+    assert.equal(a.getAttribute('href'), '#/settings/models', `${title} links to the wrong tab`);
+  }
+  // ROLE_OFF stays silent on them — an empty pick follows the fallback.
+  assert.equal(ROLE_OFF['skill-review'], undefined);
+  assert.equal(ROLE_OFF['skill-builder'], undefined);
 });

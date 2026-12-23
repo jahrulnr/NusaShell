@@ -78,6 +78,14 @@ type server struct {
 	cwd string
 	// authed reports a sign-in; with FAKE_ACP_AUTH=1 sessions need one.
 	authed bool
+	// openSessions are the session ids a session call opened and no
+	// session/close or session/delete ended — like the real Claude, which
+	// refreshes its usage only through a live session.
+	openSessions map[string]bool
+	// lastQuota is the quota/status answer the last live session read;
+	// with no open session quota/status repeats it, like the real agent's
+	// stale snapshot.
+	lastQuota json.RawMessage
 	// clientCaps is the clientCapabilities object of the latest initialize —
 	// agents gate offered options on what the client says it understands.
 	clientCaps map[string]any
@@ -131,11 +139,12 @@ func main() {
 		return
 	}
 	s := &server{
-		out:     bufio.NewWriter(os.Stdout),
-		pending: map[string]chan json.RawMessage{},
-		cancel:  make(chan struct{}),
-		values:  map[string]any{"mode": "ask", "model": "fake-fast"},
-		legacy:  os.Getenv("FAKE_ACP_MODES") == "legacy",
+		out:          bufio.NewWriter(os.Stdout),
+		pending:      map[string]chan json.RawMessage{},
+		cancel:       make(chan struct{}),
+		values:       map[string]any{"mode": "ask", "model": "fake-fast"},
+		legacy:       os.Getenv("FAKE_ACP_MODES") == "legacy",
+		openSessions: map[string]bool{},
 	}
 	if os.Getenv("FAKE_ACP_GROUP_MODELS") == "1" {
 		// The #285 design-B surface: bracketed model ids whose keys the
@@ -309,12 +318,17 @@ func (s *server) handle(msg message) {
 			caps["_meta"] = meta
 		}
 		auths := []any{}
+		authCaps := caps["auth"].(map[string]any)
 		if os.Getenv("FAKE_ACP_AUTH") == "1" {
 			auths = []any{
 				map[string]any{"id": "fake-login", "name": "Fake account", "description": "Signs in instantly"},
 				map[string]any{"id": "fake-terminal", "name": "Terminal login", "type": "terminal", "args": []string{"--login"}},
 			}
-			caps["auth"] = map[string]any{"logout": map[string]any{}}
+			authCaps["logout"] = map[string]any{}
+		}
+		if quotaEnabled() {
+			caps["quota"] = map[string]any{}
+			authCaps["status"] = map[string]any{}
 		}
 		s.respond(msg.ID, map[string]any{
 			"protocolVersion":   1,
@@ -362,6 +376,7 @@ func (s *server) handle(msg message) {
 		id := s.newSessionID()
 		s.mu.Lock()
 		s.cancel = make(chan struct{})
+		s.openSessions[id] = true
 		s.values["mode"] = "ask"
 		s.mu.Unlock()
 		s.notify("session/update", map[string]any{
@@ -400,6 +415,9 @@ func (s *server) handle(msg message) {
 			s.current = req.SessionID
 		}
 		id := s.current
+		if id != "" {
+			s.openSessions[id] = true
+		}
 		s.mu.Unlock()
 		if msg.Method == "session/resume" && os.Getenv("FAKE_ACP_RESUME_SYNC") == "1" {
 			// A v1 resume does not replay history. Early activity here models
@@ -520,16 +538,85 @@ func (s *server) handle(msg message) {
 			})
 		}
 		s.respond(msg.ID, map[string]any{"outcome": "injected"})
-	case "session/close":
-		trace("session_close")
+	case "session/close", "session/delete":
+		trace("session_" + strings.TrimPrefix(msg.Method, "session/"))
+		var req struct {
+			SessionID string `json:"sessionId"`
+		}
+		_ = json.Unmarshal(msg.Params, &req)
+		s.mu.Lock()
+		id := req.SessionID
+		if id == "" {
+			id = s.current
+		}
+		delete(s.openSessions, id)
+		s.mu.Unlock()
 		s.respond(msg.ID, map[string]any{})
 	case "session/list":
 		s.respond(msg.ID, map[string]any{"sessions": []any{map[string]any{"sessionId": s.sessionID(), "title": "Fake session"}}})
-	case "session/delete":
-		trace("session_delete")
-		s.respond(msg.ID, map[string]any{})
+	case "quota/status":
+		s.mu.Lock()
+		open := len(s.openSessions) > 0
+		s.mu.Unlock()
+		if open {
+			// A live session refreshes the usage: the answer is the
+			// current one and becomes the remembered snapshot.
+			answer := quotaAnswer()
+			s.mu.Lock()
+			s.lastQuota = answer
+			s.mu.Unlock()
+			s.respond(msg.ID, answer)
+			return
+		}
+		// No live session: the real agent repeats its last snapshot, or
+		// an empty one when nothing was ever read.
+		s.mu.Lock()
+		remembered := s.lastQuota
+		s.mu.Unlock()
+		if remembered == nil {
+			remembered = json.RawMessage(`{"pools":[]}`)
+		}
+		s.respond(msg.ID, remembered)
+	case "auth/status":
+		s.mu.Lock()
+		authed := s.authed
+		s.mu.Unlock()
+		if os.Getenv("FAKE_ACP_AUTH") == "1" && !authed {
+			s.respond(msg.ID, map[string]any{"state": "unauthenticated"})
+			return
+		}
+		s.respond(msg.ID, map[string]any{
+			"state": "authenticated",
+			"accounts": []any{map[string]any{
+				"label": "Claude Pro", "active": true,
+				"_meta": map[string]any{"claudeCode": map[string]any{"kind": "account", "plan": "pro"}},
+			}},
+		})
 
 	}
+}
+
+// quotaEnabled reports whether this agent advertises quota/status and
+// auth/status — FAKE_ACP_QUOTA's JSON answer, or FAKE_ACP_QUOTA_FILE's
+// file read fresh on every call.
+func quotaEnabled() bool {
+	return os.Getenv("FAKE_ACP_QUOTA") != "" || os.Getenv("FAKE_ACP_QUOTA_FILE") != ""
+}
+
+// quotaAnswer is the quota/status payload: the file's current contents
+// when FAKE_ACP_QUOTA_FILE is set, FAKE_ACP_QUOTA's JSON otherwise, and
+// an empty pools list when neither names an answer.
+func quotaAnswer() json.RawMessage {
+	if file := os.Getenv("FAKE_ACP_QUOTA_FILE"); file != "" {
+		if raw, err := os.ReadFile(file); err == nil {
+			return json.RawMessage(raw)
+		}
+		return json.RawMessage(`{"pools":[]}`)
+	}
+	if raw := os.Getenv("FAKE_ACP_QUOTA"); raw != "" {
+		return json.RawMessage(raw)
+	}
+	return json.RawMessage(`{"pools":[]}`)
 }
 
 func (s *server) configOptions() []any {

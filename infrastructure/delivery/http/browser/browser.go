@@ -28,11 +28,14 @@ type Service interface {
 	Start(ctx context.Context, convID, url string) error
 	Status(ctx context.Context, convID string) (dservice.BrowserState, bool, error)
 	History(ctx context.Context, convID string, step int) (appbrowser.Result, error)
-	Reload(ctx context.Context, convID string) error
+	Reload(ctx context.Context, convID string, hard bool) error
 	StopLoading(ctx context.Context, convID string) error
 	SetDevicePreset(ctx context.Context, convID, preset string) error
+	SetZoom(ctx context.Context, convID string, percent int) error
+	Find(ctx context.Context, convID, query string, step int) (dservice.BrowserFind, error)
 	Profile(ctx context.Context, convID, profile string) (appbrowser.Result, error)
 	Tabs(ctx context.Context, convID string) ([]dservice.BrowserTab, error)
+	TabIcon(ctx context.Context, convID, tab, icon string) (dservice.BrowserIcon, error)
 	NewTab(ctx context.Context, convID, url string) (appbrowser.Result, error)
 	SelectTab(ctx context.Context, convID, id string) (appbrowser.Result, error)
 	CloseTab(ctx context.Context, convID, id string) error
@@ -53,12 +56,6 @@ type Service interface {
 	PageConsole(ctx context.Context, convID string) ([]appbrowser.ConsoleEntry, error)
 	RunScript(ctx context.Context, convID, expression string) (json.RawMessage, error)
 	Visited(ctx context.Context, profile, query string, limit int) ([]drepo.BrowserVisit, error)
-	Recordings(convID string) []drepo.RecordingMeta
-	Recording(convID, id string) (drepo.RecordingReader, error)
-	StartRecording(ctx context.Context, convID, env string) (drepo.RecordingMeta, error)
-	PauseRecording(convID string) error
-	ResumeRecording(convID string) error
-	StopRecording(convID string) (drepo.RecordingMeta, error)
 	Annotate(ctx context.Context, convID string, in appbrowser.AnnotateInput) (appbrowser.AnnotationPick, error)
 	PreviewAnnotate(ctx context.Context, convID string, x, y float64) (dservice.BrowserMarkPreview, error)
 	ClearAnnotate(ctx context.Context, convID string)
@@ -79,6 +76,8 @@ func Register(api *gin.RouterGroup, svc Service) {
 	api.POST("/conversations/:id/browser/reload", s.reload)
 	api.POST("/conversations/:id/browser/stop", s.stopLoading)
 	api.PUT("/conversations/:id/browser/device", s.setDevice)
+	api.PUT("/conversations/:id/browser/zoom", s.setZoom)
+	api.POST("/conversations/:id/browser/find", s.find)
 	api.GET("/browser/profiles", s.profiles)
 	api.PUT("/browser/profiles/:name", s.saveProfile)
 	api.POST("/browser/profiles/:name/restart", s.restartProfile)
@@ -88,6 +87,7 @@ func Register(api *gin.RouterGroup, svc Service) {
 	api.PUT("/conversations/:id/browser/profile", s.switchProfile)
 	api.GET("/conversations/:id/browser/tabs", s.tabs)
 	api.POST("/conversations/:id/browser/tabs", s.newTab)
+	api.GET("/conversations/:id/browser/tabs/:tab/icon/:icon", s.tabIcon)
 	api.PUT("/conversations/:id/browser/tabs/:tab/active", s.selectTab)
 	api.DELETE("/conversations/:id/browser/tabs/:tab", s.closeTab)
 	api.GET("/browser/install", s.installOffer)
@@ -102,14 +102,6 @@ func Register(api *gin.RouterGroup, svc Service) {
 	api.GET("/conversations/:id/browser/console", s.console)
 	api.POST("/conversations/:id/browser/eval", s.eval)
 	api.DELETE("/browser/logins/:id", s.deleteLogin)
-	api.POST("/conversations/:id/recording/start", s.recordingStart)
-	api.POST("/conversations/:id/recording/pause", s.recordingPause)
-	api.POST("/conversations/:id/recording/resume", s.recordingResume)
-	api.POST("/conversations/:id/recording/stop", s.recordingStop)
-	api.GET("/conversations/:id/recordings", s.recordings)
-	api.GET("/conversations/:id/recordings/:rec/summary", s.summary)
-	api.GET("/conversations/:id/recordings/:rec/events", s.events)
-	api.GET("/conversations/:id/recordings/:rec/network", s.network)
 	api.DELETE("/conversations/:id/browser", s.close)
 	api.POST("/conversations/:id/browser/annotate", s.annotate)
 	api.POST("/conversations/:id/browser/annotate/preview", s.previewAnnotate)
@@ -129,15 +121,9 @@ func (s *server) status(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"open": false})
 		return
 	}
-	out := gin.H{"open": true, "native": st.Native, "page": st.Page, "device": st.Device, "lease": st.Lease, "profile": st.Profile}
-	if st.Native {
-		out["tabs"] = st.Tabs
-	}
+	out := gin.H{"open": true, "native": st.Native, "page": st.Page, "device": st.Device, "lease": st.Lease, "profile": st.Profile, "tabs": st.Tabs}
 	if st.Annotation != nil {
 		out["annotation"] = st.Annotation
-	}
-	if st.Recording != nil {
-		out["recording"] = st.Recording
 	}
 	if st.LoginOffer != nil {
 		out["loginOffer"] = st.LoginOffer
@@ -188,9 +174,17 @@ func (s *server) historyStep(c *gin.Context) {
 	s.status(c)
 }
 
-// reload reloads the current tab and answers as status does.
+// reload reloads the current tab — hard bypasses the browser cache when
+// the body's hard is true; an empty body reloads normally. It answers as
+// status does.
 func (s *server) reload(c *gin.Context) {
-	if err := s.svc.Reload(c.Request.Context(), c.Param("id")); err != nil {
+	var body struct {
+		Hard bool `json:"hard"`
+	}
+	if c.Request.ContentLength != 0 && !transport.DecodeJSON(c, &body) {
+		return
+	}
+	if err := s.svc.Reload(c.Request.Context(), c.Param("id"), body.Hard); err != nil {
 		transport.RespondError(c, err)
 		return
 	}
@@ -226,6 +220,39 @@ func (s *server) setDevice(c *gin.Context) {
 		return
 	}
 	s.status(c)
+}
+
+// setZoom sets the page zoom and answers as status does.
+func (s *server) setZoom(c *gin.Context) {
+	var body struct {
+		Percent int `json:"percent"`
+	}
+	if !transport.DecodeJSON(c, &body) {
+		return
+	}
+	if err := s.svc.SetZoom(c.Request.Context(), c.Param("id"), body.Percent); err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	s.status(c)
+}
+
+// find marks a text's matches in the page and answers the count and the
+// current one.
+func (s *server) find(c *gin.Context) {
+	var body struct {
+		Query string `json:"query"`
+		Step  int    `json:"step"`
+	}
+	if !transport.DecodeJSON(c, &body) {
+		return
+	}
+	found, err := s.svc.Find(c.Request.Context(), c.Param("id"), body.Query, body.Step)
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, found)
 }
 
 func (s *server) profiles(c *gin.Context) {
@@ -296,6 +323,20 @@ func (s *server) tabs(c *gin.Context) {
 		list = []dservice.BrowserTab{}
 	}
 	c.JSON(http.StatusOK, gin.H{"data": list})
+}
+
+// tabIcon answers a tab's site icon. The bytes come from the site, so they
+// are served only as an image: a tab opened on this address runs nothing.
+func (s *server) tabIcon(c *gin.Context) {
+	icon, err := s.svc.TabIcon(c.Request.Context(), c.Param("id"), c.Param("tab"), c.Param("icon"))
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
+	c.Header("Cache-Control", "private, max-age=31536000, immutable")
+	c.Data(http.StatusOK, icon.MediaType, icon.Data)
 }
 
 // newTab opens a tab, on the address given if any, and answers the state with
@@ -530,127 +571,6 @@ func (s *server) autofill(c *gin.Context) {
 func (s *server) close(c *gin.Context) {
 	s.svc.Close(c.Param("id"))
 	c.Status(http.StatusNoContent)
-}
-
-// noBody refuses a request that carries one — the recording controls
-// take no payload, and a stray body is a 400 rather than silently
-// ignored. The other no-body routes ignore bodies; these do not.
-func noBody(c *gin.Context) bool {
-	if c.Request.ContentLength == 0 {
-		return true
-	}
-	transport.WriteProblem(c, http.StatusBadRequest, "invalid_argument", "recording routes take no body")
-	return false
-}
-
-// recordingStart begins the thread's recording and answers as status does.
-func (s *server) recordingStart(c *gin.Context) {
-	if !noBody(c) {
-		return
-	}
-	if _, err := s.svc.StartRecording(c.Request.Context(), c.Param("id"), ""); err != nil {
-		transport.RespondError(c, err)
-		return
-	}
-	s.status(c)
-}
-
-// recordingPause holds the live recording and answers as status does.
-func (s *server) recordingPause(c *gin.Context) {
-	if !noBody(c) {
-		return
-	}
-	if err := s.svc.PauseRecording(c.Param("id")); err != nil {
-		transport.RespondError(c, err)
-		return
-	}
-	s.status(c)
-}
-
-// recordingResume continues a paused recording and answers as status does.
-func (s *server) recordingResume(c *gin.Context) {
-	if !noBody(c) {
-		return
-	}
-	if err := s.svc.ResumeRecording(c.Param("id")); err != nil {
-		transport.RespondError(c, err)
-		return
-	}
-	s.status(c)
-}
-
-// recordingStop finalizes the live recording and answers as status does.
-func (s *server) recordingStop(c *gin.Context) {
-	if !noBody(c) {
-		return
-	}
-	if _, err := s.svc.StopRecording(c.Param("id")); err != nil {
-		transport.RespondError(c, err)
-		return
-	}
-	s.status(c)
-}
-
-func (s *server) recordings(c *gin.Context) {
-	c.JSON(http.StatusOK, gin.H{"data": s.svc.Recordings(c.Param("id"))})
-}
-
-// summary is the finished recording's summary as plain text.
-func (s *server) summary(c *gin.Context) {
-	r, err := s.svc.Recording(c.Param("id"), c.Param("rec"))
-	if err != nil {
-		transport.RespondError(c, err)
-		return
-	}
-	text, err := r.Summary()
-	if err != nil {
-		text = "The summary is written when the recording stops."
-	}
-	c.Header("Cache-Control", "no-store")
-	c.String(http.StatusOK, text)
-}
-
-// events pages the recording's timeline: ?after=&limit=&types=a,b.
-func (s *server) events(c *gin.Context) {
-	r, err := s.svc.Recording(c.Param("id"), c.Param("rec"))
-	if err != nil {
-		transport.RespondError(c, err)
-		return
-	}
-	after, _ := strconv.ParseInt(c.Query("after"), 10, 64)
-	limit, _ := strconv.Atoi(c.Query("limit"))
-	if limit <= 0 || limit > 1000 {
-		limit = 200
-	}
-	var types []string
-	if t := c.Query("types"); t != "" {
-		types = strings.Split(t, ",")
-	}
-	events, next, done := r.Events(after, limit, types)
-	if events == nil {
-		events = []drepo.RecordingEvent{}
-	}
-	c.JSON(http.StatusOK, gin.H{"events": events, "next": next, "done": done})
-}
-
-// network pages the recording's network.jsonl sidecar — the request
-// metadata the timeline's events do not carry.
-func (s *server) network(c *gin.Context) {
-	r, err := s.svc.Recording(c.Param("id"), c.Param("rec"))
-	if err != nil {
-		transport.RespondError(c, err)
-		return
-	}
-	after, _ := strconv.ParseInt(c.Query("after"), 10, 64)
-	limit, _ := strconv.Atoi(c.Query("limit"))
-	if limit <= 0 || limit > 1000 {
-		limit = 200
-	}
-	lines, next, done := r.Network(after, limit)
-	if lines == nil {
-		lines = []json.RawMessage{}
-	}
-	c.JSON(http.StatusOK, gin.H{"lines": lines, "next": next, "done": done})
 }
 
 // annotate marks an element (x, y), a drawn region (x, y, width,

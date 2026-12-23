@@ -117,7 +117,13 @@ hides them all. A native view paints above every DOM element, so a slot
 that a menu, popover, or dialog covers hides the view too — after the
 shell has captured the page and painted that still as the slot's
 background, so the page stays in sight behind the overlay. The still goes
-away once the view is back. The shell's preload exposes only
+away once the view is back. A tab the panel does not show lives in the
+*stash*, one window the shell creates hidden and never shows: it gives the
+page a real size (1280×800 until the panel has placed it) and lets a
+screenshot draw with the panel closed, the window minimized, or the window
+hidden behind the pet. A page in the stash keeps running and drawing at full
+speed, as it would in front of you. The stash goes away with the main window.
+The shell's preload exposes only
 `window.nusashellDesktop.windowControl(action)`; the page is still
 trusted for the native slot only through the slot's two data attributes.
 The main window's user agent carries
@@ -188,7 +194,7 @@ callback never leave the shell.
 | `state` | `roomId`, `tabId` | `{ page }` — live read, bounded 2 s |
 | `navigate` | `roomId`, `tabId`, `url` | `{ page }` |
 | `history` | `roomId`, `tabId`, `delta` (`-1` or `1`) | `{ page }` |
-| `reload` | `roomId`, `tabId` | `{ page }` |
+| `reload` | `roomId`, `tabId`, `hard`, `wait` | `{ page }` — `hard` bypasses the browser cache; `wait` answers once the page has loaded and fails as `navigate` does, otherwise the call answers at once |
 | `stop` | `roomId`, `tabId` | `{ page }` |
 | `evaluate` | `roomId`, `tabId`, `expression` (1–65536), `awaitPromise`, `live` | `{ value }` — `live` skips the busy/loading gates for read-only programs |
 | `add_init_script` | `roomId`, `tabId`, `source` (1–131072), `runImmediately` | `{ identifier }` (1–128) — document-start script; `runImmediately` also evaluates it now |
@@ -203,7 +209,7 @@ callback never leave the shell.
 | `profile_apply` | `roomId`, `tabId`, `proxy` (≤512, `""` = direct), `extensions` (≤16 absolute paths) | `{ applied, notApplied }` — proxy plus unpacked extension dirs loaded into the tab's profile partition; non-directory or manifest-less paths are reported, not loaded |
 | `identity` | `roomId`, `tabId`, `userAgent` (≤512, `""` = real UA), `locale` (≤64, `""` = default), `timezone` (≤64, `""` = default) | `{ page }` — per-tab Emulation overrides; last UA write wins against `device`, Core decides precedence |
 | `profile_clear` | `profile` | `{ "cleared": true }` — wipes the named profile partition's cookies, storage, and cache for every tab sharing it, open or not; the partition folder stays on disk |
-| `screenshot` | `roomId`, `tabId`, `format` (`png`/`jpeg`) | MCP `image` content, base64, quality 75 for JPEG |
+| `screenshot` | `roomId`, `tabId`, `format` (`png`/`jpeg`) | MCP `image` content, base64, quality 75 for JPEG; a tab the panel does not show is captured in the stash, at its device size, within 15 s |
 | `fetch_enable` | `roomId`, `tabId`, `responseStage` | `{ "enabled": true }` — Fetch-domain pauses on every request, plus responses when `responseStage` |
 | `fetch_disable` | `roomId`, `tabId` | `{ "enabled": false }` — queued pauses continue unchanged first |
 | `fetch_wait` | `roomId`, `tabId`, `timeoutMs` (0–1000) | `{ request }` — oldest unanswered pause or `null`; one waiter per tab |
@@ -261,8 +267,8 @@ a plain browser keeps the header's empty slot and never sees them.
 ## Tray
 
 The shell adds a status-tray indicator (`Tray` in `src/main.cjs`, menu
-template in `src/tray.cjs`) with five items: Show app, Open NusaBoss, New
-thread, Restart, Quit. Show app and a double-click restore, show, and
+template in `src/tray.cjs`) with these items: Show app, Open NusaBoss, New
+thread, Show pet (a checkbox, only where the pet can run), Restart, Quit. Show app and a double-click restore, show, and
 focus the window; Open NusaBoss and New thread do the same and then load
 `#/boss` or `#/` — the web app resolves `#/boss` to the resident
 assistant's room, or to Settings → Boss when it is off. The menu is
@@ -278,3 +284,37 @@ browser, and stopping the backend — before `app.relaunch()` and
 `app.exit(0)`. Only a development run owns a Core child to stop; a
 packaged app attached to the Core service, so Quit and Restart leave
 Core running, exactly like quit.
+
+## Desktop pet
+
+`src/pets/` is the companion: an animated pet on the desktop that shows
+when threads work, with a chat popup beside it. It is off until the owner
+turns it on in Settings → Desktop pet or in the tray.
+
+- **Where it runs.** Linux on X11 (`petsSupported`). Native Wayland gives
+  a window neither a position nor an outline of its own, so the tray item
+  is absent there and the Settings page says so.
+- **Click-through is the window's shape.** `pet.js` reports the outline of
+  the current animation and `companion.cjs` cuts the window to it with
+  `BrowserWindow.setShape`. Outside that outline the window does not exist
+  for the pointer. `setIgnoreMouseEvents(true, { forward: true })` is not a
+  substitute on X11: it swallows presses on transparent pixels. Without a
+  compositor, transparent pixels inside the outline draw black.
+- **Activity.** Main holds one `/api/ws` socket and reads only
+  `conversation.activity`: thinking while any turn is live, then a
+  six-second reaction to one that finished or failed. A turn the owner
+  stops also ends as `failed`. Automation and event turns do not move it.
+- **The popup** is the web app itself in a second window, 376×640 until
+  resized, on the shell's session and without the preload. A click on the
+  pet toggles it, and opens the thread the bubble is about; a double-click
+  opens the main window. While the pet is on, closing the main window hides
+  it; Quit is in the tray.
+- **Pets** are folders with a `pet.json` and one WebP sheet of 192×208
+  cells, ChatGPT desktop's format: version 2 (1536×2288) or 3 (1536×3536).
+  `src/pets/robot/` is built in. Settings copies others from
+  `$CODEX_HOME/pets` (default `~/.codex/pets`) and the older `avatars/`
+  into `pets/` under the shell's `userData`; `pet.json` beside it holds the
+  choice, the position, and the popup size.
+
+`tests/desktop-pet-e2e.mjs` drives all of it with a real pointer against an
+isolated Core and FakeAgents; its header has the command.

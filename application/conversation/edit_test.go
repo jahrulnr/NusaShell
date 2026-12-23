@@ -607,8 +607,8 @@ func editTestAttachment(t *testing.T, uri string) valueobject.Attachment {
 }
 
 // seedAttachmentRoom sends the message an edit rewrites: two file
-// attachments, one annotation screenshot at the tail, and a recording —
-// the stored shape turninput.Resolve produces.
+// attachments and one annotation screenshot at the tail — the stored
+// shape turninput.Resolve produces.
 func seedAttachmentRoom(t *testing.T, app *ConversationApp, room string) string {
 	t.Helper()
 	if _, err := app.Send(t.Context(), room, "gw1", "m1", "look at these",
@@ -619,7 +619,6 @@ func seedAttachmentRoom(t *testing.T, app *ConversationApp, room string) string 
 		},
 		appjob.SendOptions{
 			Annotations: []valueobject.Annotation{{Marker: 1, Screenshot: true, Descriptor: valueobject.AnnotationDescriptor{Kind: enum.AnnotationPage}}},
-			Recording:   &valueobject.RecordingRef{ID: "rec_1", Status: "stopped"},
 		}, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -645,8 +644,7 @@ func attachmentURIs(t *testing.T, app *ConversationApp, room string) []string {
 
 // An edit replaces the message's whole body: the kept file attachments
 // in stored order, then the new uploads, then the annotation screenshots
-// — which stay with the message exactly as stored, marks and recording
-// included. keepAttachments absent keeps every file.
+// — which stay with the message exactly as stored. keepAttachments absent keeps every file.
 func TestEditReplacesBodyKeepsScreenshotTail(t *testing.T) {
 	app, _ := fixture(t, okHandler)
 	target := seedAttachmentRoom(t, app, "room")
@@ -673,9 +671,6 @@ func TestEditReplacesBodyKeepsScreenshotTail(t *testing.T) {
 	m := conv.Messages()[0]
 	if len(m.Annotations()) != 1 || !m.Annotations()[0].Screenshot {
 		t.Fatalf("annotations changed: %+v", m.Annotations())
-	}
-	if m.Recording() == nil || m.Recording().ID != "rec_1" {
-		t.Fatalf("recording changed: %+v", m.Recording())
 	}
 	if len(m.References()) != 1 || m.References()[0].ID() != "/p/cache.go" {
 		t.Fatalf("references = %+v", m.References())
