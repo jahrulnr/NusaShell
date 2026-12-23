@@ -99,7 +99,7 @@ type scopeBackend interface {
 	// the only authoritative OOM-kill record.
 	Events(cgroup string) (oomKill, oomGroupKill uint64, err error)
 	// AllowSwap lifts the lease slice's swap limit.
-	AllowSwap(cgroup string) error
+	AllowSwap(unit string) error
 	// PreferOOMKill makes the kernel choose pid before the server when
 	// the host runs out.
 	PreferOOMKill(pid int) error
@@ -430,17 +430,15 @@ func (l *Lease) finish(waitErr error) bool {
 		// no unit leaks. Once Close released the instance slice all of
 		// this is moot: the lease forgets itself and reports no kill.
 		if b, ok := l.sup.backend.(scopeBackend); ok && sliceReady && !l.sup.sliceReleased.Load() {
-			oomKill, oomGroupKill, cgroup, eventsOK := l.confirmSliceEvents(b)
+			oomKill, oomGroupKill, eventsOK := l.confirmSliceEvents(b)
 			// Files a finished command left in a tmpfs such as /tmp stay
 			// charged to its dead cgroup, and with swap still forbidden
 			// there the kernel can never move them out, so they
 			// permanently use up the total and the next command is
 			// killed for them.
-			if cgroup != "" {
-				if err := b.AllowSwap(cgroup); err != nil {
-					l.sup.log.Warn("workload slice swap lift failed",
-						"unit", l.unit, "error", err)
-				}
+			if err := b.AllowSwap(l.unit); err != nil && !l.sup.sliceReleased.Load() {
+				l.sup.log.Warn("workload slice swap lift failed",
+					"unit", l.unit, "error", err)
 			}
 			if err := b.StopSlice(l.unit); err != nil && !l.sup.sliceReleased.Load() {
 				l.sup.log.Warn("workload slice stop failed — the slice may leak",
@@ -518,23 +516,22 @@ func (l *Lease) watch(b scopeBackend) {
 // confirmSliceEvents is Finish's authoritative OOM read: the scope has
 // exited and the slice's memory.events still counts its kill, so the
 // read retries only until the cgroup resolves — never a fixed sleep. It
-// answers the counters, the resolved cgroup (for AllowSwap) and whether
+// answers the counters and whether
 // the read succeeded — a miss is "unknown", never "no kill".
-func (l *Lease) confirmSliceEvents(b scopeBackend) (oomKill, oomGroupKill uint64, cgroup string, ok bool) {
+func (l *Lease) confirmSliceEvents(b scopeBackend) (oomKill, oomGroupKill uint64, ok bool) {
 	deadline := time.Now().Add(scopeEventsTimeout)
 	for {
 		cg, err := b.SliceCgroup(l.unit)
 		if err == nil && cg != "" {
-			cgroup = cg
 			k, g, evErr := b.Events(cg)
 			if evErr == nil {
-				return k, g, cg, true
+				return k, g, true
 			}
 		}
 		if !time.Now().Before(deadline) {
 			l.sup.log.Debug("workload slice events unreadable — OOM kill unconfirmed",
 				"unit", l.unit)
-			return 0, 0, cgroup, false
+			return 0, 0, false
 		}
 		time.Sleep(scopeResolveInterval)
 	}

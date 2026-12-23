@@ -73,7 +73,9 @@ func (b linuxBackend) Events(cgroup string) (uint64, uint64, error) {
 	return system.MemoryEvents(cgroup)
 }
 
-func (b linuxBackend) AllowSwap(cgroup string) error { return system.AllowSwap(cgroup) }
+func (b linuxBackend) AllowSwap(unit string) error {
+	return system.SliceAllowSwap(b.sliceName(unit))
+}
 
 func (b linuxBackend) PreferOOMKill(pid int) error { return system.PreferOOMKill(pid) }
 

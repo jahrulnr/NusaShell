@@ -50,9 +50,9 @@ func (f *fakeBackend) Events(cgroup string) (uint64, uint64, error) {
 	}
 	return f.events()
 }
-func (f *fakeBackend) AllowSwap(cgroup string) error {
+func (f *fakeBackend) AllowSwap(unit string) error {
 	f.calls = append(f.calls, "allowSwap")
-	f.allowSwaps = append(f.allowSwaps, cgroup)
+	f.allowSwaps = append(f.allowSwaps, unit)
 	return f.allowSwapErr
 }
 func (f *fakeBackend) PreferOOMKill(pid int) error { return nil }
@@ -272,8 +272,8 @@ func TestFinishAllowSwapBeforeStopSlice(t *testing.T) {
 	if want := []string{"allowSwap", "stopSlice"}; !slices.Equal(b.calls, want) {
 		t.Fatalf("backend calls = %v, want %v", b.calls, want)
 	}
-	if len(b.allowSwaps) != 1 || b.allowSwaps[0] != "/user.slice/x.slice" {
-		t.Fatalf("AllowSwap cgroups = %v, want the lease slice's cgroup", b.allowSwaps)
+	if len(b.allowSwaps) != 1 || b.allowSwaps[0] != l.unit {
+		t.Fatalf("AllowSwap units = %v, want the lease's unit %q", b.allowSwaps, l.unit)
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -232,10 +233,22 @@ func ReleaseInstanceSlice(slice string) error {
 	return nil
 }
 
-// AllowSwap lifts a cgroup's swap limit — writes "max" to its
-// memory.swap.max so the pages it still holds can move to swap.
-func AllowSwap(cgroup string) error {
-	return os.WriteFile(filepath.Join("/sys/fs/cgroup", cgroup, "memory.swap.max"), []byte("max\n"), 0)
+// SliceAllowSwap lifts a slice unit's swap limit so the pages it still
+// holds can move to swap. It goes through the manager, never the cgroup
+// file: a daemon reload rewrites the file from the unit's properties and
+// would put the old limit back.
+func SliceAllowSwap(slice string) error {
+	out, code, err := scopeExec("busctl", "--user", "call",
+		"org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+		"org.freedesktop.systemd1.Manager", "SetUnitProperties",
+		"sba(sv)", slice, "true", "1", "MemorySwapMax", "t", strconv.FormatUint(math.MaxUint64, 10))
+	if err != nil {
+		return fmt.Errorf("allow swap on %s: %w", slice, err)
+	}
+	if code != 0 {
+		return fmt.Errorf("allow swap on %s (exit %d): %s", slice, code, strings.TrimSpace(string(out)))
+	}
+	return nil
 }
 
 // MemoryEvents reads the memory.events counters of a cgroup — the only
