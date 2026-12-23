@@ -2,9 +2,9 @@ name: desktop
 
 on:
   push:
-    paths: ['desktop/electron/**', 'infrastructure/repository/appicon/**', '.github/workflows/desktop.yml']
+    paths: ['desktop/**', 'infrastructure/repository/appicon/**', '.github/workflows/desktop.yml']
   pull_request:
-    paths: ['desktop/electron/**', 'infrastructure/repository/appicon/**', '.github/workflows/desktop.yml']
+    paths: ['desktop/**', 'infrastructure/repository/appicon/**', '.github/workflows/desktop.yml']
 
 # Desktop releases serialize on master like Core's; every other ref gets one
 # group per run so pull requests neither cancel nor queue behind one another.
@@ -18,8 +18,8 @@ permissions:
   contents: read
 
 # Desktop ships separately from Core: its own tags (desktop-vX.Y.Z, version
-# from desktop/electron/package.json), its own changelog
-# (desktop/electron/CHANGELOG.md), and its own release that is never GitHub's
+# from desktop/package.json), its own changelog
+# (desktop/CHANGELOG.md), and its own release that is never GitHub's
 # "latest" — the installer and `nusashell update` keep following Core. A
 # release is cut when the package version names a desktop-v tag that does not
 # exist yet and the changelog has notes for that version.
@@ -33,15 +33,15 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-          cache-dependency-path: desktop/electron/package-lock.json
+          cache-dependency-path: desktop/package-lock.json
       - name: Install actionlint
         run: go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
       - name: Check workflows
         run: actionlint .github/workflows/*.yml
       - run: npm ci
-        working-directory: desktop/electron
+        working-directory: desktop
       - run: npm test
-        working-directory: desktop/electron
+        working-directory: desktop
 
   tag:
     name: Tag desktop-v<version>
@@ -64,9 +64,9 @@ jobs:
         id: version
         run: |
           set -euo pipefail
-          version=$(jq -r .version desktop/electron/package.json)
+          version=$(jq -r .version desktop/package.json)
           if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "desktop/electron/package.json version must be MAJOR.MINOR.PATCH, got '$version'." >&2
+            echo "desktop/package.json version must be MAJOR.MINOR.PATCH, got '$version'." >&2
             exit 1
           fi
           tag="desktop-v$version"
@@ -76,18 +76,18 @@ jobs:
             version=""
             tag=""
           else
-            # The message is this version's desktop/electron/CHANGELOG.md
+            # The message is this version's desktop/CHANGELOG.md
             # section. No section, or one without notes, means they are still
             # under [Unreleased].
             notes=""
-            if [ -f desktop/electron/CHANGELOG.md ]; then
+            if [ -f desktop/CHANGELOG.md ]; then
               notes=$(awk -v v="$version" '
                 /^## / { if (found) exit; if (index($0, "## [" v "]") == 1) found = 1 }
                 found { print }
-              ' desktop/electron/CHANGELOG.md)
+              ' desktop/CHANGELOG.md)
             fi
             if [ -z "$(sed 1d <<< "$notes" | tr -d '[:space:]')" ]; then
-              echo "desktop/electron/CHANGELOG.md has no notes for $version yet; nothing to release."
+              echo "desktop/CHANGELOG.md has no notes for $version yet; nothing to release."
               version=""
               tag=""
             else
@@ -122,12 +122,12 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-          cache-dependency-path: desktop/electron/package-lock.json
+          cache-dependency-path: desktop/package-lock.json
       - run: npm ci
-        working-directory: desktop/electron
+        working-directory: desktop
         shell: bash
       - name: Build ${{ matrix.os }}
-        working-directory: desktop/electron
+        working-directory: desktop
         shell: bash
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
@@ -184,7 +184,7 @@ jobs:
           limit = 120_000
           footer = (
               "\n\n… Release notes truncated — the full list is in "
-              f"[desktop/electron/CHANGELOG.md](https://github.com/{repo}/blob/{tag}/desktop/electron/CHANGELOG.md).\n"
+              f"[desktop/CHANGELOG.md](https://github.com/{repo}/blob/{tag}/desktop/CHANGELOG.md).\n"
           )
           if len(notes.encode()) > limit:
               budget = limit - len(footer.encode())

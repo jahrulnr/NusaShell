@@ -1,7 +1,7 @@
 # NusaShell Desktop (Electron)
 
 The shell opens a loopback NusaShell Core: it attaches to a running instance
-or starts one itself. `make -C desktop/electron dev` runs the development
+or starts one itself. `make -C desktop dev` runs the development
 shell; the desktop app does not bundle the Go executable.
 
 ## Which Core the shell uses
@@ -98,7 +98,7 @@ with the running Core as a **lease**, whichever way the Core was reached:
   chromedp.
 
 The contract is in
-[Desktop native browser](../../docs/api/contract.md#desktop-native-browser).
+[Desktop native browser](../docs/api/contract.md#desktop-native-browser).
 
 The registration credential and the developer MCP token below are
 distinct secrets; neither is logged. The bridge endpoint is logged once
@@ -133,7 +133,7 @@ tools go to these tabs for every room; with no lease they use Core's
 Chrome. No extra MCP server needs to be added in NusaShell Settings or
 through `nusashell mcp add`.
 
-Run the integration smoke from `desktop/electron` with an installed Electron
+Run the integration smoke from `desktop` with an installed Electron
 44.1.1 (for example, the binary under `node_modules/electron/dist` on Linux):
 
 ```sh

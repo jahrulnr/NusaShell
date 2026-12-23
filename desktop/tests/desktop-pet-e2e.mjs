@@ -21,7 +21,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { getFreePort } from '../src/runtime.cjs';
 
 const electronRoot = path.resolve(import.meta.dirname, '..');
-const repoRoot = path.resolve(electronRoot, '..', '..');
+const repoRoot = path.resolve(electronRoot, '..');
 const option = (name) => {
   const value = process.argv[process.argv.indexOf(`--${name}`) + 1];
   if (!process.argv.includes(`--${name}`) || !fs.existsSync(value)) throw new Error(`--${name} must name a binary`);

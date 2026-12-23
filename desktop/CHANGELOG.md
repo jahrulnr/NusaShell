@@ -1,8 +1,8 @@
 # Changelog
 
-All notable changes to NusaShell Desktop (the Electron shell) are documented here. NusaShell Core has its own [changelog](../../CHANGELOG.md).
+All notable changes to NusaShell Desktop (the Electron shell) are documented here. NusaShell Core has its own [changelog](../CHANGELOG.md).
 
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). A release is cut when `version` in `desktop/electron/package.json` names a `desktop-vX.Y.Z` tag that does not exist yet and this file has a dated section for that version.
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). A release is cut when `version` in `desktop/package.json` names a `desktop-vX.Y.Z` tag that does not exist yet and this file has a dated section for that version.
 
 ## [Unreleased]
 

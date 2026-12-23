@@ -20,7 +20,7 @@ import {
   resolveBackendPath,
 } from '../src/runtime.cjs';
 
-const repoRoot = resolve(import.meta.dirname, '..', '..', '..');
+const repoRoot = resolve(import.meta.dirname, '..', '..');
 
 test('electronDevArgs uses the Linux no-sandbox fallback only for an unconfigured helper', () => {
   const configuredStat = () => ({
@@ -219,7 +219,7 @@ test('bootstrapElectronRuntime materializes a missing runtime after a transient 
   const calls = [];
   const sleeps = [];
   const result = await bootstrapElectronRuntime({
-    cliPath: '/repo/desktop/electron/node_modules/.bin/electron',
+    cliPath: '/repo/desktop/node_modules/.bin/electron',
     args: ['--no-sandbox', '--version'],
     environment: { CI: 'true' },
     attempts: 3,
@@ -247,7 +247,7 @@ test('bootstrapElectronRuntime keeps its first result when the runtime is alread
   let spawns = 0;
   const sleeps = [];
   const result = await bootstrapElectronRuntime({
-    cliPath: '/repo/desktop/electron/node_modules/.bin/electron',
+    cliPath: '/repo/desktop/node_modules/.bin/electron',
     spawnSync: () => {
       spawns += 1;
       return { status: 0 };
@@ -264,7 +264,7 @@ test('bootstrapElectronRuntime keeps its first result when the runtime is alread
 test('bootstrapElectronRuntime reports the last failure once the attempts are exhausted', async () => {
   const messages = [];
   const result = await bootstrapElectronRuntime({
-    cliPath: '/repo/desktop/electron/node_modules/.bin/electron',
+    cliPath: '/repo/desktop/node_modules/.bin/electron',
     attempts: 2,
     backoffMs: 25,
     spawnSync: () => ({ status: 1, error: new Error('spawn ETXTBSY') }),
@@ -282,7 +282,7 @@ test('bootstrapElectronRuntime reports the last failure once the attempts are ex
 
 test('bootstrapElectronRuntime surfaces a signal-terminated bootstrap without an error object', async () => {
   const result = await bootstrapElectronRuntime({
-    cliPath: '/repo/desktop/electron/node_modules/.bin/electron',
+    cliPath: '/repo/desktop/node_modules/.bin/electron',
     attempts: 1,
     spawnSync: () => ({ status: null, signal: 'SIGKILL' }),
     sleep: () => {},
@@ -325,7 +325,7 @@ test('the shell wraps the web UI without an application menu or embedded core', 
   assert.equal(packageJSON.build.executableName, 'nusashell-desktop');
   assert.match(packageJSON.build.artifactName, /NusaShell-Desktop/);
   assert.equal(packageJSON.build.extraResources?.some((entry) => entry.from === 'runtime') ?? false, false);
-  assert.equal(packageJSON.build.directories.output, '../../bin/desktop');
+  assert.equal(packageJSON.build.directories.output, '../bin/desktop');
 });
 
 test('the shell runs one native bridge and registers it with the Core lease', async () => {

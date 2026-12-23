@@ -57,4 +57,4 @@ When a Desktop tab meets a certificate the shell does not trust — a self-signe
 
 A page that asks for HTTP sign-in — the kind a browser answers with a username and password dialog — shows a sign-in card over the Browser panel's page area, and the status read reports the waiting prompt as `authPrompt`. Answer it with `POST /api/conversations/{id}/browser/auth`: `{"id": "…", "cancel": true}` declines and the server's own sign-in page shows, a saved login's `loginId` fills its stored credentials, and typed `username`/`password` answer directly — with `"save": true` the login is kept for that site, ready the next time the page asks.
 
-The app's own setup, the developer preview, and the bridge rules are in the [Electron README](https://github.com/jahrulnr/NusaShell/blob/master/desktop/electron/README.md)..
+The app's own setup, the developer preview, and the bridge rules are in the [Electron README](https://github.com/jahrulnr/NusaShell/blob/master/desktop/README.md)..

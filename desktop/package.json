@@ -34,16 +34,16 @@
       "package.json"
     ],
     "directories": {
-      "output": "../../bin/desktop"
+      "output": "../bin/desktop"
     },
     "extraResources": [
       {
-        "from": "../../infrastructure/repository/appicon/nusashell.png",
+        "from": "../infrastructure/repository/appicon/nusashell.png",
         "to": "tray-icon.png"
       }
     ],
     "linux": {
-      "icon": "../../infrastructure/repository/appicon/nusashell.png",
+      "icon": "../infrastructure/repository/appicon/nusashell.png",
       "category": "Utility",
       "maintainer": "NusaShell Maintainers <noreply@github.com>",
       "syncDesktopName": true,
@@ -53,7 +53,7 @@
       ]
     },
     "mac": {
-      "icon": "../../infrastructure/repository/appicon/nusashell-512.png",
+      "icon": "../infrastructure/repository/appicon/nusashell-512.png",
       "executableName": "NusaShell",
       "category": "public.app-category.developer-tools",
       "identity": "-",
@@ -63,11 +63,11 @@
         { "target": "dmg", "arch": ["arm64", "x64"] }
       ],
       "extraResources": [
-        { "from": "../../infrastructure/repository/appicon/nusashell-glyph.png", "to": "tray-icon-mac.png" }
+        { "from": "../infrastructure/repository/appicon/nusashell-glyph.png", "to": "tray-icon-mac.png" }
       ]
     },
     "win": {
-      "icon": "../../infrastructure/repository/appicon/nusashell.png",
+      "icon": "../infrastructure/repository/appicon/nusashell.png",
       "target": [
         "nsis",
         "zip"

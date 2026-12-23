@@ -42,7 +42,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { getFreePort } from '../src/runtime.cjs';
 
 const electronRoot = path.resolve(import.meta.dirname, '..');
-const repoRoot = path.resolve(electronRoot, '..', '..');
+const repoRoot = path.resolve(electronRoot, '..');
 
 // ---------- args ----------
 

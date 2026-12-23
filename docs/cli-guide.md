@@ -1057,8 +1057,8 @@ These commands operate on the Core browser's Chrome profiles. While the
 Desktop app is open and registered, every room's browser calls —
 including these — use the shell's native Chromium tabs instead; see
 [Desktop native browser](./api/contract.md#desktop-native-browser) and
-the [Electron README](https://github.com/jahrulnr/NusaShell/blob/master/desktop/electron/README.md). The opt-in
-[developer MCP preview](https://github.com/jahrulnr/NusaShell/blob/master/desktop/electron/README.md#native-browser-developer-preview)
+the [Electron README](https://github.com/jahrulnr/NusaShell/blob/master/desktop/README.md). The opt-in
+[developer MCP preview](https://github.com/jahrulnr/NusaShell/blob/master/desktop/README.md#native-browser-developer-preview)
 is a separate server and does not use Core's Chrome executable or profiles.
 
 ## Chat channels: `nusashell channel`

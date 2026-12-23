@@ -18,7 +18,7 @@ from make_contact_sheet import at_pet_size, pet_contact_sheet
 from pet_frames import GAZE_ROWS, animation_strips, mirror_review
 from sprite_layout import MIRRORS, V3_ROWS, read_run_request
 
-# The timing NusaShell Desktop plays (desktop/electron/src/pets/library.cjs).
+# The timing NusaShell Desktop plays (desktop/src/pets/library.cjs).
 # It does not play jumping, waiting, or review yet; those keep the source timing.
 ACTION_DURATIONS = {
     "idle": [560, 280, 280, 640],

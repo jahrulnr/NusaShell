@@ -25,7 +25,7 @@ const {
   isSameOriginURL,
 } = require('./runtime.cjs');
 
-const repositoryRoot = path.resolve(__dirname, '..', '..', '..');
+const repositoryRoot = path.resolve(__dirname, '..', '..');
 
 if (process.env.NUSASHELL_ELECTRON_USER_DATA) {
   app.setPath('userData', path.resolve(process.env.NUSASHELL_ELECTRON_USER_DATA));

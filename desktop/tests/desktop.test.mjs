@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 import test from 'node:test';
 
 const electronRoot = resolve(import.meta.dirname, '..');
-const repoRoot = resolve(electronRoot, '..', '..');
+const repoRoot = resolve(electronRoot, '..');
 
 const electronTargets = [
   'deps',
@@ -15,11 +15,11 @@ const electronTargets = [
   'dist',
 ];
 
-test('Electron make targets live in desktop/electron, not the Go core Makefile', async () => {
+test('Electron make targets live in desktop, not the Go core Makefile', async () => {
   const electronMake = await readFile(join(electronRoot, 'Makefile'), 'utf8');
   const rootMake = await readFile(join(repoRoot, 'Makefile'), 'utf8');
   for (const target of electronTargets) {
-    assert.match(electronMake, new RegExp(`^${target}:`, 'm'), `desktop/electron/Makefile missing ${target}`);
+    assert.match(electronMake, new RegExp(`^${target}:`, 'm'), `desktop/Makefile missing ${target}`);
   }
   assert.doesNotMatch(rootMake, /^electron-[a-z0-9-]+:/m, 'root Makefile declares electron-* recipes');
 });
@@ -27,6 +27,6 @@ test('Electron make targets live in desktop/electron, not the Go core Makefile',
 test('the shell ships no artifact inside the checkout tree', async () => {
   const packageJSON = JSON.parse(await readFile(join(electronRoot, 'package.json'), 'utf8'));
 
-  assert.ok(packageJSON.build.directories.output.startsWith('../../bin/'), 'build output must land in bin/');
+  assert.ok(packageJSON.build.directories.output.startsWith('../bin/'), 'build output must land in bin/');
   assert.deepEqual(packageJSON.build.files, ['src/**/*', 'package.json']);
 });

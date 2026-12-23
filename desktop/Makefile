@@ -1,12 +1,12 @@
 # NusaShell Desktop (Electron shell) developer tooling.
 #
 # Run from this directory (`make test`) or from the repository root:
-#   make -C desktop/electron test
+#   make -C desktop test
 #
 # The shell is a UI wrapper only: the Go core is built separately by the root
 # Makefile into bin/ and installed by scripts/install.sh, never bundled here.
 
-REPO_ROOT := $(abspath ../..)
+REPO_ROOT := $(abspath ..)
 VERSION := $(shell tr -d '[:space:]' < "$(REPO_ROOT)/VERSION")
 GO_LDFLAGS ?= -X main.version=$(VERSION)
 
