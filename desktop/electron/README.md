@@ -194,8 +194,8 @@ callback never leave the shell.
 | `state` | `roomId`, `tabId` | `{ page }` — live read, bounded 2 s |
 | `navigate` | `roomId`, `tabId`, `url` | `{ page }` |
 | `history` | `roomId`, `tabId`, `delta` (`-1` or `1`) | `{ page }` |
-| `reload` | `roomId`, `tabId`, `hard`, `wait` | `{ page }` — `hard` bypasses the browser cache; `wait` answers once the page has loaded and fails as `navigate` does, otherwise the call answers at once |
-| `stop` | `roomId`, `tabId` | `{ page }` |
+| `reload` | `roomId`, `tabId`, `hard`, `wait` | `{ page }` — `hard` bypasses the browser cache; `wait` answers once the page has loaded and fails as `navigate` does, otherwise the call answers at once. In a tab whose first page never opened, it loads the address last asked for |
+| `stop` | `roomId`, `tabId` | `{ page }` — also closes an open sign-in prompt |
 | `evaluate` | `roomId`, `tabId`, `expression` (1–65536), `awaitPromise`, `live` | `{ value }` — `live` skips the busy/loading gates for read-only programs |
 | `add_init_script` | `roomId`, `tabId`, `source` (1–131072), `runImmediately` | `{ identifier }` (1–128) — document-start script; `runImmediately` also evaluates it now |
 | `remove_init_script` | `roomId`, `tabId`, `identifier` (1–128) | `{ removed }` — `false` for an identifier the tab does not hold |
@@ -215,7 +215,7 @@ callback never leave the shell.
 | `fetch_wait` | `roomId`, `tabId`, `timeoutMs` (0–1000) | `{ request }` — oldest unanswered pause or `null`; one waiter per tab |
 | `fetch_answer` | `roomId`, `tabId`, `requestId`, `action` (`fulfill`/`fail`/`continue`/`continueResponse`), `url?`, `headers?`, `status?`, `responseHeaders?`, `bodyBase64?`, `errorReason?` | `{ "answered": boolean }` — `false` for a stale or unknown requestId |
 | `trust_certificate` | `roomId`, `tabId`, `host` (≤253) | `{ "trusted": true }` — records the pending untrusted certificate's host+fingerprint in the profile's trust file (`browser-trust/<profile>.json` under the shell's user data); no reload |
-| `auth_answer` | `roomId`, `tabId`, `id`, `cancel`, `username` (≤256), `password` (≤1024) | `{ "answered": true }` — answers the tab's open sign-in prompt; `cancel` declines it, a stale `id` is `no_auth_prompt` |
+| `auth_answer` | `roomId`, `tabId`, `id`, `cancel`, `username` (≤256), `password` (≤1024) | `{ "answered": true }` — answers the tab's open sign-in prompt; `cancel` declines it and needs no `username` or `password`, any other answer needs both; a stale `id` is `no_auth_prompt` |
 
 Other successes return JSON in `structuredContent` and a matching text block.
 Tool errors return `isError` and a short code in the text block. Codes:

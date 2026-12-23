@@ -48,10 +48,7 @@ func TestSkillImprovementGenerateCannotReachTheRoomModel(t *testing.T) {
 	t.Cleanup(func() { secrets.Close() })
 	cfg := config.NewConfig()
 	cfg.Storage.Dir = t.TempDir()
-	eng, err := compose(cfg, secrets, "", t.TempDir(), testCredentials{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	eng := composeTest(t, cfg, secrets, "", t.TempDir(), testCredentials{})
 	t.Cleanup(func() {
 		eng.conversations.Shutdown(context.Background())
 		eng.logger.Close()

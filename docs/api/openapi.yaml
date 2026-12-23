@@ -7175,7 +7175,7 @@ paths:
       operationId: stopBrowserLoad
       tags: [browser]
       summary: Stop the current tab's load
-      description: Stops the current tab's load and answers as the status read does. With no browser open the call answers `409 conflict` (`the thread has no browser open`); a desktop-native room with no tab answers `404 not_found`.
+      description: Stops the current tab's load, closes an open sign-in prompt, and answers as the status read does. With no browser open the call answers `409 conflict` (`the thread has no browser open`); a desktop-native room with no tab answers `404 not_found`.
       responses:
         "200":
           description: The browser status.

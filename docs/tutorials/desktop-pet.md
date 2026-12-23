@@ -44,3 +44,18 @@ it from ChatGPT.
 
 Pets made with sprite version 2 or 3 work. A version 1 pet is listed but
 cannot be imported; it has to be made again as a newer version.
+
+## Make your own pet
+
+Ask in a thread, for example: "Use `hatch-pet` to make a pet of a sleepy
+orange cat", and attach a picture if you have one. The agent draws the pet,
+checks it with you, and adds it to **Settings → Desktop pet**, where you
+press **Use**.
+
+Before you start, open the Image tab of **Settings → Models** and choose an
+image model that has a **Background** option, set to **Transparent**, and
+that accepts reference images. Set it back afterwards if you do not want
+every image without a background.
+
+A pet takes at least five images, plus one for each pose that has to be
+redrawn, billed to that model.

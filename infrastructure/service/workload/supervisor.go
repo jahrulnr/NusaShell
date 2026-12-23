@@ -1,45 +1,48 @@
-// Package workload supervises local child processes inside per-job
-// memory boundaries and a shared CPU budget. One Supervisor serves every
+// Package workload supervises local child processes inside one shared
+// memory boundary and a shared CPU budget. One Supervisor serves every
 // launch path — exec, exec sessions, owner shells, agent terminals and
-// agent processes — so the kernel enforces the limits without including
-// the NusaShell server. Linux scopes live in per-lease child slices of a
-// shared systemd user slice — the slice outlives its scope, so its
-// memory.events stays readable as the OOM record; Windows enrolls each
-// process in nested Job Objects.
+// agent processes — so the kernel bounds their total memory without
+// including the NusaShell server. Linux scopes live in per-lease child
+// slices of a per-instance slice inside a shared systemd user slice —
+// the lease slice outlives its scope, so its memory.events stays
+// readable as the OOM record; Windows enrolls each process in nested
+// Job Objects.
 //
-// The domain rule (mode, limits, slot admission) lives in
-// infrastructure/domain/service; the host mechanics (systemd-run scopes,
-// cgroup memory.events, Job Objects) live in infrastructure/system. This
-// package is the lease lifecycle between them: admit, wrap the launch,
-// watch for a memory-limit kill while it runs, confirm or clear it,
-// release.
+// The domain rule (mode, the out-of-memory policy) lives in
+// infrastructure/domain/service; the host mechanics (systemd-run
+// scopes, cgroup memory.events, Job Objects) live in
+// infrastructure/system. This package is the lease lifecycle between
+// them: launch, watch a surviving workload for kernel OOM kills,
+// confirm the outcome, release.
 package workload
 
 import (
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 )
 
-// scopeResolveInterval paces cgroup resolution retries — the scope's
+// scopeResolveInterval paces cgroup resolution retries — the slice's
 // directory appears in cgroupfs within milliseconds of launch, so a
 // fast cadence keeps resolution ahead of even quick workloads.
 const scopeResolveInterval = 5 * time.Millisecond
 
-// eventsPollInterval paces memory.events re-reads on a live scope. An
-// OOM kill removes the whole cgroup within milliseconds, so reads run
-// near-continuously: each read is a few microseconds and a scope lives
-// orders of magnitude longer.
-const eventsPollInterval = time.Millisecond
+// survivesPollInterval paces the survives watcher's memory.events
+// re-reads — once a second, since a workload that keeps running needs no
+// tighter cadence. A var, not a const, so tests can shrink it.
+var survivesPollInterval = time.Second
 
 // scopeEventsTimeout bounds the post-exit memory.events read on the
 // lease's slice. The slice's cgroup persists until Finish stops it, so
@@ -48,43 +51,46 @@ const eventsPollInterval = time.Millisecond
 const scopeEventsTimeout = 2 * time.Second
 
 const (
-	// autoPerJobFraction is the share of host RAM one workload may reach
-	// when terminal.memory.per_job_max is left automatic (0) — the hard
-	// cap, swap excluded.
-	autoPerJobFraction = 0.8
-	// fallbackPerJobBytes sizes the hard cap when an automatic limit meets
-	// an unreadable host-memory probe, so the kernel still gets a finite
-	// boundary instead of a zero-byte one.
-	fallbackPerJobBytes = 2 << 30
+	// autoMemoryFraction is the share of host RAM all workloads may use
+	// together when terminal.memory.max is left automatic (0).
+	autoMemoryFraction = 0.8
+	// fallbackMemoryBytes sizes the total cap when an automatic limit
+	// meets an unreadable host-memory probe, so the kernel still gets a
+	// finite boundary instead of a zero-byte one.
+	fallbackMemoryBytes = 2 << 30
 )
 
 // hostBackend is the platform mechanism's host surface — probed once at
-// construction, then read for the automatic per-job cap's memory base.
+// construction with the resolved total memory cap.
 type hostBackend interface {
-	// Probe verifies the host can apply the workload's CPU and memory bounds.
-	Probe() error
-	// HostMemory is the base of the automatic per-job cap — MemTotal in bytes.
+	// Probe applies the total memory cap and the CPU bound, then
+	// verifies the host enforces both.
+	Probe(memoryMax int64) error
+	// HostMemory is the base of the automatic total cap — MemTotal in bytes.
 	HostMemory() int64
 }
 
-// nativeBackend is a hostBackend that enrolls each launched process in the
-// workload boundary itself — Windows Job Objects suspend, assign, resume.
+// nativeBackend is a hostBackend that enrolls each launched process in
+// the workload boundary itself — Windows Job Objects suspend, assign,
+// resume.
 type nativeBackend interface {
 	hostBackend
 	// Start launches cmd inside the boundary and returns the stop that
 	// reaps its descendants.
-	Start(cmd *exec.Cmd, perJob int64) (stop func(), err error)
+	Start(cmd *exec.Cmd) (stop func(), err error)
 }
 
 // scopeBackend is the linux platform mechanism the supervisor drives —
-// transient systemd scopes over infrastructure/system's scope verbs; tests
-// substitute a fake. Every scope runs inside a per-lease child slice
+// transient systemd scopes over infrastructure/system's scope verbs;
+// tests substitute a fake. Every scope runs inside a per-lease slice
 // that outlives it: the slice's memory.events is the lease's OOM record.
 type scopeBackend interface {
 	hostBackend
-	// Argv wraps a workload argv in its scope launch inside the lease's slice.
-	Argv(unit string, memoryMax int64, argv []string) []string
-	// EnsureSlice realizes the lease's slice unit before the scope launch.
+	// Argv wraps a workload argv in its scope launch inside the lease's
+	// slice, with the scope's OOM policy.
+	Argv(unit string, oom dservice.WorkloadOOM, argv []string) []string
+	// EnsureSlice realizes the lease's slice unit — swap disabled —
+	// before the scope launch.
 	EnsureSlice(unit string) error
 	// SliceCgroup resolves the lease slice's cgroup path; "" while it is
 	// not yet visible or already gone.
@@ -92,11 +98,17 @@ type scopeBackend interface {
 	// Events reads a cgroup's oom_kill and oom_group_kill counters —
 	// the only authoritative OOM-kill record.
 	Events(cgroup string) (oomKill, oomGroupKill uint64, err error)
-	// Stop asks the manager to stop a scope unit; best-effort.
-	Stop(unit string)
+	// AllowSwap lifts the lease slice's swap limit.
+	AllowSwap(cgroup string) error
+	// PreferOOMKill makes the kernel choose pid before the server when
+	// the host runs out.
+	PreferOOMKill(pid int) error
 	// StopSlice asks the manager to stop the lease's slice unit once its
 	// events are read; an error means the slice may have leaked.
 	StopSlice(unit string) error
+	// Release stops the instance slice with everything still in it and
+	// drops its memory cap.
+	Release() error
 	// RuntimeDir is the user runtime dir systemd-run --user resolves
 	// the bus through; injected into scrubbed workload environments.
 	RuntimeDir() string
@@ -110,8 +122,7 @@ type scopeBackend interface {
 type Supervisor struct {
 	log        *slog.Logger
 	backend    hostBackend
-	limits     dservice.WorkloadLimits
-	budget     *dservice.WorkloadBudget
+	memoryMax  int64
 	mode       dservice.WorkloadMode
 	probeErr   error
 	runtimeDir string
@@ -119,55 +130,57 @@ type Supervisor struct {
 	mu     sync.Mutex
 	leases map[*Lease]struct{}
 	closed bool
+	// sliceReleased marks that Close already stopped the instance slice —
+	// finishes after it skip the per-lease slice teardown their slice no
+	// longer needs.
+	sliceReleased atomic.Bool
 }
 
 // New probes the host once and returns the process's workload
-// supervisor. perJobBytes caps one workload — zero derives it from host
-// memory (autoPerJobFraction of RAM); maxWorkloads bounds how many may be
-// live at once. A nil return means this platform has no workload boundary
-// and callers must not consult one.
-func New(perJobBytes int64, maxWorkloads int, log *slog.Logger) *Supervisor {
-	return newSupervisor(newPlatformBackend(), perJobBytes, maxWorkloads, log)
+// supervisor. memoryMax bounds the total memory all workloads may use
+// together — zero derives it from host memory (autoMemoryFraction of
+// RAM); instance distinguishes this install's slice so two NusaShell
+// installs never share a cap. A nil return means this platform has no
+// workload boundary and callers must not consult one.
+func New(memoryMax int64, instance string, log *slog.Logger) *Supervisor {
+	return newSupervisor(newPlatformBackend(instance), memoryMax, log)
 }
 
 // newSupervisor is New with the platform backend injected, so tests can
 // drive a scratch slice or a fake.
-func newSupervisor(backend hostBackend, perJobBytes int64, maxWorkloads int, log *slog.Logger) *Supervisor {
+func newSupervisor(backend hostBackend, memoryMax int64, log *slog.Logger) *Supervisor {
 	if log == nil {
 		log = slog.Default()
 	}
 	if backend == nil {
 		return nil
 	}
-	perJob := perJobBytes
-	if perJob <= 0 {
-		perJob = int64(float64(backend.HostMemory()) * autoPerJobFraction)
-		if perJob <= 0 {
-			log.Warn("host memory unknown — using the fallback per-job memory cap",
-				"per_job", fallbackPerJobBytes)
-			perJob = fallbackPerJobBytes
+	if memoryMax <= 0 {
+		memoryMax = int64(float64(backend.HostMemory()) * autoMemoryFraction)
+		if memoryMax <= 0 {
+			log.Warn("host memory unknown — using the fallback total memory cap",
+				"memory_max", fallbackMemoryBytes)
+			memoryMax = fallbackMemoryBytes
 		}
 	}
-	limits := dservice.WorkloadLimits{PerJob: perJob, MaxWorkloads: maxWorkloads}
 	s := &Supervisor{
-		log:     log,
-		backend: backend,
-		limits:  limits,
-		budget:  dservice.NewWorkloadBudget(maxWorkloads),
-		mode:    dservice.WorkloadHard,
-		leases:  map[*Lease]struct{}{},
+		log:       log,
+		backend:   backend,
+		memoryMax: memoryMax,
+		mode:      dservice.WorkloadHard,
+		leases:    map[*Lease]struct{}{},
 	}
 	if b, ok := backend.(scopeBackend); ok {
 		s.runtimeDir = b.RuntimeDir()
 	}
-	if err := backend.Probe(); err != nil {
+	if err := backend.Probe(memoryMax); err != nil {
 		s.mode = dservice.WorkloadUnavailable
 		s.probeErr = err
 		log.Warn("workload isolation unavailable — local workloads will be refused",
-			"per_job", perJob, "error", err)
+			"memory_max", memoryMax, "error", err)
 	} else {
 		log.Info("workload isolation", "mode", string(dservice.WorkloadHard),
-			"per_job", perJob, "max_workloads", maxWorkloads)
+			"memory_max", memoryMax)
 	}
 	return s
 }
@@ -194,11 +207,11 @@ func SetDefault(s *Supervisor) {
 // installed (non-serve commands, tests, non-linux builds).
 func Default() *Supervisor { return defaultSupervisor.Load() }
 
-// Lease admits one workload under the memory budget and returns its
-// boundary handle. A nil supervisor answers a nil lease — the caller's
-// unwrapped legacy path. Mode unavailable and every workload slot taken
-// refuse with errors naming the cause.
-func (s *Supervisor) Lease() (*Lease, error) {
+// Lease returns one workload's boundary handle under the oom policy the
+// caller names. A nil supervisor answers a nil lease — the caller's
+// unwrapped legacy path. Mode unavailable refuses with an error naming
+// the cause.
+func (s *Supervisor) Lease(oom dservice.WorkloadOOM) (*Lease, error) {
 	if s == nil {
 		return nil, nil
 	}
@@ -210,14 +223,10 @@ func (s *Supervisor) Lease() (*Lease, error) {
 	if s.mode != dservice.WorkloadHard {
 		return nil, fmt.Errorf("%w: %v", dservice.ErrWorkloadUnavailable, s.probeErr)
 	}
-	if err := s.budget.Admit(); err != nil {
-		return nil, fmt.Errorf("%w: %d workloads live (max %d), per-job memory cap %d bytes",
-			dservice.ErrWorkloadBudgetExhausted, s.budget.Used(), s.limits.MaxWorkloads, s.limits.PerJob)
-	}
 	l := &Lease{
 		sup:      s,
 		unit:     newUnitName(),
-		perJob:   s.limits.PerJob,
+		oom:      oom,
 		done:     make(chan struct{}),
 		pollDone: make(chan struct{}),
 	}
@@ -225,22 +234,38 @@ func (s *Supervisor) Lease() (*Lease, error) {
 	return l, nil
 }
 
-// Close stops every live scope and refuses new leases. Process death
-// already ends a scope; this is the backstop for a workload whose owner
-// is gone at shutdown.
+// Close stops every live scope and refuses new leases. On linux it first
+// releases the instance slice — everything still inside dies with it and
+// its memory cap drops — then finishes the leases, which skip the
+// per-lease slice teardown their gone slice no longer needs. Process
+// death already ends a scope; this is the backstop for a workload whose
+// owner is gone at shutdown. Idempotent; nil-safe.
 func (s *Supervisor) Close() {
 	if s == nil {
 		return
 	}
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
 	s.closed = true
 	leases := make([]*Lease, 0, len(s.leases))
 	for l := range s.leases {
 		leases = append(leases, l)
 	}
 	s.mu.Unlock()
+	if s.mode == dservice.WorkloadHard {
+		if b, ok := s.backend.(scopeBackend); ok {
+			err := b.Release()
+			s.sliceReleased.Store(true)
+			if err != nil {
+				s.log.Warn("workload instance slice release failed", "error", err)
+			}
+		}
+	}
 	for _, l := range leases {
-		l.finish(true)
+		l.finish(nil)
 	}
 }
 
@@ -248,9 +273,9 @@ func (s *Supervisor) Close() {
 // Supervisor.Lease; every method is nil-safe so call sites stay uniform
 // whether or not a supervisor is installed.
 type Lease struct {
-	sup    *Supervisor
-	unit   string
-	perJob int64
+	sup  *Supervisor
+	unit string
+	oom  dservice.WorkloadOOM
 
 	done     chan struct{}
 	pollDone chan struct{}
@@ -259,15 +284,25 @@ type Lease struct {
 	started    atomic.Bool
 
 	// startMu serializes launch and finish — a Start in flight and a
-	// Finish (or Close's finish(true)) cannot interleave.
+	// Finish (or Close's finish) cannot interleave.
 	startMu    sync.Mutex
 	finished   bool
 	launched   bool
 	nativeStop func()
 	sliceReady bool
 
-	mu      sync.Mutex
-	oomSeen bool
+	// killed is Finish's answer, written inside finishOnce so repeat
+	// calls return the same verdict.
+	killed bool
+
+	// command and pid name the workload in OOM warnings — the program
+	// name only, never its arguments, which may carry secrets.
+	command string
+	pid     int
+
+	// seenOOM is the lease slice's oom_kill count the survives watcher
+	// last reported — Finish compares its final read against it.
+	seenOOM atomic.Uint64
 }
 
 // Start launches cmd inside the lease's boundary. A nil lease starts it
@@ -285,10 +320,14 @@ func (l *Lease) Start(cmd *exec.Cmd) error {
 		return fmt.Errorf("%w: workload lease already started", dservice.ErrWorkloadUnavailable)
 	}
 	l.launched = true
+	l.command = workloadName(cmd)
 	switch b := l.sup.backend.(type) {
 	case nativeBackend:
 		var err error
-		l.nativeStop, err = b.Start(cmd, l.perJob)
+		l.nativeStop, err = b.Start(cmd)
+		if err == nil {
+			l.pid = cmd.Process.Pid
+		}
 		return err
 	case scopeBackend:
 		if err := b.EnsureSlice(l.unit); err != nil {
@@ -299,19 +338,39 @@ func (l *Lease) Start(cmd *exec.Cmd) error {
 		if err := cmd.Start(); err != nil {
 			return err
 		}
-		l.startScopeWatch(b)
+		l.pid = cmd.Process.Pid
+		// Children inherit the score, so the whole workload outranks
+		// the server in the kernel's next victim choice. A failure only
+		// weakens the preference — it does not fail the launch.
+		if err := b.PreferOOMKill(l.pid); err != nil {
+			l.sup.log.Warn("workload oom_score_adj adjust failed",
+				"pid", l.pid, "error", err)
+		}
+		l.startEventsWatch(b)
 		return nil
 	default:
 		return dservice.ErrWorkloadUnavailable
 	}
 }
 
+// workloadName is the program name a workload OOM warning carries —
+// never its arguments, which may hold secrets.
+func workloadName(cmd *exec.Cmd) string {
+	if cmd.Path != "" {
+		return filepath.Base(cmd.Path)
+	}
+	if len(cmd.Args) > 0 {
+		return filepath.Base(cmd.Args[0])
+	}
+	return ""
+}
+
 // applyScope rewrites cmd to launch inside the scope — the systemd-run
-// prefix, the memory properties, and the user-bus environment variable
+// prefix, the scope's OOM policy, and the user-bus environment variable
 // systemd-run --user needs. exec.Cmd runs Path, not Args[0], so both are
 // set: Path resolves the launcher, Args carries the full wrapped argv.
 func (l *Lease) applyScope(cmd *exec.Cmd, b scopeBackend) {
-	argv := b.Argv(l.unit, l.perJob, cmd.Args)
+	argv := b.Argv(l.unit, l.oom, cmd.Args)
 	if path, err := exec.LookPath(argv[0]); err == nil {
 		cmd.Path = path
 	} else {
@@ -321,24 +380,33 @@ func (l *Lease) applyScope(cmd *exec.Cmd, b scopeBackend) {
 	cmd.Env = withRuntimeDir(cmd.Env, l.sup.runtimeDir)
 }
 
-// startScopeWatch begins watching the scope's memory.events. Call once,
-// right after cmd.Start succeeds.
-func (l *Lease) startScopeWatch(b scopeBackend) {
+// startEventsWatch begins the survives watch: a once-a-second read of
+// the lease slice's oom_kill so a kernel kill inside a workload that
+// keeps running is still reported. EndsWhole workloads need no watch —
+// the kernel ends them with their scope, and Finish's one read is the
+// record.
+func (l *Lease) startEventsWatch(b scopeBackend) {
+	if l.oom != dservice.WorkloadSurvives {
+		return
+	}
 	if !l.started.CompareAndSwap(false, true) {
 		return
 	}
-	go l.poll(b)
+	go l.watch(b)
 }
 
-// Finish ends the watch, confirms or clears a memory-limit kill from
-// the lease slice's oom counters, stops the slice, releases the workload
-// slot and forgets the lease. It returns whether the kernel OOM killer
-// is confirmed to have killed this workload — never inferred from a
-// signal. Idempotent; nil lease returns false. Call after cmd.Wait, or
-// after a failed Start.
-func (l *Lease) Finish() bool { return l.finish(false) }
+// Finish ends the watch, reads the lease slice's oom counters once —
+// the slice outlives the scope, so the read is authoritative — lifts
+// swap so leftover tmpfs charges can drain, stops the slice, and
+// forgets the lease. It returns whether the kernel OOM killer ended
+// this workload: for WorkloadEndsWhole any recorded kill; for
+// WorkloadSurvives a kill the watcher had not yet seen paired with a
+// SIGKILL exit of the main process. waitErr is the error cmd.Wait
+// returned; callers with no wait result pass nil. Idempotent; nil lease
+// returns false.
+func (l *Lease) Finish(waitErr error) bool { return l.finish(waitErr) }
 
-func (l *Lease) finish(stop bool) bool {
+func (l *Lease) finish(waitErr error) bool {
 	if l == nil {
 		return false
 	}
@@ -346,11 +414,6 @@ func (l *Lease) finish(stop bool) bool {
 		l.startMu.Lock()
 		l.finished = true
 		sliceReady := l.sliceReady
-		if stop {
-			if b, ok := l.sup.backend.(scopeBackend); ok {
-				b.Stop(l.unit)
-			}
-		}
 		if l.nativeStop != nil {
 			l.nativeStop()
 		}
@@ -363,40 +426,55 @@ func (l *Lease) finish(stop bool) bool {
 			<-l.pollDone
 		}
 		// The slice outlives the scope, so its memory.events still holds
-		// the kill record — read it, then stop the slice so no unit leaks.
-		if b, ok := l.sup.backend.(scopeBackend); ok && sliceReady {
-			l.confirmSliceEvents(b)
-			if err := b.StopSlice(l.unit); err != nil {
+		// the kill record — read it, lift swap, then stop the slice so
+		// no unit leaks. Once Close released the instance slice all of
+		// this is moot: the lease forgets itself and reports no kill.
+		if b, ok := l.sup.backend.(scopeBackend); ok && sliceReady && !l.sup.sliceReleased.Load() {
+			oomKill, oomGroupKill, cgroup, eventsOK := l.confirmSliceEvents(b)
+			// Files a finished command left in a tmpfs such as /tmp stay
+			// charged to its dead cgroup, and with swap still forbidden
+			// there the kernel can never move them out, so they
+			// permanently use up the total and the next command is
+			// killed for them.
+			if cgroup != "" {
+				if err := b.AllowSwap(cgroup); err != nil {
+					l.sup.log.Warn("workload slice swap lift failed",
+						"unit", l.unit, "error", err)
+				}
+			}
+			if err := b.StopSlice(l.unit); err != nil && !l.sup.sliceReleased.Load() {
 				l.sup.log.Warn("workload slice stop failed — the slice may leak",
 					"unit", l.unit, "error", err)
+			}
+			switch l.oom {
+			case dservice.WorkloadSurvives:
+				// A kill the watcher already reported is not the lease's
+				// outcome; only a kill landing between its last read and
+				// this one can be — and only when it took the main process.
+				if eventsOK && oomKill > l.seenOOM.Load() {
+					if endedBySIGKILL(waitErr) {
+						l.killed = true
+					} else {
+						l.sup.log.Warn("out of memory: the kernel killed a process inside a workload",
+							"command", l.command, "pid", l.pid)
+					}
+				}
+			default:
+				l.killed = eventsOK && (oomKill > 0 || oomGroupKill > 0)
 			}
 		}
 		l.sup.mu.Lock()
 		delete(l.sup.leases, l)
 		l.sup.mu.Unlock()
-		l.sup.budget.Release()
 	})
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.oomSeen
+	return l.killed
 }
 
-// OOMKilled reports the confirmed memory-limit kill — valid after
-// Finish. Nil lease: false.
-func (l *Lease) OOMKilled() bool {
-	if l == nil {
-		return false
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.oomSeen
-}
-
-// poll resolves the lease slice's cgroup, then re-reads its
-// memory.events until the lease finishes. Unlike the scope's cgroup, the
-// slice's persists after the scope dies, so the counters stay readable;
-// a read that fails is "unknown", not "no kill".
-func (l *Lease) poll(b scopeBackend) {
+// watch is the survives watcher: it resolves the lease slice's cgroup,
+// then re-reads oom_kill once a second until the lease finishes. Each
+// increase is a kernel kill inside a workload that keeps running — a
+// warning, never the lease's outcome.
+func (l *Lease) watch(b scopeBackend) {
 	defer close(l.pollDone)
 	// The slice registers asynchronously after systemd start — a fast
 	// command can finish before the first lookup lands, so retry until
@@ -406,64 +484,72 @@ func (l *Lease) poll(b scopeBackend) {
 		var err error
 		cgroup, err = b.SliceCgroup(l.unit)
 		if err != nil {
-			l.sup.log.Debug("workload scope cgroup lookup failed", "unit", l.unit, "error", err)
+			l.sup.log.Debug("workload slice cgroup lookup failed", "unit", l.unit, "error", err)
 		}
 		if cgroup != "" {
 			break
 		}
 		select {
 		case <-l.done:
-			l.sup.log.Debug("workload scope ended before its cgroup resolved — OOM kills cannot be confirmed",
-				"unit", l.unit)
 			return
 		case <-time.After(scopeResolveInterval):
 		}
 	}
-	l.readEvents(b, cgroup)
-	tick := time.NewTicker(eventsPollInterval)
+	tick := time.NewTicker(survivesPollInterval)
 	defer tick.Stop()
 	for {
 		select {
 		case <-l.done:
-			l.readEvents(b, cgroup)
 			return
 		case <-tick.C:
-			l.readEvents(b, cgroup)
+		}
+		oomKill, _, err := b.Events(cgroup)
+		if err != nil {
+			continue // unreadable is "unknown", not "no kill"
+		}
+		if prev := l.seenOOM.Load(); oomKill > prev {
+			l.seenOOM.Store(oomKill)
+			l.sup.log.Warn("out of memory: the kernel killed a process inside a workload",
+				"command", l.command, "pid", l.pid)
 		}
 	}
-}
-
-// readEvents folds the latest oom counters into the lease and reports
-// whether the read succeeded. Counter values are cumulative per slice,
-// so the last successful read wins.
-func (l *Lease) readEvents(b scopeBackend, cgroup string) bool {
-	oomKill, oomGroup, err := b.Events(cgroup)
-	if err != nil {
-		return false
-	}
-	l.mu.Lock()
-	l.oomSeen = oomKill > 0 || oomGroup > 0
-	l.mu.Unlock()
-	return true
 }
 
 // confirmSliceEvents is Finish's authoritative OOM read: the scope has
 // exited and the slice's memory.events still counts its kill, so the
-// read retries only until the cgroup resolves — never a fixed sleep.
-func (l *Lease) confirmSliceEvents(b scopeBackend) {
+// read retries only until the cgroup resolves — never a fixed sleep. It
+// answers the counters, the resolved cgroup (for AllowSwap) and whether
+// the read succeeded — a miss is "unknown", never "no kill".
+func (l *Lease) confirmSliceEvents(b scopeBackend) (oomKill, oomGroupKill uint64, cgroup string, ok bool) {
 	deadline := time.Now().Add(scopeEventsTimeout)
 	for {
-		cgroup, err := b.SliceCgroup(l.unit)
-		if err == nil && cgroup != "" && l.readEvents(b, cgroup) {
-			return
+		cg, err := b.SliceCgroup(l.unit)
+		if err == nil && cg != "" {
+			cgroup = cg
+			k, g, evErr := b.Events(cg)
+			if evErr == nil {
+				return k, g, cg, true
+			}
 		}
 		if !time.Now().Before(deadline) {
 			l.sup.log.Debug("workload slice events unreadable — OOM kill unconfirmed",
 				"unit", l.unit)
-			return
+			return 0, 0, cgroup, false
 		}
 		time.Sleep(scopeResolveInterval)
 	}
+}
+
+// endedBySIGKILL reports whether waitErr is a process exit caused by
+// SIGKILL — the survives policy's proof that the kernel, not a signal
+// sender, ended the workload's main process.
+func endedBySIGKILL(waitErr error) bool {
+	exitErr, ok := errors.AsType[*exec.ExitError](waitErr)
+	if !ok {
+		return false
+	}
+	status, ok := exitErr.ProcessState.Sys().(syscall.WaitStatus)
+	return ok && status.Signaled() && status.Signal() == syscall.SIGKILL
 }
 
 // withRuntimeDir returns env with XDG_RUNTIME_DIR set — the variable

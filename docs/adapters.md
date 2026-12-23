@@ -666,14 +666,15 @@ contact rule engine treats it like the other ambient-privilege built-ins and
 fails closed.
 
 Composition embeds and atomically installs `skill-creator`,
-`nusashell`, `coding-workflow`, `playrole`, `mcp-creator`, and `computer-use` into the
+`nusashell`, `coding-workflow`, `playrole`, `mcp-creator`, `computer-use`, and
+`hatch-pet` into the
 application-owned builtin root.
 Shipped files are refreshed from the binary on startup; user customizations
 belong in global or workspace roots. The source trees are
 `assets/skills/skill-creator/`,
 `assets/skills/nusashell/`, `assets/skills/coding-workflow/`,
-`assets/skills/playrole/`, `assets/skills/mcp-creator/`, and
-`assets/skills/computer-use/`; nested
+`assets/skills/playrole/`, `assets/skills/mcp-creator/`,
+`assets/skills/computer-use/`, and `assets/skills/hatch-pet/`; nested
 scripts, references, templates, icons, and licenses are embedded and
 materialized with each skill.
 The command environment provides a lazy Python runtime as described below.
@@ -979,7 +980,7 @@ cap, `spill to <path> failed: <err>` when the write itself failed — cut on
 rune boundaries by `ToolCall.OutputWithMiddleTruncateWindow`; the adapter
 supplies bounded stream samples and the spill reference. One status line
 closes the result — `(exit 3, 4.4s)`, `(no output, exit 0, 0.2s)`,
-`(signal: killed, 3.2s)`, `(killed by memory limit, 1.4s)` — always with the wall time, so a 40-second run and a
+`(signal: killed, 3.2s)`, `(killed: out of memory, 1.4s)` — always with the wall time, so a 40-second run and a
 40-millisecond one read differently. A run this tool stopped says who stopped
 it instead: `(timed out after 120s — partial output above; rerun with
 exec_session if it needs longer)`, `(interrupted by user after 12.3s — partial
@@ -993,23 +994,33 @@ referenced files.
 
 On Linux every local workload — `exec`, `exec_session`, owner shells, agent
 terminals, and locally launched agent processes — starts inside a transient
-systemd `--user` scope carrying a cgroup v2 memory limit
-(`infrastructure/service/workload` over `infrastructure/system`'s scope
-verbs). `terminal.memory.per_job_max` caps one workload with swap disabled,
-so an over-budget run is killed by the kernel OOM killer instead of
-thrashing; left out (or `0`) the cap is automatic — 80% of host RAM.
-`terminal.memory.max_workloads` (default `10`) is how many local workloads
-may be live at once: a launch past it is refused with
-`workload budget exhausted`, naming the live count, the limit and the
-per-job cap. A kill is confirmed only by the scope's `memory.events` oom counters —
-never inferred from the bare signal — and the status line then reads
-`(killed by memory limit, …)`; ordinary exit, timeout, interrupt, and launch
+systemd `--user` scope (`infrastructure/service/workload` over
+`infrastructure/system`'s scope verbs). There is no limit on how many may run
+at once. The kernel bounds what they use together:
+
+- `terminal.memory.max` caps the memory of all workloads of one NusaShell
+  instance; left out (or `0`) it is automatic — 80% of host RAM. The cap sits
+  on a slice named after the instance's data directory, so a second server on
+  the same machine has its own.
+- Past the cap the kernel ends the process using the most. An `exec`, an
+  `exec_session`, and an agent terminal end as a whole. An agent process and
+  an owner shell keep running and lose only the process that ran away; the
+  server logs a warning.
+- If the whole machine runs out first, workloads are chosen before the
+  server: they start with its `oom_score_adj` plus 100.
+- A live workload cannot swap, so a runaway ends quickly instead of slowing
+  the machine down. Files it leaves in a RAM-backed `/tmp` still count toward
+  the cap, but can be swapped out once the command has finished.
+
+A kill is confirmed by the workload's `memory.events` counters, never inferred
+from the bare signal — and the status line then reads
+`(killed: out of memory, …)`; ordinary exit, timeout, interrupt, and launch
 failure keep their own markers. When the host cannot create scopes the
 supervisor reports mode `unavailable` and local launches are refused with the
 probe's cause rather than running unprotected. The boundary never contains
 the server itself and never needs root.
 
-These scopes share the top-level user slice `nusashellworkloads.slice`,
+All instances share the top-level user slice `nusashellworkloads.slice`,
 separate from the server service. If the slice has no CPU quota, NusaShell
 sets a runtime systemd quota equal to half the logical CPUs visible at
 startup (for example, `600%` for twelve CPUs). An existing finite quota is
@@ -1018,11 +1029,12 @@ manager needs both CPU and memory controllers.
 
 On Windows, local commands, pipe-based sessions and locally launched agents
 use nested Job Objects. One parent job caps their combined CPU at half the
-available capacity; each child job uses the per-job memory cap —
-`terminal.memory.per_job_max`, or automatic (80% of physical memory) when
-left out — and rejects allocations beyond its commit budget. When a leader exits, its
-remaining descendants are terminated; this is not reported as a Linux OOM
-kill. A host that refuses Job Objects does not launch these workloads
+available capacity and their combined memory at `terminal.memory.max`, or
+automatic (80% of physical memory) when left out. Past the memory cap Windows
+refuses the next allocation instead of ending a process, so the program that
+asked for it fails with its own error, and that is not reported as an
+out-of-memory kill. When a leader exits, its remaining descendants are
+terminated. A host that refuses Job Objects does not launch these workloads
 unprotected. Windows PTY support and macOS workload isolation remain
 unavailable.
 

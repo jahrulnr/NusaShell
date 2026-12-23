@@ -31,6 +31,10 @@ const titleInputRunes = 2000
 // titleMaxRunes bounds a generated title.
 const titleMaxRunes = 80
 
+// titleMaxWords is the most words a title can have. A longer answer is the
+// model replying to the message instead of naming it.
+const titleMaxWords = 12
+
 // UtilityRole is what the utility source resolves to on each use: an
 // agent (with an optional model pick) or a provider and model. Exactly
 // one runtime is named; an empty role turns utility tasks off.
@@ -224,6 +228,9 @@ func (app *ConversationApp) AutoTitle(ctx context.Context, convID string) error 
 	if line == "" {
 		return nil
 	}
+	// The line travels quoted inside an instruction: sent bare as the user
+	// turn, a small model answers it instead of naming it.
+	input := strings.Replace(prompt.UserPrompt("title"), "{{message}}", line, 1)
 	var raw string
 	if role.Agent != "" {
 		// A title is never worth queueing behind another utility call:
@@ -232,14 +239,14 @@ func (app *ConversationApp) AutoTitle(ctx context.Context, convID string) error 
 			return nil
 		}
 		defer utilityAgentSlot.Unlock()
-		text, err := app.utilityAgent(ctx, convID, role, enum.CallPurposeTitle, prompt.SystemPrompt("title"), line)
+		text, err := app.utilityAgent(ctx, convID, role, enum.CallPurposeTitle, prompt.SystemPrompt("title"), input)
 		if err != nil {
 			return err
 		}
 		raw = text
 	} else {
 		var err error
-		raw, err = deps.Generate(valueobject.WithCallPurpose(ctx, enum.CallPurposeTitle), convID, role.Provider, role.Model, prompt.SystemPrompt("title"), line)
+		raw, err = deps.Generate(valueobject.WithCallPurpose(ctx, enum.CallPurposeTitle), convID, role.Provider, role.Model, prompt.SystemPrompt("title"), input)
 		if err != nil {
 			return err
 		}
@@ -257,7 +264,8 @@ func (app *ConversationApp) AutoTitle(ctx context.Context, convID string) error 
 
 // cleanTitle keeps the first line of a model's answer, without the
 // quotes, Markdown, or closing period models add despite being asked not
-// to, and bounds its length.
+// to, and bounds its length. A sentence-long answer is no title and comes
+// back empty, so the thread keeps its default one.
 func cleanTitle(raw string) string {
 	line, _, _ := strings.Cut(strings.TrimSpace(raw), "\n")
 	line = strings.TrimLeft(line, "#*-> ")
@@ -265,6 +273,9 @@ func cleanTitle(raw string) string {
 	line = strings.TrimFunc(line, func(r rune) bool {
 		return unicode.IsSpace(r) || strings.ContainsRune("\"'`*_“”‘’.", r)
 	})
+	if len(strings.Fields(line)) > titleMaxWords {
+		return ""
+	}
 	return clip(line, titleMaxRunes)
 }
 

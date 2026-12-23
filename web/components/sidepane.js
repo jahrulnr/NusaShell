@@ -76,13 +76,13 @@ export function paneTabs(projectId, repos, workerCount = 0) {
   return TABS.filter((t) => (t.id !== 'board' || projectId) && (t.id !== 'git' || git) && (t.id !== 'workers' || workerCount > 0));
 }
 
-// tabLabel keeps a tab's word for wide screens and its icon alone in the
-// narrow overlay, where five tabs would not fit; the button's own label stays
-// for screen readers either way.
+// TabButton is one pane tab. In a narrow pane its word drops and the icon
+// stays (app.css, .sidepane-tab-label); the button's own label serves
+// screen readers either way.
 function TabButton({ tab, active, onClick, children }) {
   return html`<button type="button" role="tab" aria-selected=${active} onClick=${onClick} aria-label=${tab.label} title=${tab.label}
-    class=${cx('inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md text-[13px]', active ? 'bg-hover text-fg' : 'text-muted hover:text-fg hover:bg-hover')}>
-    <${Icon} name=${tab.icon} size=${14} /><span class="hidden sm:inline">${tab.label}</span>
+    class=${cx('inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md text-[13px] shrink-0', active ? 'bg-hover text-fg' : 'text-muted hover:text-fg hover:bg-hover')}>
+    <${Icon} name=${tab.icon} size=${14} /><span class="sidepane-tab-label">${tab.label}</span>
     ${children}
   </button>`;
 }
@@ -104,18 +104,33 @@ export function SidePane({ room: r, browser, pane, setPane }) {
   const tabs = mounted.scope === scope ? mounted.tabs : {};
   const shown = paneTabs(pid, repos, r.workers?.items?.length || 0);
   const roots = useRoots(r, pane === 'files' || pane === 'terminal' || pane === 'git');
+  // The tab strip shows no scrollbar: the wheel scrolls it, and the active
+  // tab comes into view when the pane or the tab count changes, or when the
+  // strip loses room.
+  const strip = useRef(null);
+  useEffect(() => {
+    const el = strip.current;
+    const show = () => el?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    show();
+    if (!el || typeof ResizeObserver === 'undefined') return undefined;
+    const ro = new ResizeObserver(show);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [pane, shown.length]);
   useEffect(() => { if (pane) setMounted((m) => ({ scope, tabs: { ...(m.scope === scope ? m.tabs : {}), [pane]: true } })); }, [pane, scope]);
   if (!pane) return null;
   return html`<aside id="thread-sidepane" ref=${aside} aria-label="Side pane"
     style=${state.prefs.threadSidePaneWidth ? { '--pane-width': `${state.prefs.threadSidePaneWidth}px` } : undefined}
     class="thread-sidepane fixed inset-0 z-30 flex min-w-0 flex-col bg-bg lg:relative lg:z-auto lg:shrink-0 lg:border-l lg:border-line">
     <${PaneSplitter} edge="right" label="Resize thread side pane" panelRef=${aside} pref="threadSidePaneWidth" />
-    <div class="flex items-center gap-1 h-12 px-2 border-b border-line shrink-0 window-drag" role="tablist">
-      ${shown.map((t) => html`<${TabButton} key=${t.id} tab=${t} active=${pane === t.id} onClick=${() => setPane(t.id)}>
-        ${t.id === 'browser' && browser.open && html`<span class="size-1.5 rounded-full bg-ok"></span>`}
-      <//>`)}
-      <div class="flex-1"></div>
-      <${IconButton} icon="x" label="Close the side pane" onClick=${() => setPane(null)} />
+    <div class="sidepane-head flex items-center gap-1 h-12 pr-2 border-b border-line shrink-0 window-drag">
+      <div ref=${strip} role="tablist" aria-label="Side pane tabs" onWheel=${(e) => { e.currentTarget.scrollLeft += e.deltaY; }}
+        class="sidepane-tabs flex items-center gap-1 flex-1 min-w-0 h-full px-2 overflow-x-auto overflow-y-hidden">
+        ${shown.map((t) => html`<${TabButton} key=${t.id} tab=${t} active=${pane === t.id} onClick=${() => setPane(t.id)}>
+          ${t.id === 'browser' && browser.open && html`<span class="size-1.5 rounded-full bg-ok"></span>`}
+        <//>`)}
+      </div>
+      <${IconButton} icon="x" label="Close the side pane" class="shrink-0" onClick=${() => setPane(null)} />
     </div>
     ${pane === 'browser' && html`<${BrowserPanel} room=${r} browser=${browser} />`}
     ${(tabs.files || pane === 'files') && html`<div key=${'files' + scope} class=${cx('flex-1 min-h-0 flex-col', pane === 'files' ? 'flex' : 'hidden')}><${FilesPane} room=${r} place=${place} roots=${roots} /></div>`}

@@ -93,8 +93,8 @@ const tools = [
     roomId: ID, tabId: ID,
     id: { type: 'string', minLength: 1, maxLength: 128 },
     cancel: BOOL,
-    username: { type: 'string', minLength: 0, maxLength: 256 },
-    password: { type: 'string', minLength: 0, maxLength: 1024 },
+    username: { type: 'string', minLength: 0, maxLength: 256, optional: true },
+    password: { type: 'string', minLength: 0, maxLength: 1024, optional: true },
   } },
   { name: 'native_desktop_notify', method: 'notify', description: 'Show a desktop notification from the NusaShell Desktop app, so it carries the app\'s own name and icon.', args: { title: { type: 'string', minLength: 1, maxLength: 256 }, body: { type: 'string', minLength: 0, maxLength: 4096 } } },
 ];
@@ -116,7 +116,8 @@ function object(value) {
 
 // validateArguments checks one tools/call argument object against the
 // tool's schema and returns an error description, or null when valid.
-// Every declared property is required; undeclared keys are rejected.
+// Every declared property is required unless it is marked optional;
+// undeclared keys are rejected.
 function validateArguments(args, properties) {
   if (!object(args)) return 'arguments must be an object';
   for (const key of Object.keys(args)) {

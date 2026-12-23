@@ -494,12 +494,8 @@ export function BrowserPanel({ room: r, browser: b }) {
   const [certDismissed, setCertDismissed] = useState(null);
   const [certError, setCertError] = useState('');
   const [auth, setAuth] = useState(null);
-  const [authTimeout, setAuthTimeout] = useState(false);
-  // authIdRef is the id the open dialog answers; authWasOpen/authAnswered
-  // tell a status drop the owner never answered — the prompt's timeout.
+  // authIdRef is the id of the prompt the open dialog answers.
   const authIdRef = useRef(null);
-  const authWasOpen = useRef(false);
-  const authAnswered = useRef(false);
   // A dismissal holds only while the status keeps that same certificate:
   // a different one — or none — lets the banner show again.
   useEffect(() => {
@@ -509,21 +505,10 @@ export function BrowserPanel({ room: r, browser: b }) {
   // when the id drops; a new id starts a fresh form. Fields reset only
   // on a new prompt, never on a poll of the same one.
   useEffect(() => {
-    if (prompt) {
-      if (authIdRef.current !== prompt.id) {
-        authIdRef.current = prompt.id;
-        authWasOpen.current = true;
-        authAnswered.current = false;
-        setAuthTimeout(false);
-        setAuth({ id: prompt.id, origin: prompt.origin || '', realm: prompt.realm || '', user: '', pass: '', save: false, err: '', showPass: false });
-      }
-    } else {
-      if (authWasOpen.current && !authAnswered.current) setAuthTimeout(true);
-      authWasOpen.current = false;
-      authAnswered.current = false;
-      authIdRef.current = null;
-      setAuth(null);
-    }
+    if (!prompt) { authIdRef.current = null; setAuth(null); return; }
+    if (authIdRef.current === prompt.id) return;
+    authIdRef.current = prompt.id;
+    setAuth({ id: prompt.id, origin: prompt.origin || '', realm: prompt.realm || '', user: '', pass: '', save: false, err: '', showPass: false });
   }, [prompt?.id, prompt?.origin, prompt?.realm]);
   const certCode = cert ? String(cert.code || '').replace(/^net::/, '') : '';
   const certHidden = !!(cert && certDismissed && certDismissed.host === cert.host && certDismissed.code === cert.code);
@@ -545,10 +530,9 @@ export function BrowserPanel({ room: r, browser: b }) {
     setPending((p) => ({ ...p, auth: true }));
     setAuth((a) => (a ? { ...a, pass: '', err: '' } : a));
     api.browserAuth(b.id, { id: auth.id, ...body }).then((res) => {
-      authAnswered.current = true;
       if (b.applyStatus) b.applyStatus(res); else b.reload();
     }).catch((e) => {
-      if (e.status === 409) { authAnswered.current = true; setAuth(null); return; }
+      if (e.status === 409) { setAuth(null); return; }
       setAuth((a) => (a ? { ...a, err: errorText(e) } : a));
     }).finally(() => setPending((p) => { const n = { ...p }; delete n.auth; return n; }));
   };
@@ -829,9 +813,6 @@ export function BrowserPanel({ room: r, browser: b }) {
       ${mark.on ? null : driving
         ? html`<button type="button" class="h-6 px-2 rounded-md border border-line hover:bg-hover disabled:opacity-50 shrink-0" disabled=${live.conn !== 'open'} onClick=${() => live.send({ type: 'release' })}>Release</button>`
         : html`<button type="button" class="h-6 px-2 rounded-md bg-accent text-accent-fg hover:opacity-90 disabled:opacity-50 shrink-0" disabled=${live.conn !== 'open'} onClick=${() => live.send({ type: 'takeover' })}>Take over</button>`}
-    </div>`}
-    ${authTimeout && html`<div class="flex items-center px-3 py-1.5 border-b border-line text-[12px] shrink-0" role="status">
-      <span class="flex-1 min-w-0 text-muted">The sign-in prompt timed out. Reload the page to try again.</span>
     </div>`}
     <div class="relative flex-1 min-h-0 min-w-0 flex flex-col">
       ${nativeSlot && !page.error && html`<div data-native-browser-slot data-conversation-id=${b.id} data-tab-id=${nativeSlot.id} class="flex-1 min-h-0 min-w-0 ml-2"></div>`}

@@ -163,6 +163,9 @@ type engine struct {
 	// files (images) per thread.
 	tools       map[string]dservice.Tool
 	toolOutputs drepo.ToolOutput
+	// workloads is the shared CPU/memory boundary exec, sessions, and
+	// locally launched agents run under; serve closes it at shutdown.
+	workloads *serviceworkload.Supervisor
 	// mediaTools are the media role tools provider rooms run natively; the
 	// server also serves the same instances as the "media" MCP catalog for
 	// ACP rooms.
@@ -251,7 +254,7 @@ type engine struct {
 // closes it (and the database) before returning, so an error return
 // never leaks either. Caller owns
 // Shutdown on the broker and Close on the logger.
-func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspaceRoot string, credentials appprovider.CredentialResolver) (*engine, error) {
+func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspaceRoot string, credentials appprovider.CredentialResolver) (eng *engine, err error) {
 	// An empty root would silently resolve to the process cwd inside
 	// CheckRoot — exactly the accidental-coupling this param removes.
 	if workspaceRoot == "" {
@@ -294,7 +297,6 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	// closure can read the same live settings source skill_manage uses; it
 	// is assigned once the engine literal below is built, long before any
 	// tool call can run.
-	var eng *engine
 	writeFile, err := toolfile.NewFileWriteTool(workspaceStore, workspaceRoot)
 	if err != nil {
 		return nil, err
@@ -313,8 +315,15 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	}
 	// Exec, sessions, and locally launched agents share a workload supervisor.
 	// Linux and Windows bound CPU and memory; other platforms launch unwrapped.
-	workloads := serviceworkload.New(cfg.Terminal.Memory.PerJobMax.Int64(), cfg.Terminal.Memory.MaxWorkloads, slog.Default())
+	workloads := serviceworkload.New(cfg.Terminal.Memory.Max.Int64(), dir, slog.Default())
 	serviceworkload.SetDefault(workloads)
+	// A compose that fails past this point must not leave the instance
+	// slice — and its memory cap — behind.
+	defer func() {
+		if err != nil {
+			workloads.Close()
+		}
+	}()
 	self, err := system.SelfPath()
 	if err != nil {
 		return nil, err
@@ -941,6 +950,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		logger:         logger,
 		tools:          tools,
 		toolOutputs:    toolOutputs,
+		workloads:      workloads,
 		mediaTools:     mediaTools,
 		mcpTools:       mcpTools,
 		planEvents:     planEvents,

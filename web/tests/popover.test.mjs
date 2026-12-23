@@ -287,3 +287,26 @@ test('a re-render writes no scroll position into a list panel', () => inLayout('
     render(null, host);
   }
 }));
+
+// The flow panel carries data-overlay while open so the stylesheet can drop
+// the header drag regions (a drag press never reaches the backdrop). A top
+// layer panel needs no marker: :popover-open names it.
+test('a flow panel carries data-overlay only while open', async () => {
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  try {
+    render(html`<${Host} open=${false} />`, host);
+    assert.equal(doc.querySelector('[data-overlay]'), null, 'a closed popover still marks an overlay');
+    render(html`<${Host} open=${true} />`, host);
+    await sleep(5);
+    const panel = doc.querySelector('[role="dialog"]');
+    assert.ok(panel, 'the flow panel did not render');
+    assert.ok(panel.hasAttribute('data-overlay'), 'the open flow panel lacks data-overlay');
+    assert.equal(doc.querySelectorAll('[data-overlay]').length, 1, 'more than the panel is marked');
+    render(html`<${Host} open=${false} />`, host);
+    await sleep(5);
+    assert.equal(doc.querySelector('[data-overlay]'), null, 'the marker outlived the popover');
+  } finally {
+    render(null, host);
+  }
+});

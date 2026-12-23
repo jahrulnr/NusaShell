@@ -107,7 +107,7 @@ func TestBuiltinCatalogAndReadThroughTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(catalog.Skills) != 11 || len(catalog.Diagnostics) != 0 {
+	if len(catalog.Skills) != 12 || len(catalog.Diagnostics) != 0 {
 		t.Fatalf("builtins = %+v", catalog)
 	}
 	// The tool answers the same compact render the head carries: the

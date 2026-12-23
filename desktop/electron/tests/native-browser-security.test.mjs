@@ -683,3 +683,121 @@ test('the tab icon is loaded through its profile session, bounded, and dropped w
   contents.emit('did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', url, true);
   assert.equal(tab.icon, null, 'an error page kept the icon');
 });
+
+// #381 G1: Core's cancel carries no credential keys at all — the schema
+// marks them optional and authAnswer still declines the challenge bare.
+test('auth_answer cancel without credential keys declines the prompt', async (t) => {
+  const { nb, contents } = setup(t);
+  const opened = await openGood(nb);
+  const calls = [];
+  nb.login(evt(), contents[0], { url: 'https://app.test/' }, { isProxy: false }, (...args) => calls.push(args));
+  const { authPrompt } = await nb.state({ roomId: ROOM, tabId: opened.tabId });
+  const answered = await nb.authAnswer({ roomId: ROOM, tabId: opened.tabId, id: authPrompt.id, cancel: true });
+  assert.deepEqual(answered, { answered: true });
+  assert.deepEqual(calls, [[]], 'cancel must invoke the callback with no arguments');
+});
+
+// #381 G2: a credential answer missing either half is refused and the
+// prompt stays open, its callback never invoked; empty strings are a
+// real answer, not a missing one.
+test('auth_answer without both credentials is refused and the prompt stays', async (t) => {
+  const { nb, contents } = setup(t);
+  const opened = await openGood(nb);
+  const calls = [];
+  nb.login(evt(), contents[0], { url: 'https://app.test/' }, { isProxy: false }, (...args) => calls.push(args));
+  const { authPrompt } = await nb.state({ roomId: ROOM, tabId: opened.tabId });
+  const base = { roomId: ROOM, tabId: opened.tabId, id: authPrompt.id, cancel: false };
+  for (const extra of [{}, { username: 'alice' }, { password: 's3cret' }]) {
+    await assert.rejects(
+      nb.authAnswer({ ...base, ...extra }),
+      /invalid_arguments: username and password are required unless cancel is true/,
+    );
+    const still = await nb.state({ roomId: ROOM, tabId: opened.tabId });
+    assert.equal(still.authPrompt.id, authPrompt.id, 'a refused answer closed the prompt');
+  }
+  assert.deepEqual(calls, [], 'a refused answer reached the login callback');
+  const answered = await nb.authAnswer({ ...base, username: '', password: '' });
+  assert.deepEqual(answered, { answered: true });
+  assert.deepEqual(calls, [['', '']], 'empty strings are a credential answer');
+});
+
+// #381 G3: stop halts the load first and only then declines the prompt —
+// the callback runs bare, the prompt leaves the state, and its timer
+// cannot fire a second answer.
+test('stop declines the sign-in prompt after halting the load', async (t) => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  t.after(() => mock.timers.reset());
+  const { nb, contents } = setup(t);
+  const opened = await openGood(nb);
+  const order = [];
+  const calls = [];
+  contents[0].stop = () => order.push('stop');
+  nb.login(evt(), contents[0], { url: 'https://app.test/' }, { isProxy: false }, (...args) => {
+    order.push('callback');
+    calls.push(args);
+  });
+  const { authPrompt } = await nb.state({ roomId: ROOM, tabId: opened.tabId });
+  const result = await nb.stop({ roomId: ROOM, tabId: opened.tabId });
+  assert.deepEqual(order, ['stop', 'callback'], 'stop must run before the login callback');
+  assert.deepEqual(calls, [[]], 'stop declines the challenge bare');
+  assert.equal('authPrompt' in result, false);
+  const after = await nb.state({ roomId: ROOM, tabId: opened.tabId });
+  assert.equal('authPrompt' in after, false);
+  mock.timers.tick(240000);
+  mock.timers.reset();
+  assert.equal(calls.length, 1, 'the cleared timer answered the prompt again');
+});
+
+// parkedAuth parks AUTH_URL the way a sign-in challenge does: the load
+// reports the prompt and never commits, so the tab stays blank with
+// navTarget on AUTH_URL. A later load of the same URL either parks again
+// or, with commitOnRepeat, commits like a real page.
+const parkedAuth = (AUTH_URL, loads, { commitOnRepeat = false } = {}) => (nb, contents, href) => {
+  loads.push(href);
+  if (href !== AUTH_URL) return defaultLoad(nb, contents, href);
+  contents.emit('did-start-navigation', {}, href, false, true);
+  if (loads.filter((u) => u === AUTH_URL).length > 1) {
+    if (!commitOnRepeat) return new Promise(() => {});
+    contents.url = href;
+    contents.title = 'Loaded';
+    contents.emit('did-navigate', {}, href);
+    contents.emit('did-finish-load');
+    return Promise.resolve();
+  }
+  nb.login(evt(), contents, { url: href }, { isProxy: false, realm: 'Staff Only' }, () => {});
+  return new Promise(() => {});
+};
+
+// #381 G4: a tab still blank on its navTarget reloads that target — the
+// pending page, not about:blank — plain and hard alike.
+test('reload on a blank tab loads its navTarget instead of about:blank', async (t) => {
+  const AUTH_URL = 'https://auth.test/private';
+  const loads = [];
+  const { nb, contents } = setup(t, { load: parkedAuth(AUTH_URL, loads) });
+  // The parked challenge must be the tab's first real navigation: only
+  // then does the tab stay blank with navTarget on the pending page.
+  const opened = await nb.open({ roomId: ROOM, profile: PROFILE });
+  const parked = await nb.navigate(navArgs(opened.tabId, AUTH_URL));
+  assert.ok(parked.authPrompt, 'the challenge never opened a prompt');
+  assert.equal(contents[0].reloadCalls.length, 0);
+
+  await nb.reload({ roomId: ROOM, tabId: opened.tabId, hard: false, wait: false });
+  assert.equal(loads.at(-1), AUTH_URL, 'a plain reload did not load the pending target');
+  assert.deepEqual(contents[0].reloadCalls, [], 'a blank tab reloaded about:blank');
+
+  await nb.reload({ roomId: ROOM, tabId: opened.tabId, hard: true, wait: false });
+  assert.equal(loads.at(-1), AUTH_URL, 'a hard reload bypassed the pending target');
+  assert.deepEqual(contents[0].reloadCalls, [], 'a hard reload reloaded about:blank');
+});
+
+// The waiting variant resolves through #load like navigate does.
+test('a waiting reload on a blank tab loads its navTarget', async (t) => {
+  const AUTH_URL = 'https://auth.test/private';
+  const loads = [];
+  const { nb } = setup(t, { load: parkedAuth(AUTH_URL, loads, { commitOnRepeat: true }) });
+  const opened = await nb.open({ roomId: ROOM, profile: PROFILE });
+  await nb.navigate(navArgs(opened.tabId, AUTH_URL));
+  const result = await nb.reload({ roomId: ROOM, tabId: opened.tabId, hard: false, wait: true });
+  assert.equal(loads.at(-1), AUTH_URL, 'the waiting reload did not load the pending target');
+  assert.equal(result.page.url, AUTH_URL);
+});

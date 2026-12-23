@@ -1911,6 +1911,7 @@ func (r *Runtime) forgetProc(p *proc) {
 	}
 	r.dropSessionsLocked(p)
 	r.mu.Unlock()
+	r.terms.CloseFor(p, "")
 }
 
 // Steer delivers input into the room's running turn: through the
@@ -2064,16 +2065,23 @@ func (r *Runtime) Warm(ctx context.Context, a *aggregate.Agent) error {
 // ReapIdle stops the processes that ran nothing for maxIdle. Their rooms
 // keep their session handles, so the next prompt starts the process again
 // and restores the session. A process kept resident, with an operation in
-// flight, or holding an agent-launched background task still inside
-// backgroundTaskIdleCeiling stays.
+// flight, holding an agent-launched background task, or running an agent
+// terminal still inside backgroundTaskIdleCeiling stays.
 func (r *Runtime) ReapIdle(maxIdle time.Duration) {
 	r.mu.Lock()
 	var idle []*proc
 	for id, p := range r.procs {
 		p.mu.Lock()
 		stale := !p.dead && !p.autoStart && p.busy == 0 && time.Since(p.lastUse) >= maxIdle
+		lastUse := p.lastUse
 		p.mu.Unlock()
 		if !stale || p.holdsAgentWork() {
+			continue
+		}
+		// A running agent terminal holds the process too — inside the
+		// same ceiling background work gets; past it the reaper stops
+		// the process and the terminal dies with it.
+		if r.terms.runningFor(p) && time.Since(lastUse) < backgroundTaskIdleCeiling {
 			continue
 		}
 		delete(r.procs, id)
@@ -2099,6 +2107,7 @@ func (r *Runtime) Release(ctx context.Context, conversationID string) {
 	s.proc.mu.Lock()
 	delete(s.proc.sessions, s.acpID)
 	s.proc.mu.Unlock()
+	r.terms.CloseFor(s.proc, s.acpID)
 	closeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	_ = s.proc.client.CloseSession(closeCtx, s.acpID)
@@ -2345,7 +2354,7 @@ func (h *handler) OnRequest(ctx context.Context, method string, params json.RawM
 				return nil, &acp.RPCError{Code: acp.CodeInvalidParams, Message: "terminals are not available to contacts"}
 			}
 		}
-		return h.runtime.terms.Handle(ctx, method, params, s.folders, func(u TerminalUpdate) {
+		return h.runtime.terms.Handle(ctx, h.proc, method, params, s.folders, func(u TerminalUpdate) {
 			if t := s.activeTurn(); t != nil {
 				t.terminal(u)
 			}

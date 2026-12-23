@@ -58,20 +58,20 @@ func (r LocalRunner) Run(ctx context.Context, command, workspace string, stdin i
 	cmd.Stderr = output
 	// The workload boundary wraps the launch — a systemd scope on Linux,
 	// nested Job Objects on Windows — so pipes, process group and exit
-	// status are unchanged. A refused launch (unavailable boundary or
-	// spent aggregate budget) surfaces as the run's error.
-	lease, err := r.workloads.Lease()
+	// status are unchanged. A refused launch (unavailable boundary)
+	// surfaces as the run's error.
+	lease, err := r.workloads.Lease(dservice.WorkloadEndsWhole)
 	if err != nil {
 		return dservice.ProcessExit{}, err
 	}
 	if err := lease.Start(cmd); err != nil {
-		lease.Finish()
+		lease.Finish(nil)
 		return dservice.ProcessExit{}, err
 	}
 	err = cmd.Wait()
-	// The scope's oom counters are the only OOM-kill evidence; the flag
+	// The slice's oom counters are the only OOM-kill evidence; the flag
 	// rides every non-clean outcome so the status line can name it.
-	oomKilled := lease.Finish()
+	oomKilled := lease.Finish(err)
 	// WaitDelay fires when a descendant still holds the inherited pipe
 	// after the leader has exited. A successful process state is the
 	// leader's real status — the delay is not a command failure.

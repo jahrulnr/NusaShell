@@ -331,6 +331,7 @@ let fixtureServer;
 let fixtureOrigin;
 let authBOrigin;
 const authServers = [];
+const authHits = [];
 const fixtureLog = [];
 const FIXTURE_TITLES = { '/one': 'E2E Fixture One', '/two': 'E2E Fixture Two' };
 
@@ -350,7 +351,10 @@ function authPage(req, res) {
 // Chromium reuses HTTP auth credentials across paths and realms on one
 // origin, so every check that must see a prompt gets a fresh port.
 function startAuthServer() {
-  const srv = http.createServer(authPage);
+  const srv = http.createServer((req, res) => {
+    authHits.push({ ts: Date.now(), path: req.url?.split('?')[0] || '', auth: !!req.headers.authorization });
+    authPage(req, res);
+  });
   authServers.push(srv);
   return new Promise((resolve) => {
     srv.listen(0, '127.0.0.1', () => {
@@ -912,6 +916,9 @@ const browserReload = (convID) => httpJSON(
 const browserStop = (convID) => httpJSON(
   `${coreOrigin()}/api/conversations/${convID}/browser/stop`,
   { method: 'POST', headers: apiHeaders() });
+const browserAuth = (convID, body) => httpJSON(
+  `${coreOrigin()}/api/conversations/${convID}/browser/auth`,
+  { method: 'POST', headers: apiHeaders(), body: JSON.stringify(body) });
 const browserDevice = (convID, preset) => httpJSON(
   `${coreOrigin()}/api/conversations/${convID}/browser/device`,
   { method: 'PUT', headers: apiHeaders(), body: JSON.stringify({ preset }) });
@@ -3031,6 +3038,60 @@ try {
     const room = await mintRoom(coreURL, corePort, 'gw-e2e', 'm1', wsDir);
     const origin = await startAuthServer();
     return p366AgentNav(room.convID, `${origin}/auth`, { panelOpen: true });
+  });
+
+  console.log('== P381: sign-in prompt cancel/stop/reload ==');
+
+  // P381a: the panel's Cancel is this exact REST call — Core omits the
+  // credential keys — and it must answer 200, drop the prompt, and let
+  // the server's own 401 page commit.
+  await check('P381a sign-in Cancel through the REST auth route shows the 401 page', async () => {
+    const room = await mintRoom(coreURL, corePort, 'gw-e2e', 'm1', wsDir);
+    const origin = await startAuthServer();
+    const nav = await navigateBounded(room.convID, `${origin}/auth`);
+    assert.equal(nav.status, 200, `nav -> ${nav.status}: ${JSON.stringify(nav.body).slice(0, 300)}`);
+    const prompt = nav.body?.authPrompt;
+    assert.ok(prompt?.id, `status carried no authPrompt: ${JSON.stringify(nav.body).slice(0, 300)}`);
+    const tabId = await p1TabId(room.convID);
+    const ans = await browserAuth(room.convID, { id: prompt.id, cancel: true });
+    assert.equal(ans.status, 200, `auth cancel -> ${ans.status}: ${JSON.stringify(ans.body).slice(0, 300)}`);
+    assert.equal(ans.body?.authPrompt, undefined,
+      `prompt survived the cancel: ${JSON.stringify(ans.body).slice(0, 300)}`);
+    const bodyText = await waitFor('the 401 body to commit', async () => {
+      const text = await p1Eval(room.convID,
+        'document.body ? document.body.innerText : ""', tabId).catch(() => '');
+      return /auth required/.test(String(text)) ? text : null;
+    }, 10000, 250);
+    return `cancel -> 200, prompt gone, 401 body ${JSON.stringify(String(bodyText).slice(0, 60))}`;
+  });
+
+  // P381b: Stop must decline the open prompt, and the next Reload must
+  // reach the site again — a fresh request and a fresh prompt id, never
+  // a silent reload of about:blank.
+  await check('P381b Stop declines the prompt and Reload re-asks the site', async () => {
+    const room = await mintRoom(coreURL, corePort, 'gw-e2e', 'm1', wsDir);
+    // A fresh auth origin: fixtureOrigin already holds cached credentials
+    // from P366a's sign-in, which would answer /auth with 200 and no prompt.
+    const authOrigin = await startAuthServer();
+    const nav = await navigateBounded(room.convID, `${authOrigin}/auth`);
+    assert.equal(nav.status, 200, `nav -> ${nav.status}: ${JSON.stringify(nav.body).slice(0, 300)}`);
+    const first = nav.body?.authPrompt;
+    assert.ok(first?.id, `status carried no authPrompt: ${JSON.stringify(nav.body).slice(0, 300)}`);
+    const stop = await browserStop(room.convID);
+    assert.equal(stop.status, 200, `stop -> ${stop.status}: ${JSON.stringify(stop.body).slice(0, 300)}`);
+    assert.equal(stop.body?.authPrompt, undefined,
+      `prompt survived stop: ${JSON.stringify(stop.body).slice(0, 300)}`);
+    const since = Date.now();
+    const rel = await browserReload(room.convID);
+    assert.equal(rel.status, 200, `reload -> ${rel.status}: ${JSON.stringify(rel.body).slice(0, 300)}`);
+    const again = await waitFor('a new sign-in prompt', async () => {
+      const s = await browserStatus(room.convID).catch(() => null);
+      const p = s?.body?.authPrompt;
+      return p?.id && p.id !== first.id ? p : null;
+    }, 15000, 250);
+    assert.ok(authHits.filter((h) => h.ts >= since && h.path === '/auth').length >= 1,
+      'the site saw no new request after reload');
+    return `stop cleared the prompt; reload -> new /auth request, new prompt ${again.id}`;
   });
 
   console.log('== C11: graceful quit releases the lease ==');

@@ -620,6 +620,7 @@ The config file holds tunables — never credentials — under these sections:
 | `service.connect_timeout` | duration | `"15s"` | deadline for DNS lookup and TCP connection; the same bound applies to the TLS handshake; read at startup, so changes require a restart |
 | `service.header_timeout` | duration | `"2m0s"` | deadline for the provider's response headers; read at startup, so changes require a restart |
 | `service.idle_timeout` | duration | `"90s"` | per-progress deadline on streaming and unary response bodies; read at startup, so changes require a restart |
+| `terminal.memory.max` | size | `"0B"` | memory that commands, terminals, and local agents may use together, such as `"16GiB"`; `0` is 80% of RAM. Read at startup, so changes require a restart |
 | `agents.idle_timeout` | duration | `"5m0s"` | how long an agent's process may run no turn before the server stops it (at least `1m`); the next message starts it again. Read every minute, so a change needs no restart. An agent set `--auto-start` is never stopped |
 | `storage.dir` | string | `"./data"` | the data directory above |
 | `log.max_lines` | int | `2000` | rotate `active.jsonl` past this many records |
@@ -1543,8 +1544,8 @@ prompts reading `/dev/tty`, REPLs. One-shot `exec` stays the right tool
 for commands that just run to completion.
 
 Native Linux commands and terminals — and Windows pipe-based sessions —
-share a workload CPU quota separate from the server, with a memory cap on
-each workload. See [the workload limits](./adapters.md#exec-terminal-execution)
+share a CPU quota and a memory cap (`terminal.memory.max`) separate from the
+server. See [the workload limits](./adapters.md#exec-terminal-execution)
 for the default and platform limits.
 
 On Linux, `serve install` deliberately does not copy the installer's shell

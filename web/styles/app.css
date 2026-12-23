@@ -418,6 +418,8 @@
   pointer-events: none;
 }
 .pane-splitter:is(:hover, :focus-visible, [data-dragging])::after { background: var(--accent); }
+/* The centre line is the focus mark; an outline would draw two more lines. */
+.pane-splitter:focus-visible { outline: none; }
 .pane-splitter[aria-disabled="true"] { cursor: default; }
 .pane-splitter[aria-disabled="true"]::before,
 .pane-splitter[aria-disabled="true"]::after { display: none; }
@@ -432,6 +434,19 @@
 .browser-split-view { container: browser-pane / inline-size; }
 @container browser-pane (inline-size < 640px) {
   .browser-tool-label { display: none; }
+}
+
+/* The side pane's tabs drop their words when the pane has no room for them.
+   The pane's own width decides, and more tabs need more of it. */
+.sidepane-head { container: sidepane-head / inline-size; }
+@container sidepane-head (inline-size < 600px) {
+  .sidepane-tabs:has(> :nth-child(5)) .sidepane-tab-label { display: none; }
+}
+@container sidepane-head (inline-size < 440px) {
+  .sidepane-tabs:has(> :nth-child(4)) .sidepane-tab-label { display: none; }
+}
+@container sidepane-head (inline-size < 340px) {
+  .sidepane-tab-label { display: none; }
 }
 
 /* Settings → Skills shares one pane between the catalog and the detail.
@@ -500,10 +515,10 @@
 .page-tabs { scrollbar-width: none; }
 .page-tabs::-webkit-scrollbar { display: none; }
 
-/* The browser's tab strip scrolls sideways past its last tab, and the active
-   tab scrolls itself into view. */
-.browser-tabs { scrollbar-width: none; }
-.browser-tabs::-webkit-scrollbar { display: none; }
+/* The browser's tab strip and the side pane's tab strip scroll sideways
+   past their last tab, and the active tab scrolls itself into view. */
+.browser-tabs, .sidepane-tabs { scrollbar-width: none; }
+.browser-tabs::-webkit-scrollbar, .sidepane-tabs::-webkit-scrollbar { display: none; }
 
 /* A Git row's actions stay out of the way until the pointer rests on that row
    or the keyboard reaches it. A touch screen has no hover, so there they are
@@ -526,5 +541,16 @@
   [role="menuitemcheckbox"], [role="menuitemradio"], [role="option"], [role="radio"],
   [role="checkbox"], [role="switch"], [role="tab"], [role="textbox"], [role="searchbox"],
   [role="combobox"], [role="listbox"], [role="slider"], [role="spinbutton"]) {
+  -webkit-app-region: no-drag;
+}
+
+/* A drag region takes the press before the page does, and app-region is
+   inherited, so a backdrop rendered inside a header could never be clicked.
+   While an overlay is open the header rows stop dragging; with none open
+   they drag as before. The markers: dialog[open] and :popover-open are the
+   top-layer overlays, [data-overlay] the flow popover panel, the sidebar
+   drawer and the selection bar, .ss-content.ss-open an open slim-select
+   list. */
+:root:has(dialog[open], :popover-open, [data-overlay], .ss-content.ss-open) .window-drag {
   -webkit-app-region: no-drag;
 }

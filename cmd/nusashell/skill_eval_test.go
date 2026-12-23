@@ -204,10 +204,7 @@ func TestSkillCandidateEval(t *testing.T) {
 	}
 	cfg.Storage.Dir = storage
 	t.Cleanup(func() { _ = evalSecrets.Close() })
-	eng, err := compose(cfg, evalSecrets, configPath, t.TempDir(), testCredentials{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	eng := composeTest(t, cfg, evalSecrets, configPath, t.TempDir(), testCredentials{})
 	t.Cleanup(func() { eng.conversations.Shutdown(context.Background()); eng.logger.Close(); eng.db.Close() })
 	eng.conversations.UseUtility(func() appconversation.UtilityRole {
 		return appconversation.UtilityRole{Provider: provider, Model: model}

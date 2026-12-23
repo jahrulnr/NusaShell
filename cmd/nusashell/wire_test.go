@@ -16,6 +16,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/redact"
 	repolog "github.com/jahrulnr/nusashell/infrastructure/repository/log"
+	reposecret "github.com/jahrulnr/nusashell/infrastructure/repository/secret"
 )
 
 // testCredentials resolves bearer material the way the production seam
@@ -32,6 +33,19 @@ func (testCredentials) CredentialFor(_ context.Context, p *aggregate.Provider, _
 		return appprovider.Bearer{Token: t.AccessToken, AccountID: t.Account.ID}, nil
 	}
 	return appprovider.Bearer{}, nil
+}
+
+// composeTest is compose for tests: it fails the test on error and
+// closes the workload supervisor — and with it the instance slice —
+// on cleanup.
+func composeTest(t *testing.T, cfg config.Config, secrets *reposecret.Store, configPath, workspaceRoot string, credentials appprovider.CredentialResolver) *engine {
+	t.Helper()
+	eng, err := compose(cfg, secrets, configPath, workspaceRoot, credentials)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(eng.workloads.Close)
+	return eng
 }
 
 // The local driver's fallback root is the delivery's workspace root —
@@ -82,10 +96,7 @@ func TestComposeInstallsAndRegistersSkills(t *testing.T) {
 	cfg := config.NewConfig()
 	cfg.Storage.Dir = t.TempDir()
 	cfg.Skills.Improvement = "off"
-	eng, err := compose(cfg, nil, "", t.TempDir(), testCredentials{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	eng := composeTest(t, cfg, nil, "", t.TempDir(), testCredentials{})
 	t.Cleanup(func() { eng.conversations.Shutdown(t.Context()); eng.logger.Close() })
 	if eng.boardRepo == nil || eng.boardFiles == nil {
 		t.Fatal("compose did not wire the board repository and file store")
@@ -107,7 +118,7 @@ func TestComposeInstallsAndRegistersSkills(t *testing.T) {
 	if permissions["project_context"] != enum.ToolPermissionSystem {
 		t.Fatalf("project_context not registered system-only: %v", permissions)
 	}
-	for _, name := range []string{"skill-creator", "nusashell", "coding-workflow", "playrole", "ai-provider-integration", "mcp-creator", "computer-use"} {
+	for _, name := range []string{"skill-creator", "nusashell", "coding-workflow", "playrole", "ai-provider-integration", "mcp-creator", "computer-use", "hatch-pet"} {
 		if _, err := os.Stat(filepath.Join(cfg.Storage.Dir, "builtin-skills", name, "SKILL.md")); err != nil {
 			t.Fatal(err)
 		}
@@ -153,10 +164,7 @@ func TestExplicitZeroBudgetReachesTheSurface(t *testing.T) {
 	}
 	cfg.Storage.Dir = t.TempDir()
 	configPath := writeConfigForTest(t, cfg)
-	eng, err := compose(cfg, nil, configPath, t.TempDir(), testCredentials{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	eng := composeTest(t, cfg, nil, configPath, t.TempDir(), testCredentials{})
 	t.Cleanup(func() { eng.conversations.Shutdown(t.Context()); eng.logger.Close() })
 	surface := eng.skillSurface("/srv/root")
 	if surface.Page.Budget == nil {
@@ -188,10 +196,7 @@ func TestComposeWiresTheOwnerProfileBesideTheConfig(t *testing.T) {
 	cfg.Storage.Dir = t.TempDir()
 	cfg.Skills.Improvement = "off"
 	confDir := t.TempDir()
-	eng, err := compose(cfg, nil, filepath.Join(confDir, "config.json"), t.TempDir(), testCredentials{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	eng := composeTest(t, cfg, nil, filepath.Join(confDir, "config.json"), t.TempDir(), testCredentials{})
 	t.Cleanup(func() { eng.conversations.Shutdown(t.Context()); eng.logger.Close() })
 	schemas, err := eng.conversations.ToolSchemas(t.Context(), "")
 	if err != nil {

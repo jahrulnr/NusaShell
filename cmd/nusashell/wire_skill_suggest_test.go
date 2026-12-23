@@ -122,10 +122,7 @@ func TestSuggestMountsThePageAndSweepsTheRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	workspaceRoot := t.TempDir()
-	eng, err := compose(cfg, nil, configPath, workspaceRoot, testCredentials{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	eng := composeTest(t, cfg, nil, configPath, workspaceRoot, testCredentials{})
 	t.Cleanup(func() {
 		eng.conversations.Shutdown(context.Background())
 		eng.logger.Close()

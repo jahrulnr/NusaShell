@@ -1016,7 +1016,9 @@ func serve(args []string, svc system.Service) (serveErr error) {
 			stopBrowser()
 			closeMCPPool()
 			closeMCPTools()
-			return eng.conversations.TerminateChildren(phaseCtx)
+			err := eng.conversations.TerminateChildren(phaseCtx)
+			eng.workloads.Close()
+			return err
 		},
 		// Hijacked WebSocket conns are invisible to http.Server.Shutdown, so
 		// the hub drains them first; a client that missed a frame reconnects

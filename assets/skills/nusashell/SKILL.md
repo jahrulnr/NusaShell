@@ -113,7 +113,7 @@ When a browser tool returns an image, use its `Saved image:` path to attach or s
 
 ## Desktop pet
 
-Settings → Desktop pet exists only in NusaShell Desktop on Linux X11: the owner shows or hides the pet, picks one, and imports custom pets from ChatGPT desktop. Clicking the pet opens a chat popup. It is the Desktop app's own setting — Core has no config key, CLI, or API for it. Guide: `docs/tutorials/desktop-pet.md`.
+Settings → Desktop pet exists only in NusaShell Desktop on Linux X11: the owner shows or hides the pet, picks one, and imports custom pets from ChatGPT desktop. To make a new pet, read the builtin `hatch-pet` skill; its result appears in the same list. Clicking the pet opens a chat popup. It is the Desktop app's own setting — Core has no config key, CLI, or API for it. Guide: `docs/tutorials/desktop-pet.md`.
 
 ## Computer use
 

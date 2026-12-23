@@ -6,7 +6,7 @@ import (
 	"io/fs"
 )
 
-//go:embed all:skill-creator all:nusashell all:coding-workflow all:playrole all:media-generation all:board all:ai-provider-integration all:humanizer all:prompt-engineer all:mcp-creator all:computer-use
+//go:embed all:skill-creator all:nusashell all:coding-workflow all:playrole all:media-generation all:board all:ai-provider-integration all:humanizer all:prompt-engineer all:mcp-creator all:computer-use all:hatch-pet
 var embedded embed.FS
 
 // Builtins returns the embedded skill tree for application installation.

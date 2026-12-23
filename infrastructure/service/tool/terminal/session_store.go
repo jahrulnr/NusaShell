@@ -139,7 +139,7 @@ func (s *SessionStore) watchExit(convID string, gen, global uint64, sess *termin
 	status, detail := "exited", fmt.Sprintf("exit %d", code)
 	switch {
 	case signal != "" && oom:
-		status, detail = "failed", "killed by memory limit"
+		status, detail = "failed", "killed: out of memory"
 	case signal != "":
 		status, detail = "failed", "killed: "+signal
 	case code != 0:

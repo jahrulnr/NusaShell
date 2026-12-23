@@ -59,11 +59,8 @@ func TestBytesJSONRoundTrip(t *testing.T) {
 
 func TestTerminalMemoryDefaults(t *testing.T) {
 	c := NewConfig()
-	if c.Terminal.Memory.PerJobMax.Int64() != 0 {
-		t.Fatalf("per_job_max = %d, want 0 (automatic)", c.Terminal.Memory.PerJobMax.Int64())
-	}
-	if c.Terminal.Memory.MaxWorkloads != 10 {
-		t.Fatalf("max_workloads = %d, want 10", c.Terminal.Memory.MaxWorkloads)
+	if c.Terminal.Memory.Max.Int64() != 0 {
+		t.Fatalf("max = %d, want 0 (automatic)", c.Terminal.Memory.Max.Int64())
 	}
 	if err := c.Terminal.validate(); err != nil {
 		t.Fatal(err)
@@ -71,33 +68,27 @@ func TestTerminalMemoryDefaults(t *testing.T) {
 }
 
 func TestTerminalMemoryConfigSet(t *testing.T) {
-	cfg, err := Validate([]byte(`{"terminal":{"memory":{"per_job_max":"256MiB","max_workloads":4}}}`))
+	cfg, err := Validate([]byte(`{"terminal":{"memory":{"max":"256MiB"}}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Terminal.Memory.PerJobMax.Int64() != 256<<20 {
-		t.Fatalf("per_job_max = %d", cfg.Terminal.Memory.PerJobMax.Int64())
-	}
-	if cfg.Terminal.Memory.MaxWorkloads != 4 {
-		t.Fatalf("max_workloads = %d", cfg.Terminal.Memory.MaxWorkloads)
+	if cfg.Terminal.Memory.Max.Int64() != 256<<20 {
+		t.Fatalf("max = %d", cfg.Terminal.Memory.Max.Int64())
 	}
 }
 
-func TestTerminalMemoryRejectsBadWorkloads(t *testing.T) {
-	if _, err := Validate([]byte(`{"terminal":{"memory":{"max_workloads":-1}}}`)); err == nil {
-		t.Fatal("negative max_workloads must fail validation")
-	}
-	if _, err := Validate([]byte(`{"terminal":{"memory":{"per_job_max":"-1MiB"}}}`)); err == nil {
-		t.Fatal("negative per_job_max must fail validation")
+func TestTerminalMemoryRejectsBadMax(t *testing.T) {
+	if _, err := Validate([]byte(`{"terminal":{"memory":{"max":"-1MiB"}}}`)); err == nil {
+		t.Fatal("negative max must fail validation")
 	}
 }
 
-func TestTerminalMemoryDropsRetiredAggregateFraction(t *testing.T) {
-	cfg, err := Validate([]byte(`{"terminal":{"memory":{"per_job_max":"1GiB","aggregate_fraction":0.5}}}`))
+func TestTerminalMemoryDropsRetiredKeys(t *testing.T) {
+	cfg, err := Validate([]byte(`{"terminal":{"memory":{"per_job_max":"1GiB","max_workloads":4,"aggregate_fraction":0.5}}}`))
 	if err != nil {
-		t.Fatalf("a config carrying the retired aggregate_fraction must still load: %v", err)
+		t.Fatalf("a config carrying the retired workload keys must still load: %v", err)
 	}
-	if cfg.Terminal.Memory.PerJobMax.Int64() != 1<<30 || cfg.Terminal.Memory.MaxWorkloads != 10 {
-		t.Fatalf("per_job_max = %d, max_workloads = %d", cfg.Terminal.Memory.PerJobMax.Int64(), cfg.Terminal.Memory.MaxWorkloads)
+	if cfg.Terminal.Memory.Max.Int64() != 0 {
+		t.Fatalf("max = %d, want 0 (automatic)", cfg.Terminal.Memory.Max.Int64())
 	}
 }

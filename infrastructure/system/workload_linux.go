@@ -20,26 +20,26 @@ import (
 const WorkloadSlice = "nusashellworkloads.slice"
 
 // Workload scope mechanics: transient systemd --user scopes inside a
-// shared CPU-capped slice, each carrying a cgroup v2 memory limit. The
-// scope's main process is the workload itself — systemd-run execs it —
-// so pid, process groups, stdio, cwd, env and signal semantics pass
-// through unchanged. Manager vocabulary (systemd-run, systemctl,
-// memory.events) stays inside this file.
+// shared CPU-capped slice, nested under a per-instance slice that carries
+// the total memory cap every workload shares. The scope's main process
+// is the workload itself — systemd-run execs it — so pid, process
+// groups, stdio, cwd, env and signal semantics pass through unchanged.
+// Manager vocabulary (systemd-run, systemctl, busctl, memory.events)
+// stays inside this file.
 
-// ScopeArgv wraps argv in a transient user scope inside slice, enforcing
-// memoryMax bytes of memory with swap disabled and a group OOM kill — a
-// workload that exceeds its budget is killed by the kernel OOM killer
-// instead of thrashing in swap. unit must be a valid transient unit name;
-// --collect garbage-collects the unit once it dies.
-func ScopeArgv(slice, unit string, memoryMax int64, argv []string) []string {
+// ScopeArgv wraps argv in a transient user scope inside slice, with the
+// scope's OOM policy: "kill" ends every process of the scope when the
+// kernel runs out of memory, "continue" ends only the process it
+// picked. unit must be a valid transient unit name; --collect
+// garbage-collects the unit once it dies. The memory bound lives on the
+// instance slice above the lease's, not on the scope.
+func ScopeArgv(slice, unit, oomPolicy string, argv []string) []string {
 	return append([]string{
 		"systemd-run", "--user", "--scope",
 		"--slice=" + slice,
 		"--unit=" + unit + ".scope",
 		"--collect", "--quiet",
-		"-p", "MemoryMax=" + strconv.FormatInt(memoryMax, 10),
-		"-p", "MemorySwapMax=0",
-		"-p", "OOMPolicy=kill",
+		"-p", "OOMPolicy=" + oomPolicy,
 		"--",
 	}, argv...)
 }
@@ -48,74 +48,84 @@ func ScopeArgv(slice, unit string, memoryMax int64, argv []string) []string {
 // not stall a workload's exit path, which reads these results inline.
 const scopeExecTimeout = 10 * time.Second
 
-// ProbeWorkloadScope configures a shared CPU cap when the operator has not set
-// one and checks the actual cgroup limits through the workload launch path.
-func ProbeWorkloadScope(slice string) error {
-	out, code, err := scopeExec("systemctl", "--user", "show", "--property=CPUQuotaPerSecUSec", "--value", slice)
+// ProbeWorkloadScope configures the shared slice's CPU cap when the
+// operator has not set one, realizes the instance slice, applies the
+// total memory cap to it, and checks the actual cgroup limits through
+// the workload launch path.
+func ProbeWorkloadScope(shared, instance string, memoryMax int64) error {
+	out, code, err := scopeExec("systemctl", "--user", "show", "--property=CPUQuotaPerSecUSec", "--value", shared)
 	if err != nil {
-		return fmt.Errorf("read CPU quota for %s: %w", slice, err)
+		return fmt.Errorf("read CPU quota for %s: %w", shared, err)
 	}
 	if code != 0 {
-		return fmt.Errorf("read CPU quota for %s (exit %d): %s", slice, code, strings.TrimSpace(string(out)))
+		return fmt.Errorf("read CPU quota for %s (exit %d): %s", shared, code, strings.TrimSpace(string(out)))
 	}
 	quota := strings.TrimSpace(string(out))
 	if quota == "" || quota == "infinity" {
 		// systemd expresses CPUQuota as a percentage of one logical CPU.
 		quota = strconv.Itoa(runtime.NumCPU()*50) + "%"
-		out, code, err = scopeExec("systemctl", "--user", "set-property", "--runtime", slice, "CPUQuota="+quota)
+		out, code, err = scopeExec("systemctl", "--user", "set-property", "--runtime", shared, "CPUQuota="+quota)
 		if err != nil {
-			return fmt.Errorf("set CPU quota for %s: %w", slice, err)
+			return fmt.Errorf("set CPU quota for %s: %w", shared, err)
 		}
 		if code != 0 {
-			return fmt.Errorf("set CPU quota for %s (exit %d): %s", slice, code, strings.TrimSpace(string(out)))
+			return fmt.Errorf("set CPU quota for %s (exit %d): %s", shared, code, strings.TrimSpace(string(out)))
 		}
 	}
+	if err := StartSlice(instance); err != nil {
+		return err
+	}
+	// memory.max has page granularity — the kernel rounds what is written
+	// — so the value set here is the value the probe compares against.
+	page := int64(os.Getpagesize())
+	memoryMax -= memoryMax % page
+	out, code, err = scopeExec("systemctl", "--user", "set-property", "--runtime", instance, "MemoryMax="+strconv.FormatInt(memoryMax, 10))
+	if err != nil {
+		return fmt.Errorf("set memory cap for %s: %w", instance, err)
+	}
+	if code != 0 {
+		return fmt.Errorf("set memory cap for %s (exit %d): %s", instance, code, strings.TrimSpace(string(out)))
+	}
 	// A setting accepted by the manager is not proof the controllers were
-	// delegated. Check the parent CPU quota and the scope's own memory cap.
-	const capBytes = 16 << 20
+	// delegated. Check the shared slice's CPU quota and the instance
+	// slice's memory cap from inside a probe scope.
 	const probe = `
 IFS=: read -r hierarchy controllers cgroup < /proc/self/cgroup || exit 1
 parent=${cgroup%/*}
-if [ "$hierarchy" != 0 ] || [ "${parent##*/}" != "$1" ]; then
-    echo 'workload is not in its cgroup v2 slice' >&2
+grandparent=${parent%/*}
+if [ "$hierarchy" != 0 ] || [ "${parent##*/}" != "$1" ] || [ "${grandparent##*/}" != "$2" ]; then
+    echo 'workload probe is not inside its cgroup v2 slices' >&2
     exit 1
 fi
-if ! IFS=' ' read -r quota period < "/sys/fs/cgroup$parent/cpu.max" || [ "$quota" = max ] || [ -z "$quota" ]; then
+if ! IFS=' ' read -r quota period < "/sys/fs/cgroup$grandparent/cpu.max" || [ "$quota" = max ] || [ -z "$quota" ]; then
     echo 'workload slice has no effective CPU quota; check CPU controller delegation' >&2
     exit 1
 fi
-if ! IFS= read -r limit < "/sys/fs/cgroup$cgroup/memory.max" || [ "$limit" != "$2" ]; then
-    echo 'workload scope has no effective memory limit; check memory controller delegation' >&2
+if ! IFS= read -r limit < "/sys/fs/cgroup$parent/memory.max" || [ "$limit" != "$3" ]; then
+    echo 'workload slice has no effective memory limit; check memory controller delegation' >&2
     exit 1
 fi
 `
 	unit := "nswork-probe-" + randHex(6)
-	argv := ScopeArgv(slice, unit, capBytes, []string{"/bin/sh", "-c", probe, "probe", slice, strconv.Itoa(capBytes)})
+	argv := ScopeArgv(instance, unit, "kill", []string{"/bin/sh", "-c", probe, "probe", instance, shared, strconv.FormatInt(memoryMax, 10)})
 	out, code, err = scopeExec(argv[0], argv[1:]...)
 	if err != nil {
-		return fmt.Errorf("launch workload scope in %s: %w", slice, err)
+		return fmt.Errorf("launch workload scope in %s: %w", instance, err)
 	}
 	if code != 0 {
-		return fmt.Errorf("probe workload scope in %s (exit %d): %s", slice, code, strings.TrimSpace(string(out)))
+		return fmt.Errorf("probe workload scope in %s (exit %d): %s", instance, code, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
 
-// ScopeCgroup resolves a live scope unit's cgroup path —
-// "/user.slice/.../nusashellworkloads.slice/nswork-x.scope" — by walking the user manager's
-// cgroupfs subtree for the unit's directory. The filesystem is the same
-// source memory.events is read from, and it appears with the scope
-// rather than after a bus round-trip, so resolution keeps pace with
-// fast-lived workloads. It answers "" while the scope has not appeared
-// or is already gone.
-func ScopeCgroup(unit string) (string, error) {
-	return unitCgroup(unit + ".scope")
-}
-
-// SliceCgroup resolves a live slice unit's cgroup path with the same
-// cgroupfs walk ScopeCgroup does, matched on the slice's unit name. A
-// slice outlives the scopes placed in it, so its memory.events stays
-// readable after a workload dies — the per-lease OOM record.
+// SliceCgroup resolves a live slice unit's cgroup path by walking the
+// user manager's cgroupfs subtree for the unit's directory. The
+// filesystem is the same source memory.events is read from, and it
+// appears with the slice rather than after a bus round-trip, so
+// resolution keeps pace with fast-lived workloads. A slice outlives the
+// scopes placed in it, so its memory.events stays readable after a
+// workload dies — the per-lease OOM record. It answers "" while the
+// slice has not appeared or is already gone.
 func SliceCgroup(slice string) (string, error) {
 	return unitCgroup(slice)
 }
@@ -152,16 +162,9 @@ func unitCgroup(name string) (string, error) {
 	return "/" + rel, nil
 }
 
-// ScopeStop asks the user manager to stop a scope unit — the reap path
-// for a workload whose owner is gone. Best-effort by contract: callers
-// ignore the error.
-func ScopeStop(unit string) {
-	_, _, _ = scopeExec("systemctl", "--user", "stop", unit+".scope")
-}
-
-// StartSlice realizes a slice unit ahead of the scopes placed in it. An
-// empty slice persists until stopped — that is what lets a lease read
-// the slice's memory.events after its scope has died.
+// StartSlice realizes a slice unit ahead of the scopes placed in it —
+// the instance slice's form. An explicitly started slice persists until
+// stopped.
 func StartSlice(slice string) error {
 	out, code, err := scopeExec("systemctl", "--user", "start", slice)
 	if err != nil {
@@ -173,9 +176,30 @@ func StartSlice(slice string) error {
 	return nil
 }
 
+// StartSliceNoSwap realizes a slice unit as a transient unit with swap
+// disabled — the per-lease slice's form: while it lives its cgroup
+// cannot swap, so a workload's memory stays inside the instance cap; the
+// supervisor lifts the limit before stopping it. StartTransientUnit
+// answers with a job rather than a started unit, but systemd orders the
+// scope's start job after its slice's, so the scope launch cannot race
+// a slice that is still coming up.
+func StartSliceNoSwap(slice string) error {
+	out, code, err := scopeExec("busctl", "--user", "call",
+		"org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+		"org.freedesktop.systemd1.Manager", "StartTransientUnit",
+		"ssa(sv)a(sa(sv))", slice, "replace", "1", "MemorySwapMax", "t", "0", "0")
+	if err != nil {
+		return fmt.Errorf("start slice %s: %w", slice, err)
+	}
+	if code != 0 {
+		return fmt.Errorf("start slice %s (exit %d): %s", slice, code, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
 // SliceStop asks the user manager to stop a slice unit — the reap path
-// for a lease's per-lease slice once its events are read. Unlike
-// ScopeStop it reports failure so the caller can log a leaked slice.
+// for a lease's per-lease slice once its events are read and swap is
+// lifted. It reports failure so the caller can log a leaked slice.
 func SliceStop(slice string) error {
 	out, code, err := scopeExec("systemctl", "--user", "stop", slice)
 	if err != nil {
@@ -187,8 +211,35 @@ func SliceStop(slice string) error {
 	return nil
 }
 
+// ReleaseInstanceSlice stops the instance slice — everything still in it
+// dies with it — then reverts it, dropping the runtime memory cap its
+// drop-in carries.
+func ReleaseInstanceSlice(slice string) error {
+	out, code, err := scopeExec("systemctl", "--user", "stop", slice)
+	if err != nil {
+		return fmt.Errorf("stop slice %s: %w", slice, err)
+	}
+	if code != 0 {
+		return fmt.Errorf("stop slice %s (exit %d): %s", slice, code, strings.TrimSpace(string(out)))
+	}
+	out, code, err = scopeExec("systemctl", "--user", "revert", slice)
+	if err != nil {
+		return fmt.Errorf("revert slice %s: %w", slice, err)
+	}
+	if code != 0 {
+		return fmt.Errorf("revert slice %s (exit %d): %s", slice, code, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// AllowSwap lifts a cgroup's swap limit — writes "max" to its
+// memory.swap.max so the pages it still holds can move to swap.
+func AllowSwap(cgroup string) error {
+	return os.WriteFile(filepath.Join("/sys/fs/cgroup", cgroup, "memory.swap.max"), []byte("max\n"), 0)
+}
+
 // MemoryEvents reads the memory.events counters of a cgroup — the only
-// authoritative record of an OOM kill. cgroup is the path ScopeCgroup
+// authoritative record of an OOM kill. cgroup is the path SliceCgroup
 // returned; the file exists only while the cgroup does, so a miss means
 // "unknown", never "no kill happened".
 func MemoryEvents(cgroup string) (oomKill, oomGroupKill uint64, err error) {
@@ -215,7 +266,33 @@ func MemoryEvents(cgroup string) (oomKill, oomGroupKill uint64, err error) {
 	return oomKill, oomGroupKill, nil
 }
 
-// HostMemoryBytes reports MemTotal — the aggregate budget's base.
+// oomScoreBoost is how far above the server a workload's oom_score_adj
+// sits: enough to outrank the server in the kernel's next victim choice,
+// yet small enough — about a tenth of RAM plus swap — that an idle
+// shell is not killed ahead of a large unrelated program.
+const oomScoreBoost = 100
+
+// PreferOOMKill biases the kernel's OOM victim choice toward pid: the
+// target's score becomes this process's own oom_score_adj plus
+// oomScoreBoost, clamped to the maximum. Children inherit the score at
+// fork, so the whole workload carries it.
+func PreferOOMKill(pid int) error {
+	raw, err := os.ReadFile("/proc/self/oom_score_adj")
+	if err != nil {
+		return err
+	}
+	own, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil {
+		return err
+	}
+	score := own + oomScoreBoost
+	if score > 1000 {
+		score = 1000
+	}
+	return os.WriteFile(fmt.Sprintf("/proc/%d/oom_score_adj", pid), []byte(strconv.Itoa(score)), 0)
+}
+
+// HostMemoryBytes reports MemTotal — the automatic total cap's base.
 func HostMemoryBytes() int64 {
 	raw, err := os.ReadFile("/proc/meminfo")
 	if err != nil {

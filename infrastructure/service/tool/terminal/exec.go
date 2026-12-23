@@ -177,9 +177,9 @@ func (tool *ExecTool) Execute(ctx context.Context, call entity.ToolCall, emit se
 	case exit.Signal != "":
 		status = exit.Signal
 		if exit.KilledByMemoryLimit {
-			// The scope's oom counters — not the bare signal — confirm the
-			// kernel OOM killer ended this run inside its memory budget.
-			status = "killed by memory limit"
+			// The slice's oom counters — not the bare signal — confirm the
+			// kernel OOM killer ended this run under the shared memory cap.
+			status = "killed: out of memory"
 		}
 	case exit.Err != nil:
 		status = fmt.Sprintf("%v", exit.Err)

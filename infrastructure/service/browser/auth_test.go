@@ -222,3 +222,24 @@ func TestSessionNavigateCancelsOpenPrompt(t *testing.T) {
 	}
 	awaitTitle(t, ctx, s, "plain")
 }
+
+// StopLoading halts the load and declines the open prompt with it — the
+// challenge belonged to the load that was stopped, so the prompt must not
+// outlive it.
+func TestSessionStopLoadingCancelsOpenPrompt(t *testing.T) {
+	srv := authServer(t)
+	s, ctx := openAuthSession(t, "c-auth-stop")
+	if err := s.Navigate(ctx, srv.URL); err != nil {
+		t.Fatal(err)
+	}
+	awaitAuthPrompt(t, s)
+	if err := s.StopLoading(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.State().AuthPrompt; got != nil {
+		t.Fatalf("prompt survived StopLoading: %+v", got)
+	}
+	waitUntil(t, 10*time.Second, "the stopped load to settle", func() bool {
+		return !s.State().Page.Loading
+	})
+}

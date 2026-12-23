@@ -108,10 +108,7 @@ func TestMemoryConsolidationEval(t *testing.T) {
 	if !cfg.Models.Utility.Assigned() {
 		t.Skip("no utility model is assigned in " + boot.ConfigPath() + " — Settings → Models")
 	}
-	eng, err := compose(cfg, boot.Secrets(), boot.ConfigPath(), t.TempDir(), testCredentials{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	eng := composeTest(t, cfg, boot.Secrets(), boot.ConfigPath(), t.TempDir(), testCredentials{})
 	t.Cleanup(func() { eng.conversations.Shutdown(context.Background()); eng.logger.Close(); eng.db.Close() })
 	eng.conversations.UseUtility(func() appconversation.UtilityRole {
 		return appconversation.UtilityRole{Provider: cfg.Models.Utility.Provider, Model: cfg.Models.Utility.Model}

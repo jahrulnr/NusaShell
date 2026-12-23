@@ -71,7 +71,7 @@ function App() {
         ${desktopNav}
         ${!compact && html`<${PaneSplitter} key=${widthPref} edge="left" label="Resize threads sidebar" panelRef=${sidebar} pref=${widthPref} />`}
       </aside>
-      ${s.sidebarOpen && html`<div class="md:hidden fixed inset-0 z-40 flex" onKeyDown=${(e) => e.key === 'Escape' && close()}>
+      ${s.sidebarOpen && html`<div class="md:hidden fixed inset-0 z-40 flex" data-overlay=${''} onKeyDown=${(e) => e.key === 'Escape' && close()}>
         <div class="w-[min(300px,86vw)] h-full border-r border-line shadow-pop">${drawerNav}</div>
         <button class="flex-1 bg-black/50" aria-label="Close sidebar" onClick=${close}></button>
       </div>`}

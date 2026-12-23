@@ -147,6 +147,7 @@ func TestCleanTitle(t *testing.T) {
 		"**Fixing the login bug.**":    "Fixing the login bug",
 		"# Title: “Deploy plan”\nmore": "Deploy plan",
 		"  ":                           "",
+		"Hey! I'm SubQ, made by Subquadratic. Here's a quick sense of what I can do:": "",
 	} {
 		if got := cleanTitle(in); got != want {
 			t.Fatalf("cleanTitle(%q) = %q, want %q", in, got, want)
@@ -299,6 +300,10 @@ func TestAutoTitleReadsOwnerLineOnly(t *testing.T) {
 	}
 	if !strings.Contains(raw, "what day do we deploy?") {
 		t.Fatalf("owner line missing from the title prompt:\n%s", raw)
+	}
+	// Quoted, not bare: the request reads as naming, not as a message to answer.
+	if !strings.Contains(raw, "do not answer it") {
+		t.Fatalf("owner line reached the title model unframed:\n%s", raw)
 	}
 	got, err := app.deps.Convs.Load(ctx, "c_title_owner")
 	if err != nil {

@@ -316,22 +316,36 @@ test('no saved login for the origin means no use-saved-login button', async () =
   done();
 });
 
-test('an unanswered prompt that times out shows the status line; an answered one does not', async () => {
-  // Unanswered: the status drops the id and the line appears.
+test('a prompt that closes takes its card and leaves no notice', async () => {
+  // The status drops the prompt without an answer from this panel — an
+  // agent, another window, or the timer: the card is gone, no notice.
   const { host, show, done } = await mount({ authPrompt: PROMPT });
   await until('the card', () => authCard(host));
   show(browser({ native: true, tabs: TABS }));
-  await until('the timeout line', () => textOf(host, 'The sign-in prompt timed out. Reload the page to try again.'));
-  assert.ok(!authCard(host), 'the card closed with the prompt');
+  await until('the card gone', () => !authCard(host));
+  assert.ok(!/timed out/i.test(host.textContent), 'a dropped prompt is not a timeout');
   done();
 
-  // Answered: cancel succeeds, the prompt drops, no line.
+  // The panel's own Cancel, then the prompt drops: the same.
   const m2 = await mount({ authPrompt: { ...PROMPT, id: 'p9' } });
   await until('the second card', () => authCard(m2.host));
   button(authCard(m2.host), 'Cancel').click();
   await until('the auth post', () => posts('/browser/auth').length >= 1);
   m2.show(browser({ native: true, tabs: TABS }));
   await sleep(50);
-  assert.ok(!textOf(m2.host, 'The sign-in prompt timed out'), 'an answered prompt is not a timeout');
+  assert.ok(!authCard(m2.host), 'the answered prompt’s card closed');
+  assert.ok(!/timed out/i.test(m2.host.textContent), 'an answered prompt is not a timeout');
   m2.done();
+
+  // A new prompt id keeps the card with fresh, empty fields.
+  const m3 = await mount({ authPrompt: PROMPT });
+  await until('the third card', () => authCard(m3.host));
+  const [user, pass] = cardInputs(authCard(m3.host));
+  setInput(user, 'jane');
+  setInput(pass, 's3cret');
+  await sleep(10);
+  m3.show(browser({ native: true, tabs: TABS, authPrompt: { ...PROMPT, id: 'p2' } }));
+  await until('the replaced card', () => authCard(m3.host) && cardInputs(authCard(m3.host))[0].value === '');
+  assert.equal(cardInputs(authCard(m3.host))[1].value, '', 'the password field is empty too');
+  m3.done();
 });

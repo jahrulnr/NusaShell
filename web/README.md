@@ -48,6 +48,14 @@ and footer and scrolls itself, so the footer sits at the panel's bottom;
 `scroll="list"` in a dialog body, where the list has a
 height cap; there is no default.
 
+Anything that closes on a click outside it must stop the header rows from
+dragging the window while it is open, or NusaShell Desktop takes that click as
+the start of a drag and the page never sees it. One rule in `styles/app.css`
+does this for an open `<dialog>`, a top-layer popover, an open `Select` list,
+and any element with `data-overlay`. An overlay you build yourself carries
+`data-overlay` for as long as it is open. Test it with a real pointer: a click
+sent through DevTools or Playwright skips the drag region and always works.
+
 ## No native widgets
 
 Nothing the browser draws as chrome appears in the app, so it looks the same
@@ -348,11 +356,16 @@ not-found view (`MissingView`).
   preload exposed `window.nusashellDesktop.windowControl`
   (`lib/desktopshell.js`), so a browser never sees the buttons.
 - **Side panels.** On desktop the threads sidebar and the thread's side
-  pane (Browser/Files/Git/Board/Terminal; Board only in a project, Git only
-  when a folder of the place is a repository) drag from a divider on the panel's edge
+  pane (Browser/Files/Git/Board/Terminal/Workers; Board only in a project, Git
+  only when a folder of the place is a repository, Workers only while the thread
+  has workers) drag from a divider on the panel's edge
   next to the chat; the handle also takes arrow keys (Shift for bigger
-  steps, Home/End for the bounds), and the width is remembered. The chat
-  keeps at least the space its CSS reserves. The browser panel's device
+  steps, Home/End for the bounds), and the width is remembered. Its centre
+  line alone marks hover, drag, and keyboard focus; it draws no outline. The
+  chat keeps at least the space its CSS reserves. When the pane is too narrow
+  for its tabs' words, the tabs keep only their icons: the pane's own width
+  decides, not the window's. If the icons still do not fit, the tab strip
+  scrolls, and the close button stays outside it. The browser panel's device
   options track the session's preset from the live-state socket: Responsive
   sizes the tab to the pane and follows it as the pane resizes, while the
   fixed presets and Custom keep their viewport. On narrow screens the

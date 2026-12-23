@@ -221,3 +221,30 @@ test('a collapsed selection unmounts the bar', async () => {
     pageSel = null;
   }
 });
+
+// The bar is an overlay too: while it shows, header drag regions stand down
+// so a press beside it reaches the page and clears the selection.
+test('the bar carries data-overlay only while a selection holds it open', async () => {
+  card.w = 416;
+  card.h = 88;
+  pageSel = liveSel;
+  const host = mount();
+  try {
+    assert.equal(doc.querySelector('[data-overlay]'), null, 'a closed bar still marks an overlay');
+    await until(() => {
+      doc.dispatchEvent(new Ev('selectionchange'));
+      return doc.querySelector('.selection-bar');
+    }, 'the bar did not mount');
+    const bar = doc.querySelector('.selection-bar');
+    assert.ok(bar.hasAttribute('data-overlay'), 'the open bar lacks data-overlay');
+    pageSel = { isCollapsed: true, rangeCount: 0, getRangeAt: () => { throw new Error('no range'); }, toString: () => '', removeAllRanges() {} };
+    await until(() => {
+      doc.dispatchEvent(new Ev('selectionchange'));
+      return !doc.querySelector('.selection-bar');
+    }, 'the bar did not unmount');
+    assert.equal(doc.querySelector('[data-overlay]'), null, 'the marker outlived the bar');
+  } finally {
+    render(null, host);
+    pageSel = null;
+  }
+});

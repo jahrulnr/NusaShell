@@ -209,14 +209,16 @@ func validate(raw []byte, strict bool) (Config, error) {
 // owners' files still carry it, but the feature is gone and nothing
 // reads the key. "terminal.memory.aggregate_fraction" is the same rolling
 // development build story: it named the memory pool one workload's cap was
-// reserved against, and the admission rule became the workload slot count
-// terminal.memory.max_workloads. "conversation.auto_continue_window"
+// reserved against. 0.2.0 wrote terminal.memory.per_job_max and
+// terminal.memory.max_workloads; the count is gone, and the per-workload
+// cap is dropped rather than reused because it is the wrong value for the
+// total that terminal.memory.max bounds. "conversation.auto_continue_window"
 // shipped in 0.2.0 and bounded how long after the cut an automatic
 // continuation could run; the window measured the wrong dimension —
 // downtime the harness was dead for is not staleness — and the crash-loop
 // budget became the only bound. Dropping the keys before the strict
 // decode keeps every other unknown key rejected.
-var retiredKeys = []string{"tools", "skills.review.max_iterations", "symbols", "terminal.memory.aggregate_fraction", "conversation.auto_continue_window"}
+var retiredKeys = []string{"tools", "skills.review.max_iterations", "symbols", "terminal.memory.aggregate_fraction", "terminal.memory.per_job_max", "terminal.memory.max_workloads", "conversation.auto_continue_window"}
 
 // dropRetiredKeys removes retired keys from a config document ahead of
 // strict decoding. A document that does not unmarshal as a JSON object is

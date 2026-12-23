@@ -335,3 +335,25 @@ test('tool errors keep their code, the removed snapshot is unknown, and unexpect
   assert.equal(removed.error.code, -32602);
   assert.equal(removed.error.message, 'Unknown tool');
 });
+
+// #381: Core's cancel omits username and password entirely — the schema
+// marks them optional so the call reaches authAnswer instead of failing
+// validation, and the answer comes back { answered: true }.
+test('auth_answer cancel reaches the bridge with exactly Core\'s keys', async (t) => {
+  const seen = [];
+  const browser = {
+    authAnswer: (args) => { seen.push(args); return { answered: true }; },
+  };
+  const bridge = await startBrowserMCP(browser, token);
+  t.after(() => bridge.close());
+  const list = await post(bridge.url, rpc('tools/list'), { 'MCP-Protocol-Version': '2025-06-18' });
+  const auth = list.reply.result.tools.find(({ name }) => name === 'native_browser_auth_answer');
+  assert.deepEqual(auth.inputSchema.required, ['roomId', 'tabId', 'id', 'cancel']);
+  const reply = await post(bridge.url, rpc('tools/call', {
+    name: 'native_browser_auth_answer',
+    arguments: { roomId: 'r1', tabId: 't1', id: '0123456789abcdef', cancel: true },
+  }));
+  assert.equal(reply.reply.result.isError, undefined);
+  assert.deepEqual(reply.reply.result.structuredContent, { answered: true });
+  assert.deepEqual(seen, [{ roomId: 'r1', tabId: 't1', id: '0123456789abcdef', cancel: true }]);
+});

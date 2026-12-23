@@ -1235,9 +1235,15 @@ class NativeBrowser {
 
   async reload({ roomId, tabId, hard, wait }) {
     const tab = this.#tab(roomId, tabId);
+    // A tab that never committed its target still shows about:blank —
+    // reloading would only reload the blank page, so the pending target
+    // is what gets loaded instead, for a hard reload too.
+    const target = tab.blank && tab.navTarget ? tab.navTarget : null;
     if (!wait) {
       return this.#operation(tab, async () => {
-        if (hard) tab.contents.reloadIgnoringCache(); else tab.contents.reload();
+        if (target) {
+          tab.contents.loadURL(target).catch(() => {});
+        } else if (hard) tab.contents.reloadIgnoringCache(); else tab.contents.reload();
         return this.#pageResult(tab);
       }, { live: true });
     }
@@ -1248,24 +1254,26 @@ class NativeBrowser {
       // rejects it — -3 is the aborted load the reload itself replaces.
       // The listeners arm before the reload call, inside start, so no
       // settle event can be missed.
-      await this.#load(tab, () => new Promise((resolve, reject) => {
-        const finish = (settle, value) => {
-          contents.removeListener('did-stop-loading', onStop);
-          contents.removeListener('did-fail-load', onFailLoad);
-          settle(value);
-        };
-        const onStop = () => finish(resolve);
-        // A plain error, not BrowserToolError: #load maps it like a
-        // failed loadURL, so a pending certificate answers
-        // certificate_untrusted before the generic navigation_failed.
-        const onFailLoad = (_event, code, description, _url, isMainFrame) => {
-          if (isMainFrame === false || code === LOAD_ABORTED) return;
-          finish(reject, new Error(description || String(code)));
-        };
-        contents.once('did-stop-loading', onStop);
-        contents.on('did-fail-load', onFailLoad);
-        if (hard) contents.reloadIgnoringCache(); else contents.reload();
-      }));
+      await this.#load(tab, () => target
+        ? contents.loadURL(target)
+        : new Promise((resolve, reject) => {
+          const finish = (settle, value) => {
+            contents.removeListener('did-stop-loading', onStop);
+            contents.removeListener('did-fail-load', onFailLoad);
+            settle(value);
+          };
+          const onStop = () => finish(resolve);
+          // A plain error, not BrowserToolError: #load maps it like a
+          // failed loadURL, so a pending certificate answers
+          // certificate_untrusted before the generic navigation_failed.
+          const onFailLoad = (_event, code, description, _url, isMainFrame) => {
+            if (isMainFrame === false || code === LOAD_ABORTED) return;
+            finish(reject, new Error(description || String(code)));
+          };
+          contents.once('did-stop-loading', onStop);
+          contents.on('did-fail-load', onFailLoad);
+          if (hard) contents.reloadIgnoringCache(); else contents.reload();
+        }));
       return this.#pageResult(tab);
     });
   }
@@ -1273,7 +1281,10 @@ class NativeBrowser {
   async stop({ roomId, tabId }) {
     const tab = this.#tab(roomId, tabId);
     return this.#operation(tab, async () => {
+      // Stop first, then decline the prompt: the other order lets the
+      // 401 page start committing before the load is halted.
       tab.contents.stop();
+      settleAuthPrompt(tab);
       return this.#pageResult(tab);
     }, { live: true });
   }
@@ -1543,6 +1554,9 @@ class NativeBrowser {
       const prompt = tab.authPrompt;
       if (!prompt || prompt.id !== id) {
         throw new BrowserToolError('no_auth_prompt: The sign-in prompt is no longer open');
+      }
+      if (!cancel && (username === undefined || password === undefined)) {
+        throw new BrowserToolError('invalid_arguments: username and password are required unless cancel is true');
       }
       if (cancel) settleAuthPrompt(tab);
       else settleAuthPrompt(tab, username, password);

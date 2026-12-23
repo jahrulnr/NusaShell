@@ -61,14 +61,14 @@ func (l Local) Open(ctx context.Context, sc dservice.ShellCommand, cols, rows in
 	// boundary — a systemd scope on Linux — so the pty, session
 	// leadership and process group are unchanged. A nil supervisor
 	// (non-serve commands, tests) leaves the launch unwrapped.
-	lease, err := workload.Default().Lease()
+	lease, err := workload.Default().Lease(dservice.WorkloadSurvives)
 	if err != nil {
 		master.Close()
 		slave.Close()
 		return nil, err
 	}
 	if err := lease.Start(cmd); err != nil {
-		lease.Finish()
+		lease.Finish(nil)
 		master.Close()
 		slave.Close()
 		return nil, err
@@ -105,10 +105,11 @@ func (s *session) Write(p []byte) (int, error) { return s.master.Write(p) }
 func (s *session) Resize(cols, rows int) error { return pty.Resize(s.master, cols, rows) }
 func (s *session) Wait() error {
 	err := s.cmd.Wait()
-	// The scope's oom counters — not the bare signal — confirm a
-	// memory-limit kill; the owner sees the cause, not "signal: killed".
-	if s.lease.Finish() {
-		return errors.New("killed by memory limit")
+	// The slice's oom counters — not the bare signal — confirm the
+	// kernel OOM killer ended the shell under the shared memory cap; the
+	// owner sees the cause, not "signal: killed".
+	if s.lease.Finish(err) {
+		return errors.New("killed: out of memory")
 	}
 	return err
 }
@@ -117,9 +118,9 @@ func (s *session) Close() error {
 	s.once.Do(func() {
 		killTree(s.cmd)
 		_ = s.master.Close()
-		// Close can land without a Wait — release the boundary's budget
-		// and stop its events watch either way.
-		s.lease.Finish()
+		// Close can land without a Wait — release the boundary and stop
+		// its events watch either way.
+		s.lease.Finish(nil)
 	})
 	return nil
 }

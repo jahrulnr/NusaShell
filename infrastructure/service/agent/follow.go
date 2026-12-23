@@ -28,7 +28,9 @@ var heldRequestTimeout = 2 * time.Minute
 // backgroundTaskIdleCeiling is how long after the last background-task
 // sighting the idle reaper still leaves the process alone: an agent that
 // launched background work may wake itself and report on it up to this
-// long after the launch was last seen. Tests shrink it.
+// long after the launch was last seen. A process whose agent left a
+// terminal running gets the same window — the command may still be the
+// agent's work. Tests shrink it.
 var backgroundTaskIdleCeiling = 6 * time.Hour
 
 // heldRunMaxUpdates bounds one held run's buffer. Past it the run keeps

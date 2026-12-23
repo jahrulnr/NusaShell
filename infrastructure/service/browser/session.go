@@ -228,13 +228,16 @@ func (s *Session) Reload(ctx context.Context, r dservice.BrowserReload) error {
 	return nil
 }
 
-// StopLoading stops the page's current load.
+// StopLoading stops the page's current load and declines an open sign-in
+// prompt: the stopped load is what the challenge belonged to, so the
+// prompt must not outlive it.
 func (s *Session) StopLoading(ctx context.Context) error {
 	c, cancel := s.call(ctx, callWait)
 	defer cancel()
 	if _, err := chromedp.Call(c, page.StopLoading, cdp.Empty{}); err != nil {
 		return s.fail(err)
 	}
+	s.cancelAuthPrompt(ctx)
 	s.setLoading(false)
 	return nil
 }

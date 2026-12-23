@@ -100,6 +100,22 @@ test('the stylesheet makes header rows drag regions and interactive descendants 
   assert.match(css, /\.window-drag\s+:is\([^)]*\)\s*\{[^}]*-webkit-app-region:\s*no-drag/, 'no no-drag opt-out for header controls');
 });
 
+test('an open overlay turns every header drag region off', () => {
+  const css = fs.readFileSync(new URL('../styles/app.css', import.meta.url), 'utf8');
+  const rule = css.match(/:root:has\(([^)]*)\)\s*\.window-drag\s*\{([^}]*)\}/);
+  assert.ok(rule, 'no :root:has(...) .window-drag rule — an overlay inside a header stays a drag region');
+  for (const cond of ['dialog[open]', ':popover-open', '[data-overlay]', '.ss-content.ss-open']) {
+    assert.ok(rule[1].includes(cond), `the overlay rule does not name ${cond}`);
+  }
+  assert.match(rule[2], /-webkit-app-region:\s*no-drag/, 'the overlay rule does not set no-drag');
+});
+
+test('the sidebar drawer marks itself data-overlay while open', () => {
+  const src = fs.readFileSync(new URL('../app.js', import.meta.url), 'utf8');
+  const drawer = src.match(/sidebarOpen\s*&&[\s\S]{0,300}?data-overlay/);
+  assert.ok(drawer, 'the drawer root lost its data-overlay marker');
+});
+
 test('the slot alone renders empty without the bridge and the card with it', () => {
   delete globalThis.nusashellDesktop;
   const plain = mountControls();
