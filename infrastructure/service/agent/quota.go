@@ -25,7 +25,7 @@ var _ dservice.AgentQuotaSource = (*Runtime)(nil)
 // an empty one, so a process that holds no session is asked through a
 // throwaway session, opened and discarded like Models' catalog probe.
 func (r *Runtime) Quota(ctx context.Context, a *aggregate.Agent) (valueobject.PlanUsage, error) {
-	p, err := r.ensureProc(ctx, a)
+	p, end, err := r.acquireProc(ctx, a)
 	if err != nil {
 		var rpcErr *acp.RPCError
 		if errors.As(err, &rpcErr) && rpcErr.Code == acp.CodeAuthRequired {
@@ -33,7 +33,7 @@ func (r *Runtime) Quota(ctx context.Context, a *aggregate.Agent) (valueobject.Pl
 		}
 		return valueobject.PlanUsage{}, err
 	}
-	defer p.begin()()
+	defer end()
 	caps := p.client.Capabilities()
 	if !caps.SupportsQuota() {
 		return valueobject.PlanUsage{}, errors.New("this agent version does not report plan usage — update the agent")

@@ -395,12 +395,13 @@ func (r *Runtime) Follow(ctx context.Context, p dservice.AgentFollow, onEvent ev
 	}
 	r.mu.Lock()
 	s := r.sessions[p.Conversation.ID()]
-	r.mu.Unlock()
 	if s == nil {
+		r.mu.Unlock()
 		return nil
 	}
 	proc := s.proc
 	end := proc.begin()
+	r.mu.Unlock()
 	defer end()
 
 	sink := newTurnSink(ctx, onEvent, approve)

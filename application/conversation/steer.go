@@ -370,6 +370,7 @@ func (app *ConversationApp) NextTurn(convID string, in valueobject.UserInput, or
 		Annotations: in.Annotations,
 		Chat:        in.Chat,
 		Origin:      origin,
+		InputOrigin: in.Origin,
 	})
 	return err
 }
@@ -394,5 +395,5 @@ func (app *ConversationApp) RecallSteer(convID string) (string, bool) {
 // through SteerInput instead. agentOverride names the agent the event's turn
 // will run when it differs from the room's stored one.
 func (app *ConversationApp) AcceptEvent(ctx context.Context, convID, body string, ev valueobject.SystemEvent, agentOverride string) (*entity.Message, error) {
-	return app.persistAcceptedLine(ctx, convID, valueobject.UserInput{Text: body, Event: &ev}, false, agentOverride)
+	return app.persistAcceptedLine(ctx, convID, valueobject.UserInput{Text: body, Event: &ev, Origin: enum.TurnOriginEvent}, false, agentOverride)
 }

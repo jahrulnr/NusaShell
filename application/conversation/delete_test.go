@@ -606,3 +606,85 @@ func TestDeleteReportIdleRefusesBusyRoom(t *testing.T) {
 	}
 	waitWorkers(t, app, 0)
 }
+
+// An idle-guarded delete refused on a busy lead must leave the pair
+// untouched: the sidekick reset lives inside the admitted delete job, so
+// the refusal never reaches it. Once the lead goes idle the same guarded
+// delete takes the sidekick down with it.
+func TestIdleGuardedDeleteLeavesBusyLeadAndSidekick(t *testing.T) {
+	release := make(chan struct{})
+	var gate atomic.Bool
+	entered := make(chan struct{})
+	var enteredOnce sync.Once
+	app, _ := fixtureAt(t, t.TempDir(), func(w http.ResponseWriter, r *http.Request) {
+		if gate.Load() {
+			enteredOnce.Do(func() { close(entered) })
+			<-release
+		}
+		okHandler(w, r)
+	}, nil)
+	ctx := t.Context()
+
+	for _, room := range []struct{ id, lead string }{{"lead", ""}, {"side", "lead"}} {
+		conv, err := aggregate.NewConversation(room.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if room.lead != "" {
+			if err := conv.SetSidekickOf(room.lead); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := app.deps.Convs.Save(ctx, conv); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	gate.Store(true)
+	sent := make(chan error, 1)
+	go func() {
+		_, err := app.Send(ctx, "lead", "gw1", "m1", "hold", nil, appjob.SendOptions{}, nil)
+		sent <- err
+	}()
+	select {
+	case <-entered: // the lead is provably holding its upstream
+	case <-time.After(10 * time.Second):
+		t.Fatal("lead send did not reach the upstream")
+	}
+
+	if _, err := app.DeleteReport(ctx, "lead", true); err == nil ||
+		apperror.As(err).StatusCode() != apperror.StatusConflict {
+		t.Fatalf("busy lead's idle delete = %v, want 409", err)
+	}
+	for _, id := range []string{"lead", "side"} {
+		if _, err := app.deps.Convs.Info(ctx, id); err != nil {
+			t.Fatalf("room %s must survive the refused delete: %v", id, err)
+		}
+	}
+
+	// The refused delete canceled nothing: the running turn finishes,
+	// and the sidekick still takes work.
+	close(release)
+	select {
+	case err := <-sent:
+		if err != nil {
+			t.Fatalf("lead send after release: %v", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("lead send did not finish after release")
+	}
+	waitIdle(t, app, "lead")
+	if _, err := app.Send(ctx, "side", "gw1", "m1", "still here", nil, appjob.SendOptions{}, nil); err != nil {
+		t.Fatalf("sidekick send after the refusal: %v", err)
+	}
+	waitIdle(t, app, "side")
+
+	if _, err := app.DeleteReport(ctx, "lead", true); err != nil {
+		t.Fatalf("idle delete of the now-quiet lead: %v", err)
+	}
+	for _, id := range []string{"lead", "side"} {
+		if _, err := app.deps.Convs.Info(ctx, id); apperror.As(err).StatusCode() != apperror.StatusNotFound {
+			t.Fatalf("room %s must be gone after the admitted delete: %v", id, err)
+		}
+	}
+}

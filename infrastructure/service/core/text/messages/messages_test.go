@@ -82,6 +82,9 @@ func TestUnaryRoundtrip(t *testing.T) {
 		if r.Header.Get("anthropic-version") == "" {
 			t.Error("missing anthropic-version header")
 		}
+		if got := r.Header.Get("User-Agent"); got != wire.UserAgent() {
+			t.Errorf("User-Agent = %q, want %q", got, wire.UserAgent())
+		}
 		captured = decodeReq(t, r)
 		w.Header().Set("request-id", "req-1")
 		json.NewEncoder(w).Encode(map[string]any{

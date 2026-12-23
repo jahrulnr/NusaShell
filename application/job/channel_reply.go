@@ -12,7 +12,7 @@ import (
 )
 
 // captureChannelReply fills the channel fact's reply fields with this
-// turn's own answer — the last assistant line with text or media after
+// turn's own answer — the closing text of the last assistant line after
 // the input — so the channel delivers the answer that ran, never a later
 // room tail. The scan stops at the input and at any guard line, so a
 // replacement round reads its own answer, never the withheld one. Send
@@ -42,9 +42,9 @@ func (d Deps) captureChannelReply(ctx context.Context, convID string, conv *aggr
 				}
 				continue
 			}
-			if m.Role() == enum.RoleAssistant && (strings.TrimSpace(m.Content()) != "" || len(m.Media()) > 0) {
+			if m.Role() == enum.RoleAssistant && (strings.TrimSpace(m.Closing()) != "" || len(m.Media()) > 0) {
 				f.ReplyID = m.ID()
-				f.ReplyText = m.Content()
+				f.ReplyText = m.Closing()
 				f.ReplyMedia = slices.Clone(m.Media())
 				break
 			}

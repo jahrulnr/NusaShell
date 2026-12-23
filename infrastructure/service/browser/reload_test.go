@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -225,5 +226,506 @@ func TestSessionReloadWaitReplacesPendingLoad(t *testing.T) {
 	var doc int64
 	if err := json.Unmarshal(raw, &doc); err != nil || doc != 2 {
 		t.Fatalf("window.doc = %s, want the second document", raw)
+	}
+}
+
+// pathHits counts a test server's requests per path.
+type pathHits struct {
+	mu sync.Mutex
+	m  map[string]int64
+}
+
+func (h *pathHits) add(path string) {
+	h.mu.Lock()
+	h.m[path]++
+	h.mu.Unlock()
+}
+
+func (h *pathHits) get(path string) int64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.m[path]
+}
+
+// challengedServer answers every path but the favicon with a Basic
+// challenge (realm "probe") until the request carries user:pass, then
+// <title>ok</title>; hits counts each challenged path.
+func challengedServer(t *testing.T, hits *pathHits) *httptest.Server {
+	t.Helper()
+	good := "Basic " + base64.StdEncoding.EncodeToString([]byte("user:pass"))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		if r.URL.Path == "/favicon.ico" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		hits.add(r.URL.Path)
+		if r.Header.Get("Authorization") != good {
+			w.Header().Set("WWW-Authenticate", `Basic realm="probe"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`<title>denied</title>`))
+			return
+		}
+		_, _ = w.Write([]byte(`<title>ok</title>`))
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// awaitNavReturn fails the test when a navigation goroutine does not answer
+// within d of StopLoading.
+func awaitNavReturn(t *testing.T, nav <-chan error, d time.Duration) {
+	t.Helper()
+	select {
+	case <-nav:
+	case <-time.After(d):
+		t.Fatal("the stopped navigation did not return")
+	}
+}
+
+// A tab whose first page was stopped before it opened has nothing to
+// reload: Reload loads the address the tab was asked for instead, so the
+// site sees a new request and its sign-in prompt returns — for a plain, a
+// hard, and a waited reload. The unwaited ones run on a context the test
+// cancels as soon as Reload returns, proving the load outlives its caller.
+func TestSessionReloadAfterStopOnUnopenedTab(t *testing.T) {
+	for _, r := range []dservice.BrowserReload{{}, {Hard: true}, {Wait: true}} {
+		t.Run(fmt.Sprintf("hard=%t wait=%t", r.Hard, r.Wait), func(t *testing.T) {
+			hits := &pathHits{m: map[string]int64{}}
+			srv := challengedServer(t, hits)
+			m := newTabManager(t)
+			ctx := tabCtx(t)
+			s, err := m.Open(ctx, "c-reload-unopened")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Navigate(ctx, srv.URL); err != nil {
+				t.Fatal(err)
+			}
+			awaitAuthPrompt(t, s)
+			if err := s.StopLoading(ctx); err != nil {
+				t.Fatal(err)
+			}
+			waitUntil(t, 10*time.Second, "the stopped tab on its blank page", func() bool {
+				return s.State().AuthPrompt == nil && s.Page().URL == "about:blank"
+			})
+			before := hits.get("/")
+			rctx := ctx
+			var cancel context.CancelFunc
+			if !r.Wait {
+				rctx, cancel = context.WithCancel(ctx)
+			}
+			start := time.Now()
+			err = s.Reload(rctx, r)
+			if cancel != nil {
+				cancel()
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if took := time.Since(start); took > 10*time.Second {
+				t.Fatalf("reload took %v", took)
+			}
+			waitUntil(t, 10*time.Second, "the reloaded address's request", func() bool {
+				return hits.get("/") > before
+			})
+			p := awaitAuthPrompt(t, s)
+			if p.Origin != srv.URL {
+				t.Fatalf("prompt origin = %q, want %q", p.Origin, srv.URL)
+			}
+			if err := s.AnswerAuth(ctx, p.ID, false, "user", "pass"); err != nil {
+				t.Fatal(err)
+			}
+			awaitTitle(t, ctx, s, "ok")
+		})
+	}
+}
+
+// The stopped first load may still be parked on the server: the reload's
+// own request is a new one, and a waited reload answers with the page it
+// loads — two document requests in all.
+func TestSessionReloadAfterStopSlowFirstPage(t *testing.T) {
+	var docHits atomic.Int64
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/favicon.ico" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if docHits.Add(1) == 1 {
+			<-release
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<title>loaded</title>`))
+	}))
+	t.Cleanup(func() {
+		close(release)
+		srv.Close()
+	})
+	m := newTabManager(t)
+	ctx := tabCtx(t)
+	s, err := m.Open(ctx, "c-reload-slow-first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nav := make(chan error, 1)
+	go func() { nav <- s.Navigate(ctx, srv.URL) }()
+	waitUntil(t, 10*time.Second, "the held document request", func() bool {
+		return docHits.Load() == 1
+	})
+	if err := s.StopLoading(ctx); err != nil {
+		t.Fatal(err)
+	}
+	awaitNavReturn(t, nav, 10*time.Second)
+	if err := s.Reload(ctx, dservice.BrowserReload{Wait: true}); err != nil {
+		t.Fatal(err)
+	}
+	awaitTitle(t, ctx, s, "loaded")
+	if got := docHits.Load(); got != 2 {
+		t.Fatalf("document requests = %d, want 2", got)
+	}
+}
+
+// A tab that already shows a page reloads that page: the stopped
+// navigation never committed, so /one is asked again and /held only once.
+func TestSessionReloadAfterStopKeepsShownPage(t *testing.T) {
+	hits := &pathHits{m: map[string]int64{}}
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		if r.URL.Path == "/favicon.ico" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		hits.add(r.URL.Path)
+		if r.URL.Path == "/held" {
+			<-release
+			_, _ = w.Write([]byte(`<title>held</title>`))
+			return
+		}
+		_, _ = fmt.Fprintf(w, `<title>%s</title>`, strings.TrimPrefix(r.URL.Path, "/"))
+	}))
+	t.Cleanup(func() {
+		close(release)
+		srv.Close()
+	})
+	m := newTabManager(t)
+	ctx := tabCtx(t)
+	s, err := m.Open(ctx, "c-reload-shown-page")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Navigate(ctx, srv.URL+"/one"); err != nil {
+		t.Fatal(err)
+	}
+	nav := make(chan error, 1)
+	go func() { nav <- s.Navigate(ctx, srv.URL+"/held") }()
+	waitUntil(t, 10*time.Second, "the held page's request", func() bool {
+		return hits.get("/held") == 1
+	})
+	if err := s.StopLoading(ctx); err != nil {
+		t.Fatal(err)
+	}
+	awaitNavReturn(t, nav, 10*time.Second)
+	if err := s.Reload(ctx, dservice.BrowserReload{Wait: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := hits.get("/one"); got != 2 {
+		t.Fatalf("/one requests = %d, want the reload's second", got)
+	}
+	if got := hits.get("/held"); got != 1 {
+		t.Fatalf("/held requests = %d, want only the stopped one", got)
+	}
+	if got := s.Page().URL; got != srv.URL+"/one" {
+		t.Fatalf("page url = %q, want %q", got, srv.URL+"/one")
+	}
+}
+
+// A reload while the first page's sign-in prompt is still open stops the
+// parked load and asks the site again: the fresh challenge opens a new
+// prompt with a new id, and its answer loads the page — for every reload
+// kind. The unwaited ones run on a context the test cancels as soon as
+// Reload returns.
+func TestSessionReloadWithOpenAuthPrompt(t *testing.T) {
+	for _, r := range []dservice.BrowserReload{{}, {Hard: true}, {Wait: true}} {
+		t.Run(fmt.Sprintf("hard=%t wait=%t", r.Hard, r.Wait), func(t *testing.T) {
+			hits := &pathHits{m: map[string]int64{}}
+			srv := challengedServer(t, hits)
+			m := newTabManager(t)
+			ctx := tabCtx(t)
+			s, err := m.Open(ctx, "c-reload-open-prompt")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Navigate(ctx, srv.URL); err != nil {
+				t.Fatal(err)
+			}
+			first := awaitAuthPrompt(t, s)
+			rctx := ctx
+			var cancel context.CancelFunc
+			if !r.Wait {
+				rctx, cancel = context.WithCancel(ctx)
+			}
+			err = s.Reload(rctx, r)
+			if cancel != nil {
+				cancel()
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var next *dservice.BrowserAuthPrompt
+			waitUntil(t, 10*time.Second, "a fresh sign-in prompt", func() bool {
+				next = s.State().AuthPrompt
+				return next != nil && next.ID != first.ID
+			})
+			if err := s.AnswerAuth(ctx, next.ID, false, "user", "pass"); err != nil {
+				t.Fatal(err)
+			}
+			awaitTitle(t, ctx, s, "ok")
+		})
+	}
+}
+
+// Navigating to the same challenged address while its prompt is open must
+// stop the parked load before asking the server again.
+// Opening the same address again while its first page waits on a sign-in
+// asks the site anew: a fresh request, a fresh prompt, no aborted load.
+func TestSessionNavigateSameAddressWithOpenAuthPrompt(t *testing.T) {
+	hits := &pathHits{m: map[string]int64{}}
+	srv := challengedServer(t, hits)
+	m := newTabManager(t)
+	ctx := tabCtx(t)
+	s, err := m.Open(ctx, "c-navigate-same-auth")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := srv.URL + "/same"
+	if err := s.Navigate(ctx, address); err != nil {
+		t.Fatal(err)
+	}
+	first := awaitAuthPrompt(t, s)
+	before := hits.get("/same")
+	if err := s.Navigate(ctx, address); err != nil {
+		t.Fatalf("second Navigate: %v", err)
+	}
+	if got := hits.get("/same"); got <= before {
+		t.Fatalf("/same requests = %d, want a fresh request after %d", got, before)
+	}
+	var next *dservice.BrowserAuthPrompt
+	waitUntil(t, 10*time.Second, "a fresh sign-in prompt", func() bool {
+		next = s.State().AuthPrompt
+		return next != nil && next.ID != first.ID
+	})
+	if err := s.AnswerAuth(ctx, next.ID, false, "user", "pass"); err != nil {
+		t.Fatal(err)
+	}
+	awaitTitle(t, ctx, s, "ok")
+}
+
+// nonChallengedAuthServer challenges /challenge and serves ordinary pages on
+// every other path, letting tests replace a parked navigation with a page.
+func nonChallengedAuthServer(t *testing.T, hits *pathHits) *httptest.Server {
+	t.Helper()
+	good := "Basic " + base64.StdEncoding.EncodeToString([]byte("user:pass"))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		if r.URL.Path == "/favicon.ico" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		hits.add(r.URL.Path)
+		if r.URL.Path == "/challenge" && r.Header.Get("Authorization") != good {
+			w.Header().Set("WWW-Authenticate", `Basic realm="probe"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`<title>denied</title>`))
+			return
+		}
+		_, _ = fmt.Fprintf(w, `<title>%s</title>`, strings.TrimPrefix(r.URL.Path, "/"))
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// The same holds for another address that asks for a sign-in.
+func TestSessionNavigateAnotherPathWithOpenAuthPrompt(t *testing.T) {
+	for _, path := range []string{"/one", "/two"} {
+		t.Run(path, func(t *testing.T) {
+			hits := &pathHits{m: map[string]int64{}}
+			srv := challengedServer(t, hits)
+			m := newTabManager(t)
+			ctx := tabCtx(t)
+			s, err := m.Open(ctx, "c-navigate-other-auth")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Navigate(ctx, srv.URL+"/first"); err != nil {
+				t.Fatal(err)
+			}
+			first := awaitAuthPrompt(t, s)
+			before := hits.get(path)
+			if err := s.Navigate(ctx, srv.URL+path); err != nil {
+				t.Fatalf("Navigate %s: %v", path, err)
+			}
+			if hits.get(path) <= before {
+				t.Fatalf("%s did not receive a fresh request", path)
+			}
+			var next *dservice.BrowserAuthPrompt
+			waitUntil(t, 10*time.Second, "a fresh sign-in prompt", func() bool {
+				next = s.State().AuthPrompt
+				return next != nil && next.ID != first.ID
+			})
+			if err := s.AnswerAuth(ctx, next.ID, false, "user", "pass"); err != nil {
+				t.Fatal(err)
+			}
+			awaitTitle(t, ctx, s, "ok")
+		})
+	}
+}
+
+// A new tab parked on a sign-in prompt can open a page that needs none.
+func TestSessionNavigateWithoutAuthReplacesParkedPrompt(t *testing.T) {
+	hits := &pathHits{m: map[string]int64{}}
+	srv := nonChallengedAuthServer(t, hits)
+	m := newTabManager(t)
+	ctx := tabCtx(t)
+	s, err := m.Open(ctx, "c-navigate-plain-auth")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Navigate(ctx, srv.URL+"/challenge"); err != nil {
+		t.Fatal(err)
+	}
+	awaitAuthPrompt(t, s)
+	if err := s.Navigate(ctx, srv.URL+"/plain"); err != nil {
+		t.Fatal(err)
+	}
+	awaitTitle(t, ctx, s, "plain")
+	if s.State().AuthPrompt != nil {
+		t.Fatal("auth prompt remains after navigating to an unchallenged page")
+	}
+}
+
+// So can a tab that already shows a page.
+func TestSessionNavigateFromShownPageWithPrompt(t *testing.T) {
+	hits := &pathHits{m: map[string]int64{}}
+	srv := nonChallengedAuthServer(t, hits)
+	m := newTabManager(t)
+	ctx := tabCtx(t)
+	s, err := m.Open(ctx, "c-navigate-shown-auth")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Navigate(ctx, srv.URL+"/one"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Navigate(ctx, srv.URL+"/challenge"); err != nil {
+		t.Fatal(err)
+	}
+	awaitAuthPrompt(t, s)
+	if err := s.Navigate(ctx, srv.URL+"/two"); err != nil {
+		t.Fatal(err)
+	}
+	awaitTitle(t, ctx, s, "two")
+	if s.State().AuthPrompt != nil {
+		t.Fatal("auth prompt remains after navigating to /two")
+	}
+}
+
+// Back, with a prompt open, leaves from the page the tab still shows.
+func TestSessionHistoryWithOpenAuthPrompt(t *testing.T) {
+	hits := &pathHits{m: map[string]int64{}}
+	srv := nonChallengedAuthServer(t, hits)
+	m := newTabManager(t)
+	ctx := tabCtx(t)
+	s, err := m.Open(ctx, "c-history-auth")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/one", "/two", "/challenge"} {
+		if err := s.Navigate(ctx, srv.URL+path); err != nil {
+			t.Fatal(err)
+		}
+		if path == "/challenge" {
+			awaitAuthPrompt(t, s)
+		}
+	}
+	if err := s.History(ctx, -1); err != nil {
+		t.Fatal(err)
+	}
+	awaitTitle(t, ctx, s, "one")
+	if s.State().AuthPrompt != nil {
+		t.Fatal("auth prompt remains after history navigation")
+	}
+}
+
+// Reload, with another page's prompt open, reloads the page the tab shows.
+func TestSessionReloadShownPageWithOpenAuthPrompt(t *testing.T) {
+	hits := &pathHits{m: map[string]int64{}}
+	srv := nonChallengedAuthServer(t, hits)
+	m := newTabManager(t)
+	ctx := tabCtx(t)
+	s, err := m.Open(ctx, "c-reload-shown-auth")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Navigate(ctx, srv.URL+"/one"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Navigate(ctx, srv.URL+"/challenge"); err != nil {
+		t.Fatal(err)
+	}
+	awaitAuthPrompt(t, s)
+	before := hits.get("/one")
+	if err := s.Reload(ctx, dservice.BrowserReload{Wait: true}); err != nil {
+		t.Fatal(err)
+	}
+	awaitTitle(t, ctx, s, "one")
+	if got := hits.get("/one"); got != before+1 {
+		t.Fatalf("/one hits = %d, want %d", got, before+1)
+	}
+	if s.State().AuthPrompt != nil {
+		t.Fatal("auth prompt remains after reload")
+	}
+}
+
+// A reload while the first page is still loading stops that load and asks
+// the address again: the server holds the first document request and
+// answers the reload's with the page — a waited reload reports it loaded.
+func TestSessionReloadWhileFirstPageLoads(t *testing.T) {
+	var docHits atomic.Int64
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/favicon.ico" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if docHits.Add(1) == 1 {
+			<-release
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<title>loaded</title>`))
+	}))
+	t.Cleanup(func() {
+		close(release)
+		srv.Close()
+	})
+	m := newTabManager(t)
+	ctx := tabCtx(t)
+	s, err := m.Open(ctx, "c-reload-loading")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nav := make(chan error, 1)
+	go func() { nav <- s.Navigate(ctx, srv.URL) }()
+	waitUntil(t, 10*time.Second, "the held document request", func() bool {
+		return docHits.Load() == 1
+	})
+	if err := s.Reload(ctx, dservice.BrowserReload{Wait: true}); err != nil {
+		t.Fatal(err)
+	}
+	awaitTitle(t, ctx, s, "loaded")
+	awaitNavReturn(t, nav, 10*time.Second)
+	if got := docHits.Load(); got != 2 {
+		t.Fatalf("document requests = %d, want 2", got)
 	}
 }

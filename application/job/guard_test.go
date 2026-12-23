@@ -1085,6 +1085,10 @@ type guardAgent struct {
 	approve []dservice.Approver
 }
 
+func (a *guardAgent) Exclusive(ctx context.Context, _ string, fn func(context.Context) error) error {
+	return fn(ctx)
+}
+
 func (a *guardAgent) Prompt(_ context.Context, p dservice.AgentPrompt, _ event.TurnEventHandler, approve dservice.Approver) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()

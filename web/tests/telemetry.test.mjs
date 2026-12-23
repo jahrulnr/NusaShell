@@ -197,7 +197,11 @@ test('modelValue round-trips through parseModelValue', () => {
 
 test('usageParams/callsParams map the shared filters, omitting empties', () => {
   const f = { ...filters, range: '30d', runtime: 'agent', runtimeId: 'claude', model: 'opus', purpose: 'turn', status: 'error', conversation: 'c_1' };
-  assert.deepEqual(usageParams(f), { range: '30d', runtime: 'agent', runtimeId: 'claude', model: 'opus', purpose: 'turn', conversation: 'c_1' });
+  // The thread filter belongs to the requests listing: /usage never sees
+  // it unless a caller passes it explicitly.
+  assert.deepEqual(usageParams(f), { range: '30d', runtime: 'agent', runtimeId: 'claude', model: 'opus', purpose: 'turn' });
+  assert.equal('conversation' in usageParams(f), false);
+  assert.equal(usageParams(f, { conversation: 'c_1' }).conversation, 'c_1');
   assert.deepEqual(callsParams(f, { before: 7 }), { range: '30d', runtime: 'agent', runtimeId: 'claude', model: 'opus', purpose: 'turn', conversation: 'c_1', status: 'error', before: 7 });
   const bare = usageParams({ ...filters, range: '', runtime: '', runtimeId: '', model: '', purpose: '', conversation: '' });
   assert.deepEqual(Object.entries(bare).filter(([, v]) => v !== undefined), []);

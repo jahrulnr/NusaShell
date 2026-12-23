@@ -34,12 +34,17 @@ let unauthenticated = () => {};
 export function onUnauthenticated(fn) { unauthenticated = fn; }
 
 export async function request(method, path, { body, timeout = TIMEOUT_MS, signal, keepalive = false, contentType, headers: extraHeaders } = {}) {
+  // A signal already aborted — a cancel that landed while a question
+  // was open — rejects the way an in-flight abort does, without a fetch.
+  if (signal?.aborted) throw signal.reason ?? new DOMException('The operation was aborted.', 'AbortError');
   // A Blob/ArrayBuffer/view body goes out byte-for-byte — file uploads and
   // document imports are raw bodies, not JSON. contentType names the wire
   // type; extraHeaders carries request-scoped headers like If-Match.
+  // timeout null means no client deadline: the caller cancels through
+  // signal instead (a big transfer must not die at ten minutes).
   const raw = body instanceof Blob || body instanceof ArrayBuffer || ArrayBuffer.isView(body);
   const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(new DOMException('timeout', 'TimeoutError')), timeout);
+  const timer = timeout ? setTimeout(() => ctl.abort(new DOMException('timeout', 'TimeoutError')), timeout) : null;
   const onAbort = () => ctl.abort(signal.reason);
   signal?.addEventListener('abort', onAbort, { once: true });
   let res;
@@ -497,6 +502,10 @@ export const api = {
   logoutAgent: (aid) => request('POST', `/api/agents/${id(aid)}/logout`, { timeout: 60_000 }),
   restartAgent: (aid) => request('POST', `/api/agents/${id(aid)}/restart`),
   agentModels: (aid) => request('GET', `/api/agents/${id(aid)}/models`, { timeout: 2 * 60_000 }),
+  // The first update read starts the server's check; later reads poll it.
+  agentUpdate: (aid) => request('GET', `/api/agents/${id(aid)}/update`),
+  // Asking for the update is accepted (202) and runs on the server's clock.
+  updateAgent: (aid) => request('POST', `/api/agents/${id(aid)}/update`),
   // sayHello asks the freshly connected model or agent for its first
   // words (POST /api/hello). The server gives up at 90 s; the client waits
   // 100 s so its own timeout never pre-empts the server's message, and an
@@ -539,7 +548,59 @@ export const api = {
   enableMcpServer: (sid, enabled) => request('PATCH', `/api/mcp-servers/${id(sid)}`, { body: { enabled } }),
   deleteMcpServer: (sid) => request('DELETE', `/api/mcp-servers/${id(sid)}`),
   browse: (path) => request('GET', '/api/fs/browse' + q({ path })),
-  list: (path) => request('GET', '/api/fs/list' + q({ path })),
+  // list answers one page of a directory for the Files pane: q and hidden
+  // are server filters, offset/limit the page (the server caps limit at
+  // 1000). A caller checking that a path still lists passes limit 1.
+  list: (path, { q: query = '', hidden, offset = 0, limit = 500, signal } = {}) =>
+    request('GET', '/api/fs/list' + q({ path, q: query, hidden: hidden ? 1 : undefined, offset, limit }), { signal }),
+  // The file actions. createEntry/renameEntry answer one entry; transfer
+  // and delete answer { done, failed } and run long on big trees, so they
+  // get the long budget. uploadEntry streams raw bytes through XHR — the
+  // fetch wrapper has no upload progress and aborts by timeout, which an
+  // upload must not have.
+  createEntry: (dir, name, kind) => request('POST', '/api/fs/entries', { body: { dir, name, kind } }),
+  renameEntry: (path, name) => request('POST', '/api/fs/rename', { body: { path, name } }),
+  // Transfer and delete have no client timeout — a large tree can take
+  // longer than any fixed budget; the caller's AbortController behind a
+  // Cancel button is the only stop.
+  transferEntries: (action, paths, dir, onConflict, { signal } = {}) => request('POST', '/api/fs/transfer',
+    { body: { action, paths, dir, onConflict }, signal, timeout: null }),
+  deleteEntries: (paths, permanent = false, { signal } = {}) => request('POST', '/api/fs/delete',
+    { body: { paths, permanent }, signal, timeout: null }),
+  // readText/writeText are the editor's pair: write carries the digest
+  // readText answered, and the server refuses with file_changed when the
+  // file moved on disk.
+  readText: (path) => request('GET', '/api/fs/text' + q({ path })),
+  writeText: (path, text, digest) => request('PUT', '/api/fs/text', { body: { path, text, digest } }),
+  uploadEntry: (dir, name, onConflict, file, { onProgress, signal } = {}) => new Promise((resolve, reject) => {
+    // A signal already aborted — a cancel that landed while a question
+    // was open — must not send the file anyway.
+    if (signal?.aborted) { reject(new DOMException('The upload was cancelled.', 'AbortError')); return; }
+    const xhr = new XMLHttpRequest();
+    xhr.open('PUT', '/api/fs/upload' + q({ dir, name, onConflict }));
+    if (csrfToken) xhr.setRequestHeader('X-CSRF-Token', csrfToken);
+    const onAbort = () => xhr.abort();
+    signal?.addEventListener('abort', onAbort, { once: true });
+    xhr.upload.onprogress = (e) => { if (e.lengthComputable && onProgress) onProgress(e.loaded / e.total); };
+    xhr.onload = () => {
+      signal?.removeEventListener('abort', onAbort);
+      let data = null;
+      try { data = xhr.responseText ? JSON.parse(xhr.responseText) : null; } catch { /* not JSON */ }
+      if (xhr.status >= 200 && xhr.status < 300) { resolve(data); return; }
+      const code = data?.code || (xhr.status === 0 ? 'network' : 'internal');
+      const message = data?.detail || data?.message || `Upload failed (${xhr.status})`;
+      reject(new ApiError(xhr.status, code, message, !!data?.code));
+    };
+    xhr.onerror = () => {
+      signal?.removeEventListener('abort', onAbort);
+      reject(new ApiError(0, 'network', 'Upload failed: the connection dropped.'));
+    };
+    xhr.onabort = () => {
+      signal?.removeEventListener('abort', onAbort);
+      reject(new DOMException('The upload was cancelled.', 'AbortError'));
+    };
+    xhr.send(file);
+  }),
   // The working folder's meaning-search consent: the server's stored
   // value only, a missing row reads as off.
   meaningConsent: (path) => request('GET', '/api/fs/meaning-consent' + q({ path })),
@@ -565,6 +626,9 @@ export const api = {
   // message asks the utility model for a commit message for the staged
   // changes; it never commits.
   gitMessage: (place, body) => request('POST', '/api/git/message' + q(place), { body, timeout: LONG_TIMEOUT_MS }),
+  // enhance asks the utility model to rewrite one instruction field's
+  // draft; the answer is text only — the form's own Save stores it.
+  enhance: (body) => request('POST', '/api/enhance', { body, timeout: LONG_TIMEOUT_MS }),
 
   usage: () => request('GET', '/api/usage'),
   // Telemetry reads (stages 1–2): usage aggregations, the per-call

@@ -46,3 +46,25 @@ func ParseChannelIntake(v string) (ChannelIntake, bool) {
 	}
 	return "", false
 }
+
+// ChannelReplies is what a chat gets back from a turn it started (ADR-0015 §9).
+type ChannelReplies string
+
+const (
+	// ChannelRepliesFinal sends only the text the turn closes with.
+	ChannelRepliesFinal ChannelReplies = "final"
+	// ChannelRepliesProgress also sends what the assistant says while it works.
+	ChannelRepliesProgress ChannelReplies = "progress"
+)
+
+// String returns the stored replies value.
+func (r ChannelReplies) String() string { return string(r) }
+
+// ParseChannelReplies validates a stored or input replies mode.
+func ParseChannelReplies(v string) (ChannelReplies, bool) {
+	switch r := ChannelReplies(v); r {
+	case ChannelRepliesFinal, ChannelRepliesProgress:
+		return r, true
+	}
+	return "", false
+}

@@ -22,6 +22,7 @@ import (
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 )
 
 type fakeFiles map[string]string
@@ -104,12 +105,13 @@ func TestReadAgentClaudeWithoutQuotaSourceIsUnsupported(t *testing.T) {
 }
 
 func TestReadChatGPTSendsSignInBearerAndMapsWindows(t *testing.T) {
-	var sawAuth, sawAccount string
+	var sawAuth, sawAccount, sawUA string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/backend-api/wham/usage" {
 			t.Errorf("path %s", r.URL.Path)
 		}
 		sawAuth, sawAccount = r.Header.Get("Authorization"), r.Header.Get("ChatGPT-Account-Id")
+		sawUA = r.Header.Get("User-Agent")
 		fmt.Fprint(w, `{"plan_type":"plus","rate_limit":{"primary_window":{"used_percent":42,"limit_window_seconds":18000,"reset_at":1795700000},"secondary_window":{"used_percent":10,"limit_window_seconds":604800,"reset_at":1796000000}}}`)
 	}))
 	defer srv.Close()
@@ -119,6 +121,9 @@ func TestReadChatGPTSendsSignInBearerAndMapsWindows(t *testing.T) {
 	}
 	if sawAuth != "Bearer vault-tok" || sawAccount != "acct-9" {
 		t.Fatalf("headers auth=%q account=%q", sawAuth, sawAccount)
+	}
+	if sawUA != wire.UserAgent() {
+		t.Fatalf("User-Agent = %q, want %q", sawUA, wire.UserAgent())
 	}
 	if usage.Provider != "codex" || usage.Plan != "plus" || usage.Primary == nil || usage.Secondary == nil {
 		t.Fatalf("usage = %+v", usage)

@@ -8,6 +8,7 @@ import (
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
 // fakeModel answers a fixed reply and keeps what it was asked.
@@ -31,6 +32,9 @@ func msg(t *testing.T, role enum.Role, id, text string) entity.Message {
 		t.Fatal(err)
 	}
 	m.SetID(id)
+	if role == enum.RoleUser {
+		m.SetOrigin(enum.TurnOriginWeb)
+	}
 	return m
 }
 
@@ -359,4 +363,62 @@ func TestConsolidateSkipsHarnessLines(t *testing.T) {
 	if !strings.Contains(model.input, "[owner #m_1]") {
 		t.Fatalf("owner line missing from consolidation input:\n%s", model.input)
 	}
+}
+
+// Only the owner's own chat is evidence: a contact, a group, an automation
+// prompt, or a line of unknown origin rides as context, and a suggestion
+// quoting one is refused.
+func TestConsolidateTakesNoEvidenceFromOthers(t *testing.T) {
+	const quote = "I always deploy on Fridays"
+	actor := func(group bool) *valueobject.ChannelActor {
+		return &valueobject.ChannelActor{ChatID: "62811", Group: group}
+	}
+	for _, c := range []struct {
+		name   string
+		origin enum.TurnOriginKind
+		chat   *valueobject.ChatSource
+		stored int
+	}{
+		{"owner on the web", enum.TurnOriginWeb, nil, 1},
+		{"owner in a private chat", enum.TurnOriginChannel, &valueobject.ChatSource{Channel: "whatsapp", Owner: true, Actor: actor(false)}, 1},
+		{"owner in a group", enum.TurnOriginChannel, &valueobject.ChatSource{Channel: "whatsapp", Owner: true, Actor: actor(true)}, 0},
+		{"contact", enum.TurnOriginChannel, &valueobject.ChatSource{Channel: "whatsapp", Actor: actor(false)}, 0},
+		{"automation", enum.TurnOriginAutomation, nil, 0},
+		{"board spawn", enum.TurnOriginBoard, nil, 0},
+		{"unknown origin", "", nil, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			model := &fakeModel{reply: ops(addDeploy)}
+			app, _, _ := setup(t, nil)
+			app.UseGenerator(model.generate)
+			line := msg(t, enum.RoleUser, "m_9", quote)
+			line.SetOrigin(c.origin)
+			if c.chat != nil {
+				line.SetChat(*c.chat)
+			}
+			// An owner line beside it keeps the pass running.
+			own := msg(t, enum.RoleUser, "m_8", "ok thanks")
+			n, err := app.Consolidate(t.Context(), "c_web", []entity.Message{line, own})
+			if err != nil || n != c.stored {
+				t.Fatalf("stored %d, %v; want %d", n, err, c.stored)
+			}
+			want := "[other] " + quote
+			if c.stored == 1 {
+				want = "[owner #m_9] " + quote
+			}
+			if !strings.Contains(model.input, want) {
+				t.Fatalf("the model read %q, want a line %q", model.input, want)
+			}
+		})
+	}
+	t.Run("nothing from the owner asks nothing", func(t *testing.T) {
+		model := &fakeModel{reply: ops(addDeploy)}
+		app, _, _ := setup(t, nil)
+		app.UseGenerator(model.generate)
+		line := msg(t, enum.RoleUser, "m_9", quote)
+		line.SetOrigin(enum.TurnOriginAutomation)
+		if n, err := app.Consolidate(t.Context(), "c_web", []entity.Message{line}); err != nil || n != 0 || model.calls != 0 {
+			t.Fatalf("stored %d after %d calls, %v; want none", n, model.calls, err)
+		}
+	})
 }

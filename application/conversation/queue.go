@@ -1,6 +1,7 @@
 package appconversation
 
 import (
+	"cmp"
 	"context"
 	"maps"
 	"sort"
@@ -94,6 +95,7 @@ func (app *ConversationApp) Enqueue(ctx context.Context, convID, providerID, mod
 			Event:       opts.Event,
 			Handoff:     opts.Handoff,
 			InputID:     j.InputID,
+			Origin:      cmp.Or(opts.InputOrigin, opts.Origin.Kind),
 		}, false, opts.Agent)
 		if err != nil {
 			app.recallQueuedInput(ctx, j)
@@ -109,6 +111,7 @@ func (app *ConversationApp) Enqueue(ctx context.Context, convID, providerID, mod
 		Event:       opts.Event,
 		Handoff:     opts.Handoff,
 		Chat:        opts.Chat,
+		Origin:      cmp.Or(opts.InputOrigin, opts.Origin.Kind),
 	}
 	if opts.AcceptedRecord != nil {
 		arrival.InputID = opts.AcceptedRecord.ID()

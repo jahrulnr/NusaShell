@@ -35,6 +35,7 @@ import (
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/service/download"
+	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 )
 
 const (
@@ -245,6 +246,7 @@ func (in *Installer) piperWheelURL(ctx context.Context, wheel dservice.OfflinePi
 	if err != nil {
 		return "", err
 	}
+	req.Header.Set("User-Agent", wire.UserAgent())
 	resp, err := in.client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("tts install: pypi lookup: %w", err)

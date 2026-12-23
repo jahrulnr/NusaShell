@@ -32,7 +32,8 @@ Read **only** the file for the API you need (split-read rule).
 | Realtime voice / live STT / translate (`/v1/realtime`) | [realtime.md](realtime.md) |
 | Embeddings / RAG vectors | [embeddings.md](embeddings.md) |
 | Model discovery + naming/prefix map | [model-list.md](model-list.md) |
-| Errors / retries / tiers | [errors.md](errors.md) |
+| Errors / retries / rate limits | [errors.md](errors.md) |
+| Service tiers: Flex (half price), Fast, Ultrafast | [service-tiers.md](service-tiers.md) |
 
 This README indexes the tree; [multimodal.md](multimodal.md) owns chat-input
 modality rules and the classification cheat-sheet — read it before picking a

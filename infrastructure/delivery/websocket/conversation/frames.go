@@ -297,8 +297,8 @@ func activityFrame(t *turn, state string) serverFrame {
 
 type phasePayload struct {
 	Phase string `json:"phase"`
-	// RetryAfterMs is the pause length of a retry_wait phase. Phases with
-	// no pause omit it.
+	// RetryAfterMs is the pause length of a retry_wait or slow_down phase.
+	// Phases with no pause omit it.
 	RetryAfterMs int64 `json:"retryAfterMs,omitempty"`
 	// Clock is set when phase is "clock": preparing, waiting, or working.
 	// PromptedAt rides with it once the prompt has been written.

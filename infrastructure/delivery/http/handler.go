@@ -17,6 +17,8 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/jahrulnr/nusashell/application/filemanager"
+
 	httpbackup "github.com/jahrulnr/nusashell/infrastructure/delivery/http/backup"
 	httpboard "github.com/jahrulnr/nusashell/infrastructure/delivery/http/board"
 	httpboss "github.com/jahrulnr/nusashell/infrastructure/delivery/http/boss"
@@ -37,6 +39,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/computer"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/control"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/conversation"
+	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/enhance"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/feedback"
 	fsboundary "github.com/jahrulnr/nusashell/infrastructure/delivery/http/fs"
 	httpgit "github.com/jahrulnr/nusashell/infrastructure/delivery/http/git"
@@ -199,12 +202,19 @@ type Deps struct {
 	// nil registers nothing.
 	Restore  httprestore.Service
 	FileTree drepo.FileTree
+	// FileManager serves the Files pane's actions — list, create,
+	// rename, transfer, delete, upload, text; nil leaves them
+	// unregistered while browse and consent still answer.
+	FileManager *filemanager.App
 	// FileConsent serves GET/PUT /api/fs/meaning-consent; nil leaves them
 	// unregistered.
 	FileConsent fsboundary.ConsentService
 
 	// Git is a thread's source control; nil registers nothing.
 	Git httpgit.Deps
+	// Enhance rewrites one of the owner's instruction texts with the
+	// utility model; nil registers nothing.
+	Enhance enhance.Service
 	// Jobs is the server-lifecycle context for accepted background work
 	// (delete, compact) — decoupled from any single request so a client
 	// disconnect can't cancel accepted work; nil means Background.
@@ -324,9 +334,10 @@ func NewHandler(d Deps) *gin.Engine {
 	httpmcpserver.Register(api, d.MCPServers)
 	httpplugin.Register(api, d.Plugins)
 	if d.FileTree != nil {
-		fsboundary.Register(api, d.FileTree, d.FileConsent)
+		fsboundary.Register(api, d.FileTree, d.FileManager, d.FileConsent)
 	}
 	httpgit.Register(api, d.Git)
+	enhance.Register(api, d.Enhance)
 	if d.WS != nil {
 		api.GET("/ws", d.WS)
 	}

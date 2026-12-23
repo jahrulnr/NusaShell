@@ -180,6 +180,7 @@ func TestToolErrors(t *testing.T) {
 		{"tab not found with secret", toolResultErr("tab_not_found: " + secret), dservice.ErrTabNotFound, ""},
 		{"tab busy", toolResultErr("tab_busy: another operation is running"), dservice.ErrTabBusy, ""},
 		{"tab hidden", toolResultErr("tab_hidden: The native tab is not shown in the Browser panel"), dservice.ErrTabHidden, ""},
+		{"tab limit", toolResultErr("tab_limit: desktop tab limit reached"), dservice.ErrTabLimit, ""},
 		{"page timeout", toolResultErr("page_timeout: evaluate exceeded 15 s"), dservice.ErrPageTimeout, ""},
 		{"navigation failed", toolResultErr("navigation_failed: net::ERR_NAME_NOT_RESOLVED"), dservice.ErrNavigationFailed, ""},
 		{"no history entry", toolResultErr("no_history_entry: nothing to go back to"), dservice.ErrNoHistoryEntry, ""},
@@ -385,6 +386,12 @@ func TestListStructuredContent(t *testing.T) {
 	}{
 		{"empty list", scResult(map[string]any{"tabs": []any{}}, true), 0, false},
 		{"one tab", scResult(map[string]any{"tabs": []any{cannedTab()}}, true), 1, false},
+		{"opener id", scResult(map[string]any{"tabs": []any{map[string]any{
+			"tabId": testTabID, "page": cannedPage(), "openerId": "parent-1",
+		}}}, true), 1, false},
+		{"malformed opener id", scResult(map[string]any{"tabs": []any{map[string]any{
+			"tabId": testTabID, "page": cannedPage(), "openerId": "bad id!",
+		}}}, true), 0, true},
 		{"tabs absent", scResult(map[string]any{}, true), 0, true},
 		{"tabs null", scResult(map[string]any{"tabs": nil}, true), 0, true},
 		{"structuredContent absent", scResult(nil, false), 0, true},
@@ -413,6 +420,9 @@ func TestListStructuredContent(t *testing.T) {
 			}
 			if err != nil || len(tabs) != tc.wantLen {
 				t.Fatalf("List = %+v, %v; want %d tabs", tabs, err, tc.wantLen)
+			}
+			if tc.name == "opener id" && tabs[0].OpenerID != "parent-1" {
+				t.Fatalf("OpenerID = %q, want parent-1", tabs[0].OpenerID)
 			}
 		})
 	}

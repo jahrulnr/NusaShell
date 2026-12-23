@@ -154,6 +154,7 @@ func (s *Service) post(ctx context.Context, url string, prov *aggregate.Provider
 	if err != nil {
 		return nil, err
 	}
+	req.Header.Set("User-Agent", wire.UserAgent())
 	req.Header.Set("Authorization", "Bearer "+key)
 	req.Header.Set("Content-Type", "application/json")
 	if enum.OpenCode.MatchesEndpoint(prov.Endpoint()) {

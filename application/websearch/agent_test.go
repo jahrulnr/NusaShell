@@ -47,6 +47,10 @@ type searchRuntime struct {
 	approvalAnswer []string
 }
 
+func (r *searchRuntime) Exclusive(ctx context.Context, _ string, fn func(context.Context) error) error {
+	return fn(ctx)
+}
+
 func (r *searchRuntime) Prompt(_ context.Context, p dservice.AgentPrompt, _ event.TurnEventHandler, approve dservice.Approver) error {
 	r.mu.Lock()
 	r.prompt = p

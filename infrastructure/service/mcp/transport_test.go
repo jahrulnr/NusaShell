@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 )
 
 var echoServer = Server{
@@ -64,10 +66,15 @@ func TestSpawn(t *testing.T) {
 
 // streamable answers each POST: JSON for most requests, an event stream
 // for tools/call, 202 for notifications; it checks the session header.
-func streamable(t *testing.T) *httptest.Server {
+// The second return reads the User-Agent of every request it saw.
+func streamable(t *testing.T) (*httptest.Server, func() []string) {
 	var mu sync.Mutex
 	session := ""
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	var agents []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		agents = append(agents, r.Header.Get("User-Agent"))
+		mu.Unlock()
 		if r.Header.Get("X-Key") != "k" {
 			http.Error(w, "no key", http.StatusUnauthorized)
 			return
@@ -108,16 +115,43 @@ func streamable(t *testing.T) *httptest.Server {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
 	}))
+	return srv, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), agents...)
+	}
 }
 
 func TestDialStreamableHTTP(t *testing.T) {
-	srv := streamable(t)
+	srv, agents := streamable(t)
 	defer srv.Close()
 	conn, err := Dial(srv.URL, map[string]string{"X-Key": "k"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	checkEcho(t, conn, `echo {"a":1} http`)
+
+	// Without configured headers every POST carries the product User-Agent.
+	seen := agents()
+	for _, ua := range seen {
+		if ua != wire.UserAgent() {
+			t.Fatalf("User-Agent = %q, want %q", ua, wire.UserAgent())
+		}
+	}
+	n := len(seen)
+
+	// A configured User-Agent wins over the default.
+	custom, err := Dial(srv.URL, map[string]string{"X-Key": "k", "User-Agent": "custom/1"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkEcho(t, custom, `echo {"a":1} http`)
+	for _, ua := range agents()[n:] {
+		if ua != "custom/1" {
+			t.Fatalf("configured User-Agent = %q, want custom/1", ua)
+		}
+	}
+	n = len(agents())
 
 	// A refused request fails the call instead of hanging it.
 	bad, _ := Dial(srv.URL, nil, false)
@@ -126,14 +160,25 @@ func TestDialStreamableHTTP(t *testing.T) {
 	if _, err := Connect(ctx, bad, "test", "1"); err == nil || !strings.Contains(err.Error(), "401") {
 		t.Fatalf("connect without key = %v", err)
 	}
+	for _, ua := range agents()[n:] {
+		if ua != wire.UserAgent() {
+			t.Fatalf("User-Agent = %q, want %q", ua, wire.UserAgent())
+		}
+	}
 }
 
 // legacySSE is the older transport: GET opens an event stream that names a
-// POST endpoint; answers to posts come back on the stream.
-func TestDialLegacySSE(t *testing.T) {
+// POST endpoint; answers to posts come back on the stream. The second
+// return reads the User-Agent of every request it saw.
+func legacySSE(t *testing.T) (*httptest.Server, func() []string) {
 	events := make(chan []byte, 16)
+	var mu sync.Mutex
+	var agents []string
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /sse", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		agents = append(agents, r.Header.Get("User-Agent"))
+		mu.Unlock()
 		w.Header().Set("Content-Type", "text/event-stream")
 		fmt.Fprint(w, "event: endpoint\ndata: /messages?session=1\n\n")
 		w.(http.Flusher).Flush()
@@ -148,6 +193,9 @@ func TestDialLegacySSE(t *testing.T) {
 		}
 	})
 	mux.HandleFunc("POST /messages", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		agents = append(agents, r.Header.Get("User-Agent"))
+		mu.Unlock()
 		var req message
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		w.WriteHeader(http.StatusAccepted)
@@ -171,10 +219,41 @@ func TestDialLegacySSE(t *testing.T) {
 		events <- b
 	})
 	srv := httptest.NewServer(mux)
+	return srv, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), agents...)
+	}
+}
+
+func TestDialLegacySSE(t *testing.T) {
+	srv, agents := legacySSE(t)
 	defer srv.Close()
 	conn, err := Dial(srv.URL+"/sse", nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	checkEcho(t, conn, `echo {"a":1} sse`)
+
+	// Without configured headers the SSE GET and every POST carry the
+	// product User-Agent.
+	for _, ua := range agents() {
+		if ua != wire.UserAgent() {
+			t.Fatalf("User-Agent = %q, want %q", ua, wire.UserAgent())
+		}
+	}
+
+	// A configured User-Agent wins on both the GET and the POSTs.
+	srv2, agents2 := legacySSE(t)
+	defer srv2.Close()
+	custom, err := Dial(srv2.URL+"/sse", map[string]string{"User-Agent": "custom/1"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkEcho(t, custom, `echo {"a":1} sse`)
+	for _, ua := range agents2() {
+		if ua != "custom/1" {
+			t.Fatalf("configured User-Agent = %q, want custom/1", ua)
+		}
+	}
 }

@@ -281,7 +281,7 @@ func (a *App) openSidekick(ctx context.Context, lead drepo.ConversationInfo, f *
 // ended in between takes it as its next handoff instead.
 func (a *App) updateSidekick(ctx context.Context, side drepo.ConversationInfo, brief string) (string, error) {
 	if a.steers != nil {
-		taken, record, err := a.steers.SteerInput(ctx, side.ID, valueobject.UserInput{Text: brief, Handoff: &valueobject.Handoff{Kind: enum.HandoffUpdate}})
+		taken, record, err := a.steers.SteerInput(ctx, side.ID, valueobject.UserInput{Text: brief, Handoff: &valueobject.Handoff{Kind: enum.HandoffUpdate}, Origin: enum.TurnOriginConversation})
 		if err != nil {
 			return "", err
 		}

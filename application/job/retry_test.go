@@ -3,6 +3,7 @@ package job
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -651,5 +652,92 @@ func TestRunTurnHonorsRetryAfter(t *testing.T) {
 	}
 	if svc.calls != 1 {
 		t.Fatalf("calls = %d, want 1 — Retry-After forbids an early retry", svc.calls)
+	}
+}
+
+// conversation.slow_down paces every model call: the pause is announced with
+// its length, and a retry waits at least as long as a first call.
+func TestRunTurnSlowDownPacesEveryCall(t *testing.T) {
+	const pause = 20 * time.Millisecond
+	d := Deps{Credentials: testCredentials{},
+		SummaryTool: mustSummaryTool(t),
+		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
+		Config:      config.ConversationConfig{MaxTurnStep: 4, SlowDown: config.Duration(pause)},
+	}
+	conv := seedRoom(t, d.Convs, "room", "hi")
+	svc := &flakySvc{fails: 1, status: 503}
+	var statuses []enum.TurnStatus
+	onEvent := func(e event.TurnEvent) {
+		if e.Kind() == enum.TurnEventStatus {
+			statuses = append(statuses, e.Status())
+			if e.Wait() != pause {
+				t.Errorf("%s wait = %v, want %v", e.Status(), e.Wait(), pause)
+			}
+		}
+	}
+	started := time.Now()
+	if err := d.runTurn(t.Context(), "room", conv, EnvironmentBundle{}, nil, entity.Model{}, svc, onEvent, nil, valueobject.TurnOrigin{}); err != nil {
+		t.Fatal(err)
+	}
+	want := []enum.TurnStatus{enum.TurnStatusSlowDown, enum.TurnStatusRetryWait}
+	if !slices.Equal(statuses, want) {
+		t.Fatalf("statuses = %v, want %v", statuses, want)
+	}
+	if elapsed := time.Since(started); elapsed < 2*pause {
+		t.Fatalf("turn took %v, want at least %v", elapsed, 2*pause)
+	}
+}
+
+// A stop during the pause ends the turn without calling the provider.
+func TestRunTurnSlowDownStops(t *testing.T) {
+	d := Deps{Credentials: testCredentials{},
+		SummaryTool: mustSummaryTool(t),
+		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
+		Config:      config.ConversationConfig{MaxTurnStep: 4, SlowDown: config.Duration(time.Minute)},
+	}
+	conv := seedRoom(t, d.Convs, "room", "hi")
+	svc := &flakySvc{}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	onEvent := func(e event.TurnEvent) {
+		if e.Kind() == enum.TurnEventStatus {
+			cancel()
+		}
+	}
+	err := d.runTurn(ctx, "room", conv, EnvironmentBundle{}, nil, entity.Model{}, svc, onEvent, nil, valueobject.TurnOrigin{})
+	if apperror.As(err).StatusCode() != 408 || svc.calls != 0 {
+		t.Fatalf("err = %v, calls = %d, want a 408 and no call", err, svc.calls)
+	}
+}
+
+// A running turn follows the live setting: clearing it ends the pause already
+// under way, and the next call is not paced.
+func TestRunTurnSlowDownFollowsLiveSetting(t *testing.T) {
+	var live atomic.Int64
+	live.Store(int64(time.Minute))
+	d := Deps{Credentials: testCredentials{},
+		SummaryTool: mustSummaryTool(t),
+		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
+		Config:      config.ConversationConfig{MaxTurnStep: 4},
+		SlowDown:    func() time.Duration { return time.Duration(live.Load()) },
+	}
+	conv := seedRoom(t, d.Convs, "room", "hi")
+	svc := &flakySvc{}
+	var waits []time.Duration
+	onEvent := func(e event.TurnEvent) {
+		if e.Kind() == enum.TurnEventStatus {
+			waits = append(waits, e.Wait())
+			live.Store(0)
+		}
+	}
+	started := time.Now()
+	if err := d.runTurn(t.Context(), "room", conv, EnvironmentBundle{}, nil, entity.Model{}, svc, onEvent, nil, valueobject.TurnOrigin{}); err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(started); elapsed > 10*time.Second || svc.calls != 1 {
+		t.Fatalf("elapsed = %v, calls = %d, want the pause cut short", elapsed, svc.calls)
+	}
+	if want := []time.Duration{time.Minute, 0}; !slices.Equal(waits, want) {
+		t.Fatalf("announced waits = %v, want %v", waits, want)
 	}
 }

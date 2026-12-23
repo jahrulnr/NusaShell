@@ -247,3 +247,29 @@ test('a failed thread row shows the bad dot and bad-toned status', async () => {
     assert.equal(ok.querySelector('.bg-bad.rounded-full'), null, 'the idle row drew a failure dot');
   } finally { unmount(host); }
 });
+
+// An agent quota failure dismissed once stays gone: no second card underneath,
+// and none while the next message is running.
+test('one Dismiss closes an agent failure, and a running turn draws no card', () => {
+  const r = chat.room('c_failed');
+  Object.assign(r, failedRoom({
+    failed: { status: 429, code: 'upstream_error', message: 'quota', agentClass: 'quota_exhausted', retry: 'none' },
+    info: {
+      runtime: 'agent', lifecycle: 'failed', agentClass: 'quota_exhausted', retry: 'none', agentMessage: 'usage limit',
+      failure: { status: 429, code: 'upstream_error', message: 'quota', at: '2026-12-07T02:00:00Z' },
+    },
+  }));
+  const scroller = { current: doc.createElement('div') };
+  const host = mount(html`<${Transcript} room=${r} scroller=${scroller} />`);
+  try {
+    assert.match(host.textContent, /Agent quota used up/);
+    button(host, 'Dismiss').click();
+    render(html`<${Transcript} room=${r} scroller=${scroller} />`, host);
+    assert.equal(host.querySelector('[role="alert"]'), null, 'a second card took the dismissed one\'s place');
+
+    r.failureDismissed = null;
+    r.pendingOpen = { requestId: 'q_1', text: 'lanjut', kind: 'send' };
+    render(html`<${Transcript} room=${r} scroller=${scroller} />`, host);
+    assert.equal(host.querySelector('[role="alert"]'), null, 'the previous failure showed over a running turn');
+  } finally { unmount(host); }
+});

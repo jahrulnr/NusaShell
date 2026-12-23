@@ -675,3 +675,161 @@ func TestIntendedFactCountsAsFailure(t *testing.T) {
 		t.Fatal("an intended binding's failures never reached NusaBoss")
 	}
 }
+
+// --- watch_turns: the owner's switch for failing-turn watching ------------
+
+// With watch_turns off nothing of the watched sources is counted: no streak,
+// no incident, no event turn — for other rooms' turns and for automations.
+func TestWatchTurnsOffCountsNoFailures(t *testing.T) {
+	r := newRig(t)
+	r.cfg.WatchTurns = "off"
+	room := otherRoom(t, r)
+	auto := valueobject.TurnOrigin{Kind: enum.TurnOriginAutomation, Name: "nightly"}
+	for range threadFailingAfter {
+		r.app.TurnFinished(room, "send", auto, true, apperror.New(401, "invalid api key", nil), providerFact())
+	}
+	for range threadFailingAfter {
+		r.app.AutomationRan("nightly", enum.RunFailed, "boom")
+	}
+	r.deliver()
+	if in := incident(r, "runtime.failing.provider.p"); in != nil {
+		t.Fatalf("turns off still opened %+v", in)
+	}
+	if in := incident(r, "automation.failing.nightly"); in != nil {
+		t.Fatalf("turns off still opened %+v", in)
+	}
+	if len(r.runner.runs) != 0 {
+		t.Fatal("a watched-off source started an event turn")
+	}
+}
+
+// The lost-turn-fact incident is a watched source too: watch_turns off
+// silences it the same way.
+func TestWatchTurnsOffRaisesNoFactLossIncident(t *testing.T) {
+	r := newRig(t)
+	r.cfg.WatchTurns = "off"
+	room := otherRoom(t, r)
+	fact := providerFact()
+	fact.FactsLost = true
+	fact.Title = "Room that lost its fact"
+	r.app.TurnFinished(room, "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, true, nil, fact)
+	r.deliver()
+	for _, in := range r.app.Status().Incidents {
+		if in.Source == SourceHarness {
+			t.Fatalf("turns off still raised %+v", in)
+		}
+	}
+	if len(r.runner.runs) != 0 {
+		t.Fatal("a watched-off source started an event turn")
+	}
+}
+
+// Switching the source off forgets its counts: failures counted while on do
+// not carry over, so the streak starts from zero when it is on again.
+func TestWatchTurnsOffThenOnRestartsTheCount(t *testing.T) {
+	r := newRig(t)
+	room := otherRoom(t, r)
+	origin := valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}
+	fail := func() {
+		r.app.TurnFinished(room, "send", origin, true, apperror.New(401, "invalid api key", nil), providerFact())
+	}
+	fail()
+	fail()
+	r.cfg.WatchTurns = "off"
+	r.app.Status() // reading the status is what drops what the off source had open
+	r.cfg.WatchTurns = "on"
+	fail()
+	if in := incident(r, "runtime.failing.provider.p"); in != nil {
+		t.Fatalf("the count survived the switch: %+v", in)
+	}
+	fail()
+	fail()
+	r.deliver()
+	select {
+	case opts := <-r.runner.runs:
+		if ev := opts.AcceptedRecord.Event(); ev.Key != "runtime.failing.provider.p" {
+			t.Fatalf("event = %+v; want the runtime incident", ev)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the streak never reached NusaBoss after switching back on")
+	}
+	r.deliver()
+	if len(r.runner.runs) != 0 {
+		t.Fatal("the reopened streak delivered twice")
+	}
+}
+
+// Switching watch_turns off closes the incidents its sources had open and
+// leaves every other source's alone; the saved state agrees.
+func TestWatchTurnsOffClosesItsOpenIncidents(t *testing.T) {
+	r := newRig(t, link(t))
+	st := &memState{}
+	withState(t, r, st, nil, time.Time{})
+	room := otherRoom(t, r)
+	auto := valueobject.TurnOrigin{Kind: enum.TurnOriginAutomation, Name: "nightly"}
+	for range threadFailingAfter {
+		r.app.TurnFinished(room, "send", auto, true, apperror.New(401, "invalid api key", nil), providerFact())
+		r.app.AutomationRan("nightly", enum.RunFailed, "boom")
+	}
+	r.app.note(valueobject.NewSystemEvent("disk.data", "disk", enum.EventUrgent, "Disk full"))
+	r.deliver()
+	keys := map[string]bool{}
+	for _, in := range r.app.Status().Incidents {
+		keys[in.Key] = true
+	}
+	for _, want := range []string{"runtime.failing.provider.p", "automation.failing.nightly", "disk.data"} {
+		if !keys[want] {
+			t.Fatalf("incidents = %v; want %q open", keys, want)
+		}
+	}
+	r.cfg.WatchTurns = "off"
+	got := r.app.Status().Incidents
+	if len(got) != 1 || got[0].Key != "disk.data" {
+		t.Fatalf("turns off incidents = %+v; want only disk.data", got)
+	}
+	if len(st.st.Incidents) != 1 || st.st.Incidents[0].Key != "disk.data" {
+		t.Fatalf("saved incidents = %+v; want only disk.data", st.st.Incidents)
+	}
+}
+
+// An incident the hook queued while the source was on starts no turn once
+// the switch is off by the time the worker drains it.
+func TestWatchTurnsOffDropsAQueuedIncident(t *testing.T) {
+	r := newRig(t)
+	room := otherRoom(t, r)
+	for range threadFailingAfter {
+		r.app.TurnFinished(room, "send", valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, true, apperror.New(401, "invalid api key", nil), providerFact())
+	}
+	r.cfg.WatchTurns = "off"
+	r.deliver()
+	if len(r.runner.runs) != 0 {
+		t.Fatal("a queued incident from a switched-off source started a turn")
+	}
+}
+
+// watch_turns covers other rooms' failures only: NusaBoss's own event turns
+// failing still write the harness note and alert the owner.
+func TestWatchTurnsOffStillReportsNusaBossFailures(t *testing.T) {
+	r := newRig(t, link(t))
+	r.cfg.WatchTurns = "off"
+	beat := valueobject.NewSystemEvent("heartbeat", valueobject.EventSourceHeartbeat, enum.EventRoutine, "check")
+	for range failingRoutineReport {
+		failWith(t, r, beat, errors.New("429 rate limited"))
+	}
+	if len(r.alerts.reports) != 1 {
+		t.Fatalf("alerts = %v; want the third routine failure reported", r.alerts.reports)
+	}
+	if in := incident(r, failingKey); in == nil {
+		t.Fatal("the harness incident is missing")
+	}
+	conv := r.rooms.convs[r.app.ConversationID()]
+	found := false
+	for _, m := range conv.Messages() {
+		if strings.Contains(m.Closing(), "NusaBoss failed") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("the harness note was not written in the resident room")
+	}
+}

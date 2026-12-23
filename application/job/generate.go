@@ -23,6 +23,11 @@ func (d Deps) Generate(ctx context.Context, convID, providerID, modelID, system,
 // GenerateUsage is Generate that also answers the tokens the provider
 // reported for the call.
 func (d Deps) GenerateUsage(ctx context.Context, convID, providerID, modelID, system, user string) (string, valueobject.Usage, error) {
+	if convID == "" {
+		// A call with no room of its own records no conversation: the
+		// scratch aggregate's generated id would read as a deleted thread.
+		ctx = valueobject.WithoutCallRoom(ctx)
+	}
 	scratch, err := aggregate.NewConversation(convID)
 	if err != nil {
 		return "", valueobject.Usage{}, err
@@ -52,5 +57,9 @@ func (d Deps) GenerateUsage(ctx context.Context, convID, providerID, modelID, sy
 	if len(msgs) < 2 {
 		return "", scratch.Usage(), apperror.New(502, "the model gave no answer", fmt.Errorf("provider %s model %s appended nothing", providerID, modelID))
 	}
-	return strings.TrimSpace(msgs[len(msgs)-1].Content()), scratch.Usage(), nil
+	last := msgs[len(msgs)-1]
+	if last.FinishReason() == enum.FinishReasonLength {
+		return "", scratch.Usage(), apperror.New(502, "the model's answer was cut at its output limit", nil)
+	}
+	return strings.TrimSpace(last.Content()), scratch.Usage(), nil
 }

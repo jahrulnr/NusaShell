@@ -150,6 +150,8 @@ tags:
     description: Web search settings, source keys, and a test search or fetch.
   - name: media
     description: Media the owner calls directly, starting with speech to text.
+  - name: enhance
+    description: Rewriting one of the owner's instruction texts with the utility model.
 
 # Every operation needs an owner session unless it says `security: []`,
 # but only when `server.auth` requires a login at all (see the security
@@ -1021,10 +1023,12 @@ paths:
     get:
       operationId: discoverProviderUpstreams
       tags: [providers]
-      summary: List the upstreams an aggregator provider can serve a model from
+      summary: List what a model's upstream pin can name
       description: |
-        Reads the provider's per-model endpoint list (OpenRouter-style
-        aggregators) and returns the routable upstream backends. Direct
+        For OpenRouter-style aggregators, reads the provider's per-model
+        endpoint list and returns the routable upstream backends. An
+        `api.openai.com` provider answers its service tiers (`default`,
+        `flex`, `priority`, `ultrafast`), the same for every model. Other
         providers answer an empty list. The picker echoes `slug` back as
         `payload.upstream` on `turn.send`.
       parameters:
@@ -1035,7 +1039,7 @@ paths:
           description: Model id within the provider's catalog (e.g. "openai/gpt-5").
       responses:
         "200":
-          description: Routable upstream providers, deduplicated in provider order.
+          description: Upstream backends or service tiers, in provider order.
           content:
             application/json:
               schema:
@@ -1501,7 +1505,8 @@ paths:
 
         Timing: writes land in the config file. `conversation.*` values are
         picked up by the next submitted job (the app re-reads that section
-        per post), `models.*` by the next chat thread or title; `server.*`, `service.*`, and `log.*` apply on next
+        per post; `conversation.slow_down` also reaches turns already
+        running), `models.*` by the next chat thread or title; `server.*`, `service.*`, and `log.*` apply on next
         process start.
 
         A `server.*` write whose candidate would require the owner login
@@ -1647,62 +1652,276 @@ paths:
     get:
       operationId: listFilesystem
       tags: [fs]
-      summary: Directory listing with files, for the folder and file pickers
+      summary: One page of a directory, for the Files pane
       description: |
-        Lists one absolute directory — its subdirectories and its regular
-        files (symlinks are followed), each sorted by name without regard to
-        case. Hidden directories carry `hidden: true`. A listing is cut at
-        the server's entry cap, and `truncated` says so. `parent` is
-        omitted at the filesystem root. A relative `path` is `400`; a
-        directory that does not exist is `404`; one that cannot be read
-        is `403`.
+        Folders first, then regular files, each by name without case.
+        Symlinks are followed; an entry that is neither a folder nor a
+        regular file, or a link that leads nowhere, is left out. `q` and
+        `hidden` apply before paging, so `total` counts what matched. A
+        relative `path` is `400`; a missing directory is `404`; one that
+        cannot be read is `403`.
       parameters:
-        - name: path
-          in: query
-          required: true
-          schema: { type: string }
-          description: Absolute directory path.
+        - { name: path, in: query, required: true, schema: { type: string }, description: Absolute directory path. }
+        - { name: q, in: query, required: false, schema: { type: string }, description: Keep the names that hold every word of this. }
+        - { name: hidden, in: query, required: false, schema: { type: string, enum: ["1"] }, description: Include dotfiles. }
+        - { name: offset, in: query, required: false, schema: { type: integer, minimum: 0, default: 0 } }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 1000, default: 500 } }
       responses:
         "200":
-          description: The directory's contents.
+          description: The page.
           content:
             application/json:
-              schema:
-                type: object
-                required: [path, roots, dirs, files]
-                properties:
-                  path: { type: string }
-                  parent: { type: string }
-                  roots:
-                    type: array
-                    items:
-                      type: object
-                      required: [name, path]
-                      properties:
-                        name: { type: string }
-                        path: { type: string }
-                  dirs:
-                    type: array
-                    items:
-                      type: object
-                      required: [name, path]
-                      properties:
-                        name: { type: string }
-                        path: { type: string }
-                        hidden: { type: boolean }
-                  files:
-                    type: array
-                    items:
-                      type: object
-                      required: [name, path, size]
-                      properties:
-                        name: { type: string }
-                        path: { type: string }
-                        size: { type: integer, format: int64 }
-                  truncated: { type: boolean }
+              schema: { $ref: "#/components/schemas/FileListing" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/fs/entries:
+    post:
+      operationId: createFileEntry
+      tags: [fs]
+      summary: Create an empty folder or file
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [dir, name, kind]
+              properties:
+                dir: { type: string, description: Absolute path of the folder it goes in. }
+                name: { type: string }
+                kind: { type: string, enum: [folder, file] }
+      responses:
+        "201":
+          description: The new entry.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FileEntry" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403":
+          description: "`Host`/`Origin` check failed, or the operating system refused (`access_denied`)."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: "The name is taken (`name_exists`)."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "507":
+          description: "The disk is full (`no_space`)."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+
+  /api/fs/rename:
+    post:
+      operationId: renameFileEntry
+      tags: [fs]
+      summary: Rename a file or folder in place
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [path, name]
+              properties:
+                path: { type: string }
+                name: { type: string }
+      responses:
+        "200":
+          description: The entry under its new name.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FileEntry" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403":
+          description: "`Host`/`Origin` check failed, or the operating system refused (`access_denied`)."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: "The name is taken (`name_exists`)."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+
+  /api/fs/transfer:
+    post:
+      operationId: transferFileEntries
+      tags: [fs]
+      summary: Copy or move entries into a folder
+      description: |
+        With `onConflict: fail` nothing is done when any name is taken.
+        `replace` overwrites files only; folders are never replaced or
+        merged. `keep_both` adds a number before the extension. Copying an
+        entry into the folder it is in always keeps both. `source_kept` in
+        `failed` means a move to another disk made the copy but could not
+        remove the original.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action, paths, dir]
+              properties:
+                action: { type: string, enum: [copy, move] }
+                paths: { type: array, minItems: 1, maxItems: 1000, items: { type: string } }
+                dir: { type: string }
+                onConflict: { type: string, enum: [fail, replace, keep_both], default: fail }
+      responses:
+        "200":
+          description: What was done, and where it stopped.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FileResult" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403":
+          description: "`Host`/`Origin` check failed, or the operating system refused (`access_denied`)."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: "A name is taken (`name_exists`), or `replace` met a folder (`folder_conflict`)."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+
+  /api/fs/delete:
+    post:
+      operationId: deleteFileEntries
+      tags: [fs]
+      summary: Move entries to the system trash, or delete them for good
+      description: |
+        `trash_unavailable` in `failed` means this place has no trash; the
+        client asks the owner before it sends `permanent: true`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [paths]
+              properties:
+                paths: { type: array, minItems: 1, maxItems: 1000, items: { type: string } }
+                permanent: { type: boolean, default: false }
+      responses:
+        "200":
+          description: What was removed, and where it stopped.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FileResult" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403":
+          description: "`Host`/`Origin` check failed, or the operating system refused (`access_denied`)."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/fs/upload:
+    put:
+      operationId: uploadFileEntry
+      tags: [fs]
+      summary: Store the raw body as a file
+      description: |
+        The body streams to a temporary file beside the target and appears
+        under its name only when it is complete.
+      parameters:
+        - { name: dir, in: query, required: true, schema: { type: string } }
+        - { name: name, in: query, required: true, schema: { type: string } }
+        - { name: onConflict, in: query, required: false, schema: { type: string, enum: [fail, replace, keep_both], default: fail } }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        "201":
+          description: The stored file.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FileEntry" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403":
+          description: "`Host`/`Origin` check failed, or the operating system refused (`access_denied`)."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: "The name is taken (`name_exists`), or `replace` met a folder (`folder_conflict`)."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "413": { $ref: "#/components/responses/InputTooLarge" }
+        "507":
+          description: "The disk is full (`no_space`)."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+
+  /api/fs/text:
+    get:
+      operationId: readTextFile
+      tags: [fs]
+      summary: A text file, for editing
+      parameters:
+        - { name: path, in: query, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The text and the digest a save names.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TextFile" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403":
+          description: "`Host`/`Origin` check failed, or the operating system refused (`access_denied`)."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "413": { $ref: "#/components/responses/InputTooLarge" }
+    put:
+      operationId: writeTextFile
+      tags: [fs]
+      summary: Save a text file
+      description: The write is atomic, keeps the file's mode, and follows a link to its target.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TextFile" }
+      responses:
+        "200":
+          description: The file as stored.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TextFile" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403":
+          description: "`Host`/`Origin` check failed, or the operating system refused (`access_denied`)."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: "The file changed since it was read (`file_changed`)."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "413": { $ref: "#/components/responses/InputTooLarge" }
+        "507":
+          description: "The disk is full (`no_space`)."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
 
   /api/fs/meaning-consent:
     get:
@@ -3309,6 +3528,58 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "500": { $ref: "#/components/responses/Internal" }
 
+  /api/agents/{agentId}/update:
+    parameters:
+      - { name: agentId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    get:
+      operationId: getAgentUpdate
+      tags: [agents]
+      summary: Whether the agent's installation has an update
+      description: |
+        The first read starts a check in the background and answers
+        `checking`; read again to get its result. A finished result stands
+        for 10 seconds, and a read after that starts a new check. Reading
+        never starts the agent and never installs anything.
+      responses:
+        "200":
+          description: Where the installation stands.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AgentUpdate" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+    post:
+      operationId: updateAgent
+      tags: [agents]
+      summary: Install the agent's available update
+      description: |
+        Takes no body. `202` means accepted, not installed: the update waits
+        with no time limit until no agent on this installation is working,
+        stops their processes, installs the version the check reported, and
+        reads the installation again. Messages sent meanwhile wait and then
+        start the new version. Poll the `GET` for the result. Every agent
+        that runs from the same installation shows the same progress.
+
+        `409` with code `agent_update_unavailable` when the last check did
+        not end in `available`, `agent_update_running` while a check or
+        update runs, and `agent_signing_in` while a sign-in terminal of the
+        agent is open.
+      responses:
+        "202":
+          description: Accepted.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AgentUpdate" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+
   /api/agents/{agentId}/restart:
     parameters:
       - { name: agentId, in: path, required: true, schema: { type: string, minLength: 1 } }
@@ -4820,10 +5091,10 @@ paths:
     get:
       operationId: getContactRule
       tags: [contacts]
-      summary: A channel's stranger rule and mid-turn intake
+      summary: A channel's stranger rule, mid-turn intake, and replies
       responses:
         "200":
-          description: The channel's rules; `refuse` and `queue` when never set.
+          description: The channel's rules; `refuse`, `queue`, and `final` when never set.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ContactRule" }
@@ -4831,7 +5102,7 @@ paths:
     put:
       operationId: setContactRule
       tags: [contacts]
-      summary: Set a channel's stranger rule, its mid-turn intake, or both
+      summary: Set a channel's stranger rule, mid-turn intake, or replies
       description: >
         Each field present is applied on its own; at least one is required.
         `unknownSender` — `refuse` turns them away; `ask` turns them away and
@@ -4839,7 +5110,10 @@ paths:
         as a guest. `intake` — `queue` makes every message its own durable
         input run in order; `steer` lets an eligible plain-text message fold
         into the room's running turn, which decides at hand-off whether the
-        sender may join (ADR-0015 §7). The answer is the full stored state.
+        sender may join (ADR-0015 §7). `replies` — `final` sends a chat the
+        text a turn closes with; `progress` also sends what the assistant says
+        while it works, except in a turn whose reply the guard checks
+        (ADR-0015 §9). The answer is the full stored state.
       requestBody:
         required: true
         content:
@@ -4850,6 +5124,7 @@ paths:
               properties:
                 unknownSender: { type: string, enum: [refuse, ask, guest] }
                 intake: { type: string, enum: [queue, steer] }
+                replies: { type: string, enum: [final, progress] }
       responses:
         "200":
           description: The stored rules.
@@ -5182,8 +5457,9 @@ paths:
         local cache only — it never fetches upstream; `refreshing` reports
         whether a refresh is in flight. `tab` picks the rows: `mine`
         (default) pages every configured model row's capability tier —
-        one row per model at one effort, ordered by provider, model, then
-        effort — and `arena` pages the deduplicated cache entries in cache
+        one row per model at one effort, highest Arena rating first and
+        rows without one last, ties in provider, model, then effort
+        order — and `arena` pages the deduplicated cache entries in cache
         order by default. `q` is case-insensitive — on `mine` it is split on
         whitespace and every word must appear in `modelName`, `modelId`, or
         `providerName`; on `arena` it is a substring of `modelDisplay` or
@@ -6819,8 +7095,7 @@ paths:
         sized to the model's context window, and answers a commit message. It
         only fills the message: nothing is staged, committed, or saved. With
         no staged changes the answer is `409 conflict`. Without a utility
-        model the `409` says so, naming Settings → Models, and that answer
-        passes through unchanged.
+        model the answer is `409 utility_unassigned`.
       parameters:
         - $ref: "#/components/parameters/PlaceConversation"
         - $ref: "#/components/parameters/PlaceProject"
@@ -6845,6 +7120,54 @@ paths:
                 required: [message]
                 properties:
                   message: { type: string }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "408": { $ref: "#/components/responses/Interrupted" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "502": { $ref: "#/components/responses/UpstreamError" }
+        "504": { $ref: "#/components/responses/UpstreamTimeout" }
+
+  /api/enhance:
+    post:
+      operationId: enhanceInstructions
+      tags: [enhance]
+      summary: Rewrite one of the owner's instruction texts
+      description: |
+        The utility model rewrites the draft for the instruction field `kind`
+        names — a persona, a project's instructions, the guard's instructions,
+        a contact brief, or an automation prompt — and answers the rewritten
+        text. Nothing is stored; the owner saves it in the form. `name` is
+        what the text belongs to, as context only. `kind` picks the system
+        prompt and the field's length limit; text over that limit, an empty
+        text, or an unknown kind is `400`. Without a utility model the answer
+        is `409 utility_unassigned`; no answer in two minutes is `504`; an
+        empty, cut-off, or over-limit answer is `502`. Text is never
+        truncated.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind, text]
+              additionalProperties: false
+              properties:
+                kind:
+                  type: string
+                  enum: [persona, project, guard, contact-brief, automation]
+                text: { type: string, minLength: 1 }
+                name: { type: string }
+      responses:
+        "200":
+          description: The rewritten text.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [text]
+                properties:
+                  text: { type: string }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "408": { $ref: "#/components/responses/Interrupted" }
@@ -7697,7 +8020,7 @@ paths:
       operationId: listConversationBrowserTabs
       tags: [browser]
       summary: The thread's browser tabs
-      description: "The tabs in open order, the active one flagged. A thread holds at most 10 tabs in its profile; a page's popup is a tab too, attached after the browser opened it: its first request can leave before the opener's header rules, routes, and scripts reach it. Empty when no browser runs."
+      description: "The tabs in open order, the active one flagged. A thread holds at most 10 tabs in its profile; a page's popup is a tab too, attached after the browser opened it: its first request can leave before the opener's header rules, routes, and scripts reach it. While a desktop bridge lease is live a popup needs a click or key press in the page within the last 5 s. Empty when no browser runs."
       responses:
         "200":
           description: The tabs.
@@ -8815,7 +9138,8 @@ paths:
         (how the owner likes to be answered). `enabled` is memory and
         `memory.learn` both on; the stored lists answer either way.
         A line is `id`, `text`, `evidence` — the owner words it came
-        from — and `updatedAt`. Lines never expire on their own; the
+        from, or the line of the activity list — and `updatedAt`. Lines
+        never expire on their own; the
         owner forgets or promotes them, at most 12 per kind.
       responses:
         "200":
@@ -10231,7 +10555,7 @@ components:
         status: { type: integer, example: 404 }
         code:
           type: string
-          enum: [invalid_argument, agent_unavailable, nothing_to_compact, nothing_to_clear, nothing_to_fork, forbidden_origin, unauthenticated, csrf, too_many_attempts, not_found, route_not_mounted, interrupted, busy, builder_unavailable, confirmation_required, conflict, gone, input_too_large, queue_full, internal, upstream_error, quota_exhausted, agent_credential, unavailable, upstream_timeout, not_implemented, owner_password_required, live_database_file]
+          enum: [invalid_argument, agent_unavailable, nothing_to_compact, nothing_to_clear, nothing_to_fork, forbidden_origin, unauthenticated, csrf, too_many_attempts, not_found, route_not_mounted, interrupted, busy, builder_unavailable, confirmation_required, conflict, gone, input_too_large, queue_full, internal, upstream_error, quota_exhausted, agent_credential, unavailable, upstream_timeout, not_implemented, owner_password_required, live_database_file, utility_unassigned]
           description: Stable machine code for programmatic routing.
         detail:
           type: string
@@ -10565,9 +10889,57 @@ components:
           description: "Metadata badges, drawn apart from the status: no resolvable name; only an opaque WhatsApp LID; a duplicate candidate (see `duplicates`); a recorded group the live list no longer shows; a channel whose live list is unavailable and did not confirm this entry; a configured serving model the catalog no longer offers."
         duplicates: { type: array, items: { type: string }, description: "Keys of entries that may be the same person or group. The owner merges; the directory never does." }
         request: { $ref: "#/components/schemas/ContactRequest", description: The newest pending request for this entry, when one is waiting. }
+    FileEntry:
+      type: object
+      required: [name, path, kind]
+      properties:
+        name: { type: string }
+        path: { type: string }
+        kind: { type: string, enum: [folder, file] }
+        size: { type: integer, format: int64, description: A file's size in bytes. }
+        modifiedAt: { type: string, format: date-time }
+        hidden: { type: boolean, description: The name starts with a dot. }
+    FileListing:
+      type: object
+      required: [path, roots, entries, total, offset, limit, hasMore]
+      properties:
+        path: { type: string }
+        parent: { type: string, description: Omitted at a file system root. }
+        roots:
+          type: array
+          items:
+            type: object
+            required: [name, path]
+            properties:
+              name: { type: string }
+              path: { type: string }
+        entries: { type: array, items: { $ref: "#/components/schemas/FileEntry" } }
+        total: { type: integer }
+        offset: { type: integer }
+        limit: { type: integer }
+        hasMore: { type: boolean }
+    FileResult:
+      type: object
+      required: [done]
+      properties:
+        done: { type: array, items: { $ref: "#/components/schemas/FileEntry" }, description: The entries handled before a failure stopped the rest. }
+        failed:
+          type: object
+          required: [path, code, detail]
+          properties:
+            path: { type: string }
+            code: { type: string, description: A problem code from the error catalog. }
+            detail: { type: string }
+    TextFile:
+      type: object
+      required: [path, text, digest]
+      properties:
+        path: { type: string }
+        text: { type: string }
+        digest: { type: string, description: Names the version of the file this text is. }
     ContactRule:
       type: object
-      required: [channel, unknownSender, intake]
+      required: [channel, unknownSender, intake, replies]
       properties:
         channel: { type: string }
         unknownSender: { type: string, enum: [refuse, ask, guest] }
@@ -10575,6 +10947,10 @@ components:
           type: string
           enum: [queue, steer]
           description: What a message that arrives while the room's turn runs does (ADR-0015 §7). `queue` (default) keeps turns isolated; `steer` lets an eligible plain-text message join the running turn when that turn's gate admits its sender.
+        replies:
+          type: string
+          enum: [final, progress]
+          description: What a chat gets back from a turn it started (ADR-0015 §9). `final` (default) is the text the turn closes with; `progress` adds the answer text written before each tool call or other interruption. A turn whose reply the guard checks sends its final reply only.
     ContactRequest:
       type: object
       required: [channel, externalId, chatId, chatName, name, group, firstAt, lastAt, count]
@@ -10871,7 +11247,7 @@ components:
       properties:
         source: { type: string, enum: [arena] }
         modelDisplay: { type: string }
-        key: { type: string, description: "Normalized match key — sorted lowercase alphanumeric tokens of the base name (effort tokens excluded)." }
+        key: { type: string, description: "Normalized match key — lowercase alphanumeric tokens of the base name (effort tokens excluded): all-digit tokens first in the order written, then the other tokens sorted." }
         score: { type: number, format: double }
         effort: { type: string, enum: [none, minimal, low, medium, high, xhigh, max], description: "Arena reasoning effort parsed from the upstream name; absent when unstated." }
         submitted: { type: string, description: "The row's upstream publish date (the Arena leaderboard_publish_date)." }
@@ -10891,7 +11267,7 @@ components:
         voteCount: { type: integer, nullable: true }
     LeaderboardModel:
       type: object
-      description: "One provider row's leaderboard verdict — a model at one effort. `tier`/`reason`/`source`/`score`/`matchedDisplay` describe the deciding match — owner override first, then LMArena (key+effort, or the owner's alias pin on the exact upstream display). An `override` still shows the benchmark match's fields when exactly one unambiguous match exists; `ambiguous_match` sets `source` to the candidates' source with `score`/`matchedDisplay` null and `candidates` listing every entry it could have meant (`[]` otherwise). `arena` is the verdict's own matched entry (null when unmatched, ambiguous, or an override with several candidates)."
+      description: "One provider row's leaderboard verdict — a model at one effort. `tier`/`reason`/`source`/`score`/`matchedDisplay` describe the deciding match — owner override first, then LMArena (key+effort, or the owner's alias pin on the exact upstream display). A match always gets a tier: a cutoff the owner did not set is derived from the cached snapshot — `frontier` within 100 points of its best rating, `mid` within 200. An `override` still shows the benchmark match's fields when exactly one unambiguous match exists; `ambiguous_match` sets `source` to the candidates' source with `score`/`matchedDisplay` null and `candidates` listing every entry it could have meant (`[]` otherwise). `arena` is the verdict's own matched entry (null when unmatched, ambiguous, or an override with several candidates)."
       required: [providerId, providerName, modelId, modelName, effort, tier, reason, source, score, matchedDisplay, arena, candidates]
       properties:
         providerId: { type: string }
@@ -10900,7 +11276,7 @@ components:
         modelName: { type: string }
         effort: { type: string, enum: [default, none, minimal, low, medium, high, xhigh, max], description: "\"default\" for the effort-unset row, else the effort level." }
         tier: { type: string, enum: [frontier, mid, small, unknown] }
-        reason: { type: string, enum: [override, arena, threshold_unset, unmatched, not_fetched, ambiguous_match, alias_not_found] }
+        reason: { type: string, enum: [override, arena, unmatched, not_fetched, ambiguous_match, alias_not_found] }
         source: { type: string, enum: [arena], nullable: true }
         score: { type: number, format: double, nullable: true, description: "Point estimate of the deciding match; null when none." }
         matchedDisplay: { type: string, nullable: true, description: "Upstream display the deciding match used; null when no single match." }
@@ -11197,7 +11573,7 @@ components:
             properties:
               name: { type: string, example: systemd journal }
               kind: { type: string, enum: [disk, crash, turns] }
-              state: { type: string, enum: [watching, limited, unavailable] }
+              state: { type: string, enum: [watching, limited, unavailable, off], description: '`off` does not watch: its switch in Settings is off, or NusaBoss is.' }
               detail: { type: string }
     Conversation:
       type: object
@@ -12241,6 +12617,19 @@ components:
           type: string
           enum: [default, none, minimal, low, medium, high, xhigh, max]
           description: Reasoning effort; `default`/absent omits it from the wire.
+        reasoningSummary:
+          type: string
+          enum: [auto, concise, detailed]
+          description: |
+            How detailed the published thinking summary should be; sent as
+            `reasoning.summary` on the `responses` surface only. Absent asks
+            for `auto` when an effort is set and for nothing otherwise.
+        verbosity:
+          type: string
+          enum: [low, medium, high]
+          description: |
+            Length of the answer, not of the thinking — `text.verbosity` on
+            `responses`, `verbosity` on `completion`. Absent sends nothing.
         modelType:
           type: string
           enum: [text, embedding, video, image, speech, music, transcription, audio, rerank, decision, realtime]
@@ -12369,6 +12758,19 @@ components:
         effort:
           type: string
           enum: [default, none, minimal, low, medium, high, xhigh, max]
+        reasoningSummary:
+          type: string
+          enum: [auto, concise, detailed]
+          description: |
+            How detailed the published thinking summary should be; sent as
+            `reasoning.summary` on the `responses` surface only. Absent asks
+            for `auto` when an effort is set and for nothing otherwise.
+        verbosity:
+          type: string
+          enum: [low, medium, high]
+          description: |
+            Length of the answer, not of the thinking — `text.verbosity` on
+            `responses`, `verbosity` on `completion`. Absent sends nothing.
         modelType:
           type: string
           enum: [text, embedding, video, image, speech, music, transcription, audio, rerank, decision, realtime]
@@ -12759,6 +13161,10 @@ components:
               type: integer
               minimum: 0
               description: Provider-call cap per turn before `500 internal`.
+            slow_down:
+              type: string
+              description: Pause before each model call of a provider thread; `0s` (default) is off, more than `1m` is lowered to `1m`. A retry waits at least this long too. Unlike the other `conversation.*` values, a running turn follows it.
+              example: "5s"
             compact_budget_pct:
               type: integer
               minimum: 0
@@ -13805,6 +14211,23 @@ components:
           items: { $ref: "#/components/schemas/AgentAuthMethod" }
         authNeeded: { type: boolean }
         canLogout: { type: boolean }
+
+    AgentUpdate:
+      type: object
+      required: [state, installedVersion, latestVersion, message]
+      properties:
+        state:
+          type: string
+          enum: [checking, unknown, current, available, waiting, updating, updated, error]
+          description: |
+            `checking`, `waiting` (for the agent to finish its work) and
+            `updating` are in progress. `unknown` means NusaShell does not
+            recognize how the agent was installed and cannot update it; it is
+            never "up to date". `updated` is written only after the new
+            version was read back from disk.
+        installedVersion: { type: string, description: Empty when it is not known. }
+        latestVersion: { type: string, description: Empty when it is not known. }
+        message: { type: string, description: A sentence for the owner; empty when the state says enough. }
 
     AgentHarness:
       type: object

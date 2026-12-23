@@ -11,6 +11,7 @@ import (
 	appprovider "github.com/jahrulnr/nusashell/application/provider"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 )
 
 // refreshRevokedCodes are the vendor error codes that mean the refresh
@@ -69,6 +70,7 @@ func (r *Refresher) Refresh(ctx context.Context, _ *aggregate.Provider, t valueo
 	if err != nil {
 		return valueobject.OAuthToken{}, fmt.Errorf("codex refresh: build request")
 	}
+	req.Header.Set("User-Agent", wire.UserAgent())
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := r.client.Do(req)
 	if err != nil {

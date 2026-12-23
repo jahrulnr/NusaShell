@@ -45,6 +45,10 @@ func (r *recordingRuntime) Models(_ context.Context, a *aggregate.Agent) ([]dser
 }
 
 func (r *recordingRuntime) Reload(string) {}
+
+func (r *recordingRuntime) Exclusive(ctx context.Context, _ string, fn func(context.Context) error) error {
+	return fn(ctx)
+}
 func (r *recordingRuntime) Status(string) dservice.AgentStatus {
 	return dservice.AgentStatus{}
 }

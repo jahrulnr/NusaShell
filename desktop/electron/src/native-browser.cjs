@@ -3,11 +3,16 @@
 const { createHash, randomBytes, randomUUID } = require('node:crypto');
 const { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } = require('node:fs');
 const { dirname, isAbsolute, join } = require('node:path');
-const { BaseWindow, View, WebContentsView, app, session, Notification } = require('electron');
+const { BaseWindow, View, WebContentsView, app, clipboard, dialog, session, Notification } = require('electron');
 const { BrowserToolError } = require('./browser-mcp.cjs');
+const { buildPageMenuTemplate } = require('./context-menu.cjs');
 
 const MAX_TABS = 12;
 const MAX_PROFILES = 32;
+// POPUP_ACTIVATION_MS is how long a click or key press lets a page open a
+// tab — Chrome's own window. Electron does not block a page that opens one
+// by itself, so the tab does.
+const POPUP_ACTIVATION_MS = 5000;
 const MAX_PNG_BYTES = 4 * 1024 * 1024;
 // The profile name rule the bridge re-checks on open: the partition name
 // is built from it, so it stays inside the validator's own character set.
@@ -132,6 +137,15 @@ function pageURL(value) {
     // Treat parse errors and unsupported URLs identically.
   }
   return null;
+}
+
+// browserWebPreferences keeps opened and adopted pages on one Electron
+// security boundary and one persistent profile session.
+function browserWebPreferences(browsingSession) {
+  return {
+    session: browsingSession, sandbox: true, contextIsolation: true, nodeIntegration: false,
+    webSecurity: true, webviewTag: false, disableDialogs: true,
+  };
 }
 
 function deadline(promise, ms, onTimeout) {
@@ -748,10 +762,14 @@ class ProfileSessions {
   #entries = new Map();
   #fromPartition;
   #limit;
+  #app;
+  #dialog;
 
-  constructor(fromPartition = (partition) => session.fromPartition(partition), limit = MAX_PROFILES) {
+  constructor(fromPartition = (partition) => session.fromPartition(partition), limit = MAX_PROFILES, ui = {}) {
     this.#fromPartition = fromPartition;
     this.#limit = limit;
+    this.#app = ui.app ?? app;
+    this.#dialog = ui.dialog ?? dialog;
   }
 
   entry(name) {
@@ -766,8 +784,41 @@ class ProfileSessions {
     ses.setPermissionCheckHandler(() => false);
     ses.setPermissionRequestHandler((_contents, _permission, reply) => reply(false));
     ses.setDevicePermissionHandler(() => false);
-    ses.on('will-download', (event) => event.preventDefault());
-    entry = { session: ses, extensions: new Set() };
+    // Downloads stay refused unless the owner picked the address in a
+    // tab's context menu: run.save adds it to ownerSaves first. The one
+    // allowed download still gets Chromium's Save dialog — never a
+    // silent path — and a transfer that fails says so.
+    const ownerSaves = new Set();
+    ses.on('will-download', (event, item) => {
+      if (!ownerSaves.delete(item.getURLChain()[0])) {
+        event.preventDefault();
+        return;
+      }
+      item.setSaveDialogOptions({
+        defaultPath: join(this.#app.getPath('downloads'), item.getFilename()),
+      });
+      // A resumable failure arrives as 'updated' interrupted, not 'done';
+      // report it once and cancel the item. 'done' interrupted covers the
+      // rest — the flag keeps one download to one box.
+      let reported = false;
+      const report = () => {
+        if (reported) return;
+        reported = true;
+        this.#dialog.showMessageBox({
+          type: 'error', message: 'Download failed', detail: item.getFilename(),
+        }).catch(() => {});
+      };
+      item.on('updated', (_updated, state) => {
+        if (state !== 'interrupted') return;
+        report();
+        item.cancel();
+      });
+      item.once('done', (_done, state) => {
+        if (state !== 'interrupted') return;
+        report();
+      });
+    });
+    entry = { session: ses, extensions: new Set(), ownerSaves };
     this.#entries.set(name, entry);
     return entry;
   }
@@ -945,6 +996,10 @@ class NativeBrowser {
   #log;
   #Notification;
   #onNotificationClick;
+  #popupMenu;
+  #dialog;
+  #clipboard;
+  #app;
 
   // NUSASHELL_ELECTRON_FETCH_PAUSE_TIMEOUT_MS shortens the per-pause
   // safety timer for the smoke test; production keeps the 10 s default.
@@ -969,6 +1024,10 @@ class NativeBrowser {
     this.#log = options.log ?? ((message) => console.warn(message));
     this.#Notification = options.Notification ?? Notification;
     this.#onNotificationClick = options.onNotificationClick ?? (() => {});
+    this.#popupMenu = options.popupMenu ?? (() => {});
+    this.#dialog = dialog;
+    this.#clipboard = options.clipboard ?? clipboard;
+    this.#app = app;
   }
 
   // attach names the desktop main window the tab views live inside. open
@@ -999,83 +1058,10 @@ class NativeBrowser {
       throw new BrowserToolError('browser_unavailable: The desktop window is not attached');
     }
     if (this.#tabs.size >= MAX_TABS) throw new BrowserToolError('tab_limit: Close a native browser tab and try again');
-    const entry = this.#profiles.entry(profile);
-    const browsingSession = entry.session;
-
-    const view = this.#viewFactory({
-      webPreferences: {
-        session: browsingSession, sandbox: true, contextIsolation: true, nodeIntegration: false,
-        webSecurity: true, webviewTag: false, disableDialogs: true,
-      },
-    });
-    const contents = view.webContents;
-    const tab = {
-      id: randomUUID(), roomId, profile, session: browsingSession,
-      device: { responsive: true, width: 0, height: 0, dpr: 1, mobile: false },
-      appliedScale: null, appliedSize: '', stashed: false, paneSize: null,
-      view, contents, busy: false, initIds: new Set(), blank: true,
-      net: { seq: 0, events: [] }, nav: { seq: 0, events: [] },
-      userAgent: contents.getUserAgent(),
-      fetch: { queue: [], waiter: null, seq: 0, pauseMs: this.#fetchPauseMs },
-      certificate: null, certificateFingerprint: null, authPrompt: null, navTarget: null, loadError: null,
-      icon: null, iconOrigin: null, iconSeq: 0,
-    };
-    this.#tabs.set(tab.id, tab);
-    contents.once('destroyed', () => this.#drop(tab));
-    contents.once('render-process-gone', () => this.#drop(tab));
-    contents.setWindowOpenHandler(() => ({ action: 'deny' }));
-    contents.on('will-navigate', (event) => { if (!pageURL(event.url)) event.preventDefault(); });
-    contents.on('will-redirect', (event) => { if (event.isMainFrame && !pageURL(event.url)) event.preventDefault(); });
-    // A main-frame navigation tears down the document a queued pause may
-    // belong to: continue them all unchanged rather than let a stale
-    // pause wait out its timer. The same start retires the previous
-    // page's pending security state — the certificate and sign-in
-    // prompt describe the load that raised them, and this navigation
-    // replaces it before it begins.
-    contents.on('did-start-navigation', (_event, url, isInPlace, isMainFrame) => {
-      if (!isMainFrame || isInPlace) return;
-      fetchContinueAll(tab);
-      if (!pageURL(url)) return;
-      tab.navTarget = url;
-      tab.certificate = null;
-      tab.certificateFingerprint = null;
-      settleAuthPrompt(tab);
-    });
-    // The nav ring feeds nav_drain: commits and main-frame in-page
-    // moves as 'navigate', finished loads as 'loaded' — subframe
-    // navigations are not page navigations.
-    navListeners(contents, tab);
-    // A navigation can bring a new renderer, which starts throttled again.
-    contents.on('did-navigate', () => {
-      if (tab.stashed) contents.setBackgroundThrottling(false);
-    });
-    iconListener(contents, tab);
-    // An agent's own keys arrive during an operation and stay in the page.
-    contents.on('before-input-event', (event, input) => {
-      if (input.type !== 'keyDown' || !(input.control || input.meta) || input.alt || input.shift) return;
-      if (input.key.toLowerCase() !== 'f' || tab.busy || tab.id !== this.#shown) return;
-      event.preventDefault();
-      this.#host.webContents.focus();
-      this.#hostJS(FIND_SHORTCUT);
-    });
+    const browsingSession = this.#profiles.entry(profile).session;
+    const view = this.#viewFactory({ webPreferences: browserWebPreferences(browsingSession) });
+    const tab = this.#setupTab(view, roomId, profile, browsingSession, null);
     try {
-      // One CDP attachment per tab, held for the tab's lifetime: every
-      // primitive below goes through it. A tab something else already
-      // attached is refused rather than shared.
-      if (contents.debugger.isAttached()) {
-        throw new BrowserToolError('tab_busy: The native tab already has a debugger attached');
-      }
-      contents.debugger.attach('1.3');
-      contents.debugger.on('message', (_event, method, params) => {
-        netEvent(tab, method, params);
-        if (method === 'Fetch.requestPaused') fetchPause(tab, params);
-      });
-      // CDP commands only answer once the page has a loaded document, so
-      // the enables cannot be awaited before #load — and Network events
-      // flow on attach regardless. Fire-and-forget keeps the blank
-      // document's requests in the ring.
-      contents.debugger.sendCommand('Page.enable').catch(() => {});
-      contents.debugger.sendCommand('Network.enable').catch(() => {});
       await this.#stash(tab);
       // The tab opens on about:blank: the profile's settings and the
       // room's scripts land while this blank document is committed —
@@ -1083,10 +1069,10 @@ class NativeBrowser {
       // install and no page capture. Navigate loads the first real
       // page.
       await this.#load(tab, () => tab.contents.loadURL('about:blank'));
-      // loadURL can answer while isLoadingMainFrame still reads true
-      // for a beat; the next bridge call would meet tab_busy, so the
-      // blank commit settles before open resolves — and a commit that
-      // never settles drops the tab rather than answer tab_busy.
+      // loadURL can answer while isLoadingMainFrame still reads true for a
+      // beat; the next bridge call would meet tab_busy, so the blank commit
+      // settles before open resolves — and a commit that never settles drops
+      // the tab rather than answer tab_busy.
       const blankBy = Date.now() + this.#blankSettleMs;
       while (tab.contents.isLoadingMainFrame() && Date.now() < blankBy) {
         await sleep(20);
@@ -1103,6 +1089,260 @@ class NativeBrowser {
     }
   }
 
+  // #setupTab is the one tab setup shared by Core-opened and page-adopted
+  // views: register the record before listeners or debugger commands, then
+  // wire its full lifetime and attach CDP before a popup can make a request.
+  #setupTab(view, roomId, profile, browsingSession, openerId) {
+    const contents = view.webContents;
+    const tab = {
+      id: randomUUID(), roomId, profile, session: browsingSession, openerId,
+      activatedAt: 0, emulation: new Map(), scripts: new Map(),
+      device: { responsive: true, width: 0, height: 0, dpr: 1, mobile: false },
+      appliedScale: null, appliedSize: '', stashed: false, paneSize: null,
+      view, contents, busy: false, sendingMouse: false, agentPress: false, blank: true,
+      net: { seq: 0, events: [] }, nav: { seq: 0, events: [] },
+      userAgent: contents.getUserAgent(),
+      fetch: { queue: [], waiter: null, seq: 0, pauseMs: this.#fetchPauseMs },
+      certificate: null, certificateFingerprint: null, authPrompt: null, navTarget: null, loadError: null,
+      icon: null, iconOrigin: null, iconSeq: 0,
+    };
+    this.#tabs.set(tab.id, tab);
+    try {
+      contents.once('destroyed', () => this.#drop(tab));
+      contents.once('render-process-gone', () => this.#drop(tab));
+      contents.setWindowOpenHandler((details) => {
+        const target = pageURL(details.url);
+        const blank = details.url === '' || details.url === 'about:blank';
+        const activated = tab.activatedAt > 0 && Date.now() - tab.activatedAt <= POPUP_ACTIVATION_MS;
+        if (this.#stopped || this.#tabs.get(tab.id) !== tab || contents.isDestroyed() ||
+          (!target && !blank) || !activated) return { action: 'deny' };
+        tab.activatedAt = 0;
+        if (this.#tabs.size >= MAX_TABS) {
+          if (tab.id === this.#shown && target) this.#dispatchBrowserOpen(target.href);
+          return { action: 'deny' };
+        }
+        return {
+          action: 'allow',
+          overrideBrowserWindowOptions: { webPreferences: browserWebPreferences(browsingSession) },
+          createWindow: (options = {}) => this.#createPopup(tab, details, options),
+        };
+      });
+      contents.on('will-navigate', (event) => { if (!pageURL(event.url)) event.preventDefault(); });
+      contents.on('will-redirect', (event) => { if (event.isMainFrame && !pageURL(event.url)) event.preventDefault(); });
+      // A main-frame navigation tears down the document a queued pause may
+      // belong to: continue them all unchanged rather than let a stale
+      // pause wait out its timer. The same start retires the previous
+      // page's pending security state — the certificate and sign-in
+      // prompt describe the load that raised them, and this navigation
+      // replaces it before it begins.
+      contents.on('did-start-navigation', (_event, url, isInPlace, isMainFrame) => {
+        if (!isMainFrame || isInPlace) return;
+        fetchContinueAll(tab);
+        if (!pageURL(url)) return;
+        tab.navTarget = url;
+        tab.certificate = null;
+        tab.certificateFingerprint = null;
+        settleAuthPrompt(tab);
+      });
+      // The nav ring feeds nav_drain: commits and main-frame in-page
+      // moves as 'navigate', finished loads as 'loaded' — subframe
+      // navigations are not page navigations.
+      navListeners(contents, tab);
+      // A navigation can bring a new renderer, which starts throttled again.
+      contents.on('did-navigate', () => {
+        if (tab.stashed) contents.setBackgroundThrottling(false);
+      });
+      iconListener(contents, tab);
+      // A press or key lets the page open one tab; Escape does not.
+      // An agent's own keys arrive during an operation and stay in the page.
+      contents.on('before-input-event', (event, input) => {
+        if (input.type === 'keyDown' && input.key !== 'Escape') tab.activatedAt = Date.now();
+        if (input.type !== 'keyDown' || !(input.control || input.meta) || input.alt || input.shift) return;
+        if (input.key.toLowerCase() !== 'f' || tab.busy || tab.id !== this.#shown) return;
+        event.preventDefault();
+        this.#host.webContents.focus();
+        this.#hostJS(FIND_SHORTCUT);
+      });
+      // Nor does an agent's right-click open a menu on the owner's screen.
+      // The menu event arrives after the operation has ended, so the press
+      // behind it says whose it is: an agent's arrives while mouse() sends it.
+      contents.on('before-mouse-event', (_event, mouse) => {
+        if (mouse.type !== 'mouseDown') return;
+        tab.activatedAt = Date.now();
+        tab.agentPress = tab.sendingMouse;
+      });
+      contents.on('context-menu', (_event, params) => {
+        if (tab.agentPress || tab.id !== this.#shown) return;
+        this.#popupMenu(this.#pageMenu(tab, params), this.#host);
+      });
+      // One CDP attachment per tab, held for the tab's lifetime: every
+      // primitive below goes through it. A tab something else already
+      // attached is refused rather than shared.
+      if (contents.debugger.isAttached()) {
+        throw new BrowserToolError('tab_busy: The native tab already has a debugger attached');
+      }
+      contents.debugger.attach('1.3');
+      contents.debugger.on('message', (_event, method, params) => {
+        netEvent(tab, method, params);
+        if (method === 'Fetch.requestPaused') fetchPause(tab, params);
+        if (method === 'Page.javascriptDialogOpening') {
+          contents.debugger.sendCommand('Page.handleJavaScriptDialog', { accept: params?.type === 'beforeunload' })
+            .catch(() => {});
+        }
+      });
+      // CDP commands only answer once the page has a loaded document, so
+      // the enables cannot be awaited before #load — and Network events
+      // flow on attach regardless. Fire-and-forget keeps the blank
+      // document's requests in the ring.
+      contents.debugger.sendCommand('Page.enable').catch(() => {});
+      contents.debugger.sendCommand('Network.enable').catch(() => {});
+      return tab;
+    } catch (error) {
+      this.#drop(tab);
+      throw error;
+    }
+  }
+
+  #dispatchBrowserOpen(url) {
+    return this.#hostJS(`window.dispatchEvent(new CustomEvent('nusashell:browser-open', { detail: { url: ${JSON.stringify(url)} } }))`);
+  }
+
+  // #dispatchTabsChanged has the Browser panel read the tab list now.
+  #dispatchTabsChanged() {
+    this.#hostJS("window.dispatchEvent(new CustomEvent('nusashell:browser-tabs'))");
+  }
+
+  #popupTask(promise, what) {
+    Promise.resolve(promise).catch((error) => this.#log(`native browser popup: ${what}: ${error?.message ?? error}`));
+  }
+
+  // #createPopup makes the page a tab's page just opened a tab of the same
+  // room and profile. Chromium created the page and loads it, which keeps
+  // window.opener and a form's data; a Ctrl or middle click only names an
+  // address, so that page is made and loaded here. The opener's identity,
+  // device, and scripts are sent before the page's first request; a script
+  // can still miss the first document and then runs in it late. Core finds
+  // the tab, its openerId, and the scripts' identifiers through list().
+  #createPopup(opener, details, options) {
+    const guest = options.webContents;
+    const view = this.#viewFactory(guest
+      ? { webContents: guest }
+      : { webPreferences: browserWebPreferences(opener.session) });
+    const contents = view.webContents;
+    let tab;
+    try {
+      tab = this.#setupTab(view, opener.roomId, opener.profile, opener.session, opener.id);
+      const target = pageURL(details.url);
+      if (target) tab.navTarget = target.href;
+      tab.device = { ...opener.device };
+      tab.userAgent = opener.userAgent;
+      tab.paneSize = opener.paneSize ? { ...opener.paneSize } : null;
+      for (const [method, params] of opener.emulation) {
+        const copied = { ...params };
+        const command = this.#send(tab, method, copied);
+        tab.emulation.set(method, copied);
+        this.#popupTask(command, method);
+      }
+      for (const [identifier, script] of opener.scripts) {
+        const cdpId = this.#send(tab, 'Page.addScriptToEvaluateOnNewDocument', {
+          source: script.source, runImmediately: true,
+        }).then((response) => {
+          if (typeof response?.identifier !== 'string' || !response.identifier) {
+            throw new BrowserToolError('browser_failed: The browser did not return an init script identifier');
+          }
+          return response.identifier;
+        });
+        tab.scripts.set(identifier, { source: script.source, cdpId });
+        this.#popupTask(cdpId, `copy init script ${identifier}`);
+      }
+      const stashing = this.#stash(tab).then(async () => {
+        if (tab.stashed && !tab.device.responsive && (tab.device.zoom ?? 1) === 1) {
+          await this.#setMetrics(tab, tab.device, tab.view.getBounds(), null);
+        }
+      });
+      this.#popupTask(stashing, 'stash');
+      if (!guest) {
+        const address = target?.href ?? 'about:blank';
+        // did-fail-load records a failed load.
+        contents.loadURL(address, { httpReferrer: details.referrer }).catch(() => {});
+      }
+      if (opener.id === this.#shown) this.#dispatchTabsChanged();
+      return contents;
+    } catch (error) {
+      this.#log(`native browser popup: setup: ${error?.message ?? error}`);
+      if (tab) this.#drop(tab);
+      return contents;
+    }
+  }
+
+  // #pageMenu builds a shown tab's right-click template: Chrome's items
+  // and order over the tab's own webContents. live() is the one
+  // destroyed-tab check every click passes through — a menu can outlive
+  // the tab it was opened on, so a late click does nothing instead of
+  // throwing inside the callback.
+  #pageMenu(tab, params) {
+    const contents = tab.contents;
+    const live = () => !contents.isDestroyed() && this.#tabs.get(tab.id) === tab;
+    const act = (fn) => (...args) => { if (live()) return fn(...args); };
+    const entry = () => this.#profiles.entry(tab.profile);
+    // The menu event and inspectElement count in the view's pixels; copying
+    // an image or a frame counts in the page's, which zoom and device
+    // presets scale.
+    const pagePoint = () => [params.x, params.y].map((v) => Math.round(v / (tab.appliedScale ?? 1)));
+    const run = {
+      openTab: act((url) => this.#dispatchBrowserOpen(url)),
+      save: act((url) => {
+        entry().ownerSaves.add(url);
+        contents.downloadURL(url);
+      }),
+      copyText: act((text) => {
+        Promise.resolve().then(() => this.#clipboard.writeText(text)).catch(() => {});
+      }),
+      copyImage: act(() => contents.copyImageAt(...pagePoint())),
+      copyVideoFrame: act(() => contents.copyVideoFrameAt(...pagePoint())),
+      saveVideoFrame: act(() => contents.saveVideoFrameAs(...pagePoint())),
+      replaceMisspelling: act((word) => contents.replaceMisspelling(word)),
+      learnWord: act((word) => { entry().session.addWordToSpellCheckerDictionary(word); }),
+      undo: act(() => contents.undo()),
+      redo: act(() => contents.redo()),
+      cut: act(() => contents.cut()),
+      copy: act(() => contents.copy()),
+      paste: act(() => contents.paste()),
+      pastePlain: act(() => contents.pasteAndMatchStyle()),
+      selectAll: act(() => contents.selectAll()),
+      print: act(() => {
+        Promise.resolve().then(() => contents.print({})).catch(() => {});
+      }),
+      back: act(() => { this.history({ roomId: tab.roomId, tabId: tab.id, delta: -1 }).catch(() => {}); }),
+      forward: act(() => { this.history({ roomId: tab.roomId, tabId: tab.id, delta: 1 }).catch(() => {}); }),
+      reload: act(() => { this.reload({ roomId: tab.roomId, tabId: tab.id, hard: false, wait: false }).catch(() => {}); }),
+      savePage: act(async () => {
+        const name = (contents.getTitle() || '').replace(/[\\/:*?"<>|\x00-\x1f\x7f]/g, '_').slice(0, 100) || 'page';
+        const { canceled, filePath } = await this.#dialog.showSaveDialog(this.#host, {
+          defaultPath: join(this.#app.getPath('downloads'), `${name}.html`),
+        });
+        if (canceled || !filePath || !live()) return;
+        try {
+          await contents.savePage(filePath, 'HTMLComplete');
+        } catch {
+          await this.#dialog.showMessageBox({
+            type: 'error', message: 'Could not save the page', detail: filePath,
+          }).catch(() => {});
+        }
+      }),
+      inspect: act(() => {
+        contents.openDevTools({ mode: 'detach' });
+        contents.inspectElement(params.x, params.y);
+      }),
+    };
+    return buildPageMenuTemplate(params, {
+      canGoBack: contents.navigationHistory.canGoBack(),
+      canGoForward: contents.navigationHistory.canGoForward(),
+      canOpen: (url) => Boolean(pageURL(url)),
+      run,
+    });
+  }
+
   async list({ roomId }) {
     const tabs = [...this.#tabs.values()].filter((tab) => tab.roomId === roomId && !tab.contents.isDestroyed());
     const gate = listGate(tabs);
@@ -1111,7 +1351,8 @@ class NativeBrowser {
     }
     return {
       tabs: await Promise.all(tabs.map(async (tab) => ({
-        tabId: tab.id, ...(tab.icon && { icon: tab.icon.id }), ...(await this.#pageResult(tab)),
+        tabId: tab.id, ...(tab.openerId && { openerId: tab.openerId }),
+        ...(tab.icon && { icon: tab.icon.id }), ...(await this.#pageResult(tab)),
       }))),
     };
   }
@@ -1321,7 +1562,7 @@ class NativeBrowser {
       if (typeof identifier !== 'string' || identifier.length === 0) {
         throw new BrowserToolError('browser_failed: The browser did not return an init script identifier');
       }
-      tab.initIds.add(identifier);
+      tab.scripts.set(identifier, { source, cdpId: identifier });
       if (runImmediately) {
         const evaluated = await deadline(tab.contents.debugger.sendCommand('Runtime.evaluate', {
           expression: source, awaitPromise: false, returnByValue: false, userGesture: false,
@@ -1356,9 +1597,11 @@ class NativeBrowser {
   async removeInitScript({ roomId, tabId, identifier }) {
     const tab = this.#tab(roomId, tabId);
     return this.#operation(tab, async () => {
-      if (!tab.initIds.has(identifier)) return { removed: false };
-      await deadline(tab.contents.debugger.sendCommand('Page.removeScriptToEvaluateOnNewDocument', { identifier }), OPERATION_TIMEOUT_MS);
-      tab.initIds.delete(identifier);
+      const script = tab.scripts.get(identifier);
+      if (!script) return { removed: false };
+      const cdpId = await deadline(Promise.resolve(script.cdpId), OPERATION_TIMEOUT_MS);
+      await deadline(tab.contents.debugger.sendCommand('Page.removeScriptToEvaluateOnNewDocument', { identifier: cdpId }), OPERATION_TIMEOUT_MS);
+      tab.scripts.delete(identifier);
       return { removed: true };
     });
   }
@@ -1374,7 +1617,12 @@ class NativeBrowser {
         params.button = button;
         params.clickCount = clickCount;
       }
-      await this.#send(tab, 'Input.dispatchMouseEvent', params);
+      tab.sendingMouse = true;
+      try {
+        await this.#send(tab, 'Input.dispatchMouseEvent', params);
+      } finally {
+        tab.sendingMouse = false;
+      }
       return this.#pageResult(tab);
     });
   }
@@ -1422,12 +1670,14 @@ class NativeBrowser {
       } else {
         await this.#setMetrics(tab, device, tab.view.getBounds(), zoom === 100 ? null : device.zoom);
       }
-      await this.#send(tab, 'Emulation.setTouchEmulationEnabled', { enabled: touch });
+      const touchParams = { enabled: touch };
+      await this.#send(tab, 'Emulation.setTouchEmulationEnabled', touchParams);
+      tab.emulation.set('Emulation.setTouchEmulationEnabled', touchParams);
       // An empty userAgent restores the tab's real UA, captured at open
       // before any override: userAgent "" is not a valid CDP override.
-      await this.#send(tab, 'Emulation.setUserAgentOverride', {
-        userAgent: userAgent === '' ? tab.userAgent : userAgent,
-      });
+      const uaParams = { userAgent: userAgent === '' ? tab.userAgent : userAgent };
+      await this.#send(tab, 'Emulation.setUserAgentOverride', uaParams);
+      tab.emulation.set('Emulation.setUserAgentOverride', uaParams);
       tab.device = device;
       // A stashed tab takes the new device's size at once instead of
       // waiting for the panel to place it again.
@@ -1485,6 +1735,7 @@ class NativeBrowser {
     return this.#operation(tab, async () => {
       for (const { method, params } of identityCommands({ userAgent, locale, timezone, realUserAgent: tab.userAgent })) {
         await this.#send(tab, method, params);
+        tab.emulation.set(method, params);
       }
       return this.#pageResult(tab);
     });
@@ -2040,6 +2291,8 @@ class NativeBrowser {
   // and close() can share it.
   #drop(tab) {
     if (!this.#tabs.delete(tab.id)) return;
+    // A popup that closes itself gives way to its opener at once.
+    if (tab.openerId && this.#shown === tab.id && !this.#stopped) this.#dispatchTabsChanged();
     if (this.#shown === tab.id) this.#shown = null;
     if (this.#covering?.tabId === tab.id) this.#covering = null;
     fetchContinueAll(tab);

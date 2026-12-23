@@ -74,6 +74,12 @@ func NewChatSource(channel, sender string, owner bool, quote string, lost int) C
 // Set reports whether the record names a chat at all.
 func (c ChatSource) Set() bool { return c.Channel != "" }
 
+// OwnerPrivate reports whether the channel verified the sender as the
+// owner writing from their own chat — not a group, not a contact.
+func (c ChatSource) OwnerPrivate() bool {
+	return c.Owner && c.Actor != nil && !c.Actor.Group
+}
+
 // BrowserProfile names the browser profile kept for this chat: one per
 // channel, chat, and topic, the same on every turn and in every room. ""
 // means the source carries no verified chat.

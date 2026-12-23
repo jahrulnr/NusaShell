@@ -76,6 +76,12 @@ func encodeRequest(conv *aggregate.Conversation, model entity.Model, stream bool
 	if e := model.Effort(); !e.IsUnset() {
 		body.ReasoningEffort = e.String() // OpenAI native; OpenRouter translates
 	}
+	if v := model.Verbosity(); v != "" {
+		if body.Extra == nil {
+			body.Extra = map[string]json.RawMessage{}
+		}
+		body.Extra["verbosity"] = json.RawMessage(`"` + v.String() + `"`)
+	}
 	// An upstream pin routes an aggregator request to one named backend —
 	// no silent fallback to a provider the user did not pick.
 	if up := model.Upstream(); up != "" && enum.OpenRouter.MatchesEndpoint(endpoint) {
@@ -89,6 +95,13 @@ func encodeRequest(conv *aggregate.Conversation, model entity.Model, stream bool
 			}
 			body.Extra["provider"] = pref
 		}
+	}
+	// On OpenAI the same pin names a processing lane instead of a backend.
+	if tier, ok := enum.ParseServiceTier(model.Upstream()); ok && enum.OpenAI.MatchesEndpoint(endpoint) {
+		if body.Extra == nil {
+			body.Extra = map[string]json.RawMessage{}
+		}
+		body.Extra["service_tier"] = json.RawMessage(`"` + tier.String() + `"`)
 	}
 	// Adapter-namespaced escape hatch: "completion.<param>" lands verbatim.
 	for k, v := range model.OptionalContent() {

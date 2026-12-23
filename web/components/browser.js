@@ -569,6 +569,26 @@ export function BrowserPanel({ room: r, browser: b }) {
     window.addEventListener('nusashell:browser-find', openFind);
     return () => window.removeEventListener('nusashell:browser-find', openFind);
   }, [native]);
+  // Its right-click menu opens a link in a new tab through the panel too.
+  useEffect(() => {
+    if (!native) return undefined;
+    const open = (e) => {
+      const url = e.detail?.url;
+      if (typeof url !== 'string' || !url) return;
+      api.newBrowserTab(b.id, url).catch((err) => toast(errorText(err), 'error'));
+    };
+    window.addEventListener('nusashell:browser-open', open);
+    return () => window.removeEventListener('nusashell:browser-open', open);
+  }, [native, b.id]);
+  const reloadCurrent = useRef(b.reload);
+  reloadCurrent.current = b.reload;
+  // A page in the shell opened a tab: read the list now, not at the next poll.
+  useEffect(() => {
+    if (!native) return undefined;
+    const refreshTabs = () => { reloadCurrent.current(); };
+    window.addEventListener('nusashell:browser-tabs', refreshTabs);
+    return () => window.removeEventListener('nusashell:browser-tabs', refreshTabs);
+  }, [native]);
   useEffect(() => { setFinding(0); }, [b.id, b.open]);
   if (!b.panel) return null;
   if (!b.open) return html`<${BrowserStart} room=${r} browser=${b} />`;
@@ -663,6 +683,10 @@ export function BrowserPanel({ room: r, browser: b }) {
   const newTab = async () => {
     try {
       await api.newBrowserTab(b.id);
+      // The bar starts empty, as in Chrome. It counts as edited at once, so
+      // the previous tab's address cannot come back into it.
+      if (canAddress) { setEditingUrl(true); setUrl(''); }
+      if (native) b.reload();
       setTimeout(() => document.getElementById('browser-address')?.focus(), 0);
     } catch (e) { toast(errorText(e), 'error'); }
   };

@@ -104,7 +104,7 @@ func TestContactRoutes(t *testing.T) {
 		t.Fatalf("delete group = %d", code)
 	}
 
-	if code, body := do(t, r, http.MethodGet, "/api/contact-rules/telegram", ""); code != 200 || body["unknownSender"] != "refuse" || body["intake"] != "queue" {
+	if code, body := do(t, r, http.MethodGet, "/api/contact-rules/telegram", ""); code != 200 || body["unknownSender"] != "refuse" || body["intake"] != "queue" || body["replies"] != "final" {
 		t.Fatalf("default rule = %d %v", code, body)
 	}
 	if code, body := do(t, r, http.MethodPut, "/api/contact-rules/telegram", `{"unknownSender":"ask"}`); code != 200 || body["unknownSender"] != "ask" || body["intake"] != "queue" {
@@ -132,7 +132,15 @@ func TestContactRoutes(t *testing.T) {
 	if code, body := do(t, r, http.MethodGet, "/api/contact-rules/whatsapp", ""); code != 200 || body["intake"] != "steer" {
 		t.Fatalf("whatsapp rules = %d %v", code, body)
 	}
-	for _, bad := range []string{`{}`, `{"intake":"fast"}`, `{"unknownSender":"refuse","intake":""}`} {
+	// The replies rule (ADR-0015 §9) rides the same resource: one field
+	// alone, and the stored rules beside it stay put.
+	if code, body := do(t, r, http.MethodPut, "/api/contact-rules/telegram", `{"replies":"progress"}`); code != 200 || body["replies"] != "progress" || body["intake"] != "steer" || body["unknownSender"] != "guest" {
+		t.Fatalf("replies only = %d %v", code, body)
+	}
+	if code, body := do(t, r, http.MethodGet, "/api/contact-rules/telegram", ""); code != 200 || body["replies"] != "progress" || body["intake"] != "steer" || body["unknownSender"] != "guest" {
+		t.Fatalf("stored replies = %d %v", code, body)
+	}
+	for _, bad := range []string{`{}`, `{"intake":"fast"}`, `{"unknownSender":"refuse","intake":""}`, `{"replies":"fast"}`, `{"replies":""}`} {
 		if code, _ := do(t, r, http.MethodPut, "/api/contact-rules/telegram", bad); code != 400 {
 			t.Fatalf("%s = %d, want 400", bad, code)
 		}

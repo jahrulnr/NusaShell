@@ -57,8 +57,9 @@ maintaining legacy code.
   breakpoints mark reusable boundaries; implicit is the default.
 - `parallel_tool_calls: false` disables parallel tool calls (also a
   cache-affecting setting).
-- `service_tier`: `auto|default|flex|priority` — `flex` is ~50% cheaper with
-  slower/variable latency; `priority` is premium latency.
+- `service_tier`: `auto|default|flex|priority|fast|ultrafast` — `flex` is half
+  price with slower, variable latency; `fast` and `ultrafast` cost more.
+  Model support differs: see [service-tiers.md](service-tiers.md).
 - `prompt`: reusable server-side prompt template reference (`{id, variables,
   version}`) as an alternative to inline instructions.
 - `context_management` (compaction): replaces earlier conversation content

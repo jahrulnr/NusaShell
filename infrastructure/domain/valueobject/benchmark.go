@@ -72,7 +72,6 @@ type TierReason string
 const (
 	ReasonOverride       TierReason = "override"
 	ReasonArena          TierReason = "arena"
-	ReasonThresholdUnset TierReason = "threshold_unset"
 	ReasonUnmatched      TierReason = "unmatched"
 	ReasonNotFetched     TierReason = "not_fetched"
 	ReasonAmbiguousMatch TierReason = "ambiguous_match"
@@ -81,14 +80,23 @@ const (
 
 func (r TierReason) String() string { return string(r) }
 
-// Thresholds are the opt-in cutoffs of the source, in its own score
-// units — rating for LMArena. A nil bound leaves the source
-// unclassifiable: matching it yields threshold_unset rather than a
-// guessed tier.
+// Thresholds are the owner's cutoffs for the source, in its own score
+// units — rating for LMArena. A nil bound is derived from the snapshot
+// instead; see classifyEntry.
 type Thresholds struct {
 	FrontierMin *float64
 	MidMin      *float64
 }
+
+// The derived cutoffs, as distances below the snapshot's best rating.
+// They are distances rather than fixed ratings because the table's top
+// climbs with every release. In Elo terms the best model is expected to
+// win 64% of votes against one 100 points below it, and 76% against one
+// 200 points below.
+const (
+	autoFrontierGap = 100.0
+	autoMidGap      = 200.0
+)
 
 // BenchmarkEntry is one deduplicated leaderboard row: the upstream row a
 // normalized model key resolved to. Score is the source's native unit —
@@ -125,7 +133,7 @@ type SourceSnapshot struct {
 }
 
 // SourceInput is what Decide needs from one source: its deduplicated
-// entries, whether it was ever fetched, and the configured thresholds.
+// entries, whether it was ever fetched, and the owner's thresholds.
 type SourceInput struct {
 	Source     BenchmarkSource
 	Entries    []BenchmarkEntry
@@ -146,10 +154,9 @@ type TierInput struct {
 }
 
 // Verdict is the outcome of one tier decision. Source, Score, and Match
-// describe the benchmark match whenever one exists — including a match
-// left unclassified by unset thresholds — and stay empty when no source
-// matched. Candidates lists every row an ambiguous match could have
-// meant; it is set only with ReasonAmbiguousMatch.
+// describe the benchmark match whenever one exists and stay empty when
+// no source matched. Candidates lists every row an ambiguous match
+// could have meant; it is set only with ReasonAmbiguousMatch.
 type Verdict struct {
 	Tier       Tier
 	Reason     TierReason
@@ -164,8 +171,10 @@ type Verdict struct {
 // "anthropic/claude-sonnet-4.5"), turn every "+" into the token "plus"
 // — it is a model identity marker, not punctuation, which is what
 // separates "Command R+" from "Command R" — then lowercase, split on
-// any non-alphanumeric run, drop empties, sort the tokens, and join
-// with single spaces. "claude-sonnet-4.5" and "Claude Sonnet 4.5"
+// any non-alphanumeric run, drop empties, and join with single spaces:
+// the all-digit tokens first, in the order written, then the other
+// tokens sorted. Word order is free, number order is not, so "GLM-5.4"
+// and "GLM-4.5" stay apart. "claude-sonnet-4.5" and "Claude 4.5 Sonnet"
 // share a key; preview, thinking, effort, or date tokens make a
 // different key on purpose — there is no fuzzy matching and no version
 // stripping. An empty input, or one carrying no letters, digits, or
@@ -178,7 +187,20 @@ func NameKey(raw string) string {
 	tokens := strings.FieldsFunc(strings.ToLower(raw), func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
 	})
-	slices.Sort(tokens)
+	number := func(t string) bool {
+		return strings.IndexFunc(t, func(r rune) bool { return !unicode.IsDigit(r) }) < 0
+	}
+	slices.SortStableFunc(tokens, func(a, b string) int {
+		switch an, bn := number(a), number(b); {
+		case an && bn:
+			return 0
+		case an:
+			return -1
+		case bn:
+			return 1
+		}
+		return strings.Compare(a, b)
+	})
 	return strings.Join(tokens, " ")
 }
 
@@ -250,12 +272,11 @@ func MatchEntries(entries []BenchmarkEntry, key string, effort enum.Effort) []Be
 }
 
 // Decide applies the bucket rule once, in order: owner override, then
-// Arena, then the never-classified reasons. A matched source with unset
-// thresholds ends the decision as unknown/threshold_unset. A match that
-// could mean more than one row ends as unknown/ambiguous_match with
-// every candidate listed; nothing is picked silently. Match and Score
-// are filled on every verdict that had a match to show — including
-// override — so the display reads the same entry Decide used.
+// Arena, then the never-classified reasons. A match that could mean more
+// than one row ends as unknown/ambiguous_match with every candidate
+// listed; nothing is picked silently. Match and Score are filled on
+// every verdict that had a match to show — including override — so the
+// display reads the same entry Decide used.
 func Decide(in TierInput) Verdict {
 	arena := ArenaMatches(in)
 	if in.Override != nil {
@@ -319,32 +340,36 @@ func decideSource(matches []BenchmarkEntry, src SourceInput) (Verdict, bool) {
 	return classifyEntry(matches[0], src), true
 }
 
-// classifyEntry turns one matched row into a verdict: the score, source,
-// and the entry itself always ride along; the tier stays unknown with
-// threshold_unset when the source's bounds are unset.
+// classifyEntry turns one matched row into a verdict. A bound the owner
+// left unset sits a fixed distance below the best rating in the
+// snapshot, so every matched row gets a tier.
 func classifyEntry(e BenchmarkEntry, src SourceInput) Verdict {
-	source := src.Source
-	score := e.Score
-	match := e
-	v := Verdict{
-		Tier:   TierUnknown,
-		Reason: ReasonThresholdUnset,
+	best := e.Score
+	for _, other := range src.Entries {
+		best = max(best, other.Score)
+	}
+	frontierMin, midMin := best-autoFrontierGap, best-autoMidGap
+	if src.Thresholds.FrontierMin != nil {
+		frontierMin = *src.Thresholds.FrontierMin
+	}
+	if src.Thresholds.MidMin != nil {
+		midMin = *src.Thresholds.MidMin
+	}
+	tier := TierSmall
+	switch {
+	case e.Score >= frontierMin:
+		tier = TierFrontier
+	case e.Score >= midMin:
+		tier = TierMid
+	}
+	source, score, match := src.Source, e.Score, e
+	return Verdict{
+		Tier:   tier,
+		Reason: TierReason(src.Source),
 		Source: &source,
 		Score:  &score,
 		Match:  &match,
 	}
-	if src.Thresholds.FrontierMin != nil && src.Thresholds.MidMin != nil {
-		switch {
-		case e.Score >= *src.Thresholds.FrontierMin:
-			v.Tier = TierFrontier
-		case e.Score >= *src.Thresholds.MidMin:
-			v.Tier = TierMid
-		default:
-			v.Tier = TierSmall
-		}
-		v.Reason = TierReason(src.Source)
-	}
-	return v
 }
 
 // fillMatch copies the single unambiguous match's display fields onto an

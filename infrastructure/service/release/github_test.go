@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 )
 
 // lastRequest records what the fake server saw; the handler runs on the
@@ -54,7 +56,7 @@ func TestLatestReadsTagNotesURLAndAssets(t *testing.T) {
 			{"name":"SHA256SUMS","size":7,"browser_download_url":"https://dl.test/sums"}
 		]
 	}]`)
-	g := NewGitHub(srv.Client(), srv.URL+"/", "jahrulnr/NusaShell", "", "nusashell/0.0.0")
+	g := NewGitHub(srv.Client(), srv.URL+"/", "jahrulnr/NusaShell", "")
 
 	rel, err := g.Latest(context.Background())
 	if err != nil {
@@ -83,7 +85,7 @@ func TestLatestReadsTagNotesURLAndAssets(t *testing.T) {
 	if uri != "/repos/jahrulnr/NusaShell/releases?per_page=100" {
 		t.Fatalf("request uri = %s", uri)
 	}
-	if header.Get("Accept") != "application/vnd.github+json" || header.Get("User-Agent") != "nusashell/0.0.0" {
+	if header.Get("Accept") != "application/vnd.github+json" || header.Get("User-Agent") != wire.UserAgent() {
 		t.Fatalf("headers = %v", header)
 	}
 }
@@ -110,7 +112,7 @@ func TestLatestPicksHighestMatchingTag(t *testing.T) {
 		{"desktop-v", "0.3.0"},
 	} {
 		srv, _ := newFake(t, http.StatusOK, body)
-		g := NewGitHub(srv.Client(), srv.URL, "jahrulnr/NusaShell", tc.prefix, "nusashell/0.0.0")
+		g := NewGitHub(srv.Client(), srv.URL, "jahrulnr/NusaShell", tc.prefix)
 		rel, err := g.Latest(context.Background())
 		if err != nil {
 			t.Fatalf("prefix %q: Latest error: %v", tc.prefix, err)
@@ -123,7 +125,7 @@ func TestLatestPicksHighestMatchingTag(t *testing.T) {
 
 func TestLatestNoMatchNamesThePrefix(t *testing.T) {
 	srv, _ := newFake(t, http.StatusOK, `[]`)
-	g := NewGitHub(srv.Client(), srv.URL, "jahrulnr/NusaShell", "desktop-v", "nusashell/0.0.0")
+	g := NewGitHub(srv.Client(), srv.URL, "jahrulnr/NusaShell", "desktop-v")
 	_, err := g.Latest(context.Background())
 	if err == nil || err.Error() != "release check: no published release tagged desktop-vMAJOR.MINOR.PATCH" {
 		t.Fatalf("error = %v", err)
@@ -132,7 +134,7 @@ func TestLatestNoMatchNamesThePrefix(t *testing.T) {
 
 func TestLatestRejectsNonOK(t *testing.T) {
 	srv, _ := newFake(t, http.StatusNotFound, `{"message":"Not Found"}`)
-	g := NewGitHub(srv.Client(), srv.URL, "jahrulnr/NusaShell", "", "nusashell")
+	g := NewGitHub(srv.Client(), srv.URL, "jahrulnr/NusaShell", "")
 	_, err := g.Latest(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "404") {
 		t.Fatalf("error = %v, want the 404 named", err)
@@ -141,7 +143,7 @@ func TestLatestRejectsNonOK(t *testing.T) {
 
 func TestLatestRejectsNonVersionTag(t *testing.T) {
 	srv, _ := newFake(t, http.StatusOK, `[{"tag_name":"v0.10.4","html_url":"https://x.test/r"}]`)
-	g := NewGitHub(srv.Client(), srv.URL, "jahrulnr/NusaShell", "", "nusashell")
+	g := NewGitHub(srv.Client(), srv.URL, "jahrulnr/NusaShell", "")
 	if _, err := g.Latest(context.Background()); err == nil {
 		t.Fatal("a v-prefixed tag was accepted")
 	}
@@ -150,7 +152,7 @@ func TestLatestRejectsNonVersionTag(t *testing.T) {
 func TestLatestRejectsMalformedAsset(t *testing.T) {
 	srv, _ := newFake(t, http.StatusOK, `[{"tag_name":"0.1.0","html_url":"https://x.test/r",
 		"assets":[{"name":"nusashell-linux-amd64","size":1,"browser_download_url":""}]}]`)
-	g := NewGitHub(srv.Client(), srv.URL, "jahrulnr/NusaShell", "", "nusashell")
+	g := NewGitHub(srv.Client(), srv.URL, "jahrulnr/NusaShell", "")
 	if _, err := g.Latest(context.Background()); err == nil {
 		t.Fatal("an asset without a download url was accepted")
 	}
@@ -158,7 +160,7 @@ func TestLatestRejectsMalformedAsset(t *testing.T) {
 
 func TestLatestRejectsBrokenJSON(t *testing.T) {
 	srv, _ := newFake(t, http.StatusOK, `[{"tag_name":`)
-	g := NewGitHub(srv.Client(), srv.URL, "jahrulnr/NusaShell", "", "nusashell")
+	g := NewGitHub(srv.Client(), srv.URL, "jahrulnr/NusaShell", "")
 	if _, err := g.Latest(context.Background()); err == nil {
 		t.Fatal("truncated JSON was accepted")
 	}
@@ -166,7 +168,7 @@ func TestLatestRejectsBrokenJSON(t *testing.T) {
 
 func TestLatestHonorsContext(t *testing.T) {
 	srv, _ := newFake(t, http.StatusOK, `[{"tag_name":"0.1.0","html_url":"https://x.test/r"}]`)
-	g := NewGitHub(srv.Client(), srv.URL, "jahrulnr/NusaShell", "", "nusashell")
+	g := NewGitHub(srv.Client(), srv.URL, "jahrulnr/NusaShell", "")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if _, err := g.Latest(ctx); err == nil {
@@ -177,7 +179,7 @@ func TestLatestHonorsContext(t *testing.T) {
 func TestFetchStreamsTheFile(t *testing.T) {
 	payload := strings.Repeat("x", 300_000)
 	srv, seen := newFake(t, http.StatusOK, payload)
-	g := NewGitHub(srv.Client(), srv.URL, "jahrulnr/NusaShell", "", "nusashell/0.0.0")
+	g := NewGitHub(srv.Client(), srv.URL, "jahrulnr/NusaShell", "")
 	var got bytes.Buffer
 	n, err := g.Fetch(context.Background(), srv.URL+"/dl/bin", &got, 1<<20)
 	if err != nil {
@@ -186,14 +188,14 @@ func TestFetchStreamsTheFile(t *testing.T) {
 	if n != int64(len(payload)) || got.String() != payload {
 		t.Fatalf("fetched %d bytes, content mismatch", n)
 	}
-	if uri, header := seen.get(); uri != "/dl/bin" || header.Get("User-Agent") != "nusashell/0.0.0" {
+	if uri, header := seen.get(); uri != "/dl/bin" || header.Get("User-Agent") != wire.UserAgent() {
 		t.Fatalf("request uri=%s headers=%v", uri, header)
 	}
 }
 
 func TestFetchRefusesOversizedFile(t *testing.T) {
 	srv, _ := newFake(t, http.StatusOK, strings.Repeat("x", 1000))
-	g := NewGitHub(srv.Client(), srv.URL, "jahrulnr/NusaShell", "", "nusashell")
+	g := NewGitHub(srv.Client(), srv.URL, "jahrulnr/NusaShell", "")
 	if _, err := g.Fetch(context.Background(), srv.URL, &bytes.Buffer{}, 999); err == nil {
 		t.Fatal("a file over the limit was accepted")
 	}
@@ -201,7 +203,7 @@ func TestFetchRefusesOversizedFile(t *testing.T) {
 
 func TestFetchFailsBeforeWritingOnNonOK(t *testing.T) {
 	srv, _ := newFake(t, http.StatusNotFound, "not here")
-	g := NewGitHub(srv.Client(), srv.URL, "jahrulnr/NusaShell", "", "nusashell")
+	g := NewGitHub(srv.Client(), srv.URL, "jahrulnr/NusaShell", "")
 	var got bytes.Buffer
 	if _, err := g.Fetch(context.Background(), srv.URL, &got, 1<<10); err == nil {
 		t.Fatal("404 download succeeded")
@@ -217,7 +219,7 @@ func TestFetchFailsBeforeWritingOnNonOK(t *testing.T) {
 // discard it, and a generic caller sees corrupt bytes despite the failure.
 func TestFetchOversizedWritesAtMostLimit(t *testing.T) {
 	srv, _ := newFake(t, http.StatusOK, strings.Repeat("x", 1000))
-	g := NewGitHub(srv.Client(), srv.URL, "jahrulnr/NusaShell", "", "nusashell")
+	g := NewGitHub(srv.Client(), srv.URL, "jahrulnr/NusaShell", "")
 	var got bytes.Buffer
 	if _, err := g.Fetch(context.Background(), srv.URL, &got, 999); err == nil {
 		t.Fatal("oversized file accepted")

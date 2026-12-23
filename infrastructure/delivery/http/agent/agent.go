@@ -41,6 +41,11 @@ type Service interface {
 	Authenticate(ctx context.Context, id, methodID string) error
 	Logout(ctx context.Context, id string) error
 	Restart(ctx context.Context, id string) error
+	// UpdateStatus is the agent's installation standing against the
+	// published version; the first read starts a background check.
+	UpdateStatus(ctx context.Context, id string) (appagent.UpdateStatus, error)
+	// StartUpdate accepts an explicit install of the available update.
+	StartUpdate(ctx context.Context, id string) (appagent.UpdateStatus, error)
 }
 
 // Register mounts the routes under /api. A nil service registers nothing.
@@ -58,6 +63,8 @@ func Register(api *gin.RouterGroup, svc Service) {
 	api.GET("/agents/:id/models", s.models)
 	api.GET("/agents/:id/options", s.options)
 	api.GET("/agents/:id/status", s.status)
+	api.GET("/agents/:id/update", s.updateStatus)
+	api.POST("/agents/:id/update", s.startUpdate)
 	api.POST("/agents/:id/authenticate", s.authenticate)
 	api.POST("/agents/:id/logout", s.act((Service).Logout))
 	api.POST("/agents/:id/restart", s.act((Service).Restart))
@@ -322,6 +329,36 @@ func (s *server) status(c *gin.Context) {
 		return
 	}
 	c.JSON(200, out)
+}
+
+// updateStatus answers the agent's installation standing; the first read
+// starts a background check and later reads poll it.
+func (s *server) updateStatus(c *gin.Context) {
+	id, ok := transport.PathID(c)
+	if !ok {
+		return
+	}
+	out, err := s.svc.UpdateStatus(c.Request.Context(), id)
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(200, out)
+}
+
+// startUpdate accepts an explicit install; it takes no body and answers
+// 202 with the same shape once the operation is claimed.
+func (s *server) startUpdate(c *gin.Context) {
+	id, ok := transport.PathID(c)
+	if !ok {
+		return
+	}
+	out, err := s.svc.StartUpdate(c.Request.Context(), id)
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(202, out)
 }
 
 func (s *server) authenticate(c *gin.Context) {

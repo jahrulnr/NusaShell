@@ -184,6 +184,7 @@ const placeBrowser = async (host, options = {}) => {
   const ctl = {
     programs: [],
     handlers: {},
+    viewFactoryCalls: [],
     throttled: true,
     captureCount: 0,
     historyClears: 0,
@@ -194,27 +195,33 @@ const placeBrowser = async (host, options = {}) => {
     }),
   };
   let url = 'about:blank';
+  let scriptSeq = 0;
   const contents = {
     destroyed: false,
     debugger: {
       isAttached: () => false,
       attach: () => {},
+      detach: () => {},
       on: () => {},
       sendCommand: (method, params) => {
         sent.push([method, params]);
+        if (method === 'Page.addScriptToEvaluateOnNewDocument') return Promise.resolve({ identifier: `cdp-${++scriptSeq}` });
         return Promise.resolve({ cssLayoutViewport: { clientWidth: 1000, clientHeight: 600 } });
       },
     },
-    once: () => {},
-    on: (name, fn) => {
-      const earlier = ctl.handlers[name];
-      ctl.handlers[name] = earlier ? (...args) => { earlier(...args); fn(...args); } : fn;
+    handlers: {},
+    once(event, fn) { this.handlers[`once:${event}`] = fn; },
+    on(name, fn) {
+      const earlier = this.handlers[name];
+      const combined = earlier ? (...args) => { earlier(...args); fn(...args); } : fn;
+      this.handlers[name] = combined;
+      ctl.handlers[name] = combined;
     },
     setBackgroundThrottling: (allowed) => { ctl.throttled = allowed; },
     isDestroyed: () => contents.destroyed,
     getUserAgent: () => 'SmokeBrowser/1.0',
-    setWindowOpenHandler: () => {},
-    loadURL: async (next) => { url = next; },
+    setWindowOpenHandler: (fn) => { ctl.windowOpenHandler = fn; },
+    loadURL: async (next, loadOptions) => { url = next; contents.lastLoadOptions = loadOptions; },
     getURL: () => url,
     getTitle: () => 'Example',
     isLoadingMainFrame: () => false,
@@ -226,7 +233,10 @@ const placeBrowser = async (host, options = {}) => {
       ctl.captureCount++;
       return ctl.capture();
     },
-    close() { contents.destroyed = true; },
+    close() {
+      contents.destroyed = true;
+      contents.handlers['once:destroyed']?.();
+    },
     stop() {},
     focus() {},
   };
@@ -238,17 +248,23 @@ const placeBrowser = async (host, options = {}) => {
     setBounds: (next) => { boundsCalls.push(next); bounds = next; },
     getBounds: () => bounds,
   };
+  const { popupViewFactory, ...browserOptions } = options;
+  let firstView = true;
   const stashes = [];
   const browser = new NativeBrowser({
     profiles: { entry: () => ({ session: {} }) },
-    viewFactory: () => view,
+    viewFactory: (spec) => {
+      ctl.viewFactoryCalls.push(spec);
+      if (firstView) { firstView = false; return view; }
+      return popupViewFactory ? popupViewFactory(spec) : view;
+    },
     spacerFactory: () => ({ spacer: true }),
     stashFactory: () => {
       const win = fakeWindow('stash');
       stashes.push(win);
       return win;
     },
-    ...options,
+    ...browserOptions,
   });
   const hostWin = fakeWindow('host');
   hostWin.webContents.executeJavaScript = (program) => {
@@ -264,6 +280,53 @@ const placeBrowser = async (host, options = {}) => {
 // settleCover waits out the capture and paint promises a covered place()
 // leaves in flight, so assertions see the finished state.
 const settleCover = () => delay(20);
+
+const popupContents = (sent, loadCalls = []) => {
+  const handlers = new Map();
+  let attached = false;
+  let destroyed = false;
+  let url = 'about:blank';
+  let seq = 0;
+  return {
+    handlers,
+    debugger: {
+      isAttached: () => attached,
+      attach: () => { attached = true; },
+      detach: () => { attached = false; },
+      on: (name, fn) => handlers.set(`debugger:${name}`, fn),
+      sendCommand: (method, params) => {
+        sent.push([method, params]);
+        if (method === 'Page.addScriptToEvaluateOnNewDocument') return Promise.resolve({ identifier: `popup-cdp-${++seq}` });
+        return Promise.resolve({ cssLayoutViewport: { clientWidth: 400, clientHeight: 300 } });
+      },
+    },
+    once: (name, fn) => handlers.set(`once:${name}`, fn),
+    on: (name, fn) => handlers.set(name, fn),
+    setBackgroundThrottling() {},
+    isDestroyed: () => destroyed,
+    getUserAgent: () => 'PopupBrowser/1.0',
+    setWindowOpenHandler: (fn) => handlers.set('window-open', fn),
+    loadURL: async (next, options) => { loadCalls.push([next, options]); url = next; },
+    getURL: () => url,
+    getTitle: () => 'Popup',
+    isLoadingMainFrame: () => false,
+    navigationHistory: { canGoBack: () => false, canGoForward: () => false, goBack() {}, goForward() {}, clear() {} },
+    capturePage: async () => ({ isEmpty: () => true, toJPEG: () => Buffer.from(''), toPNG: () => Buffer.from('') }),
+    close() { destroyed = true; handlers.get('once:destroyed')?.(); },
+    stop() {}, focus() {},
+    fire(name, ...args) { handlers.get(name)?.(...args); },
+  };
+};
+
+const popupView = (webContents) => {
+  let visible = false;
+  let bounds = { x: 0, y: 0, width: 0, height: 0 };
+  return {
+    webContents, parent: null,
+    setVisible(value) { visible = value; }, getVisible() { return visible; },
+    setBounds(value) { bounds = value; }, getBounds() { return bounds; },
+  };
+};
 
 test('NativeBrowser.place sets responsive bounds and visibility without a scale override', async () => {
   const { browser, opened, sent, boundsCalls, visibilityCalls } = await placeBrowser();
@@ -344,6 +407,408 @@ test('page zoom lays the page out on fewer pixels and draws them larger, placed,
   assert.deepEqual(metrics().at(-1), { width: 320, height: 640, deviceScaleFactor: 2.5, mobile: true, scale: 0.9375 });
   await device({ zoom: 100 });
   assert.deepEqual(metrics().at(-1), {}, 'a responsive tab at 100% kept a metrics override');
+});
+
+test('popup handler requires one recent activation and consumes it', async () => {
+  const { ctl } = await placeBrowser();
+  assert.equal(ctl.windowOpenHandler({ url: 'https://popup.test/' }).action, 'deny');
+  ctl.handlers['before-mouse-event']({}, { type: 'mouseDown', button: 'left' });
+  assert.equal(ctl.windowOpenHandler({ url: 'https://popup.test/' }).action, 'allow');
+  assert.equal(ctl.windowOpenHandler({ url: 'https://again.test/' }).action, 'deny');
+});
+
+test('popup activation accepts keyDown except Escape and expires after five seconds', async () => {
+  const { ctl } = await placeBrowser();
+  ctl.handlers['before-input-event']({ preventDefault() {} }, { type: 'keyDown', key: 'Escape' });
+  assert.equal(ctl.windowOpenHandler({ url: 'https://popup.test/' }).action, 'deny');
+  ctl.handlers['before-input-event']({ preventDefault() {} }, { type: 'keyDown', key: 'Enter' });
+  assert.equal(ctl.windowOpenHandler({ url: 'https://popup.test/' }).action, 'allow');
+  const now = Date.now;
+  try {
+    Date.now = () => 10000;
+    ctl.handlers['before-input-event']({ preventDefault() {} }, { type: 'keyDown', key: 'Enter' });
+    Date.now = () => 15001;
+    assert.equal(ctl.windowOpenHandler({ url: 'https://expired.test/' }).action, 'deny');
+  } finally { Date.now = now; }
+});
+
+test('popup handler refuses unsupported and credentialed URLs but allows blank URLs', async () => {
+  const { ctl } = await placeBrowser();
+  for (const url of ['data:text/html,x', 'file:///x', 'https://user:pw@x.test/']) {
+    ctl.handlers['before-mouse-event']({}, { type: 'mouseDown', button: 'left' });
+    assert.equal(ctl.windowOpenHandler({ url }).action, 'deny', url);
+  }
+  for (const url of ['', 'about:blank']) {
+    ctl.handlers['before-mouse-event']({}, { type: 'mouseDown', button: 'left' });
+    assert.equal(ctl.windowOpenHandler({ url }).action, 'allow', url);
+  }
+});
+
+test('popup adoption uses a guest WebContents, lists its opener, and does not reload it', async () => {
+  const popupSent = [];
+  const loadCalls = [];
+  const guest = popupContents(popupSent, loadCalls);
+  const { browser, opened, ctl } = await placeBrowser(undefined, {
+    popupViewFactory: (spec) => popupView(spec.webContents ?? popupContents(popupSent, loadCalls)),
+  });
+  browser.place({ conversationId: 'room-a', tabId: opened.tabId, x: 0, y: 0, width: 800, height: 600, covered: false }, 1);
+  ctl.handlers['before-mouse-event']({}, { type: 'mouseDown', button: 'left' });
+  const answer = ctl.windowOpenHandler({ url: 'https://popup.test/', referrer: { url: 'https://example.test/' } });
+  const returned = answer.createWindow({ webContents: guest });
+  assert.equal(returned, guest);
+  assert.equal(ctl.viewFactoryCalls.at(-1).webContents, guest);
+  assert.deepEqual(loadCalls, []);
+  const result = await browser.list({ roomId: 'room-a' });
+  assert.equal(result.tabs.length, 2);
+  assert.equal(result.tabs[0].openerId, undefined);
+  assert.equal(result.tabs[1].openerId, opened.tabId);
+  assert.ok(ctl.programs.some((p) => p.includes('nusashell:browser-tabs')));
+});
+
+test('popup without a guest loads its address with the referrer', async () => {
+  const popupSent = [];
+  const loadCalls = [];
+  const { browser, ctl } = await placeBrowser(undefined, {
+    popupViewFactory: (spec) => popupView(spec.webContents ?? popupContents(popupSent, loadCalls)),
+  });
+  ctl.handlers['before-mouse-event']({}, { type: 'mouseDown', button: 'left' });
+  const answer = ctl.windowOpenHandler({ url: 'https://popup.test/path', referrer: { url: 'https://example.test/from' } });
+  answer.createWindow({});
+  await delay(0);
+  assert.deepEqual(loadCalls, [['https://popup.test/path', { httpReferrer: { url: 'https://example.test/from' } }]]);
+  assert.equal((await browser.list({ roomId: 'room-a' })).tabs.length, 2);
+});
+
+test('popup inherits identity, touch, scripts and phone metrics; script removal uses its own CDP id', async () => {
+  const popupSent = [];
+  const loadCalls = [];
+  const { browser, opened, ctl } = await placeBrowser(undefined, {
+    popupViewFactory: (spec) => popupView(spec.webContents ?? popupContents(popupSent, loadCalls)),
+  });
+  await browser.device({ roomId: 'room-a', tabId: opened.tabId, width: 400, height: 800, dpr: 2, mobile: true, touch: true, userAgent: 'DeviceUA', responsive: false, zoom: 100 });
+  await browser.identity({ roomId: 'room-a', tabId: opened.tabId, userAgent: 'IdentityUA', locale: 'fr-FR', timezone: 'Europe/Paris' });
+  const script = await browser.addInitScript({ roomId: 'room-a', tabId: opened.tabId, source: 'window.popupScript = 1', runImmediately: false });
+  ctl.handlers['before-mouse-event']({}, { type: 'mouseDown', button: 'left' });
+  const guest = popupContents(popupSent, loadCalls);
+  ctl.windowOpenHandler({ url: 'https://popup.test/' }).createWindow({ webContents: guest });
+  const popupId = (await browser.list({ roomId: 'room-a' })).tabs[1].tabId;
+  const removed = await browser.removeInitScript({ roomId: 'room-a', tabId: popupId, identifier: script.identifier });
+  await delay(10);
+  assert.deepEqual(removed, { removed: true });
+  assert.ok(popupSent.some(([m, p]) => m === 'Emulation.setUserAgentOverride' && p.userAgent === 'IdentityUA'));
+  assert.ok(popupSent.some(([m, p]) => m === 'Emulation.setLocaleOverride' && p.locale === 'fr-FR'));
+  assert.ok(popupSent.some(([m, p]) => m === 'Emulation.setTimezoneOverride' && p.timezoneId === 'Europe/Paris'));
+  assert.ok(popupSent.some(([m, p]) => m === 'Emulation.setTouchEmulationEnabled' && p.enabled));
+  assert.ok(popupSent.some(([m, p]) => m === 'Emulation.setDeviceMetricsOverride' && p.width === 400 && p.height === 800 && p.deviceScaleFactor === 2 && p.mobile));
+  assert.ok(popupSent.some(([m, p]) => m === 'Page.addScriptToEvaluateOnNewDocument' && p.source === 'window.popupScript = 1' && p.runImmediately === true));
+  assert.ok(popupSent.some(([m, p]) => m === 'Page.removeScriptToEvaluateOnNewDocument' && p.identifier === 'popup-cdp-1'));
+});
+
+test('tab limit dispatches browser-open only for a shown opener with an accepted address', async () => {
+  const shown = await placeBrowser(undefined, {
+    popupViewFactory: (spec) => popupView(spec.webContents ?? popupContents([])),
+  });
+  for (let i = 1; i < 12; i++) await shown.browser.open({ roomId: 'room-a', profile: 'work' });
+  shown.browser.place({ conversationId: 'room-a', tabId: shown.opened.tabId, x: 0, y: 0, width: 800, height: 600, covered: false }, 1);
+  shown.ctl.programs.length = 0;
+  shown.ctl.handlers['before-mouse-event']({}, { type: 'mouseDown', button: 'left' });
+  assert.equal(shown.ctl.windowOpenHandler({ url: 'https://limit.test/' }).action, 'deny');
+  assert.equal(shown.ctl.programs.filter((p) => p.includes('nusashell:browser-open')).length, 1);
+
+  const hidden = await placeBrowser(undefined, {
+    popupViewFactory: (spec) => popupView(spec.webContents ?? popupContents([])),
+  });
+  for (let i = 1; i < 12; i++) await hidden.browser.open({ roomId: 'room-a', profile: 'work' });
+  hidden.browser.place(null, 1);
+  hidden.ctl.programs.length = 0;
+  hidden.ctl.handlers['before-mouse-event']({}, { type: 'mouseDown', button: 'left' });
+  assert.equal(hidden.ctl.windowOpenHandler({ url: 'https://limit.test/' }).action, 'deny');
+  assert.equal(hidden.ctl.programs.filter((p) => p.includes('nusashell:browser-open')).length, 0);
+});
+
+test('popup dialog events dismiss dialogs and accept beforeunload', async () => {
+  const popupSent = [];
+  const { ctl } = await placeBrowser(undefined, {
+    popupViewFactory: (spec) => popupView(spec.webContents ?? popupContents(popupSent)),
+  });
+  ctl.handlers['before-mouse-event']({}, { type: 'mouseDown', button: 'left' });
+  const guest = popupContents(popupSent);
+  ctl.windowOpenHandler({ url: 'https://popup.test/' }).createWindow({ webContents: guest });
+  const handler = guest.handlers.get('debugger:message');
+  handler({}, 'Page.javascriptDialogOpening', { type: 'alert' });
+  handler({}, 'Page.javascriptDialogOpening', { type: 'beforeunload' });
+  await delay(0);
+  assert.ok(popupSent.some(([m, p]) => m === 'Page.handleJavaScriptDialog' && p.accept === false));
+  assert.ok(popupSent.some(([m, p]) => m === 'Page.handleJavaScriptDialog' && p.accept === true));
+});
+
+test('popup destroyed drops it, and an adopted popup can itself open one', async () => {
+  const popupSent = [];
+  const { browser, opened, ctl } = await placeBrowser(undefined, {
+    popupViewFactory: (spec) => popupView(spec.webContents ?? popupContents(popupSent)),
+  });
+  ctl.handlers['before-mouse-event']({}, { type: 'mouseDown', button: 'left' });
+  const outer = popupContents(popupSent);
+  ctl.windowOpenHandler({ url: 'https://popup.test/' }).createWindow({ webContents: outer });
+  const outerId = (await browser.list({ roomId: 'room-a' })).tabs[1].tabId;
+  outer.handlers.get('before-mouse-event')({}, { type: 'mouseDown', button: 'left' });
+  const nested = popupContents(popupSent);
+  const nestedAnswer = outer.handlers.get('window-open')({ url: 'https://nested.test/' });
+  assert.equal(nestedAnswer.action, 'allow');
+  assert.equal(nestedAnswer.createWindow({ webContents: nested }), nested);
+  assert.equal((await browser.list({ roomId: 'room-a' })).tabs.length, 3);
+  outer.handlers.get('once:destroyed')();
+  assert.equal((await browser.list({ roomId: 'room-a' })).tabs.length, 2);
+  assert.equal((await browser.list({ roomId: 'room-a' })).tabs[1].openerId, outerId);
+  assert.ok(opened.tabId);
+});
+
+test('destroyed dispatches browser-tabs once only for a shown popup', async () => {
+  const shown = await placeBrowser(undefined, {
+    popupViewFactory: (spec) => popupView(spec.webContents ?? popupContents([])),
+  });
+  shown.browser.place({ conversationId: 'room-a', tabId: shown.opened.tabId, x: 0, y: 0, width: 800, height: 600, covered: false }, 1);
+  shown.ctl.handlers['before-mouse-event']({}, { type: 'mouseDown', button: 'left' });
+  const shownPopup = popupContents([]);
+  const shownAnswer = shown.ctl.windowOpenHandler({ url: 'https://shown-popup.test/' });
+  shownAnswer.createWindow({ webContents: shownPopup });
+  const popupID = (await shown.browser.list({ roomId: 'room-a' })).tabs[1].tabId;
+  shown.ctl.programs.length = 0;
+  shown.browser.place({ conversationId: 'room-a', tabId: popupID, x: 0, y: 0, width: 800, height: 600, covered: false }, 1);
+  shownPopup.close();
+  assert.equal(shown.ctl.programs.filter((p) => p.includes('nusashell:browser-tabs')).length, 1,
+    'shown popup destruction did not dispatch exactly once');
+
+  const hidden = await placeBrowser(undefined, {
+    popupViewFactory: (spec) => popupView(spec.webContents ?? popupContents([])),
+  });
+  hidden.browser.place(null, 1);
+  hidden.ctl.handlers['before-mouse-event']({}, { type: 'mouseDown', button: 'left' });
+  const hiddenPopup = popupContents([]);
+  const hiddenAnswer = hidden.ctl.windowOpenHandler({ url: 'https://hidden-popup.test/' });
+  hiddenAnswer.createWindow({ webContents: hiddenPopup });
+  hidden.ctl.programs.length = 0;
+  hiddenPopup.close();
+  assert.equal(hidden.ctl.programs.filter((p) => p.includes('nusashell:browser-tabs')).length, 0,
+    'hidden popup destruction dispatched browser-tabs');
+
+  const ordinary = await placeBrowser();
+  ordinary.browser.place({ conversationId: 'room-a', tabId: ordinary.opened.tabId, x: 0, y: 0, width: 800, height: 600, covered: false }, 1);
+  ordinary.ctl.programs.length = 0;
+  ordinary.contents.close();
+  assert.equal(ordinary.ctl.programs.filter((p) => p.includes('nusashell:browser-tabs')).length, 0,
+    'ordinary shown tab destruction dispatched browser-tabs');
+});
+
+test("the owner's right-click in the shown page opens the menu, an agent's does not", async () => {
+  const menus = [];
+  const { browser, opened, ctl, host } = await placeBrowser(undefined, { popupMenu: (...args) => menus.push(args) });
+  const params = { x: 5, y: 6, hasImageContents: true };
+  const press = () => ctl.handlers['before-mouse-event']({}, { type: 'mouseDown', button: 'right', x: 5, y: 6 });
+  const rightClick = () => { press(); ctl.handlers['context-menu']({}, params); };
+  rightClick();
+  assert.equal(menus.length, 0, 'a tab the panel does not show opened a menu');
+  browser.place({ conversationId: 'room-a', tabId: opened.tabId, x: 0, y: 0, width: 800, height: 600, covered: false }, 1);
+  const agent = browser.mouse({ roomId: 'room-a', tabId: opened.tabId, type: 'press', x: 5, y: 6, button: 'right', clickCount: 1 });
+  press();
+  await agent;
+  ctl.handlers['context-menu']({}, params);
+  assert.equal(menus.length, 0, "an agent's right-click opened a menu");
+  rightClick();
+  assert.equal(menus.length, 1);
+  const [template, win] = menus[0];
+  assert.equal(win, host);
+  assert.ok(template.some((entry) => entry.label === 'Inspect'), 'the page menu template reached popupMenu');
+});
+
+// showTab places the opened tab and fires one owner context-menu event,
+// returning the captured template for click assertions.
+const menuFor = async (browser, opened, ctl, menus, params) => {
+  browser.place({ conversationId: 'room-a', tabId: opened.tabId, x: 0, y: 0, width: 800, height: 600, covered: false }, 1);
+  ctl.handlers['context-menu']({}, params);
+  return menus.at(-1);
+};
+const menuItem = (template, label) => template.find((entry) => entry.label === label);
+
+test('downloads are refused unless the owner saved that address from the menu', async () => {
+  const sesHandlers = {};
+  const fakeSes = {
+    setPermissionCheckHandler() {}, setPermissionRequestHandler() {}, setDevicePermissionHandler() {},
+    on: (name, fn) => { sesHandlers[name] = fn; },
+  };
+  const messages = [];
+  const profiles = new ProfileSessions(() => fakeSes, MAX_PROFILES, {
+    app: { getPath: (name) => (name === 'downloads' ? '/dl' : '/x') },
+    dialog: { showMessageBox: async (opts) => { messages.push(opts); } },
+  });
+  const menus = [];
+  const { browser, opened, ctl, contents } = await placeBrowser(undefined, {
+    profiles,
+    popupMenu: (template) => menus.push(template),
+    clipboard: { writeText: async () => {} },
+  });
+  const saved = [];
+  contents.downloadURL = (url) => saved.push(url);
+  const template = await menuFor(browser, opened, ctl, menus, { x: 1, y: 1, linkURL: 'https://x.test/f.bin' });
+  menuItem(template, 'Save Link As…').click();
+  assert.deepEqual(saved, ['https://x.test/f.bin'], 'the menu save did not reach downloadURL');
+
+  const willDownload = (url) => {
+    const state = { prevented: false, options: {}, done: null, updated: null, cancels: 0 };
+    const item = {
+      getURLChain: () => [url],
+      getFilename: () => 'f.bin',
+      setSaveDialogOptions: (options) => Object.assign(state.options, options),
+      on: (event, fn) => { if (event === 'updated') state.updated = fn; },
+      once: (event, fn) => { if (event === 'done') state.done = fn; },
+      cancel: () => { state.cancels++; },
+    };
+    sesHandlers['will-download']({ preventDefault: () => { state.prevented = true; } }, item);
+    return state;
+  };
+
+  const refused = willDownload('https://x.test/auto.bin');
+  assert.equal(refused.prevented, true, 'a page-started download was not refused');
+  assert.equal(refused.options.defaultPath, undefined);
+
+  const allowed = willDownload('https://x.test/f.bin');
+  assert.equal(allowed.prevented, false, 'the owner-saved download was refused');
+  assert.equal(allowed.options.defaultPath, '/dl/f.bin');
+  allowed.done(null, 'interrupted');
+  assert.deepEqual(messages, [{ type: 'error', message: 'Download failed', detail: 'f.bin' }]);
+
+  const again = willDownload('https://x.test/f.bin');
+  assert.equal(again.prevented, true, 'a second download of the same address passed');
+});
+
+test('download failure reporting: updated-interrupted boxes once and cancels, the rest stays quiet', async () => {
+  const sesHandlers = {};
+  const fakeSes = {
+    setPermissionCheckHandler() {}, setPermissionRequestHandler() {}, setDevicePermissionHandler() {},
+    on: (name, fn) => { sesHandlers[name] = fn; },
+  };
+  const messages = [];
+  const profiles = new ProfileSessions(() => fakeSes, MAX_PROFILES, {
+    app: { getPath: (name) => (name === 'downloads' ? '/dl' : '/x') },
+    dialog: { showMessageBox: async (opts) => { messages.push(opts); } },
+  });
+  const menus = [];
+  const { browser, opened, ctl, contents } = await placeBrowser(undefined, {
+    profiles,
+    popupMenu: (template) => menus.push(template),
+    clipboard: { writeText: async () => {} },
+  });
+  contents.downloadURL = () => {};
+  for (const url of ['https://x.test/f.bin', 'https://x.test/g.bin', 'https://x.test/h.bin']) {
+    const template = await menuFor(browser, opened, ctl, menus, { x: 1, y: 1, linkURL: url });
+    menuItem(template, 'Save Link As…').click();
+  }
+
+  const willDownload = (url) => {
+    const state = { done: null, updated: null, cancels: 0 };
+    const item = {
+      getURLChain: () => [url],
+      getFilename: () => url.split('/').pop(),
+      setSaveDialogOptions: () => {},
+      on: (event, fn) => { if (event === 'updated') state.updated = fn; },
+      once: (event, fn) => { if (event === 'done') state.done = fn; },
+      cancel: () => { state.cancels++; },
+    };
+    sesHandlers['will-download']({ preventDefault: () => {} }, item);
+    return state;
+  };
+
+  // Resumable failure: 'updated' interrupted reports and cancels; the
+  // 'done' cancelled that follows must not box a second time.
+  const resumed = willDownload('https://x.test/f.bin');
+  resumed.updated(null, 'progressing');
+  assert.equal(messages.length, 0, 'a progressing update reported a failure');
+  resumed.updated(null, 'interrupted');
+  assert.equal(messages.length, 1);
+  assert.equal(resumed.cancels, 1);
+  resumed.done(null, 'cancelled');
+  assert.equal(messages.length, 1, 'done cancelled added a second box');
+  assert.equal(resumed.cancels, 1);
+
+  // Plain failure: 'done' interrupted alone still reports one box.
+  const direct = willDownload('https://x.test/g.bin');
+  direct.updated(null, 'progressing');
+  assert.equal(messages.length, 1);
+  direct.done(null, 'interrupted');
+  assert.equal(messages.length, 2);
+  assert.equal(direct.cancels, 0, 'a finished download was cancelled');
+
+  // A cancelled download alone reports nothing.
+  const cancelled = willDownload('https://x.test/h.bin');
+  cancelled.done(null, 'cancelled');
+  assert.equal(messages.length, 2, 'a cancelled download reported a failure');
+});
+
+test('a spelling suggestion calls replaceMisspelling with the suggestion alone', async () => {
+  const menus = [];
+  const { browser, opened, ctl, contents } = await placeBrowser(undefined, {
+    popupMenu: (template) => menus.push(template),
+  });
+  const calls = [];
+  contents.replaceMisspelling = (...args) => { calls.push(args); };
+  const template = await menuFor(browser, opened, ctl, menus, {
+    x: 1, y: 1, isEditable: true, selectionText: '', misspelledWord: 'helo',
+    dictionarySuggestions: ['hello', 'help'],
+    editFlags: { canUndo: false, canRedo: false, canCut: false, canCopy: true, canPaste: true, canSelectAll: true },
+  });
+  menuItem(template, 'hello').click();
+  await delay(10);
+  assert.deepEqual(calls, [['hello']], 'replaceMisspelling did not get exactly the suggestion');
+});
+
+test('copying an image or a frame from a zoomed page aims at the page, Inspect at the view', async () => {
+  const menus = [];
+  const { browser, opened, ctl, contents } = await placeBrowser(undefined, { popupMenu: (template) => menus.push(template) });
+  const calls = [];
+  for (const name of ['copyImageAt', 'copyVideoFrameAt', 'saveVideoFrameAs', 'inspectElement']) {
+    contents[name] = (...args) => { calls.push([name, ...args]); };
+  }
+  contents.openDevTools = () => {};
+  const media = { x: 300, y: 150, srcURL: 'https://x.test/m', hasImageContents: true, mediaFlags: { inError: false, canSave: true } };
+  await menuFor(browser, opened, ctl, menus, { ...media, mediaType: 'image' });
+  await browser.device({ roomId: 'room-a', tabId: opened.tabId, width: 0, height: 0, dpr: 1, mobile: false, touch: false, userAgent: '', responsive: true, zoom: 150 });
+  const image = await menuFor(browser, opened, ctl, menus, { ...media, mediaType: 'image' });
+  const video = await menuFor(browser, opened, ctl, menus, { ...media, mediaType: 'video' });
+  menuItem(image, 'Copy Image').click();
+  menuItem(video, 'Copy Video Frame').click();
+  menuItem(video, 'Save Video Frame As…').click();
+  menuItem(image, 'Inspect').click();
+  assert.deepEqual(calls, [
+    ['copyImageAt', 200, 100], ['copyVideoFrameAt', 200, 100], ['saveVideoFrameAs', 200, 100], ['inspectElement', 300, 150],
+  ]);
+});
+
+test('Open Link in New Tab reaches the host page with the url JSON-escaped', async () => {
+  const menus = [];
+  const { browser, opened, ctl } = await placeBrowser(undefined, { popupMenu: (template) => menus.push(template) });
+  const url = 'https://x.test/a"b';
+  const template = await menuFor(browser, opened, ctl, menus, { x: 1, y: 1, linkURL: url });
+  menuItem(template, 'Open Link in New Tab').click();
+  const program = ctl.programs.at(-1);
+  assert.ok(program.includes('nusashell:browser-open'), 'no browser-open dispatch reached the host page');
+  assert.ok(program.includes(JSON.stringify(url)), `the url was not JSON-escaped: ${program}`);
+});
+
+test('a menu click after the tab was destroyed does nothing and does not throw', async () => {
+  const copied = [];
+  const menus = [];
+  const { browser, opened, ctl, contents } = await placeBrowser(undefined, {
+    popupMenu: (template) => menus.push(template),
+    clipboard: { writeText: (text) => { copied.push(text); return Promise.resolve(); } },
+  });
+  const template = await menuFor(browser, opened, ctl, menus, { x: 1, y: 1, linkURL: 'https://x.test/' });
+  const programs = ctl.programs.length;
+  contents.close();
+  menuItem(template, 'Copy Link Address').click();
+  menuItem(template, 'Open Link in New Tab').click();
+  await delay(10);
+  assert.deepEqual(copied, [], 'a dead tab wrote to the clipboard');
+  assert.equal(ctl.programs.length, programs, 'a dead tab dispatched to the host page');
 });
 
 test("Ctrl+F in the page opens the panel's find, but an agent's own keys stay in the page", async () => {

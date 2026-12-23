@@ -349,20 +349,37 @@ func TestTerminalStatusTransitionDoesNotWakeWatchers(t *testing.T) {
 	}
 	fx.waker.clear()
 
-	// A patch that closes the ticket *and* changes another field still wakes —
-	// with the other line only, so the terminal transition is never the news.
+	// A patch that closes the ticket *and* changes another field is silent as
+	// a whole: done and canceled end the work, so even the labels line is not
+	// news. Each close lands from review again, and a sentinel comment at the
+	// end proves the waker still answers.
 	labels := []string{"shipped"}
-	done := "done"
-	if _, err := fx.app.Update(ctx, "p_1", valueobject.OwnerActor(), v.Ref, UpdateInput{Status: &done, Labels: &labels}); err != nil {
+	for i, closed := range []string{"done", "canceled"} {
+		if i > 0 {
+			reopen := "review"
+			if _, err := fx.app.Update(ctx, "p_1", valueobject.OwnerActor(), v.Ref, UpdateInput{Status: &reopen}); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, "the reopen wake", 2*time.Second, func() bool { return len(fx.waker.snapshot()) >= 1 })
+			fx.waker.clear()
+		}
+		s := closed
+		start := time.Now()
+		if _, err := fx.app.Update(ctx, "p_1", valueobject.OwnerActor(), v.Ref, UpdateInput{Status: &s, Labels: &labels}); err != nil {
+			t.Fatalf("close with labels to %s: %v", closed, err)
+		}
+		waitPast(start, 2*fx.delay)
+		if calls := fx.waker.snapshot(); len(calls) != 0 {
+			t.Fatalf("a %s patch with labels woke the watcher: %+v", closed, calls)
+		}
+	}
+	if _, err := fx.app.Comment(ctx, "p_1", valueobject.OwnerActor(), v.Ref, CommentInput{Body: "sentinel"}); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "the labels wake", 2*time.Second, func() bool { return len(fx.waker.snapshot()) >= 1 })
+	waitFor(t, "the sentinel wake", 2*time.Second, func() bool { return len(fx.waker.snapshot()) >= 1 })
 	calls := fx.waker.snapshot()
-	if len(calls) != 1 {
-		t.Fatalf("wake calls = %d, want exactly 1: %+v", len(calls), calls)
-	}
-	if text := calls[0].text; !strings.Contains(text, "changed labels to shipped") || strings.Contains(text, "changed status") {
-		t.Fatalf("wake should carry the labels line and not the terminal transition:\n%s", text)
+	if len(calls) != 1 || strings.Contains(calls[0].text, "changed labels") || strings.Contains(calls[0].text, "changed status") {
+		t.Fatalf("sentinel wake = %+v, want one call with neither a labels nor a status line", calls)
 	}
 }
 
@@ -2459,7 +2476,9 @@ func TestBlockedByAutoUnblockAndReopen(t *testing.T) {
 		}
 	}
 
-	// Finishing the last blocker lifts it: activity line plus a wake.
+	// Finishing the last blocker lifts it: the timeline records the unblock,
+	// but closing a blocker is silent — nobody is woken.
+	start := time.Now()
 	if _, err := fx.app.Update(ctx, "p_1", owner, b.Ref, UpdateInput{Status: new("done")}); err != nil {
 		t.Fatal(err)
 	}
@@ -2479,14 +2498,10 @@ func TestBlockedByAutoUnblockAndReopen(t *testing.T) {
 	if !unblocked {
 		t.Fatal("missing autoUnblocked activity")
 	}
-	waitFor(t, "auto-unblock wake", 2*time.Second, func() bool {
-		for _, call := range fx.waker.snapshot() {
-			if call.convID == "c_a" && strings.Contains(call.text, "unblocked it") {
-				return true
-			}
-		}
-		return false
-	})
+	waitPast(start, 2*fx.delay)
+	if calls := fx.waker.snapshot(); len(calls) != 0 {
+		t.Fatalf("finishing a blocker woke the watcher: %+v", calls)
+	}
 
 	// Reopening the blocker blocks the waiter again.
 	if _, err := fx.app.Update(ctx, "p_1", owner, b.Ref, UpdateInput{Status: new("todo")}); err != nil {
@@ -2520,6 +2535,137 @@ func TestBlockedByAutoUnblockAndReopen(t *testing.T) {
 	if !d.Ticket.Blocked || !d.Ticket.BlockedManual || len(d.Ticket.BlockedBy) != 0 {
 		t.Fatalf("manual+cleared: blocked=%v manual=%v by=%d", d.Ticket.Blocked, d.Ticket.BlockedManual, len(d.Ticket.BlockedBy))
 	}
+}
+
+func TestClosingABlockerIsSilent(t *testing.T) {
+	ctx := context.Background()
+	owner := valueobject.OwnerActor()
+	statuses := []string{"backlog", "todo", "in_progress", "review", "done", "canceled"}
+
+	// setup seats a waiter blocked by one blocker in the given status, with
+	// c_a watching and the waker drained of whatever the setup earned.
+	setup := func(t *testing.T, status string) (boardFixture, TicketView, TicketView) {
+		t.Helper()
+		fx := setupBoard(t)
+		blocker := createFixtureTicket(t, fx.app, "the blocker")
+		waiter := createFixtureTicket(t, fx.app, "the waiter")
+		if _, err := fx.app.Update(ctx, "p_1", owner, waiter.Ref, UpdateInput{BlockedBy: &[]string{blocker.Ref}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := fx.app.Watch(ctx, "p_1", "c_a", waiter.Ref); err != nil {
+			t.Fatal(err)
+		}
+		if status != "backlog" {
+			if _, err := fx.app.Update(ctx, "p_1", owner, waiter.Ref, UpdateInput{Status: new(status)}); err != nil {
+				t.Fatal(err)
+			}
+			if status == "done" || status == "canceled" {
+				waitPast(time.Now(), 2*fx.delay)
+			} else {
+				waitFor(t, "the setup wake", 2*time.Second, func() bool { return len(fx.waker.snapshot()) >= 1 })
+			}
+		}
+		fx.waker.clear()
+		return fx, blocker, waiter
+	}
+
+	hasField := func(t *testing.T, fx boardFixture, waiter TicketView, field string) bool {
+		t.Helper()
+		d, err := fx.app.Get(ctx, "p_1", waiter.Ref, false, DetailQuery{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, act := range d.Activity {
+			if act.Field == field {
+				return true
+			}
+		}
+		return false
+	}
+	isBlocked := func(t *testing.T, fx boardFixture, waiter TicketView) bool {
+		t.Helper()
+		d, err := fx.app.Get(ctx, "p_1", waiter.Ref, false, DetailQuery{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d.Ticket.Blocked
+	}
+	// flip moves the blocker to `to` and checks the waiter's timeline and
+	// c_a's wake. A silence is proven by a later sentinel comment, which
+	// must wake — the waker was live for the quiet flip.
+	flip := func(t *testing.T, fx boardFixture, blocker, waiter TicketView, to, act, want string, expectWake bool) {
+		t.Helper()
+		start := time.Now()
+		if _, err := fx.app.Update(ctx, "p_1", owner, blocker.Ref, UpdateInput{Status: new(to)}); err != nil {
+			t.Fatal(err)
+		}
+		if !hasField(t, fx, waiter, act) {
+			t.Fatalf("missing %s activity after blocker → %s", act, to)
+		}
+		if expectWake {
+			waitFor(t, "the "+act+" wake", 2*time.Second, func() bool {
+				for _, call := range fx.waker.snapshot() {
+					if call.convID == "c_a" && strings.Contains(call.text, want) {
+						return true
+					}
+				}
+				return false
+			})
+			calls := fx.waker.snapshot()
+			if len(calls) != 1 || calls[0].convID != "c_a" || !strings.Contains(calls[0].text, want) {
+				t.Fatalf("wake calls = %+v, want one c_a wake containing %q", calls, want)
+			}
+			fx.waker.clear()
+			return
+		}
+		waitPast(start, 2*fx.delay)
+		if calls := fx.waker.snapshot(); len(calls) != 0 {
+			t.Fatalf("blocker → %s woke the watcher of %s: %+v", to, waiter.Ref, calls)
+		}
+		if _, err := fx.app.Comment(ctx, "p_1", owner, waiter.Ref, CommentInput{Body: "sentinel"}); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "the sentinel wake", 2*time.Second, func() bool {
+			for _, call := range fx.waker.snapshot() {
+				if call.convID == "c_a" && strings.Contains(call.text, "commented") {
+					return true
+				}
+			}
+			return false
+		})
+		fx.waker.clear()
+	}
+
+	// Closing the blocker is silent for every waiter status: the block still
+	// lifts (or returns, for a canceled blocker) and the timeline records it.
+	t.Run("closing", func(t *testing.T) {
+		for _, status := range statuses {
+			t.Run(status, func(t *testing.T) {
+				fx, blocker, waiter := setup(t, status)
+				flip(t, fx, blocker, waiter, "done", "autoUnblocked", "", false)
+				if isBlocked(t, fx, waiter) {
+					t.Fatal("waiter still blocked after blocker done")
+				}
+				flip(t, fx, blocker, waiter, "canceled", "autoBlocked", "", false)
+				if !isBlocked(t, fx, waiter) {
+					t.Fatal("waiter not re-blocked after blocker canceled")
+				}
+			})
+		}
+	})
+
+	// Reopening the blocker is news only to a waiter whose own work is not
+	// finished: done and canceled tickets hear nothing.
+	t.Run("reopen", func(t *testing.T) {
+		for _, status := range statuses {
+			wakes := status != "done" && status != "canceled"
+			t.Run(status, func(t *testing.T) {
+				fx, blocker, waiter := setup(t, status)
+				flip(t, fx, blocker, waiter, "done", "autoUnblocked", "", false)
+				flip(t, fx, blocker, waiter, "todo", "autoBlocked", "blocked it again", wakes)
+			})
+		}
+	})
 }
 
 func TestBlockedSurfacesAgree(t *testing.T) {

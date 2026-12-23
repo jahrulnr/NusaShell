@@ -199,3 +199,41 @@ test('U6: an older query answering after a newer one does not replace the rows',
     render(null, host);
   }
 });
+
+test('U8: the thread filter a Requests → link sets narrows Requests only, never Overview', async () => {
+  const usage = usageBody([], null);
+  usage.threads = [{ conversationId: 'c_1', title: '', deleted: true, ...T({ requests: 3, input: 30, output: 15 }) }];
+  const host = await mount({
+    'GET /api/telemetry/usage': usage,
+    'GET /api/telemetry/calls': { calls: [], next: null },
+  });
+  const threadChip = () => [...host.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Clear thread filter') || null;
+  const param = (url, name) => new URL(url, 'http://t').searchParams.get(name);
+  try {
+    await settle(() => [...host.querySelectorAll('a')].some((a) => a.textContent === 'Requests →'), 'Requests link never rendered');
+    [...host.querySelectorAll('a')].find((a) => a.textContent === 'Requests →').click();
+    // The test DOM does not follow the href; the router does.
+    chat.navigate('#/telemetry/requests');
+    await settle(() => calls.some((c) => c.url.startsWith('/api/telemetry/calls')), 'calls never requested');
+    const callReq = calls.find((c) => c.url.startsWith('/api/telemetry/calls'));
+    assert.equal(param(callReq.url, 'conversation'), 'c_1');
+    await settle(() => threadChip(), 'thread chip never rendered');
+
+    calls.length = 0;
+    chat.navigate('#/telemetry/overview');
+    await settle(() => calls.some((c) => c.url.startsWith('/api/telemetry/usage')), 'overview usage never requested');
+    await sleep(30); // let every pending usage read land
+    const usageCalls = calls.filter((c) => c.url.startsWith('/api/telemetry/usage'));
+    assert.ok(usageCalls.length > 0, 'no usage request after returning to Overview');
+    assert.ok(
+      usageCalls.every((c) => !new URL(c.url, 'http://t').searchParams.has('conversation')),
+      'an Overview usage request carried the thread filter',
+    );
+
+    chat.navigate('#/telemetry/requests');
+    await settle(() => threadChip(), 'thread chip lost on return to Requests');
+  } finally {
+    setFilters({ conversation: '', conversationTitle: '' });
+    render(null, host);
+  }
+});

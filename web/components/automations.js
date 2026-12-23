@@ -9,6 +9,7 @@ import { navigate, loadFusions } from '../lib/chat.js';
 import { Icon } from './icons.js';
 import { cx, Button, Dialog, ErrorBlock, IconButton, Popover, Select, Spinner, Toggle, relTime } from './ui.js';
 import { ReferenceMenuItem, ReferenceSource } from './reference-source.js';
+import { EnhanceButton } from './enhance.js';
 import { DateTimeField, NumberField, TimeField } from './fields.js';
 import { ModelPicker } from './pickers.js';
 import { OptionSearch } from './option-search.js';
@@ -337,6 +338,7 @@ function AutomationDialog({ auto: a, automations = [], zone: serverZone, onClose
   const [busy, setBusy] = useState('');
   const [err, setErr] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const promptArea = useRef(null);
   // The dialog opens with no list request: a saved notify key resolves
   // once through ?key= so the trigger can name the chat. The list itself
   // waits for the picker to open.
@@ -471,8 +473,13 @@ function AutomationDialog({ auto: a, automations = [], zone: serverZone, onClose
     <form noValidate class="flex flex-col gap-4" onSubmit=${(e) => { e.preventDefault(); save(); }}>
       ${err && html`<${ErrorBlock} title="Could not save" message=${err} />`}
       ${field('Name', html`<input class=${inputCls} value=${f.name} onInput=${(e) => set('name')(e.target.value)} placeholder="Morning summary" />`)}
-      ${field('Prompt', html`<textarea class=${cx(inputCls, 'h-28 py-2 resize-y')} value=${f.prompt} onInput=${(e) => set('prompt')(e.target.value)}
-        placeholder="Summarize what changed in the repo since yesterday and list anything that needs me."></textarea>`)}
+      <div class="flex flex-col gap-1.5 text-[13px]">
+        <label class="flex flex-col gap-1.5"><span class="text-muted">Prompt</span>
+          <textarea ref=${promptArea} class=${cx(inputCls, 'h-28 py-2 resize-y')} value=${f.prompt} onInput=${(e) => set('prompt')(e.target.value)}
+            placeholder="Summarize what changed in the repo since yesterday and list anything that needs me."></textarea></label>
+        <${EnhanceButton} key=${isNew ? 'new' : a?.id} kind="automation" id=${isNew ? undefined : a?.id} name=${f.name.trim()}
+          value=${f.prompt} onChange=${set('prompt')} field=${promptArea} disabled=${!!busy} />
+      </div>
       ${field('Runs on', html`<div class="flex flex-col gap-1.5">
         ${(!!f.runtime || s.agents.items.length || s.providers.items.some((g) => g.models.length) || (s.fusions.status === 'ready' && s.fusions.items.length > 0))
           ? html`<${ModelPicker} simple allowFusion placement="bottom-start" value=${f.runtime} onPick=${set('runtime')} />`

@@ -15,6 +15,23 @@ An automation starts a prompt on a schedule and records its run in a conversatio
 7. Save the automation.
 
 
+## Start with a ready-made brief
+
+Two built-in skills are made for schedules, so the prompt can stay short:
+
+- **`morning-brief`** sends one short message with today's events, chats waiting for your reply, and urgent mail. It only reads; it never replies for you. Events and mail need a calendar or mail MCP server. Without one, the brief says that source was not checked.
+- **`weekly-review`** compares the week's tickets, threads, and commits with the goals you wrote down, for example in a `GOALS.md` in the project.
+
+```sh
+nusashell automation add --name "Morning brief" \
+  --prompt "Use the morning-brief skill. Add the weather in Bandung." \
+  --cron "0 7 * * 1-5" --tz Asia/Jakarta --thread same \
+  --provider openrouter --model openrouter/auto \
+  --notify-channel whatsapp --notify-target 628111000001@s.whatsapp.net
+```
+
+Reusing one conversation lets each run see the previous one. Both skills also work in any conversation: ask "what needs me today?" or "how did my week go?". A third, **`quick-capture`**, saves a thought, a link, or a voice note as a Markdown note when you say "save this".
+
 ## Trigger from a webhook
 
 A webhook automation starts when an outside service posts to its hook instead of waiting for a clock time. Use it for repository events, CI results, payment events, or a small script of your own.

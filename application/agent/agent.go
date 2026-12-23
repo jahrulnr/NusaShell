@@ -38,6 +38,9 @@ type AgentApp struct {
 	shells        dservice.Shells
 	hostOS        string
 	probeDeadline time.Duration
+	installations drepo.AgentInstallations
+	packages      dservice.AgentPackages
+	updates       *updateState
 	log           *slog.Logger
 	mu            sync.Mutex
 }
@@ -59,7 +62,8 @@ func New(agents drepo.Agent, rt dservice.AgentRuntime, detector dservice.AgentDe
 	if log == nil {
 		log = slog.Default()
 	}
-	app := &AgentApp{agents: agents, runtime: rt, detector: detector, hostOS: runtime.GOOS, probeDeadline: ProbeDeadline, log: log.With("component", "agents")}
+	app := &AgentApp{agents: agents, runtime: rt, detector: detector, hostOS: runtime.GOOS, probeDeadline: ProbeDeadline,
+		updates: newUpdateState(), log: log.With("component", "agents")}
 	for _, opt := range opts {
 		opt(app)
 	}
@@ -173,6 +177,7 @@ func (app *AgentApp) Upsert(ctx context.Context, in Input) (View, error) {
 	if err := app.agents.Save(ctx, &a); err != nil {
 		return View{}, err
 	}
+	app.updates.dropUnlessRunning(a.ID())
 	if app.runtime != nil {
 		app.runtime.Reload(a.ID())
 	}
@@ -409,6 +414,7 @@ func (app *AgentApp) Delete(ctx context.Context, id string) error {
 	if err := app.agents.Delete(ctx, id); err != nil {
 		return err
 	}
+	app.updates.dropUnlessRunning(id)
 	if app.runtime != nil {
 		app.runtime.Reload(id)
 	}
@@ -698,29 +704,45 @@ func (app *AgentApp) SignIn(ctx context.Context, id, methodID string, cols, rows
 	if err != nil {
 		return nil, err
 	}
+	if err := app.updates.beginSignIn(id); err != nil {
+		return nil, err
+	}
 	start, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	cmd, err := app.runtime.SignInCommand(start, a, methodID)
 	if err != nil {
+		app.updates.endSignIn(id)
 		return nil, err
 	}
 	sh, err := shells.Open(ctx, cmd, cols, rows)
 	if err != nil {
+		app.updates.endSignIn(id)
 		return nil, apperror.New(500, "could not start the sign-in command", err)
 	}
-	return &signIn{Shell: sh, done: func() { app.runtime.Reload(id) }}, nil
+	return &signIn{Shell: sh, done: func() { app.runtime.Reload(id) }, release: func() { app.updates.endSignIn(id) }}, nil
 }
 
-// signIn reloads the agent once its sign-in command has exited.
+// signIn reloads the agent once its sign-in command has exited, and
+// releases the update gate's sign-in count on the first of Wait returning
+// or Close — whichever comes first, exactly once.
 type signIn struct {
 	dservice.Shell
-	once sync.Once
-	done func()
+	once    sync.Once
+	done    func()
+	relOnce sync.Once
+	release func()
 }
 
 func (s *signIn) Wait() error {
 	err := s.Shell.Wait()
 	s.once.Do(s.done)
+	s.relOnce.Do(s.release)
+	return err
+}
+
+func (s *signIn) Close() error {
+	err := s.Shell.Close()
+	s.relOnce.Do(s.release)
 	return err
 }
 

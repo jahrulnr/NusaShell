@@ -1,6 +1,7 @@
 package appconversation
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -29,7 +30,7 @@ func ownerLiveSend(opts appjob.SendOptions) bool {
 		// failure holds: a verified owner actor on a non-group chat. A
 		// contact's channel send waits behind the hold like any queued
 		// input — it must not wake a backlog it does not own.
-		return opts.Chat != nil && opts.Chat.Actor != nil && opts.Chat.Owner && !opts.Chat.Actor.Group
+		return opts.Chat != nil && opts.Chat.OwnerPrivate()
 	}
 	return false
 }
@@ -182,6 +183,7 @@ func (app *ConversationApp) QueueInput(ctx context.Context, convID, providerID, 
 		Handoff:     opts.Handoff,
 		Chat:        opts.Chat,
 		InputID:     j.InputID,
+		Origin:      cmp.Or(opts.InputOrigin, opts.Origin.Kind),
 	}
 	app.noteArrival(convID, arrival, "queued")
 	// The same no-overtake rule as every acceptance: alone in the open
@@ -265,6 +267,7 @@ func (app *ConversationApp) acceptOwnerInputAs(ctx context.Context, convID strin
 		Handoff:     j.Opts.Handoff,
 		Chat:        j.Opts.Chat,
 		InputID:     inputID,
+		Origin:      cmp.Or(j.Opts.InputOrigin, j.Opts.Origin.Kind),
 	}
 	if in.InputID == "" {
 		id, err := valueobject.NewID("in", "")
@@ -458,6 +461,7 @@ func replayAcceptedInput(deps appjob.Deps, convID string, rec entity.AcceptedInp
 			AgentOptions:   doc.AgentOptions,
 			SystemPayload:  doc.SystemPayload,
 			Origin:         doc.Origin,
+			InputOrigin:    doc.InputOrigin,
 			References:     refs,
 			Annotations:    doc.Annotations,
 			Relay:          doc.Relay,

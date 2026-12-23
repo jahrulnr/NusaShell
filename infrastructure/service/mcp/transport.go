@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 )
 
 // Spawn starts a stdio server and returns its stdin/stdout as one stream.
@@ -210,6 +212,7 @@ func (r *remote) post(line []byte) {
 		r.fail(line, err)
 		return
 	}
+	req.Header.Set("User-Agent", wire.UserAgent())
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
 	req.Header.Set("MCP-Protocol-Version", ProtocolVersion)
@@ -273,6 +276,7 @@ func (r *remote) openSSE() error {
 	if err != nil {
 		return err
 	}
+	req.Header.Set("User-Agent", wire.UserAgent())
 	req.Header.Set("Accept", "text/event-stream")
 	for k, v := range r.headers {
 		req.Header.Set(k, v)

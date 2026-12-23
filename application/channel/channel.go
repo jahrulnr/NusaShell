@@ -1,8 +1,9 @@
 // Package appchannel connects external chats (WhatsApp, Telegram) to rooms.
 // A chat is linked to one room; a message from it becomes a turn in that
 // room — run through the same turn path the web uses, so the web sees it
-// live — and the room's final reply goes back to the chat. A few slash
-// commands are handled here instead of reaching the agent.
+// live — and the room's reply goes back to the chat; with the channel's
+// progress setting, so does what the assistant says while it works. A few
+// slash commands are handled here instead of reaching the agent.
 //
 // Channels own their wire, identity, allowlist, and text format. This
 // package owns the room side: linking, commands, routing of replies, and
@@ -105,6 +106,9 @@ type Contacts interface {
 	Resolve(ctx context.Context, in appcontact.ResolveInput) (aggregate.Admission, error)
 	// Intake answers a channel's mid-turn rule (ADR-0015 §7).
 	Intake(ctx context.Context, channel string) (enum.ChannelIntake, error)
+	// Replies answers what a channel's chats get back from a turn
+	// (ADR-0015 §9).
+	Replies(ctx context.Context, channel string) (enum.ChannelReplies, error)
 	// LearnGroupNames renames the channel's registered groups to the titles
 	// it reports; groups the owner never added are ignored.
 	LearnGroupNames(ctx context.Context, channel string, names []dservice.GroupName) error
@@ -160,8 +164,13 @@ type App struct {
 	// carried, for receipts; sentOrder forgets the oldest first.
 	sent      map[string]*sentReply
 	sentOrder []string
-	cancel    context.CancelFunc
-	wg        sync.WaitGroup
+	// progress holds each room's pending progress updates and the worker
+	// sending them; ctx is Start's, which a worker selects on so Stop
+	// never waits on a turn that cannot finish.
+	progress map[string]*progressRoom
+	ctx      context.Context
+	cancel   context.CancelFunc
+	wg       sync.WaitGroup
 }
 
 // maxInboundFiles bounds the files one chat message brings into a turn.
@@ -251,7 +260,8 @@ func New(links drepo.ChannelLink, inbound drepo.InboundLog, uploads drepo.Upload
 	}
 	return &App{links: links, inbound: inbound, uploads: uploads, projects: projects, rooms: rooms, runner: runner, catalog: catalog,
 		log: log.With("component", "channels"), channels: map[string]dservice.Channel{}, next: map[string]Runtime{},
-		origins: map[string]valueobject.ChatRef{}, polls: map[string]*pollWaiter{}, sent: map[string]*sentReply{}}
+		origins: map[string]valueobject.ChatRef{}, polls: map[string]*pollWaiter{}, sent: map[string]*sentReply{},
+		progress: map[string]*progressRoom{}, ctx: context.Background()}
 }
 
 // UseContacts sets the contact resolver. It must be set before Start; nil
@@ -506,6 +516,7 @@ func credentialed(raw []byte) bool {
 // the channels have started their own background work.
 func (a *App) Start(ctx context.Context) {
 	ctx, cancel := context.WithCancel(ctx)
+	a.ctx = ctx
 	a.cancel = cancel
 	a.mu.Lock()
 	list := make([]dservice.Channel, 0, len(a.channels))
@@ -686,7 +697,7 @@ func (a *App) process(ctx context.Context, in dservice.InboundMessage) {
 		// heartbeat's reply does not come back to this chat.
 		_, steerable = a.Origin(convID)
 	}
-	if steerable && a.runner.Busy(convID) && a.runner.Steer(convID, valueobject.UserInput{Text: text, Chat: &source}) {
+	if steerable && a.runner.Busy(convID) && a.runner.Steer(convID, valueobject.UserInput{Text: text, Chat: &source, Origin: enum.TurnOriginChannel}) {
 		return
 	}
 	a.runTurn(ctx, in, convID, text, source, files, refs, adm)
@@ -854,6 +865,13 @@ func (a *App) runTurn(ctx context.Context, in dservice.InboundMessage, convID, b
 	a.mu.Unlock()
 	a.dropPolls(func(w *pollWaiter) bool { return w.convID == convID })
 	stopTyping()
+	// What the turn said mid-answer goes out before any reply or error
+	// text; a queued acceptance has not run, so the room's progress state
+	// belongs to the turn still running.
+	said := ""
+	if !result.Queued {
+		said = a.finishProgress(convID)
+	}
 	if err != nil {
 		a.replyTurnError(ctx, chat, err)
 		return
@@ -894,7 +912,7 @@ func (a *App) runTurn(ctx context.Context, in dservice.InboundMessage, convID, b
 				}
 				out = adm.Access.ForRoom(roomDir).Intersect(answer.Access).Intersect(current.Access.ForRoom(roomDir))
 			}
-			a.deliverAnswer(dservice.WithContactAccess(ctx, out), convID, chat, answer.Routing, answer.ReplyID, answer.ReplyText, answer.ReplyMedia)
+			a.deliverAnswer(dservice.WithContactAccess(ctx, out), convID, chat, answer.Routing, answer.ReplyID, answer.ReplyText, answer.ReplyMedia, said)
 		}
 	}
 	a.syncMenus(ctx, convID)
@@ -913,11 +931,18 @@ func (a *App) replyTurnError(ctx context.Context, chat valueobject.ChatRef, err 
 // deliverAnswer sends one exact reply — the one a queued turn produced —
 // through the room's routing, under the access scope the caller resolved.
 // A chat that already holds this reply is skipped: receipts outlive the
-// turn, so a retried finish of the same answer never sends it twice.
-func (a *App) deliverAnswer(ctx context.Context, convID string, origin valueobject.ChatRef, routing valueobject.Routing, replyID, text string, media []valueobject.Attachment) {
+// turn, so a retried finish of the same answer never sends it twice. said
+// is the last progress text the origin chat already received; when it is
+// the reply verbatim, the origin is left out and mirrors still get it.
+func (a *App) deliverAnswer(ctx context.Context, convID string, origin valueobject.ChatRef, routing valueobject.Routing, replyID, text string, media []valueobject.Attachment, said string) {
 	chats := a.replyChats(ctx, convID, origin, routing)
+	seen := said != "" && len(media) == 0 && strings.TrimSpace(text) == said &&
+		len(a.prepare(ctx, convID, strings.TrimSpace(text), nil).files) == 0
 	var fresh []valueobject.ChatRef
 	for _, chat := range chats {
+		if seen && chat.Key() == origin.Key() {
+			continue
+		}
 		if !a.replySent(chat, convID, replyID) {
 			fresh = append(fresh, chat)
 		}
@@ -980,7 +1005,7 @@ func (a *App) sendFinal(ctx context.Context, convID string, chats []valueobject.
 	if !ok {
 		return apperror.New(409, "the thread has no reply to send", nil)
 	}
-	return a.sendAnswer(ctx, convID, msg.ID(), msg.Content(), msg.Media(), chats)
+	return a.sendAnswer(ctx, convID, msg.ID(), msg.Closing(), msg.Media(), chats)
 }
 
 // sendAnswer sends one known reply — id, text, media — to chats and notes
@@ -1116,6 +1141,9 @@ func (a *App) TurnFinished(convID, kind string, origin valueobject.TurnOrigin, e
 	if external {
 		return
 	}
+	// Progress the finished turn said mid-answer goes out before its
+	// reply; said is the last text the origin chat already has.
+	said := a.finishProgress(convID)
 	ctx := context.Background()
 	if origin.Kind == enum.TurnOriginChannel || fact.Channel != nil {
 		if fact.Channel == nil || fact.FactsLost {
@@ -1154,7 +1182,7 @@ func (a *App) TurnFinished(convID, kind string, origin valueobject.TurnOrigin, e
 		if current.Admit {
 			access = result.Access.Intersect(current.Access)
 		}
-		a.deliverAnswer(dservice.WithContactAccess(ctx, access), convID, chat, result.Routing, result.ReplyID, result.ReplyText, result.ReplyMedia)
+		a.deliverAnswer(dservice.WithContactAccess(ctx, access), convID, chat, result.Routing, result.ReplyID, result.ReplyText, result.ReplyMedia, said)
 		a.syncMenus(ctx, convID)
 		return
 	}
@@ -1191,7 +1219,7 @@ func (a *App) finalReply(ctx context.Context, convID string) (entity.Message, bo
 		if m.Role() == enum.RoleUser && m.UserType().OwnerInput() {
 			return entity.Message{}, false
 		}
-		if m.Role() == enum.RoleAssistant && (strings.TrimSpace(m.Content()) != "" || len(m.Media()) > 0) {
+		if m.Role() == enum.RoleAssistant && (strings.TrimSpace(m.Closing()) != "" || len(m.Media()) > 0) {
 			return m, true
 		}
 	}

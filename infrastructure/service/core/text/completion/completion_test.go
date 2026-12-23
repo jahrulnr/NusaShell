@@ -67,6 +67,9 @@ func TestUnaryRoundtrip(t *testing.T) {
 		if r.Header.Get("Authorization") != "Bearer sk-test" {
 			t.Error("missing auth header")
 		}
+		if got := r.Header.Get("User-Agent"); got != textwire.UserAgent() {
+			t.Errorf("User-Agent = %q, want %q", got, textwire.UserAgent())
+		}
 		body, _ := io.ReadAll(r.Body)
 		json.Unmarshal(body, &captured)
 		json.Unmarshal(body, &raw)
@@ -1959,6 +1962,26 @@ func TestUnreadableAttachmentIsNamed(t *testing.T) {
 		part, _ := raw.(map[string]any)
 		if part["type"] == "file" {
 			t.Fatalf("a file part reached the wire: %#v", part)
+		}
+	}
+}
+
+// On OpenAI the upstream pin is the service tier; a pin left from an
+// aggregator names no tier and must not be sent.
+func TestOpenAIUpstreamPinIsServiceTier(t *testing.T) {
+	conv, _ := aggregate.NewConversation("c1")
+	model, _ := entity.NewModel("m1")
+	for pin, want := range map[string]string{"flex": `"flex"`, "DeepInfra": "", "": ""} {
+		model.SetUpstream(pin)
+		body, err := encodeRequest(conv, model, false, textwire.MediaRoot{}, "https://api.openai.com/v1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := string(body.Extra["service_tier"]); got != want {
+			t.Fatalf("pin %q: service_tier = %s, want %q", pin, got, want)
+		}
+		if _, ok := body.Extra["provider"]; ok {
+			t.Fatalf("pin %q: OpenRouter routing sent to OpenAI", pin)
 		}
 	}
 }

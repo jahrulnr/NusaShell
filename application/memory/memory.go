@@ -114,7 +114,10 @@ type Deps struct {
 	Learned     drepo.LearnedLines
 	Profile     ProfileAppender
 	Learn       func() bool
-	Log         *slog.Logger
+	// Timezone names the IANA zone the owner-activity block reads chat
+	// days in; nil is UTC.
+	Timezone func() string
+	Log      *slog.Logger
 }
 
 // ProfileAppender is the owner-profile append path a promote writes
@@ -141,6 +144,7 @@ type App struct {
 	learned       drepo.LearnedLines
 	profile       ProfileAppender
 	learn         func() bool
+	timezone      func() string
 	now           func() time.Time
 	log           *slog.Logger
 
@@ -167,7 +171,7 @@ func New(d Deps) *App {
 	}
 	return &App{repo: d.Memories, proposals: d.Proposals, resets: d.Resets, projects: d.Projects, rooms: d.Rooms, embed: d.Embed, rerank: d.Rerank, redact: d.Redact,
 		enabled: d.Enabled, consolidation: d.Consolidation, maintainAt: d.MaintainAt,
-		maintenance: d.Maintenance, feedbacks: d.Feedbacks, short: d.Short, learned: d.Learned, profile: d.Profile, learn: d.Learn, now: time.Now, log: d.Log}
+		maintenance: d.Maintenance, feedbacks: d.Feedbacks, short: d.Short, learned: d.Learned, profile: d.Profile, learn: d.Learn, timezone: d.Timezone, now: time.Now, log: d.Log}
 }
 
 var _ dservice.MemoryIndex = (*App)(nil)

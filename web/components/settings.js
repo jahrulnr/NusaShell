@@ -7,7 +7,7 @@ import { api, errorText, setCsrf } from '../lib/api.js';
 import { loadProviders, loadUsage, navigate, deleteAllRooms, loadBoss, bossHeartbeat } from '../lib/chat.js';
 import { useSettingsDoc, getPath } from '../lib/settings.js';
 import { ensureSkillsRoute, skillsRouteState, watchSkillsRoute } from '../lib/skills.js';
-import { API_STYLES, AGGREGATORS, STYLE_SHORT, MODEL_TYPES, UNUSED_MODEL_TYPES, PROMPT_CACHE_TTLS, promptCacheTtlValue, credentialBadge, signInLabel, providersForTab, presetsForTab, presetsWithoutProviders, connectLabel, presetProviderDocument, PROVIDERS_PAGE_INTRO, OAUTH_PROVIDERS_INTRO, OAUTH_PROVIDERS_EMPTY } from '../lib/providers.js';
+import { API_STYLES, AGGREGATORS, STYLE_SHORT, MODEL_TYPES, UNUSED_MODEL_TYPES, PROMPT_CACHE_TTLS, promptCacheTtlValue, REASONING_SUMMARIES, VERBOSITIES, credentialBadge, signInLabel, providersForTab, presetsForTab, presetsWithoutProviders, connectLabel, presetProviderDocument, PROVIDERS_PAGE_INTRO, OAUTH_PROVIDERS_INTRO, OAUTH_PROVIDERS_EMPTY } from '../lib/providers.js';
 import { useProviderSignIn } from '../lib/signin.js';
 import { keySignInLabel, KEY_SIGN_IN_HINT } from '../lib/keysignin.js';
 import { Icon } from './icons.js';
@@ -875,6 +875,15 @@ function ModelRow({ model: m, providerStyle, onChange, onRemove }) {
           options=${[{ value: 'default', text: 'Provider default' }, ...EFFORTS.map((e) => ({ value: e, text: e[0].toUpperCase() + e.slice(1) }))]}
           onChange=${(v) => put('effort', v === 'default' ? '' : v)} />
       </label>
+      ${(m.style || providerStyle) === 'responses' && html`<label class="flex flex-col gap-1">
+        <span class="text-xs text-muted">Thinking summary</span>
+        <${Select} label="Thinking summary" value=${m.reasoningSummary || ''} options=${REASONING_SUMMARIES} onChange=${(v) => put('reasoningSummary', v)} />
+      </label>`}
+      ${['responses', 'completion'].includes(m.style || providerStyle) && html`<label class="flex flex-col gap-1">
+        <span class="text-xs text-muted">Answer verbosity</span>
+        <${Select} label="Answer verbosity" value=${m.verbosity || ''} options=${VERBOSITIES} onChange=${(v) => put('verbosity', v)} />
+        <span class="text-xs text-faint">Length of the answer, not of the thinking. GPT-5 and newer.</span>
+      </label>`}
       ${field('Context window (tokens)', 'contextWindow', { int: true, ph: 'Unknown' })}
       ${field('Usable window (tokens)', 'usableContextWindow', { int: true, ph: 'Same as maximum',
         hint: 'Below the maximum; compaction budgets from it. Leave empty to use the maximum.' })}
@@ -898,6 +907,7 @@ const mediaKind = (m) => m.modelType in MEDIA_TAB ? m.modelType
 export const FIELDS = [
   { group: 'Conversation', note: 'Applies to the next turn.', items: [
     { key: 'conversation.max_turn_steps', label: 'Max steps per turn', desc: 'Model calls one turn may make before it stops.', type: 'int' },
+    { key: 'conversation.slow_down', label: 'Slow down', desc: 'Pause before each model call, for providers with a tight rate limit, e.g. 5s. 0s is off; at most 1m. Applies at once, also to running turns.', type: 'duration' },
     { key: 'conversation.compact_budget_pct', label: 'Auto-compact threshold', desc: 'Percent of the context window that triggers compaction.', type: 'int', suffix: '%' },
     { key: 'conversation.compact_keep_tail', label: 'Messages kept on compaction', desc: 'Most recent messages left verbatim.', type: 'int' },
     { key: 'conversation.mailbox_cap', label: 'Room queue size', desc: 'Pending jobs a thread may hold.', type: 'int' },
@@ -1161,15 +1171,22 @@ const BOSS_DELIVERY = {
 };
 
 const BOSS_SOURCE = {
-  watching: ['Watching', 'text-ok'],
   limited: ['Partly', 'text-warn'],
   unavailable: ['Not available', 'text-faint'],
+};
+
+// SOURCE_SWITCH maps a watching source to the settings leaf its toggle
+// writes and the toggle's label; every source row is a switch.
+const SOURCE_SWITCH = {
+  disk: ['boss.watch_disk', 'Watch the data disk'],
+  crash: ['boss.watch_crashes', 'Watch the host crash log'],
+  turns: ['boss.watch_turns', 'Watch failing turns'],
 };
 
 const SOURCE_DESC = {
   disk: 'Urgent below 1 GiB or 2% free — NusaBoss is told at once.',
   crash: 'A process killed for memory, or one crashing 3 times in 10 minutes, is urgent; other crashes wait for the next heartbeat.',
-  turns: 'NusaBoss is told once a runtime or an automation keeps failing; if NusaBoss itself fails, NusaShell messages you directly.',
+  turns: 'NusaBoss is told once and looks for the cause. If NusaBoss itself fails, NusaShell messages you directly, also when this is off.',
 };
 
 // PROFILE_FILES are the two files the Profile page edits, soul first: who the
@@ -1313,9 +1330,9 @@ function LearnedAboutYou({ onProfile }) {
     setLearnBusy(false);
   };
 
-  const lineRow = (l, promote) => html`<div key=${l.id} class="flex items-start gap-3 px-4 py-3">
-    <p class="flex-1 min-w-0 text-[13px] leading-relaxed">${l.text}</p>
-    <div class="flex items-center gap-1.5 shrink-0">
+  const lineRow = (l, promote) => html`<div key=${l.id} class="flex items-start gap-3 max-sm:flex-col max-sm:gap-1.5 px-4 py-3">
+    <p class="flex-1 min-w-0 text-[13px] leading-relaxed break-words max-sm:w-full">${l.text}</p>
+    <div class="flex items-center gap-1.5 shrink-0 max-sm:-ml-3">
       <${Button} kind="ghost" disabled=${busy.has(l.id) || memoryOff} onClick=${() => act(l, 'forget')}>Forget</${Button}>
       <${Button} kind="ghost" disabled=${busy.has(l.id) || memoryOff} onClick=${() => act(l, promote)}>${promote === 'user.md' ? 'Move to user.md' : 'Move to soul.md'}</${Button}>
     </div>
@@ -1370,14 +1387,9 @@ function BossSettings() {
   const b = s.boss;
   const hb = b?.heartbeat || {};
   const afterSave = (d) => { saved(d); loadBoss(); };
-  const toggle = async (v) => {
-    setBusy('toggle');
-    try { afterSave(await api.setSetting('boss.heartbeat', v ? 'on' : 'off')); } catch (e) { toast(errorText(e), 'error'); }
-    setBusy('');
-  };
-  const toggleBoss = async (v) => {
-    setBusy('master');
-    try { afterSave(await api.setSetting('boss.enabled', v ? 'on' : 'off')); } catch (e) { toast(errorText(e), 'error'); }
+  const setSwitch = async (key, v) => {
+    setBusy(key);
+    try { afterSave(await api.setSetting(key, v ? 'on' : 'off')); } catch (e) { toast(errorText(e), 'error'); }
     setBusy('');
   };
   const check = async () => {
@@ -1399,7 +1411,7 @@ function BossSettings() {
           class="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-line bg-raised text-[13px] hover:bg-hover shrink-0"><${Icon} name="message" size=${14} /> Open</a>`} />
       ${doc.status === 'ready' && html`<${Card} class="mt-3">
         <${Row} title="NusaBoss" desc="Off stops every watcher, the heartbeat, and every incident trigger. The thread stays.">
-          <${Toggle} checked=${!off} disabled=${busy === 'master'} onChange=${toggleBoss} label="NusaBoss" />
+          <${Toggle} checked=${!off} disabled=${busy === 'boss.enabled'} onChange=${(v) => setSwitch('boss.enabled', v)} label="NusaBoss" />
         </${Row}>
       </${Card}>`}
     </section>
@@ -1420,7 +1432,7 @@ function BossSettings() {
       <${SectionTitle} title="Heartbeat" desc="A scheduled check for what raises no alert of its own — stuck threads, automations that did not run, tightening resources. A check due while NusaBoss is working is skipped, not queued." />
       <${Card}>
         <${Row} title="Check in on its own" desc=${hb.on && hb.nextAt ? 'Next check at ' + new Date(hb.nextAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + '.' : 'Each check is one model turn in the NusaBoss thread.'}>
-          <${Toggle} checked=${getPath(doc.d, 'boss.heartbeat') !== 'off'} disabled=${off || busy === 'toggle'} onChange=${toggle} label="Heartbeat" />
+          <${Toggle} checked=${getPath(doc.d, 'boss.heartbeat') !== 'off'} disabled=${off || busy === 'boss.heartbeat'} onChange=${(v) => setSwitch('boss.heartbeat', v)} label="Heartbeat" />
         </${Row}>
         <${SettingField} field=${{ key: 'boss.heartbeat_interval', label: 'Every', desc: 'Time between checks, at least 5m, e.g. 30m or 1h.', type: 'duration' }}
           value=${getPath(doc.d, 'boss.heartbeat_interval')} onSaved=${afterSave} />
@@ -1434,14 +1446,20 @@ function BossSettings() {
       <${Card}>
         ${!b && s.bossLoad?.status === 'error' && html`<div class="p-3"><${ErrorBlock} title="Could not load NusaBoss" message=${s.bossLoad.error} onRetry=${loadBoss} /></div>`}
         ${!b && s.bossLoad?.status !== 'error' && html`<div class="px-4 py-3.5"><div class="skeleton h-4 w-1/2" data-boss-loading></div></div>`}
-        ${b && html`<${Row} title="NusaShell itself" desc="An exit without a clean shutdown — a crash, an out-of-memory kill, a power loss — is reported when it starts again.">
-          <span class="text-[12px] font-medium text-ok">Watching</span>
+        ${b && doc.status === 'ready' && html`<${Row} title="NusaShell itself" desc="An exit without a clean shutdown — a crash, an out-of-memory kill, a power loss — is reported when it starts again.">
+          <${Toggle} checked=${getPath(doc.d, 'boss.watch_exit') !== 'off'}
+            disabled=${off || busy === 'boss.watch_exit'}
+            onChange=${(v) => setSwitch('boss.watch_exit', v)} label="Watch NusaShell itself" />
         </${Row}>`}
         ${(b?.sources || []).map((src) => {
-          const [label, tone] = BOSS_SOURCE[src.state] || BOSS_SOURCE.unavailable;
+          const [label, tone] = BOSS_SOURCE[src.state] || [];
+          const sw = SOURCE_SWITCH[src.kind];
           return html`<${Row} key=${src.kind} title=${src.name}
-            desc=${html`${src.detail && html`<span class=${cx('block', src.state !== 'watching' && 'text-warn')}>${src.detail}</span>`}<span class="block">${SOURCE_DESC[src.kind] || ''}</span>`}>
-            <span class=${cx('text-[12px] font-medium', tone)}>${label}</span>
+            desc=${html`${src.detail && html`<span class=${cx('block', (src.state === 'limited' || src.state === 'unavailable') && 'text-warn')}>${src.detail}</span>`}<span class="block">${SOURCE_DESC[src.kind] || ''}</span>`}>
+            ${label && html`<span class=${cx('text-[12px] font-medium', tone)}>${label}</span>`}
+            ${sw && doc.status === 'ready' && html`<${Toggle} checked=${getPath(doc.d, sw[0]) !== 'off'}
+                disabled=${off || busy === sw[0]}
+                onChange=${(v) => setSwitch(sw[0], v)} label=${sw[1]} />`}
           </${Row}>`;
         })}
       </${Card}>

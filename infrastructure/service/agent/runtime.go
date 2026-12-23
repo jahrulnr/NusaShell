@@ -101,6 +101,13 @@ type Runtime struct {
 	models   map[string]modelCache
 	closed   bool
 	terms    *TerminalManager
+	// holds marks an executable an Exclusive call is stopping processes
+	// for: the channel closes when the call releases, and launches of that
+	// executable wait on it. launching counts the launches in flight per
+	// executable's real path — processes not yet registered, which the
+	// idle check would otherwise miss.
+	holds     map[string]chan struct{}
+	launching map[string]int
 	// status is each agent's log and last outcome, kept across process
 	// restarts so a failed launch can still be inspected.
 	status map[string]*agentStatus
@@ -133,6 +140,7 @@ func New(opts Options) *Runtime {
 		opts.LoginPath = func() string { return os.Getenv("PATH") }
 	}
 	return &Runtime{opts: opts, log: opts.Log, procs: map[string]*proc{}, sessions: map[string]*session{}, models: map[string]modelCache{},
+		holds: map[string]chan struct{}{}, launching: map[string]int{},
 		terms: NewTerminalManager(opts.Log, opts.LoginPath, opts.Workloads), status: map[string]*agentStatus{}}
 }
 
@@ -157,6 +165,14 @@ type proc struct {
 	// when one last began or ended; together they say when it is idle.
 	busy    int
 	lastUse time.Time
+	// executable is the real path the process was launched from — the key
+	// Exclusive holds and acquireProc counts launches under. It is set
+	// before the process is registered, so readers under r.mu see it whole.
+	executable string
+	// lastHeard is the last message the agent sent — a notification or a
+	// request — so Exclusive's quiet window can tell a silent process from
+	// a live one. Guarded by p.mu.
+	lastHeard time.Time
 	// early holds session updates that arrived before their session was
 	// registered (agents announce commands while answering session/new).
 	early map[string][]earlyUpdate
@@ -396,19 +412,96 @@ func clientCapabilities() *acp.ClientCapabilities {
 	return &caps
 }
 
-// ensureProc returns a live process for the agent, starting one when none
-// runs or the running one was launched from an older configuration.
-func (r *Runtime) ensureProc(ctx context.Context, a *aggregate.Agent) (*proc, error) {
+// acquireProc returns a live process for the agent with one operation
+// already counted on it, starting one when none runs or the running one
+// was launched from an older configuration. While the executable's real
+// path is held by Exclusive the acquisition waits for the release and
+// starts over, so a held launch always begins on the installation fn left
+// behind; a cancelled wait returns ctx.Err().
+// admitLaunch resolves the agent's command on the PATH its process
+// launches with and waits out any Exclusive hold on the executable's real
+// path — or, when the command cannot be resolved, on any hold — then
+// counts the launch under r.mu. It returns the resolved command and the
+// key holds and launches are counted under: EvalSymlinks of the command,
+// or the unresolved command when only that fails — a package manager may
+// be swapping the link, and any hold then makes the caller wait. The
+// caller must look at r.procs again before using the admission: work may
+// have been admitted while the wait ran.
+func (r *Runtime) admitLaunch(ctx context.Context, a *aggregate.Agent) (command, key string, err error) {
+	env := r.launchEnv(a)
+	for {
+		var resolveErr error
+		command, resolveErr = agentExecutable(a, env)
+		resolved := resolveErr == nil
+		key = command
+		if resolved {
+			if real, rerr := filepath.EvalSymlinks(command); rerr == nil {
+				key = real
+			} else {
+				resolved = false
+			}
+		}
+		r.mu.Lock()
+		if r.closed {
+			r.mu.Unlock()
+			return "", "", apperror.New(503, "agent runtime is shut down", nil)
+		}
+		var wait <-chan struct{}
+		if resolved {
+			wait = r.holds[key]
+		} else {
+			// The command cannot be tied to one installation right now:
+			// a package manager removes the link for a moment while it
+			// installs, so any hold may be covering it.
+			for _, ch := range r.holds {
+				wait = ch
+				break
+			}
+		}
+		if wait != nil {
+			r.mu.Unlock()
+			select {
+			case <-wait:
+				continue
+			case <-ctx.Done():
+				return "", "", ctx.Err()
+			}
+		}
+		if resolveErr != nil {
+			r.mu.Unlock()
+			return "", "", resolveErr
+		}
+		r.launching[key]++
+		r.mu.Unlock()
+		return command, key, nil
+	}
+}
+
+// admitPassErr reports whether an admitLaunch error passes through to the
+// caller unchanged — the runtime's own shutdown or the caller's context —
+// rather than a command that could not be resolved.
+func admitPassErr(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		apperror.As(err).StatusCode() == 503
+}
+
+// acquireProc returns a live process for the agent with one operation
+// already counted on it, starting one when none runs or the running one was
+// launched from an older configuration. The count is taken under r.mu, so
+// neither the idle reaper nor Exclusive can stop the process before the
+// caller uses it. end marks the operation over; it is nil on error.
+func (r *Runtime) acquireProc(ctx context.Context, a *aggregate.Agent) (p *proc, end func(), err error) {
 	fp := fingerprint(a)
 	r.mu.Lock()
 	if r.closed {
 		r.mu.Unlock()
-		return nil, apperror.New(503, "agent runtime is shut down", nil)
+		return nil, nil, apperror.New(503, "agent runtime is shut down", nil)
 	}
 	if p := r.procs[a.ID()]; p != nil {
 		if !p.isDead() && p.fingerprint == fp {
+			end := p.begin()
 			r.mu.Unlock()
-			return p, nil
+			return p, end, nil
 		}
 		delete(r.procs, a.ID())
 		r.dropSessionsLocked(p)
@@ -416,14 +509,40 @@ func (r *Runtime) ensureProc(ctx context.Context, a *aggregate.Agent) (*proc, er
 	}
 	r.mu.Unlock()
 
-	p := &proc{agentID: a.ID(), fingerprint: fp, autoStart: a.AutoStart(), lastUse: time.Now(),
-		sessions: map[string]*session{}, early: map[string][]earlyUpdate{}}
-	env := r.launchEnv(a)
-	command, err := agentExecutable(a, env)
+	command, key, err := r.admitLaunch(ctx, a)
 	if err != nil {
+		if admitPassErr(err) {
+			return nil, nil, err
+		}
 		r.noteFailure(a.ID(), err)
-		return nil, apperror.New(502, "agent failed to start", err)
+		return nil, nil, apperror.New(502, "agent failed to start", err)
 	}
+	env := r.launchEnv(a)
+
+	// admitLaunch may have waited out a hold; a concurrent caller can have
+	// admitted this agent's process meanwhile, so look at r.procs again
+	// before launching a duplicate.
+	r.mu.Lock()
+	if r.closed {
+		r.launching[key]--
+		r.mu.Unlock()
+		return nil, nil, apperror.New(503, "agent runtime is shut down", nil)
+	}
+	if other := r.procs[a.ID()]; other != nil {
+		if !other.isDead() && other.fingerprint == fp {
+			r.launching[key]--
+			end := other.begin()
+			r.mu.Unlock()
+			return other, end, nil
+		}
+		delete(r.procs, a.ID())
+		r.dropSessionsLocked(other)
+		go func() { _ = other.client.Close() }()
+	}
+	r.mu.Unlock()
+
+	p = &proc{agentID: a.ID(), fingerprint: fp, autoStart: a.AutoStart(), executable: key, lastUse: time.Now(),
+		sessions: map[string]*session{}, early: map[string][]earlyUpdate{}}
 	client, err := acp.Start(ctx, acp.ClientConfig{
 		Command:      command,
 		Args:         a.Args(),
@@ -434,11 +553,14 @@ func (r *Runtime) ensureProc(ctx context.Context, a *aggregate.Agent) (*proc, er
 		Capabilities: clientCapabilities(),
 	}, &handler{runtime: r, proc: p})
 	if err != nil {
+		r.mu.Lock()
+		r.launching[key]--
+		r.mu.Unlock()
 		r.noteFailure(a.ID(), err)
 		if acp.IsAuthRequired(err) {
-			return nil, errAuthRequired(err)
+			return nil, nil, errAuthRequired(err)
 		}
-		return nil, apperror.New(502, "agent failed to start", err)
+		return nil, nil, apperror.New(502, "agent failed to start", err)
 	}
 	p.client = client
 	if raw, err := json.Marshal(client.Capabilities().AgentCapabilities); err == nil {
@@ -452,18 +574,25 @@ func (r *Runtime) ensureProc(ctx context.Context, a *aggregate.Agent) (*proc, er
 	r.mu.Unlock()
 
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	if r.closed {
+		r.launching[key]--
+		r.mu.Unlock()
 		go func() { _ = client.Close() }()
-		return nil, apperror.New(503, "agent runtime is shut down", nil)
+		return nil, nil, apperror.New(503, "agent runtime is shut down", nil)
 	}
 	if other := r.procs[a.ID()]; other != nil && !other.isDead() && other.fingerprint == fp {
 		// A concurrent prompt started the same agent first; keep that one.
+		r.launching[key]--
+		end := other.begin()
+		r.mu.Unlock()
 		go func() { _ = client.Close() }()
-		return other, nil
+		return other, end, nil
 	}
 	r.procs[a.ID()] = p
-	return p, nil
+	r.launching[key]--
+	end = p.begin()
+	r.mu.Unlock()
+	return p, end, nil
 }
 
 // launchEnv is the environment an agent process starts with: its own
@@ -782,11 +911,10 @@ func (r *Runtime) Prompt(ctx context.Context, in dservice.AgentPrompt, onEvent e
 	if in.Agent == nil || in.Conversation == nil {
 		return apperror.NewInternalError("agent prompt is incomplete", nil)
 	}
-	p, err := r.ensureProc(ctx, in.Agent)
+	p, end, err := r.acquireProc(ctx, in.Agent)
 	if err != nil {
 		return err
 	}
-	end := p.begin()
 	defer end()
 	s, how, err := r.ensureSession(ctx, p, in.Conversation, in.Workspace, in.ExtraFolders, in.MCPServers, in.Instructions, in.AlwaysAsk)
 	if err != nil {
@@ -1361,11 +1489,11 @@ func (r *Runtime) Models(ctx context.Context, a *aggregate.Agent) ([]dservice.Ag
 		return slices.Clone(c.models), nil
 	}
 	r.mu.Unlock()
-	p, err := r.ensureProc(ctx, a)
+	p, end, err := r.acquireProc(ctx, a)
 	if err != nil {
 		return nil, err
 	}
-	defer p.begin()()
+	defer end()
 	state, err := p.client.NewSession(ctx, acp.NewSessionRequest{Cwd: os.TempDir()})
 	if err != nil {
 		if acp.IsAuthRequired(err) {
@@ -1407,24 +1535,26 @@ func (r *Runtime) Models(ctx context.Context, a *aggregate.Agent) ([]dservice.Ag
 // not stored — the wizard's proof before it registers an agent. It writes
 // nothing: no record, no session kept, no process left behind.
 func (r *Runtime) Probe(ctx context.Context, a *aggregate.Agent) (dservice.AgentProbe, error) {
-	r.mu.Lock()
-	closed := r.closed
-	r.mu.Unlock()
-	if closed {
-		return dservice.AgentProbe{}, apperror.New(503, "agent runtime is shut down", nil)
+	env := r.launchEnv(a)
+	// The probe launches under the same rules as a room's process through
+	// admitLaunch: it waits out an Exclusive hold on the executable's real
+	// path — or, when the command cannot be resolved, on any hold — and
+	// counts as launching until its process has closed, so Exclusive never
+	// swaps the binary under it.
+	command, key, err := r.admitLaunch(ctx, a)
+	if err != nil {
+		if admitPassErr(err) {
+			return dservice.AgentProbe{}, err
+		}
+		r.log.Warn("the agent probe could not resolve the command", "agent", a.ID(), "error", err)
+		return dservice.AgentProbe{}, apperror.New(502, "agent failed to start", err)
 	}
 	// The proc is real — the same handler answers its requests — but it is
 	// never registered: nothing can find it, warm it, or reap it, its exit
 	// drops only its own empty session table, and Close below is the only
 	// thing that ends it.
-	p := &proc{agentID: a.ID(), lastUse: time.Now(), probe: true,
+	p := &proc{agentID: a.ID(), executable: key, lastUse: time.Now(), probe: true,
 		sessions: map[string]*session{}, early: map[string][]earlyUpdate{}}
-	env := r.launchEnv(a)
-	command, err := agentExecutable(a, env)
-	if err != nil {
-		r.log.Warn("the agent probe could not resolve the command", "agent", a.ID(), "error", err)
-		return dservice.AgentProbe{}, apperror.New(502, "agent failed to start", err)
-	}
 	client, err := acp.Start(ctx, acp.ClientConfig{
 		Command:      command,
 		Args:         a.Args(),
@@ -1435,13 +1565,21 @@ func (r *Runtime) Probe(ctx context.Context, a *aggregate.Agent) (dservice.Agent
 		Capabilities: clientCapabilities(),
 	}, &handler{runtime: r, proc: p})
 	if err != nil {
+		r.mu.Lock()
+		r.launching[key]--
+		r.mu.Unlock()
 		if acp.IsAuthRequired(err) {
 			return dservice.AgentProbe{AuthNeeded: true}, nil
 		}
 		r.log.Warn("the agent probe could not start the process", "agent", a.ID(), "error", err)
 		return dservice.AgentProbe{}, apperror.New(502, "agent failed to start", err)
 	}
-	defer func() { _ = client.Close() }()
+	defer func() {
+		_ = client.Close()
+		r.mu.Lock()
+		r.launching[key]--
+		r.mu.Unlock()
+	}()
 	probe := dservice.AgentProbe{
 		AuthMethods: agentAuthMethods(client.AuthMethods(), append([]string{a.Command()}, a.Args()...)),
 	}
@@ -1820,9 +1958,12 @@ func redactedAuthEnv(env map[string]string) map[string]string {
 // SignInCommand is the agent's launch with a terminal method's arguments
 // and variables added, the way the ACP terminal-auth extension asks.
 func (r *Runtime) SignInCommand(ctx context.Context, a *aggregate.Agent, methodID string) (dservice.ShellCommand, error) {
-	p, err := r.ensureProc(ctx, a)
+	p, end, err := r.acquireProc(ctx, a)
 	if err != nil && !acp.IsAuthRequired(err) {
 		return dservice.ShellCommand{}, err
+	}
+	if p != nil {
+		defer end()
 	}
 	var methods []acp.AuthMethod
 	if p != nil {
@@ -1853,11 +1994,11 @@ func (r *Runtime) SignInCommand(ctx context.Context, a *aggregate.Agent, methodI
 
 // Authenticate signs the agent in with methodID, starting it when needed.
 func (r *Runtime) Authenticate(ctx context.Context, a *aggregate.Agent, methodID string) error {
-	p, err := r.ensureProc(ctx, a)
+	p, end, err := r.acquireProc(ctx, a)
 	if err != nil {
 		return err
 	}
-	defer p.begin()()
+	defer end()
 	var method *acp.AuthMethod
 	for _, m := range p.client.AuthMethods() {
 		if m.ID == methodID {
@@ -1885,11 +2026,11 @@ func (r *Runtime) Authenticate(ctx context.Context, a *aggregate.Agent, methodID
 // Logout signs the running agent out and stops it, so the next turn
 // starts signed out.
 func (r *Runtime) Logout(ctx context.Context, a *aggregate.Agent) error {
-	p, err := r.ensureProc(ctx, a)
+	p, end, err := r.acquireProc(ctx, a)
 	if err != nil {
 		return err
 	}
-	defer p.begin()()
+	defer end()
 	if !p.client.Capabilities().SupportsLogout() {
 		return apperror.New(400, "the agent does not support signing out", nil)
 	}
@@ -2025,13 +2166,14 @@ func (r *Runtime) Yield(ctx context.Context, conversationID string) bool {
 // has to, and an agent that cannot be started leaves its session as it was.
 func (r *Runtime) Discard(ctx context.Context, a *aggregate.Agent, conversationID, sessionID string) {
 	var p *proc
+	var end func()
 	r.mu.Lock()
 	if s := r.sessions[conversationID]; s != nil && (sessionID == "" || s.acpID == sessionID) {
 		delete(r.sessions, conversationID)
 		s.proc.mu.Lock()
 		delete(s.proc.sessions, s.acpID)
 		s.proc.mu.Unlock()
-		sessionID, p = s.acpID, s.proc
+		sessionID, p, end = s.acpID, s.proc, s.proc.begin()
 	}
 	r.mu.Unlock()
 	if sessionID == "" {
@@ -2039,12 +2181,12 @@ func (r *Runtime) Discard(ctx context.Context, a *aggregate.Agent, conversationI
 	}
 	if p == nil {
 		var err error
-		if p, err = r.ensureProc(ctx, a); err != nil {
+		if p, end, err = r.acquireProc(ctx, a); err != nil {
 			r.log.Info("could not start the agent to delete a session", "agent", a.ID(), "error", err)
 			return
 		}
 	}
-	defer p.begin()()
+	defer end()
 	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	if err := p.client.DiscardSession(dctx, sessionID); err != nil {
@@ -2054,11 +2196,11 @@ func (r *Runtime) Discard(ctx context.Context, a *aggregate.Agent, conversationI
 
 // Warm starts the agent's process ahead of its first prompt.
 func (r *Runtime) Warm(ctx context.Context, a *aggregate.Agent) error {
-	p, err := r.ensureProc(ctx, a)
+	_, end, err := r.acquireProc(ctx, a)
 	if err != nil {
 		return err
 	}
-	defer p.begin()()
+	defer end()
 	return nil
 }
 
@@ -2093,6 +2235,119 @@ func (r *Runtime) ReapIdle(maxIdle time.Duration) {
 		r.log.Info("stopping idle agent process", "agent", p.agentID)
 		_ = p.client.Close()
 	}
+}
+
+// exclusiveQuiet is how long every trace of life — an operation, agent
+// work, a message — must have been silent before Exclusive may stop the
+// processes. It is a var so tests can shorten the wait.
+var exclusiveQuiet = 5 * time.Second
+
+// exclusivePoll is how often a waiting Exclusive re-checks whether the
+// executable's processes went idle. It is a var so tests can shorten it.
+var exclusivePoll = 250 * time.Millisecond
+
+// Exclusive runs fn while no agent process launched from executable — a
+// real path, symlinks resolved — is running. It waits for as long as those
+// processes hold work: an operation in flight, an agent-started run or
+// background task, a terminal, or anything heard from the agent in the
+// last few seconds. It then stops them, and holds new launches of that
+// executable until fn returns; a held launch starts afterwards. fn's error
+// is returned as is. Calls for one executable run one at a time.
+func (r *Runtime) Exclusive(ctx context.Context, executable string, fn func(ctx context.Context) error) error {
+	key := executable
+	if real, err := filepath.EvalSymlinks(executable); err == nil {
+		key = real
+	}
+	for {
+		r.mu.Lock()
+		if r.closed {
+			r.mu.Unlock()
+			return apperror.New(503, "agent runtime is shut down", nil)
+		}
+		if ctx.Err() != nil {
+			r.mu.Unlock()
+			return ctx.Err()
+		}
+		if ch, held := r.holds[key]; held {
+			r.mu.Unlock()
+			select {
+			case <-ch:
+				continue
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		// Idle means nothing is launching, no live process of this
+		// executable is mid-operation, holding agent work, running a
+		// terminal, or has been heard from inside the quiet window.
+		var stopping []*proc
+		agents := map[string]bool{}
+		now := time.Now()
+		idle := r.launching[key] == 0
+		if idle {
+			for _, p := range r.procs {
+				if p.executable != key {
+					continue
+				}
+				p.mu.Lock()
+				dead, busy := p.dead, p.busy
+				lastUse, lastHeard := p.lastUse, p.lastHeard
+				p.mu.Unlock()
+				if dead {
+					continue
+				}
+				if busy != 0 || now.Sub(lastUse) < exclusiveQuiet || now.Sub(lastHeard) < exclusiveQuiet ||
+					p.holdsAgentWork() || r.terms.runningFor(p) {
+					idle = false
+					break
+				}
+				stopping = append(stopping, p)
+				agents[p.agentID] = true
+			}
+		}
+		if !idle {
+			r.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(exclusivePoll):
+				continue
+			}
+		}
+		// One critical section claims the executable: the hold goes up,
+		// the processes leave the registry and their sessions drop, and
+		// the cached catalogs of their agents go with them so the next
+		// Models reads the installation fn leaves behind.
+		ch := make(chan struct{})
+		r.holds[key] = ch
+		for _, p := range stopping {
+			delete(r.procs, p.agentID)
+			r.dropSessionsLocked(p)
+			delete(r.models, p.agentID)
+		}
+		r.mu.Unlock()
+		defer func() {
+			r.mu.Lock()
+			delete(r.holds, key)
+			close(ch)
+			for id := range agents {
+				delete(r.models, id)
+			}
+			r.mu.Unlock()
+		}()
+		var wg sync.WaitGroup
+		for _, p := range stopping {
+			wg.Go(func() { _ = p.client.Close() })
+		}
+		wg.Wait()
+		return fn(ctx)
+	}
+}
+
+// Command is the path the agent's command resolves to on the PATH its
+// process launches with. Symlinks are kept, and nothing is started.
+func (r *Runtime) Command(a *aggregate.Agent) (string, error) {
+	return agentExecutable(a, r.launchEnv(a))
 }
 
 // Release ends the conversation's agent-side session.
@@ -2168,13 +2423,16 @@ func (h *handler) session(acpID string) *session {
 }
 
 func (h *handler) OnNotification(method, sessionID string, raw json.RawMessage, seq uint64) {
-	if method != "session/update" {
-		return
-	}
 	// The session lookup and the early hold are one critical section: a
 	// session registered between them would leave the update parked in
-	// early forever — the drain at session open already ran.
+	// early forever — the drain at session open already ran. Every message
+	// heard refreshes lastHeard first, whatever it turns out to be.
 	h.proc.mu.Lock()
+	h.proc.lastHeard = time.Now()
+	if method != "session/update" {
+		h.proc.mu.Unlock()
+		return
+	}
 	s := h.proc.sessions[sessionID]
 	if s == nil {
 		// Not registered yet: keep a few for when it is. Their wire
@@ -2310,6 +2568,9 @@ func (h *handler) OnNotification(method, sessionID string, raw json.RawMessage, 
 }
 
 func (h *handler) OnRequest(ctx context.Context, method string, params json.RawMessage) (any, *acp.RPCError) {
+	h.proc.mu.Lock()
+	h.proc.lastHeard = time.Now()
+	h.proc.mu.Unlock()
 	switch method {
 	case "session/request_permission":
 	case "fs/read_text_file", "fs/write_text_file":
@@ -2597,10 +2858,13 @@ func (r *Runtime) Options(ctx context.Context, a *aggregate.Agent, conversationI
 func (r *Runtime) SetOption(ctx context.Context, conversationID, id, value string) error {
 	r.mu.Lock()
 	s := r.sessions[conversationID]
-	r.mu.Unlock()
 	if s == nil || s.proc.isDead() {
+		r.mu.Unlock()
 		return nil
 	}
+	end := s.proc.begin()
+	r.mu.Unlock()
+	defer end()
 	if s.alwaysAsk {
 		// A contact turn's mode is pinned for its duration; changing it
 		// mid-turn could drop the asks the turn relies on.

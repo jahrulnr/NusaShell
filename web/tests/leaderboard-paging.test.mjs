@@ -2,8 +2,8 @@
 // tier/sort combination over GET /api/leaderboard, the response's page
 // and counts exposed on getState, the LRU restoring rows on a revisit,
 // the view holder remembering the last tab/q/mapped/tier/sort, and the
-// arena loader replacing held rows when the snapshot stamp moves. Nothing
-// here is a live server.
+// loaders replacing held rows when the snapshot stamp moves on either
+// tab. Nothing here is a live server.
 import { calls, mockApi } from './env.mjs';
 import { flushPagedCache } from './growth.mjs';
 import { beforeEach, test } from 'node:test';
@@ -397,4 +397,36 @@ test('L15 loadNext discovering a new stamp re-reads offset 0; the next page cont
   assert.deepEqual(s.rows.map((r) => r.key), rows.map((r) => r.key), 'the tail is not the new snapshot order');
   const offsets = lbCalls().map((c2) => param(c2.url, 'offset'));
   assert.deepEqual(offsets, ['0', '100', '0', '100'], 'the discovery did not re-read offset 0 before continuing');
+});
+
+test('L16 a new snapshot stamp replaces a mine collection on refreshHead; the same stamp keeps later pages', async () => {
+  // 150 mine rows in server order; reversing keeps every key but moves
+  // the head page to the old tail — My models orders by rating too, so
+  // a landed fetch reorders it exactly like the arena tab.
+  const rows = Array.from({ length: 150 }, (_, i) => model(i, { score: 2000 - i }));
+  let stamp = 't1';
+  mockApi({ 'GET /api/leaderboard': serveLeaderboard({ models: rows, stamp: () => stamp }) });
+  const c = createLeaderboardCollection({ tab: 'mine', mapped: 'mapped' });
+  await c.loadFirst();
+  await c.loadNext();
+  assert.equal(c.getState().rows.length, 150);
+  assert.equal(c.getState().rows[0].modelId, 'model-0');
+
+  // Same stamp: the head merge applies and the loaded later pages stay.
+  await c.refreshHead();
+  let s = c.getState();
+  assert.equal(s.rows.length, 150, 'the same-stamp refresh dropped held rows');
+  assert.equal(s.rows[100].modelId, 'model-100', 'the same-stamp refresh reordered held rows');
+
+  // New stamp and a reordered page: the collection restarts from the
+  // new head — the new page in the new order, no old-order row left.
+  rows.reverse();
+  stamp = 't2';
+  await c.refreshHead();
+  s = c.getState();
+  assert.equal(s.rows.length, 100, 'the replaced collection kept stale tail rows');
+  assert.deepEqual(s.rows.map((r) => r.modelId),
+    Array.from({ length: 100 }, (_, i) => `model-${149 - i}`),
+    'the new snapshot head did not lead in page order');
+  assert.equal(s.hasMore, true);
 });

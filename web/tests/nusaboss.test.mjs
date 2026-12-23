@@ -550,3 +550,184 @@ test('the routine row renders one muted status line; a finding keeps prose and l
     delete state.rooms.c_render;
   }
 });
+
+// --- Watching source switches ----------------------------------------------
+
+const watchBoss = {
+  ...sampleBoss,
+  enabled: true,
+  sources: [
+    { name: 'Data disk', kind: 'disk', state: 'watching' },
+    { name: 'systemd journal', kind: 'crash', state: 'watching' },
+    { name: 'Failing turns', kind: 'turns', state: 'watching' },
+  ],
+};
+
+// renderBossSettings mounts the NusaBoss settings page and waits for the
+// watching toggles; the settings doc carries no watch_* leaves, so an absent
+// key must read as on.
+const renderBossSettings = async (bossFields = {}, boss = watchBoss) => {
+  state.route = { view: 'settings', section: 'boss' };
+  const settings = { boss: { enabled: 'on', workspace: '/tmp/ws', heartbeat: 'on', heartbeat_interval: '30m', ...bossFields } };
+  mockApi({
+    'GET /api/settings': settings,
+    'PATCH /api/settings': (call) => {
+      const [key, value] = Object.entries(call.body.values)[0];
+      return { ...settings, boss: { ...settings.boss, [key.split('.').pop()]: value } };
+    },
+    'GET /api/boss/watchers/catalog': { data: [] },
+    'GET /api/boss/watchers': { data: [] },
+    'GET /api/boss': boss,
+    'GET /api/skills': { data: [] },
+  });
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${SettingsView} />`, host);
+  const end = Date.now() + 1000;
+  let turns;
+  while (!(turns = [...host.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Watch failing turns'))) {
+    if (Date.now() > end) assert.fail('the watching toggles did not render');
+    await sleep(10);
+  }
+  const byLabel = (label) => [...host.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === label);
+  return {
+    host, turns,
+    exit: byLabel('Watch NusaShell itself'),
+    disk: byLabel('Watch the data disk'),
+    crash: byLabel('Watch the host crash log'),
+  };
+};
+
+test('the watching rows are switches that write their leaves, absent key on', async () => {
+  const { host, turns, exit, disk, crash } = await renderBossSettings();
+  assert.ok(exit, 'the NusaShell-itself toggle rendered');
+  assert.equal(exit.getAttribute('aria-checked'), 'true', 'absent boss.watch_exit reads on');
+  assert.equal(turns.getAttribute('aria-checked'), 'true', 'absent boss.watch_turns reads on');
+  assert.ok(disk, 'the data disk toggle rendered');
+  assert.ok(crash, 'the crash log toggle rendered');
+  assert.equal(disk.getAttribute('aria-checked'), 'true', 'absent boss.watch_disk reads on');
+  assert.equal(crash.getAttribute('aria-checked'), 'true', 'absent boss.watch_crashes reads on');
+  // A watching source shows no state text beside its toggle.
+  const diskRow = [...host.querySelectorAll('div')]
+    .filter((d) => d.textContent.includes('Data disk') && d.contains(disk))
+    .sort((a, b) => a.textContent.length - b.textContent.length)[0];
+  assert.ok(diskRow && !leafTexts(diskRow).includes('Watching'), 'a watching row still shows Watching text');
+
+  turns.click();
+  await sleep(20);
+  let write = calls.filter((c) => c.method === 'PATCH' && c.url === '/api/settings').at(-1);
+  assert.deepEqual(write?.body, { values: { 'boss.watch_turns': 'off' } });
+  await sleep(10);
+  assert.equal(turns.getAttribute('aria-checked'), 'false', 'the toggle follows the saved doc');
+
+  exit.click();
+  await sleep(20);
+  write = calls.filter((c) => c.method === 'PATCH' && c.url === '/api/settings').at(-1);
+  assert.deepEqual(write?.body, { values: { 'boss.watch_exit': 'off' } });
+
+  disk.click();
+  await sleep(20);
+  write = calls.filter((c) => c.method === 'PATCH' && c.url === '/api/settings').at(-1);
+  assert.deepEqual(write?.body, { values: { 'boss.watch_disk': 'off' } });
+
+  crash.click();
+  await sleep(20);
+  write = calls.filter((c) => c.method === 'PATCH' && c.url === '/api/settings').at(-1);
+  assert.deepEqual(write?.body, { values: { 'boss.watch_crashes': 'off' } });
+  render(null, host);
+  host.remove();
+  state.route = { view: 'home' };
+});
+
+test('the watching switches are disabled while NusaBoss is off', async () => {
+  const { host, turns, exit, disk, crash } = await renderBossSettings({ enabled: 'off' });
+  for (const [name, el] of [['watch_exit', exit], ['watch_turns', turns], ['watch_disk', disk], ['watch_crashes', crash]]) {
+    assert.ok(el, `${name} rendered`);
+    assert.notEqual(el.getAttribute('disabled'), null, `${name} stays disabled while off`);
+  }
+  render(null, host);
+  host.remove();
+  state.route = { view: 'home' };
+});
+
+// The Watching card is the smallest element holding every source row.
+const watchingCard = (host) => {
+  const all = [...host.querySelectorAll('div')];
+  const rows = all.filter((d) => d.textContent.includes('Data disk') && d.textContent.includes('Failing turns'));
+  return rows.sort((a, b) => a.textContent.length - b.textContent.length)[0];
+};
+
+const leafTexts = (el) => {
+  const out = [];
+  const walk = (n) => {
+    for (const c of n.children || []) {
+      if ((c.children || []).length === 0) out.push(c.textContent.trim());
+      walk(c);
+    }
+  };
+  walk(el);
+  return out;
+};
+
+test('the watching card lists every row and hides state text while NusaBoss is off', async () => {
+  const offBoss = {
+    ...watchBoss,
+    enabled: false,
+    sources: [
+      { name: 'Data disk', kind: 'disk', state: 'off' },
+      { name: 'systemd journal', kind: 'crash', state: 'off' },
+      { name: 'Failing turns', kind: 'turns', state: 'off' },
+    ],
+  };
+  const { host, turns, exit, disk, crash } = await renderBossSettings({ enabled: 'off', watch_turns: 'off' }, offBoss);
+  const card = watchingCard(host);
+  assert.ok(card, 'the watching card rendered');
+  for (const title of ['NusaShell itself', 'Data disk', 'systemd journal', 'Failing turns']) {
+    assert.ok(card.textContent.includes(title), `row "${title}" missing`);
+  }
+  const leaves = leafTexts(card);
+  assert.ok(!leaves.includes('Watching'), `a stale "Watching" label showed: ${leaves}`);
+  assert.ok(!leaves.includes('Off'), `an "Off" label showed: ${leaves}`);
+  // The toggles show their saved values and stay disabled while NusaBoss is off.
+  assert.equal(exit.getAttribute('aria-checked'), 'true', 'watch_exit reads on');
+  assert.equal(turns.getAttribute('aria-checked'), 'false', 'watch_turns reads its saved off');
+  assert.equal(disk.getAttribute('aria-checked'), 'true', 'watch_disk reads on');
+  assert.equal(crash.getAttribute('aria-checked'), 'true', 'watch_crashes reads on');
+  for (const el of [exit, turns, disk, crash]) {
+    assert.notEqual(el.getAttribute('disabled'), null);
+  }
+  render(null, host);
+  host.remove();
+});
+
+// limited and unavailable are the only states with text, shown left of the
+// toggle; watching and off show none.
+test('the watching rows show Partly and Not available beside their toggles', async () => {
+  const mixed = {
+    ...watchBoss,
+    sources: [
+      { name: 'Data disk', kind: 'disk', state: 'limited', detail: 'only the last day was read' },
+      { name: 'systemd journal', kind: 'crash', state: 'unavailable' },
+      { name: 'Failing turns', kind: 'turns', state: 'watching' },
+    ],
+  };
+  const { host, disk, crash } = await renderBossSettings({}, mixed);
+  const card = watchingCard(host);
+  const leaves = leafTexts(card);
+  assert.ok(leaves.includes('Partly'), `the limited disk row lost its text: ${leaves}`);
+  assert.ok(leaves.includes('Not available'), `the unavailable crash row lost its text: ${leaves}`);
+  assert.ok(!leaves.includes('Watching'), `a watching row still shows text: ${leaves}`);
+  // The text sits in the same row control as the toggle.
+  const rowOf = (text, toggle) => [...card.querySelectorAll('div')]
+    .filter((d) => d.textContent.includes(text) && d.contains(toggle))
+    .sort((a, b) => a.textContent.length - b.textContent.length)[0];
+  const diskRow = rowOf('Data disk', disk);
+  assert.ok(diskRow?.contains(disk), 'the disk toggle left its row');
+  assert.ok(diskRow.textContent.includes('Partly'), 'the disk row lost its Partly text');
+  const crashRow = rowOf('systemd journal', crash);
+  assert.ok(crashRow?.contains(crash), 'the crash toggle left its row');
+  assert.ok(crashRow.textContent.includes('Not available'), 'the crash row lost its Not available text');
+  render(null, host);
+  host.remove();
+  state.route = { view: 'home' };
+});

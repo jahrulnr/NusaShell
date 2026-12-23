@@ -24,6 +24,10 @@ func (m modelContacts) Intake(context.Context, string) (enum.ChannelIntake, erro
 	return enum.ChannelIntakeQueue, nil
 }
 
+func (m modelContacts) Replies(context.Context, string) (enum.ChannelReplies, error) {
+	return enum.ChannelRepliesFinal, nil
+}
+
 func (m modelContacts) LearnGroupNames(context.Context, string, []dservice.GroupName) error {
 	return nil
 }

@@ -20,6 +20,7 @@ Chat-Completions-only. New code → Responses API.
   "response_format": {"type": "text"},
   "max_completion_tokens": 4096,
   "temperature": 1,
+  "service_tier": "auto",
   "stream": false,
   "stream_options": {"include_usage": true}
 }
@@ -28,6 +29,8 @@ Chat-Completions-only. New code → Responses API.
 - Roles: `developer` (system-level; replaces `system` for reasoning models),
   `user`, `assistant`, `tool`.
 - `content` may be a string or parts array (`text`, `image_url`, `audio`).
+- `service_tier`: `default`, `flex` (half price), or `priority`/`fast` — see
+  [service-tiers.md](service-tiers.md).
 - `response_format`: `{"type": "json_object"}` (loose JSON mode) or
   `{"type": "json_schema", "json_schema": {name, strict: true, schema}}`
   (Structured Outputs).

@@ -27,6 +27,14 @@ Press **Ctrl+F** (**Cmd+F** on a Mac) while the Browser pane has the keyboard, o
 
 **Zoom** in the same menu makes the page 50% to 200% of its size. In the live view, press **Take over** first. Choosing a device brings it back to 100%.
 
+## Right-click menu
+
+In the NusaShell Desktop app, right-click a page for the menu you know from Chrome: open a link or image in a new tab, copy or save it, search the selected text on Google, go back, print, or inspect the page. Saving always asks where to put the file. Downloads that a page starts by itself stay blocked.
+
+## Links that open a new tab
+
+A link or button that opens a new window opens a tab in the Browser pane instead, and the pane switches to it. Sign-in windows work too: when one closes itself, you are back on the page that opened it. In the NusaShell Desktop app, a page can only do this right after you or an agent clicked in it, so pop-up ads stay closed.
+
 ## Troubleshooting
 
 - **Browser unavailable:** check the executable path and browser status in **Settings → Tools**.

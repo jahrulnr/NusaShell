@@ -45,12 +45,13 @@ type OneShotRequest struct {
 }
 
 // OneShotResult is what the agent answered: the trimmed reply text, the
-// agent that ran, and the model the reply reports ("" when it reports
-// none).
+// agent that ran, the model the reply reports ("" when it reports none),
+// and the reply's finish reason.
 type OneShotResult struct {
 	AgentID string
 	Model   string
 	Text    string
+	Finish  enum.FinishReason
 }
 
 // OneShot runs req against agents through runtime and returns the agent's
@@ -100,7 +101,7 @@ func OneShot(ctx context.Context, agents drepo.Agent, runtime dservice.AgentRunt
 	if last == nil || last.Role() != enum.RoleAssistant || strings.TrimSpace(last.Content()) == "" {
 		return OneShotResult{}, apperror.New(502, "the agent gave no answer", nil)
 	}
-	return OneShotResult{AgentID: agent.ID(), Model: last.Author().ModelID, Text: strings.TrimSpace(last.Content())}, nil
+	return OneShotResult{AgentID: agent.ID(), Model: last.Author().ModelID, Text: strings.TrimSpace(last.Content()), Finish: last.FinishReason()}, nil
 }
 
 // oneShotApprove allows the side-effect-free actions and rejects every

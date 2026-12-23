@@ -30,6 +30,8 @@ type botAPI struct {
 	files   map[string][]byte // file_id → bytes, served by getFile and /file/
 	calls   []apiCall         // every call but polling, typing and sendMessage
 	refuse  *apiError         // when set, sendMessage answers this Bot API error
+	uaAPI   string            // User-Agent seen on a /bot<token>/<method> call
+	uaFile  string            // User-Agent seen on a /file/bot download
 }
 
 // apiCall is one recorded Bot API call; a multipart upload records its
@@ -46,6 +48,7 @@ func (b *botAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		id := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
 		b.mu.Lock()
 		data, ok := b.files[id]
+		b.uaFile = r.Header.Get("User-Agent")
 		b.mu.Unlock()
 		if !ok {
 			http.NotFound(w, r)
@@ -57,6 +60,9 @@ func (b *botAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	method := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
 	params := map[string]any{}
 	call := apiCall{method: method, params: params}
+	b.mu.Lock()
+	b.uaAPI = r.Header.Get("User-Agent")
+	b.mu.Unlock()
 	if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
 		_ = r.ParseMultipartForm(1 << 20)
 		for k, v := range r.MultipartForm.Value {

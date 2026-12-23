@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 )
 
 // ttsVoice builds a catalog-shaped voice whose pins match the payload
@@ -92,6 +93,9 @@ func newFakeTTSInstaller(t *testing.T, wheelBytes, onnx, cfg []byte, wheelSHA st
 	var srv *httptest.Server
 	mux := http.NewServeMux()
 	mux.HandleFunc("/piper-tts/"+dservice.PiperVersion+"/json", func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("User-Agent"); got != wire.UserAgent() {
+			t.Errorf("User-Agent = %q, want %q", got, wire.UserAgent())
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"urls": []map[string]string{

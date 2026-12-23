@@ -1,6 +1,6 @@
-// The Git tab's Generate request as a controller: it survives the pane
-// unmounting, dedupes per place+root, hands a failure to the next mount
-// once, and bounds what it keeps — plus the pane's side of that contract:
+// One-shot model requests as a controller: they survive the component
+// unmounting, dedupe per key, hand a settled job to the next mount once,
+// and bound what they keep — plus the Git pane's side of that contract:
 // Writing… while pending, the answer in the box on return, the failure
 // note shown once.
 import { calls, mockApi, sleep } from './env.mjs';
@@ -11,7 +11,7 @@ import { beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 
 const { html, render } = await import('/vendor/preact/htm-preact.mjs');
-const { generateKey, startGenerate, pendingGenerate, takeSettled, subscribeGenerate } = await import('../lib/git-generate.js');
+const { generateKey, startGenerate, pendingGenerate, takeSettled, subscribeGenerate } = await import('../lib/generate.js');
 const { GitPane } = await import('../components/git.js');
 
 beforeEach(() => {
@@ -44,8 +44,10 @@ const settle = () => sleep(0);
 
 test('G1 a resolved generate applies its text once and leaves nothing to take', async () => {
   const applied = [];
-  const job = startGenerate('k1', () => Promise.resolve({ message: 'feat: x' }), (text) => applied.push(text));
+  const job = startGenerate('k1', () => Promise.resolve('feat: x'), { apply: (text) => applied.push(text), source: 'draft' });
   assert.equal(await job.promise, 'feat: x');
+  assert.equal(job.text, 'feat: x');
+  assert.equal(job.source, 'draft');
   assert.deepEqual(applied, ['feat: x']);
   assert.equal(pendingGenerate('k1'), false);
   assert.equal(takeSettled('k1'), null);
@@ -55,28 +57,29 @@ test('G2 a second startGenerate on a pending key returns the same job and never 
   const gate = deferred();
   let calls = 0;
   const call = () => { calls++; return gate.promise; };
-  const first = startGenerate('k2', call, () => {});
-  const second = startGenerate('k2', call, () => {});
+  const first = startGenerate('k2', call, {});
+  const second = startGenerate('k2', call, {});
   assert.equal(second, first, 'the pending job is handed back, not restarted');
   assert.equal(calls, 1);
-  gate.resolve({ message: 'late' });
+  gate.resolve('late');
   await first.promise;
   assert.equal(pendingGenerate('k2'), false);
 });
 
 test('G3 a rejected generate is stored as a failure that takeSettled hands over once', async () => {
-  const job = startGenerate('k3', () => Promise.reject(new Error('the model refused')), () => {});
+  const job = startGenerate('k3', () => Promise.reject(new Error('the model refused')), {});
   assert.equal(await job.promise, null);
   const failed = takeSettled('k3');
   assert.equal(failed.status, 'failed');
   assert.equal(typeof failed.error, 'string');
   assert.ok(failed.error.includes('the model refused'));
+  assert.equal(failed.code, '');
   assert.equal(takeSettled('k3'), null, 'the failure is shown once');
 });
 
 test('G4 a settle with no subscriber still calls apply — the room-switch case', async () => {
   const applied = [];
-  startGenerate('k4', () => Promise.resolve({ message: 'written elsewhere' }), (text) => applied.push(text));
+  startGenerate('k4', () => Promise.resolve('written elsewhere'), { apply: (text) => applied.push(text) });
   await settle();
   assert.deepEqual(applied, ['written elsewhere']);
   assert.equal(pendingGenerate('k4'), false);
@@ -85,23 +88,41 @@ test('G4 a settle with no subscriber still calls apply — the room-switch case'
 test('G5 subscribeGenerate hears every settle until it unsubscribes', async () => {
   let heard = 0;
   const off = subscribeGenerate(() => { heard++; });
-  await startGenerate('k5a', () => Promise.resolve({ message: 'a' }), () => {}).promise;
+  await startGenerate('k5a', () => Promise.resolve('a'), {}).promise;
   assert.equal(heard, 1);
   off();
-  await startGenerate('k5b', () => Promise.reject(new Error('b')), () => {}).promise;
+  await startGenerate('k5b', () => Promise.reject(new Error('b')), {}).promise;
   assert.equal(heard, 1, 'no settle is heard after unsubscribe');
 });
 
 test('G6 the settled map is bounded: the oldest failure is evicted, the newest kept', async () => {
   const jobs = [];
   for (let i = 0; i < 51; i++) {
-    jobs.push(startGenerate('bound-' + i, () => Promise.reject(new Error('no ' + i)), () => {}));
+    jobs.push(startGenerate('bound-' + i, () => Promise.reject(new Error('no ' + i)), {}));
   }
   await Promise.all(jobs.map((j) => j.promise));
   assert.equal(takeSettled('bound-0'), null, 'the first failure was evicted');
   const last = takeSettled('bound-50');
   assert.equal(last.status, 'failed');
   assert.ok(last.error.includes('no 50'));
+});
+
+test('G6b a done job without apply waits in settled for takeSettled, once', async () => {
+  const err = new Error('busy');
+  err.code = 'conflict';
+  const job = startGenerate('k6', () => Promise.reject(err), { source: 's' });
+  await job.promise;
+  const settledJob = takeSettled('k6');
+  assert.equal(settledJob.status, 'failed');
+  assert.equal(settledJob.code, 'conflict');
+  assert.equal(settledJob.source, 's');
+  assert.equal(takeSettled('k6'), null);
+  const done = startGenerate('k6d', () => Promise.resolve('rewritten'), { source: 'old' });
+  await done.promise;
+  const taken = takeSettled('k6d');
+  assert.equal(taken.status, 'done');
+  assert.equal(taken.text, 'rewritten');
+  assert.equal(taken.source, 'old');
 });
 
 test('G7 generateKey is stable per place and root and differs across roots', () => {

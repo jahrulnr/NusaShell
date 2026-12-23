@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 )
 
 // maxBody caps the release listing. The body is a list of up to 100 releases
@@ -28,15 +29,14 @@ type GitHub struct {
 	baseURL   string
 	repo      string
 	tagPrefix string
-	agent     string
 }
 
 // NewGitHub binds the adapter to an API base (https://api.github.com in
-// production), an owner/name repository, the tag prefix its releases carry
-// ("" for the product's own X.Y.Z tags, "desktop-v" for the Desktop
-// releases), and the User-Agent GitHub requires.
-func NewGitHub(client *http.Client, baseURL, repo, tagPrefix, userAgent string) *GitHub {
-	return &GitHub{client: client, baseURL: strings.TrimRight(baseURL, "/"), repo: repo, tagPrefix: tagPrefix, agent: userAgent}
+// production), an owner/name repository, and the tag prefix its releases
+// carry ("" for the product's own X.Y.Z tags, "desktop-v" for the Desktop
+// releases).
+func NewGitHub(client *http.Client, baseURL, repo, tagPrefix string) *GitHub {
+	return &GitHub{client: client, baseURL: strings.TrimRight(baseURL, "/"), repo: repo, tagPrefix: tagPrefix}
 }
 
 // Latest lists /repos/{repo}/releases and returns the highest published
@@ -141,6 +141,6 @@ func (g *GitHub) request(ctx context.Context, url string) (*http.Request, error)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", g.agent)
+	req.Header.Set("User-Agent", wire.UserAgent())
 	return req, nil
 }

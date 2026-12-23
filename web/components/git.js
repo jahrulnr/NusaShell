@@ -8,7 +8,7 @@ import { html, useEffect, useMemo, useRef, useState } from '/vendor/preact/htm-p
 import { api, errorText } from '../lib/api.js';
 import { askConfirm, emit } from '../lib/store.js';
 import { changeBadge, changeDeleted, changeName, changeTone, commitBlock, repoChoices, splitChanges, useGitRepos } from '../lib/git.js';
-import { generateKey, pendingGenerate, startGenerate, subscribeGenerate, takeSettled } from '../lib/git-generate.js';
+import { generateKey, pendingGenerate, startGenerate, subscribeGenerate, takeSettled } from '../lib/generate.js';
 import { diffSides } from '../lib/gitdiff.js';
 import { useAutoGrow } from '../lib/autogrow.js';
 import { useWide } from '../lib/breakpoint.js';
@@ -75,7 +75,7 @@ export function GitPane({ place, room: r, roots }) {
   const genKeyRef = useRef('');
   const rootEl = useRef(null);
   // genTick re-renders the pane when a generate settles so pendingGenerate
-  // is read again — the request itself lives in lib/git-generate.js and
+  // is read again — the request itself lives in lib/generate.js and
   // does not need this pane to still be mounted.
   const [, setGenTick] = useState(0);
   // touched marks fields the owner already changed, so the kept view's git
@@ -249,7 +249,7 @@ export function GitPane({ place, room: r, roots }) {
     // The request lives in the controller, keyed by place and repository:
     // it keeps running if this pane unmounts, apply lands the text on the
     // room, and a remount reads pendingGenerate/takeSettled for the state.
-    const job = startGenerate(genKeyRef.current, () => api.gitMessage(place, { root: active }), (text) => keepGit(r, { message: text }));
+    const job = startGenerate(genKeyRef.current, async () => (await api.gitMessage(place, { root: active }))?.message || '', { apply: (text) => keepGit(r, { message: text }) });
     const text = await job.promise;
     if (typeof text === 'string') setMessage(text);
     return null;

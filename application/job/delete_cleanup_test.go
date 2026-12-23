@@ -82,6 +82,10 @@ type recordingAgentRuntime struct {
 	gateClosed  atomic.Bool
 }
 
+func (s *recordingAgentRuntime) Exclusive(ctx context.Context, _ string, fn func(context.Context) error) error {
+	return fn(ctx)
+}
+
 func (s *recordingAgentRuntime) Release(_ context.Context, convID string) {
 	if s.gateEntered != nil && s.gateClosed.CompareAndSwap(false, true) {
 		close(s.gateEntered)

@@ -53,8 +53,9 @@ Package notes:
 - `storagelease/` coordinates whole-storage access across NusaShell
   processes; the OS lock is the authority.
 - `secret/` and `log/` are storage implementations, not policy owners.
-- `filetree/` and `hostcredentials/` read host state (directory metadata,
-  agent CLI sign-in material); they write nothing.
+- `filetree/` reads and writes host files for the Files pane's actions
+  (list metadata, create, rename, copy, move, trash, delete, streamed
+  and text bodies); `hostcredentials/` reads agent CLI sign-in material.
 - `workspace/` owns workspace-scoped file access and path confinement.
 
 Boundary validation may protect a filesystem path or storage format (for

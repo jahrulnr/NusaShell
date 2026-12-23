@@ -100,6 +100,26 @@ func CallPurposeOf(ctx context.Context) enum.CallPurpose {
 	return enum.CallPurposeUtility
 }
 
+// callRoomlessKey tags a context with the fact that the model call under
+// it belongs to no thread. Unexported: callers go through
+// WithoutCallRoom/CallRoomless.
+type callRoomlessKey struct{}
+
+// WithoutCallRoom marks a model call that belongs to no thread, so its
+// telemetry row names none.
+func WithoutCallRoom(ctx context.Context) context.Context {
+	return context.WithValue(ctx, callRoomlessKey{}, true)
+}
+
+// CallRoomless reports whether WithoutCallRoom marked the call.
+func CallRoomless(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	marked, _ := ctx.Value(callRoomlessKey{}).(bool)
+	return marked
+}
+
 // UsageTotals aggregates a set of model calls. CostUSD sums the non-null
 // costs; Priced counts the calls that carried one. TTFTMS sums only over
 // calls with a TTFT sample (ttft_ms > 0), counted by TTFTCount.

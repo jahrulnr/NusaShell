@@ -983,3 +983,59 @@ func TestComputerLeavesRoundTrip(t *testing.T) {
 		t.Fatalf("pace after zzz = %v, want natural", computer["pace"])
 	}
 }
+
+// The boss.watch_* leaves are the Watching section's source switches:
+// readable with their on defaults and writable like the other boss leaves,
+// with the config's on/off vocabulary enforced on write.
+func TestBossWatchLeavesRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	app := appsetting.New(repoconfig.NewLocal(), path)
+	r := router(Deps{Reads: app, Writes: app})
+
+	boss := func() map[string]any {
+		t.Helper()
+		rec := do(r, "GET", "/api/settings")
+		if rec.Code != 200 {
+			t.Fatalf("GET = %d: %s", rec.Code, rec.Body.String())
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+			t.Fatal(err)
+		}
+		section, _ := doc["boss"].(map[string]any)
+		return section
+	}
+	if got := boss()["watch_exit"]; got != "on" {
+		t.Fatalf("GET boss.watch_exit = %v, want the on default", got)
+	}
+	if got := boss()["watch_turns"]; got != "on" {
+		t.Fatalf("GET boss.watch_turns = %v, want the on default", got)
+	}
+	if got := boss()["watch_disk"]; got != "on" {
+		t.Fatalf("GET boss.watch_disk = %v, want the on default", got)
+	}
+	if got := boss()["watch_crashes"]; got != "on" {
+		t.Fatalf("GET boss.watch_crashes = %v, want the on default", got)
+	}
+	if rec := doBody(t, r, "PATCH", "/api/settings", `{"values":{"boss.watch_exit":"off","boss.watch_turns":"off","boss.watch_disk":"off","boss.watch_crashes":"off"}}`); rec.Code != 200 {
+		t.Fatalf("PATCH = %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := boss()["watch_exit"]; got != "off" {
+		t.Fatalf("boss.watch_exit after PATCH = %v", got)
+	}
+	if got := boss()["watch_turns"]; got != "off" {
+		t.Fatalf("boss.watch_turns after PATCH = %v", got)
+	}
+	if got := boss()["watch_disk"]; got != "off" {
+		t.Fatalf("boss.watch_disk after PATCH = %v", got)
+	}
+	if got := boss()["watch_crashes"]; got != "off" {
+		t.Fatalf("boss.watch_crashes after PATCH = %v", got)
+	}
+	if rec := doBody(t, r, "PATCH", "/api/settings", `{"values":{"boss.watch_turns":"maybe"}}`); rec.Code != 400 {
+		t.Fatalf("PATCH watch_turns=maybe = %d, want 400", rec.Code)
+	}
+	if got := boss()["watch_turns"]; got != "off" {
+		t.Fatalf("a refused write changed watch_turns: %v", got)
+	}
+}

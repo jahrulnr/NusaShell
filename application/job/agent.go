@@ -351,6 +351,7 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 		prevTerminal := conv.Terminal()
 		prevFailure, prevFailed := conv.Failure()
 		prevInterruption, prevInterrupted := conv.Interruption()
+		prevHold, held := CurrentAgentHold(convID)
 		// Each prompt — a follow-up for steering included — is a turn the
 		// agent may die under; it stores running until its outcome lands.
 		if perr := d.startOutcome(ctx, conv); perr != nil {
@@ -506,6 +507,9 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 				conv.SetTerminal(prevTerminal)
 			}
 			_ = d.Convs.SaveOutcome(context.WithoutCancel(ctx), conv)
+			if held {
+				NoteAgentHold(convID, prevHold)
+			}
 			settle = false
 			return nil
 		}
@@ -708,34 +712,46 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 		if steers == nil {
 			return nil
 		}
-		claimed := steers.claim()
-		if len(claimed) == 0 {
-			return nil
-		}
-		// ADR-0006: claim each durable acceptance with its mailbox entry;
-		// a recalled or consumed record is never delivered.
-		if d.Inputs != nil {
-			claimID, err := valueobject.NewID("cl", "")
-			if err != nil {
-				return err
-			}
-			deliverable := claimed[:0]
-			for _, e := range claimed {
-				if e.input.InputID == "" {
-					deliverable = append(deliverable, e)
-					continue
-				}
-				if _, err := d.Inputs.Claim(ctx, e.input.InputID, claimID.String(), time.Now()); err != nil {
-					if inputWithdrawn(err) && e.receipt != nil {
-						e.receipt.markRecalled()
-					}
-					continue
-				}
-				deliverable = append(deliverable, e)
-			}
-			claimed = deliverable
-			if len(claimed) == 0 {
+		// One follow-up prompt carries one sender's run: claimRun detaches
+		// only the leading run of same-sender entries, so two contacts
+		// never merge into one unsigned line. Entries behind the run are
+		// claimed by a later iteration — or rescued by the seal when the
+		// turn ends in error.
+		var claimed []steeringEntry
+		for {
+			run := steers.claimRun()
+			if len(run) == 0 {
 				return nil
+			}
+			// ADR-0006: claim each durable acceptance with its mailbox
+			// entry; a recalled or consumed record is never delivered.
+			// When every entry of the run was withdrawn, the next run is
+			// claimed instead — pending input is never stranded behind
+			// a dead claim.
+			claimed = run[:0]
+			if d.Inputs != nil {
+				claimID, err := valueobject.NewID("cl", "")
+				if err != nil {
+					return err
+				}
+				for _, e := range run {
+					if e.input.InputID == "" {
+						claimed = append(claimed, e)
+						continue
+					}
+					if _, err := d.Inputs.Claim(ctx, e.input.InputID, claimID.String(), time.Now()); err != nil {
+						if inputWithdrawn(err) && e.receipt != nil {
+							e.receipt.markRecalled()
+						}
+						continue
+					}
+					claimed = append(claimed, e)
+				}
+			} else {
+				claimed = run
+			}
+			if len(claimed) > 0 {
+				break
 			}
 		}
 		// One accepted message is one line, forever. An input the accept path
@@ -973,12 +989,22 @@ func joinedInput(entries []steeringEntry) (entity.Message, error) {
 		nextIn.Annotations = append(nextIn.Annotations, e.input.Annotations...)
 	}
 	nextIn.Text = text.String()
+	// A join never crosses senders (claimRun), so the first entry's chat
+	// source names them all; the line's origin is the entries' common one,
+	// "" when they differ.
+	nextIn.Chat = entries[0].input.Chat
+	nextIn.Origin = entries[0].input.Origin
+	for _, e := range entries[1:] {
+		if e.input.Origin != nextIn.Origin {
+			nextIn.Origin = ""
+			break
+		}
+	}
 	if len(entries) == 1 {
 		nextIn.InputID = entries[0].input.InputID
 		nextIn.Relay = entries[0].input.Relay
 		nextIn.Event = entries[0].input.Event
 		nextIn.Handoff = entries[0].input.Handoff
-		nextIn.Chat = entries[0].input.Chat
 	}
 	return entity.NewUserMessage(nextIn)
 }

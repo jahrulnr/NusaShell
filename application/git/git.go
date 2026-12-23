@@ -13,8 +13,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
@@ -459,7 +457,7 @@ func (a *App) Message(ctx context.Context, p appconversation.Place, root string)
 	user := messageInput(branch, commits, stats, staged, cut, budget, readLimit)
 	answer, err := a.text.Utility(ctx, p.ConversationID, system, user)
 	if err != nil {
-		return "", textError(err)
+		return "", appconversation.UtilityError(err)
 	}
 	message := cleanMessage(answer)
 	if message == "" {
@@ -703,51 +701,10 @@ func unavailableSentence(reason string) string {
 	return "git could not read this repository"
 }
 
-// textError keeps the utility model's own answer — a 409 that names the
-// missing model, a provider's failure — and gives a context's end the status it
-// means.
-func textError(err error) error {
-	switch {
-	case errors.Is(err, context.DeadlineExceeded):
-		return apperror.New(504, "the utility model did not answer in time", err)
-	case errors.Is(err, context.Canceled):
-		return apperror.New(408, "the request was canceled", err)
-	}
-	return err
-}
-
 // cleanMessage keeps the commit message a model wrote: without a fence or
 // quotes wrapped around it, and bounded to messageMaxRunes runes.
 func cleanMessage(raw string) string {
-	s := strings.TrimSpace(raw)
-	if len(s) >= 6 && strings.HasPrefix(s, "```") && strings.HasSuffix(s, "```") {
-		inner := s[3 : len(s)-3]
-		if first, rest, found := strings.Cut(inner, "\n"); found && languageWord(first) {
-			inner = rest
-		}
-		s = strings.TrimSpace(inner)
-	}
-	if first, size := utf8.DecodeRuneInString(s); isQuote(first) {
-		if last, lsize := utf8.DecodeLastRuneInString(s); isQuote(last) && len(s) > size+lsize {
-			s = strings.TrimSpace(s[size : len(s)-lsize])
-		}
-	}
-	return clip(s, messageMaxRunes)
-}
-
-// languageWord reports whether a fence's first line only names a language, or
-// names none.
-func languageWord(line string) bool {
-	for _, r := range strings.TrimSpace(line) {
-		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("+-._", r) {
-			return false
-		}
-	}
-	return true
-}
-
-func isQuote(r rune) bool {
-	return strings.ContainsRune(`"'“”‘’`, r)
+	return clip(appconversation.UnwrapAnswer(raw), messageMaxRunes)
 }
 
 // clip keeps at most n runes of s, the ellipsis counted inside n — the cut

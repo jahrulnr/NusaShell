@@ -7,6 +7,8 @@ package skill
 
 import (
 	"context"
+	"errors"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -18,6 +20,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
 // Deps are the ports the Skills page reads, moves, and reverts through. Every
@@ -373,10 +376,23 @@ func (s *server) reviewRows(c *gin.Context) []reviewPass {
 	}
 	now := time.Now()
 	for _, st := range states {
+		// roomId is a link, not state: a review room the retention sweep
+		// deleted projects empty so the page does not link a room that is
+		// gone. Only a definite not-found clears it — any other read
+		// failure keeps the id rather than claiming the room is gone, a
+		// nil rooms port keeps it too, and the stored row is never
+		// written here.
+		roomID := st.RoomID
+		if roomID != "" && s.rooms != nil {
+			if _, err := s.rooms.Info(c.Request.Context(), roomID); err != nil &&
+				(apperror.As(err).StatusCode() == apperror.StatusNotFound || errors.Is(err, os.ErrNotExist)) {
+				roomID = ""
+			}
+		}
 		row := reviewPass{
 			Scope:            st.Scope,
 			Label:            st.Label,
-			RoomID:           st.RoomID,
+			RoomID:           roomID,
 			LastResult:       st.LastResult,
 			LastReason:       st.LastReason,
 			LastChange:       st.LastChangeID,

@@ -86,6 +86,10 @@ type stubAgentRuntime struct {
 	dservice.AgentRuntime
 }
 
+func (stubAgentRuntime) Exclusive(ctx context.Context, _ string, fn func(context.Context) error) error {
+	return fn(ctx)
+}
+
 func (stubAgentRuntime) Prompt(_ context.Context, p dservice.AgentPrompt, _ event.TurnEventHandler, _ dservice.Approver) error {
 	m, err := entity.NewMessage(enum.RoleAssistant, "agent reply")
 	if err != nil {

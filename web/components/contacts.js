@@ -12,6 +12,7 @@ import { loadAgents, loadProviders } from '../lib/chat.js';
 import { ACP_CONTACT_NOTICE, BROWSER_IDENTITY, EXEC_GUARD_ADVICE, GRANT_ABSENT, GRANT_EFFECT, GRANT_INERT, GRANT_MCP_RULE, GRANT_NO_PROMISE, GUARD_MATRIX_ACP, GUARD_MATRIX_PROVIDER, GUARD_OFF, GUARD_OFF_GRANTS } from '../lib/disclosures.js';
 import { Icon } from './icons.js';
 import { cx, Button, Checkbox, ErrorBlock, Select, Spinner, Toggle, relTime } from './ui.js';
+import { EnhanceButton } from './enhance.js';
 
 const CHANNELS = [{ value: 'whatsapp', text: 'WhatsApp' }, { value: 'telegram', text: 'Telegram' }];
 const channelName = (c) => CHANNELS.find((x) => x.value === c)?.text || c;
@@ -945,6 +946,7 @@ function FormSection({ title, children, hint }) {
 // PersonForm is a person's page: the decision first, then everything a
 // contact carries. Every control edits the draft; nothing writes until Save.
 function PersonForm({ entry, record, draft, edit, policies, guardAssigned, chatModel, duplicates, showAll, setShowAll, onBack, onReload }) {
+  const briefArea = useRef(null);
   const owner = draft.policy === 'owner';
   const policyOptions = policies.filter((p) => p.value !== 'owner');
   const policyRules = policies.find((p) => p.value === draft.policy)?.rules;
@@ -1006,10 +1008,14 @@ function PersonForm({ entry, record, draft, edit, policies, guardAssigned, chatM
         <input class=${inputCls} aria-label="Name" value=${draft.name} onInput=${(e) => edit({ name: e.target.value })} placeholder="Ana" /></label>
       <label class="flex flex-col gap-1.5"><span class="text-muted text-[12px]">Notes <span class="text-faint">· for you; the assistant does not read them</span></span>
         <textarea class=${areaCls} aria-label="Notes" rows="2" value=${draft.notes} onInput=${(e) => edit({ notes: e.target.value })}></textarea></label>
-      <label class="flex flex-col gap-1.5"><span class="text-muted text-[12px]">Contact persona</span>
-        <textarea class=${areaCls} aria-label="Contact persona" rows="3" value=${draft.brief} onInput=${(e) => edit({ brief: e.target.value })}
-          placeholder="My manager; formal Indonesian, precise numbers, no small talk"></textarea>
-        <span class="text-[11px] text-faint">How the assistant talks to them — relation, language, register. Shapes tone only; grants nothing.</span></label>
+      <div class="flex flex-col gap-1.5">
+        <label class="flex flex-col gap-1.5"><span class="text-muted text-[12px]">Contact persona</span>
+          <textarea ref=${briefArea} class=${areaCls} aria-label="Contact persona" rows="3" value=${draft.brief} onInput=${(e) => edit({ brief: e.target.value })}
+            placeholder="My manager; formal Indonesian, precise numbers, no small talk"></textarea></label>
+        <${EnhanceButton} key=${'person:' + entry.key} kind="contact-brief" id=${'person:' + entry.key} name=${(draft.name || '').trim()}
+          value=${draft.brief} onChange=${(t) => edit({ brief: t })} field=${briefArea} />
+        <span class="text-[11px] text-faint">How the assistant talks to them — relation, language, register. Shapes tone only; grants nothing.</span>
+      </div>
     </${FormSection}>
 
     <${FormSection} title="Addresses" hint="The same person on each channel.">
@@ -1046,7 +1052,8 @@ function PersonForm({ entry, record, draft, edit, policies, guardAssigned, chatM
         <p class="text-[11px] text-faint">${draft.guardOn ? 'Replaces the policy’s guard entirely.' : 'Inherited from ' + policyName(policies, draft.policy) + '.'}</p>
         ${!guardAssigned && (draft.guardOn ? guardOn(draft.guard) : guardOn(policies.find((p) => p.value === draft.policy)?.rules?.guard)) && html`<p class="rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-[12px] text-warn">No guard model is assigned — every guarded checkpoint denies. Assign one in Settings → Models or turn this guard off.</p>`}
         ${draft.guardOn
-          ? html`<${GuardBlock} value=${draft.guard} baseline=${guardBaseline} onChange=${(g) => edit({ guard: g })} />`
+          ? html`<${GuardBlock} value=${draft.guard} baseline=${guardBaseline} onChange=${(g) => edit({ guard: g })}
+              enhanceId=${'person:' + entry.key} name=${(draft.name || '').trim()} />`
           : html`<${GuardBlock} value=${policyGuard(draft.policy)} baseline=${guardBaseline} readOnly onChange=${() => {}} />`}
       </div>`}
     </${FormSection}>
@@ -1089,6 +1096,7 @@ function IdentityAdd({ onAdd }) {
 
 // GroupForm is a group's page: its audience, then what serves it.
 function GroupForm({ entry, record, draft, edit, policies, guardAssigned, chatModel, showAll, setShowAll, onBack, onReload }) {
+  const briefArea = useRef(null);
   const ceilings = policies.filter((p) => p.value !== 'blocked');
   // The group's stored toggles are the matrix baseline (#126); a group that
   // does not exist yet compares against the all-off default it would get.
@@ -1121,10 +1129,14 @@ function GroupForm({ entry, record, draft, edit, policies, guardAssigned, chatMo
     </${FormSection}>
 
     <${FormSection} title="What serves this group">
-      <label class="flex flex-col gap-1.5"><span class="text-muted text-[12px]">Group persona</span>
-        <textarea class=${areaCls} aria-label="Group persona" rows="3" value=${draft.brief} onInput=${(e) => edit({ brief: e.target.value })}
-          placeholder="The team stand-up; concise, English, no small talk"></textarea>
-        <span class="text-[11px] text-faint">How the assistant talks in this group — relation, language, register. Shapes tone only; grants nothing.</span></label>
+      <div class="flex flex-col gap-1.5">
+        <label class="flex flex-col gap-1.5"><span class="text-muted text-[12px]">Group persona</span>
+          <textarea ref=${briefArea} class=${areaCls} aria-label="Group persona" rows="3" value=${draft.brief} onInput=${(e) => edit({ brief: e.target.value })}
+            placeholder="The team stand-up; concise, English, no small talk"></textarea></label>
+        <${EnhanceButton} key=${'group:' + entry.key} kind="contact-brief" id=${'group:' + entry.key} name=${(draft.name || '').trim()}
+          value=${draft.brief} onChange=${(t) => edit({ brief: t })} field=${briefArea} />
+        <span class="text-[11px] text-faint">How the assistant talks in this group — relation, language, register. Shapes tone only; grants nothing.</span>
+      </div>
       <${ServingModelPicker} value=${draft.model} runtimes=${policies.find((p) => p.value === draft.ceiling)?.rules?.runtimes} chatModel=${chatModel} onChange=${(m) => edit({ model: m })} />
     </${FormSection}>
 
@@ -1285,9 +1297,10 @@ function GuardMatrix() {
 // sensitive-server list. readOnly renders the same block disabled.
 // baseline is the guard the draft would replace — the runtime matrix shows
 // only while the draft's last active checkpoint goes off against it.
-function GuardBlock({ value, onChange, readOnly = false, baseline }) {
+function GuardBlock({ value, onChange, readOnly = false, baseline, enhanceId, name }) {
   const set = (patch) => onChange({ ...value, ...patch });
   const count = [...(value.prompt || '')].length;
+  const promptArea = useRef(null);
   return html`<div class="flex flex-col gap-3">
     ${GUARD_CHECKS.map((c) => html`<div key=${c.key} class="flex items-center gap-2.5">
       <${Toggle} checked=${!!value[c.key]} label=${c.label} disabled=${readOnly} onChange=${(v) => set({ [c.key]: v })} />
@@ -1295,9 +1308,13 @@ function GuardBlock({ value, onChange, readOnly = false, baseline }) {
     </div>`)}
     ${!guardOn(value) && html`<p class="text-[11px] text-faint">${GUARD_OFF} ${GUARD_OFF_GRANTS}</p>`}
     ${!guardOn(value) && guardOn(baseline) && html`<${GuardMatrix} />`}
-    <label class="flex flex-col gap-1.5"><span class="text-muted">Instructions to the guard <span class="text-faint">· ${count}/4000</span></span>
-      <textarea class=${areaCls} rows="3" disabled=${readOnly} value=${value.prompt || ''} onInput=${(e) => set({ prompt: e.target.value })}
-        placeholder="e.g. Never let them read credential files"></textarea></label>
+    <div class="flex flex-col gap-1.5">
+      <label class="flex flex-col gap-1.5"><span class="text-muted">Instructions to the guard <span class="text-faint">· ${count}/4000</span></span>
+        <textarea ref=${promptArea} class=${areaCls} rows="3" disabled=${readOnly} value=${value.prompt || ''} onInput=${(e) => set({ prompt: e.target.value })}
+          placeholder="e.g. Never let them read credential files"></textarea></label>
+      ${!readOnly && html`<${EnhanceButton} key=${enhanceId} kind="guard" id=${enhanceId} name=${name || ''}
+        value=${value.prompt || ''} onChange=${(t) => set({ prompt: t })} field=${promptArea} />`}
+    </div>
     <${ServerList} label="Sensitive MCP servers" hint="* marks every server sensitive." readOnly=${readOnly}
       value=${value.sensitiveMcp || []} onChange=${(v) => set({ sensitiveMcp: v })} />
   </div>`;
@@ -1517,7 +1534,8 @@ function PolicyForm({ id = '', rules = {}, taken = [], onSave, onCancel }) {
       ${otherFolders.length > 0 && html`<span class="text-[11px] text-faint break-all">Other folders granted: ${otherFolders.join(', ')}</span>`}
     </div>
     <span class="text-muted">Guard</span>
-    <${GuardBlock} value=${guard} baseline=${guardValue(rules.guard)} onChange=${setGuard} />
+    <${GuardBlock} value=${guard} baseline=${guardValue(rules.guard)} onChange=${setGuard}
+      enhanceId=${id ? 'policy:' + id : undefined} name=${id || name.trim()} />
     <div class="flex flex-wrap items-center gap-2">
       <${Button} kind="primary" busy=${busy} disabled=${!pid || taken.includes(pid)} onClick=${save}>Save</${Button}>
       <${Button} kind="ghost" onClick=${onCancel}>Cancel</${Button}>

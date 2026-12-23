@@ -16,7 +16,7 @@ import { StudioReferences } from './studio-references.js';
 import { mentionIndex } from '../lib/mentions.js';
 import { ticketIndex } from '../lib/tickets.js';
 import { paneProjectId } from './sidepane.js';
-import { editMessage, isBusy, retry, selection, loadEarlier, loadHistory, answerApproval, annotationLabel, navigate, waitingPrompt, roomLine, liveStatus, honestyCard, workingBlind, isBossRoom, applyRoomInfo, storedEditBody, fileAttachments, keptFileChip, buildEditBody, uploadInto, studioKind, referenceAction, useAsReference, studioEvidence, studioIntakeState } from '../lib/chat.js';
+import { editMessage, isBusy, retry, selection, loadEarlier, loadHistory, answerApproval, annotationLabel, navigate, waitingPrompt, roomLine, liveStatus, honestyCard, failureFor, dismissFailure, workingBlind, isBossRoom, applyRoomInfo, storedEditBody, fileAttachments, keptFileChip, buildEditBody, uploadInto, studioKind, referenceAction, useAsReference, studioEvidence, studioIntakeState } from '../lib/chat.js';
 import { BossIntro } from './boss.js';
 import { emit, state, toast, useStore } from '../lib/store.js';
 import { openPreview, openFileLink, openDiagramLink, openDiagramKey } from './preview.js';
@@ -972,14 +972,16 @@ function Status({ room }) {
     </div>`;
   }
   const live = room.live;
+  // Seconds left of a pause the server announced with its length.
+  const left = Math.max(0, Math.ceil((((live?.phase?.at || 0) + (live?.phase?.retryAfterMs || 0)) - Date.now()) / 1000));
   let text = 'Working';
   if (room.pendingOpen) text = 'Sending';
   else if (room.settling) text = 'Finishing';
   else if (live?.canceling) text = 'Stopping';
-  else if (live?.phase?.phase === 'retry_wait') {
-    const left = Math.max(0, Math.ceil(((live.phase.at + (live.phase.retryAfterMs || 0)) - Date.now()) / 1000));
-    text = `Provider busy — retrying in ${left}s`;
-  } else if (live?.phase?.phase === 'offline') text = 'Waiting for internet connection';
+  else if (live?.phase?.phase === 'retry_wait') text = `Provider busy — retrying in ${left}s`;
+  // Once the pause is over the call is out: back to Working until it answers.
+  else if (live?.phase?.phase === 'slow_down' && left > 0) text = `Slowing down — next call in ${left}s`;
+  else if (live?.phase?.phase === 'offline') text = 'Waiting for internet connection';
   else if (room.info?.compacting || live?.phase?.phase === 'compacting') text = COMPACTING;
   else if (live?.phase?.phase === 'reasoning') text = 'Thinking';
   const secs = live ? turnSeconds(live) : 0;
@@ -995,7 +997,9 @@ function HonestyCard({ room }) {
   useEffect(() => { const t = setInterval(() => tick((n) => n + 1), 1000); return () => clearInterval(t); }, []);
   const card = honestyCard(room);
   if (!card) return null;
-  const dismiss = () => { room.hideHonesty = true; room.failed = null; emit(); };
+  // One click closes the failure: neither the stored-failure card nor the
+  // interrupted card takes this one's place.
+  const dismiss = () => { dismissInterruption(room); dismissFailure(room); };
   return html`<div role="alert" class="rounded-xl border border-bad/30 bg-bad/10 px-4 py-3 text-[13px]">
     <div class="flex items-start gap-2.5">
       <${Icon} name="alert" class="text-bad mt-0.5" />
@@ -1013,30 +1017,6 @@ function HonestyCard({ room }) {
       ${card.retry && html`<${Button} onClick=${() => retry(room)}><${Icon} name="refresh" size=${14} /> Retry</${Button}>`}
     </div>
   </div>`;
-}
-
-// failureKey identifies one failure occurrence for dismissal. Persisted
-// failures carry the server's time; live terminal frames may not, so their
-// outcome is the key.
-function failureKey(f) {
-  return f?.at || [f?.status, f?.code, f?.message].map((x) => String(x ?? '')).join('\n');
-}
-
-// failureFor is the card's source of truth: the live terminal frame while
-// this tab has it, otherwise the outcome the room projection persisted. A
-// dismissal marks that occurrence; the next one, even after a reload of the
-// same room state shape, shows again.
-function failureFor(room) {
-  const f = room.failed ?? (room.info?.lifecycle === 'failed' ? room.info.failure : null);
-  if (!f) return null;
-  return room.failureDismissed === failureKey(f) ? null : f;
-}
-
-function dismissFailure(room) {
-  const f = failureFor(room);
-  if (f) room.failureDismissed = failureKey(f);
-  room.failed = null;
-  emit();
 }
 
 export function FailedCard({ room }) {

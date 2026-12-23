@@ -362,13 +362,15 @@ func (f *fakeRunner) Busy(convID string) bool {
 // fakeContacts admits every identified sender and recognizes the owner by
 // the owner external id, as application/contact would.
 type fakeContacts struct {
-	mu        sync.Mutex
-	queries   []appcontact.ResolveInput
-	refuse    bool
-	ask       bool
-	err       error
-	intake    enum.ChannelIntake
-	intakeErr error
+	mu         sync.Mutex
+	queries    []appcontact.ResolveInput
+	refuse     bool
+	ask        bool
+	err        error
+	intake     enum.ChannelIntake
+	intakeErr  error
+	replies    enum.ChannelReplies
+	repliesErr error
 	// access, when set, replaces the builtin grant every admitted sender
 	// gets — a policy's rules as application/contact would resolve them.
 	access *valueobject.AccessRules
@@ -401,6 +403,20 @@ func (f *fakeContacts) Intake(context.Context, string) (enum.ChannelIntake, erro
 		return enum.ChannelIntakeQueue, nil
 	}
 	return f.intake, nil
+}
+
+// Replies answers the channel's replies rule; tests set it to progress when
+// a case is about mid-turn updates. The zero value is final, as stored.
+func (f *fakeContacts) Replies(context.Context, string) (enum.ChannelReplies, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.repliesErr != nil {
+		return "", f.repliesErr
+	}
+	if f.replies == "" {
+		return enum.ChannelRepliesFinal, nil
+	}
+	return f.replies, nil
 }
 
 func (f *fakeContacts) Resolve(_ context.Context, in appcontact.ResolveInput) (aggregate.Admission, error) {

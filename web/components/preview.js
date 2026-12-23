@@ -11,7 +11,9 @@ import { Icon } from './icons.js';
 import { Player } from './player.js';
 import { DiagramPreview } from './diagramview.js';
 import { ZoomView } from './zoom.js';
-import { cx, Dialog, Spinner } from './ui.js';
+import { TextEditor } from './texteditor.js';
+import { cx, Dialog, Spinner, Button } from './ui.js';
+import { askConfirm } from '../lib/store.js';
 import { referenceInMessage } from '../lib/reference-target.js';
 
 const CAP = 1024 * 1024; // text window, 1 MB
@@ -27,12 +29,14 @@ function previewSnapshot(p) {
 // openPreview shows a file; url serves it, line (1-based) is highlighted,
 // trigger is the element focus returns to when the overlay closes, and
 // candidate — the reference the file can be mentioned as — adds the
-// footer's "Reference in message" action. A preview opened over another
-// one keeps it, so Back returns to it.
-export function openPreview(url, name, line = 0, trigger = null, candidate = null) {
+// footer's "Reference in message" action. edit — { path, now } — marks
+// the file as editable at that absolute path (the Files pane passes it;
+// now opens the editor directly, for a file just created). A preview
+// opened over another one keeps it, so Back returns to it.
+export function openPreview(url, name, line = 0, trigger = null, candidate = null, edit = null) {
   const prev = state.preview;
   const back = prev ? [...(prev.back || []), previewSnapshot(prev)] : [];
-  state.preview = { url, name: name || url.split('/').pop() || 'File', line, key: Date.now(), back, trigger, candidate };
+  state.preview = { url, name: name || url.split('/').pop() || 'File', line, key: Date.now(), back, trigger, candidate, edit };
   emit();
 }
 
@@ -209,6 +213,23 @@ export function FilePreview() {
   const s = useStore();
   const p = s.preview;
   const st = usePreview(p);
+  // edit is the Files pane's edit target; editing swaps the body for the
+  // text editor and the footer for status + Cancel + Save. The flag is
+  // keyed by the preview's key: a replaced preview never mounts with the
+  // previous file's editing state.
+  const [editKey, setEditKey] = useState(() => (p?.edit?.now ? p.key : null));
+  const editing = !!p && editKey === p.key;
+  const [editState, setEditState] = useState({ dirty: false, saving: false, status: '' });
+  const [savedText, setSavedText] = useState(null);
+  const editCtl = useRef({});
+  const dirtyRef = useRef(false);
+  useEffect(() => {
+    setEditKey(p?.edit?.now ? p.key : null);
+    setEditState({ dirty: false, saving: false, status: '' });
+    setSavedText(null);
+    dirtyRef.current = false;
+  }, [p?.key]);
+  const onEditState = (es) => { dirtyRef.current = es.dirty; setEditState(es); };
   // Focus returns to the element that opened the overlay — the diagram
   // canvas, the media button, the file link — once the dialog is gone.
   const trigRef = useRef(null);
@@ -224,7 +245,19 @@ export function FilePreview() {
     later(() => { if (t && t.isConnected !== false) t.focus?.({ preventScroll: true }); });
   }, [p]);
   const close = () => { state.preview = null; emit(); };
-  const backOne = () => {
+  // Every way out of the editor — Cancel handled inside it, close, Back,
+  // Escape, backdrop — asks before throwing unsaved edits away.
+  const discardGuard = async () => {
+    if (!editing || !dirtyRef.current) return true;
+    return askConfirm({
+      title: 'Discard your changes?',
+      body: `“${p?.name || 'This file'}” has changes that are not saved.`,
+      confirm: 'Discard', danger: true,
+    });
+  };
+  const requestClose = async () => { if (await discardGuard()) close(); };
+  const backOne = async () => {
+    if (!(await discardGuard())) return;
     const prev = p.back?.[p.back.length - 1];
     state.preview = prev ? { ...prev, key: Date.now(), back: (p.back || []).slice(0, -1) } : null;
     emit();
@@ -236,7 +269,16 @@ export function FilePreview() {
   // A file still being attached is a local blob: it downloads as it is.
   // A diagram preview has no URL — it is source the page already holds.
   const download = p.url ? (p.url.startsWith('blob:') ? p.url : p.url + (p.url.includes('?') ? '&' : '?') + 'download=1') : '';
-  const body = st.status === 'loading'
+  // A text or Markdown preview that is not truncated can be edited —
+  // only files the Files pane opened carry an edit target.
+  const canEdit = !!p.edit?.path && st.status === 'ready'
+    && (st.kind === 'text' || st.kind === 'markdown') && !st.truncated;
+  const shownText = savedText && savedText.key === p.key ? savedText.text : st.text;
+  const body = editing && p.edit?.path
+    ? html`<${TextEditor} path=${p.edit.path} name=${p.name} ctl=${editCtl}
+        onExit=${() => setEditKey(null)} onSaved=${(t) => setSavedText({ key: p.key, text: t })}
+        onEditState=${onEditState} />`
+    : st.status === 'loading'
     ? html`<div class="flex items-center gap-2 text-muted text-[13px] py-8 justify-center"><${Spinner} /> Loading the file…</div>`
     : st.status === 'error'
       ? html`<div class="flex items-start gap-2 text-[13px] py-6"><${Icon} name="alert" size=${16} class="text-warn shrink-0 mt-0.5" /><span>${st.error}</span></div>`
@@ -244,21 +286,34 @@ export function FilePreview() {
       : st.kind === 'image' ? html`<${ZoomView} label="Image" class="h-[62dvh]"><img src=${p.url} alt=${p.name} class="block max-w-none" /></${ZoomView}>`
       : st.kind === 'video' || st.kind === 'audio' ? html`<${Player} key=${p.url} kind=${st.kind} src=${p.url} />`
       : st.kind === 'pdf' ? html`<iframe src=${p.url} title=${p.name} class="w-full h-[70dvh] rounded-lg border border-line bg-white"></iframe>`
-      : st.kind === 'markdown' ? html`<${MarkdownDoc} text=${st.text} conversationId=${conversationId} />`
-      : html`<${Code} name=${p.name} text=${st.text} line=${p.line} truncated=${st.truncated} />`;
+      : st.kind === 'markdown' ? html`<${MarkdownDoc} text=${shownText} conversationId=${conversationId} />`
+      : html`<${Code} name=${p.name} text=${shownText} line=${p.line} truncated=${st.truncated} />`;
   const title = p.line > 0 && st.status === 'ready' && st.kind === 'text'
     ? html`<span class="inline-flex items-center gap-2">${p.name}<span class="text-[11px] font-normal text-muted border border-line rounded px-1.5 py-0.5">line ${p.line}</span></span>`
     : p.name;
-  return html`<${Dialog} open=${true} onClose=${close} backdrop=${true} title=${title} class="w-[min(1000px,calc(100vw-24px))]"
-    footer=${html`
+  const footer = editing
+    ? html`<span class="mr-auto text-[13px] text-muted min-w-0 truncate">${editState.status}</span>
+      <${Button} kind="ghost" onClick=${() => void editCtl.current?.cancel?.()}>Cancel</${Button}>
+      <${Button} kind="primary" disabled=${!editState.dirty || editState.saving}
+        onClick=${() => void editCtl.current?.save?.()}>Save</${Button}>`
+    : html`
       <div class="mr-auto flex items-center gap-2 min-w-0">
-        ${(p.back || []).length > 0 && html`<button type="button" onClick=${backOne} class="h-8 px-3 inline-flex items-center gap-1.5 rounded-lg border border-line text-[13px] hover:bg-hover"><${Icon} name="arrowLeft" size=${14} /> ${p.back.at(-1).name}</button>`}
-        ${st.truncated && html`<span class="text-xs text-faint">Showing the first ${fmtSize(st.shown)} of ${fmtSize(st.total)}.</span>`}
+        ${(p.back || []).length > 0 && html`<button type="button" onClick=${() => void backOne()} title=${p.back.at(-1).name}
+          class="h-8 pl-2 pr-2.5 sm:pr-3 inline-flex items-center gap-1.5 rounded-lg border border-line text-[13px] hover:bg-hover min-w-0 max-w-[16rem]">
+          <${Icon} name="arrowLeft" size=${14} class="shrink-0" /><span class="truncate min-w-0">${p.back.at(-1).name}</span></button>`}
+        ${st.truncated && html`<span class="text-xs text-faint truncate min-w-0">Showing the first ${fmtSize(st.shown)} of ${fmtSize(st.total)}.</span>`}
       </div>
-      ${p.url && html`<a href=${p.url} target="_blank" rel="noopener" class="h-8 px-3 inline-flex items-center rounded-lg border border-line text-[13px] hover:bg-hover">Open original</a>`}
-      ${p.candidate && html`<button type="button" onClick=${() => { if (referenceInMessage(p.candidate)) close(); }}
-        class="h-8 px-3 inline-flex items-center gap-1.5 rounded-lg border border-line text-[13px] hover:bg-hover"><${Icon} name="message" size=${14} /> Reference in message</button>`}
-      ${p.url && html`<a href=${download} download=${p.name} class="h-8 px-3 inline-flex items-center gap-1.5 rounded-lg bg-fg text-bg text-[13px] hover:opacity-90"><${Icon} name="download" size=${14} /> Download</a>`}`}>
+      ${canEdit && html`<button type="button" aria-label="Edit" title="Edit" onClick=${() => setEditKey(p.key)}
+        class="h-8 w-8 sm:w-auto px-0 sm:px-3 inline-flex items-center justify-center gap-1.5 rounded-lg border border-line text-[13px] hover:bg-hover shrink-0"><${Icon} name="pencil" size=${14} /><span class="hidden sm:inline">Edit</span></button>`}
+      ${p.url && html`<a href=${p.url} target="_blank" rel="noopener" aria-label="Open original" title="Open original"
+        class="h-8 w-8 sm:w-auto px-0 sm:px-3 inline-flex items-center justify-center gap-1.5 rounded-lg border border-line text-[13px] hover:bg-hover shrink-0"><${Icon} name="external" size=${14} /><span class="hidden sm:inline">Open original</span></a>`}
+      ${p.candidate && html`<button type="button" aria-label="Reference in message" title="Reference in message" onClick=${() => { if (referenceInMessage(p.candidate)) close(); }}
+        class="h-8 w-8 sm:w-auto px-0 sm:px-3 inline-flex items-center justify-center gap-1.5 rounded-lg border border-line text-[13px] hover:bg-hover shrink-0"><${Icon} name="message" size=${14} /><span class="hidden sm:inline">Reference in message</span></button>`}
+      ${p.url && html`<a href=${download} download=${p.name} aria-label="Download" title="Download"
+        class="h-8 w-8 sm:w-auto px-0 sm:px-3 inline-flex items-center justify-center gap-1.5 rounded-lg bg-fg text-bg text-[13px] hover:opacity-90 shrink-0"><${Icon} name="download" size=${14} /><span class="hidden sm:inline">Download</span></a>`}`;
+  return html`<${Dialog} open=${true} onClose=${() => void requestClose()} backdrop=${true} title=${title} class="w-[min(1000px,calc(100vw-24px))]"
+    contentClass=${editing ? 'h-[min(85dvh,900px)]' : ''} bodyClass=${editing ? 'flex flex-col' : ''}
+    footer=${footer}>
     ${body}
   </${Dialog}>`;
 }

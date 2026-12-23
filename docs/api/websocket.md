@@ -133,7 +133,8 @@ Common envelope fields:
   or an automation runs the way the owner set the room up. A successful
   turn stores what it named as the room's effort.
 - `payload.upstream` — optional upstream-backend pin for aggregator
-  routes (e.g. OpenRouter's `provider.order`). Absent or `""` uses the
+  routes (e.g. OpenRouter's `provider.order`), or the service tier of an
+  `api.openai.com` provider (sent as `service_tier`). Absent or `""` uses the
   room's stored pin, which is empty (the provider decides) until one was
   chosen; clearing it is a `PATCH /api/conversations/{id}` with
   `"upstream": ""`. A successful turn stores a pin it named.
@@ -921,10 +922,11 @@ retry. The same `"retry_wait"` applies while an agent room retries
 `"offline"` while a provider-unreachable turn waits for this host's
 network to return; that wait does not spend retry attempts. It is
 `"compacting"` while the harness folds history to fit the context window
-before a model call, and `"clock"` when an agent turn's `clock` word
+before a model call. It is `"slow_down"` while the harness waits the owner's
+`conversation.slow_down` before a model call, and `"clock"` when an agent turn's `clock` word
 changes (payload also carries `clock`, and `promptedAt` once the prompt is written). A
-`retry_wait` marker carries `retryAfterMs`, the pause length; the other
-phases carry none of that. Any stream frame that follows ends the wait.
+`retry_wait` or `slow_down` marker carries `retryAfterMs`, the pause length;
+the other phases carry none of that. Any stream frame that follows ends the wait.
 
 ```json
 {

@@ -188,7 +188,7 @@ callback never leave the shell.
 | Tool suffix (`native_browser_…`) | Arguments | Result |
 | --- | --- | --- |
 | `open` | `roomId`, `profile` (`[A-Za-z0-9_-]{1,64}`) | `{ tabId, page }` — new blank tab (`about:blank`) in the Browser panel slot, in the profile's persistent partition; `navigate` loads its first page |
-| `list` | `roomId` | `{ tabs: [{ tabId, page }] }` visible to that room |
+| `list` | `roomId` | `{ tabs: [{ tabId, page, openerId? }] }` visible to that room; `openerId` names the tab whose page opened this one |
 | `show` | `roomId`, `tabId` | `{ page }` — focus when displayed |
 | `close` | `roomId`, `tabId` | `{ "closed": true }` |
 | `state` | `roomId`, `tabId` | `{ page }` — live read, bounded 2 s |
@@ -237,8 +237,14 @@ enforced strictly: every declared property is required and unknown keys are
 rejected. Navigation accepts only HTTP(S) URLs without embedded credentials.
 Every tab opens in a persistent partition `persist:nusashell-profile-<profile>`
 shared by all rooms using that profile — cookies and storage survive Desktop
-restarts, and Core's UI does not share them. Popups, downloads,
-and permission grants are disabled. The bridge exposes typed primitives
+restarts, and Core's UI does not share them. A page's
+popup becomes a tab of the same room and profile when the owner or an agent
+clicked or pressed a key in the page within the last 5 s, one popup per click;
+any other popup is refused. It keeps `window.opener` and starts with its
+opener's device, identity, and init scripts; a script can miss its first
+document. A page's `alert`, `confirm`, and `prompt` are dismissed. Permission
+grants are disabled, and so are downloads, except one the owner saves from the tab's
+right-click menu. The bridge exposes typed primitives
 only — no raw CDP passthrough, no element references, no Go browser profile
 settings beyond the proxy/extension/identity primitives above, and no
 in-chat control for switching the browser backend.

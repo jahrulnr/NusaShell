@@ -133,6 +133,10 @@ func (r commandListingRuntime) Commands(context.Context, string, string) []dserv
 	return append([]dservice.AgentCommand(nil), r.commands...)
 }
 
+func (commandListingRuntime) Exclusive(ctx context.Context, _ string, fn func(context.Context) error) error {
+	return fn(ctx)
+}
+
 // Shutdown has nothing to stop; the fixture's cleanup shuts every app down.
 func (commandListingRuntime) Shutdown(context.Context) error { return nil }
 

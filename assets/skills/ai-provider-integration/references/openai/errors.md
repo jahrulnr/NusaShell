@@ -9,11 +9,13 @@
 | HTTP | type / code | Meaning | Action |
 |---|---|---|---|
 | 400 | `invalid_request_error` | Bad param, unsupported param, `context_length_exceeded` | Fix request; never blind-retry |
+| 4xx | not documented | `service_tier` the model does not serve | Do not retry; change tier or model ([service-tiers.md](service-tiers.md)) |
 | 401 | `authentication_error` | Bad/revoked key | Fix credentials |
 | 403 | `permission_error` | Org/project not allowed for model | Fix access |
 | 404 | `model_not_found` / code `model_not_found` | Typo or retired model | Fix model id |
 | 422 | `invalid_request_error` | Schema-level validation failure | Fix body |
 | 429 | `rate_limit_exceeded` | TPM/RPM limit | Honor `Retry-After`, backoff |
+| 429 | code `flex_unavailable` | No Flex capacity; not billed | Retry per headers; see [service-tiers.md](service-tiers.md) |
 | 429 | code `insufficient_quota` | Billing exhausted | Fix billing — do not retry |
 | 500/503 | `server_error` / overloaded | OpenAI-side | Backoff + retry |
 

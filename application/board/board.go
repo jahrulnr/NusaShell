@@ -1147,7 +1147,13 @@ func (a *App) refreshWaiting(ctx context.Context, t *aggregate.Ticket, from, to 
 			a.log.Warn("board: could not record a block flip", "ticket", w.ID(), "err", err)
 			continue
 		}
-		a.queueWake(ctx, w, by, activityLines(w, []entity.TicketActivity{act}, nil))
+		// Closing a blocker is as silent here as on its own ticket: the block
+		// lifts and the timeline says so, and when to pick the waiting ticket
+		// up is the owner's call. Only a reopened blocker is news, and only to
+		// a ticket that is still open.
+		if !toStatus.Terminal() && !w.Status().Terminal() {
+			a.queueWake(ctx, w, by, activityLines(w, []entity.TicketActivity{act}, nil))
+		}
 		changed = append(changed, w.ID())
 	}
 	return changed
@@ -2184,9 +2190,16 @@ func (a *App) flushWake(convID string, expected *wakeBatch) {
 func activityLines(t *aggregate.Ticket, acts []entity.TicketActivity, comment *entity.TicketComment) []string {
 	blockedState := false
 	for _, act := range acts {
+		// A change that closes the ticket is silent as a whole, whatever else
+		// it touched: done and canceled end the work, so a watching thread has
+		// nothing left to act on. A reopen is news again.
+		if act.Kind == enum.TicketActivityStatus && act.Field == "status" {
+			if to, ok := enum.ParseTicketStatus(act.To); ok && to.Terminal() {
+				return nil
+			}
+		}
 		if act.Kind == enum.TicketActivityBlocked && act.Field == "blocked" {
 			blockedState = true
-			break
 		}
 	}
 	lines := make([]string, 0, len(acts))
@@ -2195,16 +2208,6 @@ func activityLines(t *aggregate.Ticket, acts []entity.TicketActivity, comment *e
 		// one board event, not two lines in a wake.
 		if act.Kind == enum.TicketActivityBlocked && act.Field == "blockedReason" && blockedState {
 			continue
-		}
-		// A transition into a closed status ends the ticket's work: the owner
-		// treats "review → done" and "anything → canceled" as finished, so a
-		// watching thread has nothing left to act on and is not woken for it.
-		// A reopen is news again, and any other field the same patch changed
-		// still wakes on its own line.
-		if act.Kind == enum.TicketActivityStatus && act.Field == "status" {
-			if to, ok := enum.ParseTicketStatus(act.To); ok && to.Terminal() {
-				continue
-			}
 		}
 		lines = append(lines, activityLine(t, act, comment))
 	}
@@ -2255,8 +2258,6 @@ func activityLine(t *aggregate.Ticket, act entity.TicketActivity, comment *entit
 			return base + "added blocker " + act.To
 		case "unblockedBy":
 			return base + "removed blocker " + act.From
-		case "autoUnblocked":
-			return base + "unblocked it — " + act.From + " is done"
 		case "autoBlocked":
 			return base + "blocked it again — " + act.To + " reopened"
 		}

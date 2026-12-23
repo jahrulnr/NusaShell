@@ -22,6 +22,15 @@ When a message arrives, NusaShell routes it to a conversation. Replies can retur
 
 The browser keeps the full conversation stream. WhatsApp and Telegram receive the final reply, and can receive approval notifications when configured.
 
+### Follow the work from the chat
+
+Each channel card in **Settings → Channels** has a **What goes back to the chat** setting.
+
+- **Final reply only** (the default) sends one answer when the turn ends.
+- **Progress and the final reply** also sends what the assistant says while it works, such as "I'll look at the code first" before it opens the files. Each update is its own message and arrives while the assistant is still working. On WhatsApp the **Gap between two messages to one chat** also applies to updates. Thoughts, tool output, and files are not part of an update; files go with the final reply.
+
+Updates go only to the chat that asked. A contact whose replies the guard checks gets only the final reply, because the guard judges the whole reply before it is sent.
+
 ### When a message arrives mid-turn
 
 Each channel card in **Settings → Channels** has a **When a message arrives mid-turn** setting.

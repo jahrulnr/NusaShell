@@ -1,6 +1,7 @@
 package appconversation
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
@@ -71,6 +72,7 @@ func (app *ConversationApp) Send(
 		Attachments: attachments,
 		References:  opts.References,
 		Annotations: opts.Annotations,
+		Origin:      cmp.Or(opts.InputOrigin, opts.Origin.Kind),
 	}
 	if in.Empty() {
 		return SendResult{}, apperror.New(400, "empty message", fmt.Errorf("send has no text, attachments, or annotations"))

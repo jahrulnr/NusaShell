@@ -20,6 +20,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	"github.com/jahrulnr/nusashell/infrastructure/service/codexcli"
+	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 )
 
 type Catalog struct{ client *http.Client }
@@ -459,6 +460,7 @@ func (c *Catalog) ListModels(ctx context.Context, provider *aggregate.Provider, 
 		if err != nil {
 			return nil, apperror.New(400, "invalid provider endpoint", err)
 		}
+		req.Header.Set("User-Agent", wire.UserAgent())
 		if key := key; key != "" {
 			switch family {
 			case enum.APIAnthropic:
@@ -549,10 +551,20 @@ func (c *Catalog) ListModels(ctx context.Context, provider *aggregate.Provider, 
 	return models, nil
 }
 
-// ListUpstreams reads OpenRouter's per-model endpoints and returns the
-// routable upstream backends — the names a provider.order pin accepts.
-// Non-aggregator surfaces have no upstream layer and return empty.
+// ListUpstreams returns what the picker's upstream layer can pin: on
+// OpenRouter the routable backends of the model's endpoints (the names a
+// provider.order pin accepts), on OpenAI its service tiers. The tiers are a
+// fixed list because no OpenAI endpoint reports which model takes which —
+// the API refuses a tier a model does not serve. Other surfaces return empty.
 func (c *Catalog) ListUpstreams(ctx context.Context, provider *aggregate.Provider, key string, modelID string) ([]dservice.Upstream, error) {
+	if enum.OpenAI.MatchesEndpoint(provider.Endpoint()) {
+		return []dservice.Upstream{
+			{Name: "Standard", Slug: enum.ServiceTierStandard.String()},
+			{Name: "Flex", Slug: enum.ServiceTierFlex.String()},
+			{Name: "Fast", Slug: enum.ServiceTierFast.String()},
+			{Name: "Ultrafast", Slug: enum.ServiceTierUltrafast.String()},
+		}, nil
+	}
 	if !enum.OpenRouter.MatchesEndpoint(provider.Endpoint()) || !strings.Contains(modelID, "/") {
 		return nil, nil
 	}
@@ -575,6 +587,7 @@ func (c *Catalog) ListUpstreams(ctx context.Context, provider *aggregate.Provide
 	if err != nil {
 		return nil, apperror.New(400, "invalid provider endpoint", err)
 	}
+	req.Header.Set("User-Agent", wire.UserAgent())
 	if key := key; key != "" {
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
@@ -652,6 +665,7 @@ func (c *Catalog) codexImageModels(ctx context.Context) []dservice.CatalogModel 
 	if err != nil {
 		return out
 	}
+	req.Header.Set("User-Agent", wire.UserAgent())
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return out

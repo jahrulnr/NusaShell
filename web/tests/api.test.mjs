@@ -177,3 +177,28 @@ test('errorText reads an ApiError, any Error, or a bare value', () => {
   assert.equal(errorText(new Error('plain')), 'plain');
   assert.equal(errorText('text'), 'text');
 });
+
+test('a signal already aborted rejects without calling fetch', async () => {
+  const fetch = globalThis.fetch;
+  let fetched = 0;
+  try {
+    globalThis.fetch = async () => { fetched++; return { status: 200, text: async () => '{}' }; };
+    const ac = new AbortController();
+    ac.abort();
+    await assert.rejects(request('POST', '/api/fs/transfer', { body: {}, signal: ac.signal }),
+      (err) => err?.name === 'AbortError');
+    assert.equal(fetched, 0, 'fetch ran for an already-aborted signal');
+    // An in-flight abort still rejects the same way.
+    globalThis.fetch = async (_p, { signal }) => ({
+      status: 200,
+      text: () => new Promise((_res, rej) => signal.addEventListener('abort', () => rej(signal.reason), { once: true })),
+    });
+    const ac2 = new AbortController();
+    const p = request('GET', '/api/fs/list', { signal: ac2.signal });
+    await new Promise((r) => setTimeout(r, 0)); // let text() arm its abort listener
+    ac2.abort();
+    await assert.rejects(p, (err) => err?.name === 'AbortError');
+  } finally {
+    globalThis.fetch = fetch;
+  }
+});

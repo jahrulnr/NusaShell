@@ -131,6 +131,20 @@ export const PROMPT_CACHE_TTLS = [
   { value: '1h', text: '1h' },
 ];
 
+// Reply settings OpenAI models take per model. Empty sends the default.
+export const REASONING_SUMMARIES = [
+  { value: '', text: 'Default' },
+  { value: 'auto', text: 'Auto' },
+  { value: 'concise', text: 'Concise' },
+  { value: 'detailed', text: 'Detailed' },
+];
+export const VERBOSITIES = [
+  { value: '', text: 'Default' },
+  { value: 'low', text: 'Low' },
+  { value: 'medium', text: 'Medium' },
+  { value: 'high', text: 'High' },
+];
+
 export function promptCacheTtlValue(raw) {
   return raw === '5m' || raw === '1h' ? raw : '';
 }

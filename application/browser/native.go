@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -55,8 +57,11 @@ var (
 // the room's tabs emulate (per room, as the status reports one), and
 // the agent's input lock.
 type nativeRoom struct {
-	tabs        []dservice.NativeBrowserTab
-	current     dservice.NativeBrowserTab
+	tabs    []dservice.NativeBrowserTab
+	current dservice.NativeBrowserTab
+	// tabGen moves whenever the current tab changes or a tab goes away. A
+	// list read that began before a move is stale, and is read again.
+	tabGen      int
 	device      dservice.BrowserDevice
 	agentLock   bool
 	initScripts []nativeInitScript
@@ -360,6 +365,9 @@ func nativeErr(err error) error {
 	case errors.Is(err, dservice.ErrTabHidden):
 		return apperror.New(http.StatusConflict,
 			"the desktop browser tab is not shown in the Browser panel", err)
+	case errors.Is(err, dservice.ErrTabLimit):
+		return apperror.New(http.StatusConflict,
+			"the desktop browser has too many tabs open; close one and try again", err)
 	case errors.Is(err, dservice.ErrPageTimeout):
 		return apperror.New(http.StatusGatewayTimeout,
 			"the desktop browser operation timed out", err)
@@ -395,8 +403,9 @@ func (a *App) forgetNativeTab(convID, tabID string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	r := a.nativeRoomLocked(convID)
+	r.tabGen++
 	if r.current.ID == tabID {
-		r.current = dservice.NativeBrowserTab{}
+		r.current = dservice.NativeBrowserTab{ID: r.current.OpenerID}
 	}
 	for i := range r.initScripts {
 		delete(r.initScripts[i].Tabs, tabID)
@@ -418,47 +427,103 @@ func (a *App) forgetNativeTab(convID, tabID string) {
 	}
 }
 
-// noteNativeTab records a tab the bridge just answered as the room's
-// current one, refreshing the remembered set.
+// noteNativeTab remembers the page a tab the bridge just answered shows. It
+// never moves the current pointer: by the time a slow answer arrives, the
+// owner or a popup may have made another tab current. Only the list names a
+// tab's opener, so an answer without one keeps the remembered opener.
 func (a *App) noteNativeTab(convID string, tab dservice.NativeBrowserTab) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	r := a.nativeRoomLocked(convID)
-	r.current = tab
-	for i, t := range r.tabs {
-		if t.ID == tab.ID {
-			r.tabs[i] = tab
-			return
-		}
-	}
-	r.tabs = append(r.tabs, tab)
+	nativeNoteTabLocked(a.nativeRoomLocked(convID), tab)
 }
 
-// nativeTabs lists the room's tabs through the bridge, refreshes the
-// remembered set, and resolves the tab the room acts on: the remembered
-// one while the bridge still lists it, else the last listed.
-func (a *App) nativeTabs(ctx context.Context, convID string, nb dservice.NativeBrowser) ([]dservice.NativeBrowserTab, dservice.NativeBrowserTab, error) {
-	tabs, err := nb.List(ctx, convID)
-	if err != nil {
-		return nil, dservice.NativeBrowserTab{}, nativeErr(err)
-	}
+// selectNativeTab remembers tab and makes it the room's current one: a tab
+// Core opened, or one the owner or the agent switched to.
+func (a *App) selectNativeTab(convID string, tab dservice.NativeBrowserTab) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	r := a.nativeRoomLocked(convID)
+	r.current = nativeNoteTabLocked(r, tab)
+	r.tabGen++
+}
+
+// nativeNoteTabLocked stores tab in the remembered set, and in the current
+// pointer when that names it, and returns what it stored; callers hold a.mu.
+func nativeNoteTabLocked(r *nativeRoom, tab dservice.NativeBrowserTab) dservice.NativeBrowserTab {
+	i := slices.IndexFunc(r.tabs, func(t dservice.NativeBrowserTab) bool { return t.ID == tab.ID })
+	if i < 0 {
+		r.tabs = append(r.tabs, tab)
+	} else {
+		if tab.OpenerID == "" {
+			tab.OpenerID = r.tabs[i].OpenerID
+		}
+		r.tabs[i] = tab
+	}
+	if r.current.ID == tab.ID {
+		r.current = tab
+	}
+	return tab
+}
+
+// nativeTabs lists the room's tabs through the bridge, adopts pages opened
+// by known tabs, and resolves the tab the room acts on: the remembered one
+// while listed, else its opener, else the last listed tab.
+func (a *App) nativeTabs(ctx context.Context, convID string, nb dservice.NativeBrowser) ([]dservice.NativeBrowserTab, dservice.NativeBrowserTab, error) {
+	var tabs []dservice.NativeBrowserTab
+	for {
+		a.mu.Lock()
+		gen := a.nativeRoomLocked(convID).tabGen
+		a.mu.Unlock()
+		var err error
+		if tabs, err = nb.List(ctx, convID); err != nil {
+			return nil, dservice.NativeBrowserTab{}, nativeErr(err)
+		}
+		a.mu.Lock()
+		if a.nativeRoomLocked(convID).tabGen == gen {
+			break // still holding a.mu
+		}
+		a.mu.Unlock()
+	}
+	var adopted []string
+	r := a.nativeRoomLocked(convID)
+	// A tab a page opened itself is new here: the shell already gave it the
+	// opener's scripts, under the same identifiers, and its identity. It
+	// becomes current, as a popup does in the headless browser.
+	for _, tab := range tabs {
+		if tab.OpenerID == "" || r.tabProfiles[tab.ID] != "" || r.tabProfiles[tab.OpenerID] == "" {
+			continue
+		}
+		r.tabProfiles[tab.ID] = r.tabProfiles[tab.OpenerID]
+		for i := range r.initScripts {
+			if identifier := r.initScripts[i].Tabs[tab.OpenerID]; identifier != "" {
+				r.initScripts[i].Tabs[tab.ID] = identifier
+			}
+		}
+		if identifier := r.wsShim[tab.OpenerID]; identifier != "" {
+			r.wsShim[tab.ID] = identifier
+		}
+		r.current = tab
+		r.tabGen++
+		adopted = append(adopted, tab.ID)
+	}
 	r.tabs = tabs
 	cur := dservice.NativeBrowserTab{}
 	if n := len(tabs); n > 0 {
 		cur = tabs[n-1]
-		if id := r.current.ID; id != "" {
-			for _, t := range tabs {
-				if t.ID == id {
-					cur = t
-					break
-				}
-			}
+	}
+	for _, id := range []string{r.current.ID, r.current.OpenerID} {
+		if i := slices.IndexFunc(tabs, func(t dservice.NativeBrowserTab) bool { return t.ID == id }); i >= 0 {
+			cur = tabs[i]
+			break
 		}
 	}
 	r.current = cur
+	a.mu.Unlock()
+	for _, tabID := range adopted {
+		if err := a.nativeSyncTabFetch(ctx, convID, tabID, nb); err != nil {
+			slog.Warn("native adopted tab fetch sync failed", "tab", tabID, "err", nativeErr(err))
+		}
+	}
 	return tabs, cur, nil
 }
 
@@ -499,16 +564,16 @@ func (a *App) nativeGo(ctx context.Context, convID, target string, nb dservice.N
 	return tab, nil
 }
 
-// nativeOpen opens a tab in profile and loads target in it. The profile's
-// settings and the room's scripts go in while the tab is still blank: a
-// first page that waits on a sign-in prompt answers no script install.
-// A tab whose first load fails stays open, like any other tab.
+// nativeOpen opens a tab in profile and loads target when non-empty. The
+// profile's settings and the room's scripts go in while the tab is still
+// blank: a first page that waits on a sign-in prompt answers no script
+// install. A tab whose first load fails stays open, like any other tab.
 func (a *App) nativeOpen(ctx context.Context, convID, target, profile string, nb dservice.NativeBrowser) (dservice.NativeBrowserTab, error) {
 	tab, err := nb.Open(ctx, convID, profile)
 	if err != nil {
 		return dservice.NativeBrowserTab{}, a.nativeDo(convID, "", err)
 	}
-	a.noteNativeTab(convID, tab)
+	a.selectNativeTab(convID, tab)
 	// The profile's settings land before the arm: header rules feed
 	// the Fetch sync nativeArmTab ends with.
 	a.nativeApplyProfile(ctx, convID, tab.ID, profile, nb)
@@ -520,6 +585,9 @@ func (a *App) nativeOpen(ctx context.Context, convID, target, profile string, nb
 	// applies at attach.
 	if err := a.nativeArmTab(ctx, convID, tab.ID, nb); err != nil {
 		return dservice.NativeBrowserTab{}, err
+	}
+	if target == "" {
+		return tab, nil
 	}
 	page, err := nb.Navigate(ctx, convID, tab.ID, target)
 	if err != nil {
@@ -669,7 +737,8 @@ func (a *App) nativeReloadPage(ctx context.Context, convID string, hard bool, nb
 }
 
 // nativeStart is Start on the native bridge: like Navigate but with
-// no screenshot, and an empty address shows the current tab instead.
+// no screenshot; an empty address shows the current tab or opens a blank
+// tab in the room's profile when none exists.
 func (a *App) nativeStart(ctx context.Context, convID, raw string, nb dservice.NativeBrowser) error {
 	if strings.TrimSpace(raw) == "" {
 		_, cur, err := a.nativeTabs(ctx, convID, nb)
@@ -677,7 +746,11 @@ func (a *App) nativeStart(ctx context.Context, convID, raw string, nb dservice.N
 			return err
 		}
 		if cur.ID == "" {
-			return apperror.New(http.StatusBadRequest, "url is required", nil)
+			a.mu.Lock()
+			profile := nativeRoomProfile(a.nativeRoomLocked(convID))
+			a.mu.Unlock()
+			_, err := a.nativeOpen(ctx, convID, "", profile, nb)
+			return err
 		}
 		page, err := nb.Show(ctx, convID, cur.ID)
 		if err != nil {
@@ -1485,6 +1558,7 @@ func (a *App) nativeClose(convID string, nb dservice.NativeBrowser) {
 	if r := a.nativeRoomLocked(convID); r != nil {
 		r.current = dservice.NativeBrowserTab{}
 		r.tabs = nil
+		r.tabGen++
 		r.annotateArmed = false
 		cancelNativeRoutesLocked(r)
 		cancelNativeLoginLocked(r)

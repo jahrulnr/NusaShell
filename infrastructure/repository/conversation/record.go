@@ -290,6 +290,12 @@ type messageRecord struct {
 	// the request/acceptance id, not a join key; Steer says how the line
 	// arrived. Absent on records written before the field existed.
 	InputID string `json:"inputId,omitempty"`
+	// Origin is where a user line's words came from — web, channel,
+	// automation, conversation, board, or event. Absent on records
+	// written before the field existed; those load as "" — unknown,
+	// never the owner's own chat. An unrecognized stored value also
+	// loads as "" rather than failing the record.
+	Origin string `json:"origin,omitempty"`
 	// Steer marks a line a running turn folded from its steering mailbox.
 	// Absent on every other message, and on records written before the field
 	// existed — those render as ordinary messages, which is what the server
@@ -445,6 +451,7 @@ func encodeMessage(m entity.Message) messageRecord {
 		BindingFallback:  bindingFallbackOf(m),
 		Guard:            guardFeedbackOf(m),
 		InputID:          m.InputID(),
+		Origin:           m.Origin().String(),
 		Steer:            m.Steer(),
 		FinishReason:     m.FinishReason().String(),
 		InterruptCause:   m.InterruptCause().String(),
@@ -559,6 +566,9 @@ func decodeMessage(r messageRecord) (entity.Message, error) {
 	}
 	m.SetID(r.ID)
 	m.SetInputID(r.InputID)
+	if k, ok := enum.ParseTurnOriginKind(r.Origin); ok {
+		m.SetOrigin(k)
+	}
 	m.SetSteer(r.Steer)
 	if a := r.Author; a != nil {
 		m.SetAuthor(valueobject.Author{AgentID: a.AgentID, ProviderID: a.ProviderID, ModelID: a.ModelID})

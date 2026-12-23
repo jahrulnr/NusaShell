@@ -13,7 +13,7 @@ const { html, render } = await import('/vendor/preact/htm-preact.mjs');
 const { parentOf, nearestListable } = await import('../lib/pane-state.js');
 const { drivesAbove, rootOf } = await import('../lib/place.js');
 const { viewOf, applyView, PANE_MESSAGE_MAX } = await import('../lib/views.js');
-const { FilesPane } = await import('../components/sidepane.js');
+const { FilesPane } = await import('../components/filespane.js');
 const { rootOptions } = await import('../components/pickers.js');
 const { GitPane } = await import('../components/git.js');
 
@@ -157,12 +157,18 @@ test('R2 drivesAbove holds only at a parentless listing with 2+ roots', () => {
 
 // ---------- FilesPane ----------
 
-const listing = (path, dirs = []) => ({
+const listing = (path, dirs = [], files = []) => ({
   path,
   parent: path.replace(/\/[^/]+$/, '') || '/',
-  dirs: dirs.map((name) => ({ name, path: path + '/' + name, hidden: false })),
-  files: [],
-  truncated: false,
+  roots: [],
+  entries: [
+    ...dirs.map((name) => ({ name, path: path + '/' + name, kind: 'folder' })),
+    ...files.map((f) => ({ name: f.name || f, path: f.path || path + '/' + (f.name || f), kind: 'file', size: f.size ?? 0 })),
+  ],
+  total: dirs.length + files.length,
+  offset: 0,
+  limit: 500,
+  hasMore: false,
 });
 
 const fsList = (table) => (call) => {
@@ -216,7 +222,7 @@ test('F2 a missing restored folder shows the note and the nearest parent', async
 // no request fires until a row or a typed path picks a place (#351).
 test('F3 Up at a drive root lists the drives; a row lists that drive', async () => {
   const roots = [{ name: 'C:', path: 'C:\\' }, { name: 'D:', path: 'D:\\' }];
-  const win = (path) => ({ path, parent: '', roots, dirs: [], files: [], truncated: false });
+  const win = (path) => ({ path, parent: '', roots, entries: [], total: 0, offset: 0, limit: 500, hasMore: false });
   mockApi({ 'GET /api/fs/list': fsList({ 'C:\\': win('C:\\'), 'D:\\': win('D:\\') }) });
   const r = filesRoom({});
   const host = mountFiles(r, filesRoots(['C:\\']));
@@ -242,7 +248,7 @@ test('F3 Up at a drive root lists the drives; a row lists that drive', async () 
 // renders in the header — the drives live in the list, not the chrome
 // (#351).
 test('F4 Up stops at the unix root and the header has no drive buttons', async () => {
-  mockApi({ 'GET /api/fs/list': fsList({ '/': { path: '/', parent: '', roots: [{ name: '/', path: '/' }], dirs: [{ name: 'etc', path: '/etc', hidden: false }], files: [], truncated: false } }) });
+  mockApi({ 'GET /api/fs/list': fsList({ '/': { path: '/', parent: '', roots: [{ name: '/', path: '/' }], entries: [{ name: 'etc', path: '/etc', kind: 'folder' }], total: 1, offset: 0, limit: 500, hasMore: false } }) });
   const host = mountFiles(filesRoom({ files: { path: '/', hidden: false } }), filesRoots(['/']));
   const up = () => [...host.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Up one folder');
   await until(() => host.querySelector('[data-file-row="/etc"]'), 'the root listing never rendered');
@@ -306,7 +312,7 @@ test('F7 rootOptions leads with Other folder outside the roots and splits on bot
 // select — rootOf's either-separator match is what keeps it off "Other
 // folder" (#351).
 test('F8 the Folder select marks the Windows root a listed path sits in', async () => {
-  mockApi({ 'GET /api/fs/list': fsList({ 'D:\\data\\sub': { path: 'D:\\data\\sub', dirs: [], files: [], truncated: false } }) });
+  mockApi({ 'GET /api/fs/list': fsList({ 'D:\\data\\sub': { path: 'D:\\data\\sub', parent: 'D:\\data', roots: [], entries: [], total: 0, offset: 0, limit: 500, hasMore: false } }) });
   const r = filesRoom({ files: { path: 'D:\\data\\sub', hidden: false } });
   const host = mountFiles(r, filesRoots(['C:\\work', 'D:\\data']));
   const picked = await until(() => {
@@ -321,7 +327,7 @@ test('F8 the Folder select marks the Windows root a listed path sits in', async 
 // on Enter and leaves the drive list (#351).
 test('F9 a typed path from the drive list lists on Enter', async () => {
   const roots = [{ name: 'C:', path: 'C:\\' }, { name: 'D:', path: 'D:\\' }];
-  const win = (path, parent = '') => ({ path, parent, roots, dirs: [], files: [], truncated: false });
+  const win = (path, parent = '') => ({ path, parent, roots, entries: [], total: 0, offset: 0, limit: 500, hasMore: false });
   mockApi({ 'GET /api/fs/list': fsList({ 'C:\\': win('C:\\'), 'D:\\x': win('D:\\x', 'D:\\') }) });
   const host = mountFiles(filesRoom({}), filesRoots(['C:\\']));
   const up = () => [...host.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Up one folder');

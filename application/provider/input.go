@@ -79,6 +79,8 @@ type ModelInput struct {
 	Seed             *int64
 	StopSequences    []string
 	Effort           enum.Effort
+	ReasoningSummary enum.ReasoningSummary
+	Verbosity        enum.Verbosity
 	ModelType        enum.ModelType
 	Style            enum.Style // wire-surface override — "" inherits the provider
 	ContextWindow    int
@@ -219,6 +221,8 @@ func InputFromInfo(info ProviderInfo) ProviderInput {
 			Seed:                m.Seed(),
 			StopSequences:       m.StopSequences(),
 			Effort:              m.Effort(),
+			ReasoningSummary:    m.ReasoningSummary(),
+			Verbosity:           m.Verbosity(),
 			ModelType:           m.ModelType(),
 			Style:               m.Style(),
 			ContextWindow:       m.ContextWindow(),
@@ -331,6 +335,20 @@ func (app *ProviderApp) buildModel(in ModelInput) (entity.Model, error) {
 			return entity.Model{}, app.badModel(in.ID, "effort", in.Effort.String())
 		}
 		m.SetEffort(e)
+	}
+	if in.ReasoningSummary != "" {
+		v, ok := enum.ParseReasoningSummary(in.ReasoningSummary.String())
+		if !ok {
+			return entity.Model{}, app.badModel(in.ID, "reasoningSummary", in.ReasoningSummary.String())
+		}
+		m.SetReasoningSummary(v)
+	}
+	if in.Verbosity != "" {
+		v, ok := enum.ParseVerbosity(in.Verbosity.String())
+		if !ok {
+			return entity.Model{}, app.badModel(in.ID, "verbosity", in.Verbosity.String())
+		}
+		m.SetVerbosity(v)
 	}
 	if in.ModelType != "" {
 		t, ok := enum.ParseModelType(in.ModelType.String())

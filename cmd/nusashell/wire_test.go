@@ -118,7 +118,7 @@ func TestComposeInstallsAndRegistersSkills(t *testing.T) {
 	if permissions["project_context"] != enum.ToolPermissionSystem {
 		t.Fatalf("project_context not registered system-only: %v", permissions)
 	}
-	for _, name := range []string{"skill-creator", "nusashell", "coding-workflow", "playrole", "ai-provider-integration", "mcp-creator", "computer-use", "hatch-pet"} {
+	for _, name := range []string{"skill-creator", "nusashell", "coding-workflow", "playrole", "ai-provider-integration", "mcp-creator", "computer-use", "hatch-pet", "morning-brief", "quick-capture", "weekly-review"} {
 		if _, err := os.Stat(filepath.Join(cfg.Storage.Dir, "builtin-skills", name, "SKILL.md")); err != nil {
 			t.Fatal(err)
 		}

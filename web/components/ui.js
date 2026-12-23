@@ -1,7 +1,7 @@
 // Small shared primitives: popover, dialog, select, spinner, state blocks.
 import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import SlimSelect from '/vendor/slim-select/slimselect.es.js';
-import { state, emit, useStore, dismissToast } from '../lib/store.js';
+import { state, emit, useStore, dismissToast, answerNameConflict, setNameConflictAll } from '../lib/store.js';
 import { chooseSide } from '../lib/placement.js';
 import { searchMatches } from '../lib/search.js';
 import { Icon } from './icons.js';
@@ -374,7 +374,7 @@ export function Dialog({ open, onClose, title, children, footer, backdrop = fals
         <h2 class="text-[15px] font-semibold">${title}</h2>
         <${IconButton} icon="x" label="Close" onClick=${onClose} />
       </header>
-      <div class=${cx('flex-1 min-h-0 overflow-y-auto px-5 py-4', bodyClass)}>${children}</div>
+      ${children && html`<div class=${cx('flex-1 min-h-0 overflow-y-auto px-5 py-4', bodyClass)}>${children}</div>`}
       ${footer && html`<footer class="flex items-center justify-end gap-2 px-5 py-3 border-t border-line">${footer}</footer>`}
     </div>`}
   </dialog>`;
@@ -470,6 +470,26 @@ export function ConfirmHost() {
     footer=${html`<${Button} kind="ghost" autofocus onClick=${() => answer(false)}>Cancel</${Button}>
       <${Button} kind=${q.danger ? 'danger' : 'primary'} onClick=${() => answer(true)}>${q.confirm}</${Button}>`}>
     ${q.body && html`<p class="text-muted">${q.body}</p>`}
+  </${Dialog}>`;
+}
+
+// NameConflictHost shows the file name-conflict question askNameConflict
+// is asking; the app renders it once and questions queue one behind the
+// other. Three answers — Cancel, Keep both, Replace — plus the upload
+// queue's "do the same for the rest" when more files wait.
+export function NameConflictHost() {
+  const s = useStore();
+  const q = s.nameConflict;
+  if (!q) return null;
+  const answer = (choice) => answerNameConflict(choice);
+  return html`<${Dialog} open=${true} onClose=${() => answer('cancel')} backdrop=${true} title=${q.title} size="sm" class="w-[min(440px,calc(100vw-24px))]"
+    footer=${html`<div class="flex justify-end gap-2">
+      <${Button} kind="ghost" onClick=${() => answer('cancel')}>Cancel</${Button}>
+      <${Button} onClick=${() => answer('keep_both')}>Keep both</${Button}>
+      ${q.canReplace && html`<${Button} kind="danger" onClick=${() => answer('replace')}>Replace</${Button}>`}
+    </div>`}>
+    <p class="text-[13px] text-muted">${q.body}</p>
+    ${q.more && html`<div class="mt-3"><${Checkbox} checked=${!!q.all} onChange=${(e) => setNameConflictAll(e.target.checked)}>Do the same for the rest</${Checkbox}></div>`}
   </${Dialog}>`;
 }
 

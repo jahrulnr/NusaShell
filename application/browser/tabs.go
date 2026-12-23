@@ -46,12 +46,16 @@ func (a *App) TabIcon(ctx context.Context, convID, tab, icon string) (dservice.B
 }
 
 // NewTab opens a tab in the thread's profile, carrying the active tab's device,
-// routes, and scripts. It becomes active, and loads raw when given.
+// routes, and scripts. It becomes active, and loads raw when given; blank input
+// opens an about:blank tab on the native browser too.
 func (a *App) NewTab(ctx context.Context, convID, raw string) (Result, error) {
 	if nb, ok := a.nativeLive(); ok {
-		target, err := nativeTarget(raw)
-		if err != nil {
-			return Result{}, err
+		target := ""
+		var err error
+		if strings.TrimSpace(raw) != "" {
+			if target, err = nativeTarget(raw); err != nil {
+				return Result{}, err
+			}
 		}
 		a.mu.Lock()
 		profile := nativeRoomProfile(a.nativeRoomLocked(convID))
@@ -86,7 +90,7 @@ func (a *App) SelectTab(ctx context.Context, convID, id string) (Result, error) 
 			return Result{}, a.nativeDo(convID, id, err)
 		}
 		t := dservice.NativeBrowserTab{ID: id, Page: tab}
-		a.noteNativeTab(convID, t)
+		a.selectNativeTab(convID, t)
 		// No image, same rule as NewTab: the pane shows the tab.
 		return Result{Page: t.Page}, nil
 	}

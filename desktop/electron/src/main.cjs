@@ -119,7 +119,10 @@ async function startApplication() {
   // The one bridge starts once the Core URL is known — attached or
   // spawned, the lease heartbeat reaches it the same way — and before
   // the window exists, so the first registration tick is immediate.
-  nativeBrowser = new NativeBrowser({ Notification, onNotificationClick: showMainWindow });
+  nativeBrowser = new NativeBrowser({
+    Notification, onNotificationClick: showMainWindow,
+    popupMenu: (template, window) => Menu.buildFromTemplate(template).popup({ window }),
+  });
   bridgeToken = browserMCPToken ?? randomBytes(32).toString('hex');
   try {
     bridge = await startBrowserMCP(nativeBrowser, bridgeToken);
@@ -483,6 +486,10 @@ function configureWebContentsPolicy() {
       const menu = Menu.buildFromTemplate(buildContextMenuTemplate({
         isEditable: params.isEditable,
         selectionText: params.selectionText,
+        hasImageContents: params.hasImageContents,
+        copyImage: () => {
+          if (!contents.isDestroyed()) contents.copyImageAt(params.x, params.y);
+        },
       }));
       menu.popup({ window: ownerWindow });
     });

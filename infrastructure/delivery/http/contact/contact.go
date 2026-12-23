@@ -32,6 +32,8 @@ type Service interface {
 	SetUnknownRule(ctx context.Context, channel, rule string) error
 	Intake(ctx context.Context, channel string) (enum.ChannelIntake, error)
 	SetIntake(ctx context.Context, channel, intake string) error
+	Replies(ctx context.Context, channel string) (enum.ChannelReplies, error)
+	SetReplies(ctx context.Context, channel, replies string) error
 	Requests(ctx context.Context) ([]valueobject.ContactRequest, error)
 	DismissRequests(ctx context.Context, channel, externalID string) error
 	Policies(ctx context.Context) ([]appcontact.PolicyView, error)
@@ -224,10 +226,11 @@ func Register(api *gin.RouterGroup, svc Service) {
 		}
 		c.JSON(200, v)
 	})
-	// A channel's rules: who a stranger's direct chat gets, and what a
-	// message does when it arrives mid-turn (ADR-0015 §7).
-	rulesJSON := func(channel string, unknown string, intake string) gin.H {
-		return gin.H{"channel": channel, "unknownSender": unknown, "intake": intake}
+	// A channel's rules: who a stranger's direct chat gets, what a
+	// message does when it arrives mid-turn (ADR-0015 §7), and what a
+	// chat gets back from a turn (ADR-0015 §9).
+	rulesJSON := func(channel string, unknown string, intake string, replies string) gin.H {
+		return gin.H{"channel": channel, "unknownSender": unknown, "intake": intake, "replies": replies}
 	}
 	api.GET("/contact-rules/:channel", func(c *gin.Context) {
 		channel := c.Param("channel")
@@ -241,18 +244,24 @@ func Register(api *gin.RouterGroup, svc Service) {
 			transport.RespondError(c, err)
 			return
 		}
-		c.JSON(200, rulesJSON(channel, rule, intake.String()))
+		replies, err := svc.Replies(c.Request.Context(), channel)
+		if err != nil {
+			transport.RespondError(c, err)
+			return
+		}
+		c.JSON(200, rulesJSON(channel, rule, intake.String(), replies.String()))
 	})
 	api.PUT("/contact-rules/:channel", func(c *gin.Context) {
 		var in struct {
 			UnknownSender *string `json:"unknownSender"`
 			Intake        *string `json:"intake"`
+			Replies       *string `json:"replies"`
 		}
 		if !transport.DecodeJSON(c, &in) {
 			return
 		}
-		if in.UnknownSender == nil && in.Intake == nil {
-			transport.RespondError(c, apperror.New(400, "nothing to change: send unknownSender, intake, or both", nil))
+		if in.UnknownSender == nil && in.Intake == nil && in.Replies == nil {
+			transport.RespondError(c, apperror.New(400, "nothing to change: send unknownSender, intake, or replies", nil))
 			return
 		}
 		// Each present field is applied on its own; a value the application
@@ -261,6 +270,12 @@ func Register(api *gin.RouterGroup, svc Service) {
 		channel := c.Param("channel")
 		if in.Intake != nil {
 			if err := svc.SetIntake(c.Request.Context(), channel, *in.Intake); err != nil {
+				transport.RespondError(c, err)
+				return
+			}
+		}
+		if in.Replies != nil {
+			if err := svc.SetReplies(c.Request.Context(), channel, *in.Replies); err != nil {
 				transport.RespondError(c, err)
 				return
 			}
@@ -281,7 +296,12 @@ func Register(api *gin.RouterGroup, svc Service) {
 			transport.RespondError(c, err)
 			return
 		}
-		c.JSON(200, rulesJSON(channel, rule, intake.String()))
+		replies, err := svc.Replies(c.Request.Context(), channel)
+		if err != nil {
+			transport.RespondError(c, err)
+			return
+		}
+		c.JSON(200, rulesJSON(channel, rule, intake.String(), replies.String()))
 	})
 	api.GET("/contact-requests", func(c *gin.Context) {
 		v, err := svc.Requests(c.Request.Context())

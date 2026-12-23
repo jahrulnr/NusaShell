@@ -152,6 +152,9 @@ func (a *App) deliverIncident(ctx context.Context, w *incidentWork) {
 	if !a.refreshEnabled(ctx) {
 		return
 	}
+	if !a.watching(w.ev.Source) {
+		return
+	}
 	a.save(ctx)
 	if _, err := a.Deliver(ctx, w.ev, w.body); err != nil {
 		a.log.Warn("a failing streak was not delivered to NusaBoss", "key", w.ev.Key, "error", err)

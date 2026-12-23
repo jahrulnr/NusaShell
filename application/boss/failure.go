@@ -322,6 +322,9 @@ func (a *App) AutomationRan(name string, status enum.RunStatus, note string) {
 	if !a.refreshEnabled(context.Background()) {
 		return
 	}
+	if !a.watching(SourceAutomation) {
+		return
+	}
 	key := "automation.failing." + slug(name)
 	switch status {
 	case enum.RunCompleted:

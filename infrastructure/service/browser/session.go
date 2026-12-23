@@ -93,6 +93,9 @@ type Session struct {
 	// error page it ends on are separate events. Guarded by mu.
 	loader    cdp.LoaderID
 	docErrors map[cdp.LoaderID]string
+	// blankTarget is the address a tab still on its blank page was last
+	// asked to load; a commit of any other page clears it. Guarded by mu.
+	blankTarget string
 	// historyMu orders the reads of the tab's history, so the last one to
 	// finish is the newest.
 	historyMu sync.Mutex
@@ -157,9 +160,34 @@ func newID(prefix string) string { return prefix + "_" + strings.ToLower(rand.Te
 // Reload reloads the page as r says. Without Wait the command returns as
 // soon as Chromium accepts it; with Wait it resolves on the page's load
 // event, an open sign-in prompt, or the wait's end. A page that failed to
-// load is on Page, as after Navigate.
+// load is on Page, as after Navigate. A tab still on its blank page has
+// nothing to reload, so it loads the address it was last asked for;
+// nothing of that page is on screen, so Hard changes nothing there.
 func (s *Session) Reload(ctx context.Context, r dservice.BrowserReload) error {
-	s.cancelAuthPrompt(ctx)
+	s.mu.Lock()
+	target := s.blankTarget
+	s.mu.Unlock()
+	if target != "" {
+		// Stop the pending load before asking again: declining its sign-in
+		// prompt alone lets the 401 page commit, which aborts the new load.
+		if err := s.StopLoading(ctx); err != nil {
+			return err
+		}
+		if r.Wait {
+			return s.Navigate(ctx, target)
+		}
+		// Chrome holds the navigate reply while a sign-in prompt is open,
+		// so the load outlives this call and its caller's context.
+		go func() {
+			if err := s.Navigate(context.WithoutCancel(ctx), target); err != nil {
+				s.log.Debug("reload of a blank tab did not load", "error", err)
+			}
+		}()
+		return nil
+	}
+	if err := s.stopParkedLoad(ctx); err != nil {
+		return err
+	}
 	if !r.Wait {
 		c, cancel := s.call(ctx, callWait)
 		defer cancel()
@@ -226,6 +254,16 @@ func (s *Session) Reload(ctx context.Context, r dservice.BrowserReload) error {
 	}
 	s.refresh()
 	return nil
+}
+
+// stopParkedLoad ends a load that waits on the tab's sign-in prompt, prompt
+// included. Declining the prompt alone lets the site's 401 page commit, which
+// aborts the load that comes next.
+func (s *Session) stopParkedLoad(ctx context.Context) error {
+	if s.State().AuthPrompt == nil {
+		return nil
+	}
+	return s.StopLoading(ctx)
 }
 
 // StopLoading stops the page's current load and declines an open sign-in
@@ -649,6 +687,9 @@ func (s *Session) watchDocument() {
 			}
 			s.mu.Lock()
 			s.mainFrame, s.loader = ev.Frame.ID, ev.Frame.LoaderID
+			if ev.Frame.URL != "about:blank" {
+				s.blankTarget = ""
+			}
 			if ev.Frame.UnreachableURL != "" || !sameOrigin(s.page.URL, ev.Frame.URL) {
 				s.icon = dservice.BrowserIcon{}
 			}
@@ -852,9 +893,16 @@ func (s *Session) detachViewers() {
 func (s *Session) Navigate(ctx context.Context, url string) error {
 	c, cancel := s.call(ctx, navWait+5*time.Second)
 	defer cancel()
-	// A prompt left open belongs to the old page; the new navigation
-	// declines it before its own challenge can open.
-	s.cancelAuthPrompt(ctx)
+	// Stop the parked load before declining its prompt; otherwise its 401
+	// page can commit and abort this navigation.
+	if err := s.stopParkedLoad(ctx); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	if s.page.URL == "about:blank" {
+		s.blankTarget = url
+	}
+	s.mu.Unlock()
 	// Subscribe before navigating so the load event cannot be missed; a
 	// slow page resolves when the wait runs out.
 	subCtx, unsub := context.WithTimeout(c, navWait)
@@ -938,7 +986,9 @@ func waitLoad(loaded iter.Seq2[page.EventLoadEventFired, error], wake <-chan str
 
 // History moves back or forward one entry.
 func (s *Session) History(ctx context.Context, step int) error {
-	s.cancelAuthPrompt(ctx)
+	if err := s.stopParkedLoad(ctx); err != nil {
+		return err
+	}
 	c, cancel := s.call(ctx, navWait+5*time.Second)
 	defer cancel()
 	hist, err := chromedp.Call(c, page.GetNavigationHistory, cdp.Empty{})

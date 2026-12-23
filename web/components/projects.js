@@ -1,12 +1,13 @@
 // Projects: named groups of threads that work on the same folders. The
 // first folder is the primary one — every thread in the project works
 // there; agents may also reach the others.
-import { html, useState } from '/vendor/preact/htm-preact.mjs';
+import { html, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { useStore, toast, state, emit } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
 import { loadProjects, loadConversations, newThreadIn } from '../lib/chat.js';
 import { Icon } from './icons.js';
 import { Button, Dialog, ErrorBlock, Toggle, cx } from './ui.js';
+import { EnhanceButton } from './enhance.js';
 import { FolderBrowser } from './folders.js';
 
 const inputCls = 'h-8 rounded-lg bg-raised border border-line px-2.5 text-[13px] outline-none focus:border-accent w-full';
@@ -54,6 +55,7 @@ export function ProjectDialog({ project, onClose }) {
   const [err, setErr] = useState('');
   const [conflict, setConflict] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const instructionsArea = useRef(null);
   const added = isNew ? folders : folders.filter((f) => !(project?.folders || []).includes(f));
   const size = byteLength(instructions);
   const over = size > INSTRUCTIONS_MAX;
@@ -146,13 +148,16 @@ export function ProjectDialog({ project, onClose }) {
           : html`<div><${Button} onClick=${() => setBrowsing(true)}><${Icon} name="plus" size=${14} /> Add folder</${Button}></div>`}
         ${added.length > 0 && html`<p class="text-xs text-warn">Threads in this project — and the agents they run — will be able to read and change files in ${added.length === 1 ? 'this folder' : 'these folders'}.</p>`}
       </div>
-      <label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">Instructions</span>
-        <textarea class=${areaCls} rows="6" value=${instructions} disabled=${!!busy}
-          onInput=${(e) => setInstructions(e.target.value)}
-          placeholder='Optional — e.g. "Answer in Indonesian. Run make check before saying a change is done."'></textarea>
+      <div class="flex flex-col gap-1.5 text-[13px]">
+        <label class="flex flex-col gap-1.5"><span class="text-muted">Instructions</span>
+          <textarea ref=${instructionsArea} class=${areaCls} rows="6" value=${instructions} disabled=${!!busy}
+            onInput=${(e) => setInstructions(e.target.value)}
+            placeholder='Optional — e.g. "Answer in Indonesian. Run make check before saying a change is done."'></textarea></label>
+        <${EnhanceButton} key=${isNew ? 'new' : project?.id} kind="project" id=${isNew ? undefined : project?.id} name=${name.trim()} value=${instructions}
+          onChange=${setInstructions} field=${instructionsArea} disabled=${!!busy} />
         <span class="text-xs text-muted">Every thread in this project follows these from its next turn. Your message in a thread and NusaShell's access rules still come first.</span>
         ${nearCap && html`<span class=${cx('text-xs text-right tabular-nums', over ? 'text-bad' : 'text-faint')}>${fmtKB(size)} / 16 KB${over ? ' · Too long — trim to 16 KB to save.' : ''}</span>`}
-      </label>
+      </div>
       <div class="flex flex-col gap-3 text-[13px]">
         <div class="flex items-center justify-between gap-3">
           <div><div>Enable global memory</div><div class="text-xs text-muted">Agents in this project can use global-scope memories shared across projects.</div></div>

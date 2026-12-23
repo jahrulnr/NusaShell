@@ -66,15 +66,17 @@ export function parseModelValue(v) {
 }
 
 // usageParams maps the shared filters to /usage query params, omitting
-// empties so the server's defaults do the work.
-export function usageParams(f = filters) {
+// empties so the server's defaults do the work. The thread filter is not
+// among them: it belongs to the requests listing, and a page-wide total
+// must never be narrowed by a filter it does not show.
+export function usageParams(f = filters, extra = {}) {
   return {
     range: f.range || undefined,
     runtime: f.runtime || undefined,
     runtimeId: f.runtimeId || undefined,
     model: f.model || undefined,
     purpose: f.purpose || undefined,
-    conversation: f.conversation || undefined,
+    ...extra,
   };
 }
 
@@ -93,6 +95,7 @@ export function guardParams(f = filters, extra = {}) {
 export function callsParams(f = filters, extra = {}) {
   return {
     ...usageParams(f),
+    conversation: f.conversation || undefined,
     status: f.status || undefined,
     ...extra,
   };
@@ -100,7 +103,7 @@ export function callsParams(f = filters, extra = {}) {
 
 // The loaders: thin compositions over api.js so components never build
 // query strings themselves.
-export const loadUsage = (f = filters) => api.telemetryUsage(usageParams(f));
+export const loadUsage = (f = filters, extra = {}) => api.telemetryUsage(usageParams(f, extra));
 
 // ---------- usage models filter ----------
 

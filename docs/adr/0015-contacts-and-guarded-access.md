@@ -10,6 +10,9 @@ channel feature on its own. Phase 1 is the first to change behavior.
 agent acts on (§4); built-in policies carry default guard instructions (§4);
 chat intake is a setting, `queue` or `steer` (§7).
 
+**Amended — 2026-12-23** (#378): a channel sends only a turn's closing text, or
+its progress too, by a per-channel setting (§9).
+
 **Amended — 2026-12-10** (#50): a channel room works in its own folder under
 `chats.workspace`, and a policy's `folders` may name `@room` for it (§8). The
 built-in policies are unchanged.
@@ -561,6 +564,34 @@ The rules:
   existing room adopts the folder on its next channel turn only while it has
   no workspace and no project; a rebind, a rename, or a merge never moves a
   bound room. Deleting or unlinking a room never deletes its folder.
+
+### 9. What a chat gets back: the final reply, or progress too
+
+What a chat receives from a turn it started is a per-channel setting, `final`
+or `progress`, stored beside the intake rule (`contact_channel_rules.replies`).
+The default is `final`.
+
+- **`final`** sends the text the turn closes with, and the files of the reply.
+  Text the assistant wrote before its last tool call stays on the web, for a
+  provider model and an ACP agent alike.
+- **`progress`** also sends each stretch of answer text the turn says before it
+  goes on working. A tool call, a plan, an approval, a question, a file, or a
+  folded message ends a stretch. Each stretch goes out as soon as it ends, as a
+  message of its own; stretches are never joined or held back. Only the
+  channel's own pace (the WhatsApp gap, a Telegram rate limit) can delay one.
+  The final reply always goes last.
+
+Rules that hold in `progress`:
+
+- **Text only.** Reasoning and tool output never leave the web. Files go with
+  the final reply, under its access rules.
+- **Origin only.** Updates go to the chat the turn came from. Chats that mirror
+  the room get the final reply.
+- **The guard wins.** When the turn's reply checkpoint is on (§4), no update is
+  sent and the chat gets the judged final reply only. The checkpoint judges one
+  whole reply; an update sent before it would go around it.
+- **Access is read again.** Before an update is sent, the chat must still be
+  linked to the room and its sender still admitted.
 
 ## Consequences
 

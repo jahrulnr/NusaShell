@@ -861,6 +861,8 @@ func toolFailure(content []mcp.Content, name string) error {
 			return dservice.ErrTabBusy
 		case "tab_hidden":
 			return dservice.ErrTabHidden
+		case "tab_limit":
+			return dservice.ErrTabLimit
 		case "page_timeout":
 			return dservice.ErrPageTimeout
 		case "navigation_failed":
@@ -885,20 +887,22 @@ func toolFailure(content []mcp.Content, name string) error {
 
 // tabJSON is one list entry: the tab ID and its page.
 type tabJSON struct {
-	TabID *string   `json:"tabId"`
-	Page  *pageJSON `json:"page"`
-	Icon  string    `json:"icon"`
+	TabID    *string   `json:"tabId"`
+	Page     *pageJSON `json:"page"`
+	Icon     string    `json:"icon"`
+	OpenerID string    `json:"openerId"`
 }
 
 func (t tabJSON) tab() (dservice.NativeBrowserTab, error) {
-	if t.TabID == nil || !tabIDPattern.MatchString(*t.TabID) || t.Page == nil {
+	if t.TabID == nil || !tabIDPattern.MatchString(*t.TabID) || t.Page == nil ||
+		(t.OpenerID != "" && !tabIDPattern.MatchString(t.OpenerID)) {
 		return dservice.NativeBrowserTab{}, dservice.ErrInvalidResponse
 	}
 	page, err := t.Page.page()
 	if err != nil {
 		return dservice.NativeBrowserTab{}, err
 	}
-	return dservice.NativeBrowserTab{ID: *t.TabID, Page: page, Icon: t.Icon}, nil
+	return dservice.NativeBrowserTab{ID: *t.TabID, Page: page, Icon: t.Icon, OpenerID: t.OpenerID}, nil
 }
 
 // pageJSON is the bridge's page shape; pointer fields tell a missing key

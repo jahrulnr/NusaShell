@@ -91,6 +91,7 @@ lib/
   board.js            board filters, labels, and the `board.changed` fan-out
   git.js              which folders git serves (per place), the two-list split, row letters, commit gate reasons
   gitdiff.js          line-up of a file's two sides for the diff dialog
+  generate.js         one-shot model requests that outlive their component: commit messages, enhanced instructions
   tickets.js          a project's ticket index; links `#N` in prose
   telemetry.js        the Telemetry page's shared filters, loaders, and pure chart/metric rules
   leaderboard.js      the Leaderboard page's loaders and pure rules (basis labels, grouping, source state, refresh polling)
@@ -126,6 +127,7 @@ components/
   mdeditor.js         markdown editor: toolbar, Write/Preview, file intake
   browser.js          thread's browser: live view, address bar with history, console, agent pointer, marks, the desktop shell's native slot
   fields.js           NumberField, DateTimeField, TimeField
+  enhance.js          the Enhance button under an instruction field: busy, error, Undo, and the changed-meanwhile notice
   player.js           video/audio player for the preview overlay
   zoom.js             the preview overlay's shared zoom view: buttons, keys, Ctrl+wheel, drag-pan
   diagramview.js      the preview overlay's diagram: fresh Pele mount, copy-as-image, source
@@ -226,6 +228,7 @@ not-found view (`MissingView`).
   kept one arrived is never replaced, and a pane is not reopened on a
   narrow screen, where it would cover the transcript. The closed questions
   the owner dismissed are kept the same way.
+- **Enhance.** The button under an instruction field (persona, project, guard, contact and group persona, automation prompt) sends the draft to the utility model and puts the rewrite in the field. Nothing is saved until the form's own Save. *Undo* brings back the exact earlier text. An edit made while the request runs wins: the rewrite waits behind *Use it*. The request outlives the component (`lib/generate.js`), and errors show under the field.
 - **Failures.** `turn.failed` (except a user stop) shows a card with
   *Retry* (`turn.resume`, keeps history) and *Dismiss*. A send whose user
   line never persisted returns its text to the draft. When that send was
@@ -371,6 +374,23 @@ not-found view (`MissingView`).
   fixed presets and Custom keep their viewport. On narrow screens the
   sidebar is a drawer (under `md`) and the side pane an overlay (under
   `lg`), and no divider shows.
+- **Files.** The side pane's Files tab (`components/filespane.js`, state and
+  actions in `lib/files.js`) is a file manager over `/api/fs/*`. The server
+  filters, sorts, and pages (500 rows, `WindowedList`), so the pane never
+  filters what it holds. After an action the pane reads again as many rows as
+  it had loaded and swaps them once; scrolling never reads an earlier page
+  again. The clipboard and the upload queue belong to the page, not to the
+  pane: they survive closing it and changing rooms. The list root holds the
+  keyboard focus and marks one active row; the keys act on the selection, or on
+  the active row when nothing is selected. Opening the menu never changes the
+  selection. A drag from a row is a reference for the composer and a move for a
+  folder row, and only a drag that started in the pane can move. Deleting asks
+  once and goes to the trash; when the server answers `trash_unavailable` a
+  second question asks for a permanent delete, and nothing ever falls back to
+  one by itself. A taken name asks *Keep both* or *Replace*. The editor
+  (`components/texteditor.js`) opens only for files opened from this tab, saves
+  with the digest it read, and keeps the line endings of the lines that did not
+  change.
 - **Git.** The side pane's Git tab is the source control of the thread's
   folders, drawn from `GET /api/git`: it lists the folders git serves (the
   primary folder first, a folder switcher when there are several) and is
@@ -418,9 +438,11 @@ not-found view (`MissingView`).
   against the previous period, stacked charts by model and token kind,
   and top models/threads. **Requests** lists every recorded call
   (`GET /api/telemetry/calls`) with usage, cost, TTFT, duration and
-  speed, expandable to the full row. An agent row's speed is an estimate
-  measured over the span its visible answer text arrived in and printed `~x
-  tok/s`; an answer that arrived in one update shows `—`. **Server log** reads the retained
+  speed, expandable to the full row. The thread filter a **Requests →**
+  link sets narrows this tab only, never Overview. An agent row's speed
+  is an estimate measured over the span its visible answer text arrived
+  in and printed `~x tok/s`; an answer that arrived in one update shows
+  `—`. **Server log** reads the retained
   slog records (`GET /api/telemetry/server-log`) — the in-memory ring
   of the last 5,000 lines since process start, with a follow mode.
   **Diagnostics** reads the rotating diagnostic log
@@ -435,14 +457,16 @@ not-found view (`MissingView`).
 - **Leaderboard.** The Leaderboard page shows the cached LMArena
   snapshot (`GET /api/leaderboard`) — read-only, the tier itself is the
   server's verdict and the client never computes one. **My models**
-  lists each configured model's effort rows flat — provider mark, model
-  name with "by {provider}", and on the right the LMArena rating with
-  its interval and votes, tier badge, and basis line; unmapped rows sit
-  under a collapsed **Unmapped · N** header that loads on first expand,
-  and ambiguous matches expand to the server's candidates. The page pages
+  lists each configured model's effort rows flat in the server's order,
+  highest rating first — provider mark, model name with "by {provider}",
+  and on the right the LMArena rating with its interval, votes, and tier
+  badge; rows without a rating sit under a collapsed **No LMArena
+  rating · N** header that loads on first expand, and ambiguous matches
+  expand to the server's candidates. The page pages
   and filters on the server (`tab`, `q`, `mapped`, `tier`, `offset`,
   `limit`) and windows its rows at one layout. Tier is a chip row under
-  the title and covers both matched and Unmapped rows. **LMArena** searches the
+  the title; a picked tier is one list (`mapped=all`) without the
+  unrated section. **LMArena** searches the
   whole table on the server and can sort it by rating (`sort=rating`)
   before paging, with server-flagged ambiguous rows badged rather than
   hidden. A first fetch that fails warns beside the first-run CTA; a

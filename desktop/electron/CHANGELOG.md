@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Right-click a page in a Desktop tab for a menu like Chrome's.** Links, images, and videos can be opened in a new tab, saved, or have their address copied; text fields get spelling suggestions and paste as plain text; a selection can be searched on Google; and any page can be printed, saved, or inspected. Pages and agents still cannot start a download: only a save you pick from this menu goes through. Opening in a new tab needs the same release of NusaShell Core. No data change. (#389)
+- **Right-click an image in the app window to copy it.** Copy Image works on thumbnails and in the preview too. No data change. (#388)
 - **Find in page, zoom, and site icons work in Desktop tabs.** Ctrl+F also works while the page has the keyboard. The bridge gains `native_browser_icon`, and `native_browser_device` takes `zoom`; use this version with the same release of NusaShell Core. (#360)
 - **An agent can hard-reload a Desktop tab.** `browser_reload` with `hard: true` bypasses the browser cache; cookies and storage stay. The bridge's `native_browser_reload` takes `hard` and `wait`. No data change. (#359)
 
@@ -33,6 +35,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Links that open a new tab work in Desktop tabs.** Clicking a link with `target="_blank"`, a button that opens a window, or a link with Ctrl or the middle button did nothing. It now opens a tab, for you and for agents, and sign-in windows can report back to the page that opened them. A page can open one tab per click or key press; other popups stay blocked. The bridge's `native_browser_list` gains `openerId`; use this version with the same release of NusaShell Core. No data change. (#392)
 - **Cancel, Stop, and Reload work while a page asks for HTTP sign-in.** Cancel on the sign-in card failed with an error and the card stayed open for up to four minutes. Cancel now closes the card and shows the site's own answer. Stop closes the card too, and Reload in a new tab asks for the page again instead of reloading an empty one. No data change. (#381)
 - **A page that asks for HTTP sign-in no longer hangs in a new tab, or while the Browser panel is closed.** The bridge's `native_browser_open` now opens a blank tab and takes no `url`; Core sets up the tab, then navigates. Use this version with the same release of NusaShell Core. No data change. (#366)
 - **A page that fails to load keeps its tab.** A new tab whose first page did not load was closed, and other failures left an empty view. The tab now stays, the Browser panel shows the reason with a Reload button, and Back and Forward follow the tab's history. (#360)

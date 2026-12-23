@@ -33,6 +33,7 @@ type utilityAgentRuntime struct {
 	promptErr error
 	answer    string
 	model     string
+	finish    enum.FinishReason
 	discards  int
 	deleted   []string
 }
@@ -42,7 +43,7 @@ func (r *utilityAgentRuntime) Prompt(_ context.Context, p dservice.AgentPrompt, 
 	r.prompt = p
 	r.prompts++
 	err := r.promptErr
-	answer, model := r.answer, r.model
+	answer, model, finish := r.answer, r.model, r.finish
 	r.mu.Unlock()
 	p.Conversation.SetAgentSession("sess-utility")
 	if approve != nil {
@@ -66,6 +67,9 @@ func (r *utilityAgentRuntime) Prompt(_ context.Context, p dservice.AgentPrompt, 
 	msg, merr := entity.NewMessage(enum.RoleAssistant, answer)
 	if merr != nil {
 		return merr
+	}
+	if finish != "" {
+		msg.SetFinishReason(finish)
 	}
 	msg.SetAuthor(valueobject.Author{AgentID: p.Agent.ID(), ModelID: model})
 	p.Conversation.Append(msg)
@@ -95,6 +99,10 @@ func (r *utilityAgentRuntime) DeleteCommands(_ context.Context, convID string) {
 }
 
 func (r *utilityAgentRuntime) Shutdown(context.Context) error { return nil }
+
+func (r *utilityAgentRuntime) Exclusive(ctx context.Context, _ string, fn func(context.Context) error) error {
+	return fn(ctx)
+}
 
 func (r *utilityAgentRuntime) snapshot() (int, int, int, []string) {
 	r.mu.Lock()
@@ -334,6 +342,51 @@ func TestAutoTitleAgentBusyKeepsDefault(t *testing.T) {
 	}
 	if rows := calls.recorded(); len(rows) != 0 {
 		t.Fatalf("skipped title recorded %d rows, want 0", len(rows))
+	}
+}
+
+// An agent answer cut at its output limit is the same failure the provider
+// path reports: a 502 that never falls into the cannot-serve 409, and the
+// recorded row is marked failed with it.
+func TestUtilityAgentLengthFinishIs502(t *testing.T) {
+	rt := &utilityAgentRuntime{answer: "half an answer", finish: enum.FinishReasonLength}
+	app, calls, _ := utilityAgentFixture(t, rt)
+	app.UseUtility(func() UtilityRole { return agentRole() })
+
+	got, err := app.Utility(t.Context(), "room-1", "sys", "user")
+	if ae := apperror.As(err); ae.StatusCode() != 502 {
+		t.Fatalf("cut Utility = %v (answer %q), want 502", err, got)
+	}
+	rows := calls.recorded()
+	if len(rows) != 1 {
+		t.Fatalf("model_calls rows = %d, want 1", len(rows))
+	}
+	row := rows[0]
+	if !row.Failed || row.StatusCode != 502 || row.Purpose != enum.CallPurposeUtility {
+		t.Fatalf("recorded call = %+v, want one failed 502 utility row", row)
+	}
+}
+
+// Utility calls carry no conversation of their own: an empty convID works
+// on the agent path and the recorded row keeps it empty.
+func TestUtilityAgentEmptyConversationID(t *testing.T) {
+	rt := &utilityAgentRuntime{}
+	app, calls, _ := utilityAgentFixture(t, rt)
+	app.UseUtility(func() UtilityRole { return agentRole() })
+
+	got, err := app.Utility(t.Context(), "", "sys", "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "utility answer" {
+		t.Fatalf("Utility answer = %q", got)
+	}
+	rows := calls.recorded()
+	if len(rows) != 1 {
+		t.Fatalf("model_calls rows = %d, want 1", len(rows))
+	}
+	if rows[0].ConversationID != "" {
+		t.Fatalf("recorded conversation id = %q, want empty", rows[0].ConversationID)
 	}
 }
 

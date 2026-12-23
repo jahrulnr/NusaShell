@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	appagent "github.com/jahrulnr/nusashell/application/agent"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
@@ -74,6 +75,11 @@ func (app *ConversationApp) utilityRole() UtilityRole {
 	return role
 }
 
+// ErrCodeUtilityUnassigned is the stable code of the 409 a utility call
+// answers when no utility model is assigned, so a client can point to
+// Settings → Models without reading the message.
+const ErrCodeUtilityUnassigned = "utility_unassigned"
+
 // Utility asks the utility model for one plain-text answer: no tools, no
 // history, nothing kept. Without a utility model it is a 409; a busy
 // utility agent is a bounded 409 too — Git and memory inherit it through
@@ -88,9 +94,61 @@ func (app *ConversationApp) Utility(ctx context.Context, convID, system, user st
 		return app.utilityAgent(ctx, convID, role, enum.CallPurposeUtility, system, user)
 	}
 	if role.Provider == "" || role.Model == "" {
-		return "", apperror.New(409, "no utility model is assigned — Settings → Models", nil)
+		return "", apperror.NewCoded(409, ErrCodeUtilityUnassigned, "no utility model is assigned — Settings → Models", nil)
 	}
 	return app.depsSnapshot().Generate(ctx, convID, role.Provider, role.Model, system, user)
+}
+
+// UtilityError maps a failed utility call for a caller that answers a
+// request: the deadline is a 504 and a cancel a 408; every other error
+// passes through unchanged.
+func UtilityError(err error) error {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return apperror.New(504, "the utility model did not answer in time", err)
+	case errors.Is(err, context.Canceled):
+		return apperror.New(408, "the request was canceled", err)
+	}
+	return err
+}
+
+// UnwrapAnswer strips the code fence or quotation marks a model wrapped
+// around a plain-text answer.
+func UnwrapAnswer(raw string) string {
+	s := strings.TrimSpace(raw)
+	if len(s) >= 6 && strings.HasPrefix(s, "```") && strings.HasSuffix(s, "```") {
+		inner := s[3 : len(s)-3]
+		if first, rest, found := strings.Cut(inner, "\n"); found && languageWord(first) {
+			inner = rest
+		}
+		s = strings.TrimSpace(inner)
+	}
+	if first, size := utf8.DecodeRuneInString(s); isQuote(first) {
+		if last, lsize := utf8.DecodeLastRuneInString(s); isQuote(last) && len(s) > size+lsize {
+			// The marks are the answer's wrapper only when the same mark
+			// does not appear inside: `"a" and "b"` keeps its quotes.
+			inner := s[size : len(s)-lsize]
+			if !strings.ContainsRune(inner, first) && !strings.ContainsRune(inner, last) {
+				s = strings.TrimSpace(inner)
+			}
+		}
+	}
+	return s
+}
+
+// languageWord reports whether a fence's first line only names a language, or
+// names none.
+func languageWord(line string) bool {
+	for _, r := range strings.TrimSpace(line) {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("+-._", r) {
+			return false
+		}
+	}
+	return true
+}
+
+func isQuote(r rune) bool {
+	return strings.ContainsRune(`"'“”‘’`, r)
 }
 
 // utilityAgent runs one throwaway agent turn for a utility task and
@@ -107,7 +165,16 @@ func (app *ConversationApp) utilityAgent(ctx context.Context, convID string, rol
 		AgentID: role.Agent, Model: role.AgentModel, RestrictMode: true,
 		Workspace: app.utilityWorkspace, Instructions: system, User: user,
 	})
+	cut := err == nil && res.Finish == enum.FinishReasonLength
+	if cut {
+		// An answer cut at the output limit is a failure, not text: it
+		// keeps the provider path's 502 and never reaches the 409 mapping.
+		err = apperror.New(502, "the model's answer was cut at its output limit", nil)
+	}
 	app.recordUtilityCall(ctx, convID, role.Agent, res.Model, role.AgentModel, purpose, start, err)
+	if cut {
+		return "", err
+	}
 	if err != nil {
 		// A configured utility agent that cannot serve is a broken role,
 		// not an upstream to retry around: the caller gets a bounded 409
@@ -166,7 +233,7 @@ func (app *ConversationApp) UtilityWindow(ctx context.Context) (window, maxOutpu
 		return 0, 0, nil
 	}
 	if role.Provider == "" || role.Model == "" {
-		return 0, 0, apperror.New(409, "no utility model is assigned — Settings → Models", nil)
+		return 0, 0, apperror.NewCoded(409, ErrCodeUtilityUnassigned, "no utility model is assigned — Settings → Models", nil)
 	}
 	prov, err := app.depsSnapshot().Providers.Load(ctx, role.Provider)
 	if err != nil {

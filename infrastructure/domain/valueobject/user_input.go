@@ -1,6 +1,10 @@
 package valueobject
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+)
 
 // UserInput is one user submission — send, queue, or in-flight steer —
 // as a single unit: text plus the selections, uploads, and live-page marks.
@@ -34,6 +38,11 @@ type UserInput struct {
 	// folded steer is found by is the steer part's SteerInput, the folded
 	// record's message id.
 	InputID string
+	// Origin is where these words came from — web, channel, automation,
+	// conversation, board, or event — when it differs from the turn's own.
+	// "" = unknown, and an unknown origin is never counted as the owner's
+	// own chat.
+	Origin enum.TurnOriginKind
 }
 
 // Recorded reports whether the input carries provenance its accepting room

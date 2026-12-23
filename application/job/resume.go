@@ -230,6 +230,7 @@ func (j *Resume) Execute(execCtx context.Context) (err error) {
 				if routing := conv.Routing(); routing != nil {
 					j.fact.fact.Channel.Routing = *routing
 				}
+				onEvent = d.reportChannelProgress(ctx, convID, j.fact.fact.Channel, onEvent)
 			}
 		}
 		ex, err := executorFor(conv.Runtime())

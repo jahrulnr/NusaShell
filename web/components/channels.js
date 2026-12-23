@@ -26,6 +26,15 @@ const INTAKE_OPTIONS = [
 ];
 const INTAKE_WARNING = 'Steer trades isolation for speed: a message can join a turn someone else started, and one reply may answer several people at once. It never gives anyone more access — a message whose sender has less access than the running turn, has a daily quota, or that the guard denies waits in the queue instead.';
 
+// What a chat gets back from a turn (ADR-0015 §9): the final reply only,
+// or the progress updates too.
+const REPLIES_LABEL = 'What goes back to the chat';
+const REPLIES_OPTIONS = [
+  { value: 'final', text: 'Final reply only (default)' },
+  { value: 'progress', text: 'Progress and the final reply' },
+];
+const REPLIES_HINT = 'The chat also gets what the assistant says while it works. Chats whose replies the guard checks get only the final reply.';
+
 export function Channels() {
   const [list, setList] = useState({ status: 'loading', items: [], error: '' });
   // The one leaf of this page that lives in the settings document: where each
@@ -42,7 +51,7 @@ export function Channels() {
   return html`<div class="flex flex-col gap-6">
     <div>
       <h2 class="text-[17px] font-semibold">Channels</h2>
-      <p class="text-muted text-[13px] mt-0.5">Talk to your threads from WhatsApp and Telegram. Each chat gets its own thread; only the final reply goes back — thoughts and tool output stay here. Who may write in — you included — is set in <a class="text-accent hover:underline" href="#/settings/contacts">Contacts</a>.</p>
+      <p class="text-muted text-[13px] mt-0.5">Talk to your threads from WhatsApp and Telegram. Each chat gets its own thread; replies go back — thoughts and tool output stay here. Who may write in — you included — is set in <a class="text-accent hover:underline" href="#/settings/contacts">Contacts</a>.</p>
     </div>
     ${list.status === 'loading' && html`<div class="flex flex-col gap-3">${[1, 2].map((i) => html`<div key=${i} class="skeleton h-40 rounded-xl"></div>`)}</div>`}
     ${list.status === 'error' && html`<${ErrorBlock} title="Could not load channels" message=${list.error} onRetry=${load} />`}
@@ -89,24 +98,26 @@ function Card({ title, icon, status, children, actions }) {
   </section>`;
 }
 
-// useIntake loads and saves one channel's mid-turn rule. The value shown is
-// the server's: a pick takes effect only after the PUT answers.
-function useIntake(channel) {
-  const [doc, setDoc] = useState({ status: 'loading', value: 'queue', error: '' });
+// useChannelRule loads one channel's contact rule once — both selects on
+// the card share it, so a card makes one GET — and saves a patch holding
+// only the field a pick changed. The values shown are the server's: a pick
+// takes effect only after the PUT answers.
+function useChannelRule(channel) {
+  const [doc, setDoc] = useState({ status: 'loading', intake: 'queue', replies: 'final', error: '' });
   const load = async () => {
     setDoc((d) => ({ ...d, status: 'loading' }));
     try {
       const r = await api.contactRule(channel);
-      setDoc({ status: 'ready', value: r.intake || 'queue', error: '' });
+      setDoc({ status: 'ready', intake: r.intake || 'queue', replies: r.replies || 'final', error: '' });
     } catch (e) {
       setDoc((d) => ({ ...d, status: 'error', error: errorText(e) }));
     }
   };
   useEffect(() => { load(); }, [channel]);
-  const save = async (value) => {
+  const save = async (patch) => {
     try {
-      const r = await api.saveContactRule(channel, { intake: value });
-      setDoc({ status: 'ready', value: r.intake || value, error: '' });
+      const r = await api.saveContactRule(channel, patch);
+      setDoc((d) => ({ ...d, status: 'ready', intake: r.intake || d.intake, replies: r.replies || d.replies, error: '' }));
       return true;
     } catch (e) {
       toast(errorText(e), 'error');
@@ -116,27 +127,31 @@ function useIntake(channel) {
   return { ...doc, load, save };
 }
 
-// IntakeSetting is one channel card's mid-turn control and, when steer is
-// chosen, the trade-off stated in full.
-function IntakeSetting({ channel }) {
-  const intake = useIntake(channel);
+// ChannelRules is one channel card's mid-turn and replies controls and,
+// when steer or progress is chosen, the trade-off stated in full.
+function ChannelRules({ channel }) {
+  const rule = useChannelRule(channel);
   const [busy, setBusy] = useState(false);
-  const pick = async (v) => {
+  const pick = async (field, v) => {
     setBusy(true);
-    await intake.save(v);
+    await rule.save({ [field]: v });
     setBusy(false);
   };
   return html`<div class="flex flex-col gap-2 text-[13px]">
-    <div class="flex items-center justify-between gap-4">
-      <span>${INTAKE_LABEL}</span>
-      ${intake.status === 'loading'
-        ? html`<${Select} label=${INTAKE_LABEL} class="w-64" value=${intake.value} options=${INTAKE_OPTIONS} disabled=${true} onChange=${() => {}} />`
-        : intake.status === 'error'
-          ? html`<span class="flex items-center gap-2 text-xs text-bad">${intake.error}<${Button} kind="ghost" onClick=${intake.load}>Retry</${Button}></span>`
-          : html`<${Select} label=${INTAKE_LABEL} class="w-64" value=${intake.value} options=${INTAKE_OPTIONS} disabled=${busy} onChange=${pick} />`}
-    </div>
-    ${intake.status === 'ready' && intake.value === 'steer' && html`<p data-intake-warning role="note"
-      class="rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-muted">${INTAKE_WARNING}</p>`}
+    ${rule.status === 'error'
+      ? html`<div class="flex items-center gap-2 text-xs text-bad">${rule.error}<${Button} kind="ghost" onClick=${rule.load}>Retry</${Button}></div>`
+      : html`
+        <div class="flex items-center justify-between gap-4">
+          <span>${INTAKE_LABEL}</span>
+          <${Select} label=${INTAKE_LABEL} class="w-64" value=${rule.intake} options=${INTAKE_OPTIONS} disabled=${rule.status === 'loading' || busy} onChange=${(v) => pick('intake', v)} />
+        </div>
+        ${rule.status === 'ready' && rule.intake === 'steer' && html`<p data-intake-warning role="note"
+          class="rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-muted">${INTAKE_WARNING}</p>`}
+        <div class="flex items-center justify-between gap-4">
+          <span>${REPLIES_LABEL}</span>
+          <${Select} label=${REPLIES_LABEL} class="w-64" value=${rule.replies} options=${REPLIES_OPTIONS} disabled=${rule.status === 'loading' || busy} onChange=${(v) => pick('replies', v)} />
+        </div>
+        ${rule.status === 'ready' && rule.replies === 'progress' && html`<p class="text-xs text-muted">${REPLIES_HINT}</p>`}`}
   </div>`;
 }
 
@@ -253,7 +268,7 @@ function WhatsAppCard({ status, refresh }) {
         <span>Answer in groups</span>
         <${Select} label="Group policy" class="w-64" value=${doc.groupPolicy} options=${POLICIES} onChange=${(v) => s.save({ groupPolicy: v })} />
       </div>
-      <${IntakeSetting} channel="whatsapp" />
+      <${ChannelRules} channel="whatsapp" />
       <div class="flex items-center justify-between text-[13px]">
         <span>Show “typing…” while working</span>
         <${Toggle} checked=${doc.sendTyping} label="Send typing" onChange=${(v) => s.save({ sendTyping: v })} />
@@ -318,6 +333,6 @@ function TelegramCard({ status, refresh }) {
         <span>Answer in groups</span>
         <${Select} label="Group policy" class="w-64" value=${doc.groupPolicy} options=${POLICIES} onChange=${(v) => s.save({ groupPolicy: v })} />
       </div>
-      <${IntakeSetting} channel="telegram" />`}
+      <${ChannelRules} channel="telegram" />`}
   </${Card}>`;
 }

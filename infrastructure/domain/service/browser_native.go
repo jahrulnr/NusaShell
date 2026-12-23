@@ -28,6 +28,9 @@ var (
 	// ErrTabHidden is the bridge's tab_hidden tool error: a pointer or
 	// keyboard op named a tab the Browser panel does not show.
 	ErrTabHidden = errors.New("native browser tab is not shown")
+	// ErrTabLimit is the bridge's tab_limit tool error: the desktop browser
+	// holds as many tabs as it can.
+	ErrTabLimit = errors.New("native browser tab limit reached")
 	// ErrPageTimeout is the bridge's page_timeout tool error: the page
 	// did not answer inside the bridge's bound.
 	ErrPageTimeout = errors.New("native browser page timed out")
@@ -74,6 +77,8 @@ func (e *JSException) Error() string {
 type NativeBrowserTab struct {
 	ID   string      `json:"id"`
 	Page BrowserPage `json:"page"`
+	// OpenerID is the tab whose page opened this one, empty for a tab Core opened.
+	OpenerID string `json:"openerId,omitempty"`
 	// Icon is the BrowserIcon.ID of the site's icon, empty when it has none.
 	Icon string `json:"icon,omitempty"`
 }

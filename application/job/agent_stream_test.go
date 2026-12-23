@@ -34,6 +34,10 @@ type agentJournalStub struct {
 	followFn func(ctx context.Context, f dservice.AgentFollow, on event.TurnEventHandler) error
 }
 
+func (s *agentJournalStub) Exclusive(ctx context.Context, _ string, fn func(context.Context) error) error {
+	return fn(ctx)
+}
+
 func (s *agentJournalStub) Prompt(ctx context.Context, p dservice.AgentPrompt, on event.TurnEventHandler, approve dservice.Approver) error {
 	s.mu.Lock()
 	s.prompts++

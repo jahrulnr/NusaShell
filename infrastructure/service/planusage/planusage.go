@@ -117,53 +117,59 @@ func New(client *http.Client, files drepo.HostCredentials, opts Options) *Source
 		opts.VercelURL = defaultVercelURL
 	}
 	if opts.Run == nil {
-		opts.Run = func(ctx context.Context, overlay []string, dir string, name string, args ...string) ([]byte, []byte, error) {
-			cmd := exec.Command(name, args...)
-			cmd.Dir = dir
-			env := os.Environ()
-			for _, kv := range overlay {
-				key, _, _ := strings.Cut(kv, "=")
-				replaced := false
-				for i, existing := range env {
-					if strings.HasPrefix(existing, key+"=") {
-						env[i] = kv
-						replaced = true
-						break
-					}
-				}
-				if !replaced {
-					env = append(env, kv)
-				}
-			}
-			cmd.Env = env
-			// The child gets its own process group so a deadline kill reaches
-			// the whole tree; on Windows KillGroup falls back to taskkill /T.
-			startInOwnGroup(cmd)
-			out := &cappedOutput{limit: maxRunOutput, kill: func() { killGroup(cmd) }}
-			errOut := &cappedOutput{limit: maxRunOutput, kill: func() { killGroup(cmd) }}
-			if needles, ok := ctx.Value(killOnOutputKey{}).([]string); ok {
-				for _, needle := range needles {
-					out.needles = append(out.needles, []byte(needle))
-					errOut.needles = append(errOut.needles, []byte(needle))
-				}
-			}
-			cmd.Stdout, cmd.Stderr = out, errOut
-			if err := cmd.Start(); err != nil {
-				return nil, nil, err
-			}
-			wait := make(chan error, 1)
-			go func() { wait <- cmd.Wait() }()
-			select {
-			case err := <-wait:
-				return out.buf.Bytes(), errOut.buf.Bytes(), err
-			case <-ctx.Done():
-				killGroup(cmd)
-				<-wait
-				return out.buf.Bytes(), errOut.buf.Bytes(), ctx.Err()
-			}
-		}
+		opts.Run = RunCommand
 	}
 	return &Source{client: client, files: files, opts: opts}
+}
+
+// RunCommand is the default process runner: it executes name with args in
+// dir, overlays env entries on the process environment, and returns what
+// the command wrote to stdout and stderr, each kept to the first
+// maxRunOutput bytes. A context deadline kills the whole process group.
+func RunCommand(ctx context.Context, overlay []string, dir string, name string, args ...string) ([]byte, []byte, error) {
+	cmd := exec.Command(name, args...)
+	cmd.Dir = dir
+	env := os.Environ()
+	for _, kv := range overlay {
+		key, _, _ := strings.Cut(kv, "=")
+		replaced := false
+		for i, existing := range env {
+			if strings.HasPrefix(existing, key+"=") {
+				env[i] = kv
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			env = append(env, kv)
+		}
+	}
+	cmd.Env = env
+	// The child gets its own process group so a deadline kill reaches
+	// the whole tree; on Windows KillGroup falls back to taskkill /T.
+	startInOwnGroup(cmd)
+	out := &cappedOutput{limit: maxRunOutput, kill: func() { killGroup(cmd) }}
+	errOut := &cappedOutput{limit: maxRunOutput, kill: func() { killGroup(cmd) }}
+	if needles, ok := ctx.Value(killOnOutputKey{}).([]string); ok {
+		for _, needle := range needles {
+			out.needles = append(out.needles, []byte(needle))
+			errOut.needles = append(errOut.needles, []byte(needle))
+		}
+	}
+	cmd.Stdout, cmd.Stderr = out, errOut
+	if err := cmd.Start(); err != nil {
+		return nil, nil, err
+	}
+	wait := make(chan error, 1)
+	go func() { wait <- cmd.Wait() }()
+	select {
+	case err := <-wait:
+		return out.buf.Bytes(), errOut.buf.Bytes(), err
+	case <-ctx.Done():
+		killGroup(cmd)
+		<-wait
+		return out.buf.Bytes(), errOut.buf.Bytes(), ctx.Err()
+	}
 }
 
 // maxRunOutput bounds what the default Run keeps of each output stream; the
@@ -390,7 +396,7 @@ func (s *Source) doJSON(ctx context.Context, provider, method, url string, body 
 	if err != nil {
 		return err
 	}
-	req.Header.Set("User-Agent", "nusashell")
+	req.Header.Set("User-Agent", wire.UserAgent())
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
@@ -1167,7 +1173,7 @@ func antigravityVersionAtLeast(version string) bool {
 // vendor credential: the unmodified CLI holds its own sign-in (ADR-0017).
 func (s *Source) readAntigravity(ctx context.Context, a *aggregate.Agent) (valueobject.PlanUsage, error) {
 	command := a.Command()
-	version, err := serviceagent.AgentVersion(ctx, s.opts.Run, command)
+	version, err := serviceagent.AgentVersion(ctx, s.opts.Run, nil, command)
 	if err != nil {
 		return valueobject.PlanUsage{}, fmt.Errorf("plan usage: Antigravity version probe: %w", err)
 	}

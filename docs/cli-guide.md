@@ -456,8 +456,10 @@ provider and every agent side by side.
 A *provider* is a configured API endpoint — OpenRouter, OpenAI,
 Anthropic, Gemini, a local server: endpoint, wire style, credential, and a
 catalog of model ids. An aggregator provider such as OpenRouter can also
-pin the *upstream* that serves a model (DeepInfra, Together, …); the WebUI
-picks it per turn. These commands manage them:
+pin the *upstream* that serves a model (DeepInfra, Together, …), and an
+OpenAI (`api.openai.com`) provider uses the same pin for its service tier
+(Standard `default`, Flex `flex`, Fast `priority`, Ultrafast `ultrafast`; unpinned
+follows the OpenAI project's setting). The WebUI picks it per turn. These commands manage them:
 
 ```text
 nusashell provider list                sanitized table of all providers
@@ -610,6 +612,7 @@ The config file holds tunables — never credentials — under these sections:
 |---|---|---|---|
 | `conversation.mailbox_cap` | int | `128` | queued-job capacity per conversation |
 | `conversation.max_turn_steps` | int | `512` | tool-call loop cap per turn |
+| `conversation.slow_down` | duration | `"0s"` | pause before each model call of a provider thread, for a tightly rate-limited provider; a retry waits at least this long too. `0s` is off; more than `1m` is lowered to `1m`. Applies at once, also to running turns |
 | `conversation.compact_budget_pct` | int | `80` | percent of the model's input budget that triggers compaction |
 | `conversation.compact_keep_tail` | int | `4` | messages kept live across a compaction |
 | `conversation.prompt_cache_ttl` | `""`/`"5m"`/`"1h"` | `""` | turns on chat-completions `prompt_cache_options` when the model's catalog (or a manual `promptCacheTtl` on the provider model) declares that token. Empty is off. Applies to the next submitted job; no restart. See [Prompt cache](api/contract.md#prompt-cache) |
@@ -625,7 +628,7 @@ The config file holds tunables — never credentials — under these sections:
 | `storage.dir` | string | `"./data"` | the data directory above |
 | `log.max_lines` | int | `2000` | rotate `active.jsonl` past this many records |
 | `log.max_files` | int | `9` | cap on compressed archives (10 files including active); oldest are pruned |
-| `leaderboard.thresholds.arena.frontier_min` / `.mid_min` | number | unset | LMArena cutoffs in Elo rating units — the only benchmark source: a matched model is `frontier` at/above `frontier_min`, `mid` at/above `mid_min`, `small` below. Both bounds must be set — a match with either unset stays `unknown` (`threshold_unset`), and thresholds are never guessed |
+| `leaderboard.thresholds.arena.frontier_min` / `.mid_min` | number | unset | LMArena cutoffs in Elo rating units — the only benchmark source: a matched model is `frontier` at/above `frontier_min`, `mid` at/above `mid_min`, `small` below. A bound left unset follows the fetched snapshot: 100 points below its best rating for `frontier_min`, 200 below for `mid_min` |
 | `leaderboard.overrides` | map | `{}` | `"<providerId>:<modelId>"` → `frontier`, `mid`, or `small`; an owner override wins over every fetched score and needs no benchmark match |
 | `leaderboard.aliases` | map | `{}` | `"<providerId>:<modelId>:<effort>"` (effort = `default` or an effort level) → the exact upstream Arena display name; pins the Arena row for that provider row, and a pinned name absent from the cache reports `alias_not_found` |
 | `skills.improvement` | `"off"`/`"observe"`/`"suggest"` | `"suggest"` | Mode for the finished-turn loop only (D-37): `off` neither observes nor learns; `observe` logs one `skill_observe` line per eligible finished turn that shows a signal; `suggest` (the default, labelled *Learn* on the Skills page) applies what the loop learns at once, and the owner reverts. Skills admin routes and the Skills page stay up in every mode — choosing `off` does not hide them. Projected and writable through `GET`/`PATCH /api/settings`; an illegal value is `400` naming the key. The hooks read the mode on each finished turn, so changes apply without a restart. See [Skill improvement](skills.md) |
@@ -744,6 +747,8 @@ the agent is usable. `restart` and `logout` print the agent's state before
 and after. `authenticate` without `--method` lists the agent's sign-in
 methods. A method that runs in a terminal is refused here: sign in with it
 from Settings → Agents in the web app.
+Updating an agent has no command: open it in Settings → Providers → ACP
+agents in the web app.
 
 Flags for `add`/`set`: `--name`, `--command`, `--arg` (repeat; replaces all
 arguments on `set`), `--clear-args`, `--env NAME=VALUE` (repeat; the value

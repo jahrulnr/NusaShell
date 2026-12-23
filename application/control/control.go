@@ -791,6 +791,7 @@ func (a *App) steerSend(ctx context.Context, self string, info drepo.Conversatio
 		Attachments: d.attachments,
 		Relay:       d.relay,
 		Event:       d.event,
+		Origin:      d.origin.Kind,
 	})
 	if err != nil {
 		return nil, nil, err

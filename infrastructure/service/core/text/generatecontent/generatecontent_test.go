@@ -85,6 +85,9 @@ func TestUnaryRoundtrip(t *testing.T) {
 		if r.Header.Get("x-goog-api-key") != "gkey-test" {
 			t.Error("missing x-goog-api-key header")
 		}
+		if got := r.Header.Get("User-Agent"); got != wire.UserAgent() {
+			t.Errorf("User-Agent = %q, want %q", got, wire.UserAgent())
+		}
 		captured = decodeReq(t, r)
 		json.NewEncoder(w).Encode(map[string]any{
 			"candidates": []any{map[string]any{

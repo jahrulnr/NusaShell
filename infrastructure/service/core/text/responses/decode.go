@@ -71,6 +71,10 @@ func decodeResponse(rb *ResponseBody) (entity.Message, decodeMeta, error) {
 		case "reasoning":
 			for _, s := range it.Summary {
 				if s.Type == "summary_text" {
+					// Each part is its own titled section.
+					if reasoning.Len() > 0 {
+						reasoning.WriteString("\n\n")
+					}
 					reasoning.WriteString(s.Text)
 				}
 			}

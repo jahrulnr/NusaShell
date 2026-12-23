@@ -38,6 +38,8 @@ type modelDTO struct {
 	Seed             *int64   `json:"seed,omitempty"`
 	StopSequences    []string `json:"stopSequences,omitempty"`
 	Effort           string   `json:"effort,omitempty"`
+	ReasoningSummary string   `json:"reasoningSummary,omitempty"`
+	Verbosity        string   `json:"verbosity,omitempty"`
 	ModelType        string   `json:"modelType,omitempty"`
 	// Listed marks the entries the chat picker offers — the shared
 	// ModelListedInPicker floor, so every client surface applies the
@@ -113,6 +115,8 @@ func toModel(aggregator enum.Aggregator, m entity.Model) modelDTO {
 		PresencePenalty:     m.PresencePenalty(),
 		FrequencyPenalty:    m.FrequencyPenalty(),
 		Seed:                m.Seed(),
+		ReasoningSummary:    m.ReasoningSummary().String(),
+		Verbosity:           m.Verbosity().String(),
 		ModelType:           m.ModelType().String(),
 		Listed:              appprovider.ModelListedInPicker(m),
 		ContextWindow:       m.ContextWindow(),

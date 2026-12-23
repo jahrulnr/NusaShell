@@ -449,6 +449,24 @@
   .sidepane-tab-label { display: none; }
 }
 
+/* The Files pane's bottom bar drops its words when the pane has no room,
+   keeping the icons and their aria-labels. */
+.files-pane { container: files-pane / inline-size; }
+@container files-pane (inline-size < 460px) {
+  .filesbar-label { display: none; }
+}
+
+/* The keyboard-active row carries a ring while the list holds focus; the
+   marker sits on the windowed row wrapper, the ring on the file row. With
+   an active row on screen the list's own focus ring steps aside — two
+   rings for one row read as a bug. */
+.files-pane .windowed-list:focus [data-windowed-row][data-active="true"] [data-file-row] {
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.files-pane .windowed-list:focus:has([data-windowed-row][data-active="true"]) {
+  outline: none;
+}
+
 /* Settings → Skills shares one pane between the catalog and the detail.
    The pane is the container: at 880px of pane width they sit side by side —
    the catalog 272–300px, the detail the rest. Narrower, the catalog is the

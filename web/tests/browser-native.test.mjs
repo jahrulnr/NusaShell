@@ -86,6 +86,28 @@ async function mountNative(extra = {}) {
   return { host, opened, done: () => { render(null, host); host.remove(); } };
 }
 
+async function mountStatefulNative() {
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  const originalGetElementById = doc.getElementById;
+  // The component's focus-after-create path uses the browser API; the
+  // minimal DOM shim supplies activeElement/focus but not this lookup.
+  doc.getElementById = (id) => [...host.querySelectorAll('input')].find((el) => el.getAttribute('id') === id) || null;
+  const r = room('c1');
+  function Panel() {
+    const b = useBrowser(r, 'browser', () => {});
+    return html`<${BrowserPanel} room=${r} browser=${b} />`;
+  }
+  render(html`<${Panel} />`, host);
+  await until('stateful native status and toolbar', () => addressInput(host) && labelled(host, 'New tab'));
+  return { host, done: () => {
+    render(null, host);
+    host.remove();
+    if (originalGetElementById === undefined) delete doc.getElementById;
+    else doc.getElementById = originalGetElementById;
+  } };
+}
+
 // mountLive renders the chromedp panel and answers its socket with a state
 // frame, the same drive the live-view tests use.
 async function mountLive(tabs, extraState = {}) {
@@ -387,6 +409,112 @@ test('the native status poll runs once a second, one in flight, and stops on unm
   const at = statusCalls;
   await sleep(1300);
   assert.equal(statusCalls, at, 'the poll kept running after unmount');
+});
+
+test('New tab clears and focuses the address immediately, survives blank status, and submits typed address', async () => {
+  setUA(DESKTOP_UA);
+  let status = {
+    open: true, native: true, profile: 'default', tabs: TABS,
+    page: { url: 'https://a.test/', title: 'Alpha', width: 1280, height: 800 },
+  };
+  let statusGets = 0, statusInFlight = 0;
+  mockApi({
+    'GET /api/conversations/c1/browser': async () => {
+      statusGets++; statusInFlight++;
+      try { await Promise.resolve(); return status; } finally { statusInFlight--; }
+    },
+    'GET /api/browser/history': { data: [] },
+    'POST /api/conversations/c1/browser/tabs': () => {
+      status = {
+        ...status,
+        page: { url: 'about:blank', title: 'about:blank', width: 1280, height: 800 },
+        tabs: [...TABS.map((tab) => ({ ...tab, active: false })), { id: 't3', url: 'about:blank', title: 'New tab', active: true }],
+      };
+      return { ok: true };
+    },
+    'POST /api/conversations/c1/browser': (call) => {
+      status = { ...status, page: { ...status.page, url: call.body.url, title: 'Two' } };
+      return status;
+    },
+  });
+  const { host, done } = await mountStatefulNative();
+  await until('initial status and native poll settled', () => statusGets >= 2 && statusInFlight === 0);
+  calls.length = 0;
+  statusGets = 0;
+  try {
+    labelled(host, 'New tab').dispatchEvent(new Ev('click'));
+    await until('blank-tab POST then immediate status GET', () => {
+      const post = calls.findIndex((call) => call.method === 'POST' && call.url === '/api/conversations/c1/browser/tabs');
+      const get = calls.findIndex((call) => call.method === 'GET' && call.url === '/api/conversations/c1/browser');
+      return post >= 0 && get > post;
+    });
+    const postAt = calls.findIndex((call) => call.method === 'POST' && call.url === '/api/conversations/c1/browser/tabs');
+    const getAt = calls.findIndex((call) => call.method === 'GET' && call.url === '/api/conversations/c1/browser');
+    assert.ok(getAt > postAt, 'status was not read after the new-tab POST');
+    assert.equal(calls.filter((call) => call.method === 'GET' && call.url === '/api/conversations/c1/browser').length, 1,
+      'New tab did not issue exactly one immediate status read');
+    const panelState = () => {
+      const address = addressInput(host);
+      const tab = host.querySelector('[id="browser-tab-t3"]');
+      return { value: address?.value ?? address?.getAttribute('value'), addressId: address?.getAttribute('id'), focusedId: doc.activeElement?.getAttribute?.('id'), selected: tab?.getAttribute('aria-selected'), foundById: doc.getElementById('browser-address') === address };
+    };
+    await until('new tab selected and focused address cleared', () => {
+      const address = addressInput(host);
+      const tab = host.querySelector('[id="browser-tab-t3"]');
+      return (address?.value ?? address?.getAttribute('value')) === '' && doc.activeElement === address && tab?.getAttribute('aria-selected') === 'true';
+    }).catch((error) => { throw new Error(`${error.message}: ${JSON.stringify(panelState())}`); });
+    assert.equal(status.page.url, 'about:blank', 'status did not answer with the new blank page');
+    assert.equal(addressInput(host).value ?? addressInput(host).getAttribute('value'), '', 'about:blank status replaced the edited empty address');
+    assert.equal(state.toasts.length, 0, 'New tab showed an error toast');
+
+    const address = addressInput(host);
+    address.value = 'https://two.test/path';
+    address.dispatchEvent(new Ev('input'));
+    await sleep(20);
+    address.closest('form').dispatchEvent(new Ev('submit'));
+    await until('typed address POST', () => calls.some((call) => call.method === 'POST' && call.url === '/api/conversations/c1/browser'));
+    const navigate = calls.find((call) => call.method === 'POST' && call.url === '/api/conversations/c1/browser');
+    assert.deepEqual(navigate.body, { url: 'https://two.test/path' });
+  } finally { done(); }
+});
+
+test('blurring an untouched new-tab address restores the active page address', async () => {
+  setUA(DESKTOP_UA);
+  let status = {
+    open: true, native: true, profile: 'default', tabs: TABS,
+    page: { url: 'https://a.test/', title: 'Alpha', width: 1280, height: 800 },
+  };
+  let statusGets = 0, statusInFlight = 0;
+  mockApi({
+    'GET /api/conversations/c1/browser': async () => {
+      statusGets++; statusInFlight++;
+      try { await Promise.resolve(); return status; } finally { statusInFlight--; }
+    },
+    'GET /api/browser/history': { data: [] },
+    'POST /api/conversations/c1/browser/tabs': () => {
+      status = {
+        ...status,
+        page: { url: 'about:blank', title: 'about:blank', width: 1280, height: 800 },
+        tabs: [...TABS.map((tab) => ({ ...tab, active: false })), { id: 't3', url: 'about:blank', title: 'New tab', active: true }],
+      };
+      return { ok: true };
+    },
+  });
+  const { host, done } = await mountStatefulNative();
+  await until('initial status and native poll settled', () => statusGets >= 2 && statusInFlight === 0);
+  statusGets = 0;
+  try {
+    labelled(host, 'New tab').dispatchEvent(new Ev('click'));
+    await until('new blank tab status', () => host.querySelector('[id="browser-tab-t3"]')?.getAttribute('aria-selected') === 'true');
+    await until('address focused empty', () => doc.activeElement === addressInput(host)
+      && (addressInput(host).value ?? addressInput(host).getAttribute('value')) === '');
+    const address = addressInput(host);
+    address.blur();
+    // Preact stores this handler under the capitalized prop name in the test
+    // DOM shim, so the synthetic event preserves that spelling.
+    address.dispatchEvent(new Ev('Blur', { bubbles: true }));
+    await until('active address restored on blur', () => (addressInput(host).value ?? addressInput(host).getAttribute('value')) === 'about:blank');
+  } finally { done(); }
 });
 
 test('the native address bar navigates through the status POST, not a socket', async () => {
@@ -1309,5 +1437,35 @@ test("the shell's find shortcut opens the find row", async () => {
   try {
     fireEvent('nusashell:browser-find');
     await until('the find row', () => host.querySelector('[role="search"]'));
+  } finally { done(); }
+});
+
+test("the shell's popup-tab event immediately refreshes browser status", async () => {
+  setUA(DESKTOP_UA);
+  mockApi({ 'GET /api/conversations/c1/browser': { open: true, native: true, tabs: TABS, page: { url: 'https://a.test/' } } });
+  const { done } = await mountNative({ reload: () => api.browser('c1') });
+  try {
+    calls.length = 0;
+    fireEvent('nusashell:browser-tabs');
+    await until('the immediate browser status GET', () => calls.some((c) => c.method === 'GET' && c.url === '/api/conversations/c1/browser'));
+    assert.equal(calls.filter((c) => c.method === 'GET' && c.url === '/api/conversations/c1/browser').length, 1);
+  } finally { done(); }
+});
+
+test("the shell's open-tab event posts the address to the tabs route", async () => {
+  setUA(DESKTOP_UA);
+  mockApi({
+    'POST /api/conversations/c1/browser/tabs': { ok: true },
+    'GET /api/conversations/': { data: [] },
+    'GET /api/browser/profiles': { data: [] },
+    'POST /api/conversations/': { open: true, native: true, page: { url: 'https://a.test/' } },
+  });
+  const { done } = await mountNative();
+  try {
+    fireEvent('nusashell:browser-open', { detail: { url: 'https://x.test/a"b' } });
+    await until('the tabs POST', () => calls.some((c) => c.url === '/api/conversations/c1/browser/tabs'));
+    const post = calls.find((c) => c.url === '/api/conversations/c1/browser/tabs');
+    assert.equal(post.method, 'POST');
+    assert.deepEqual(post.body, { url: 'https://x.test/a"b' });
   } finally { done(); }
 });

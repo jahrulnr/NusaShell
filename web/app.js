@@ -11,7 +11,7 @@ import { ChatView, HomeView, MissingView } from './components/chat.js';
 import { SettingsView, SettingsNav } from './components/settings.js';
 import { TelemetryView } from './components/telemetry.js';
 import { LeaderboardView } from './components/leaderboard.js';
-import { ConfirmHost, Toasts } from './components/ui.js';
+import { ConfirmHost, NameConflictHost, Toasts } from './components/ui.js';
 import { installTooltips } from './lib/tooltip.js';
 import { FilePreview } from './components/preview.js';
 import { ProjectEditor } from './components/projects.js';
@@ -80,6 +80,7 @@ function App() {
       <${ProjectEditor} />
       <${Toasts} />
       <${ConfirmHost} />
+      <${NameConflictHost} />
     </div>
   </div>`;
 }

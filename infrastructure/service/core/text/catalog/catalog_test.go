@@ -11,6 +11,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 )
 
 func newProvider(t *testing.T, endpoint string, style enum.Style) *aggregate.Provider {
@@ -29,6 +30,9 @@ func TestListModelsCompletionMetadata(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer k" {
 			t.Error("api key must ride as a bearer token")
+		}
+		if got := r.Header.Get("User-Agent"); got != wire.UserAgent() {
+			t.Errorf("User-Agent = %q, want %q", got, wire.UserAgent())
 		}
 		json.NewEncoder(w).Encode(map[string]any{
 			"data": []map[string]any{
@@ -447,6 +451,9 @@ func TestListUpstreamsEscapesModelIDPath(t *testing.T) {
 	var rawQuery string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rawQuery = r.URL.RawQuery
+		if got := r.Header.Get("User-Agent"); got != wire.UserAgent() {
+			t.Errorf("User-Agent = %q, want %q", got, wire.UserAgent())
+		}
 		json.NewEncoder(w).Encode(map[string]any{
 			"data": map[string]any{"endpoints": []map[string]any{{"provider_name": "Alpha"}}},
 		})
@@ -822,5 +829,22 @@ func TestListModelsOpenRouterAsksForEveryOutput(t *testing.T) {
 	}
 	if query != "" {
 		t.Fatalf("a provider that is not OpenRouter was sent %q", query)
+	}
+}
+
+// An OpenAI provider offers its service tiers in the upstream layer without
+// asking the network, whatever shape the model id has.
+func TestListUpstreamsOffersOpenAIServiceTiers(t *testing.T) {
+	g := newProvider(t, "https://api.openai.com/v1", enum.StyleResponses)
+	got, err := New(nil).ListUpstreams(t.Context(), g, "k", "gpt-6.1-sol")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var slugs []string
+	for _, u := range got {
+		slugs = append(slugs, u.Slug)
+	}
+	if want := "default,flex,priority,ultrafast"; strings.Join(slugs, ",") != want {
+		t.Fatalf("tiers = %v, want %s", slugs, want)
 	}
 }

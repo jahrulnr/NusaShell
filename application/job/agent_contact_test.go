@@ -25,6 +25,10 @@ type approveStub struct {
 	approve dservice.Approver
 }
 
+func (s *approveStub) Exclusive(ctx context.Context, _ string, fn func(context.Context) error) error {
+	return fn(ctx)
+}
+
 func (s *approveStub) Prompt(_ context.Context, p dservice.AgentPrompt, _ event.TurnEventHandler, approve dservice.Approver) error {
 	s.mu.Lock()
 	cp := p
@@ -491,6 +495,10 @@ func TestAgentTurnContactInputDeniedRejectsAttached(t *testing.T) {
 type relayScopeStub struct {
 	dservice.AgentRuntime
 	during func()
+}
+
+func (s *relayScopeStub) Exclusive(ctx context.Context, _ string, fn func(context.Context) error) error {
+	return fn(ctx)
 }
 
 func (s *relayScopeStub) Prompt(_ context.Context, p dservice.AgentPrompt, _ event.TurnEventHandler, _ dservice.Approver) error {

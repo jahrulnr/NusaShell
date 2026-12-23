@@ -22,7 +22,7 @@
 //
 // Usage:
 //   xvfb-run -a -s '-screen 0 1600x1080x24' \
-//     node tests/desktop-native-e2e.mjs [--electron /path/to/electron] [--keep]
+//     node tests/desktop-native-e2e.mjs [--electron /path/to/electron] [--keep] [--only <prefix>]
 //
 // The script starts its own Xvfb when DISPLAY is unset. ELECTRON_PATH or
 // --electron selects the binary; the default is
@@ -53,6 +53,15 @@ const opt = (name) => {
   return i >= 0 ? args[i + 1] : undefined;
 };
 const keep = flag('--keep') || process.env.NUSASHELL_E2E_KEEP === '1';
+const onlyPrefix = opt('--only') || '';
+const setupChecks = new Set([
+  'C1 Core answers /api/health ok on the scratch port',
+  'C2 Electron attached: exactly one nusashell serve, pid unchanged',
+  'C3 registration heartbeat logged exactly once within 10s',
+  'C4 credential file exists, mode 0600, 64-hex',
+  'rooms A and B minted through turn.send',
+]);
+const shouldRunCheck = (name) => !onlyPrefix || setupChecks.has(name) || name.startsWith(onlyPrefix);
 
 function resolveElectron() {
   const candidate = opt('--electron') || process.env.ELECTRON_PATH ||
@@ -105,6 +114,7 @@ function record(name, status, detail = '') {
   console.log(`${status === 'PASS' ? '  ok  ' : status === 'FAIL' ? 'FAIL  ' : 'ENV   '} ${name}${detail ? ` — ${detail}` : ''}`);
 }
 async function check(name, fn) {
+  if (!shouldRunCheck(name)) return;
   try {
     const detail = await fn();
     record(name, 'PASS', typeof detail === 'string' ? detail : '');
@@ -113,6 +123,7 @@ async function check(name, fn) {
   }
 }
 function checkEnv(name, missing, fn) {
+  if (!shouldRunCheck(name)) return Promise.resolve();
   if (missing) {
     record(name, 'FAILED-ENVIRONMENT', missing);
     return Promise.resolve();
@@ -303,6 +314,7 @@ function makeWS(socket, res) {
 
 // mintRoom creates a real room through the Core's own route — a
 // turn.send with conversationId null over /api/ws — and returns its id.
+const mintedRooms = [];
 async function mintRoom(coreURL, corePort, providerId, modelId, wsDir) {
   const ws = await wsConnect(`ws://127.0.0.1:${corePort}/api/ws`, {
     headers: { Origin: coreURL },
@@ -319,6 +331,7 @@ async function mintRoom(coreURL, corePort, providerId, modelId, wsDir) {
     const convID = terminal.conversationId ||
       frames.find((f) => f.conversationId)?.conversationId;
     assert.ok(convID, `no conversationId minted: ${JSON.stringify(terminal).slice(0, 300)}`);
+    mintedRooms.push(convID);
     return { convID, terminalType: terminal.type };
   } finally {
     ws.close();
@@ -333,6 +346,8 @@ let authBOrigin;
 const authServers = [];
 const authHits = [];
 const fixtureLog = [];
+const p392Posts = [];
+let p392AuthOrigin = '';
 const FIXTURE_TITLES = { '/one': 'E2E Fixture One', '/two': 'E2E Fixture Two' };
 
 // P366 HTTP-auth page: 401 + WWW-Authenticate until the right Basic
@@ -373,6 +388,70 @@ function startFixture() {
     });
     fs.appendFileSync(path.join(evidenceDir, 'fixture-requests.log'),
       `${new Date().toISOString()} ${req.method} ${req.url} ua=${req.headers['user-agent'] || '-'}\n`);
+    if (pathname?.startsWith('/p392-')) {
+      const pages = {
+        '/p392-target': ['P392 Target', '<h1 id="p392-target">P392 target page</h1>'],
+        '/p392-close': ['P392 Closing popup', '<script>window.opener.document.title="P392 opener restored";window.close();</script>'],
+        '/p392-one': ['P392 First popup', '<h1>P392 first popup</h1>'],
+        '/p392-two': ['P392 Second popup', '<h1>P392 second popup</h1>'],
+        '/p392-ctrl-target': ['P392 Ctrl target', '<h1>P392 Ctrl target</h1>'],
+        '/p392-mobile-popup': ['P392 Mobile popup', '<h1 id="width"></h1><script>document.querySelector("#width").textContent=innerWidth;</script>'],
+        '/p392-alert': ['P392 Alert pending', '<script>alert("p392 popup alert");document.title="P392 Alert passed";</script><h1>Alert dismissed</h1>'],
+        '/p392-limit-target': ['P392 Limit target', '<h1>P392 limit target</h1>'],
+      };
+      const [pageTitle, content] = pages[pathname] || [];
+      if (pathname === '/p392-form') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(`<!doctype html><html><head><title>P392 POST form</title></head><body><form method="post" action="/p392-post" target="_blank"><input name="field" value="p392-form-value"><button id="p392-submit">Submit</button></form></body></html>`);
+        return;
+      }
+      if (pathname === '/p392-post' && req.method === 'POST') {
+        const chunks = [];
+        req.on('data', (c) => chunks.push(c));
+        req.on('end', () => {
+          const body = Buffer.concat(chunks).toString('utf8');
+          p392Posts.push({ ts: Date.now(), body, ua: req.headers['user-agent'] || '' });
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(`<!doctype html><html><head><title>P392 POST answer</title></head><body><h1 id="answer">${body}</h1></body></html>`);
+        });
+        return;
+      }
+      if (pathname === '/p392-blank-link' || pathname === '/p392-agent-link' || pathname === '/p392-limit') {
+        const label = pathname === '/p392-limit' ? 'Limit popup link' : 'Open target';
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(`<!doctype html><html><head><title>P392 Link opener</title><style>body{margin:0;height:100vh;display:flex;align-items:center;justify-content:center}</style></head><body><a id="p392-link" href="/p392-target" target="_blank">${label}</a></body></html>`);
+        return;
+      }
+      if (pathname === '/p392-window') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(`<!doctype html><html><head><title>P392 Opener</title></head><body><button id="p392-open" onclick="window.open('/p392-close')">Open then close</button></body></html>`);
+        return;
+      }
+      if (pathname === '/p392-double') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(`<!doctype html><html><head><title>P392 Double</title></head><body><button id="p392-open" onclick="window.open('/p392-one');window.open('/p392-two')">Open twice</button></body></html>`);
+        return;
+      }
+      if (pathname === '/p392-ctrl') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(`<!doctype html><html><head><title>P392 Ctrl opener</title></head><body><a id="p392-link" href="/p392-ctrl-target">Ctrl this link</a></body></html>`);
+        return;
+      }
+      if (pathname === '/p392-auto') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(`<!doctype html><html><head><title>P392 Auto popup</title><script>window.addEventListener('load',()=>window.open('/p392-target'));</script></head><body><button id="p392-input">Input without popup</button></body></html>`);
+        return;
+      }
+      if (pathname === '/p392-auth-link') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(`<!doctype html><html><head><title>P392 Auth link</title></head><body><a id="p392-link" href="${p392AuthOrigin}/auth" target="_blank">Open sign in</a></body></html>`);
+        return;
+      }
+      if (pathname === '/p392-mobile') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(`<!doctype html><html><head><title>P392 Mobile opener</title></head><body><button id="p392-open" onclick="window.open('/p392-mobile-popup')">Open mobile popup</button></body></html>`);
+        return;
+      }
+      if (pathname === '/p392-alert-opener') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(`<!doctype html><html><head><title>P392 Alert opener</title></head><body><button id="p392-open" onclick="window.open('/p392-alert')">Open alert popup</button></body></html>`);
+        return;
+      }
+      if (pageTitle) {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${pageTitle}</title></head><body>${content}</body></html>`);
+        return;
+      }
+    }
     if (title) {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
         .end(`<!doctype html><html><head><meta charset="utf-8"><title>${title}</title></head><body><h1>${title}</h1></body></html>`);
@@ -527,29 +606,40 @@ function startProvider() {
       fs.appendFileSync(path.join(evidenceDir, 'provider-requests.log'),
         `${new Date().toISOString()} POST ${req.url}\n`);
       providerRequests.push({ ts: Date.now(), body: raw });
-      // P366c/d: a user line "E2E-NAV <url>" earns one browser_navigate
-      // tool call for that url; once the tool result is back in the
-      // request the model closes with "e2e ok". Every other request —
-      // room mints included — gets "e2e ok".
-      let navURL = null;
+      // E2E-NAV, E2E-CLICK, E2E-INIT and E2E-SNAPSHOT exercise the
+      // corresponding agent tools through a real Core turn; after the
+      // tool result comes back, the mock closes with "e2e ok".
+      let toolName = '';
+      let toolArgs = {};
       try {
         const messages = JSON.parse(raw).messages || [];
-        if (!messages.some((m) => m && m.role === 'tool')) {
-          const user = [...messages].reverse().find((m) => m && m.role === 'user');
+        let lastUser = -1;
+        for (let i = messages.length - 1; i >= 0; i--) {
+          if (messages[i]?.role === 'user') { lastUser = i; break; }
+        }
+        const toolResultAfterUser = messages.slice(lastUser + 1).some((m) => m?.role === 'tool');
+        if (lastUser >= 0 && !toolResultAfterUser) {
+          const user = messages[lastUser];
           const text = typeof user?.content === 'string' ? user.content : JSON.stringify(user?.content || '');
-          const m = text.match(/E2E-NAV\s+(\S+)/);
-          if (m) navURL = m[1];
+          const nav = text.match(/E2E-NAV\s+(\S+)/);
+          const click = text.match(/E2E-CLICK\s+([\d.]+)\s+([\d.]+)/);
+          if (nav) { toolName = 'browser_navigate'; toolArgs = { url: nav[1] }; }
+          else if (click) { toolName = 'browser_click'; toolArgs = { x: Number(click[1]), y: Number(click[2]), button: 'left' }; }
+          else if (/E2E-INIT/.test(text)) {
+            toolName = 'browser_add_init_script';
+            toolArgs = { source: 'window.__p392Init = "ready";', id: 'p392-popup-init', runImmediately: true };
+          } else if (/E2E-SNAPSHOT/.test(text)) { toolName = 'browser_snapshot'; }
         }
       } catch { /* an unparseable body still gets the canned reply */ }
-      const message = navURL
+      const message = toolName
         ? { role: 'assistant', tool_calls: [{
             id: `call_${randomUUID().slice(0, 8)}`, type: 'function',
-            function: { name: 'browser_navigate', arguments: JSON.stringify({ url: navURL }) },
+            function: { name: toolName, arguments: JSON.stringify(toolArgs) },
           }] }
         : { role: 'assistant', content: 'e2e ok' };
       const body = JSON.stringify({
         id: 'chatcmpl-e2e', object: 'chat.completion', created: 0, model: 'm1',
-        choices: [{ index: 0, message, finish_reason: navURL ? 'tool_calls' : 'stop' }],
+        choices: [{ index: 0, message, finish_reason: toolName ? 'tool_calls' : 'stop' }],
         usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 },
       });
       res.writeHead(200, { 'Content-Type': 'application/json' }).end(body);
@@ -1096,7 +1186,7 @@ async function cdpBrowserClose(wsURL, timeoutMs = 5000) {
 
 // cdpEvaluate runs Runtime.evaluate on one DevTools page target — the
 // same call the shell's slot probe uses — and returns the value.
-async function cdpEvaluate(wsURL, expression, timeoutMs = 10000) {
+async function cdpEvaluate(wsURL, expression, timeoutMs = 10000, awaitPromise = false) {
   const ws = await wsConnect(wsURL, { timeoutMs });
   try {
     const id = 1;
@@ -1105,7 +1195,7 @@ async function cdpEvaluate(wsURL, expression, timeoutMs = 10000) {
       ws.on('message', (msg) => {
         if (msg && msg.id === id) { clearTimeout(timer); resolve(msg); }
       });
-      ws.send({ id, method: 'Runtime.evaluate', params: { expression, returnByValue: true } });
+      ws.send({ id, method: 'Runtime.evaluate', params: { expression, returnByValue: true, awaitPromise } });
     });
     if (reply.error) throw new Error(`Runtime.evaluate: ${reply.error.message}`);
     if (reply.result?.exceptionDetails) {
@@ -3092,6 +3182,422 @@ try {
     assert.ok(authHits.filter((h) => h.ts >= since && h.path === '/auth').length >= 1,
       'the site saw no new request after reload');
     return `stop cleared the prompt; reload -> new /auth request, new prompt ${again.id}`;
+  });
+
+  console.log('== P392: native tab adoption ==');
+
+  async function p392Pane(convID) {
+    const cdpWS = cdpBrowserWS('electron1.log');
+    assert.ok(cdpWS, 'no DevTools websocket URL in electron1.log');
+    const mainPage = await openBrowserPane(cdpWS, convID);
+    const winId = await waitFor('visible Electron shell window', async () => {
+      try { return shellWindowId(electron1.pid); } catch { return null; }
+    }, 10000, 100);
+    execFileSync('xdotool', ['windowsize', '--sync', winId, '1040', '760']);
+    return { winId, mainPage };
+  }
+  async function p392Tabs(convID) {
+    const r = await browserTabsList(convID);
+    assert.equal(r.status, 200, `tabs -> ${r.status}: ${JSON.stringify(r.body).slice(0, 240)}`);
+    return r.body?.data || [];
+  }
+  async function p392Active(convID) {
+    const tabs = await p392Tabs(convID);
+    const active = tabs.find((t) => t.active);
+    assert.ok(active?.id, `no active tab in ${convID}: ${JSON.stringify(tabs)}`);
+    return { tabs, active };
+  }
+  async function p392ClearTabs() {
+    for (const id of mintedRooms) {
+      for (let attempt = 0; attempt < 16; attempt++) {
+        const tabs = await p392Tabs(id).catch(() => []);
+        if (!tabs.length) break;
+        try {
+          await bridgeMcp(p1Endpoint(), bridgeTokenOverride, 'native_browser_close', { roomId: id, tabId: tabs[0].id });
+        } catch (error) {
+          if (!String(error?.message || error).includes('tab_not_found')) throw error;
+        }
+      }
+    }
+  }
+  async function p392ShellClick(winId, mainPage, selector, { ctrl = false } = {}) {
+    const point = await cdpEvaluate(mainPage.webSocketDebuggerUrl, `(() => {
+      const el = document.querySelector(${JSON.stringify(selector)});
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+    })()`);
+    assert.ok(point, `shell element not found: ${selector}`);
+    execFileSync('xdotool', ['mousemove', '--sync', '--window', winId, String(point.x), String(point.y)]);
+    if (ctrl) execFileSync('xdotool', ['keydown', 'ctrl']);
+    execFileSync('xdotool', ['click', '1']);
+    if (ctrl) execFileSync('xdotool', ['keyup', 'ctrl']);
+  }
+  async function p392PageClick(winId, mainPage, page, selector, { ctrl = false } = {}) {
+    const pagePoint = await cdpEvaluate(page.webSocketDebuggerUrl, `(() => {
+      const el = document.querySelector(${JSON.stringify(selector)});
+      if (!el) return null;
+      el.scrollIntoView({ block: 'center', inline: 'center' });
+      const r = el.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: innerWidth, h: innerHeight };
+    })()`);
+    assert.ok(pagePoint, `page element not found: ${selector}`);
+    const slot = await cdpEvaluate(mainPage.webSocketDebuggerUrl, `(() => {
+      const r = document.querySelector('[data-native-browser-slot]')?.getBoundingClientRect();
+      return r ? { x: r.x, y: r.y, w: r.width, h: r.height } : null;
+    })()`);
+    assert.ok(slot && slot.w > 100 && slot.h > 100, `native browser slot missing: ${JSON.stringify(slot)}`);
+    const x = Math.round(slot.x + pagePoint.x * slot.w / pagePoint.w);
+    const y = Math.round(slot.y + pagePoint.y * slot.h / pagePoint.h);
+    execFileSync('xdotool', ['mousemove', '--sync', '--window', winId, String(x), String(y)]);
+    if (ctrl) execFileSync('xdotool', ['keydown', 'ctrl']);
+    execFileSync('xdotool', ['click', '1']);
+    if (ctrl) execFileSync('xdotool', ['keyup', 'ctrl']);
+  }
+  async function p392FixturePage(pathname) {
+    const pages = await cdpPageTargets(cdpBrowserWS('electron1.log'));
+    return fixturePage(pages, pathname);
+  }
+  async function p392WaitPanelSettled(mainPage, convID, tabID, title, pathname) {
+    const settled = await waitFor(`selected tab ${tabID} titled ${title} with visible native page`, async () => {
+      const status = await browserStatus(convID).catch(() => null);
+      const tab = status?.body?.tabs?.find((item) => item.id === tabID);
+      if (!tab?.active || tab.title !== title) return null;
+      const ui = await cdpEvaluate(mainPage.webSocketDebuggerUrl, `(() => {
+        const el = document.getElementById(${JSON.stringify(`browser-tab-${tabID}`)});
+        const slot = document.querySelector('[data-native-browser-slot]');
+        return { selected: el?.getAttribute('aria-selected'), label: el?.textContent.trim(), slotTab: slot?.getAttribute('data-tab-id') };
+      })()`).catch(() => null);
+      if (ui?.selected !== 'true' || !ui.label?.includes(title) || ui.slotTab !== tabID) return null;
+      const page = await p392FixturePage(pathname).catch(() => null);
+      if (!page) return null;
+      const view = await cdpViewState(page.webSocketDebuggerUrl).catch(() => null);
+      return view?.state === 'visible' && view.w > 100 && view.h > 100 ? { tab, ui, view } : null;
+    }, 5000, 60);
+    await cdpEvaluate(mainPage.webSocketDebuggerUrl,
+      'new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))', 5000, true);
+    return settled;
+  }
+  async function p392AgentTurn(convID, content, expectedTool) {
+    const mark = providerRequests.length;
+    const ws = await wsConnect(`ws://127.0.0.1:${corePort}/api/ws`, { headers: { Origin: coreURL } });
+    let terminal;
+    try {
+      const pending = ws.waitTerminal(120000);
+      ws.send({
+        type: 'turn.send', requestId: `e2e-p392-${randomUUID().slice(0, 8)}`,
+        conversationId: convID,
+        payload: { providerId: 'gw-e2e', modelId: 'm1', content, workspace: wsDir },
+      });
+      ({ terminal } = await pending);
+    } finally { ws.close(); }
+    assert.equal(terminal.type, 'turn.completed', `agent turn ${terminal.type}: ${JSON.stringify(terminal).slice(0, 300)}`);
+    const calls = providerRequests.slice(mark).flatMap((r) => {
+      try { return JSON.parse(r.body).messages || []; } catch { return []; }
+    });
+    assert.ok(calls.length >= 2, `provider saw no tool round-trip for ${content}`);
+    const msgs = await httpJSON(`${coreOrigin()}/api/conversations/${convID}/messages?start=0&limit=100`);
+    const toolCalls = (msgs.body?.messages || []).flatMap((m) => m.toolCalls || []);
+    const call = toolCalls.find((c) => c.name === expectedTool);
+    assert.ok(call, `no ${expectedTool} call recorded: ${JSON.stringify(toolCalls.map((c) => c.name))}`);
+    assert.notEqual(call.status, 'failed', `${expectedTool} failed: ${call.output}`);
+    return call;
+  }
+
+  await check('P392a plus opens active blank tab, focuses an empty address, then navigates it', async () => {
+    await p392ClearTabs();
+    const room = await mintRoom(coreURL, corePort, 'gw-e2e', 'm1', wsDir);
+    const nav = await browserOpen(room.convID, `${fixtureOrigin}/one`);
+    assert.equal(nav.status, 200, `initial page -> ${nav.status}`);
+    await waitTitle(room.convID, FIXTURE_TITLES['/one']);
+    const { winId, mainPage } = await p392Pane(room.convID);
+    const first = (await p392Active(room.convID)).active;
+    await p392ShellClick(winId, mainPage, 'button[aria-label="New tab"]');
+    const blank = await waitFor('active about:blank tab after plus', async () => {
+      const { active, tabs } = await p392Active(room.convID);
+      const status = await browserStatus(room.convID);
+      if (tabs.length === 2 && status.body?.page?.url === 'about:blank' && active.url === 'about:blank') return { active, tabs, status };
+      return null;
+    }, 5000, 100);
+    const uiTabState = async () => cdpEvaluate(mainPage.webSocketDebuggerUrl, `(() => ({
+      tabs: [...document.querySelectorAll('[role=tab]')].map((el) => ({ id: el.id, selected: el.getAttribute('aria-selected'), label: el.textContent.trim() })),
+      address: document.querySelector('#browser-address')?.value ?? null,
+      focused: document.activeElement === document.querySelector('#browser-address'),
+      alerts: [...document.querySelectorAll('[role=alert]')].map((x) => x.innerText).join(' '),
+      text: document.body.innerText.slice(0, 500),
+    }))()`);
+    const rendered = await waitFor('empty focused address and selected blank tab in Browser panel', async () => {
+      const ui = await uiTabState().catch(() => null);
+      return ui?.tabs.some((t) => t.id === `browser-tab-${blank.active.id}` && t.selected === 'true')
+        && ui.address === '' && ui.focused ? ui : null;
+    }, 5000, 100).catch(async (error) => {
+      throw new Error(`${error.message}; expected-tab=browser-tab-${blank.active.id}; browser-panel=${JSON.stringify(await uiTabState().catch((e) => ({ error: String(e) })))}`);
+    });
+    assert.equal(rendered.alerts.trim(), '', `an error toast/alert appeared: ${rendered.alerts}`);
+    captureWindow(winId, path.join(evidenceDir, 'p392-plus-blank.png'));
+    // New tab leaves the address input focused. Do not click it again: that
+    // would hide the regression where typing landed in the previous tab.
+    execFileSync('xdotool', ['type', '--clearmodifiers', '--delay', '1', `${fixtureOrigin}/two`]);
+    execFileSync('xdotool', ['key', 'Return']);
+    await waitTitle(room.convID, FIXTURE_TITLES['/two']);
+    const { active, tabs } = await p392Active(room.convID);
+    assert.equal(active.id, blank.active.id, 'address entry navigated a different tab');
+    const original = tabs.find((tab) => tab.id === first.id);
+    assert.ok(original?.url?.endsWith('/one'), `first tab changed from /one: ${JSON.stringify(original)}`);
+    assert.equal(original.active, false, 'the original first tab remained active');
+    return `active ${active.id} started blank; address bar loaded /two; original ${first.id} stayed on /one`;
+  });
+
+  await check('P392b owner _blank click opens an active tab within 2s', async () => {
+    await p392ClearTabs();
+    const room = await mintRoom(coreURL, corePort, 'gw-e2e', 'm1', wsDir);
+    await browserOpen(room.convID, `${fixtureOrigin}/p392-blank-link`);
+    await waitTitle(room.convID, 'P392 Link opener');
+    const { winId, mainPage } = await p392Pane(room.convID);
+    const page = await waitFor('P392 _blank opener target', () => p392FixturePage('/p392-blank-link'), 10000, 100);
+    const before = await p392Tabs(room.convID);
+    const clickedAt = Date.now();
+    await p392PageClick(winId, mainPage, page, '#p392-link');
+    const opened = await waitFor('new active P392 target', async () => {
+      const status = await browserStatus(room.convID).catch(() => null);
+      const tabs = await p392Tabs(room.convID).catch(() => []);
+      const active = tabs.find((t) => t.active);
+      return tabs.length === before.length + 1 && active?.url?.endsWith('/p392-target') && status?.body?.page?.title === 'P392 Target'
+        ? { active, tabs } : null;
+    }, 2000, 60);
+    const clickToActiveMs = Date.now() - clickedAt;
+    assert.ok(clickToActiveMs < 2000, `click-to-active took ${clickToActiveMs}ms`);
+    assert.equal(opened.active.title, 'P392 Target');
+    await p392WaitPanelSettled(mainPage, room.convID, opened.active.id, 'P392 Target', '/p392-target');
+    captureWindow(winId, path.join(evidenceDir, 'p392-blank-link.png'));
+    evidence('p392-click-to-active.json', { clickToActiveMs, tabs: opened.tabs });
+    return `click-to-active ${clickToActiveMs}ms; active ${opened.active.url}`;
+  });
+
+  await check('P392c window.open close restores opener, not later unrelated tab', async () => {
+    await p392ClearTabs();
+    const room = await mintRoom(coreURL, corePort, 'gw-e2e', 'm1', wsDir);
+    await browserOpen(room.convID, `${fixtureOrigin}/p392-window`);
+    await waitTitle(room.convID, 'P392 Opener');
+    const { winId, mainPage } = await p392Pane(room.convID);
+    const opener = (await p392Active(room.convID)).active;
+    await browserNewTab(room.convID, `${fixtureOrigin}/two`);
+    const unrelated = (await p392Active(room.convID)).active;
+    assert.notEqual(unrelated.id, opener.id);
+    await browserSelectTab(room.convID, opener.id);
+    const page = await waitFor('window.open opener page', () => p392FixturePage('/p392-window'), 10000, 100);
+    await p392PageClick(winId, mainPage, page, '#p392-open');
+    const restored = await waitFor('opener restored after popup close', async () => {
+      const s = await browserStatus(room.convID).catch(() => null);
+      const tabs = await p392Tabs(room.convID).catch(() => []);
+      return s?.body?.page?.title === 'P392 opener restored' && tabs.length === 2 && tabs.find((t) => t.active)?.id === opener.id
+        ? { s, tabs } : null;
+    }, 3000, 75);
+    await p392WaitPanelSettled(mainPage, room.convID, opener.id, 'P392 opener restored', '/p392-window');
+    captureWindow(winId, path.join(evidenceDir, 'p392-opener-back.png'));
+    return `opener ${opener.id} restored; later unrelated tab ${unrelated.id} remains`;
+  });
+
+  await check('P392d agent browser_click adopts tab and agent snapshot sees the page', async () => {
+    await p392ClearTabs();
+    const room = await mintRoom(coreURL, corePort, 'gw-e2e', 'm1', wsDir);
+    await browserOpen(room.convID, `${fixtureOrigin}/p392-agent-link`);
+    await waitTitle(room.convID, 'P392 Link opener');
+    await p392Pane(room.convID);
+    const before = await p392Tabs(room.convID);
+    await p392AgentTurn(room.convID, 'E2E-CLICK 0.5 0.5', 'browser_click');
+    const newTab = await waitFor('agent popup active tab', async () => {
+      const tabs = await p392Tabs(room.convID).catch(() => []);
+      const status = await browserStatus(room.convID).catch(() => null);
+      const active = tabs.find((t) => t.active);
+      return tabs.length === before.length + 1 && active?.url?.endsWith('/p392-target') && status?.body?.page?.title === 'P392 Target'
+        ? active : null;
+    }, 5000, 100);
+    const snapshot = await p392AgentTurn(room.convID, 'E2E-SNAPSHOT', 'browser_snapshot');
+    assert.match(snapshot.output || '', /P392 target page/i, `agent snapshot did not read target: ${(snapshot.output || '').slice(0, 300)}`);
+    return `agent click adopted ${newTab.url}; snapshot read P392 target page`;
+  });
+
+  await check('P392e popup without a recent click stays blocked', async () => {
+    await p392ClearTabs();
+    const room = await mintRoom(coreURL, corePort, 'gw-e2e', 'm1', wsDir);
+    const priorHits = fixtureLog.length;
+    await browserOpen(room.convID, `${fixtureOrigin}/p392-auto`);
+    await waitTitle(room.convID, 'P392 Auto popup');
+    const before = await p392Tabs(room.convID);
+    const requestAt = Date.now();
+    await waitFor('auto popup attempt to be processed', async () => fixtureLog.slice(priorHits).some((h) => h.path === '/p392-auto'), 3000, 100);
+    await waitFor('load-time popup remains blocked', async () => Date.now() - requestAt > 500 && (await p392Tabs(room.convID)).length === before.length, 3000, 100);
+    const { winId, mainPage } = await p392Pane(room.convID);
+    const page = await waitFor('auto popup page', () => p392FixturePage('/p392-auto'), 10000, 100);
+    await p392PageClick(winId, mainPage, page, '#p392-input');
+    await delay(5100);
+    const evalAt = Date.now();
+    const evalResult = await browserEvalRoute(room.convID, 'window.open("/p392-target")');
+    assert.equal(evalResult.status, 200, `browser eval -> ${evalResult.status}`);
+    const after = await waitFor('post-eval popup remains blocked', async () =>
+      Date.now() - evalAt > 300 && (await p392Tabs(room.convID)).length === before.length
+        ? await p392Tabs(room.convID) : null, 3000, 100);
+    assert.equal(after.length, before.length, 'window.open via eval created a tab after 5 seconds');
+    return `load-time and >5s post-input browser/eval window.open attempts left ${after.length} tab`;
+  });
+
+  await check('P392f two window.open calls in one click create exactly one tab', async () => {
+    await p392ClearTabs();
+    const room = await mintRoom(coreURL, corePort, 'gw-e2e', 'm1', wsDir);
+    await browserOpen(room.convID, `${fixtureOrigin}/p392-double`);
+    await waitTitle(room.convID, 'P392 Double');
+    const { winId, mainPage } = await p392Pane(room.convID);
+    const before = await p392Tabs(room.convID);
+    const page = await waitFor('double popup opener', () => p392FixturePage('/p392-double'), 10000, 100);
+    await p392PageClick(winId, mainPage, page, '#p392-open');
+    const result = await waitFor('one popup from double open', async () => {
+      const tabs = await p392Tabs(room.convID).catch(() => []);
+      const active = tabs.find((t) => t.active);
+      return tabs.length === before.length + 1 && active?.url?.endsWith('/p392-one') ? { tabs, active } : null;
+    }, 3000, 80);
+    assert.equal(result.tabs.length, before.length + 1);
+    return `exactly one new tab: ${result.active.url}`;
+  });
+
+  await check('P392g Ctrl-click normal link opens active tab and keeps opener', async () => {
+    await p392ClearTabs();
+    const room = await mintRoom(coreURL, corePort, 'gw-e2e', 'm1', wsDir);
+    await browserOpen(room.convID, `${fixtureOrigin}/p392-ctrl`);
+    await waitTitle(room.convID, 'P392 Ctrl opener');
+    const { winId, mainPage } = await p392Pane(room.convID);
+    const openerId = (await p392Active(room.convID)).active.id;
+    const before = await p392Tabs(room.convID);
+    const page = await waitFor('Ctrl-link page', () => p392FixturePage('/p392-ctrl'), 10000, 100);
+    await p392PageClick(winId, mainPage, page, '#p392-link', { ctrl: true });
+    const opened = await waitFor('Ctrl-click new active tab', async () => {
+      const tabs = await p392Tabs(room.convID).catch(() => []);
+      const active = tabs.find((t) => t.active);
+      return tabs.length === before.length + 1 && active?.url?.endsWith('/p392-ctrl-target') ? { tabs, active } : null;
+    }, 3000, 80);
+    assert.ok(opened.tabs.some((t) => t.id === openerId && t.url.endsWith('/p392-ctrl')),
+      'Ctrl-click changed or closed the opener page');
+    return `active ${opened.active.url}; opener ${openerId} stayed on /p392-ctrl`;
+  });
+
+  await check('P392h POST form target blank preserves body and answer', async () => {
+    await p392ClearTabs();
+    const room = await mintRoom(coreURL, corePort, 'gw-e2e', 'm1', wsDir);
+    await browserOpen(room.convID, `${fixtureOrigin}/p392-form`);
+    await waitTitle(room.convID, 'P392 POST form');
+    const { winId, mainPage } = await p392Pane(room.convID);
+    const page = await waitFor('POST form page', () => p392FixturePage('/p392-form'), 10000, 100);
+    const prior = p392Posts.length;
+    await p392PageClick(winId, mainPage, page, '#p392-submit');
+    const post = await waitFor('POST form payload', async () => p392Posts.slice(prior).find((p) => p.body.includes('field=p392-form-value')), 3000, 60);
+    const result = await waitFor('POST popup answer', async () => {
+      const s = await browserStatus(room.convID).catch(() => null);
+      const tabs = await p392Tabs(room.convID).catch(() => []);
+      return s?.body?.page?.title === 'P392 POST answer' && tabs.length === 2 && tabs.some((t) => t.active) ? s.body.page : null;
+    }, 3000, 80);
+    assert.match(post.body, /field=p392-form-value/);
+    assert.equal(result.title, 'P392 POST answer');
+    return `POST body ${post.body}; active popup shows the answer`;
+  });
+
+  await check('P392i popup inherits mobile viewport, UA, and agent init script', async () => {
+    await p392ClearTabs();
+    const room = await mintRoom(coreURL, corePort, 'gw-e2e', 'm1', wsDir);
+    await browserOpen(room.convID, `${fixtureOrigin}/p392-mobile`);
+    await waitTitle(room.convID, 'P392 Mobile opener');
+    const { winId, mainPage } = await p392Pane(room.convID);
+    const device = await browserDevice(room.convID, 'mobile');
+    assert.equal(device.status, 200, `mobile preset -> ${device.status}`);
+    const initCall = await p392AgentTurn(room.convID, 'E2E-INIT', 'browser_add_init_script');
+    assert.notEqual(initCall.status, 'failed', `init script failed: ${initCall.output}`);
+    const firstRequest = fixtureLog.length;
+    await p1Click(room.convID, '#p392-open');
+    const popup = await waitFor('mobile popup status', async () => {
+      const s = await browserStatus(room.convID).catch(() => null);
+      const tabs = await p392Tabs(room.convID).catch(() => []);
+      return s?.body?.page?.title === 'P392 Mobile popup' && tabs.length === 2 ? s : null;
+    }, 3000, 80);
+    const hit = await waitFor('mobile UA on popup first request', async () =>
+      fixtureLog.slice(firstRequest).find((h) => h.path === '/p392-mobile-popup') || null, 3000, 60);
+    assert.match(hit.ua, /iPhone|Android/i, `popup request did not carry mobile UA: ${hit.ua}`);
+    const popupTab = (await p392Active(room.convID)).active;
+    const initValue = await waitFor('popup init script value', async () =>
+      (await p1Eval(room.convID, 'window.__p392Init', popupTab.id).catch(() => null)) === 'ready' ? 'ready' : null,
+    2000, 100);
+    assert.equal(popup.body.page.width, 390,
+      `popup viewport width ${popup.body.page.width}, wanted mobile preset 390; first request UA=${hit.ua}; init=${initValue}; page=${JSON.stringify(popup.body.page)} tabs=${JSON.stringify(popup.body.tabs)}`);
+    return `page width ${popup.body.page.width}; first request UA ${hit.ua}; init script ran`;
+  });
+
+  await check('P392j alert in popup is dismissed and the tab remains navigable', async () => {
+    await p392ClearTabs();
+    const room = await mintRoom(coreURL, corePort, 'gw-e2e', 'm1', wsDir);
+    await browserOpen(room.convID, `${fixtureOrigin}/p392-alert-opener`);
+    await waitTitle(room.convID, 'P392 Alert opener');
+    const { winId, mainPage } = await p392Pane(room.convID);
+    const before = await p392Tabs(room.convID);
+    const page = await waitFor('alert popup opener', () => p392FixturePage('/p392-alert-opener'), 10000, 100);
+    await p392PageClick(winId, mainPage, page, '#p392-open');
+    const alerted = await waitFor('alert script title after dismissal', async () => {
+      const s = await browserStatus(room.convID).catch(() => null);
+      const tabs = await p392Tabs(room.convID).catch(() => []);
+      return s?.body?.page?.title === 'P392 Alert passed' && tabs.length === before.length + 1 ? s : null;
+    }, 3000, 80);
+    const activeId = (await p392Active(room.convID)).active.id;
+    const nav = await browserOpen(room.convID, `${fixtureOrigin}/two`);
+    assert.equal(nav.status, 200, `navigate after alert -> ${nav.status}`);
+    await waitTitle(room.convID, FIXTURE_TITLES['/two']);
+    assert.equal((await p392Active(room.convID)).active.id, activeId, 'navigate after alert changed tabs');
+    return `alert dismissed; popup tab navigated to /two`;
+  });
+
+  await check('P392k _blank 401 opens active sign-in prompt and answers over REST', async () => {
+    await p392ClearTabs();
+    const room = await mintRoom(coreURL, corePort, 'gw-e2e', 'm1', wsDir);
+    p392AuthOrigin = await startAuthServer();
+    await browserOpen(room.convID, `${fixtureOrigin}/p392-auth-link`);
+    await waitTitle(room.convID, 'P392 Auth link');
+    const { winId, mainPage } = await p392Pane(room.convID);
+    const page = await waitFor('auth _blank link page', () => p392FixturePage('/p392-auth-link'), 10000, 100);
+    await p392PageClick(winId, mainPage, page, '#p392-link');
+    const prompt = await waitFor('active popup auth prompt', async () => {
+      const s = await browserStatus(room.convID).catch(() => null);
+      const tabs = await p392Tabs(room.convID).catch(() => []);
+      return s?.body?.authPrompt?.id && tabs.length === 2 && tabs.some((t) => t.active) ? s.body.authPrompt : null;
+    }, 3000, 80);
+    const tabId = (await p392Active(room.convID)).active.id;
+    const answer = await browserAuth(room.convID, { id: prompt.id, cancel: false, username: 'e2e', password: 'e2e-pass' });
+    assert.equal(answer.status, 200, `auth answer -> ${answer.status}`);
+    await waitTitle(room.convID, 'E2E Auth OK');
+    return `active popup prompt ${prompt.id} answered over REST; auth page loaded`;
+  });
+
+  await check('P392l tab limit click shows exact toast and creates no tab', async () => {
+    await p392ClearTabs();
+    const rooms = [];
+    for (let i = 0; i < 12; i++) rooms.push((await mintRoom(coreURL, corePort, 'gw-e2e', 'm1', wsDir)).convID);
+    for (let i = 0; i < rooms.length; i++) {
+      const r = await browserOpen(rooms[i], `${fixtureOrigin}/${i === 0 ? 'p392-limit' : 'two'}`);
+      assert.equal(r.status, 200, `tab ${i + 1} open -> ${r.status}: ${JSON.stringify(r.body).slice(0, 200)}`);
+    }
+    const allTabs = async () => (await Promise.all(rooms.map((id) => p392Tabs(id)))).flat();
+    const before = await waitFor('12 desktop tabs', async () => {
+      const tabs = await allTabs();
+      return tabs.length === 12 ? tabs : null;
+    }, 10000, 100);
+    const { winId, mainPage } = await p392Pane(rooms[0]);
+    const page = await waitFor('tab-limit link page', () => p392FixturePage('/p392-limit'), 10000, 100);
+    await p392PageClick(winId, mainPage, page, '#p392-link');
+    const toast = await waitFor('tab limit error toast', async () => {
+      const text = await cdpEvaluate(mainPage.webSocketDebuggerUrl, 'document.body.innerText').catch(() => '');
+      return text.includes('the desktop browser has too many tabs open; close one and try again') ? text : null;
+    }, 3000, 75);
+    const after = await allTabs();
+    assert.equal(after.length, before.length, `tab count changed ${before.length} -> ${after.length}`);
+    captureWindow(winId, path.join(evidenceDir, 'p392-limit.png'));
+    evidence('p392-limit.json', { before: before.length, after: after.length, toast });
+    await p392ClearTabs();
+    return `12 tabs before/after; exact tab-limit toast visible`;
   });
 
   console.log('== C11: graceful quit releases the lease ==');

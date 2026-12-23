@@ -248,6 +248,7 @@ func New(
 	// A harness turn that leaves a warm prompt cache arms the idle fold
 	// through this hook; nil deps (tests) simply never call it.
 	app.deps.CacheWarm = app.armIdleFold
+	app.deps.SlowDown = app.liveSlowDown
 	for _, opt := range opts {
 		opt(app)
 	}
@@ -360,6 +361,15 @@ func WithCredentials(credentials appprovider.CredentialResolver) Option {
 func (app *ConversationApp) UseGuard(g appjob.GuardChecker) {
 	app.mu.Lock()
 	app.deps.Guard = g
+	app.mu.Unlock()
+}
+
+// UseChannelProgress wires the channel progress sink a channel turn's
+// mid-answer text stretches report to (ADR-0015 §9). It is composed after
+// the app like the guard; nil reports nothing.
+func (app *ConversationApp) UseChannelProgress(fn func(convID string, fact valueobject.ChannelTurnFact, text string)) {
+	app.mu.Lock()
+	app.deps.ChannelProgress = fn
 	app.mu.Unlock()
 }
 
@@ -537,6 +547,21 @@ func (app *ConversationApp) refreshConfig() {
 		app.mu.Unlock()
 		return
 	}
+}
+
+// liveSlowDown reads conversation.slow_down from the config file on every
+// call: running turns follow it, and the CLI writes the file from another
+// process. A failed read keeps the last good value.
+func (app *ConversationApp) liveSlowDown() time.Duration {
+	var fresh config.Config
+	if app.configPath != "" && fresh.Load(app.configStore, app.configPath) == nil {
+		ccfg := fresh.Conversation
+		ccfg.Normalize()
+		return time.Duration(ccfg.SlowDown)
+	}
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	return time.Duration(app.cfg.SlowDown)
 }
 
 // depsSnapshot returns a shallow copy of deps under app.mu so entry points

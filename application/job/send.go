@@ -1,6 +1,7 @@
 package job
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -198,6 +199,11 @@ type SendOptions struct {
 	// an automation, or another thread. The turn records it as context,
 	// never as part of the system prompt.
 	Origin valueobject.TurnOrigin
+	// InputOrigin is where this input's words came from when it differs
+	// from the turn's own — a web steer folded into an automation turn, a
+	// rescued input replayed as a send. "" means the words carry the
+	// turn's origin.
+	InputOrigin enum.TurnOriginKind
 }
 
 // Send is one user turn as a queued command: it validates routing,
@@ -614,6 +620,7 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 					f.Routing = *routing
 				}
 			}
+			onEvent = d.reportChannelProgress(ctx, convID, fact.fact.Channel, onEvent)
 		}
 
 		// The fold gate (ADR-0015 §7): a channel message may join this turn
@@ -670,6 +677,7 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 				Annotations: j.Opts.Annotations,
 				Handoff:     j.Opts.Handoff,
 				Chat:        j.Opts.Chat,
+				Origin:      cmp.Or(j.Opts.InputOrigin, j.Opts.Origin.Kind),
 			})
 			if err != nil {
 				return apperror.New(400, "invalid references", err)
@@ -763,6 +771,7 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 					Annotations: j.Opts.Annotations,
 					Chat:        j.Opts.Chat,
 					InputID:     inputID,
+					Origin:      cmp.Or(j.Opts.InputOrigin, j.Opts.Origin.Kind),
 				}
 				if _, _, err := d.AcceptOwnerInput(ctx, convID, j.Opts.Origin, "", in, OwnerInputPayload(j)); err != nil {
 					return err

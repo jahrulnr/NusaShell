@@ -45,6 +45,8 @@ type modelRecord struct {
 	Seed             *int64              `json:"seed,omitempty"`
 	StopSequences    []string            `json:"stopSequences,omitempty"`
 	Effort           string              `json:"effort,omitempty"`
+	ReasoningSummary string              `json:"reasoningSummary,omitempty"`
+	Verbosity        string              `json:"verbosity,omitempty"`
 	ModelType        string              `json:"modelType,omitempty"`
 	TypeSource       string              `json:"typeSource,omitempty"`
 	Style            string              `json:"style,omitempty"`
@@ -126,6 +128,8 @@ func encodeProvider(g *aggregate.Provider) providerRecord {
 			Seed:             m.Seed(),
 			StopSequences:    m.StopSequences(),
 			Effort:           m.Effort().String(),
+			ReasoningSummary: m.ReasoningSummary().String(),
+			Verbosity:        m.Verbosity().String(),
 			ModelType:        m.ModelType().String(),
 			TypeSource:       m.TypeSource().String(),
 			Style:            m.Style().String(),
@@ -288,6 +292,20 @@ func decodeProvider(rec providerRecord, resolved string) (*aggregate.Provider, e
 				return nil, fmt.Errorf("provider %q: model %q: unknown effort %q", rec.ID, mr.ID, mr.Effort)
 			}
 			m.SetEffort(e)
+		}
+		if mr.ReasoningSummary != "" {
+			v, ok := enum.ParseReasoningSummary(mr.ReasoningSummary)
+			if !ok {
+				return nil, fmt.Errorf("provider %q: model %q: unknown reasoningSummary %q", rec.ID, mr.ID, mr.ReasoningSummary)
+			}
+			m.SetReasoningSummary(v)
+		}
+		if mr.Verbosity != "" {
+			v, ok := enum.ParseVerbosity(mr.Verbosity)
+			if !ok {
+				return nil, fmt.Errorf("provider %q: model %q: unknown verbosity %q", rec.ID, mr.ID, mr.Verbosity)
+			}
+			m.SetVerbosity(v)
 		}
 		if mr.ModelType != "" {
 			t, ok := enum.ParseModelType(mr.ModelType)

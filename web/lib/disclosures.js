@@ -13,7 +13,7 @@ export const ACP_CONTACT_NOTICE = "For contacts other than the owner, NusaShell 
 // and audio sentences. threads and chat have no entry: their empty value is an
 // automatic pick, not off.
 export const ROLE_OFF = {
-  utility: 'With Utility off, NusaShell skips automatic thread titles, Git commit message drafts, and memory suggestions after compaction. Skill review follows Utility unless it has its own model.',
+  utility: 'With Utility off, NusaShell skips automatic thread titles, Git commit message drafts, and memory suggestions after compaction, and Enhance does not work. Skill review follows Utility unless it has its own model.',
   worker: 'With Workers off, a thread’s request to spawn a worker is refused until you pick a model here.',
   guard: 'Unassigned: every guarded checkpoint denies until you pick a decision model.',
   embedding: 'With Embedding off, memory recall and thread search match words only.',

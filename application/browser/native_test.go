@@ -185,6 +185,10 @@ type nativeFake struct {
 	// records each call's proxy and extensions.
 	profileApplyResult dservice.NativeProfileApply
 	applyCalls         []applyCall
+	// listFunc and navigateFunc let race tests hold bridge answers until
+	// another tab has become current.
+	listFunc     func(context.Context, string) ([]dservice.NativeBrowserTab, error)
+	navigateFunc func(context.Context, string, string, string) (dservice.BrowserPage, error)
 	// identityCalls records each Identity's fields; clears records
 	// ProfileClear calls; authAnswers records each AnswerAuth.
 	identityCalls []dservice.NativeIdentity
@@ -369,10 +373,16 @@ func (f *nativeFake) Open(_ context.Context, roomID, profile string) (dservice.N
 	return tab, nil
 }
 
-func (f *nativeFake) List(_ context.Context, roomID string) ([]dservice.NativeBrowserTab, error) {
+func (f *nativeFake) List(ctx context.Context, roomID string) ([]dservice.NativeBrowserTab, error) {
 	f.record("List", roomID)
 	if err := f.callErr("List", roomID, ""); err != nil {
 		return nil, err
+	}
+	f.mu.Lock()
+	hook := f.listFunc
+	f.mu.Unlock()
+	if hook != nil {
+		return hook(ctx, roomID)
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -430,10 +440,16 @@ func (f *nativeFake) State(_ context.Context, roomID, tabID string) (dservice.Na
 	return state, nil
 }
 
-func (f *nativeFake) Navigate(_ context.Context, roomID, tabID, url string) (dservice.BrowserPage, error) {
+func (f *nativeFake) Navigate(ctx context.Context, roomID, tabID, url string) (dservice.BrowserPage, error) {
 	f.record("Navigate", url)
 	if err := f.callErr("Navigate", roomID, tabID); err != nil {
 		return dservice.BrowserPage{}, err
+	}
+	f.mu.Lock()
+	hook := f.navigateFunc
+	f.mu.Unlock()
+	if hook != nil {
+		return hook(ctx, roomID, tabID, url)
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -938,6 +954,21 @@ const (
 
 // nativeFixture wires an App with both fakes and a live lease already
 // registered; it returns the connector fake and the movable clock.
+func nativeCurrentID(app *App, convID string) string {
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	return app.nativeRooms[convID].current.ID
+}
+
+func waitNativeSignal(t *testing.T, ch <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for %s", what)
+	}
+}
+
 func nativeFixture(t *testing.T) (*App, *connectorFake, *chromedpFake, *testClock) {
 	t.Helper()
 	conn, cf, clock := &connectorFake{}, &chromedpFake{}, newTestClock()
@@ -1465,6 +1496,194 @@ func TestNativeOpenAuthPromptOnFirstPage(t *testing.T) {
 	cf.assertQuiet(t)
 }
 
+func TestNativeBlankTabsAndStart(t *testing.T) {
+	app, conn, cf, _ := nativeFixture(t)
+	ctx := context.Background()
+	nb := conn.live(t)
+	for _, raw := range []string{"", "  "} {
+		nb.reset()
+		if _, err := app.NewTab(ctx, "c1", raw); err != nil {
+			t.Fatalf("NewTab(%q): %v", raw, err)
+		}
+		if nb.count("Open") != 1 || nb.count("Navigate") != 0 {
+			t.Fatalf("NewTab(%q): Open=%d Navigate=%d", raw, nb.count("Open"), nb.count("Navigate"))
+		}
+		tabs, err := app.Tabs(ctx, "c1")
+		if err != nil || len(tabs) == 0 || !tabs[len(tabs)-1].Active || tabs[len(tabs)-1].URL != "about:blank" {
+			t.Fatalf("NewTab(%q) tabs = %+v, err %v", raw, tabs, err)
+		}
+	}
+
+	nb.reset()
+	if err := app.Start(ctx, "c2", ""); err != nil {
+		t.Fatalf("Start empty room: %v", err)
+	}
+	if nb.count("Open") != 1 || nb.count("Navigate") != 0 {
+		t.Fatalf("Start empty room: Open=%d Navigate=%d", nb.count("Open"), nb.count("Navigate"))
+	}
+	nb.reset()
+	if err := app.Start(ctx, "c2", ""); err != nil {
+		t.Fatalf("Start with tab: %v", err)
+	}
+	if nb.count("Show") != 1 || nb.count("Open") != 0 {
+		t.Fatalf("Start with tab: Show=%d Open=%d", nb.count("Show"), nb.count("Open"))
+	}
+	cf.assertQuiet(t)
+}
+
+func TestNativeBlankTabProfileSwitch(t *testing.T) {
+	app, conn, cf, _ := nativeFixture(t)
+	ctx := context.Background()
+	nb := conn.live(t)
+	if _, err := app.NewTab(ctx, "c1", ""); err != nil {
+		t.Fatal(err)
+	}
+	res, err := app.Profile(ctx, "c1", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tabs, err := app.Tabs(ctx, "c1")
+	if err != nil || len(tabs) != 1 || !tabs[0].Active || tabs[0].URL != "about:blank" {
+		t.Fatalf("tabs after profile switch = %+v, err %v", tabs, err)
+	}
+	if nb.openProfiles[len(nb.openProfiles)-1] != "work" || res.Text != "profile: work" {
+		t.Fatalf("profile switch = %+v, opens %v", res, nb.openProfiles)
+	}
+	cf.assertQuiet(t)
+}
+
+func TestNativeAdoptsPopupTabs(t *testing.T) {
+	app, conn, cf, _ := nativeFixture(t)
+	ctx := context.Background()
+	nb := conn.live(t)
+	if _, err := app.NewTab(ctx, "c1", "https://a.test/"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.AddInitScript(ctx, "c1", "window.popupParent = true", "parent-script", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.Route(ctx, "c1", dservice.BrowserRouteRule{Pattern: "**/*", Action: "continue"}); err != nil {
+		t.Fatal(err)
+	}
+	parent := nb.lastTabID("c1")
+	popup := dservice.NativeBrowserTab{ID: "popup-1", OpenerID: parent, Page: dservice.BrowserPage{URL: "https://popup.test/", Title: "popup", Width: 1280, Height: 800}}
+	nb.mu.Lock()
+	nb.tabs["c1"] = append(nb.tabs["c1"], popup)
+	nb.mu.Unlock()
+	nb.reset()
+
+	tabs, err := app.Tabs(ctx, "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tabs) != 2 || !tabs[1].Active {
+		t.Fatalf("tabs after adoption = %+v", tabs)
+	}
+	if got := app.nativeProfileOf("c1", popup.ID); got != app.nativeProfileOf("c1", parent) {
+		t.Fatalf("popup profile = %q, parent profile = %q", got, app.nativeProfileOf("c1", parent))
+	}
+	if nb.count("FetchEnable") != 1 {
+		t.Fatalf("adoption FetchEnable calls = %d, want 1", nb.count("FetchEnable"))
+	}
+	for _, method := range []string{"ProfileApply", "Identity", "Device", "AddInitScript"} {
+		if nb.count(method) != 0 {
+			t.Fatalf("adoption unexpectedly called %s", method)
+		}
+	}
+	if _, err := app.Tabs(ctx, "c1"); err != nil {
+		t.Fatal(err)
+	}
+	if nb.count("FetchEnable") != 1 {
+		t.Fatalf("FetchEnable called again after adoption: %d", nb.count("FetchEnable"))
+	}
+
+	app.mu.Lock()
+	r := app.nativeRooms["c1"]
+	id := r.initScripts[0].Tabs[parent]
+	if r.initScripts[0].Tabs[popup.ID] != id || r.wsShim[popup.ID] != r.wsShim[parent] {
+		app.mu.Unlock()
+		t.Fatalf("adopted scripts/shim not inherited: scripts=%v shim=%v", r.initScripts[0].Tabs, r.wsShim)
+	}
+	app.mu.Unlock()
+	if _, err := app.RemoveInitScript(ctx, "c1", "parent-script"); err != nil {
+		t.Fatal(err)
+	}
+	if len(nb.callsOf("RemoveInitScript")) < 2 || nb.initHeld["c1/"+parent][id] || nb.initHeld["c1/"+popup.ID][id] {
+		t.Fatalf("script removal did not clear both inherited identifiers: calls=%v held=%v", nb.callsOf("RemoveInitScript"), nb.initHeld)
+	}
+
+	if _, err := app.SelectTab(ctx, "c1", parent); err != nil {
+		t.Fatal(err)
+	}
+	tabs, err = app.Tabs(ctx, "c1")
+	if err != nil || len(tabs) != 2 || !tabs[0].Active || tabs[1].Active {
+		t.Fatalf("select opener after adoption = %+v, err %v", tabs, err)
+	}
+	cf.assertQuiet(t)
+}
+
+func TestNativePopupCloseReturnsToOpener(t *testing.T) {
+	for _, mode := range []string{"list disappearance", "noted before disappearance", "CloseTab"} {
+		t.Run(mode, func(t *testing.T) {
+			app, conn, cf, _ := nativeFixture(t)
+			ctx := context.Background()
+			nb := conn.live(t)
+			if _, err := app.NewTab(ctx, "c1", "https://a.test/"); err != nil {
+				t.Fatal(err)
+			}
+			opener := nb.lastTabID("c1")
+			if _, err := app.NewTab(ctx, "c1", "https://b.test/"); err != nil {
+				t.Fatal(err)
+			}
+			popup := dservice.NativeBrowserTab{ID: "popup-1", OpenerID: opener, Page: dservice.BrowserPage{URL: "https://popup.test/", Title: "popup"}}
+			nb.mu.Lock()
+			nb.tabs["c1"] = append(nb.tabs["c1"], popup)
+			nb.mu.Unlock()
+			if _, err := app.Tabs(ctx, "c1"); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "noted before disappearance" {
+				if _, err := app.SelectTab(ctx, "c1", popup.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if mode == "CloseTab" {
+				if err := app.CloseTab(ctx, "c1", popup.ID); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				nb.mu.Lock()
+				i, _ := nb.find("c1", popup.ID)
+				nb.tabs["c1"] = append(nb.tabs["c1"][:i], nb.tabs["c1"][i+1:]...)
+				nb.mu.Unlock()
+			}
+			tabs, err := app.Tabs(ctx, "c1")
+			if err != nil || len(tabs) != 2 || !tabs[0].Active || tabs[1].Active {
+				t.Fatalf("tabs after popup close = %+v, err %v", tabs, err)
+			}
+			cf.assertQuiet(t)
+		})
+	}
+}
+
+func TestNativeUnknownPopupOpenerDoesNotChangeCurrent(t *testing.T) {
+	app, conn, cf, _ := nativeFixture(t)
+	ctx := context.Background()
+	nb := conn.live(t)
+	if _, err := app.NewTab(ctx, "c1", "https://a.test/"); err != nil {
+		t.Fatal(err)
+	}
+	current := nb.lastTabID("c1")
+	nb.mu.Lock()
+	nb.tabs["c1"] = append(nb.tabs["c1"], dservice.NativeBrowserTab{ID: "stranger", OpenerID: "unknown", Page: dservice.BrowserPage{URL: "https://popup.test/"}})
+	nb.mu.Unlock()
+	tabs, err := app.Tabs(ctx, "c1")
+	if err != nil || len(tabs) != 2 || !tabs[0].Active || tabs[0].ID != current {
+		t.Fatalf("unknown-opener tabs = %+v, err %v", tabs, err)
+	}
+	cf.assertQuiet(t)
+}
+
 // #366: NewTab and the profile switch open through the same blank-tab
 // sequence and answer the navigated page.
 func TestNativeOpenSequenceShared(t *testing.T) {
@@ -1955,6 +2174,7 @@ func TestNativeRoomErrorMapping(t *testing.T) {
 		{"tab not found", dservice.ErrTabNotFound, http.StatusNotFound, "the desktop browser tab is not open"},
 		{"tab busy", dservice.ErrTabBusy, http.StatusConflict, "the desktop browser tab is busy; wait and try again"},
 		{"tab hidden", dservice.ErrTabHidden, http.StatusConflict, "the desktop browser tab is not shown in the Browser panel"},
+		{"tab limit", dservice.ErrTabLimit, http.StatusConflict, "the desktop browser has too many tabs open; close one and try again"},
 		{"page timeout", dservice.ErrPageTimeout, http.StatusGatewayTimeout, "the desktop browser operation timed out"},
 		{"navigation failed", dservice.ErrNavigationFailed, http.StatusBadGateway, "the desktop browser could not load the page"},
 		{"certificate untrusted", dservice.ErrCertificateUntrusted, http.StatusConflict, "The desktop browser certificate is not trusted. Trust it in the Browser panel, then try again."},
@@ -1987,7 +2207,7 @@ func TestNativeRoomErrorMapping(t *testing.T) {
 // A room with no open tab answers the fixed 404s — never a chromedp
 // session.
 func TestNativeRoomNoTab(t *testing.T) {
-	app, _, cf, _ := nativeFixture(t)
+	app, conn, cf, _ := nativeFixture(t)
 	ctx := context.Background()
 
 	// Every tab-scoped call on an empty room is the fixed 404 — Snapshot
@@ -2000,8 +2220,12 @@ func TestNativeRoomNoTab(t *testing.T) {
 	if ae.StatusCode() != http.StatusNotFound || ae.Error() != "the desktop browser preview has no open tab" {
 		t.Fatalf("Screenshot: %v", ae)
 	}
-	if err := app.Start(ctx, "c1", ""); appErr(t, err).StatusCode() != http.StatusBadRequest {
+	nb := conn.live(t)
+	if err := app.Start(ctx, "c1", ""); err != nil {
 		t.Fatalf("empty Start on empty room: %v", err)
+	}
+	if nb.count("Open") != 1 || nb.count("Navigate") != 0 {
+		t.Fatalf("empty Start calls: Open=%d Navigate=%d, want 1 and 0", nb.count("Open"), nb.count("Navigate"))
 	}
 	// An unknown tab id is the other fixed 404.
 	_, err = app.SelectTab(ctx, "c1", "ghost")
@@ -3374,4 +3598,188 @@ func TestNotifyDesktop(t *testing.T) {
 	if shown || err == nil {
 		t.Fatalf("conn error = %v, %v", shown, err)
 	}
+}
+
+func TestNativeRaceLateListCannotRestoreOldCurrent(t *testing.T) {
+	app, conn, cf, _ := nativeFixture(t)
+	ctx := context.Background()
+	nb := conn.live(t)
+	if _, err := app.NewTab(ctx, "c1", "https://old.test/"); err != nil {
+		t.Fatal(err)
+	}
+	old := nb.lastTabID("c1")
+	oldTab := dservice.NativeBrowserTab{ID: old, Page: dservice.BrowserPage{URL: "https://old.test/"}}
+	started, release := make(chan struct{}), make(chan struct{})
+	var first sync.Once
+	nb.listFunc = func(_ context.Context, roomID string) ([]dservice.NativeBrowserTab, error) {
+		blocked := false
+		first.Do(func() { blocked = true; close(started) })
+		if blocked {
+			<-release
+			return []dservice.NativeBrowserTab{oldTab}, nil
+		}
+		nb.mu.Lock()
+		defer nb.mu.Unlock()
+		return append([]dservice.NativeBrowserTab(nil), nb.tabs[roomID]...), nil
+	}
+	result := make(chan error, 1)
+	go func() { _, err := app.Tabs(ctx, "c1"); result <- err }()
+	waitNativeSignal(t, started, "the stale List to start")
+	if _, err := app.NewTab(ctx, "c1", "https://new.test/"); err != nil {
+		t.Fatal(err)
+	}
+	newID := nb.lastTabID("c1")
+	close(release)
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+	if got := nativeCurrentID(app, "c1"); got != newID {
+		t.Fatalf("late List restored current tab %q; want new tab %q", got, newID)
+	}
+	if got := nb.count("List"); got != 2 {
+		t.Fatalf("List called %d times, want stale answer plus retry", got)
+	}
+	cf.assertQuiet(t)
+}
+
+func TestNativeRaceSlowNavigateCannotReplaceOwnerSelection(t *testing.T) {
+	app, conn, cf, _ := nativeFixture(t)
+	ctx := context.Background()
+	nb := conn.live(t)
+	if _, err := app.NewTab(ctx, "c1", "https://a.test/"); err != nil {
+		t.Fatal(err)
+	}
+	a := nb.lastTabID("c1")
+	if _, err := app.NewTab(ctx, "c1", "https://b.test/"); err != nil {
+		t.Fatal(err)
+	}
+	b := nb.lastTabID("c1")
+	if _, err := app.SelectTab(ctx, "c1", a); err != nil {
+		t.Fatal(err)
+	}
+	started, release := make(chan struct{}), make(chan struct{})
+	var first sync.Once
+	nb.navigateFunc = func(_ context.Context, roomID, tabID, target string) (dservice.BrowserPage, error) {
+		blocked := false
+		first.Do(func() { blocked = true; close(started) })
+		if blocked {
+			<-release
+		}
+		nb.mu.Lock()
+		defer nb.mu.Unlock()
+		i, ok := nb.find(roomID, tabID)
+		if !ok {
+			return dservice.BrowserPage{}, dservice.ErrTabNotFound
+		}
+		nb.tabs[roomID][i].Page.URL = target
+		nb.tabs[roomID][i].Page.Title = "Native " + target
+		return nb.tabs[roomID][i].Page, nil
+	}
+	result := make(chan error, 1)
+	go func() { _, err := app.Navigate(ctx, "c1", "https://slow.test/"); result <- err }()
+	waitNativeSignal(t, started, "Navigate to park on tab A")
+	if _, err := app.SelectTab(ctx, "c1", b); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+	if got := nativeCurrentID(app, "c1"); got != b {
+		t.Fatalf("slow Navigate changed current to %q; owner selected %q", got, b)
+	}
+	cf.assertQuiet(t)
+}
+
+func TestNativeRacePopupAdoptionSurvivesSlowOpenerAnswer(t *testing.T) {
+	app, conn, cf, _ := nativeFixture(t)
+	ctx := context.Background()
+	nb := conn.live(t)
+	if _, err := app.NewTab(ctx, "c1", "https://opener.test/"); err != nil {
+		t.Fatal(err)
+	}
+	opener := nb.lastTabID("c1")
+	started, release := make(chan struct{}), make(chan struct{})
+	var first sync.Once
+	nb.navigateFunc = func(_ context.Context, roomID, tabID, target string) (dservice.BrowserPage, error) {
+		blocked := false
+		first.Do(func() { blocked = true; close(started) })
+		if blocked {
+			<-release
+		}
+		nb.mu.Lock()
+		defer nb.mu.Unlock()
+		i, ok := nb.find(roomID, tabID)
+		if !ok {
+			return dservice.BrowserPage{}, dservice.ErrTabNotFound
+		}
+		nb.tabs[roomID][i].Page.URL = target
+		return nb.tabs[roomID][i].Page, nil
+	}
+	result := make(chan error, 1)
+	go func() { _, err := app.Navigate(ctx, "c1", "https://slow.test/"); result <- err }()
+	waitNativeSignal(t, started, "Navigate on opener A")
+	popup := dservice.NativeBrowserTab{ID: "popup-race", OpenerID: opener, Page: dservice.BrowserPage{URL: "https://popup.test/"}}
+	nb.mu.Lock()
+	nb.tabs["c1"] = append(nb.tabs["c1"], popup)
+	nb.mu.Unlock()
+	if _, err := app.Tabs(ctx, "c1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := nativeCurrentID(app, "c1"); got != popup.ID {
+		t.Fatalf("popup adoption current = %q, want %q", got, popup.ID)
+	}
+	close(release)
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+	if got := nativeCurrentID(app, "c1"); got != popup.ID {
+		t.Fatalf("slow opener answer replaced popup current with %q", got)
+	}
+	cf.assertQuiet(t)
+}
+
+func TestNativeRaceStaleListAfterPopupAdoptionRetries(t *testing.T) {
+	app, conn, cf, _ := nativeFixture(t)
+	ctx := context.Background()
+	nb := conn.live(t)
+	if _, err := app.NewTab(ctx, "c1", "https://opener.test/"); err != nil {
+		t.Fatal(err)
+	}
+	opener := nb.lastTabID("c1")
+	old := dservice.NativeBrowserTab{ID: opener, Page: dservice.BrowserPage{URL: "https://opener.test/"}}
+	started, release := make(chan struct{}), make(chan struct{})
+	var first sync.Once
+	nb.listFunc = func(_ context.Context, roomID string) ([]dservice.NativeBrowserTab, error) {
+		blocked := false
+		first.Do(func() { blocked = true; close(started) })
+		if blocked {
+			<-release
+			return []dservice.NativeBrowserTab{old}, nil
+		}
+		nb.mu.Lock()
+		defer nb.mu.Unlock()
+		return append([]dservice.NativeBrowserTab(nil), nb.tabs[roomID]...), nil
+	}
+	result := make(chan error, 1)
+	go func() { _, err := app.Tabs(ctx, "c1"); result <- err }()
+	waitNativeSignal(t, started, "stale opener-only List")
+	popup := dservice.NativeBrowserTab{ID: "popup-stale", OpenerID: opener, Page: dservice.BrowserPage{URL: "https://popup.test/"}}
+	nb.mu.Lock()
+	nb.tabs["c1"] = append(nb.tabs["c1"], popup)
+	nb.mu.Unlock()
+	if _, err := app.Tabs(ctx, "c1"); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+	if got := nativeCurrentID(app, "c1"); got != popup.ID {
+		t.Fatalf("stale opener-only List restored %q, want popup %q", got, popup.ID)
+	}
+	if got := nb.count("List"); got != 3 {
+		t.Fatalf("List called %d times, want initial stale, adoption, and retry", got)
+	}
+	cf.assertQuiet(t)
 }

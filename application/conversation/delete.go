@@ -55,12 +55,6 @@ func (app *ConversationApp) DeleteReport(ctx context.Context, convID string, req
 		return report, aerr
 	}
 	defer admission()
-	// A lead's sidekick works for that lead alone, so it goes first: when
-	// this delete later fails or is canceled, the lead can open a fresh
-	// sidekick; the reverse order would leave a hidden room no surface names.
-	if err := app.ResetSidekick(context.WithoutCancel(ctx), convID); err != nil {
-		return report, err
-	}
 	deps := app.depsSnapshot()
 	if info, ierr := deps.Convs.Info(ctx, convID); ierr == nil {
 		report.Messages = info.MessageCount

@@ -14,6 +14,7 @@ import (
 
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/mediacodec"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
@@ -161,6 +162,8 @@ func Resolve(ctx context.Context, convID string, p MessageInputPayload, uploads 
 		in.Annotations = anns
 		in.Attachments = append(in.Attachments, shots...)
 	}
+	// The web UI's send/steer/queue inputs are the owner's own chat.
+	in.Origin = enum.TurnOriginWeb
 	return in, nil
 }
 

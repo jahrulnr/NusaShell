@@ -5,10 +5,12 @@ go 1.27
 // Pinned above gin's minimum requirements: the lower versions it lists
 // are absent from the local module cache (this environment is offline).
 require (
+	github.com/Bios-Marcel/wastebasket/v2 v2.0.3
 	github.com/chromedp/cdproto v0.159.0
 	github.com/chromedp/chromedp v0.23.0
 	github.com/creasty/defaults v1.11.0
 	github.com/gin-gonic/gin v1.11.0
+	github.com/go-audio/wav v1.1.0
 	github.com/goccy/go-yaml v1.18.0
 	github.com/gorilla/websocket v1.5.3
 	github.com/jahrulnr/searchwire v0.0.0-20261220170243-a6268a56f569
@@ -43,11 +45,11 @@ require (
 	github.com/gin-contrib/sse v1.1.0 // indirect
 	github.com/go-audio/audio v1.0.0 // indirect
 	github.com/go-audio/riff v1.0.0 // indirect
-	github.com/go-audio/wav v1.1.0 
 	github.com/go-json-experiment/json v0.0.0-20260213210345-44df1a37e875 // indirect
 	github.com/go-playground/locales v0.14.1 // indirect
 	github.com/go-playground/universal-translator v0.18.1 // indirect
 	github.com/go-playground/validator/v10 v10.27.0 // indirect
+	github.com/gobwas/glob v0.2.3 // indirect
 	github.com/goccy/go-json v0.10.2 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/json-iterator/go v1.1.12 // indirect

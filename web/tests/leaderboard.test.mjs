@@ -1,8 +1,8 @@
 // Leaderboard page: the helpers' rules and what the owner actually sees —
-// the never-fetched CTA, the one fetch-failure warning, the effort rows
-// under one model header, the unmapped section with its ambiguous
-// candidates, and the single LMArena table's search, rating sort, and
-// ambiguous badges. LMArena is the only benchmark source.
+// the never-fetched CTA, the one fetch-failure warning, the flat effort
+// rows, the unrated section with its ambiguous candidates, and the single
+// LMArena table's search, rating sort, and ambiguous badges. LMArena is
+// the only benchmark source.
 import { mockApi, calls, sleep } from './env.mjs';
 import { installDOM, doc, Ev } from './dom.mjs';
 import { flushPagedCache } from './growth.mjs';
@@ -168,10 +168,9 @@ beforeEach(async () => {
 
 test('basisLabel names each verdict reason from server fields only', () => {
   assert.equal(lb.basisLabel({ reason: 'override' }), 'Owner override');
-  assert.equal(lb.basisLabel({ reason: 'arena', score: 1514, effort: 'high' }), 'LMArena · 1514 · High');
-  assert.equal(lb.basisLabel({ reason: 'arena', score: 1300, effort: 'default' }), 'LMArena · 1300 · Default effort');
-  assert.equal(lb.basisLabel({ reason: 'threshold_unset', source: 'arena' }), 'LMArena: threshold not set');
-  assert.equal(lb.basisLabel({ reason: 'threshold_unset', source: null }), 'Threshold not set');
+  // A rated row needs no basis line — the rating and effort show in the row.
+  assert.equal(lb.basisLabel({ reason: 'arena', score: 1514, effort: 'high' }), '');
+  assert.equal(lb.basisLabel({ reason: 'arena', score: 1300, effort: 'default' }), '');
   assert.equal(lb.basisLabel({ reason: 'unmatched' }), 'No benchmark match');
   assert.equal(lb.basisLabel({ reason: 'not_fetched' }), 'Never fetched');
   assert.equal(lb.basisLabel({ reason: 'ambiguous_match', candidates: [{}, {}, {}] }), 'Ambiguous: 3 candidates. Check leaderboard.aliases.');
@@ -228,18 +227,6 @@ test('searchEntries narrows rows by display name, case-insensitive', () => {
   assert.equal(lb.searchEntries(rows, '  ').length, 3);
   assert.equal(lb.searchEntries(rows, 'zzz').length, 0);
   assert.deepEqual(lb.searchEntries(null, 'x'), []);
-});
-
-test('groupModels keeps effort order under one group per model per section', () => {
-  const { mapped, unmapped } = lb.groupModels(MODELS);
-  assert.equal(mapped.length, 2);
-  assert.equal(unmapped.length, 2);
-  const opus = mapped.find((g) => g.modelId === 'Claude Opus 5.5');
-  assert.ok(opus, 'the opus model group is missing');
-  assert.deepEqual(opus.rows.map((r) => r.effort), ['default', 'high', 'max'], 'server effort order not kept');
-  assert.equal(unmapped.reduce((n, g) => n + g.rows.length, 0), 3);
-  assert.equal(lb.unmappedCount(unmapped), 3);
-  assert.deepEqual(lb.groupModels([]), { mapped: [], unmapped: [] });
 });
 
 test('neverFetched reports whether the one source has a snapshot', () => {
@@ -326,21 +313,29 @@ test('My models renders flat effort rows with provider, rating, tier, and basis'
     assert.ok(opus[1].textContent.includes('· High'), 'the high row lost its effort suffix');
     assert.ok(opus[2].textContent.includes('· Max'), 'the max row lost its effort suffix');
     for (const r of opus) assert.ok(r.textContent.includes('by Anthropic'), 'the provider line is missing');
-    // Provenance lines the owner reads: matched display, CI and votes, basis.
+    // Provenance lines the owner reads: matched display, CI and votes.
+    // A rated row carries no basis line — its rating and effort already
+    // show — while the override row keeps its marker.
     const text = texts(host);
     assert.ok(text.includes('Matched as: Claude Opus 5.5 (High)'), 'the matchedDisplay line is missing');
     assert.ok(text.includes('1498–1530 · 2,311 votes'), 'the Arena CI/votes detail is missing');
-    assert.ok(text.includes('LMArena · 1514 · High'), 'the arena basis line is missing');
+    assert.ok(!text.includes('LMArena ·'), 'a rated row grew a basis line');
     assert.ok(text.includes('Owner override'), 'the override basis line is missing');
     assert.ok(text.includes('1420'), 'the override row lost its Arena rating');
+    // Rows render in the server's order — never re-sorted by rating:
+    // 1300, 1514, 1600, then the 1420 override last.
+    const order = [...host.querySelectorAll('[data-windowed-row]')].map((r) => r.textContent);
+    assert.equal(order.length, 4, 'the mapped effort rows did not all render');
+    assert.ok(order[0].includes('1300') && order[1].includes('1514') && order[2].includes('1600') && order[3].includes('Gemini 2.5 Pro'),
+      'the rows are not in the server order');
     // No benchmark but LMArena survives anywhere on the page.
     assert.ok(!texts(host).includes('SWE'), 'a SWE reference survived');
-    // The Unmapped section is collapsed by default and counts effort rows.
+    // The unrated section is collapsed by default and counts effort rows.
     const page = texts(host);
-    assert.ok(page.includes('Unmapped · 3'), 'the unmapped count header is missing');
-    assert.ok(!texts(host).includes('claude-twin'), 'an unmapped row rendered before expanding');
-    button(host, 'Show unmapped').click();
-    await settle(() => texts(host).includes('claude-twin'), 'the unmapped rows never loaded');
+    assert.ok(page.includes('No LMArena rating · 3'), 'the unrated count header is missing');
+    assert.ok(!texts(host).includes('claude-twin'), 'an unrated row rendered before expanding');
+    unratedToggle(host).click();
+    await settle(() => texts(host).includes('claude-twin'), 'the unrated rows never loaded');
     // The footer names the one source and its upstream date.
     assert.ok(page.includes('Data:'), 'the footer attribution is missing');
     assert.ok(page.includes('(2026-11-22)'), 'the upstream date is missing');
@@ -350,11 +345,11 @@ test('My models renders flat effort rows with provider, rating, tier, and basis'
   }
 });
 
-test('unmapped rows carry their reason and ambiguous candidates expand', async () => {
+test('unrated rows carry their reason and ambiguous candidates expand', async () => {
   const host = await mount(snapshot());
   try {
-    await settle(() => texts(host).includes('Unmapped · 3'), 'the unmapped section never rendered');
-    button(host, 'Show unmapped').click();
+    await settle(() => texts(host).includes('No LMArena rating · 3'), 'the unrated section never rendered');
+    unratedToggle(host).click();
     await settle(() => texts(host).includes('claude-twin'), 'the unmapped rows never rendered');
     const text = texts(host);
     assert.ok(text.includes('Ambiguous: 2 candidates. Check leaderboard.aliases.'), 'the ambiguous basis is missing');
@@ -506,8 +501,8 @@ test('a refreshing snapshot keeps its rows and blocks a duplicate refresh', asyn
 // ---------- tier filter ----------
 
 // The tier filter is a chip row: each chip is a button carrying
-// aria-pressed, labelled All plus the contract's four tiers.
-const TIER_CHIP = { '': 'All', frontier: 'Frontier', mid: 'Mid', small: 'Small', unknown: 'Unknown' };
+// aria-pressed, labelled All plus the server's three classifying tiers.
+const TIER_CHIP = { '': 'All', frontier: 'Frontier', mid: 'Mid', small: 'Small' };
 const tierChips = (host) => [...host.querySelectorAll('button')].filter((b) => b.hasAttribute('aria-pressed'));
 const lbCalls = () => calls.filter((c) => c.method === 'GET' && c.url.startsWith('/api/leaderboard?'));
 const lbParam = (url, name) => new URL(url, 'http://x').searchParams.get(name);
@@ -517,69 +512,82 @@ const pickTier = (host, value) => {
   assert.ok(chip, `the ${TIER_CHIP[value]} tier chip is missing`);
   chip.click();
 };
+// unratedToggle finds the collapsed section's expand/collapse button by
+// its aria-label — its text is only Show or Hide.
+const unratedToggle = (host) => [...host.querySelectorAll('button')]
+  .find((b) => (b.getAttribute('aria-label') || '').includes('models without an LMArena rating'));
 
-test('the tier picker sends tier on mapped and unmapped reads and restores on re-entry', async () => {
+test('the tier picker sends one tiered read, hides the unrated section, and restores on re-entry', async () => {
   const host = await mount(snapshot());
   try {
     await settle(() => texts(host).includes('Claude Opus 5.5'), 'model rows never rendered');
-    // The chips offer the contract's five values, All first.
+    // The chips are All plus the three classifying tiers — 'unknown'
+    // has no chip: unrated rows live in their own section.
     assert.deepEqual(tierChips(host).map((b) => b.textContent.trim()),
-      ['All', 'Frontier', 'Mid', 'Small', 'Unknown'], 'the tier chips are not the contract values');
+      ['All', 'Frontier', 'Mid', 'Small'], 'the tier chips are not the contract values');
 
-    // Picking Frontier is a new collection read carrying tier=frontier;
-    // only the rows the API selected render — gemini is gone, and the
-    // opus max row leaves with it (it is mid). The settle waits for the
-    // filtered state itself since gemini was on screen unfiltered.
-    pickTier(host, 'frontier');
-    await settle(() => lbCalls().some((c) => lbParam(c.url, 'tier') === 'frontier' && lbParam(c.url, 'mapped') === 'mapped'),
-      'the tier-filtered mapped read never fired');
-    await settle(() => texts(host).includes('Claude Opus 5.5') && !texts(host).includes('Gemini 2.5 Pro'),
-      'the tier filter never narrowed the rows');
+    // Open the unrated section first so its state is remembered.
+    unratedToggle(host).click();
+    await settle(() => texts(host).includes('claude-twin'), 'the unrated rows never loaded');
+    const unmappedReads = () => lbCalls().filter((c) => lbParam(c.url, 'mapped') === 'unmapped');
+    assert.equal(unmappedReads().length, 1, 'the expand did not read once');
 
-    // The same tier rides the Unmapped collection, and the header keeps
-    // the global count — the empty section says so in its own words.
-    button(host, 'Show unmapped').click();
-    await settle(() => lbCalls().some((c) => lbParam(c.url, 'mapped') === 'unmapped' && lbParam(c.url, 'tier') === 'frontier'),
-      'the tier-filtered unmapped read never fired');
-    await settle(() => texts(host).includes('No unmapped models fit these filters.'),
-      'the unmapped empty state never rendered');
-    assert.ok(texts(host).includes('Unmapped · 3'), 'the unmapped header lost its global count');
+    // Mid is one read — tier=mid with no mapped param, so override rows
+    // without a rating could join — and the unrated section leaves the
+    // page with its collection neither loaded nor refreshed.
+    pickTier(host, 'mid');
+    await settle(() => lbCalls().some((c) => lbParam(c.url, 'tier') === 'mid' && !lbHas(c.url, 'mapped')),
+      'the tier-filtered read never fired');
+    await settle(() => !texts(host).includes('No LMArena rating'), 'the unrated section stayed under a tier');
+    await sleep(50);
+    assert.equal(unmappedReads().length, 1, 'the unrated collection fetched under a tier');
+    // Only the rows the API selected render: the opus max and gemini
+    // rows are mid; the frontier opus rows and the unrated ones are gone.
+    await settle(() => [...host.querySelectorAll('[data-windowed-row]')].length === 2, 'the mid rows never rendered');
+    assert.ok(texts(host).includes('· Max') && texts(host).includes('Gemini 2.5 Pro'), 'the mid rows are wrong');
+    assert.ok(!texts(host).includes('1514'), 'a frontier row rendered under mid');
 
     // The arena tab never receives tier, whatever the Mine filter holds,
-    // and the open Unmapped section does not fetch while Arena is up.
+    // and no collection fetches while it is up.
     chat.navigate('#/leaderboard/all');
     await settle(() => lbCalls().some((c) => lbParam(c.url, 'tab') === 'arena'), 'the arena tab never read');
     assert.ok(!lbCalls().some((c) => lbParam(c.url, 'tab') === 'arena' && lbHas(c.url, 'tier')),
       'tier leaked onto an arena read');
-    const unmappedReads = () => lbCalls().filter((c) => lbParam(c.url, 'mapped') === 'unmapped').length;
-    const unmappedBefore = unmappedReads();
+    const unmappedBeforeArena = unmappedReads().length;
     await sleep(50);
-    assert.equal(unmappedReads(), unmappedBefore, 'the unmapped collection fetched while the arena tab was active');
+    assert.equal(unmappedReads().length, unmappedBeforeArena, 'the unrated collection fetched while the arena tab was active');
 
     // Re-entry: the selection and the cached rows come back at once; the
-    // only new Mine reads are head refreshes, still carrying the tier.
+    // only new Mine reads are head refreshes, still carrying the tier —
+    // and still no mapped=unmapped read, the section staying hidden.
     // mockApi resets the call log on mount, so every recorded call here
     // is a post-remount one.
     render(null, host);
     const back = await mount(snapshot(), '/mine');
     try {
-      await settle(() => texts(back).includes('Claude Opus 5.5') && !texts(back).includes('Gemini 2.5 Pro'),
+      await settle(() => texts(back).includes('Gemini 2.5 Pro') && !texts(back).includes('1514'),
         'the tier-filtered rows never restored');
-      assert.equal(tierChips(back).find((b) => b.textContent.trim() === 'Frontier')?.getAttribute('aria-pressed'), 'true', 'the tier selection was not restored');
+      assert.equal(tierChips(back).find((b) => b.textContent.trim() === 'Mid')?.getAttribute('aria-pressed'), 'true', 'the tier selection was not restored');
       const mineReads = () => lbCalls().filter((c) => lbParam(c.url, 'tab') === 'mine');
       // The cached rows render at once; the head refreshes land after.
-      await settle(() => mineReads().length > 0 && mineReads().some((c) => lbParam(c.url, 'mapped') === 'unmapped'),
-        'the return fired no Mine head reads');
+      await settle(() => mineReads().length > 0, 'the return fired no Mine head reads');
       for (const c of mineReads()) {
         assert.equal(lbParam(c.url, 'offset'), '0', 'the return read more than the head');
-        assert.equal(lbParam(c.url, 'tier'), 'frontier', 'a return read lost the tier');
+        assert.equal(lbParam(c.url, 'tier'), 'mid', 'a return read lost the tier');
+        assert.ok(!lbHas(c.url, 'mapped'), 'a return read carried mapped');
       }
+      assert.ok(!lbCalls().some((c) => lbParam(c.url, 'mapped') === 'unmapped'),
+        'the unrated collection fetched under the restored tier');
+      assert.ok(!texts(back).includes('No LMArena rating'), 'the unrated section rendered under a tier');
 
-      // Clearing the picker omits tier entirely — the unfiltered read.
+      // All clears the tier: the rated-only read returns, and the
+      // remembered-open unrated section comes back with it.
       pickTier(back, '');
       await settle(() => lbCalls().some((c) => lbParam(c.url, 'mapped') === 'mapped' && !lbHas(c.url, 'tier') && lbParam(c.url, 'offset') === '0'),
         'the cleared-tier read never fired');
-      await settle(() => texts(back).includes('Gemini 2.5 Pro'), 'the unfiltered rows never returned');
+      await settle(() => texts(back).includes('1514'), 'the unfiltered rows never returned');
+      await settle(() => texts(back).includes('claude-twin'), 'the unrated section did not come back open');
+      assert.ok(texts(back).includes('No LMArena rating · 3'), 'the unrated header lost its count');
     } finally {
       render(null, back);
     }
@@ -588,33 +596,78 @@ test('the tier picker sends tier on mapped and unmapped reads and restores on re
   }
 });
 
-test('tier=unknown empties the mapped section and fills Unmapped', async () => {
+test('an override row without a rating shows in the main list under its tier', async () => {
+  const override = {
+    providerId: 'p2', providerName: 'Google', modelId: 'gemini-pinned', modelName: 'Gemini Pinned', effort: 'default',
+    tier: 'frontier', reason: 'override', source: null, score: null, matchedDisplay: null, arena: null, candidates: [],
+  };
+  const host = await mount(snapshot({ models: [override] }));
+  try {
+    // With no tier the row is unrated, so it sits in the collapsed
+    // section — the mapped read selects on the Arena match alone.
+    await settle(() => texts(host).includes('No LMArena rating · 1'), 'the unrated section never rendered');
+    pickTier(host, 'frontier');
+    await settle(() => lbCalls().some((c) => lbParam(c.url, 'tier') === 'frontier' && !lbHas(c.url, 'mapped')),
+      'the tier-filtered read never fired');
+    await settle(() => texts(host).includes('Gemini Pinned'), 'the override row never rendered');
+    assert.ok(texts(host).includes('Owner override'), 'the override basis is missing');
+    assert.ok(!texts(host).includes('No LMArena rating'), 'the unrated section rendered under a tier');
+  } finally {
+    render(null, host);
+  }
+});
+
+test('the empty list names the active filters', async () => {
   const host = await mount(snapshot());
   try {
     await settle(() => texts(host).includes('Claude Opus 5.5'), 'model rows never rendered');
-    pickTier(host, 'unknown');
-    await settle(() => lbCalls().some((c) => lbParam(c.url, 'tier') === 'unknown' && lbParam(c.url, 'mapped') === 'mapped'),
-      'the unknown-tier read never fired');
-    await settle(() => texts(host).includes('No matched models fit these filters.'),
-      'the mapped empty state never rendered');
-    assert.ok(!texts(host).includes('Claude Opus 5.5'), 'a judged row rendered under tier=unknown');
-    assert.ok(!texts(host).includes('Gemini 2.5 Pro'), 'a mid row rendered under tier=unknown');
+    const input = host.querySelector('input');
+    const type = async (v) => {
+      input.value = v;
+      input.dispatchEvent(new Ev('input', { bubbles: true }));
+    };
 
-    button(host, 'Show unmapped').click();
-    await settle(() => texts(host).includes('claude-twin'), 'the unknown unmapped rows never rendered');
-    assert.ok(lbCalls().some((c) => lbParam(c.url, 'mapped') === 'unmapped' && lbParam(c.url, 'tier') === 'unknown'),
-      'the unmapped read lost tier=unknown');
-    assert.ok(texts(host).includes('No benchmark match'), 'an unmapped reason line is missing');
+    // A tier with an empty search.
+    pickTier(host, 'small');
+    await settle(() => texts(host).includes('No models in this tier.'), 'the tier-only empty text never rendered');
+    assert.ok(!texts(host).includes('match the search'), 'the tier-only text mentions a search');
+
+    // A tier plus a query nothing matches.
+    await type('zzz-no-match');
+    await settle(() => texts(host).includes('No models in this tier match the search.'), 'the tier+search empty text never rendered');
+
+    // No tier plus the same query — the rated-only list is empty.
+    pickTier(host, '');
+    await settle(() => texts(host).includes('No rated models match the search.'), 'the search empty text never rendered');
+  } finally {
+    render(null, host);
+  }
+});
+
+test('a row with an empty provider name falls back to the provider id', async () => {
+  const row = {
+    providerId: 'glm', providerName: '', modelId: 'glm-4', modelName: 'GLM 4', effort: 'default',
+    tier: 'mid', reason: 'arena', source: 'arena', score: 1400, matchedDisplay: 'GLM 4',
+    arena: arenaMatch(1400, 'GLM 4', 1390, 1410, 100), candidates: [],
+  };
+  const host = await mount(snapshot({ models: [row] }));
+  try {
+    await settle(() => texts(host).includes('by glm'), 'the providerId fallback never rendered');
+    const tile = host.querySelector('[data-windowed-row] [aria-hidden="true"]');
+    assert.ok(tile, 'the provider tile is missing');
+    assert.equal(tile.textContent.trim(), 'G', 'the letter tile does not use the provider id');
+    assert.ok(!tile.querySelector('svg'), 'a logo rendered for a provider without one');
   } finally {
     render(null, host);
   }
 });
 
 test('the tier filter renders only what the API selected — no client verdict math', async () => {
-  // The stub ignores tier: it answers a mid request with every mapped
-  // row plus a frontier-tiered probe the unfiltered page never had. The
-  // probe rendering proves the tiered response landed, and the frontier
-  // rows staying prove the client never recomputes a verdict itself.
+  // The stub ignores tier: it answers a mid request with every model
+  // plus a frontier-tiered probe the unfiltered page never had — unrated
+  // rows included, since a tiered read carries no mapped filter. The
+  // probe and an unrated row rendering proves the tiered response
+  // landed whole, and nothing proves the client recomputes a verdict.
   const probe = {
     providerId: 'p9', providerName: 'Probe', modelId: 'tier-probe', modelName: '', effort: 'default',
     tier: 'frontier', reason: 'arena', source: 'arena', score: 1500, matchedDisplay: 'Tier Probe',
@@ -630,11 +683,13 @@ test('the tier filter renders only what the API selected — no client verdict m
   try {
     await settle(() => texts(host).includes('Claude Opus 5.5'), 'model rows never rendered');
     pickTier(host, 'mid');
-    await settle(() => lbCalls().some((c) => lbParam(c.url, 'tier') === 'mid' && lbParam(c.url, 'mapped') === 'mapped'),
+    await settle(() => lbCalls().some((c) => lbParam(c.url, 'tier') === 'mid' && !lbHas(c.url, 'mapped')),
       'the tier-filtered read never fired');
     await settle(() => texts(host).includes('tier-probe'), 'the tiered response never rendered');
     assert.ok(texts(host).includes('Claude Opus 5.5'), 'the client filtered rows the API returned');
-    assert.ok(texts(host).includes('LMArena · 1300 · Default effort'), 'a returned basis line went missing');
+    assert.ok(texts(host).includes('claude-twin'), 'the client dropped the unrated rows the API returned');
+    assert.ok(!texts(host).includes('LMArena ·'), 'a returned rated row grew a basis line');
+    assert.ok(!texts(host).includes('No LMArena rating'), 'the unrated section rendered under a tier');
   } finally {
     render(null, host);
   }

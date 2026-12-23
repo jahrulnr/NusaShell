@@ -35,6 +35,10 @@ type oneShotRuntime struct {
 	deleted    []string
 }
 
+func (r *oneShotRuntime) Exclusive(ctx context.Context, _ string, fn func(context.Context) error) error {
+	return fn(ctx)
+}
+
 func (r *oneShotRuntime) Prompt(_ context.Context, p dservice.AgentPrompt, _ event.TurnEventHandler, approve dservice.Approver) error {
 	r.mu.Lock()
 	r.prompt = p

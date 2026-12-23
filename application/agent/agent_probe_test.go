@@ -53,6 +53,10 @@ func (p *probeRuntime) Warm(context.Context, *aggregate.Agent) error {
 	return nil
 }
 func (p *probeRuntime) Reload(string) { p.record("Reload") }
+
+func (p *probeRuntime) Exclusive(ctx context.Context, _ string, fn func(context.Context) error) error {
+	return fn(ctx)
+}
 func (p *probeRuntime) Prompt(context.Context, dservice.AgentPrompt, event.TurnEventHandler, dservice.Approver) error {
 	p.record("Prompt")
 	return nil

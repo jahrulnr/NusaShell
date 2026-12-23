@@ -27,6 +27,23 @@ You can also choose a project or working directory when starting a conversation.
 
 For a change requested by the owner, the resident NusaBoss thread can use `conversation_edit_project` to rename a project or replace its list of existing folders. It changes the binding, not files on disk. It can also delete a project with `conversation_delete_project`: only the project record goes, the folders on disk and the project's threads stay (the threads are released from the project), and the WebUI's Undo only covers a delete made in the WebUI.
 
+## Manage files from the Files tab
+
+Open the **Files** tab in a conversation's side pane to work with the files on the computer NusaShell runs on. It starts in the conversation's folder; type a path or go up to reach any other one.
+
+- **Create**: select **New**, then **New file** or **New folder**. A new file opens for editing.
+- **Upload**: select **New → Upload files…**, or drop files from your computer on the list or on a folder. Folders cannot be uploaded. A file can be up to 4 GiB.
+- **Rename**: press F2, or use **Rename** in the row's **⋯** menu. Right-click opens the same menu.
+- **Copy or move**: use **Copy** or **Cut**, open the other folder, and select **Paste here**. You can also drag entries onto a folder to move them, and hold Ctrl (Option on a Mac) to copy instead. **Undo** in the message after a move puts them back.
+- **Select several**: Ctrl-click (Cmd-click on a Mac), Shift-click for a range, or Ctrl+A for everything. On a phone, use **Select** in the **⋯** menu, then tap the others.
+- **Find**: type in **Filter this folder**. It searches names in the open folder only, not in the folders below it.
+- **Edit**: open a text file and select **Edit**, then save with Ctrl+S. It works for UTF-8 text up to 1 MB. If the file changed on disk while you were editing, NusaShell asks before it overwrites anything.
+- **Delete**: press Delete, or use **Delete** in the menu. The entry goes to the system trash of the computer NusaShell runs on, and you restore it there. If a place has no trash, NusaShell asks before it deletes for good. Shift+Delete skips the trash.
+
+When a name is already taken, you choose between **Keep both**, which adds a number, and **Replace**. Replace works on files only; folders are never replaced or merged. Your home folder, NusaShell's data folder, and the folders that hold them cannot be renamed, moved, or deleted here.
+
+Renaming or moving a folder does not change the projects and conversations that use it. Update their folder afterwards.
+
 ## Keep the sidebar useful
 
 Pin important projects or conversations, collapse project groups you are not using, and search for a conversation from the sidebar. These changes organize the conversation list without changing the underlying files.

@@ -137,7 +137,7 @@ func TestMaintenanceStoresSuggestionFromReason(t *testing.T) {
 	}
 	// The model read the index, the rating, the owner's reason, and the
 	// clipped context lines.
-	for _, want := range []string{"<memory_index>", "[reply #m_2 dislike]", noBullets, "[context] owner: Jawaban panjang", "[context] reply: Baik, saya akan"} {
+	for _, want := range []string{"<memory_index>", "[reply #m_2 dislike]", noBullets, "[context] message: Jawaban panjang", "[context] reply: Baik, saya akan"} {
 		if !strings.Contains(f.model.input, want) {
 			t.Fatalf("input missing %q:\n%s", want, f.model.input)
 		}

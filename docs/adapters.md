@@ -174,10 +174,11 @@ immediately and one instance serves all providers (`completion.go`).
 
 Headers: `Authorization: Bearer <gw.ApiKey()>`, `Content-Type: application/json`,
 plus optional `HTTP-Referer`/`X-Title` (OpenRouter attribution, fed from
-`Options.Referer`/`Options.Title`). One provider quirk is baked in: when the
-endpoint contains `opencode.ai`, the adapter sets `x-opencode-session` to the
-conversation ID. Quirks like this live here precisely so the rest of the
-system never sees them.
+`Options.Referer`/`Options.Title`). Every adapter also sends `wire.UserAgent()`:
+`NusaShell/<version> (+https://github.com/jahrulnr/NusaShell)`. One provider
+quirk is baked in: when the endpoint contains `opencode.ai`, the adapter sets
+`x-opencode-session` to the conversation ID. Quirks like this live here
+precisely so the rest of the system never sees them.
 
 ### Messages, tools, and media on the wire
 
@@ -666,15 +667,17 @@ contact rule engine treats it like the other ambient-privilege built-ins and
 fails closed.
 
 Composition embeds and atomically installs `skill-creator`,
-`nusashell`, `coding-workflow`, `playrole`, `mcp-creator`, `computer-use`, and
-`hatch-pet` into the
+`nusashell`, `coding-workflow`, `playrole`, `mcp-creator`, `computer-use`,
+`hatch-pet`, `morning-brief`, `quick-capture`, and `weekly-review` into the
 application-owned builtin root.
 Shipped files are refreshed from the binary on startup; user customizations
 belong in global or workspace roots. The source trees are
 `assets/skills/skill-creator/`,
 `assets/skills/nusashell/`, `assets/skills/coding-workflow/`,
 `assets/skills/playrole/`, `assets/skills/mcp-creator/`,
-`assets/skills/computer-use/`, and `assets/skills/hatch-pet/`; nested
+`assets/skills/computer-use/`, `assets/skills/hatch-pet/`,
+`assets/skills/morning-brief/`, `assets/skills/quick-capture/`, and
+`assets/skills/weekly-review/`; nested
 scripts, references, templates, icons, and licenses are embedded and
 materialized with each skill.
 The command environment provides a lazy Python runtime as described below.

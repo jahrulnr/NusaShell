@@ -39,8 +39,10 @@ A thread that files or is assigned a ticket watches it. When a watched
 ticket changes — a comment, a field edit — the watching threads wake with a
 board event, batched over about ten seconds so a burst of edits is one
 wake, not ten. A thread never wakes itself: its own changes are already in
-its context. The owner's unread marks come from the same stream, so the
-board answers "what happened while I was away" for both.
+its context. Moving a ticket to done or canceled wakes nobody, and neither
+does the block it lifts from the tickets that waited on it. The owner's
+unread marks come from the same stream, so the board answers "what
+happened while I was away" for both.
 
 In the ticket detail, use **Add watcher** to pick a project thread, or click
 **Remove watcher** on a watcher's chip to take it off. Adding or removing a

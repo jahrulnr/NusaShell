@@ -44,6 +44,42 @@ const maxRateLimitWait = 60 * time.Second
 var offlinePoll = 5 * time.Second
 var offlineCap = 10 * time.Minute
 
+// pacePoll is how often a running pause re-reads conversation.slow_down.
+var pacePoll = 500 * time.Millisecond
+
+// pace holds a turn before a model call for the longer of floor and the live
+// conversation.slow_down. The setting is re-read while the pause runs, so a
+// saved change lengthens, shortens, or ends it, and the new time left is
+// announced under status. No pause at all announces nothing.
+func (d Deps) pace(ctx context.Context, status enum.TurnStatus, floor time.Duration, onEvent event.TurnEventHandler) error {
+	started := time.Now()
+	var announced time.Duration
+	for {
+		slowDown := time.Duration(d.Config.SlowDown)
+		if d.SlowDown != nil {
+			slowDown = d.SlowDown()
+		}
+		wait := max(floor, slowDown)
+		if wait != announced && onEvent != nil {
+			left := wait
+			if announced > 0 {
+				left = max(wait-time.Since(started), 0)
+			}
+			onEvent(event.NewStatusEvent(status, left))
+		}
+		announced = wait
+		remaining := wait - time.Since(started)
+		if remaining <= 0 {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return apperror.New(408, "turn canceled", ctx.Err())
+		case <-time.After(min(remaining, pacePoll)):
+		}
+	}
+}
+
 // runTurn is the agent loop shared by send, edit, and resume: provider
 // call → persist → execute pending tool calls → provider call — until
 // the model stops requesting tools or the step cap is hit. A resume
@@ -280,6 +316,12 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 				return perr
 			}
 			continue
+		}
+		// The owner's pacing (conversation.slow_down) is taken before the
+		// boundary folds below, so a steer or an answer that arrives during
+		// the pause still rides this call.
+		if err := d.pace(ctx, enum.TurnStatusSlowDown, 0, onEvent); err != nil {
+			return err
 		}
 		// Settled non-blocking questions inject here — after pending
 		// calls finished, before ordinary steers and the next provider
@@ -596,14 +638,10 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 				wait = delayed.RetryAfter()
 			}
 			// The owner sees the pause for what it is — a provider asking
-			// for quiet, not a stalled stream.
-			if onEvent != nil {
-				onEvent(event.NewStatusEvent(enum.TurnStatusRetryWait, wait))
-			}
-			select {
-			case <-ctx.Done():
-				return apperror.New(408, "turn canceled", ctx.Err())
-			case <-time.After(wait):
+			// for quiet, not a stalled stream. A retry is a model call too,
+			// so the owner's pacing is a floor under it.
+			if err := d.pace(ctx, enum.TurnStatusRetryWait, wait, onEvent); err != nil {
+				return err
 			}
 			attempt++
 		}
@@ -821,6 +859,8 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 // commits when the turn does.
 func (d Deps) startOutcome(ctx context.Context, conv *aggregate.Conversation) error {
 	conv.SetTerminal("running")
+	// A new attempt supersedes what held the room, whichever runtime runs it.
+	ClearAgentHold(conv.ID())
 	return d.Convs.SaveOutcome(ctx, conv)
 }
 

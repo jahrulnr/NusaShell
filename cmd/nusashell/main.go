@@ -16,6 +16,7 @@ import (
 	deliverymcp "github.com/jahrulnr/nusashell/infrastructure/delivery/mcp"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	repofiletree "github.com/jahrulnr/nusashell/infrastructure/repository/filetree"
+	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 	"github.com/jahrulnr/nusashell/infrastructure/system"
 	"github.com/jahrulnr/nusashell/infrastructure/system/sandbox"
 	"github.com/jahrulnr/nusashell/infrastructure/system/serverlog"
@@ -64,6 +65,7 @@ func (w fanoutWriter) Write(p []byte) (int, error) {
 func main() {
 	configureServerLog(os.Stderr)
 	admin.UseBuildVersion(version)
+	wire.UseVersion(version)
 	fileTree := repofiletree.NewLocal()
 	args := os.Args[1:]
 	// People repeat the invocation target via habit — the binary name, or

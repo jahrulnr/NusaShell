@@ -65,6 +65,10 @@ type Message struct {
 	// author is the runtime that wrote an assistant reply; unset = not
 	// recorded.
 	author valueobject.Author
+	// origin is where a user line's words came from — web, channel,
+	// automation, conversation, board, or event. "" = unknown, and an
+	// unknown origin is never counted as the owner's own chat.
+	origin enum.TurnOriginKind
 }
 
 // MessagePart records the provider-independent order of assistant text,
@@ -279,6 +283,7 @@ func NewUserMessage(in valueobject.UserInput) (Message, error) {
 	// The request/acceptance id rides into the stored line, "" when the
 	// transport issued none. It is provenance, not a join key.
 	m.SetInputID(in.InputID)
+	m.SetOrigin(in.Origin)
 	return m, nil
 }
 
@@ -348,6 +353,7 @@ func (m Message) CheckpointAnchor() valueobject.CheckpointAnchor {
 	return m.checkpointAnchor
 }
 func (m Message) Chat() valueobject.ChatSource    { return m.chat }
+func (m Message) Origin() enum.TurnOriginKind     { return m.origin }
 func (m Message) FinishReason() enum.FinishReason { return m.finishReason }
 
 // BindingFallback is the durable routing provenance of a system notice, false
@@ -511,6 +517,34 @@ func (m *Message) SetCheckpointAnchor(a valueobject.CheckpointAnchor) {
 // the sender typed; the head a model reads is rendered from this record.
 func (m *Message) SetChat(c valueobject.ChatSource) {
 	m.chat = c
+}
+
+// SetOrigin records where this line's words came from. It is set at birth
+// from the input and survives an edit; a stored record without one loads
+// as "" — unknown, never the owner's own chat.
+func (m *Message) SetOrigin(k enum.TurnOriginKind) {
+	m.origin = k
+}
+
+// OwnerChat reports whether this line is the owner's own chat — the words
+// memory reads as "the owner speaking". It is an allow-list: a user-role
+// owner-input line counts only when its origin says the words came from
+// the owner's web UI (with no chat source) or from a channel chat the
+// owner sent privately (not a group). Every other origin — automation,
+// conversation, board, event, a channel group or contact, or an unknown
+// "" — is not counted, and a new origin is not counted unless someone
+// adds it here.
+func (m Message) OwnerChat() bool {
+	if m.role != enum.RoleUser || !m.userType.OwnerInput() {
+		return false
+	}
+	switch m.origin {
+	case enum.TurnOriginWeb:
+		return !m.chat.Set()
+	case enum.TurnOriginChannel:
+		return m.chat.OwnerPrivate()
+	}
+	return false
 }
 
 // SetBindingFallback records why this system line exists: the configured role

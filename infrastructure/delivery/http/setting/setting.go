@@ -61,6 +61,7 @@ var leaves = map[string]bool{
 	"server.public_url":               true,
 	"conversation.mailbox_cap":        true,
 	"conversation.max_turn_steps":     true,
+	"conversation.slow_down":          true,
 	"conversation.compact_budget_pct": true,
 	"conversation.compact_keep_tail":  true,
 	// The prompt-cache token is the owner's, and the provider model's catalog
@@ -163,6 +164,10 @@ var leaves = map[string]bool{
 	"boss.workspace":          true,
 	"boss.heartbeat":          true,
 	"boss.heartbeat_interval": true,
+	"boss.watch_exit":         true,
+	"boss.watch_turns":        true,
+	"boss.watch_disk":         true,
+	"boss.watch_crashes":      true,
 	// Each linked chat works in its own folder under this root — a path the
 	// owner chooses, like the resident assistant's.
 	"chats.workspace": true,

@@ -26,7 +26,7 @@ var errUnsupported = errPlain("modality has no carrier on this wire")
 // repository is the record and edits would break previous_response_id
 // chains anyway. include: reasoning.encrypted_content opts into replayable
 // reasoning so stateless turns keep their chain of thought.
-func encodeRequest(conv *aggregate.Conversation, model entity.Model, stream bool, fileRoot wire.MediaRoot) (*RequestBody, error) {
+func encodeRequest(conv *aggregate.Conversation, model entity.Model, stream bool, fileRoot wire.MediaRoot, endpoint string) (*RequestBody, error) {
 	body := &RequestBody{
 		Model:   model.ID(),
 		Store:   false,
@@ -76,6 +76,7 @@ func encodeRequest(conv *aggregate.Conversation, model entity.Model, stream bool
 	// frequency penalty, seed, and stop sequences don't exist on this
 	// surface; reasoning models reject sampling params outright. The
 	// provider validates what it receives.
+	summary := model.ReasoningSummary().String()
 	if e := model.Effort(); !e.IsUnset() && e != enum.EffortNone {
 		effort := e.String()
 		switch e {
@@ -87,7 +88,26 @@ func encodeRequest(conv *aggregate.Conversation, model entity.Model, stream bool
 		// for the auto summary is what makes its reasoning visible;
 		// encrypted_content alone keeps the replay chain but surfaces
 		// nothing to the user.
-		body.Reasoning = &ReasoningBody{Effort: effort, Summary: "auto"}
+		if summary == "" {
+			summary = enum.ReasoningSummaryAuto.String()
+		}
+		body.Reasoning = &ReasoningBody{Effort: effort, Summary: summary}
+	} else if summary != "" && e != enum.EffortNone {
+		// The owner asked for a summary without picking an effort.
+		body.Reasoning = &ReasoningBody{Summary: summary}
+	}
+	if v := model.Verbosity(); v != "" {
+		if body.Extra == nil {
+			body.Extra = map[string]json.RawMessage{}
+		}
+		body.Extra["text"] = json.RawMessage(`{"verbosity":"` + v.String() + `"}`)
+	}
+	// The room's upstream pin is the processing lane on OpenAI.
+	if tier, ok := enum.ParseServiceTier(model.Upstream()); ok && enum.OpenAI.MatchesEndpoint(endpoint) {
+		if body.Extra == nil {
+			body.Extra = map[string]json.RawMessage{}
+		}
+		body.Extra["service_tier"] = json.RawMessage(`"` + tier.String() + `"`)
 	}
 	// Adapter-namespaced escape hatch: "responses.<param>" lands verbatim —
 	// text.verbosity, service_tier, tool_choice, a store:true override…

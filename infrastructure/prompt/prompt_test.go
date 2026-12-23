@@ -9,7 +9,8 @@ import "testing"
 // compile-time asset), so this test is the tripwire for a typo or a
 // renamed/deleted file.
 func TestUsedPromptNamesExist(t *testing.T) {
-	for _, name := range []string{"conversation", "commit-message", "memory-learn"} {
+	for _, name := range []string{"conversation", "commit-message", "memory-learn",
+		"enhance-persona", "enhance-project", "enhance-guard", "enhance-contact-brief", "enhance-automation"} {
 		if SystemPrompt(name) == "" {
 			t.Fatalf("system prompt %s is empty", name)
 		}

@@ -51,7 +51,7 @@ const mountPane = async (r, setPane = () => {}, repo = true, count = 6) => {
   mockApi({
     'GET /api/git': { roots: repo ? [{ path: '/w', available: true }] : [] },
     'GET /api/roots': { roots: ['/w'] },
-    'GET /api/fs/list': { path: '/w', dirs: [], files: [] },
+    'GET /api/fs/list': { path: '/w', parent: '/', roots: [], entries: [], total: 0, offset: 0, limit: 500, hasMore: false },
   });
   const host = mount(html`<${SidePane} room=${r} browser=${{ open: false }} pane="files" setPane=${setPane} />`);
   // The Git tab appears only after the place's repo answer lands.

@@ -75,6 +75,9 @@ func TestUnaryRoundtrip(t *testing.T) {
 		if r.Header.Get("Authorization") != "Bearer sk-test" {
 			t.Error("missing bearer auth")
 		}
+		if got := r.Header.Get("User-Agent"); got != wire.UserAgent() {
+			t.Errorf("User-Agent = %q, want %q", got, wire.UserAgent())
+		}
 		captured = decodeReq(t, r)
 		w.Header().Set("x-request-id", "req-1")
 		json.NewEncoder(w).Encode(map[string]any{

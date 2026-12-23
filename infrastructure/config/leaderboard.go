@@ -10,10 +10,9 @@ import (
 
 // LeaderboardConfig tunes the benchmark leaderboard pipeline: the
 // per-source tier thresholds and the owner's per-model tier overrides.
-// Both are opt-in — an unset threshold leaves the source's scores visible
-// but its tier unknown; an absent override leaves the fetch result in
-// charge. This section carries values only; the bucket rule lives in the
-// domain.
+// Both are optional — an unset threshold is derived from the fetched
+// snapshot; an absent override leaves the fetch result in charge. This
+// section carries values only; the bucket rule lives in the domain.
 type LeaderboardConfig struct {
 	Thresholds LeaderboardThresholds `json:"thresholds"`
 	// Overrides maps "<providerId>:<modelId>" to a tier — frontier, mid,
@@ -33,8 +32,8 @@ type LeaderboardThresholds struct {
 }
 
 // LeaderboardThreshold is the source's cutoffs in its own score units —
-// rating for arena. A nil bound is unset; both must be set for the
-// source to classify at all.
+// rating for arena. A nil bound is unset and derived by the domain, each
+// bound on its own.
 type LeaderboardThreshold struct {
 	FrontierMin *float64 `json:"frontier_min,omitempty"`
 	MidMin      *float64 `json:"mid_min,omitempty"`

@@ -118,7 +118,7 @@ func newUpdates(svc system.Service, lifetime context.Context, beforeRestart func
 		}
 	}
 	core = appupdate.New(appupdate.Deps{
-		Source:         reprelease.NewGitHub(&http.Client{}, releaseAPI, releaseRepo, "", "nusashell/"+version),
+		Source:         reprelease.NewGitHub(&http.Client{}, releaseAPI, releaseRepo, ""),
 		Binary:         repobinary.NewInstalled(bin),
 		Restarter:      restartAfterBarrier{restarter: system.NewRestarter(svc, admin.CLIName, bin, os.Args)},
 		BinaryAsset:    asset,
@@ -131,7 +131,7 @@ func newUpdates(svc system.Service, lifetime context.Context, beforeRestart func
 
 	desktopAsset, desktopStaged, desktopRestarter := desktopInstall(filepath.Dir(bin))
 	desktop = appupdate.New(appupdate.Deps{
-		Source:         reprelease.NewGitHub(&http.Client{}, releaseAPI, releaseRepo, "desktop-v", "nusashell/"+version),
+		Source:         reprelease.NewGitHub(&http.Client{}, releaseAPI, releaseRepo, "desktop-v"),
 		Binary:         repobinary.NewInstalled(desktopStaged),
 		Restarter:      desktopRestarter,
 		BinaryAsset:    desktopAsset,

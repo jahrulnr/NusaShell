@@ -10,6 +10,7 @@ import { loadPersonas, loadAgentModels, setPersona, selection, navigate, agentOp
 import { groupCatalogModels, modelRowId, shortModelName } from '../lib/models.js';
 import { Icon } from './icons.js';
 import { cx, Button, Select, ErrorBlock, Spinner, Toggle } from './ui.js';
+import { EnhanceButton } from './enhance.js';
 import { ModelPicker } from './pickers.js';
 import { DefaultOptions } from './agent-options.js';
 
@@ -345,6 +346,8 @@ function PersonaEditor({ persona }) {
           placeholder="How should the assistant work in this persona? Its focus, how it checks its work, what it delivers, the tone it writes in…"
           onInput=${(e) => set({ instructions: e.target.value })}
           class="min-h-40 rounded-lg bg-raised border border-line px-3 py-2.5 text-[13px] leading-relaxed font-mono outline-none focus:border-accent w-full resize-y"></textarea>
+        <${EnhanceButton} key=${persona?.id || 'new'} kind="persona" id=${persona?.id} name=${f.name.trim()} value=${f.instructions}
+          onChange=${(t) => set({ instructions: t })} disabled=${!!busy} />
         <div class="flex items-start justify-between gap-3 text-xs">
           <span class="text-faint">Added after NusaShell's own instructions on every turn. It never overrides safety or tool permissions. Agents over ACP get it as session context.</span>
           <span class=${cx('shrink-0 tabular-nums', over ? 'text-bad' : 'text-faint')}>${(bytes / 1024).toFixed(1)} / 16 KB</span>

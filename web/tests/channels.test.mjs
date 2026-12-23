@@ -154,10 +154,83 @@ test('an unreadable intake rule says so inline and retries', async () => {
   const host = mount(html`<${Channels} />`);
   try {
     await settle(() => host.textContent.includes('boom'), 'the error never rendered');
-    const retry = [...host.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Retry');
-    assert.ok(retry, 'no retry offered');
-    retry.click();
+    // Both selects share the one rule read, so the card offers one Retry.
+    const waCard = [...host.querySelectorAll('section')].find((s) => s.querySelector('header')?.textContent.includes('WhatsApp'));
+    const retries = [...waCard.querySelectorAll('button')].filter((b) => b.textContent.trim() === 'Retry');
+    assert.equal(retries.length, 1, 'the card offered more than one retry');
+    retries[0].click();
     await settle(() => host.textContent.includes('Steer trades isolation for speed'), 'the retry never loaded steer');
+  } finally { render(null, host); }
+});
+
+// What goes back to the chat (ADR-0015 §9): final is the default and shows
+// no hint; progress explains itself, and a pick writes only its own field.
+// Both selects share one rule read, so each card asks once.
+const repliesSelect = (root, channel) => [...root.querySelectorAll('select')]
+  .find((el) => el.getAttribute('aria-label') === 'What goes back to the chat' && el.closest('section')?.textContent.includes(channel));
+
+const ruleRoutes = (ruleFor = () => ({ intake: 'queue', replies: 'final' }), put = (call) => [200, { channel: call.url.split('/').pop(), unknownSender: 'refuse', ...call.body }]) => ({
+  'PUT /api/contact-rules/': put,
+  'GET /api/contact-rules/whatsapp': () => ({ channel: 'whatsapp', unknownSender: 'refuse', ...ruleFor('whatsapp') }),
+  'GET /api/contact-rules/telegram': () => ({ channel: 'telegram', unknownSender: 'refuse', ...ruleFor('telegram') }),
+  'PUT /api/channels/whatsapp/settings': (call) => [200, waSettings(call.body)],
+  'GET /api/channels/whatsapp/settings': [200, waSettings()],
+  'GET /api/channels/telegram/settings': [200, tgSettings],
+  'GET /api/channels': { data: [waStatus(), tgStatus] },
+});
+
+test('the replies control defaults to final with no hint, one rule GET per card', async () => {
+  mockApi(ruleRoutes());
+  const host = mount(html`<${Channels} />`);
+  try {
+    await settle(() => repliesSelect(host, 'WhatsApp')?._slim?.data?.length > 0, 'the replies picker never loaded');
+    assert.equal(host.textContent.includes('The chat also gets what the assistant says while it works'), false, 'the hint showed for final');
+    const labels = repliesSelect(host, 'WhatsApp')._slim.data.map((o) => o.text);
+    assert.deepEqual(labels, ['Final reply only (default)', 'Progress and the final reply']);
+    const gets = calls.filter((c) => c.method === 'GET' && c.url.startsWith('/api/contact-rules/'));
+    assert.equal(gets.filter((c) => c.url === '/api/contact-rules/whatsapp').length, 1, 'the WhatsApp card fetched its rule more than once');
+    assert.equal(gets.filter((c) => c.url === '/api/contact-rules/telegram').length, 1, 'the Telegram card fetched its rule more than once');
+  } finally { render(null, host); }
+});
+
+test('progress shows the hint, and picking final writes only the replies field', async () => {
+  mockApi(ruleRoutes((channel) => ({ intake: 'queue', replies: channel === 'whatsapp' ? 'progress' : 'final' })));
+  const host = mount(html`<${Channels} />`);
+  try {
+    await settle(() => host.textContent.includes('The chat also gets what the assistant says while it works'), 'the progress hint never rendered');
+    await settle(() => repliesSelect(host, 'WhatsApp')._value === 'progress', 'the picker never took the stored value');
+    repliesSelect(host, 'WhatsApp')._slim.events.afterChange([{ value: 'final' }]);
+    await settle(() => calls.some((c) => c.method === 'PUT' && c.url === '/api/contact-rules/whatsapp'), 'the pick wrote nothing');
+    const put = calls.find((c) => c.method === 'PUT' && c.url === '/api/contact-rules/whatsapp');
+    assert.deepEqual(put.body, { replies: 'final' }, `the write carries more than replies: ${JSON.stringify(put.body)}`);
+    await settle(() => !host.textContent.includes('The chat also gets what the assistant says while it works'), 'the hint outlived the answered value');
+  } finally { render(null, host); }
+});
+
+// Each note sits under the select it explains: the steer warning between
+// the intake and replies selects, the replies hint after the replies one.
+test('each rule note renders under its own select', async () => {
+  mockApi(ruleRoutes(() => ({ intake: 'steer', replies: 'progress' })));
+  const host = mount(html`<${Channels} />`);
+  try {
+    await settle(() => repliesSelect(host, 'WhatsApp')?._slim?.data?.length > 0, 'the replies picker never loaded');
+    const waCard = [...host.querySelectorAll('section')].find((s) => s.querySelector('header')?.textContent.includes('WhatsApp'));
+    const paras = [...waCard.querySelectorAll('p')];
+    const warning = paras.find((p) => p.textContent.includes('Steer trades isolation for speed'));
+    const hint = paras.find((p) => p.textContent.includes('The chat also gets what the assistant says while it works'));
+    assert.ok(warning && hint, 'the notes never rendered');
+    const pos = (el) => {
+      let i = 0, found = -1;
+      const walk = (n) => { for (const c of n.children || []) { i++; if (c === el) found = i; walk(c); } };
+      walk(host);
+      return found;
+    };
+    const intake = pos(intakeSelect(host, 'WhatsApp'));
+    const warn = pos(warning);
+    const replies = pos(repliesSelect(host, 'WhatsApp'));
+    const note = pos(hint);
+    assert.ok(intake > 0 && intake < warn && warn < replies && replies < note,
+      `document order wrong: intake=${intake} warning=${warn} replies=${replies} hint=${note}`);
   } finally { render(null, host); }
 });
 

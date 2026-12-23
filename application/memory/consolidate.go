@@ -62,10 +62,11 @@ func (a *App) Consolidate(ctx context.Context, convID string, sealed []entity.Me
 		return 0, err
 	}
 
-	// The conversation as the model reads it. Only the owner's own
-	// messages are evidence; harness notes (checkpoints, injected
-	// records) are left out, and assistant text and tool output ride as
-	// clipped context. Everything is redacted before it leaves.
+	// The conversation as the model reads it. Only the owner's own chat
+	// is evidence. A contact, a group, an automation prompt, or a line of
+	// unknown origin rides as clipped context, like assistant text and
+	// tool output; harness notes (checkpoints, injected records) are left
+	// out. Everything is redacted before it leaves.
 	type line struct {
 		text  string
 		owner bool
@@ -74,13 +75,17 @@ func (a *App) Consolidate(ctx context.Context, convID string, sealed []entity.Me
 	owners := map[string]string{} // message id → its text as the model saw it
 	for _, m := range sealed {
 		switch {
-		case m.Role() == enum.RoleUser && m.UserType().OwnerInput():
+		case m.OwnerChat():
 			text := a.scrub(clipRunes(m.Content(), consolidateOwnerMax))
 			if strings.TrimSpace(text) == "" {
 				continue
 			}
 			owners[m.ID()] = text
 			lines = append(lines, line{text: "[owner #" + m.ID() + "] " + text, owner: true})
+		case m.Role() == enum.RoleUser && m.UserType().OwnerInput():
+			if text := strings.TrimSpace(m.Content()); text != "" {
+				lines = append(lines, line{text: "[other] " + a.scrub(clipRunes(text, consolidateContextMax))})
+			}
 		case m.Role() == enum.RoleAssistant:
 			if text := strings.TrimSpace(m.Content()); text != "" {
 				lines = append(lines, line{text: "[assistant] " + a.scrub(clipRunes(text, consolidateContextMax))})

@@ -228,8 +228,9 @@ func (a *App) nativeNavSweep(ctx context.Context, convID string, nb dservice.Nat
 // SwitchProfile carries the old tab's URL and device into the new
 // profile and publishReplace closes the thread's other tabs — the
 // native mirror sweeps every tab of the room and reopens one at the
-// carried URL in the target profile. A room with no carryable URL only
-// records the profile; the next open lands there.
+// carried URL in the target profile. A room with no tab only records the
+// profile; an existing tab with no carryable URL is replaced by a blank tab
+// in the target profile.
 func (a *App) nativeSwitchProfile(ctx context.Context, convID, profile string, nb dservice.NativeBrowser) (Result, error) {
 	profile = strings.TrimSpace(profile)
 	if profile == "" {
@@ -264,13 +265,20 @@ func (a *App) nativeSwitchProfile(ctx context.Context, convID, profile string, n
 		}
 	}
 	if target == "" {
-		// chromedp still opens a blank tab; the profile is only
-		// recorded and the room's next open lands there.
-		a.mu.Lock()
-		r = a.nativeRoomLocked(convID)
-		r.profile = profile
-		a.mu.Unlock()
-		return Result{Page: cur.Page, Text: "profile: " + profile}, nil
+		if cur.ID == "" {
+			// With no tab there is nothing to carry or replace; the next
+			// open simply lands in the selected profile.
+			a.mu.Lock()
+			r = a.nativeRoomLocked(convID)
+			r.profile = profile
+			a.mu.Unlock()
+			return Result{Page: cur.Page, Text: "profile: " + profile}, nil
+		}
+		tab, err := a.nativeOpen(ctx, convID, "", profile, nb)
+		if err != nil {
+			return Result{}, err
+		}
+		return Result{Page: tab.Page, Text: "profile: " + profile}, nil
 	}
 	tab, err := a.nativeOpen(ctx, convID, target, profile, nb)
 	if err != nil {

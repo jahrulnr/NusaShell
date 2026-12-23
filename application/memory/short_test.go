@@ -93,10 +93,12 @@ func shortSetup(t *testing.T, rooms *shortRooms) *shortFixture {
 // shortT0 is a message time inside the first pass's window.
 var shortT0 = time.Date(2026, 3, 10, 3, 0, 0, 0, time.UTC)
 
-// ownerLine is one owner message stamped at a chosen time.
+// ownerLine is one owner message stamped at a chosen time — the owner's
+// own web chat, the only provenance the pass windows count.
 func ownerLine(t *testing.T, id, text string, at time.Time) entity.Message {
 	t.Helper()
 	m := msg(t, enum.RoleUser, id, text)
+	m.SetOrigin(enum.TurnOriginWeb)
 	m.SetCreatedAt(at)
 	return m
 }

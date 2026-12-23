@@ -35,6 +35,10 @@ type promptStub struct {
 	fn    func(p dservice.AgentPrompt, n int, onEvent event.TurnEventHandler) error
 }
 
+func (s *promptStub) Exclusive(ctx context.Context, _ string, fn func(context.Context) error) error {
+	return fn(ctx)
+}
+
 func (s *promptStub) Prompt(_ context.Context, p dservice.AgentPrompt, onEvent event.TurnEventHandler, _ dservice.Approver) error {
 	s.mu.Lock()
 	n := s.calls

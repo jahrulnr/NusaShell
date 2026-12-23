@@ -34,6 +34,8 @@ import (
 	appcomputer "github.com/jahrulnr/nusashell/application/computer"
 	appcontrol "github.com/jahrulnr/nusashell/application/control"
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
+	appenhance "github.com/jahrulnr/nusashell/application/enhance"
+	appfilemanager "github.com/jahrulnr/nusashell/application/filemanager"
 	appgit "github.com/jahrulnr/nusashell/application/git"
 	appguard "github.com/jahrulnr/nusashell/application/guard"
 	appjob "github.com/jahrulnr/nusashell/application/job"
@@ -372,6 +374,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	eng.contacts.UseDirectory(chats)
 	eng.contacts.UseArchive(chatIndex)
 	hub.OnFinished(chats.TurnFinished)
+	eng.conversations.UseChannelProgress(chats.Progress)
 	// The utility model names a thread after its first turn — an agent
 	// (with an optional model pick) or a provider and model.
 	eng.conversations.UseUtility(func() appconversation.UtilityRole {
@@ -721,6 +724,14 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	// Source control reads the host's git through the place's own folders and
 	// asks the utility model for commit messages; the board is not involved.
 	gitApp := appgit.New(appgit.Options{Git: gitlocal.Local{}, Places: eng.conversations, Text: eng.conversations, Log: slog.Default()})
+	// Instruction rewrites ask the same utility model for one plain answer
+	// and store nothing.
+	enhanceApp := appenhance.New(eng.conversations)
+	// The Files pane's actions protect the owner's home, the storage
+	// dir, and the config dir — and only those roots; their children
+	// stay reachable.
+	fileManager := appfilemanager.New(fileTree,
+		[]string{home, eng.storageDir, filepath.Dir(b.ConfigPath())}, runtime.GOOS)
 	eng.conversations.OnDeleted(func(convID string) {
 		if err := boardApp.ForgetThread(context.Background(), convID); err != nil {
 			slog.Warn("could not forget a deleted thread's board state", "conversation", convID, "err", err)
@@ -1094,6 +1105,27 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	// The telemetry ledger prunes rows past its 90-day retention at
 	// start and daily after, on the server lifecycle.
 	go eng.telemetry.Run(ctx)
+	// Skill review rooms are per-pass machinery: the sweep deletes those
+	// older than a day through the idle-guarded delete, so a room mid-pass
+	// is refused and retried by a later sweep. It runs at start and hourly
+	// until the server context ends; each sweep finishes before the next
+	// begins, and shutdown waits on it only through that context.
+	go func() {
+		for {
+			err := appskill.CleanupReviewRooms(ctx, eng.convs, func(delCtx context.Context, convID string) error {
+				_, derr := eng.conversations.DeleteReport(delCtx, convID, true)
+				return derr
+			}, time.Now())
+			if err != nil {
+				slog.Warn("skill review room cleanup", "err", err)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Hour):
+			}
+		}
+	}()
 	// The benchmark leaderboard refreshes its LMArena cache daily on the
 	// server lifecycle and serves the tiered snapshot to the WebUI.
 	// Thresholds and overrides arrive as validated config values; an
@@ -1198,8 +1230,10 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		Restore:            restores,
 		PlanUsage:          planUsage,
 		FileTree:           fileTree,
+		FileManager:        fileManager,
 		FileConsent:        eng.fileSearch,
 		Git:                httpgit.Deps{App: gitApp},
+		Enhance:            enhanceApp,
 		Skills:             learned.Page,
 		// Accepted delete/compaction jobs ride the server lifecycle —
 		// a client that abandons a request can't cancel them, but

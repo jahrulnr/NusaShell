@@ -10,6 +10,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 )
 
 func provider(t *testing.T, endpoint string) *aggregate.Provider {
@@ -37,9 +38,10 @@ func TestURL(t *testing.T) {
 
 // A pre-signed link on another host must not receive the provider key.
 func TestDownloadKeepsKeyOnProviderHost(t *testing.T) {
-	var auth string
+	var auth, ua string
 	foreign := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		auth = r.Header.Get("Authorization")
+		ua = r.Header.Get("User-Agent")
 		_, _ = w.Write([]byte("data"))
 	}))
 	defer foreign.Close()
@@ -52,6 +54,22 @@ func TestDownloadKeepsKeyOnProviderHost(t *testing.T) {
 	}
 	if auth != "" {
 		t.Fatalf("foreign host received %q", auth)
+	}
+	if ua != wire.UserAgent() {
+		t.Fatalf("foreign host User-Agent = %q, want %q", ua, wire.UserAgent())
+	}
+	// A link on the provider's own host goes through Do: the key rides and
+	// the User-Agent is the same.
+	auth = ""
+	if _, err := c.Download(context.Background(), p, "secret", enum.APIOpenAI,
+		strings.Replace(foreign.URL, "127.0.0.1", "localhost", 1)+"/y", 1<<10); err != nil {
+		t.Fatalf("same-host download: %v", err)
+	}
+	if auth != "Bearer secret" {
+		t.Fatalf("provider host auth = %q, want the key", auth)
+	}
+	if ua != wire.UserAgent() {
+		t.Fatalf("provider host User-Agent = %q, want %q", ua, wire.UserAgent())
 	}
 	if _, err := c.Download(context.Background(), p, "secret", enum.APIOpenAI, foreign.URL+"/x", 2); err == nil {
 		t.Fatal("download past the limit accepted")

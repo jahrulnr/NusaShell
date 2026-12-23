@@ -77,12 +77,12 @@ const VERDICT_OPTIONS = [
 // useModelOptions loads the model pick list from a usage read WITHOUT
 // the model filter (a filtered read would collapse the list to the one
 // chosen model). Re-runs when the surrounding filters change.
-function useModelOptions(deps) {
+function useModelOptions(deps, extra = {}) {
   const [models, setModels] = useState([]);
   const key = deps.join('|');
   useEffect(() => {
     let alive = true;
-    loadUsage({ ...filters, runtimeId: '', model: '' })
+    loadUsage({ ...filters, runtimeId: '', model: '' }, extra)
       .then((u) => { if (alive) setModels(u.models || []); })
       .catch(() => {});
     return () => { alive = false; };
@@ -265,7 +265,7 @@ function OverviewTab({ onLoaded }) {
   const [, setTick] = useState(0);
   const bump = useCallback(() => setTick((t) => t + 1), []);
   const [doc, setDoc] = useState({ status: 'loading' });
-  const models = useModelOptions([filters.range, filters.runtime, filters.purpose, filters.conversation]);
+  const models = useModelOptions([filters.range, filters.runtime, filters.purpose]);
   // The models filter lives in lib/telemetry.js; subscribe so loader
   // answers re-render, and re-ask on a range change (the answer is
   // range-scoped, so the lib drops it as stale anyway).
@@ -280,7 +280,7 @@ function OverviewTab({ onLoaded }) {
       (e) => setDoc((d) => (d.status === 'ready' ? { ...d, refreshing: false } : { status: 'error', error: errorText(e) })),
     );
   }, [onLoaded]);
-  useEffect(load, [load, filters.range, filters.runtime, filters.runtimeId, filters.model, filters.purpose, filters.conversation]);
+  useEffect(load, [load, filters.range, filters.runtime, filters.runtimeId, filters.model, filters.purpose]);
 
   if (doc.status === 'loading') {
     return html`<div>
@@ -418,7 +418,7 @@ function RequestsTab({ onLoaded }) {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState(null);
   const [expanded, setExpanded] = useState(null);
-  const models = useModelOptions([filters.range, filters.runtime, filters.purpose, filters.conversation]);
+  const models = useModelOptions([filters.range, filters.runtime, filters.purpose, filters.conversation], { conversation: filters.conversation || undefined });
 
   const rowsRef = useRef(rows);
   rowsRef.current = rows;

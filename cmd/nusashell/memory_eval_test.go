@@ -228,6 +228,7 @@ func runEvalCase(t *testing.T, generate appmemory.Generator, c evalCase) ([]appm
 			t.Fatal(err)
 		}
 		msg.SetID(m.ID)
+		msg.SetOrigin(enum.TurnOriginWeb)
 		for i, tool := range m.Tools {
 			call, err := entity.NewToolCall(fmt.Sprintf("call_%s_%d", m.ID, i), tool.Name, `{}`, enum.TooltypeOrigin)
 			if err != nil {

@@ -1891,3 +1891,33 @@ func TestOptionsSourceSeparatesDefaultsFromTheLiveSession(t *testing.T) {
 		t.Fatalf("live session source=%q err=%v, want session", source, err)
 	}
 }
+
+// Command resolves the agent's command on the PATH its process launches
+// with and keeps the symlink: callers key installations by the path the
+// command was invoked as, not the file it ultimately points at.
+func TestCommandKeepsSymlinkPath(t *testing.T) {
+	dir := t.TempDir()
+	real := filepath.Join(dir, "real-agent")
+	if err := os.WriteFile(real, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "agent-link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	a, err := aggregate.NewAgent("a", "A", "agent-link", nil, enum.ApprovalPolicyAsk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetEnv(map[string]string{"PATH": dir}); err != nil {
+		t.Fatal(err)
+	}
+	rt := New(Options{ClientName: "nusashell-test", ClientVersion: "0"})
+	got, err := rt.Command(&a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != link {
+		t.Fatalf("Command = %q, want the symlink %q", got, link)
+	}
+}

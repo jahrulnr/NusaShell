@@ -530,25 +530,27 @@ func TestSnapshotEffortRows(t *testing.T) {
 	if len(opus) != 3 {
 		t.Fatalf("opus rows = %+v, want default+high+max", opus)
 	}
-	wantEfforts := []enum.Effort{"", enum.EffortHigh, enum.EffortMax}
+	// Rated rows sort by score — max 1520, then high 1500 — and the
+	// unrated default row lands last.
+	wantEfforts := []enum.Effort{enum.EffortMax, enum.EffortHigh, ""}
 	for i, m := range opus {
 		if m.Effort != wantEfforts[i] {
-			t.Fatalf("row %d effort = %q, want %q (default first, catalog order, default skipped)", i, m.Effort, wantEfforts[i])
+			t.Fatalf("row %d effort = %q, want %q (rating order, unrated last)", i, m.Effort, wantEfforts[i])
 		}
 	}
 	// The default row sees only the unstated arena rows — none exist, so
 	// it is unmatched while high and max classify.
-	if opus[0].Verdict.Reason != valueobject.ReasonUnmatched {
-		t.Fatalf("default verdict = %+v, want unmatched", opus[0].Verdict)
+	if opus[2].Verdict.Reason != valueobject.ReasonUnmatched {
+		t.Fatalf("default verdict = %+v, want unmatched", opus[2].Verdict)
 	}
-	if opus[0].Arena != nil {
-		t.Fatalf("default row matched an effort row: %+v", opus[0].Arena)
+	if opus[2].Arena != nil {
+		t.Fatalf("default row matched an effort row: %+v", opus[2].Arena)
 	}
 	if opus[1].Verdict.Reason != valueobject.ReasonArena || opus[1].Arena == nil || opus[1].Arena.Score != 1500 {
 		t.Fatalf("high verdict = %+v arena=%+v", opus[1].Verdict, opus[1].Arena)
 	}
-	if opus[2].Verdict.Reason != valueobject.ReasonArena || opus[2].Arena == nil || opus[2].Arena.Score != 1520 {
-		t.Fatalf("max verdict = %+v arena=%+v", opus[2].Verdict, opus[2].Arena)
+	if opus[0].Verdict.Reason != valueobject.ReasonArena || opus[0].Arena == nil || opus[0].Arena.Score != 1520 {
+		t.Fatalf("max verdict = %+v arena=%+v", opus[0].Verdict, opus[0].Arena)
 	}
 	// A model without SupportedEfforts yields exactly the default row.
 	plain := 0
@@ -745,6 +747,68 @@ func TestPageMineOrdering(t *testing.T) {
 	}
 	if page.Counts.Mine != 5 || page.Counts.Arena != 0 {
 		t.Fatalf("counts = %+v", page.Counts)
+	}
+}
+
+// The mine tab's only order: highest Arena rating first, unrated rows
+// last; ties and the unrated tail read by provider, then model.
+func TestSnapshotOrdersModelsByRating(t *testing.T) {
+	now := time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)
+	rated := func(modelID string, score float64) valueobject.BenchmarkEntry {
+		return valueobject.BenchmarkEntry{
+			Source: valueobject.SourceArena, ModelDisplay: modelID,
+			Key: valueobject.NameKey(modelID), Score: score,
+		}
+	}
+	cache := &fakeCache{}
+	cache.seed(valueobject.SourceSnapshot{
+		Entries: []valueobject.BenchmarkEntry{
+			rated("vendor/rated-b", 1500),
+			rated("vendor/rated-a", 1300),
+			rated("vendor/rated-c", 1300),
+		},
+		FetchedAt: now,
+	})
+	providers := fakeProviders{list: []aggregate.Provider{
+		providerWithModels(t, "prov_a", "vendor/rated-a", "vendor/unrated-a"),
+		providerWithModels(t, "prov_b", "vendor/rated-b", "vendor/rated-c"),
+	}}
+	svc := New(Deps{Cache: cache, Providers: providers,
+		Settings: Settings{Thresholds: arenaThresholds()},
+		Now:      func() time.Time { return now }})
+
+	snap, err := svc.Snapshot(context.Background())
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	want := []struct{ provider, model string }{
+		{"prov_b", "vendor/rated-b"}, // 1500 leads
+		{"prov_a", "vendor/rated-a"}, // the 1300 tie breaks by provider
+		{"prov_b", "vendor/rated-c"},
+		{"prov_a", "vendor/unrated-a"}, // unrated rows last
+	}
+	if len(snap.Models) != len(want) {
+		t.Fatalf("models = %+v", snap.Models)
+	}
+	for i, w := range want {
+		m := snap.Models[i]
+		if m.ProviderID != w.provider || m.ModelID != w.model {
+			t.Fatalf("row %d = %s/%s, want %s/%s", i, m.ProviderID, m.ModelID, w.provider, w.model)
+		}
+	}
+
+	// Paging slices the same order: offset 1, limit 2 lands on the two
+	// 1300 rows, prov_a's first.
+	page, err := svc.Page(context.Background(), Query{Tab: "mine", Offset: 1, Limit: 2})
+	if err != nil {
+		t.Fatalf("Page: %v", err)
+	}
+	if page.Total != 4 || len(page.Models) != 2 {
+		t.Fatalf("page = total %d rows %d", page.Total, len(page.Models))
+	}
+	if page.Models[0].ProviderID != "prov_a" || page.Models[0].ModelID != "vendor/rated-a" ||
+		page.Models[1].ProviderID != "prov_b" || page.Models[1].ModelID != "vendor/rated-c" {
+		t.Fatalf("page rows = %+v", page.Models)
 	}
 }
 
@@ -1152,7 +1216,9 @@ func TestPageMineTierFilter(t *testing.T) {
 	if base.Counts != wantCounts || base.Total != 5 {
 		t.Fatalf("base = counts %+v total %d", base.Counts, base.Total)
 	}
-	wantOrder := []string{"vendor/frontier-x", "vendor/lone-w", "vendor/mid-y", "vendor/override-v", "vendor/small-z"}
+	// Rated rows lead by score (1500, 1300, 1100); the unrated lone-w
+	// and override-v tail reads by model id.
+	wantOrder := []string{"vendor/frontier-x", "vendor/mid-y", "vendor/small-z", "vendor/lone-w", "vendor/override-v"}
 	for i, m := range base.Models {
 		if m.ModelID != wantOrder[i] {
 			t.Fatalf("row %d = %s, want %s", i, m.ModelID, wantOrder[i])
@@ -1173,7 +1239,7 @@ func TestPageMineTierFilter(t *testing.T) {
 		"frontier":          {[]valueobject.Tier{valueobject.TierFrontier}, []string{"vendor/frontier-x"}},
 		"mid both kinds":    {[]valueobject.Tier{valueobject.TierMid}, []string{"vendor/mid-y", "vendor/override-v"}},
 		"unknown":           {[]valueobject.Tier{valueobject.TierUnknown}, []string{"vendor/lone-w"}},
-		"or mid+unknown":    {[]valueobject.Tier{valueobject.TierMid, valueobject.TierUnknown}, []string{"vendor/lone-w", "vendor/mid-y", "vendor/override-v"}},
+		"or mid+unknown":    {[]valueobject.Tier{valueobject.TierMid, valueobject.TierUnknown}, []string{"vendor/mid-y", "vendor/lone-w", "vendor/override-v"}},
 		"or frontier+small": {[]valueobject.Tier{valueobject.TierFrontier, valueobject.TierSmall}, []string{"vendor/frontier-x", "vendor/small-z"}},
 	} {
 		p, err := svc.Page(context.Background(), Query{Tab: "mine", Tiers: tc.tiers, Limit: 200})

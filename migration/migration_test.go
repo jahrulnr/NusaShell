@@ -680,6 +680,49 @@ func TestMigration0038AddsChannelIntake(t *testing.T) {
 	}
 }
 
+// 0069 adds the per-channel replies rule (ADR-0015 §9): every existing
+// channel row reads final, the other rules on the row are untouched, and
+// only the two modes are storable.
+func TestMigration0069AddsChannelReplies(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.db")
+	db, err := store.Open(context.Background(), path, fsUpTo(t, 68))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := db.ExecContext(ctx, `INSERT INTO contact_channel_rules(channel,unknown_sender,intake) VALUES('whatsapp','guest','steer')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db2, err := store.Open(ctx, path, migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	var replies, intake, rule string
+	if err := db2.QueryRowContext(ctx, `SELECT replies, intake, unknown_sender FROM contact_channel_rules WHERE channel='whatsapp'`).Scan(&replies, &intake, &rule); err != nil {
+		t.Fatal(err)
+	}
+	if replies != "final" || intake != "steer" || rule != "guest" {
+		t.Fatalf("existing row = %q/%q/%q, want final/steer/guest", replies, intake, rule)
+	}
+	if _, err := db2.ExecContext(ctx, `INSERT INTO contact_channel_rules(channel,unknown_sender,intake,replies) VALUES('telegram','refuse','queue','fast')`); err == nil {
+		t.Fatal("the replies CHECK accepted an unknown mode")
+	}
+	var version int
+	if err := db2.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	// Every migration file runs in order, so the schema ends at the newest
+	// version this build carries.
+	if want := newestVersion(t); version != want {
+		t.Fatalf("user_version = %d, want %d", version, want)
+	}
+}
+
 // newestVersion is the highest migration number the build embeds.
 func newestVersion(t *testing.T) int {
 	t.Helper()

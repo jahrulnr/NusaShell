@@ -380,7 +380,29 @@ export function liveStatus(room, now = Date.now()) {
   return { text: 'In progress' };
 }
 
-// honestyCard is the failure card. Null when this room has no failed turn of
+// A dismissal marks one failure occurrence, for both failure cards. A stored
+// outcome is marked by the server's stamp. A live terminal frame has none, and
+// the stored outcome that follows is the same failure, so dismissing the frame
+// hides failures until the next turn.
+const UNSTAMPED = 'live';
+const failureDismissed = (room, f) =>
+  room.failureDismissed === UNSTAMPED || (!!f?.at && room.failureDismissed === f.at);
+
+// failureFor is the cards' source of truth: the live terminal frame while this
+// tab has it, otherwise the outcome the room projection persisted.
+export function failureFor(room) {
+  const f = room.failed ?? (room.info?.lifecycle === 'failed' ? room.info.failure : null);
+  return f && !failureDismissed(room, f) ? f : null;
+}
+
+export function dismissFailure(room) {
+  const f = room.failed ?? room.info?.failure;
+  room.failureDismissed = f?.at || UNSTAMPED;
+  room.failed = null;
+  emit();
+}
+
+// honestyCard is the failure card. Null while a turn runs, when this room has no failed turn of
 // its own, when the newest prompt has an answer and the failure left no
 // partial text, when the line was not saved, or when the server is still
 // retrying (that is a countdown, not a card).
@@ -395,7 +417,7 @@ export function liveStatus(room, now = Date.now()) {
 // Retry — rerunning an agent turn can repeat its side effects — and the card
 // marks itself incomplete.
 export function honestyCard(room, now = Date.now()) {
-  if (!room || room.hideHonesty) return null;
+  if (!room || isBusy(room) || failureDismissed(room, room.failed ?? room.info?.failure)) return null;
   const frame = room.failed?.agentClass ? room.failed : null;
   const life = room.info?.lifecycle;
   const info = room.info?.agentClass && (life === 'failed' || life === 'interrupted') ? room.info : null;
@@ -3299,7 +3321,6 @@ function onOpened(f) {
   });
   r.live.lastSeq = 0;
   r.agentTime = null;
-  r.hideHonesty = false;
   takeHonesty(r.live, f.payload);
   r.live.userText = req.kind === 'send' || req.kind === 'edit' ? req.text : null;
   r.live.userRefs = req.kind === 'send' ? r.pendingOpen?.references || null : null;
@@ -3470,6 +3491,8 @@ async function onTerminal(r, f) {
   loadAgentOptions(r, { force: true });
   const p = f.payload || {};
   const live = r.live;
+  // This outcome is a new occurrence, whatever was dismissed before it.
+  r.failureDismissed = null;
   // A replayed terminal can confirm a retry whose opening reply was lost.
   const unconfirmed = r.unconfirmedRetry;
   if (unconfirmed && unconfirmed.requestId === f.requestId) {
@@ -3540,7 +3563,6 @@ async function onTerminal(r, f) {
       // terminal keeps the class quartet so honestyCard can name the cause
       // beside the transcript's "— interrupted" divider.
       if (p.agentClass) {
-        r.hideHonesty = false;
         r.failed = { status: p.status, code: p.code, message: p.message || '' };
         takeHonesty(r.failed, p);
         if (p.userMessagePersisted === true) r.failed.userMessagePersisted = true;
@@ -3565,7 +3587,6 @@ async function onTerminal(r, f) {
       r.failed = { status: p.status, code: p.code, message: p.message || '' };
       if (p.afterText === true) r.failed.afterText = true;
       if (p.agentClass) {
-        r.hideHonesty = false;
         takeHonesty(r.failed, p);
         if (p.userMessagePersisted === true) r.failed.userMessagePersisted = true;
       }

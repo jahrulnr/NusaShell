@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"time"
@@ -42,6 +43,7 @@ import (
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/redact"
 	repoagent "github.com/jahrulnr/nusashell/infrastructure/repository/agent"
+	repoagentinstall "github.com/jahrulnr/nusashell/infrastructure/repository/agentinstall"
 	repoauth "github.com/jahrulnr/nusashell/infrastructure/repository/auth"
 	repoautomation "github.com/jahrulnr/nusashell/infrastructure/repository/automation"
 	repobackup "github.com/jahrulnr/nusashell/infrastructure/repository/backup"
@@ -56,6 +58,7 @@ import (
 	repofilevector "github.com/jahrulnr/nusashell/infrastructure/repository/filevector"
 	repofusion "github.com/jahrulnr/nusashell/infrastructure/repository/fusion"
 	repoinputqueue "github.com/jahrulnr/nusashell/infrastructure/repository/inputqueue"
+	repoleaderboard "github.com/jahrulnr/nusashell/infrastructure/repository/leaderboard"
 	repolearned "github.com/jahrulnr/nusashell/infrastructure/repository/learned"
 	repolog "github.com/jahrulnr/nusashell/infrastructure/repository/log"
 	repomcpserver "github.com/jahrulnr/nusashell/infrastructure/repository/mcpserver"
@@ -79,6 +82,7 @@ import (
 	repoupload "github.com/jahrulnr/nusashell/infrastructure/repository/upload"
 	repoworkspace "github.com/jahrulnr/nusashell/infrastructure/repository/workspace"
 	serviceagent "github.com/jahrulnr/nusashell/infrastructure/service/agent"
+	serviceagentupdate "github.com/jahrulnr/nusashell/infrastructure/service/agentupdate"
 	coredecision "github.com/jahrulnr/nusashell/infrastructure/service/core/decision"
 	coredescription "github.com/jahrulnr/nusashell/infrastructure/service/core/description"
 	coreembedding "github.com/jahrulnr/nusashell/infrastructure/service/core/embedding"
@@ -97,6 +101,7 @@ import (
 	corevideo "github.com/jahrulnr/nusashell/infrastructure/service/core/video"
 	servicenetwork "github.com/jahrulnr/nusashell/infrastructure/service/network"
 	"github.com/jahrulnr/nusashell/infrastructure/service/password"
+	serviceplanusage "github.com/jahrulnr/nusashell/infrastructure/service/planusage"
 	serviceplugin "github.com/jahrulnr/nusashell/infrastructure/service/plugin"
 	toolfile "github.com/jahrulnr/nusashell/infrastructure/service/tool/file"
 	toolmcp "github.com/jahrulnr/nusashell/infrastructure/service/tool/mcp"
@@ -420,7 +425,8 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	// held: the file steps migrate data outside the database before any
 	// repository or worker can read it, and the ledger row lands only
 	// after each step's files are converted.
-	if err := repofilemigration.Run(context.Background(), db, dir, repoconversation.FileMigrationSteps()); err != nil {
+	fileSteps := append(repoconversation.FileMigrationSteps(), repoleaderboard.FileMigrationSteps()...)
+	if err := repofilemigration.Run(context.Background(), db, dir, fileSteps); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -751,6 +757,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		Learned:       repolearned.New(db),
 		Profile:       profileApp,
 		Learn:         func() bool { return liveMemory().LearnOn() },
+		Timezone:      system.LocalTimezone,
 		Log:           slog.Default(),
 	})
 	memoryIndex, err := toolmemory.NewIndexTool(memory)
@@ -931,15 +938,19 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 			Calls: calls, Convs: convs, Logs: logger, Ring: serverLogRing,
 			StorageDir: dir, Version: version,
 		}),
-		profile:        profileApp,
-		convs:          convs,
-		projects:       appproject.New(projectRepo, workspaceStore, conversations),
-		projectRepo:    projectRepo,
-		personas:       apppersona.New(personaRepo, agentRepo),
-		personaRepo:    personaRepo,
-		fusions:        appfusion.New(fusionRepo),
-		fusionRepo:     fusionRepo,
-		agents:         appagent.New(agentRepo, agentRuntime, serviceagent.Detector{}, slog.Default()),
+		profile:     profileApp,
+		convs:       convs,
+		projects:    appproject.New(projectRepo, workspaceStore, conversations),
+		projectRepo: projectRepo,
+		personas:    apppersona.New(personaRepo, agentRepo),
+		personaRepo: personaRepo,
+		fusions:     appfusion.New(fusionRepo),
+		fusionRepo:  fusionRepo,
+		agents: appagent.New(agentRepo, agentRuntime,
+			serviceagent.Detector{Run: serviceplanusage.RunCommand, LoginPath: system.LoginPath}, slog.Default(),
+			appagent.WithUpdates(repoagentinstall.NPM{},
+				serviceagentupdate.NewNPM(&http.Client{Timeout: 15 * time.Second},
+					"https://registry.npmjs.org", serviceplanusage.RunCommand, system.LoginPath))),
 		agentRuntime:   agentRuntime,
 		agentQuota:     agentRuntime,
 		auth:           auth,
