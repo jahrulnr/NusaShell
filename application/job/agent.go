@@ -2,6 +2,8 @@ package job
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"slices"
 	"strings"
@@ -175,6 +177,10 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 		}
 		emitLocked(ev)
 	}
+	// attached is the restricted turn's MCP servers under their per-turn
+	// aliases; approve answers a request's mcp__<alias>__<tool> name
+	// against it. Filled once the server list is known, before Prompt.
+	var attached []valueobject.MCPAttachment
 	approve := func(actx context.Context, req valueobject.ApprovalRequest) (string, error) {
 		if restricted {
 			// An input-denied turn already serves a request the guard
@@ -187,7 +193,7 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 				}
 				return "", nil
 			}
-			ans, err := rules.ApprovalAnswer(req, dir, roots)
+			ans, err := rules.ApprovalAnswer(req, dir, roots, attached)
 			if err != nil {
 				return ans, err
 			}
@@ -197,15 +203,25 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 				// guard never sees what the policy already denied.
 				return ans, nil
 			}
-			// The guard judges an Execute or Fetch ask the policy already
-			// allowed. A deny is the agent's own permission rejection —
-			// never synthetic tool output, since no tool ran here — and
-			// the request's reject option is how it is said. With none
-			// offered, the ask fails closed on the empty answer.
-			if req.Action() == enum.ToolActionExecute || req.Action() == enum.ToolActionFetch {
+			// The guard judges what the policy allowed — an attached
+			// external server's call, an Execute or Fetch ask — except an
+			// attached bundled call, which the relay judges itself when
+			// the real call arrives. A deny is the agent's own permission
+			// rejection — never synthetic tool output, since no tool ran
+			// here — and the request's reject option is how it is said.
+			// With none offered, the ask fails closed on the empty answer.
+			at, isAttached := req.Attached(attached)
+			judged := req.Action() == enum.ToolActionExecute || req.Action() == enum.ToolActionFetch
+			if isAttached {
+				judged = !at.Bundled()
+			}
+			if judged {
 				if scope := guardScopeFrom(ctx); scope != nil {
 					scope.markTouched()
 					title := req.Title()
+					if isAttached {
+						title = req.Tool()
+					}
 					if title == "" {
 						title = req.Action().String()
 					}
@@ -264,6 +280,28 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 			servers = slices.DeleteFunc(servers, func(s dservice.MCPServer) bool {
 				return s.Name == dservice.ComputerMCPServer
 			})
+		}
+		if restricted && len(servers) > 0 {
+			// Each server reaches the agent under a name made for this
+			// turn, so a permission request's mcp__<alias>__<tool>
+			// identifies it without trusting the title an agent chose.
+			// The alias fronts the real name: relay child args and env
+			// keep it, and only Name — what the agent reports — changes.
+			// The callback's slice is cloned, never mutated.
+			var nonce [4]byte
+			if _, err := rand.Read(nonce[:]); err != nil {
+				return err
+			}
+			suffix := hex.EncodeToString(nonce[:])
+			clone := slices.Clone(servers)
+			attached = make([]valueobject.MCPAttachment, 0, len(clone))
+			for i := range clone {
+				attached = append(attached, valueobject.MCPAttachment{
+					Alias: clone[i].Name + "_" + suffix, Server: clone[i].Name, Transport: clone[i].Transport,
+				})
+				clone[i].Name = attached[len(attached)-1].Alias
+			}
+			servers = clone
 		}
 	}
 	if releaseMCP != nil {

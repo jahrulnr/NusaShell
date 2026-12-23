@@ -6,7 +6,7 @@ Use a provider when you want NusaShell's model runtime to call an API endpoint. 
 
 ## Add a provider
 
-On first run, choose **Connect a provider** and pick a preset, or add a compatible endpoint. To add another provider later, open **Settings → Providers** (the **API providers** tab).
+On first run, sign in with an account or paste an API key; for another compatible endpoint, choose **Other** as the provider. To add another provider later, open **Settings → Providers** (the **API providers** tab).
 
 You will need:
 

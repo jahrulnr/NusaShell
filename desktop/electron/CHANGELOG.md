@@ -33,6 +33,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A page that asks for HTTP sign-in no longer hangs in a new tab, or while the Browser panel is closed.** The bridge's `native_browser_open` now opens a blank tab and takes no `url`; Core sets up the tab, then navigates. Use this version with the same release of NusaShell Core. No data change. (#366)
 - **A page that fails to load keeps its tab.** A new tab whose first page did not load was closed, and other failures left an empty view. The tab now stays, the Browser panel shows the reason with a Reload button, and Back and Forward follow the tab's history. (#360)
 - **Agents can use the browser while the Browser panel is closed.** Opening, reloading, and taking a screenshot of a page failed when its tab was not on screen, and hung while the app window was hidden behind the pet, although the page had loaded. The tab now gets a normal page size and a screenshot in all those cases. Clicking and typing still need the panel open. No data change. (#364)
 - A device preset in NusaShell Desktop now shows the page at its device size, centered in the Browser panel and scaled down to fit when the panel is smaller, as the chromedp view does. Before, the page sat at the panel's top-left and was clipped.

@@ -507,7 +507,8 @@ function ProviderDialog({ provider, onClose }) {
       const msg = `Saved ${res.name || res.id}` +
         (added ? ` · imported ${added} model${added === 1 ? '' : 's'}` : '') +
         (removed ? ` · removed ${removed} stale model${removed === 1 ? '' : 's'}` : '');
-      toast(msg + '.', 'info', undefined, null, { wide: true });
+      // The dialog closing says it saved; the model counts are the news.
+      if (added || removed) toast(msg + '.', 'info', undefined, null, { wide: true });
       if (res.catalogError) toast('Saved, but the model catalog could not be fetched: ' + res.catalogError, 'error');
       onClose();
     } catch (e) { setErr(errorText(e)); }
@@ -540,7 +541,6 @@ function ProviderDialog({ provider, onClose }) {
       await api.deleteProvider(f.id);
       await loadProviders();
       await loadUsage();
-      toast(`Removed ${f.name || f.id}.`);
       onClose();
     } catch (e) { setErr(errorText(e)); setConfirmDelete(false); }
     setBusy('');
@@ -570,7 +570,6 @@ function ProviderDialog({ provider, onClose }) {
     try {
       await api.signOutProvider(f.id);
       await loadProviders();
-      toast(`Signed out of ${f.name || f.id}.`);
     } catch (e) { setErr(errorText(e)); }
     setBusy('');
   };
@@ -1202,7 +1201,6 @@ function Profile() {
       const next = await api.saveProfile({ [key]: drafts[key] });
       setLoad({ status: 'ready', doc: next });
       setDrafts((d) => ({ ...d, [key]: undefined }));
-      toast('Saved. Every thread reads it from the next message.');
     } catch (e) { toast(errorText(e), 'error'); }
     setBusy('');
   };

@@ -187,7 +187,7 @@ callback never leave the shell.
 
 | Tool suffix (`native_browser_…`) | Arguments | Result |
 | --- | --- | --- |
-| `open` | `roomId`, `url`, `profile` (`[A-Za-z0-9_-]{1,64}`) | `{ tabId, page }` — new tab in the Browser panel slot, in the profile's persistent partition; an untrusted certificate on the first load resolves normally with `certificate` set instead of failing, so the tab stays for `trust_certificate` |
+| `open` | `roomId`, `profile` (`[A-Za-z0-9_-]{1,64}`) | `{ tabId, page }` — new blank tab (`about:blank`) in the Browser panel slot, in the profile's persistent partition; `navigate` loads its first page |
 | `list` | `roomId` | `{ tabs: [{ tabId, page }] }` visible to that room |
 | `show` | `roomId`, `tabId` | `{ page }` — focus when displayed |
 | `close` | `roomId`, `tabId` | `{ "closed": true }` |

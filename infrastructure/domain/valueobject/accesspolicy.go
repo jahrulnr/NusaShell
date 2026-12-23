@@ -261,18 +261,6 @@ func (r AccessRules) AllowsHostExec() bool {
 	return r.AllowsOwnerMemory()
 }
 
-// AllowsExec reports whether a scoped grant may run the local terminal: a
-// grant covering the whole host, or an explicit exec grant held under every
-// guard checkpoint. The terminal is unconfined, so below the whole host the
-// guard judging input, each command, and the reply is the only gate; a
-// checkpoint turned off leaves the exec grant inert.
-func (r AccessRules) AllowsExec() bool {
-	if r.AllowsHostExec() {
-		return true
-	}
-	return r.AllowsTool(AccessExec) && r.Guard.Input && r.Guard.Tool && r.Guard.Reply
-}
-
 // Unrestricted reports whether the rules grant everything the owner policy
 // does: every tool category, wildcard MCP/folder/project reach, owner
 // memory, every runtime kind, and no daily turn cap. A confined contact's
@@ -497,30 +485,40 @@ func (r AccessRules) AllowsPath(primary string, roots []string, path string) boo
 // every path it names sit inside the grant, else the request's own
 // rejection. "" means the request offered no answer at all — the caller
 // cancels. allow_always and unknown actions never grant.
-func (r AccessRules) ApprovalAnswer(q ApprovalRequest, primary string, roots []string) (string, error) {
-	var cat AccessCategory
-	switch q.Action() {
-	case enum.ToolActionRead, enum.ToolActionSearch:
-		cat = AccessReadWorkspace
-	case enum.ToolActionEdit, enum.ToolActionDelete, enum.ToolActionMove:
-		cat = AccessWriteWorkspace
-	case enum.ToolActionFetch:
-		cat = AccessNetwork
-	}
-	allowed := cat != "" && r.AllowsTool(cat)
-	if q.Action() == enum.ToolActionExecute {
-		// Execute is delegated to the whole host, or to an explicit exec
-		// grant held under every guard checkpoint (AllowsExec).
-		allowed = r.AllowsExec()
-	}
-	if cat == AccessReadWorkspace || cat == AccessWriteWorkspace {
-		minPaths := 1
-		if q.Action() == enum.ToolActionMove {
-			minPaths = 2
+//
+// A request that names an MCP tool (mcp__<server>__<tool>) is answered by
+// server instead: allowed when the name resolves to a server this turn
+// attached and AllowsMCPServer still grants it — whatever kind the agent
+// reported. A name matching no attachment, or a foreign server's, is
+// refused whatever its kind: an agent's own MCP server may hold the
+// owner's authority even when it is also called "browser".
+func (r AccessRules) ApprovalAnswer(q ApprovalRequest, primary string, roots []string, attached []MCPAttachment) (string, error) {
+	var allowed bool
+	if q.NamesMCPTool() {
+		at, ok := q.Attached(attached)
+		allowed = ok && r.AllowsMCPServer(at.Server, at.Bundled(), at.Transport)
+	} else {
+		var cat AccessCategory
+		switch q.Action() {
+		case enum.ToolActionRead, enum.ToolActionSearch:
+			cat = AccessReadWorkspace
+		case enum.ToolActionEdit, enum.ToolActionDelete, enum.ToolActionMove:
+			cat = AccessWriteWorkspace
+		case enum.ToolActionFetch:
+			cat = AccessNetwork
+		case enum.ToolActionExecute:
+			cat = AccessExec
 		}
-		allowed = allowed && len(q.paths) >= minPaths
-		for _, p := range q.paths {
-			allowed = allowed && r.AllowsPath(primary, roots, p)
+		allowed = cat != "" && r.AllowsTool(cat)
+		if cat == AccessReadWorkspace || cat == AccessWriteWorkspace {
+			minPaths := 1
+			if q.Action() == enum.ToolActionMove {
+				minPaths = 2
+			}
+			allowed = allowed && len(q.paths) >= minPaths
+			for _, p := range q.paths {
+				allowed = allowed && r.AllowsPath(primary, roots, p)
+			}
 		}
 	}
 	if allowed {

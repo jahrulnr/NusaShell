@@ -139,10 +139,11 @@ func NativeDeviceOf(d BrowserDevice) NativeDevice {
 // its private MCP bridge. Every call names the room the tab belongs to;
 // the bridge scopes tabs per room and rejects foreign IDs.
 type NativeBrowser interface {
-	// Open creates a tab on url in the named profile's partition; the
-	// name follows the bridge's rule [A-Za-z0-9_-]{1,64} and is validated
-	// by Core before the call.
-	Open(ctx context.Context, roomID, url, profile string) (NativeBrowserTab, error)
+	// Open creates a tab on about:blank in the named profile's partition, so
+	// its settings and scripts are in place before Navigate loads the first
+	// page; the name follows the bridge's rule [A-Za-z0-9_-]{1,64} and is
+	// validated by Core before the call.
+	Open(ctx context.Context, roomID, profile string) (NativeBrowserTab, error)
 	List(ctx context.Context, roomID string) ([]NativeBrowserTab, error)
 	// Icon returns the icon of the site the tab shows; false when it has none.
 	Icon(ctx context.Context, roomID, tabID string) (BrowserIcon, bool, error)

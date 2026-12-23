@@ -42,7 +42,7 @@ func TestScopedGrantEnforcesMCPPolicy(t *testing.T) {
 	r := gin.New()
 	Register(r.Group("/api"), Deps{Grants: grants, Catalogs: []deliverymcp.Catalog{
 		echo("browser", &browserCalls), echo("memory", &memoryCalls), echo("media", &mediaCalls),
-	}})
+	}, Guard: func(context.Context, context.Context, string, string, json.RawMessage) string { return "" }})
 	srv := httptest.NewServer(r)
 	defer srv.Close()
 
@@ -144,5 +144,155 @@ func TestScopedGrantEnforcesMCPPolicy(t *testing.T) {
 	}
 	if mediaCalls != 1 {
 		t.Fatalf("media calls = %d, want 1", mediaCalls)
+	}
+}
+
+// A contact-scoped call is judged by the turn's guard before it runs:
+// a denial is a 200 error result carrying the feedback text and the
+// catalog never runs; a tool the catalog does not know spends no guard
+// call; a scoped grant with no Guard wired refuses outright; and the
+// owner's token never reaches the guard at all.
+func TestScopedGrantRunsTheRelayedCallGuard(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	grants := deliverymcp.NewGrants()
+	var browserCalls int
+	echo := deliverymcp.Catalog{
+		Name:  "browser",
+		Tools: []mcp.Tool{{Name: "ping", InputSchema: json.RawMessage(`{"type":"object"}`)}},
+		Call: func(_ context.Context, convID, tool string, args json.RawMessage) (mcp.Result, error) {
+			browserCalls++
+			return mcp.TextResult(convID + " browser " + tool), nil
+		},
+	}
+
+	type guardCall struct {
+		server, tool string
+		args         string
+	}
+	var calls []guardCall
+	answer := ""
+	guard := func(_ context.Context, _ context.Context, server, tool string, args json.RawMessage) string {
+		calls = append(calls, guardCall{server: server, tool: tool, args: string(args)})
+		return answer
+	}
+
+	r := gin.New()
+	Register(r.Group("/api"), Deps{Grants: grants, Catalogs: []deliverymcp.Catalog{echo}, Guard: guard})
+	srv := httptest.NewServer(r)
+	defer srv.Close()
+
+	do := func(method, path, token, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, srv.URL+path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w
+	}
+
+	rules := valueobject.AccessRules{
+		Tools: []valueobject.AccessCategory{valueobject.AccessBrowser, valueobject.AccessNetwork},
+	}
+	scoped, release := grants.ScopedToken(dservice.WithContactAccess(context.Background(), rules), "c_1")
+	defer release()
+	// A different conversation's owner token: c_1's is suspended while
+	// its scope lives.
+	owner := grants.Token("c_2")
+
+	post := func(token, body string) *httptest.ResponseRecorder {
+		return do(http.MethodPost, "/api/mcp/browser", token, body)
+	}
+
+	// The guard's denial is the call's failed result: HTTP 200, isError,
+	// the feedback text — and the catalog never ran.
+	answer = "guard feedback: denied"
+	w := post(scoped, `{"tool":"ping","arguments":{"x":1}}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("denied POST = %d, want 200: %s", w.Code, w.Body.String())
+	}
+	var res struct {
+		IsError bool `json:"isError"`
+		Content []struct {
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
+		t.Fatal(err)
+	}
+	if !res.IsError || len(res.Content) == 0 || !strings.Contains(res.Content[0].Text, "guard feedback: denied") {
+		t.Fatalf("denied result = %s, want isError with the feedback text", w.Body.String())
+	}
+	if browserCalls != 0 {
+		t.Fatalf("catalog ran %d times on a denied call", browserCalls)
+	}
+	if len(calls) != 1 || calls[0].server != "browser" || calls[0].tool != "ping" || calls[0].args != `{"x":1}` {
+		t.Fatalf("guard calls = %+v, want one browser/ping call with the arguments", calls)
+	}
+
+	// An unknown tool goes on to the catalog and spends no guard call.
+	answer = ""
+	calls = nil
+	w = post(scoped, `{"tool":"no_such_tool","arguments":{}}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("unknown-tool POST = %d: %s", w.Code, w.Body.String())
+	}
+	if len(calls) != 0 {
+		t.Fatalf("guard ran %d times for an unknown tool", len(calls))
+	}
+	if browserCalls != 1 {
+		t.Fatalf("catalog calls = %d, want the unknown tool to reach it once", browserCalls)
+	}
+
+	// The owner's token never reaches the guard.
+	calls = nil
+	w = post(owner, `{"tool":"ping","arguments":{}}`)
+	if w.Code != http.StatusOK || browserCalls != 2 {
+		t.Fatalf("owner POST = %d calls=%d, want 200 and the tool run", w.Code, browserCalls)
+	}
+	if len(calls) != 0 {
+		t.Fatalf("guard ran %d times for the owner token", len(calls))
+	}
+}
+
+// A scoped grant whose relay has no Guard wired fails closed: the call is
+// refused as not permitted and the catalog never runs.
+func TestScopedGrantWithoutGuardRefuses(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	grants := deliverymcp.NewGrants()
+	var calls int
+	echo := deliverymcp.Catalog{
+		Name:  "browser",
+		Tools: []mcp.Tool{{Name: "ping", InputSchema: json.RawMessage(`{"type":"object"}`)}},
+		Call: func(_ context.Context, convID, tool string, args json.RawMessage) (mcp.Result, error) {
+			calls++
+			return mcp.TextResult("ran"), nil
+		},
+	}
+	r := gin.New()
+	Register(r.Group("/api"), Deps{Grants: grants, Catalogs: []deliverymcp.Catalog{echo}})
+	srv := httptest.NewServer(r)
+	defer srv.Close()
+
+	rules := valueobject.AccessRules{
+		Tools: []valueobject.AccessCategory{valueobject.AccessBrowser, valueobject.AccessNetwork},
+	}
+	scoped, release := grants.ScopedToken(dservice.WithContactAccess(context.Background(), rules), "c_1")
+	defer release()
+
+	req := httptest.NewRequest(http.MethodPost, srv.URL+"/api/mcp/browser", strings.NewReader(`{"tool":"ping","arguments":{}}`))
+	req.Header.Set("Authorization", "Bearer "+scoped)
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("POST = %d, want 200: %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "error: tool not permitted") {
+		t.Fatalf("body = %s, want the not-permitted refusal", w.Body.String())
+	}
+	if calls != 0 {
+		t.Fatalf("catalog ran %d times without a guard", calls)
 	}
 }

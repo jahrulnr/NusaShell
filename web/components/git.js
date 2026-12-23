@@ -6,7 +6,7 @@
 // rule copied here.
 import { html, useEffect, useMemo, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { api, errorText } from '../lib/api.js';
-import { askConfirm, toast, emit } from '../lib/store.js';
+import { askConfirm, emit } from '../lib/store.js';
 import { changeBadge, changeDeleted, changeName, changeTone, commitBlock, repoChoices, splitChanges, useGitRepos } from '../lib/git.js';
 import { generateKey, pendingGenerate, startGenerate, subscribeGenerate, takeSettled } from '../lib/git-generate.js';
 import { diffSides } from '../lib/gitdiff.js';
@@ -29,13 +29,6 @@ const revealCls = 'git-row-actions';
 const boxCls = 'block w-full resize-none bg-transparent border-0 outline-none px-2.5 pt-1.5 pb-1.5 text-[13px] placeholder:text-faint disabled:opacity-60';
 
 const baseName = (path) => String(path || '').replace(/\/+$/, '').split('/').pop() || path;
-
-// lastLine is the line of git's own output worth a toast: the verdict git
-// writes last ("Already up to date.", "To /path", "Everything up-to-date").
-function lastLine(output) {
-  const lines = String(output || '').trim().split('\n').map((l) => l.trim()).filter(Boolean);
-  return lines.length ? lines[lines.length - 1] : '';
-}
 
 // TransferButton is Pull or Push: a plain icon button, or — when the reading
 // says the branch is behind or ahead — the same button with the count inside
@@ -250,7 +243,6 @@ export function GitPane({ place, room: r, roots }) {
     const res = await act('commit', '', () => api.gitCommit(place, { root: active, message }));
     if (!res) return;
     writeMessage('');
-    toast('Committed ' + (res.hash || '') + (res.subject ? ' — ' + res.subject : ''));
   };
 
   const generate = () => act('generate', '', async () => {
@@ -263,10 +255,7 @@ export function GitPane({ place, room: r, roots }) {
     return null;
   });
 
-  const transfer = async (kind) => {
-    const res = await act(kind, '', () => (kind === 'pull' ? api.gitPull : api.gitPush)(place, { root: active }));
-    if (res) toast(lastLine(res.output) || 'Up to date.');
-  };
+  const transfer = (kind) => act(kind, '', () => (kind === 'pull' ? api.gitPull : api.gitPush)(place, { root: active }));
 
   if (repos.status === 'error') {
     return html`<div class="p-3"><${ErrorBlock} title="Could not check this thread's folders" message=${repos.error} onRetry=${repos.reload} /></div>`;

@@ -158,12 +158,12 @@ func restrictedToolAllowed(ctx context.Context, schema valueobject.ToolSchema) b
 	case "exec":
 		// The local terminal has no confinement except a bound sandbox
 		// scope, which only exec honors — a pty session is never
-		// sandboxed. An explicit exec grant still runs unconfined under
-		// every guard checkpoint (AccessRules.AllowsExec).
+		// sandboxed. An explicit exec grant runs unconfined; the guard
+		// judges its commands when it is on but never gates the grant.
 		_, sandboxed := dservice.SandboxFrom(ctx)
-		return rules.AllowsExec() || sandboxed
+		return has(valueobject.AccessExec) || sandboxed
 	case "exec_session", "write_stdin":
-		return rules.AllowsExec()
+		return has(valueobject.AccessExec)
 	case "skills", "read_skill", "skill_validate", "skill_manage":
 		// The skill tools exist for the rooms that carry them: a review
 		// room is unscoped and never reaches this case, so only a builder
@@ -200,16 +200,25 @@ func guardSensitive(ctx context.Context, schema valueobject.ToolSchema, guard va
 		return "memory", true
 	}
 	if server := schema.MCPServer(); server != "" {
-		switch {
-		case server == "memory":
-			return "memory", true
-		case server == "browser":
-			return "browser", true
-		case schema.MCPTransport() != "":
-			return "network_egress", true
-		case guard.MarksSensitive(server):
-			return "mcp:" + server, true
-		}
+		return guardSensitiveServer(server, schema.MCPTransport(), guard)
+	}
+	return "", false
+}
+
+// guardSensitiveServer answers the sensitive category an MCP server's
+// calls fall in (ADR-0015 §4), or ok=false: the owner's memory and the
+// chat browser by name, a remote transport as network egress, and any
+// server the owner's guard rules mark sensitive.
+func guardSensitiveServer(server string, transport enum.MCPTransport, guard valueobject.GuardRules) (string, bool) {
+	switch {
+	case server == "memory":
+		return "memory", true
+	case server == "browser":
+		return "browser", true
+	case transport != "":
+		return "network_egress", true
+	case guard.MarksSensitive(server):
+		return "mcp:" + server, true
 	}
 	return "", false
 }

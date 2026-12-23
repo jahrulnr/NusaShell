@@ -81,8 +81,8 @@ func BuiltinAccessPolicy(id valueobject.PolicyID) (AccessPolicy, bool) {
 	// Trusted and guest work inside the chat's own folder (@room). The
 	// guard is opt-in (#127): they carry their instructions but start
 	// with every checkpoint off. Exec, owner memory, and the browser
-	// stay closed: each delegates only with the whole host
-	// (AccessRules.AllowsHostExec), which no guard verdict replaces.
+	// stay closed: their grants hold no exec or browser category, no
+	// memory category, and no owner memory scope.
 	case valueobject.ContactPolicyTrusted:
 		rules.Tools = []valueobject.AccessCategory{
 			valueobject.AccessReadWorkspace,

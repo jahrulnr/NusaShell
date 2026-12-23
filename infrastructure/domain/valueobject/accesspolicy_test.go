@@ -64,38 +64,6 @@ func TestAccessRulesAllows(t *testing.T) {
 	}
 }
 
-// The exec grant is inert unless every guard checkpoint is on: the
-// unconfined terminal is judged only while input, each command, and the
-// reply all reach the guard. A whole-host grant ignores the toggles.
-func TestAccessRulesAllowsExec(t *testing.T) {
-	execGuarded := func(cp GuardCheckpoints) AccessRules {
-		return AccessRules{
-			Tools: []AccessCategory{AccessExec},
-			Guard: GuardRules{GuardCheckpoints: cp},
-		}
-	}
-	cases := []struct {
-		name  string
-		rules AccessRules
-		want  bool
-	}{
-		{"whole host, guard off", hostRules(t), true},
-		{"exec grant, all checkpoints", execGuarded(AllGuardCheckpoints), true},
-		{"exec grant, input off", execGuarded(GuardCheckpoints{Tool: true, Reply: true}), false},
-		{"exec grant, tool off", execGuarded(GuardCheckpoints{Input: true, Reply: true}), false},
-		{"exec grant, reply off", execGuarded(GuardCheckpoints{Input: true, Tool: true}), false},
-		{"no exec grant, all checkpoints", AccessRules{
-			Tools: []AccessCategory{AccessReadWorkspace},
-			Guard: GuardRules{GuardCheckpoints: AllGuardCheckpoints},
-		}, false},
-	}
-	for _, tc := range cases {
-		if got := tc.rules.AllowsExec(); got != tc.want {
-			t.Errorf("%s: AllowsExec = %v, want %v", tc.name, got, tc.want)
-		}
-	}
-}
-
 func TestAccessRulesWildcard(t *testing.T) {
 	r := AccessRules{
 		MCPServers: []string{"*"},

@@ -94,7 +94,7 @@ func testSchema(t *testing.T, name string) valueobject.ToolSchema {
 // The gate is the whole call surface's one classifier: unscoped and
 // unrestricted contexts allow everything; a scoped grant allows exactly
 // the categories it names inside the folders it names, and every
-// unclassified name — exec, plan, unknown — fails closed.
+// unclassified name — plan, unknown — fails closed.
 func TestRestrictedToolAllowedGateTable(t *testing.T) {
 	dir := t.TempDir()
 	ctx := dservice.WithWorkspaceDir(context.Background(), dir)
@@ -214,7 +214,7 @@ func TestRestrictedToolAllowedBuiltinGrants(t *testing.T) {
 		"web_fetch":        false,
 		"web_answer":       false,
 		"web_search_media": false,
-		"exec":             false, // no whole-host grant
+		"exec":             false, // no exec grant
 		"exec_session":     false,
 		"memory":           false, // no owner memory scope
 		"update_plan":      false,
@@ -236,7 +236,7 @@ func TestRestrictedToolAllowedBuiltinGrants(t *testing.T) {
 		"web_fetch":        true,
 		"web_answer":       true,
 		"web_search_media": true,
-		"exec":             false, // still no whole-host grant
+		"exec":             false, // no exec grant
 		"exec_session":     false,
 		"memory":           false,
 		"update_plan":      false,
@@ -261,44 +261,51 @@ func TestRestrictedToolAllowedBuiltinGrants(t *testing.T) {
 	}
 }
 
-// An explicit exec grant runs the local terminal only while every guard
-// checkpoint is on (AccessRules.AllowsExec): trusted plus exec admits
-// exec, exec_session, and write_stdin under the full guard and refuses
-// all three the moment the tool checkpoint drops. The built-ins
-// themselves still hold no exec — the table above keeps them closed.
+// An explicit exec grant runs the local terminal whatever the guard
+// checkpoints say: trusted plus exec admits exec, exec_session, and
+// write_stdin with every checkpoint off, with only the tool checkpoint
+// off, and with all on — the guard judges the commands but never gates
+// the grant. Trusted itself holds no exec — the tables above keep it
+// closed.
 func TestRestrictedToolAllowedExecGrant(t *testing.T) {
 	room := t.TempDir()
 	execRules := builtinRules(t, valueobject.ContactPolicyTrusted)
 	execRules.Tools = append(slices.Clone(execRules.Tools), valueobject.AccessExec)
-	// The built-ins start with every checkpoint off (#127); this test is
-	// about the exec grant's full-guard requirement, so it turns them on.
-	execRules.Guard.GuardCheckpoints = valueobject.AllGuardCheckpoints
 
-	full := dservice.WithContactAccess(
-		dservice.WithWorkspaceDir(context.Background(), room),
-		execRules.ForRoom(room))
-	for _, name := range []string{"exec", "exec_session", "write_stdin"} {
-		if !restrictedToolAllowed(full, testSchema(t, name)) {
-			t.Errorf("exec grant under the full guard refused %s", name)
+	for name, cp := range map[string]valueobject.GuardCheckpoints{
+		"guard off":       valueobject.NoGuardCheckpoints,
+		"tool off":        {Input: true, Reply: true},
+		"all checkpoints": valueobject.AllGuardCheckpoints,
+	} {
+		rules := execRules
+		rules.Guard.GuardCheckpoints = cp
+		ctx := dservice.WithContactAccess(
+			dservice.WithWorkspaceDir(context.Background(), room),
+			rules.ForRoom(room))
+		for _, tool := range []string{"exec", "exec_session", "write_stdin"} {
+			if !restrictedToolAllowed(ctx, testSchema(t, tool)) {
+				t.Errorf("exec grant with %s refused %s", name, tool)
+			}
 		}
 	}
 
-	unguarded := execRules
-	unguarded.Guard.Tool = false
-	partial := dservice.WithContactAccess(
+	// Trusted without exec refuses all three even with every checkpoint on.
+	plain := builtinRules(t, valueobject.ContactPolicyTrusted)
+	plain.Guard.GuardCheckpoints = valueobject.AllGuardCheckpoints
+	ctx := dservice.WithContactAccess(
 		dservice.WithWorkspaceDir(context.Background(), room),
-		unguarded.ForRoom(room))
-	for _, name := range []string{"exec", "exec_session", "write_stdin"} {
-		if restrictedToolAllowed(partial, testSchema(t, name)) {
-			t.Errorf("exec grant with the tool checkpoint off allowed %s", name)
+		plain.ForRoom(room))
+	for _, tool := range []string{"exec", "exec_session", "write_stdin"} {
+		if restrictedToolAllowed(ctx, testSchema(t, tool)) {
+			t.Errorf("trusted without exec allowed %s", tool)
 		}
 	}
 }
 
-// A bound sandbox scope is the one way a confined grant reaches exec:
-// the scope confines the local runner, so exec passes the gate while
-// exec_session and write_stdin — never sandboxed — stay refused. An
-// explicit exec grant still allows all three without a scope.
+// A bound sandbox scope is the confined grant's way to exec: the scope
+// confines the local runner, so exec passes the gate while exec_session
+// and write_stdin — never sandboxed — stay refused. An explicit exec
+// grant allows all three without a scope.
 func TestRestrictedToolAllowedSandboxScope(t *testing.T) {
 	dir := t.TempDir()
 	ctx := dservice.WithContactAccess(
@@ -318,17 +325,15 @@ func TestRestrictedToolAllowedSandboxScope(t *testing.T) {
 		}
 	}
 
-	// Owner rules: an explicit exec grant under the full guard allows all
-	// three without any scope.
+	// An explicit exec grant allows all three without any scope.
 	execRules := builtinRules(t, valueobject.ContactPolicyTrusted)
 	execRules.Tools = append(slices.Clone(execRules.Tools), valueobject.AccessExec)
-	execRules.Guard.GuardCheckpoints = valueobject.AllGuardCheckpoints
 	owner := dservice.WithContactAccess(
 		dservice.WithWorkspaceDir(context.Background(), dir),
 		execRules.ForRoom(dir))
 	for _, name := range []string{"exec", "exec_session", "write_stdin"} {
 		if !restrictedToolAllowed(owner, testSchema(t, name)) {
-			t.Errorf("exec grant under the full guard refused %s", name)
+			t.Errorf("exec grant refused %s", name)
 		}
 	}
 }

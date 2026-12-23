@@ -1255,7 +1255,8 @@ know, which is not part of the reply: `severity` is `info`, `warning`, or
 from an agent's own notices, from its context compaction ("Compacting
 context"), from a session the agent could not restore ("Session
 recovered"), and from an agent that has not yet stopped when the owner's
-message asked it to. Clients show it as a toast; nothing is stored.
+message asked it to. The web client shows a `warning` or `error` as a toast and
+stays quiet on `info`; nothing is stored.
 
 ```json
 {

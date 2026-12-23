@@ -719,9 +719,9 @@ test('the Embedding card shows search.backfill and writes it on a flip', async (
     box.dispatchEvent(new Ev('change', { bubbles: true }));
     await until(() => calls.some((c) => c.method === 'PATCH'), 'the untick never reached the server');
     assert.deepEqual(calls.find((c) => c.method === 'PATCH').body, { values: { 'search.backfill': false } });
-    // The answered document is what the box keeps showing: the save's own
-    // toast proves the handler ran through onSaved, not just the request.
-    await until(() => state.toasts.length > 0, 'the save never toasted');
+    // Let the save tail finish before the next test mounts.
+    await sleep(30);
+    assert.equal(state.toasts.length, 0, 'the box says it; no toast on top');
   } finally {
     render(null, host);
     host.remove();

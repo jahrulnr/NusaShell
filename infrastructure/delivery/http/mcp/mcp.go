@@ -4,6 +4,7 @@
 package httpmcp
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -16,10 +17,16 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/service/mcp"
 )
 
-// Deps are the grants and the servers on offer.
+// Deps are the grants, the servers on offer, and the per-call guard a
+// contact-scoped turn's bundled call passes through.
 type Deps struct {
 	Grants   *deliverymcp.Grants
 	Catalogs []deliverymcp.Catalog
+	// Guard judges one scoped call before it runs: ctx is the bound
+	// request context, turn the grant's scope (the turn's context), and
+	// server/tool/args the real call's. "" runs the call; anything else
+	// is the refusal text the agent reads as the call's failed result.
+	Guard func(ctx, turn context.Context, server, tool string, args json.RawMessage) string
 }
 
 // Register mounts GET and POST /api/mcp/:server. Nil grants leave them
@@ -101,6 +108,19 @@ func (s *server) call(c *gin.Context) {
 	}
 	if body.KeepAlive {
 		ctx = mcp.WithKeepAlive(ctx)
+	}
+	// A contact-scoped grant's known tool is judged by the turn's guard
+	// before it runs; an owner grant never reaches it, and an unknown
+	// tool spends no guard call — CallWithHint answers it as before.
+	if grant.Scope != nil && cat.Has(body.Tool) {
+		denied := "error: tool not permitted"
+		if s.d.Guard != nil {
+			denied = s.d.Guard(ctx, grant.Scope, cat.Name, body.Tool, body.Arguments)
+		}
+		if denied != "" {
+			c.JSON(http.StatusOK, mcp.ErrorResult(denied))
+			return
+		}
 	}
 	res, err := cat.CallWithHint(ctx, grant.ConversationID, body.Tool, body.Arguments)
 	if err != nil {

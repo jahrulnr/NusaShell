@@ -131,14 +131,13 @@ function ServerDialog({ server: s, onClose, onSaved }) {
     };
     try {
       if (isNew) await api.createMcpServer(body); else await api.updateMcpServer(s.id, { ...body, updatedAt: s.updatedAt });
-      toast(isNew ? `Added ${body.name}.` : `Saved ${body.name}.`);
       onSaved();
     } catch (e) { setErr(errorText(e)); }
     setBusy('');
   };
   const remove = async () => {
     setBusy('delete');
-    try { await api.deleteMcpServer(s.id); toast(`Removed ${s.name}.`); onSaved(); } catch (e) { setErr(errorText(e)); setBusy(''); }
+    try { await api.deleteMcpServer(s.id); onSaved(); } catch (e) { setErr(errorText(e)); setBusy(''); }
   };
   return html`<${Dialog} open=${open} onClose=${onClose} title=${isNew ? 'Add MCP server' : 'Edit ' + (s?.name || '')}
     footer=${html`${!isNew && html`<${Button} kind="danger" class="mr-auto" busy=${busy === 'delete'} disabled=${!!busy}
@@ -236,7 +235,7 @@ export function BrowserLogins() {
   };
   useEffect(() => { load(); }, []);
   const remove = async (l) => {
-    try { await api.deleteBrowserLogin(l.id); toast(`Removed the login for ${l.username || l.origin}.`); load(); }
+    try { await api.deleteBrowserLogin(l.id); load(); }
     catch (e) { toast(errorText(e), 'error'); }
   };
   return html`<section class="mb-8">

@@ -36,6 +36,9 @@ type ManageDeps struct {
 	// run inside one locked section so a library reset cannot interleave.
 	// Nil runs ungated.
 	Library *LibraryWrites
+	// Deletions forgets learned skills whose files were deleted outside
+	// NusaShell before the catalog is read; nil skips the cleanup.
+	Deletions drepo.SkillDeletions
 }
 
 // Manage actions. Create writes a new learned skill; patch rewrites
@@ -121,6 +124,7 @@ func Manage(ctx context.Context, deps ManageDeps, in ManageInput) (ManageResult,
 	if err != nil {
 		return ManageResult{}, err
 	}
+	forgetMissing(ctx, deps.Library, deps.Deletions, in.Now)
 	facts, err := manageFacts(ctx, deps, conv)
 	if err != nil {
 		return ManageResult{}, err

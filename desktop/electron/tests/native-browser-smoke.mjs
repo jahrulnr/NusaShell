@@ -105,6 +105,7 @@ child.stdout.setEncoding('utf8').on('data', (chunk) => { stdout += chunk; });
 child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
 const exited = once(child, 'exit');
 exited.catch(() => {});
+const authServers = [];
 
 // DevTools gives the harness the same Runtime.evaluate the shell's own
 // probe runs, plus Input.dispatchMouseEvent for hit-testing the placed
@@ -223,14 +224,15 @@ try {
   console.log(`MCP ${version}: initialize, initialized, list (31 tools); auth and Origin checks passed`);
 
   const roomId = 'room-a';
-  await call('open', { roomId, url: 'file:///native-browser-smoke.txt', profile: 'work' }, /^unsupported_url:/);
-  const opened = await call('open', { roomId, url: `${origin}/seed`, profile: 'work' });
+  const opened = await call('open', { roomId, profile: 'work' });
   const target = { roomId, tabId: opened.tabId };
-  assert.equal(opened.page.title, 'Native Browser Fixture');
-  assert.ok(opened.page.url.endsWith('/seed'), opened.page.url);
-  assert.ok(Number.isInteger(opened.page.width) && Number.isInteger(opened.page.height));
-  assert.equal(opened.page.loading, false);
-  console.log(`open -> tabId ${opened.tabId.slice(0, 8)}…, page ${opened.page.width}×${opened.page.height}`);
+  await call('navigate', { ...target, url: 'file:///native-browser-smoke.txt' }, /^unsupported_url:/);
+  const landed = await call('navigate', { ...target, url: `${origin}/seed` });
+  assert.equal(landed.page.title, 'Native Browser Fixture');
+  assert.ok(landed.page.url.endsWith('/seed'), landed.page.url);
+  assert.ok(Number.isInteger(landed.page.width) && Number.isInteger(landed.page.height));
+  assert.equal(landed.page.loading, false);
+  console.log(`open+navigate -> tabId ${opened.tabId.slice(0, 8)}…, page ${landed.page.width}×${landed.page.height}`);
 
   // The slot contract: the shell probes the main window for
   // [data-native-browser-slot] every 100 ms and places the matching
@@ -762,11 +764,13 @@ try {
   // its /seed cookie lives in persist:nusashell-profile-work.
   // (i) room B's 'work' tab sees the cookie; a 'other'-profile tab does
   // not. This replaces the retired per-room cookie-isolation check.
-  const sharedTab = await call('open', { roomId: 'room-b', url: `${origin}/room-state`, profile: 'work' });
+  const sharedTab = await call('open', { roomId: 'room-b', profile: 'work' });
+  await call('navigate', { roomId: 'room-b', tabId: sharedTab.tabId, url: `${origin}/room-state` });
   const sharedTarget = { roomId: 'room-b', tabId: sharedTab.tabId };
   assert.equal((await evaluate(sharedTarget, `document.getElementById('state').textContent`)).value, 'Room cookie present',
     'a same-profile tab in another room must see the partition cookie');
-  const otherTab = await call('open', { roomId: 'room-b', url: `${origin}/room-state`, profile: 'other' });
+  const otherTab = await call('open', { roomId: 'room-b', profile: 'other' });
+  await call('navigate', { roomId: 'room-b', tabId: otherTab.tabId, url: `${origin}/room-state` });
   const otherTarget = { roomId: 'room-b', tabId: otherTab.tabId };
   assert.equal((await evaluate(otherTarget, `document.getElementById('state').textContent`)).value, 'No room cookie',
     'a different-profile tab must not see the partition cookie');
@@ -813,7 +817,8 @@ try {
   // reopen, and the cookies are gone.
   await call('close', sharedTarget);
   await call('profile_clear', { profile: 'work' });
-  const workTab = await call('open', { roomId: 'room-b', url: `${origin}/room-state`, profile: 'work' });
+  const workTab = await call('open', { roomId: 'room-b', profile: 'work' });
+  await call('navigate', { roomId: 'room-b', tabId: workTab.tabId, url: `${origin}/room-state` });
   const workTarget = { roomId: 'room-b', tabId: workTab.tabId };
   assert.equal((await evaluate(workTarget, `document.getElementById('state').textContent`)).value, 'No room cookie',
     'profile_clear did not remove the partition cookie');
@@ -831,6 +836,45 @@ try {
   assert.equal(loadedEv.title, 'Native Browser Fixture');
   console.log(`nav_drain -> loaded event ${loadedEv.url} title ${JSON.stringify(loadedEv.title)}`);
 
+  // A tab parked on an HTTP sign-in prompt still captures: the agent's
+  // navigate screenshots the stashed tab, and the draw wait must not
+  // stall on a page that runs no script. Each case gets its own 401
+  // origin — answered credentials are reused per origin.
+  const authServer = async () => {
+    const srv = createServer((req, res) => {
+      const want = 'Basic ' + Buffer.from('e2e:e2e-pass').toString('base64');
+      if (req.headers.authorization === want) {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          .end('<!doctype html><title>Smoke Auth OK</title><h1>Smoke Auth OK</h1>');
+      } else {
+        res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="smoke"', 'Content-Type': 'text/html; charset=utf-8' }).end('auth required');
+      }
+    });
+    srv.listen(0, '127.0.0.1');
+    await once(srv, 'listening');
+    authServers.push(srv);
+    return `http://127.0.0.1:${srv.address().port}`;
+  };
+  const authShot = async (room, prep, url, label) => {
+    const tab = await call('open', { roomId: room, profile: 'work' });
+    const t = { roomId: room, tabId: tab.tabId };
+    if (prep) await call('navigate', { ...t, url: prep });
+    const navT = Date.now();
+    const nav = await call('navigate', { ...t, url });
+    const navMs = Date.now() - navT;
+    assert.ok(nav.authPrompt?.id, `${label}: navigate carried no authPrompt: ${JSON.stringify(nav).slice(0, 200)}`);
+    const shotT = Date.now();
+    const [shot] = await call('screenshot', { ...t, format: 'png' });
+    const shotMs = Date.now() - shotT;
+    assert.ok(shotMs < 5000, `${label}: screenshot took ${shotMs}ms`);
+    const png = Buffer.from(shot.data, 'base64');
+    assert.equal(shot.mimeType, 'image/png');
+    assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+    console.log(`auth prompt screenshot -> ${label}: nav ${navMs}ms, screenshot ${shotMs}ms, PNG ${png.readUInt32BE(16)}×${png.readUInt32BE(20)}`);
+  };
+  await authShot('room-c', null, `${await authServer()}/auth`, 'new tab on a 401');
+  await authShot('room-d', `${origin}/seed`, `${await authServer()}/auth`, 'shown-page tab on a 401');
+
   // Leave room B's tabs open: quitting the shell must still stop the bridge.
   child.kill('SIGTERM');
   await exited;
@@ -847,6 +891,10 @@ try {
   }
   fixture.closeAllConnections();
   await new Promise((done) => fixture.close(done));
+  for (const srv of authServers) {
+    srv.closeAllConnections();
+    await new Promise((done) => srv.close(done));
+  }
   try {
     await rm(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   } catch (cleanupError) {

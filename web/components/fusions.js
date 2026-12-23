@@ -4,7 +4,7 @@
 // Each side is an agent (ACP) or a provider model (API), so any of the four
 // pairings works. A thread picks a fusion in the composer's model picker.
 import { html, useEffect, useState } from '/vendor/preact/htm-preact.mjs';
-import { useStore, toast, askConfirm } from '../lib/store.js';
+import { useStore, askConfirm } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
 import { loadFusions, navigate } from '../lib/chat.js';
 import { Icon } from './icons.js';
@@ -192,9 +192,8 @@ function FusionEditor({ fusion }) {
     setWaitError(false);
     try {
       const payload = { ...body, ...(fusion ? { updatedAt: fusion.updatedAt } : {}) };
-      const v = isNew ? await api.createFusion(payload) : await api.saveFusion(fusion.id, payload);
+      await (isNew ? api.createFusion(payload) : api.saveFusion(fusion.id, payload));
       await loadFusions();
-      toast(isNew ? `${v.name} created. Pick it in a thread's model picker.` : `${v.name} saved.`);
       navigate('#/settings/fusions');
     } catch (err) { setError(errorText(err)); }
     setBusy('');
@@ -205,7 +204,6 @@ function FusionEditor({ fusion }) {
     try {
       await api.deleteFusion(fusion.id);
       await loadFusions();
-      toast(`${fusion.name} deleted.`);
       navigate('#/settings/fusions');
     } catch (err) { setError(errorText(err)); setBusy(''); }
   };

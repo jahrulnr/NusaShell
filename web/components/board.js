@@ -931,7 +931,6 @@ function TicketBody({ detail, projectId, threads, onOpenTicket, reloadQuiet, mut
     setBusy(true);
     try {
       await api.deleteTicket(projectId, t.number);
-      toast(`${t.ref} deleted`, 'success');
       onDeleted(t.number);
     } catch (e) {
       setBusy(false);
@@ -1798,7 +1797,6 @@ function NewTicket({ projectId, threads, onCancel, onCreated }) {
       // newAgentError means the ticket committed but the new agent's room
       // did not spawn — warn about the assignment, the create itself landed.
       if (t?.newAgentError) toast(`${t.ref} created — ${t.newAgentError}`, 'warning');
-      else toast(`${t.ref} created`, 'success');
       // Same refresh as the edit path: the spawned room may postdate the
       // project thread list the picker reads. It floats; navigation proceeds.
       if (assignee === 'new') loadProjectThreads(projectId);

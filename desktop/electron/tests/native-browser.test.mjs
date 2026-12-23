@@ -186,12 +186,14 @@ const placeBrowser = async (host, options = {}) => {
     handlers: {},
     throttled: true,
     captureCount: 0,
+    historyClears: 0,
     capture: async () => ({
       isEmpty: () => false,
       toJPEG: () => Buffer.from('jpeg-frame'),
       toPNG: () => Buffer.from('png-frame'),
     }),
   };
+  let url = 'about:blank';
   const contents = {
     destroyed: false,
     debugger: {
@@ -212,13 +214,13 @@ const placeBrowser = async (host, options = {}) => {
     isDestroyed: () => contents.destroyed,
     getUserAgent: () => 'SmokeBrowser/1.0',
     setWindowOpenHandler: () => {},
-    loadURL: async () => {},
-    getURL: () => 'https://example.test/',
+    loadURL: async (next) => { url = next; },
+    getURL: () => url,
     getTitle: () => 'Example',
     isLoadingMainFrame: () => false,
-    navigationHistory: { canGoBack: () => false, canGoForward: () => false },
     navigationHistory: {
       canGoBack: () => false, canGoForward: () => false, goBack() {}, goForward() {},
+      clear() { ctl.historyClears++; },
     },
     capturePage: () => {
       ctl.captureCount++;
@@ -254,7 +256,8 @@ const placeBrowser = async (host, options = {}) => {
     return Promise.resolve(true);
   };
   browser.attach(host ?? hostWin);
-  const opened = await browser.open({ roomId: 'room-a', url: 'https://example.test/', profile: 'work' });
+  const opened = await browser.open({ roomId: 'room-a', profile: 'work' });
+  await browser.navigate({ roomId: 'room-a', tabId: opened.tabId, url: 'https://example.test/' });
   return { browser, opened, sent, boundsCalls, visibilityCalls, ctl, host: host ?? hostWin, stashes, view, contents };
 };
 
@@ -498,7 +501,8 @@ test('the still clears one probe tick after the live view returns, and only once
 
 test('a covered probe for a tab that was not shown hides it without a capture', async () => {
   const { browser, opened, ctl } = await placeBrowser();
-  const other = await browser.open({ roomId: 'room-b', url: 'https://b.test/', profile: 'work' });
+  const other = await browser.open({ roomId: 'room-b', profile: 'work' });
+  await browser.navigate({ roomId: 'room-b', tabId: other.tabId, url: 'https://b.test/' });
   browser.place({
     conversationId: 'room-a', tabId: opened.tabId,
     x: 10, y: 20, width: 1000, height: 600, covered: false,
@@ -540,7 +544,8 @@ test('a rejected or stalled capture still hides the covered view', async () => {
 
 test('a covered probe naming another tab clears the still on the slot', async () => {
   const { browser, opened, ctl } = await placeBrowser();
-  const other = await browser.open({ roomId: 'room-b', url: 'https://b.test/', profile: 'work' });
+  const other = await browser.open({ roomId: 'room-b', profile: 'work' });
+  await browser.navigate({ roomId: 'room-b', tabId: other.tabId, url: 'https://b.test/' });
   const slot = {
     conversationId: 'room-a', tabId: opened.tabId,
     x: 10, y: 20, width: 1000, height: 600, covered: false,
@@ -1006,6 +1011,77 @@ test('navListeners maps did-finish-load to loaded and ignores subframe moves', (
   assert.equal(tab.nav.events[1].kind, 'navigate');
 });
 
+// #366: a tab opens on about:blank and that commit is setup, not a
+// visit — the nav ring stays empty until the first real page, whose
+// commit ends blank and clears the history so Back can never reach
+// about:blank.
+const blankNavTab = () => {
+  const handlers = new Map();
+  const state = { url: 'about:blank', clears: 0 };
+  const contents = {
+    on: (event, fn) => handlers.set(event, fn),
+    isDestroyed: () => false,
+    getURL: () => state.url,
+    getTitle: () => 't',
+    navigationHistory: { clear: () => { state.clears++; } },
+  };
+  const tab = { contents, blank: true, loadError: null, nav: { seq: 0, events: [] } };
+  navListeners(contents, tab);
+  return { handlers, state, tab };
+};
+
+test('navListeners keeps the blank commit out of the nav ring', () => {
+  const { handlers, state, tab } = blankNavTab();
+  handlers.get('did-navigate')({}, 'about:blank');
+  handlers.get('did-finish-load')();
+  assert.equal(tab.nav.events.length, 0, 'the blank commit was recorded');
+  assert.equal(tab.blank, true);
+  assert.equal(state.clears, 0);
+
+  state.url = 'https://x.test/first';
+  handlers.get('did-navigate')({}, state.url);
+  handlers.get('did-finish-load')();
+  assert.equal(tab.blank, false);
+  assert.equal(state.clears, 1, 'the first real page did not clear the history');
+  assert.deepEqual(tab.nav.events.map((ev) => ev.kind), ['navigate', 'loaded']);
+  assert.equal(tab.nav.events[0].url, state.url, "the first real page is not the ring's first entry");
+});
+
+test('navListeners ends blank on a failed first load but not on an abort', () => {
+  const { handlers, state, tab } = blankNavTab();
+  handlers.get('did-fail-load')({}, -3, 'ERR_ABORTED', 'https://x.test/', true);
+  assert.equal(tab.blank, true, 'an aborted first load ended blank');
+  assert.equal(tab.loadError, null);
+  assert.equal(state.clears, 0);
+
+  handlers.get('did-fail-load')({}, -105, 'ERR_NAME_NOT_RESOLVED', 'https://x.test/', true);
+  assert.equal(tab.blank, false, 'the error page did not end blank');
+  assert.equal(state.clears, 1, 'the error page did not clear the history');
+  assert.ok(tab.loadError);
+  handlers.get('did-finish-load')();
+  assert.equal(tab.nav.events.length, 0, 'the error page finish was recorded');
+});
+
+test('a first real navigation clears the blank history entry', async () => {
+  const { browser, opened, ctl } = await placeBrowser();
+  assert.equal(ctl.historyClears, 0, 'open cleared the history');
+  await browser.navigate({ roomId: 'room-a', tabId: opened.tabId, url: 'https://example.test/' });
+  assert.equal(ctl.historyClears, 0, 'navigate itself cleared the history');
+  ctl.handlers['did-navigate']({}, 'https://example.test/', 200, 'OK');
+  assert.equal(ctl.historyClears, 1);
+  const state = await browser.state({ roomId: 'room-a', tabId: opened.tabId });
+  assert.equal(state.page.canGoBack, false);
+});
+
+test('a blank tab reports an empty title so the client names it "New tab"', async () => {
+  const { browser } = await placeBrowser();
+  const blank = await browser.open({ roomId: 'room-a', profile: 'work' });
+  assert.equal(blank.page.url, 'about:blank');
+  assert.equal(blank.page.title, '', 'the blank document titled itself after its address');
+  const state = await browser.state({ roomId: 'room-a', tabId: blank.tabId });
+  assert.equal(state.page.title, '');
+});
+
 test('profileApplyPlan maps an empty proxy to direct and splits extensions', () => {
   const probes = { isDir: () => true, hasManifest: () => true };
   const plan = profileApplyPlan({ proxy: '', extensions: ['/ext/a', '/ext/b'] }, probes);
@@ -1307,6 +1383,22 @@ test('a stashed capture waits for the page to draw first', async () => {
   await browser.screenshot({ roomId: 'room-a', tabId: opened.tabId, format: 'jpeg' });
   assert.equal(before.length, 1);
   assert.match(before[0], /requestAnimationFrame/);
+});
+
+test('a stashed capture parked on a sign-in prompt skips the draw wait', async () => {
+  const { browser, opened, contents, sent } = await placeBrowser(null, { stashAttemptMs: 30, stashCaptureMs: 200 });
+  sent.length = 0;
+  browser.login({ preventDefault() {} }, contents, { url: 'https://example.test/' },
+    { isProxy: false, realm: 'Staff Only' }, () => {});
+  // The parked page answers no script: Runtime.evaluate never resolves.
+  contents.debugger.sendCommand = (method, params) => {
+    sent.push([method, params]);
+    return method === 'Runtime.evaluate' ? new Promise(() => {}) : Promise.resolve({});
+  };
+  const shot = await browser.screenshot({ roomId: 'room-a', tabId: opened.tabId, format: 'png' });
+  assert.equal(shot.mimeType, 'image/png');
+  assert.equal(sent.filter(([method]) => method === 'Runtime.evaluate').length, 0,
+    'the draw wait ran while the sign-in prompt was open');
 });
 
 test('a stashed device tab captures at device size without scale and re-places with it', async () => {

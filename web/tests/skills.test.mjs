@@ -12,11 +12,11 @@ import { ConfirmHost } from '../components/ui.js';
 import { Skills } from '../components/skills.js';
 import {
   CHANGES_EMPTY, CHANGES_HEADING, CHANGE_AFTER, CHANGE_BEFORE, CHANGE_REVERTED,
-  DELETE_GONE, DELETE_UNKNOWN, MODE_NO_MODEL, MODE_READ_FAILED, MODE_UPDATED, MODE_SENTENCE, MOVE_UNKNOWN,
+  DELETE_GONE, DELETE_UNKNOWN, MODE_NO_MODEL, MODE_READ_FAILED, MODE_SENTENCE, MOVE_UNKNOWN,
   RESET_ACTION, RESET_EMPTY, RESET_TITLE, RESET_UNKNOWN,
   REVERT_UNKNOWN, REVIEW_HEADING, REVIEW_NEVER, REVIEW_OPEN_THREAD, REVIEW_RUNNING, REVIEW_SINCE,
   REVIEW_VIEW_CHANGE, SKILL_GONE, SKILL_GROUPS, SKILL_TREE_TRUNCATED, UNTRACKED_REASON,
-  buildSkillTree, changeTitle, defaultSkillFile, deleteConfirmBody, deleteConfirmTitle, deleteFailure, deletedNotice,
+  buildSkillTree, changeTitle, defaultSkillFile, deleteConfirmBody, deleteConfirmTitle, deleteFailure,
   findSkillNode, frontmatterRows, modeSentence, previewKind, resetConfirmBody, resetFailure, resetNotice,
   resetSkillsRoute, resetStripNote, resetSummaryReady, resetUnknown, reviewLine, reviewResultText,
   revertBody, revertFailure, revertTitle, revertedNotice, savedImprovement, skillBodyText, skillGroupLabel,
@@ -189,7 +189,6 @@ test('the four labels, and a locked source stays locked', () => {
   assert.equal(revertFailure(new ApiError(409, 'conflict', 'the skill changed since this change was applied')), 'the skill changed since this change was applied');
   assert.equal(deleteConfirmTitle('x'), 'Delete x?');
   assert.match(deleteConfirmBody('x'), /file and the record of who may change it/);
-  assert.equal(deletedNotice('x'), 'Deleted x.');
   const gone = deleteFailure(new ApiError(404, 'not_found', 'gone'));
   assert.equal(gone.kind, 'gone');
   assert.equal(gone.message, DELETE_GONE);
@@ -284,7 +283,6 @@ test('a level move sends the digest the page showed', async () => {
   const post = calls.find((call) => call.method === 'POST');
   assert.equal(post.url, '/api/skills/release-notes/level');
   assert.deepEqual(post.body, { level: 'user', digest: 'd1' });
-  await until(() => state.toasts[0]?.message === 'Only you can change release-notes.', 'the move was not confirmed');
   await until(() => !button(doc.body, 'Save changes') && rowOf('release-notes').textContent.includes('Only you'), 'the list did not show the new level');
   assert.equal(rowOf('release-notes').textContent.includes('Loop may change'), false);
 });
@@ -597,7 +595,6 @@ test('the mode strip shows the saved value and sentence without restart copy', a
   mount();
 
   await until(() => doc.body.textContent.includes(MODE_SENTENCE.suggest), 'the mode sentence was missing');
-  assert.equal(doc.body.textContent.includes(MODE_UPDATED), false);
   assert.equal(doc.body.textContent.toLowerCase().includes('restart'), false);
   assert.equal(doc.body.textContent.includes(MODE_NO_MODEL), false);
   const selected = [...doc.querySelectorAll('[role="radio"]')].find((el) => el.getAttribute('aria-checked') === 'true');
@@ -622,7 +619,6 @@ test('an absent skills.improvement leaf hides the mode strip', async () => {
   mount();
   await until(() => rowOf('release-notes'), 'list missing');
   assert.equal(doc.body.textContent.includes('Skill improvement'), false);
-  assert.equal(doc.body.textContent.includes(MODE_UPDATED), false);
 });
 
 test('a failed settings read shows Retry and keeps the control away', async () => {
@@ -652,8 +648,7 @@ test('choosing a mode writes skills.improvement and reports the live update', as
   await until(() => calls.some((c) => c.method === 'PATCH'), 'no settings write');
   const patch = calls.find((c) => c.method === 'PATCH');
   assert.deepEqual(patch.body, { values: { 'skills.improvement': 'suggest' } });
-  await until(() => state.toasts[0]?.message === MODE_UPDATED, 'mode update toast missing');
-  assert.equal(doc.querySelector('[role="radiogroup"] [aria-checked="true"]')?.textContent, 'Learn');
+  await until(() => doc.querySelector('[role="radiogroup"] [aria-checked="true"]')?.textContent === 'Learn', 'the saved mode is not selected');
 });
 
 test('a refused mode write keeps the previous value and the server sentence', async () => {
@@ -692,7 +687,7 @@ test('Delete asks once, names both losses, and removes the row on 204', async ()
   const del = calls.find((c) => c.method === 'DELETE');
   assert.equal(del.url, '/api/skills/release-notes');
   assert.deepEqual(del.body, { digest: 'd1' });
-  await until(() => state.toasts.some((t) => t.message === 'Deleted release-notes.') && rowOf('other') && !rowOf('release-notes'), 'row did not leave without reload');
+  await until(() => rowOf('other') && !rowOf('release-notes'), 'row did not leave without reload');
 });
 
 test('a 404 delete treats the skill as already gone', async () => {

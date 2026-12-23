@@ -3036,6 +3036,44 @@ paths:
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "500": { $ref: "#/components/responses/Internal" }
 
+  /api/hello:
+    post:
+      operationId: sayHello
+      tags: [conversations]
+      summary: Prove a model or agent answers
+      description: |
+        Asks one connected model or agent for its first words — proof
+        that it answers, which a model list is not (some providers list
+        models without checking the key). Body `{providerId, modelId,
+        language}` or `{agentId, modelId, language}`: exactly one of
+        `providerId` and `agentId`; `modelId` is required with a provider
+        and optional with an agent, whose own default runs then.
+        `language` is an optional BCP 47 tag for the greeting (`id-ID`);
+        an absent or malformed one means `en`. `200 {reply, latencyMs}`:
+        `reply` is plain text of at most 280 characters. A body naming
+        both, neither, or a provider without a model is `400`; an unknown
+        provider or agent `404`; an empty answer `502`. A provider or
+        agent failure is the usual problem document with its own
+        message. The server gives up after 90 s, and an abandoned request
+        cancels the call. It makes one billed model call (recorded in
+        telemetry as `utility`) and stores no conversation.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/HelloInput" }
+      responses:
+        "200":
+          description: The greeting and how long the call took.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Hello" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "408": { $ref: "#/components/responses/Interrupted" }
+        "502": { $ref: "#/components/responses/UpstreamError" }
+
   /api/agents/probe:
     post:
       operationId: probeAgent
@@ -8139,8 +8177,12 @@ paths:
         and `workspace` are `owner`). The file digest is not on the row:
         the detail read carries it, and a level move or a delete sends it
         back unchanged. `budget.used` counts the whole catalog, never the
-        page.
-        Reading writes nothing. Skills admin routes are always mounted when
+        page. Opening the list first forgets every learned skill whose file
+        is gone from `<storage.dir>/skills`: its ownership row is removed
+        and any change still pending for that name is retired with a
+        `superseded:` cause. A file that is present but cannot be read as a
+        skill keeps its row and is named in `diagnostics`. No skill file is
+        written. Skills admin routes are always mounted when
         the skill ports are wired (D-37); `skills.improvement` does not hide
         them. A build without those ports answers `404` with code
         `route_not_mounted`. A client matches that code. Matching the
@@ -9701,7 +9743,7 @@ components:
         diagnostics:
           type: array
           items: { type: string }
-          description: The catalog's own diagnostics, then one line for each ownership row whose file no longer reads as a skill.
+          description: The catalog's own diagnostics, then one line for each ownership row that remains although its file does not read as a skill.
         reset:
           $ref: "#/components/schemas/SkillResetSummary"
         budget:
@@ -14774,6 +14816,25 @@ components:
           required: [overwritten]
           properties:
             overwritten: { type: boolean, description: Whether the confirm actually replaced stored content — false on a no-op or a create. }
+
+    HelloInput:
+      type: object
+      description: |
+        Exactly one of `providerId` and `agentId` names who greets.
+        `modelId` is required with a provider and optional with an agent,
+        whose own default runs then. `language` is an optional BCP 47 tag
+        for the greeting; an absent or malformed one means `en`.
+      properties:
+        providerId: { type: string, description: The provider to ask; exclusive with agentId. }
+        agentId: { type: string, description: The agent to ask; exclusive with providerId. }
+        modelId: { type: string, description: Required with providerId; with agentId, empty keeps the agent's own default. }
+        language: { type: string, description: "BCP 47 tag for the greeting's language, e.g. `id-ID`; absent or malformed means `en`." }
+    Hello:
+      type: object
+      required: [reply, latencyMs]
+      properties:
+        reply: { type: string, description: The model's greeting — plain text of at most 280 characters. }
+        latencyMs: { type: integer, format: int64, description: How long the call took. }
 
   responses:
     BadRequest:

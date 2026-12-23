@@ -80,7 +80,6 @@ export function ProjectDialog({ project, onClose }) {
       };
       const saved = isNew ? await api.createProject(doc) : await api.updateProject(project.id, { ...doc, updatedAt: project.updatedAt });
       await loadProjects();
-      toast(`Saved ${saved.name}.`);
       onClose();
       if (isNew) newThreadIn(saved.id);
     } catch (e) {
@@ -183,6 +182,6 @@ async function restoreProject(project, released) {
     });
     await Promise.all([loadProjects(), loadConversations()]);
     const left = released.length - r.rejoined.length;
-    toast(left ? `Restored ${project.name}. ${left} ${left === 1 ? 'thread' : 'threads'} had moved and stayed put.` : `Restored ${project.name}.`);
+    if (left) toast(`Restored ${project.name}. ${left} ${left === 1 ? 'thread' : 'threads'} had moved and stayed put.`);
   } catch (e) { toast(`Could not restore ${project.name}: ${errorText(e)}`, 'error'); }
 }

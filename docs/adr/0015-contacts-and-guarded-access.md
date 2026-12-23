@@ -47,6 +47,17 @@ whole host. The `browser` grant, with `network_egress` beside it, opens a
 browser kept for the sender's chat (§2). Only a grant that covers the whole
 host drives the owner's own browser. Owner memory is unchanged.
 
+**Amended — 2026-12-23** (owner decision): the guard is a recommendation for
+`exec`, not a condition. An explicit `exec` grant works with any checkpoint
+on or off (§2); this replaces the full-guard rule of #209. No built-in below
+`owner` holds the grant, and the owner still gives it by ticking it.
+
+**Amended — 2026-12-23 (#369):** an ACP agent may use the MCP servers a
+contact's turn attaches, the chat's browser included. The agent's permission
+request is matched to an attached server by a name made for that turn, and
+NusaShell's relay runs the guard on every call it carries, asked for or not
+(§2, §4).
+
 ## Context
 
 A linked chat (WhatsApp, Telegram) knows only two kinds of sender: the owner
@@ -177,11 +188,11 @@ override single fields of its policy. A policy states:
 - **Tool categories:** read workspace, write workspace, exec, network egress,
   send files, browser, memory, and each MCP server by name. Default deny.
   `exec` runs the local terminal, which has no sandbox: it acts as the owner's
-  account whatever folder it starts in. So below the whole host, an `exec`
-  grant works only while the input, tool, and reply checkpoints (§4) are all
-  on. The guard then judges the request, each command, and the reply that
-  carries its output. Turning any one of them off leaves the grant inert
-  (#209).
+  account whatever folder it starts in. An explicit `exec` grant is enough to
+  run it; the guard does not gate the grant. With the checkpoints (§4) on, the
+  guard judges the request, each command, and the reply that carries its
+  output. With them off, nothing judges a command, so the UI recommends all
+  three beside the grant and blocks nothing.
   `browser` needs `network_egress` beside it and no MCP server entry. Below
   the whole host it never reaches the owner's browser: the turn drives a
   separate browser whose persistent profile belongs to the chat, meaning the
@@ -190,9 +201,7 @@ override single fields of its policy. A policy states:
   profiles, saved logins, secrets, history, or Desktop tabs; reaches public
   addresses only, so NusaShell's own API and the local network stay out of
   reach; and saves no downloads. A turn that cannot be tied to a chat is
-  refused, never given the owner's browser (#365). An ACP agent that reports
-  the call only as kind `other` still has it rejected, because unknown actions
-  never grant.
+  refused, never given the owner's browser (#365).
 - **Folders and projects** a contact's rooms may bind to.
 - **Memory scope:** whether `recall` may see the owner's memories. Never, for
   anything below `owner`.
@@ -270,6 +279,16 @@ Enforcement differs by runtime:
   guarantee: an agent can act without asking. Where an ACP agent is chosen to
   serve contacts (the Chat channels model, a contact's model), Settings shows
   a security notice saying so.
+
+  MCP tools are answered by server, not by kind, because agents commonly
+  report one as kind `other` or with no kind. Each server a contact's turn
+  attaches gets a session name made for that turn (`browser_ab12cd34`). A
+  request whose structured tool name (`mcp__<server>__<tool>`, in ACP `name`
+  or a known `_meta` field) carries that name is allowed while the policy
+  allows the server. A request naming any other MCP server is refused whatever
+  kind it reports: it is one of the agent's own, which may hold the owner's
+  authority, even when it is also called `browser`. A title never identifies a
+  tool. An unknown action with no structured name still never grants (#369).
 
 ### 3. A contact brief says how to treat the person
 
@@ -380,8 +399,13 @@ How the feedback travels depends on the runtime:
   message — after the contact's message or the withheld reply; a revision is the model's next round over that history. A
   tool denial is the refused call's own result: the rendered
   `<guard_feedback …>` record, marked failed.
-- **ACP agent.** The agent runs its own tools, so NusaShell cannot write a
-  tool result for it and never invents one. A tool denial answers the agent's
+- **ACP agent.** A call on a bundled MCP server runs in NusaShell's relay, so
+  the relay checks it like a harness call: an input-denied turn's call and a
+  call the guard denies never run, and the agent reads the guard feedback as
+  the call's failed result. The permission request for such a call is answered
+  by the policy alone, so the guard is not asked twice. Every other tool is
+  the agent's own, so NusaShell cannot write a tool result for it and never
+  invents one. A tool denial answers the agent's
   permission request with that request's own reject option — the agent's
   native "no" — or, when the request offers none, the empty answer the ACP
   permission contract treats as cancel. An input denial rides the turn's
@@ -530,7 +554,7 @@ The rules:
   memory delegates only with the owner scope, and a guard verdict never
   stands in for that; the browser is granted only by the owner, and opens the
   chat's own (§2). Exec is not in either one either: it is granted
-  only by the owner, and works under the full guard (§2).
+  only by the owner (§2).
 - **The binding is made once, and never unmade.** A fresh room gets its folder
   before it is linked; a folder that cannot be created answers the chat with
   the reason and opens no room — never a fallback to the owner's home. An
@@ -587,7 +611,8 @@ Each phase ships on its own.
   register, guard) multiplies the cases to reason about and test, for something
   a direct chat already gives.
 - **Enforcement on ACP agents is best effort (§2).** Only what the agent asks
-  permission for is seen.
+  permission for is seen, plus every call it makes on a bundled MCP server,
+  which NusaShell's relay carries.
 
 ## Open questions
 

@@ -350,8 +350,8 @@ func (f *nativeFake) page(roomID, tabID string) (dservice.BrowserPage, error) {
 	return f.tabs[roomID][i].Page, nil
 }
 
-func (f *nativeFake) Open(_ context.Context, roomID, url, profile string) (dservice.NativeBrowserTab, error) {
-	f.record("Open", url)
+func (f *nativeFake) Open(_ context.Context, roomID, profile string) (dservice.NativeBrowserTab, error) {
+	f.record("Open", profile)
 	f.mu.Lock()
 	f.openProfiles = append(f.openProfiles, profile)
 	f.mu.Unlock()
@@ -363,7 +363,7 @@ func (f *nativeFake) Open(_ context.Context, roomID, url, profile string) (dserv
 	f.seq++
 	tab := dservice.NativeBrowserTab{
 		ID:   fmt.Sprintf("tab-%d", f.seq),
-		Page: dservice.BrowserPage{URL: url, Title: "Native " + url, Width: 1280, Height: 800, Error: f.failed},
+		Page: dservice.BrowserPage{URL: "about:blank", Title: "about:blank", Width: 1280, Height: 800},
 	}
 	f.tabs[roomID] = append(f.tabs[roomID], tab)
 	return tab, nil
@@ -441,7 +441,9 @@ func (f *nativeFake) Navigate(_ context.Context, roomID, tabID, url string) (dse
 	if !ok {
 		return dservice.BrowserPage{}, dservice.ErrTabNotFound
 	}
-	f.tabs[roomID][i].Page.URL, f.tabs[roomID][i].Page.Error = url, f.failed
+	f.tabs[roomID][i].Page.URL = url
+	f.tabs[roomID][i].Page.Title = "Native " + url
+	f.tabs[roomID][i].Page.Error = f.failed
 	return f.tabs[roomID][i].Page, nil
 }
 
@@ -1395,6 +1397,165 @@ func TestNativeNavigateAuthPrompt(t *testing.T) {
 	cf.assertQuiet(t)
 }
 
+// #366: opening a tab and loading its first page are two bridge steps.
+// Open commits about:blank, the profile's settings and the room's
+// scripts land while that blank document is up — a first page parked
+// on a sign-in prompt answers no script install — and Navigate loads
+// the real page. No init script follows the first navigation.
+func TestNativeOpenArmsOnBlankBeforeFirstNavigate(t *testing.T) {
+	app, conn, cf, _ := nativeFixture(t)
+	ctx := context.Background()
+	nb := conn.live(t)
+
+	r, err := app.Navigate(ctx, "c1", "https://a.test/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Page.URL != "https://a.test/" || string(r.Image) != "JPEG-BYTES" {
+		t.Fatalf("result = %+v", r)
+	}
+	want := "List,Open,ProfileApply,Identity,AddInitScript,AddInitScript,Navigate,State,Screenshot"
+	if got := strings.Join(namesOf(nb.calls), ","); got != want {
+		t.Fatalf("calls = %v, want %s", namesOf(nb.calls), want)
+	}
+	// Both document-start taps carried runImmediately on the blank
+	// document.
+	for _, c := range nb.callsOf("AddInitScript") {
+		args, ok := c.args.(struct {
+			TabID          string
+			Source         string
+			RunImmediately bool
+		})
+		if !ok || !args.RunImmediately {
+			t.Fatalf("AddInitScript args = %#v", c.args)
+		}
+	}
+	if prof, _ := nb.argsOf("Open"); prof != "default" {
+		t.Fatalf("Open profile = %v, want default", prof)
+	}
+	cf.assertQuiet(t)
+}
+
+// #366: the sign-in prompt line reaches the result on a tab's first
+// navigation too — the state read runs after Navigate while the load
+// is parked, and the screenshot still answers.
+func TestNativeOpenAuthPromptOnFirstPage(t *testing.T) {
+	app, conn, cf, _ := nativeFixture(t)
+	ctx := context.Background()
+	nb := conn.live(t)
+	nb.statePrompt = &dservice.BrowserAuthPrompt{ID: "p1", Origin: "https://a.test", Realm: "staff"}
+
+	r, err := app.Navigate(ctx, "c1", "https://a.test/private")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `the page waits on an HTTP sign-in for https://a.test (realm "staff"): call browser_vault_fill to answer it with a saved login, or ask the owner to answer it in the Browser panel`
+	if r.Text != want {
+		t.Fatalf("text = %q, want %q", r.Text, want)
+	}
+	if string(r.Image) != "JPEG-BYTES" {
+		t.Fatalf("image = %q, want the jpeg shot", r.Image)
+	}
+	// The arm still preceded Navigate — the prompt could not have
+	// stalled the setup.
+	wantCalls := "List,Open,ProfileApply,Identity,AddInitScript,AddInitScript,Navigate,State,Screenshot"
+	if got := strings.Join(namesOf(nb.calls), ","); got != wantCalls {
+		t.Fatalf("calls = %v, want %s", namesOf(nb.calls), wantCalls)
+	}
+	cf.assertQuiet(t)
+}
+
+// #366: NewTab and the profile switch open through the same blank-tab
+// sequence and answer the navigated page.
+func TestNativeOpenSequenceShared(t *testing.T) {
+	app, _, cf, nb, _, _, _ := nativeProfileFixture(t)
+	ctx := context.Background()
+
+	if _, err := app.Navigate(ctx, "c1", "https://a.test/"); err != nil {
+		t.Fatal(err)
+	}
+	nb.reset()
+	r, err := app.NewTab(ctx, "c1", "https://b.test/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Page.URL != "https://b.test/" {
+		t.Fatalf("new tab page = %+v", r.Page)
+	}
+	if len(r.Image) != 0 {
+		t.Fatal("NewTab must not screenshot")
+	}
+	want := "Open,ProfileApply,Identity,AddInitScript,AddInitScript,Navigate"
+	if got := strings.Join(namesOf(nb.calls), ","); got != want {
+		t.Fatalf("NewTab calls = %v, want %s", namesOf(nb.calls), want)
+	}
+
+	// The switch closes the room's tabs and reopens one at the carried
+	// URL through the same sequence.
+	nb.reset()
+	res, err := app.Profile(ctx, "c1", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Page.URL != "https://b.test/" || res.Text != "profile: work" {
+		t.Fatalf("switch = %+v", res)
+	}
+	got := namesOf(nb.calls)
+	openAt := -1
+	for i, n := range got {
+		if n == "Open" {
+			openAt = i
+			break
+		}
+	}
+	if openAt < 0 {
+		t.Fatalf("switch never opened: %v", got)
+	}
+	if tail := strings.Join(got[openAt:], ","); tail != want {
+		t.Fatalf("switch open tail = %s, want %s (all: %v)", tail, want, got)
+	}
+	cf.assertQuiet(t)
+}
+
+// #366: an untrusted certificate on a tab's first load fails the
+// navigate with the same 409 an existing tab gives, and the
+// blank-opened tab stays the room's current tab.
+func TestNativeOpenCertificateUntrusted(t *testing.T) {
+	app, conn, cf, _ := nativeFixture(t)
+	ctx := context.Background()
+	nb := conn.live(t)
+
+	if _, err := app.Navigate(ctx, "c1", "https://a.test/"); err != nil {
+		t.Fatal(err)
+	}
+	// Baseline: the same bridge error on an existing tab.
+	nb.failCall("Navigate", dservice.ErrCertificateUntrusted)
+	_, err := app.Navigate(ctx, "c1", "https://bad.test/")
+	aeExisting := appErr(t, err)
+	if aeExisting.StatusCode() != http.StatusConflict {
+		t.Fatalf("existing-tab status = %d, want 409", aeExisting.StatusCode())
+	}
+
+	// A new tab whose first load meets the certificate.
+	_, err = app.NewTab(ctx, "c1", "https://bad.test/")
+	aeNew := appErr(t, err)
+	if aeNew.StatusCode() != aeExisting.StatusCode() || aeNew.Error() != aeExisting.Error() {
+		t.Fatalf("new-tab error = %d %q, want the existing tab's %d %q",
+			aeNew.StatusCode(), aeNew.Error(), aeExisting.StatusCode(), aeExisting.Error())
+	}
+	nb.healCall("Navigate")
+
+	// The failed tab stayed current: the next Navigate reuses it
+	// instead of opening a third tab.
+	if _, err := app.Navigate(ctx, "c1", "https://ok.test/"); err != nil {
+		t.Fatal(err)
+	}
+	if opens := nb.count("Open"); opens != 2 {
+		t.Fatalf("Open calls = %d, want 2 — the failed tab must stay current", opens)
+	}
+	cf.assertQuiet(t)
+}
+
 // #359: the native path's reloads carry the flags — ReloadPage waits
 // with {hard,true} and returns the page, its screenshot, and the
 // sign-in prompt line; Reload passes hard without waiting; the
@@ -2213,13 +2374,13 @@ func TestNativeRoomNormalizesAddress(t *testing.T) {
 	ctx := context.Background()
 	nb := conn.live(t)
 
-	// Navigate on an empty room opens the tab; the bare host arrives
-	// as https.
+	// Navigate on an empty room opens the tab; Open commits blank and
+	// the bare host arrives at Navigate as https.
 	if _, err := app.Navigate(ctx, "c1", "example.com"); err != nil {
 		t.Fatal(err)
 	}
-	if url, _ := nb.argsOf("Open"); url != "https://example.com" {
-		t.Fatalf("Open url = %v, want https://example.com", url)
+	if url, _ := nb.argsOf("Navigate"); url != "https://example.com" {
+		t.Fatalf("Navigate url = %v, want https://example.com", url)
 	}
 
 	// The next Navigate reuses the tab; localhost arrives as http.
@@ -2246,8 +2407,8 @@ func TestNativeRoomNormalizesAddress(t *testing.T) {
 	if _, err := app.NewTab(ctx, "c1", "example.com"); err != nil {
 		t.Fatal(err)
 	}
-	if url, _ := nb.argsOf("Open"); url != "https://example.com" {
-		t.Fatalf("NewTab Open url = %v, want https://example.com", url)
+	if url, _ := nb.argsOf("Navigate"); url != "https://example.com" {
+		t.Fatalf("NewTab Navigate url = %v, want https://example.com", url)
 	}
 	cf.assertQuiet(t)
 }

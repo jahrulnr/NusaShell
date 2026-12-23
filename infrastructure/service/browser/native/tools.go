@@ -29,10 +29,10 @@ var (
 	jpegSignature = []byte{0xFF, 0xD8, 0xFF}
 )
 
-// Open creates and shows a tab on url in the room's native browser,
-// inside the named profile's persistent partition.
-func (c *Client) Open(ctx context.Context, roomID, url, profile string) (dservice.NativeBrowserTab, error) {
-	res, err := c.callTool(ctx, "native_browser_open", openArgs{RoomID: roomID, URL: url, Profile: profile})
+// Open creates a blank tab in the room's native browser, inside the
+// named profile's persistent partition; Navigate loads its first page.
+func (c *Client) Open(ctx context.Context, roomID, profile string) (dservice.NativeBrowserTab, error) {
+	res, err := c.callTool(ctx, "native_browser_open", openArgs{RoomID: roomID, Profile: profile})
 	if err != nil {
 		return dservice.NativeBrowserTab{}, err
 	}
@@ -574,7 +574,6 @@ type roomArgs struct {
 
 type openArgs struct {
 	RoomID  string `json:"roomId"`
-	URL     string `json:"url"`
 	Profile string `json:"profile"`
 }
 

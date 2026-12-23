@@ -497,6 +497,11 @@ export const api = {
   logoutAgent: (aid) => request('POST', `/api/agents/${id(aid)}/logout`, { timeout: 60_000 }),
   restartAgent: (aid) => request('POST', `/api/agents/${id(aid)}/restart`),
   agentModels: (aid) => request('GET', `/api/agents/${id(aid)}/models`, { timeout: 2 * 60_000 }),
+  // sayHello asks the freshly connected model or agent for its first
+  // words (POST /api/hello). The server gives up at 90 s; the client waits
+  // 100 s so its own timeout never pre-empts the server's message, and an
+  // abort signal cancels the billed call when the wizard step is left.
+  sayHello: (body, { signal } = {}) => request('POST', '/api/hello', { body, timeout: 100_000, signal }),
   answerElicitation: (cid, eid, body) => request('POST', `/api/conversations/${id(cid)}/elicitations/${id(eid)}`, { body }),
   approvals: (cid) => request('GET', `/api/conversations/${id(cid)}/approvals`),
   answerApproval: (cid, rid, optionId) => request('POST', `/api/conversations/${id(cid)}/approvals/${id(rid)}`, { body: { optionId } }),

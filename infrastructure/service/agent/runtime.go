@@ -801,7 +801,7 @@ func (r *Runtime) Prompt(ctx context.Context, in dservice.AgentPrompt, onEvent e
 		defer r.Release(context.WithoutCancel(ctx), in.Conversation.ID())
 	}
 	if how.recovered && onEvent != nil {
-		onEvent(event.NewNoticeEvent(enum.NoticeInfo, "Session recovered",
+		onEvent(event.NewNoticeEvent(enum.NoticeWarning, "Session recovered",
 			"The agent could not restore this thread's earlier session, so it started a new one and was given a recap of the thread."))
 	}
 	if err := r.selectModel(ctx, s, in.Model); err != nil {

@@ -23,7 +23,7 @@ irm https://raw.githubusercontent.com/jahrulnr/NusaShell/master/scripts/install.
 
 The installer downloads the latest release, checks its SHA-256 checksum, and installs the NusaShell service for your user. It starts the service after installation. macOS support is untested — no maintainer has run NusaShell on a Mac yet — so expect rough edges.
 
-Open <http://127.0.0.1:10994> in a browser. The first page guides you through adding a model provider or detecting an agent CLI.
+Open <http://127.0.0.1:10994> in a browser. The first page connects your first model or agent and lets it say hello.
 
 ## If you used NusaMation
 
@@ -48,10 +48,12 @@ Open <http://127.0.0.1:10994>. With no runtime configured, NusaShell opens the s
 
 ## First-run checklist
 
-1. Choose **Connect a provider** or **Add an agent**.
-2. Complete the provider or agent setup.
-3. Start a new conversation and send a short prompt.
-4. Open the thread-settings chip on the composer's control row to change the model, effort, or agent for a turn. Its **Model** tab opens first.
+1. Connect one of these: an agent found on this computer, an account (ChatGPT plan or OpenRouter), or an API key. NusaShell recognizes most keys and picks the provider for you.
+2. With a provider, pick a model. Prices are per million tokens, and **Free** shows only the free ones. An agent uses its own default model.
+3. Wait for its hello. NusaShell sends one short message, and the reply on screen comes from the model itself. If it does not answer, the page shows the provider's error and lets you change the key or the model.
+4. Keep **Also use it to name threads and draft commit messages** ticked unless you want a different model for background work. You can change it later in **Settings → Models → Utility**.
+5. Choose **Start chatting**, or open a project, connect WhatsApp or Telegram, or fill in your profile first.
+6. Open the thread-settings chip on the composer's control row to change the model, effort, or agent for a turn. Its **Model** tab opens first.
 
 ## If the WebUI asks for a password
 

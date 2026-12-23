@@ -23,14 +23,14 @@ import {
   CHANGE_AFTER, CHANGE_BEFORE, CHANGE_READ_FAILED, CHANGE_REVERTED, CHANGE_UNREADABLE,
   CHANGES_EMPTY, CHANGES_FAILED, CHANGES_HEADING, CHANGES_READING, CHANGES_SUB,
   DELETE_ACTION, DELETE_BUSY, DELETE_KEEP,
-  MODE_LABEL, MODE_NO_MODEL, MODE_READ_FAILED, MODE_UPDATED, MODE_VALUES,
+  MODE_LABEL, MODE_NO_MODEL, MODE_READ_FAILED, MODE_VALUES,
   REVERT_ACTION, REVERT_KEEP, REVERT_REASON, REVERT_REASON_HINT, REVIEW_HEADING, REVIEW_NEVER, REVIEW_OPEN_THREAD,
   REVIEW_SUB, REVIEW_SINCE, REVIEW_VIEW_CHANGE, SKILL_GONE, UNTRACKED_REASON,
   SKILL_COMMAND, SKILL_DETAIL_FAILED, SKILL_DETAIL_GONE, SKILL_FILE_FAILED, SKILL_FILE_TRUNCATED, SKILL_FILES,
   SKILL_FORMATTED, SKILL_GROUPS, SKILL_GROUPS_LABEL, SKILL_NOT_PREVIEWABLE_BINARY, SKILL_NOT_PREVIEWABLE_OVERSIZE,
   SKILL_RAW, SKILL_SELECT_HINT, SKILL_TREE_EMPTY, SKILL_TREE_TRUNCATED,
   SKILLS_CLEAR_FILTER, SKILLS_NO_MATCH, SKILLS_SEARCH, SKILLS_SEARCH_PLACEHOLDER,
-  buildSkillTree, changeTitle, defaultSkillFile, deleteConfirmBody, deleteConfirmTitle, deleteFailure, deleteWaitNote, deletedNotice,
+  buildSkillTree, changeTitle, defaultSkillFile, deleteConfirmBody, deleteConfirmTitle, deleteFailure, deleteWaitNote,
   findSkillNode, frontmatterRows, modeSaveNote, modeSentence, noteSkillsRoute, previewKind, resetConfirmBody,
   resetFailure, resetNotice, resetStripNote, resetSummaryReady, resetWaitNote, reviewLine, skillGroupLabel,
   revertBody, revertFailure, revertTitle, revertedNotice, savedImprovement, skillBodyText,
@@ -316,9 +316,7 @@ export function Skills({ arg }) {
     setUnknown(false);
     try {
       await api.moveSkillLevel(session.name, { workspace: session.workspace, level, digest: session.digest });
-      const name = session.name;
       setSession(null);
-      toast(level === 'agent' ? `The loop may change ${name}.` : `Only you can change ${name}.`);
       await reloadCatalog();
       setChangesRev((n) => n + 1);
     } catch (err) {
@@ -884,7 +882,6 @@ function ModeStrip() {
       const doc = await api.setSetting('skills.improvement', next);
       const value = savedImprovement(doc) || next;
       setMode({ status: 'ready', value, utility: utilityAssigned(doc), error: '', refused: '' });
-      toast(MODE_UPDATED);
     } catch (err) {
       setMode((m) => ({ ...m, value: prev, refused: errorText(err) }));
     } finally {
@@ -945,7 +942,6 @@ function DeleteSkill({ row, digest, workspace, onGone, onReload }) {
       await api.deleteSkill(row.name, { workspace, digest });
       setOpen(false);
       onGone(row.name);
-      toast(deletedNotice(row.name));
     } catch (err) {
       const outcome = deleteFailure(err);
       if (outcome.kind === 'gone') {

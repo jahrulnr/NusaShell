@@ -264,21 +264,16 @@ func (a *App) nativeSwitchProfile(ctx context.Context, convID, profile string, n
 		}
 	}
 	if target == "" {
-		// chromedp still opens a blank tab; the bridge's open needs an
-		// http(s) address, so the profile is only recorded.
+		// chromedp still opens a blank tab; the profile is only
+		// recorded and the room's next open lands there.
 		a.mu.Lock()
 		r = a.nativeRoomLocked(convID)
 		r.profile = profile
 		a.mu.Unlock()
 		return Result{Page: cur.Page, Text: "profile: " + profile}, nil
 	}
-	tab, err := nb.Open(ctx, convID, target, profile)
+	tab, err := a.nativeOpen(ctx, convID, target, profile, nb)
 	if err != nil {
-		return Result{}, a.nativeDo(convID, "", err)
-	}
-	a.noteNativeTab(convID, tab)
-	a.nativeApplyProfile(ctx, convID, tab.ID, profile, nb)
-	if err := a.nativeArmTab(ctx, convID, tab.ID, nb); err != nil {
 		return Result{}, err
 	}
 	return Result{Page: tab.Page, Text: "profile: " + profile}, nil

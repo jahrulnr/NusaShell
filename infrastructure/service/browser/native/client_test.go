@@ -417,7 +417,7 @@ func TestCallResponseValidation(t *testing.T) {
 				return dispatch(cannedTools())(req)
 			})
 			c := mustConnect(t, b)
-			_, err := c.Open(context.Background(), testRoomID, testPageURL, testProfile)
+			_, err := c.Open(context.Background(), testRoomID, testProfile)
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("Open = %v, want %v", err, tc.want)
 			}
@@ -523,7 +523,7 @@ func TestCallerCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	errCh := make(chan error, 1)
 	go func() {
-		_, err := c.Open(ctx, testRoomID, testPageURL, testProfile)
+		_, err := c.Open(ctx, testRoomID, testProfile)
 		errCh <- err
 	}()
 	waitFor(t, b, 3)
@@ -551,7 +551,7 @@ func TestCallTimeout(t *testing.T) {
 	c := mustConnect(t, b)
 	c.timeout = 50 * time.Millisecond
 
-	_, err := c.Open(context.Background(), testRoomID, testPageURL, testProfile)
+	_, err := c.Open(context.Background(), testRoomID, testProfile)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("timed-out call = %v, want context.DeadlineExceeded", err)
 	}
@@ -570,7 +570,7 @@ func TestShutdown(t *testing.T) {
 
 	errCh := make(chan error, 1)
 	go func() {
-		_, err := c.Open(context.Background(), testRoomID, testPageURL, testProfile)
+		_, err := c.Open(context.Background(), testRoomID, testProfile)
 		errCh <- err
 	}()
 	waitFor(t, b, 3)
@@ -606,7 +606,7 @@ func TestNoRetryOnFailure(t *testing.T) {
 	})
 	c := mustConnect(t, b)
 
-	_, err := c.Open(context.Background(), testRoomID, testPageURL, testProfile)
+	_, err := c.Open(context.Background(), testRoomID, testProfile)
 	if !errors.Is(err, dservice.ErrUnavailable) {
 		t.Fatalf("Open against 500 = %v, want ErrUnavailable", err)
 	}

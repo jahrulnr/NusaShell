@@ -17,6 +17,7 @@
 package appconversation
 
 import (
+	"encoding/json"
 	"log/slog"
 	"slices"
 	"time"
@@ -472,6 +473,13 @@ func (app *ConversationApp) UseMCPServers(fn func(ctx context.Context, convID, f
 	app.mu.Lock()
 	app.deps.MCPServers = fn
 	app.mu.Unlock()
+}
+
+// GuardRelayedCall is the per-call guard the HTTP MCP relay asks before a
+// contact-scoped turn's bundled call runs: "" lets it run, anything else
+// is the refusal the agent reads as the call's failed result.
+func (app *ConversationApp) GuardRelayedCall(ctx, turn context.Context, server, tool string, args json.RawMessage) string {
+	return app.depsSnapshot().GuardRelayedCall(ctx, turn, server, tool, args)
 }
 
 // Option configures optional collaborators at construction.

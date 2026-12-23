@@ -32,6 +32,9 @@ const STASH_SIZE = { width: 1280, height: 800 };
 // STASH_CAPTURE_MS.
 const STASH_ATTEMPT_MS = 2000;
 const STASH_CAPTURE_MS = 15000;
+// BLANK_SETTLE_MS bounds how long open waits for the about:blank
+// commit's loading flag to clear before it gives the tab up.
+const BLANK_SETTLE_MS = 10000;
 // FRAMES_DRAWN answers once the page has drawn its current state: two
 // frames, then a moment for the second one to reach the capture surface.
 const FRAMES_DRAWN = `new Promise((done) => requestAnimationFrame(
@@ -154,8 +157,8 @@ function sleep(ms) {
 // tab and marks it busy for the run's duration — except while the
 // tab's sign-in prompt is open: that load is parked on the credential
 // challenge, not rendering, so the loading check lifts and the ops the
-// prompt flow needs (the navigate screenshot, a fresh tab's init
-// scripts) run against the page the prompt paused.
+// prompt flow needs (the navigate screenshot) run against the page the
+// prompt paused.
 function operationGate(tab, live) {
   if (live) return { blocked: false, mark: false };
   if (tab.busy || (tab.contents.isLoadingMainFrame() && !tab.authPrompt)) return { blocked: true };
@@ -326,12 +329,24 @@ function navEvent(tab, kind = 'navigate') {
 // challenge this navigation replaces. Only a real page URL counts — an
 // error page's chrome-error:// commit must not clear the certificate
 // that explains the failure.
+// While tab.blank the tab still shows its setup document: the about:blank
+// commit and its finish are no visits, so the ring's first entry is the
+// first real page. The first real commit — a page URL's did-navigate or a
+// non-aborted did-fail-load — ends blank and clears the navigation
+// history, so Back can never lead to about:blank, not even when the
+// first load ended on the error page. An aborted first load commits
+// nothing and the tab stays blank.
 function navListeners(contents, tab) {
   contents.on('did-navigate', (_event, url) => {
     tab.loadError = null;
     if (pageURL(url)?.origin !== tab.iconOrigin) dropIcon(tab);
-    navEvent(tab);
+    const blankCommit = tab.blank && url === 'about:blank';
+    if (!blankCommit) navEvent(tab);
     if (!pageURL(url)) return;
+    if (tab.blank) {
+      tab.blank = false;
+      contents.navigationHistory.clear();
+    }
     tab.certificate = null;
     tab.certificateFingerprint = null;
     settleAuthPrompt(tab);
@@ -341,10 +356,18 @@ function navListeners(contents, tab) {
   });
   contents.on('did-fail-load', (_event, code, description, url, isMainFrame) => {
     if (isMainFrame === false || code === LOAD_ABORTED) return;
+    if (tab.blank) {
+      tab.blank = false;
+      contents.navigationHistory.clear();
+    }
     tab.loadError = { url: netText(url, 4096), code: netText(description, 128) };
     dropIcon(tab);
   });
-  contents.on('did-finish-load', () => { if (!tab.loadError) navEvent(tab, 'loaded'); });
+  contents.on('did-finish-load', () => {
+    if (tab.loadError) return;
+    if (tab.blank && contents.getURL() === 'about:blank') return;
+    navEvent(tab, 'loaded');
+  });
 }
 
 function dropIcon(tab) {
@@ -916,6 +939,7 @@ class NativeBrowser {
   #stashWindow = null;
   #stashAttemptMs;
   #stashCaptureMs;
+  #blankSettleMs;
   #spacerFactory;
   #userDataPath;
   #log;
@@ -939,6 +963,7 @@ class NativeBrowser {
     }));
     this.#stashAttemptMs = options.stashAttemptMs ?? STASH_ATTEMPT_MS;
     this.#stashCaptureMs = options.stashCaptureMs ?? STASH_CAPTURE_MS;
+    this.#blankSettleMs = options.blankSettleMs ?? BLANK_SETTLE_MS;
     this.#spacerFactory = options.spacerFactory ?? (() => new View());
     this.#userDataPath = options.userDataDir ?? null;
     this.#log = options.log ?? ((message) => console.warn(message));
@@ -964,9 +989,7 @@ class NativeBrowser {
     return this.#tabs.size;
   }
 
-  async open({ roomId, url, profile }) {
-    const target = pageURL(url);
-    if (!target) throw new BrowserToolError('unsupported_url: An HTTP(S) URL without credentials is required');
+  async open({ roomId, profile }) {
     if (!validProfileName(profile)) {
       throw new BrowserToolError('invalid_arguments: profile must be 1-64 characters of A-Z, a-z, 0-9, _ or -');
     }
@@ -990,7 +1013,7 @@ class NativeBrowser {
       id: randomUUID(), roomId, profile, session: browsingSession,
       device: { responsive: true, width: 0, height: 0, dpr: 1, mobile: false },
       appliedScale: null, appliedSize: '', stashed: false, paneSize: null,
-      view, contents, busy: false, initIds: new Set(),
+      view, contents, busy: false, initIds: new Set(), blank: true,
       net: { seq: 0, events: [] }, nav: { seq: 0, events: [] },
       userAgent: contents.getUserAgent(),
       fetch: { queue: [], waiter: null, seq: 0, pauseMs: this.#fetchPauseMs },
@@ -1049,22 +1072,32 @@ class NativeBrowser {
       });
       // CDP commands only answer once the page has a loaded document, so
       // the enables cannot be awaited before #load — and Network events
-      // flow on attach regardless. Fire-and-forget keeps the first
-      // navigation's requests in the ring.
+      // flow on attach regardless. Fire-and-forget keeps the blank
+      // document's requests in the ring.
       contents.debugger.sendCommand('Page.enable').catch(() => {});
       contents.debugger.sendCommand('Network.enable').catch(() => {});
       await this.#stash(tab);
-      tab.navTarget = target.href;
-      await this.#load(tab, () => tab.contents.loadURL(target.href));
-      if (tab.id === this.#shown) contents.focus();
+      // The tab opens on about:blank: the profile's settings and the
+      // room's scripts land while this blank document is committed —
+      // a first page parked on a sign-in prompt answers no script
+      // install and no page capture. Navigate loads the first real
+      // page.
+      await this.#load(tab, () => tab.contents.loadURL('about:blank'));
+      // loadURL can answer while isLoadingMainFrame still reads true
+      // for a beat; the next bridge call would meet tab_busy, so the
+      // blank commit settles before open resolves — and a commit that
+      // never settles drops the tab rather than answer tab_busy.
+      const blankBy = Date.now() + this.#blankSettleMs;
+      while (tab.contents.isLoadingMainFrame() && Date.now() < blankBy) {
+        await sleep(20);
+      }
+      if (tab.contents.isLoadingMainFrame()) {
+        throw new BrowserToolError('page_timeout: Native browser operation timed out');
+      }
       return { tabId: tab.id, ...(await this.#pageResult(tab)) };
     } catch (error) {
-      // An untrusted certificate is a pending decision, not a dead tab:
-      // keep it and resolve with the certificate on the page result so
-      // the Core can trust it and reload. A page that failed to load
-      // resolved already, with its error on the page; every other failure
-      // drops the tab.
-      if (tab.certificate) return { tabId: tab.id, ...(await this.#pageResult(tab)) };
+      // Every failure drops the tab: open only ever commits about:blank,
+      // so there is no pending decision to preserve.
       this.#drop(tab);
       throw error;
     }
@@ -1114,8 +1147,12 @@ class NativeBrowser {
     const target = pageURL(url);
     if (!target) throw new BrowserToolError('unsupported_url: An HTTP(S) URL without credentials is required');
     return this.#operation(tab, async () => {
+      const wasBlank = tab.blank;
       tab.navTarget = target.href;
       await this.#load(tab, () => tab.contents.loadURL(target.href));
+      // A tab's first real load takes the focus open used to give the
+      // page it loaded.
+      if (wasBlank && tab.id === this.#shown) tab.contents.focus();
       return this.#pageResult(tab);
     });
   }
@@ -1587,7 +1624,9 @@ class NativeBrowser {
   // in the never-shown stash window at a real page size. Each attempt
   // first waits until the page has drawn, so the image is never an older
   // state of the page; an attempt a navigation cuts short is retried
-  // until the whole-capture limit.
+  // until the whole-capture limit. A tab parked on a sign-in prompt runs
+  // no script and draws nothing new, so its last frame is taken as it
+  // is.
   async #captureStashed(tab) {
     const end = Date.now() + this.#stashCaptureMs;
     for (;;) {
@@ -1597,8 +1636,10 @@ class NativeBrowser {
       if (!this.#onScreen(tab)) await this.#stash(tab);
       let image = null;
       try {
-        await this.#send(tab, 'Runtime.evaluate',
-          { expression: FRAMES_DRAWN, awaitPromise: true }, this.#stashAttemptMs);
+        if (!tab.authPrompt) {
+          await this.#send(tab, 'Runtime.evaluate',
+            { expression: FRAMES_DRAWN, awaitPromise: true }, this.#stashAttemptMs);
+        }
         image = await deadline(tab.contents.capturePage(), this.#stashAttemptMs);
       } catch {
         // An unanswered or refused attempt is retried like an empty one.
@@ -1717,7 +1758,9 @@ class NativeBrowser {
     const failed = tab.loadError;
     const page = {
       url: failed ? 'chrome-error://chromewebdata/' : contents.getURL().slice(0, 4096),
-      title: failed ? '' : contents.getTitle().slice(0, 512),
+      // A blank tab's document titles itself after its address; the web
+      // client names an untitled about:blank tab "New tab".
+      title: failed || tab.blank ? '' : contents.getTitle().slice(0, 512),
       width,
       height,
       loading: contents.isLoadingMainFrame(),

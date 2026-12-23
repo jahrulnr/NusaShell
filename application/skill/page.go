@@ -3,6 +3,7 @@ package skill
 import (
 	"context"
 	"strings"
+	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 )
@@ -42,7 +43,10 @@ type SkillListing struct {
 // group-then-name order, sliced to the window. The budget stays the whole
 // catalog's — a page never shrinks what the next draft is judged against —
 // and the diagnostics, like the budget, describe the catalog, not the page.
+// The read first forgets learned skills whose files were deleted outside
+// NusaShell; List and ReadSkill stay read-only.
 func ListPage(ctx context.Context, deps ListDeps, workspace string, query SkillQuery) (SkillListing, error) {
+	forgetMissing(ctx, deps.Library, deps.Deletions, time.Now().UTC())
 	page, err := List(ctx, deps, workspace)
 	if err != nil {
 		return SkillListing{}, err

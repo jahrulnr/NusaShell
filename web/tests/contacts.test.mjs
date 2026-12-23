@@ -14,7 +14,7 @@ installDOM();
 const { html, render } = await import('/vendor/preact/htm-preact.mjs');
 const { Contacts, effectSentence, statusOf, fallbackName, entryName, healthChips, primaryID, personBody, groupBody, resetDrafts, resetContactsSnapshot, hostExec, inertGrant } = await import('../components/contacts.js');
 const { loadAgents, loadProviders } = await import('../lib/chat.js');
-const { ACP_CONTACT_NOTICE, BROWSER_IDENTITY, GRANT_ABSENT, GRANT_EFFECT, GRANT_INERT, GRANT_MCP_RULE, GRANT_NO_PROMISE, GUARD_MATRIX_ACP, GUARD_MATRIX_PROVIDER, GUARD_OFF, GUARD_OFF_GRANTS } = await import('../lib/disclosures.js');
+const { ACP_CONTACT_NOTICE, BROWSER_IDENTITY, EXEC_GUARD_ADVICE, GRANT_ABSENT, GRANT_EFFECT, GRANT_INERT, GRANT_MCP_RULE, GRANT_NO_PROMISE, GUARD_MATRIX_ACP, GUARD_MATRIX_PROVIDER, GUARD_OFF, GUARD_OFF_GRANTS } = await import('../lib/disclosures.js');
 
 const fire = (el, type, props = {}) => { const e = new Ev(type, { bubbles: true }); Object.assign(e, props); el.dispatchEvent(e); return e; };
 const byText = (root, tag, text) => [...root.querySelectorAll(tag)].find((el) => el.textContent.trim() === text);
@@ -881,14 +881,6 @@ test('hostExec mirrors AllowsHostExec: the whole host plus owner memory, nothing
   assert.equal(hostExec({}), false, 'empty rules grant nothing');
 });
 
-test('the exec inert rule mirrors AllowsExec: the grant plus every guard checkpoint, or the whole host', () => {
-  const allOn = { input: true, tool: true, reply: true };
-  assert.equal(inertGrant('exec', { tools: ['exec'], guard: allOn }), false, 'exec under the full guard is live');
-  assert.equal(inertGrant('exec', { tools: ['exec'], guard: { input: true, tool: true, reply: false } }), true,
-    'the reply checkpoint off leaves it inert');
-  assert.equal(inertGrant('exec', ownerRules()), false, 'the whole host runs exec unguarded');
-});
-
 test('the browser inert rule mirrors the server: the grant plus the network grant beside it', () => {
   assert.equal(inertGrant('browser', { tools: ['browser', 'network_egress'] }), false,
     'browser with the network grant is live');
@@ -914,24 +906,26 @@ test('expanding Guest lists every grant absent, with its consequence and the emp
   } finally { unmount(host); }
 });
 
-test('a custom policy granting exec, browser, and memory without owner scope shows them granted but inert', async () => {
+test('a custom policy granting exec, browser, and memory without owner scope shows exec granted and the rest inert', async () => {
   const dir = { people: [], groups: [], coverage: coverage() };
   const routes = pageRoutes(dir);
   const pols = policies();
-  pols.items.push({ id: 'inert', builtIn: false, rules: {
+  pols.items.push({ id: 'mixed', builtIn: false, rules: {
     tools: ['exec', 'browser', 'memory'], mcpServers: [], folders: [], projects: [],
     runtimes: ['harness'], memoryScope: 'none', turnsPerDay: 0,
   } });
   routes['GET /api/access-policies'] = pols;
   const host = await mount(routes);
   try {
-    const block = await openPolicy(host, 'inert');
+    const block = await openPolicy(host, 'mixed');
     assert.ok(block, 'the grants block rendered');
-    for (const key of ['exec', 'browser', 'memory']) {
+    assert.ok(contains(block, GRANT_EFFECT.exec), 'exec works as soon as it is held');
+    for (const key of ['browser', 'memory']) {
       assert.ok(contains(block, GRANT_INERT[key]), `${key} shows its inert sentence`);
       assert.ok(!contains(block, GRANT_EFFECT[key]), `${key} does not claim its effect`);
     }
-    assert.equal([...block.querySelectorAll('span')].filter((s) => s.textContent.trim() === 'granted, inert').length, 3);
+    assert.equal([...block.querySelectorAll('span')].filter((s) => s.textContent.trim() === 'granted, inert').length, 2,
+      'browser and memory are the two inert grants');
     assert.ok(contains(block, GRANT_ABSENT.read_workspace), 'the ungranted categories still read absent');
   } finally { unmount(host); }
 });
@@ -997,7 +991,7 @@ test('the grant sentences live only in the shared disclosures module', async () 
   const components = join(dirname(fileURLToPath(import.meta.url)), '../components');
   const sentences = [
     ...Object.values(GRANT_EFFECT), ...Object.values(GRANT_ABSENT), ...Object.values(GRANT_INERT),
-    GRANT_MCP_RULE, GRANT_NO_PROMISE, BROWSER_IDENTITY, GUARD_OFF, GUARD_OFF_GRANTS,
+    GRANT_MCP_RULE, GRANT_NO_PROMISE, BROWSER_IDENTITY, EXEC_GUARD_ADVICE, GUARD_OFF, GUARD_OFF_GRANTS,
   ];
   for (const sentence of sentences) {
     const hits = readdirSync(components).filter((f) => f.endsWith('.js'))
@@ -1025,7 +1019,6 @@ const grantRow = (block, label) => grantBox(block, label).parentNode.parentNode;
 const rowChip = (row) => [...row.querySelectorAll('span')]
   .map((s) => s.textContent.trim())
   .find((t) => t === 'granted' || t === 'granted, inert' || t === 'not granted');
-const execWarn = 'Inactive: turn on all three guard checks for commands to run.';
 
 test('a custom policy’s grant checkboxes toggle every category and show the state at once', async () => {
   const dir = { people: [], groups: [], coverage: coverage() };
@@ -1116,7 +1109,7 @@ test('in the editor the browser grant wakes with the network grant beside it and
   } finally { unmount(host); }
 });
 
-test('the exec grant warns while the guard is partial and turns live under all three checkpoints', async () => {
+test('the exec grant stays granted under a partial guard and carries the guard advice', async () => {
   const dir = { people: [], groups: [], coverage: coverage() };
   const routes = pageRoutes(dir);
   const pols = policies();
@@ -1131,18 +1124,38 @@ test('the exec grant warns while the guard is partial and turns live under all t
     await openPolicy(host, 'execpol');
     const block = () => host.querySelector('.policy-grants');
     let row = grantRow(block(), 'Run commands');
-    assert.equal(rowChip(row), 'granted, inert', 'exec held under a partial guard is inert');
-    assert.ok(row.textContent.includes(GRANT_INERT.exec));
-    assert.ok(row.textContent.includes(execWarn), 'the guard warning renders with the grant held');
+    assert.equal(rowChip(row), 'granted', 'exec held under a partial guard is granted');
+    assert.ok(row.textContent.includes(GRANT_EFFECT.exec));
+    assert.ok(row.textContent.includes(EXEC_GUARD_ADVICE), 'the guard advice renders with the grant held');
     await flipSwitch(host, 'Check replies');
     row = grantRow(block(), 'Run commands');
-    assert.equal(rowChip(row), 'granted', 'all three checkpoints on: exec is live');
+    assert.equal(rowChip(row), 'granted', 'all three checkpoints on: exec stays granted');
     assert.ok(row.textContent.includes(GRANT_EFFECT.exec));
-    assert.ok(!row.textContent.includes(execWarn), 'the warning is gone');
+    assert.ok(!row.textContent.includes(EXEC_GUARD_ADVICE), 'the advice is gone');
     await flipSwitch(host, 'Check messages');
     row = grantRow(block(), 'Run commands');
-    assert.equal(rowChip(row), 'granted, inert', 'a checkpoint off again: inert returns');
-    assert.ok(row.textContent.includes(execWarn));
+    assert.equal(rowChip(row), 'granted', 'a checkpoint off again: still granted');
+    assert.ok(row.textContent.includes(EXEC_GUARD_ADVICE));
+  } finally { unmount(host); }
+});
+
+test('ticking run commands on a contact whose guard is off shows the guard advice', async () => {
+  const dir = { people: [person()], groups: [], coverage: coverage() };
+  const host = await mount(pageRoutes(dir, [record()]));
+  try {
+    await openPerson(host);
+    const box = () => byText(host, 'button', 'Run commands on this computer');
+    assert.ok(box(), 'the run-commands box renders');
+    assert.equal(box().getAttribute('aria-checked'), 'false', 'exec starts unticked');
+    assert.ok(!host.textContent.includes(EXEC_GUARD_ADVICE), 'unticked: no advice');
+    fire(box(), 'click');
+    await sleep(10);
+    assert.equal(box().getAttribute('aria-checked'), 'true', 'exec ticked');
+    assert.ok(host.textContent.includes(EXEC_GUARD_ADVICE), 'ticked under an off guard: the advice shows');
+    fire(box(), 'click');
+    await sleep(10);
+    assert.equal(box().getAttribute('aria-checked'), 'false', 'exec unticked again');
+    assert.ok(!host.textContent.includes(EXEC_GUARD_ADVICE), 'unticked: the advice is gone');
   } finally { unmount(host); }
 });
 

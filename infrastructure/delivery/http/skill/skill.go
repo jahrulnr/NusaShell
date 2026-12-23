@@ -76,7 +76,7 @@ func Register(api *gin.RouterGroup, d Deps) {
 		return
 	}
 	s := &server{
-		listDeps: appskill.ListDeps{Catalog: d.Catalog, Ownership: d.Ownership, Proposals: d.Proposals, Folders: d.Folders, Writer: d.Writer},
+		listDeps: appskill.ListDeps{Catalog: d.Catalog, Ownership: d.Ownership, Proposals: d.Proposals, Folders: d.Folders, Writer: d.Writer, Deletions: d.Deletions, Library: d.Library},
 		readDeps: appskill.ReadDeps{
 			ListDeps:  appskill.ListDeps{Catalog: d.Catalog, Ownership: d.Ownership, Proposals: d.Proposals, Folders: d.Folders, Writer: d.Writer},
 			Resources: d.Resources,
@@ -240,7 +240,8 @@ type reviewRoomProgress struct {
 // list answers one page of the catalog: the rows matching q and source in
 // the server's name order, the filtered and unfiltered counts, the
 // diagnostics, the byte budget over the whole catalog, the reset summary,
-// and each review scope's last pass. Reading the page writes nothing.
+// and each review scope's last pass. The page read first forgets learned
+// skills whose files are gone; it writes no skill file.
 func (s *server) list(c *gin.Context) {
 	offset, limit, ok := transport.ParsePageParams(c, 100, 200)
 	if !ok {

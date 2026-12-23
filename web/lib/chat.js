@@ -958,7 +958,8 @@ export async function setPersona(r, id) {
     const model = now.runtime === 'agent'
       ? state.agents.items.find((x) => x.id === now.agentId)?.name || now.agentId
       : state.providers.items.find((x) => x.id === now.providerId)?.models.find((m) => m.id === now.modelId)?.name || now.modelId;
-    toast(moved ? `${p.name}${next}, on ${model}.` : `${p.name}${next}.`);
+    // The pickers show the pick; only its delay needs saying.
+    if (next) toast(moved ? `${p.name}${next}, on ${model}.` : `${p.name}${next}.`);
     if (!isBusy(r)) fetchContext(r, { force: true });
     if (moved) loadCommands(r, { force: true });
   } catch (err) {
@@ -1012,7 +1013,7 @@ export async function setFusion(r, id) {
   try {
     applyRoomInfo(await api.annotate(r.id, { fusionId: id }));
     clear();
-    toast(`${f.name}${isBusy(r) ? ' from the next turn' : ''}.`);
+    if (isBusy(r)) toast(`${f.name} from the next turn.`);
     if (!isBusy(r)) fetchContext(r, { force: true });
     loadCommands(r, { force: true });
   } catch (err) {
@@ -3171,10 +3172,11 @@ function onFrame(f) {
   }
   // An agent's own account of its context window is the footer's figure and
   // window; each report replaces the last.
-  // Something the agent or the runtime wants the owner to know.
-  if (f.type === 'turn.notice') {
+  // Something the agent or the runtime wants the owner to know. Only a warning
+  // or an error interrupts; an info notice is running commentary.
+  if (f.type === 'turn.notice' && (f.payload.severity === 'warning' || f.payload.severity === 'error')) {
     const text = f.payload.title ? `${f.payload.title}: ${f.payload.text}` : f.payload.text;
-    toast(text, f.payload.severity === 'warning' ? 'warning' : f.payload.severity === 'error' ? 'error' : 'info', 7000);
+    toast(text, f.payload.severity, 7000);
   }
   if (f.type === 'turn.context') {
     // The frame is the agent's used, size, and cost. It does not count the
@@ -3770,7 +3772,6 @@ export async function removeRoom(r) {
     return;
   }
   forgetThread(r.id);
-  toast('Thread deleted.');
   emit();
 }
 
@@ -3971,14 +3972,12 @@ async function applyCommand(r, name, info) {
     r.ctxStale = true;
     await loadHistory(r);
     fetchContext(r, { force: true });
-    toast('Thread cleared.');
     return;
   }
   // compact: the checkpoint the room's worker wrote.
   r.histStale = true;
   await loadHistory(r);
   fetchContext(r, { force: true });
-  toast('History compacted.');
 }
 
 // ---------- quoting a selection ----------

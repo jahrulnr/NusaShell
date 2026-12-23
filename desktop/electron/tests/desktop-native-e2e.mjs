@@ -329,8 +329,35 @@ async function mintRoom(coreURL, corePort, providerId, modelId, wsDir) {
 
 let fixtureServer;
 let fixtureOrigin;
+let authBOrigin;
+const authServers = [];
 const fixtureLog = [];
 const FIXTURE_TITLES = { '/one': 'E2E Fixture One', '/two': 'E2E Fixture Two' };
+
+// P366 HTTP-auth page: 401 + WWW-Authenticate until the right Basic
+// credentials arrive, then the signed-in page. The credential is a
+// fixture constant, not a secret.
+function authPage(req, res) {
+  const want = 'Basic ' + Buffer.from('e2e:e2e-pass').toString('base64');
+  if (req.headers.authorization === want) {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(`<!doctype html><html><head><meta charset="utf-8"><title>E2E Auth OK</title></head><body><h1>E2E Auth OK</h1></body></html>`);
+  } else {
+    res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="e2e"', 'Content-Type': 'text/html; charset=utf-8' }).end('auth required');
+  }
+}
+
+// startAuthServer answers the P366 sign-in page on its own origin.
+// Chromium reuses HTTP auth credentials across paths and realms on one
+// origin, so every check that must see a prompt gets a fresh port.
+function startAuthServer() {
+  const srv = http.createServer(authPage);
+  authServers.push(srv);
+  return new Promise((resolve) => {
+    srv.listen(0, '127.0.0.1', () => {
+      resolve(`http://127.0.0.1:${srv.address().port}`);
+    });
+  });
+}
 
 function startFixture() {
   fixtureServer = http.createServer((req, res) => {
@@ -431,6 +458,10 @@ document.getElementById('target').addEventListener('click', () => {
 </script></body></html>`);
       return;
     }
+    if (pathname === '/auth') {
+      authPage(req, res);
+      return;
+    }
     if (pathname === '/slow') {
       // Commit the navigation, then stall the body: the page is loading
       // (did-start-loading fired, did-stop-loading has not) while the
@@ -450,7 +481,12 @@ document.getElementById('target').addEventListener('click', () => {
   return new Promise((resolve) => {
     fixtureServer.listen(0, '127.0.0.1', () => {
       fixtureOrigin = `http://127.0.0.1:${fixtureServer.address().port}`;
-      resolve(fixtureOrigin);
+      // A second origin for the same auth page: the credential P366a
+      // answered does not carry over, so the panel-open check prompts.
+      startAuthServer().then((origin2) => {
+        authBOrigin = origin2;
+        resolve(fixtureOrigin);
+      });
     });
   });
 }
@@ -473,17 +509,43 @@ const isChromedpUA = (ua) => ua.includes('Chrome/') && !ua.includes('Electron/')
 
 let providerServer;
 let providerOrigin;
+// providerRequests records every completion request body with its
+// arrival time — the P366 agent-path checks find the browser_navigate
+// tool call and its result in the traffic this way.
+const providerRequests = [];
 function startProvider() {
   providerServer = http.createServer((req, res) => {
     if (req.method !== 'POST') { res.writeHead(405).end(); return; }
     const chunks = [];
     req.on('data', (c) => chunks.push(c));
     req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf8');
       fs.appendFileSync(path.join(evidenceDir, 'provider-requests.log'),
         `${new Date().toISOString()} POST ${req.url}\n`);
+      providerRequests.push({ ts: Date.now(), body: raw });
+      // P366c/d: a user line "E2E-NAV <url>" earns one browser_navigate
+      // tool call for that url; once the tool result is back in the
+      // request the model closes with "e2e ok". Every other request —
+      // room mints included — gets "e2e ok".
+      let navURL = null;
+      try {
+        const messages = JSON.parse(raw).messages || [];
+        if (!messages.some((m) => m && m.role === 'tool')) {
+          const user = [...messages].reverse().find((m) => m && m.role === 'user');
+          const text = typeof user?.content === 'string' ? user.content : JSON.stringify(user?.content || '');
+          const m = text.match(/E2E-NAV\s+(\S+)/);
+          if (m) navURL = m[1];
+        }
+      } catch { /* an unparseable body still gets the canned reply */ }
+      const message = navURL
+        ? { role: 'assistant', tool_calls: [{
+            id: `call_${randomUUID().slice(0, 8)}`, type: 'function',
+            function: { name: 'browser_navigate', arguments: JSON.stringify({ url: navURL }) },
+          }] }
+        : { role: 'assistant', content: 'e2e ok' };
       const body = JSON.stringify({
         id: 'chatcmpl-e2e', object: 'chat.completion', created: 0, model: 'm1',
-        choices: [{ index: 0, message: { role: 'assistant', content: 'e2e ok' }, finish_reason: 'stop' }],
+        choices: [{ index: 0, message, finish_reason: navURL ? 'tool_calls' : 'stop' }],
         usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 },
       });
       res.writeHead(200, { 'Content-Type': 'application/json' }).end(body);
@@ -694,6 +756,25 @@ async function navigate(convID, url) {
   const r = await browserOpen(convID, url);
   evidence(`nav-${convID}-${Date.now()}.json`, { url, status: r.status, body: r.body });
   return r;
+}
+
+// navigateBounded is navigate with a hard client-side bound: the parked
+// sign-in case must answer fast, and a hung call reports status 0 with
+// the abort text instead of waiting out the bridge's own timeout.
+async function navigateBounded(convID, url, ms = 20000) {
+  const t0 = Date.now();
+  try {
+    const r = await httpJSON(`${coreOrigin()}/api/conversations/${convID}/browser`, {
+      method: 'POST', headers: apiHeaders(),
+      body: JSON.stringify({ url }), signal: AbortSignal.timeout(ms),
+    });
+    evidence(`nav-bounded-${convID}-${Date.now()}.json`, { url, ms: Date.now() - t0, status: r.status, body: r.body });
+    return { ...r, ms: Date.now() - t0 };
+  } catch (error) {
+    const r = { status: 0, body: { clientAbort: String(error?.message || error) }, ms: Date.now() - t0 };
+    evidence(`nav-bounded-${convID}-${Date.now()}.json`, { url, ms: r.ms, status: 0, body: r.body });
+    return r;
+  }
 }
 
 // ---------- bridge MCP (the call the Core itself makes) ----------
@@ -1125,7 +1206,11 @@ try {
   console.log('== fixtures ==');
   await startFixture();
   await startProvider();
-  cleanup.push(() => fixtureServer?.close(), () => providerServer?.close());
+  cleanup.push(() => fixtureServer?.close(), () => providerServer?.close(),
+    () => Promise.all(authServers.map((srv) => {
+      srv.closeAllConnections();
+      return new Promise((done) => srv.close(done));
+    })));
   console.log(`fixture:  ${fixtureOrigin}`);
   console.log(`provider: ${providerOrigin}`);
 
@@ -2789,6 +2874,163 @@ try {
     await delay(600);
     captureWindow(winId, path.join(dir, 'cap-profile-picker-1040x760.png'));
     return `profile-picker PNG -> ${dir}/cap-profile-picker-1040x760.png`;
+  });
+
+  console.log('== P366: HTTP sign-in on a new tab ==');
+
+  // p366AuthFlow drives one fresh room through the 401 page end to end:
+  // the bounded open/navigate must answer fast with the sign-in prompt
+  // surfaced, the credential answer loads the page, Back stays
+  // unavailable on it, and a second page's Back returns to it — never
+  // to about:blank. panelOpen routes the shell's Browser pane to the
+  // room first so the new tab's view is placed on screen.
+  // p366PaneOpen routes the shell's Browser pane to the room and
+  // returns the handles the panel-open checks need: the window id for
+  // captures and the shell page target for slot and label reads.
+  async function p366PaneOpen(convID) {
+    const cdpWS = cdpBrowserWS('electron1.log');
+    assert.ok(cdpWS, 'no DevTools websocket URL in electron1.log');
+    const winId = shellWindowId(electron1.pid);
+    const put = await threadViewPut(convID, { pane: 'browser' });
+    assert.equal(put.status, 200, `view PUT -> ${put.status}: ${JSON.stringify(put.body).slice(0, 200)}`);
+    const pages = await cdpPageTargets(cdpWS);
+    const mainPage = pages.find((t) => t.url.startsWith(coreURL));
+    assert.ok(mainPage, 'shell page target missing');
+    await cdpEvaluate(mainPage.webSocketDebuggerUrl,
+      `location.href = ${JSON.stringify(`${coreOrigin()}/#/c/${convID}`)}`);
+    await delay(800);
+    return { winId, mainPage };
+  }
+
+  async function p366AuthFlow(convID, { panelOpen = false, tag = '', url, origin, backMarker }) {
+    const endpoint = p1Endpoint();
+    assert.ok(endpoint, 'no bridge endpoint in electron1.log');
+    let mainPage = null;
+    let winId = null;
+    if (panelOpen) {
+      ({ winId, mainPage } = await p366PaneOpen(convID));
+    }
+    const nav = await navigateBounded(convID, url);
+    assert.equal(nav.status, 200, `nav -> ${nav.status}: ${JSON.stringify(nav.body).slice(0, 300)}`);
+    assert.ok(nav.ms < 5000, `nav took ${nav.ms}ms`);
+    const prompt = nav.body?.authPrompt;
+    assert.ok(prompt?.id, `status carried no authPrompt: ${JSON.stringify(nav.body).slice(0, 300)}`);
+    assert.equal(prompt.origin, origin, `prompt origin ${prompt.origin}`);
+    const tabId = await p1TabId(convID);
+    if (panelOpen) {
+      await waitFor('auth tab slot in the pane', async () =>
+        cdpEvaluate(mainPage.webSocketDebuggerUrl,
+          '!!document.querySelector("[data-native-browser-slot]")').catch(() => false),
+        15000, 300);
+      // The parked tab still shows its blank document: the strip must
+      // name it "New tab", not "about:blank".
+      await waitFor('blank tab labeled "New tab"', async () =>
+        cdpEvaluate(mainPage.webSocketDebuggerUrl,
+          '[...document.querySelectorAll("[role=tab]")].some((b) => b.textContent.trim() === "New tab")').catch(() => false),
+        10000, 300);
+      fs.mkdirSync('/tmp/ob3/p366/shots', { recursive: true });
+      captureWindow(winId, `/tmp/ob3/p366/shots/p366-${tag}-prompt.png`);
+    }
+    // Answer the prompt with the fixture credentials — the same call
+    // browser_vault_fill makes — and the parked load completes.
+    await bridgeMcp(endpoint, bridgeTokenOverride, 'native_browser_auth_answer',
+      { roomId: convID, tabId, id: prompt.id, cancel: false, username: 'e2e', password: 'e2e-pass' });
+    await waitTitle(convID, 'E2E Auth OK');
+    if (panelOpen) {
+      await delay(400);
+      captureWindow(winId, `/tmp/ob3/p366/shots/p366-${tag}-signedin.png`);
+    }
+    // The first real page is the tab's only history entry: Back is out.
+    const st = await bridgeMcp(endpoint, bridgeTokenOverride, 'native_browser_state', { roomId: convID, tabId });
+    assert.equal(st.structuredContent?.page?.canGoBack, false,
+      `canGoBack on the first real page: ${JSON.stringify(st.structuredContent?.page)}`);
+    // A second page's Back returns to the first page — about:blank is
+    // never an entry.
+    const nav2 = await navigate(convID, `${fixtureOrigin}/one`);
+    assert.equal(nav2.status, 200, `second nav -> ${nav2.status}`);
+    await waitTitle(convID, FIXTURE_TITLES['/one']);
+    await bridgeMcp(endpoint, bridgeTokenOverride, 'native_browser_history', { roomId: convID, tabId, delta: -1 });
+    await waitFor('back to the auth page', async () => {
+      const s = await browserStatus(convID).catch(() => null);
+      return s?.body?.page?.url?.includes(backMarker) ? s.body.page : null;
+    }, 10000, 250);
+    const back = await bridgeMcp(endpoint, bridgeTokenOverride, 'native_browser_state', { roomId: convID, tabId });
+    assert.ok(String(back.structuredContent?.page?.url || '').includes(backMarker),
+      `back landed on ${back.structuredContent?.page?.url}, want ${backMarker}`);
+    return `nav ${nav.ms}ms, prompt origin ${prompt.origin}, auth OK, back->${back.structuredContent.page.url}`;
+  }
+
+  await check('P366a new tab on a 401 answers the sign-in prompt (panel closed)', async () => {
+    const room = await mintRoom(coreURL, corePort, 'gw-e2e', 'm1', wsDir);
+    return p366AuthFlow(room.convID, {
+      tag: 'closed', url: `${fixtureOrigin}/auth`, origin: fixtureOrigin, backMarker: '/auth',
+    });
+  });
+
+  await check('P366b new tab on a 401 answers the sign-in prompt (panel open)', async () => {
+    const room = await mintRoom(coreURL, corePort, 'gw-e2e', 'm1', wsDir);
+    // authBOrigin is a different protection space: the credential P366a
+    // answered does not carry over, so this tab prompts too.
+    return p366AuthFlow(room.convID, {
+      panelOpen: true, tag: 'open',
+      url: `${authBOrigin}/auth-b`, origin: authBOrigin, backMarker: '/auth-b',
+    });
+  });
+
+  // p366AgentNav drives the agent's own tool path: the fake model
+  // answers "E2E-NAV <url>" with one browser_navigate call, then "e2e
+  // ok" once the tool result is in the request. The recorded call must
+  // name browser_vault_fill, not fail, and take under 5 seconds — the
+  // REST checks never screenshot, which is how the stashed-capture
+  // hang slipped past them.
+  async function p366AgentNav(convID, url, { panelOpen = false } = {}) {
+    if (panelOpen) await p366PaneOpen(convID);
+    const mark = providerRequests.length;
+    const ws = await wsConnect(`ws://127.0.0.1:${corePort}/api/ws`, {
+      headers: { Origin: coreURL },
+    });
+    let terminal;
+    try {
+      const pending = ws.waitTerminal(120000);
+      ws.send({
+        type: 'turn.send',
+        requestId: `e2e-nav-${randomUUID().slice(0, 8)}`,
+        conversationId: convID,
+        payload: { providerId: 'gw-e2e', modelId: 'm1', content: `E2E-NAV ${url}`, workspace: wsDir },
+      });
+      ({ terminal } = await pending);
+    } finally {
+      ws.close();
+    }
+    assert.equal(terminal.type, 'turn.completed',
+      `turn ended ${terminal.type}: ${JSON.stringify(terminal).slice(0, 300)}`);
+    // The tool call's own window: from the request that produced it to
+    // the request carrying its result back to the model.
+    const navReq = providerRequests.slice(mark).find((r) => r.body.includes('E2E-NAV'));
+    const resultReq = providerRequests.slice(mark).find((r) => r.body.includes('"role":"tool"'));
+    assert.ok(navReq && resultReq, 'provider never saw the navigate tool round-trip');
+    const toolMs = resultReq.ts - navReq.ts;
+    assert.ok(toolMs < 5000, `browser_navigate took ${toolMs}ms`);
+    const msgs = await httpJSON(`${coreOrigin()}/api/conversations/${convID}/messages?start=0&limit=100`);
+    const calls = (msgs.body?.messages || []).flatMap((m) => m.toolCalls || []);
+    const navCall = calls.find((tc) => tc.name === 'browser_navigate');
+    assert.ok(navCall, `no browser_navigate call recorded: ${JSON.stringify(calls.map((c) => c.name))}`);
+    assert.notEqual(navCall.status, 'failed', `browser_navigate failed: ${navCall.output}`);
+    assert.match(navCall.output || '', /browser_vault_fill/,
+      `result did not name browser_vault_fill: ${(navCall.output || '').slice(0, 300)}`);
+    return `browser_navigate ${toolMs}ms, status ${navCall.status}, prompt named browser_vault_fill`;
+  }
+
+  await check('P366c agent browser_navigate on a 401 answers the sign-in prompt (panel closed)', async () => {
+    const room = await mintRoom(coreURL, corePort, 'gw-e2e', 'm1', wsDir);
+    const origin = await startAuthServer();
+    return p366AgentNav(room.convID, `${origin}/auth`);
+  });
+
+  await check('P366d agent browser_navigate on a 401 answers the sign-in prompt (panel open)', async () => {
+    const room = await mintRoom(coreURL, corePort, 'gw-e2e', 'm1', wsDir);
+    const origin = await startAuthServer();
+    return p366AgentNav(room.convID, `${origin}/auth`, { panelOpen: true });
   });
 
   console.log('== C11: graceful quit releases the lease ==');

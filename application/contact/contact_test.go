@@ -314,18 +314,18 @@ func TestGroupGuestCeilingNarrowsOwnerToRoomTools(t *testing.T) {
 	}
 }
 
-// An exec grant reaches the terminal only under the full guard, and a
-// group narrows it twice over: the ceiling must still hold exec and the
-// group's own toggles must all be on — the resolved rules' AllowsExec is
-// the verdict (ADR-0015 §2, ticket #209).
-func TestGroupExecGrantRunsOnlyUnderFullGuard(t *testing.T) {
+// An exec grant needs only the ceiling to keep it: a group's own guard
+// toggles never gate it — a ceiling holding exec keeps exec with every
+// checkpoint on and with none, while a ceiling without exec narrows the
+// sender's grant away entirely. The resolved rules' AllowsTool is the
+// verdict (ADR-0015 §2).
+func TestGroupExecGrantNeedsCeilingNotGuard(t *testing.T) {
 	a, _, ctx := setup(t)
 	if _, err := a.SavePolicy(ctx, "execbot", valueobject.AccessRules{
 		Tools: []valueobject.AccessCategory{
 			valueobject.AccessReadWorkspace, valueobject.AccessExec,
 		},
 		Runtimes: []enum.Runtime{enum.RuntimeHarness},
-		Guard:    valueobject.GuardRules{GuardCheckpoints: valueobject.AllGuardCheckpoints},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -344,17 +344,16 @@ func TestGroupExecGrantRunsOnlyUnderFullGuard(t *testing.T) {
 		return adm.Access
 	}
 
-	// The same policy as ceiling, every checkpoint on: exec is live.
-	if rules := resolve("execbot", &valueobject.AllGuardCheckpoints); !rules.AllowsExec() {
+	// The same policy as ceiling, every checkpoint on: exec is held.
+	if rules := resolve("execbot", &valueobject.AllGuardCheckpoints); !rules.AllowsTool(valueobject.AccessExec) {
 		t.Fatalf("exec grant under the full guard = %+v", rules)
 	}
-	// The group's reply checkpoint off leaves the grant inert.
-	replyOff := valueobject.GuardCheckpoints{Input: true, Tool: true}
-	if rules := resolve("execbot", &replyOff); rules.AllowsExec() {
-		t.Fatalf("exec grant with the reply checkpoint off = %+v", rules)
+	// No checkpoint on keeps the grant too — the guard never gates it.
+	if rules := resolve("execbot", &valueobject.NoGuardCheckpoints); !rules.AllowsTool(valueobject.AccessExec) {
+		t.Fatalf("exec grant with no guard = %+v", rules)
 	}
 	// A ceiling without exec narrows the sender's grant away entirely.
-	if rules := resolve("trusted", &valueobject.AllGuardCheckpoints); rules.AllowsExec() {
+	if rules := resolve("trusted", &valueobject.AllGuardCheckpoints); rules.AllowsTool(valueobject.AccessExec) {
 		t.Fatalf("exec survived a ceiling without it: %+v", rules)
 	}
 }

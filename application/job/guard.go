@@ -2,6 +2,7 @@ package job
 
 import (
 	"context"
+	"encoding/json"
 	"sync"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
@@ -193,4 +194,32 @@ func (d Deps) guardDecide(ctx context.Context, scope *guardScope, q valueobject.
 	}
 	fb := dec.Feedback(q.Checkpoint)
 	return &fb
+}
+
+// GuardRelayedCall is the guard one bundled MCP call gets inside the
+// relay (ADR-0015 §4): the turn's scope decides, and the call's own real
+// server and tool name the subject — never the per-turn alias the agent
+// reported. "" lets the call run; anything else is the refusal the agent
+// reads as the call's failed result. A turn with no scope never reaches
+// here, and an input-denied turn's refusal is its own feedback, with no
+// guard call and no touch.
+func (d Deps) GuardRelayedCall(ctx, turn context.Context, server, tool string, args json.RawMessage) string {
+	scope := guardScopeFrom(turn)
+	if scope == nil {
+		return ""
+	}
+	if denial := scope.inputDenial(); denial != nil {
+		return denial.ForTool().Text()
+	}
+	category, sensitive := guardSensitiveServer(server, "", scope.guardRules)
+	if !sensitive {
+		return ""
+	}
+	scope.markTouched()
+	name := "mcp__" + server + "__" + tool
+	subject := "tool: " + name + " (" + category + ")\narguments: " + string(args) + "\nrequest: " + scope.requestText()
+	if fb := d.guardDecide(ctx, scope, scope.query(enum.GuardTool, subject, "")); fb != nil {
+		return fb.Text()
+	}
+	return ""
 }

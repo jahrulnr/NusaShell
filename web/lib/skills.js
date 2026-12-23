@@ -107,7 +107,6 @@ export const MODE_SENTENCE = {
   observe: 'Observe — the loop logs one line for each finished turn that shows a signal, and writes nothing.',
   suggest: 'Learn — the loop writes and improves skills on its own from your turns in the web UI. Revert any change below.',
 };
-export const MODE_UPDATED = 'Skill improvement mode updated.';
 export const MODE_NO_MODEL = 'Learning needs a utility model. None is assigned in Settings, so the loop learns nothing.';
 export const MODE_READ_FAILED = 'Could not read the skill settings.';
 export const MODE_SAVING = 'Saving…';
@@ -150,10 +149,6 @@ export function deleteConfirmTitle(name) {
 
 export function deleteConfirmBody(name) {
   return `This deletes ${name}'s file and the record of who may change it. Other skills are untouched; the changes the loop made to it stay listed. It cannot be undone from this page.`;
-}
-
-export function deletedNotice(name) {
-  return `Deleted ${name}.`;
 }
 
 export function deleteWaitNote(elapsedMs) {

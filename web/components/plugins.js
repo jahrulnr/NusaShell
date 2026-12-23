@@ -101,7 +101,6 @@ export function Plugins() {
     try {
       await api.enablePlugin(p.id);
       await refreshPlugin(p.id);
-      toast(`${p.name} is enabled.`);
     } catch (e) { toast(errorText(e), 'error'); } finally { setBusy(''); setEnableAsk(null); }
   };
 
@@ -164,7 +163,6 @@ export function Plugins() {
       const one = await api.configurePlugin(p.id, { set: {}, unset: [row.key] });
       setPlugins((st) => ({ ...st, data: (st.data || []).map((x) => x.id === p.id ? one : x) }));
       setDrafts((d) => ({ ...d, [p.id + '\0' + row.key]: undefined }));
-      toast('Settings saved.');
     } catch (e) { toast(errorText(e), 'error'); } finally { setBusy(''); }
   };
 
@@ -175,7 +173,6 @@ export function Plugins() {
       setRemoveAsk(null);
       if (expanded === p.id) setExpanded('');
       await Promise.all([api.plugins().then((d) => setPlugins({ status: 'ready', data: arr(d.data) })), api.marketplaces().then((d) => setMarkets({ status: 'ready', data: arr(d.data) }))]);
-      toast(`Uninstalled ${p.name}.`);
     } catch (e) { toast(errorText(e), 'error'); } finally { setBusy(''); }
   };
 
@@ -303,7 +300,7 @@ function DirectInstall({ busy, setBusy, onDone, onMarketAdded }) {
     if (!value.trim()) return;
     setBusy(true); setMarketErr(null);
     const typed = value.trim();
-    try { const p = await api.installPlugin({ source: typedSource(typed, true) }); toast(`Installed ${p.name} — turn it on when you're ready.`); await onDone(p); setValue(''); }
+    try { const p = await api.installPlugin({ source: typedSource(typed, true) }); await onDone(p); setValue(''); }
     catch (e) {
       if (e?.code === 'plugin_source_is_marketplace') setMarketErr({ message: errorText(e), typed });
       else toast(errorText(e), 'error');
@@ -312,7 +309,7 @@ function DirectInstall({ busy, setBusy, onDone, onMarketAdded }) {
   const addMarket = async () => {
     if (!marketErr) return;
     setMarketBusy(true);
-    try { await api.addMarketplace(typedSource(marketErr.typed, false)); setMarketErr(null); toast('Marketplace added.'); onMarketAdded?.(); }
+    try { await api.addMarketplace(typedSource(marketErr.typed, false)); setMarketErr(null); onMarketAdded?.(); }
     catch (e) { toast(errorText(e), 'error'); } finally { setMarketBusy(false); }
   };
   return html`<${Section} title="Install from a link or folder"><div class=${cx(card, 'p-4')}>
@@ -330,10 +327,10 @@ function Marketplaces({ st, retry, reload }) {
     const v = sourceTextValue.trim(); if (!v) return;
     setBusy('add');
     const source = /^(\/|~|[A-Za-z]:[\\/])/.test(v) ? { kind: 'path', path: v } : { kind: 'git', url: v };
-    try { await api.addMarketplace(source); setUrl(''); toast('Marketplace added.'); reload(); } catch (e) { toast(errorText(e), 'error'); } finally { setBusy(''); }
+    try { await api.addMarketplace(source); setUrl(''); reload(); } catch (e) { toast(errorText(e), 'error'); } finally { setBusy(''); }
   };
   const refresh = async (m) => { setBusy('refresh:' + m.name); try { await api.refreshMarketplace(m.name); reload(); } catch (e) { toast(errorText(e), 'error'); } finally { setBusy(''); } };
-  const remove = async (m) => { setBusy('remove:' + m.name); try { await api.removeMarketplace(m.name); reload(); toast(`Removed ${m.name}.`); } catch (e) { toast(errorText(e), 'error'); } finally { setBusy(''); } };
+  const remove = async (m) => { setBusy('remove:' + m.name); try { await api.removeMarketplace(m.name); reload(); } catch (e) { toast(errorText(e), 'error'); } finally { setBusy(''); } };
   const form = html`<div class=${cx(card, 'p-4 mt-3')}><div class="flex flex-col sm:flex-row gap-2"><input class=${inputCls} placeholder="Marketplace Git URL or folder" value=${url} onInput=${(e) => setUrl(e.target.value)} /><${Button} busy=${busy === 'add'} onClick=${() => add(url)}>Add</${Button}></div>${busy === 'add' && html`<p class="text-xs text-muted mt-2">${LONG_COPY}</p>`}</div>`;
   return html`<${Section} title="Marketplaces">
     ${st.status === 'loading' ? html`<div class="skeleton rounded-xl h-24"></div>` : st.status === 'error' ? html`<${ErrorBlock} title="Could not load marketplaces" message=${st.error} onRetry=${retry} />` : html`
@@ -356,7 +353,7 @@ function Browse({ m, reload }) {
   const visible = entries.slice(0, shown);
   const install = async (e) => {
     setBusy(e.name);
-    try { const p = await api.installPlugin({ marketplace: m.name, name: e.name }); toast(`Installed ${p.name} — turn it on when you're ready.`); reload(); }
+    try { await api.installPlugin({ marketplace: m.name, name: e.name }); reload(); }
     catch (err) { toast(errorText(err), 'error'); } finally { setBusy(''); }
   };
   return html`<div class="mt-3 pt-3 border-t border-line"><input class=${cx(inputCls, 'mb-3')} placeholder=${`Search ${arr(m.entries).length} plugins`} value=${q} onInput=${(e) => { setQ(e.target.value); setShown(50); }} />

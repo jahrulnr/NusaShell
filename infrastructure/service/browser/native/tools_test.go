@@ -21,7 +21,7 @@ func TestOperations(t *testing.T) {
 
 	wantTab := dservice.NativeBrowserTab{ID: testTabID, Page: testPage()}
 
-	tab, err := c.Open(ctx, testRoomID, testPageURL, testProfile)
+	tab, err := c.Open(ctx, testRoomID, testProfile)
 	if err != nil || tab != wantTab {
 		t.Fatalf("Open = %+v, %v", tab, err)
 	}
@@ -113,7 +113,7 @@ func TestOperations(t *testing.T) {
 		name string
 		args map[string]any
 	}{
-		{"native_browser_open", map[string]any{"roomId": testRoomID, "url": testPageURL, "profile": testProfile}},
+		{"native_browser_open", map[string]any{"roomId": testRoomID, "profile": testProfile}},
 		{"native_browser_list", map[string]any{"roomId": testRoomID}},
 		{"native_browser_show", map[string]any{"roomId": testRoomID, "tabId": testTabID}},
 		{"native_browser_close", map[string]any{"roomId": testRoomID, "tabId": testTabID}},
@@ -196,7 +196,7 @@ func TestToolErrors(t *testing.T) {
 			b := bridgeTools(t, tools)
 			c := mustConnect(t, b)
 
-			_, err := c.Open(context.Background(), testRoomID, testPageURL, testProfile)
+			_, err := c.Open(context.Background(), testRoomID, testProfile)
 			if tc.jsDetail != "" {
 				var jse *dservice.JSException
 				if !errors.As(err, &jse) || jse.Detail != tc.jsDetail {
@@ -227,7 +227,7 @@ func TestToolJSONRPCError(t *testing.T) {
 	})
 	c := mustConnect(t, b)
 
-	_, err := c.Open(context.Background(), testRoomID, testPageURL, testProfile)
+	_, err := c.Open(context.Background(), testRoomID, testProfile)
 	if !errors.Is(err, dservice.ErrOperation) {
 		t.Fatalf("Open = %v, want ErrOperation", err)
 	}
@@ -281,7 +281,7 @@ func TestOpenStructuredContent(t *testing.T) {
 			b := bridgeTools(t, tools)
 			c := mustConnect(t, b)
 
-			_, err := c.Open(context.Background(), testRoomID, testPageURL, testProfile)
+			_, err := c.Open(context.Background(), testRoomID, testProfile)
 			if tc.wantErr {
 				if !errors.Is(err, dservice.ErrInvalidResponse) {
 					t.Fatalf("Open = %v, want ErrInvalidResponse", err)

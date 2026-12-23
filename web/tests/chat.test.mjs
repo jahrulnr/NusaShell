@@ -791,7 +791,7 @@ test('a turn.context frame does not plant an estimate of zero', async () => {
   assert.equal(r.ctx.live, 0);
 });
 
-test('a notice from the agent shows as a toast of its severity', async () => {
+test('a warning or error notice shows as a toast, an info notice stays quiet', async () => {
   serveThread('c_n', { messages: [{ id: 'm1', role: 'user', content: 'first' }], info: { runtime: 'agent', agentId: 'claude', modelId: 'opus' } }, {
     'GET /api/context': { estimate: 0, total: 0 },
   });
@@ -807,8 +807,8 @@ test('a notice from the agent shows as a toast of its severity', async () => {
   const shown = () => state.toasts.map((t) => [t.kind, t.message]);
   notice(1, { severity: 'warning', title: 'Heads up', text: 'The agent is slow.' });
   assert.deepEqual(shown(), [['warning', 'Heads up: The agent is slow.']]);
-  notice(2, { severity: 'info', text: 'Compacting.' });
-  assert.deepEqual(shown(), [['info', 'Compacting.']], 'the newer notice replaces the one showing');
+  notice(2, { severity: 'info', title: 'Compacting context', text: 'The agent is compacting its context window.' });
+  assert.deepEqual(shown(), [['warning', 'Heads up: The agent is slow.']], 'an info notice never interrupts');
   notice(3, { severity: 'error', title: 'Broken', text: 'Something failed.' });
   assert.deepEqual(shown(), [['error', 'Broken: Something failed.']]);
 });
@@ -944,7 +944,7 @@ test('a deleted thread leaves every list that held it, the project\'s own includ
   await chat.removeRoom(chat.room('c_b'));
   assert.deepEqual(state.projectThreads.p1, []);
   assert.deepEqual(state.convs.items.map((c) => c.id), ['c_a']);
-  assert.deepEqual(state.toasts.map((t) => [t.kind, t.message]), [['info', 'Thread deleted.']]);
+  assert.deepEqual(state.toasts, [], 'the row leaving the list says it');
   assert.deepEqual(state.deleting, []);
 });
 
@@ -974,7 +974,7 @@ test('a thread the server no longer has counts as deleted', async () => {
   });
   await chat.removeRoom(chat.room('c_gone'));
   assert.deepEqual(state.convs.items, []);
-  assert.deepEqual(state.toasts.map((t) => [t.kind, t.message]), [['info', 'Thread deleted.']], 'a 404 on delete is the outcome asked for, not an error');
+  assert.deepEqual(state.toasts.map((t) => [t.kind, t.message]), [], 'a 404 on delete is the outcome asked for, not an error');
 });
 
 test('a delete that fails keeps the thread, says why, and can be tried again', async () => {
@@ -1003,7 +1003,7 @@ test('a thread being deleted shows it, a second delete is not started, and a slo
   assert.deepEqual(state.toasts.map((t) => t.message), ['Deleting thread…'], 'nothing told the owner the delete was under way');
   await first;
   assert.equal(deleteCalls().length, 1);
-  assert.deepEqual(state.toasts.map((t) => t.message), ['Thread deleted.'], 'the progress notice must give way to the result');
+  assert.deepEqual(state.toasts, [], 'the progress notice must leave with the thread');
   assert.deepEqual(state.deleting, []);
 });
 

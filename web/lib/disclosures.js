@@ -47,16 +47,16 @@ export const ROLE_NEEDS_PROVIDER = {
 // What an access policy's grants reach, keyed by tool category
 // (server: infrastructure/domain/valueobject/accesspolicy.go AccessCategory).
 // The policy detail renders one row per grant, present or absent. GRANT_INERT
-// is a grant held but not yet usable: exec runs under the whole host or every
-// guard checkpoint, browser with the network grant beside it, and owner memory
-// under its scope (Validate refuses owner scope on any other id).
+// is a grant held but not yet usable: browser needs the network grant beside
+// it, and owner memory its scope (Validate refuses owner scope on any other
+// id). Every other grant, exec included, works as soon as it is held.
 export const GRANT_EFFECT = {
   read_workspace: 'read_file, read_media, search, workspace, and project_context work only inside the granted folders.',
   write_workspace: 'write_file and apply_patch may change files inside the granted folders.',
-  exec: 'exec, exec_session, and write_stdin run in the room\'s folder as you, with no sandbox, while all three guard checks are on — each command is judged by the guard. The owner policy runs them unguarded.',
+  exec: 'exec, exec_session, and write_stdin run in the room\'s folder as you, with no sandbox: anything your account can read, change, or send, a command can too.',
   network_egress: 'web_search, web_fetch, web_search_media, and web_answer reach the internet, and an external MCP server may attach over a remote transport.',
   send_files: 'A reply on a chat channel may carry a file.',
-  browser: 'The browser tools. The owner policy drives your own browser. On any other policy each chat gets a separate browser that keeps its own cookies and logins and opens public sites only; a group shares one. It needs a provider model there: most ACP agents’ browser calls are refused.',
+  browser: 'The browser tools. The owner policy drives your own browser. On any other policy each chat gets a separate browser that keeps its own cookies and logins and opens public sites only; a group shares one. An ACP agent can use it only if it tells NusaShell which tool it asks to run; otherwise its browser calls are refused.',
   memory: 'The memory tools — only when the policy also holds the owner memory scope.',
 };
 
@@ -71,10 +71,13 @@ export const GRANT_ABSENT = {
 };
 
 export const GRANT_INERT = {
-  exec: 'Granted, and inert: commands run only while all three guard checks are on.',
   browser: 'Granted, and inert: the browser also needs the Network grant.',
   memory: 'Granted, and inert: only the owner policy holds the owner memory scope, so no owner memory is read.',
 };
+
+// Advice, never a condition: the exec grant works with the guard off. Shown
+// beside a held exec grant while any guard checkpoint is off.
+export const EXEC_GUARD_ADVICE = 'Recommended: turn on all three guard checks, so a model judges the request, each command, and the reply.';
 
 export const GRANT_MCP_RULE = 'A bundled server attaches only for memory with owner memory, or browser with the Browser and Network grants; every other bundled server is never handed to a contact, and an external one only over a remote transport with network granted.';
 
@@ -105,4 +108,4 @@ export const GUARD_OFF_GRANTS = 'The policy’s grants still decide which tools,
 // not give, and neither restates the guard's own prompt.
 export const GUARD_MATRIX_PROVIDER = 'Provider runtimes: the policy still decides every tool call — NusaShell runs them itself.';
 
-export const GUARD_MATRIX_ACP = 'ACP agents: only the permission requests an agent reports are decided, and the policy answers them; an action the agent never reports is judged by nothing.';
+export const GUARD_MATRIX_ACP = 'ACP agents: calls on NusaShell’s own MCP servers are always checked. For the agent’s other tools, only the permission requests it reports are decided, and the policy answers them; an action the agent never reports is judged by nothing.';

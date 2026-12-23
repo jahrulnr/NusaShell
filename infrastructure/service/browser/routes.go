@@ -70,6 +70,7 @@ type RouteRule = dservice.BrowserRouteRule
 type RouteState = dservice.BrowserRouteState
 
 // AddRoute validates and registers one rule, arming interception when needed.
+// The answered state is the rule as registered, before any request matched it.
 func (s *Session) AddRoute(in RouteRule) (RouteState, error) {
 	rule, err := dservice.NewRouteEntry(in)
 	if err != nil {
@@ -83,6 +84,7 @@ func (s *Session) AddRoute(in RouteRule) (RouteState, error) {
 		return RouteState{}, fmt.Errorf("%w: at most %d rules per session", ErrRouteInvalid, routeRuleCap)
 	}
 	s.routes = append(s.routes, rule)
+	state := rule.State()
 	s.routeMu.Unlock()
 
 	if err := s.armRoutes(); err != nil {
@@ -91,7 +93,7 @@ func (s *Session) AddRoute(in RouteRule) (RouteState, error) {
 		s.routeMu.Unlock()
 		return RouteState{}, err
 	}
-	return rule.State(), nil
+	return state, nil
 }
 
 // ClearRoutes removes one rule by id, or every rule when id is empty, and

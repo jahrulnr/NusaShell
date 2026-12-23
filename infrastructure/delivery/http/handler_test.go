@@ -915,6 +915,9 @@ type noSkillDeletions struct{}
 func (noSkillDeletions) DeleteLearned(context.Context, *aggregate.SkillOwnership, *aggregate.SkillProposalRetirement, string) error {
 	return nil
 }
+func (noSkillDeletions) ForgetMissing(context.Context, *aggregate.SkillProposalRetirement) ([]string, error) {
+	return nil, nil
+}
 
 type noSkillWriter struct{}
 

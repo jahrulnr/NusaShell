@@ -83,7 +83,7 @@ test('private browser MCP negotiates the stateless JSON transport and advertises
     'native_browser_wheel', 'native_desktop_notify',
   ]);
   const open = list.reply.result.tools.find(({ name }) => name === 'native_browser_open');
-  assert.deepEqual(open.inputSchema.required, ['roomId', 'url', 'profile']);
+  assert.deepEqual(open.inputSchema.required, ['roomId', 'profile']);
   assert.equal(open.inputSchema.properties.profile.pattern, '^[A-Za-z0-9_-]+$');
   assert.equal(open.inputSchema.properties.profile.maxLength, 64);
   const apply = list.reply.result.tools.find(({ name }) => name === 'native_browser_profile_apply');
@@ -218,11 +218,12 @@ test('tools/call validates every tool\'s arguments before dispatch', async (t) =
   await invalid('native_browser_list', { roomId: 'r1', extra: 1 }, /invalid_arguments: unknown argument "extra"/);
   await invalid('native_browser_list', {}, /invalid_arguments: missing argument "roomId"/);
   await invalid('native_browser_list', { roomId: 'bad room' }, /invalid_arguments: "roomId" has an invalid format/);
-  await invalid('native_browser_open', { roomId: 'r1', url: 'https://x.test' }, /invalid_arguments: missing argument "profile"/);
-  await invalid('native_browser_open', { roomId: 'r1', url: 'https://x.test', profile: '' }, /invalid_arguments: "profile" must be at least 1/);
-  await invalid('native_browser_open', { roomId: 'r1', url: 'https://x.test', profile: 'a/b' }, /invalid_arguments: "profile" has an invalid format/);
-  await invalid('native_browser_open', { roomId: 'r1', url: 'https://x.test', profile: '../x' }, /invalid_arguments: "profile" has an invalid format/);
-  await invalid('native_browser_open', { roomId: 'r1', url: 'https://x.test', profile: 'x'.repeat(65) }, /invalid_arguments: "profile" must be at most 64/);
+  await invalid('native_browser_open', { roomId: 'r1' }, /invalid_arguments: missing argument "profile"/);
+  await invalid('native_browser_open', { roomId: 'r1', url: 'https://x.test', profile: 'work' }, /invalid_arguments: unknown argument "url"/);
+  await invalid('native_browser_open', { roomId: 'r1', profile: '' }, /invalid_arguments: "profile" must be at least 1/);
+  await invalid('native_browser_open', { roomId: 'r1', profile: 'a/b' }, /invalid_arguments: "profile" has an invalid format/);
+  await invalid('native_browser_open', { roomId: 'r1', profile: '../x' }, /invalid_arguments: "profile" has an invalid format/);
+  await invalid('native_browser_open', { roomId: 'r1', profile: 'x'.repeat(65) }, /invalid_arguments: "profile" must be at most 64/);
   await invalid('native_browser_identity', { ...tab, userAgent: '', locale: '' }, /invalid_arguments: missing argument "timezone"/);
   await invalid('native_browser_identity', { ...tab, userAgent: 'x'.repeat(513), locale: '', timezone: '' }, /invalid_arguments: "userAgent" must be at most 512/);
   await invalid('native_browser_identity', { ...tab, userAgent: '', locale: 'x'.repeat(65), timezone: '' }, /invalid_arguments: "locale" must be at most 64/);

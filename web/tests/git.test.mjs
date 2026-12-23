@@ -411,7 +411,7 @@ test('the commit button waits for a message, then posts it and clears the box', 
   const spent = host.querySelector('textarea');
   assert.equal(spent.value ?? '', '', 'the box is spent');
   assert.equal(spent.getAttribute('value') ?? '', '', 'the box is spent (its value attribute)');
-  assert.ok(state.toasts.some((t) => String(t.message).includes('Committed abc1234')), 'the commit is announced');
+  assert.ok(!state.toasts.some((t) => String(t.message).includes('Committed')), 'the cleared box says it; no toast on top');
   host.remove();
 });
 

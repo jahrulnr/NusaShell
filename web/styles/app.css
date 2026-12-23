@@ -135,6 +135,46 @@
   .msg-enter, .fade-in { animation: none; }
 }
 
+/* ---------- First-run wizard ---------- */
+/* The first-run wizard's band: NusaShell on one side, what it is being
+   connected to on the other, and the logo's wave between them. The water's
+   height is the connection's state — flat while nothing is chosen, a swell
+   while a model is asked, flat again when it did not answer. Only the height
+   changes with the state; the drift never does, so no state change jumps. */
+.setup-wave { position: relative; height: 88px; display: flex; align-items: center; justify-content: space-between; --amp: .1; }
+.setup-wave[data-state="chosen"] { --amp: .38; }
+.setup-wave[data-state="asking"] { --amp: 1; }
+.setup-wave[data-state="answered"] { --amp: .5; }
+.setup-wave[data-state="failed"] { --amp: .012; }
+.setup-wave svg.water {
+  position: absolute; inset: 0 40px; width: calc(100% - 80px); height: 100%; overflow: hidden; color: var(--accent);
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 14%, #000 86%, transparent);
+  mask-image: linear-gradient(90deg, transparent, #000 14%, #000 86%, transparent);
+}
+.setup-wave[data-state="failed"] svg.water { color: var(--bad); }
+.setup-wave .swell { transform-box: view-box; transform-origin: 50% 50%; transform: scaleY(var(--amp)); transition: transform 900ms cubic-bezier(.2,.8,.2,1); }
+.setup-wave .swell path { fill: none; stroke: currentColor; vector-effect: non-scaling-stroke; stroke-linecap: round; }
+.setup-wave .w1 { stroke-width: 2; animation: setup-drift 7s linear infinite; }
+.setup-wave .w2 { stroke-width: 12; opacity: .2; animation: setup-drift 11s linear infinite; }
+.setup-wave .w3 { stroke-width: 1.5; opacity: .45; animation: setup-drift 17s linear infinite reverse; }
+@keyframes setup-drift { to { transform: translateX(-240px); } }
+.setup-end {
+  position: relative; z-index: 1; width: 48px; height: 48px; display: grid; place-items: center;
+  border-radius: 14px; background: var(--bg); flex: none;
+}
+.setup-end.slot { border: 1.5px dashed var(--pop-line); color: var(--faint); }
+.setup-end.slot.filled { border: 1px solid var(--line); background: var(--raised); color: var(--fg); animation: setup-land 420ms cubic-bezier(.2,1.3,.4,1) both; }
+.setup-wave[data-state="answered"] .setup-end.slot { border-color: var(--accent); }
+.setup-wave[data-state="failed"] .setup-end.slot { border-color: var(--bad); }
+@keyframes setup-land { from { opacity: 0; transform: scale(.7); } to { opacity: 1; transform: none; } }
+.setup-rise { animation: setup-rise 360ms cubic-bezier(.2,.8,.2,1) both; }
+@keyframes setup-rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+.setup-reply { font-size: clamp(20px, 3.2vw, 26px); line-height: 1.35; letter-spacing: -.015em; font-weight: 500; text-wrap: balance; overflow-wrap: anywhere; }
+@media (prefers-reduced-motion: reduce) {
+  .setup-wave .swell { transition: none; }
+  .setup-wave .swell path, .setup-end.slot.filled, .setup-rise { animation: none; }
+}
+
 /* ---------- Rendered Markdown ---------- */
 .md { overflow-wrap: anywhere; line-height: 1.65; }
 .md > :first-child { margin-top: 0; }

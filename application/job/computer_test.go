@@ -3,6 +3,7 @@ package job
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/jahrulnr/nusashell/infrastructure/config"
@@ -247,7 +248,9 @@ func TestAgentTurnComputerServerOwnerOnly(t *testing.T) {
 	}
 	found := false
 	for _, s := range stub.prompt.MCPServers {
-		if s.Name == "browser" {
+		// A scoped turn's servers reach the agent under per-turn aliases
+		// (<name>_<8 hex>); the grant's browser is still there.
+		if strings.HasPrefix(s.Name, "browser_") && len(s.Name) == len("browser_")+8 {
 			found = true
 		}
 	}

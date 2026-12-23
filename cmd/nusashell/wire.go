@@ -194,8 +194,11 @@ type engine struct {
 	// skillLibrary the write gate every learned-skill write phase runs
 	// under — the Skills page, skill_manage, and any future candidate pass
 	// share the one instance so a reset serializes against all of them.
-	skillResets  drepo.SkillResets
-	skillLibrary *appskill.LibraryWrites
+	// skillDeletions is the same adapter as the per-skill delete and the
+	// page's forget of skills deleted on disk.
+	skillResets    drepo.SkillResets
+	skillDeletions drepo.SkillDeletions
+	skillLibrary   *appskill.LibraryWrites
 	// buildGate admits one skill builder room's build at a time (#318).
 	buildGate *appskill.BuildGate
 	// uploads and picks keep what the owner attaches to a message: files,
@@ -949,6 +952,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		skillWriter:    skillWriter,
 		skillPasses:    skillPasses,
 		skillResets:    skillDeletes,
+		skillDeletions: skillDeletes,
 		skillLibrary:   appskill.NewLibraryWrites(skillDeletes),
 		buildGate:      &appskill.BuildGate{},
 		memory:         memory,
@@ -993,6 +997,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 			Budget:    eng.skillCatalogBudget(),
 			Folders:   appskill.FolderSources{Conversations: convs, Projects: projectRepo, Fallback: home},
 			Library:   eng.skillLibrary,
+			Deletions: skillDeletes,
 		}, appskill.ManageInput{
 			Action:      in.Action,
 			Kind:        in.Kind,

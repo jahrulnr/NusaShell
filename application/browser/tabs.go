@@ -56,13 +56,8 @@ func (a *App) NewTab(ctx context.Context, convID, raw string) (Result, error) {
 		a.mu.Lock()
 		profile := nativeRoomProfile(a.nativeRoomLocked(convID))
 		a.mu.Unlock()
-		tab, err := nb.Open(ctx, convID, target, profile)
+		tab, err := a.nativeOpen(ctx, convID, target, profile, nb)
 		if err != nil {
-			return Result{}, a.nativeDo(convID, "", err)
-		}
-		a.noteNativeTab(convID, tab)
-		a.nativeApplyProfile(ctx, convID, tab.ID, profile, nb)
-		if err := a.nativeArmTab(ctx, convID, tab.ID, nb); err != nil {
 			return Result{}, err
 		}
 		// No image: the Desktop pane already shows the tab, and a

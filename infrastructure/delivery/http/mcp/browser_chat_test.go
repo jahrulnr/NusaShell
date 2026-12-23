@@ -77,7 +77,7 @@ func TestScopedBrowserChatRelay(t *testing.T) {
 	r := gin.New()
 	Register(r.Group("/api"), Deps{Grants: grants, Catalogs: []deliverymcp.Catalog{
 		deliverymcp.Browser(ownerApp), echo("memory", &memCalls), echo("media", &mediaCalls),
-	}})
+	}, Guard: func(context.Context, context.Context, string, string, json.RawMessage) string { return "" }})
 	srv := httptest.NewServer(r)
 	defer srv.Close()
 

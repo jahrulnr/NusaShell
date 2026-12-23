@@ -348,6 +348,13 @@ type SkillWriter interface {
 // refuses before either side is written.
 type SkillDeletions interface {
 	DeleteLearned(ctx context.Context, ownership *aggregate.SkillOwnership, retirement *aggregate.SkillProposalRetirement, expectDigest string) error
+	// ForgetMissing drops the ownership row of every learned skill whose file
+	// is gone from the learned root, and retires that name's still-open
+	// proposals in the same transaction. It answers the names it dropped. A
+	// file that is present but does not parse keeps its row, and so does a name
+	// an interrupted delete still hides. A learned root that is itself missing
+	// drops nothing. No file is written.
+	ForgetMissing(ctx context.Context, retirement *aggregate.SkillProposalRetirement) ([]string, error)
 }
 
 // SkillResetResult is what a learned-library reset removed: the discoverable

@@ -295,7 +295,6 @@ function ReadingConsent({ d, onSaved }) {
     setError(null);
     try {
       onSaved(await setReadingConsent(next));
-      toast(next ? 'Files may be sent to a reading model.' : 'Files stay in the app.');
     } catch (e) { setError(errorText(e)); }
     setBusy(false);
   };
@@ -419,8 +418,7 @@ function RoleCard({ role, value, d, onSaved }) {
   const offeredModel = options.some((o) => o.options?.length);
   const offeredAgent = options.some((o) => typeof o.value === 'string' && o.value.startsWith('a:'));
 
-  // name is what the toast calls the choice: the option's text, not its id.
-  const save = async (next, name) => {
+  const save = async (next) => {
     setBusy(true);
     const vals = next.offline ? offlineRolePatch(role, next.offline) : rolePatch(role, next);
     try {
@@ -430,7 +428,6 @@ function RoleCard({ role, value, d, onSaved }) {
       // An offline pick moves the offline status's own selection and
       // readiness, so the snapshot re-reads rather than guessing.
       if (next.offline) void loadOffline();
-      toast(`${role.title}: ${name}.`);
     } catch (e) { toast(errorText(e), 'error'); }
     setBusy(false);
   };
@@ -445,7 +442,6 @@ function RoleCard({ role, value, d, onSaved }) {
       const d = await write;
       applyModelSettings(d);
       onSaved(d);
-      toast(`${role.title}: effort ${v || 'provider default'}.`);
     } catch (e) { toast(errorText(e), 'error'); }
     setBusy(false);
   };
@@ -463,7 +459,6 @@ function RoleCard({ role, value, d, onSaved }) {
       const next = await api.setSetting('search.backfill', on);
       applyModelSettings(next);
       onSaved(next);
-      toast(on ? 'Older threads join meaning search too.' : 'Only newer messages join meaning search.');
     } catch (err) { toast(errorText(err), 'error'); }
     setBusy(false);
   };
@@ -510,7 +505,7 @@ function RoleCard({ role, value, d, onSaved }) {
     </div>
     <div class="flex flex-col sm:flex-row gap-2 sm:pl-11">
       <${Select} label=${role.title} search class="flex-1 min-w-0" value=${cur} options=${options}
-        onChange=${(v) => save(decode(v), options.flatMap((o) => o.options || [o]).find((o) => o.value === v)?.text ?? v)} />
+        onChange=${(v) => save(decode(v))} />
       ${!agentId && !fusionId && takesEffort && html`<${Select} label=${role.title + ' effort'} class="sm:w-44" value=${effort}
         options=${effortOptions}
         onChange=${saveEffort} />`}
@@ -518,7 +513,7 @@ function RoleCard({ role, value, d, onSaved }) {
         value=${value.model || ''}
         options=${[{ value: '', text: am?.status === 'loading' ? 'Loading models…' : 'Agent’s default model' },
           ...(am?.list || []).map((m) => ({ value: m.id, text: m.name || m.id }))]}
-        onChange=${(m) => save({ agent: agentId, provider: '', model: m }, (am?.list || []).find((x) => x.id === m)?.name || m || 'Agent’s default model')} />`}
+        onChange=${(m) => save({ agent: agentId, provider: '', model: m })} />`}
     </div>
     ${hint && html`<p class="text-xs ${hint.warn ? 'text-warn' : 'text-faint'} sm:pl-11">${hint.text}</p>`}
     ${role.id === 'skill-review' && html`<div class="-mx-4 sm:pl-11">

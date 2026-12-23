@@ -636,3 +636,91 @@ func TestTurnEndLeavesTheClockWhereTheLastActivityPutIt(t *testing.T) {
 		t.Fatalf("clocks after the turn ended = %d, last %q; want waiting then working", len(clocks), clocks[len(clocks)-1].Clock())
 	}
 }
+
+// permissionSink builds a sink whose approve records the request it is
+// asked and answers its first option.
+func permissionSink(t *testing.T, got *valueobject.ApprovalRequest) *turnSink {
+	t.Helper()
+	return newTurnSink(context.Background(), func(event.TurnEvent) {}, func(_ context.Context, req valueobject.ApprovalRequest) (string, error) {
+		*got = req
+		return req.Options()[0].ID, nil
+	})
+}
+
+func permissionAsk(t *testing.T, toolCall string) acp.PermissionRequest {
+	t.Helper()
+	return acp.PermissionRequest{
+		ToolCall: json.RawMessage(toolCall),
+		Options: []acp.PermissionOption{
+			{OptionID: "allow-once", Name: "Allow once", Kind: "allow_once"},
+			{OptionID: "reject-once", Name: "Reject", Kind: "reject_once"},
+		},
+	}
+}
+
+// A Devin-shaped permission request carries the structured MCP name only
+// in _meta — the toolCall has no name — and the answer still reads it.
+func TestPermissionReadsDevinMetaToolName(t *testing.T) {
+	var got valueobject.ApprovalRequest
+	sink := permissionSink(t, &got)
+	sink.permission(context.Background(), permissionAsk(t,
+		`{"toolCallId":"c1","_meta":{"cognition.ai/permissionRule":"mcp__browser_ab12cd34__browser_navigate"}}`))
+	if got.Tool() != "mcp__browser_ab12cd34__browser_navigate" {
+		t.Fatalf("Tool() = %q, want the permissionRule name", got.Tool())
+	}
+}
+
+// An ACP name counts only when it is an MCP name; a plain tool name is no
+// MCP name at all.
+func TestPermissionReadsACPNameOnlyWhenMCP(t *testing.T) {
+	var got valueobject.ApprovalRequest
+	sink := permissionSink(t, &got)
+	sink.permission(context.Background(), permissionAsk(t,
+		`{"toolCallId":"c1","name":"mcp__browser_ab12cd34__browser_snapshot"}`))
+	if got.Tool() != "mcp__browser_ab12cd34__browser_snapshot" {
+		t.Fatalf("Tool() = %q, want the ACP name", got.Tool())
+	}
+
+	var plain valueobject.ApprovalRequest
+	sink = permissionSink(t, &plain)
+	sink.permission(context.Background(), permissionAsk(t,
+		`{"toolCallId":"c2","name":"Bash","title":"Run ls"}`))
+	if plain.Tool() != "" {
+		t.Fatalf("Tool() = %q, want empty for a plain name", plain.Tool())
+	}
+}
+
+// The request's names and the record's must agree: the same name is used,
+// any difference — within the request or against the record — stays
+// "mcp__", which names an MCP tool but matches no attachment.
+func TestPermissionMCPNameConflictStaysBare(t *testing.T) {
+	var got valueobject.ApprovalRequest
+	sink := permissionSink(t, &got)
+	sink.update(usageUpdate(t, `{"sessionUpdate":"tool_call","toolCallId":"c1","name":"mcp__browser_ab12cd34__browser_navigate","status":"in_progress"}`))
+	sink.permission(context.Background(), permissionAsk(t,
+		`{"toolCallId":"c1","_meta":{"cognition.ai/permissionRule":"mcp__browser_ab12cd34__browser_navigate"}}`))
+	if got.Tool() != "mcp__browser_ab12cd34__browser_navigate" {
+		t.Fatalf("agreeing names = %q, want the name", got.Tool())
+	}
+
+	var conflict valueobject.ApprovalRequest
+	sink = permissionSink(t, &conflict)
+	sink.update(usageUpdate(t, `{"sessionUpdate":"tool_call","toolCallId":"c2","name":"mcp__browser_aaaaaaaa__browser_navigate","status":"in_progress"}`))
+	sink.permission(context.Background(), permissionAsk(t,
+		`{"toolCallId":"c2","_meta":{"cognition.ai/permissionRule":"mcp__browser_bbbbbbbb__browser_navigate"}}`))
+	if conflict.Tool() != "mcp__" {
+		t.Fatalf("conflicting names = %q, want mcp__", conflict.Tool())
+	}
+
+	// A second ask on the conflicted record stays conflicted.
+	var again valueobject.ApprovalRequest
+	sink = permissionSink(t, &again)
+	sink.update(usageUpdate(t, `{"sessionUpdate":"tool_call","toolCallId":"c3","name":"mcp__browser_aaaaaaaa__browser_navigate","status":"in_progress"}`))
+	sink.permission(context.Background(), permissionAsk(t,
+		`{"toolCallId":"c3","_meta":{"cognition.ai/permissionRule":"mcp__browser_bbbbbbbb__browser_snapshot"}}`))
+	sink.permission(context.Background(), permissionAsk(t,
+		`{"toolCallId":"c3","_meta":{"cognition.ai/permissionRule":"mcp__browser_aaaaaaaa__browser_navigate"}}`))
+	if again.Tool() != "mcp__" {
+		t.Fatalf("record that saw a conflict = %q, want mcp__ to stick", again.Tool())
+	}
+}

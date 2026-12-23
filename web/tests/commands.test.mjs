@@ -163,7 +163,7 @@ test('submitting /compact runs the command and never sends a turn', async () => 
   assert.equal(sentTurns().length, 0, 'no turn may carry a recognized command');
   assert.equal(r.draft, '', 'the command is spent from the draft by submit');
   assert.equal(r.command, null, 'and the receipt clears when it settles');
-  assert.equal(state.toasts.at(-1).message, 'History compacted.');
+  assert.equal(state.toasts.length, 0, 'the reread history says it');
 });
 
 test('a name outside the catalog is ordinary text and still becomes a turn', async () => {
@@ -223,7 +223,7 @@ test('clear asks first, retries with the confirm word, and keeps the draft when 
   assert.deepEqual(commandPosts().at(-1).body, { name: 'clear', args: '', confirm: true });
   assert.equal(r.draft, '');
   assert.deepEqual(r.messages, [], 'the emptied history is read back');
-  assert.equal(state.toasts.at(-1).message, 'Thread cleared.');
+  assert.equal(state.toasts.length, 0, 'the empty thread says it');
 });
 
 test('fork opens the new thread the server answers with', async () => {

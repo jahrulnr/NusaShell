@@ -64,10 +64,9 @@ function Detected({ configured }) {
   const addAll = async () => {
     setBusy(true);
     try {
-      const r = await api.importAgents();
+      await api.importAgents();
       await loadAgents();
       await loadUsage();
-      toast(`Added ${r.data.length} agent${r.data.length === 1 ? '' : 's'}.`);
     } catch (e) { toast('Could not add agents: ' + errorText(e), 'error'); }
     setBusy(false);
   };
@@ -137,7 +136,6 @@ function AgentDialog({ agent, onClose }) {
       delete state.agentModels[saved.id];
       emit();
       loadAgentModels(saved.id, true);
-      toast(`Saved ${saved.name || saved.id}.`);
       onClose();
     } catch (e) { setErr(errorText(e)); }
     setBusy('');
@@ -149,7 +147,6 @@ function AgentDialog({ agent, onClose }) {
       await loadAgents();
       await loadUsage();
       delete state.agentModels[f.id];
-      toast(`Removed ${f.name || f.id}.`);
       onClose();
     } catch (e) { setErr(errorText(e)); setConfirmDelete(false); }
     setBusy('');

@@ -43,7 +43,6 @@ export function BrowserProfiles() {
     if (!yes) return;
     try {
       await api.deleteBrowserProfile(p.name);
-      toast(`Deleted ${p.name}.`);
       if (editing === p.name) setEditing(null);
       load();
     } catch (e) { toast(errorText(e), 'error'); }
@@ -106,7 +105,7 @@ function NewProfile({ names, onCancel, onCreated }) {
     if (!validProfileName(n)) return setErr('Use 1 to 32 lowercase letters, digits, - or _.');
     if (names.includes(n)) return setErr(`A profile named ${n} already exists.`);
     setBusy(true); setErr('');
-    try { await api.saveBrowserProfile(n, {}); toast(`Created ${n}.`); onCreated(n); }
+    try { await api.saveBrowserProfile(n, {}); onCreated(n); }
     catch (e) { setErr(errorText(e)); }
     setBusy(false);
   };

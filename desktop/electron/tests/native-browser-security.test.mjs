@@ -73,7 +73,7 @@ const fakeContents = (id, loadImpl) => {
     isDestroyed: () => contents.destroyed,
     loadURL: (href) => loadImpl(href),
     navigationHistory: {
-      canGoBack: () => false, canGoForward: () => false, goBack() {}, goForward() {},
+      canGoBack: () => false, canGoForward: () => false, goBack() {}, goForward() {}, clear() {},
     },
     debugger: {
       attached: false,
@@ -122,7 +122,7 @@ const certFailingLoad = (certUrl, fingerprint, code = CERT_ERROR) => (nb, conten
   return Promise.reject(new Error(code));
 };
 
-const makeBrowser = ({ load, log } = {}) => {
+const makeBrowser = ({ load, log, blankSettleMs } = {}) => {
   const warnings = [];
   const userDataDir = mkdtempSync(join(tmpdir(), 'nb-security-'));
   const contents = [];
@@ -130,6 +130,7 @@ const makeBrowser = ({ load, log } = {}) => {
   const nb = new NativeBrowser({
     userDataDir,
     log: log ?? ((message) => warnings.push(message)),
+    blankSettleMs,
     profiles: new ProfileSessions(() => fakeSession()),
     viewFactory: () => {
       seq += 1;
@@ -170,8 +171,15 @@ const setup = (t, options = {}) => {
   return made;
 };
 
-const openGood = (nb) => nb.open({ roomId: ROOM, url: GOOD, profile: PROFILE });
 const navArgs = (tabId, url) => ({ roomId: ROOM, tabId, url });
+// openAt is the two-step open the bridge now exposes: open commits
+// about:blank, navigate loads the first real page.
+const openAt = async (nb, url, profile = PROFILE) => {
+  const opened = await nb.open({ roomId: ROOM, profile });
+  const nav = await nb.navigate(navArgs(opened.tabId, url));
+  return { tabId: opened.tabId, ...nav };
+};
+const openGood = (nb) => openAt(nb, GOOD);
 
 // D1: an untrusted certificate fails the load with certificate_untrusted
 // carrying host and code, and the surviving tab's state shows it.
@@ -190,14 +198,18 @@ test('an untrusted certificate fails the load with certificate_untrusted and sta
   assert.equal(state.page.url, GOOD, 'the failed navigation kept the previous page');
 });
 
-// The settled rule: a certificate problem never drops a tab — open
-// resolves with the pending certificate so the Core can trust it.
-test('open resolves with a pending certificate and the tab stays trustable', async (t) => {
+// The settled rule: a certificate problem never drops a tab — the
+// navigate that meets it fails with certificate_untrusted and the tab
+// stays, so the Core can trust it and retry.
+test('a certificate on the first navigate fails it and the tab stays trustable', async (t) => {
   const { nb, userDataDir } = setup(t, { load: certFailingLoad(CERT_URL, FP_A) });
-  const opened = await nb.open({ roomId: ROOM, url: CERT_URL, profile: PROFILE });
+  const opened = await nb.open({ roomId: ROOM, profile: PROFILE });
   assert.ok(opened.tabId);
-  assert.ok(opened.page, 'open resolves with the page Chromium shows');
-  assert.deepEqual(opened.certificate, { host: 'bad-cert.test', code: CERT_ERROR });
+  await assert.rejects(
+    nb.navigate(navArgs(opened.tabId, CERT_URL)),
+    (error) => error.message ===
+      `certificate_untrusted: bad-cert.test presented a certificate that is not trusted (${CERT_ERROR})`,
+  );
   const listed = await nb.list({ roomId: ROOM });
   assert.equal(listed.tabs.length, 1);
   assert.equal(listed.tabs[0].tabId, opened.tabId);
@@ -206,6 +218,25 @@ test('open resolves with a pending certificate and the tab stays trustable', asy
   assert.deepEqual(trusted, { trusted: true });
   const file = join(userDataDir, 'browser-trust', `${PROFILE}.json`);
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), [{ host: 'bad-cert.test', fingerprint: FP_A }]);
+});
+
+// #366: open waits for the about:blank commit's loading flag to settle;
+// a commit that never does drops the tab with page_timeout instead of
+// answering tab_busy to every later call.
+test('open drops the tab with page_timeout when the blank commit never settles', async (t) => {
+  const { nb } = setup(t, {
+    blankSettleMs: 60,
+    load: (_nb, contents, href) => {
+      contents.loading = true;
+      contents.url = href;
+      return Promise.resolve();
+    },
+  });
+  await assert.rejects(
+    nb.open({ roomId: ROOM, profile: PROFILE }),
+    /page_timeout: Native browser operation timed out/,
+  );
+  assert.deepEqual((await nb.list({ roomId: ROOM })).tabs, [], 'the unsettled tab was kept');
 });
 
 // D2: trust_certificate writes the profile trust file, and a second
@@ -534,7 +565,7 @@ const failingLoad = (nb, contents, href) => {
 // clears it.
 test('a failed first page keeps its tab and carries the error until another page commits', async (t) => {
   const { nb } = setup(t, { load: failingLoad });
-  const opened = await nb.open({ roomId: ROOM, url: DEAD, profile: 'default' });
+  const opened = await openAt(nb, DEAD, 'default');
   assert.deepEqual(opened.page.error, { url: DEAD, code: 'ERR_CONNECTION_REFUSED' });
   assert.equal(opened.page.url, 'chrome-error://chromewebdata/');
   assert.equal(opened.page.title, '');
@@ -563,7 +594,7 @@ test('a subframe failure and a canceled load are not page errors', async (t) => 
 test('a canceled load over an error page is still a canceled load', async (t) => {
   let abort = false;
   const { nb } = setup(t, { load: (b, contents, href) => (abort ? Promise.reject(new Error('ERR_ABORTED')) : failingLoad(b, contents, href)) });
-  const opened = await nb.open({ roomId: ROOM, url: DEAD, profile: 'default' });
+  const opened = await openAt(nb, DEAD, 'default');
   abort = true;
   await assert.rejects(nb.navigate(navArgs(opened.tabId, GOOD)), /navigation_failed/);
 });

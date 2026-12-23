@@ -102,15 +102,19 @@ type turnMeasure struct {
 
 // callRecord is the latest known state of one agent tool call.
 type callRecord struct {
-	id         string
-	title      string
-	name       string
-	kind       string
-	input      string
-	output     string
-	status     string
-	keys       map[string]string
-	inference  string
+	id        string
+	title     string
+	name      string
+	kind      string
+	input     string
+	output    string
+	status    string
+	keys      map[string]string
+	inference string
+	// mcpTool is the MCP tool name the call's structured fields agreed
+	// on — mcp__<server>__<tool> — or "mcp__" once they conflicted. It
+	// feeds only the permission answer; records and output never see it.
+	mcpTool    string
 	at         time.Time
 	emitted    bool   // the tool-call event went out
 	resultSent bool   // the terminal tool_result event went out
@@ -449,6 +453,7 @@ func (t *turnSink) apply(u acp.SessionUpdate) {
 		if u.Kind != "" {
 			c.kind = u.Kind
 		}
+		c.mcpTool = mergeMCPTool(c.mcpTool, u.Name, meta.PermissionRule, meta.ToolName)
 		if raw := strings.TrimSpace(string(u.RawInput)); raw != "" && raw != "null" && raw != "{}" {
 			c.input = raw
 		}
@@ -788,7 +793,12 @@ func (t *turnSink) call(id string) *callRecord {
 // neutral acp.subagent.* family.
 type devinMeta struct {
 	InferenceToolName string `json:"cognition.ai/inferenceToolName"`
-	Started           *struct {
+	// PermissionRule and ToolName are the structured MCP tool names a
+	// permission request may carry — mcp__<server>__<tool> only; any other
+	// value is ignored.
+	PermissionRule string `json:"cognition.ai/permissionRule"`
+	ToolName       string `json:"cognition.ai/toolName"`
+	Started        *struct {
 		AgentID      string `json:"agentId"`
 		Title        string `json:"title"`
 		Task         string `json:"task"`
@@ -814,6 +824,23 @@ func parseDevinMeta(raw json.RawMessage) devinMeta {
 		return devinMeta{}
 	}
 	return m
+}
+
+// mergeMCPTool folds the structured fields of one report into the MCP tool
+// name a call already holds. Only mcp__<server>__<tool> values count. Names
+// that differ become "mcp__", which matches no attached server, so the
+// request is refused; that conflict stays for the rest of the call.
+func mergeMCPTool(cur string, fields ...string) string {
+	for _, f := range fields {
+		switch {
+		case !strings.HasPrefix(f, "mcp__"):
+		case cur == "":
+			cur = f
+		case cur != f:
+			return "mcp__"
+		}
+	}
+	return cur
 }
 
 func (m devinMeta) parent() string { return m.Context.ParentAgentID }
@@ -1051,6 +1078,8 @@ func (t *turnSink) permission(ctx context.Context, req acp.PermissionRequest) ac
 		return cancelledPermission()
 	}
 	title, kind, input := tool.Title, tool.Kind, strings.TrimSpace(string(tool.RawInput))
+	meta := parseDevinMeta(tool.Meta)
+	mcpName := ""
 	if tool.ToolCallID != "" {
 		c := t.call(tool.ToolCallID)
 		if title != "" {
@@ -1062,11 +1091,18 @@ func (t *turnSink) permission(ctx context.Context, req acp.PermissionRequest) ac
 		if input != "" && input != "null" && input != "{}" {
 			c.input = input
 		}
+		// The request's names and the record's as they stood before this
+		// request must all agree; any difference stays "mcp__" and is
+		// refused, so a conflicting report never picks a winner.
+		mcpName = mergeMCPTool(c.mcpTool, tool.Name, meta.PermissionRule, meta.ToolName)
+		c.mcpTool = mcpName
 		// The owner sees the call's card before the question about it.
 		if !c.emitted {
 			t.emitCall(c)
 		}
 		title, kind, input = c.title, c.kind, c.input
+	} else {
+		mcpName = mergeMCPTool("", tool.Name, meta.PermissionRule, meta.ToolName)
 	}
 	t.mu.Unlock()
 
@@ -1079,6 +1115,7 @@ func (t *turnSink) permission(ctx context.Context, req acp.PermissionRequest) ac
 		return cancelledPermission()
 	}
 	request = request.WithPaths(approvalPaths(tool, input))
+	request = request.WithTool(mcpName)
 	// The request's ctx ends with the process; the turn's ends with the
 	// owner's cancel. Either one withdraws the question.
 	askCtx, cancel := context.WithCancel(ctx)

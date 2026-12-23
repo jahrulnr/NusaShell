@@ -484,36 +484,49 @@ func (a *App) nativeGo(ctx context.Context, convID, target string, nb dservice.N
 	if err != nil {
 		return dservice.NativeBrowserTab{}, err
 	}
-	var tab dservice.NativeBrowserTab
-	var profile string
 	if cur.ID == "" {
 		a.mu.Lock()
-		profile = nativeRoomProfile(a.nativeRoomLocked(convID))
+		profile := nativeRoomProfile(a.nativeRoomLocked(convID))
 		a.mu.Unlock()
-		tab, err = nb.Open(ctx, convID, target, profile)
-	} else {
-		var page dservice.BrowserPage
-		page, err = nb.Navigate(ctx, convID, cur.ID, target)
-		if err == nil {
-			tab = dservice.NativeBrowserTab{ID: cur.ID, Page: page}
-		}
+		return a.nativeOpen(ctx, convID, target, profile, nb)
 	}
+	page, err := nb.Navigate(ctx, convID, cur.ID, target)
 	if err != nil {
 		return dservice.NativeBrowserTab{}, a.nativeDo(convID, cur.ID, err)
 	}
+	tab := dservice.NativeBrowserTab{ID: cur.ID, Page: page}
 	a.noteNativeTab(convID, tab)
-	if cur.ID == "" {
-		// The profile's settings land before the arm: header rules feed
-		// the Fetch sync nativeArmTab ends with.
-		a.nativeApplyProfile(ctx, convID, tab.ID, profile, nb)
-		// A fresh tab gets the room's scripts: the console tap first
-		// (runImmediately so the buffer exists in the document open
-		// already loaded), then every agent script at document start —
-		// the same rule the chromedp session applies at attach.
-		if err := a.nativeArmTab(ctx, convID, tab.ID, nb); err != nil {
-			return dservice.NativeBrowserTab{}, err
-		}
+	return tab, nil
+}
+
+// nativeOpen opens a tab in profile and loads target in it. The profile's
+// settings and the room's scripts go in while the tab is still blank: a
+// first page that waits on a sign-in prompt answers no script install.
+// A tab whose first load fails stays open, like any other tab.
+func (a *App) nativeOpen(ctx context.Context, convID, target, profile string, nb dservice.NativeBrowser) (dservice.NativeBrowserTab, error) {
+	tab, err := nb.Open(ctx, convID, profile)
+	if err != nil {
+		return dservice.NativeBrowserTab{}, a.nativeDo(convID, "", err)
 	}
+	a.noteNativeTab(convID, tab)
+	// The profile's settings land before the arm: header rules feed
+	// the Fetch sync nativeArmTab ends with.
+	a.nativeApplyProfile(ctx, convID, tab.ID, profile, nb)
+	// A fresh tab gets the room's scripts while its document is still
+	// blank — a first page parked on a sign-in prompt answers no
+	// script install. The console tap goes first with runImmediately
+	// so the buffer exists in the blank document, then every agent
+	// script at document start — the same rule the chromedp session
+	// applies at attach.
+	if err := a.nativeArmTab(ctx, convID, tab.ID, nb); err != nil {
+		return dservice.NativeBrowserTab{}, err
+	}
+	page, err := nb.Navigate(ctx, convID, tab.ID, target)
+	if err != nil {
+		return dservice.NativeBrowserTab{}, a.nativeDo(convID, tab.ID, err)
+	}
+	tab.Page = page
+	a.noteNativeTab(convID, tab)
 	return tab, nil
 }
 

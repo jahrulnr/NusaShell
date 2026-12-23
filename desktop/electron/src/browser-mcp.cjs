@@ -38,7 +38,7 @@ const ERROR_REASONS = ENUM('Failed', 'Aborted', 'TimedOut', 'AccessDenied', 'Con
 // rejected, and each property carries the type and bounds the validator
 // enforces. The same schema object is advertised in tools/list.
 const tools = [
-  { name: 'native_browser_open', method: 'open', description: 'Open an HTTP(S) page in a new native browser tab in the given profile partition.', args: { roomId: ID, url: URL, profile: PROFILE } },
+  { name: 'native_browser_open', method: 'open', description: 'Open a new blank native browser tab in the given profile partition. Navigate loads its first page.', args: { roomId: ID, profile: PROFILE } },
   { name: 'native_browser_list', method: 'list', description: 'List the native browser tabs in this room.', args: { roomId: ID } },
   { name: 'native_browser_icon', method: 'icon', description: 'Read the bytes of the native tab\'s site icon; no data when it has none.', args: { roomId: ID, tabId: ID } },
   { name: 'native_browser_show', method: 'show', description: 'Focus a native tab when it is the displayed one and return its page state.', args: { roomId: ID, tabId: ID } },

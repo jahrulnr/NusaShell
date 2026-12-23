@@ -200,14 +200,12 @@ export function Memory() {
     try {
       const d = await api.setSetting('memory.enabled', on ? 'on' : 'off');
       setEnabled(settled(d));
-      toast(on ? 'Memory is on. Threads see it from their next step.' : 'Memory is off. Nothing is deleted.');
     } catch (e) { setEnabled((x) => ({ ...x, busy: false })); toast(errorText(e), 'error'); }
   };
   const setSuggest = async (on) => {
     setEnabled((x) => ({ ...x, busy: true }));
     try {
       setEnabled(settled(await api.setSetting('memory.consolidation', on ? 'suggest' : 'off')));
-      toast(on ? 'Compacted threads will suggest memories.' : 'No more suggestions. Waiting ones stay.');
     } catch (e) { setEnabled((x) => ({ ...x, busy: false })); toast(errorText(e), 'error'); }
   };
 
@@ -219,7 +217,6 @@ export function Memory() {
     setEnabled((x) => ({ ...x, busy: true }));
     try {
       setEnabled(settled(await api.setSetting('memory.rerank', on)));
-      toast(on ? 'Memory reranking is enabled.' : 'Memory reranking is disabled.');
     } catch (err) { setEnabled((x) => ({ ...x, busy: false })); toast(errorText(err), 'error'); }
   };
   // Without a rerank model the box can only be cleared: it can never be turned on.
@@ -412,9 +409,9 @@ function MemoryRow({ m, open, onEdit, onChanged }) {
   // not candidates (the reference list reads active and stale only).
   const candidate = m.id && m.status !== 'archived'
     ? { kind: 'memory', id: m.id, name: m.name, detail: m.description || '' } : null;
-  const act = async (action, done, why = '') => {
+  const act = async (action, why = '') => {
     setBusy(action);
-    try { await api.memoryAction(m.id, action, why); toast(done); setStaling(false); setReason(''); onChanged(action, m, why); }
+    try { await api.memoryAction(m.id, action, why); setStaling(false); setReason(''); onChanged(action, m, why); }
     catch (e) { toast(errorText(e), 'error'); }
     setBusy('');
   };
@@ -453,18 +450,18 @@ function MemoryRow({ m, open, onEdit, onChanged }) {
         <span>${m.recalls ? `Read ${m.recalls}× · last ${relTime(m.recalledAt)}` : 'Never read yet'}</span>
         ${where.href && html`<a class="text-accent hover:underline" href=${where.href}>Thread-only memory</a>`}
       </div>
-      ${staling && html`<form class="flex gap-2" onSubmit=${(e) => { e.preventDefault(); act('stale', `Marked ${m.name} stale.`, reason); }}>
+      ${staling && html`<form class="flex gap-2" onSubmit=${(e) => { e.preventDefault(); act('stale', reason); }}>
         <input class=${inputCls} autofocus aria-label="Why it is stale" placeholder="Why it may no longer hold" value=${reason} onInput=${(e) => setReason(e.target.value)} />
         <${Button} type="submit" busy=${busy === 'stale'} disabled=${!reason.trim()}>Mark stale</${Button}>
         <${Button} kind="ghost" onClick=${() => setStaling(false)}>Cancel</${Button}>
       </form>`}
       <div class="flex flex-wrap items-center gap-1.5">
         ${live ? html`
-          <${Button} busy=${busy === 'verify'} onClick=${() => act('verify', `Verified ${m.name}.`)}><${Icon} name="check" size=${13} /> Still true</${Button}>
+          <${Button} busy=${busy === 'verify'} onClick=${() => act('verify')}><${Icon} name="check" size=${13} /> Still true</${Button}>
           ${m.status !== 'stale' && !staling && html`<${Button} kind="ghost" onClick=${() => setStaling(true)}><${Icon} name="alert" size=${13} /> Mark stale</${Button}>`}
           <${Button} kind="ghost" onClick=${onEdit}><${Icon} name="pencil" size=${13} /> Edit</${Button}>
-          <${Button} kind="ghost" busy=${busy === 'archive'} onClick=${() => act('archive', `Forgot ${m.name}. Restore it within 30 days from Forgotten.`)}><${Icon} name="x" size=${13} /> Forget</${Button}>`
-        : html`<${Button} busy=${busy === 'restore'} onClick=${() => act('restore', `Restored ${m.name}.`)}><${Icon} name="undo" size=${13} /> Restore</${Button}>`}
+          <${Button} kind="ghost" busy=${busy === 'archive'} onClick=${() => act('archive')}><${Icon} name="x" size=${13} /> Forget</${Button}>`
+        : html`<${Button} busy=${busy === 'restore'} onClick=${() => act('restore')}><${Icon} name="undo" size=${13} /> Restore</${Button}>`}
         <${Button} kind="ghost" class="ml-auto text-bad" busy=${busy === 'delete'} onClick=${remove}><${Icon} name="trash" size=${13} /> Delete</${Button}>
       </div>
     </div>`}
@@ -489,7 +486,6 @@ function MemoryDialog({ memory: m, onClose, onSaved }) {
     try {
       const doc = { scope: f.scope, type: f.type, name: f.name.trim(), description: f.description.trim(), body: f.body.trim() };
       if (isNew) await api.createMemory(doc); else await api.updateMemory(m.id, doc);
-      toast(isNew ? `Saved ${doc.name}.` : `Updated ${m.name}.`);
       onSaved(); onClose();
     } catch (e) { setErr(errorText(e)); }
     setBusy(false);
@@ -678,7 +674,6 @@ function SuggestionCard({ p, onDecided }) {
         ? (p.op === 'stale' ? { reason: f.reason.trim() } : { type: f.type, description: f.description.trim(), body: f.body.trim() })
         : undefined;
       await api.decideMemorySuggestion(p.id, action, edit);
-      toast(action === 'accept' ? `Saved ${p.name}.` : `Dismissed ${p.name}.`);
       onDecided(action);
     } catch (e) { toast(errorText(e), 'error'); setBusy(''); }
   };

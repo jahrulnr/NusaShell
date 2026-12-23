@@ -153,7 +153,7 @@ const RUN_STYLE = { running: 'text-accent', completed: 'text-ok', failed: 'text-
 
 function CopyButton({ text, label = 'Copy' }) {
   const [done, setDone] = useState(false);
-  return html`<${Button} kind="ghost" onClick=${() => navigator.clipboard?.writeText(text).then(() => { setDone(true); toast('Copied.'); setTimeout(() => setDone(false), 1200); })}>
+  return html`<${Button} kind="ghost" onClick=${() => navigator.clipboard?.writeText(text).then(() => { setDone(true); setTimeout(() => setDone(false), 1200); })}>
     <${Icon} name=${done ? 'check' : 'copy'} size=${13} /> ${done ? 'Copied' : label}</${Button}>`;
 }
 
@@ -254,7 +254,6 @@ function Connect({ auto: a }) {
     try {
       const r = await api.rotateAutomationWebhookSecret(a.id);
       setSecret((x) => ({ ...x, status: 'ready', value: r.secret, revealed: true, rotating: false }));
-      toast('Secret rotated.');
     } catch (e) { toast(errorText(e), 'error'); setSecret((x) => ({ ...x, rotating: false })); }
   };
   return html`<div class="border-t border-line px-4 py-3 flex flex-col gap-4 text-[13px]">
@@ -438,14 +437,13 @@ function AutomationDialog({ auto: a, automations = [], zone: serverZone, onClose
     setBusy('save');
     try {
       const saved = isNew ? await api.createAutomation(doc) : await api.updateAutomation(a.id, { ...doc, updatedAt: a.updatedAt });
-      toast(saved.nextRunAt && saved.enabled ? `Saved. Next run ${showTime(saved.nextRunAt, saved.timezone)}.` : 'Saved.');
       onSaved(saved.id, isNew && saved.schedule === 'webhook'); onClose();
     } catch (e) { setErr(errorText(e)); }
     setBusy('');
   };
   const remove = async () => {
     setBusy('delete'); setErr('');
-    try { await api.deleteAutomation(a.id); toast(`Deleted ${a.name}. Its threads stay.`); onSaved(); onClose(); }
+    try { await api.deleteAutomation(a.id); onSaved(); onClose(); }
     catch (e) { setErr(errorText(e)); setConfirmDelete(false); }
     setBusy('');
   };

@@ -153,7 +153,7 @@ function useSettings(name, refresh) {
   const save = async (patch, what = 'save') => {
     setBusy(what);
     let ok = false;
-    try { setDoc(await api.saveChannelSettings(name, patch)); refresh(); toast('Saved.'); ok = true; }
+    try { setDoc(await api.saveChannelSettings(name, patch)); refresh(); ok = true; }
     catch (e) { toast(errorText(e), 'error'); }
     setBusy('');
     return ok;

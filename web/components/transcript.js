@@ -5,7 +5,7 @@ import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/prea
 import { renderInto, renderUserInto, disposeTree, handleCopyClick } from '../lib/markdown.js';
 import { historyItems, liveHistory, liveSegments, joinText, group, joinLiveWork, thoughtRuns, foldGhosts, placeSubagents, applyLiveEnd, toolEnding, userLayout, relayName, chatOrigin, handoffTitle, provenance, turnEndDetails, turnSeconds, isQuietReply, foldHeartbeats, ownerResolution, reminderBody, reminderBodies, COMPACTING, askInline } from '../lib/turn.js';
 import { queuedFor, watchQueued } from '../lib/queued.js';
-import { ToolRow, SubagentCard, DelegatedRow } from './toolcard.js';
+import { ToolRow, SubagentCard, DelegatedRow, Clip } from './toolcard.js';
 import { Attachments, ToolMedia } from './media.js';
 import { ElicitationCard } from './elicitation.js';
 import { referencesFromStored, reconcileReferences } from '../lib/references.js';
@@ -857,34 +857,82 @@ export function GuardLine({ item }) {
   </div>`;
 }
 
-// ApprovalCard is a permission question from the running agent. Allow
-// answers lead; the card keeps the decision once the turn records it.
+// ApprovalCard is a permission question from the running agent. A pending
+// card says what kind of thing is asked, shows the command or target in the
+// tool card's clamped block so the answers stay in reach, and offers the
+// answers. A settled card folds to one line that opens again.
+const APPROVAL_ASK = {
+  execute: 'The agent wants to run a command',
+  edit: 'The agent wants to edit a file',
+  delete: 'The agent wants to delete something',
+  move: 'The agent wants to move something',
+  read: 'The agent wants to read something',
+  search: 'The agent wants to search',
+  fetch: 'The agent wants to fetch from the web',
+  switch_mode: 'The agent wants to change its mode',
+};
+
+// approvalSubject reads what the request is about. A shell request's command
+// is in its input; a stored input can be cut short and no longer parse, so the
+// title, which carries the command too, is the fallback.
+function approvalSubject(r) {
+  let args = null;
+  try { args = JSON.parse(r.input || ''); } catch { /* cut or not JSON */ }
+  const command = r.action === 'execute' && typeof args?.command === 'string' ? args.command : '';
+  return {
+    text: command || r.title || r.action,
+    note: command && typeof args.description === 'string' ? args.description : '',
+    // The raw input is worth a toggle only when it says more than the block.
+    more: !!r.input && !(command && Object.keys(args).every((k) => k === 'command' || k === 'description')),
+  };
+}
+
 export function ApprovalCard({ room, seg }) {
   const r = seg.request;
   const [showInput, setShowInput] = useOpen(seg.id + ':input');
+  const [showAsked, setShowAsked] = useOpen(seg.id + ':asked');
   const chosen = (r.options || []).find((o) => o.id === seg.optionId);
   const allows = (r.options || []).filter((o) => o.choice.startsWith('allow'));
   const rejects = (r.options || []).filter((o) => !o.choice.startsWith('allow'));
   const pending = seg.status === 'pending';
-  return html`<div role=${pending ? 'alert' : null}
-    class=${cx('rounded-xl border px-4 py-3 text-[13px]', pending ? 'border-warn/40 bg-warn/10' : 'border-line bg-panel')}>
-    <div class="flex items-start gap-2.5">
-      <${Icon} name="shield" class=${pending ? 'text-warn mt-0.5' : 'text-faint mt-0.5'} />
-      <div class="flex-1 min-w-0">
-        <div class="font-medium break-words">${pending ? 'The agent asks to run' : 'Permission'}: ${r.title || r.action}</div>
-        <div class="text-faint text-xs mt-0.5">${r.action}${r.input ? html` · <button type="button" class="underline" onClick=${() => setShowInput(!showInput)}>${showInput ? 'hide' : 'show'} input</button>` : ''}</div>
-        ${showInput && r.input && html`<pre class="rawtext mt-2 max-h-48 overflow-auto">${r.input}</pre>`}
-        ${!pending && html`<div class="text-muted mt-1">
-          ${seg.status === 'answered' ? html`Answered: <span class="text-fg">${chosen?.name || seg.optionId}</span>` : 'Withdrawn — the turn ended before an answer.'}
-        </div>`}
-      </div>
+  const { text, note, more } = approvalSubject(r);
+  const shell = r.action === 'execute';
+  const detail = html`<div class="mt-2 flex flex-col gap-2">
+    ${note && html`<p class="text-muted break-words">${note}</p>`}
+    <div data-approval-subject class="rounded-lg border border-line bg-raised px-3 py-2">
+      <${Clip} id=${seg.id + ':subject'} text=${text} mode="head" lang=${shell ? 'bash' : ''} />
     </div>
-    ${pending && html`<div class="flex flex-wrap justify-end gap-2 mt-2.5">
+    ${more && html`<div>
+      <button type="button" class="text-xs text-faint underline" aria-expanded=${showInput} onClick=${() => setShowInput(!showInput)}>${showInput ? 'hide' : 'show'} input</button>
+      ${showInput && html`<pre class="rawtext mt-1.5 max-h-48 overflow-auto">${r.input}</pre>`}
+    </div>`}
+  </div>`;
+
+  if (!pending) {
+    const outcome = seg.status === 'answered' ? chosen?.name || seg.optionId : 'Withdrawn';
+    return html`<div class="rounded-xl border border-line bg-panel px-3 py-2 text-[13px]">
+      <button type="button" aria-expanded=${showAsked} onClick=${() => setShowAsked(!showAsked)} class="w-full flex items-center gap-2 text-left text-muted hover:text-fg">
+        <${Icon} name="shield" size=${14} class="shrink-0 text-faint" />
+        <span class="shrink-0 font-medium text-fg">${outcome}</span>
+        <span class="min-w-0 flex-1 truncate font-mono text-[12px]">${text.split('\n')[0]}</span>
+        <${Icon} name=${showAsked ? 'chevronUp' : 'chevronDown'} size=${14} class="shrink-0" />
+      </button>
+      ${showAsked && html`${seg.status !== 'answered' && html`<p class="text-muted mt-2">The turn ended before an answer.</p>`}${detail}`}
+    </div>`;
+  }
+
+  return html`<div role="alert" class="rounded-xl border border-warn/40 bg-warn/10 px-4 py-3 text-[13px]">
+    <div class="flex items-center gap-2.5">
+      <${Icon} name="shield" class="shrink-0 text-warn" />
+      <div class="min-w-0 font-medium">${APPROVAL_ASK[r.action] || 'The agent asks for permission'}</div>
+    </div>
+    ${detail}
+    <div class="flex flex-wrap justify-end gap-2 mt-2.5">
       ${rejects.map((o) => html`<${Button} key=${o.id} kind="ghost" disabled=${!!seg.answering} busy=${seg.answering === o.id}
         onClick=${() => answerApproval(room, seg, o.id)}>${o.name}</${Button}>`)}
       ${allows.map((o) => html`<${Button} key=${o.id} kind=${o.choice === 'allow_once' ? 'primary' : 'default'} disabled=${!!seg.answering} busy=${seg.answering === o.id}
         onClick=${() => answerApproval(room, seg, o.id)}>${o.name}</${Button}>`)}
-    </div>`}
+    </div>
   </div>`;
 }
 

@@ -63,7 +63,6 @@ func (e *engine) skillSurface(fallback string) skillSurface {
 	proposals := reposkill.NewProposals(e.db)
 	ownership := reposkill.NewOwnership(e.db)
 	decisions := reposkill.NewDecisions(e.db)
-	deletions := reposkill.NewDeletions(e.db, e.skillWriter)
 	// Pending proposals stay decidable in every mode, so the page and
 	// skill_manage read the budget live whatever the loop mode is.
 	surface := skillSurface{Page: httpskill.Deps{
@@ -71,7 +70,7 @@ func (e *engine) skillSurface(fallback string) skillSurface {
 		Ownership: ownership,
 		Proposals: proposals,
 		Decisions: decisions,
-		Deletions: deletions,
+		Deletions: e.skillDeletions,
 		Resets:    e.skillResets,
 		Writer:    e.skillWriter,
 		Resources: e.skillResources,

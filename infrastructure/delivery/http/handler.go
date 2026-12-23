@@ -183,6 +183,9 @@ type Deps struct {
 	AgentSurface conversation.AgentSurface
 	// Commands serves the slash-command catalog and runs one native command.
 	Commands conversation.CommandSurface
+	// Hello asks one connected model or agent for its first words; nil
+	// leaves the route unregistered.
+	Hello conversation.HelloSurface
 	// Updates answers GET /api/update and POST /api/update/check; nil
 	// leaves both routes unregistered.
 	Updates update.Checker
@@ -267,6 +270,7 @@ func NewHandler(d Deps) *gin.Engine {
 		Views:           d.Views,
 		Agent:           d.AgentSurface,
 		Commands:        d.Commands,
+		Hello:           d.Hello,
 		ActivityClearer: d.Control,
 	})
 	feedback.Register(api, d.Feedback)

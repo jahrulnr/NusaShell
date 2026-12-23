@@ -135,6 +135,10 @@ not-found view (`MissingView`).
 
 ## Behavior
 
+- **Toasts.** A toast is for what the screen does not already show: a failure,
+  a warning, an Undo, or a consequence that lands elsewhere or later. A save,
+  delete, commit, or switch the owner can see on the page gets none. An agent's
+  `info` notice (context compaction, for one) is not shown.
 - **Send, steer, queue, stop.** Enter inserts a newline on desktop and mobile.
   Ctrl/⌘+Enter does the same thing as the composer’s primary button: send in an
   idle room, steer the exact turn when it accepts steering (`turn.steer`),

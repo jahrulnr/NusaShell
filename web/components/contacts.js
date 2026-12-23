@@ -9,7 +9,7 @@ import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs
 import { askConfirm, toast, useStore } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
 import { loadAgents, loadProviders } from '../lib/chat.js';
-import { ACP_CONTACT_NOTICE, BROWSER_IDENTITY, GRANT_ABSENT, GRANT_EFFECT, GRANT_INERT, GRANT_MCP_RULE, GRANT_NO_PROMISE, GUARD_MATRIX_ACP, GUARD_MATRIX_PROVIDER, GUARD_OFF, GUARD_OFF_GRANTS } from '../lib/disclosures.js';
+import { ACP_CONTACT_NOTICE, BROWSER_IDENTITY, EXEC_GUARD_ADVICE, GRANT_ABSENT, GRANT_EFFECT, GRANT_INERT, GRANT_MCP_RULE, GRANT_NO_PROMISE, GUARD_MATRIX_ACP, GUARD_MATRIX_PROVIDER, GUARD_OFF, GUARD_OFF_GRANTS } from '../lib/disclosures.js';
 import { Icon } from './icons.js';
 import { cx, Button, Checkbox, ErrorBlock, Select, Spinner, Toggle, relTime } from './ui.js';
 
@@ -1304,16 +1304,16 @@ function GuardBlock({ value, onChange, readOnly = false, baseline }) {
 }
 
 // ExecGrant is the dedicated run-commands box a contact's override uses
-// (#209): exec left the grant list because it works only under the full
-// guard, so the box carries its own help text and warns — from the guard
-// the caller passes — while the grant is held but inert. The policy
-// editor keeps exec inside its grant list instead, with the same warning
+// (#209): exec sits outside the grant list, so the box carries its own
+// help text and shows the guard advice — from the guard the caller
+// passes — while the grant is held and any checkpoint is off. The policy
+// editor keeps exec inside its grant list instead, with the same advice
 // on the row.
 function ExecGrant({ checked, guarded, onChange }) {
   return html`<div class="flex flex-col gap-1.5">
     <${Checkbox} checked=${checked} onChange=${onChange}>Run commands on this computer</${Checkbox}>
-    <span class="text-[11px] text-faint">Commands run as you, with no sandbox: anything your account can read, change, or send, a command can too. Each command is judged by the guard, and the grant works only while all three guard checks are on.</span>
-    ${checked && !guarded && html`<p class="rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-[12px] text-warn">Inactive: turn on all three guard checks for commands to run.</p>`}
+    <span class="text-[11px] text-faint">Commands run as you, with no sandbox: anything your account can read, change, or send, a command can too.</span>
+    ${checked && !guarded && html`<p class="text-[11px] text-muted">${EXEC_GUARD_ADVICE}</p>`}
   </div>`;
 }
 
@@ -1335,34 +1335,29 @@ const GRANT_CATEGORIES = [
 const grantList = (v) => (Array.isArray(v) ? v : []);
 const hasGrant = (list, v) => list.includes('*') || list.includes(v);
 // hostExec mirrors valueobject.AllowsHostExec: only the owner policy's rules
-// satisfy it. Such a turn drives the owner's own browser; exec adds its own
-// full-guard rule in inertGrant (valueobject.AllowsExec).
+// satisfy it. Such a turn drives the owner's own browser.
 export const hostExec = (rules = {}) => GRANT_CATEGORIES.every((c) => hasGrant(grantList(rules.tools), c.key))
   && hasGrant(grantList(rules.mcpServers), '*')
   && hasGrant(grantList(rules.folders), '*')
   && hasGrant(grantList(rules.projects), '*')
   && rules.memoryScope === 'owner';
-// inertGrant mirrors the server's inert tests: memory needs the owner scope,
-// exec the whole host or the exec grant under every guard checkpoint, and
-// browser the network grant beside it.
+// inertGrant mirrors the server's inert tests: memory needs the owner scope
+// and browser the network grant beside it. Exec is never inert — the grant
+// works as soon as it is held.
 export const inertGrant = (key, rules) => {
   if (key === 'memory') return rules.memoryScope !== 'owner';
-  if (key === 'exec') {
-    const guarded = rules.guard?.input && rules.guard?.tool && rules.guard?.reply;
-    return !(hostExec(rules) || (hasGrant(grantList(rules.tools), 'exec') && guarded));
-  }
   return !hasGrant(grantList(rules.tools), 'network_egress');
 };
 const grantNames = (list, all) => (list.length === 0 ? 'none' : list.includes('*') ? all : list.join(', '));
 
 function PolicyGrants({ rules = {}, editable = false, onToggleTool }) {
   const tools = grantList(rules.tools);
-  // The exec warning reads the same three checkpoints ExecGrant's guarded
-  // prop did: the grant works only while the guard judges all of them.
+  // The exec advice reads the same three checkpoints ExecGrant's guarded
+  // prop did: it shows while any checkpoint is off.
   const guarded = !!(rules.guard?.input && rules.guard?.tool && rules.guard?.reply);
   const stateOf = (key) => {
     if (!hasGrant(tools, key)) return 'absent';
-    // Only exec, browser, and memory can be inert — the grants GRANT_INERT
+    // Only browser and memory can be inert — the grants GRANT_INERT
     // names; every other grant works as soon as it is held.
     if (GRANT_INERT[key] && inertGrant(key, rules)) return 'inert';
     return 'granted';
@@ -1397,7 +1392,7 @@ function PolicyGrants({ rules = {}, editable = false, onToggleTool }) {
           <span class=${cx('text-[11px] px-1.5 py-0.5 rounded border shrink-0', chip[state].cls)}>${chip[state].text}</span>
         </div>
         <p class=${cx('text-[11px] text-faint', indent)}>${sentence[state][c.key]}${c.key === 'browser' && state === 'granted' && hostExec(rules) ? ` ${BROWSER_IDENTITY}` : ''}</p>
-        ${editable && c.key === 'exec' && tools.includes('exec') && !guarded && html`<p class=${cx('rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-[12px] text-warn', indent)}>Inactive: turn on all three guard checks for commands to run.</p>`}
+        ${editable && c.key === 'exec' && tools.includes('exec') && !guarded && html`<p class=${cx('text-[11px] text-muted', indent)}>${EXEC_GUARD_ADVICE}</p>`}
       </div>`;
     })}
     <div class="border-t border-line pt-2 flex flex-col gap-1.5">

@@ -1052,7 +1052,6 @@ export function WorkspaceBody({ room, studio, onDone }) {
     try {
       const d = await api.putMeaningConsent(wsPath, on);
       setConsent({ path: wsPath, enabled: d.enabled === true, busy: false, status: 'ready' });
-      toast(on ? 'This folder may be searched by meaning.' : 'This folder is no longer searched by meaning.');
     } catch (err) {
       setConsent((x) => ({ ...x, busy: false }));
       toast(errorText(err), 'error');

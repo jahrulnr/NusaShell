@@ -9,7 +9,7 @@ has no Mac to verify it on. Until a platform's backend ships,
 unconfined command in its place.
 
 This ADR does not change ADR-0015: the owner's `exec` and a contact's
-guarded `exec` still run unconfined as the owner's account. It adds a
+granted `exec` still run unconfined as the owner's account. It adds a
 second, confined way to run a command, which the skill builder (#318) is the
 first to use.
 

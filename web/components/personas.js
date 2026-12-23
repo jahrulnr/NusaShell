@@ -278,9 +278,8 @@ function PersonaEditor({ persona }) {
     setError('');
     try {
       const body = { ...f, ...(f.agentId ? { effort: '', upstream: '' } : { agentOptions: [] }), ...(persona ? { updatedAt: persona.updatedAt } : {}) };
-      const v = isNew ? await api.createPersona(body) : await api.savePersona(persona.id, body);
+      await (isNew ? api.createPersona(body) : api.savePersona(persona.id, body));
       await loadPersonas();
-      toast(isNew ? `${v.name} created.` : `${v.name} saved.`);
       navigate('#/settings/personas');
     } catch (err) { setError(errorText(err)); }
     setBusy('');
@@ -291,7 +290,6 @@ function PersonaEditor({ persona }) {
     try {
       await api.deletePersona(persona.id);
       await loadPersonas();
-      toast(`${persona.name} deleted.`);
       navigate('#/settings/personas');
     } catch (err) { setError(errorText(err)); setBusy(''); }
   };

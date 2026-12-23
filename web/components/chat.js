@@ -344,10 +344,8 @@ export function HomeView() {
         <${WindowControls} />
       </header>
       ${!controls && html`<div class="flex-1 min-h-0 overflow-y-auto">
-        <div class="min-h-full flex flex-col justify-center mx-auto w-full max-w-2xl px-3 sm:px-4 py-10">
-          ${setup ? html`<${SetupWizard} resume=${resume} onHold=${() => setHeld(true)} onDone=${() => { setResume(null); setHeld(false); }} />`
-          : html`<div class="flex items-center justify-center gap-2 text-muted"><${Spinner} /> Loading…</div>`}
-        </div>
+        ${setup ? html`<${SetupWizard} resume=${resume} onHold=${() => setHeld(true)} onDone=${() => { setResume(null); setHeld(false); }} />`
+        : html`<div class="min-h-full flex flex-col justify-center mx-auto w-full max-w-2xl px-3 sm:px-4 py-10"><div class="flex items-center justify-center gap-2 text-muted"><${Spinner} /> Loading…</div></div>`}
       </div>`}
       ${controls && html`<div ref=${scroller} class="flex-1 min-h-0 overflow-y-auto">
         ${shown

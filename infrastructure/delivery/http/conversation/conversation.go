@@ -156,6 +156,10 @@ type Deps struct {
 	// Commands serves the slash-command catalog and runs one native
 	// command; nil leaves both routes unregistered.
 	Commands CommandSurface
+	// Hello asks one connected model or agent for its first words — the
+	// wizard's proof the pick really answers; nil leaves the route
+	// unregistered.
+	Hello HelloSurface
 	// Workspace serves reference search and the folders a room works
 	// in; nil leaves its routes unregistered.
 	Workspace WorkspaceSurface
@@ -185,7 +189,7 @@ func Register(api *gin.RouterGroup, d Deps) {
 	if jobs == nil {
 		jobs = context.Background()
 	}
-	s := &server{reads: d.Reads, writes: d.Writes, jobs: jobs, live: d.LiveTurns, queue: d.Queue, turns: d.Turns, continuing: d.Continuing, inputs: d.Inputs, clearActivity: d.ActivityClearer, commands: d.Commands, agent: d.Agent, approvals: d.Approvals, elicitations: d.Elicitations}
+	s := &server{reads: d.Reads, writes: d.Writes, jobs: jobs, live: d.LiveTurns, queue: d.Queue, turns: d.Turns, continuing: d.Continuing, inputs: d.Inputs, clearActivity: d.ActivityClearer, commands: d.Commands, hello: d.Hello, agent: d.Agent, approvals: d.Approvals, elicitations: d.Elicitations}
 	if d.Approvals != nil {
 		a := &approvals{svc: d.Approvals}
 		api.GET("/conversations/:id/approvals", a.list)
@@ -206,6 +210,9 @@ func Register(api *gin.RouterGroup, d Deps) {
 		if d.Reads != nil {
 			api.POST("/conversations/:id/commands", s.runCommand)
 		}
+	}
+	if d.Hello != nil {
+		api.POST("/hello", s.sayHello)
 	}
 	if d.Workspace != nil {
 		registerWorkspace(api, d.Workspace)
@@ -248,6 +255,7 @@ type server struct {
 	reads         Reader
 	writes        Writer
 	commands      CommandSurface
+	hello         HelloSurface
 	agent         AgentSurface
 	live          LiveTurn
 	queue         QueueDepth
