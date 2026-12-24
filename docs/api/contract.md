@@ -331,7 +331,7 @@ Full schemas, typed errors, and examples live in
 | `POST /api/git/commit` | Body `{ root, message }`. Commits the index; answers `{ hash, subject, status }`. Nothing staged, and git's own refusal, are `409`. |
 | `POST /api/git/pull` | Body `{ root }`. `git pull --ff-only`; answers `{ output, status }`. |
 | `POST /api/git/push` | Body `{ root }`. `git push` to the branch's upstream; answers `{ output, status }`. |
-| `POST /api/git/message` | Body `{ root }`. Asks the utility model for a commit message describing the staged changes and answers `{ message }`. It never stages or commits. |
+| `POST /api/git/message` | Body `{ root }`. Asks the utility model for a commit message describing the staged changes and answers `{ message }`. It never stages or commits. Asking again after a dropped connection joins the call still running. |
 | `POST /api/enhance` | Body `{ kind, text, name? }`. Asks the utility model to rewrite one of the owner's instruction texts and answers `{ text }`; nothing is stored. `kind` is `persona`, `project`, `guard`, `contact-brief`, or `automation`, and picks the prompt and the length limit of that field. `name` is what the text belongs to, as context only. Empty text, an unknown kind, or text over the field's limit is `400`; no utility model `409 utility_unassigned`; no answer in 2 minutes `504`; an empty, cut-off, or over-limit answer `502`. Text is never truncated. |
 | `GET /api/conversations/{id}/terminal` · `GET /api/terminal?workspace=` | The owner's detachable terminal sessions: a WebSocket joined to one shell session in a pty (local environment only; `cwd` must be inside one of the place's folders, empty is the primary one — it applies to a new session only). Query `cwd`, `cols`, `rows`, `session`, plus `projectId`/`workspace` on `/api/terminal`. `session=<id>` reattaches a live session: the server first replays its scrollback — the last 256 KiB — as binary messages, then streams live; without it a new session starts (caps: 8 per place, 32 per install; a refusal is `409` with the reason). The client sends JSON `{type:"input", data}` and `{type:"resize", cols, rows}`; the server sends binary output, `{type:"ready", cwd, session, state}` once, and `{type:"exit", ok, message}` when the shell ends — the session then stays listed as `exited` until killed. Several viewers may attach to one session; the most recently resized viewer's size wins. Sessions are in memory only: a server restart ends them all. Same Origin rule as `/api/ws`. |
 | `GET /api/terminal/sessions` · `DELETE /api/terminal/sessions/{id}` | The place's owner terminal sessions — the place from the `conversationId`/`projectId`/`workspace` query — as `{ "data": [{ "id", "cwd", "state", "viewers" }], "placeUsed", "placeMax", "totalUsed", "totalMax" }`; `state` is `live` or `exited`, `viewers` counts attached sockets. `DELETE` kills the session for every viewer (`204`); an unknown id, or one of another place, is `404`. |
@@ -772,6 +772,13 @@ not know it, minus a 4k-token answer reserve and a 5% margin, with the diff
 excerpts taking what the other sections leave, small files whole and large
 ones shared evenly. It never commits or stages. Without a utility model it
 answers `409 utility_unassigned`.
+
+The model has five minutes to answer, then the request is a `504`. The call
+does not end with the connection that asked for it: a request from the same
+place for the same repository, with the same input, joins the call still
+running and gets its answer, so a client whose connection dropped asks again
+without paying twice. Changing what is staged makes a new call. An answer is
+not kept once the call ends.
 
 ### Native slash commands
 

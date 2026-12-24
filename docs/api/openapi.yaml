@@ -7153,6 +7153,10 @@ paths:
         only fills the message: nothing is staged, committed, or saved. With
         no staged changes the answer is `409 conflict`. Without a utility
         model the answer is `409 utility_unassigned`.
+
+        The model has five minutes, then the answer is `504`. The call
+        outlives a dropped connection: the same request with the same staged
+        changes joins the call still running.
       parameters:
         - $ref: "#/components/parameters/PlaceConversation"
         - $ref: "#/components/parameters/PlaceProject"

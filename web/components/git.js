@@ -4,7 +4,7 @@
 // answers and never guesses a state. A path is only operable while the reading
 // holds it, so a move the pane did not see is refused by the server, not by a
 // rule copied here.
-import { html, useEffect, useMemo, useRef, useState } from '/vendor/preact/htm-preact.mjs';
+import { html, useEffect, useLayoutEffect, useMemo, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { api, errorText } from '../lib/api.js';
 import { askConfirm, emit } from '../lib/store.js';
 import { changeBadge, changeDeleted, changeName, changeTone, commitBlock, repoChoices, splitChanges, useGitRepos } from '../lib/git.js';
@@ -449,8 +449,8 @@ function DiffDialog({ place, root, target, onClose }) {
     !(d.after?.missing && !d.before?.missing) && { title: 'After', side: d.after, rows: sides.right, tone: 'add' },
   ].filter(Boolean) : [];
   const textual = panels.some(textSide);
-  // From md up the text sides share one box, so their rows stay level when a
-  // wrapped line makes one side taller; below md each side is its own box.
+  // From md up the text sides share one DiffText — it lays the two out
+  // itself; below md each side is its own box.
   const boxes = wide && panels.every(textSide) ? [panels] : panels.map((p) => [p]);
   return html`<${Dialog} open=${!!target} onClose=${onClose} size="wide" title=${path || 'Diff'}
     footer=${html`<${Button} onClick=${onClose}>Close<//>`}>
@@ -482,16 +482,130 @@ const textSide = (p) => !p.side?.missing && !mediaKind(p.side?.mediaType) && !p.
 // diffTint marks a changed row on its side: removed lines red, added green.
 const diffTint = { del: 'bg-bad/10', add: 'bg-ok/10' };
 
-// DiffText draws the text sides as one grid of rows, so a row's sides sit side
-// by side and share a height however many lines wrap. Without wrap each column
-// sizes to its widest line and the box scrolls sideways; with wrap the columns
-// split the width.
+// DiffCell is the one row-cell renderer both layouts share: the line number
+// and the line's text on one row, tinted when the row is a change on that
+// side. border draws the divider between grid columns. Its classes are the
+// plain .diff-* rules in app.css: this renders inside the measured dialog.
+function DiffCell({ column, row, border }) {
+  return html`<span class=${cx('diff-row', border && 'border-l border-line', row.kind === column.tone && diffTint[column.tone])}>
+    <span class="diff-num text-faint">${row.line || ''}</span>
+    <span class="diff-line">${row.text === '' ? ' ' : row.text}</span>
+  </span>`;
+}
+
+// firstChangeRow is the row a diff opens on: the first change with three
+// rows of context above it. A row changed when any column's kind is that
+// column's tone; no change — or a single-side file — is row 0.
+function firstChangeRow(columns) {
+  if (columns.length < 2) return 0;
+  const rows = Math.max(...columns.map((c) => c.rows.length));
+  for (let i = 0; i < rows; i++) {
+    if (columns.some((c) => c.rows[i] && c.rows[i].kind === c.tone)) return Math.max(0, i - 3);
+  }
+  return 0;
+}
+
+// DiffText draws the text sides. With Wrap — or a single side — they stay one
+// grid of rows inside one scroll box, so a wrapped line keeps its row level.
+// Without Wrap and two sides, each side gets half the width and its own
+// scroller: rows are a fixed height so row N is level on both, the two scroll
+// together, and a long line scrolls sideways inside its own side instead of
+// pushing the other off screen.
 function DiffText({ columns, wrap }) {
-  return html`<section class="min-w-0 rounded-lg border border-line overflow-hidden">
-    <pre class="max-h-[55vh] overflow-auto text-[12px] leading-5 font-mono"><code class=${cx('grid', !wrap && 'w-max min-w-full')}
-      style=${{ gridTemplateColumns: `repeat(${columns.length}, ${wrap ? 'minmax(0, 1fr)' : 'minmax(max-content, 1fr)'})` }}>${columns.map((c, j) => html`<span key=${'h' + j}
-      class=${cx('sticky top-0 z-10 flex items-center h-7 px-2.5 bg-raised border-b border-line font-sans text-[11px] uppercase tracking-wide text-faint', j && 'border-l')}>${c.title}</span>`)}${columns[0].rows.map((_, i) => html`<span key=${i} class="contents">${columns.map((c, j) => html`<span key=${j}
-      class=${cx('flex min-w-0', j && 'border-l border-line', c.rows[i].kind === c.tone && diffTint[c.tone])}><span class="w-9 shrink-0 pr-2 text-right text-faint select-none">${c.rows[i].line || ''}</span><span class=${cx('min-w-0', wrap ? 'whitespace-pre-wrap break-words' : 'whitespace-pre')}>${c.rows[i].text === '' ? ' ' : c.rows[i].text}</span></span>`)}</span>`)}</code></pre>
+  const pair = columns.length === 2 && !wrap;
+  const section = useRef(null);
+  const pre = useRef(null);
+  // opened is the rows array the scroll position was settled for; pos is the
+  // owner's last scroll place, kept across a Wrap toggle; mark is the side
+  // and values this component last wrote to the other scroller.
+  const opened = useRef(null);
+  const pos = useRef({ top: 0, left: 0 });
+  const mark = useRef({ side: -1, top: 0, left: 0 });
+  // scrollers is the pair layout's two <pre>s in column order.
+  const scrollers = () => [...(section.current?.querySelectorAll('pre') || [])];
+  // onPairScroll keeps the pair sides level both ways. The echo of a position
+  // just written is ignored: an event from the side last set that still holds
+  // the written values is the echo, not the owner scrolling — without the
+  // guard a late echo would pull the owner's side back to a stale place.
+  const onPairScroll = (j) => (e) => {
+    const el = e.currentTarget;
+    const top = el.scrollTop || 0;
+    const left = el.scrollLeft || 0;
+    pos.current = { top, left };
+    const m = mark.current;
+    if (m.side === j && top === m.top && left === m.left) return;
+    const other = scrollers()[1 - j];
+    if (!other) return;
+    other.scrollTop = top;
+    other.scrollLeft = left;
+    // A side that cannot scroll as far clamps the value; its echo must still
+    // be recognised, so the mark stores what the other side really took.
+    mark.current = { side: 1 - j, top: other.scrollTop, left: other.scrollLeft };
+  };
+  const recordScroll = (e) => {
+    pos.current = { top: e.currentTarget.scrollTop || 0, left: e.currentTarget.scrollLeft || 0 };
+  };
+  useLayoutEffect(() => {
+    const root = section.current;
+    if (!root) return;
+    const rows = columns[0].rows;
+    const targets = pair ? scrollers() : [pre.current];
+    // cell is the first column's cell element of row n in the current
+    // layout: the row itself in the pair, the row's first cell inside its
+    // contents wrapper in the grid.
+    const cell = (n) => {
+      const code = root.querySelector('pre code');
+      if (!code) return null;
+      if (pair) return code.children[n] || null;
+      const row = [...code.children].filter((c) => c.classList.contains('contents'))[n];
+      return row?.firstElementChild || null;
+    };
+    if (pair) {
+      // The rows' styles are plain CSS in app.css, because this measures
+      // before Tailwind has compiled a new class.
+      // Equal content width: each code is read at its natural width —
+      // max-content is set first so the last measure cannot feed back —
+      // then both are pinned to the wider one, so the two scroll the same.
+      const codes = [...root.querySelectorAll('pre code')];
+      let widest = 0;
+      for (const el of codes) {
+        el.style.width = 'max-content';
+        widest = Math.max(widest, el.scrollWidth || 0);
+      }
+      for (const el of codes) el.style.width = `max(100%, ${widest}px)`;
+    }
+    if (opened.current !== rows) {
+      // Once per opened diff: open on the first change with three rows of
+      // context above it. The offset is measured, not assumed — a wrapped
+      // line above the change is taller than one row.
+      opened.current = rows;
+      const row = firstChangeRow(columns);
+      const a = cell(row);
+      const b = cell(0);
+      const top = a && b ? a.offsetTop - b.offsetTop : 0;
+      pos.current = { top, left: 0 };
+      mark.current = { side: -1, top: 0, left: 0 };
+      for (const el of targets) if (el) el.scrollTop = top;
+      return;
+    }
+    // Same diff, possibly the other layout after a Wrap toggle: keep the
+    // owner's place instead of jumping back to the first change.
+    for (const el of targets) if (el) {
+      el.scrollTop = pos.current.top;
+      el.scrollLeft = pos.current.left;
+    }
+  }, [columns[0].rows, pair]);
+  return html`<section ref=${section} class="min-w-0 rounded-lg border border-line overflow-hidden">
+    ${pair
+      ? html`<div class="grid" style=${{ gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' }}>${columns.map((c, j) => html`<div key=${c.title}
+        class=${cx('min-w-0 flex flex-col', j && 'border-l border-line')}>
+        <div class="flex items-center h-7 px-2.5 bg-raised border-b border-line font-sans text-[11px] uppercase tracking-wide text-faint">${c.title}</div>
+        <pre tabindex="0" role="region" aria-label=${c.title} onScroll=${onPairScroll(j)}
+          class="diff-text font-mono pair"><code>${c.rows.map((row, i) => html`<${DiffCell} key=${i} column=${c} row=${row} />`)}</code></pre>
+      </div>`)}</div>`
+      : html`<pre ref=${pre} onScroll=${recordScroll} class=${cx('diff-text font-mono', wrap && 'wrap')}><code class=${cx('grid', !wrap && 'w-max min-w-full')}
+        style=${{ gridTemplateColumns: `repeat(${columns.length}, ${wrap ? 'minmax(0, 1fr)' : 'minmax(max-content, 1fr)'})` }}>${columns.map((c, j) => html`<span key=${'h' + j}
+        class=${cx('sticky top-0 z-10 flex items-center h-7 px-2.5 bg-raised border-b border-line font-sans text-[11px] uppercase tracking-wide text-faint', j && 'border-l')}>${c.title}</span>`)}${columns[0].rows.map((_, i) => html`<span key=${i} class="contents">${columns.map((c, j) => html`<${DiffCell} key=${j} column=${c} row=${c.rows[i]} border=${j > 0} />`)}</span>`)}</code></pre>`}
     ${columns.some((c) => c.side.truncated) && html`<p class="px-3 py-2 text-[11px] text-faint">Showing the first 256 KiB.</p>`}
   </section>`;
 }

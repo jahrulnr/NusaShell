@@ -1,7 +1,7 @@
 import { calls, mockApi } from './env.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { api, ApiError, errorText, onUnauthenticated, request, setCsrf } from '../lib/api.js';
+import { api, ApiError, errorText, onUnauthenticated, rejoin, request, setCsrf } from '../lib/api.js';
 
 test('a failed call becomes an ApiError with the server\'s code and detail', async () => {
   mockApi({ 'GET /api/providers': [409, { code: 'conflict', detail: 'name taken', title: 'Conflict' }] });
@@ -201,4 +201,54 @@ test('a signal already aborted rejects without calling fetch', async () => {
   } finally {
     globalThis.fetch = fetch;
   }
+});
+
+test('rejoin asks again after a late network drop and returns the answer', async () => {
+  let calls = 0;
+  const ask = async () => {
+    calls++;
+    if (calls === 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      throw new ApiError(0, 'network', 'dropped');
+    }
+    return 'joined';
+  };
+  assert.equal(await rejoin(ask, { droppedAfter: 5, pause: 1, tries: 5 }), 'joined');
+  assert.equal(calls, 2);
+});
+
+test('rejoin does not retry a failure sooner than the drop window', async () => {
+  let calls = 0;
+  const ask = async () => {
+    calls++;
+    throw new ApiError(0, 'network', 'the server was not there');
+  };
+  await assert.rejects(rejoin(ask, { droppedAfter: 50, pause: 1, tries: 5 }),
+    (err) => err.code === 'network');
+  assert.equal(calls, 1);
+});
+
+test('rejoin does not retry a late timeout or a server answer', async () => {
+  for (const err of [new ApiError(0, 'timeout', 'too slow'), new ApiError(504, 'http_504', 'the utility model did not answer in time')]) {
+    let calls = 0;
+    const ask = async () => {
+      calls++;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      throw err;
+    };
+    await assert.rejects(rejoin(ask, { droppedAfter: 1, pause: 1, tries: 5 }), (e) => e === err);
+    assert.equal(calls, 1);
+  }
+});
+
+test('rejoin gives up after its tries', async () => {
+  let calls = 0;
+  const ask = async () => {
+    calls++;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    throw new ApiError(0, 'network', 'dropped');
+  };
+  await assert.rejects(rejoin(ask, { droppedAfter: 1, pause: 1, tries: 3 }),
+    (err) => err.code === 'network');
+  assert.equal(calls, 3);
 });

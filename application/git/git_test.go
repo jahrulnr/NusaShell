@@ -8,7 +8,10 @@ import (
 	"log/slog"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 	"unicode/utf8"
 
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
@@ -22,8 +25,11 @@ import (
 const folder = "/w/repo"
 
 // fakeGit is the host's git as a test scripts it. Each answer is set by the
-// test, and every call is recorded in order.
+// test, and every call is recorded in order. The mutex guards the recorded
+// calls and the read counters: joined Message requests still run their own
+// repository reads concurrently.
 type fakeGit struct {
+	mu    sync.Mutex
 	calls []string
 
 	located   map[string]dservice.GitRepo
@@ -63,6 +69,8 @@ type fakeGit struct {
 }
 
 func (f *fakeGit) record(name string, args ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.calls = append(f.calls, strings.Join(append([]string{name}, args...), " "))
 }
 
@@ -88,6 +96,8 @@ func (f *fakeGit) Locate(_ context.Context, dir string) (dservice.GitRepo, error
 
 func (f *fakeGit) Status(_ context.Context, root string) (dservice.GitStatus, error) {
 	f.record("Status", root)
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if f.statusErr != nil {
 		return dservice.GitStatus{}, f.statusErr
 	}
@@ -131,7 +141,9 @@ func (f *fakeGit) Delete(_ context.Context, root string, paths []string) error {
 
 func (f *fakeGit) Content(_ context.Context, root, path string, rev dservice.GitRevision, limit int) (dservice.GitFile, error) {
 	f.record("Content", root, path, string(rev))
+	f.mu.Lock()
 	f.contentLimits = append(f.contentLimits, limit)
+	f.mu.Unlock()
 	if f.contentErr != nil {
 		return dservice.GitFile{}, f.contentErr
 	}
@@ -140,6 +152,8 @@ func (f *fakeGit) Content(_ context.Context, root, path string, rev dservice.Git
 
 func (f *fakeGit) Staged(_ context.Context, root string, limit int) (string, bool, error) {
 	f.record("Staged", root)
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.stagedLimit = limit
 	return f.stagedOut, f.stagedCut, f.stagedErr
 }
@@ -180,7 +194,11 @@ func (f *fakePlaces) Roots(context.Context, appconversation.Place) (drepo.Worksp
 }
 
 // fakeText is the utility model: one canned answer, and what it was asked.
+// The recorded fields are mutex-guarded: joined Message requests still run
+// their own pre-model reads, and differently keyed calls run Utility
+// concurrently.
 type fakeText struct {
+	mu                           sync.Mutex
 	answer, convID, system, user string
 	err                          error
 	calls                        int
@@ -193,16 +211,27 @@ type fakeText struct {
 	// whether it declared at all.
 	content  []string
 	declared bool
+
+	// utility, when set, answers instead of the canned fields. It runs on the
+	// model call's own goroutine and may block on the test's channels.
+	utility func(ctx context.Context, convID, system, user string) (string, error)
 }
 
 func (f *fakeText) Utility(ctx context.Context, convID, system, user string) (string, error) {
+	f.mu.Lock()
 	f.calls++
 	f.content, f.declared = dservice.ContentProjects(ctx), dservice.ContentDeclared(ctx)
 	f.convID, f.system, f.user = convID, system, user
+	f.mu.Unlock()
+	if f.utility != nil {
+		return f.utility(ctx, convID, system, user)
+	}
 	return f.answer, f.err
 }
 
 func (f *fakeText) UtilityWindow(context.Context) (int, int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.windowCalls++
 	return f.window, f.maxOutput, f.windowErr
 }
@@ -213,7 +242,9 @@ type fakeProjects struct {
 	err  error
 }
 
-func (f *fakeProjects) List(context.Context) ([]aggregate.Project, error) { return f.list, f.err }
+func (f *fakeProjects) List(context.Context) ([]aggregate.Project, error) {
+	return f.list, f.err
+}
 
 // rig wires the use case over the fakes. The fakes stay reachable so a test
 // can change an answer after New, which is also how settings reach the app.
@@ -244,6 +275,22 @@ func newRig(roots ...string) *rig {
 }
 
 var thread = appconversation.Place{ConversationID: "c_thread"}
+
+type messageResult struct {
+	got string
+	err error
+}
+
+// messageAsync runs Message on its own goroutine; the buffered channel keeps
+// the goroutine from leaking when a test stops reading early.
+func messageAsync(a *App, ctx context.Context, p appconversation.Place, root string) chan messageResult {
+	done := make(chan messageResult, 1)
+	go func() {
+		got, err := a.Message(ctx, p, root)
+		done <- messageResult{got, err}
+	}()
+	return done
+}
 
 func status(changes ...dservice.GitChange) dservice.GitStatus {
 	return dservice.GitStatus{Root: folder, Branch: "main", Changes: changes}
@@ -1093,6 +1140,151 @@ func TestMessage(t *testing.T) {
 		}
 		if !strings.Contains(r.text.user, "Recent commits: none") {
 			t.Fatalf("user text lacks the empty commits section: %q", r.text.user)
+		}
+	})
+
+	// A browser can drop a silent connection while the model writes; the call
+	// itself is shared, so the same question asked again joins it.
+	t.Run("a canceled request leaves the shared call running for the next", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			r := newRig()
+			r.git.stagedOut = "+x\n"
+			r.git.statuses = []dservice.GitStatus{status()}
+			entered := make(chan struct{}, 1)
+			gate := make(chan struct{})
+			modelErr := make(chan error, 1)
+			r.text.utility = func(ctx context.Context, convID, system, user string) (string, error) {
+				entered <- struct{}{}
+				<-gate
+				modelErr <- ctx.Err()
+				return "shared message", nil
+			}
+			ctx1, cancel1 := context.WithCancel(context.Background())
+			res1 := messageAsync(r.app, ctx1, thread, folder)
+			<-entered
+			res2 := messageAsync(r.app, context.Background(), thread, folder)
+			synctest.Wait() // the second request finished its reads and joined the call
+			cancel1()
+			got1 := <-res1
+			wantAppError(t, got1.err, 408, "the request was canceled")
+			if got1.got != "" {
+				t.Fatalf("canceled request answered %q", got1.got)
+			}
+			close(gate)
+			got2 := <-res2
+			if got2.err != nil || got2.got != "shared message" {
+				t.Fatalf("joined request = %q, %v", got2.got, got2.err)
+			}
+			if r.text.calls != 1 {
+				t.Fatalf("utility model was asked %d times, want 1", r.text.calls)
+			}
+			if err := <-modelErr; err != nil {
+				t.Fatalf("the model call's context was canceled: %v", err)
+			}
+		})
+	})
+
+	t.Run("a different prompt is a different call", func(t *testing.T) {
+		r := newRig()
+		r.git.stagedOut = "diff --git a/x.go b/x.go\n+x\n"
+		r.git.statsOut = []dservice.GitStat{{Path: "x.go", Added: 1}}
+		r.git.statuses = []dservice.GitStatus{status()}
+		entered := make(chan string, 2)
+		gate := make(chan struct{})
+		r.text.utility = func(ctx context.Context, convID, system, user string) (string, error) {
+			entered <- user
+			<-gate
+			if strings.Contains(user, "+x") {
+				return "first", nil
+			}
+			return "second", nil
+		}
+		res1 := messageAsync(r.app, context.Background(), thread, folder)
+		<-entered // the first request's reads are done; its model call is running
+		r.git.mu.Lock()
+		r.git.stagedOut = "diff --git a/x.go b/x.go\n+y\n"
+		r.git.mu.Unlock()
+		res2 := messageAsync(r.app, context.Background(), thread, folder)
+		<-entered
+		close(gate)
+		got1 := <-res1
+		got2 := <-res2
+		if got1.err != nil || got1.got != "first" {
+			t.Fatalf("first request = %q, %v", got1.got, got1.err)
+		}
+		if got2.err != nil || got2.got != "second" {
+			t.Fatalf("second request = %q, %v", got2.got, got2.err)
+		}
+		if r.text.calls != 2 {
+			t.Fatalf("utility model was asked %d times, want 2", r.text.calls)
+		}
+	})
+
+	t.Run("a finished call is not cached", func(t *testing.T) {
+		r := newRig()
+		r.git.stagedOut = "+x\n"
+		r.git.statuses = []dservice.GitStatus{status()}
+		r.text.answer = "again"
+		for i := 0; i < 2; i++ {
+			got, err := r.app.Message(ctx, thread, folder)
+			if err != nil || got != "again" {
+				t.Fatalf("call %d = %q, %v", i, got, err)
+			}
+		}
+		if r.text.calls != 2 {
+			t.Fatalf("utility model was asked %d times, want 2", r.text.calls)
+		}
+	})
+
+	t.Run("a failed call gives its error to every waiter", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			r := newRig()
+			r.git.stagedOut = "+x\n"
+			r.git.statuses = []dservice.GitStatus{status()}
+			entered := make(chan struct{}, 1)
+			gate := make(chan struct{})
+			r.text.utility = func(ctx context.Context, convID, system, user string) (string, error) {
+				entered <- struct{}{}
+				<-gate
+				return "", context.DeadlineExceeded
+			}
+			res1 := messageAsync(r.app, context.Background(), thread, folder)
+			<-entered
+			res2 := messageAsync(r.app, context.Background(), thread, folder)
+			synctest.Wait() // the second request finished its reads and joined the call
+			close(gate)
+			for i, res := range []chan messageResult{res1, res2} {
+				got := <-res
+				wantAppError(t, got.err, 504, "the utility model did not answer in time")
+				if got.got != "" {
+					t.Fatalf("waiter %d answered %q", i, got.got)
+				}
+			}
+			if r.text.calls != 1 {
+				t.Fatalf("utility model was asked %d times, want 1", r.text.calls)
+			}
+		})
+	})
+
+	t.Run("the model call's deadline is the message timeout, not the request's", func(t *testing.T) {
+		r := newRig()
+		r.git.stagedOut = "+x\n"
+		r.git.statuses = []dservice.GitStatus{status()}
+		deadline := make(chan time.Duration, 1)
+		r.text.utility = func(ctx context.Context, convID, system, user string) (string, error) {
+			dl, ok := ctx.Deadline()
+			if !ok {
+				deadline <- -1
+			} else {
+				deadline <- time.Until(dl)
+			}
+			return "ok", nil
+		}
+		if _, err := r.app.Message(ctx, thread, folder); err != nil {
+			t.Fatal(err)
+		}
+		if d := <-deadline; d <= 4*time.Minute {
+			t.Fatalf("model call deadline is %s away, want over 4 minutes", d)
 		}
 	})
 }

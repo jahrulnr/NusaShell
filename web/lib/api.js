@@ -97,6 +97,26 @@ export async function request(method, path, { body, timeout = TIMEOUT_MS, signal
   return data;
 }
 
+// A request the server answers only when a model is done waits in silence, and
+// a browser may drop such a connection when the computer's network changes
+// (Firefox does, for 127.0.0.1 too). rejoin asks again after a drop, so it is
+// only for a request the server joins to the work already running. A failure
+// sooner than DROPPED_AFTER_MS means the server was not there: no retry.
+const DROPPED_AFTER_MS = 3_000;
+const REJOIN_PAUSE_MS = 1_000;
+const REJOIN_TRIES = 5;
+export async function rejoin(ask, { droppedAfter = DROPPED_AFTER_MS, pause = REJOIN_PAUSE_MS, tries = REJOIN_TRIES } = {}) {
+  for (let n = 1; ; n++) {
+    const asked = Date.now();
+    try {
+      return await ask();
+    } catch (e) {
+      if (e?.code !== 'network' || Date.now() - asked < droppedAfter || n >= tries) throw e;
+    }
+    await new Promise((resolve) => setTimeout(resolve, pause));
+  }
+}
+
 const q = (params) => {
   const s = new URLSearchParams();
   for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== '') s.set(k, v);
@@ -634,8 +654,8 @@ export const api = {
   gitPull: (place, body) => request('POST', '/api/git/pull' + q(place), { body, timeout: LONG_TIMEOUT_MS }),
   gitPush: (place, body) => request('POST', '/api/git/push' + q(place), { body, timeout: LONG_TIMEOUT_MS }),
   // message asks the utility model for a commit message for the staged
-  // changes; it never commits.
-  gitMessage: (place, body) => request('POST', '/api/git/message' + q(place), { body, timeout: LONG_TIMEOUT_MS }),
+  // changes; it never commits. A dropped connection asks again and joins the call.
+  gitMessage: (place, body) => rejoin(() => request('POST', '/api/git/message' + q(place), { body, timeout: LONG_TIMEOUT_MS })),
   // enhance asks the utility model to rewrite one instruction field's
   // draft; the answer is text only — the form's own Save stores it.
   enhance: (body) => request('POST', '/api/enhance', { body, timeout: LONG_TIMEOUT_MS }),

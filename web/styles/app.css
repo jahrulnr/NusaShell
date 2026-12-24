@@ -572,3 +572,15 @@
 :root:has(dialog[open], :popover-open, [data-overlay], .ss-content.ss-open) .window-drag {
   -webkit-app-region: no-drag;
 }
+
+/* The rows of the Git diff dialog. They are plain CSS, not utilities: the
+   Tailwind browser build styles a class only after it first appears, and the
+   dialog measures its rows before that, to give both sides one width and to
+   open at the first change. */
+.diff-text { max-height: 55vh; overflow: auto; font-size: 12px; line-height: 20px; }
+.diff-row { display: flex; min-width: 0; }
+.diff-num { flex: none; width: 36px; padding-right: 8px; text-align: right; user-select: none; }
+.diff-line { min-width: 0; padding-right: 8px; white-space: pre; }
+.diff-text.wrap .diff-line { white-space: pre-wrap; overflow-wrap: break-word; }
+.diff-text.pair code { display: block; }
+.diff-text.pair .diff-row { height: 20px; }

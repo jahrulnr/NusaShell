@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sync/singleflight"
+
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
@@ -58,6 +60,8 @@ type App struct {
 	text     Text
 	projects Projects
 	log      *slog.Logger
+	// writing shares one model call between identical Message requests.
+	writing singleflight.Group
 }
 
 // New builds the use case over the host's git, the place's folders, and the
@@ -87,8 +91,11 @@ const (
 	localTimeout = 30 * time.Second
 	// networkTimeout bounds a pull or a push.
 	networkTimeout = 2 * time.Minute
-	// messageTimeout bounds a commit message, which waits on the utility model.
-	messageTimeout = 2 * time.Minute
+	// messageTimeout bounds the model call behind a commit message. It stays
+	// under the ten minutes the browser waits, and above the provider
+	// adapters' own idle limits, so a slow model finishes and a stalled one
+	// fails with its own error first.
+	messageTimeout = 5 * time.Minute
 )
 
 // RepoView is one of the place's folders and whether the host's git serves it.
@@ -426,8 +433,8 @@ func (a *App) Push(ctx context.Context, p appconversation.Place, root string) (O
 // changes. The prompt is sized to the model's context window: the file list
 // and recent commits always fit, and the diff excerpts take what remains.
 // It never commits and never stages.
-func (a *App) Message(ctx context.Context, p appconversation.Place, root string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, messageTimeout)
+func (a *App) Message(request context.Context, p appconversation.Place, root string) (string, error) {
+	ctx, cancel := context.WithTimeout(request, localTimeout)
 	defer cancel()
 	listed, repo, err := a.locate(ctx, p, root)
 	if err != nil {
@@ -471,10 +478,26 @@ func (a *App) Message(ctx context.Context, p appconversation.Place, root string)
 	if err != nil {
 		return "", err
 	}
-	ctx = dservice.WithContentOf(dservice.WithoutProjectContent(ctx), dservice.ProjectsHolding(projects, listed, repo.Root)...)
-	answer, err := a.text.Utility(ctx, p.ConversationID, system, user)
-	if err != nil {
-		return "", appconversation.UtilityError(err)
+	// The call outlives the request that started it: a browser can drop a
+	// silent connection while the model writes, and the same question asked
+	// again joins the running call instead of paying for a second one. The
+	// prompt is part of the key, so a changed index is a new call.
+	call := dservice.WithContentOf(dservice.WithoutProjectContent(context.WithoutCancel(ctx)), dservice.ProjectsHolding(projects, listed, repo.Root)...)
+	key := strings.Join([]string{p.ConversationID, listed, repo.Root, user}, "\x00")
+	written := a.writing.DoChan(key, func() (any, error) {
+		call, cancel := context.WithTimeout(call, messageTimeout)
+		defer cancel()
+		return a.text.Utility(call, p.ConversationID, system, user)
+	})
+	var answer string
+	select {
+	case <-request.Done():
+		return "", appconversation.UtilityError(request.Err())
+	case res := <-written:
+		if res.Err != nil {
+			return "", appconversation.UtilityError(res.Err)
+		}
+		answer = res.Val.(string)
 	}
 	message := cleanMessage(answer)
 	if message == "" {

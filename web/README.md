@@ -406,11 +406,13 @@ not-found view (`MissingView`).
   a staged row, index→working tree otherwise, HEAD→working tree for a
   conflict). A side the revision does not hold (a new file's before, a
   deleted file's after) is not drawn: the side that exists takes the full
-  width. From md up, text sides share one scroll box as one grid, so a row's
-  sides sit side by side at one height and a wrapped line on one side never
-  pushes the other out of line; a changed row's tint spans its side's full
-  width. **Wrap** wraps long lines instead of scrolling them sideways, and it
-  stays on while the pane is open. Below md each side is its own box. Images
+  width. From md up, two text sides always get half the width each, however
+  long their lines are: each side scrolls in its own box and the two scroll
+  together both ways, so a row's sides stay level. The dialog opens at the
+  first change. **Wrap** wraps long lines instead of scrolling them sideways;
+  the sides then share one box as one grid, so a wrapped line on one side
+  never pushes the other out of line. A changed row's tint spans its side's
+  full width. Below md each side is its own box and scrolls alone. Images
   (SVG included), audio, video, and PDFs load from the selected revision into
   their own panels; each media side is bounded to 25 MiB. Discarding asks
   first and names the file; discarding an untracked path deletes it, and the
@@ -418,7 +420,9 @@ not-found view (`MissingView`).
   an icon inside it, and it grows with its text like the composer draft
   (`lib/autogrow.js`, up to 40% of the window) — it asks the
   utility model for a message from the staged diff and only fills the box
-  (its `409` names Settings → Models when none is assigned); Ctrl/⌘+Enter
+  (its `409` names Settings → Models when none is assigned), and a
+  connection that drops while the model writes is asked again (`rejoin` in
+  `lib/api.js`), which joins the running call; Ctrl/⌘+Enter
   commits through the same gate as the button. **Commit** is disabled
   without a message, without staged changes, or while a conflict is
   unresolved, and a disabled Commit names the reason on hover; Pull is
