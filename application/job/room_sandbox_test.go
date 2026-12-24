@@ -104,6 +104,8 @@ func TestSandboxedRoomToolTable(t *testing.T) {
 		{"memory_mark", mustSchema(t, "memory_mark"), false},
 		{"web_search_media", mustSchema(t, "web_search_media"), false},
 		{"web_answer", mustSchema(t, "web_answer"), false},
+		{"web_search_products", mustSchema(t, "web_search_products"), false},
+		{"web_search_places", mustSchema(t, "web_search_places"), false},
 		{"generate_image", mustSchema(t, "generate_image"), false},
 		{"generate_video", mustSchema(t, "generate_video"), false},
 		{"speak", mustSchema(t, "speak"), false},

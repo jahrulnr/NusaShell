@@ -200,7 +200,7 @@ function Sources({ d, busy, change, setSt }) {
   };
   const active = d.sources.filter((x) => x.active).length;
 
-  return html`<${Section} title="Sources" desc="The built-in metasearch asks every active source at once and merges what they find. Media sources serve web_search_media."
+  return html`<${Section} title="Sources" desc="The built-in metasearch combines results from active sources. Some sources run only when requested."
     aside=${html`<span class="text-xs text-faint shrink-0">${active} of ${d.sources.length} active</span>`}>
     <ul class=${cx(card, 'divide-y divide-line')}>
       ${d.sources.map((x) => {

@@ -216,6 +216,7 @@ var sources = []source{
 		cfg: func(c config.WebSearchConfig) (string, string) { return c.Pexels.Enabled, c.Pexels.KeyRef }},
 	{id: "youtube", label: "YouTube", env: "YOUTUBE_API_KEY", needsKey: true, media: true, keyURL: "https://console.cloud.google.com/apis/credentials", leaf: "websearch.youtube.key_ref",
 		cfg: func(c config.WebSearchConfig) (string, string) { return c.YouTube.Enabled, c.YouTube.KeyRef }},
+	{id: "google", label: "Google Cloud", env: "GOOGLE_API_KEY", keyURL: "https://console.cloud.google.com/apis/credentials", needsKey: true, leaf: "websearch.google.key_ref", cfg: func(c config.WebSearchConfig) (string, string) { return c.Google.Enabled, c.Google.KeyRef }},
 }
 
 func sourceByID(id string) (source, bool) {
@@ -228,18 +229,18 @@ func sourceByID(id string) (source, bool) {
 }
 
 // key resolves a reference: "env:NAME" reads the environment, a vault
-// reference reads the vault, and no reference lets the library read its
-// own variable (answered here as that variable's value, for status).
-// A vault entry that is gone reads as no key; the status says so.
+// reference reads the vault, and no reference reads the source's own
+// environment variable. A vault entry that is gone reads as no key; the
+// status says so. Values are trimmed — a blank resolution is no key.
 func (a *App) key(ctx context.Context, s source, ref string) (value, state string) {
 	switch {
 	case ref == "":
-		if v := os.Getenv(s.env); v != "" {
-			return "", "env" // the library reads it itself
+		if v := strings.TrimSpace(os.Getenv(s.env)); v != "" {
+			return v, "env"
 		}
 		return "", "unset"
 	case strings.HasPrefix(ref, valueobject.KeyRefEnv):
-		if v := os.Getenv(strings.TrimPrefix(ref, valueobject.KeyRefEnv)); v != "" {
+		if v := strings.TrimSpace(os.Getenv(strings.TrimPrefix(ref, valueobject.KeyRefEnv))); v != "" {
 			return v, "env"
 		}
 		return "", "missing"
@@ -254,7 +255,10 @@ func (a *App) key(ctx context.Context, s source, ref string) (value, state strin
 			}
 			return "", "missing"
 		}
-		return v, "vaulted"
+		if v = strings.TrimSpace(v); v != "" {
+			return v, "vaulted"
+		}
+		return "", "missing"
 	}
 	return "", "missing"
 }
@@ -277,6 +281,14 @@ func (a *App) WebSearchSettings(ctx context.Context) (dservice.WebSearchSettings
 		_, ref := s.cfg(c)
 		keys[s.id], _ = a.key(ctx, s, ref)
 	}
+	// Keep a missing explicit Serper, Tavily, Google, or YouTube key from
+	// falling back to the library's environment lookup. YouTube with no
+	// key of its own borrows the shared Google Cloud key.
+	googleOn := c.Google.Enabled == "on" && keys["google"] != ""
+	youtubeKey := keys["youtube"]
+	if youtubeKey == "" && c.YouTube.KeyRef == "" && googleOn {
+		youtubeKey = keys["google"]
+	}
 	st := dservice.WebSearchSettings{
 		Enabled:          c.On(),
 		Backend:          dservice.WebBackend(c.Backend),
@@ -286,11 +298,12 @@ func (a *App) WebSearchSettings(ctx context.Context) (dservice.WebSearchSettings
 		MaxRawBytes:      c.MaxRawBytes,
 		UserAgent:        c.UserAgent,
 		Brave:            dservice.WebSearchSource{Enabled: c.Brave.Enabled == "on", Key: keys["brave"]},
-		Serper:           dservice.WebSearchSource{Enabled: c.Serper.Enabled == "on", Key: keys["serper"]},
-		Tavily:           dservice.WebSearchSource{Enabled: c.Tavily.Enabled == "on", Key: keys["tavily"]},
+		Serper:           dservice.WebSearchSource{Enabled: c.Serper.Enabled == "on" && keys["serper"] != "", Key: keys["serper"]},
+		Tavily:           dservice.WebSearchSource{Enabled: c.Tavily.Enabled != "off" && keys["tavily"] != "", Key: keys["tavily"]},
 		Pixabay:          dservice.WebSearchSource{Enabled: c.Pixabay.Enabled == "on", Key: keys["pixabay"]},
 		Pexels:           dservice.WebSearchSource{Enabled: c.Pexels.Enabled == "on", Key: keys["pexels"]},
-		YouTube:          dservice.WebSearchSource{Enabled: c.YouTube.Enabled == "on", Key: keys["youtube"]},
+		YouTube:          dservice.WebSearchSource{Enabled: c.YouTube.Enabled == "on" && youtubeKey != "", Key: youtubeKey},
+		Google:           dservice.WebSearchSource{Enabled: googleOn, Key: keys["google"]},
 		GitHub: dservice.WebSearchGitHub{Enabled: c.GitHub.Enabled == "on", SearchIssues: c.GitHub.SearchIssues == "on",
 			Token: keys["github"]},
 	}
@@ -434,13 +447,25 @@ func (a *App) Status(ctx context.Context) (Status, error) {
 			MaxRawBytes: a.d.Defaults.MaxRawBytes, UserAgent: a.d.Defaults.UserAgent,
 		},
 	}
+	googleSource, _ := sourceByID("google")
+	googleKey, googleState := a.key(ctx, googleSource, c.Google.KeyRef)
+	googleOn := c.Google.Enabled == "on" && googleKey != ""
 	for _, s := range sources {
 		enabled, ref := s.cfg(c)
-		v, state := a.key(ctx, s, ref)
-		has := v != "" || state == "env"
-		view := SourceView{ID: s.id, Label: s.label, Enabled: enabled == "on", Keyed: true, NeedsKey: s.needsKey,
+		v, state := googleKey, googleState
+		if s.id != "google" {
+			v, state = a.key(ctx, s, ref)
+		}
+		has := v != ""
+		// YouTube with no key of its own runs on the shared Google Cloud
+		// key, so it does not ask for one of its own.
+		sharedYouTube := s.id == "youtube" && ref == "" && !has && googleOn
+		if s.id == "tavily" && enabled != "on" && enabled != "off" && has {
+			enabled = "on"
+		}
+		view := SourceView{ID: s.id, Label: s.label, Enabled: enabled == "on", Keyed: true, NeedsKey: s.needsKey && !sharedYouTube,
 			KeyState: state, KeyEnv: s.env, KeyURL: s.keyURL, Saved: ref != "", Media: s.media}
-		view.Active = view.Enabled && (!s.needsKey || has)
+		view.Active = view.Enabled && (!view.NeedsKey || has)
 		switch {
 		case state == "missing":
 			view.Note = "The saved key is gone — set it again."
@@ -450,6 +475,16 @@ func (a *App) Status(ctx context.Context) (Status, error) {
 			view.Note = "Uses the Brave Search API."
 		case s.id == "github" && !has:
 			view.Note = "No token: GitHub's anonymous rate limit applies."
+		case s.id == "serper":
+			view.Note = "Also supports opt-in news, Scholar, images and videos, plus product and place search."
+		case s.id == "google":
+			view.Note = "One key for Developer Knowledge, Books, Fact Check, and YouTube. Enable the APIs in Google Cloud first."
+		case sharedYouTube:
+			if view.Enabled {
+				view.Note = "Uses the shared Google Cloud key."
+			} else {
+				view.Note = "Can use the shared Google Cloud key."
+			}
 		}
 		out.Sources = append(out.Sources, view)
 	}
@@ -533,7 +568,7 @@ var editable = map[string]bool{
 	"enabled": true, "backend": true, "provider": true, "model": true, "agent": true, "agent_options": true, "limit": true, "timeout": true,
 	"max_response_bytes": true, "max_raw_bytes": true, "user_agent": true,
 	"brave.enabled": true, "serper.enabled": true, "tavily.enabled": true,
-	"pixabay.enabled": true, "pexels.enabled": true, "youtube.enabled": true,
+	"pixabay.enabled": true, "pexels.enabled": true, "youtube.enabled": true, "google.enabled": true,
 	"github.enabled": true, "github.search_issues": true,
 }
 

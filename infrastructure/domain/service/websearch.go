@@ -44,6 +44,7 @@ type WebSearchSettings struct {
 	Pixabay          WebSearchSource
 	Pexels           WebSearchSource
 	YouTube          WebSearchSource
+	Google           WebSearchSource
 	GitHub           WebSearchGitHub
 }
 

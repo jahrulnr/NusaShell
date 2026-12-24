@@ -102,7 +102,7 @@ func sourceIn(t *testing.T, st Status, id string) SourceView {
 
 func TestDefaultsWithoutKeys(t *testing.T) {
 	for _, env := range []string{"BRAVE_SEARCH_API_KEY", "SERPER_API_KEY", "TAVILY_API_KEY", "GITHUB_TOKEN",
-		"PIXABAY_API_KEY", "PEXELS_API_KEY", "YOUTUBE_API_KEY"} {
+		"PIXABAY_API_KEY", "PEXELS_API_KEY", "YOUTUBE_API_KEY", "GOOGLE_API_KEY"} {
 		t.Setenv(env, "")
 	}
 	app, _, _ := newApp(t)
@@ -122,6 +122,12 @@ func TestDefaultsWithoutKeys(t *testing.T) {
 		if !s.Keyed || !s.NeedsKey || !s.Media || s.Enabled || s.Active || s.KeyState != "unset" {
 			t.Fatalf("%s = %+v", id, s)
 		}
+	}
+	if tv := sourceIn(t, st, "tavily"); tv.Enabled || tv.Active || !tv.NeedsKey || tv.KeyState != "unset" {
+		t.Fatalf("tavily = %+v", tv)
+	}
+	if g := sourceIn(t, st, "google"); !g.Keyed || !g.NeedsKey || g.Media || g.Enabled || g.Active || g.KeyState != "unset" {
+		t.Fatalf("google = %+v", g)
 	}
 	for _, id := range []string{"openverse", "commons", "internetarchive"} {
 		if s := sourceIn(t, st, id); !s.Fixed || !s.Media || !s.Enabled || !s.Active {
@@ -147,6 +153,7 @@ func TestKeyedSourcesCarryKeyURL(t *testing.T) {
 		"pixabay": "https://pixabay.com/api/docs/",
 		"pexels":  "https://www.pexels.com/api/",
 		"youtube": "https://console.cloud.google.com/apis/credentials",
+		"google":  "https://console.cloud.google.com/apis/credentials",
 	}
 	for id, url := range want {
 		if s := sourceIn(t, st, id); !s.Keyed || s.KeyURL != url {
@@ -624,5 +631,176 @@ func TestProviderBackendBindsAccountID(t *testing.T) {
 	}
 	if resolved.Provider.AccountID != "acct-1" || resolved.Provider.APIKey != "at-1" {
 		t.Fatalf("provider = %+v", resolved.Provider)
+	}
+}
+
+// Tavily's "auto" follows the key: the implicit environment variable turns
+// it on in the status and the resolved settings, an explicit off vetoes
+// it, and an explicit reference that resolves to nothing does not let the
+// library's own environment read take over.
+func TestTavilyAutoFollowsTheKey(t *testing.T) {
+	t.Setenv("TAVILY_API_KEY", "tv-env")
+	t.Setenv("TAVILY_MISSING", "")
+	app, _, _ := newApp(t)
+	ctx := context.Background()
+
+	st, err := app.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tv := sourceIn(t, st, "tavily"); !tv.Enabled || !tv.Active || tv.KeyState != "env" {
+		t.Fatalf("tavily with env key = %+v", tv)
+	}
+	resolved, err := app.WebSearchSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !resolved.Tavily.Enabled || resolved.Tavily.Key != "tv-env" {
+		t.Fatalf("resolved tavily = %+v", resolved.Tavily)
+	}
+
+	if _, err := app.d.Settings.SetMany(map[string]string{"websearch.tavily.enabled": "off"}); err != nil {
+		t.Fatal(err)
+	}
+	app.forget()
+	st, _ = app.Status(ctx)
+	if tv := sourceIn(t, st, "tavily"); tv.Enabled || tv.Active {
+		t.Fatalf("tavily after off = %+v", tv)
+	}
+	resolved, _ = app.WebSearchSettings(ctx)
+	if resolved.Tavily.Enabled {
+		t.Fatal("tavily stayed on after explicit off")
+	}
+
+	// Point the reference at a variable that is not set while the
+	// implicit one still is: the source stays off rather than silently
+	// reading TAVILY_API_KEY behind the owner's back.
+	if _, err := app.d.Settings.SetMany(map[string]string{
+		"websearch.tavily.enabled": "auto",
+		"websearch.tavily.key_ref": "env:TAVILY_MISSING",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	app.forget()
+	resolved, _ = app.WebSearchSettings(ctx)
+	if resolved.Tavily.Enabled || resolved.Tavily.Key != "" {
+		t.Fatalf("tavily with a broken reference = %+v", resolved.Tavily)
+	}
+	st, _ = app.Status(ctx)
+	if tv := sourceIn(t, st, "tavily"); tv.KeyState != "missing" || tv.Enabled || tv.Active {
+		t.Fatalf("tavily broken reference = %+v", tv)
+	}
+}
+
+// The shared Google Cloud key is a credential like any other: stored in
+// the vault, turned on with it, carried into the resolved settings for
+// the runtime — and never serialized into the status.
+func TestGoogleKeyStaysOutOfStatus(t *testing.T) {
+	t.Setenv("GOOGLE_API_KEY", "")
+	app, secrets, _ := newApp(t)
+	ctx := context.Background()
+	st, err := app.SetKey(ctx, "google", "gcp-secret-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := sourceIn(t, st, "google")
+	if !g.Keyed || !g.Enabled || !g.Active || !g.NeedsKey || g.KeyState != "vaulted" || g.Media {
+		t.Fatalf("google = %+v", g)
+	}
+	if secrets[drepo.WebSearchSecretKey("google")] != "gcp-secret-1" {
+		t.Fatalf("vault = %v", secrets)
+	}
+	out, err := json.Marshal(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(out), "gcp-secret-1") {
+		t.Fatalf("status leaks the key: %s", out)
+	}
+	resolved, err := app.WebSearchSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !resolved.Google.Enabled || resolved.Google.Key != "gcp-secret-1" {
+		t.Fatalf("resolved google = %+v", resolved.Google)
+	}
+}
+
+// YouTube borrows the shared Google Cloud key only while it has no key
+// reference of its own and Google is on; a dedicated key wins, an
+// explicit missing reference does not borrow, and turning Google off
+// removes the fallback.
+func TestYouTubeSharesTheGoogleKey(t *testing.T) {
+	t.Setenv("YOUTUBE_API_KEY", "")
+	t.Setenv("GOOGLE_API_KEY", "")
+	t.Setenv("YOUTUBE_MISSING", "")
+	app, _, _ := newApp(t)
+	ctx := context.Background()
+	set := func(kv map[string]string) {
+		t.Helper()
+		if _, err := app.d.Settings.SetMany(kv); err != nil {
+			t.Fatal(err)
+		}
+		app.forget()
+	}
+
+	// YouTube on with no key anywhere stays off.
+	set(map[string]string{"websearch.youtube.enabled": "on"})
+	resolved, err := app.WebSearchSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved.YouTube.Enabled || resolved.YouTube.Key != "" {
+		t.Fatalf("youtube without any key = %+v", resolved.YouTube)
+	}
+
+	// The Google key turns on and YouTube picks it up.
+	if _, err := app.SetKey(ctx, "google", "gcp-shared"); err != nil {
+		t.Fatal(err)
+	}
+	resolved, _ = app.WebSearchSettings(ctx)
+	if !resolved.Google.Enabled || resolved.Google.Key != "gcp-shared" {
+		t.Fatalf("google = %+v", resolved.Google)
+	}
+	if !resolved.YouTube.Enabled || resolved.YouTube.Key != "gcp-shared" {
+		t.Fatalf("youtube did not borrow the google key = %+v", resolved.YouTube)
+	}
+	st, _ := app.Status(ctx)
+	if yt := sourceIn(t, st, "youtube"); yt.NeedsKey || !yt.Active || yt.Note != "Uses the shared Google Cloud key." {
+		t.Fatalf("youtube status = %+v", yt)
+	}
+
+	// A dedicated YouTube key wins over the shared one.
+	if _, err := app.SetKey(ctx, "youtube", "yt-own"); err != nil {
+		t.Fatal(err)
+	}
+	resolved, _ = app.WebSearchSettings(ctx)
+	if resolved.YouTube.Key != "yt-own" {
+		t.Fatalf("youtube key = %q, want its own", resolved.YouTube.Key)
+	}
+
+	// An explicit reference that resolves to nothing does not borrow.
+	set(map[string]string{"websearch.youtube.key_ref": "env:YOUTUBE_MISSING"})
+	resolved, _ = app.WebSearchSettings(ctx)
+	if resolved.YouTube.Enabled || resolved.YouTube.Key != "" {
+		t.Fatalf("youtube with broken reference = %+v", resolved.YouTube)
+	}
+
+	// Back to no reference: the share returns, until Google goes off.
+	if _, err := app.ClearKey(ctx, "youtube"); err != nil {
+		t.Fatal(err)
+	}
+	resolved, _ = app.WebSearchSettings(ctx)
+	if !resolved.YouTube.Enabled || resolved.YouTube.Key != "gcp-shared" {
+		t.Fatalf("youtube after clear = %+v", resolved.YouTube)
+	}
+	set(map[string]string{"websearch.google.enabled": "off"})
+	resolved, _ = app.WebSearchSettings(ctx)
+	if resolved.Google.Enabled || resolved.YouTube.Enabled || resolved.YouTube.Key != "" {
+		t.Fatalf("after google off: google %+v youtube %+v", resolved.Google, resolved.YouTube)
+	}
+	st, _ = app.Status(ctx)
+	if yt := sourceIn(t, st, "youtube"); !yt.NeedsKey {
+		t.Fatalf("youtube after google off = %+v", yt)
 	}
 }

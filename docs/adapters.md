@@ -657,9 +657,11 @@ backpressure the tool, and chunks are never persisted.
 | `speak` | `tool/media` | Text-to-speech on the speech role's model |
 | `generate_music` | `tool/media` | Text-to-music with optional lyrics, duration, and a reference image on the music role's model |
 | `transcribe` | `tool/media` | Speech-to-text of an audio or video file on the speech-to-text role's model; answers text |
-| `web_search` | `tool/web` (`web.go`) | Searchwire metasearch across Brave/Startpage/Wikipedia/GitHub (+ keyed sources); ranked results with partial-failure reporting |
+| `web_search` | `tool/web` (`web.go`) | Searchwire metasearch across Brave/Startpage/Wikipedia/GitHub (+ keyed sources, and opt-in Serper news/Scholar or Google Developer Knowledge/Books/Fact Check when a call names them); ranked results with partial-failure reporting |
 | `web_fetch` | `tool/web` (`web.go`) | Searchwire fetch — one URL → readable text; truncated output spilled to a `tempFile` for follow-up `read_file` |
-| `web_search_media` | `tool/web` (`web.go`) | Searchwire media search — licensed media (images, audio, video) from Openverse, Wikimedia Commons, and Internet Archive plus keyed Pixabay, Pexels, and YouTube; links, thumbnails, a direct file link when the source reports one, paged results, attribution; never downloads files |
+| `web_search_media` | `tool/web` (`web.go`) | Searchwire media search — licensed media (images, audio, video) from Openverse, Wikimedia Commons, and Internet Archive plus keyed Pixabay, Pexels, YouTube, and the opt-in Serper source; links, thumbnails, a direct file link when the source reports one, paged results, attribution; never downloads files |
+| `web_search_products` | `tool/web` (`web.go`) | Searchwire Serper shopping search — products with merchant, price, rating; offered only while Serper is enabled with a key; each call spends Serper credits |
+| `web_search_places` | `tool/web` (`web.go`) | Searchwire Serper places search — businesses with address, phone, rating, Maps link; offered only while Serper is enabled with a key; each call spends Serper credits |
 | `workspace` | `tool/workspace` | Harness-side hydration record — `ToolPermissionSystem`, pins the turn's working directory into history as a completed call |
 | `skills` | `tool/skill` | `ToolPermissionGeneral`: the full catalog is recorded as hydration at a conversation's start, after compaction, or on a workspace rebind; later changes land as `skills_changed` notices, and the agent can call it when that catalog is missing from context |
 | `read_skill` | `tool/skill` | Agent-callable full SKILL.md read by catalog name, using the turn's selected workspace |
@@ -765,20 +767,37 @@ reference (`secret:websearch/<source>/api_key`, set from Settings → Web
 search); a literal key in the file fails validation. With no reference the
 library reads its own variable (`BRAVE_SEARCH_API_KEY`, `SERPER_API_KEY`,
 `TAVILY_API_KEY`, `GITHUB_TOKEN`, `PIXABAY_API_KEY`, `PEXELS_API_KEY`,
-`YOUTUBE_API_KEY`). Settings → Web search links each source to the provider's
+`YOUTUBE_API_KEY`, `GOOGLE_API_KEY`). `websearch.tavily.enabled` defaults
+to `auto`: Tavily joins the default search whenever a key resolves and
+`off` vetoes it even with a key. Settings → Web search links each source to
+the provider's
 page that creates or manages its key. Resolved settings are cached for two
 seconds; the app's own writes drop the cache, so an edit reaches the next
 call and an edit made with `config set` within two seconds. The searcher is
-rebuilt only when the settings that shape it change. With the switch off,
+rebuilt only when the settings that shape it change — `Schema()` and
+`Execute` share one compiled tool per settings value, so the model catalog
+reads the live Searchwire schema without rebuilding the searcher every
+time. With the switch off,
 `Schema()` answers the disabled schema, so the next step's tool list leaves
 the web tools out, and `Execute` refuses with 409. The tool masks every
 source key in its document and errors before they reach the model.
 Startpage and Wikipedia are always part of the metasearch: the library has
-no switch for them. `web_search_media` always runs the metasearch — it has
-no provider or agent path — over the media sources: `openverse`, `commons`,
-and `internetarchive` are always on with no key, while `pixabay`, `pexels`,
-and `youtube` join once the owner stores a key; the settings surface marks
-the media sources with `media: true`.
+no switch for them.
+
+An enabled Serper source with a resolved key registers more than the
+`serper` web source: the opt-in
+`serpernews`/`serperscholar` search sources, the `serper` media source
+(Google reports no licence for it — treat results accordingly), and the
+`search_products`/`search_places` tool defs. Every opt-in runs only when
+a call names it — a `sources` list on `web_search`/`web_search_media`, or
+the products/places tool itself — so ordinary searches spend no extra
+Serper credits. The Google Cloud key (`websearch.google`) is one
+credential for the opt-in `developerknowledge`, `googlebooks`, and
+`factcheck` text sources plus a YouTube fallback: YouTube with no key of
+its own (`websearch.youtube.key_ref` empty) borrows the Google key while
+`websearch.google.enabled` is on, and a dedicated YouTube key always
+wins. The Google APIs must be enabled in the key's project first —
+nothing probes them.
 
 The `web_*` tools stay one stable surface while their backend is chosen
 by the owner's policy (`websearch.backend`): `searchwire` always runs the
@@ -815,7 +834,10 @@ With `backend=acp`, `web_search` instead asks the configured agent for one
 fresh constrained session and normalizes its cited Markdown answer as
 `resultType: "grounded_answer"` with `backend: "acp"`; failure or zero
 citations falls back to searchwire with an `acp failed:` note, while
-`web_fetch` and `web_search_media` always remain searchwire.
+`web_fetch`, `web_search_media`, `web_search_products`, and
+`web_search_places` always remain searchwire — the last two are never
+registered without an enabled, keyed Serper source, so no backend can
+route them either.
 
 Every document carries a `backend` field (`omniroute`/`opencode`/`acp`/
 `searchwire`) plus a bounded `backendFallback` note when the preferred

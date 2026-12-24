@@ -13,7 +13,7 @@ require (
 	github.com/go-audio/wav v1.1.0
 	github.com/goccy/go-yaml v1.18.0
 	github.com/gorilla/websocket v1.5.3
-	github.com/jahrulnr/searchwire v0.0.0-20261220170243-a6268a56f569
+	github.com/jahrulnr/searchwire v0.0.0-20261224184931-a5b943e99db8
 	github.com/landlock-lsm/go-landlock v0.11.2
 	github.com/pelletier/go-toml/v2 v2.2.4
 	github.com/robfig/cron/v3 v3.0.1

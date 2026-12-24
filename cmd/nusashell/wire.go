@@ -417,7 +417,8 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	})
 	webTools, err := toolweb.Tools(toolOutputs, webSearch, webSearch, func(ctx context.Context, p dservice.WebProvider) error {
 		return localGate.AdmitWebProvider(ctx, p)
-	}, searchwire.ToolSearch, searchwire.ToolFetch, searchwire.ToolSearchMedia)
+	}, searchwire.ToolSearch, searchwire.ToolFetch, searchwire.ToolSearchMedia,
+		searchwire.ToolSearchProducts, searchwire.ToolSearchPlaces)
 	if err != nil {
 		return nil, err
 	}

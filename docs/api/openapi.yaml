@@ -9261,10 +9261,19 @@ paths:
       description: >
         Effective settings. Key values never leave; a keyed source reports
         where its key lives. Keyed sources are `brave`, `serper`, `tavily`,
-        `github`, `pixabay`, `pexels`, and `youtube`; `startpage` and
-        `wikipedia` are always on for page search, and `openverse`,
+        `github`, `pixabay`, `pexels`, `youtube`, and `google`; `startpage`
+        and `wikipedia` are always on for page search, and `openverse`,
         `commons`, and `internetarchive` are always on for media search —
-        the media sources report `media` as `true`. Reading starts no agent.
+        the media sources report `media` as `true`. `google` is a shared
+        credential, not a media source: its key also covers `youtube`
+        while `youtube` has no key of its own (`youtube` then reports
+        `needsKey` as `false`) and the opt-in Google text sources
+        `developerknowledge`, `googlebooks`, and `factcheck`. An enabled
+        `serper` source with a resolved key registers opt-in
+        `serpernews`/`serperscholar` search sources, the `serper` media
+        source, and the `web_search_products`/`web_search_places` tools —
+        each runs only when a call names it, so ordinary searches spend
+        no extra Serper credits. Reading starts no agent.
       responses:
         "200":
           description: The settings.
@@ -9282,8 +9291,10 @@ paths:
         `model`, `agent`, `agent_options`, `limit`, `timeout`,
         `max_response_bytes`, `max_raw_bytes`, `user_agent`, `brave.enabled`,
         `serper.enabled`, `tavily.enabled`, `pixabay.enabled`,
-        `pexels.enabled`, `youtube.enabled`, `github.enabled`, or
-        `github.search_issues`. `backend=acp` requires a non-empty `agent`
+        `pexels.enabled`, `youtube.enabled`, `google.enabled`,
+        `github.enabled`, or `github.search_issues`. `tavily.enabled`
+        accepts `auto` (default: use Tavily when its key resolves), `on`,
+        or `off`. `backend=acp` requires a non-empty `agent`
         in the resulting configuration. Setting `agent` to an unknown
         configured id is `400` before anything is written.
       requestBody:
@@ -9305,7 +9316,7 @@ paths:
 
   /api/websearch/keys/{source}:
     parameters:
-      - { name: source, in: path, required: true, schema: { type: string, enum: [brave, serper, tavily, github, pixabay, pexels, youtube] } }
+      - { name: source, in: path, required: true, schema: { type: string, enum: [brave, serper, tavily, github, pixabay, pexels, youtube, google] } }
     put:
       operationId: setWebSearchKey
       tags: [websearch]

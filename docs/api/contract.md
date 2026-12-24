@@ -486,9 +486,9 @@ Full schemas, typed errors, and examples live in
 | `GET /api/memory/learned` | What the nightly pass learned about the owner from the owner's own messages, split by kind: `{ enabled, about: [line…], style: [line…] }`. `enabled` is `memory.enabled` and `memory.learn` both on — the stored lists answer either way. A line is `id`, `text` (at most 200 runes), `evidence` (the owner words it came from, or the line of the activity list), `updatedAt`; each kind holds at most 12 and nothing decays — the owner forgets or promotes. |
 | `DELETE /api/memory/learned/{id}` | Forgets one learned line — final; a later pass may learn it again from new owner messages. `204` when removed; a gone id is `404`; a malformed id is `400`. |
 | `POST /api/memory/learned/{id}/promote` | Moves one learned line into the owner profile through the profile write path — an `about` line appends to `user.md`, a `style` line to `soul.md` — then deletes the learned line, only after the write succeeds. `200` with the updated profile view. The file-full refusal is `413` with `user.md is full. Shorten it, then move the line again.` (the `soul.md` form for style); a profile that changed mid-move is `409` with `The profile changed while you moved this line. Try again.`; in both the learned line stays. A gone id is `404`; a malformed id is `400`. |
-| `GET /api/websearch` | Web search settings, effective values included. Key values never leave. `{ enabled, backend, provider, model, providerProblem?, agent, agentOptions, agentProblem?, limit, timeout, maxResponseBytes, maxRawBytes, userAgent, searchIssues, sources, defaults, providers, agents }`. `agentOptions` is the ordered `[{id,value}]` pick list over the search agent's defaults; `agents` is `[{id,name}]`. Each `providers[]` entry is `{id, native, needsModel?, problem?}`: `native` is true only when the provider can search now, and `problem` says why one with web search of its own cannot (a ChatGPT plan that is signed out). A keyed source (`brave`, `serper`, `tavily`, `github`, `pixabay`, `pexels`, `youtube`) reports `keyState` (`unset`, `env`, `vaulted`, or `missing`), `keyEnv`, and `keyUrl` (the provider's page to create or manage its key); `startpage`, `wikipedia`, `openverse`, `commons`, and `internetarchive` are always on. Media sources — `pixabay`, `pexels`, `youtube`, `openverse`, `commons`, and `internetarchive` — set `media: true`. Reading starts no agent. |
-| `PATCH /api/websearch` | One change of behavior keys relative to `websearch.` — `enabled`, `backend`, `provider`, `model`, `agent`, `agent_options`, `limit`, `timeout`, `max_response_bytes`, `max_raw_bytes`, `user_agent`, `brave.enabled`, `serper.enabled`, `tavily.enabled`, `pixabay.enabled`, `pexels.enabled`, `youtube.enabled`, `github.enabled`, `github.search_issues` — values as JSON. All land or none do. Answers the same status. An empty body, or a key that cannot be set here, is `400`. A non-empty unknown `agent` is `400` before anything is written. |
-| `PUT /api/websearch/keys/{source}` | Stores a keyed source's key (`brave`, `serper`, `tavily`, `github`, `pixabay`, `pexels`, `youtube`): body `{value}`. An `env:NAME` reference is kept as given; any other value goes in the vault and the config points at it. A source that does nothing without a key is turned on. Answers the status. An unknown source is `404`; an empty value, or a `secret:` reference, is `400`; no vault and a raw key is `409`. |
+| `GET /api/websearch` | Web search settings, effective values included. Key values never leave. `{ enabled, backend, provider, model, providerProblem?, agent, agentOptions, agentProblem?, limit, timeout, maxResponseBytes, maxRawBytes, userAgent, searchIssues, sources, defaults, providers, agents }`. `agentOptions` is the ordered `[{id,value}]` pick list over the search agent's defaults; `agents` is `[{id,name}]`. Each `providers[]` entry is `{id, native, needsModel?, problem?}`: `native` is true only when the provider can search now, and `problem` says why one with web search of its own cannot (a ChatGPT plan that is signed out). A keyed source (`brave`, `serper`, `tavily`, `github`, `pixabay`, `pexels`, `youtube`, `google`) reports `keyState` (`unset`, `env`, `vaulted`, or `missing`), `keyEnv`, and `keyUrl` (the provider's page to create or manage its key); `startpage`, `wikipedia`, `openverse`, `commons`, and `internetarchive` are always on. Media sources — `pixabay`, `pexels`, `youtube`, `openverse`, `commons`, and `internetarchive` — set `media: true`. `google` is a shared credential, not a media source: its key also covers `youtube` while `youtube` has no key of its own (`youtube` then reports `needsKey: false`) and the opt-in Google text sources `developerknowledge`, `googlebooks`, and `factcheck`. An enabled `serper` source with a resolved key registers opt-in `serpernews`/`serperscholar` search sources, the `serper` media source, and the `web_search_products`/`web_search_places` tools — every one runs only when a call names it, so ordinary searches spend no extra Serper credits. Reading starts no agent. |
+| `PATCH /api/websearch` | One change of behavior keys relative to `websearch.` — `enabled`, `backend`, `provider`, `model`, `agent`, `agent_options`, `limit`, `timeout`, `max_response_bytes`, `max_raw_bytes`, `user_agent`, `brave.enabled`, `serper.enabled`, `tavily.enabled`, `pixabay.enabled`, `pexels.enabled`, `youtube.enabled`, `google.enabled`, `github.enabled`, `github.search_issues` — values as JSON; `tavily.enabled` accepts `auto` (default: use Tavily when its key resolves), `on`, or `off`. All land or none do. Answers the same status. An empty body, or a key that cannot be set here, is `400`. A non-empty unknown `agent` is `400` before anything is written. |
+| `PUT /api/websearch/keys/{source}` | Stores a keyed source's key (`brave`, `serper`, `tavily`, `github`, `pixabay`, `pexels`, `youtube`, `google`): body `{value}`. An `env:NAME` reference is kept as given; any other value goes in the vault and the config points at it. A source that does nothing without a key is turned on. Answers the status. An unknown source is `404`; an empty value, or a `secret:` reference, is `400`; no vault and a raw key is `409`. |
 | `DELETE /api/websearch/keys/{source}` | Forgets a keyed source's key: the reference leaves the config and a vaulted value leaves the vault. Answers the status. An unknown source is `404`. |
 | `POST /api/websearch/test` | Runs one real search, fetch, or media search: body `{tool, query, limit, url, maxBytes}` — `tool` is `search`, `fetch`, or `media`; `media` uses `query` and `limit` like `search`, except `limit` is the per-kind page size (1 to 20, default 5 when omitted) and the body has no `page` — the test always asks page 1. `200 { output?, text?, error?, durationMs }`; a failed call is an answer, not an error. With `backend=acp` and `tool=search` the test runs the configured agent path like a production search, including its Searchwire fallback. An empty query or URL, or an unknown tool, is `400`; a tool that is not available is `409`. |
 | `GET /api/tools?conversationId=<id>` | Registered tool catalog for that room: `name`, `description`, `parameters`, `enabled`, `permission`. Without `conversationId`, uses the local starting catalog. Returns `404` when no tool catalog is wired. This is the registered set, not the room's wire surface: in a provider room the declared `tools[]` carries only the fixed tools plus the harness-owned `ask_owner`, `mcp_search`, `mcp_call`, and `tool_load` (and `summary` while folding). The rarely used built-in families — browser, media, chat, and parts of board, conversation, and memory — join `tools[]` only after the room activates them with `tool_load` or a direct call, and the owner's external MCP tools — listed here under their server-prefixed names — are reached through `mcp_search` (keyword, or `select:<ref>` for the full schema) and `mcp_call` (`{ref, arguments}`) instead of being declared or callable by name. |
@@ -976,8 +976,7 @@ slash command, or tool name can select it implicitly.
 | `provider` | The configured provider when native search is available; otherwise Searchwire fallback with `backendFallback`. | The configured provider only when it has a native fetch surface; otherwise Searchwire. |
 | `acp` | The configured ACP agent; failure or zero citations uses Searchwire with `backendFallback` beginning `acp failed: `. | Always Searchwire. This is the designed split, not a fallback, so no `backendFallback` is added merely because `backend` is `acp`. |
 
-`web_search_media` is never routed to a provider or an ACP agent: under every
-backend it is the Searchwire metasearch over the media sources.
+`web_search_media`, `web_search_products`, and `web_search_places` are never routed to a provider or an ACP agent: under every backend they are the Searchwire metasearch over their sources. The product and place tools exist only while the `serper` source is enabled and its key resolves, and each call spends Serper credits.
 
 #### ChatGPT plan search
 
@@ -1101,7 +1100,29 @@ returns links, thumbnails, and metadata only — it never downloads media.
 The keyless sources `openverse`, `commons`, and `internetarchive` always
 serve; `pixabay`, `pexels`, and `youtube` join when the owner stores their
 keys (`websearch.<source>.enabled` plus `key_ref`, see Settings → Web
-search).
+search; `youtube` may run on the shared Google Cloud key). An enabled,
+keyed Serper adds the `serper` media source — opt-in, licensed terms
+unknown — which joins only when a `web_search_media` call names it in
+`sources`.
+
+### Product and place search
+
+`web_search_products` and `web_search_places` are offered alongside the
+other web tools only while the `serper` source is enabled and its key
+resolves (`websearch.serper.enabled` plus `websearch.serper.key_ref` or
+`SERPER_API_KEY`); each call spends Serper credits. Input is
+`{query, limit?, page?, country?, language?}` — `query` is required;
+`limit` is 1 to 20, default 10 (more than 10 may cost extra credits);
+`page` is 1 to 10, default 1; `country`/`language` are two-letter codes.
+
+`web_search_products` answers `{query, results: [{title, url, merchant?,
+price?, delivery?, rating?, ratingCount?, imageUrl?}], backend}` — a
+snapshot of shopping offers, so the shop's own page decides before
+relying on a price. `web_search_places` answers `{query, results:
+[{name, address?, category?, phone?, website?, mapsUrl, latitude?,
+longitude?, rating?, ratingCount?}], backend}` — name the area in the
+query ("coffee in Bandung") and set `country` to its code. `backend` is
+always `"searchwire"`.
 
 ### Prompt cache
 

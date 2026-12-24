@@ -37,7 +37,11 @@ may select `acp` implicitly. There is no per-room override.
 `web_fetch` is excluded because an agent fetch surface does not contractually
 preserve Searchwire's status, headers, extracted text, links, `llms.txt`,
 truncation, and spill semantics. Reporting a model-processed page as a fetch
-document would be false provenance.
+document would be false provenance. The same holds for the metasearch-only
+tools — `web_search_media`, `web_search_products`, and `web_search_places`:
+no provider-native or agent path exists for them under any backend, and the
+product and place tools exist only while the `serper` source is enabled
+and its key resolves.
 
 ### 2. The owner picks an agent and ordinary session picks
 

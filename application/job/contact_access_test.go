@@ -123,11 +123,13 @@ func TestRestrictedToolAllowedGateTable(t *testing.T) {
 		"write_file":       true, // write_workspace + allowed dir
 		"apply_patch":      true,
 		"search":           true,
-		"web_search":       true, // network_egress
-		"web_fetch":        true,
-		"web_answer":       true,
-		"web_search_media": true,
-		"memory":           false, // no owner memory scope
+		"web_search":          true, // network_egress
+		"web_fetch":           true,
+		"web_answer":          true,
+		"web_search_media":    true,
+		"web_search_products": true,
+		"web_search_places":   true,
+		"memory":              false, // no owner memory scope
 		"owner":            false,
 		"update_plan":      false,
 		"exec":             false, // unsandboxed local exec never delegates
@@ -210,11 +212,13 @@ func TestRestrictedToolAllowedBuiltinGrants(t *testing.T) {
 		"project_context":  true,
 		"write_file":       true, // write_workspace inside @room
 		"apply_patch":      true,
-		"web_search":       false, // no network_egress
-		"web_fetch":        false,
-		"web_answer":       false,
-		"web_search_media": false,
-		"exec":             false, // no exec grant
+		"web_search":          false, // no network_egress
+		"web_fetch":           false,
+		"web_answer":          false,
+		"web_search_media":    false,
+		"web_search_products": false,
+		"web_search_places":   false,
+		"exec":                false, // no exec grant
 		"exec_session":     false,
 		"memory":           false, // no owner memory scope
 		"update_plan":      false,
@@ -232,11 +236,13 @@ func TestRestrictedToolAllowedBuiltinGrants(t *testing.T) {
 	for name, want := range map[string]bool{
 		"read_file":        true,
 		"write_file":       true,
-		"web_search":       true, // network_egress
-		"web_fetch":        true,
-		"web_answer":       true,
-		"web_search_media": true,
-		"exec":             false, // no exec grant
+		"web_search":          true, // network_egress
+		"web_fetch":           true,
+		"web_answer":          true,
+		"web_search_media":    true,
+		"web_search_products": true,
+		"web_search_places":   true,
+		"exec":                false, // no exec grant
 		"exec_session":     false,
 		"memory":           false,
 		"update_plan":      false,
