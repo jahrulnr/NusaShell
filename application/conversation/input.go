@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	appjob "github.com/jahrulnr/nusashell/application/job"
@@ -163,6 +164,8 @@ func (app *ConversationApp) QueueInput(ctx context.Context, convID, providerID, 
 		Opts:        opts,
 	}
 	j.Result = make(chan error, 1)
+	settle := app.reserveDrain(convID)
+	defer settle(false)
 	created, err := app.acceptOwnerInputAs(ctx, convID, j, inputID)
 	if err != nil {
 		return 0, false, err
@@ -171,7 +174,7 @@ func (app *ConversationApp) QueueInput(ctx context.Context, convID, providerID, 
 		// Dedupe hit: the acceptance already exists — never a second job.
 		// Offer the drain so a record still waiting without a job (a
 		// restart left it) is delivered.
-		app.drainIfPending(convID)
+		settle(false)
 		position, perr := app.inputPosition(ctx, convID, j.InputID)
 		return position, false, perr
 	}
@@ -202,13 +205,14 @@ func (app *ConversationApp) QueueInput(ctx context.Context, convID, providerID, 
 		app.notifyQueue(convID)
 		// A waiting acceptance offers the drain itself: the idle moment
 		// it raced may already have passed (#71).
-		app.drainIfPending(convID)
+		settle(false)
 		return position, true, nil
 	}
 	if _, err := app.admit(convID, j); err != nil {
 		app.recallQueuedInput(ctx, j)
 		return 0, false, err
 	}
+	settle(true)
 	position, err := app.inputPosition(ctx, convID, j.InputID)
 	if err != nil {
 		return 0, false, err
@@ -325,6 +329,31 @@ func (app *ConversationApp) recallQueuedInput(ctx context.Context, j *appjob.Sen
 	}
 }
 
+// reserveDrain keeps the drain off a room while a submission commits its
+// acceptance and posts its own job. Between the two the record is already the
+// queue's waiting head, and a worker going idle there would post a second job
+// for it. The caller settles once: posted true when its job reached the
+// worker, whose own idle offers the queue next; false otherwise, which makes
+// the offer the reservation may have turned away. Later calls do nothing.
+func (app *ConversationApp) reserveDrain(convID string) (settle func(posted bool)) {
+	app.mu.Lock()
+	app.drainReserved[convID]++
+	app.mu.Unlock()
+	var once sync.Once
+	return func(posted bool) {
+		once.Do(func() {
+			app.mu.Lock()
+			if app.drainReserved[convID]--; app.drainReserved[convID] == 0 {
+				delete(app.drainReserved, convID)
+			}
+			app.mu.Unlock()
+			if !posted {
+				app.drainIfPending(convID)
+			}
+		})
+	}
+}
+
 // drainIfPending offers the room's head acceptance to the worker when the
 // room is idle and no ADR-0005 continuation owns it — the same one-claim
 // discipline the wake and continue paths keep (ADR-0006 §3). The drain
@@ -368,11 +397,13 @@ func (app *ConversationApp) drainIfPending(convID string) {
 	// A replay already posted for this head is still running: the record
 	// stays waiting until that job's claim or hold lands, so offering it
 	// again would admit a duplicate whose resolve pays twice before its
-	// own claim refuses it.
+	// own claim refuses it. A submission still posting its own job settles
+	// the offer itself. Both are read after the head: a record seen above
+	// was committed under its reservation.
 	app.mu.Lock()
-	offered := app.drainOffered[convID]
+	offered, reserved := app.drainOffered[convID], app.drainReserved[convID] > 0
 	app.mu.Unlock()
-	if offered != nil && offered.InputID == head.InputID() {
+	if reserved || offered != nil && offered.InputID == head.InputID() {
 		return
 	}
 	j, err := replayAcceptedInput(deps, convID, head)

@@ -24,7 +24,7 @@ func (a *App) RunCostEstimates(ctx context.Context) {
 	if a.costs == nil || a.providers == nil || a.prices == nil {
 		return
 	}
-	wait := 24 * time.Hour
+	var wait time.Duration
 	for {
 		fetchCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 		models, err := a.prices(fetchCtx)

@@ -314,3 +314,28 @@ func TestAnAcceptanceThatWaitsOffersTheDrain(t *testing.T) {
 		t.Fatalf("line order = %v, want the acceptances in FIFO order", pos)
 	}
 }
+
+// A room going idle between a submission's acceptance commit and its own
+// post leaves the record to that submission; one that never posts makes the
+// offer it turned away, so the record is not stranded.
+func TestReservedDrainLeavesTheRecordToItsSubmission(t *testing.T) {
+	app, _, _ := durableFixtureAt(t, t.TempDir(), okHandler)
+	if _, err := app.Send(t.Context(), "c_reserve", "gw1", "m1", "seed", nil, appjob.SendOptions{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	settle := app.reserveDrain("c_reserve")
+	id := acceptRecord(t, app, "c_reserve", "still posting", time.Now())
+	app.drainIfPending("c_reserve")
+	app.mu.Lock()
+	offered := app.drainOffered["c_reserve"]
+	app.mu.Unlock()
+	if offered != nil {
+		t.Fatal("the drain offered a record whose submission was still posting")
+	}
+	if got := recordStatus(t, app, id); got != enum.InputStatusWaiting {
+		t.Fatalf("reserved record = %s, want waiting", got)
+	}
+	settle(false)
+	settle(true)
+	waitInputState(t, app, id, enum.InputStatusPersisted, "")
+}

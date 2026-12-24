@@ -342,6 +342,9 @@ func TestNewSendWaitsBehindOlderWaitingRecord(t *testing.T) {
 	if _, err := app.Send(ctx, "c_overtake", "gw1", "m1", "seed", nil, appjob.SendOptions{}, nil); err != nil {
 		t.Fatal(err)
 	}
+	// The seed turn's worker offers the queue once more as it goes idle, so
+	// the room is held until the newer send has found the older one waiting.
+	release := holdRoom(t, app, "c_overtake")
 	older := acceptRecord(t, app, "c_overtake", "the older words", time.Now())
 
 	res, err := app.Send(ctx, "c_overtake", "gw1", "m1", "the newer words", nil, webSend(), nil)
@@ -351,9 +354,7 @@ func TestNewSendWaitsBehindOlderWaitingRecord(t *testing.T) {
 	if !res.Queued {
 		t.Fatal("the send ran while an older record waited")
 	}
-	// The fabricated waiting record has no job — the boot sweep is what a
-	// restart would have offered it; here it stands in for the drain.
-	app.InputSweep(ctx)
+	release()
 	waitInputState(t, app, older, enum.InputStatusPersisted, "")
 	waitForWithin(t, 20*time.Second, "the newer send persisting", func() bool {
 		open, err := app.AcceptedInputs(ctx, "c_overtake")

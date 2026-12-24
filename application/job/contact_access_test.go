@@ -119,10 +119,10 @@ func TestRestrictedToolAllowedGateTable(t *testing.T) {
 	rules := contactRules(dir)
 	limited := dservice.WithContactAccess(ctx, rules)
 	for name, want := range map[string]bool{
-		"read_file":        true, // read_workspace + allowed dir
-		"write_file":       true, // write_workspace + allowed dir
-		"apply_patch":      true,
-		"search":           true,
+		"read_file":           true, // read_workspace + allowed dir
+		"write_file":          true, // write_workspace + allowed dir
+		"apply_patch":         true,
+		"search":              true,
 		"web_search":          true, // network_egress
 		"web_fetch":           true,
 		"web_answer":          true,
@@ -130,14 +130,14 @@ func TestRestrictedToolAllowedGateTable(t *testing.T) {
 		"web_search_products": true,
 		"web_search_places":   true,
 		"memory":              false, // no owner memory scope
-		"owner":            false,
-		"update_plan":      false,
-		"exec":             false, // unsandboxed local exec never delegates
-		"exec_session":     false,
-		"skills":           false,
-		"transcribe":       false, // media generation accepts host paths
-		"media_models":     false,
-		"project_denied":   false,
+		"owner":               false,
+		"update_plan":         false,
+		"exec":                false, // unsandboxed local exec never delegates
+		"exec_session":        false,
+		"skills":              false,
+		"transcribe":          false, // media generation accepts host paths
+		"media_models":        false,
+		"project_denied":      false,
 	} {
 		if got := restrictedToolAllowed(limited, testSchema(t, name)); got != want {
 			t.Errorf("restrictedToolAllowed(%q) = %v, want %v", name, got, want)
@@ -206,12 +206,12 @@ func TestRestrictedToolAllowedBuiltinGrants(t *testing.T) {
 	guest := builtinRules(t, valueobject.ContactPolicyGuest).ForRoom(room)
 	guestCtx := dservice.WithContactAccess(dservice.WithWorkspaceDir(context.Background(), room), guest)
 	for name, want := range map[string]bool{
-		"read_file":        true, // read_workspace inside @room
-		"search":           true,
-		"read_media":       true,
-		"project_context":  true,
-		"write_file":       true, // write_workspace inside @room
-		"apply_patch":      true,
+		"read_file":           true, // read_workspace inside @room
+		"search":              true,
+		"read_media":          true,
+		"project_context":     true,
+		"write_file":          true, // write_workspace inside @room
+		"apply_patch":         true,
 		"web_search":          false, // no network_egress
 		"web_fetch":           false,
 		"web_answer":          false,
@@ -219,9 +219,9 @@ func TestRestrictedToolAllowedBuiltinGrants(t *testing.T) {
 		"web_search_products": false,
 		"web_search_places":   false,
 		"exec":                false, // no exec grant
-		"exec_session":     false,
-		"memory":           false, // no owner memory scope
-		"update_plan":      false,
+		"exec_session":        false,
+		"memory":              false, // no owner memory scope
+		"update_plan":         false,
 	} {
 		if got := restrictedToolAllowed(guestCtx, testSchema(t, name)); got != want {
 			t.Errorf("guest restrictedToolAllowed(%q) = %v, want %v", name, got, want)
@@ -234,8 +234,8 @@ func TestRestrictedToolAllowedBuiltinGrants(t *testing.T) {
 	trusted := builtinRules(t, valueobject.ContactPolicyTrusted).ForRoom(room)
 	trustedCtx := dservice.WithContactAccess(dservice.WithWorkspaceDir(context.Background(), room), trusted)
 	for name, want := range map[string]bool{
-		"read_file":        true,
-		"write_file":       true,
+		"read_file":           true,
+		"write_file":          true,
 		"web_search":          true, // network_egress
 		"web_fetch":           true,
 		"web_answer":          true,
@@ -243,9 +243,9 @@ func TestRestrictedToolAllowedBuiltinGrants(t *testing.T) {
 		"web_search_products": true,
 		"web_search_places":   true,
 		"exec":                false, // no exec grant
-		"exec_session":     false,
-		"memory":           false,
-		"update_plan":      false,
+		"exec_session":        false,
+		"memory":              false,
+		"update_plan":         false,
 	} {
 		if got := restrictedToolAllowed(trustedCtx, testSchema(t, name)); got != want {
 			t.Errorf("trusted restrictedToolAllowed(%q) = %v, want %v", name, got, want)

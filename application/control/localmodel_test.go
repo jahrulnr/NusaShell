@@ -239,13 +239,21 @@ func TestLocalOnlySendDirections(t *testing.T) {
 	if _, err := app.Send(ctx, "c_in", SendInput{Thread: "c_in2", Text: "share"}); err != nil {
 		t.Fatalf("inside send refused: %v", err)
 	}
+	select {
+	case r := <-turns.runs:
+		if !strings.Contains(r.text, "share") || r.conv != "c_in2" {
+			t.Fatalf("unexpected run: %+v", r)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the admitted send never ran")
+	}
 	// Outside → inside is fine: content enters the rule, it does not leave.
 	if _, err := app.Send(ctx, "c_out", SendInput{Thread: "c_in", Text: "hello"}); err != nil {
 		t.Fatalf("outside send into the rule refused: %v", err)
 	}
 	select {
 	case r := <-turns.runs:
-		if !strings.Contains(r.text, "hello") {
+		if !strings.Contains(r.text, "hello") || r.conv != "c_in" {
 			t.Fatalf("unexpected run: %+v", r)
 		}
 	case <-time.After(2 * time.Second):

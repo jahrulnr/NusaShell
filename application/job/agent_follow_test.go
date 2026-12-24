@@ -49,6 +49,9 @@ func (s *followStub) Steer(context.Context, string, valueobject.UserInput, *enti
 	return false
 }
 
+// Yield has no running turn to stop: Prompt returns at once.
+func (s *followStub) Yield(context.Context, string) bool { return false }
+
 func (s *followStub) promptInputs() []entity.Message {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -70,6 +73,8 @@ func (q followQueue) Claim(_ context.Context, inputID, _ string, _ time.Time) (e
 }
 
 func (q followQueue) MarkPersisted(context.Context, string, time.Time) error { return nil }
+
+func (q followQueue) ReleaseClaim(context.Context, string, string) error { return nil }
 
 func followRoom(t *testing.T, d Deps, convID string, steers *SteeringInput, inputs ...valueobject.UserInput) (*aggregate.Conversation, entity.Message) {
 	t.Helper()

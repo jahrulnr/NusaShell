@@ -173,10 +173,9 @@ func TestContinueSweepRecoversStreamJournal(t *testing.T) {
 	}
 
 	// Journal cleared by the successful recovery; the journal-less room
-	// never grew one.
-	if pieces := streamPieces(t, app, "c_stream"); len(pieces) != 0 {
-		t.Fatalf("journal pieces after sweep = %d", len(pieces))
-	}
+	// never grew one. The continuation journals its own reply while it runs,
+	// and could not have started one over a journal recovery left behind.
+	waitFor(t, "the reply journal clearing", func() bool { return len(streamPieces(t, app, "c_stream")) == 0 })
 	if _, err := os.Stat(filepath.Join(dir, "c_plain", "stream.jsonl")); !os.IsNotExist(err) {
 		t.Fatal("sweep wrote a journal for a room that never streamed")
 	}

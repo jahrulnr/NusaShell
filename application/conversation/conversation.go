@@ -92,6 +92,9 @@ type ConversationApp struct {
 	// job's own claim or hold lands, so a second offer in the gap would
 	// post a duplicate whose resolve runs before its claim refuses it.
 	drainOffered map[string]*appjob.Send
+	// drainReserved counts the submissions of each room that are between
+	// their acceptance commit and their own post — see reserveDrain.
+	drainReserved map[string]int
 	// importing reserves room ids for an in-flight import publication:
 	// while marked, submit refuses new work for the room. roomAdmissions
 	// counts the ordinary pre-submit paths already inside a room — an
@@ -209,6 +212,7 @@ func New(
 		continueActive:  map[string]bool{},
 		drainActive:     map[string]bool{},
 		drainOffered:    map[string]*appjob.Send{},
+		drainReserved:   map[string]int{},
 		importing:       map[string]bool{},
 		roomAdmissions:  map[string]int{},
 		arrivals:        map[string]valueobject.InputArrival{},

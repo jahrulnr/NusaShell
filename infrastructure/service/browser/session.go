@@ -506,14 +506,39 @@ func (s *Session) takeShotTurn(ctx context.Context) func() {
 	return func() {}
 }
 
-// capture takes a screenshot in its turn.
+// capture takes a screenshot in its turn. Chrome finishes a screenshot whose
+// caller has left, so the turn ends when Chrome answers, not when ctx does.
 func (s *Session) capture(ctx context.Context, params page.CaptureScreenshotParams) ([]byte, error) {
-	defer s.takeShotTurn(ctx)()
-	res, err := chromedp.Call(ctx, page.CaptureScreenshot, params)
-	if err != nil {
+	done := s.takeShotTurn(ctx)
+	if err := ctx.Err(); err != nil {
+		done()
 		return nil, s.fail(err)
 	}
-	return res.Data, nil
+	type answer struct {
+		data []byte
+		err  error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		defer done()
+		c, cancel := context.WithTimeout(s.ctx, callWait)
+		defer cancel()
+		res, err := chromedp.Call(c, page.CaptureScreenshot, params)
+		if err != nil {
+			answered <- answer{err: err}
+			return
+		}
+		answered <- answer{data: res.Data}
+	}()
+	select {
+	case a := <-answered:
+		if a.err != nil {
+			return nil, s.fail(a.err)
+		}
+		return a.data, nil
+	case <-ctx.Done():
+		return nil, s.fail(ctx.Err())
+	}
 }
 
 // sendPicture sends the viewers a screenshot of the page as it is now. The

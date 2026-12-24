@@ -114,6 +114,8 @@ func (app *ConversationApp) Send(
 	// refusal here, with the draft still in the caller's hands. An owner
 	// send first releases the room's failure holds — they drain in
 	// sequence and this input queues behind them (ADR-0006 §5 amended).
+	settle := app.reserveDrain(convID)
+	defer settle(false)
 	if durableInput(opts) {
 		if ownerLiveSend(opts) {
 			app.releaseFailedInputs(ctx, convID)
@@ -143,11 +145,12 @@ func (app *ConversationApp) Send(
 			// nothing else will offer it again. postIdle's guarded submit
 			// keeps the offer honest — a room that is busy refuses it and its
 			// own end offers the head.
-			app.drainIfPending(convID)
+			settle(false)
 			return SendResult{ConversationID: convID, Queued: true, InputID: j.InputID}, nil
 		}
 	}
-	app.post(convID, j)
+	_, postErr := app.post(convID, j)
+	settle(postErr == nil)
 	result := SendResult{ConversationID: convID, InputID: j.InputID}
 	select {
 	case err := <-res:

@@ -118,6 +118,7 @@ NusaShell Desktop releases separately; its notes are in [desktop/CHANGELOG.md](d
 
 ### Fixed
 
+- **A device size you pick in the Browser panel stays picked.** Changing the device just after a viewer closed the panel could leave the page at its old size while the panel showed the new one. No data change; no migration.
 - **Generate commit message no longer gives up on big changes.** The utility model now has five minutes instead of two. If the browser loses its connection while the model writes, NusaShell reconnects to the same request instead of showing "Cannot reach the NusaShell server" and starting over. No data change. (#414)
 - **The two sides of a Git diff are always the same width.** One long line used to push the After side out of view. Both sides now scroll together, and the diff opens at the first change. No data change. (#413)
 - **Open original shows the file.** Opening the original of a Markdown, code, or other text file now shows its text instead of downloading it. PDF files attached to a ticket now open too. No data change. (#409)
