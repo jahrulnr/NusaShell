@@ -29,7 +29,7 @@ const updateCalls = (method, id = 'claude') => calls.filter((c) => c.url === `/a
 const AGENT = { id: 'claude', name: 'Claude', command: 'claude-agent', args: [], policy: 'ask' };
 const OTHER = { id: 'other', name: 'Other', command: 'other-acp', args: [], policy: 'ask' };
 const STATUS = { state: 'stopped', logs: [], authMethods: [], authNeeded: false, canLogout: false };
-const updateDoc = (state, over = {}) => ({ state, installedVersion: '', latestVersion: '', message: '', ...over });
+const updateDoc = (state, over = {}) => ({ state, installedVersion: '', latestVersion: '', message: '', progress: null, elapsedSeconds: 0, ...over });
 
 let host;
 const mount = (arg = 'claude') => {
@@ -265,6 +265,83 @@ test("a response for the previous agent never lands on the next", async () => {
   assert.equal(section().textContent.includes('Update available'), false, "the previous agent's answer leaked");
   assert.equal(section().textContent.includes('Installed: 1.0.0'), false, "the previous agent's versions leaked");
   assert.ok(section().textContent.includes('Installed: 3.0.0'), 'the open agent’s own versions are missing');
+});
+
+test('unchecked shows its status, message, and Update — never Up to date, no polling', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    stub(updateDoc('unchecked', {
+      installedVersion: '1.0.0',
+      message: "Update runs the agent's own updater, which installs a newer version if there is one.",
+    }));
+    mount();
+    await flushMount();
+    await until(() => section()?.textContent.includes('Newer version not checked'), 'the unchecked text never showed');
+    const sec = section();
+    assert.ok(sec.textContent.includes('Installed: 1.0.0'), 'the installed version is missing');
+    assert.ok(sec.textContent.includes("Update runs the agent's own updater"), 'the server message is missing');
+    assert.ok(button(sec, 'Update'), 'the Update button is missing');
+    assert.equal(sec.textContent.includes('Up to date'), false, 'unchecked was presented as up to date');
+    assert.equal(button(sec, 'Check status'), undefined, 'unchecked offered Check status');
+    mock.timers.tick(10000);
+    await sleep(10);
+    assert.equal(updateCalls('GET').length, 1, 'unchecked kept polling');
+    assert.equal(updateCalls('POST').length, 0);
+  } finally { mock.timers.reset(); }
+});
+
+test('Update from unchecked posts once, and current after the run shows Up to date', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const gets = [
+      updateDoc('unchecked', { installedVersion: '1.0.0' }),
+      updateDoc('current', { installedVersion: '1.0.0' }),
+    ];
+    stub(() => gets.length ? gets.shift() : updateDoc('current', { installedVersion: '1.0.0' }), {
+      'POST /api/agents/claude/update': [202, updateDoc('waiting', { installedVersion: '1.0.0' })],
+    });
+    mount();
+    await flushMount();
+    await until(() => button(section(), 'Update'), 'Update never showed');
+    const update = button(section(), 'Update');
+    update.click();
+    update.click(); // a second click before the first answer must not post again
+    await until(() => section().textContent.includes('Waiting for the agent to finish…'), 'the accepted state never showed');
+    assert.equal(updateCalls('POST').length, 1, 'one gesture produced more than one POST');
+    mock.timers.tick(2000);
+    await until(() => section().textContent.includes('Up to date'), 'the current state never showed');
+    assert.equal(updateCalls('POST').length, 1);
+  } finally { mock.timers.reset(); }
+});
+
+test('updating shows the reported progress and elapsed minutes, and keeps polling', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const docs = [
+      updateDoc('updating', { message: 'The download can take several minutes. You can close this window.' }),
+      updateDoc('updating', { progress: 34, elapsedSeconds: 30 }),
+      updateDoc('updating', { progress: 34, elapsedSeconds: 125 }),
+      updateDoc('updating', { elapsedSeconds: 125 }),
+    ];
+    stub(() => docs.length ? docs.shift() : updateDoc('updating', { elapsedSeconds: 200 }));
+    mount();
+    await flushMount();
+    const statusEl = () => {
+      const sec = section();
+      return sec ? [...sec.querySelectorAll('span')].find((s) => s.textContent.startsWith('Updating')) : undefined;
+    };
+    await until(() => statusEl()?.textContent === 'Updating…', 'the plain updating text never showed');
+    mock.timers.tick(2000);
+    await until(() => statusEl()?.textContent === 'Updating… 34%', 'the progress never showed');
+    mock.timers.tick(2000);
+    await until(() => statusEl()?.textContent === 'Updating… 34% · 2 min', 'progress with minutes never showed');
+    mock.timers.tick(2000);
+    await until(() => statusEl()?.textContent === 'Updating… · 2 min', 'minutes without progress never showed');
+    // The state is still updating, so the section keeps reading.
+    mock.timers.tick(2000);
+    await until(() => updateCalls('GET').length === 5, 'polling stopped while updating');
+    assert.equal(updateCalls('POST').length, 0);
+  } finally { mock.timers.reset(); }
 });
 
 test('polling never has two reads outstanding, and a terminal state stops it', async () => {

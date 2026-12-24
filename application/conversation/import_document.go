@@ -50,6 +50,11 @@ type ImportDocument struct {
 	StudioOptions valueobject.MediaOptions
 	StudioParams  valueobject.StudioParams
 
+	// Sandboxed is the room's confinement mark (#395): a marked room's
+	// turns stay inside the project's folders, so the mark must cross an
+	// export/import with the history it protects. Absent = unconfined.
+	Sandboxed bool
+
 	Routing *valueobject.Routing
 	Usage   valueobject.Usage
 

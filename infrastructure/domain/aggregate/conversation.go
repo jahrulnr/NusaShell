@@ -41,6 +41,7 @@ type Conversation struct {
 	workerNotify   bool                   // the settlement also reaches the parent's origin chat
 	reviewOf       string                 // the skill review scope this room ran a pass for; "" = an ordinary room
 	build          valueobject.SkillBuild // the skill build this room exists for; zero = an ordinary room
+	sandboxed      bool                   // the room's turns run confined to the project's folders (#395); once set it never comes off — the room keeps strangers' text
 	systemPrompt   string
 	head           string            // committed system head; "" = not yet committed
 	announced      map[string]string // section name -> text last announced to the model
@@ -200,6 +201,9 @@ func (c Conversation) Fork() (*Conversation, error) {
 	if err := fork.SetProject(c.projectID); err != nil {
 		return nil, err
 	}
+	// The mark copies with the history: a fork of a sandboxed room reads
+	// the same strangers' text, so its turns stay confined too.
+	fork.sandboxed = c.sandboxed
 	fork.memoryOff = c.memoryOff
 	fork.autoContinue = c.autoContinue
 	fork.toolFamilies = slices.Clone(c.toolFamilies)
@@ -856,6 +860,9 @@ func (c *Conversation) SetFusion(id string) error {
 		if c.studio != "" {
 			return ErrStudioRoom
 		}
+		if c.sandboxed {
+			return ErrRoomSandboxed
+		}
 		if c.sidekickOf != "" {
 			return ErrSidekickLeads
 		}
@@ -1048,6 +1055,48 @@ func (c *Conversation) SetBuild(b valueobject.SkillBuild) error {
 // Build is the skill build this room exists for; zero = an ordinary room.
 func (c Conversation) Build() valueobject.SkillBuild { return c.build }
 
+// ErrRoomSandboxed refuses a move that would take a marked room off the
+// runtime, fusion, or project its confinement was bound to (#395).
+var ErrRoomSandboxed = errors.New("a sandboxed room keeps its runtime, fusion, and project")
+
+// SetSandboxed marks the room as sandbox-confined (#395): every later
+// turn — the automation's retries, resumes, and continuations, and what
+// the owner writes there by hand — runs inside the project's folders.
+// It is set once, when the room is created, and never removed, because
+// the room keeps the strangers' text its first turns read. A room that is
+// already another system kind refuses, like a build marker does.
+func (c *Conversation) SetSandboxed() error {
+	if c.studio != "" {
+		return ErrStudioRoom
+	}
+	if c.reviewOf != "" {
+		return errors.New("a sandboxed room cannot be a review room")
+	}
+	if c.workerOf != "" {
+		return errors.New("a sandboxed room cannot be a worker")
+	}
+	if c.sidekickOf != "" {
+		return errors.New("a sandboxed room cannot be a sidekick")
+	}
+	if c.watchOf != "" {
+		return errors.New("a sandboxed room cannot be a watch room")
+	}
+	if c.resident {
+		return errors.New("a sandboxed room cannot be the resident room")
+	}
+	if c.fusionID != "" {
+		return errors.New("a sandboxed room cannot lead a fusion")
+	}
+	if c.agentID != "" {
+		return errors.New("a sandboxed room cannot run on an agent")
+	}
+	c.sandboxed = true
+	return nil
+}
+
+// Sandboxed reports whether the room's turns run confined; absent = false.
+func (c Conversation) Sandboxed() bool { return c.sandboxed }
+
 // PersonaID is the persona the room runs.
 func (c Conversation) PersonaID() string {
 	if c.personaID == "" {
@@ -1104,6 +1153,9 @@ func (c *Conversation) SetEnvironment(environment enum.Environment) error {
 func (c *Conversation) BindAgent(agentID string) error {
 	if c.studio != "" {
 		return ErrStudioRoom
+	}
+	if c.sandboxed && agentID != "" {
+		return ErrRoomSandboxed
 	}
 	if err := valueobject.ValidID(agentID); err != nil {
 		return fmt.Errorf("agent id: %w", err)
@@ -1179,6 +1231,9 @@ func (c Conversation) AgentOptions() valueobject.ConfigSelections {
 // a project the room works in the project's folders rather than its own
 // workspace binding.
 func (c *Conversation) SetProject(projectID string) error {
+	if c.sandboxed && projectID != c.projectID {
+		return ErrRoomSandboxed
+	}
 	if projectID != "" && c.resident {
 		return ErrResidentNoProject
 	}

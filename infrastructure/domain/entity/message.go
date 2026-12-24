@@ -65,6 +65,9 @@ type Message struct {
 	// author is the runtime that wrote an assistant reply; unset = not
 	// recorded.
 	author valueobject.Author
+	// turnStats is what the completed turn measured, kept on the reply
+	// that closed it; zero = not recorded.
+	turnStats valueobject.TurnStats
 	// origin is where a user line's words came from — web, channel,
 	// automation, conversation, board, or event. "" = unknown, and an
 	// unknown origin is never counted as the owner's own chat.
@@ -613,6 +616,13 @@ func (m *Message) SetAuthor(a valueobject.Author) { m.author = a }
 
 // Author is who wrote this reply, zero when not recorded.
 func (m Message) Author() valueobject.Author { return m.author }
+
+// SetTurnStats records what the turn that closed with this reply
+// measured. Repository hydration and the turn's own stamp only.
+func (m *Message) SetTurnStats(s valueobject.TurnStats) { m.turnStats = s }
+
+// TurnStats is the completed turn's measurement; zero when not recorded.
+func (m Message) TurnStats() valueobject.TurnStats { return m.turnStats }
 
 // InputID is the submitting request's or acceptance id, "" when the
 // message carries none.

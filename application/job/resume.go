@@ -130,7 +130,7 @@ func (j *Resume) Execute(execCtx context.Context) (err error) {
 		if conv.Terminal() == "completed" && conv.AnsweredSinceInput() {
 			return apperror.New(409, "this turn already has an answer; only a failed turn can be retried", nil)
 		}
-		j.fact.loaded(conv)
+		j.fact.loaded(ctx, conv, d.Projects)
 		if len(conv.Messages()) == 0 {
 			return apperror.New(400, "nothing to resume", nil)
 		}

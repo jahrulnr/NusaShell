@@ -48,6 +48,11 @@ const (
 // capability as a plain API (OmniRoute, OpenCode), Execute prefers that
 // endpoint with the provider's own credentials and falls back to
 // searchwire on any failure.
+// WebAdmitter decides whether a provider-native search may run under the
+// local-models-only rule (ADR-0021); nil admits — tests and callers that
+// never see switched projects wire none.
+type WebAdmitter func(ctx context.Context, p service.WebProvider) error
+
 type Tool struct {
 	name       string // searchwire's tool name: search, fetch, answer
 	schema     valueobject.ToolSchema
@@ -55,6 +60,7 @@ type Tool struct {
 	outputs    drepo.ToolOutput       // conversation-owned spill store; may be nil
 	settings   service.WebSearchConfigurer
 	agents     service.WebAgentSearcher
+	admit      WebAdmitter
 	httpClient *http.Client // injected transport; nil uses the default client
 
 	// fixed runs a given definition instead of one built from settings —
@@ -82,13 +88,13 @@ type Tool struct {
 // settings source runs on the library's defaults. Names advertised to
 // models are prefixed "web_" (web_search, web_fetch, …) so they read as
 // web capabilities rather than generic verbs.
-func Tools(outputs drepo.ToolOutput, settings service.WebSearchConfigurer, agents service.WebAgentSearcher, names ...string) ([]service.Tool, error) {
-	return toolsWithHTTPClient(outputs, settings, agents, nil, names...)
+func Tools(outputs drepo.ToolOutput, settings service.WebSearchConfigurer, agents service.WebAgentSearcher, admit WebAdmitter, names ...string) ([]service.Tool, error) {
+	return toolsWithHTTPClient(outputs, settings, agents, admit, nil, names...)
 }
 
 // toolsWithHTTPClient is the constructor's transport-injection seam: unit
 // tests keep searchwire off the network while production passes nil.
-func toolsWithHTTPClient(outputs drepo.ToolOutput, settings service.WebSearchConfigurer, agents service.WebAgentSearcher, client *http.Client, names ...string) ([]service.Tool, error) {
+func toolsWithHTTPClient(outputs drepo.ToolOutput, settings service.WebSearchConfigurer, agents service.WebAgentSearcher, admit WebAdmitter, client *http.Client, names ...string) ([]service.Tool, error) {
 	want := make(map[string]bool, len(names))
 	for _, name := range names {
 		want[strings.ToLower(strings.TrimSpace(name))] = true
@@ -104,6 +110,7 @@ func toolsWithHTTPClient(outputs drepo.ToolOutput, settings service.WebSearchCon
 		}
 		tool.settings = settings
 		tool.agents = agents
+		tool.admit = admit
 		tool.httpClient = client
 		tools = append(tools, tool)
 	}
@@ -291,7 +298,17 @@ func (t *Tool) Execute(ctx context.Context, call entity.ToolCall, _ service.Tool
 		}
 		fallbackNote = "acp failed: " + boundedErrorText(agentErr)
 	}
-	if !confined && ok && p.Endpoint != "" {
+	providerRefused := false
+	if !confined && ok && p.Endpoint != "" && t.admit != nil {
+		if aerr := t.admit(ctx, p); aerr != nil {
+			// A refused provider stays out; the metasearch fallback below
+			// still answers — it is the owner's chosen search service,
+			// not a model call.
+			providerRefused = true
+			fallbackNote = "provider native search refused: " + boundedErrorText(aerr)
+		}
+	}
+	if !confined && ok && p.Endpoint != "" && !providerRefused {
 		var (
 			out     json.RawMessage
 			err     error

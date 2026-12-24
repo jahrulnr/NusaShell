@@ -352,7 +352,7 @@ func TestGuardDecisionsRoute(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	Register(r.Group("/api"), appcontact.New(repo, repo, nil))
-	guard := appguard.New(repoguard.New(db), guardProviders{}, guardDecide{}, nil, testCredentials{}, func() (string, string) { return "or", "fast" }, nil)
+	guard := appguard.New(repoguard.New(db), guardProviders{}, guardDecide{}, nil, testCredentials{}, nil, func() (string, string) { return "or", "fast" }, nil)
 	RegisterGuard(r.Group("/api"), guard)
 
 	d := guard.Check(t.Context(), valueobject.GuardQuery{
@@ -398,7 +398,7 @@ func TestGuardDecisionsFilters(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	repo := repoguard.New(db)
-	guard := appguard.New(repo, guardProviders{}, guardDecide{}, nil, testCredentials{}, func() (string, string) { return "or", "fast" }, nil)
+	guard := appguard.New(repo, guardProviders{}, guardDecide{}, nil, testCredentials{}, nil, func() (string, string) { return "or", "fast" }, nil)
 	RegisterGuard(r.Group("/api"), guard)
 
 	// One fresh deny at each checkpoint, one fresh allow, and one row from
@@ -412,7 +412,7 @@ func TestGuardDecisionsFilters(t *testing.T) {
 			t.Fatalf("deny check %s = %+v", checkpoint, d)
 		}
 	}
-	allow := appguard.New(repo, guardProviders{}, guardDecide{choice: "allow"}, nil, testCredentials{}, func() (string, string) { return "or", "fast" }, nil)
+	allow := appguard.New(repo, guardProviders{}, guardDecide{choice: "allow"}, nil, testCredentials{}, nil, func() (string, string) { return "or", "fast" }, nil)
 	if d := allow.Check(t.Context(), valueobject.GuardQuery{
 		Checkpoint: enum.GuardReply, ConversationID: "c_2", Channel: "telegram",
 		ContactID: "contact_1", ContactName: "Ana", Policy: "trusted", Subject: "fine",
@@ -500,7 +500,7 @@ func TestGuardDecisionsChangeRows(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	repo := repoguard.New(db)
-	guard := appguard.New(repo, guardProviders{}, guardDecide{}, nil, testCredentials{}, func() (string, string) { return "", "" }, nil)
+	guard := appguard.New(repo, guardProviders{}, guardDecide{}, nil, testCredentials{}, nil, func() (string, string) { return "", "" }, nil)
 	RegisterGuard(r.Group("/api"), guard)
 
 	chg, ok := valueobject.NewGuardChange("guard_chg", time.Now(), enum.GuardScopeContact, "contact_1",

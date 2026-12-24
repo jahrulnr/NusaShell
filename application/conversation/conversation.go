@@ -278,6 +278,13 @@ func WithProjects(projects drepo.Project) Option {
 	return func(app *ConversationApp) { app.deps.Projects = projects }
 }
 
+// WithLocalGate registers the local-models-only admission check
+// (ADR-0021): resolveProvider asks it before a room's turn reaches a
+// provider. Nil leaves every room unchecked.
+func WithLocalGate(gate appjob.LocalGate) Option {
+	return func(app *ConversationApp) { app.deps.LocalGate = gate }
+}
+
 // WithSkills registers the skills catalog the committed system head
 // renders and diffs.
 func WithSkills(skills drepo.Skills) Option {

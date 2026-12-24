@@ -201,6 +201,19 @@ func (a *App) suggest(ctx context.Context, p place, owners map[string]string, s 
 		ConversationID: p.convID, MessageID: messageID, Op: op, Name: strings.TrimSpace(s.Name),
 		Description: s.Description, Body: s.Body, Reason: s.Reason, Evidence: quote,
 	}
+	// A switched-on project's suggestions stay inside it: an unnamed
+	// scope resolves to the project, and global is refused outright —
+	// the suggestion would otherwise carry the room's content into a
+	// memory every thread reads (ADR-0021 point 5).
+	scopeWord := s.Scope
+	if p.localOnly {
+		switch scopeWord {
+		case "":
+			scopeWord = "project"
+		case "global":
+			return nil, "global scope"
+		}
+	}
 	var target *aggregate.Memory
 	switch op {
 	case enum.MemoryProposalAdd:
@@ -208,7 +221,7 @@ func (a *App) suggest(ctx context.Context, p place, owners map[string]string, s 
 		if !ok {
 			return nil, "unknown type"
 		}
-		scope, err := p.scope(s.Scope, t)
+		scope, err := p.scope(scopeWord, t)
 		if err != nil {
 			return nil, "unknown scope"
 		}
@@ -219,10 +232,10 @@ func (a *App) suggest(ctx context.Context, p place, owners map[string]string, s 
 	case enum.MemoryProposalUpdate, enum.MemoryProposalStale:
 		// The target is named in one scope: two memories of one name in
 		// different scopes must not be confused.
-		if s.Scope == "" {
+		if scopeWord == "" {
 			return nil, "no scope for the target"
 		}
-		scope, err := p.scope(s.Scope, "")
+		scope, err := p.scope(scopeWord, "")
 		if err != nil {
 			return nil, "unknown scope"
 		}

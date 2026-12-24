@@ -1,6 +1,7 @@
 package aggregate
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -769,5 +770,80 @@ func TestConversationForkCopiesHead(t *testing.T) {
 	fork.Announce("skills", "d2")
 	if c.Announced()["skills"] != "d1" {
 		t.Fatal("the fork shared its announced map with the source")
+	}
+}
+
+// A sandboxed room's mark is set once at creation and never comes off
+// (#395): every room kind the sandbox does not cover refuses it, and a
+// marked room refuses the moves that would take it off the runtime,
+// fusion, or project its confinement was bound to. Fork copies the mark
+// with the history.
+func TestConversationSandboxed(t *testing.T) {
+	// Each room kind refuses the mark.
+	for name, mark := range map[string]func(*Conversation) error{
+		"studio":   func(c *Conversation) error { return c.SetStudio(enum.ModelTypeImage) },
+		"review":   func(c *Conversation) error { return c.SetReviewOf("conv:c_src") },
+		"worker":   func(c *Conversation) error { return c.SetWorker("c_parent", "", "", false) },
+		"sidekick": func(c *Conversation) error { return c.SetSidekickOf("c_lead") },
+		"watch":    func(c *Conversation) error { return c.SetWatchOf("c_resident") },
+		"resident": func(c *Conversation) error { c.SetResident(true); return nil },
+		"fusion":   func(c *Conversation) error { return c.SetFusion("fusion_x") },
+		"agent":    func(c *Conversation) error { return c.BindAgent("claude") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := mustConv(t)
+			if err := mark(c); err != nil {
+				t.Fatalf("mark %s: %v", name, err)
+			}
+			if err := c.SetSandboxed(); err == nil {
+				t.Fatalf("SetSandboxed accepted a %s room", name)
+			}
+			if c.Sandboxed() {
+				t.Fatal("a refused mark still landed")
+			}
+		})
+	}
+
+	c := mustConv(t)
+	if c.Sandboxed() {
+		t.Fatal("a fresh room must not be sandboxed")
+	}
+	if err := c.SetSandboxed(); err != nil {
+		t.Fatal(err)
+	}
+	if !c.Sandboxed() {
+		t.Fatal("SetSandboxed did not mark the room")
+	}
+	if err := c.SetSandboxed(); err != nil {
+		t.Fatalf("re-marking must be a no-op: %v", err)
+	}
+
+	// The moves that would take the room off its confinement refuse.
+	if err := c.BindAgent("claude"); !errors.Is(err, ErrRoomSandboxed) {
+		t.Fatalf("BindAgent on a marked room = %v, want ErrRoomSandboxed", err)
+	}
+	if err := c.SetFusion("fusion_x"); !errors.Is(err, ErrRoomSandboxed) {
+		t.Fatalf("SetFusion on a marked room = %v, want ErrRoomSandboxed", err)
+	}
+	if err := c.SetProject("p_other"); !errors.Is(err, ErrRoomSandboxed) {
+		t.Fatalf("SetProject on a marked room = %v, want ErrRoomSandboxed", err)
+	}
+	// Re-asserting the same project is not a move.
+	if err := c.SetProject(c.ProjectID()); err != nil {
+		t.Fatalf("SetProject with the same id = %v", err)
+	}
+	// Clearing a fusion the room cannot have is still allowed — the
+	// refusal is on binding one, not on the empty write.
+	if err := c.SetFusion(""); err != nil {
+		t.Fatalf("SetFusion(\"\") = %v", err)
+	}
+
+	// The mark copies with the history.
+	fork, err := c.Fork()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fork.Sandboxed() {
+		t.Fatal("a fork of a marked room must carry the mark")
 	}
 }

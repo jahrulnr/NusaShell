@@ -167,7 +167,7 @@ func TestRoomToolAllowlister(t *testing.T) {
 	}
 }
 
-// scopeProjects is the smallest drepo.Project buildScope needs: one
+// scopeProjects is the smallest drepo.Project roomScope needs: one
 // seeded project behind Get.
 type scopeProjects struct{ p *aggregate.Project }
 
@@ -183,7 +183,7 @@ func (f scopeProjects) Delete(context.Context, string) error                    
 // Root then Exe after the project folders — and puts their Bin directories
 // ahead of PATH (ADR-0019 §7). Gated on a host that can confine exec, the
 // same way the runner tests gate theirs.
-func TestBuildScopeGrantsRuntimes(t *testing.T) {
+func TestRoomScopeGrantsRuntimes(t *testing.T) {
 	if caps := sandbox.Probe(); !caps.Available {
 		t.Skipf("sandbox unavailable on this host: %s", caps.Reason)
 	}
@@ -227,9 +227,9 @@ func TestBuildScopeGrantsRuntimes(t *testing.T) {
 	}
 	conv.SetWorkspace("/stage/room")
 
-	scope, ok := eng.buildScope(conv)
-	if !ok || scope.Sandbox == nil {
-		t.Fatalf("build scope = %+v, want a sandbox scope", scope)
+	scope, ok, err := eng.roomScope(conv)
+	if err != nil || !ok || scope.Sandbox == nil {
+		t.Fatalf("room scope = %+v, %v, %v; want a sandbox scope", scope, ok, err)
 	}
 	wantRO := []string{"/ref/a", "/ref/b", "/r", "/r/bin/python3"}
 	if !slices.Equal(scope.Sandbox.ReadOnly, wantRO) {

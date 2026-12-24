@@ -15,7 +15,7 @@ let localSeq = 0;
 
 const actionCls = 'inline-flex items-center gap-1 h-7 max-sm:h-9 px-2 rounded-md text-[11.5px] text-muted hover:bg-hover hover:text-fg disabled:opacity-40 disabled:hover:bg-transparent transition-colors';
 
-export function EnhanceButton({ kind, id, name, value, onChange, field, disabled }) {
+export function EnhanceButton({ kind, id, name, value, onChange, field, disabled, projectId }) {
   const [localId] = useState(() => 'local-' + ++localSeq);
   const key = generateKey('enhance', kind, id || localId);
   const keyRef = useRef(key);
@@ -103,7 +103,9 @@ export function EnhanceButton({ kind, id, name, value, onChange, field, disabled
     setReady(null);
     setUndo(null);
     const text = valueRef.current;
-    const body = name ? { kind, text, name } : { kind, text };
+    const body = { kind, text };
+    if (name) body.name = name;
+    if (projectId) body.projectId = projectId;
     startGenerate(keyRef.current, async () => (await api.enhance(body))?.text || '', { source: text });
     setTick((t) => t + 1);
   };

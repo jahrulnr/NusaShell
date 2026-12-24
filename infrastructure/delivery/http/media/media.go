@@ -48,6 +48,21 @@ func Register(api *gin.RouterGroup, svc Service) {
 
 type server struct{ svc Service }
 
+// declaredContent binds whose content a media call carries for the
+// local-models-only gate (ADR-0021): the open thread when the client names
+// one, else the chosen project, else explicitly none — these routes take
+// owner-typed input, so an absent owner is a declaration, not a gap.
+func declaredContent(c *gin.Context) context.Context {
+	ctx := c.Request.Context()
+	if convID := strings.TrimSpace(c.Request.FormValue("conversationId")); convID != "" {
+		return dservice.WithConversationID(ctx, convID)
+	}
+	if projectID := strings.TrimSpace(c.Request.FormValue("projectId")); projectID != "" {
+		return dservice.WithContentOf(ctx, projectID)
+	}
+	return dservice.WithoutProjectContent(ctx)
+}
+
 // transcribe takes one recording in the multipart "audio" field and an
 // optional "language" (ISO-639-1) and answers {"text": "…"}.
 func (s *server) transcribe(c *gin.Context) {
@@ -77,7 +92,7 @@ func (s *server) transcribe(c *gin.Context) {
 		transport.RespondError(c, apperror.New(415, "the recording must be audio", nil))
 		return
 	}
-	text, err := s.svc.Transcribe(c.Request.Context(), dservice.TranscriptionRequest{
+	text, err := s.svc.Transcribe(declaredContent(c), dservice.TranscriptionRequest{
 		Audio:    dservice.Media{MediaType: kind, Data: data},
 		Language: strings.TrimSpace(c.Request.FormValue("language")),
 	})

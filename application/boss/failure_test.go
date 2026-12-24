@@ -833,3 +833,31 @@ func TestWatchTurnsOffStillReportsNusaBossFailures(t *testing.T) {
 		t.Fatal("the harness note was not written in the resident room")
 	}
 }
+
+// A room whose project keeps model calls on this machine still reports its
+// failures — the incident keeps the notice and drops the title
+// (ADR-0021 point 5).
+func TestLocalOnlyRoomTitleStaysOutOfIncidents(t *testing.T) {
+	r := newRig(t)
+	room := otherRoom(t, r)
+	origin := valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}
+	fact := providerFact()
+	fact.Title = "Secret project thread"
+	fact.LocalOnly = true
+	for i := 0; i < threadFailingAfter; i++ {
+		r.app.TurnFinished(room, "send", origin, true, apperror.New(401, "invalid api key", nil), fact)
+	}
+	r.deliver()
+	select {
+	case opts := <-r.runner.runs:
+		body := opts.AcceptedRecord.Content()
+		if strings.Contains(body, "Secret project thread") {
+			t.Fatalf("incident carried a local-only room's title: %q", body)
+		}
+		if !strings.Contains(body, "local-models-only") {
+			t.Fatalf("incident lost its notice: %q", body)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the incident never reached NusaBoss")
+	}
+}

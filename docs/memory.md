@@ -452,3 +452,14 @@ optional `index` and `project`, `expect` (`op`, quoted `evidence`,
   `memory_save`.
 - **Evals for recall**: whether the index and search surface the memory a
   turn needed, and how stale ones are handled.
+
+## Local models only (ADR-0021)
+
+A project's **Local models only** switch bounds where memory content may be
+sent: embeds, reranks, and suggestions that carry a switched-on project's
+memories declare that project on the call context, so the gate refuses a
+non-local embedding or rerank model there. Project memories embed under
+their own project, thread memories under their room, and global memories
+declare none — batches never mix scopes. A switched-on room cannot save a
+global-scope memory: the save is refused with the project-scope way out,
+and an unspecified scope resolves to the project.

@@ -6,6 +6,7 @@ import (
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 )
 
 // Automation stores automations and their run history. A missing id is
@@ -51,6 +52,19 @@ type Automation interface {
 	// the automation is still going. On success the aggregate's version
 	// is bumped.
 	Claim(ctx context.Context, a *aggregate.Automation, run *entity.AutomationRun) (bool, error)
+	// Skip spends a due firing without opening a run: it stores the next
+	// firing under the same guards as Claim. false means the row changed or a
+	// run is going, and the firing stays due.
+	Skip(ctx context.Context, a *aggregate.Automation) (bool, error)
+	// CheckState reads where the check named by key stood; status new when it
+	// never looked or the stored state belongs to another definition.
+	CheckState(ctx context.Context, automationID, key string) (aggregate.AutomationCheckState, error)
+	// SaveCheck records one look. State of another definition is replaced, its
+	// baseline included; the same definition keeps its baseline.
+	SaveCheck(ctx context.Context, automationID, key string, status enum.AutomationCheckStatus, detail string, at time.Time) error
+	// KeepCheckBaseline stores the digest a completed run handled, only while
+	// the state still belongs to key.
+	KeepCheckBaseline(ctx context.Context, automationID, key, digest string) error
 	// KeepConversation records the thread a "same" automation keeps,
 	// touching nothing else. It reports false when the stored version is
 	// not version — an edit won, and the next run opens its own thread.

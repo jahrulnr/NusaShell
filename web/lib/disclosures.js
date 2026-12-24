@@ -109,3 +109,45 @@ export const GUARD_OFF_GRANTS = 'The policy’s grants still decide which tools,
 export const GUARD_MATRIX_PROVIDER = 'Provider runtimes: the policy still decides every tool call — NusaShell runs them itself.';
 
 export const GUARD_MATRIX_ACP = 'ACP agents: calls on NusaShell’s own MCP servers are always checked. For the agent’s other tools, only the permission requests it reports are decided, and the policy answers them; an action the agent never reports is judged by nothing.';
+
+// What a project's Local models only switch covers and what it cannot see
+// (ADR-0021, ticket #394). The project form renders the hint under the
+// toggle; the second line appears only while the switch is on, and the warn
+// line only when the install has no local text model to bind.
+export const LOCAL_MODELS_HINT = 'Model calls for this project’s threads, files, tickets, and automations stay on this computer. Cloud models and agents are not available in it.';
+
+export const LOCAL_MODELS_SIDES = 'Commands, web tools, the browser, MCP servers, and chat channels can still send data out. What was sent before is not recalled.';
+
+export const LOCAL_MODELS_NO_LOCAL = 'No local model is set up yet. Add one in Settings → Providers, for example Ollama.';
+
+// What a picker row says for a model a local-models-only project cannot
+// use, keyed by the wire's `away` verdict.
+export const AWAY_REASON = {
+  cloud_provider: 'Runs in the cloud',
+  forwards: 'Passes requests on',
+  cloud_model: 'Cloud model',
+  agent: 'Agent',
+};
+
+// The composer's refusal line for a fresh thread: an existing room reads
+// the server's `localModels.refused`, but a thread that does not exist yet
+// has no room to ask — the same static-rule sentences, composed from the
+// picker's `away` verdicts (forwards never appears there: it needs the
+// server's probe).
+export const LOCAL_MODELS_REFUSED_AGENT = 'This project uses local models only. NusaShell cannot see where an agent sends content, so agents are not available here. Pick a local model, or turn the switch off in the project settings.';
+
+export const localModelsRefusedText = (away, providerID, modelID) => {
+  if (away === 'agent') return LOCAL_MODELS_REFUSED_AGENT;
+  const pair = providerID + '/' + modelID;
+  if (away === 'forwards') return `This project uses local models only, and ${pair} is passed on to another server. Pick a local model, or turn the switch off in the project settings.`;
+  return `This project uses local models only, and ${pair} runs outside this machine. Pick a local model, or turn the switch off in the project settings.`;
+};
+
+// What turning a plugin on lets its MCP servers do, shown in the setup
+// dialog's review step before the owner confirms (ticket #398). The first
+// sentence covers stdio servers — local programs running with the account's
+// rights; the second covers remote ones — the addresses the runtime will
+// connect to and send tool-call content to.
+export const PLUGIN_MCP_PROGRAMS = "This plugin runs these programs on this computer, with your account's permissions:";
+
+export const PLUGIN_MCP_ADDRESSES = 'NusaShell will connect to these addresses and send them what a thread asks for:';

@@ -3,22 +3,18 @@ package service
 import "context"
 
 // Computer install phases the use case reports as computer.install
-// frames; only download carries byte counts.
+// frames; only download carries byte counts. The values are the shared
+// program phases — the names stay so stored frames and tests are unchanged.
 const (
-	ComputerPhaseDownload = "download"
-	ComputerPhaseVerify   = "verify"
-	ComputerPhaseExtract  = "extract"
-	ComputerPhaseDone     = "done"
-	ComputerPhaseFailed   = "failed"
+	ComputerPhaseDownload = ProgramPhaseDownload
+	ComputerPhaseVerify   = ProgramPhaseVerify
+	ComputerPhaseExtract  = ProgramPhaseExtract
+	ComputerPhaseDone     = ProgramPhaseDone
+	ComputerPhaseFailed   = ProgramPhaseFailed
 )
 
 // ComputerInstallProgress is one computer install phase report.
-type ComputerInstallProgress struct {
-	Phase        string
-	BytesFetched int64
-	BytesTotal   int64
-	Message      string
-}
+type ComputerInstallProgress = ProgramProgress
 
 // ComputerInstaller is the port the computer use case installs through:
 // the pinned Optimus release, verified and staged under the data dir.
@@ -30,7 +26,7 @@ type ComputerInstaller interface {
 	// CommandPath returns the server executable, "" when none.
 	CommandPath() string
 	// Install downloads, verifies, and stages the pinned release.
-	Install(ctx context.Context, report func(ComputerInstallProgress)) error
+	Install(ctx context.Context, report func(ProgramProgress)) error
 	// Remove deletes the whole computer install tree.
 	Remove(ctx context.Context) error
 }

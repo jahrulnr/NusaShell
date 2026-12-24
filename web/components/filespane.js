@@ -267,6 +267,18 @@ export function FilesPane({ room: r, place, roots, active = true }) {
 
   // ---------- menus ----------
 
+  // Linux and macOS send contextmenu on press, Windows on release. The menu
+  // is a popover="auto", so one opened while the button is still down is
+  // dismissed by the release that follows. A press waits for its release.
+  const afterRelease = (ev, open) => {
+    if (!ev.buttons) { open(); return; }
+    const done = (e) => {
+      for (const type of ['pointerup', 'pointerdown', 'pointercancel']) document.removeEventListener(type, done, true);
+      if (e.type === 'pointerup') open();
+    };
+    for (const type of ['pointerup', 'pointerdown', 'pointercancel']) document.addEventListener(type, done, true);
+  };
+
   const openMenuAt = (x, y, e) => {
     const multi = selected.size > 1 && selected.has(e.path);
     // The menu must not select its row — that would flip the bottom bar
@@ -689,7 +701,12 @@ export function FilesPane({ room: r, place, roots, active = true }) {
           : 'hover:bg-hover',
         cut && 'opacity-50', dropRow === e.path && 'ring-1 ring-accent')}
       onDragStart=${(ev) => startRowDrag(ev, e)} onDragEnd=${clearPaneDrag}
-      onContextMenu=${(ev) => { ev.preventDefault(); ev.stopPropagation(); openMenuAt(ev.clientX, ev.clientY, e); }}
+      onContextMenu=${(ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const { clientX, clientY } = ev;
+        afterRelease(ev, () => openMenuAt(clientX, clientY, e));
+      }}
       ...${isDir ? {
         onDragOver: (ev) => rowDragOver(ev, e),
         onDragLeave: () => { setDropRow((d) => (d === e.path ? '' : d)); setDropDir((d) => (d === e.path ? '' : d)); },
@@ -778,7 +795,7 @@ export function FilesPane({ room: r, place, roots, active = true }) {
         // empty-space menu.
         if (ev.target?.closest?.('[data-file-row],[role="dialog"],[popover]')) return;
         ev.preventDefault();
-        openEmptyMenu(ev);
+        afterRelease(ev, () => openEmptyMenu(ev));
       }}>
       ${drives && html`<div class="flex-1 min-h-0 overflow-y-auto py-1 text-[13px]">
         ${(st.roots || []).map((d) => html`<div key=${d.path} class="flex items-center w-full rounded-lg hover:bg-hover">

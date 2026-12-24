@@ -1083,7 +1083,9 @@ paths:
         routing: `options` holds only what every upstream takes, and no
         provider-specific option applies. OpenAI and xAI publish no
         option metadata; their answer comes from a catalog typed from
-        their documentation, with no read and `aggregated: false`. Any
+        their documentation, with no read and `aggregated: false`. NanoGPT
+        image models are read live from NanoGPT (`aggregated: false`),
+        cached the same way. Any
         other provider (self-hosted aggregators such as OmniRoute, 9router, or LiteLLM
         included), or an id the provider does not publish, answers
         `status: unsupported`.
@@ -2625,6 +2627,9 @@ paths:
                 memoryProjectEnabled:
                   type: boolean
                   description: Restored agent access to project-scope memory in this project; omitted defaults to true.
+                localModelsOnly:
+                  type: boolean
+                  description: Restored local-models-only rule for this project; omitted defaults to false.
                 released: { type: array, items: { type: string }, description: The ids the delete answered with. }
               additionalProperties: false
       responses:
@@ -3010,11 +3015,13 @@ paths:
       tags: [board]
       summary: Download a ticket or comment file
       description: |
-        Answered with the file's stored media type and
-        `X-Content-Type-Options: nosniff`. PDF, plain text, and image (except
-        SVG), video, and audio types are sent `inline` under a
-        `Content-Security-Policy: sandbox` header so active content cannot run
-        in the server's origin; everything else is an `attachment`.
+        Served by the same rule as `GET /api/files`: images, video, audio
+        and PDF display inline, and any other text file displays inline as
+        `text/plain`, unless `download=1`; everything else downloads.
+        Always `nosniff`, and under a sandboxing Content-Security-Policy
+        except on PDF, so active content cannot run in the server's origin.
+      parameters:
+        - { name: download, in: query, schema: { type: string, enum: ["1"] } }
       responses:
         "200":
           description: The file bytes.
@@ -3558,15 +3565,16 @@ paths:
       description: |
         Takes no body. `202` means accepted, not installed: the update waits
         with no time limit until no agent on this installation is working,
-        stops their processes, installs the version the check reported, and
-        reads the installation again. Messages sent meanwhile wait and then
-        start the new version. Poll the `GET` for the result. Every agent
-        that runs from the same installation shows the same progress.
+        stops their processes, installs the version the check reported or
+        runs the agent's own updater, and reads the installation again.
+        Messages sent meanwhile wait and then start the new version. Poll
+        the `GET` for the result. Every agent that runs from the same
+        installation shows the same progress.
 
         `409` with code `agent_update_unavailable` when the last check did
-        not end in `available`, `agent_update_running` while a check or
-        update runs, and `agent_signing_in` while a sign-in terminal of the
-        agent is open.
+        not end in `available` or `unchecked`, `agent_update_running` while
+        a check or update runs, and `agent_signing_in` while a sign-in
+        terminal of the agent is open.
       responses:
         "202":
           description: Accepted.
@@ -3677,10 +3685,16 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [data, timezone]
+                required: [data, timezone, sandbox]
                 properties:
                   data: { type: array, items: { $ref: "#/components/schemas/Automation" } }
                   timezone: { type: string, example: "Asia/Jakarta" }
+                  sandbox:
+                    type: object
+                    required: [available]
+                    properties:
+                      available: { type: boolean, description: "Whether this host can confine a sandboxed run." }
+                      reason: { type: string, description: "Why not, when available is false." }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "500": { $ref: "#/components/responses/Internal" }
     post:
@@ -4414,7 +4428,9 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Plugin" }
-        "400": { $ref: "#/components/responses/BadRequest" }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+          description: "A `source` of kind `builtin` is refused: a builtin plugin is installed by marketplace and name."
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409":
@@ -4535,6 +4551,30 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: "Code `plugin_program_missing` when the plugin's check needs its pinned program and it is not installed; code `plugin_check_failed` is `422` instead."
+        "422":
+          description: "Code `plugin_check_failed`: the manifest's settings check ran the pinned program and it refused the new values. `detail` is the plain reason; the problem body also carries `output`, the bounded, secret-masked program output. Nothing was stored."
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/plugins/{pluginId}/program:
+    parameters:
+      - { name: pluginId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    post:
+      operationId: installPluginProgram
+      tags: [plugins]
+      summary: Install the pinned program a builtin plugin declares
+      description: Starts the download in the background and answers `202` with the plugin view; `program.state` reports `installing`, then `ready` or back to `missing` with `program.error`. Plugins without a `nusashell` program block answer `400`; a platform with no pinned build answers `409` code `plugin_program_unsupported`.
+      responses:
+        "202":
+          description: The plugin view while the program downloads.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Plugin" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
         "500": { $ref: "#/components/responses/Internal" }
 
   /api/plugin-marketplaces:
@@ -4542,16 +4582,18 @@ paths:
       operationId: listPluginMarketplaces
       tags: [plugins]
       summary: List plugin marketplaces
+      description: "`data` lists the embedded `nusashell-recommended` catalog first (`builtin: true`, never stored), then stored marketplaces. `suggested` lists catalogs the embedded marketplace recommends, minus any whose name is already added."
       responses:
         "200":
-          description: Every marketplace.
+          description: Every marketplace plus the suggested catalogs.
           content:
             application/json:
               schema:
                 type: object
-                required: [data]
+                required: [data, suggested]
                 properties:
                   data: { type: array, items: { $ref: "#/components/schemas/PluginMarketplace" } }
+                  suggested: { type: array, items: { $ref: "#/components/schemas/SuggestedMarketplace" } }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "500": { $ref: "#/components/responses/Internal" }
     post:
@@ -4573,9 +4615,13 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/PluginMarketplace" }
-        "400": { $ref: "#/components/responses/BadRequest" }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+          description: "A `source` of kind `builtin` is refused, and a fetched manifest naming `nusashell-recommended` is refused before storing."
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
-        "409": { $ref: "#/components/responses/Conflict" }
+        "409":
+          $ref: "#/components/responses/Conflict"
+          description: "Same name from another source, or code `plugin_marketplace_builtin` when the fetched manifest claims the reserved name `nusashell-recommended`."
         "500": { $ref: "#/components/responses/Internal" }
 
   /api/plugin-marketplaces/{marketplaceName}:
@@ -4602,7 +4648,9 @@ paths:
         "204": { description: Removed. }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
-        "409": { $ref: "#/components/responses/Conflict" }
+        "409":
+          $ref: "#/components/responses/Conflict"
+          description: "Plugins installed from it remain, or code `plugin_marketplace_builtin` for the embedded `nusashell-recommended`."
         "500": { $ref: "#/components/responses/Internal" }
 
   /api/plugin-marketplaces/{marketplaceName}/refresh:
@@ -4620,7 +4668,9 @@ paths:
               schema: { $ref: "#/components/schemas/PluginMarketplace" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
-        "409": { $ref: "#/components/responses/Conflict" }
+        "409":
+          $ref: "#/components/responses/Conflict"
+          description: "Code `plugin_marketplace_builtin` for the embedded `nusashell-recommended`, which cannot be refreshed."
         "500": { $ref: "#/components/responses/Internal" }
 
   /api/mcp-runtime:
@@ -4645,8 +4695,13 @@ paths:
                       required: [connected, tools]
                       properties:
                         connected: { type: boolean }
+                        starting: { type: boolean, description: "The first connect has not ended yet." }
                         tools: { type: integer, minimum: 0 }
                         error: { type: string }
+                        errorKind:
+                          type: string
+                          enum: [unreachable, unauthorized, failed]
+                          description: How the last connect failed — the server did not answer, refused the credentials, or failed some other way. Present only with `error`.
               example:
                 data:
                   playwright_playwright: { connected: true, tools: 25 }
@@ -5349,8 +5404,8 @@ paths:
         For an agent row whose agent is Devin, `input`, `cacheRead`,
         `cacheWrite`, and `output` come from ACP `PromptResponse.usage`, which
         covers only the prompt turn's last model request — a turn that ran
-        several requests is undercounted — and `costUsd` stays null because
-        Devin reports no cost.
+        several requests is undercounted — and Devin reports no cost, so its
+        `costUsd` is an estimate over those counts or null.
         `before` pages older rows (a call id); `next` is
         the last row's id when a full page came back, else `null`. `status`
         filters to successful (`ok`) or failed (`error`) calls. A room that no
@@ -6649,9 +6704,11 @@ paths:
       description: |
         Streams one file. `path` is a local path, a `~` path, or a `file:`
         URL; a relative path resolves in the place's workspace. Images,
-        video, audio and PDF display inline unless `download=1`; everything
+        video, audio and PDF display inline, and any other text file
+        displays inline as `text/plain`, unless `download=1`; everything
         else downloads. The file is served `nosniff` under a sandboxing
-        Content-Security-Policy. This serves the owner's own machine to them:
+        Content-Security-Policy (not on PDF). This serves the owner's own
+        machine to them:
         any regular file the server can read, inside the place's folders or not.
       parameters:
         - { name: path, in: query, required: true, schema: { type: string } }
@@ -9883,9 +9940,10 @@ components:
     PluginSource:
       type: object
       required: [kind]
+      description: "Install origin. `builtin` names a package inside the marketplace embedded in the binary; it is produced by the server for entries of `nusashell-recommended` and is refused (`400`) when sent by a client."
       properties:
-        kind: { type: string, enum: [path, git, npm] }
-        path: { type: string, description: Absolute package or marketplace directory for a path source. }
+        kind: { type: string, enum: [path, git, npm, builtin] }
+        path: { type: string, description: "Absolute package or marketplace directory for a path source; the embedded package folder for a builtin source." }
         url: { type: string, description: Git URL for a git source. }
         ref: { type: string }
         sha: { type: string }
@@ -9932,6 +9990,9 @@ components:
         command: { type: string }
         args: { type: array, items: { type: string } }
         url: { type: string }
+        address:
+          type: string
+          description: "http/sse servers only: the launch URL with non-secret user-config values filled in and sensitive values rendered `•••`; omitted while required config is missing. Never contains a secret value."
     PluginComponents:
       type: object
       properties:
@@ -9952,6 +10013,7 @@ components:
       properties:
         id: { type: string, description: "name@marketplace" }
         name: { type: string }
+        title: { type: string, description: "The recommended catalog's display name; present only for plugins from the built-in recommended marketplace." }
         marketplace: { type: string }
         version: { type: string }
         format: { type: string, enum: [claude, codex, cursor, agent-plugins, bare] }
@@ -9961,8 +10023,63 @@ components:
         problem: { type: string }
         components: { $ref: "#/components/schemas/PluginComponents" }
         config: { type: array, items: { $ref: "#/components/schemas/PluginConfigRow" } }
+        program:
+          $ref: "#/components/schemas/PluginProgram"
+          description: "The pinned program a builtin plugin's nusashell block declares; absent for every other plugin."
+        presets:
+          description: "The manifest's provider presets for its settings, sent as data."
+        requiredWhen:
+          type: array
+          description: "The app block's conditional requirements: a `requires` setting is required while the `setting` boolean is on — sent as data so a client can preview it before values are stored."
+          items:
+            type: object
+            required: [setting, requires]
+            properties:
+              setting: { type: string, description: "The boolean setting that turns the requirement on." }
+              requires: { type: string, description: "The setting that becomes required." }
+        review:
+          type: string
+          description: "The manifest's one-line note on what enabling costs, at most 200 characters."
         installedAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
+    PluginProgram:
+      type: object
+      required: [name, version, state, size]
+      properties:
+        name: { type: string }
+        title: { type: string }
+        version: { type: string, description: "The pinned program version — also the install folder name." }
+        license: { type: string }
+        homepage: { type: string }
+        size: { type: integer, format: int64, description: "Pinned archive size in bytes for this machine's build; 0 when no build matches." }
+        state: { type: string, enum: [missing, installing, ready, unsupported] }
+        installed: { type: string, description: "Any staged version whose tree holds the command — may differ from the pinned version." }
+        received: { type: integer, format: int64, description: "Download bytes so far while installing." }
+        total: { type: integer, format: int64, description: "Expected download bytes while installing." }
+        phase: { type: string, description: "Current install phase: download, verify, or extract." }
+        error: { type: string, description: "Why the last install attempt failed." }
+        checks:
+          type: boolean
+          description: "The manifest declares a settings check run before config is stored."
+        servers:
+          type: array
+          description: "Each stdio server's resolved launch line — command and args as the runtime will start them, argsWhen applied, sensitive config rendered `•••`; omitted while required config is still missing. Env is never part of the answer."
+          items:
+            type: object
+            required: [name, command]
+            properties:
+              name: { type: string }
+              command: { type: string }
+              args: { type: array, items: { type: string } }
+    PluginProgramEntry:
+      type: object
+      required: [version, size]
+      properties:
+        title: { type: string }
+        version: { type: string }
+        license: { type: string }
+        homepage: { type: string }
+        size: { type: integer, format: int64, description: "This machine's build size in bytes; 0 when the manifest pins no build for it." }
     PluginEnableResult:
       type: object
       required: [view, mcpCommands]
@@ -9977,31 +10094,87 @@ components:
               name: { type: string }
               command: { type: string }
               args: { type: array, items: { type: string } }
+        mcpAddresses:
+          type: array
+          description: "One entry per enabled remote (http/sse) MCP server the plugin contributes, with the masked launch address."
+          items:
+            type: object
+            required: [name, address]
+            properties:
+              name: { type: string }
+              address: { type: string }
+    PluginNeed:
+      type: object
+      required: [kind, name]
+      properties:
+        kind: { type: string, enum: [account, key, program, service] }
+        name: { type: string }
+        hint: { type: string }
+        command: { type: string, description: "Program needs only: the executable looked up on PATH." }
+    PluginMissingNeed:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string }
+        hint: { type: string }
     PluginMarketplaceEntry:
       type: object
       required: [name, source, installable, installed, enabled]
       properties:
         name: { type: string }
+        title: { type: string, description: Display title from the entry's `nusashell` block, when declared. }
         description: { type: string }
         version: { type: string }
         category: { type: string }
+        publisher: { type: string, description: Marketplace author name, string or object form. }
+        homepage: { type: string, description: https homepage only; anything else is dropped. }
         source: { $ref: "#/components/schemas/PluginSource" }
+        needs: { type: array, items: { $ref: "#/components/schemas/PluginNeed" } }
         installable: { type: boolean }
-        reason: { type: string }
+        reason: { type: string, description: "Why the entry cannot install on this machine, e.g. `Not available on Windows.` or missing programs."
+        }
+        missing:
+          type: array
+          description: "Requirements this machine does not meet — absent programs for git/npm sources and program needs — in plain words."
+          items: { $ref: "#/components/schemas/PluginMissingNeed" }
         installed: { type: boolean }
         installedVersion: { type: string }
         enabled: { type: boolean }
+        updateAvailable:
+          type: boolean
+          description: "Recommended entries only: installed, the stored source is the same origin as the entry's, and the entry pins a different version."
+        otherInstalls:
+          type: array
+          description: "Plugin ids of the same plugin name installed under other marketplaces, e.g. `demo@direct`."
+          items: { type: string }
+        program:
+          $ref: "#/components/schemas/PluginProgramEntry"
+          description: "Builtin recommended entries only: the pinned program the package needs. The entry is `installable: false` with a reason when the manifest pins no build for this machine."
     PluginMarketplace:
       type: object
-      required: [name, source, entries, addedAt, updatedAt]
+      required: [name, source, entries]
       properties:
         name: { type: string }
+        builtin:
+          type: boolean
+          description: "True for `nusashell-recommended`, the catalog embedded in the binary. It is never stored: `addedAt`/`updatedAt` are empty and add, refresh, and remove are refused with `409` code `plugin_marketplace_builtin`."
         source: { $ref: "#/components/schemas/PluginSource" }
         revision: { type: string }
         problem: { type: string }
         entries: { type: array, items: { $ref: "#/components/schemas/PluginMarketplaceEntry" } }
         addedAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
+    SuggestedMarketplace:
+      type: object
+      description: "A catalog the embedded marketplace recommends the owner add. A pointer, not an entry — adding it is a separate act."
+      required: [name, url]
+      properties:
+        name: { type: string }
+        title: { type: string }
+        description: { type: string }
+        url: { type: string }
+        plugins: { type: integer }
+        downloadMB: { type: number }
     SkillRow:
       type: object
       required: [name, description, source, group, path, level, tracked, changed, changedCause]
@@ -11075,7 +11248,7 @@ components:
     TelemetryTotals:
       type: object
       description: "Aggregated model-call totals over one set of rows. `input` is uncached input. `costUsd` is null when no call in the set carried a price. `avgTtftMs` is 0 when no call had a TTFT sample."
-      required: [requests, failed, input, cacheRead, cacheWrite, output, costUsd, pricedRequests, avgDurationMs, avgTtftMs]
+      required: [requests, failed, input, cacheRead, cacheWrite, output, costUsd, pricedRequests, estimatedRequests, avgDurationMs, avgTtftMs]
       properties:
         requests: { type: integer, format: int64 }
         failed: { type: integer, format: int64 }
@@ -11085,6 +11258,7 @@ components:
         output: { type: integer, format: int64 }
         costUsd: { type: number, format: double, nullable: true }
         pricedRequests: { type: integer, format: int64 }
+        estimatedRequests: { type: integer, format: int64, description: "Calls whose cost is an estimate from OpenRouter's public price list; a subset of pricedRequests." }
         avgDurationMs: { type: integer, format: int64 }
         avgTtftMs: { type: integer, format: int64 }
     TelemetrySeriesRow:
@@ -11132,7 +11306,7 @@ components:
             deleted: { type: boolean }
     TelemetryCall:
       type: object
-      required: [id, at, conversationId, title, deleted, runtime, runtimeId, model, purpose, stream, failed, statusCode, errorKind, error, finishReason, input, cacheRead, cacheWrite, output, outputEstimated, outputSpanMs, costUsd, durationMs, ttftMs, requestBytes, messages, tools, toolSchemaBytes]
+      required: [id, at, conversationId, title, deleted, runtime, runtimeId, model, purpose, stream, failed, statusCode, errorKind, error, finishReason, input, cacheRead, cacheWrite, output, outputEstimated, outputSpanMs, costUsd, costEstimated, durationMs, ttftMs, requestBytes, messages, tools, toolSchemaBytes]
       properties:
         id: { type: integer, format: int64 }
         at: { type: string, format: date-time }
@@ -11155,7 +11329,8 @@ components:
         output: { type: integer }
         outputEstimated: { type: boolean, description: "True when output is an estimate for an ACP agent turn; never feeds cost." }
         outputSpanMs: { type: integer, format: int64, description: "Agent rows: first to last visible answer-text update, the basis of the speed estimate; 0 when unmeasurable." }
-        costUsd: { type: number, format: double, nullable: true, description: "Null when unpriced — a harness call on a model with no price set, or an agent turn whose agent reports no cost. An agent row otherwise carries the agent-reported per-turn cost in USD." }
+        costUsd: { type: number, format: double, nullable: true, description: "Reported by the provider's rate card or the agent, or estimated (see costEstimated). Null when no price is known." }
+        costEstimated: { type: boolean, description: "True when costUsd is estimated from OpenRouter's public price list because neither the provider nor the agent reported a price." }
         durationMs: { type: integer, format: int64 }
         ttftMs: { type: integer, format: int64 }
         requestBytes: { type: integer }
@@ -11666,6 +11841,9 @@ components:
           properties:
             source: { type: string }
             project: { type: string }
+        sandboxed:
+          type: boolean
+          description: "Present and true on a room a sandboxed automation marked (#395): every turn — the automation's retries, resumes, and continuations, and the owner's own messages — runs confined to the project's folders. The mark never comes off; a move to an agent, a fusion, or another project answers `409 room_sandboxed`, and fork, import, and resume carry it."
         workspace:
           type: string
           description: Directory the room's tools work in according to its selected environment; empty defers to that driver's default workspace.
@@ -11707,6 +11885,15 @@ components:
         compacting:
           type: boolean
           description: The room's history is being folded right now — the owner's /compact, the idle warm-cache fold, or a fold inside a turn. A fold has no stream, so this is the one signal a viewer gets; queued messages wait for it. Present on detail and on list items only while true.
+        localModels:
+          type: object
+          description: The room's local-models-only state (ADR-0021); present on detail.
+          required: [only]
+          properties:
+            only: { type: boolean, description: The room's project has localModelsOnly on. }
+            refused:
+              type: string
+              description: The gate's refusal text when the room's current runtime is not admissible under the static rule (no probe); absent when it is admissible or the project is off.
         waiting:
           type: integer
           minimum: 0
@@ -12072,6 +12259,21 @@ components:
           type: string
           enum: [stop, tool_calls, length, content_filter, interrupted]
           description: Present on assistant messages that ended a provider call.
+        author:
+          type: object
+          description: 'Present on `role: "assistant"` messages whose author was recorded: the runtime that wrote the reply — an agent''s id or a provider''s id — and the model it ran on. Absent on every other message and on replies stored before the field existed.'
+          properties:
+            agentId: { type: string }
+            providerId: { type: string }
+            modelId: { type: string }
+        turnStats:
+          type: object
+          description: 'Present only on the assistant reply that closed a completed turn — never on failed or interrupted turns. `durationMs` is the whole turn''s wall time, tool calls and waits included; `answerTokens` is the server''s estimate of the answer text''s tokens (bytes/4 of the text the turn showed), not provider accounting.'
+          required: [durationMs, answerTokens]
+          properties:
+            durationMs: { type: integer, format: int64 }
+            answerTokens: { type: integer }
+          additionalProperties: false
         toolCalls:
           type: array
           items: { $ref: "#/components/schemas/ToolCallRef" }
@@ -12839,7 +13041,8 @@ components:
         `generate_video` cannot override them. A speech-to-text, speech,
         or music request uses a saved value only for a field the call
         left empty (`voice`, `instructions`, `speed`, `language`,
-        `prompt`, `duration`), so a caller's own choice wins. An absent
+        `prompt`, `duration`; Mistral speech takes only `voice`), so a
+        caller's own choice wins. An absent
         key is the provider default; a present value — `false`, `0`,
         `"auto"` — is sent.
       properties:
@@ -13767,7 +13970,7 @@ components:
 
     Project:
       type: object
-      required: [id, name, folders, pinned, instructions, memoryGlobalEnabled, memoryProjectEnabled, threads, createdAt, updatedAt]
+      required: [id, name, folders, pinned, instructions, memoryGlobalEnabled, memoryProjectEnabled, localModelsOnly, threads, createdAt, updatedAt]
       properties:
         id: { type: string, example: "p_ITVTPFHGKREMTNTBZ76CAX34BV" }
         name: { type: string }
@@ -13789,6 +13992,16 @@ components:
         memoryProjectEnabled:
           type: boolean
           description: Whether agents in this project's threads may reach memories scoped to this project. Thread-scope memory is unaffected.
+        localModelsOnly:
+          type: boolean
+          description: |
+            Whether every model call carrying this project's content must
+            stay on models on this computer. On, cloud providers/models,
+            forwarded models, and agents are refused with
+            `409 local_models_only`; the project's thread content is not
+            handed to rooms outside the rule. Commands, web tools, the
+            browser, MCP servers, and chat channels can still send data
+            out, and content sent before the switch is not recalled.
         threads: { type: integer, minimum: 0, description: Threads in the project; filled by the list. }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time, description: The conflict token of a full edit. }
@@ -13812,10 +14025,13 @@ components:
         memoryProjectEnabled:
           type: boolean
           description: Whether agents in this project may reach project-scope memories; omitted defaults to true.
+        localModelsOnly:
+          type: boolean
+          description: Whether model calls carrying this project's content must stay on this computer; omitted defaults to false.
       additionalProperties: false
     ProjectUpdate:
       type: object
-      required: [memoryGlobalEnabled, memoryProjectEnabled, updatedAt]
+      required: [memoryGlobalEnabled, memoryProjectEnabled, localModelsOnly, updatedAt]
       properties:
         name: { type: string }
         folders: { type: array, items: { type: string } }
@@ -13832,6 +14048,9 @@ components:
         memoryProjectEnabled:
           type: boolean
           description: Required in a full edit. Whether agents in this project may reach project-scope memories.
+        localModelsOnly:
+          type: boolean
+          description: Required in a full edit. Whether model calls carrying this project's content must stay on this computer.
         updatedAt: { type: string, format: date-time, description: "The `updatedAt` of the project the edit started from." }
       additionalProperties: false
 
@@ -14214,20 +14433,24 @@ components:
 
     AgentUpdate:
       type: object
-      required: [state, installedVersion, latestVersion, message]
+      required: [state, installedVersion, latestVersion, message, progress, elapsedSeconds]
       properties:
         state:
           type: string
-          enum: [checking, unknown, current, available, waiting, updating, updated, error]
+          enum: [checking, unknown, current, unchecked, available, waiting, updating, updated, error]
           description: |
             `checking`, `waiting` (for the agent to finish its work) and
             `updating` are in progress. `unknown` means NusaShell does not
             recognize how the agent was installed and cannot update it; it is
-            never "up to date". `updated` is written only after the new
+            never "up to date". `unchecked` means the agent updates itself
+            and NusaShell does not know whether a newer version exists; an
+            update can be started. `updated` is written only after the new
             version was read back from disk.
         installedVersion: { type: string, description: Empty when it is not known. }
         latestVersion: { type: string, description: Empty when it is not known. }
         message: { type: string, description: A sentence for the owner; empty when the state says enough. }
+        progress: { type: integer, nullable: true, minimum: 0, maximum: 100, description: "The percentage the agent's own updater reports; null when it reports none." }
+        elapsedSeconds: { type: integer, minimum: 0, description: "How long the update has been running; 0 unless `state` is `updating`." }
 
     AgentHarness:
       type: object
@@ -14360,6 +14583,11 @@ components:
           properties:
             when: { type: string, enum: [always, changed] }
         quiet: { type: boolean, description: "A completed run sends no chat message; a failed one still notifies." }
+        sandboxed:
+          type: boolean
+          description: "Runs are confined to the project's folders (ADR-0019 §8): file tools and exec reach only those folders behind a private per-room folder, the network stays open, and browser, computer use, plugins, memory, skills, and agent or fusion runtimes are unavailable. Needs a project and a harness runtime; a host that cannot confine refuses the save and every run."
+        check: { $ref: "#/components/schemas/AutomationCheck", description: "The pre-run check a cron automation looks at before the model; absent when it has none." }
+        checkState: { $ref: "#/components/schemas/AutomationCheckState", description: "Where the check stood after its last look; present exactly when the automation has a check." }
         expiresAt: { type: string, format: date-time }
         enabled: { type: boolean }
         expired: { type: boolean }
@@ -14395,9 +14623,31 @@ components:
           properties:
             when: { type: string, enum: [always, changed], default: always }
         quiet: { type: boolean, default: false, description: "No chat message on success; failures still notify." }
+        sandboxed:
+          type: boolean
+          default: false
+          description: "Confine every run to the project's folders; needs `projectId` and a harness runtime — an agent or fusion is rejected, and flipping it starts a new kept thread."
+        check: { $ref: "#/components/schemas/AutomationCheck", description: "A pre-run check for a cron automation; absent or null means none." }
         expiresAt: { type: string, format: date-time }
         enabled: { type: boolean, default: true }
       additionalProperties: false
+    AutomationCheck:
+      type: object
+      required: [kind, target, when]
+      description: "A cheap check that runs before the model when a cron firing is due; when its condition does not hold the firing passes without a run."
+      properties:
+        kind: { type: string, enum: [tcp, url], description: "`tcp` connects to `target` (`host:port`); `url` GETs an http or https address without following redirects." }
+        target: { type: string }
+        when: { type: string, enum: [change, match, fail], description: "`change` starts a run when the answer differs from the last handled one, `match` when it matches `pattern`, `fail` when the check fails." }
+        pattern: { type: string, description: "Regular expression required by `match` and refused by the other conditions." }
+    AutomationCheckState:
+      type: object
+      required: [status]
+      description: "Read-only: where the check stood after its last look."
+      properties:
+        status: { type: string, enum: [new, idle, started, broken], description: "`new` never looked, `idle` found nothing to do, `started` started a run, `broken` could not look." }
+        detail: { type: string, description: "Why a broken check could not look." }
+        checkedAt: { type: string, format: date-time }
     AutomationUpdate:
       allOf:
         - $ref: "#/components/schemas/AutomationWrite"
@@ -14519,8 +14769,10 @@ components:
           required: [connected, tools]
           properties:
             connected: { type: boolean }
+            starting: { type: boolean, description: "The first connect has not ended yet." }
             tools: { type: integer }
             error: { type: string }
+            errorKind: { type: string, enum: [unreachable, unauthorized, failed] }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
     McpServerWrite:

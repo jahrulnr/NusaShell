@@ -53,6 +53,14 @@ add/set flags:
   --notify-channel C  send each run's final reply to a chat on channel C
                       ("" on set removes the result chat)
   --notify-target T   the chat id on that channel
+  --check-url URL   on --cron, look at URL before the model and start a run
+                    only when the condition holds — or:
+  --check-tcp HOST:PORT  the same for a TCP connect (not both)
+  --check-when M    change | match | fail (default change)
+  --check-pattern RE  the pattern a match condition looks for
+  --no-check        (set only) remove the check
+  --sandboxed       run confined to the project's folders (needs --project)
+  --no-sandboxed    (set only) run unconfined
   --enabled=B      false pauses; an absent one keeps the current state
 
 TIME is RFC 3339 (2026-12-01T09:30:00+07:00) or YYYY-MM-DDTHH:MM read in
@@ -95,8 +103,10 @@ func Automation(args []string, stdout, stderr io.Writer) int {
 		name, prompt, agentID, providerID, modelID, fusionID string
 		cron, at, tz, thread, project, expires               string
 		notifyChannel, notifyTarget                          string
+		checkURL, checkTCP, checkWhen, checkPattern          string
 		events                                               string
-		enabled, webhook                                     bool
+		enabled, webhook, noCheck                            bool
+		sandboxed, noSandboxed                               bool
 	)
 	rotate := false
 	if op == "webhook" {
@@ -119,7 +129,16 @@ func Automation(args []string, stdout, stderr io.Writer) int {
 		fs.StringVar(&expires, "expires", "", "")
 		fs.StringVar(&notifyChannel, "notify-channel", "", "")
 		fs.StringVar(&notifyTarget, "notify-target", "", "")
+		fs.StringVar(&checkURL, "check-url", "", "")
+		fs.StringVar(&checkTCP, "check-tcp", "", "")
+		fs.StringVar(&checkWhen, "check-when", "", "")
+		fs.StringVar(&checkPattern, "check-pattern", "", "")
 		fs.BoolVar(&enabled, "enabled", false, "")
+		fs.BoolVar(&sandboxed, "sandboxed", false, "")
+		if op == "set" {
+			fs.BoolVar(&noCheck, "no-check", false, "")
+			fs.BoolVar(&noSandboxed, "no-sandboxed", false, "")
+		}
 	}
 	pos, err := parseInterleaved(fs, rest)
 	if err != nil {
@@ -170,6 +189,20 @@ func Automation(args []string, stdout, stderr io.Writer) int {
 			return fail("an automation runs on --agent, or on --provider with --model — not both")
 		case given["thread"] && thread != "new" && thread != "same":
 			return fail("--thread is new or same, got %q", thread)
+		case given["check-url"] && given["check-tcp"]:
+			return fail("one check only: --check-url or --check-tcp")
+		case given["check-when"] && checkWhen != "change" && checkWhen != "match" && checkWhen != "fail":
+			return fail("--check-when is change, match or fail, got %q", checkWhen)
+		case noCheck && (given["check-url"] || given["check-tcp"] || given["check-when"] || given["check-pattern"]):
+			return fail("--no-check cannot combine with --check-url, --check-tcp, --check-when or --check-pattern")
+		case op == "add" && (given["check-when"] || given["check-pattern"]) && !given["check-url"] && !given["check-tcp"]:
+			return fail("--check-when and --check-pattern need --check-url or --check-tcp")
+		case given["check-pattern"] && given["check-when"] && checkWhen != "match":
+			return fail("--check-pattern needs --check-when match")
+		case given["check-pattern"] && !given["check-when"] && (given["check-url"] || given["check-tcp"]):
+			return fail("--check-pattern needs --check-when match")
+		case given["sandboxed"] && given["no-sandboxed"]:
+			return fail("one sandbox switch only: --sandboxed or --no-sandboxed")
 		}
 		if tz != "" {
 			if _, err := time.LoadLocation(tz); err != nil {
@@ -197,7 +230,8 @@ func Automation(args []string, stdout, stderr io.Writer) int {
 		if op == "set" {
 			edits := false
 			for _, f := range []string{"name", "prompt", "agent", "provider", "model", "fusion", "cron", "at", "webhook", "events", "tz",
-				"thread", "project", "expires", "notify-channel", "notify-target", "enabled"} {
+				"thread", "project", "expires", "notify-channel", "notify-target", "check-url", "check-tcp", "check-when", "check-pattern", "no-check", "enabled",
+				"sandboxed", "no-sandboxed"} {
 				edits = edits || given[f]
 			}
 			if !edits {
@@ -273,8 +307,8 @@ func Automation(args []string, stdout, stderr io.Writer) int {
 		return 0
 	case "add", "set":
 		doc := map[string]any{}
+		var current map[string]any
 		if op == "set" {
-			var current map[string]any
 			if err := srv.call(ctx, http.MethodGet, base+"/"+url.PathEscape(id), nil, nil, &current); err != nil {
 				printErr(stderr, err)
 				return 1
@@ -282,7 +316,7 @@ func Automation(args []string, stdout, stderr io.Writer) int {
 			// PUT is a full edit guarded by updatedAt; carry every field
 			// the wire body knows so unset flags keep their value.
 			for _, k := range []string{"name", "prompt", "agentId", "providerId", "modelId", "fusionId", "schedule",
-				"runAt", "cron", "timezone", "events", "thread", "projectId", "notify", "next", "gate", "quiet", "expiresAt", "enabled", "updatedAt"} {
+				"runAt", "cron", "timezone", "events", "thread", "projectId", "notify", "next", "gate", "quiet", "check", "expiresAt", "enabled", "sandboxed", "updatedAt"} {
 				if v, ok := current[k]; ok {
 					doc[k] = v
 				}
@@ -438,6 +472,55 @@ func Automation(args []string, stdout, stderr io.Writer) int {
 		}
 		if given["enabled"] {
 			doc["enabled"] = enabled
+		}
+		if given["sandboxed"] {
+			doc["sandboxed"] = true
+		}
+		if given["no-sandboxed"] {
+			doc["sandboxed"] = false
+		}
+		// The pre-run check: --check-url/--check-tcp replace it, --check-when
+		// and --check-pattern edit the stored one, --no-check removes it.
+		switch {
+		case given["check-url"] || given["check-tcp"]:
+			kind, target := "url", checkURL
+			if given["check-tcp"] {
+				kind, target = "tcp", checkTCP
+			}
+			when := checkWhen
+			if when == "" {
+				when = "change"
+			}
+			check := map[string]any{"kind": kind, "target": target, "when": when}
+			if checkPattern != "" {
+				check["pattern"] = checkPattern
+			}
+			doc["check"] = check
+		case given["check-when"] || given["check-pattern"]:
+			cur, _ := current["check"].(map[string]any)
+			if cur == nil {
+				return fail("this automation has no check; add --check-url or --check-tcp")
+			}
+			check := map[string]any{}
+			for k, v := range cur {
+				check[k] = v
+			}
+			if given["check-when"] {
+				check["when"] = checkWhen
+			}
+			when, _ := check["when"].(string)
+			if given["check-pattern"] && when != "match" {
+				return fail("--check-pattern needs --check-when match")
+			}
+			if checkPattern != "" {
+				check["pattern"] = checkPattern
+			}
+			if when != "match" {
+				delete(check, "pattern")
+			}
+			doc["check"] = check
+		case noCheck:
+			doc["check"] = nil
 		}
 		body, _ := json.Marshal(doc)
 		if op == "add" {

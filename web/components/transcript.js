@@ -3,7 +3,7 @@
 // calls fold into collapsible "work" groups between prose.
 import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { renderInto, renderUserInto, disposeTree, handleCopyClick } from '../lib/markdown.js';
-import { historyItems, liveHistory, liveSegments, joinText, group, joinLiveWork, thoughtRuns, foldGhosts, placeSubagents, applyLiveEnd, toolEnding, userLayout, relayName, chatOrigin, handoffTitle, provenance, turnEndDetails, turnSeconds, isQuietReply, foldHeartbeats, ownerResolution, reminderBody, reminderBodies, COMPACTING, askInline } from '../lib/turn.js';
+import { historyItems, liveHistory, liveSegments, joinText, group, joinLiveWork, thoughtRuns, foldGhosts, placeSubagents, applyLiveEnd, toolEnding, userLayout, relayName, chatOrigin, handoffTitle, provenance, turnEndDetails, turnSeconds, isQuietReply, foldHeartbeats, ownerResolution, reminderBody, reminderBodies, COMPACTING, askInline, replyPace } from '../lib/turn.js';
 import { queuedFor, watchQueued } from '../lib/queued.js';
 import { ToolRow, SubagentCard, DelegatedRow, Clip } from './toolcard.js';
 import { Attachments, ToolMedia } from './media.js';
@@ -24,7 +24,7 @@ import { api, errorText } from '../lib/api.js';
 import { Icon } from './icons.js';
 import { cx, Button, Checkbox, ErrorBlock, Marker, ShowMoreBar } from './ui.js';
 import { FeedbackButtons } from './feedback.js';
-import { fallbackNoticeText } from '../lib/binding.js';
+import { fallbackNoticeText, replyName } from '../lib/binding.js';
 import { AUTO_CONTINUE_LIMIT } from '../lib/disclosures.js';
 
 // Expansion state survives re-renders and remounts, keyed by item id.
@@ -165,8 +165,8 @@ function RecycledRow({ scroller, estimate, initiallyMounted, rowKey, children })
     return () => { measure(); stop(); };
   }, [scroller]);
   const held = !mounted;
-  // `group` is the hover scope the reply footer's Copy and rating thumbs
-  // reveal in — the same idiom the user message's footer already uses.
+  // `group` scopes the user message footer's hover-reveal — the reply
+  // footer's Copy, rating thumbs, and reply meta are always visible.
   return html`<div ref=${ref} class="group flex flex-col" data-recycled-row data-row-key=${rowKey} data-held=${held ? '' : undefined} style=${held ? `height:${size.current.px}px` : ''}>${mounted ? children : null}</div>`;
 }
 
@@ -469,9 +469,21 @@ function CopyButton({ text, label = 'Copy' }) {
   const [done, setDone] = useState(false);
   return html`<button type="button" title=${label} aria-label=${label}
     onClick=${() => navigator.clipboard?.writeText(text).then(() => { setDone(true); setTimeout(() => setDone(false), 1200); })}
-    class="inline-flex items-center justify-center size-7 rounded-md text-faint hover:text-fg hover:bg-hover">
+    class="inline-flex items-center justify-center size-7 shrink-0 rounded-md text-faint hover:text-fg hover:bg-hover">
     <${Icon} name=${done ? 'check' : 'copy'} size=${14} />
   </button>`;
+}
+
+// ReplyMeta says who answered and how fast. On a narrow row the name is cut
+// first; the time and speed stay whole.
+function ReplyMeta({ author, stats }) {
+  const name = replyName(author, state);
+  const pace = replyPace(stats);
+  if (!name && !pace) return null;
+  return html`<span data-reply-meta class="flex min-w-0 items-center gap-1 ml-2 text-[12px] text-faint tabular-nums">
+    ${name && html`<span class="truncate" title=${name}>${name}</span>`}
+    ${pace && html`<span class="shrink-0 whitespace-nowrap" title="Average over the whole turn, tools included. Token count is estimated.">${name ? '· ' : ''}${pace}</span>`}
+  </span>`;
 }
 
 // Delivery is what a reply took to a chat: the files sent with it, the
@@ -1205,7 +1217,8 @@ export function Transcript({ room, scroller, onAnchorLost }) {
   // Markdown it was written in; a running turn gets one once it ends.
   // The same row carries the reply's rating pair — bound to the stored
   // message the last text came from, so a live turn (no stored id yet)
-  // shows none until history lands it.
+  // shows none until history lands it — and the reply meta: who answered
+  // and how fast, read from the same stored message.
   // During a live turn, history's last user row is the boundary before the
   // current answer. Keep copy buttons for earlier turns, but don't treat text
   // from the unfinished turn as an end just because its live tail is separate.
@@ -1215,7 +1228,7 @@ export function Transcript({ room, scroller, onAnchorLost }) {
   const withCopy = (ends) => (it, i, live) => {
     const node = renderItem(it, live);
     const end = ends.get(i);
-    return end === undefined ? node : html`${node}<div key=${it.id + ':copy'} class="flex -mt-2 -ml-1.5 items-center gap-0.5"><${CopyButton} text=${end.md} label="Copy response" />${end.source ? html`<${FeedbackButtons} room=${r} messageId=${end.source} feedback=${end.feedback} />` : null}</div>`;
+    return end === undefined ? node : html`${node}<div key=${it.id + ':copy'} class="flex -mt-2 -ml-1.5 min-w-0 items-center gap-0.5"><${CopyButton} text=${end.md} label="Copy response" />${end.source ? html`<${FeedbackButtons} room=${r} messageId=${end.source} feedback=${end.feedback} />` : null}<${ReplyMeta} author=${end.author} stats=${end.stats} /></div>`;
   };
 
   // Older pages load as the reader nears the top, one page for one crossing

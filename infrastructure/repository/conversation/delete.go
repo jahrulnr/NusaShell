@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
@@ -34,6 +35,13 @@ func (r *ConversationRepository) Delete(ctx context.Context, convID string) erro
 		return apperror.NewNotFoundError("conversation "+convID, err)
 	}
 	if err := os.RemoveAll(r.convDir(convID)); err != nil {
+		return err
+	}
+	// A sandboxed room's private folder — HOME and TMPDIR for its
+	// confined commands — goes with the room (#395). It sits beside the
+	// conversations root, named by the same room id; RemoveAll on a name
+	// that never existed is a no-op.
+	if err := os.RemoveAll(filepath.Join(filepath.Dir(r.path), "automation-sandbox", convID)); err != nil {
 		return err
 	}
 	if err := r.forgetSidekickLocked(convID); err != nil {

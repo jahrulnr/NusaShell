@@ -305,3 +305,150 @@ func TestRecordRoundTripsOutputEstimateAndSpan(t *testing.T) {
 		t.Fatalf("plain row round-trip: %+v", plain)
 	}
 }
+
+// EstimateCost prices exactly the unpriced text calls of one model from
+// the rate card and marks them; every other row is left alone.
+func TestEstimateCost(t *testing.T) {
+	r := newRepo(t)
+	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	base := valueobject.ModelCall{
+		At: at, ConversationID: "room-a", Runtime: enum.RuntimeHarness, RuntimeID: "prov-1",
+		Model: "m1", Purpose: enum.CallPurposeTurn,
+		Input: 1000, CacheRead: 2000, CacheWrite: 500, Output: 250,
+	}
+	record(t, r, base) // priced by the estimate
+	priced := base
+	cost := 0.5
+	priced.CostUSD = &cost
+	record(t, r, priced) // already priced: untouched
+	estOut := base
+	estOut.OutputEstimated = true
+	record(t, r, estOut) // estimated output: not priceable
+	img := base
+	img.Purpose = enum.CallPurposeImage
+	record(t, r, img) // media call: not priceable
+	zero := base
+	zero.Input, zero.CacheRead, zero.CacheWrite, zero.Output = 0, 0, 0, 0
+	record(t, r, zero) // no tokens: not priceable
+	other := base
+	other.RuntimeID = "prov-2"
+	record(t, r, other) // same model, other provider: untouched
+
+	card, err := valueobject.NewPricing(1.0, 4.0, 0.5, 2.0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := valueobject.UnpricedModel{Runtime: enum.RuntimeHarness, RuntimeID: "prov-1", Model: "m1"}
+	n, err := r.EstimateCost(t.Context(), m, card)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("priced = %d, want 1", n)
+	}
+
+	rows, err := r.List(t.Context(), drepo.ModelCallQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[int64]valueobject.ModelCall{}
+	for _, row := range rows {
+		byID[row.ID] = row
+	}
+	var estimated *valueobject.ModelCall
+	for i := range rows {
+		if rows[i].CostEstimated {
+			if estimated != nil {
+				t.Fatal("more than one row marked estimated")
+			}
+			estimated = &rows[i]
+		}
+	}
+	if estimated == nil {
+		t.Fatal("no row carries the estimate flag")
+	}
+	// (1000*1 + 2000*0.5 + 500*2 + 250*4) / 1e6 = 0.004
+	if estimated.CostUSD == nil || *estimated.CostUSD < 0.003999 || *estimated.CostUSD > 0.004001 {
+		t.Fatalf("estimated cost = %v, want 0.004", estimated.CostUSD)
+	}
+	for _, row := range rows {
+		if row.ID == estimated.ID {
+			continue
+		}
+		if row.CostEstimated {
+			t.Fatalf("row %d unexpectedly estimated: %+v", row.ID, row)
+		}
+	}
+	// The pre-priced row kept its own cost.
+	for _, row := range rows {
+		if row.CostUSD != nil && *row.CostUSD == 0.5 && row.ID != estimated.ID {
+			if row.CostEstimated {
+				t.Fatalf("reported cost was overwritten: %+v", row)
+			}
+		}
+	}
+	// The other provider's identical row stayed unpriced.
+	for _, row := range rows {
+		if row.RuntimeID == "prov-2" && (row.CostUSD != nil || row.CostEstimated) {
+			t.Fatalf("other provider's row priced: %+v", row)
+		}
+	}
+
+	// UnpricedModels now lists only prov-2's row for this model.
+	unpriced, err := r.UnpricedModels(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(unpriced) != 1 || unpriced[0].RuntimeID != "prov-2" || unpriced[0].Model != "m1" {
+		t.Fatalf("unpriced = %+v, want only prov-2/m1", unpriced)
+	}
+}
+
+// Every usage breakdown carries the estimated count.
+func TestUsageReportsEstimated(t *testing.T) {
+	r := newRepo(t)
+	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	est := 0.25
+	record(t, r, valueobject.ModelCall{
+		At: at, ConversationID: "room-a", Runtime: enum.RuntimeHarness, RuntimeID: "prov-1",
+		Model: "m1", Purpose: enum.CallPurposeTurn, Input: 10, Output: 5, CostUSD: &est, CostEstimated: true,
+	})
+	record(t, r, valueobject.ModelCall{
+		At: at.Add(time.Hour), ConversationID: "room-a", Runtime: enum.RuntimeHarness, RuntimeID: "prov-1",
+		Model: "m2", Purpose: enum.CallPurposeTurn, Input: 10, Output: 5,
+	})
+	report, err := r.Usage(t.Context(), drepo.UsageQuery{
+		From: at.Add(-time.Hour), To: at.Add(2 * time.Hour), Bucket: 24 * time.Hour, TopThreads: 10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Totals.Estimated != 1 || report.Totals.Priced != 1 {
+		t.Fatalf("totals estimated/priced = %d/%d, want 1/1", report.Totals.Estimated, report.Totals.Priced)
+	}
+	var sawSeries, sawModel, sawPurpose, sawThread bool
+	for _, b := range report.Series {
+		if b.Estimated == 1 {
+			sawSeries = true
+		}
+	}
+	for _, g := range report.Models {
+		if g.Model == "m1" && g.Estimated == 1 {
+			sawModel = true
+		}
+	}
+	for _, p := range report.Purposes {
+		if p.Estimated == 1 {
+			sawPurpose = true
+		}
+	}
+	for _, th := range report.Threads {
+		if th.Estimated == 1 {
+			sawThread = true
+		}
+	}
+	if !sawSeries || !sawModel || !sawPurpose || !sawThread {
+		t.Fatalf("estimated missing from breakdowns: series=%v model=%v purpose=%v thread=%v",
+			sawSeries, sawModel, sawPurpose, sawThread)
+	}
+}

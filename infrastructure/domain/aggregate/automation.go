@@ -60,9 +60,16 @@ type Automation struct {
 	// empty ends the chain. gate decides post-run whether the reply's
 	// effect — chat notification and the chain — is suppressed; quiet
 	// silences only the chat notification.
-	next      string
-	gate      valueobject.AutomationGate
-	quiet     bool
+	next  string
+	gate  valueobject.AutomationGate
+	quiet bool
+	// check is the pre-run check a repeating automation looks at before
+	// the model; the zero value runs every firing.
+	check AutomationCheck
+	// sandboxed confines every run to the project's folders (ADR-0019 §8);
+	// off by default because many automations need credentials and tools
+	// under the home folder.
+	sandboxed bool
 	expiresAt time.Time
 	enabled   bool
 	// nextRunAt is the next firing; zero when nothing is left to fire.
@@ -123,6 +130,11 @@ func (a *Automation) SetRuntime(agentID, providerID, modelID, fusionID string) e
 		return errors.New("an automation needs an agent, a provider and model, or a fusion")
 	case providerID != "" && modelID == "":
 		return errors.New("a provider run needs a model")
+	case a.sandboxed && (agentID != "" || fusionID != ""):
+		// A sandboxed run confines the harness's own tools; an agent
+		// runs tools the sandbox does not cover, and a fusion may lead
+		// or delegate to one — the runtime can never move onto them.
+		return errors.New("a sandboxed automation cannot run on an agent or a fusion")
 	}
 	if agentID != a.agentID || providerID != a.providerID || modelID != a.modelID || fusionID != a.fusionID {
 		a.conversationID = ""
@@ -228,7 +240,44 @@ func (a *Automation) SetThread(t enum.AutomationThread) {
 }
 
 // SetProject runs new threads inside a project; "" runs them outside any.
-func (a *Automation) SetProject(projectID string) { a.projectID = strings.TrimSpace(projectID) }
+// A sandboxed automation's kept thread is a marked room bound to its
+// project, and a marked room cannot move: changing the project starts a
+// new kept thread, since confined history never follows the old folders
+// (ADR-0019 §8).
+func (a *Automation) SetProject(projectID string) {
+	projectID = strings.TrimSpace(projectID)
+	if a.sandboxed && projectID != a.projectID {
+		a.conversationID = ""
+	}
+	a.projectID = projectID
+}
+
+// SetSandboxed switches the run's confinement (ADR-0019 §8). It needs a
+// project — the project's folders are what the run may touch — and a
+// runtime the harness drives itself: an agent runs its own tools the
+// sandbox does not cover, and a fusion may lead or delegate to one.
+// Flipping it starts a new kept thread: confined and unconfined history
+// never share a room.
+func (a *Automation) SetSandboxed(on bool) error {
+	if on {
+		switch {
+		case a.agentID != "":
+			return errors.New("a sandboxed automation cannot run on an agent")
+		case a.fusionID != "":
+			return errors.New("a sandboxed automation cannot run on a fusion")
+		case a.projectID == "":
+			return errors.New("a sandboxed automation needs a project")
+		}
+	}
+	if on != a.sandboxed {
+		a.conversationID = ""
+	}
+	a.sandboxed = on
+	return nil
+}
+
+// Sandboxed reports whether runs are confined to the project's folders.
+func (a Automation) Sandboxed() bool { return a.sandboxed }
 
 // SetNotify sends each run's final reply to chat too; nil keeps results
 // in the thread only.
@@ -310,11 +359,13 @@ func (a *Automation) Touch(now time.Time) { a.updatedAt = now }
 // based on the version now stored.
 func (a *Automation) BumpVersion() { a.version++ }
 
-// Restore hydrates stored state without re-planning or re-validating it.
+// Restore hydrates stored state without re-planning or re-validating it —
+// the check comes back as stored, even one the current rules would refuse.
 func (a *Automation) Restore(s valueobject.Schedule, enabled bool, nextRunAt time.Time, conversationID string,
-	events []string, next string, gate valueobject.AutomationGate, quiet bool, expiresAt, createdAt, updatedAt time.Time, version int64) {
+	events []string, next string, gate valueobject.AutomationGate, quiet bool, check AutomationCheck, sandboxed bool, expiresAt, createdAt, updatedAt time.Time, version int64) {
 	a.schedule, a.enabled, a.nextRunAt, a.conversationID = s, enabled, nextRunAt, conversationID
-	a.events, a.next, a.gate, a.quiet = events, next, gate, quiet
+	a.events, a.next, a.gate, a.quiet, a.check = events, next, gate, quiet, check
+	a.sandboxed = sandboxed
 	a.expiresAt, a.createdAt, a.updatedAt, a.version = expiresAt, createdAt, updatedAt, version
 }
 

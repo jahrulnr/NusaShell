@@ -90,11 +90,15 @@ type View struct {
 	AutoStart bool `json:"autoStart"`
 	// Defaults are the session options a room starts with, in apply order.
 	Defaults valueobject.ConfigSelections `json:"defaults"`
+	// Away marks what a local-models-only project cannot use (ADR-0021):
+	// an agent always reads "agent" — where it sends content is not
+	// visible. Pickers disable it there; everywhere else it is ignored.
+	Away string `json:"away"`
 }
 
 func view(a aggregate.Agent) View {
 	v := View{ID: a.ID(), Name: a.Name(), Command: a.Command(), Args: a.Args(), Policy: a.Policy().String(), Env: []EnvVar{},
-		AutoStart: a.AutoStart(), Defaults: a.Defaults()}
+		AutoStart: a.AutoStart(), Defaults: a.Defaults(), Away: string(dservice.LocalModelAgent)}
 	if v.Defaults == nil {
 		v.Defaults = valueobject.ConfigSelections{}
 	}

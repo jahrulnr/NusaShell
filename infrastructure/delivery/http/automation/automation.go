@@ -20,6 +20,9 @@ type Service interface {
 	List(ctx context.Context) ([]appautomation.View, error)
 	Get(ctx context.Context, id string) (appautomation.View, error)
 	Runs(ctx context.Context, id string) ([]appautomation.RunView, error)
+	// SandboxProbe answers whether this host can confine a sandboxed run,
+	// and why not when it cannot — the list answer's sandbox field.
+	SandboxProbe() (available bool, reason string)
 	Create(ctx context.Context, in appautomation.Input) (appautomation.View, error)
 	Update(ctx context.Context, id string, in appautomation.Input, readAt time.Time) (appautomation.View, error)
 	SetEnabled(ctx context.Context, id string, enabled bool) (appautomation.View, error)
@@ -57,7 +60,8 @@ func (s *server) list(c *gin.Context) {
 		transport.RespondError(c, err)
 		return
 	}
-	c.JSON(200, gin.H{"data": out, "timezone": s.svc.Zone()})
+	available, reason := s.svc.SandboxProbe()
+	c.JSON(200, gin.H{"data": out, "timezone": s.svc.Zone(), "sandbox": gin.H{"available": available, "reason": reason}})
 }
 
 func (s *server) get(c *gin.Context) {
@@ -75,32 +79,34 @@ func (s *server) get(c *gin.Context) {
 
 // body is the automation document. Times are RFC 3339.
 type body struct {
-	Name       string              `json:"name"`
-	Prompt     string              `json:"prompt"`
-	AgentID    string              `json:"agentId"`
-	ProviderID string              `json:"providerId"`
-	ModelID    string              `json:"modelId"`
-	FusionID   string              `json:"fusionId"`
-	Schedule   string              `json:"schedule"`
-	RunAt      *time.Time          `json:"runAt"`
-	Cron       string              `json:"cron"`
-	Timezone   string              `json:"timezone"`
-	Events     []string            `json:"events"`
-	Thread     string              `json:"thread"`
-	ProjectID  string              `json:"projectId"`
-	Notify     *appautomation.Chat `json:"notify"`
-	Next       string              `json:"next"`
-	Gate       *appautomation.Gate `json:"gate"`
-	Quiet      bool                `json:"quiet"`
-	ExpiresAt  *time.Time          `json:"expiresAt"`
-	Enabled    *bool               `json:"enabled"`
-	UpdatedAt  *time.Time          `json:"updatedAt"`
+	Name       string               `json:"name"`
+	Prompt     string               `json:"prompt"`
+	AgentID    string               `json:"agentId"`
+	ProviderID string               `json:"providerId"`
+	ModelID    string               `json:"modelId"`
+	FusionID   string               `json:"fusionId"`
+	Schedule   string               `json:"schedule"`
+	RunAt      *time.Time           `json:"runAt"`
+	Cron       string               `json:"cron"`
+	Timezone   string               `json:"timezone"`
+	Events     []string             `json:"events"`
+	Thread     string               `json:"thread"`
+	ProjectID  string               `json:"projectId"`
+	Notify     *appautomation.Chat  `json:"notify"`
+	Next       string               `json:"next"`
+	Gate       *appautomation.Gate  `json:"gate"`
+	Quiet      bool                 `json:"quiet"`
+	Check      *appautomation.Check `json:"check"`
+	Sandboxed  bool                 `json:"sandboxed"`
+	ExpiresAt  *time.Time           `json:"expiresAt"`
+	Enabled    *bool                `json:"enabled"`
+	UpdatedAt  *time.Time           `json:"updatedAt"`
 }
 
 func (b body) input() appautomation.Input {
 	in := appautomation.Input{Name: b.Name, Prompt: b.Prompt, AgentID: b.AgentID, ProviderID: b.ProviderID, ModelID: b.ModelID, FusionID: b.FusionID,
 		Schedule: b.Schedule, Cron: b.Cron, Timezone: b.Timezone, Events: b.Events, Thread: b.Thread, ProjectID: b.ProjectID, Notify: b.Notify,
-		Next: b.Next, Quiet: b.Quiet, Enabled: b.Enabled}
+		Next: b.Next, Quiet: b.Quiet, Check: b.Check, Sandboxed: b.Sandboxed, Enabled: b.Enabled}
 	if b.Gate != nil {
 		in.GateWhen = b.Gate.When
 	}

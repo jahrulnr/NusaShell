@@ -37,6 +37,17 @@ func nativeRouteResponsePause(id, url string, status int) dservice.NativeFetchPa
 	return p
 }
 
+// nativeRouteHeaderValue finds one header's value in an entry list —
+// response headers keep duplicates, so a name can appear more than once.
+func nativeRouteHeaderValue(entries []dservice.HeaderEntry, name string) (string, bool) {
+	for _, e := range entries {
+		if strings.EqualFold(e.Name, name) {
+			return e.Value, true
+		}
+	}
+	return "", false
+}
+
 // waitNative polls cond until it holds or the bound passes.
 func waitNative(t *testing.T, what string, cond func() bool) {
 	t.Helper()
@@ -603,7 +614,11 @@ func TestNativeRouteResponseStage(t *testing.T) {
 	waitNative(t, "the request answer", func() bool {
 		return len(nb.fetchAnswerLog()) == 1
 	})
-	nb.pushFetch(tabID, nativeRouteResponsePause("f9-100", "https://a.test/api", 200))
+	respPause := nativeRouteResponsePause("f9-100", "https://a.test/api", 200)
+	respPause.ResponseHeaders = append(respPause.ResponseHeaders,
+		dservice.HeaderEntry{Name: "Set-Cookie", Value: "a=1"},
+		dservice.HeaderEntry{Name: "Set-Cookie", Value: strings.Repeat("b", 3000)})
+	nb.pushFetch(tabID, respPause)
 	waitNative(t, "the response answer", func() bool {
 		return len(nb.fetchAnswerLog()) == 2
 	})
@@ -611,8 +626,18 @@ func TestNativeRouteResponseStage(t *testing.T) {
 	if resp.answer.Action != "continueResponse" {
 		t.Fatalf("response answer = %+v", resp)
 	}
-	if resp.answer.ResponseHeaders["X-Resp"] != "yes" {
+	if v, ok := nativeRouteHeaderValue(resp.answer.ResponseHeaders, "X-Resp"); !ok || v != "yes" {
 		t.Fatalf("response headers = %v", resp.answer.ResponseHeaders)
+	}
+	// Both Set-Cookie entries survive the answer, in order and whole.
+	var cookies []string
+	for _, e := range resp.answer.ResponseHeaders {
+		if strings.EqualFold(e.Name, "Set-Cookie") {
+			cookies = append(cookies, e.Value)
+		}
+	}
+	if len(cookies) != 2 || cookies[0] != "a=1" || len(cookies[1]) != 3000 {
+		t.Fatalf("Set-Cookie entries = %v", cookies)
 	}
 	cf.assertQuiet(t)
 }

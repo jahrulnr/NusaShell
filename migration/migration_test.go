@@ -1869,3 +1869,235 @@ func TestMigration0068ChatBrowserGrant(t *testing.T) {
 		t.Fatalf("c_only override = %s, want tools emptied to []", got)
 	}
 }
+
+// 0070 adds the pre-run check columns and state table (#393): an automation
+// row from the previous schema has no check, and its other fields are
+// unchanged.
+func TestMigration0070AddsAutomationChecks(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.db")
+	db, err := store.Open(context.Background(), path, fsUpTo(t, 69))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := db.ExecContext(ctx, `INSERT INTO automations
+		(id, name, prompt, schedule_kind, cron, timezone, thread, enabled, next_run_at, created_at, updated_at, version)
+		VALUES('a1','Nightly','do it','cron','0 3 * * *','UTC','',1,123,100,200,7)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db2, err := store.Open(ctx, path, migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	var name, prompt, cron, kind, target, when, pattern string
+	var version int64
+	if err := db2.QueryRowContext(ctx, `SELECT name, prompt, cron, check_kind, check_target, check_when, check_pattern, version
+		FROM automations WHERE id='a1'`).Scan(&name, &prompt, &cron, &kind, &target, &when, &pattern, &version); err != nil {
+		t.Fatal(err)
+	}
+	if name != "Nightly" || prompt != "do it" || cron != "0 3 * * *" || version != 7 {
+		t.Fatalf("existing row changed: %q %q %q v%d", name, prompt, cron, version)
+	}
+	if kind != "" || target != "" || when != "" || pattern != "" {
+		t.Fatalf("check = %q/%q/%q/%q, want all empty", kind, target, when, pattern)
+	}
+	var n int
+	if err := db2.QueryRowContext(ctx, `SELECT COUNT(*) FROM automation_check_state`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	var version2 int
+	if err := db2.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version2); err != nil {
+		t.Fatal(err)
+	}
+	if want := newestVersion(t); version2 != want {
+		t.Fatalf("user_version = %d, want %d", version2, want)
+	}
+}
+
+// 0071 adds the local-models-only flag to projects (#394): a project row
+// from the previous schema reads as off, and its other fields are
+// unchanged — existing projects keep every provider and agent they have.
+func TestMigration0071AddsProjectLocalModels(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.db")
+	ctx := context.Background()
+	db, err := store.Open(ctx, path, fsUpTo(t, 70))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO projects(id,name,folders,pinned,instructions,memory_global_enabled,memory_project_enabled,created_at,updated_at)
+		VALUES('p_old','Old','["/work/old"]',1,'',1,1,100,200)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db2, err := store.Open(ctx, path, migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	var name, folders, instructions string
+	var pinned, memoryGlobal, memoryProject, localOnly int
+	if err := db2.QueryRowContext(ctx, `SELECT name, folders, pinned, instructions, memory_global_enabled, memory_project_enabled, local_models_only
+		FROM projects WHERE id='p_old'`).Scan(&name, &folders, &pinned, &instructions, &memoryGlobal, &memoryProject, &localOnly); err != nil {
+		t.Fatal(err)
+	}
+	if name != "Old" || folders != `["/work/old"]` || pinned != 1 || instructions != "" || memoryGlobal != 1 || memoryProject != 1 {
+		t.Fatalf("existing row changed: %q %q pinned=%d %q mem=%d/%d", name, folders, pinned, instructions, memoryGlobal, memoryProject)
+	}
+	if localOnly != 0 {
+		t.Fatalf("local_models_only = %d, want 0 — old projects keep their providers", localOnly)
+	}
+	var version int
+	if err := db2.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if want := newestVersion(t); version != want {
+		t.Fatalf("user_version = %d, want %d", version, want)
+	}
+}
+
+// 0072 deletes a stored marketplace row named nusashell-recommended: the name
+// now belongs to the catalog embedded in the binary, which is never stored.
+// Plugins installed from it keep their rows — only the marketplace listing
+// goes away.
+func TestMigration0072DeletesReservedMarketplaceRow(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.db")
+	ctx := context.Background()
+	db, err := store.Open(ctx, path, fsUpTo(t, 71))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO plugin_marketplaces(name,source,install_path,revision,added_at,updated_at)
+		VALUES('nusashell-recommended','{"kind":"path","path":"/tmp/fake-recommended"}','marketplaces/nusashell-recommended','',100,200),
+		      ('local-market','{"kind":"path","path":"/tmp/local"}','marketplaces/local-market','abc',100,200)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO plugins(id,version,source,install_path,enabled,installed_at,updated_at)
+		VALUES('demo@nusashell-recommended','1.0.0','{"kind":"builtin","path":"demo"}','plugins/demo@nusashell-recommended',1,100,200)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db2, err := store.Open(ctx, path, migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	var n int
+	if err := db2.QueryRowContext(ctx, `SELECT COUNT(*) FROM plugin_marketplaces WHERE name='nusashell-recommended'`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatalf("reserved marketplace row survived migration: %d", n)
+	}
+	var installPath, revision string
+	if err := db2.QueryRowContext(ctx, `SELECT install_path, revision FROM plugin_marketplaces WHERE name='local-market'`).Scan(&installPath, &revision); err != nil {
+		t.Fatalf("unrelated marketplace row lost: %v", err)
+	}
+	if installPath != "marketplaces/local-market" || revision != "abc" {
+		t.Fatalf("unrelated marketplace row changed: %q %q", installPath, revision)
+	}
+	var pluginSource, pluginPath string
+	var enabled int
+	if err := db2.QueryRowContext(ctx, `SELECT source, install_path, enabled FROM plugins WHERE id='demo@nusashell-recommended'`).Scan(&pluginSource, &pluginPath, &enabled); err != nil {
+		t.Fatalf("plugin installed from the reserved marketplace lost: %v", err)
+	}
+	if pluginSource != `{"kind":"builtin","path":"demo"}` || pluginPath != "plugins/demo@nusashell-recommended" || enabled != 1 {
+		t.Fatalf("plugin row changed: %q %q enabled=%d", pluginSource, pluginPath, enabled)
+	}
+	var version int
+	if err := db2.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if want := newestVersion(t); version != want {
+		t.Fatalf("user_version = %d, want %d", version, want)
+	}
+}
+
+// 0073 adds cost_estimated to model_calls: a row written at 0072 keeps its
+// reported cost and reads the flag 0 — every existing row holds a reported
+// cost or none.
+func TestMigration0073AddsCostEstimated(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.db")
+	ctx := context.Background()
+	db, err := store.Open(ctx, path, fsUpTo(t, 72))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO model_calls(at_ms,runtime,runtime_id,model,purpose,input,output,cost_usd)
+		VALUES(1,'harness','prov-1','m1','turn',10,5,0.25)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db2, err := store.Open(ctx, path, migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	var cost float64
+	var estimated int
+	if err := db2.QueryRowContext(ctx, `SELECT cost_usd, cost_estimated FROM model_calls`).Scan(&cost, &estimated); err != nil {
+		t.Fatal(err)
+	}
+	if cost != 0.25 || estimated != 0 {
+		t.Fatalf("row after 0073 = cost %v estimated %d, want 0.25/0", cost, estimated)
+	}
+	var version int
+	if err := db2.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if want := newestVersion(t); version != want {
+		t.Fatalf("user_version = %d, want %d", version, want)
+	}
+}
+
+// Migration 0074 applies on a database at 0064 — the schema 0.2.0
+// shipped: automations gains sandboxed defaulting to 0, so every stored
+// automation keeps running unconfined (#395).
+func TestMigration0074AutomationSandboxed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.db")
+	db, err := store.Open(context.Background(), path, fsUpTo(t, 64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := db.ExecContext(ctx, `INSERT INTO automations(id,name,prompt,schedule_kind,timezone,thread,enabled,created_at,updated_at)
+		VALUES('a1','Brief','Summarize','cron','UTC','new',1,1,1)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db2, err := store.Open(ctx, path, migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	var sandboxed int
+	if err := db2.QueryRowContext(ctx, `SELECT sandboxed FROM automations WHERE id='a1'`).Scan(&sandboxed); err != nil {
+		t.Fatal(err)
+	}
+	if sandboxed != 0 {
+		t.Fatalf("migrated sandboxed = %d, want 0", sandboxed)
+	}
+	var version int
+	if err := db2.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version != 74 {
+		t.Fatalf("user_version = %d, want 74", version)
+	}
+}

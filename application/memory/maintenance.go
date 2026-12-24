@@ -213,6 +213,12 @@ func (a *App) feedbackGroup(ctx context.Context, convID string, rows []drepo.Mes
 	if err != nil {
 		return 0, err
 	}
+	// A room in a local-models-only project is read and marked, never
+	// sent to the model: its suggestions would surface in every thread's
+	// memory review (ADR-0021 point 5).
+	if p.localOnly {
+		return 0, a.markRows(ctx, rows, now)
+	}
 	msgs, err := a.rooms.LoadAt(ctx, convID, 0, 0)
 	if err != nil {
 		return 0, a.groupError(firstErr, err)

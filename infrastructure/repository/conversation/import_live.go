@@ -124,9 +124,9 @@ func (r *ConversationRepository) ImportLive(ctx context.Context, room drepo.Impo
 			m.MessageCount != expected.MessageCount {
 			return importStale(room.ID, "stored room no longer matches the previewed version")
 		}
-		// Resident, watch, review, worker, sidekick, and skill build rooms
-		// belong to a live role; an import never replaces one.
-		if m.Resident || m.WatchOf != "" || m.ReviewOf != "" || m.WorkerOf != "" || m.SidekickOf != "" || m.Build != nil {
+		// Resident, watch, review, worker, sidekick, skill build, and
+		// sandboxed rooms belong to a live role; an import never replaces one.
+		if m.Resident || m.WatchOf != "" || m.ReviewOf != "" || m.WorkerOf != "" || m.SidekickOf != "" || m.Build != nil || m.Sandboxed {
 			return importProtected(room.ID, m)
 		}
 	}

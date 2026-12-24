@@ -21,6 +21,10 @@ type UpdateStatus struct {
 	InstalledVersion string `json:"installedVersion"`
 	LatestVersion    string `json:"latestVersion"`
 	Message          string `json:"message"`
+	// Progress is the percentage the updater reports, nil when it reports none.
+	Progress *int `json:"progress"`
+	// ElapsedSeconds is how long the update has been running; 0 unless updating.
+	ElapsedSeconds int `json:"elapsedSeconds"`
 }
 
 // The update states. checking, waiting and updating are in progress; the
@@ -29,6 +33,7 @@ const (
 	updateChecking  = "checking"
 	updateUnknown   = "unknown"
 	updateCurrent   = "current"
+	updateUnchecked = "unchecked"
 	updateAvailable = "available"
 	updateWaiting   = "waiting"
 	updateUpdating  = "updating"
@@ -47,6 +52,15 @@ const updateCheckTimeout = 30 * time.Second
 // updateInstallTimeout bounds the package manager run inside an update.
 const updateInstallTimeout = 10 * time.Minute
 
+// updateSelfIdle stops an agent's own updater that has printed nothing for
+// this long; updateSelfLimit stops it whatever it prints. A download on a
+// slow connection is alive as long as it reports, so there is no shorter
+// total limit.
+const (
+	updateSelfIdle  = 10 * time.Minute
+	updateSelfLimit = time.Hour
+)
+
 // updateRecord is one agent's update state. Agents whose commands inspect
 // to the same installation share one record once an update starts, so they
 // all show the same progress.
@@ -58,15 +72,25 @@ type updateRecord struct {
 	// finished is when a finished result was written; zero while the
 	// record is checking, waiting, or updating.
 	finished time.Time
-	// The claim an available record carries into its update: the command
-	// and installation the check saw, and the version to install.
+	// progress is the percentage the agent's own updater last reported;
+	// since is when the record turned updating.
+	progress *int
+	since    time.Time
+	// The claim an available or unchecked record carries into its update:
+	// the command and installation the check saw, the version to install
+	// for npm, and whether the CLI updates itself.
 	command      string
 	installation drepo.AgentInstallation
 	target       string
+	self         bool
 }
 
 func (r *updateRecord) view() UpdateStatus {
-	return UpdateStatus{State: r.state, InstalledVersion: r.installed, LatestVersion: r.latest, Message: r.message}
+	v := UpdateStatus{State: r.state, InstalledVersion: r.installed, LatestVersion: r.latest, Message: r.message, Progress: r.progress}
+	if r.state == updateUpdating {
+		v.ElapsedSeconds = int(time.Since(r.since).Seconds())
+	}
+	return v
 }
 
 func updateInProgress(state string) bool {
@@ -77,13 +101,14 @@ func updateInProgress(state string) bool {
 // that gates updates, behind its own mutex. No lock is held while calling
 // a port.
 type updateState struct {
-	mu      sync.Mutex
-	records map[string]*updateRecord
-	signing map[string]int
+	mu       sync.Mutex
+	records  map[string]*updateRecord
+	signing  map[string]int
+	selfIdle time.Duration
 }
 
 func newUpdateState() *updateState {
-	return &updateState{records: map[string]*updateRecord{}, signing: map[string]int{}}
+	return &updateState{records: map[string]*updateRecord{}, signing: map[string]int{}, selfIdle: updateSelfIdle}
 }
 
 // beginCheck returns the agent's record and whether the caller must start
@@ -141,7 +166,28 @@ func (u *updateState) viewOf(rec *updateRecord) UpdateStatus {
 func (u *updateState) setState(rec *updateRecord, state string) {
 	u.mu.Lock()
 	rec.state = state
+	if state == updateUpdating {
+		rec.since = time.Now()
+	}
 	u.mu.Unlock()
+}
+
+// setMessage writes the in-progress line the update shows.
+func (u *updateState) setMessage(rec *updateRecord, message string) {
+	u.mu.Lock()
+	rec.message = message
+	u.mu.Unlock()
+}
+
+// setProgress stores the percentage the agent's own updater reported.
+func (u *updateState) setProgress(rec *updateRecord, percent int) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if percent < 0 || rec.state != updateUpdating {
+		return
+	}
+	p := percent
+	rec.progress = &p
 }
 
 // finishUpdate writes an update's terminal result.
@@ -163,7 +209,7 @@ func (u *updateState) claim(id string, rec *updateRecord, members []string) (*up
 	if cur := u.records[id]; cur != rec {
 		return nil, updateClaimConflict(cur)
 	}
-	if rec.state != updateAvailable {
+	if rec.state != updateAvailable && rec.state != updateUnchecked {
 		return nil, updateClaimConflict(rec)
 	}
 	for _, m := range members {
@@ -182,6 +228,7 @@ func (u *updateState) claim(id string, rec *updateRecord, members []string) (*up
 		command:      rec.command,
 		installation: rec.installation,
 		target:       rec.latest,
+		self:         rec.self,
 	}
 	for _, m := range members {
 		u.records[m] = shared
@@ -290,11 +337,11 @@ func (app *AgentApp) StartUpdate(ctx context.Context, id string) (UpdateStatus, 
 	switch status.State {
 	case updateChecking, updateWaiting, updateUpdating:
 		return UpdateStatus{}, updateConflict("agent_update_running", "An update or check is already running for this agent.")
-	case updateAvailable:
+	case updateAvailable, updateUnchecked:
 	default:
 		return UpdateStatus{}, updateConflict("agent_update_unavailable", "There is no update to install for this agent.")
 	}
-	members, err := app.updateMembers(ctx, id, snap.installation.Executable)
+	members, err := app.updateMembers(ctx, id, snap.installation.Executable, snap.self)
 	if err != nil {
 		return UpdateStatus{}, err
 	}
@@ -306,9 +353,11 @@ func (app *AgentApp) StartUpdate(ctx context.Context, id string) (UpdateStatus, 
 	return app.updates.viewOf(shared), nil
 }
 
-// updateMembers finds every stored agent whose command inspects to the
-// same installation executable, with the posting agent always included.
-func (app *AgentApp) updateMembers(ctx context.Context, id, executable string) ([]string, error) {
+// updateMembers finds every stored agent whose command resolves to the
+// same installation — the npm executable for a package-managed agent, the
+// SelfUpdate key for a self-updating one — with the posting agent always
+// included.
+func (app *AgentApp) updateMembers(ctx context.Context, id, executable string, self bool) ([]string, error) {
 	agents, err := app.agents.List(ctx)
 	if err != nil {
 		return nil, err
@@ -328,11 +377,18 @@ func (app *AgentApp) updateMembers(ctx context.Context, id, executable string) (
 		if err != nil {
 			continue
 		}
-		in, found, err := app.installations.Inspect(command)
-		if err != nil || !found {
-			continue
+		var same bool
+		if self {
+			key, ok := "", false
+			if app.detector != nil {
+				key, ok = app.detector.SelfUpdate(command)
+			}
+			same = ok && key == executable
+		} else {
+			in, found, err := app.installations.Inspect(command)
+			same = err == nil && found && in.Executable == executable
 		}
-		if in.Executable == executable {
+		if same {
 			members = append(members, gid)
 			seen[gid] = true
 		}
@@ -375,8 +431,25 @@ func (app *AgentApp) finishUpdateCheck(ctx context.Context, id string, rec *upda
 	if !found {
 		var version string
 		known := false
+		selfKey := ""
+		self := false
 		if app.detector != nil {
 			version, known = app.detector.Version(ctx, command)
+			selfKey, self = app.detector.SelfUpdate(command)
+		}
+		if self {
+			if known && version != "" {
+				app.updates.finishCheck(id, rec, updateRecord{
+					state: updateUnchecked, installed: version, self: true,
+					command:      command,
+					installation: drepo.AgentInstallation{Version: version, Executable: selfKey},
+					message:      "Update runs the agent's own updater, which installs a newer version if there is one.",
+					finished:     time.Now()})
+			} else {
+				app.updates.finishCheck(id, rec, updateRecord{
+					state: updateError, message: "Could not read the agent's version.", finished: time.Now()})
+			}
+			return
 		}
 		if known {
 			app.updates.finishCheck(id, rec, updateRecord{
@@ -438,6 +511,11 @@ func adapterEnvName(pkg string) string {
 func (app *AgentApp) runUpdate(ctx context.Context, rec *updateRecord, members []string) {
 	exclusiveErr := app.runtime.Exclusive(ctx, rec.installation.Executable, func(ectx context.Context) error {
 		app.updates.setState(rec, updateUpdating)
+		if rec.self {
+			app.updates.setMessage(rec, "The download can take several minutes. You can close this window.")
+			app.runSelfUpdate(ectx, rec, members)
+			return nil
+		}
 		in, found, err := app.installations.Inspect(rec.command)
 		if err != nil {
 			app.updates.finishUpdate(rec, updateRecord{
@@ -506,6 +584,74 @@ func (app *AgentApp) runUpdate(ctx context.Context, rec *updateRecord, members [
 		}
 		go app.warm(mid)
 	}
+}
+
+// runSelfUpdate is the self-updating half of runUpdate, inside the same
+// exclusive hold: it re-verifies the installation, runs the CLI's own
+// updater under the self-update idle and total limits while it reports
+// progress, and reads the version back — updated when it moved, current
+// when it did not, an error otherwise. Each version read gets its own
+// bounded context: the updater's may be spent.
+func (app *AgentApp) runSelfUpdate(ctx context.Context, rec *updateRecord, members []string) {
+	version := func() string {
+		vctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), updateCheckTimeout)
+		defer cancel()
+		v, _ := app.detector.Version(vctx, rec.command)
+		return v
+	}
+	key, ok := "", false
+	if app.detector != nil {
+		key, ok = app.detector.SelfUpdate(rec.command)
+	}
+	if !ok || key != rec.installation.Executable {
+		app.updates.finishUpdate(rec, updateRecord{
+			state: updateError, installed: rec.installed,
+			message: "The installation changed. Check again.", finished: time.Now()})
+		return
+	}
+	before := version()
+	if before == "" {
+		before = rec.installed
+	}
+	lctx, cancel := context.WithTimeout(ctx, updateSelfLimit)
+	ictx, stop := context.WithCancelCause(lctx)
+	idle := time.AfterFunc(app.updates.selfIdle, func() { stop(context.DeadlineExceeded) })
+	updateErr := app.detector.RunSelfUpdate(ictx, rec.command, func(percent int) {
+		idle.Reset(app.updates.selfIdle)
+		app.updates.setProgress(rec, percent)
+	})
+	idle.Stop()
+	stop(nil)
+	cancel()
+	after := version()
+	if after == "" {
+		app.updates.finishUpdate(rec, updateRecord{
+			state:    updateError,
+			message:  "The update ran, but the agent no longer starts. Reinstall it with its own installer.",
+			finished: time.Now()})
+		return
+	}
+	if updateErr != nil {
+		app.log.Warn("agent self-update failed", "agent", members, "command", rec.command, "error", updateErr)
+		message := "The update failed: " + trimPeriod(updateErr.Error()) + ". Version " + after
+		if after == before {
+			message += " is still installed."
+		} else {
+			message += " is installed."
+		}
+		app.updates.finishUpdate(rec, updateRecord{
+			state: updateError, installed: after,
+			message: message, finished: time.Now()})
+		return
+	}
+	if after != before {
+		app.updates.finishUpdate(rec, updateRecord{
+			state: updateUpdated, installed: after,
+			message: "The next message starts the new version.", finished: time.Now()})
+		return
+	}
+	app.updates.finishUpdate(rec, updateRecord{
+		state: updateCurrent, installed: after, finished: time.Now()})
 }
 
 func trimPeriod(s string) string {

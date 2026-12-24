@@ -102,6 +102,13 @@ type ContactAccess interface {
 	SpeakerBriefs(ctx context.Context, ids []valueobject.ContactIdentity) (map[string]valueobject.SpeakerNote, error)
 }
 
+// LocalGate is the narrow admission check resolveProvider runs once the
+// effective provider and model are known — the gate itself lives in
+// application/localmodel and reads live project state.
+type LocalGate interface {
+	Admit(ctx context.Context, prov *aggregate.Provider, model entity.Model) error
+}
+
 type Deps struct {
 	// TurnSurface journals a turn no socket admitted. Nil leaves the turn
 	// without a journal — LiveActivity may still be watching it.
@@ -163,6 +170,11 @@ type Deps struct {
 	// Models carries the configured role assignments fallback resolution reads.
 	// It is refreshed with the rest of the live config on each use.
 	Models config.ModelsConfig
+	// LocalGate admits a resolved (provider, model) for the room's content
+	// under the local-models-only rule (ADR-0021): resolveProvider asks it
+	// before credentials or the wire, so a refused room never reaches the
+	// provider. Nil disables the check.
+	LocalGate LocalGate
 	// ThreadsEffort is Settings → Models → "New threads" reasoning effort:
 	// what a room's first provider turn starts on when the caller names none
 	// and the room stores none — a cross-thread spawn, an automation run, a
@@ -274,17 +286,20 @@ type Deps struct {
 	// under — the review room's bounded pass, say. ok=false leaves the
 	// room on the shared conversation config. Nil resolves nothing.
 	TurnLimits func(conv *aggregate.Conversation) (dservice.TurnLimits, bool)
-	// BuildScope resolves what a skill builder room's turns run under
-	// (#318): the access rules its tools are gated by and, when exec can
-	// be sandboxed, the scope its exec runs in. ok=false leaves the room
-	// unbound — an ordinary turn. Nil resolves nothing.
-	BuildScope func(conv *aggregate.Conversation) (BuildScope, bool)
+	// RoomScope resolves what a confined room's turns run under (#318,
+	// #395): the access rules its tools are gated by and, when exec can
+	// be sandboxed, the scope its exec runs in. It answers for skill
+	// builder rooms and for rooms a sandboxed automation marked. ok=false
+	// leaves the room unbound — an ordinary turn; a non-nil error refuses
+	// the turn — a marked room that cannot be confined never runs
+	// unconfined. Nil resolves nothing.
+	RoomScope func(conv *aggregate.Conversation) (RoomScope, bool, error)
 }
 
-// BuildScope is what a skill builder room's turns run under: the access
-// rules its tools are gated by and, when exec can be sandboxed, the scope
-// its exec runs in.
-type BuildScope struct {
+// RoomScope is what a confined room's turns run under: the access rules
+// its tools are gated by and, when exec can be sandboxed, the scope its
+// exec runs in.
+type RoomScope struct {
 	Rules   valueobject.AccessRules
 	Sandbox *dservice.SandboxScope
 }

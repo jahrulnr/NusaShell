@@ -342,8 +342,8 @@ type RouteRequest struct {
 
 // HeaderEntry is one name/value header pair in wire order.
 type HeaderEntry struct {
-	Name  string
-	Value string
+	Name  string `json:"name"`
+	Value string `json:"value"`
 }
 
 // RoutePause is one interception pause as the decision sees it — no

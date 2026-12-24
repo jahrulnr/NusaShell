@@ -270,7 +270,7 @@ test('E1 every field kind posts its own kind, the draft, and the record name', a
   host = await mountProject(project(), { text: 'project rewrite' });
   enhanceButton(host).click();
   await until(() => enhanceCalls().length === 1, 'the project enhance never posted');
-  assert.deepEqual(enhanceCalls()[0].body, { kind: 'project', text: 'draft instructions', name: 'Site' });
+  assert.deepEqual(enhanceCalls()[0].body, { kind: 'project', text: 'draft instructions', name: 'Site', projectId: 'p_1' });
   unmount(host);
 
   // contact person: contact persona and the guard override

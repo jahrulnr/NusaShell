@@ -106,6 +106,42 @@ Anthropic-compatible view — `anthropic/openai/gpt-…` ids its own
 `anthropic-version`, so asking for the catalog in a `messages` style's wire
 replaced every stored model id with one the provider cannot serve.
 
+### The catalog adapter — `core/text/catalog`
+
+`catalog` is the tolerant reader behind model import. `modelLists` names
+the lists each known host keeps its models in: OpenRouter's `models` with
+`output_modalities=all`; NanoGPT's six, in order — `models`,
+`images/models` (kind image), `embedding-models`, `rerank-models`,
+`audio-models` filtered to `audio_tts` entries that take text alone, and a
+transcription-filtered `models`; Venice's and PPQ's `models?type=all`,
+each keeping only the kinds an adapter here can run. A host outside the
+table — a lookalike hostname included — is asked for `/models` and
+nothing else, and an error in any of a host's lists fails the whole
+import, because a partial list would prune the models it missed.
+
+Every optional field of an entry decodes through an `optional` wrapper,
+so one field in a shape this reader does not know reads as undeclared
+instead of failing the list; `alias_target` takes `{"slug": …}` or a
+bare string, and an unread `pricing` stays unknown rather than free.
+Entries that are not objects, or that carry no usable id, are skipped; a
+body without a `data` array still fails.
+
+A model's kind is read in evidence order: the entry's stated type word
+(`type`, including provider dialects such as `openai/image-generations`
+or Vercel's `reranking`/`evaluation`), its declared output modalities,
+the endpoints it states (`endpoints` and `supported_endpoints` — a chat
+leg first, since it makes the model a chat model outright), the
+capability flags a host declares (Mistral's `completion_chat`,
+`audio_speech`, `audio_transcription`, `embedding` — `completion_chat`
+alone makes it a chat model), its `metadata.tags` (`image-gen`, `embed`,
+`tts`, a `chat` tag likewise making it chat), and only then the id
+guess, whose word list grows only for hosts that state nothing. Venice
+names its models in `model_spec.name` with `model_spec.maxCompletionTokens`
+as the output limit. An entry that declares no input modalities gets
+them from the same flags — Mistral's `vision`/`audio`, Kimi's
+`supports_image_in`/`supports_video_in` — and `max_context_length`
+fills the context window when no other source does.
+
 The sections below cover `completion` in depth; the other three follow the
 same structure, so only their wire-specific mechanics are described after.
 
@@ -569,8 +605,8 @@ When an agent reports that it compacted its own context (`compaction_update` wit
 |---|---|
 | `core/text/completion` | **Implemented** — the adapter above |
 | `core/text/messages`, `core/text/responses`, `core/text/generatecontent` | **Implemented** — Anthropic Messages, OpenAI Responses, and Gemini generateContent surfaces; all four styles are wired in `cmd/nusashell/wire.go` |
-| `core/image` | **Implemented** — `ImageModelService`: OpenRouter `/images` (with `input_references` for edits), OpenAI-shaped `/images/generations` and multipart `/images/edits`, Gemini `generateContent` with image output |
-| `core/speech` | **Implemented** — `SpeechModelService`: `/audio/speech` (mp3 asked; PCM answers wrapped as WAV), Gemini `generateContent` audio output (L16 → WAV) |
+| `core/image` | **Implemented** — `ImageModelService`: OpenRouter `/images` (with `input_references` for edits), OpenAI-shaped `/images/generations` and multipart `/images/edits` (Muse Image on `api.meta.ai` maps an aspect ratio to a pixel `size` of the same shape and never sends `aspect_ratio`), Venice `image/generate` (`variants`; `width` and `height`, or `resolution` and `aspect_ratio`; references are refused, because Venice edits with separate models), NanoGPT `/images` (JSON, `resolution` for a size tier or pixel size, `input_references` for edits), Z.ai `images/generations` (model, prompt, and a pixel `size` only — an aspect ratio picks the nearest recommended size; count, references, and tiers are refused), MiniMax `images/generations`/`images/edits` (a pixel `size` excludes `aspect_ratio`/`area`, a k-tier rides `area`, `aspect_ratio` fills in otherwise), Gemini `generateContent` with image output |
+| `core/speech` | **Implemented** — `SpeechModelService`: `/audio/speech` (mp3 asked; PCM answers wrapped as WAV), Mistral's variant of it (`voice_id`, JSON `audio_data` answer, no delivery or speed setting), Gemini `generateContent` audio output (L16 → WAV) |
 | `core/music` | **Implemented** — `MusicModelService`: Gemini `generateContent` with the audio response modality, and OpenAI-shaped chat completions with `modalities: ["audio","text"]` streamed and decoded through `coreaudio.DecodeChunks`; other families are refused |
 | `core/transcription` | **Implemented** — `TranscriptionModelService`: multipart `/audio/transcriptions`, Gemini `generateContent` reading audio |
 | `core/video` | **Implemented** — `VideoModelService`: submit → poll → fetch. OpenRouter-shaped JSON `/videos` (`frame_images`, `input_references`), xAI's `videos/generations` (keyed off its host), and Gemini Omni over the Interactions API with the file polled through the Files API |
@@ -881,10 +917,12 @@ page only points there, and `PUT /api/providers/{id}/media-options` writes
 them one model at a time. They ride every image and video request the model
 serves, and the tool schemas stay unchanged — the model cannot override them.
 A speech or speech-to-text model's defaults are different: they fill only the
-fields a call left empty (voice, delivery, speed; language, vocabulary hint),
-so a caller's own choice always wins. `application/media` checks them against
+fields a call left empty (voice, delivery, speed; language, vocabulary hint —
+Mistral speech takes only `voice`), so a caller's own choice always wins. `application/media` checks them against
 `dservice.MediaCapabilityService` (`core/mediaoption`) before the paid call:
-the service reads OpenRouter's image endpoints route, or for video the
+the service reads OpenRouter's image endpoints route or NanoGPT's
+`images/models/{id}/endpoints` — one implicit endpoint, so `aggregated` is
+false and no upstream can be pinned — or for video the
 model-level `/videos/models` passthrough list plus the text
 `/models/{id}/endpoints` tags, and caches the answer 15 minutes. An option is
 sendable only with a value type — typed by the metadata (enum, range) or by

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
@@ -31,8 +32,10 @@ type Runtime interface {
 // Status is how the model runtime's connection to a server is doing.
 type Status struct {
 	Connected bool   `json:"connected"`
+	Starting  bool   `json:"starting,omitempty"` // the first connect has not ended yet
 	Tools     int    `json:"tools"`
 	Error     string `json:"error,omitempty"`
+	ErrorKind string `json:"errorKind,omitempty"`
 }
 
 // App is the use case.
@@ -42,6 +45,9 @@ type App struct {
 	log         *slog.Logger
 	now         func() time.Time
 	contributed func(context.Context) ([]aggregate.MCPServer, error)
+	reloadMu    sync.Mutex // one reload at a time, so an older list never lands last
+	sigMu       sync.Mutex
+	sig         string
 }
 
 // New wires the use case. runtime may be nil (the CLI). contributed supplies
@@ -231,12 +237,34 @@ func (a *App) Reload(ctx context.Context) {
 	if a.runtime == nil {
 		return
 	}
+	a.reloadMu.Lock()
+	defer a.reloadMu.Unlock()
+	// Read before the list: a change that lands in between is served now and
+	// loaded once more by the watch, never missed.
+	sig := a.signature(ctx)
 	list, err := a.enabled(ctx)
 	if err != nil {
 		a.log.Warn("MCP servers not loaded", "error", err)
 		return
 	}
 	a.runtime.Load(ctx, list)
+	a.noteSignature(sig)
+}
+
+// noteSignature records the signature a reload just served, so the watch
+// tick does not load the same change a second time.
+func (a *App) noteSignature(sig string) {
+	if sig != "" {
+		a.sigMu.Lock()
+		a.sig = sig
+		a.sigMu.Unlock()
+	}
+}
+
+func (a *App) lastSignature() string {
+	a.sigMu.Lock()
+	defer a.sigMu.Unlock()
+	return a.sig
 }
 
 func (a *App) enabled(ctx context.Context) ([]aggregate.MCPServer, error) {
@@ -333,9 +361,11 @@ func later(now, prev time.Time) time.Time {
 }
 
 // Watch reloads the model runtime when the stored servers change outside
-// this process (the CLI), checking every interval until ctx ends.
+// this process (the CLI), checking every interval until ctx ends. A change
+// this process already reloaded through Reload leaves its signature
+// recorded, so the tick does not load it again.
 func (a *App) Watch(ctx context.Context, every time.Duration) {
-	last := a.signature(ctx)
+	a.noteSignature(a.signature(ctx))
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
@@ -344,8 +374,7 @@ func (a *App) Watch(ctx context.Context, every time.Duration) {
 			return
 		case <-t.C:
 		}
-		if sig := a.signature(ctx); sig != last {
-			last = sig
+		if sig := a.signature(ctx); sig != "" && sig != a.lastSignature() {
 			a.Reload(ctx)
 		}
 	}

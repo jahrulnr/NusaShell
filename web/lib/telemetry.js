@@ -237,6 +237,9 @@ export function fmtUsd(v) {
   return '$' + v.toFixed(2);
 }
 
+// fmtCost marks a cost that includes an estimate with "~".
+export const fmtCost = (cost, estimated) => (cost != null && estimated ? '~' : '') + fmtUsd(cost);
+
 export function fmtBytes(n) {
   if (n == null) return '—';
   if (n < 1024) return `${Math.round(n)} B`;

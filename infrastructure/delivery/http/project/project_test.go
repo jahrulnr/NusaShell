@@ -97,7 +97,7 @@ func TestProjectHTTPInstructionsRoundTripAndCap(t *testing.T) {
 	updatedAt, _ := created["updatedAt"].(string)
 	body, err = json.Marshal(map[string]any{
 		"name": "Site", "folders": []string{dir}, "instructions": "Second version.", "updatedAt": updatedAt,
-		"memoryGlobalEnabled": true, "memoryProjectEnabled": true,
+		"memoryGlobalEnabled": true, "memoryProjectEnabled": true, "localModelsOnly": false,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -123,7 +123,7 @@ func TestProjectHTTPInstructionsRoundTripAndCap(t *testing.T) {
 	// A body without the field is still a project with none.
 	body, err = json.Marshal(map[string]any{
 		"name": "Site", "folders": []string{dir}, "updatedAt": updated["updatedAt"],
-		"memoryGlobalEnabled": true, "memoryProjectEnabled": true,
+		"memoryGlobalEnabled": true, "memoryProjectEnabled": true, "localModelsOnly": false,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -204,13 +204,13 @@ func TestProjectHTTPMemoryGates(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec = doProjectRequest(t, handler, "PUT", "/api/projects/"+id, string(missing))
-	if rec.Code != 400 || !strings.Contains(rec.Body.String(), "memoryGlobalEnabled and memoryProjectEnabled") {
+	if rec.Code != 400 || !strings.Contains(rec.Body.String(), "required in a full edit") {
 		t.Fatalf("full edit without gates %d: %s", rec.Code, rec.Body.String())
 	}
 
 	body, err := json.Marshal(map[string]any{
 		"name": "Gated", "folders": []string{dir}, "updatedAt": created["updatedAt"],
-		"memoryGlobalEnabled": true, "memoryProjectEnabled": false,
+		"memoryGlobalEnabled": true, "memoryProjectEnabled": false, "localModelsOnly": true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -223,8 +223,8 @@ func TestProjectHTTPMemoryGates(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &updated); err != nil {
 		t.Fatal(err)
 	}
-	if updated["memoryGlobalEnabled"] != true || updated["memoryProjectEnabled"] != false {
-		t.Fatalf("updated gates = %v/%v", updated["memoryGlobalEnabled"], updated["memoryProjectEnabled"])
+	if updated["memoryGlobalEnabled"] != true || updated["memoryProjectEnabled"] != false || updated["localModelsOnly"] != true {
+		t.Fatalf("updated gates = %v/%v/%v", updated["memoryGlobalEnabled"], updated["memoryProjectEnabled"], updated["localModelsOnly"])
 	}
 
 	rec = doProjectRequest(t, handler, "DELETE", "/api/projects/"+id, "")
@@ -233,7 +233,7 @@ func TestProjectHTTPMemoryGates(t *testing.T) {
 	}
 	restore, err := json.Marshal(map[string]any{
 		"name": "Gated", "folders": []string{dir}, "released": []string{},
-		"memoryGlobalEnabled": true, "memoryProjectEnabled": false,
+		"memoryGlobalEnabled": true, "memoryProjectEnabled": false, "localModelsOnly": true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -242,7 +242,7 @@ func TestProjectHTTPMemoryGates(t *testing.T) {
 	if rec.Code != 201 {
 		t.Fatalf("restore %d: %s", rec.Code, rec.Body.String())
 	}
-	if !strings.Contains(rec.Body.String(), `"memoryGlobalEnabled":true`) || !strings.Contains(rec.Body.String(), `"memoryProjectEnabled":false`) {
+	if !strings.Contains(rec.Body.String(), `"memoryGlobalEnabled":true`) || !strings.Contains(rec.Body.String(), `"memoryProjectEnabled":false`) || !strings.Contains(rec.Body.String(), `"localModelsOnly":true`) {
 		t.Fatalf("restore gates body = %s", rec.Body.String())
 	}
 

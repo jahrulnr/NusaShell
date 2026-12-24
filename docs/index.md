@@ -24,6 +24,7 @@ Follow these short tutorials in order. You will install NusaShell, connect one r
 - Let a lead model plan and review while a sidekick does the work, in a [fusion](tutorials/fusions.md).
 - Generate media directly in a [studio room](tutorials/studio.md).
 - Continue work from [WhatsApp or Telegram](tutorials/chat-channels.md).
+- Let any thread find and summarise your [email](tutorials/email.md).
 - Let a conversation use the [built-in browser](tutorials/browser.md).
 - Let a thread [see this computer's screen and use its mouse and keyboard](tutorials/computer-use.md).
 - Start recurring work with [automations](tutorials/automations.md).

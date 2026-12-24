@@ -40,6 +40,18 @@ func Nominate(ctx context.Context, deps NominateDeps, in NominateInput) (string,
 	if err != nil {
 		return "", err
 	}
+	// A room in a local-models-only project never feeds a builder: the
+	// nomination's evidence is that room's content and the build room
+	// sits outside the rule (ADR-0021 point 5).
+	if conv.ProjectID() != "" {
+		p, err := deps.Build.Projects.Get(ctx, conv.ProjectID())
+		if err != nil {
+			return "", err
+		}
+		if p.LocalModelsOnly() {
+			return "", apperror.NewCoded(409, "local_models_only", "This project uses local models only, so its content can only go to threads under the same rule.", nil)
+		}
+	}
 	// The same facts path skill_manage uses: only a review room with a
 	// running pass has citable evidence, so anything else gets the 409.
 	facts, err := manageFacts(ctx, deps.Manage, conv)

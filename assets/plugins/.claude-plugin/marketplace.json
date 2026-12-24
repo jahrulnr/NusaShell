@@ -1,0 +1,85 @@
+{
+  "name": "nusashell-recommended",
+  "owner": {
+    "name": "NusaShell"
+  },
+  "metadata": {
+    "description": "Plugins that ship with NusaShell. The list changes only with a NusaShell release."
+  },
+  "plugins": [
+    {
+      "name": "home-assistant",
+      "source": "./home-assistant",
+      "description": "Ask about your home and control lights, switches, and climate through your own Home Assistant.",
+      "version": "1.0.0",
+      "category": "Home",
+      "author": {
+        "name": "Home Assistant"
+      },
+      "homepage": "https://www.home-assistant.io/integrations/mcp_server/",
+      "nusashell": {
+        "title": "Home Assistant",
+        "needs": [
+          {
+            "kind": "service",
+            "name": "Home Assistant 2026.8 or later",
+            "hint": "Add the \"Model Context Protocol Server\" integration in Home Assistant, and expose the devices you want to use. NusaShell can see and control only those devices, not change Home Assistant's settings."
+          },
+          {
+            "kind": "key",
+            "name": "A long-lived access token",
+            "hint": "Create one in your Home Assistant profile, under Security."
+          }
+        ]
+      }
+    },
+    {
+      "name": "kiwi-flights",
+      "source": "./kiwi-flights",
+      "description": "Search one-way and return flights, compare prices and times, and get a booking link.",
+      "version": "1.0.0",
+      "category": "Travel",
+      "author": {
+        "name": "Kiwi.com"
+      },
+      "homepage": "https://www.kiwi.com/en/pages/mcp/",
+      "nusashell": {
+        "title": "Kiwi.com flights",
+        "needs": []
+      }
+    },
+    {
+      "name": "email",
+      "source": "./email",
+      "description": "Find, read, summarise, and triage your mail from any thread. Reads only, unless you allow more.",
+      "version": "1.0.0",
+      "category": "Daily",
+      "author": {
+        "name": "NusaShell, with Himalaya"
+      },
+      "homepage": "https://github.com/pimalaya/himalaya",
+      "nusashell": {
+        "title": "Email",
+        "needs": [
+          {
+            "kind": "account",
+            "name": "A mailbox that accepts app passwords",
+            "hint": "Gmail, Yahoo, iCloud, Fastmail, and most providers with IMAP work. Outlook.com does not. The settings step links to your provider's app password page."
+          }
+        ]
+      }
+    }
+  ],
+  "nusashell": {
+    "suggestedMarketplaces": [
+      {
+        "name": "claude-plugins-official",
+        "title": "Anthropic's official marketplace",
+        "description": "Plugins made by Anthropic and its partners, mostly for coding.",
+        "url": "https://github.com/anthropics/claude-plugins-official",
+        "plugins": 316,
+        "downloadMB": 10
+      }
+    ]
+  }
+}

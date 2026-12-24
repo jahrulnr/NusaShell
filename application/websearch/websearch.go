@@ -67,9 +67,18 @@ type Deps struct {
 	Credentials appprovider.CredentialResolver
 	// Native reports whether a provider can serve web search itself, and
 	// whether only through a chosen model.
-	Native   func(prov *aggregate.Provider) (native, needsModel bool)
+	Native func(prov *aggregate.Provider) (native, needsModel bool)
+	// Gate resolves the local-models-only admission check lazily — the
+	// gate is composed after this app. Nil or a nil answer admits.
+	Gate     func() WebGate
 	Defaults Defaults
 	Log      *slog.Logger
+}
+
+// WebGate is the narrow admission check the provider backend runs before
+// credentials resolve, so a refused search never refreshes a token.
+type WebGate interface {
+	AdmitWebProvider(ctx context.Context, p dservice.WebProvider) error
 }
 
 type App struct {
@@ -292,14 +301,30 @@ func (a *App) WebSearchSettings(ctx context.Context) (dservice.WebSearchSettings
 			a.d.Log.Warn("websearch: the chosen provider cannot be used", "provider", c.Provider, "err", err)
 			st.ProviderProblem = apperror.As(err).Error()
 		} else {
-			bearer, err := a.d.Credentials.CredentialFor(ctx, p, "")
-			if err != nil {
-				// Like an unloadable provider: the tools fall back to
-				// the metasearch; the status shows why.
-				a.d.Log.Warn("websearch: the chosen provider's credential cannot be used", "provider", c.Provider, "err", err)
-				st.ProviderProblem = apperror.As(err).Error()
-			} else {
-				st.Provider = dservice.WebProviderOf(p, c.Model, bearer.Token, bearer.AccountID)
+			// Admit before credentials resolve: a refused provider backend
+			// must not even refresh the token. The problem text lands in
+			// ProviderProblem, so the tools fall back to the metasearch
+			// like any unusable provider.
+			refused := false
+			if a.d.Gate != nil {
+				if g := a.d.Gate(); g != nil {
+					if aerr := g.AdmitWebProvider(ctx, dservice.WebProviderOf(p, c.Model, "", "")); aerr != nil {
+						a.d.Log.Warn("websearch: the chosen provider is refused by local models only", "provider", c.Provider, "err", aerr)
+						st.ProviderProblem = apperror.As(aerr).Error()
+						refused = true
+					}
+				}
+			}
+			if !refused {
+				bearer, err := a.d.Credentials.CredentialFor(ctx, p, "")
+				if err != nil {
+					// Like an unloadable provider: the tools fall back to
+					// the metasearch; the status shows why.
+					a.d.Log.Warn("websearch: the chosen provider's credential cannot be used", "provider", c.Provider, "err", err)
+					st.ProviderProblem = apperror.As(err).Error()
+				} else {
+					st.Provider = dservice.WebProviderOf(p, c.Model, bearer.Token, bearer.AccountID)
+				}
 			}
 		}
 	}
@@ -666,6 +691,9 @@ func (a *App) Test(ctx context.Context, in TestInput) (TestResult, error) {
 	// not park the settings page. Its deadline is the run's own outcome:
 	// the shared timed-out text in the response body, never the parent
 	// cancel path.
+	// The test query is the owner's own words — no room, no project —
+	// so it declares no project content for the local-models-only gate.
+	ctx = dservice.WithoutProjectContent(ctx)
 	deadlineCtx, deadlineStop := context.WithTimeout(ctx, toolCallDeadline)
 	res, err := tool.Execute(deadlineCtx, call, nil)
 	deadlineStop()

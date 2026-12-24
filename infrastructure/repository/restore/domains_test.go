@@ -345,7 +345,7 @@ func TestMergeDomainsScopedDocuments(t *testing.T) {
 	nextRun := updated.Add(24 * time.Hour)
 	expires := updated.Add(365 * 24 * time.Hour)
 
-	memoryGlobalOff, memoryProjectOn := false, true
+	memoryGlobalOff, memoryProjectOn, localOnlyOn := false, true, true
 	projectsDoc := map[string]any{"projects": []valueobject.ExportedProject{
 		{
 			ID: "p_d1", Name: "doc project", Folders: []string{"/doc/p_d1"}, Instructions: "doc instructions",
@@ -354,7 +354,8 @@ func TestMergeDomainsScopedDocuments(t *testing.T) {
 		{
 			ID: "p_d2", Name: "doc gated project", Folders: []string{"/doc/p_d2"}, Instructions: "doc instructions",
 			Pinned: false, MemoryGlobalEnabled: &memoryGlobalOff, MemoryProjectEnabled: &memoryProjectOn,
-			CreatedAt: created, UpdatedAt: updated,
+			LocalModelsOnly: &localOnlyOn,
+			CreatedAt:       created, UpdatedAt: updated,
 		},
 	}}
 	automationsDoc := map[string]any{"automations": []valueobject.ExportedAutomation{{
@@ -443,9 +444,13 @@ func TestMergeDomainsScopedDocuments(t *testing.T) {
 	if !p.MemoryGlobalEnabled() || !p.MemoryProjectEnabled() {
 		t.Fatalf("old project document memory gates = %v/%v, want both on", p.MemoryGlobalEnabled(), p.MemoryProjectEnabled())
 	}
+	if p.LocalModelsOnly() {
+		t.Fatal("old project document without localModelsOnly restored as on, want off")
+	}
 	p2, err := gotProjects.Get(ctx, "p_d2")
-	if err != nil || p2.MemoryGlobalEnabled() || !p2.MemoryProjectEnabled() {
-		t.Fatalf("new project document memory gates = %v/%v, err %v", p2.MemoryGlobalEnabled(), p2.MemoryProjectEnabled(), err)
+	if err != nil || p2.MemoryGlobalEnabled() || !p2.MemoryProjectEnabled() || !p2.LocalModelsOnly() {
+		t.Fatalf("new project document gates = mem %v/%v localOnly %v, err %v",
+			p2.MemoryGlobalEnabled(), p2.MemoryProjectEnabled(), p2.LocalModelsOnly(), err)
 	}
 	gotAuto := repoautomation.New(tgtDB)
 	a, err := gotAuto.Get(ctx, "au_d1")
@@ -705,3 +710,83 @@ func TestMergeDomainsNothingSelected(t *testing.T) {
 }
 
 var _ drepo.SecretStore = emptySecrets{}
+
+// TestMergeDomainsAutomationCheck: a document carrying `check` restores the
+// definition with a fresh "new" state; an old document without the field
+// restores as no check.
+func TestMergeDomainsAutomationCheck(t *testing.T) {
+	ctx := context.Background()
+	tgtDB := openAppDB(t)
+	dir := t.TempDir()
+	created := time.Date(2024, 3, 1, 10, 0, 0, 0, time.UTC)
+
+	automationsDoc := map[string]any{"automations": []valueobject.ExportedAutomation{
+		{
+			ID: "au_check", Name: "checked", Prompt: "look first",
+			ProviderID: "prov-d", ModelID: "model-d",
+			Schedule: valueobject.ExportedSchedule{Kind: "cron", Cron: "*/15 * * * *", Zone: "UTC"},
+			Thread:   "new", Enabled: true,
+			Check:     &valueobject.ExportedAutomationCheck{Kind: "url", Target: "https://example.com/feed", When: "change"},
+			CreatedAt: created, UpdatedAt: created, Version: 1,
+		},
+		{
+			// The pre-#393 document shape: no check key at all.
+			ID: "au_old", Name: "old", Prompt: "run always",
+			ProviderID: "prov-d", ModelID: "model-d",
+			Schedule: valueobject.ExportedSchedule{Kind: "cron", Cron: "0 9 * * *", Zone: "UTC"},
+			Thread:   "new", Enabled: true,
+			CreatedAt: created, UpdatedAt: created, Version: 1,
+		},
+	}}
+	raw, err := json.Marshal(automationsDoc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "automations.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The settings selection reads every domain document; the others are
+	// present but empty.
+	for file, doc := range map[string]string{
+		"projects.json":         `{"projects":[]}`,
+		"mcp_servers.json":      `{"mcp_servers":[]}`,
+		"channel_settings.json": `{"channel_settings":[]}`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(doc), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	counts, err := MergeDomains(ctx, ExtendDomainInput{
+		DocumentsDir: dir, TargetDB: tgtDB, TargetSecrets: openVault(t),
+		Settings: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if counts["automations"] != 2 {
+		t.Fatalf("counts = %v", counts)
+	}
+	repo := repoautomation.New(tgtDB)
+
+	a, err := repo.Get(ctx, "au_check")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := a.Check()
+	if c.IsZero() || c.Kind != enum.WatchURL || c.Target != "https://example.com/feed" || c.When != enum.WatchOnChange {
+		t.Fatalf("restored check = %+v", c)
+	}
+	st, err := repo.CheckState(ctx, "au_check", c.Key())
+	if err != nil || st.Status != enum.AutomationCheckNew {
+		t.Fatalf("a restored check starts as new: %+v, %v", st, err)
+	}
+
+	old, err := repo.Get(ctx, "au_old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !old.Check().IsZero() {
+		t.Fatalf("old document gained a check: %+v", old.Check())
+	}
+}

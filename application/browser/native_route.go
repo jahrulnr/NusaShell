@@ -442,7 +442,7 @@ func nativeRouteAnswerOf(d dservice.RouteDecision) dservice.NativeFetchAnswer {
 		answer.ErrorReason = d.ErrorReason
 	case dservice.RouteActionContinueResponse:
 		if d.ApplyResponse {
-			answer.ResponseHeaders = nativeRouteHeaderMap(d.ResponseHeaders)
+			answer.ResponseHeaders = d.ResponseHeaders
 		}
 	default:
 		if d.URL != "" {

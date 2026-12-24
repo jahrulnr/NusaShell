@@ -6,8 +6,10 @@ import (
 
 	appprovider "github.com/jahrulnr/nusashell/application/provider"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/mediacodec"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
@@ -83,6 +85,10 @@ type modelDTO struct {
 	// for hand-entered models. Read-only: the write path derives it
 	// server-side and ignores whatever a client sends.
 	AddedBy string `json:"addedBy"`
+	// Away marks a model a local-models-only project cannot use, in the
+	// domain verdict's own words ("cloud_provider", "forwards",
+	// "cloud_model"); "" admits. Pickers show it disabled there.
+	Away string `json:"away,omitempty"`
 }
 
 // modelVariantDTO is the aggregator parse of a catalog id — which route
@@ -100,7 +106,7 @@ func toMediaOptions(o valueobject.MediaOptions) *mediaOptionsDTO {
 	return mediacodec.EncodeOptions(o)
 }
 
-func toModel(aggregator enum.Aggregator, m entity.Model) modelDTO {
+func toModel(endpoint string, aggregator enum.Aggregator, m entity.Model) modelDTO {
 	p := m.Pricing()
 	var usable *int
 	if v, ok := m.UsableContextWindow(); ok {
@@ -128,6 +134,7 @@ func toModel(aggregator enum.Aggregator, m entity.Model) modelDTO {
 		MaxImages:           m.MaxImages(),
 		MediaOptions:        toMediaOptions(m.MediaOptions()),
 		AddedBy:             m.AddedBy().String(),
+		Away:                dservice.LocalModelVerdictParts(aggregate.EndpointOnThisMachine(endpoint), aggregator, m.ID(), false).Away(),
 		Free:                p.IsFree(),
 	}
 	if p.Declared() {
@@ -304,7 +311,7 @@ func toProvider(i appprovider.ProviderInfo) providerDTO {
 		}
 	}
 	for _, m := range i.Models {
-		out.Models = append(out.Models, toModel(i.Aggregator, m))
+		out.Models = append(out.Models, toModel(i.Endpoint, i.Aggregator, m))
 	}
 	return out
 }

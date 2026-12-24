@@ -152,8 +152,8 @@ test('private browser MCP negotiates the stateless JSON transport and advertises
   assert.equal(fetchAnswer.inputSchema.properties.status.maximum, 599);
   assert.equal(fetchAnswer.inputSchema.properties.bodyBase64.maxLength, 5592408);
   assert.equal(fetchAnswer.inputSchema.properties.headers.type, 'object');
-  assert.equal(fetchAnswer.inputSchema.properties.headers.maxEntries, 64);
-  assert.equal(fetchAnswer.inputSchema.properties.headers.valueMaxLength, 1024);
+  assert.equal(fetchAnswer.inputSchema.properties.responseHeaders.type, 'array');
+  assert.equal(fetchAnswer.inputSchema.properties.responseHeaders.items.type, 'object');
   assert.ok(fetchAnswer.inputSchema.properties.errorReason.enum.includes('BlockedByClient'));
   assert.equal(fetchAnswer.inputSchema.properties.errorReason.enum.length, 14);
 });
@@ -281,9 +281,9 @@ test('tools/call validates every tool\'s arguments before dispatch', async (t) =
   await invalid('native_browser_fetch_answer', { ...tab, requestId: 'r', action: 'fulfill', bodyBase64: 'x'.repeat(5592409) }, /"bodyBase64" must be at most 5592408/);
   await invalid('native_browser_fetch_answer', { ...tab, requestId: 'r', action: 'continue', headers: 'nope' }, /"headers" must be an object/);
   await invalid('native_browser_fetch_answer', { ...tab, requestId: 'r', action: 'continue', headers: { a: 1 } }, /"headers" values must be strings/);
-  await invalid('native_browser_fetch_answer', { ...tab, requestId: 'r', action: 'continue', headers: { a: 'x'.repeat(1025) } }, /"headers" values must be at most 1024/);
-  const wideHeaders = Object.fromEntries(Array.from({ length: 65 }, (_, i) => [`h${i}`, 'v']));
-  await invalid('native_browser_fetch_answer', { ...tab, requestId: 'r', action: 'continue', headers: wideHeaders }, /"headers" must have at most 64 entries/);
+  await invalid('native_browser_fetch_answer', { ...tab, requestId: 'r', action: 'continueResponse', responseHeaders: { a: 'b' } }, /"responseHeaders" must be an array/);
+  await invalid('native_browser_fetch_answer', { ...tab, requestId: 'r', action: 'continueResponse', responseHeaders: [{ name: 'a' }] }, /"responseHeaders" items must be \{ name, value \} strings/);
+  await invalid('native_browser_fetch_answer', { ...tab, requestId: 'r', action: 'continueResponse', responseHeaders: [{ name: 'a', value: 1 }] }, /"responseHeaders" items must be \{ name, value \} strings/);
   await invalid('native_browser_fetch_answer', { ...tab, requestId: 'r', action: 'continue', extra: 1 }, /unknown argument "extra"/);
   await invalid('native_browser_reload', tab, /invalid_arguments: missing argument "hard"/);
   await invalid('native_browser_reload', { ...tab, hard: false }, /invalid_arguments: missing argument "wait"/);
@@ -303,12 +303,22 @@ test('tools/call validates every tool\'s arguments before dispatch', async (t) =
   assert.deepEqual((await call('native_browser_fetch_wait', { ...tab, timeoutMs: 0 })).result.structuredContent, { request: null });
   // A requestId is opaque bridge text — dots and dashes are legal.
   assert.deepEqual((await call('native_browser_fetch_answer', { ...tab, requestId: 'f1-abc.def', action: 'continue' })).result.structuredContent, { answered: true });
+  // Headers are never cut or counted: a 5000-char value and 80 entries
+  // pass, and a response header list of {name, value} pairs passes too.
+  const wideHeaders = Object.fromEntries(Array.from({ length: 80 }, (_, i) => [`h${i}`, i === 0 ? 'x'.repeat(5000) : 'v']));
+  assert.deepEqual((await call('native_browser_fetch_answer', {
+    ...tab, requestId: 'r', action: 'continue', headers: wideHeaders,
+  })).result.structuredContent, { answered: true });
+  assert.deepEqual((await call('native_browser_fetch_answer', {
+    ...tab, requestId: 'r', action: 'continueResponse',
+    responseHeaders: [{ name: 'Set-Cookie', value: 'a=1' }, { name: 'Set-Cookie', value: 'b=2' }],
+  })).result.structuredContent, { answered: true });
   assert.deepEqual((await call('native_browser_profile_apply', { ...tab, proxy: '', extensions: [] })).result.structuredContent, { applied: ['proxy'], notApplied: [] });
   assert.deepEqual((await call('native_browser_identity', { ...tab, userAgent: '', locale: '', timezone: '' })).result.structuredContent, { page: {} });
   assert.deepEqual((await call('native_browser_profile_clear', { profile: 'work' })).result.structuredContent, { cleared: true });
   assert.deepEqual((await call('native_desktop_notify', { title: 'T', body: 'B' })).result.structuredContent, { shown: true });
   assert.deepEqual(seen, ['list', 'evaluate', 'navDrain', 'screenshot', 'fetchEnable', 'fetchDisable', 'fetchWait', 'fetchAnswer',
-    'profileApply', 'identity', 'profileClear', 'notify']);
+    'fetchAnswer', 'fetchAnswer', 'profileApply', 'identity', 'profileClear', 'notify']);
   await invalid('native_desktop_notify', { title: '', body: 'B' }, /"title" must be at least 1/);
   await invalid('native_desktop_notify', { title: 'x'.repeat(257), body: 'B' }, /"title" must be at most 256/);
   await invalid('native_desktop_notify', { title: 'T', body: 'x'.repeat(4097) }, /"body" must be at most 4096/);

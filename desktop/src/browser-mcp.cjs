@@ -25,9 +25,19 @@ const INT = (minimum, maximum) => ({ type: 'integer', minimum, maximum });
 const NUM = (minimum, maximum) => ({ type: 'number', minimum, maximum });
 const ENUM = (...values) => ({ type: 'string', enum: values });
 const BOOL = { type: 'boolean' };
-// A header map: at most 64 entries, string values of at most 1024 chars —
-// the same bounds the Go route contract puts on header lists.
-const HEADERS = { type: 'object', maxEntries: 64, valueMaxLength: 1024 };
+// A request header map, and a response header list: a response may repeat
+// a name. Neither is bounded here — a cut or refused Cookie breaks the
+// site's sign-in — MAX_BODY bounds the whole call.
+const HEADERS = { type: 'object' };
+const HEADER_LIST = {
+  type: 'array',
+  items: {
+    type: 'object',
+    properties: { name: { type: 'string' }, value: { type: 'string' } },
+    required: ['name', 'value'],
+    additionalProperties: false,
+  },
+};
 // Fetch.failRequest takes a CDP error reason; anything else is refused at
 // the schema so a bogus reason never reaches the debugger.
 const ERROR_REASONS = ENUM('Failed', 'Aborted', 'TimedOut', 'AccessDenied', 'ConnectionClosed',
@@ -80,7 +90,7 @@ const tools = [
     url: { ...URL, optional: true },
     headers: { ...HEADERS, optional: true },
     status: { ...INT(100, 599), optional: true },
-    responseHeaders: { ...HEADERS, optional: true },
+    responseHeaders: { ...HEADER_LIST, optional: true },
     bodyBase64: { type: 'string', minLength: 0, maxLength: 5592408, optional: true },
     errorReason: { ...ERROR_REASONS, optional: true },
   } },
@@ -151,20 +161,23 @@ function validateArguments(args, properties) {
         break;
       case 'object':
         if (!object(value)) return `"${key}" must be an object`;
-        if (schema.maxEntries !== undefined && Object.keys(value).length > schema.maxEntries) {
-          return `"${key}" must have at most ${schema.maxEntries} entries`;
-        }
         for (const entry of Object.values(value)) {
           if (typeof entry !== 'string') return `"${key}" values must be strings`;
-          if (schema.valueMaxLength !== undefined && entry.length > schema.valueMaxLength) {
-            return `"${key}" values must be at most ${schema.valueMaxLength} characters`;
-          }
         }
         break;
       case 'array':
         if (!Array.isArray(value)) return `"${key}" must be an array`;
         if (schema.maxItems !== undefined && value.length > schema.maxItems) {
           return `"${key}" must have at most ${schema.maxItems} items`;
+        }
+        if (schema.items?.type === 'object') {
+          for (const item of value) {
+            if (!object(item) || Object.keys(item).length !== 2 ||
+                typeof item.name !== 'string' || typeof item.value !== 'string') {
+              return `"${key}" items must be { name, value } strings`;
+            }
+          }
+          break;
         }
         for (const item of value) {
           if (typeof item !== 'string') return `"${key}" items must be strings`;

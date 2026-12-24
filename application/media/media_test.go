@@ -120,7 +120,7 @@ func catalog(t *testing.T) *aggregate.Provider {
 func TestImageRoleResolution(t *testing.T) {
 	var roles Roles
 	img := &images{}
-	app := New(providers{prov: catalog(t)}, func() (Roles, error) { return roles, nil }, Adapters{Image: img}, testCredentials{}, nil)
+	app := New(providers{prov: catalog(t)}, func() (Roles, error) { return roles, nil }, Adapters{Image: img}, testCredentials{}, nil, nil)
 	ctx := context.Background()
 	ref := dservice.Media{MediaType: "image/png", Data: []byte("x")}
 	status := func(err error) int {
@@ -165,7 +165,7 @@ func TestVideoChecksInputKinds(t *testing.T) {
 	vid := &videos{}
 	app := New(providers{prov: catalog(t)}, func() (Roles, error) {
 		return Roles{Video: Assignment{ProviderID: "or", ModelID: "veo"}}, nil
-	}, Adapters{Video: vid}, testCredentials{}, nil)
+	}, Adapters{Video: vid}, testCredentials{}, nil, nil)
 	frame := &dservice.Media{MediaType: "image/png"}
 	if _, err := app.GenerateVideo(context.Background(), dservice.VideoRequest{Prompt: "p", FirstFrame: frame}, nil); err != nil {
 		t.Fatal(err)
@@ -219,7 +219,7 @@ func TestImageOptionsAreCheckedBeforeSpend(t *testing.T) {
 	model := "plain"
 	app := New(providers{prov: prov}, func() (Roles, error) {
 		return Roles{Image: Assignment{ProviderID: "or", ModelID: model}}, nil
-	}, Adapters{Image: img, Options: caps}, testCredentials{}, nil)
+	}, Adapters{Image: img, Options: caps}, testCredentials{}, nil, nil)
 	ctx := context.Background()
 
 	if _, err := app.GenerateImage(ctx, dservice.ImageRequest{Prompt: "p"}); err != nil || caps.reads != 0 || !img.req.Options.IsZero() {
@@ -252,7 +252,7 @@ func TestImageOptionsAreCheckedBeforeSpend(t *testing.T) {
 
 	noCheck := New(providers{prov: prov}, func() (Roles, error) {
 		return Roles{Image: Assignment{ProviderID: "or", ModelID: model}}, nil
-	}, Adapters{Image: img}, testCredentials{}, nil)
+	}, Adapters{Image: img}, testCredentials{}, nil, nil)
 	if _, err := noCheck.GenerateImage(ctx, dservice.ImageRequest{Prompt: "p"}); err == nil || img.calls != calls {
 		t.Errorf("options sent with no way to check them: %v", err)
 	}
@@ -260,7 +260,7 @@ func TestImageOptionsAreCheckedBeforeSpend(t *testing.T) {
 
 func TestCapabilitiesNamesTheMedia(t *testing.T) {
 	caps := &capabilities{}
-	app := New(providers{prov: catalog(t)}, func() (Roles, error) { return Roles{}, nil }, Adapters{Options: caps}, testCredentials{}, nil)
+	app := New(providers{prov: catalog(t)}, func() (Roles, error) { return Roles{}, nil }, Adapters{Options: caps}, testCredentials{}, nil, nil)
 	ctx := context.Background()
 	if media, _, err := app.Capabilities(ctx, "or", "veo", false); err != nil || media != enum.ModelTypeVideo {
 		t.Errorf("veo: %q %v", media, err)
@@ -280,7 +280,7 @@ func TestRosterAnswersEachRole(t *testing.T) {
 	caps := &capabilities{caps: valueobject.MediaCapabilities{Endpoints: []valueobject.MediaEndpoint{{Options: []valueobject.MediaOptionDescriptor{{Key: "aspect_ratio", Kind: valueobject.MediaOptionEnum, Values: []string{"1:1"}}}}}}}
 	app := New(providers{prov: catalog(t)}, func() (Roles, error) {
 		return Roles{Image: Assignment{ProviderID: "or", ModelID: "nano"}, Video: Assignment{ProviderID: "or", ModelID: "gone"}}, nil
-	}, Adapters{Image: &images{}, Video: &videos{}, Options: caps}, testCredentials{}, nil)
+	}, Adapters{Image: &images{}, Video: &videos{}, Options: caps}, testCredentials{}, nil, nil)
 	roster, err := app.Roster(context.Background())
 	if err != nil || len(roster) != 5 {
 		t.Fatalf("roster = %+v, %v", roster, err)
@@ -358,7 +358,7 @@ func TestAudioDefaultsFillWhatTheCallLeftEmpty(t *testing.T) {
 	sp, tr := &speaker{}, &transcriber{}
 	app := New(providers{prov: prov}, func() (Roles, error) {
 		return Roles{Speech: Assignment{ProviderID: "or", ModelID: "tts"}, Transcription: Assignment{ProviderID: "or", ModelID: "stt"}}, nil
-	}, Adapters{Speech: sp, Transcription: tr, Options: caps}, testCredentials{}, nil)
+	}, Adapters{Speech: sp, Transcription: tr, Options: caps}, testCredentials{}, nil, nil)
 	ctx := context.Background()
 
 	if _, err := app.Speak(ctx, dservice.SpeechRequest{Text: "hi"}); err != nil {
@@ -394,7 +394,7 @@ func TestImageBearerReachesAdapter(t *testing.T) {
 	img := &images{}
 	app := New(providers{prov: catalog(t)}, func() (Roles, error) {
 		return Roles{Image: Assignment{ProviderID: "or", ModelID: "nano"}}, nil
-	}, Adapters{Image: img}, staticCredentials{bearer: appprovider.Bearer{Token: "t2", AccountID: "acct"}}, nil)
+	}, Adapters{Image: img}, staticCredentials{bearer: appprovider.Bearer{Token: "t2", AccountID: "acct"}}, nil, nil)
 	if _, err := app.GenerateImage(context.Background(), dservice.ImageRequest{Prompt: "p"}); err != nil {
 		t.Fatal(err)
 	}
@@ -411,7 +411,7 @@ func TestImageRoleProblemWhenBearerFails(t *testing.T) {
 	creds := failingCredentials{err: apperror.New(401, "sign in again to use this provider", nil)}
 	app := New(providers{prov: catalog(t)}, func() (Roles, error) {
 		return Roles{Image: Assignment{ProviderID: "or", ModelID: "nano"}}, nil
-	}, Adapters{Image: img, Options: &capabilities{}}, creds, nil)
+	}, Adapters{Image: img, Options: &capabilities{}}, creds, nil, nil)
 	ctx := context.Background()
 
 	roster, err := app.Roster(ctx)
@@ -437,7 +437,7 @@ func TestImageRoleProblemWhenBearerFails(t *testing.T) {
 func TestMusicRoleResolution(t *testing.T) {
 	mus := &musician{}
 	var roles Roles
-	app := New(providers{prov: catalog(t)}, func() (Roles, error) { return roles, nil }, Adapters{Music: mus}, testCredentials{}, nil)
+	app := New(providers{prov: catalog(t)}, func() (Roles, error) { return roles, nil }, Adapters{Music: mus}, testCredentials{}, nil, nil)
 	ctx := context.Background()
 
 	if _, err := app.GenerateMusic(ctx, dservice.MusicRequest{Prompt: "p"}); err == nil ||
@@ -457,7 +457,7 @@ func TestMusicRoleResolution(t *testing.T) {
 		t.Fatalf("adapter saw %+v model %q", mus.req, mus.model.ID())
 	}
 
-	noAdapter := New(providers{prov: catalog(t)}, func() (Roles, error) { return roles, nil }, Adapters{}, testCredentials{}, nil)
+	noAdapter := New(providers{prov: catalog(t)}, func() (Roles, error) { return roles, nil }, Adapters{}, testCredentials{}, nil, nil)
 	if _, err := noAdapter.GenerateMusic(ctx, dservice.MusicRequest{Prompt: "p"}); apperror.As(err).StatusCode() != 501 {
 		t.Fatalf("missing adapter: %v", err)
 	}
@@ -480,7 +480,7 @@ func TestMusicDurationDefaultFillsEmpty(t *testing.T) {
 	mus := &musician{}
 	app := New(providers{prov: prov}, func() (Roles, error) {
 		return Roles{Music: Assignment{ProviderID: "or", ModelID: "lyria"}}, nil
-	}, Adapters{Music: mus, Options: caps}, testCredentials{}, nil)
+	}, Adapters{Music: mus, Options: caps}, testCredentials{}, nil, nil)
 	ctx := context.Background()
 
 	if _, err := app.GenerateMusic(ctx, dservice.MusicRequest{Prompt: "p"}); err != nil {
@@ -509,7 +509,7 @@ func TestMusicReferenceImageNeedsImageInput(t *testing.T) {
 	mus := &musician{}
 	app := New(providers{prov: prov}, func() (Roles, error) {
 		return Roles{Music: Assignment{ProviderID: "or", ModelID: "lyria-text"}}, nil
-	}, Adapters{Music: mus}, testCredentials{}, nil)
+	}, Adapters{Music: mus}, testCredentials{}, nil, nil)
 
 	if _, err := app.GenerateMusic(context.Background(), dservice.MusicRequest{Prompt: "p", ReferenceImage: []byte("png")}); apperror.As(err).StatusCode() != 400 {
 		t.Fatalf("reference image on a text-only model: %v", err)
@@ -598,7 +598,7 @@ func TestStudioImageWithCapabilityGate(t *testing.T) {
 	img := &images{}
 	caps := &capabilities{caps: studioCapsValue(studioReport())}
 	app := New(providers{prov: prov}, func() (Roles, error) { return Roles{}, nil },
-		Adapters{Image: img, Options: caps}, testCredentials{}, nil)
+		Adapters{Image: img, Options: caps}, testCredentials{}, nil, nil)
 	ctx := context.Background()
 	status := func(err error) int { return apperror.As(err).StatusCode() }
 
@@ -687,7 +687,7 @@ func TestStudioImageWithCapabilityGate(t *testing.T) {
 	// adapter at all — and the role path never sees the studio check.
 	bare := New(providers{prov: prov}, func() (Roles, error) {
 		return Roles{Image: Assignment{ProviderID: "or", ModelID: "img"}}, nil
-	}, Adapters{Image: img}, testCredentials{}, nil)
+	}, Adapters{Image: img}, testCredentials{}, nil, nil)
 	if _, err := bare.GenerateImageWith(ctx, "or", "img", valueobject.MediaOptions{},
 		dservice.ImageRequest{Prompt: "p"}); err != nil {
 		t.Fatalf("defaults without a capability service: %v", err)
@@ -710,7 +710,7 @@ func TestStudioVideoWithCapabilityGate(t *testing.T) {
 	vid := &videos{}
 	caps := &capabilities{caps: studioCapsValue(studioReport())}
 	app := New(providers{prov: prov}, func() (Roles, error) { return Roles{}, nil },
-		Adapters{Video: vid, Options: caps}, testCredentials{}, nil)
+		Adapters{Video: vid, Options: caps}, testCredentials{}, nil, nil)
 	ctx := context.Background()
 
 	off := false
@@ -769,7 +769,7 @@ func TestStudioMusicWithCapabilityGate(t *testing.T) {
 	mus := &musician{}
 	caps := &capabilities{caps: studioCapsValue(studioReport())}
 	app := New(providers{prov: prov}, func() (Roles, error) { return Roles{}, nil },
-		Adapters{Music: mus, Options: caps}, testCredentials{}, nil)
+		Adapters{Music: mus, Options: caps}, testCredentials{}, nil, nil)
 	ctx := context.Background()
 
 	if _, err := app.GenerateMusicWith(ctx, "or", "mus", valueobject.MediaOptions{},
@@ -861,7 +861,7 @@ func TestMediaCallsRecordOneRowPerKind(t *testing.T) {
 			Speech: Assignment{ProviderID: "or", ModelID: "tts"}, Transcription: Assignment{ProviderID: "or", ModelID: "stt"},
 			Music: Assignment{ProviderID: "or", ModelID: "lyria"},
 		}, nil
-	}, Adapters{Image: img, Video: vid, Speech: sp, Transcription: tr, Music: mus}, testCredentials{}, rec)
+	}, Adapters{Image: img, Video: vid, Speech: sp, Transcription: tr, Music: mus}, testCredentials{}, rec, nil)
 
 	ctx := dservice.WithConversationID(context.Background(), "conv-1")
 	calls := []struct {
@@ -915,7 +915,7 @@ func TestMediaCallCostIsRequestRateTimesItems(t *testing.T) {
 	rec := &recCalls{}
 	app := New(providers{prov: prov}, func() (Roles, error) {
 		return Roles{Image: Assignment{ProviderID: "or", ModelID: "img2"}}, nil
-	}, Adapters{Image: &multiImages{n: 2}}, testCredentials{}, rec)
+	}, Adapters{Image: &multiImages{n: 2}}, testCredentials{}, rec, nil)
 	if _, err := app.GenerateImage(context.Background(), dservice.ImageRequest{Prompt: "p"}); err != nil {
 		t.Fatal(err)
 	}
@@ -948,7 +948,7 @@ func TestMediaCallFailureRecordsNilCostSamePurpose(t *testing.T) {
 	rec := &recCalls{}
 	app := New(providers{prov: prov}, func() (Roles, error) {
 		return Roles{Image: Assignment{ProviderID: "or", ModelID: "img4"}}, nil
-	}, Adapters{Image: &failImages{err: apperror.New(502, "the provider did not answer", nil)}}, testCredentials{}, rec)
+	}, Adapters{Image: &failImages{err: apperror.New(502, "the provider did not answer", nil)}}, testCredentials{}, rec, nil)
 
 	if _, err := app.GenerateImage(context.Background(), dservice.ImageRequest{Prompt: "p"}); err == nil {
 		t.Fatal("expected the provider failure")
@@ -1012,7 +1012,7 @@ func TestSpeakSourceRule(t *testing.T) {
 	}
 	newApp := func(speech *speechAdapter, offline OfflineSpeaker, roles Roles) *App {
 		return New(providers{prov: speechCatalog(t)}, func() (Roles, error) { return roles, nil },
-			Adapters{Speech: speech, Offline: offline}, testCredentials{}, nil)
+			Adapters{Speech: speech, Offline: offline}, testCredentials{}, nil, nil)
 	}
 
 	t.Run("cloud answers", func(t *testing.T) {
@@ -1111,7 +1111,7 @@ func TestSpeakSourceRule(t *testing.T) {
 	t.Run("no speech adapter, offline ready", func(t *testing.T) {
 		synth := &fakeSynthesizer{data: offlineMedia.Data}
 		app := New(providers{prov: speechCatalog(t)}, func() (Roles, error) { return Roles{}, nil },
-			Adapters{Offline: readyOffline(synth)}, testCredentials{}, nil)
+			Adapters{Offline: readyOffline(synth)}, testCredentials{}, nil, nil)
 		out, err := app.Speak(context.Background(), dservice.SpeechRequest{Text: "halo"})
 		if err != nil || string(out.Data) != "offline" {
 			t.Fatalf("out = %q, %v", out.Data, err)
@@ -1179,7 +1179,7 @@ func TestTranscribeSourceRule(t *testing.T) {
 	cloudRoles := Roles{Transcription: Assignment{ProviderID: "or", ModelID: "transcribe"}}
 	newApp := func(cloud *sttCloud, off dservice.OfflineTranscriber, roles Roles) *App {
 		return New(providers{prov: forCatalog(t)}, func() (Roles, error) { return roles, nil },
-			Adapters{Transcription: cloud, OfflineTranscriber: off}, testCredentials{}, nil)
+			Adapters{Transcription: cloud, OfflineTranscriber: off}, testCredentials{}, nil, nil)
 	}
 
 	t.Run("cloud assigned wins over ready offline", func(t *testing.T) {
@@ -1215,7 +1215,7 @@ func TestTranscribeSourceRule(t *testing.T) {
 	t.Run("cloud assigned without the adapter stays a cloud error", func(t *testing.T) {
 		off := &offlineSTTFake{text: "offline words", ready: true}
 		app := New(providers{prov: forCatalog(t)}, func() (Roles, error) { return cloudRoles, nil },
-			Adapters{OfflineTranscriber: off}, testCredentials{}, nil)
+			Adapters{OfflineTranscriber: off}, testCredentials{}, nil, nil)
 		if _, err := app.Transcribe(ctx, req); apperror.As(err).StatusCode() != 501 || off.calls != 0 {
 			t.Fatalf("err %v, offline calls %d — an assigned cloud role never goes offline", err, off.calls)
 		}

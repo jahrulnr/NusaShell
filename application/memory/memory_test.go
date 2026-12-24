@@ -27,6 +27,7 @@ type rooms map[string]string // conversation → project; "off" keeps memory out
 type testProjects struct {
 	drepo.Project
 	gates map[string][2]bool
+	local map[string]bool
 }
 
 func (r testProjects) Get(_ context.Context, id string) (*aggregate.Project, error) {
@@ -37,6 +38,9 @@ func (r testProjects) Get(_ context.Context, id string) (*aggregate.Project, err
 	if gates, ok := r.gates[id]; ok {
 		p.SetMemoryGlobalEnabled(gates[0])
 		p.SetMemoryProjectEnabled(gates[1])
+	}
+	if r.local[id] {
+		p.SetLocalModelsOnly(true)
 	}
 	return p, nil
 }
@@ -56,6 +60,13 @@ func (r rooms) Info(_ context.Context, id string) (drepo.ConversationInfo, error
 	}
 	if p == "off" {
 		return drepo.ConversationInfo{ID: id, MemoryOff: true}, nil
+	}
+	if strings.HasPrefix(p, "sandboxed") {
+		info := drepo.ConversationInfo{ID: id, Sandboxed: true}
+		if proj, cut := strings.CutPrefix(p, "sandboxed:"); cut {
+			info.ProjectID = proj
+		}
+		return info, nil
 	}
 	return drepo.ConversationInfo{ID: id, ProjectID: p}, nil
 }
@@ -108,7 +119,7 @@ func setupWithProjects(t *testing.T, emb dservice.Embedder, projects drepo.Proje
 	mode := "suggest"
 	app := New(Deps{
 		Memories: repomemory.New(db), Proposals: repomemory.NewProposals(db),
-		Projects: projects, Rooms: rooms{"c_web": "", "c_proj": "p_1", "c_other": "p_2", "c_off": "off"}, Embed: emb, Redact: redact.String,
+		Projects: projects, Rooms: rooms{"c_web": "", "c_proj": "p_1", "c_other": "p_2", "c_off": "off", "c_sbx": "sandboxed"}, Embed: emb, Redact: redact.String,
 		Enabled: func() bool { return on }, Consolidation: func() string { return mode },
 	})
 	now := time.Date(2026, 11, 23, 10, 0, 0, 0, time.UTC)
@@ -515,5 +526,35 @@ func TestProjectDeleteArchivesAndRestoreBringsBack(t *testing.T) {
 	idx, _ := app.Index(ctx, "c_proj")
 	if !strings.Contains(idx, "keep") || strings.Contains(idx, "gone") {
 		t.Fatalf("restore:\n%s", idx)
+	}
+}
+
+// A switched-on project's room cannot mark or forget a GLOBAL memory: the
+// stale reason renders into the index line every thread's model reads, so
+// its words would reach rooms outside the rule (ADR-0021).
+func TestMarkForgetGlobalRefusedInLocalOnlyProject(t *testing.T) {
+	app, _, _ := setupWithProjects(t, nil, testProjects{local: map[string]bool{"p_1": true}})
+	ctx := context.Background()
+	// Seed a global memory as an outside room would.
+	if _, err := app.Save(ctx, "c_web", SaveInput{Name: "shared", Type: "user", Scope: "global", Description: "d", Body: "b"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range []struct {
+		name string
+		fn   func() error
+	}{
+		{"mark", func() error {
+			_, err := app.Mark(ctx, "c_proj", "shared", "global", "stale", "reason text")
+			return err
+		}},
+		{"forget", func() error { _, err := app.Forget(ctx, "c_proj", "shared", "global", "reason text"); return err }},
+	} {
+		if err := call.fn(); err == nil || !strings.Contains(err.Error(), "stay in the project") {
+			t.Fatalf("%s on a global memory from a switched room: %v", call.name, err)
+		}
+	}
+	// The same calls from an ordinary room still work.
+	if _, err := app.Mark(ctx, "c_web", "shared", "global", "stale", "owner said so"); err != nil {
+		t.Fatalf("outside room mark refused: %v", err)
 	}
 }

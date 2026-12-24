@@ -9,6 +9,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
@@ -90,10 +91,18 @@ func OneShot(ctx context.Context, agents drepo.Agent, runtime dservice.AgentRunt
 		return OneShotResult{}, err
 	}
 	conv.Append(input)
+	// The finished event's telemetry names the model the agent says it
+	// served with; the reply author's model stands in when it reports none.
+	var served string
+	onEvent := func(ev event.TurnEvent) {
+		if ev.Kind() == enum.TurnEventFinished && ev.AgentTelemetry().Model != "" {
+			served = ev.AgentTelemetry().Model
+		}
+	}
 	err = runtime.Prompt(ctx, dservice.AgentPrompt{
 		Agent: agent, Conversation: conv, Workspace: req.Workspace, Input: input,
 		Model: req.Model, Options: options, Instructions: req.Instructions,
-	}, nil, oneShotApprove)
+	}, onEvent, oneShotApprove)
 	if err != nil {
 		return OneShotResult{}, err
 	}
@@ -101,7 +110,11 @@ func OneShot(ctx context.Context, agents drepo.Agent, runtime dservice.AgentRunt
 	if last == nil || last.Role() != enum.RoleAssistant || strings.TrimSpace(last.Content()) == "" {
 		return OneShotResult{}, apperror.New(502, "the agent gave no answer", nil)
 	}
-	return OneShotResult{AgentID: agent.ID(), Model: last.Author().ModelID, Text: strings.TrimSpace(last.Content()), Finish: last.FinishReason()}, nil
+	model := last.Author().ModelID
+	if served != "" {
+		model = served
+	}
+	return OneShotResult{AgentID: agent.ID(), Model: model, Text: strings.TrimSpace(last.Content()), Finish: last.FinishReason()}, nil
 }
 
 // oneShotApprove allows the side-effect-free actions and rejects every

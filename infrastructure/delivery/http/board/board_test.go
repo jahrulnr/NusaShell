@@ -147,6 +147,11 @@ func TestBoardHTTPFlowFiltersMultipartFileHeadersAndDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 	text.Write([]byte("plain note"))
+	md, err := writer.CreatePart(map[string][]string{"Content-Disposition": {`form-data; name="files"; filename="guide.md"`}, "Content-Type": {"text/markdown"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	md.Write([]byte("# Guide\n\nsteps"))
 	if err := writer.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +169,7 @@ func TestBoardHTTPFlowFiltersMultipartFileHeadersAndDelete(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &comment); err != nil {
 		t.Fatal(err)
 	}
-	if len(comment.Files) != 2 || comment.Files[0].Path != "" {
+	if len(comment.Files) != 3 || comment.Files[0].Path != "" {
 		t.Fatalf("HTTP comment files leak path or count wrong: %+v", comment.Files)
 	}
 	fileURL := base + "/1/files/" + comment.Files[0].ID
@@ -172,14 +177,38 @@ func TestBoardHTTPFlowFiltersMultipartFileHeadersAndDelete(t *testing.T) {
 	if rec.Code != 200 {
 		t.Fatalf("file %d: %s", rec.Code, rec.Body.String())
 	}
-	if got := rec.Header().Get("Content-Disposition"); !strings.HasPrefix(got, "attachment;") || !strings.Contains(got, "proof.svg") {
+	// An SVG opens inline under the sandbox policy: it renders as an
+	// image, and its scripts can never run as a page of this origin.
+	if got := rec.Header().Get("Content-Disposition"); !strings.HasPrefix(got, "inline;") || !strings.Contains(got, "proof.svg") {
 		t.Fatalf("svg disposition = %q", got)
 	}
-	if got := rec.Header().Get("Content-Security-Policy"); got != "" {
-		t.Fatalf("svg served with inline CSP %q", got)
+	if got := rec.Header().Get("Content-Type"); got != "image/svg+xml" {
+		t.Fatalf("svg content type = %q", got)
+	}
+	if got := rec.Header().Get("Content-Security-Policy"); !strings.Contains(got, "sandbox") {
+		t.Fatalf("svg CSP = %q", got)
 	}
 	if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
 		t.Fatalf("nosniff = %q", got)
+	}
+	// A Markdown file opens inline as plain text; download=1 saves it.
+	mdURL := base + "/1/files/" + comment.Files[2].ID
+	rec = doBoardRequest(t, fx.handler, "GET", mdURL, "", nil)
+	if rec.Code != 200 {
+		t.Fatalf("md file %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Content-Disposition"); !strings.HasPrefix(got, "inline;") {
+		t.Fatalf("md disposition = %q", got)
+	}
+	if got := rec.Header().Get("Content-Type"); got != "text/plain; charset=utf-8" {
+		t.Fatalf("md content type = %q", got)
+	}
+	rec = doBoardRequest(t, fx.handler, "GET", mdURL+"?download=1", "", nil)
+	if rec.Code != 200 {
+		t.Fatalf("md download %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Content-Disposition"); !strings.HasPrefix(got, "attachment;") {
+		t.Fatalf("md download disposition = %q", got)
 	}
 	rec = doBoardRequest(t, fx.handler, "GET", base+"/"+ref+"?seen=1", "", nil)
 	if rec.Code != 200 || strings.Contains(rec.Body.String(), `"path"`) {

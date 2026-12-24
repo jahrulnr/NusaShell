@@ -46,3 +46,17 @@ test('a Dialog with children keeps its body section', async () => {
   assert.ok(host.textContent.includes('body text'));
   assert.ok(host.querySelector('.overflow-y-auto'), 'a normal Dialog lost its body section');
 });
+
+// #406: box-content keeps the 1px borders out of max-height so the panel
+// inside cannot overflow the dialog by 2px; relative keeps sr-only text in
+// the content area from stretching the dialog itself.
+test('an open Dialog is box-content and its content area is positioned', async () => {
+  const host = mount(html`<${Dialog} open=${true} onClose=${() => {}} title="T"><p>body text</p></${Dialog}>`);
+  await new Promise((r) => setTimeout(r, 10));
+  const d = host.querySelector('dialog');
+  assert.ok(d, 'the dialog element never rendered');
+  assert.ok(d.className.includes('box-content'), 'the dialog lost box-content');
+  const content = host.querySelector('.overflow-y-auto');
+  assert.ok(content, 'the content area never rendered');
+  assert.ok(content.className.includes('relative'), 'the content area lost relative');
+});

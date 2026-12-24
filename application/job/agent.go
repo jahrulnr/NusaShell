@@ -132,6 +132,12 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 	}
 	dir := TurnWorkspace(conv, driver)
 	roots := append([]string{dir}, extra...)
+	// The room's identity rides the context for the local-models-only
+	// gate, as runTurn binds it for provider turns: the agent runtime's
+	// Prompt/Follow admit reads the room's project through it, and the
+	// aggregate's own project covers a room not yet persisted.
+	ctx = dservice.WithConversationID(ctx, convID)
+	ctx = dservice.WithRoomProject(ctx, conv.ProjectID())
 	// The runtime calls back from its own goroutines; subscribers expect
 	// one ordered stream. The callback only records the events that would
 	// write the room — usage, the agent's context report, its title — and
@@ -523,12 +529,16 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 		if d.Calls != nil {
 			var usage valueobject.Usage
 			var telemetry valueobject.AgentTurnTelemetry
+			var served string
 			var costUSD float64
 			var costSeen bool
 			for _, ev := range pending {
 				if ev.Kind() == enum.TurnEventFinished {
 					usage = usage.Add(ev.Usage())
 					telemetry = ev.AgentTelemetry()
+					if telemetry.Model != "" {
+						served = telemetry.Model
+					}
 					if c := ev.CostUSD(); c != nil {
 						costUSD += *c
 						costSeen = true
@@ -549,6 +559,11 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 				CacheRead:      usage.CacheReadTokens(),
 				CacheWrite:     usage.CacheWriteTokens(),
 				Output:         usage.OutputTokens(),
+			}
+			// The model the agent reports it served the turn with names
+			// the row; the picked name stands in when it reported none.
+			if served != "" {
+				call.Model = served
 			}
 			// The visible-output count is an estimate only when the agent reported
 			// none; the row says so, so no reader mistakes it for accounting.
@@ -684,6 +699,17 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 			if added[i].Role() == enum.RoleAssistant {
 				stampIdx = i
 			}
+		}
+		// Only the reply that closed a completed turn carries the turn's
+		// measurement — a failed or interrupted turn records none.
+		if terminal == "completed" && stampIdx >= 0 {
+			answerBytes := 0
+			for i := range added {
+				if added[i].Role() == enum.RoleAssistant {
+					answerBytes += len(added[i].Content())
+				}
+			}
+			added[stampIdx].SetTurnStats(valueobject.NewTurnStats(time.Since(promptStart), answerBytes))
 		}
 		for i := range added {
 			if i == stampIdx {

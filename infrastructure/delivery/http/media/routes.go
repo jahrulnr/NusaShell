@@ -208,7 +208,7 @@ func (s *server) describe(c *gin.Context) {
 		transport.RespondError(c, err)
 		return
 	}
-	out, err := s.svc.Describe(c.Request.Context(), providerID, modelID, appmedia.DescribeRequest{Input: input, Prompt: c.Request.FormValue("prompt")})
+	out, err := s.svc.Describe(declaredContent(c), providerID, modelID, appmedia.DescribeRequest{Input: input, Prompt: c.Request.FormValue("prompt")})
 	if err != nil {
 		transport.RespondError(c, err)
 		return
@@ -241,7 +241,7 @@ func (s *server) embeddings(c *gin.Context) {
 		transport.RespondError(c, err)
 		return
 	}
-	vectors, model, err := s.svc.EmbedFor(c.Request.Context(), providerID, modelID, req.Texts)
+	vectors, model, err := s.svc.EmbedFor(dservice.WithoutProjectContent(c.Request.Context()), providerID, modelID, req.Texts)
 	if err != nil {
 		transport.RespondError(c, err)
 		return
@@ -285,7 +285,7 @@ func (s *server) rerank(c *gin.Context) {
 		transport.RespondError(c, err)
 		return
 	}
-	ranked, model, err := s.svc.RerankFor(c.Request.Context(), providerID, modelID, req.Query, req.Documents)
+	ranked, model, err := s.svc.RerankFor(dservice.WithoutProjectContent(c.Request.Context()), providerID, modelID, req.Query, req.Documents)
 	if err != nil {
 		transport.RespondError(c, err)
 		return
@@ -367,7 +367,7 @@ func (s *server) generations(c *gin.Context) {
 			transport.RespondError(c, err)
 			return
 		}
-		out, identity, err := s.svc.GenerateImageFor(c.Request.Context(), providerID, modelID, dservice.ImageRequest{Prompt: prompt, References: references, Count: 1})
+		out, identity, err := s.svc.GenerateImageFor(declaredContent(c), providerID, modelID, dservice.ImageRequest{Prompt: prompt, References: references, Count: 1})
 		if err != nil {
 			transport.RespondError(c, err)
 			return
@@ -400,7 +400,7 @@ func (s *server) generations(c *gin.Context) {
 			transport.RespondError(c, err)
 			return
 		}
-		out, identity, err := s.svc.GenerateVideoFor(c.Request.Context(), providerID, modelID,
+		out, identity, err := s.svc.GenerateVideoFor(declaredContent(c), providerID, modelID,
 			dservice.VideoRequest{Prompt: prompt, FirstFrame: first, LastFrame: last, References: audio}, nil)
 		if err != nil {
 			transport.RespondError(c, err)
@@ -408,7 +408,7 @@ func (s *server) generations(c *gin.Context) {
 		}
 		writeMedia(c, out.Data, out.MediaType, identity)
 	case "tts":
-		out, identity, err := s.svc.SpeakFor(c.Request.Context(), providerID, modelID, dservice.SpeechRequest{Text: prompt})
+		out, identity, err := s.svc.SpeakFor(declaredContent(c), providerID, modelID, dservice.SpeechRequest{Text: prompt})
 		if err != nil {
 			transport.RespondError(c, err)
 			return
@@ -428,7 +428,7 @@ func (s *server) generations(c *gin.Context) {
 		if reference != nil {
 			req.ReferenceImage, req.ReferenceMediaType = reference.Data, reference.MediaType
 		}
-		out, identity, err := s.svc.GenerateMusicFor(c.Request.Context(), providerID, modelID, req)
+		out, identity, err := s.svc.GenerateMusicFor(declaredContent(c), providerID, modelID, req)
 		if err != nil {
 			transport.RespondError(c, err)
 			return

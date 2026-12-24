@@ -1,15 +1,21 @@
 package sandbox
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
+
+	"golang.org/x/sys/unix"
 )
 
 // TestMain makes the test binary double as the sandbox's `self`: a
@@ -41,7 +47,115 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
+	if h := os.Getenv("SANDBOX_TEST_HELPER"); h != "" {
+		os.Exit(probeHelper(h))
+	}
 	os.Exit(m.Run())
+}
+
+// probeHelper runs one confined-probe mode inside the sandbox-exec'd test
+// binary and returns its exit code: 0 = the operation behaved as the
+// sandbox intends, 3 = it was denied, 4 = it failed in an unexpected way.
+func probeHelper(h string) int {
+	switch {
+	case strings.HasPrefix(h, "dialunix:"):
+		return probeDialUnix(strings.TrimPrefix(h, "dialunix:"))
+	case h == "socketpair":
+		return probeSocketpair()
+	case h == "pipe":
+		return probePipe()
+	case h == "iouring":
+		return probeIOUring()
+	case h == "x32getpid":
+		return probeX32Getpid()
+	case strings.HasPrefix(h, "kill0:"):
+		return probeKill0(strings.TrimPrefix(h, "kill0:"))
+	case strings.HasPrefix(h, "dns:"):
+		return probeDNS(strings.TrimPrefix(h, "dns:"))
+	}
+	return 4
+}
+
+// probeDialUnix dials a pathname ("/x/y.sock") or abstract ("@name") Unix
+// socket. The seccomp filter stops socket(AF_UNIX) itself, so the dial
+// fails EACCES before connect(2) runs.
+func probeDialUnix(addr string) int {
+	conn, err := net.DialTimeout("unix", addr, 3*time.Second)
+	if err == nil {
+		conn.Close()
+		return 0
+	}
+	if errors.Is(err, unix.EACCES) || errors.Is(err, unix.EPERM) {
+		return 3
+	}
+	return 4
+}
+
+func probeSocketpair() int {
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0)
+	if err != nil {
+		return 4
+	}
+	unix.Close(fds[0])
+	unix.Close(fds[1])
+	return 0
+}
+
+func probePipe() int {
+	r, w, err := os.Pipe()
+	if err != nil {
+		return 4
+	}
+	r.Close()
+	w.Close()
+	return 0
+}
+
+func probeIOUring() int {
+	var params [256]byte
+	_, _, errno := unix.Syscall(unix.SYS_IO_URING_SETUP, 8,
+		uintptr(unsafe.Pointer(&params[0])), 0)
+	if errno == unix.ENOSYS {
+		return 0
+	}
+	return 4
+}
+
+// probeX32Getpid invokes getpid through the x32 table (amd64 only): the
+// syscall number carries __X32_SYSCALL_BIT, which the filter refuses.
+func probeX32Getpid() int {
+	if runtime.GOARCH != "amd64" {
+		return 4
+	}
+	_, _, errno := unix.Syscall(unix.SYS_GETPID|0x40000000, 0, 0, 0)
+	if errno == unix.EPERM {
+		return 0
+	}
+	return 4
+}
+
+func probeKill0(pid string) int {
+	n, err := strconv.Atoi(pid)
+	if err != nil {
+		return 4
+	}
+	err = unix.Kill(n, 0)
+	if err == nil {
+		return 0
+	}
+	if errors.Is(err, unix.EPERM) {
+		return 3
+	}
+	return 4
+}
+
+func probeDNS(name string) int {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := net.DefaultResolver.LookupHost(ctx, name); err != nil {
+		return 4
+	}
+	return 0
 }
 
 func requireAvailable(t *testing.T) {
@@ -300,5 +414,157 @@ func TestMainRefusesToRunWithoutAPolicy(t *testing.T) {
 	os.Unsetenv(PolicyEnv)
 	if err := Main([]string{"true"}); err == nil {
 		t.Fatal("Main without " + PolicyEnv + " succeeded")
+	}
+}
+
+// runSandboxedHelper runs the test binary itself under policy with
+// SANDBOX_TEST_HELPER set to helper, and returns the combined output and
+// exit error.
+func runSandboxedHelper(t *testing.T, stage, helper string) (string, error) {
+	t.Helper()
+	policy := testPolicy(t, stage)
+	policy.Env = []string{"SANDBOX_TEST_HELPER=" + helper}
+	self, err := filepath.Abs(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd, err := Command(t.Context(), self, policy, self)
+	if err != nil {
+		t.Fatalf("Command: %v", err)
+	}
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// exitCode returns the exit code of a failed command, or -1.
+func exitCode(err error) int {
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return exit.ExitCode()
+	}
+	return -1
+}
+
+// TestSocketFilterDeniesUnixDomainSockets proves the seccomp layer of
+// ADR-0019 §2: a confined command cannot open an AF_UNIX socket — not to
+// a pathname socket the test serves from its temp dir, and not to an
+// abstract-namespace socket — while socketpair, pipes, and ordinary
+// work keep running.
+func TestSocketFilterDeniesUnixDomainSockets(t *testing.T) {
+	requireAvailable(t)
+	stage := t.TempDir()
+
+	// A pathname socket the (unconfined) test process serves.
+	sockPath := filepath.Join(stage, "probe.sock")
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			conn.Close()
+		}
+	}()
+	// An abstract-namespace socket.
+	absName := "nusa-sandbox-probe"
+	aln, err := net.Listen("unix", "@"+absName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer aln.Close()
+
+	for _, addr := range []string{sockPath, "@" + absName} {
+		_, err := runSandboxedHelper(t, stage, "dialunix:"+addr)
+		if exitCode(err) != 3 {
+			t.Fatalf("confined dial of %s exited %d (%v), want denial (3)", addr, exitCode(err), err)
+		}
+	}
+
+	for _, helper := range []string{"socketpair", "pipe"} {
+		if _, err := runSandboxedHelper(t, stage, helper); err != nil {
+			t.Fatalf("confined %s failed: %v", helper, err)
+		}
+	}
+}
+
+// TestSocketFilterDeniesIOUring proves io_uring_setup fails ENOSYS under
+// the filter — a ring could otherwise open sockets without socket(2).
+func TestSocketFilterDeniesIOUring(t *testing.T) {
+	requireAvailable(t)
+	// Only meaningful where the kernel actually has io_uring: probe it
+	// unconfined first.
+	var params [256]byte
+	if _, _, errno := unix.Syscall(unix.SYS_IO_URING_SETUP, 8,
+		uintptr(unsafe.Pointer(&params[0])), 0); errno == unix.ENOSYS {
+		t.Skip("this kernel has no io_uring")
+	}
+	stage := t.TempDir()
+	if _, err := runSandboxedHelper(t, stage, "iouring"); err != nil {
+		t.Fatalf("confined io_uring_setup probe failed: %v", err)
+	}
+}
+
+// TestSocketFilterDeniesForeignArch proves a syscall number carrying the
+// x32 bit fails EPERM (amd64 only — other architectures have no x32).
+func TestSocketFilterDeniesForeignArch(t *testing.T) {
+	requireAvailable(t)
+	if runtime.GOARCH != "amd64" {
+		t.Skip("x32 exists only on amd64")
+	}
+	stage := t.TempDir()
+	if _, err := runSandboxedHelper(t, stage, "x32getpid"); err != nil {
+		t.Fatalf("confined x32 probe failed: %v", err)
+	}
+}
+
+// TestScopedRestrictionDeniesSignalsOutsideTheDomain proves the Landlock
+// ABI-6 scoped restriction: a confined command cannot signal a process
+// outside its domain. Below ABI 6 the restriction is a no-op by design.
+func TestScopedRestrictionDeniesSignalsOutsideTheDomain(t *testing.T) {
+	requireAvailable(t)
+	if Probe().ABI < 6 {
+		t.Skip("scoped restrictions need Landlock ABI 6")
+	}
+	stage := t.TempDir()
+	_, err := runSandboxedHelper(t, stage, "kill0:"+strconv.Itoa(os.Getpid()))
+	if exitCode(err) != 3 {
+		t.Fatalf("confined kill -0 of the test process exited %d (%v), want denial (3)", exitCode(err), err)
+	}
+}
+
+// TestSocketFilterKeepsOrdinaryWork proves the filter's allow path:
+// subprocesses (python3), git, and a real DNS lookup still work.
+func TestSocketFilterKeepsOrdinaryWork(t *testing.T) {
+	requireAvailable(t)
+	stage := t.TempDir()
+
+	if _, err := exec.LookPath("git"); err == nil {
+		if out, err := runSandboxed(t, testPolicy(t, stage), "git", "--version"); err != nil {
+			t.Fatalf("confined git --version failed: %v (%s)", err, out)
+		}
+	}
+	if _, err := exec.LookPath("python3"); err == nil {
+		out, err := runSandboxed(t, testPolicy(t, stage), "python3", "-c",
+			"import subprocess, sys; sys.exit(subprocess.call([sys.executable, '-c', 'pass']))")
+		if err != nil {
+			t.Fatalf("confined python3 subprocess failed: %v (%s)", err, out)
+		}
+	}
+
+	// A real DNS lookup needs a reachable resolver; probe unconfined
+	// first and skip when this host has none.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if _, err := net.DefaultResolver.LookupHost(ctx, "example.com"); err != nil {
+		cancel()
+		t.Skipf("no DNS on this host: %v", err)
+	}
+	cancel()
+	if _, err := runSandboxedHelper(t, stage, "dns:example.com"); err != nil {
+		t.Fatalf("confined DNS lookup failed: %v", err)
 	}
 }

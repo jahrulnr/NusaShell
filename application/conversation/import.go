@@ -332,6 +332,7 @@ type importStateInput struct {
 	Workspace        string               `json:"workspace"`
 	Environment      string               `json:"environment"`
 	Pinned           bool                 `json:"pinned"`
+	Sandboxed        bool                 `json:"sandboxed"`
 	CreatedAt        time.Time            `json:"createdAt"`
 	UpdatedAt        time.Time            `json:"updatedAt"`
 	Usage            importStateUsage     `json:"usage"`
@@ -383,6 +384,7 @@ func importStateDigest(comp importComputation) string {
 		ProviderID: doc.ProviderID, ModelID: doc.ModelID,
 		Runtime: doc.Runtime.String(), Workspace: doc.Workspace,
 		Environment: doc.Environment.String(), Pinned: doc.Pinned,
+		Sandboxed: doc.Sandboxed,
 		CreatedAt: doc.CreatedAt, UpdatedAt: doc.UpdatedAt,
 		Usage: importStateUsage{
 			Input: u.InputTokens(), CacheRead: u.CacheReadTokens(),
@@ -721,7 +723,8 @@ func importRoomFromDocument(doc ImportDocument) drepo.ImportedRoom {
 		AgentID: doc.AgentID, ProjectID: doc.ProjectID, Workspace: doc.Workspace,
 		ProviderID: doc.ProviderID, ModelID: doc.ModelID,
 		Environment: doc.Environment.String(), Pinned: doc.Pinned,
-		Studio: doc.Studio, StudioOptions: doc.StudioOptions, StudioParams: doc.StudioParams,
+		Sandboxed: doc.Sandboxed,
+		Studio:    doc.Studio, StudioOptions: doc.StudioOptions, StudioParams: doc.StudioParams,
 		Routing: doc.Routing,
 		Usage: drepo.ImportedUsage{
 			InputTokens: u.InputTokens(), CacheReadTokens: u.CacheReadTokens(),

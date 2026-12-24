@@ -57,7 +57,7 @@ export const SECTION_GROUPS = [
     { id: 'web', label: 'Web search', icon: 'globe', desc: 'Sources, keys, limits' },
     { id: 'memory', label: 'Memory', icon: 'layers', desc: 'What threads remember' },
     { id: 'skills', label: 'Skills', icon: 'file', desc: 'Who may change each skill' },
-    { id: 'plugins', label: 'Plugins', icon: 'plug', desc: 'Claude Code, Codex, Cursor packages' },
+    { id: 'plugins', label: 'Plugins', icon: 'plug', desc: 'Skills, commands, and tools' },
     { id: 'computer', label: 'Computer use', icon: 'fit', desc: 'See the screen, click, and type' },
   ] },
   { label: 'Reach', items: [

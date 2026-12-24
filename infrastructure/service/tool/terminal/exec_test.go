@@ -891,3 +891,84 @@ func TestExecLongRunSuggestsExecSession(t *testing.T) {
 		t.Fatalf("spill file hint missing above the status: %q", prev)
 	}
 }
+
+// permissionRunner writes the given output and exits non-zero — the
+// shape a Landlock or AppContainer denial takes.
+type permissionRunner struct{ out string }
+
+func (r permissionRunner) Run(_ context.Context, _, _ string, _ io.Reader, output io.Writer) (service.ProcessExit, error) {
+	_, _ = output.Write([]byte(r.out))
+	return service.ProcessExit{Code: 1}, nil
+}
+
+// A sandboxed run's permission failure names the boundary it hit
+// (ADR-0019 §8); the same output unconfined, a clean exit, or output
+// without a permission error carries no such line.
+func TestExecSandboxPermissionNote(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "c1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tool, err := NewExecTool(mustOutputRepo(t, root), permissionRunner{out: "cat: /secret: Permission denied"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := mustCall(t, "sb-1", `{"command":"cat /secret"}`, 0)
+
+	sandboxed := service.WithSandbox(testContext(), service.SandboxScope{ReadWrite: []string{root}})
+	res, err := tool.Execute(sandboxed, call, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(res.Text, "This run is sandboxed: commands can read and write only the project's folders, and cannot reach local addresses.") {
+		t.Fatalf("sandboxed denial missing the note: %q", res.Text)
+	}
+
+	res, err = tool.Execute(testContext(), call, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(res.Text, "This run is sandboxed") {
+		t.Fatalf("unconfined run carried the sandbox note: %q", res.Text)
+	}
+}
+
+// Each system words a refusal its own way; the note must know them all.
+func TestSandboxPermissionDeniedWordings(t *testing.T) {
+	for _, out := range []string{
+		"ls: cannot open directory '/x': Permission denied",
+		"kill: (1): Operation not permitted",
+		"Access is denied.",
+		"Error: EACCES: permission denied, open '/x'",
+	} {
+		if !sandboxPermissionDenied(out) {
+			t.Errorf("%q is not read as a refusal", out)
+		}
+	}
+	if sandboxPermissionDenied("exit status 1: no such file") {
+		t.Error("an ordinary failure is read as a refusal")
+	}
+}
+
+// The note needs all three: a bound sandbox, a non-zero exit, and a
+// permission error in the output — a sandboxed command that merely
+// fails, or fails without a denial, gets no boundary lecture.
+func TestExecSandboxNoteNeedsPermissionError(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "c1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sandboxed := service.WithSandbox(testContext(), service.SandboxScope{ReadWrite: []string{root}})
+
+	tool, err := NewExecTool(mustOutputRepo(t, root), permissionRunner{out: "plain failure, no denial"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := tool.Execute(sandboxed, mustCall(t, "sb-2", `{"command":"false"}`, 0), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(res.Text, "This run is sandboxed") {
+		t.Fatalf("non-denial failure carried the note: %q", res.Text)
+	}
+}

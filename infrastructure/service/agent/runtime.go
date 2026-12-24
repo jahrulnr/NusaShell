@@ -101,10 +101,10 @@ type Runtime struct {
 	models   map[string]modelCache
 	closed   bool
 	terms    *TerminalManager
-	// holds marks an executable an Exclusive call is stopping processes
+	// holds marks an installation an Exclusive call is stopping processes
 	// for: the channel closes when the call releases, and launches of that
-	// executable wait on it. launching counts the launches in flight per
-	// executable's real path — processes not yet registered, which the
+	// installation wait on it. launching counts the launches in flight per
+	// installation key — processes not yet registered, which the
 	// idle check would otherwise miss.
 	holds     map[string]chan struct{}
 	launching map[string]int
@@ -165,9 +165,10 @@ type proc struct {
 	// when one last began or ended; together they say when it is idle.
 	busy    int
 	lastUse time.Time
-	// executable is the real path the process was launched from — the key
-	// Exclusive holds and acquireProc counts launches under. It is set
-	// before the process is registered, so readers under r.mu see it whole.
+	// executable is the installation key the process was launched from —
+	// installKey of the real path — the key Exclusive holds and
+	// acquireProc counts launches under. It is set before the process is
+	// registered, so readers under r.mu see it whole.
 	executable string
 	// lastHeard is the last message the agent sent — a notification or a
 	// request — so Exclusive's quiet window can tell a silent process from
@@ -419,14 +420,14 @@ func clientCapabilities() *acp.ClientCapabilities {
 // starts over, so a held launch always begins on the installation fn left
 // behind; a cancelled wait returns ctx.Err().
 // admitLaunch resolves the agent's command on the PATH its process
-// launches with and waits out any Exclusive hold on the executable's real
-// path — or, when the command cannot be resolved, on any hold — then
-// counts the launch under r.mu. It returns the resolved command and the
-// key holds and launches are counted under: EvalSymlinks of the command,
-// or the unresolved command when only that fails — a package manager may
-// be swapping the link, and any hold then makes the caller wait. The
-// caller must look at r.procs again before using the admission: work may
-// have been admitted while the wait ran.
+// launches with and waits out any Exclusive hold on the executable's
+// installation key — or, when the command cannot be resolved, on any hold —
+// then counts the launch under r.mu. It returns the resolved command and
+// the key holds and launches are counted under: installKey of
+// EvalSymlinks of the command, or the unresolved command when only that
+// fails — a package manager may be swapping the link, and any hold then
+// makes the caller wait. The caller must look at r.procs again before
+// using the admission: work may have been admitted while the wait ran.
 func (r *Runtime) admitLaunch(ctx context.Context, a *aggregate.Agent) (command, key string, err error) {
 	env := r.launchEnv(a)
 	for {
@@ -436,7 +437,7 @@ func (r *Runtime) admitLaunch(ctx context.Context, a *aggregate.Agent) (command,
 		key = command
 		if resolved {
 			if real, rerr := filepath.EvalSymlinks(command); rerr == nil {
-				key = real
+				key = installKey(real)
 			} else {
 				resolved = false
 			}
@@ -1080,6 +1081,7 @@ func (r *Runtime) Prompt(ctx context.Context, in dservice.AgentPrompt, onEvent e
 	}
 
 	sink := newTurnSink(ctx, onEvent, approve)
+	sink.askedModel = in.Model
 	sink.elicit = in.Elicit
 	sink.folders = s.folders
 	sink.workspace = in.Workspace
@@ -2247,7 +2249,9 @@ var exclusiveQuiet = 5 * time.Second
 var exclusivePoll = 250 * time.Millisecond
 
 // Exclusive runs fn while no agent process launched from executable — a
-// real path, symlinks resolved — is running. It waits for as long as those
+// real path or an installation key, symlinks resolved — is running;
+// processes running from any version folder of that installation count.
+// It waits for as long as those
 // processes hold work: an operation in flight, an agent-started run or
 // background task, a terminal, or anything heard from the agent in the
 // last few seconds. It then stops them, and holds new launches of that
@@ -2258,6 +2262,7 @@ func (r *Runtime) Exclusive(ctx context.Context, executable string, fn func(ctx 
 	if real, err := filepath.EvalSymlinks(executable); err == nil {
 		key = real
 	}
+	key = installKey(key)
 	for {
 		r.mu.Lock()
 		if r.closed {

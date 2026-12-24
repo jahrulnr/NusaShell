@@ -452,6 +452,29 @@ function startFixture() {
         return;
       }
     }
+    // Header-rule probe: /hdr sets >1600 chars of cookies and fetches
+    // /hdr-echo with a 3000-char header; /hdr-echo reports exactly what
+    // the request carried so the check can prove nothing was cut.
+    if (pathname === '/hdr-echo') {
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+        cookie: req.headers.cookie || '',
+        big: (req.headers['x-big'] || '').length,
+        rule: req.headers['x-e2e-rule'] || '',
+      }));
+      return;
+    }
+    if (pathname === '/hdr') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(`<!doctype html><html><head><meta charset="utf-8"><title>E2E Header Rules</title></head><body><h1>E2E Header Rules</h1><script>
+document.cookie = 'hc1=' + 'a'.repeat(900) + ';path=/';
+document.cookie = 'hc2=' + 'b'.repeat(800) + ';path=/';
+const docCookie = document.cookie;
+fetch('/hdr-echo', { headers: { 'X-Big': 'c'.repeat(3000) } })
+  .then((r) => r.json().then((seen) => ({ seen, resp: r.headers.get('x-e2e-resp'), docCookie })))
+  .then((v) => { window.__hdr = v; })
+  .catch((e) => { window.__hdr = { error: String(e) }; });
+</script></body></html>`);
+      return;
+    }
     if (title) {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
         .end(`<!doctype html><html><head><meta charset="utf-8"><title>${title}</title></head><body><h1>${title}</h1></body></html>`);
@@ -2898,6 +2921,62 @@ try {
     assert.equal(def3?.tabs, 1, `default tabs=${def3?.tabs}, want 1 (room B)`);
     results.push(`list default tabs=${def3?.tabs} running=${def3?.running}`);
     return results.join('; ');
+  });
+
+  await check('P4C-HDR profile header rules reach a native fetch whole', async () => {
+    // A fresh room on a profile whose only rule sets X-E2E-Rule on every
+    // request, saved through the same PUT the web UI's profile settings
+    // uses. The fixture page carries >1600 chars of cookies and fetches
+    // with a 3000-char header; /hdr-echo reports what arrived.
+    const saved = await browserProfileSave('hdrule', {
+      headers: [{ op: 'set', name: 'X-E2E-Rule', value: '1' }],
+    });
+    assert.equal(saved.status, 200, `save hdrule -> ${saved.status}: ${JSON.stringify(saved.body).slice(0, 200)}`);
+    const room = await mintRoom(coreURL, corePort, 'gw-e2e', 'm1', wsDir);
+    const sw = await browserProfile(room.convID, 'hdrule');
+    assert.equal(sw.status, 200, `switch -> ${sw.status}: ${JSON.stringify(sw.body).slice(0, 200)}`);
+    const nav = await navigate(room.convID, `${fixtureOrigin}/hdr`);
+    assert.equal(nav.status, 200, `nav -> ${nav.status}: ${JSON.stringify(nav.body).slice(0, 200)}`);
+    await waitTitle(room.convID, 'E2E Header Rules');
+
+    const hdr = await waitFor('hdr fetch result', async () => {
+      const v = await p1Eval(room.convID, 'window.__hdr').catch(() => null);
+      return v && !v.error ? v : null;
+    }, 15000, 250);
+    assert.ok(hdr.docCookie.length > 1600, `document.cookie only ${hdr.docCookie.length} chars`);
+    assert.equal(hdr.seen.cookie, hdr.docCookie, 'the fixture saw a different Cookie than document.cookie');
+    assert.equal(hdr.seen.big, 3000, `X-Big arrived as ${hdr.seen.big} chars`);
+    assert.equal(hdr.seen.rule, '1', `X-E2E-Rule arrived as ${JSON.stringify(hdr.seen.rule)}`);
+    assert.equal(hdr.resp, null, `X-E2E-Resp arrived before the response rule: ${hdr.resp}`);
+
+    // The response rule applies on the profile's next tab open: a second
+    // tab in the same room reads X-E2E-Resp: yes off its fetch.
+    const saved2 = await browserProfileSave('hdrule', {
+      headers: [
+        { op: 'set', name: 'X-E2E-Rule', value: '1' },
+        { op: 'set', name: 'X-E2E-Resp', value: 'yes', response: true },
+      ],
+    });
+    assert.equal(saved2.status, 200, `save hdrule+resp -> ${saved2.status}: ${JSON.stringify(saved2.body).slice(0, 200)}`);
+    const firstTab = (await bridgeMcp(p1Endpoint(), bridgeTokenOverride, 'native_browser_list',
+      { roomId: room.convID })).structuredContent?.tabs?.[0]?.tabId;
+    const opened = await browserNewTab(room.convID, `${fixtureOrigin}/hdr`);
+    assert.ok([200, 201].includes(opened.status), `new tab -> ${opened.status}: ${JSON.stringify(opened.body).slice(0, 200)}`);
+    const tabs2 = (await bridgeMcp(p1Endpoint(), bridgeTokenOverride, 'native_browser_list',
+      { roomId: room.convID })).structuredContent?.tabs || [];
+    const tab2 = tabs2.find((t) => t.tabId && t.tabId !== firstTab);
+    assert.ok(tab2, `no second native tab: ${JSON.stringify(tabs2)}`);
+    const hdr2 = await waitFor('second tab hdr fetch', async () => {
+      const v = await p1Eval(room.convID, 'window.__hdr', tab2.tabId).catch(() => null);
+      return v && !v.error ? v : null;
+    }, 15000, 250);
+    assert.equal(hdr2.resp, 'yes', `page saw X-E2E-Resp ${JSON.stringify(hdr2.resp)}`);
+    assert.equal(hdr2.seen.rule, '1', `second tab X-E2E-Rule ${JSON.stringify(hdr2.seen.rule)}`);
+    assert.equal(hdr2.seen.big, 3000, `second tab X-Big ${hdr2.seen.big}`);
+
+    const del = await browserProfileDelete('hdrule');
+    assert.equal(del.status, 204, `delete hdrule -> ${del.status}: ${JSON.stringify(del.body).slice(0, 200)}`);
+    return `request rule: Cookie ${hdr.docCookie.length} chars + X-Big 3000 + X-E2E-Rule whole on fetch; response rule: X-E2E-Resp=yes on next tab`;
   });
 
   await check('P4C3-CAPTURE profile picker in Browser options at 1040x760', async () => {

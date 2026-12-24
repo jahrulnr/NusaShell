@@ -20,11 +20,25 @@ for one person on one machine, and makes no security guarantees for shared or ho
   provider's model-list endpoint with that provider's key.
 - **`exec` is not sandboxed.** It runs shell commands as your user, with your filesystem
   access and environment, and a default timeout of 120 seconds. The environment includes
-  any keys exported to it, including keys referenced with `env:`.
+  any keys exported to it, including keys referenced with `env:`. The exception is a
+  sandboxed automation room (below).
 - **Files outside the workspace.** `read_file`, `write_file`, `apply_patch`, and
   `search` resolve a relative path inside the workspace and accept an absolute path
   anywhere your user can read or write; `read_media` accepts absolute host paths, and
-  `exec` can reach anything your user can reach.
+  `exec` can reach anything your user can reach. A sandboxed automation room is the
+  exception: its file tools and `exec` reach only the project's folders.
+- **A sandboxed automation run is confined, not absent.** The **Run in a sandbox**
+  switch on an automation (which needs a project and a non-agent, non-fusion runtime)
+  marks its rooms: file tools and `exec` reach only the project's folders — behind a
+  private per-room folder that holds `HOME`/`TMPDIR` — the network stays open, and
+  browser, computer use, plugins, MCP servers, memory, skills, board, other
+  conversations, media tools, and agent or fusion runtimes are neither offered nor
+  executed. Confinement is Landlock on Linux and AppContainer on Windows; a host that
+  cannot confine refuses the switch and fails the run rather than falling back. The
+  sandbox limits where commands and file tools reach — it does not make the model
+  immune to prompt injection, and the internet staying open means a confined run can
+  still send data out. Writing in the marked thread by hand is confined the same way,
+  and the mark cannot be removed or moved to another runtime, fusion, or project.
 - **Prompt injection is best-effort.** Instructions can arrive through user messages, tool
   results, the system prompt, or the provider in use. Tool results are
   wrapped in an `<untrusted_tool>` envelope before the model reads them. That reduces the

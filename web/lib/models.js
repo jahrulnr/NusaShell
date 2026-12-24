@@ -67,6 +67,10 @@ export function groupCatalogModels(models, { source = 'agent' } = {}) {
         source,
         fromComposite: false,
         hasShort: false,
+        // away is the server's local-models verdict for the row (ADR-0021):
+        // a group takes the first member's non-empty one — variant members
+        // of one model share provider and endpoint, so they agree.
+        away: m.away || '',
       };
       if (keyed) {
         g.variantGroup = true;
@@ -288,6 +292,12 @@ export function variantRepick(group, selection, key, value) {
     .map((k) => k.key);
   return { id: best.id, member: best, changed };
 }
+
+// hasLocalTextModel answers whether any listed provider model can serve a
+// local-models-only project's text calls: admissible under the wire's `away`
+// verdict and carrying the text modality.
+export const hasLocalTextModel = (s) => (s.providers?.items || []).some((p) =>
+  (p.models || []).some((m) => !m.away && (m.inputModalities || []).includes('text')));
 
 // modelRowId is the short id the picker stores and the turn accepts —
 // never a composite with "[".

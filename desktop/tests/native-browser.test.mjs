@@ -352,6 +352,9 @@ test('NativeBrowser.place sends a device tab scale through setDeviceMetricsOverr
     width: 400, height: 800, dpr: 2, mobile: true,
     touch: false, userAgent: '', responsive: false, zoom: 100,
   });
+  assert.deepEqual(sent.find(([m]) => m === 'Emulation.setUserAgentOverride'),
+    ['Emulation.setUserAgentOverride', { userAgent: '' }],
+    'device "" must clear the override, not substitute the real UA');
   sent.length = 0;
   const slot = {
     conversationId: 'room-a', tabId: opened.tabId,
@@ -1177,7 +1180,7 @@ const fetchTab = (pauseMs = 60000) => {
           },
         },
       },
-      fetch: { queue: [], waiter: null, seq: 0, pauseMs },
+      fetch: { queue: [], waiter: null, seq: 0, pauseMs, armed: true, enabled: true, responseStage: true },
     },
   };
 };
@@ -1204,19 +1207,37 @@ test('fetchPause queues a request-stage pause and fetchWait delivers it once', a
   assert.deepEqual(await fetchWait(tab, 0), { request: null }, 'the delivered pause was handed out twice');
 });
 
-test('a response-stage pause carries status and headers to the waiter', async () => {
+test('request headers pass whole: a 5000-char cookie and 80 headers survive', async () => {
+  const { tab } = fetchTab();
+  const headers = { Cookie: `session=${'c'.repeat(5000)}` };
+  for (let i = 0; i < 79; i++) headers[`x-h${i}`] = `v${i}`;
+  fetchPause(tab, pauseParams('cdp-big', { request: { url: 'http://x.test/big', method: 'GET', headers } }));
+  const { request } = await fetchWait(tab, 0);
+  assert.equal(Object.keys(request.headers).length, 80);
+  assert.equal(request.headers.Cookie, headers.Cookie);
+});
+
+test('a response-stage pause carries status and the whole header list to the waiter', async () => {
   const { tab } = fetchTab();
   fetchPause(tab, {
     requestId: 'cdp-2',
     request: { url: 'http://x.test/r', method: 'GET', headers: {} },
     resourceType: 'XHR',
     responseStatusCode: 200,
-    responseHeaders: [{ name: 'Content-Type', value: 'application/json' }],
+    responseHeaders: [
+      { name: 'Set-Cookie', value: 'a=1' },
+      { name: 'Set-Cookie', value: 'b='.repeat(1500) },
+      { name: 'Content-Type', value: 'application/json' },
+    ],
   });
   const { request } = await fetchWait(tab, 0);
   assert.equal(request.stage, 'response');
   assert.equal(request.responseStatus, 200);
-  assert.deepEqual(request.responseHeaders, { 'Content-Type': 'application/json' });
+  assert.deepEqual(request.responseHeaders, [
+    { name: 'Set-Cookie', value: 'a=1' },
+    { name: 'Set-Cookie', value: 'b='.repeat(1500) },
+    { name: 'Content-Type', value: 'application/json' },
+  ]);
 });
 
 test('the pause past the queue cap is continued at once, unchanged', async () => {
@@ -1241,7 +1262,7 @@ test('an unanswered pause is continued unchanged when its timer fires', async ()
   assert.equal(continued[1].requestId, 'cdp-t');
 });
 
-test('a response-stage pause times out into Fetch.continueResponse', async () => {
+test('a response-stage pause times out into a bare Fetch.continueResponse', async () => {
   const { tab, sent } = fetchTab(40);
   fetchPause(tab, {
     requestId: 'cdp-rs',
@@ -1253,8 +1274,8 @@ test('a response-stage pause times out into Fetch.continueResponse', async () =>
   await delay(140);
   const continued = sent.find(([method]) => method === 'Fetch.continueResponse');
   assert.ok(continued, 'the response pause never continued');
-  assert.equal(continued[1].requestId, 'cdp-rs');
-  assert.equal(continued[1].responseStatusCode, 200);
+  assert.deepEqual(continued[1], { requestId: 'cdp-rs' },
+    'an untouched response continues with requestId only — code and headers go on as they came');
 });
 
 test('fetchTakeAnswer removes a queued pause and clears its timer', async () => {
@@ -1281,6 +1302,9 @@ test('fetchContinueAll continues every queued pause unchanged and empties the qu
   fetchContinueAll(tab);
   assert.equal(tab.fetch.queue.length, 0);
   assert.deepEqual(sent.map(([method]) => method).sort(), ['Fetch.continueRequest', 'Fetch.continueResponse']);
+  const responseContinue = sent.find(([method]) => method === 'Fetch.continueResponse');
+  assert.deepEqual(responseContinue[1], { requestId: 'cdp-2' },
+    'fetchContinueAll re-sent the response headers — duplicates collapse');
 });
 
 test('fetchWait wakes on the next pause and refuses a second concurrent waiter', async () => {
@@ -1318,10 +1342,65 @@ test('fetchAnswerPlan enforces the stage rules and builds CDP params', () => {
   assert.deepEqual(cont.params, { requestId: 'cdp-r', url: 'http://x.test/new', headers: [{ name: 'a', value: 'b' }] });
   const cr = fetchAnswerPlan(resEntry, { action: 'continueResponse' });
   assert.equal(cr.method, 'Fetch.continueResponse');
-  assert.deepEqual(cr.params, { requestId: 'cdp-s', responseStatusCode: 201, responseHeaders: [{ name: 'X-A', value: '1' }] });
-  assert.deepEqual(fetchAnswerPlan(resEntry, { action: 'continueResponse', responseHeaders: { 'X-B': '2' } }).params.responseHeaders,
-    [{ name: 'X-B', value: '2' }]);
+  assert.deepEqual(cr.params, { requestId: 'cdp-s' },
+    'no responseHeaders means the response continues as it came');
+  const cookies = [
+    { name: 'Set-Cookie', value: 'a=1' },
+    { name: 'Set-Cookie', value: 'b='.repeat(3000) },
+  ];
+  assert.deepEqual(fetchAnswerPlan(resEntry, { action: 'continueResponse', responseHeaders: cookies }).params, {
+    requestId: 'cdp-s', responseCode: 201, responseHeaders: cookies,
+  });
+  assert.deepEqual(fetchAnswerPlan(resEntry, { action: 'continueResponse', responseHeaders: [] }).params, {
+    requestId: 'cdp-s', responseCode: 201, responseHeaders: [],
+  }, 'an empty list is given — the response goes on with no headers');
   assert.equal(fetchAnswerPlan(resEntry, { action: 'fail' }).method, 'Fetch.failRequest');
+});
+
+// The armed-once rule: fetchEnable/fetchDisable only choose which pauses
+// the Core sees. A pause outside that choice is continued at once and
+// never queued, so switching routes cannot fail a request in flight.
+const responsePauseParams = (id) => ({
+  requestId: id,
+  request: { url: `http://x.test/${id}`, method: 'GET', headers: {} },
+  resourceType: 'XHR',
+  responseStatusCode: 200,
+  responseHeaders: [{ name: 'X-A', value: '1' }],
+});
+
+test('disabled fetch continues a request and a response pause at once, never queued', async () => {
+  const { tab, sent } = fetchTab();
+  tab.fetch.enabled = false;
+  tab.fetch.responseStage = false;
+  fetchPause(tab, pauseParams('cdp-off-req'));
+  fetchPause(tab, responsePauseParams('cdp-off-res'));
+  assert.equal(tab.fetch.queue.length, 0, 'an unasked pause was queued');
+  assert.deepEqual(await fetchWait(tab, 0), { request: null });
+  assert.deepEqual(sent, [
+    ['Fetch.continueRequest', { requestId: 'cdp-off-req' }],
+    ['Fetch.continueResponse', { requestId: 'cdp-off-res' }],
+  ]);
+});
+
+test('request-only fetch queues the request pause and continues the response pause at once', async () => {
+  const { tab, sent } = fetchTab();
+  tab.fetch.responseStage = false;
+  fetchPause(tab, pauseParams('cdp-req-only'));
+  fetchPause(tab, responsePauseParams('cdp-res-only'));
+  assert.equal(tab.fetch.queue.length, 1, 'the response pause was queued');
+  const { request } = await fetchWait(tab, 0);
+  assert.equal(request.requestId, 'f1-cdp-req-only');
+  const continued = sent.filter(([method]) => method === 'Fetch.continueResponse');
+  assert.deepEqual(continued, [['Fetch.continueResponse', { requestId: 'cdp-res-only' }]]);
+});
+
+test('request-and-response fetch queues both stages', async () => {
+  const { tab, sent } = fetchTab();
+  fetchPause(tab, pauseParams('cdp-both-req'));
+  fetchPause(tab, responsePauseParams('cdp-both-res'));
+  assert.equal(tab.fetch.queue.length, 2, 'a stage the Core asked for was not queued');
+  assert.equal(sent.filter(([method]) => method.startsWith('Fetch.continue')).length, 0,
+    'an asked-for pause was continued at once');
 });
 
 // ---------- P3b1: navigation ring ----------
@@ -1429,21 +1508,21 @@ test('ProfileSessions caches one session per profile and caps at MAX_PROFILES', 
   assert.equal(MAX_PROFILES, 32);
 });
 
-test('identityCommands resolves the real UA and clears empty overrides', () => {
+test('identityCommands sends the user agent as received — "" clears the override', () => {
   assert.deepEqual(
-    identityCommands({ userAgent: 'Bot/2.0', locale: 'id-ID', timezone: 'Asia/Jakarta', realUserAgent: 'Real/1.0' }),
+    identityCommands({ userAgent: 'Bot/2.0', locale: 'id-ID', timezone: 'Asia/Jakarta' }),
     [
       { method: 'Emulation.setUserAgentOverride', params: { userAgent: 'Bot/2.0' } },
       { method: 'Emulation.setLocaleOverride', params: { locale: 'id-ID' } },
       { method: 'Emulation.setTimezoneOverride', params: { timezoneId: 'Asia/Jakarta' } },
     ]);
   assert.deepEqual(
-    identityCommands({ userAgent: '', locale: '', timezone: '', realUserAgent: 'Real/1.0' }),
+    identityCommands({ userAgent: '', locale: '', timezone: '' }),
     [
-      { method: 'Emulation.setUserAgentOverride', params: { userAgent: 'Real/1.0' } },
+      { method: 'Emulation.setUserAgentOverride', params: { userAgent: '' } },
       { method: 'Emulation.setLocaleOverride', params: {} },
       { method: 'Emulation.setTimezoneOverride', params: { timezoneId: '' } },
-    ], 'empty fields restore the real UA and clear the locale/timezone overrides');
+    ], 'empty fields clear the overrides — "" restores the client hints a real-UA override would keep emptied');
 });
 
 test('navEvent records a loaded event with the finished title', () => {

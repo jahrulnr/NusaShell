@@ -66,27 +66,35 @@ func (d Deps) bindContactAccess(ctx context.Context, conv *aggregate.Conversatio
 	return dservice.WithContactBrief(dservice.WithContactAccess(bound, rules), adm.Brief()), adm, nil
 }
 
-// bindBuildScope confines a skill builder room's turn (#318): the resolved
+// bindRoomScope confines a scoped room's turn — a skill builder room
+// (#318) or a room a sandboxed automation marked (#395): the resolved
 // rules become the turn's contact access — which is what makes the file
 // tools, the network tools, and the sandboxed exec gate behave — the
-// builder marker opens the skill tools to this turn alone, and the sandbox
-// scope confines every exec. Every context-building site that cuts a room's
-// tool surface binds it the same way, so the offered list, pending-call
-// admission, hydration, and the executor recheck can never disagree.
-func (d Deps) bindBuildScope(ctx context.Context, conv *aggregate.Conversation) context.Context {
-	if d.BuildScope == nil {
-		return ctx
+// builder marker opens the skill tools to a builder turn alone, and the
+// sandbox scope confines every exec. Every context-building site that
+// cuts a room's tool surface binds it the same way, so the offered list,
+// pending-call admission, hydration, and the executor recheck can never
+// disagree. A marked room that cannot be confined is refused outright:
+// there is no unconfined fallback (ADR-0019 §8).
+func (d Deps) bindRoomScope(ctx context.Context, conv *aggregate.Conversation) (context.Context, error) {
+	if d.RoomScope == nil {
+		return ctx, nil
 	}
-	scope, ok := d.BuildScope(conv)
+	scope, ok, err := d.RoomScope(conv)
+	if err != nil {
+		return ctx, err
+	}
 	if !ok {
-		return ctx
+		return ctx, nil
 	}
 	ctx = dservice.WithContactAccess(ctx, scope.Rules)
-	ctx = dservice.WithSkillBuilder(ctx)
+	if !conv.Build().IsZero() {
+		ctx = dservice.WithSkillBuilder(ctx)
+	}
 	if scope.Sandbox != nil {
 		ctx = dservice.WithSandbox(ctx, *scope.Sandbox)
 	}
-	return ctx
+	return ctx, nil
 }
 
 // chatRoomDir answers the folder a room works in when it is that chat's own

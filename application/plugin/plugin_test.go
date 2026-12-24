@@ -531,7 +531,7 @@ func makeMarketplaceGit(t *testing.T) string {
 
 func TestMarketplaceLifecycleAndInstallFromGitRelativeEntry(t *testing.T) {
 	url := makeMarketplaceGit(t)
-	app, files, root, _ := openApp(t, serviceplugin.NewFetcher())
+	app, files, root, _ := openApp(t, serviceplugin.NewFetcher(nil))
 	ctx := context.Background()
 	src := valueobject.PluginSource{Kind: enum.PluginSourceGit, URL: url}
 	added, err := app.AddMarketplace(ctx, src)

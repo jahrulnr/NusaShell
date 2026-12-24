@@ -17,17 +17,18 @@ import (
 // fakeService is the use-case seam: it records the call and answers or
 // fails as the test sets.
 type fakeService struct {
-	calls  int
-	kind   enum.EnhanceKind
-	text   string
-	name   string
-	answer string
-	err    error
+	calls     int
+	kind      enum.EnhanceKind
+	text      string
+	name      string
+	projectID string
+	answer    string
+	err       error
 }
 
-func (f *fakeService) Enhance(_ context.Context, kind enum.EnhanceKind, text, name string) (string, error) {
+func (f *fakeService) Enhance(_ context.Context, kind enum.EnhanceKind, text, name, projectID string) (string, error) {
 	f.calls++
-	f.kind, f.text, f.name = kind, text, name
+	f.kind, f.text, f.name, f.projectID = kind, text, name, projectID
 	return f.answer, f.err
 }
 

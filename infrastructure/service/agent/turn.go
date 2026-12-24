@@ -86,6 +86,9 @@ type turnSink struct {
 	// cost is the session's cumulative-cost watermark the turn closes into
 	// its finished event; nil for a sink no session owns.
 	cost *agentCost
+	// askedModel is the model the prompt asked for; servedModel reads the
+	// agent's own report against it. Empty for a sink no prompt owns.
+	askedModel string
 }
 
 // turnMeasure is what one prompt's update stream measured. Every stamp is unix
@@ -1274,7 +1277,7 @@ func (t *turnSink) finish(res acp.PromptResult, callErr error, cancelled bool) (
 	msg.SetParts(t.parts)
 	msg.SetFinishReason(reason)
 	u := usage(res.Usage)
-	telemetry := t.telemetryLocked(u)
+	telemetry := t.telemetryLocked(u, res.Meta)
 	var costUSD *float64
 	if t.cost != nil {
 		costUSD = t.cost.close()
@@ -1287,8 +1290,8 @@ func (t *turnSink) finish(res acp.PromptResult, callErr error, cancelled bool) (
 // output count is an estimate only when the prompt result reported no output
 // tokens; provider-reported usage always wins. A span needs two text updates to
 // exist at all, and a zero span yields no speed.
-func (t *turnSink) telemetryLocked(u valueobject.Usage) valueobject.AgentTurnTelemetry {
-	out := valueobject.AgentTurnTelemetry{}
+func (t *turnSink) telemetryLocked(u valueobject.Usage, meta json.RawMessage) valueobject.AgentTurnTelemetry {
+	out := valueobject.AgentTurnTelemetry{Model: servedModel(meta, t.askedModel)}
 	if t.promptedAt > 0 && t.measure.firstActivityAt > t.promptedAt {
 		out.TTFTMS = t.measure.firstActivityAt - t.promptedAt
 	}
@@ -1299,6 +1302,77 @@ func (t *turnSink) telemetryLocked(u valueobject.Usage) valueobject.AgentTurnTel
 		out.OutputEstimate = t.measure.visibleChars / 4
 	}
 	return out
+}
+
+// servedModel reads the model an agent says it served the prompt with:
+// _meta.quota.model_usage lists one entry per model the turn spent tokens
+// on. asked is the model the prompt asked for — it narrows several entries
+// to the ones it names, and both it and each entry lose one trailing
+// "[...]" variant suffix ("claude-opus-5-6[1m]" reports as
+// "claude-opus-5-6") before they are compared.
+func servedModel(meta json.RawMessage, asked string) string {
+	if len(meta) == 0 {
+		return ""
+	}
+	var payload struct {
+		Quota struct {
+			ModelUsage []struct {
+				Model      string `json:"model"`
+				TokenCount struct {
+					TotalTokens float64 `json:"totalTokens"`
+				} `json:"token_count"`
+			} `json:"model_usage"`
+		} `json:"quota"`
+	}
+	if err := json.Unmarshal(meta, &payload); err != nil {
+		return ""
+	}
+	type entry struct {
+		model  string
+		tokens float64
+	}
+	var all []entry
+	for _, u := range payload.Quota.ModelUsage {
+		name := stripModelVariant(u.Model)
+		if name == "" {
+			continue
+		}
+		all = append(all, entry{model: name, tokens: u.TokenCount.TotalTokens})
+	}
+	if len(all) == 0 {
+		return ""
+	}
+	if len(all) == 1 {
+		return all[0].model
+	}
+	asked = stripModelVariant(asked)
+	if asked != "" && asked != "default" {
+		var kept []entry
+		for _, e := range all {
+			if e.model == asked || slices.Contains(strings.Split(e.model, "-"), asked) {
+				kept = append(kept, e)
+			}
+		}
+		if len(kept) > 0 {
+			all = kept
+		}
+	}
+	best := all[0]
+	for _, e := range all[1:] {
+		if e.tokens > best.tokens {
+			best = e
+		}
+	}
+	return best.model
+}
+
+// stripModelVariant removes one trailing "[...]" suffix — the context
+// variant an agent appends to a model id, like "[1m]".
+func stripModelVariant(model string) string {
+	if i := strings.LastIndexByte(model, '['); i >= 0 && strings.HasSuffix(model, "]") {
+		return model[:i]
+	}
+	return model
 }
 
 // agentCost is a session's watermark over the cumulative dollar cost its

@@ -220,13 +220,13 @@ func TestImportDigestKeepsReleasedDefaultMemoryGateEncoding(t *testing.T) {
 	const releasedDefault = "1be996feabd0313d6e01598c5875654916fa60ca8bc8ffe2f74dfa3f8f602499"
 	created := int64(1712345678901000000)
 	foldersJSON := `["/var/tmp/imported-memory"]`
-	base := digestProjectValues("p_imp_memory", "Imported", foldersJSON, false, created, created, "", true, true)
+	base := digestProjectValues("p_imp_memory", "Imported", foldersJSON, false, created, created, "", true, true, false)
 	if base != releasedDefault {
 		t.Fatalf("default memory gates changed the released project digest: %q, want %q", base, releasedDefault)
 	}
 	seen := map[string]bool{}
 	for _, gates := range [][2]bool{{false, true}, {true, false}, {false, false}} {
-		got := digestProjectValues("p_imp_memory", "Imported", foldersJSON, false, created, created, "", gates[0], gates[1])
+		got := digestProjectValues("p_imp_memory", "Imported", foldersJSON, false, created, created, "", gates[0], gates[1], false)
 		if got == releasedDefault {
 			t.Fatalf("memory gates %v collided with the released default digest", gates)
 		}

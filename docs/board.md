@@ -17,8 +17,7 @@ code, links, and quotes, with a Write/Preview switch — and carries its own
 files (attached on create or any time after; at most 20, 25 MiB each).
 Comments carry files too (at most 10 per comment, 25 MiB each); all of them
 download with safe
-content handling — viewable types open inline in a sandbox, the rest are
-attachments. Comments themselves are the record of discussion, so the
+content handling — media, PDF, and text files open in place, the rest are downloaded. Comments themselves are the record of discussion, so the
 activity log does not repeat them.
 
 ## Assigning a new agent

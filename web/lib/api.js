@@ -15,13 +15,17 @@ export const LONG_TIMEOUT_MS = 10 * 60_000;
 const GIT_TIMEOUT_MS = 60_000;
 
 export class ApiError extends Error {
-  constructor(status, code, message, problem = false) {
+  constructor(status, code, message, problem = false, data = null) {
     super(message);
     this.status = status;
     this.code = code;
     // problem is true when the body was our own problem document (it carried
     // a code): the status is then the server's answer, not a gateway's.
     this.problem = problem;
+    // data is the parsed problem body, so a caller can read the extras a
+    // problem carries beyond code/detail — plugin_check_failed's masked
+    // program output is one.
+    this.data = data;
   }
 }
 
@@ -88,7 +92,7 @@ export async function request(method, path, { body, timeout = TIMEOUT_MS, signal
   try { data = text ? JSON.parse(text) : null; } catch { /* non-JSON */ }
   if (res.status === 401 && data?.code === 'unauthenticated' && !path.startsWith('/api/auth/')) unauthenticated();
   if (!res.ok) {
-    throw new ApiError(res.status, data?.code || 'http_' + res.status, data?.detail || data?.title || `Request failed (HTTP ${res.status})`, Boolean(data?.code));
+    throw new ApiError(res.status, data?.code || 'http_' + res.status, data?.detail || data?.title || `Request failed (HTTP ${res.status})`, Boolean(data?.code), data);
   }
   return data;
 }
@@ -347,6 +351,7 @@ export const api = {
   disablePlugin: (pid) => request('POST', `/api/plugins/${id(pid)}/disable`),
   updatePlugin: (pid) => request('POST', `/api/plugins/${id(pid)}/update`, { timeout: 5 * 60_000 }),
   configurePlugin: (pid, body) => request('PATCH', `/api/plugins/${id(pid)}/config`, { body }),
+  startProgram: (pid) => request('POST', `/api/plugins/${id(pid)}/program`, { timeout: 60_000 }),
   uninstallPlugin: (pid, keepData) => request('DELETE', `/api/plugins/${id(pid)}` + q({ keepData: keepData ? 'true' : 'false' })),
   marketplaces: () => request('GET', '/api/plugin-marketplaces'),
   marketplace: (name) => request('GET', `/api/plugin-marketplaces/${id(name)}`),
@@ -395,9 +400,14 @@ export const api = {
   },
   uploadFromFile: (path, place, signal) => request('POST', '/api/uploads' + q(place), { body: { path }, timeout: LONG_TIMEOUT_MS, signal }),
   // transcribe turns a voice recording into text on the speech-to-text role.
-  transcribe: (audio, signal) => {
+  // scope names whose content the audio is — the open thread, or the project
+  // a fresh thread will join — so a local-models-only project admits only a
+  // local transcriber (ADR-0021).
+  transcribe: (audio, signal, scope = {}) => {
     const form = new FormData();
     form.append('audio', audio, 'voice.' + ((audio.type.split(';')[0].split('/')[1]) || 'webm'));
+    if (scope.conversationId) form.append('conversationId', scope.conversationId);
+    else if (scope.projectId) form.append('projectId', scope.projectId);
     return request('POST', '/api/transcriptions', { body: form, timeout: LONG_TIMEOUT_MS, signal });
   },
   // Offline speech: the install surface behind Settings → Models → Audio.

@@ -84,7 +84,7 @@ func statusFor(err error) int { return httpStatus(err) }
 func TestForMethodsRequireConfiguredRoles(t *testing.T) {
 	p := providers{prov: forCatalog(t)}
 	roles := func() (Roles, error) { return Roles{}, nil }
-	app := New(p, roles, Adapters{Embedding: &forEmbed{}, Rerank: &forRerank{}, Image: &images{}, Video: &videos{}, Speech: &speechFor{}, Music: &musician{}, Transcription: &forTranscribe{}, Description: &forDescription{}}, testCredentials{}, nil)
+	app := New(p, roles, Adapters{Embedding: &forEmbed{}, Rerank: &forRerank{}, Image: &images{}, Video: &videos{}, Speech: &speechFor{}, Music: &musician{}, Transcription: &forTranscribe{}, Description: &forDescription{}}, testCredentials{}, nil, nil)
 	checks := []struct {
 		name string
 		run  func() error
@@ -135,7 +135,7 @@ func TestExplicitCallsDoNotReadRoleAndValidateType(t *testing.T) {
 	p := providers{prov: forCatalog(t)}
 	reads := 0
 	img := &images{}
-	app := New(p, func() (Roles, error) { reads++; return Roles{}, errors.New("roles must not be read") }, Adapters{Image: img}, testCredentials{}, nil)
+	app := New(p, func() (Roles, error) { reads++; return Roles{}, errors.New("roles must not be read") }, Adapters{Image: img}, testCredentials{}, nil, nil)
 	if _, _, err := app.GenerateImageFor(context.Background(), "or", "image", dservice.ImageRequest{}); err != nil {
 		t.Fatalf("explicit call: %v", err)
 	}
@@ -153,7 +153,7 @@ func TestExplicitCallsDoNotReadRoleAndValidateType(t *testing.T) {
 func TestExplicitModelErrorsUseProviderModelAndCorrectArticle(t *testing.T) {
 	app := New(providers{prov: forCatalog(t)}, func() (Roles, error) {
 		return Roles{}, errors.New("roles must not be read")
-	}, Adapters{Embedding: &forEmbed{}, Image: &images{}, Video: &videos{}}, testCredentials{}, nil)
+	}, Adapters{Embedding: &forEmbed{}, Image: &images{}, Video: &videos{}}, testCredentials{}, nil, nil)
 
 	if _, _, err := app.EmbedFor(context.Background(), "or", "image", []string{"x"}); err == nil || err.Error() != "image on or is not an embedding model" {
 		t.Fatalf("embedding wrong-type error = %v", err)
@@ -168,7 +168,7 @@ func TestExplicitModelErrorsUseProviderModelAndCorrectArticle(t *testing.T) {
 
 func TestRerankForIgnoresMemorySwitchAndOrdersTies(t *testing.T) {
 	rr := &forRerank{scores: []float64{1, 3, 3, -1}}
-	app := New(providers{prov: forCatalog(t)}, func() (Roles, error) { return Roles{RerankEnabled: false}, nil }, Adapters{Rerank: rr}, testCredentials{}, nil)
+	app := New(providers{prov: forCatalog(t)}, func() (Roles, error) { return Roles{RerankEnabled: false}, nil }, Adapters{Rerank: rr}, testCredentials{}, nil, nil)
 	got, model, err := app.RerankFor(context.Background(), "or", "rank", "q", []string{"a", "b", "c", "d"})
 	want := []RankedDocument{{1, 3}, {2, 3}, {0, 1}, {3, -1}}
 	if err != nil || model != "or/rank" || !reflect.DeepEqual(got, want) || rr.calls != 1 {
@@ -180,12 +180,12 @@ func TestForMethodsRejectInvalidAdapterResults(t *testing.T) {
 	ctx := context.Background()
 	p := providers{prov: forCatalog(t)}
 	for _, scores := range [][]float64{{1}, {math.NaN(), 1}} {
-		app := New(p, func() (Roles, error) { return Roles{}, nil }, Adapters{Rerank: &forRerank{scores: scores}}, testCredentials{}, nil)
+		app := New(p, func() (Roles, error) { return Roles{}, nil }, Adapters{Rerank: &forRerank{scores: scores}}, testCredentials{}, nil, nil)
 		if _, _, err := app.RerankFor(ctx, "or", "rank", "q", []string{"a", "b"}); err == nil {
 			t.Fatalf("scores %v accepted", scores)
 		}
 	}
-	app := New(p, func() (Roles, error) { return Roles{}, nil }, Adapters{Embedding: &forEmbed{vectors: [][]float32{{1}}}}, testCredentials{}, nil)
+	app := New(p, func() (Roles, error) { return Roles{}, nil }, Adapters{Embedding: &forEmbed{vectors: [][]float32{{1}}}}, testCredentials{}, nil, nil)
 	if _, _, err := app.EmbedFor(ctx, "or", "embed", []string{"a", "b"}); err == nil {
 		t.Fatal("vector count mismatch accepted")
 	}
@@ -203,7 +203,7 @@ func TestDescribeRejectsImageInputUnsupportedByVisionModel(t *testing.T) {
 	desc := &forDescription{}
 	app := New(providers{prov: p}, func() (Roles, error) {
 		return Roles{Vision: Assignment{ProviderID: "or", ModelID: "text-only"}, ReadingConsent: true}, nil
-	}, Adapters{Description: desc}, testCredentials{}, nil)
+	}, Adapters{Description: desc}, testCredentials{}, nil, nil)
 	_, err = app.Describe(context.Background(), "", "", DescribeRequest{Input: dservice.Media{MediaType: "image/png"}, Prompt: "describe"})
 	if statusFor(err) != 409 || err.Error() != "the vision model text-only on or does not accept image input" || desc.calls != 0 {
 		t.Fatalf("error=%v adapter calls=%d", err, desc.calls)
@@ -221,7 +221,7 @@ func (o *offlineFor) SpeakReady() bool { return true }
 
 func TestSpeakForReportsOfflineIdentity(t *testing.T) {
 	offline := &offlineFor{}
-	app := New(providers{prov: forCatalog(t)}, func() (Roles, error) { return Roles{}, nil }, Adapters{Offline: offline}, testCredentials{}, nil)
+	app := New(providers{prov: forCatalog(t)}, func() (Roles, error) { return Roles{}, nil }, Adapters{Offline: offline}, testCredentials{}, nil, nil)
 	out, identity, err := app.SpeakFor(context.Background(), "", "", dservice.SpeechRequest{Text: "hello"})
 	if err != nil || identity != "offline" || string(out.Data) != "offline" || offline.calls != 1 {
 		t.Fatalf("media=%+v identity=%q err=%v calls=%d", out, identity, err, offline.calls)
@@ -231,7 +231,7 @@ func TestSpeakForReportsOfflineIdentity(t *testing.T) {
 func TestSpeakForReportsCloudIdentity(t *testing.T) {
 	app := New(providers{prov: forCatalog(t)}, func() (Roles, error) {
 		return Roles{Speech: Assignment{ProviderID: "or", ModelID: "speech"}}, nil
-	}, Adapters{Speech: &speechFor{}}, testCredentials{}, nil)
+	}, Adapters{Speech: &speechFor{}}, testCredentials{}, nil, nil)
 	_, identity, err := app.SpeakFor(context.Background(), "", "", dservice.SpeechRequest{Text: "hello"})
 	if err != nil || identity != "or/speech" {
 		t.Fatalf("identity=%q err=%v", identity, err)
@@ -242,7 +242,7 @@ func TestDescribeAudioRecordsOneModelCall(t *testing.T) {
 	calls := &recCalls{}
 	app := New(providers{prov: forCatalog(t)}, func() (Roles, error) {
 		return Roles{Transcription: Assignment{ProviderID: "or", ModelID: "transcribe"}, ReadingConsent: true}, nil
-	}, Adapters{Transcription: &forTranscribe{}}, testCredentials{}, calls)
+	}, Adapters{Transcription: &forTranscribe{}}, testCredentials{}, calls, nil)
 	if _, err := app.Describe(context.Background(), "", "", DescribeRequest{Input: dservice.Media{MediaType: "audio/mpeg", Data: []byte("audio")}}); err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +257,7 @@ func TestDescribeValidationConsentAndImage(t *testing.T) {
 	desc := &forDescription{}
 	trans := &forTranscribe{}
 	roles := Roles{Vision: Assignment{ProviderID: "or", ModelID: "chat"}, Transcription: Assignment{ProviderID: "or", ModelID: "transcribe"}}
-	app := New(p, func() (Roles, error) { return roles, nil }, Adapters{Description: desc, Transcription: trans}, testCredentials{}, nil)
+	app := New(p, func() (Roles, error) { return roles, nil }, Adapters{Description: desc, Transcription: trans}, testCredentials{}, nil, nil)
 	if _, err := app.Describe(ctx, "", "", DescribeRequest{Input: dservice.Media{MediaType: "audio/mpeg"}, Prompt: "summarize"}); statusFor(err) != 400 {
 		t.Fatalf("audio prompt: %v", err)
 	}

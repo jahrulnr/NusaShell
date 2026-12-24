@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	repofiletree "github.com/jahrulnr/nusashell/infrastructure/repository/filetree"
@@ -194,9 +195,13 @@ func writeFile(t *testing.T, root, name, data string) {
 
 const retryDoc = "Login retry rule: after a failed login the client waits five seconds, then retries up to three times before locking the account for review."
 
+type fakeProjects struct{ list []aggregate.Project }
+
+func (f fakeProjects) List(context.Context) ([]aggregate.Project, error) { return f.list, nil }
+
 func newService(t *testing.T, store *memStore, emb *fakeEmbed) *Service {
 	t.Helper()
-	return New(store, repoworkspace.NewLocal(), repofiletree.NewLocal(), emb, nil)
+	return New(store, repoworkspace.NewLocal(), repofiletree.NewLocal(), emb, fakeProjects{}, nil)
 }
 
 func TestConsentGetSet(t *testing.T) {

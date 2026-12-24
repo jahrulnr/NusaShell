@@ -2244,7 +2244,7 @@ let writes = 0;
 // would re-render the list (and the header) for the same values, which is
 // what a stream of refreshes does all day. A different key is a change, and
 // the record is applied.
-const RECORD_FIELDS = ['title', 'projectId', 'pinned', 'resident', 'memoryOff', 'label', 'runtime', 'providerId', 'modelId',
+const RECORD_FIELDS = ['title', 'projectId', 'pinned', 'resident', 'memoryOff', 'sandboxed', 'label', 'runtime', 'providerId', 'modelId',
   'agentId', 'studio', 'studioOptions', 'studioParams', 'effort', 'upstream', 'personaId', 'fusionId', 'sidekickId', 'sidekickOf', 'workerOf', 'workerGroup', 'workspace', 'messageCount', 'activeTurnId', 'activeTurnKind', 'pending', 'turnActive', 'compacting',
   'lifecycle', 'agentClass', 'retry', 'retryAt', 'agentMessage',
   // Binding health is a fact about the room a pull can change (a provider or

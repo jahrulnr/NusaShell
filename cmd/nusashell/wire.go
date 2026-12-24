@@ -9,7 +9,9 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"time"
 
 	appagent "github.com/jahrulnr/nusashell/application/agent"
@@ -22,6 +24,7 @@ import (
 	appfusion "github.com/jahrulnr/nusashell/application/fusion"
 	appguard "github.com/jahrulnr/nusashell/application/guard"
 	appjob "github.com/jahrulnr/nusashell/application/job"
+	applocalmodel "github.com/jahrulnr/nusashell/application/localmodel"
 	appmedia "github.com/jahrulnr/nusashell/application/media"
 	appmemory "github.com/jahrulnr/nusashell/application/memory"
 	apppersona "github.com/jahrulnr/nusashell/application/persona"
@@ -34,9 +37,11 @@ import (
 	apptelemetry "github.com/jahrulnr/nusashell/application/telemetry"
 	appthreadsearch "github.com/jahrulnr/nusashell/application/threadsearch"
 	appwebsearch "github.com/jahrulnr/nusashell/application/websearch"
+	pluginassets "github.com/jahrulnr/nusashell/assets/plugins"
 	computerinstall "github.com/jahrulnr/nusashell/infrastructure/computer/install"
 	"github.com/jahrulnr/nusashell/infrastructure/config"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/cli/admin"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
@@ -93,16 +98,19 @@ import (
 	corerank "github.com/jahrulnr/nusashell/infrastructure/service/core/rerank"
 	corespeech "github.com/jahrulnr/nusashell/infrastructure/service/core/speech"
 	coretext "github.com/jahrulnr/nusashell/infrastructure/service/core/text"
+	textcatalog "github.com/jahrulnr/nusashell/infrastructure/service/core/text/catalog"
 	textcompletion "github.com/jahrulnr/nusashell/infrastructure/service/core/text/completion"
 	textgeneratecontent "github.com/jahrulnr/nusashell/infrastructure/service/core/text/generatecontent"
 	textmessages "github.com/jahrulnr/nusashell/infrastructure/service/core/text/messages"
 	textresponses "github.com/jahrulnr/nusashell/infrastructure/service/core/text/responses"
 	coretranscription "github.com/jahrulnr/nusashell/infrastructure/service/core/transcription"
 	corevideo "github.com/jahrulnr/nusashell/infrastructure/service/core/video"
+	"github.com/jahrulnr/nusashell/infrastructure/service/forwarding"
 	servicenetwork "github.com/jahrulnr/nusashell/infrastructure/service/network"
 	"github.com/jahrulnr/nusashell/infrastructure/service/password"
 	serviceplanusage "github.com/jahrulnr/nusashell/infrastructure/service/planusage"
 	serviceplugin "github.com/jahrulnr/nusashell/infrastructure/service/plugin"
+	serviceprogram "github.com/jahrulnr/nusashell/infrastructure/service/program"
 	toolfile "github.com/jahrulnr/nusashell/infrastructure/service/tool/file"
 	toolmcp "github.com/jahrulnr/nusashell/infrastructure/service/tool/mcp"
 	toolmedia "github.com/jahrulnr/nusashell/infrastructure/service/tool/media"
@@ -134,9 +142,11 @@ type engine struct {
 	// guard is the ADR-0015 §4 use case; part 2 hands it to the jobs.
 	guard *appguard.App
 	// decision is the guard's decision-model adapter; calls is the
-	// model-call ledger its telemetry rows land in.
-	decision dservice.DecisionModelService
-	calls    drepo.ModelCalls
+	// model-call ledger its telemetry rows land in. localGate is the
+	// ADR-0021 admission check serve hands the guard.
+	decision  dservice.DecisionModelService
+	localGate *applocalmodel.Gate
+	calls     drepo.ModelCalls
 	// telemetry is the model-call ledger's read side; serve starts its
 	// retention loop.
 	telemetry *apptelemetry.App
@@ -148,6 +158,7 @@ type engine struct {
 	agentQuota   dservice.AgentQuotaSource
 	projects     *appproject.ProjectApp
 	projectRepo  drepo.Project
+	providers    drepo.Provider
 	personas     *apppersona.App
 	personaRepo  drepo.Persona
 	fusions      *appfusion.App
@@ -378,6 +389,9 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	// artifacts instead of eliding mid-document.
 	// Their settings are read live: an edit in Settings or with `config
 	// set` reaches the next call, and the master switch the next step.
+	// localGate is assigned once the database opens below; dependents
+	// only store closures that run long after wiring.
+	var localGate *applocalmodel.Gate
 	libDefaults := toolweb.LibraryDefaults
 	webSearch := appwebsearch.New(appwebsearch.Deps{
 		Config: func() (config.WebSearchConfig, error) {
@@ -392,13 +406,18 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		Providers:   providers,
 		Credentials: credentials,
 		Native:      toolweb.NativeSearch,
+		Gate: func() appwebsearch.WebGate {
+			return localGate
+		},
 		Defaults: appwebsearch.Defaults{
 			Limit: libDefaults.Limit, Timeout: libDefaults.Timeout, MaxResponseBytes: libDefaults.MaxResponseBytes,
 			MaxRawBytes: libDefaults.MaxRawBytes, UserAgent: libDefaults.UserAgent,
 		},
 		Log: slog.Default(),
 	})
-	webTools, err := toolweb.Tools(toolOutputs, webSearch, webSearch, searchwire.ToolSearch, searchwire.ToolFetch, searchwire.ToolSearchMedia)
+	webTools, err := toolweb.Tools(toolOutputs, webSearch, webSearch, func(ctx context.Context, p dservice.WebProvider) error {
+		return localGate.AdmitWebProvider(ctx, p)
+	}, searchwire.ToolSearch, searchwire.ToolFetch, searchwire.ToolSearchMedia)
 	if err != nil {
 		return nil, err
 	}
@@ -431,7 +450,16 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		return nil, err
 	}
 	pluginFiles := repoplugin.New(db, filepath.Join(dir, "plugins"))
-	pluginApp := appplugin.New(appplugin.Deps{Plugins: pluginFiles, Marketplaces: repoplugin.NewMarketplaceRepository(pluginFiles), Files: pluginFiles, Fetcher: serviceplugin.NewFetcher(), Secrets: secrets})
+	pluginApp := appplugin.New(appplugin.Deps{Plugins: pluginFiles, Marketplaces: repoplugin.NewMarketplaceRepository(pluginFiles), Files: pluginFiles,
+		Fetcher: serviceplugin.NewFetcher(pluginassets.Recommended()), Secrets: secrets,
+		Recommended: pluginassets.Recommended(), LookPath: exec.LookPath, GOOS: runtime.GOOS,
+		Programs: serviceprogram.New(filepath.Join(dir, "plugins", "programs")),
+		Checker:  serviceplugin.NewChecker()})
+	// Program folders outlive their plugin when files were locked at
+	// uninstall; drop the ones no installed plugin uses.
+	if err := pluginApp.SweepPrograms(context.Background()); err != nil {
+		slog.Warn("plugin program sweep failed", "error", err)
+	}
 	skillStore = reposkill.NewLocal(home, nusaRoot, builtinDir, pluginApp.SkillDirs)
 	// accepts and deletes go through this writer in every mode, so a catalog
 	// that cannot write refuses compose here.
@@ -578,9 +606,13 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		HeaderTimeout: time.Duration(cfg.Service.HeaderTimeout),
 		IdleTimeout:   time.Duration(cfg.Service.IdleTimeout),
 	})
+	// The local-models-only gate (ADR-0021) wraps every model port below:
+	// project state and room->project reads are live, and the forwarding
+	// probe asks each would-be-local server whether it passes the model on.
+	localGate = applocalmodel.New(repoproject.New(db), convs, forwarding.New(3*time.Second))
 	// The guard's decision model shares the media client's transport —
 	// OpenRouter's Decisions API is a media-style endpoint, not a chat one.
-	decision := coredecision.New(mediaClient)
+	decision := applocalmodel.Decision(coredecision.New(mediaClient), localGate)
 	// Offline speech resolves its inputs per call: the installer owns
 	// <data>/whisper, <data>/models/stt, and <data>/piper with
 	// <data>/models/tts, and the settings probe reads live config so a
@@ -631,18 +663,18 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 			Rerank: role(m.Rerank), RerankEnabled: live.Memory.Rerank,
 		}, nil
 	}, appmedia.Adapters{
-		Embedding:          coreembedding.New(mediaClient),
-		Rerank:             corerank.New(mediaClient),
-		Image:              coreimage.New(mediaClient),
-		Speech:             corespeech.New(mediaClient),
-		Transcription:      coretranscription.New(mediaClient),
-		Video:              corevideo.New(mediaClient, 0),
-		Music:              coremusic.New(mediaClient),
-		Description:        coredescription.New(services),
+		Embedding:          applocalmodel.Embedding(coreembedding.New(mediaClient), localGate),
+		Rerank:             applocalmodel.Rerank(corerank.New(mediaClient), localGate),
+		Image:              applocalmodel.Image(coreimage.New(mediaClient), localGate),
+		Speech:             applocalmodel.Speech(corespeech.New(mediaClient), localGate),
+		Transcription:      applocalmodel.Transcription(coretranscription.New(mediaClient), localGate),
+		Video:              applocalmodel.Video(corevideo.New(mediaClient, 0), localGate),
+		Music:              applocalmodel.Music(coremusic.New(mediaClient), localGate),
+		Description:        applocalmodel.Description(coredescription.New(services), localGate),
 		Options:            coremediaoption.New(mediaClient),
 		Offline:            offline,
 		OfflineTranscriber: offlineSTT,
-	}, credentials, calls)
+	}, credentials, calls, localGate)
 	mediaTools, err := toolmedia.Tools(toolmedia.Deps{
 		Models: mediaModels, Outputs: toolOutputs, Workspace: workspaceStore, Root: workspaceRoot,
 	})
@@ -687,6 +719,11 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 			if !ok {
 				return dservice.VisionTarget{}, fmt.Errorf("no adapter for the vision model's wire style %s", style)
 			}
+			// Admit before credentials resolve: a refused vision call must
+			// not even refresh the provider's token.
+			if err := localGate.Admit(ctx, prov, model); err != nil {
+				return dservice.VisionTarget{}, err
+			}
 			bearer, err := credentials.CredentialFor(ctx, prov, "")
 			if err != nil {
 				return dservice.VisionTarget{}, err
@@ -697,7 +734,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	// Descriptions live behind a repository, so a deleted room's text leaves
 	// with the room: the tool writes it and the broker purges it.
 	descriptions := mediadescription.New(filepath.Join(dir, "media-descriptions"))
-	media := toolfile.MediaDeps{Descriptions: descriptions, Vision: vision, Describer: coredescription.New(services), Transcriber: mediaModels, Offline: offlineSTT}
+	media := toolfile.MediaDeps{Descriptions: descriptions, Vision: vision, Describer: applocalmodel.Description(coredescription.New(services), localGate), Transcriber: mediaModels, Offline: offlineSTT}
 	readMedia, err := toolfile.NewReadMediaTool(workspaceStore, workspaceRoot, media)
 	if err != nil {
 		_ = logger.Close()
@@ -723,10 +760,10 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		readers.Audio = toolmedia.TranscribeToolName
 	}
 	textOpts.MediaReaders = readers
-	services[enum.StyleCompletion] = textcompletion.New(textOpts)
-	services[enum.StyleResponses] = textresponses.New(textOpts)
-	services[enum.StyleMessages] = textmessages.New(textOpts)
-	services[enum.StyleGenerateContent] = textgeneratecontent.New(textOpts)
+	services[enum.StyleCompletion] = applocalmodel.TextModel(textcompletion.New(textOpts), localGate)
+	services[enum.StyleResponses] = applocalmodel.TextModel(textresponses.New(textOpts), localGate)
+	services[enum.StyleMessages] = applocalmodel.TextModel(textmessages.New(textOpts), localGate)
+	services[enum.StyleGenerateContent] = applocalmodel.TextModel(textgeneratecontent.New(textOpts), localGate)
 	// Memory is read live too: turning it off in Settings stops the index
 	// and the tools at the next step. Memory search embeds with the
 	// embedding role when one is assigned, and falls back to full text.
@@ -835,7 +872,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	// the first turn, which cannot run before the app does.
 	var conversations *appconversation.ConversationApp
 	agentRepo := repoagent.New(filepath.Join(dir, "agents"), secrets)
-	agentRuntime := serviceagent.New(serviceagent.Options{
+	agentRuntimeRaw := serviceagent.New(serviceagent.Options{
 		ClientName:       admin.CLIName,
 		ClientTitle:      admin.ProductName,
 		ClientVersion:    version,
@@ -854,6 +891,9 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 			}
 		},
 	})
+	// Quota reads plan usage without a prompt, so the raw runtime serves it;
+	// every prompt path goes through the gate-wrapped runtime.
+	agentRuntime := applocalmodel.Agent(agentRuntimeRaw, localGate)
 	wsDir := filepath.Join(dir, "websearch")
 	if err := os.MkdirAll(wsDir, 0o700); err != nil {
 		return nil, err
@@ -882,7 +922,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	boardSearch := appboardsearch.New(repoboardvector.New(db), mediaModels, slog.Default())
 	// The file meaning index refreshes lazily at query time under the
 	// folder's consent; the search tool and the consent endpoints share it.
-	fileSearch := appfilesearch.New(repofilevector.New(db), workspaceStore, repofiletree.NewLocal(), mediaModels, slog.Default())
+	fileSearch := appfilesearch.New(repofilevector.New(db), workspaceStore, repofiletree.NewLocal(), mediaModels, projectRepo, slog.Default())
 	searchFiles.UseFileMeaning(fileSearch)
 	boardRepo := repoboard.New(db)
 	conversations = appconversation.New(threadSearch.Watch(), providers, environments, cfg, repoconfig.NewLocal(), configPath, terminals, summaryTool,
@@ -890,6 +930,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		appconversation.WithUtilityWorkspace(wsDir),
 		appconversation.WithNetworkProbe(servicenetwork.NewProbe()),
 		appconversation.WithProjects(projectRepo),
+		appconversation.WithLocalGate(localGate),
 		appconversation.WithPersonas(personaRepo),
 		appconversation.WithLearnedBlocks(memory.LearnedBlocks),
 		appconversation.WithFusions(fusionRepo),
@@ -933,26 +974,40 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		conversations: conversations,
 		contacts:      contacts,
 		decision:      decision,
+		localGate:     localGate,
 		calls:         calls,
 		telemetry: apptelemetry.New(apptelemetry.Options{
 			Calls: calls, Convs: convs, Logs: logger, Ring: serverLogRing,
 			StorageDir: dir, Version: version,
+			Costs:     calls,
+			Providers: providers,
+			// The price list is OpenRouter's public catalog read without a
+			// key — the same ListModels every provider refresh uses, on a
+			// throwaway provider that names the endpoint.
+			Prices: func(ctx context.Context) ([]dservice.CatalogModel, error) {
+				p, err := aggregate.NewProvider("openrouter-prices", "OpenRouter", "https://openrouter.ai/api/v1", enum.StyleCompletion)
+				if err != nil {
+					return nil, err
+				}
+				return textcatalog.New(nil).ListModels(ctx, &p, "", "")
+			},
 		}),
 		profile:     profileApp,
 		convs:       convs,
 		projects:    appproject.New(projectRepo, workspaceStore, conversations),
 		projectRepo: projectRepo,
+		providers:   providers,
 		personas:    apppersona.New(personaRepo, agentRepo),
 		personaRepo: personaRepo,
-		fusions:     appfusion.New(fusionRepo),
+		fusions:     appfusion.New(fusionRepo, providers),
 		fusionRepo:  fusionRepo,
 		agents: appagent.New(agentRepo, agentRuntime,
-			serviceagent.Detector{Run: serviceplanusage.RunCommand, LoginPath: system.LoginPath}, slog.Default(),
+			serviceagent.Detector{Run: serviceplanusage.RunCommand, RunOutput: serviceplanusage.RunCommandOutput, LoginPath: system.LoginPath}, slog.Default(),
 			appagent.WithUpdates(repoagentinstall.NPM{},
 				serviceagentupdate.NewNPM(&http.Client{Timeout: 15 * time.Second},
 					"https://registry.npmjs.org", serviceplanusage.RunCommand, system.LoginPath))),
 		agentRuntime:   agentRuntime,
-		agentQuota:     agentRuntime,
+		agentQuota:     agentRuntimeRaw,
 		auth:           auth,
 		db:             db,
 		storageDir:     dir,
@@ -991,10 +1046,12 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		configStore:    repoconfig.NewLocal(),
 		configPath:     configPath,
 	}
-	// A builder room's turns run confined: the resolver binds the room's
-	// access rules, builder marker, and exec sandbox scope before the turn
-	// cuts its tool surface. Every other room resolves nothing.
-	conversations.UseBuildScope(eng.buildScope)
+	// A confined room's turns run under its scope: the resolver binds the
+	// room's access rules, builder marker, and exec sandbox scope before
+	// the turn cuts its tool surface — a skill builder room (#318) or a
+	// sandboxed automation's marked room (#395). Every other room resolves
+	// nothing.
+	conversations.UseRoomScope(eng.roomScope)
 	// skill_manage is the review pass's only write tool. It is registered
 	// in the shared catalog but exists only inside a bound tool allowlist —
 	// the review room's resolver above is what names it, so no other room's

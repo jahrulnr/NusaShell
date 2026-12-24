@@ -28,7 +28,8 @@ func New(db *sql.DB) *Repository { return &Repository{db: db} }
 var _ drepo.Automation = (*Repository)(nil)
 
 const columns = `id, name, prompt, agent_id, provider_id, model_id, fusion_id, schedule_kind, cron, run_at, timezone, events, thread,
-	conversation_id, project_id, notify_channel, notify_chat, notify_thread, next_id, gate_when, quiet, expires_at, enabled, next_run_at, created_at, updated_at, version`
+	conversation_id, project_id, notify_channel, notify_chat, notify_thread, next_id, gate_when, quiet, expires_at, enabled, next_run_at, created_at, updated_at,
+	check_kind, check_target, check_when, check_pattern, sandboxed, version`
 
 // nanos stores a time as Unix nanoseconds; zero stays 0.
 func nanos(t time.Time) int64 {
@@ -56,13 +57,14 @@ func values(a *aggregate.Automation) []any {
 		raw, _ := json.Marshal(events)
 		eventsJSON = string(raw)
 	}
+	c := a.Check()
 	return []any{a.ID(), a.Name(), a.Prompt(), a.AgentID(), a.ProviderID(), a.ModelID(), a.FusionID(), string(s.Kind()), s.Cron(), nanos(s.At()), s.Zone(), eventsJSON,
 		a.Thread().String(), a.ConversationID(), a.ProjectID(), ch, chat, thread, a.Next(), string(a.Gate().When()), a.Quiet(), nanos(a.ExpiresAt()), a.Enabled(), nanos(a.NextRunAt()),
-		nanos(a.CreatedAt()), nanos(a.UpdatedAt()), a.Version()}
+		nanos(a.CreatedAt()), nanos(a.UpdatedAt()), string(c.Kind), c.Target, string(c.When), c.Pattern, a.Sandboxed(), a.Version()}
 }
 
 func (r *Repository) Create(ctx context.Context, a *aggregate.Automation) error {
-	_, err := r.db.ExecContext(ctx, `INSERT INTO automations (`+columns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, values(a)...)
+	_, err := r.db.ExecContext(ctx, `INSERT INTO automations (`+columns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, values(a)...)
 	if err != nil {
 		if _, getErr := r.Get(ctx, a.ID()); getErr == nil {
 			return apperror.New(409, "automation already exists", err)
@@ -78,7 +80,8 @@ func (r *Repository) Update(ctx context.Context, a *aggregate.Automation, readAt
 	args := append(v[1:len(v)-1], a.ID(), nanos(readAt), a.Version())
 	res, err := r.db.ExecContext(ctx, `UPDATE automations SET name = ?, prompt = ?, agent_id = ?, provider_id = ?, model_id = ?, fusion_id = ?, schedule_kind = ?, cron = ?,
 		run_at = ?, timezone = ?, events = ?, thread = ?, conversation_id = ?, project_id = ?, notify_channel = ?, notify_chat = ?, notify_thread = ?,
-		next_id = ?, gate_when = ?, quiet = ?, expires_at = ?, enabled = ?, next_run_at = ?, created_at = ?, updated_at = ?, version = version + 1
+		next_id = ?, gate_when = ?, quiet = ?, expires_at = ?, enabled = ?, next_run_at = ?, created_at = ?, updated_at = ?,
+		check_kind = ?, check_target = ?, check_when = ?, check_pattern = ?, sandboxed = ?, version = version + 1
 		WHERE id = ? AND updated_at = ? AND version = ?`, args...)
 	if err != nil {
 		return err
@@ -179,6 +182,64 @@ func (r *Repository) Claim(ctx context.Context, a *aggregate.Automation, run *en
 	}
 	a.BumpVersion()
 	return true, nil
+}
+
+// Skip spends a due firing without opening a run — the pre-run check found
+// nothing to do. It carries Claim's guards: the version read with the
+// automation and no run still going; a refused firing stays due.
+func (r *Repository) Skip(ctx context.Context, a *aggregate.Automation) (bool, error) {
+	res, err := r.db.ExecContext(ctx, `UPDATE automations SET next_run_at = ?, version = version + 1
+		WHERE id = ? AND version = ?
+		AND NOT EXISTS (SELECT 1 FROM automation_runs WHERE automation_id = ? AND status = ?)`,
+		nanos(a.NextRunAt()), a.ID(), a.Version(), a.ID(), enum.RunRunning.String())
+	if err != nil {
+		return false, err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return false, nil
+	}
+	a.BumpVersion()
+	return true, nil
+}
+
+// CheckState reads the state row belonging to key. A row recorded under
+// another definition — or none at all — answers new.
+func (r *Repository) CheckState(ctx context.Context, automationID, key string) (aggregate.AutomationCheckState, error) {
+	var st aggregate.AutomationCheckState
+	var status, detail, baseline string
+	var at int64
+	err := r.db.QueryRowContext(ctx, `SELECT status, detail, baseline, checked_at FROM automation_check_state
+		WHERE automation_id = ? AND check_key = ?`, automationID, key).Scan(&status, &detail, &baseline, &at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return aggregate.AutomationCheckState{Status: enum.AutomationCheckNew}, nil
+	}
+	if err != nil {
+		return st, err
+	}
+	st.Status, st.Detail, st.Baseline, st.CheckedAt = enum.AutomationCheckStatus(status), detail, baseline, fromNanos(at)
+	return st, nil
+}
+
+// SaveCheck records one look. A state row of another definition is replaced
+// wholesale — its baseline included; the same definition keeps its baseline,
+// which only a completed run advances through KeepCheckBaseline.
+func (r *Repository) SaveCheck(ctx context.Context, automationID, key string, status enum.AutomationCheckStatus, detail string, at time.Time) error {
+	_, err := r.db.ExecContext(ctx, `INSERT INTO automation_check_state (automation_id, check_key, status, detail, baseline, checked_at)
+		VALUES (?, ?, ?, ?, '', ?)
+		ON CONFLICT (automation_id) DO UPDATE SET check_key = excluded.check_key, status = excluded.status,
+		detail = excluded.detail, checked_at = excluded.checked_at,
+		baseline = CASE WHEN automation_check_state.check_key = excluded.check_key
+			THEN automation_check_state.baseline ELSE '' END`,
+		automationID, key, status.String(), detail, nanos(at))
+	return err
+}
+
+// KeepCheckBaseline stores the digest a completed run handled, only while the
+// state still belongs to key — a look at a changed definition writes nothing.
+func (r *Repository) KeepCheckBaseline(ctx context.Context, automationID, key, digest string) error {
+	_, err := r.db.ExecContext(ctx, `UPDATE automation_check_state SET baseline = ?
+		WHERE automation_id = ? AND check_key = ?`, digest, automationID, key)
+	return err
 }
 
 func (r *Repository) KeepConversation(ctx context.Context, id, conversationID string, version int64) (bool, error) {
@@ -297,11 +358,12 @@ type scanner interface{ Scan(dest ...any) error }
 
 func scan(s scanner) (*aggregate.Automation, error) {
 	var id, name, prompt, agent, provider, model, fusion, kind, cronExpr, zone, eventsJSON, thread, conv, project, nch, nchat, nthread string
-	var nextID, gateWhen string
+	var nextID, gateWhen, checkKind, checkTarget, checkWhen, checkPattern string
 	var runAt, expires, next, created, updated, version int64
-	var enabled, quiet bool
+	var enabled, quiet, sandboxed bool
 	if err := s.Scan(&id, &name, &prompt, &agent, &provider, &model, &fusion, &kind, &cronExpr, &runAt, &zone, &eventsJSON, &thread,
-		&conv, &project, &nch, &nchat, &nthread, &nextID, &gateWhen, &quiet, &expires, &enabled, &next, &created, &updated, &version); err != nil {
+		&conv, &project, &nch, &nchat, &nthread, &nextID, &gateWhen, &quiet, &expires, &enabled, &next, &created, &updated,
+		&checkKind, &checkTarget, &checkWhen, &checkPattern, &sandboxed, &version); err != nil {
 		return nil, err
 	}
 	corrupt := func(err error) error { return fmt.Errorf("automation %q corrupt: %w", id, err) }
@@ -349,8 +411,12 @@ func scan(s scanner) (*aggregate.Automation, error) {
 	if err != nil {
 		return nil, corrupt(err)
 	}
+	var check aggregate.AutomationCheck
+	if checkKind != "" {
+		check = aggregate.AutomationCheck{Kind: enum.WatchCheck(checkKind), Target: checkTarget, When: enum.WatchFire(checkWhen), Pattern: checkPattern}
+	}
 	// Stored state is trusted as-is — an expiry already passed must
 	// hydrate, not re-validate.
-	a.Restore(sched, enabled, fromNanos(next), conv, events, nextID, gate, quiet, fromNanos(expires), fromNanos(created), fromNanos(updated), version)
+	a.Restore(sched, enabled, fromNanos(next), conv, events, nextID, gate, quiet, check, sandboxed, fromNanos(expires), fromNanos(created), fromNanos(updated), version)
 	return a, nil
 }

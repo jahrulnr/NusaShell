@@ -69,7 +69,18 @@ func (a *App) ownerActivity(ctx context.Context, now time.Time) (*aggregate.Owne
 		if err != nil {
 			return nil, err
 		}
-		if info.MemoryOff {
+		if info.MemoryOff || info.Sandboxed {
+			continue
+		}
+		// Local-models-only rooms stay out of the learned profile too —
+		// even their activity timestamps feed a block every thread's
+		// learn step reads (ADR-0021 point 5). Sandboxed rooms stay out
+		// the same way (#395).
+		local, err := a.roomLocalOnly(ctx, info)
+		if err != nil {
+			return nil, err
+		}
+		if local {
 			continue
 		}
 		msgs, err := a.rooms.LoadAt(ctx, id, 0, 0)

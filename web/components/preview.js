@@ -149,8 +149,8 @@ function usePreview(p) {
         const truncated = buf.byteLength > cap || total > body.byteLength;
         let text;
         try { text = new TextDecoder('utf-8', { fatal: !truncated }).decode(body); }
-        catch { throw new Error('This file is not text, so there is no preview. Open or download it instead.'); }
-        if (/\u0000/.test(text.slice(0, 4096))) throw new Error('This file is not text, so there is no preview. Open or download it instead.');
+        catch { throw new Error('This file is not text, so there is no preview. Download it instead.'); }
+        if (/\u0000/.test(text.slice(0, 4096))) throw new Error('This file is not text, so there is no preview. Download it instead.');
         setSt({ status: 'ready', kind: kind === 'markdown' && !truncated && !p.line ? 'markdown' : 'text', text, truncated, shown: body.byteLength, total });
       } catch (e) {
         if (ctl.signal.aborted && !(ctl.signal.reason instanceof DOMException && ctl.signal.reason.name === 'TimeoutError')) return;
@@ -305,7 +305,7 @@ export function FilePreview() {
       </div>
       ${canEdit && html`<button type="button" aria-label="Edit" title="Edit" onClick=${() => setEditKey(p.key)}
         class="h-8 w-8 sm:w-auto px-0 sm:px-3 inline-flex items-center justify-center gap-1.5 rounded-lg border border-line text-[13px] hover:bg-hover shrink-0"><${Icon} name="pencil" size=${14} /><span class="hidden sm:inline">Edit</span></button>`}
-      ${p.url && html`<a href=${p.url} target="_blank" rel="noopener" aria-label="Open original" title="Open original"
+      ${p.url && st.status !== 'error' && html`<a href=${p.url} target="_blank" rel="noopener" aria-label="Open original" title="Open original"
         class="h-8 w-8 sm:w-auto px-0 sm:px-3 inline-flex items-center justify-center gap-1.5 rounded-lg border border-line text-[13px] hover:bg-hover shrink-0"><${Icon} name="external" size=${14} /><span class="hidden sm:inline">Open original</span></a>`}
       ${p.candidate && html`<button type="button" aria-label="Reference in message" title="Reference in message" onClick=${() => { if (referenceInMessage(p.candidate)) close(); }}
         class="h-8 w-8 sm:w-auto px-0 sm:px-3 inline-flex items-center justify-center gap-1.5 rounded-lg border border-line text-[13px] hover:bg-hover shrink-0"><${Icon} name="message" size=${14} /><span class="hidden sm:inline">Reference in message</span></button>`}

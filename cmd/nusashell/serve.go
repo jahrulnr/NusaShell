@@ -404,7 +404,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		}
 		return c.Models.Guard.Provider, c.Models.Guard.Model
 	}
-	eng.guard = appguard.New(repoguard.New(eng.db), eng.providerRepo, eng.decision, eng.calls, b.Providers(), guardModel, slog.Default())
+	eng.guard = appguard.New(repoguard.New(eng.db), eng.providerRepo, eng.decision, eng.calls, b.Providers(), eng.localGate, guardModel, slog.Default())
 	eng.conversations.UseGuard(eng.guard)
 	// Guard change rows label a contact scope with the contact's current
 	// name, read live like the guard_assigned flag.
@@ -703,8 +703,9 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	// everything that calls it is registered only once it exists: a hook or
 	// goroutine registered earlier would read a nil board.
 	boardApp := appboard.New(eng.boardRepo, eng.conversations, eng.boardFiles, control, appboard.Options{
-		Log:     slog.Default(),
-		Spawner: control,
+		Log:      slog.Default(),
+		Spawner:  control,
+		Projects: eng.projectRepo,
 		// A "new" assignee by the owner spawns on the live models.threads
 		// role, read on each assignment so a Settings change applies
 		// without a restart.
@@ -723,7 +724,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	defer boardApp.Close()
 	// Source control reads the host's git through the place's own folders and
 	// asks the utility model for commit messages; the board is not involved.
-	gitApp := appgit.New(appgit.Options{Git: gitlocal.Local{}, Places: eng.conversations, Text: eng.conversations, Log: slog.Default()})
+	gitApp := appgit.New(appgit.Options{Git: gitlocal.Local{}, Places: eng.conversations, Text: eng.conversations, Projects: eng.projectRepo, Log: slog.Default()})
 	// Instruction rewrites ask the same utility model for one plain answer
 	// and store nothing.
 	enhanceApp := appenhance.New(eng.conversations)
@@ -803,6 +804,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		return append(servers, extra...), nil
 	})
 	eng.computer.UseReload(mcpServers.Reload)
+	eng.plugins.UseServersChanged(mcpServers.Reload)
 	closeMCPTools := sync.OnceFunc(func() { eng.mcpTools.Close() })
 	defer closeMCPTools()
 	go mcpServers.Reload(context.WithoutCancel(ctx))
@@ -921,13 +923,15 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	// NusaBoss, the resident assistant: its room exists before anything can
 	// address it, and its heartbeat and probes run with the server.
 	appboss.UseDiskProbe(system.DiskSpace)
+	// One probe serves NusaBoss's watchers and automations' pre-run checks.
+	watchProbe := watch.New()
 	boss = appboss.New(appboss.Deps{
 		Rooms: eng.convs, Inbox: eng.conversations, Runner: hub, Chats: channelRepo,
 		Sender: bossSender{chats: chats}, Alerts: alerts, DataDir: eng.storageDir,
 		State: repoboss.New(filepath.Join(eng.storageDir, "boss", "state.json")),
 		// The owner's watchers: checks run without a model, reported as
 		// NusaBoss incidents.
-		Watchers: repoboss.NewWatchers(filepath.Join(eng.storageDir, "boss", "watchers.json")), Probe: watch.New(),
+		Watchers: repoboss.NewWatchers(filepath.Join(eng.storageDir, "boss", "watchers.json")), Probe: watchProbe,
 		Crashes: system.NewHostCrashLog(), BootTime: system.BootTime,
 		Settings: func() (config.BossConfig, error) {
 			c, err := liveConfig()
@@ -979,8 +983,12 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	}()
 	// Automations run through the hub like chats do; on shutdown they stop
 	// before it (the explicit Stop below — this defer covers early exits).
-	automations := appautomation.New(automationRepo, eng.projectRepo, eng.fusionRepo, b.Secrets(), hub, eng.conversations, chats, runWatchers,
-		system.LocalTimezone(), slog.Default())
+	automations := appautomation.New(automationRepo, eng.projectRepo, eng.providers, eng.fusionRepo, b.Secrets(), hub, eng.conversations, chats, runWatchers,
+		appautomation.Checks{Probe: watchProbe, Broke: alerts.AutomationCheckBroke}, system.LocalTimezone(), slog.Default())
+	// A sandboxed automation's save and run pass the host's confinement
+	// check; the list reports the same capability (ADR-0019 §8).
+	automations.UseSandboxGate(eng.sandboxGate)
+	automations.UseSandboxProbe(eng.sandboxProbe)
 	automations.Start(context.WithoutCancel(ctx))
 	stopAutomations := sync.OnceFunc(func() { automations.Stop() })
 	defer stopAutomations()
@@ -1105,6 +1113,9 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	// The telemetry ledger prunes rows past its 90-day retention at
 	// start and daily after, on the server lifecycle.
 	go eng.telemetry.Run(ctx)
+	// The cost estimator refreshes OpenRouter's public price list daily
+	// and prices calls whose provider or agent reported no cost.
+	go eng.telemetry.RunCostEstimates(ctx)
 	// Skill review rooms are per-pass machinery: the sweep deletes those
 	// older than a day through the idle-guarded delete, so a room mid-pass
 	// is refused and retried by a later sweep. It runs at start and hourly
@@ -1434,7 +1445,7 @@ func (m mcpRuntime) Load(ctx context.Context, list []aggregate.MCPServer) {
 func (m mcpRuntime) Status() map[string]appmcp.Status {
 	out := map[string]appmcp.Status{}
 	for _, st := range m.reg.Status() {
-		out[st.Name] = appmcp.Status{Connected: st.Connected, Tools: st.Tools, Error: st.Error}
+		out[st.Name] = appmcp.Status{Connected: st.Connected, Starting: st.Starting, Tools: st.Tools, Error: st.Error, ErrorKind: st.ErrorKind}
 	}
 	return out
 }

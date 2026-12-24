@@ -734,7 +734,7 @@ admin CLIs that open the store directly never run them.
 |---|---|
 | `owner` | one row: the bcrypt hash of the owner password |
 | `sessions` | login sessions: SHA-256 of the cookie token, the CSRF token, created / last-seen / expiry times (unix seconds) |
-| `projects` | projects: id, name, `folders` (JSON array of absolute paths, first = primary), pinned, instructions, `memory_global_enabled` / `memory_project_enabled` (integer booleans gating agent memory reach; migration `0065_project_memory_access.sql` defaults existing rows to enabled), created / updated times (unix nanoseconds, compared exactly to refuse stale edits) |
+| `projects` | projects: id, name, `folders` (JSON array of absolute paths, first = primary), pinned, instructions, `memory_global_enabled` / `memory_project_enabled` (integer booleans gating agent memory reach; migration `0065_project_memory_access.sql` defaults existing rows to enabled), `local_models_only` (integer boolean; migration `0071_project_local_models.sql` defaults existing rows to off), created / updated times (unix nanoseconds, compared exactly to refuse stale edits) |
 | `channel_links` | which room a chat talks to: key (`channel`, `chat_id`, `thread_id`) → `conversation_id`, display name, group flag. A chat has one room; a room may have many chats |
 | `channel_inbound` | (`channel`, `message_id`) of messages already taken, so a redelivered message runs once; pruned after a week |
 | `channel_settings` | one JSON document per key: each channel's settings (group policy, receipts, pacing) and the Telegram update offset (`telegram.offset`). Who may talk is not here; it is the contact tables below |
@@ -745,7 +745,7 @@ admin CLIs that open the store directly never run them.
 | `contact_channel_rules` | per channel, what a stranger's direct chat gets (`unknown_sender`) and what a message that arrives while the room's turn runs does (`intake`: `queue` — the default — or `steer`, ADR-0015 §7), and what a chat gets back from a turn it started (`replies`: `final` — the default — or `progress`, ADR-0015 §9); no row is `refuse`/`queue`/`final` |
 | `contact_requests` | senders turned away: (`channel`, `external_id`, `chat_id`), `name`, `chat_name` (the group's title as the channel last reported it; empty in a direct chat), `is_group`, first / last time, `count`; the newest 200 are kept |
 | `guard_decisions` | the guard's audit log (ADR-0015 §4): `id`, `at_ms`, `conversation_id`, `channel`, `contact_id`, `contact_name`, `checkpoint` (`input`/`tool`/`reply`), `decision` (`allow`/`deny` — binary, and a question the guard could not judge is a deny), `reason` (a mechanical summary with the pick's confidence — the decision model returns no prose), `failed` (fail-closed: no model, an error, the timeout, or a refusal), `confidence` (the pick's confidence, 0 when none), latency and token counts, and the guard `model` (`provider/model`). Migration 0037 rewrote older `escalate` rows as `deny` and dropped the `resolution` column: a verdict is final. Migration 0053 added the configuration-change kind (#126): `kind` (`decision` default | `change`), `actor`, `scope_kind` (`policy`/`contact`/`group`), `scope_id`, `checkpoints_before`/`checkpoints_after` (JSON `{input,tool,reply}`, `''` on decision rows), and `guard_assigned` — a change row leaves `checkpoint`/`decision` empty and commits in the same transaction as the owner save it records |
-| `model_calls` | the telemetry ledger (migrations 0034, 0063): one row per model call — a provider request (`runtime` `harness`, `runtime_id` the provider) or one agent turn (`runtime` `agent`, `runtime_id` the agent; studio is never recorded). `at_ms`, `conversation_id`, `model`, `purpose` (`turn`/`compact`/`title`/`guard`/`utility`/`image`/`video`/`speech`/`transcription`/`music` — the media kinds each record one row per generation call, priced per request rather than per token), `stream`, `failed`, `status_code`, `error_kind`, `error` (public message, ≤500 runes), `finish_reason`, token counts (`input` uncached, `cache_read`, `cache_write`, `output`), `cost_usd` (NULL when unpriced — a harness call on a model with no price set, or an agent turn whose agent reports no cost; an agent row otherwise carries the agent-reported per-turn USD cost), `duration_ms`, `ttft_ms`, `output_estimated` (1 when `output` is an estimate), `output_span_ms` (the span its visible answer text arrived over), `request_bytes`, `messages`, `tools`, `tool_schema_bytes`. Rows older than 90 days are pruned at start and daily. Read via `GET /api/telemetry/usage` and `/api/telemetry/calls` |
+| `model_calls` | the telemetry ledger (migrations 0034, 0063, 0073): one row per model call — a provider request (`runtime` `harness`, `runtime_id` the provider) or one agent turn (`runtime` `agent`, `runtime_id` the agent; studio is never recorded). `at_ms`, `conversation_id`, `model`, `purpose` (`turn`/`compact`/`title`/`guard`/`utility`/`image`/`video`/`speech`/`transcription`/`music` — the media kinds each record one row per generation call, priced per request rather than per token), `stream`, `failed`, `status_code`, `error_kind`, `error` (public message, ≤500 runes), `finish_reason`, token counts (`input` uncached, `cache_read`, `cache_write`, `output`), `cost_usd` (NULL when no price is known — a harness call on a model with no price set and no catalog match, or an agent turn whose agent reports no cost; an agent row otherwise carries the agent-reported per-turn USD cost), `cost_estimated` (1 when `cost_usd` is an estimate from OpenRouter's public price list), `duration_ms`, `ttft_ms`, `output_estimated` (1 when `output` is an estimate), `output_span_ms` (the span its visible answer text arrived over), `request_bytes`, `messages`, `tools`, `tool_schema_bytes`. Rows older than 90 days are pruned at start and daily. Read via `GET /api/telemetry/usage` and `/api/telemetry/calls` |
 | `automations` | scheduled prompts: name, prompt, runtime (`agent_id` or `provider_id` + `model_id`), schedule (`schedule_kind` `once`/`cron`, `cron`, `run_at`, `timezone`), `thread` (`new`/`same`) and the kept `conversation_id`, `project_id`, result chat (`notify_channel`, `notify_chat`, `notify_thread`), `expires_at`, `enabled`, `next_run_at`, `version`, created / updated times. Times are unix nanoseconds, `0` = unset. `version` grows on every write and guards claims and saves against each other; `updated_at` changes only on owner edits and refuses an edit based on a stale read |
 | `browser_logins` | logins saved in a browser profile: `profile`, `origin`, `username` (unique together), created / updated times. Passwords live in `secrets.db` under `browser-login/<id>` |
 | `mcp_servers` | the owner's MCP servers: `name` (unique), `transport`, `command`, `args` (JSON), `url`, `enabled`, created / updated times. Environment and header values live in `secrets.db` under `mcp/<id>` |
@@ -767,14 +767,15 @@ estimate — about four characters per token of the visible answer text, read fr
 `agent_message_chunk` and (per message id, replacing earlier content) ACP v2
 `agent_message` updates, the same heuristic as the conversation's context
 estimate — and `output_estimated` is 1. Provider-reported output always wins and
-keeps the flag 0; the estimate is never written over it, and it never feeds cost
-(an agent row carries none). An estimate counts in the token totals — `output`
+keeps the flag 0; the estimate is never written over it, and it never feeds cost. An estimate counts in the token totals — `output`
 is a plain `SUM` — and in the charts exactly like a provider count; the row's own
 flag is the only thing that says which it was, and only a `runtime: agent` row
-can carry one. Input, cache, and cost are never estimated: the
+can carry one. Input and cache counts are never estimated: the
 stream hides the system prompt, compaction, and the agent's own internal model
 calls, and `usage_update` reports are context-window occupancy, not call
 accounting.
+
+A text call with tokens but no reported price gets a cost estimate. NusaShell reads OpenRouter's public model list once a day, without a key and without sending anything about your calls, matches it by model name, and stores the result with `cost_estimated` 1. The estimate is OpenRouter's list price, not what a plan or a free tier charged. A reported cost is never overwritten.
 
 `output_span_ms` is the first visible answer-text update to the last — the only
 honest basis for an agent turn's speed, since the turn's duration also holds
@@ -956,8 +957,9 @@ under `settings`, `memories.json` under `memory`. Each is a
 `credentials` is in the selection, otherwise the documents carry key
 names alone, and automation run history, memory embeddings, and
 proposals are never exported. Project records carry
-`memoryGlobalEnabled` and `memoryProjectEnabled`; a document written
-before those fields existed restores them as enabled. `hasOwnerPassword`
+`memoryGlobalEnabled`, `memoryProjectEnabled`, and `localModelsOnly`;
+a document written before a field existed restores the released default
+(memory enabled, local-models-only off). `hasOwnerPassword`
 stays false for a partial selection because no `nusashell.db` rides along.
 
 A `.nsbak` is the zip sealed in the envelope

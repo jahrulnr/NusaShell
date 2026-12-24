@@ -235,3 +235,31 @@ func inStrings(list []string, want string) bool {
 }
 
 func inError(err error, text string) bool { return err != nil && strings.Contains(err.Error(), text) }
+
+// userConfig rows keep the manifest's key order — the settings form shows
+// them in that order, so a token field declared before the address stays
+// before it instead of sorting alphabetically.
+func TestReadKeepsUserConfigOrder(t *testing.T) {
+	base := t.TempDir()
+	dir := filepath.Join(base, "plugin")
+	if err := os.MkdirAll(filepath.Join(dir, ".claude-plugin"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `{"name":"order-demo","userConfig":{
+		"token":{"type":"string","sensitive":true,"required":true},
+		"address":{"type":"string","required":true},
+		"region":{"type":"string","default":"auto"}
+	}}`
+	if err := os.WriteFile(filepath.Join(dir, ".claude-plugin", "plugin.json"), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := New(nil, t.TempDir()).Read(context.Background(), dir, "order")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keys []string
+	for _, entry := range m.Components.UserConfig {
+		keys = append(keys, entry.Key)
+	}
+	assertStrings(t, "userConfig", keys, []string{"token", "address", "region"})
+}

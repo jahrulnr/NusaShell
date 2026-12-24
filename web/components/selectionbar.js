@@ -27,7 +27,7 @@ export function SelectionBar({ room, scroller }) {
   const voice = useDictation((t) => {
     setReply((d) => (!d || /\s$/.test(d) ? d + t : d + ' ' + t));
     input.current?.focus();
-  }, room.key);
+  }, room.key, { conversationId: room.id || '' });
   const busyVoice = voice.phase !== 'idle';
   engaged.current = !!hit && (engaged.current || busyVoice);
 

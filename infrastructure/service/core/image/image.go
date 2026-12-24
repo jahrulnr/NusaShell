@@ -1,9 +1,11 @@
 // Package coreimage is the image-generation family. One service speaks
 // every surface a provider may expose for it: OpenRouter's /images, the
 // OpenAI-shaped /images/generations and /images/edits the compatible
-// long tail serves, xAI's JSON-only variant of them, and Gemini's
+// long tail serves, xAI's JSON-only variant of them, NanoGPT's /images,
+// Z.ai's size-only generations, MiniMax's size/area split, Meta's
+// OpenAI-shaped Muse Image, Venice's /image/generate, and Gemini's
 // generateContent with image output. The surface follows the provider's
-// API family; OpenRouter's and xAI's own endpoints are keyed off their hosts.
+// API family; a host's own endpoints are keyed off its name.
 package coreimage
 
 import (
@@ -12,6 +14,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -72,20 +75,47 @@ func (s *Service) GenerateImage(ctx context.Context, prov *aggregate.Provider, k
 	var body []byte
 	var contentType, path string
 	var err error
+	// input_references share one shape across the JSON image surfaces:
+	// OpenRouter's /images and NanoGPT's take the same reference objects.
+	type imageURL struct {
+		URL string `json:"url"`
+	}
+	type imageRef struct {
+		Type     string   `json:"type"`
+		ImageURL imageURL `json:"image_url"`
+	}
+	imageRefs := func() []imageRef {
+		refs := make([]imageRef, 0, len(req.References))
+		for _, r := range req.References {
+			refs = append(refs, imageRef{Type: "image_url", ImageURL: imageURL{URL: wire.DataURI(r.MediaType, r.Data)}})
+		}
+		return refs
+	}
+	// formField is one scalar of the multipart edit body; editForm is the
+	// OpenAI-shaped form every compatible host shares — model, prompt,
+	// n, the host's sizing fields, the reference files, then the saved
+	// options. scalars arrive in wire order.
+	type formField struct{ k, v string }
+	editForm := func(scalars []formField) ([]byte, string, error) {
+		form := coremedia.NewForm()
+		for _, f := range scalars {
+			form.Field(f.k, f.v)
+		}
+		field := "image"
+		if len(req.References) > 1 {
+			field = "image[]"
+		}
+		for i, r := range req.References {
+			form.File(field, fmt.Sprintf("reference-%d%s", i+1, ext(r.MediaType)), r.MediaType, r.Data)
+		}
+		for _, k := range slices.Sorted(maps.Keys(req.Options.Values)) {
+			form.Field(k, formValue(req.Options.Values[k]))
+		}
+		return form.Close()
+	}
 	switch {
 	case openRouter:
 		// One endpoint does both: references turn it into an edit.
-		type imageURL struct {
-			URL string `json:"url"`
-		}
-		type ref struct {
-			Type     string   `json:"type"`
-			ImageURL imageURL `json:"image_url"`
-		}
-		refs := make([]ref, 0, len(req.References))
-		for _, r := range req.References {
-			refs = append(refs, ref{Type: "image_url", ImageURL: imageURL{URL: wire.DataURI(r.MediaType, r.Data)}})
-		}
 		fields := map[string]any{"model": model.ID(), "prompt": req.Prompt, "n": count, "response_format": "b64_json"}
 		if req.AspectRatio != "" {
 			fields["aspect_ratio"] = req.AspectRatio
@@ -93,10 +123,32 @@ func (s *Service) GenerateImage(ctx context.Context, prov *aggregate.Provider, k
 		if req.Size != "" {
 			fields["size"] = req.Size
 		}
-		if len(refs) > 0 {
+		if refs := imageRefs(); len(refs) > 0 {
 			fields["input_references"] = refs
 		}
 		body, err = coremedia.JSON(coremedia.WithOptions(fields, req.Options, true))
+		contentType, path = "application/json", "images"
+	case enum.NanoGPT.MatchesEndpoint(prov.Endpoint()) || enum.NanoGPTAPI.MatchesEndpoint(prov.Endpoint()):
+		// NanoGPT's /images takes the same JSON references; its canonical
+		// sizing field is resolution, so a requested size goes out there —
+		// a tier such as "2K" lowercased, a pixel size verbatim. response_
+		// format, size, and provider are never sent: the route refuses
+		// provider, and the reader accepts base64 and URL answers.
+		fields := map[string]any{"model": model.ID(), "prompt": req.Prompt, "n": count}
+		if req.AspectRatio != "" {
+			fields["aspect_ratio"] = req.AspectRatio
+		}
+		if req.Size != "" {
+			resolution := req.Size
+			if strings.HasSuffix(strings.ToLower(resolution), "k") {
+				resolution = strings.ToLower(resolution)
+			}
+			fields["resolution"] = resolution
+		}
+		if refs := imageRefs(); len(refs) > 0 {
+			fields["input_references"] = refs
+		}
+		body, err = coremedia.JSON(coremedia.WithOptions(fields, req.Options, false))
 		contentType, path = "application/json", "images"
 	case enum.XAI.MatchesEndpoint(prov.Endpoint()):
 		// xAI takes JSON on both routes — never multipart — and a
@@ -130,6 +182,93 @@ func (s *Service) GenerateImage(ctx context.Context, prov *aggregate.Provider, k
 		}
 		body, err = coremedia.JSON(coremedia.WithOptions(fields, req.Options, false))
 		contentType = "application/json"
+	case enum.GLM.MatchesEndpoint(prov.Endpoint()):
+		// Z.ai's generations takes model, prompt, and a pixel size —
+		// no n, no aspect_ratio, no references. An aspect ratio becomes
+		// the nearest size the API recommends.
+		if count > 1 {
+			return nil, apperror.New(400, "Z.ai makes one image per call", nil)
+		}
+		if len(req.References) > 0 {
+			return nil, apperror.New(400, "Z.ai's image API takes no reference images", nil)
+		}
+		if strings.HasSuffix(strings.ToLower(req.Size), "k") {
+			return nil, apperror.New(400, "Z.ai takes a pixel size such as 1280x1280, not a tier", nil)
+		}
+		fields := map[string]any{"model": model.ID(), "prompt": req.Prompt}
+		size := req.Size
+		if size == "" {
+			size = zaiSize(req.AspectRatio)
+		}
+		if size != "" {
+			fields["size"] = size
+		}
+		body, err = coremedia.JSON(coremedia.WithOptions(fields, req.Options, false))
+		contentType, path = "application/json", "images/generations"
+	case enum.MiniMax.MatchesEndpoint(prov.Endpoint()):
+		// MiniMax splits sizing three ways the host enforces: a pixel
+		// size excludes aspect_ratio and area, a k-tier rides area
+		// uppercased, and aspect_ratio fills in whenever no pixel size
+		// went out. response_format is never sent; the reader accepts
+		// both answers.
+		var size, area, aspect string
+		switch {
+		case strings.HasSuffix(strings.ToLower(req.Size), "k"):
+			area = strings.ToUpper(req.Size)
+		case req.Size != "":
+			size = req.Size
+		}
+		if size == "" || !strings.ContainsAny(size, "xX") {
+			aspect = req.AspectRatio
+		}
+		if len(req.References) == 0 {
+			fields := map[string]any{"model": model.ID(), "prompt": req.Prompt, "n": count}
+			if size != "" {
+				fields["size"] = size
+			}
+			if area != "" {
+				fields["area"] = area
+			}
+			if aspect != "" {
+				fields["aspect_ratio"] = aspect
+			}
+			body, err = coremedia.JSON(coremedia.WithOptions(fields, req.Options, false))
+			contentType, path = "application/json", "images/generations"
+		} else {
+			scalars := []formField{{"model", model.ID()}, {"prompt", req.Prompt}, {"n", strconv.Itoa(count)}}
+			if size != "" {
+				scalars = append(scalars, formField{"size", size})
+			}
+			if area != "" {
+				scalars = append(scalars, formField{"area", area})
+			}
+			if aspect != "" {
+				scalars = append(scalars, formField{"aspect_ratio", aspect})
+			}
+			body, contentType, err = editForm(scalars)
+			path = "images/edits"
+		}
+	case enum.Venice.MatchesEndpoint(prov.Endpoint()):
+		// Venice's own route: its OpenAI-shaped one refuses aspect_ratio,
+		// makes one image, and draws an unknown id with another model. An
+		// edit needs a different model of Venice's, which the import leaves
+		// out, so a reference is refused rather than sent to a wrong one.
+		if len(req.References) > 0 {
+			return nil, apperror.New(400, "Venice edits images with separate models that NusaShell does not support yet", nil)
+		}
+		fields := map[string]any{"model": model.ID(), "prompt": req.Prompt, "variants": count}
+		if w, h, ok := pixels(req.Size); ok {
+			fields["width"], fields["height"] = w, h
+		} else {
+			if req.Size != "" {
+				fields["resolution"] = strings.ToUpper(req.Size)
+			}
+			if req.AspectRatio != "" {
+				fields["aspect_ratio"] = req.AspectRatio
+			}
+		}
+		body, err = coremedia.JSON(coremedia.WithOptions(fields, req.Options, false))
+		contentType, path = "application/json", "image/generate"
 	case prov.Aggregator() == enum.AggregatorNineRouter && len(req.References) > 0:
 		// 9router has no edit route: references ride the generations body
 		// as data URLs, read by the adapters that edit (Gemini, Codex, Fal
@@ -151,22 +290,10 @@ func (s *Service) GenerateImage(ctx context.Context, prov *aggregate.Provider, k
 		contentType, path = "application/json", "images/generations"
 	case len(req.References) > 0:
 		// The OpenAI-shaped edit surface takes its sources as files.
-		form := coremedia.NewForm()
-		form.Field("model", model.ID())
-		form.Field("prompt", req.Prompt)
-		form.Field("n", strconv.Itoa(count))
-		form.Field("size", openAISize(prov, key, model, req))
-		field := "image"
-		if len(req.References) > 1 {
-			field = "image[]"
-		}
-		for i, r := range req.References {
-			form.File(field, fmt.Sprintf("reference-%d%s", i+1, ext(r.MediaType)), r.MediaType, r.Data)
-		}
-		for _, k := range slices.Sorted(maps.Keys(req.Options.Values)) {
-			form.Field(k, formValue(req.Options.Values[k]))
-		}
-		body, contentType, err = form.Close()
+		body, contentType, err = editForm([]formField{
+			{"model", model.ID()}, {"prompt", req.Prompt}, {"n", strconv.Itoa(count)},
+			{"size", openAISize(prov, key, model, req)},
+		})
 		path = "images/edits"
 	default:
 		fields := map[string]any{"model": model.ID(), "prompt": req.Prompt, "n": count}
@@ -192,15 +319,28 @@ func (s *Service) GenerateImage(ctx context.Context, prov *aggregate.Provider, k
 	if err := coremedia.EnvelopeError(resp.Body); err != nil {
 		return nil, err
 	}
-	var out struct {
-		Data []struct {
-			B64JSON   string `json:"b64_json"`
-			URL       string `json:"url"`
-			MediaType string `json:"media_type"`
-			MIMEType  string `json:"mime_type"` // xAI's name for it
-		} `json:"data"`
+	type result struct {
+		B64JSON   string `json:"b64_json"`
+		URL       string `json:"url"`
+		MediaType string `json:"media_type"`
+		MIMEType  string `json:"mime_type"` // xAI's name for it
 	}
-	if err := json.Unmarshal(resp.Body, &out); err != nil {
+	var out struct {
+		Data []result `json:"data"`
+	}
+	if enum.Venice.MatchesEndpoint(prov.Endpoint()) {
+		// Venice answers a bare list of base64 strings.
+		var native struct {
+			Images []string `json:"images"`
+		}
+		err = json.Unmarshal(resp.Body, &native)
+		for _, b64 := range native.Images {
+			out.Data = append(out.Data, result{B64JSON: b64})
+		}
+	} else {
+		err = json.Unmarshal(resp.Body, &out)
+	}
+	if err != nil {
 		return nil, apperror.New(502, "malformed upstream body", err)
 	}
 	media := make([]dservice.Media, 0, len(out.Data))
@@ -480,16 +620,24 @@ func planReset(raw json.RawMessage) (time.Time, bool) {
 	return t, err == nil
 }
 
-// openAISize turns an aspect ratio into the pixel size OpenAI's own image
-// models take when no size was given; other hosts receive the ratio as is.
+// openAISize turns an aspect ratio into the pixel size OpenAI's and Meta's
+// image models take when no size was given; other hosts receive the ratio as
+// is.
 // The ChatGPT plan's gpt-image models take the same pixel sizes.
 func openAISize(prov *aggregate.Provider, key string, model entity.Model, req dservice.ImageRequest) string {
-	if req.Size != "" || req.AspectRatio == "" || !(enum.OpenAI.MatchesEndpoint(prov.Endpoint()) || enum.ChatGPT.MatchesEndpoint(prov.Endpoint())) {
+	if req.Size != "" || req.AspectRatio == "" || !(enum.OpenAI.MatchesEndpoint(prov.Endpoint()) || enum.ChatGPT.MatchesEndpoint(prov.Endpoint()) || enum.Meta.MatchesEndpoint(prov.Endpoint())) {
 		return req.Size
 	}
 	w, h, ok := ratio(req.AspectRatio)
 	if !ok {
 		return ""
+	}
+	if enum.Meta.MatchesEndpoint(prov.Endpoint()) {
+		// Muse Image draws any size exactly as asked, so the ratio is kept
+		// rather than rounded to OpenAI's three shapes, at about the 2.6
+		// million pixels Meta picks by itself.
+		side := func(r float64) int { return int(math.Round(math.Sqrt(2560000 * r))) }
+		return fmt.Sprintf("%dx%d", side(w/h), side(h/w))
 	}
 	wide, tall := "1536x1024", "1024x1536"
 	if strings.Contains(model.ID(), "dall-e-3") {
@@ -508,10 +656,50 @@ func openAISize(prov *aggregate.Provider, key string, model entity.Model, req ds
 // OpenAI and the ChatGPT plan take the size instead, so the ratio is
 // never forwarded there.
 func openAIAspect(prov *aggregate.Provider, key string, req dservice.ImageRequest) string {
-	if enum.OpenAI.MatchesEndpoint(prov.Endpoint()) || enum.ChatGPT.MatchesEndpoint(prov.Endpoint()) {
+	if enum.OpenAI.MatchesEndpoint(prov.Endpoint()) || enum.ChatGPT.MatchesEndpoint(prov.Endpoint()) || enum.Meta.MatchesEndpoint(prov.Endpoint()) {
 		return ""
 	}
 	return req.AspectRatio
+}
+
+// zaiSizes are the pixel sizes Z.ai's image API recommends for
+// glm-image; an aspect ratio picks the nearest by the logarithm of its
+// width over height.
+var zaiSizes = []string{"1280x1280", "1568x1056", "1056x1568", "1472x1088", "1088x1472", "1728x960", "960x1728"}
+
+func zaiSize(aspect string) string {
+	w, h, ok := ratio(aspect)
+	if !ok {
+		return ""
+	}
+	want := math.Log(w / h)
+	best, bestDiff := "", math.MaxFloat64
+	for _, s := range zaiSizes {
+		a, b, found := strings.Cut(s, "x")
+		if !found {
+			continue
+		}
+		sw, errW := strconv.ParseFloat(a, 64)
+		sh, errH := strconv.ParseFloat(b, 64)
+		if errW != nil || errH != nil {
+			continue
+		}
+		if diff := math.Abs(math.Log(sw/sh) - want); diff < bestDiff {
+			best, bestDiff = s, diff
+		}
+	}
+	return best
+}
+
+// pixels reads a WIDTHxHEIGHT size; a tier such as "2K" is not one.
+func pixels(size string) (w, h int, ok bool) {
+	a, b, found := strings.Cut(strings.ToLower(size), "x")
+	if !found {
+		return 0, 0, false
+	}
+	w, errW := strconv.Atoi(a)
+	h, errH := strconv.Atoi(b)
+	return w, h, errW == nil && errH == nil && w > 0 && h > 0
 }
 
 func ratio(s string) (w, h float64, ok bool) {

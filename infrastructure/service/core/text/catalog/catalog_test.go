@@ -2,9 +2,11 @@ package catalog
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -213,7 +215,7 @@ func TestCatalogPricing(t *testing.T) {
 			want:  true, input: 1.5, output: 9, otherCharges: true,
 		},
 	} {
-		p := (catalogEntry{OutputModalities: tc.out, Endpoints: tc.endpoints, Pricing: tc.rates}).toCatalogModel().Pricing
+		p := (catalogEntry{OutputModalities: optional[[]string]{value: tc.out}, Endpoints: optional[[]string]{value: tc.endpoints}, Pricing: optional[map[string]json.RawMessage]{value: tc.rates}}).toCatalogModel().Pricing
 		if !tc.want {
 			if p != nil {
 				t.Errorf("%s: want unknown, got %+v", name, p)
@@ -249,7 +251,7 @@ func TestCatalogPricingRequestRate(t *testing.T) {
 		}
 		return out
 	}
-	p := (catalogEntry{Pricing: rates(map[string]any{"request": "0.05"})}).toCatalogModel().Pricing
+	p := (catalogEntry{Pricing: optional[map[string]json.RawMessage]{value: rates(map[string]any{"request": "0.05"})}}).toCatalogModel().Pricing
 	if p == nil || p.RequestRate() == nil || *p.RequestRate() != 0.05 {
 		t.Fatalf("request rate = %+v, want 0.05", p)
 	}
@@ -259,7 +261,7 @@ func TestCatalogPricingRequestRate(t *testing.T) {
 		"negative": {"prompt": "0", "request": "-1"},
 		"absent":   {"prompt": "0"},
 	} {
-		p := (catalogEntry{Pricing: rates(kv)}).toCatalogModel().Pricing
+		p := (catalogEntry{Pricing: optional[map[string]json.RawMessage]{value: rates(kv)}}).toCatalogModel().Pricing
 		if p != nil && p.RequestRate() != nil {
 			t.Errorf("%s: RequestRate = %v, want nil", name, *p.RequestRate())
 		}
@@ -647,10 +649,10 @@ func TestTypeFromID(t *testing.T) {
 	}
 	// An undeclared catalog entry takes the kind from its id; a declared one
 	// does not.
-	if got := (catalogEntry{ID: "text-embedding-3-large"}).toCatalogModel().ModelType; got != enum.ModelTypeEmbedding {
+	if got := (catalogEntry{ID: optional[string]{value: "text-embedding-3-large"}}).toCatalogModel().ModelType; got != enum.ModelTypeEmbedding {
 		t.Errorf("undeclared embedding model typed %q", got)
 	}
-	if got := (catalogEntry{ID: "text-embedding-3-large", Type: "chat"}).toCatalogModel().ModelType; got != enum.ModelTypeText {
+	if got := (catalogEntry{ID: optional[string]{value: "text-embedding-3-large"}, Type: optional[string]{value: "chat"}}).toCatalogModel().ModelType; got != enum.ModelTypeText {
 		t.Errorf("a declared kind must win, got %q", got)
 	}
 }
@@ -846,5 +848,457 @@ func TestListUpstreamsOffersOpenAIServiceTiers(t *testing.T) {
 	}
 	if want := "default,flex,priority,ultrafast"; strings.Join(slugs, ",") != want {
 		t.Fatalf("tiers = %v, want %s", slugs, want)
+	}
+}
+
+// mustEntry decodes one catalog entry the way ListModels does.
+func mustEntry(t *testing.T, raw string) catalogEntry {
+	t.Helper()
+	var e catalogEntry
+	if err := json.Unmarshal([]byte(raw), &e); err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
+// Kilo sends alias_target as a bare string on some models, Pollinations
+// sends capabilities as an array, and Requesty sends pricing as an array.
+// Each odd field reads as undeclared and the model still imports — one
+// foreign shape never costs the rest of the list.
+func TestListModelsToleratesForeignFieldShapes(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{
+			"data": []any{
+				map[string]any{"id": "kilo/model", "alias_target": "google/gemini-helium"},
+				map[string]any{"id": "polli/model", "capabilities": []string{"tool_calling", "reasoning"}},
+				map[string]any{"id": "req/model", "pricing": []any{0.1, 0.2}},
+				map[string]any{"id": "plain/model"},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	models, err := New(nil).ListModels(t.Context(), newProvider(t, srv.URL, enum.StyleCompletion), "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(models) != 4 {
+		t.Fatalf("models = %+v", models)
+	}
+	if models[0].AliasOf != "google/gemini-helium" {
+		t.Fatalf("string alias_target lost: %+v", models[0])
+	}
+	if models[2].Pricing != nil {
+		t.Fatal("an array pricing must read as unknown, never as a card")
+	}
+}
+
+// Every optional field of an entry tolerates a foreign shape: each reads
+// as undeclared while the id still imports the model.
+func TestCatalogEntryForeignShapesReadAsUndeclared(t *testing.T) {
+	e := mustEntry(t, `{
+		"id": "m/x", "name": 5, "display_name": [], "canonical_slug": true,
+		"context_length": "big", "top_provider": [], "architecture": "x",
+		"input_modalities": {}, "output_modalities": 7, "endpoints": "y",
+		"supported_endpoints": 0, "effort_tiers": {"a": 1}, "pricing": [],
+		"type": [], "canonical_id": 1.5, "recommended_api": false,
+		"api_format": {}, "modalities": [], "limit": "z",
+		"capabilities": 5, "metadata": "t", "category": [],
+		"model_spec": {"name": 1}
+	}`)
+	zero := func(name string, got, want any) {
+		t.Helper()
+		if fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Errorf("%s = %v, want undeclared", name, got)
+		}
+	}
+	zero("Name", e.Name.value, "")
+	zero("DisplayName", e.DisplayName.value, "")
+	zero("CanonicalSlug", e.CanonicalSlug.value, "")
+	zero("ContextLength", e.ContextLength.value, 0)
+	zero("TopProvider", e.TopProvider.value.MaxCompletionTokens, 0)
+	zero("Architecture", len(e.Architecture.value.InputModalities)+len(e.Architecture.value.OutputModalities), 0)
+	zero("InputModalities", len(e.InputModalities.value), 0)
+	zero("OutputModalities", len(e.OutputModalities.value), 0)
+	zero("Endpoints", len(e.Endpoints.value), 0)
+	zero("SupportedEndpoints", len(e.SupportedEndpoints.value), 0)
+	zero("EffortTiers", len(e.EffortTiers.value), 0)
+	zero("Pricing", e.Pricing.value, map[string]json.RawMessage(nil))
+	zero("Type", e.Type.value, "")
+	zero("CanonicalID", e.CanonicalID.value, "")
+	zero("RecommendedAPI", e.RecommendedAPI.value, "")
+	zero("APIFormat", e.APIFormat.value, "")
+	zero("Modalities", len(e.Modalities.value.Input)+len(e.Modalities.value.Output), 0)
+	zero("Limit", e.Limit.value.Context+e.Limit.value.Output, 0)
+	zero("Capabilities", len(e.Capabilities.value.Reasoning), 0)
+	zero("Metadata", len(e.Metadata.value.Tags.value), 0)
+	zero("Category", e.Category.value, "")
+	zero("ModelSpec", e.ModelSpec.value.Name, "")
+
+	m := e.toCatalogModel()
+	if m.ID != "m/x" || m.Name != "" || m.Pricing != nil {
+		t.Fatalf("the entry must still import with every odd field undeclared: %+v", m)
+	}
+}
+
+// A list element that is not an object, and an entry without a usable id,
+// are skipped; the rest of the list still imports.
+func TestListModelsSkipsUnreadableEntries(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{
+			"data": []any{
+				42, "text", map[string]any{"id": 7}, map[string]any{},
+				map[string]any{"id": "good/model", "name": "Good"},
+			},
+		})
+	}))
+	defer srv.Close()
+	models, err := New(nil).ListModels(t.Context(), newProvider(t, srv.URL, enum.StyleCompletion), "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(models) != 1 || models[0].ID != "good/model" {
+		t.Fatalf("models = %+v", models)
+	}
+}
+
+// An answer without a data array still fails, and a data value that is
+// not an array fails the decode — tolerant fields never weaken that.
+func TestListModelsRequiresTheDataArray(t *testing.T) {
+	for name, body := range map[string]string{
+		"missing":      `{"object":"list"}`,
+		"not an array": `{"data":"nope"}`,
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(body))
+		}))
+		_, err := New(nil).ListModels(t.Context(), newProvider(t, srv.URL, enum.StyleCompletion), "", "")
+		srv.Close()
+		if err == nil {
+			t.Fatalf("%s: want an error", name)
+		}
+	}
+}
+
+// The kind an entry states — type word, declared output modalities,
+// endpoints, tags — decides before the name guess, and a stated chat
+// surface or tag is never guessed otherwise.
+func TestCatalogModelTypeFromStatedEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want enum.ModelType
+	}{
+		{"deepinfra image-gen tag", `{"id":"deepinfra/x","metadata":{"tags":["image-gen"]}}`, enum.ModelTypeImage},
+		{"deepinfra chat tag beats whisper id", `{"id":"deepinfra/whisper-large","metadata":{"tags":["chat"]}}`, ""},
+		{"deepinfra chat tag beats flux id", `{"id":"black-forest-labs/flux-schnell","metadata":{"tags":["chat"]}}`, ""},
+		{"embed tag", `{"id":"a/b","metadata":{"tags":["embed"]}}`, enum.ModelTypeEmbedding},
+		{"video-gen tag", `{"id":"a/b","metadata":{"tags":["video-gen"]}}`, enum.ModelTypeVideo},
+		{"tts tag", `{"id":"a/b","metadata":{"tags":["tts"]}}`, enum.ModelTypeSpeech},
+		{"stt tag", `{"id":"a/b","metadata":{"tags":["stt"]}}`, enum.ModelTypeTranscription},
+		{"rerank tag", `{"id":"a/b","metadata":{"tags":["rerank"]}}`, enum.ModelTypeRerank},
+		{"reranker tag", `{"id":"a/b","metadata":{"tags":["reranker"]}}`, enum.ModelTypeRerank},
+		{"electronhub image endpoint", `{"id":"x/y","supported_endpoints":["/v1/images/generations"]}`, enum.ModelTypeImage},
+		{"electronhub chat endpoints", `{"id":"x/y","endpoints":["/v1/chat/completions","/v1/responses"]}`, ""},
+		{"endpoint beats name", `{"id":"vendor/whisper-1","endpoints":["/v1/images/generations"]}`, enum.ModelTypeImage},
+		{"vercel reranking", `{"id":"x/y","type":"reranking"}`, enum.ModelTypeRerank},
+		{"vercel reranker", `{"id":"x/y","type":"reranker"}`, enum.ModelTypeRerank},
+		{"vercel evaluation", `{"id":"x/y","type":"evaluation"}`, enum.ModelTypeDecision},
+		{"vercel asr", `{"id":"x/y","type":"asr"}`, enum.ModelTypeTranscription},
+		{"vercel language with image output", `{"id":"x/y","type":"language","architecture":{"output_modalities":["image"]}}`, enum.ModelTypeImage},
+		{"aimlapi image-generations", `{"id":"x/y","type":"openai/image-generations"}`, enum.ModelTypeImage},
+		{"aimlapi embeddings", `{"id":"x/y","type":"openai/embeddings"}`, enum.ModelTypeEmbedding},
+		{"internal decisions", `{"id":"x/y","type":"internal/decisions"}`, enum.ModelTypeDecision},
+		{"internal audio", `{"id":"x/y","type":"internal/audio-generations/submit"}`, enum.ModelTypeAudio},
+		{"nothing stated uses the name", `{"id":"openai/text-embedding-3-small"}`, enum.ModelTypeEmbedding},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := mustEntry(t, tc.raw).toCatalogModel().ModelType; got != tc.want {
+				t.Fatalf("ModelType = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// modelListFixture answers the per-host list shapes the table requests.
+func modelListFixture(t *testing.T, hits *[]string) *httptest.Server {
+	t.Helper()
+	entry := func(m map[string]any) map[string]any { return m }
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query().Get("type") + "|" + r.URL.Query().Get("output_modalities")
+		*hits = append(*hits, r.URL.EscapedPath()+"?"+r.URL.RawQuery)
+		var data []any
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/images/models"):
+			data = []any{entry(map[string]any{"id": "vendor/image-1", "name": "Image One"})}
+		case strings.HasSuffix(r.URL.Path, "/embedding-models"):
+			data = []any{entry(map[string]any{"id": "vendor/embed-1", "name": "Embed One"})}
+		case strings.HasSuffix(r.URL.Path, "/rerank-models"):
+			data = []any{entry(map[string]any{"id": "vendor/rerank-1", "name": "Rerank One"})}
+		case strings.HasSuffix(r.URL.Path, "/audio-models"):
+			data = []any{
+				entry(map[string]any{"id": "vendor/tts-1", "category": "audio_tts",
+					"architecture": map[string]any{"input_modalities": []string{"text"}, "output_modalities": []string{"audio"}}}),
+				entry(map[string]any{"id": "vendor/tts-audio-in", "category": "audio_tts",
+					"architecture": map[string]any{"input_modalities": []string{"text", "audio"}}}),
+				entry(map[string]any{"id": "vendor/music-1", "category": "audio_music"}),
+				entry(map[string]any{"id": "vendor/stt-1", "category": "audio_stt"}),
+			}
+		case strings.HasSuffix(r.URL.Path, "/models") && r.URL.Query().Get("output_modalities") == "transcription":
+			data = []any{entry(map[string]any{"id": "vendor/stt-sync-1", "name": "STT Sync"})}
+		case strings.HasSuffix(r.URL.Path, "/models"):
+			data = []any{entry(map[string]any{"id": "vendor/chat-1", "name": "Chat One"})}
+		default:
+			w.WriteHeader(404)
+			return
+		}
+		_ = q
+		json.NewEncoder(w).Encode(map[string]any{"data": data})
+	}))
+}
+
+// NanoGPT keeps its media kinds in separate lists; every one is read, in
+// order, and a kind the list declares wins over the entry.
+func TestListModelsNanoGPTReadsEveryList(t *testing.T) {
+	var hits []string
+	srv := modelListFixture(t, &hits)
+	defer srv.Close()
+	target, _ := url.Parse(srv.URL)
+
+	models, err := New(&http.Client{Transport: reroute{target}}).ListModels(
+		t.Context(), newProvider(t, "https://nano-gpt.com/api/v1", enum.StyleCompletion), "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantHits := []string{
+		"/api/v1/models?",
+		"/api/v1/images/models?",
+		"/api/v1/embedding-models?",
+		"/api/v1/rerank-models?",
+		"/api/v1/audio-models?",
+		"/api/v1/models?detailed=true&output_modalities=transcription",
+	}
+	if strings.Join(hits, "\n") != strings.Join(wantHits, "\n") {
+		t.Fatalf("requests = %v, want %v", hits, wantHits)
+	}
+	kinds := map[string]enum.ModelType{}
+	for _, m := range models {
+		kinds[m.ID] = m.ModelType
+	}
+	want := map[string]enum.ModelType{
+		"vendor/chat-1":     "",
+		"vendor/image-1":    enum.ModelTypeImage,
+		"vendor/embed-1":    enum.ModelTypeEmbedding,
+		"vendor/rerank-1":   enum.ModelTypeRerank,
+		"vendor/tts-1":      enum.ModelTypeSpeech,
+		"vendor/stt-sync-1": enum.ModelTypeTranscription,
+	}
+	for id, kind := range want {
+		if kinds[id] != kind {
+			t.Errorf("%s type = %q, want %q", id, kinds[id], kind)
+		}
+	}
+	for _, dropped := range []string{"vendor/tts-audio-in", "vendor/music-1", "vendor/stt-1"} {
+		if _, ok := kinds[dropped]; ok {
+			t.Errorf("%s must be dropped", dropped)
+		}
+	}
+
+	// api.nano-gpt.com is the same provider.
+	hits = nil
+	if _, err := New(&http.Client{Transport: reroute{target}}).ListModels(
+		t.Context(), newProvider(t, "https://api.nano-gpt.com/v1", enum.StyleCompletion), "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if len(hits) != len(wantHits) {
+		t.Fatalf("api host requests = %v", hits)
+	}
+}
+
+// A failing extra list fails the whole import: the merge prunes models
+// missing from the catalog, so a partial list would delete them.
+func TestListModelsNanoGPTFailingListFailsAll(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/images/models") {
+			w.WriteHeader(500)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"data": []any{map[string]any{"id": "vendor/chat-1"}}})
+	}))
+	defer srv.Close()
+	target, _ := url.Parse(srv.URL)
+	models, err := New(&http.Client{Transport: reroute{target}}).ListModels(
+		t.Context(), newProvider(t, "https://nano-gpt.com/api/v1", enum.StyleCompletion), "", "")
+	if err == nil || models != nil {
+		t.Fatalf("models=%v err=%v, want an error and no models", models, err)
+	}
+}
+
+// Venice and PPQ keep their media models behind type=all; only the kinds
+// an adapter here can run are imported.
+func TestListModelsVeniceAndPPQKeepRunnableKinds(t *testing.T) {
+	veniceEntry := func(id, typ string) map[string]any {
+		return map[string]any{"id": id, "type": typ,
+			"model_spec": map[string]any{"name": "Spec " + id, "maxCompletionTokens": 777}}
+	}
+	for _, tc := range []struct {
+		name    string
+		host    string
+		entries []map[string]any
+		want    map[string]enum.ModelType
+	}{
+		{
+			name: "venice", host: "https://api.venice.ai/api/v1",
+			entries: []map[string]any{
+				veniceEntry("venice/chat-1", "text"), veniceEntry("venice/image-1", "image"),
+				veniceEntry("venice/embed-1", "embedding"), veniceEntry("venice/tts-1", "tts"),
+				veniceEntry("venice/asr-1", "asr"), veniceEntry("venice/dec-1", "decision"),
+				veniceEntry("venice/video-1", "video"), veniceEntry("venice/music-1", "music"),
+				veniceEntry("venice/inpaint-1", "inpaint"), veniceEntry("venice/upscale-1", "upscale"),
+			},
+			want: map[string]enum.ModelType{
+				"venice/chat-1": enum.ModelTypeText, "venice/image-1": enum.ModelTypeImage,
+				"venice/embed-1": enum.ModelTypeEmbedding, "venice/tts-1": enum.ModelTypeSpeech,
+				"venice/asr-1": enum.ModelTypeTranscription, "venice/dec-1": enum.ModelTypeDecision,
+			},
+		},
+		{
+			name: "ppq", host: "https://api.ppq.ai/v1",
+			entries: []map[string]any{
+				{"id": "ppq/chat-1", "type": "chat"}, {"id": "ppq/image-1", "type": "image"},
+				{"id": "ppq/embed-1", "type": "embedding"}, {"id": "ppq/dec-1", "type": "decision"},
+				{"id": "ppq/video-1", "type": "video"}, {"id": "ppq/audio-1", "type": "audio"},
+			},
+			want: map[string]enum.ModelType{
+				"ppq/chat-1": enum.ModelTypeText, "ppq/image-1": enum.ModelTypeImage, "ppq/embed-1": enum.ModelTypeEmbedding,
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var query string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				query = r.URL.RawQuery
+				json.NewEncoder(w).Encode(map[string]any{"data": tc.entries})
+			}))
+			defer srv.Close()
+			target, _ := url.Parse(srv.URL)
+			models, err := New(&http.Client{Transport: reroute{target}}).ListModels(
+				t.Context(), newProvider(t, tc.host, enum.StyleCompletion), "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if query != "type=all" {
+				t.Fatalf("query = %q, want type=all", query)
+			}
+			if len(models) != len(tc.want) {
+				t.Fatalf("models = %+v", models)
+			}
+			for _, m := range models {
+				if m.ModelType != tc.want[m.ID] {
+					t.Errorf("%s type = %q, want %q", m.ID, m.ModelType, tc.want[m.ID])
+				}
+				if tc.name == "venice" && (m.Name != "Spec "+m.ID || m.OutputLimit != 777) {
+					t.Errorf("%s model_spec not applied: name=%q limit=%d", m.ID, m.Name, m.OutputLimit)
+				}
+			}
+		})
+	}
+}
+
+// A host the table does not name — and lookalikes of the named ones — is
+// asked for /models only, with no extra query.
+func TestListModelsUnknownHostsRequestOnlyModels(t *testing.T) {
+	for _, endpoint := range []string{
+		"https://models.example.com/v1",
+		"https://nano-gpt.com.evil.com/api/v1",
+		"https://notnano-gpt.com/api/v1",
+		"https://api.venice.ai.evil.com/api/v1",
+	} {
+		var hits []string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits = append(hits, r.URL.EscapedPath()+"?"+r.URL.RawQuery)
+			json.NewEncoder(w).Encode(map[string]any{"data": []any{map[string]any{"id": "m/1"}}})
+		}))
+		target, _ := url.Parse(srv.URL)
+		if _, err := New(&http.Client{Transport: reroute{target}}).ListModels(
+			t.Context(), newProvider(t, endpoint, enum.StyleCompletion), "", ""); err != nil {
+			t.Fatal(err)
+		}
+		srv.Close()
+		want := "/v1/models?"
+		if strings.Contains(endpoint, "nano-gpt.com/api") || strings.Contains(endpoint, "evil.com/api") {
+			want = "/api/v1/models?"
+		}
+		if len(hits) != 1 || hits[0] != want {
+			t.Errorf("%s requests = %v, want only %s", endpoint, hits, want)
+		}
+	}
+}
+
+// Mistral states what a model does in capabilities flags, Kimi in
+// supports_*_in, and both feed the same evidence order: endpoints, then
+// flags, then tags, then the name.
+func TestCatalogModelTypeFromProviderFlags(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		raw       string
+		want      enum.ModelType
+		wantInput []enum.Modality
+	}{
+		{"mistral chat, vision off", `{"id":"mistral/magistral","capabilities":{"completion_chat":true,"vision":false}}`, "", []enum.Modality{enum.ModalityText}},
+		{"mistral chat, vision on", `{"id":"mistral/magistral","capabilities":{"completion_chat":true,"vision":true}}`, "", []enum.Modality{enum.ModalityText, enum.ModalityImage}},
+		{"mistral chat, vision and audio", `{"id":"mistral/magistral","capabilities":{"completion_chat":true,"vision":true,"audio":true}}`, "", []enum.Modality{enum.ModalityText, enum.ModalityImage, enum.ModalityAudio}},
+		{"voxtral tts", `{"id":"mistral/voxtral-mini-tts","capabilities":{"completion_chat":false,"audio_speech":true}}`, enum.ModelTypeSpeech, nil},
+		{"voxtral transcribe", `{"id":"mistral/voxtral-mini-transcribe","capabilities":{"audio_transcription":true}}`, enum.ModelTypeTranscription, nil},
+		{"mistral embed", `{"id":"mistral/mistral-embed","capabilities":{"embedding":true}}`, enum.ModelTypeEmbedding, nil},
+		{"a string flag disturbs nothing", `{"id":"a/b","capabilities":{"completion_chat":"yes","audio_speech":true}}`, enum.ModelTypeSpeech, nil},
+		{"flags lose to a stated endpoint", `{"id":"a/b","endpoints":["/v1/images/generations"],"capabilities":{"audio_speech":true}}`, enum.ModelTypeImage, nil},
+		{"flags lose to nothing but beat tags", `{"id":"a/b","metadata":{"tags":["image-gen"]},"capabilities":{"completion_chat":true}}`, "", nil},
+		{"kimi image in", `{"id":"kimi/k2","supports_image_in":true,"supports_video_in":false}`, "", []enum.Modality{enum.ModalityText, enum.ModalityImage}},
+		{"kimi video in", `{"id":"kimi/k3","supports_image_in":false,"supports_video_in":true}`, "", []enum.Modality{enum.ModalityText, enum.ModalityVideo}},
+		{"kimi flags both off", `{"id":"kimi/k4","supports_image_in":false,"supports_video_in":false}`, "", []enum.Modality{enum.ModalityText}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := mustEntry(t, tc.raw).toCatalogModel()
+			if m.ModelType != tc.want {
+				t.Errorf("ModelType = %q, want %q", m.ModelType, tc.want)
+			}
+			if tc.wantInput != nil && !slices.Equal(m.InputModalities, tc.wantInput) {
+				t.Errorf("InputModalities = %v, want %v", m.InputModalities, tc.wantInput)
+			}
+		})
+	}
+}
+
+// max_context_length is Mistral's name for the context window.
+func TestCatalogModelMaxContextLength(t *testing.T) {
+	m := mustEntry(t, `{"id":"mistral/x","max_context_length":32768,"context_length":100}`).toCatalogModel()
+	if m.ContextWindow != 100 {
+		t.Fatalf("context_length still wins: %d", m.ContextWindow)
+	}
+	m = mustEntry(t, `{"id":"mistral/x","max_context_length":32768}`).toCatalogModel()
+	if m.ContextWindow != 32768 {
+		t.Fatalf("ContextWindow = %d, want 32768", m.ContextWindow)
+	}
+}
+
+// Names mark the kind only where the list states nothing.
+func TestTypeFromIDNewWords(t *testing.T) {
+	for id, want := range map[string]enum.ModelType{
+		"glm-image":            enum.ModelTypeImage,
+		"muse-image-2.0":       enum.ModelTypeImage,
+		"MiniMax-H3-Image":     enum.ModelTypeImage,
+		"doubao-seedream-5-0":  enum.ModelTypeImage,
+		"muse-video-2.0":       enum.ModelTypeVideo,
+		"cogvideox-3":          enum.ModelTypeVideo,
+		"kling-image-to-video": enum.ModelTypeVideo,
+		"glm-asr-2512":         enum.ModelTypeTranscription,
+		"gpt-5.6":              "",
+		"imagine-chat":         "",
+		"glm-5.2":              "",
+	} {
+		if got := mustEntry(t, `{"id":"`+id+`"}`).toCatalogModel().ModelType; got != want {
+			t.Errorf("%s = %q, want %q", id, got, want)
+		}
 	}
 }

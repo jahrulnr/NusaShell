@@ -77,6 +77,27 @@ const fixture = createServer(async (req, res) => {
     res.end('{"ok":true}');
     return;
   }
+  if (path === '/probe-echo') {
+    // Reports exactly what the request carried, so the test can prove a
+    // continued request went out with whole headers — a cut Cookie or a
+    // dropped 3000-char header fails here.
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({
+      cookie: req.headers.cookie ?? '',
+      big: req.headers['x-big']?.length ?? 0,
+      probe: req.headers['x-probe'] ?? '',
+    }));
+    return;
+  }
+  if (path === '/two-cookies') {
+    res.setHeader('Set-Cookie', [
+      'resp-a=1; Path=/',
+      `resp-b=${'d'.repeat(1500)}; Path=/`,
+    ]);
+    res.setHeader('Content-Type', 'application/json');
+    res.end('{"ok":true}');
+    return;
+  }
   if (path === '/') {
     res.end(shellPage);
     return;
@@ -582,7 +603,10 @@ try {
     const w = await call('fetch_wait', { ...target, timeoutMs: 1000 });
     if (!w.request) return null;
     if (match(w.request)) return w.request;
-    await call('fetch_answer', { ...target, requestId: w.request.requestId, action: 'continue' });
+    await call('fetch_answer', {
+      ...target, requestId: w.request.requestId,
+      action: w.request.stage === 'response' ? 'continueResponse' : 'continue',
+    });
     return null;
   }, 8000);
   const navigateAsync = (url) => request({ id: ++id, method: 'tools/call', params: {
@@ -675,6 +699,32 @@ try {
   assert.equal(timerRes.value, 'ok:200', `unanswered pause did not continue: ${JSON.stringify(timerRes)}`);
   console.log('fetch timer -> unanswered pause continued unchanged, fetch resolved ok:200');
 
+  // (iv-b) headers pass whole: cookies totalling over 1600 characters
+  // plus a 3000-char request header. The pause reports them uncut; the
+  // continue sends the reported headers plus X-Probe, and the fixture
+  // sees the full Cookie, the full X-Big, and the probe.
+  await evaluate(target, `document.cookie = 'ck1=' + 'a'.repeat(900) + ';path=/'; document.cookie = 'ck2=' + 'b'.repeat(800) + ';path=/'; 'ok'`);
+  const probeEval = call('evaluate', {
+    ...target,
+    expression: `fetch('/probe-echo', { headers: { 'X-Big': 'c'.repeat(3000) } }).then((r) => r.json()).then((j) => JSON.stringify(j)).catch((e) => 'rejected:' + e.name)`,
+    awaitPromise: true, live: false,
+  });
+  const probePause = await waitPause((p) => p.url.endsWith('/probe-echo'));
+  assert.equal(probePause.stage, 'request');
+  const reportedCookie = Object.entries(probePause.headers)
+    .find(([name]) => name.toLowerCase() === 'cookie')?.[1] ?? '';
+  assert.ok(reportedCookie.length > 1600, `reported Cookie was ${reportedCookie.length} chars`);
+  await call('fetch_answer', {
+    ...target, requestId: probePause.requestId, action: 'continue',
+    headers: { ...probePause.headers, 'X-Probe': '1' },
+  });
+  const probeRes = await probeEval;
+  const seen = JSON.parse(String(probeRes.value));
+  assert.equal(seen.big, 3000, `X-Big arrived as ${seen.big} chars`);
+  assert.equal(seen.probe, '1');
+  assert.equal(seen.cookie, reportedCookie, 'the server saw a different Cookie than the pause reported');
+  console.log(`fetch continue -> ${seen.cookie.length}-char Cookie and 3000-char X-Big arrived whole`);
+
   // (v) disable continues every queued pause, and a later navigation is
   // not paused at all.
   const disEval = call('evaluate', {
@@ -691,6 +741,111 @@ try {
   assert.deepEqual(await call('fetch_wait', { ...target, timeoutMs: 0 }), { request: null },
     'a pause arrived after fetch_disable');
   console.log('fetch disable -> queued pause continued, later navigation unpaused');
+
+  // #403: the Fetch domain arms once at both stages and stays armed, so
+  // fetch_enable/fetch_disable only choose which pauses reach the queue.
+  // Switching routes while a request is in flight must never fail it.
+  const fetchJsonEval = () => call('evaluate', {
+    ...target,
+    expression: `fetch('/fetch-json').then((r) => 'ok:' + r.status).catch((e) => 'rejected:' + e.name)`,
+    awaitPromise: true, live: false,
+  });
+  const fetchJsonPause = (stage) => waitPause((p) => p.url.endsWith('/fetch-json') && p.stage === stage);
+
+  // (e) disable while a request-stage pause is held: the queued pause is
+  // continued unchanged and the fetch resolves.
+  for (let i = 0; i < 12; i++) {
+    await call('fetch_enable', { ...target, responseStage: false });
+    const heldEval = fetchJsonEval();
+    const held = await fetchJsonPause('request');
+    assert.ok(held, `disable iteration ${i}: no request pause`);
+    await call('fetch_disable', target);
+    const res = await heldEval;
+    assert.equal(res.value, 'ok:200', `disable iteration ${i}: ${JSON.stringify(res)}`);
+  }
+  console.log('fetch route off -> 12/12 held request pauses survived fetch_disable, fetch resolved ok:200');
+
+  // (f) disable while a response-stage pause is held.
+  for (let i = 0; i < 12; i++) {
+    await call('fetch_enable', { ...target, responseStage: true });
+    const heldEval = fetchJsonEval();
+    const reqPause = await fetchJsonPause('request');
+    assert.ok(reqPause, `response-disable iteration ${i}: no request pause`);
+    await call('fetch_answer', { ...target, requestId: reqPause.requestId, action: 'continue' });
+    const respPause = await fetchJsonPause('response');
+    assert.ok(respPause, `response-disable iteration ${i}: no response pause`);
+    await call('fetch_disable', target);
+    const res = await heldEval;
+    assert.equal(res.value, 'ok:200', `response-disable iteration ${i}: ${JSON.stringify(res)}`);
+  }
+  console.log('fetch route off -> 12/12 held response pauses survived fetch_disable, fetch resolved ok:200');
+
+  // (g) widen request-only to both stages while a request is held: the
+  // held pause is answered, its response pause is queued and answered.
+  for (let i = 0; i < 12; i++) {
+    await call('fetch_enable', { ...target, responseStage: false });
+    const heldEval = fetchJsonEval();
+    const held = await fetchJsonPause('request');
+    assert.ok(held, `widen iteration ${i}: no request pause`);
+    await call('fetch_enable', { ...target, responseStage: true });
+    await call('fetch_answer', { ...target, requestId: held.requestId, action: 'continue' });
+    const respPause = await fetchJsonPause('response');
+    assert.ok(respPause, `widen iteration ${i}: no response pause after the stage switch`);
+    await call('fetch_answer', { ...target, requestId: respPause.requestId, action: 'continueResponse' });
+    const res = await heldEval;
+    assert.equal(res.value, 'ok:200', `widen iteration ${i}: ${JSON.stringify(res)}`);
+  }
+  console.log('fetch stage widen -> 12/12 held requests survived enable(request)->enable(both), fetch resolved ok:200');
+
+  // (h) narrow both stages to request-only while a request is held: the
+  // response pause is continued at the source and never queued.
+  for (let i = 0; i < 12; i++) {
+    await call('fetch_enable', { ...target, responseStage: true });
+    const heldEval = fetchJsonEval();
+    const held = await fetchJsonPause('request');
+    assert.ok(held, `narrow iteration ${i}: no request pause`);
+    await call('fetch_enable', { ...target, responseStage: false });
+    await call('fetch_answer', { ...target, requestId: held.requestId, action: 'continue' });
+    const res = await heldEval;
+    assert.equal(res.value, 'ok:200', `narrow iteration ${i}: ${JSON.stringify(res)}`);
+    for (let drained = 0; drained < 8; drained++) {
+      const w = await call('fetch_wait', { ...target, timeoutMs: 0 });
+      if (!w.request) break;
+      assert.equal(w.request.stage, 'request',
+        `narrow iteration ${i}: a response pause was queued after the stage switch`);
+      await call('fetch_answer', { ...target, requestId: w.request.requestId, action: 'continue' });
+    }
+  }
+  console.log('fetch stage narrow -> 12/12 held requests survived enable(both)->enable(request), no response pause queued');
+  await call('fetch_disable', target);
+
+  // (iv-c) response stage: the browser stores the cookies itself and
+  // leaves Set-Cookie out of the pause, but responseHeaders is still a
+  // list and a header the answer adds reaches the page. The answer
+  // sends the reported list plus X-Resp; the page reads it back and
+  // both cookies land in the jar.
+  await call('fetch_enable', { ...target, responseStage: true });
+  // The fetch promise lives on window so no bridge request stays open
+  // across the pause-and-answer round trip; until() polls it.
+  await evaluate(target, `window.__tc = fetch('/two-cookies').then((r) => { const x = r.headers.get('x-resp'); return new Promise((res) => setTimeout(() => res({ x, cookie: document.cookie }), 100)); }).catch((e) => 'rejected:' + e.name); 'armed'`);
+  const respPause = await waitPause((p) => p.stage === 'response' && p.url.endsWith('/two-cookies'));
+  assert.ok(Array.isArray(respPause.responseHeaders), 'responseHeaders is not a list');
+  await call('fetch_answer', {
+    ...target, requestId: respPause.requestId, action: 'continueResponse',
+    responseHeaders: [...respPause.responseHeaders, { name: 'X-Resp', value: 'yes' }],
+  });
+  const tcRes = await until(async () => {
+    const v = await evaluate(target, 'window.__tc', true).then((r) => r.value).catch(() => null);
+    return typeof v === 'string' || (v && typeof v === 'object') ? v : null;
+  });
+  assert.ok(tcRes && typeof tcRes === 'object', `two-cookies fetch did not resolve: ${JSON.stringify(tcRes)}`);
+  assert.equal(tcRes.x, 'yes', `page saw X-Resp ${JSON.stringify(tcRes.x)}`);
+  assert.ok(tcRes.cookie.includes('resp-a=1'), `resp-a missing from ${tcRes.cookie}`);
+  assert.ok(tcRes.cookie.includes('resp-b='), `resp-b missing from ${tcRes.cookie}`);
+  console.log('fetch continueResponse -> page saw X-Resp: yes, both cookies landed in document.cookie');
+  assert.deepEqual(await call('fetch_wait', { ...target, timeoutMs: 0 }), { request: null },
+    'a pause arrived after the continueResponse answer');
+  await call('fetch_disable', target);
 
   // P3b1 nav_drain: the ring records main-frame commits and in-page
   // moves. Cursor first so the assertions see only this run's events.
@@ -794,7 +949,12 @@ try {
     const tz = (await evaluate(sharedTarget, `Intl.DateTimeFormat().resolvedOptions().timeZone`)).value;
     return !ua.includes('P4C1Bot') && tz === hostTZ ? true : null;
   });
-  console.log(`identity -> custom UA and timezone applied, "" restored real UA and host timezone`);
+  // "" cleared the override, so the browser's client hints are back —
+  // a real-UA substitute would leave brands empty. 127.0.0.1 is a secure
+  // context, so userAgentData exists.
+  const brands = (await evaluate(sharedTarget, 'navigator.userAgentData ? navigator.userAgentData.brands.length : -1')).value;
+  assert.ok(brands > 0, `userAgentData.brands empty after userAgent "" restore (${brands})`);
+  console.log(`identity -> custom UA and timezone applied, "" restored real UA, host timezone, and client hints`);
 
   // (iii) profile_apply configures the tab's partition session: "" proxy
   // means direct; only unpacked extension directories load.

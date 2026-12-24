@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,12 +17,17 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
-// Fetcher fetches plugin sources.
-type Fetcher struct{}
+// Fetcher fetches plugin sources. embedded is the marketplace compiled into
+// the binary; builtin sources materialize from it without network or host
+// tools.
+type Fetcher struct {
+	embedded fs.FS
+}
 
-func NewFetcher() *Fetcher { return &Fetcher{} }
+func NewFetcher(embedded fs.FS) *Fetcher { return &Fetcher{embedded: embedded} }
 
-// Fetch materializes src. Path sources are returned in place; git and npm sources are
+// Fetch materializes src. Path sources are returned in place; builtin sources
+// are copied out of the embedded marketplace; git and npm sources are
 // materialized into a fresh temporary directory whose cleanup removes it.
 func (f *Fetcher) Fetch(ctx context.Context, src valueobject.PluginSource) (dir, revision string, cleanup func(), err error) {
 	if err := src.Validate(); err != nil {
@@ -39,6 +45,9 @@ func (f *Fetcher) Fetch(ctx context.Context, src valueobject.PluginSource) (dir,
 			return "", "", func() {}, err
 		}
 		return dir, "", func() {}, nil
+	}
+	if src.Kind == enum.PluginSourceBuiltin {
+		return f.fetchBuiltin(src)
 	}
 	tmp, err := os.MkdirTemp("", "nusashell-plugin-fetch-")
 	if err != nil {
@@ -95,6 +104,52 @@ func (f *Fetcher) Fetch(ctx context.Context, src valueobject.PluginSource) (dir,
 		return fail(err)
 	}
 	return dir, revision, cleanup, nil
+}
+
+// fetchBuiltin copies one package folder out of the embedded marketplace into
+// a fresh temporary directory. There is no revision: the package ships with
+// the binary, so its manifest version is the identity.
+func (f *Fetcher) fetchBuiltin(src valueobject.PluginSource) (dir, revision string, cleanup func(), err error) {
+	if f.embedded == nil {
+		return "", "", func() {}, fmt.Errorf("builtin plugin %s has no embedded marketplace in this build", src.Path)
+	}
+	sub, err := fs.Sub(f.embedded, src.Path)
+	if err != nil {
+		return "", "", func() {}, fmt.Errorf("builtin plugin %s: %w", src.Path, err)
+	}
+	if _, err := fs.Stat(sub, "."); err != nil {
+		return "", "", func() {}, fmt.Errorf("builtin plugin %s is not in the embedded marketplace", src.Path)
+	}
+	tmp, err := os.MkdirTemp("", "nusashell-plugin-builtin-")
+	if err != nil {
+		return "", "", func() {}, err
+	}
+	cleanup = func() { _ = os.RemoveAll(tmp) }
+	fail := func(err error) (string, string, func(), error) {
+		cleanup()
+		return "", "", func() {}, err
+	}
+	err = fs.WalkDir(sub, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(tmp, filepath.FromSlash(p))
+		if d.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		body, err := fs.ReadFile(sub, p)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, body, 0o644)
+	})
+	if err != nil {
+		return fail(fmt.Errorf("builtin plugin %s: %w", src.Path, err))
+	}
+	return tmp, "", cleanup, nil
 }
 
 func fetchNPM(ctx context.Context, tmp string, src valueobject.PluginSource) (string, error) {

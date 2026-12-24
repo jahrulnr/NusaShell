@@ -81,6 +81,11 @@ export function Header({ room: r, pane, setPane }) {
       <${LabelChip} room=${r} />
       ${r.info?.memoryOff && html`<span class="hidden sm:flex items-center gap-1 text-[11px] text-faint shrink-0" title="Memory is off for this thread">
         <${Icon} name="shield" size=${12} /> No memory</span>`}
+      ${r.info?.sandboxed && html`<span class="inline-flex items-center gap-1 h-5 px-1.5 rounded-md bg-accent/15 text-accent text-[10.5px] font-semibold uppercase tracking-[0.06em] shrink-0 max-w-28 sm:max-w-none"
+        title="Commands and file tools reach only this project's folders. No browser, computer use, plugins, memory, or your profile. The internet stays open."><span class="truncate">Sandboxed</span></span>`}
+      ${r.info?.localModels?.only && html`<span class="inline-flex items-center gap-1 h-5 px-1.5 rounded-md bg-accent/15 text-accent text-[10.5px] font-semibold shrink-0 max-w-28 sm:max-w-none"
+        title="Commands, web tools, the browser, MCP servers, and chat channels can still send data out. What was sent before is not recalled."
+        aria-label="Local models only"><${Icon} name="shield" size=${11} class="shrink-0" /><span class="truncate">Local models only</span></span>`}
       ${ws && html`<span class="hidden sm:flex items-center gap-1.5 text-[13px] text-faint min-w-0" title=${ws}>
         <${Icon} name="folder" size=${14} /><span class="truncate max-w-56">${ws.split('/').pop()}</span>
       </span>`}

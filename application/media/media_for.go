@@ -55,6 +55,11 @@ func (a *App) EmbedFor(ctx context.Context, providerID, modelID string, texts []
 	if err != nil {
 		return nil, "", err
 	}
+	if a.gate != nil {
+		if err := a.gate.Admit(ctx, prov, model); err != nil {
+			return nil, "", err
+		}
+	}
 	bearer, err := a.bearer(ctx, prov)
 	if err != nil {
 		return nil, "", err
@@ -84,6 +89,11 @@ func (a *App) RerankFor(ctx context.Context, providerID, modelID, query string, 
 	prov, model, err := a.forModel(ctx, providerID, modelID, "rerank", enum.ModelTypeRerank, func(r Roles) Assignment { return r.Rerank })
 	if err != nil {
 		return nil, "", err
+	}
+	if a.gate != nil {
+		if err := a.gate.Admit(ctx, prov, model); err != nil {
+			return nil, "", err
+		}
 	}
 	bearer, err := a.bearer(ctx, prov)
 	if err != nil {
@@ -173,6 +183,11 @@ func (a *App) GenerateMusicFor(ctx context.Context, providerID, modelID string, 
 // transcribe runs the shared transcription call after its caller has resolved the model.
 // It applies saved defaults only to empty request fields and records the call duration.
 func (a *App) transcribe(ctx context.Context, prov *aggregate.Provider, model entity.Model, req dservice.TranscriptionRequest) (string, error) {
+	if a.gate != nil {
+		if err := a.gate.Admit(ctx, prov, model); err != nil {
+			return "", err
+		}
+	}
 	bearer, err := a.bearer(ctx, prov)
 	if err != nil {
 		return "", err
@@ -294,6 +309,11 @@ func (a *App) Describe(ctx context.Context, providerID, modelID string, req Desc
 		}
 		if !roles.ReadingConsent {
 			return Description{}, apperror.New(409, fmt.Sprintf("sending files to %s / %s is off — turn on media.reading_consent in Settings → Models", prov.ID(), model.ID()), nil)
+		}
+		if a.gate != nil {
+			if err := a.gate.Admit(ctx, prov, model); err != nil {
+				return Description{}, err
+			}
 		}
 		bearer, err := a.bearer(ctx, prov)
 		if err != nil {

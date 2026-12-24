@@ -11,6 +11,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
 	"log/slog"
 	"path/filepath"
@@ -18,6 +19,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	applocalmodel "github.com/jahrulnr/nusashell/application/localmodel"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
@@ -41,18 +44,25 @@ const (
 // Service is the meaning-search use case behind the file tool's meaning
 // parameter and the consent endpoints.
 type Service struct {
-	store drepo.FileVectorStore
-	files drepo.Workspace
-	tree  drepo.FileTree
-	embed dservice.Embedder
-	log   *slog.Logger
+	store    drepo.FileVectorStore
+	files    drepo.Workspace
+	tree     drepo.FileTree
+	embed    dservice.Embedder
+	projects projectLister
+	log      *slog.Logger
 }
 
-func New(store drepo.FileVectorStore, files drepo.Workspace, tree drepo.FileTree, embed dservice.Embedder, log *slog.Logger) *Service {
+// projectLister is the narrow project read the content declaration needs:
+// which projects own a folder overlapping the searched root.
+type projectLister interface {
+	List(ctx context.Context) ([]aggregate.Project, error)
+}
+
+func New(store drepo.FileVectorStore, files drepo.Workspace, tree drepo.FileTree, embed dservice.Embedder, projects projectLister, log *slog.Logger) *Service {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Service{store: store, files: files, tree: tree, embed: embed, log: log}
+	return &Service{store: store, files: files, tree: tree, embed: embed, projects: projects, log: log}
 }
 
 // Result is one meaning query's answer: the state line the tool prints,
@@ -129,9 +139,19 @@ func (s *Service) Meaning(ctx context.Context, root, query string, include func(
 	if !on {
 		return Result{State: "no_consent"}, nil
 	}
+	// The query and every chunk embed below carry the folder's words;
+	// projects whose folders overlap root declare their content so the
+	// local-models-only gate can refuse a cloud embedder for them. The
+	// room's own project rides the context already.
+	ctx, err = s.declareContent(ctx, root)
+	if err != nil {
+		return Result{State: "unavailable"}, nil
+	}
 	qvecs, model, err := s.embed.Embed(ctx, []string{query}, dservice.EmbedQuery)
 	if err != nil {
-		s.log.Warn("filesearch: could not embed the query", "err", err)
+		if !errors.Is(err, applocalmodel.ErrRefused) {
+			s.log.Warn("filesearch: could not embed the query", "err", err)
+		}
 		return Result{State: "unavailable"}, nil
 	}
 	if model == "" || len(qvecs) != 1 {
@@ -322,7 +342,9 @@ func (s *Service) embedBatch(ctx context.Context, root string, batch []embedItem
 	}
 	vecs, model, err := s.embed.Embed(ctx, texts, dservice.EmbedDocument)
 	if err != nil {
-		s.log.Warn("filesearch: could not embed chunks", "err", err)
+		if !errors.Is(err, applocalmodel.ErrRefused) {
+			s.log.Warn("filesearch: could not embed chunks", "err", err)
+		}
 		return
 	}
 	if model == "" {
@@ -377,4 +399,23 @@ func (s *Service) passage(session drepo.WorkspaceSession, path string, startLine
 		return "", false
 	}
 	return strings.Join(lines[startLine-1:min(endLine, len(lines))], "\n"), true
+}
+
+// declareContent adds every project whose folder overlaps root to the
+// call's declared content. The project read is required: a nil dependency
+// or a failed list means the declaration cannot be trusted, so the caller
+// reports the search unavailable rather than declare less than it carries.
+func (s *Service) declareContent(ctx context.Context, root string) (context.Context, error) {
+	if s.projects == nil {
+		return ctx, errors.New("filesearch: project listing unavailable")
+	}
+	list, err := s.projects.List(ctx)
+	if err != nil {
+		return ctx, err
+	}
+	ids := dservice.ProjectsHolding(list, root)
+	if len(ids) == 0 {
+		return ctx, nil
+	}
+	return dservice.WithContentOf(ctx, ids...), nil
 }

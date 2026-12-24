@@ -129,7 +129,7 @@ func (j *Edit) Execute(execCtx context.Context) (err error) {
 		if err != nil {
 			return err // 404 — a room that isn't there has nothing to edit
 		}
-		j.fact.loaded(conv)
+		j.fact.loaded(ctx, conv, d.Projects)
 		// The session the agent holds for the room goes with the rewrite;
 		// remember it to remove once the agent has a new one.
 		prevAgent, prevSession := conv.AgentID(), conv.AgentSession()

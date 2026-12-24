@@ -49,6 +49,7 @@ type App struct {
 	decide       dservice.DecisionModelService
 	calls        drepo.ModelCalls
 	credentials  appprovider.CredentialResolver
+	gate         LocalGate
 	model        func() (providerID, modelID string)
 	contactNames ContactNames
 	timeout      time.Duration
@@ -57,16 +58,23 @@ type App struct {
 	log          *slog.Logger
 }
 
+// LocalGate is the narrow admission check run before credentials resolve:
+// a refused guard model never reaches the provider, token refresh included.
+// Composition always wires it; nil admits for tests.
+type LocalGate interface {
+	Admit(ctx context.Context, prov *aggregate.Provider, model entity.Model) error
+}
+
 // New wires the use case. model is read on every check, so a Settings
 // change applies at once; an empty answer means no guard model and every
 // check is a deny. calls nil records no telemetry. credentials resolves
 // the bearer material the decision call sends. The call timeout is 20s.
-func New(audit drepo.GuardAudit, providers drepo.Provider, decide dservice.DecisionModelService, calls drepo.ModelCalls, credentials appprovider.CredentialResolver, model func() (providerID, modelID string), log *slog.Logger) *App {
+func New(audit drepo.GuardAudit, providers drepo.Provider, decide dservice.DecisionModelService, calls drepo.ModelCalls, credentials appprovider.CredentialResolver, gate LocalGate, model func() (providerID, modelID string), log *slog.Logger) *App {
 	if log == nil {
 		log = slog.Default()
 	}
 	return &App{
-		audit: audit, providers: providers, decide: decide, calls: calls, credentials: credentials, model: model,
+		audit: audit, providers: providers, decide: decide, calls: calls, credentials: credentials, gate: gate, model: model,
 		timeout: 20 * time.Second, now: time.Now,
 		newID: func() string {
 			id, err := valueobject.NewID("guard", "")
@@ -154,6 +162,17 @@ func (a *App) Check(ctx context.Context, q valueobject.GuardQuery) valueobject.G
 			State:        state,
 			Instructions: prompt.SystemPrompt("guard") + ownerPrompt,
 			Criteria:     guardCriteria,
+		}
+		if a.gate != nil {
+			if err := a.gate.Admit(ctx, prov, model); err != nil {
+				// A refused model is a failed check, like a dead credential:
+				// the guard denies rather than guess, and no request leaves.
+				decision.Verdict = enum.GuardDeny
+				decision.Reason = "guard call failed"
+				decision.Failed = true
+				a.log.Warn("guard model refused by local models only", "model", modelName, "error", err)
+				break
+			}
 		}
 		key, err := a.credential(ctx, prov)
 		if err != nil {

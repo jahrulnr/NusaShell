@@ -8,6 +8,7 @@ import (
 
 	appagent "github.com/jahrulnr/nusashell/application/agent"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	"github.com/jahrulnr/nusashell/infrastructure/prompt"
 )
@@ -63,6 +64,9 @@ func (app *ConversationApp) Hello(ctx context.Context, in HelloInput) (HelloResu
 	parent := ctx
 	ctx, cancel := context.WithTimeout(parent, helloTimeout)
 	defer cancel()
+	// A greeting is owner-typed text with no room and no project behind
+	// it: it declares no project content for the local-models-only gate.
+	ctx = dservice.WithoutProjectContent(ctx)
 
 	start := time.Now()
 	user := "Language: " + language

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -252,6 +253,21 @@ func TestNativeProfileHeaderRulesFeedFetch(t *testing.T) {
 	})
 	if v := nb.fetchAnswerLog()[1].answer.Headers["X-Profile"]; v != "" {
 		t.Fatalf("non-matching URL got profile header %q", v)
+	}
+	// A long Cookie rides the answer whole — a cut one breaks sign-in.
+	bigCookie := strings.Repeat("c", 5000)
+	bigPause := nativeRoutePause("hp-3", "https://a.test/data")
+	bigPause.Headers = map[string]string{"Cookie": bigCookie}
+	nb.pushFetch("tab-1", bigPause)
+	waitNative(t, "the big-cookie answer", func() bool {
+		return len(nb.fetchAnswerLog()) == 3
+	})
+	got = nb.fetchAnswerLog()[2]
+	if got.answer.Headers["Cookie"] != bigCookie {
+		t.Fatalf("Cookie length = %d, want %d whole", len(got.answer.Headers["Cookie"]), len(bigCookie))
+	}
+	if got.answer.Headers["X-Profile"] != "work" {
+		t.Fatalf("big-cookie answer headers = %v", got.answer.Headers)
 	}
 }
 

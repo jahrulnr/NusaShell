@@ -1463,3 +1463,30 @@ func fallbackFieldsForPreview(prev ImportPreview) map[string]ImportFallback {
 	}
 	return out
 }
+
+// The sandbox mark rides the import document into the stored room
+// (#395): the digest covers it so a same-document re-import still
+// compares equal, and ImportedRoom carries it to the record writer.
+func TestImportCarriesSandboxed(t *testing.T) {
+	convs := &importConvs{}
+	app := importUseApp(convs, &planProjects{ids: map[string]bool{"p_1": true}}, &planProviders{}, &planAgents{}, config.ModelRole{})
+
+	doc := importDoc("c_sb")
+	doc.ProjectID = "p_1"
+	doc.Sandboxed = true
+	doc.Messages = []entity.Message{importMsg(t, "m1", "hello")}
+
+	prev, err := app.PreviewImport(t.Context(), doc, importFingerprint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.Import(t.Context(), doc, prev.State, importFingerprint); err != nil {
+		t.Fatal(err)
+	}
+	if convs.importCall != 1 || !convs.imported[0].Sandboxed {
+		t.Fatalf("imported room = %+v, want Sandboxed carried", convs.imported)
+	}
+	if convs.imported[0].ProjectID != "p_1" {
+		t.Fatalf("project = %q", convs.imported[0].ProjectID)
+	}
+}

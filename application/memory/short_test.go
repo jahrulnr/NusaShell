@@ -25,16 +25,17 @@ import (
 // UpdatedSince reports (newest first), the ones kept out of memory, and
 // each thread's history. It records the since it was asked with.
 type shortRooms struct {
-	updated  []string
-	off      map[string]bool
-	projects map[string]string
-	gates    map[string][2]bool
-	msgs     map[string][]entity.Message
-	since    []time.Time
+	updated   []string
+	off       map[string]bool
+	sandboxed map[string]bool
+	projects  map[string]string
+	gates     map[string][2]bool
+	msgs      map[string][]entity.Message
+	since     []time.Time
 }
 
 func (r *shortRooms) Info(_ context.Context, id string) (drepo.ConversationInfo, error) {
-	return drepo.ConversationInfo{ID: id, ProjectID: r.projects[id], MemoryOff: r.off[id]}, nil
+	return drepo.ConversationInfo{ID: id, ProjectID: r.projects[id], MemoryOff: r.off[id], Sandboxed: r.sandboxed[id]}, nil
 }
 
 func (r *shortRooms) LoadAt(_ context.Context, convID string, _, _ int) ([]entity.Message, error) {

@@ -65,4 +65,4 @@ When the server is reachable beyond this machine, NusaShell asks for an owner pa
 - If another application uses port `10994`, change the port in Settings → General and restart NusaShell.
 - On Linux, check service output with `journalctl --user -u nusashell.service -n 60 --no-pager`; on every platform the server's own log is in `<storage>/logs/server-YYYY-MM-DD.log` (last 7 days kept).
 
-Next: [connect an API model](connect-a-model.md) or [use an ACP agent](use-an-agent.md).
+Next: [connect an API model](connect-a-model.md), [use an ACP agent](use-an-agent.md), or [install a plugin](plugins.md) for skills, commands, and tools written for Claude Code, Codex, or Cursor.

@@ -19,7 +19,9 @@ import (
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	"github.com/jahrulnr/nusashell/infrastructure/prompt"
+	"github.com/jahrulnr/nusashell/infrastructure/system"
 	"github.com/jahrulnr/nusashell/infrastructure/system/sandbox"
 	"github.com/jahrulnr/nusashell/infrastructure/system/toolchain"
 )
@@ -186,21 +188,28 @@ func newConversationID() string {
 	return room.ID()
 }
 
-// buildScope resolves what a builder room's turns run under (#318). The
-// rules confine the tool surface to the staging workspace, the network,
-// and the harness runtime — no memory, no MCP, no projects — and the
-// guard stays off because the scope itself is the boundary. The sandbox
-// scope exists only where exec can be confined: the reference project's
-// folders are its read-only roots, looked up live so a deleted project
-// simply grants nothing. The host's Python and Node.js runtimes
-// (ADR-0019 §7) are granted read-only and put ahead of PATH, so a script
-// runs even when the server's PATH does not name them.
-func (e *engine) buildScope(conv *aggregate.Conversation) (appjob.BuildScope, bool) {
-	if conv == nil || conv.Build().IsZero() {
-		return appjob.BuildScope{}, false
+// roomScope resolves what a confined room's turns run under (#318,
+// #395). A builder room gets the rules that confine its turns to the
+// staging workspace, the network, and the harness runtime — no memory,
+// no MCP, no projects — and the guard stays off because the scope itself
+// is the boundary; its sandbox exists only where exec can be confined,
+// with the reference project's folders as read-only roots looked up live
+// so a deleted project simply grants nothing. A sandboxed automation's
+// room gets the same shape over the automation's project folders, and
+// there is no degraded form: a host that cannot confine, or cannot
+// confine the network without an owner password, refuses the turn. The
+// host's Python and Node.js runtimes (ADR-0019 §7) are granted
+// read-only and put ahead of PATH, so a script runs even when the
+// server's PATH does not name them.
+func (e *engine) roomScope(conv *aggregate.Conversation) (appjob.RoomScope, bool, error) {
+	if conv == nil {
+		return appjob.RoomScope{}, false, nil
+	}
+	if conv.Build().IsZero() && !conv.Sandboxed() {
+		return appjob.RoomScope{}, false, nil
 	}
 	workspace := conv.Workspace()
-	scope := appjob.BuildScope{Rules: valueobject.AccessRules{
+	scope := appjob.RoomScope{Rules: valueobject.AccessRules{
 		Tools: []valueobject.AccessCategory{
 			valueobject.AccessReadWorkspace,
 			valueobject.AccessWriteWorkspace,
@@ -211,7 +220,11 @@ func (e *engine) buildScope(conv *aggregate.Conversation) (appjob.BuildScope, bo
 		MemoryScope: valueobject.MemoryScopeNone,
 		Guard:       valueobject.GuardRules{GuardCheckpoints: valueobject.NoGuardCheckpoints},
 	}}
-	if exec := builderExec(e.auth); exec.Available {
+	exec := builderExec(e.auth)
+	if conv.Sandboxed() {
+		return e.markedScope(conv, exec)
+	}
+	if exec.Available {
 		var readOnly []string
 		if project := conv.Build().Project; project != "" {
 			if p, err := e.projectRepo.Get(context.Background(), project); err == nil {
@@ -229,7 +242,133 @@ func (e *engine) buildScope(conv *aggregate.Conversation) (appjob.BuildScope, bo
 			Path:      path,
 		}
 	}
-	return scope, true
+	return scope, true, nil
+}
+
+// sandboxFolders answers the folders a sandboxed run may touch for one
+// project (#395): the project's folders read live, or the
+// sandbox_unavailable refusal — no project, a deleted project, no
+// folders, or a folder the sandbox must never write (a root, the home
+// folder or a parent of it, the storage folder or a parent or child of
+// it). The save-time gate and every marked room's turn read the same
+// answer, so a project changed between runs is refused the same way.
+func (e *engine) sandboxFolders(ctx context.Context, projectID string) ([]string, error) {
+	unavailable := func(reason string) error {
+		return apperror.NewCoded(409, "sandbox_unavailable", reason, nil)
+	}
+	if projectID == "" {
+		return nil, unavailable("a sandboxed automation needs a project")
+	}
+	p, err := e.projectRepo.Get(ctx, projectID)
+	if err != nil {
+		if apperror.As(err).StatusCode() == apperror.StatusNotFound {
+			return nil, unavailable("the automation's project no longer exists")
+		}
+		return nil, err
+	}
+	folders := p.Folders()
+	if len(folders) == 0 {
+		return nil, unavailable("the automation's project has no folders")
+	}
+	// Resolve every folder to its real path and keep only the outermost
+	// ones before the refusals judge them: the sandbox grants what a path
+	// resolves to, so a folder swapped for a link between runs must not
+	// widen the grant to the link's target (ADR-0019 §8).
+	folders = system.OutermostFolders(folders)
+	home, _ := os.UserHomeDir()
+	for _, folder := range folders {
+		if reason := refusedSandboxFolder(folder, home, e.storageDir); reason != "" {
+			return nil, unavailable(reason)
+		}
+	}
+	return folders, nil
+}
+
+// sandboxGate is the automation save/run check (#395): the folders must
+// pass and the host must be able to confine them — where the kernel
+// cannot confine the network, only with an owner password set, because
+// the local API would otherwise answer the confined command
+// unauthenticated. There is no unconfined fallback.
+func (e *engine) sandboxGate(ctx context.Context, projectID string) error {
+	if _, err := e.sandboxFolders(ctx, projectID); err != nil {
+		return err
+	}
+	if exec := builderExec(e.auth); !exec.Available {
+		return apperror.NewCoded(409, "sandbox_unavailable", exec.Reason, nil)
+	}
+	return nil
+}
+
+// sandboxProbe answers the host's confinement capability for the
+// automation list's sandbox field.
+func (e *engine) sandboxProbe() (bool, string) {
+	exec := builderExec(e.auth)
+	return exec.Available, exec.Reason
+}
+
+// markedScope resolves a sandboxed automation room's turn (#395,
+// ADR-0019 §8): the project's folders — read live, since a project can
+// change between runs — are what the turn's file tools and exec may
+// touch, behind a private per-room folder that holds HOME and TMPDIR and
+// never lands inside the owner's project. A folder the sandbox must
+// never write, or a host that cannot confine, refuses the turn: there
+// is no unconfined fallback.
+func (e *engine) markedScope(conv *aggregate.Conversation, exec appskill.BuildExec) (appjob.RoomScope, bool, error) {
+	unavailable := func(err error) (appjob.RoomScope, bool, error) {
+		return appjob.RoomScope{}, false, err
+	}
+	folders, err := e.sandboxFolders(context.Background(), conv.ProjectID())
+	if err != nil {
+		return unavailable(err)
+	}
+	if !exec.Available {
+		return unavailable(apperror.NewCoded(409, "sandbox_unavailable", exec.Reason, nil))
+	}
+	var readOnly, path []string
+	for _, rt := range scanRuntimes(e.storageDir) {
+		readOnly = append(readOnly, rt.Root, rt.Exe)
+		path = append(path, rt.Bin)
+	}
+	// The private folder comes first: the confined command's HOME and
+	// TMPDIR land under it, never inside the owner's project.
+	private := filepath.Join(e.storageDir, "automation-sandbox", conv.ID())
+	return appjob.RoomScope{
+		Rules: valueobject.AccessRules{
+			Tools: []valueobject.AccessCategory{
+				valueobject.AccessReadWorkspace,
+				valueobject.AccessWriteWorkspace,
+				valueobject.AccessNetwork,
+			},
+			Folders:     folders,
+			Runtimes:    []enum.Runtime{enum.RuntimeHarness},
+			MemoryScope: valueobject.MemoryScopeNone,
+			Guard:       valueobject.GuardRules{GuardCheckpoints: valueobject.NoGuardCheckpoints},
+		},
+		Sandbox: &dservice.SandboxScope{
+			ReadOnly:  readOnly,
+			ReadWrite: append([]string{private}, folders...),
+			Path:      path,
+		},
+	}, true, nil
+}
+
+// refusedSandboxFolder answers why a project folder may not back a
+// sandboxed run, or "" when it may: a filesystem root, the home folder
+// or a parent of it, and the storage folder or a parent or child of it
+// are all refused — the first two would confine nothing, the last would
+// hand the run NusaShell's own data.
+func refusedSandboxFolder(folder, home, storage string) string {
+	clean := filepath.Clean(folder)
+	if filepath.Dir(clean) == clean {
+		return "the project's folder " + clean + " is a filesystem root"
+	}
+	if home != "" && system.PathWithin(clean, home) {
+		return "the project's folder " + clean + " is the home folder or a parent of it"
+	}
+	if storage != "" && (system.PathWithin(clean, storage) || system.PathWithin(storage, clean)) {
+		return "the project's folder " + clean + " overlaps NusaShell's storage folder"
+	}
+	return ""
 }
 
 // roomToolAllowlister is the production Deps.ToolAllowlist resolver: a
@@ -248,6 +387,9 @@ func roomToolAllowlister(exec func() bool) func(conv *aggregate.Conversation) ([
 				tools = slices.DeleteFunc(tools, func(name string) bool { return name == "exec" })
 			}
 			return tools, true
+		}
+		if conv.Sandboxed() {
+			return dservice.SandboxedRoomTools, true
 		}
 		if conv.ReviewOf() == "" {
 			return nil, false

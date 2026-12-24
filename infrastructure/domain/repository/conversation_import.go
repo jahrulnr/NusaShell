@@ -25,14 +25,17 @@ type ImportedRoom struct {
 	ID, Title, Label, AgentID, ProjectID, Workspace, ProviderID, ModelID string
 	Environment                                                          string
 	Pinned                                                               bool
-	AgentOptions                                                         valueobject.ConfigSelections
-	Routing                                                              *valueobject.Routing
-	Usage                                                                ImportedUsage
-	Studio                                                               enum.ModelType
-	StudioOptions                                                        valueobject.MediaOptions
-	StudioParams                                                         valueobject.StudioParams
-	CreatedAt, UpdatedAt                                                 time.Time
-	Messages                                                             []entity.Message
+	// Sandboxed carries the room's confinement mark (#395) through an
+	// import: the history it protects must never land unmarked.
+	Sandboxed            bool
+	AgentOptions         valueobject.ConfigSelections
+	Routing              *valueobject.Routing
+	Usage                ImportedUsage
+	Studio               enum.ModelType
+	StudioOptions        valueobject.MediaOptions
+	StudioParams         valueobject.StudioParams
+	CreatedAt, UpdatedAt time.Time
+	Messages             []entity.Message
 }
 
 // RoomImportVersion is the stored incarnation an ImportLive overwrite

@@ -125,6 +125,14 @@ func (r *ConversationRepository) Load(ctx context.Context, convID string) (*aggr
 	c.SetPinned(meta.Pinned)
 	c.SetResident(meta.Resident)
 	c.SetMemoryOff(meta.MemoryOff)
+	// The sandbox mark hydrates last of the binding markers: every guard
+	// SetSandboxed checks — agent, fusion, worker, review, build — is
+	// already settled, so a corrupt record fails here, not silently.
+	if meta.Sandboxed {
+		if err := c.SetSandboxed(); err != nil {
+			return nil, fmt.Errorf("conversation %s: %w", meta.ID, err)
+		}
+	}
 	c.SetTerminal(meta.Terminal)
 	if meta.Terminal == "failed" && meta.Failure != nil {
 		c.Fail(valueobject.TurnFailure{Status: meta.Failure.Status, Code: meta.Failure.Code, Message: meta.Failure.Message, At: meta.Failure.At, AfterText: meta.Failure.AfterText})

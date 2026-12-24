@@ -389,6 +389,78 @@ func TestReviewTriggerBelowCadenceCountsAndWaits(t *testing.T) {
 	}
 }
 
+// A room in a local-models-only project never feeds the cadence: the
+// review's proposals are visible to every thread, so its content may not
+// leave the rule (ADR-0021 point 5).
+func TestReviewTriggerLeavesLocalOnlyProjectOut(t *testing.T) {
+	convs, states := newReviewConvs(), newReviewStates()
+	launch := &reviewLaunch{convs: convs, states: states}
+	now := time.Now()
+	p, err := aggregate.NewProject("p_local", "Local", []string{"/work/local"}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.SetLocalModelsOnly(true)
+	conv := workRoom(t, "", p.ID(), 15, now)
+	convs.add(conv)
+	deps := reviewDeps(convs, states, launch.launch, cadence15)
+	deps.Projects = reviewProjects{p: p}
+
+	ReviewTrigger(context.Background(), deps, conv.ID(), webTurn)
+
+	if launch.count() != 0 {
+		t.Fatalf("launched %d passes for a local-only room", launch.count())
+	}
+	if _, ok, err := states.RoomIterations(context.Background(), p.ID(), conv.ID()); err != nil || ok {
+		t.Fatalf("a local-only room accrued review iterations: ok=%v err=%v", ok, err)
+	}
+	// The same room in a project without the switch still counts.
+	p2, err := aggregate.NewProject("p_open", "Open", []string{"/work/open"}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conv2 := workRoom(t, "", p2.ID(), 3, now)
+	convs.add(conv2)
+	deps.Projects = reviewProjects{p: p2}
+	ReviewTrigger(context.Background(), deps, conv2.ID(), webTurn)
+	room, ok, err := states.RoomIterations(context.Background(), p2.ID(), conv2.ID())
+	if err != nil || !ok || room.Iterations != 3 {
+		t.Fatalf("an ordinary project's room must still count: %+v ok=%v err=%v", room, ok, err)
+	}
+}
+
+// A sandboxed room's turns read untrusted input under confinement (#395):
+// they never feed the cadence and never become a pass's evidence.
+func TestReviewTriggerLeavesSandboxedRoomOut(t *testing.T) {
+	convs, states := newReviewConvs(), newReviewStates()
+	launch := &reviewLaunch{convs: convs, states: states}
+	now := time.Now()
+	conv := workRoom(t, "", "", 15, now)
+	if err := conv.SetSandboxed(); err != nil {
+		t.Fatal(err)
+	}
+	convs.add(conv)
+	deps := reviewDeps(convs, states, launch.launch, cadence15)
+
+	ReviewTrigger(context.Background(), deps, conv.ID(), webTurn)
+
+	if launch.count() != 0 {
+		t.Fatalf("launched %d passes for a sandboxed room", launch.count())
+	}
+	scope := "conv:" + conv.ID()
+	if _, ok, err := states.RoomIterations(context.Background(), scope, conv.ID()); err != nil || ok {
+		t.Fatalf("a sandboxed room accrued review iterations: ok=%v err=%v", ok, err)
+	}
+	// An ordinary room still counts.
+	plain := workRoom(t, "", "", 3, now)
+	convs.add(plain)
+	ReviewTrigger(context.Background(), deps, plain.ID(), webTurn)
+	room, ok, err := states.RoomIterations(context.Background(), "conv:"+plain.ID(), plain.ID())
+	if err != nil || !ok || room.Iterations != 3 {
+		t.Fatalf("an ordinary room must still count: %+v ok=%v err=%v", room, ok, err)
+	}
+}
+
 func TestReviewTriggerAtCadenceLaunchesExactlyOnePass(t *testing.T) {
 	convs, states := newReviewConvs(), newReviewStates()
 	launch := &reviewLaunch{convs: convs, states: states}

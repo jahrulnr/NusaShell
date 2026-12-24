@@ -39,6 +39,11 @@ func audio(prov *aggregate.Provider, media enum.ModelType) valueobject.MediaCapa
 			{Key: "instructions", Label: "Delivery", Kind: valueobject.MediaOptionString,
 				Description: "How to read the text, such as calm and slow. It is placed before the text."},
 		}
+	case media == enum.ModelTypeSpeech && enum.Mistral.MatchesEndpoint(prov.Endpoint()):
+		opts = []valueobject.MediaOptionDescriptor{
+			{Key: "voice", Label: "Voice", Kind: valueobject.MediaOptionString, MaxLength: 64,
+				Description: "A Mistral voice id. Empty uses the provider's default."},
+		}
 	default:
 		opts = []valueobject.MediaOptionDescriptor{
 			{Key: "voice", Label: "Voice", Kind: valueobject.MediaOptionString, MaxLength: 64,

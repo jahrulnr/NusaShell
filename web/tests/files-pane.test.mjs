@@ -879,3 +879,57 @@ test('Delete during a running action toasts the refusal instead of silently retu
   await until(() => !filesSnapshot().action, 'the action never finished');
   unmount(host);
 });
+
+// ---------- context menu waits for the button release (ticket #401) ----------
+
+// Linux and macOS fire contextmenu on press; the menu is a popover="auto",
+// so one opened while the button is still down is light-dismissed by the
+// release that follows. The pane opens it on pointerup instead; Windows
+// and the keyboard report buttons: 0 and open at once.
+
+// areaEl is the list container carrying the empty-space onContextMenu —
+// the role="list" node sits inside it.
+const areaEl = (host) => listEl(host).closest('.relative');
+const pointer = (type) => doc.dispatchEvent(new Ev(type, { bubbles: true }));
+
+test('a row right-click with the button held opens the menu on release', async () => {
+  const { host } = await mountPane({ '/w': [entry('/w', 'a.txt')] });
+  await until(() => row(host, '/w/a.txt'), 'rows never rendered');
+  fire(row(host, '/w/a.txt'), 'ContextMenu', { buttons: 2, clientX: 8, clientY: 8 });
+  await sleep(20);
+  assert.equal(buttons(host, 'Rename').length, 0, 'the menu opened while the button was still down');
+  pointer('pointerup');
+  await until(() => buttons(host, 'Rename').length === 1, 'the menu never opened on release');
+  unmount(host);
+});
+
+test('a row right-click with no button down opens the menu at once', async () => {
+  const { host } = await mountPane({ '/w': [entry('/w', 'a.txt')] });
+  await until(() => row(host, '/w/a.txt'), 'rows never rendered');
+  fire(row(host, '/w/a.txt'), 'ContextMenu', { buttons: 0, clientX: 8, clientY: 8 });
+  await until(() => buttons(host, 'Rename').length === 1, 'the menu never opened');
+  unmount(host);
+});
+
+test('the empty-space menu also waits for the release', async () => {
+  const { host } = await mountPane({ '/w': [entry('/w', 'a.txt')] });
+  await until(() => row(host, '/w/a.txt'), 'rows never rendered');
+  fire(areaEl(host), 'ContextMenu', { buttons: 2, clientX: 8, clientY: 8 });
+  await sleep(20);
+  assert.equal(buttons(host, 'New folder').length, 0, 'the empty menu opened while the button was still down');
+  pointer('pointerup');
+  await until(() => buttons(host, 'New folder').length === 1, 'the empty menu never opened on release');
+  unmount(host);
+});
+
+test('a pointercancel instead of pointerup opens no menu', async () => {
+  const { host } = await mountPane({ '/w': [entry('/w', 'a.txt')] });
+  await until(() => row(host, '/w/a.txt'), 'rows never rendered');
+  fire(row(host, '/w/a.txt'), 'ContextMenu', { buttons: 2, clientX: 8, clientY: 8 });
+  await sleep(20);
+  pointer('pointercancel');
+  pointer('pointerup');
+  await sleep(30);
+  assert.equal(buttons(host, 'Rename').length, 0, 'the menu opened after a cancel');
+  unmount(host);
+});

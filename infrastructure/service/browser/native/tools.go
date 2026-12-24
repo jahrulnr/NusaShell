@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
-	"sort"
 	"strings"
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
@@ -769,17 +768,18 @@ type promptJSON struct {
 	Realm  string `json:"realm"`
 }
 
-// fetchPauseJSON is the bridge's pause wire shape; headers arrive as
-// objects and become the domain's plain types here.
+// fetchPauseJSON is the bridge's pause wire shape; request headers
+// arrive as an object and response headers as a {name, value} list, and
+// both pass through whole — a repeated name must survive.
 type fetchPauseJSON struct {
-	RequestID       string            `json:"requestId"`
-	Stage           string            `json:"stage"`
-	URL             string            `json:"url"`
-	Method          string            `json:"method"`
-	ResourceType    string            `json:"resourceType"`
-	Headers         map[string]string `json:"headers"`
-	ResponseStatus  int               `json:"responseStatus"`
-	ResponseHeaders map[string]string `json:"responseHeaders"`
+	RequestID       string                 `json:"requestId"`
+	Stage           string                 `json:"stage"`
+	URL             string                 `json:"url"`
+	Method          string                 `json:"method"`
+	ResourceType    string                 `json:"resourceType"`
+	Headers         map[string]string      `json:"headers"`
+	ResponseStatus  int                    `json:"responseStatus"`
+	ResponseHeaders []dservice.HeaderEntry `json:"responseHeaders"`
 }
 
 func (p fetchPauseJSON) pause() (*dservice.NativeFetchPause, error) {
@@ -797,27 +797,9 @@ func (p fetchPauseJSON) pause() (*dservice.NativeFetchPause, error) {
 	}
 	if p.Stage == "response" {
 		pause.ResponseStatus = p.ResponseStatus
-		pause.ResponseHeaders = sortedHeaderEntries(p.ResponseHeaders)
+		pause.ResponseHeaders = p.ResponseHeaders
 	}
 	return pause, nil
-}
-
-// sortedHeaderEntries renders a header object as entries sorted by name
-// so the same set always produces the same order.
-func sortedHeaderEntries(h map[string]string) []dservice.HeaderEntry {
-	if len(h) == 0 {
-		return nil
-	}
-	names := make([]string, 0, len(h))
-	for k := range h {
-		names = append(names, k)
-	}
-	sort.Strings(names)
-	out := make([]dservice.HeaderEntry, 0, len(names))
-	for _, k := range names {
-		out = append(out, dservice.HeaderEntry{Name: k, Value: h[k]})
-	}
-	return out
 }
 
 // toolResult is the tools/call result: content blocks, the typed

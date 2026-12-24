@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"runtime"
 	"syscall"
 
 	"github.com/landlock-lsm/go-landlock/landlock"
@@ -28,6 +29,9 @@ func Probe() Capabilities {
 	}
 	if abi < 1 {
 		return Capabilities{Reason: "the kernel reports Landlock ABI 0: no Landlock support"}
+	}
+	if !seccompSupported() {
+		return Capabilities{Reason: "no socket filter for " + runtime.GOARCH}
 	}
 	return Capabilities{
 		Available:       true,
@@ -90,6 +94,20 @@ func Main(args []string) error {
 		if err := cfg.RestrictNet(net...); err != nil {
 			return fmt.Errorf("sandbox: cannot restrict the network: %w", err)
 		}
+	}
+	// Landlock ABI 6 adds the scoped restrictions — signals and abstract
+	// Unix sockets reach only a domain at least as privileged — which is
+	// what stops a confined command signalling or socket-pairing with a
+	// process outside it. BestEffort makes it a no-op below ABI 6.
+	if err := landlock.V11.BestEffort().RestrictScoped(); err != nil {
+		return fmt.Errorf("sandbox: cannot restrict IPC scopes: %w", err)
+	}
+	// The seccomp filter of ADR-0019 §2: no AF_UNIX socket(2), no
+	// io_uring_setup, no foreign-arch calls. Landlock cannot see
+	// connect(2) on a Unix socket file, so this is the layer that keeps
+	// /var/run/docker.sock and the user's systemd out of reach.
+	if err := installSocketFilter(); err != nil {
+		return err
 	}
 
 	// The policy has done its job; the command must not see it.

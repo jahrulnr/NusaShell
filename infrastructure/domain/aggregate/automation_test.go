@@ -299,3 +299,114 @@ func TestAutomationFusionRuntime(t *testing.T) {
 		t.Fatalf("leaving the fusion starts a new kept thread: %v %q", err, a.ConversationID())
 	}
 }
+
+// A sandboxed automation needs a project — its folders are what a run may
+// touch — and a runtime the harness drives itself: an agent runs its own
+// tools the sandbox does not cover, and a fusion may lead or delegate to
+// one. Flipping the switch in either direction drops the kept thread, so
+// confined and unconfined history never share a room (#395).
+func TestAutomationSandboxed(t *testing.T) {
+	now := time.Date(2026, 11, 22, 8, 0, 0, 0, time.UTC)
+	a, err := NewAutomation("", "Brief", "Summarize", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Sandboxed() {
+		t.Fatal("a fresh automation must not be sandboxed")
+	}
+
+	// No project yet.
+	if err := a.SetRuntime("", "openrouter", "openrouter/auto", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetSandboxed(true); err == nil || !strings.Contains(err.Error(), "needs a project") {
+		t.Fatalf("sandboxed without a project = %v", err)
+	}
+	a.SetProject("p_work")
+	if err := a.SetSandboxed(true); err != nil {
+		t.Fatalf("harness runtime + project must sandbox: %v", err)
+	}
+	if !a.Sandboxed() {
+		t.Fatal("SetSandboxed(true) did not land")
+	}
+
+	// Agent and fusion runtimes refuse — at the runtime move itself, so
+	// the sandboxed ⇒ harness-runtime invariant can never be left half
+	// applied in memory.
+	if err := a.SetRuntime("claude", "", "", ""); err == nil || !strings.Contains(err.Error(), "cannot run on an agent or a fusion") {
+		t.Fatalf("agent runtime on a sandboxed automation = %v", err)
+	}
+	if a.AgentID() != "" || !a.Sandboxed() {
+		t.Fatalf("state after refusal: sandboxed=%v agent=%q", a.Sandboxed(), a.AgentID())
+	}
+	if err := a.SetRuntime("", "", "", "fus_1"); err == nil {
+		t.Fatal("fusion runtime on a sandboxed automation must be refused")
+	}
+	// And SetSandboxed itself refuses the same runtimes for a document
+	// that arrives with them already bound.
+	b, err := NewAutomation("", "Brief", "Summarize", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.SetRuntime("claude", "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	b.SetProject("p_work")
+	if err := b.SetSandboxed(true); err == nil || !strings.Contains(err.Error(), "cannot run on an agent") {
+		t.Fatalf("SetSandboxed over an agent = %v", err)
+	}
+	if err := a.SetRuntime("", "openrouter", "openrouter/auto", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	// The kept thread drops on every flip.
+	a.SetThread(enum.AutomationThreadSame)
+	a.KeepConversation("c_kept")
+	if err := a.SetSandboxed(false); err != nil {
+		t.Fatal(err)
+	}
+	if a.ConversationID() != "" {
+		t.Fatal("turning the sandbox off must drop the kept thread")
+	}
+	a.KeepConversation("c_kept2")
+	if err := a.SetSandboxed(true); err != nil {
+		t.Fatal(err)
+	}
+	if a.ConversationID() != "" {
+		t.Fatal("turning the sandbox on must drop the kept thread")
+	}
+	// An unchanged value keeps it.
+	a.KeepConversation("c_kept3")
+	if err := a.SetSandboxed(true); err != nil {
+		t.Fatal(err)
+	}
+	if a.ConversationID() != "c_kept3" {
+		t.Fatal("an unchanged sandboxed value must keep the kept thread")
+	}
+
+	// A project change on a sandboxed automation starts a new kept
+	// thread: the kept room is marked and bound to its project, and a
+	// marked room cannot move — reusing it would fail every run
+	// (#395 review).
+	a.KeepConversation("c_kept4")
+	a.SetProject("p_other")
+	if a.ConversationID() != "" {
+		t.Fatal("a project change on a sandboxed automation must drop the kept thread")
+	}
+	a.KeepConversation("c_kept5")
+	a.SetProject("p_other")
+	if a.ConversationID() != "c_kept5" {
+		t.Fatal("an unchanged project must keep the kept thread")
+	}
+
+	// The same change on an unmarked automation keeps its thread — the
+	// rule is the mark's, not the project's.
+	if err := a.SetSandboxed(false); err != nil {
+		t.Fatal(err)
+	}
+	a.KeepConversation("c_plain")
+	a.SetProject("p_third")
+	if a.ConversationID() != "c_plain" {
+		t.Fatal("an unmarked automation's project change must keep the kept thread")
+	}
+}

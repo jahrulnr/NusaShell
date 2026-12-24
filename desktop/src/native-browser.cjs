@@ -236,6 +236,15 @@ const FETCH_QUEUE_CAP = 256;
 const FETCH_PAUSE_TIMEOUT_MS = 10000;
 const FETCH_SEND_MS = 5000;
 
+// Chromium fails the requests it has just released when Fetch.disable or
+// another Fetch.enable follows. So a tab is armed once, at both stages, and
+// stays armed until it closes: fetchEnable and fetchDisable only choose which
+// pauses the Core sees, and fetchPause continues the rest at once.
+const FETCH_PATTERNS = [
+  { urlPattern: '*', requestStage: 'Request' },
+  { urlPattern: '*', requestStage: 'Response' },
+];
+
 const netText = (value, cap) => String(value ?? '').slice(0, cap);
 
 // ringPush/ringDrain are the per-tab event rings' shared bookkeeping:
@@ -427,48 +436,12 @@ async function loadIcon(browsingSession, link) {
   return Buffer.concat(parts);
 }
 
-// fetchHeadersObject folds a {name: value} header map into the contract
-// shape — at most 64 entries, values at most 1024 chars, the same bounds
-// the route contract puts on header lists.
-function fetchHeadersObject(input) {
-  const out = {};
-  let count = 0;
-  for (const [name, value] of Object.entries(input || {})) {
-    if (count >= 64) break;
-    out[name] = netText(value, 1024);
-    count += 1;
-  }
-  return out;
-}
-
-// fetchHeadersArray keeps the CDP HeaderEntry list form, capped the same
-// way; fetchHeadersObjectOf turns it back into the contract's object for
-// the wire.
-function fetchHeadersArray(input) {
-  const out = [];
-  for (const header of input || []) {
-    if (out.length >= 64) break;
-    if (header && typeof header.name === 'string') {
-      out.push({ name: netText(header.name, 256), value: netText(header.value, 1024) });
-    }
-  }
-  return out;
-}
-
-function fetchHeadersObjectOf(list) {
-  const out = {};
-  for (const header of list || []) {
-    if (Object.keys(out).length >= 64) break;
-    if (header && typeof header.name === 'string') out[header.name] = netText(header.value, 1024);
-  }
-  return out;
-}
-
 // fetchHeadersList is the answer direction: the contract's header object
-// becomes the CDP HeaderEntry array Fetch.fulfillRequest,
-// Fetch.continueRequest, and Fetch.continueResponse all take.
+// becomes the CDP HeaderEntry array Fetch.fulfillRequest and
+// Fetch.continueRequest take. Nothing is cut — a truncated Cookie breaks
+// the site's sign-in.
 function fetchHeadersList(obj) {
-  return Object.entries(obj || {}).slice(0, 64).map(([name, value]) => ({ name, value: String(value) }));
+  return Object.entries(obj || {}).map(([name, value]) => ({ name, value: String(value) }));
 }
 
 // fetchSend is the safety continue's transport: fire-and-forget with a
@@ -479,16 +452,12 @@ function fetchSend(tab, method, params) {
 }
 
 // fetchContinueUnchanged answers a pause with no rule applied: a plain
-// continue at request stage, or continueResponse carrying the paused
-// status and headers back at response stage — Chrome pairs code and
-// headers, so both go together.
+// continue at request stage, or a bare continueResponse at response
+// stage — a response continued without code and headers goes on as it
+// came.
 function fetchContinueUnchanged(tab, entry) {
   if (entry.stage === 'response') {
-    return fetchSend(tab, 'Fetch.continueResponse', {
-      requestId: entry.cdpId,
-      responseStatusCode: entry.responseStatus,
-      responseHeaders: entry.responseHeaders,
-    });
+    return fetchSend(tab, 'Fetch.continueResponse', { requestId: entry.cdpId });
   }
   return fetchSend(tab, 'Fetch.continueRequest', { requestId: entry.cdpId });
 }
@@ -529,7 +498,7 @@ function fetchPublic(entry) {
   };
   if (entry.stage === 'response') {
     request.responseStatus = entry.responseStatus;
-    request.responseHeaders = fetchHeadersObjectOf(entry.responseHeaders);
+    request.responseHeaders = entry.responseHeaders;
   }
   return request;
 }
@@ -538,7 +507,8 @@ function fetchPublic(entry) {
 // The bridge requestId is a per-tab counter plus the CDP id, so a CDP id
 // Chromium reuses can never match a stale answer. Stage detection mirrors
 // chromedp: a nonzero responseStatusCode or a responseErrorReason means
-// the response stage.
+// the response stage. A pause the Core did not ask for is continued at
+// once and never queued.
 function fetchPause(tab, params) {
   const state = tab.fetch;
   if (!state) return;
@@ -546,6 +516,10 @@ function fetchPause(tab, params) {
   const cdpId = netText(p.requestId, 128);
   if (!cdpId) return;
   const responseStage = (p.responseStatusCode ?? 0) !== 0 || (p.responseErrorReason ?? '') !== '';
+  if (!state.enabled || (responseStage && !state.responseStage)) {
+    void fetchContinueUnchanged(tab, { cdpId, stage: responseStage ? 'response' : 'request' });
+    return;
+  }
   const entry = {
     requestId: '',
     cdpId,
@@ -553,13 +527,13 @@ function fetchPause(tab, params) {
     url: netText(p.request?.url, 4096),
     method: netText(p.request?.method, 16),
     resourceType: netText(p.resourceType, 32),
-    headers: fetchHeadersObject(p.request?.headers),
+    headers: { ...p.request?.headers },
     delivered: false,
     timer: null,
   };
   if (responseStage) {
     entry.responseStatus = Number.isInteger(p.responseStatusCode) ? p.responseStatusCode : 0;
-    entry.responseHeaders = fetchHeadersArray(p.responseHeaders);
+    entry.responseHeaders = p.responseHeaders ?? [];
   }
   state.seq += 1;
   entry.requestId = `f${state.seq}-${cdpId}`.slice(0, 128);
@@ -662,11 +636,13 @@ function fetchAnswerPlan(entry, args) {
     case 'continueResponse':
       return {
         method: 'Fetch.continueResponse',
-        params: {
-          requestId: entry.cdpId,
-          responseStatusCode: entry.responseStatus,
-          responseHeaders: args.responseHeaders ? fetchHeadersList(args.responseHeaders) : entry.responseHeaders,
-        },
+        params: args.responseHeaders !== undefined
+          ? {
+            requestId: entry.cdpId,
+            responseCode: entry.responseStatus,
+            responseHeaders: args.responseHeaders,
+          }
+          : { requestId: entry.cdpId },
       };
     default:
       throw new BrowserToolError(`invalid_arguments: unknown fetch action "${args.action}"`);
@@ -825,14 +801,15 @@ class ProfileSessions {
 }
 
 // identityCommands is the pure half of identity: the CDP calls that set
-// the tab's user agent, locale, and timezone overrides. An empty user
-// agent resolves to the tab's real UA captured at open — the same value
-// device restores to, so the two ops stay consistent. Empty locale sends
-// no param (optional — clears the override); timezoneId is a required
-// param whose empty string is the documented clear.
-function identityCommands({ userAgent, locale, timezone, realUserAgent }) {
+// the tab's user agent, locale, and timezone overrides. The user agent
+// goes as received: "" clears the override, which also restores the
+// browser's client hints — substituting the tab's real UA would keep
+// them emptied. Empty locale sends no param (optional — clears the
+// override); timezoneId is a required param whose empty string is the
+// documented clear.
+function identityCommands({ userAgent, locale, timezone }) {
   return [
-    { method: 'Emulation.setUserAgentOverride', params: { userAgent: userAgent === '' ? realUserAgent : userAgent } },
+    { method: 'Emulation.setUserAgentOverride', params: { userAgent } },
     { method: 'Emulation.setLocaleOverride', params: locale === '' ? {} : { locale } },
     { method: 'Emulation.setTimezoneOverride', params: { timezoneId: timezone } },
   ];
@@ -1101,8 +1078,7 @@ class NativeBrowser {
       appliedScale: null, appliedSize: '', stashed: false, paneSize: null,
       view, contents, busy: false, sendingMouse: false, agentPress: false, blank: true,
       net: { seq: 0, events: [] }, nav: { seq: 0, events: [] },
-      userAgent: contents.getUserAgent(),
-      fetch: { queue: [], waiter: null, seq: 0, pauseMs: this.#fetchPauseMs },
+      fetch: { queue: [], waiter: null, seq: 0, pauseMs: this.#fetchPauseMs, armed: false, enabled: false, responseStage: false },
       certificate: null, certificateFingerprint: null, authPrompt: null, navTarget: null, loadError: null,
       icon: null, iconOrigin: null, iconSeq: 0,
     };
@@ -1235,7 +1211,6 @@ class NativeBrowser {
       const target = pageURL(details.url);
       if (target) tab.navTarget = target.href;
       tab.device = { ...opener.device };
-      tab.userAgent = opener.userAgent;
       tab.paneSize = opener.paneSize ? { ...opener.paneSize } : null;
       for (const [method, params] of opener.emulation) {
         const copied = { ...params };
@@ -1673,9 +1648,9 @@ class NativeBrowser {
       const touchParams = { enabled: touch };
       await this.#send(tab, 'Emulation.setTouchEmulationEnabled', touchParams);
       tab.emulation.set('Emulation.setTouchEmulationEnabled', touchParams);
-      // An empty userAgent restores the tab's real UA, captured at open
-      // before any override: userAgent "" is not a valid CDP override.
-      const uaParams = { userAgent: userAgent === '' ? tab.userAgent : userAgent };
+      // An empty userAgent clears the override, which also restores the
+      // browser's client hints: "" is sent as received, not substituted.
+      const uaParams = { userAgent };
       await this.#send(tab, 'Emulation.setUserAgentOverride', uaParams);
       tab.emulation.set('Emulation.setUserAgentOverride', uaParams);
       tab.device = device;
@@ -1726,14 +1701,15 @@ class NativeBrowser {
   }
 
   // identity sets the tab's user agent, locale, and timezone overrides
-  // through CDP Emulation. "" restores the real UA captured at open —
-  // the same value device restores to — and clears the locale/timezone
-  // overrides. When device and identity both set a user agent, the last
-  // call wins; Core decides precedence, Electron does not.
+  // through CDP Emulation. "" clears the user agent override — which
+  // also restores the browser's client hints — and clears the
+  // locale/timezone overrides. When device and identity both set a user
+  // agent, the last call wins; Core decides precedence, Electron does
+  // not.
   async identity({ roomId, tabId, userAgent, locale, timezone }) {
     const tab = this.#tab(roomId, tabId);
     return this.#operation(tab, async () => {
-      for (const { method, params } of identityCommands({ userAgent, locale, timezone, realUserAgent: tab.userAgent })) {
+      for (const { method, params } of identityCommands({ userAgent, locale, timezone })) {
         await this.#send(tab, method, params);
         tab.emulation.set(method, params);
       }
@@ -1815,25 +1791,35 @@ class NativeBrowser {
     }, { live: true });
   }
 
-  // fetchEnable arms the tab's Fetch pauses. A second enable replaces the
-  // pattern set — Fetch.enable is itself the idempotent re-arm.
+  // fetchEnable starts handing the tab's pauses to the Core. The first call
+  // arms the Fetch domain; later calls only change the stages.
   async fetchEnable({ roomId, tabId, responseStage }) {
     const tab = this.#tab(roomId, tabId);
     return this.#operation(tab, async () => {
-      const patterns = [{ urlPattern: '*', requestStage: 'Request' }];
-      if (responseStage) patterns.push({ urlPattern: '*', requestStage: 'Response' });
-      await this.#send(tab, 'Fetch.enable', { patterns });
+      const state = tab.fetch;
+      state.enabled = true;
+      state.responseStage = responseStage === true;
+      if (!state.armed) {
+        try {
+          await this.#send(tab, 'Fetch.enable', { patterns: FETCH_PATTERNS });
+          state.armed = true;
+        } catch (error) {
+          state.enabled = false;
+          fetchContinueAll(tab);
+          throw error;
+        }
+      }
       return { enabled: true };
     }, { live: true });
   }
 
-  // fetchDisable continues every queued pause unchanged first, so no
-  // request hangs on a pause Fetch.disable would orphan.
+  // fetchDisable stops handing pauses to the Core and continues the queued
+  // ones unchanged. The Fetch domain stays armed (see FETCH_PATTERNS).
   async fetchDisable({ roomId, tabId }) {
     const tab = this.#tab(roomId, tabId);
     return this.#operation(tab, async () => {
+      tab.fetch.enabled = false;
       fetchContinueAll(tab);
-      await this.#send(tab, 'Fetch.disable');
       return { enabled: false };
     }, { live: true });
   }

@@ -68,6 +68,7 @@ because they can use the same model.
 | OpenAI-compatible, local inference, or a gateway | `references/_shared/openai-compatible-providers.md`, `references/_shared/local-inference.md`, or `references/_shared/gateways.md` |
 | Provider comparison and model capabilities | `references/_shared/provider-matrix.md` and `references/_shared/capability-contract.md` |
 | Media, conversational audio, embeddings, ranking, typed decisions/extractions, or async jobs | `references/_shared/modalities.md`, then the provider router |
+| Media on an OpenAI-compatible provider (NanoGPT, Venice, Vercel, Mistral, Z.ai, Meta Muse, MiniMax, …) | `references/_shared/media-dialects.md` |
 | Runnable provider API sample | `scripts/samples/README.md` (raw HTTP Responses API with a Go chat app) |
 
 Read the optional `references/codex/README.md`, `references/copilot/README.md`,

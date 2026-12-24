@@ -19,6 +19,7 @@ import { FolderBrowser } from './folders.js';
 import { WindowedList } from './windowed-list.js';
 import { Button, cx, Popover, Spinner, ErrorBlock, Select, Toggle, fmtTokens, usePopoverTrigger } from './ui.js';
 import { COULD_NOT_CHECK, bindingName, catalogChecked, catalogFailed, chipName, fallbackOffer, isBindingBroken, missingRowTitle } from '../lib/binding.js';
+import { AWAY_REASON } from '../lib/disclosures.js';
 import { sideEffort } from '../lib/fusions.js';
 import { rootOf } from '../lib/place.js';
 
@@ -98,7 +99,16 @@ export const pickerRankStats = { calls: 0 };
 // and only model/fusion/bare rows activate. The callbacks are module-level
 // so WindowedList's layout memo keeps its keyOf dependency stable.
 const pickerItemKey = (item) => item.key;
-const pickerItemSelectable = (item) => item.t === 'model' || item.t === 'fusion' || item.t === 'bare';
+const pickerItemSelectable = (item) => !item.away && (item.t === 'model' || item.t === 'fusion' || item.t === 'bare');
+
+// roomLocalOnly answers whether the room a picker writes for sits under a
+// project's local-models-only rule (ADR-0021): an existing room's info
+// carries the flag; a fresh room's chosen project does.
+const roomLocalOnly = (room, s) => {
+  if (room?.id) return !!room.info?.localModels?.only;
+  const pid = s.newProjectId || '';
+  return !!(pid && (s.projects?.items || []).find((p) => p.id === pid)?.localModelsOnly);
+};
 const PICKER_GROUP_VISIBLE = 5;
 
 // studioCatalogGroups is the studio picker's catalog read: exactly the
@@ -112,7 +122,7 @@ export function studioCatalogGroups(providers, kind, needle = '') {
   }).filter((x) => x.models.length);
 }
 
-export function ModelPicker({ room, value, onPick, simple = false, allowFusion = false, placement = 'top-end' }) {
+export function ModelPicker({ room, value, onPick, simple = false, allowFusion = false, placement = 'top-end', localOnly = false }) {
   const s = useStore();
   const [open, setOpen] = useState(false);
   // The agent-gone card asks for this picker by raising room.pickAgents: one
@@ -201,7 +211,7 @@ export function ModelPicker({ room, value, onPick, simple = false, allowFusion =
       aria-label="Retry checking this model" title=${COULD_NOT_CHECK}
       class="text-[12px] text-accent shrink-0 px-1">Retry</button>`}
     <${Popover} open=${open} onClose=${() => setOpen(false)} layer="top" placement=${placement} label="Choose model" scroll="list" class="sm:w-[400px]">
-      <${ModelBody} room=${room} value=${value} onPick=${onPick} simple=${simple} allowFusion=${allowFusion}
+      <${ModelBody} room=${room} value=${value} onPick=${onPick} simple=${simple} allowFusion=${allowFusion} localOnly=${localOnly}
         onClose=${() => setOpen(false)} active=${agentJump} leadInfo=${leadInfo} />
     </${Popover}>
   </div>`;
@@ -213,8 +223,12 @@ export function ModelPicker({ room, value, onPick, simple = false, allowFusion =
 // picker keeps the trigger and the open state; the body mounts with the
 // popover, so its state is per open. `active` is the picker's agent-jump
 // counter — a raise re-arms the agent scope and scroll on the next render.
-export function ModelBody({ room, value, onPick, simple = false, allowFusion = false, onClose, active = 0, leadInfo = { fusionId: '', title: '' }, showEffort = true, showAgentOptions = true }) {
+export function ModelBody({ room, value, onPick, simple = false, allowFusion = false, onClose, active = 0, leadInfo = { fusionId: '', title: '' }, showEffort = true, showAgentOptions = true, localOnly = false }) {
   const s = useStore();
+  // A room picker reads the rule off the room (or the fresh thread's
+  // project); a form field's caller passes it — the automation editor knows
+  // its project, the fusion editor has none.
+  const localRule = simple ? !!localOnly : roomLocalOnly(room, s);
   const [q, setQ] = useState('');
   const bodyRef = useRef();
   const itemsRef = useRef([]);
@@ -396,7 +410,12 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
       : (sel.runtime === (studio ? 'studio' : 'harness')) && r.providerId === sel.providerId
         && (selShort === r.id || (!!r.variantGroup && (r.variantMembers || []).some((m) => m.id === sel.modelId))));
     const rowKey = (r) => r.kind + ':' + (r.agentId || r.providerId) + ':' + r.id;
-    const modelItem = (r, key, showProvider) => ({ key, t: 'model', row: r, showProvider, active: rowActive(r), pinned: pinSet.has(r.id) });
+    // Under a local-models-only rule (ADR-0021) an away row stays listed —
+    // visible, disabled, with its reason — so the owner sees what the
+    // project cannot use rather than finding it gone. Agents are always
+    // away there: NusaShell cannot see where an agent sends content.
+    const awayFor = (r) => !localRule ? '' : (r.kind === 'agent' ? 'agent' : (r.away || ''));
+    const modelItem = (r, key, showProvider) => ({ key, t: 'model', row: r, showProvider, active: rowActive(r), pinned: pinSet.has(r.id), away: awayFor(r) });
 
     if (broken && checked) {
       out.push({
@@ -426,7 +445,7 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
       : !simple && !studio ? s.fusions.items.filter(fusionMatch) : [];
     if (fusionRows.length) {
       out.push({ key: 'fusion:head', t: 'note', note: 'fusion-head' });
-      for (const f of fusionRows) out.push({ key: 'fusion:' + f.id, t: 'fusion', f, active: sel.fusionId === f.id });
+      for (const f of fusionRows) out.push({ key: 'fusion:' + f.id, t: 'fusion', f, active: sel.fusionId === f.id, away: localRule && f.away ? f.away : '' });
     }
 
     if (searching) {
@@ -439,7 +458,7 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
       }
       const ranked = rankModels(catalog.flat, q, { scope, pins, recents });
       for (const r of ranked) {
-        if (r.__bare) out.push({ key: 'q:bare:' + r.agentId, t: 'bare', row: r, active: sel.runtime === 'agent' && sel.agentId === r.agentId && !sel.modelId });
+        if (r.__bare) out.push({ key: 'q:bare:' + r.agentId, t: 'bare', row: r, active: sel.runtime === 'agent' && sel.agentId === r.agentId && !sel.modelId, away: localRule ? 'agent' : '' });
         else if (r.__unknown) out.push({ key: 'q:unknown:' + r.agentId, t: 'note', note: 'agent-unknown', row: r });
         else out.push(modelItem(r, 'q:' + rowKey(r), true));
       }
@@ -505,13 +524,13 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
       for (const r of shown) out.push(modelItem(r, 'grp:' + gk + ':' + rowKey(r), false));
       if (grp.rows.length > PICKER_GROUP_VISIBLE) out.push({ key: 'more:' + gk, t: 'more', grp, expanded: open, total: grp.rows.length });
       if (grp.unknown) out.push({ key: 'ast:' + gk + ':unknown', t: 'note', note: 'agent-unknown', grp });
-      if (grp.bare) out.push({ key: 'bare:' + gk, t: 'bare', grp, active: sel.runtime === 'agent' && sel.agentId === grp.id && !sel.modelId });
+      if (grp.bare) out.push({ key: 'bare:' + gk, t: 'bare', grp, active: sel.runtime === 'agent' && sel.agentId === grp.id && !sel.modelId, away: localRule ? 'agent' : '' });
     }
     if (!loading && !nothing && !catalog.groups.length && !(fusionPick && fusionRows.length > 0)) {
       out.push({ key: 'note:empty', t: 'note', note: 'empty' });
     }
     return out;
-  }, [catalog, q, scope, pinsKey, recentsKey, expandedKey, selKey, roomInfo, simple, allowFusion, studio,
+  }, [catalog, q, scope, pinsKey, recentsKey, expandedKey, selKey, roomInfo, simple, allowFusion, studio, localRule,
     provs.status, provs.error, agents.status, agents.error, s.fusions.items, s.fusions.status]);
   itemsRef.current = items;
 
@@ -681,12 +700,16 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
       case 'model': {
         const r = item.row;
         const name = r.name || r.id;
+        const reason = item.away ? (AWAY_REASON[item.away] || item.away) : '';
         return html`<div class="relative flex items-center">
-          <button type="button" data-model-row
-            class=${cx('w-full flex items-center gap-2 px-3 h-8 text-left hover:bg-hover pr-10', (item.active || hi) && 'bg-hover')}>
+          <button type="button" data-model-row disabled=${!!item.away}
+            title=${reason || undefined}
+            class=${cx('w-full flex items-center gap-2 px-3 h-8 text-left pr-10', item.away ? 'text-faint cursor-not-allowed' : 'hover:bg-hover', (item.active || hi) && 'bg-hover')}>
             ${item.showProvider && html`<span class="text-faint truncate max-w-[34%] shrink-0">${r.providerName}</span>`}
             <span class="flex-1 truncate">${name}</span>
-            ${r.contextWindow > 0 && html`<span class="text-[11px] text-faint">${fmtTokens(r.contextWindow)}</span>`}
+            ${item.away
+              ? html`<span class="text-[11px] text-faint shrink-0">${reason}</span>`
+              : r.contextWindow > 0 && html`<span class="text-[11px] text-faint">${fmtTokens(r.contextWindow)}</span>`}
             ${item.active && html`<${Icon} name="check" size=${14} class="text-accent" />`}
           </button>
           <button type="button" aria-label=${item.pinned ? `Unpin ${name}` : `Pin ${name}`} aria-pressed=${item.pinned}
@@ -696,21 +719,26 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
           </button>
         </div>`;
       }
-      case 'bare':
-        return html`<button type="button"
-          class=${cx('w-full flex items-center gap-2 px-3 h-8 text-left hover:bg-hover', (item.active || hi) && 'bg-hover')}>
-          <span class="flex-1 truncate text-muted">This agent lists no models; it runs its own choice</span>
+      case 'bare': {
+        const reason = item.away ? (AWAY_REASON[item.away] || item.away) : '';
+        return html`<button type="button" disabled=${!!item.away} title=${reason || undefined}
+          class=${cx('w-full flex items-center gap-2 px-3 h-8 text-left', item.away ? 'text-faint cursor-not-allowed' : 'hover:bg-hover', (item.active || hi) && 'bg-hover')}>
+          <span class="flex-1 truncate ${item.away ? '' : 'text-muted'}">This agent lists no models; it runs its own choice</span>
+          ${item.away && html`<span class="text-[11px] text-faint shrink-0">${reason}</span>`}
           ${item.active && html`<${Icon} name="check" size=${14} class="text-accent" />`}
         </button>`;
+      }
       case 'fusion': {
         const f = item.f;
-        return html`<button type="button"
-          class=${cx('w-full flex items-center gap-2 px-3 py-1.5 text-left hover:bg-hover', (item.active || hi) && 'bg-hover')}>
-          <${Icon} name="link" size=${14} class="text-accent shrink-0" />
+        const reason = item.away ? (AWAY_REASON[item.away] || item.away) : '';
+        return html`<button type="button" disabled=${!!item.away} title=${reason || undefined}
+          class=${cx('w-full flex items-center gap-2 px-3 py-1.5 text-left', item.away ? 'text-faint cursor-not-allowed' : 'hover:bg-hover', (item.active || hi) && 'bg-hover')}>
+          <${Icon} name="link" size=${14} class=${item.away ? 'text-faint shrink-0' : 'text-accent shrink-0'} />
           <span class="flex-1 min-w-0">
             <span class="block truncate" title=${f.name}>${f.name}</span>
             <span class="block truncate text-[11px] text-faint">${sideLabel(s, f.lead)} → ${sideLabel(s, f.sidekick)}</span>
           </span>
+          ${item.away && html`<span class="text-[11px] text-faint shrink-0">${reason}</span>`}
           ${item.active && html`<${Icon} name="check" size=${14} class="text-accent" />`}
         </button>`;
       }

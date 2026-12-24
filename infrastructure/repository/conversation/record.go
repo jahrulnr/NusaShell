@@ -30,6 +30,7 @@ type metaRecord struct {
 	WatchOf        string                       `json:"watchOf,omitempty"`
 	ReviewOf       string                       `json:"reviewOf,omitempty"`
 	Build          *skillBuildRecord            `json:"build,omitempty"`
+	Sandboxed      bool                         `json:"sandboxed,omitempty"`
 	WorkerOf       string                       `json:"workerOf,omitempty"`
 	WorkerGroup    string                       `json:"workerGroup,omitempty"`
 	WorkerEnvelope string                       `json:"workerEnvelope,omitempty"`
@@ -149,6 +150,7 @@ func metaFor(conv *aggregate.Conversation) metaRecord {
 		SidekickOf:     conv.SidekickOf(),
 		WatchOf:        conv.WatchOf(),
 		ReviewOf:       conv.ReviewOf(),
+		Sandboxed:      conv.Sandboxed(),
 		WorkerOf:       conv.WorkerOf(),
 		WorkerGroup:    conv.WorkerGroup(),
 		WorkerEnvelope: conv.WorkerEnvelope().String(),
@@ -300,9 +302,13 @@ type messageRecord struct {
 	// Absent on every other message, and on records written before the field
 	// existed — those render as ordinary messages, which is what the server
 	// can honestly say about them.
-	Steer        bool          `json:"steer,omitempty"`
-	Author       *authorRecord `json:"author,omitempty"`
-	FinishReason string        `json:"finishReason,omitempty"`
+	Steer  bool          `json:"steer,omitempty"`
+	Author *authorRecord `json:"author,omitempty"`
+	// TurnStats is what the completed turn measured, kept on the reply
+	// that closed it. Absent on every other message and on records
+	// written before the field existed — those load as not recorded.
+	TurnStats    *turnStatsRecord `json:"turnStats,omitempty"`
+	FinishReason string           `json:"finishReason,omitempty"`
 	// InterruptCause is why the harness cut this reply; present only on an
 	// interrupted assistant message.
 	InterruptCause  string              `json:"interruptCause,omitempty"`
@@ -325,6 +331,13 @@ type authorRecord struct {
 	AgentID    string `json:"agentId,omitempty"`
 	ProviderID string `json:"providerId,omitempty"`
 	ModelID    string `json:"modelId,omitempty"`
+}
+
+// turnStatsRecord is one completed turn's measurement on the reply that
+// closed it.
+type turnStatsRecord struct {
+	DurationMS   int64 `json:"durationMs"`
+	AnswerTokens int   `json:"answerTokens"`
 }
 
 type referenceRecord struct {
@@ -461,6 +474,9 @@ func encodeMessage(m entity.Message) messageRecord {
 	if a := m.Author(); !a.IsZero() {
 		r.Author = &authorRecord{AgentID: a.AgentID, ProviderID: a.ProviderID, ModelID: a.ModelID}
 	}
+	if s := m.TurnStats(); !s.IsZero() {
+		r.TurnStats = &turnStatsRecord{DurationMS: s.DurationMS, AnswerTokens: s.AnswerTokens}
+	}
 	for _, part := range m.Parts() {
 		r.Parts = append(r.Parts, encodeMessagePart(part))
 	}
@@ -572,6 +588,9 @@ func decodeMessage(r messageRecord) (entity.Message, error) {
 	m.SetSteer(r.Steer)
 	if a := r.Author; a != nil {
 		m.SetAuthor(valueobject.Author{AgentID: a.AgentID, ProviderID: a.ProviderID, ModelID: a.ModelID})
+	}
+	if s := r.TurnStats; s != nil {
+		m.SetTurnStats(valueobject.TurnStats{DurationMS: s.DurationMS, AnswerTokens: s.AnswerTokens})
 	}
 	if r.UserType != "" {
 		ut, ok := enum.ParseLLMUserType(r.UserType)

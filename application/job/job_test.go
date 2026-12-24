@@ -196,6 +196,57 @@ func TestResolveRouteModelStyleOverride(t *testing.T) {
 	}
 }
 
+// roomProjectGate records the project binding resolveProvider put on the
+// context it admits — the first turn resolves before the room persists,
+// so the aggregate's own project is the gate's only answer.
+type roomProjectGate struct {
+	project string
+	bound   bool
+}
+
+func (g *roomProjectGate) Admit(ctx context.Context, _ *aggregate.Provider, _ entity.Model) error {
+	g.project, g.bound = dservice.RoomProject(ctx)
+	return nil
+}
+
+func TestResolveProviderBindsRoomProject(t *testing.T) {
+	prov, err := aggregate.NewProvider("gw1", "stub", "http://unused", enum.StyleCompletion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, _ := entity.NewModel("deepseek-x")
+	prov.SetModels([]entity.Model{plain})
+	providers := repoprovider.NewProviderRepository(t.TempDir(), nil)
+	if err := providers.Save(t.Context(), &prov); err != nil {
+		t.Fatal(err)
+	}
+	gate := &roomProjectGate{}
+	d := Deps{Credentials: testCredentials{}, Providers: providers, LocalGate: gate}
+	driver := EnvironmentBundle{Services: map[enum.Style]dservice.TextModelService{
+		enum.StyleCompletion: &markerSvc{name: "completion"},
+	}}
+	conv, _ := aggregate.NewConversation("room")
+	if err := conv.SetProject("proj1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := d.resolveProvider(t.Context(), "room", conv, driver, "gw1", "deepseek-x"); err != nil {
+		t.Fatal(err)
+	}
+	if !gate.bound || gate.project != "proj1" {
+		t.Fatalf("gate saw project %q bound=%v, want proj1 bound", gate.project, gate.bound)
+	}
+	// A room in no project binds "" — a real answer, not an absent one.
+	gate = &roomProjectGate{}
+	d.LocalGate = gate
+	plainRoom, _ := aggregate.NewConversation("room2")
+	if _, _, _, err := d.resolveProvider(t.Context(), "room2", plainRoom, driver, "gw1", "deepseek-x"); err != nil {
+		t.Fatal(err)
+	}
+	if !gate.bound || gate.project != "" {
+		t.Fatalf("project-less room bound %q (bound=%v), want empty", gate.project, gate.bound)
+	}
+}
+
 func TestPendingCallsFilter(t *testing.T) {
 	m, _ := entity.NewMessage(enum.RoleAssistant, "calls")
 	inject, _ := entity.NewToolCall("c1", "read", `{}`, enum.TooltypeDelegated)

@@ -42,7 +42,7 @@ export function McpServers({ onChanged }) {
   useEffect(() => { load(); }, []);
   // A new server connects in the background; follow it for a bit.
   useEffect(() => {
-    if (!list.items.some((s) => s.enabled && !s.status)) return;
+    if (!list.items.some((s) => s.enabled && (!s.status || s.status.starting))) return;
     const t = setTimeout(load, 2000);
     return () => clearTimeout(t);
   }, [list]);
@@ -66,7 +66,7 @@ export function McpServers({ onChanged }) {
       ${list.status === 'loading' && html`<div class="px-4 py-3 flex items-center gap-2 text-muted text-[13px]"><${Spinner} size=${12} /> Loading servers…</div>`}
       ${list.status === 'error' && html`<div class="p-3"><${ErrorBlock} title="Could not load MCP servers" message=${list.error} onRetry=${load} /></div>`}
       ${list.items.map((s) => {
-        const st = s.status;
+        const st = s.status?.starting ? null : s.status;
         const tone = !s.enabled ? 'bg-faint' : !st ? 'bg-warn' : st.connected ? 'bg-ok' : 'bg-bad';
         const note = !s.enabled ? 'Off' : !st ? 'Connecting…' : st.connected ? `${st.tools} tool${st.tools === 1 ? '' : 's'}` : (st.error || 'Not connected');
         const target = s.transport === 'stdio' ? [s.command, ...(s.args || [])].join(' ') : s.url;

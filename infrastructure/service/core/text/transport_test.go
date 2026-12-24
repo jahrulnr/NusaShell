@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -83,5 +84,36 @@ func TestTransportFailureClassifiesDNSKinds(t *testing.T) {
 	}
 	if kind, _ := transportFailure(phaseConnect, &net.DNSError{IsNotFound: true}); kind != "dns_not_found" {
 		t.Fatalf("DNS not-found kind = %q", kind)
+	}
+}
+
+// A model call to a loopback provider must never ride HTTP_PROXY: the
+// transport sets no Proxy, so environment proxies are ignored for every
+// host — the local-models-only rule can trust that "on this machine" stays
+// on this machine (ADR-0021).
+func TestHTTPClientIgnoresEnvironmentProxy(t *testing.T) {
+	var hits int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		atomic.AddInt32(&hits, 1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:1")
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
+	t.Setenv("NO_PROXY", "")
+
+	client := NewHTTPClient(time.Second, time.Second)
+	req, err := http.NewRequest(http.MethodGet, server.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("loopback call through dead proxy env: %v", err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK || atomic.LoadInt32(&hits) != 1 {
+		t.Fatalf("status %d hits %d", res.StatusCode, hits)
 	}
 }

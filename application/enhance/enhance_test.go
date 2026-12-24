@@ -46,7 +46,7 @@ func TestEnhanceEachKindSendsItsOwnPrompt(t *testing.T) {
 	} {
 		text := &fakeText{answer: "rewritten"}
 		app := New(text)
-		got, err := app.Enhance(t.Context(), kind, "draft text", "")
+		got, err := app.Enhance(t.Context(), kind, "draft text", "", "")
 		if err != nil {
 			t.Fatalf("%s: %v", kind, err)
 		}
@@ -68,7 +68,7 @@ func TestEnhanceUserMessageShape(t *testing.T) {
 
 	t.Run("with name", func(t *testing.T) {
 		text := &fakeText{answer: "ok"}
-		if _, err := New(text).Enhance(t.Context(), enum.EnhanceKindPersona, "draft text", "My  Persona\nName"); err != nil {
+		if _, err := New(text).Enhance(t.Context(), enum.EnhanceKindPersona, "draft text", "My  Persona\nName", ""); err != nil {
 			t.Fatal(err)
 		}
 		_, _, _, user := text.snapshot()
@@ -80,7 +80,7 @@ func TestEnhanceUserMessageShape(t *testing.T) {
 
 	t.Run("without name", func(t *testing.T) {
 		text := &fakeText{answer: "ok"}
-		if _, err := New(text).Enhance(t.Context(), enum.EnhanceKindPersona, "draft text", "  "); err != nil {
+		if _, err := New(text).Enhance(t.Context(), enum.EnhanceKindPersona, "draft text", "  ", ""); err != nil {
 			t.Fatal(err)
 		}
 		_, _, _, user := text.snapshot()
@@ -94,7 +94,7 @@ func TestEnhanceUserMessageShape(t *testing.T) {
 func TestEnhanceRefusesBeforeCalling(t *testing.T) {
 	for _, draft := range []string{"", "   \n\t  "} {
 		text := &fakeText{answer: "ok"}
-		_, err := New(text).Enhance(t.Context(), enum.EnhanceKindPersona, draft, "")
+		_, err := New(text).Enhance(t.Context(), enum.EnhanceKindPersona, draft, "", "")
 		if ae := apperror.As(err); ae.StatusCode() != 400 {
 			t.Fatalf("draft %q: err = %v, want 400", draft, err)
 		}
@@ -102,7 +102,7 @@ func TestEnhanceRefusesBeforeCalling(t *testing.T) {
 
 	over := strings.Repeat("x", aggregate.PersonaInstructionsMax+1)
 	text := &fakeText{answer: "ok"}
-	_, err := New(text).Enhance(t.Context(), enum.EnhanceKindPersona, over, "")
+	_, err := New(text).Enhance(t.Context(), enum.EnhanceKindPersona, over, "", "")
 	if ae := apperror.As(err); ae.StatusCode() != 400 {
 		t.Fatalf("over-limit draft: err = %v, want 400", err)
 	}
@@ -114,7 +114,7 @@ func TestEnhanceRefusesBeforeCalling(t *testing.T) {
 func TestEnhanceErrorMapping(t *testing.T) {
 	t.Run("deadline is 504", func(t *testing.T) {
 		text := &fakeText{err: context.DeadlineExceeded}
-		_, err := New(text).Enhance(t.Context(), enum.EnhanceKindPersona, "draft", "")
+		_, err := New(text).Enhance(t.Context(), enum.EnhanceKindPersona, "draft", "", "")
 		if ae := apperror.As(err); ae.StatusCode() != 504 {
 			t.Fatalf("err = %v, want 504", err)
 		}
@@ -123,7 +123,7 @@ func TestEnhanceErrorMapping(t *testing.T) {
 	t.Run("coded 409 passes through", func(t *testing.T) {
 		unassigned := apperror.NewCoded(409, appconversation.ErrCodeUtilityUnassigned, "no utility model is assigned — Settings → Models", nil)
 		text := &fakeText{err: unassigned}
-		_, err := New(text).Enhance(t.Context(), enum.EnhanceKindPersona, "draft", "")
+		_, err := New(text).Enhance(t.Context(), enum.EnhanceKindPersona, "draft", "", "")
 		ae := apperror.As(err)
 		if ae.StatusCode() != 409 || ae.Code() != appconversation.ErrCodeUtilityUnassigned {
 			t.Fatalf("err = %v, want 409 %s", err, appconversation.ErrCodeUtilityUnassigned)
@@ -132,7 +132,7 @@ func TestEnhanceErrorMapping(t *testing.T) {
 
 	t.Run("empty answer is 502", func(t *testing.T) {
 		text := &fakeText{answer: "  \n "}
-		got, err := New(text).Enhance(t.Context(), enum.EnhanceKindPersona, "draft", "")
+		got, err := New(text).Enhance(t.Context(), enum.EnhanceKindPersona, "draft", "", "")
 		if ae := apperror.As(err); ae.StatusCode() != 502 {
 			t.Fatalf("err = %v, want 502", err)
 		}
@@ -144,7 +144,7 @@ func TestEnhanceErrorMapping(t *testing.T) {
 	t.Run("over-limit answer is 502", func(t *testing.T) {
 		over := strings.Repeat("x", aggregate.PersonaInstructionsMax+1)
 		text := &fakeText{answer: over}
-		got, err := New(text).Enhance(t.Context(), enum.EnhanceKindPersona, "draft", "")
+		got, err := New(text).Enhance(t.Context(), enum.EnhanceKindPersona, "draft", "", "")
 		if ae := apperror.As(err); ae.StatusCode() != 502 {
 			t.Fatalf("err = %v, want 502", err)
 		}
@@ -156,7 +156,7 @@ func TestEnhanceErrorMapping(t *testing.T) {
 
 func TestEnhanceUnwrapsTheAnswer(t *testing.T) {
 	text := &fakeText{answer: "```\nBetter instructions.\n```"}
-	got, err := New(text).Enhance(t.Context(), enum.EnhanceKindPersona, "draft", "")
+	got, err := New(text).Enhance(t.Context(), enum.EnhanceKindPersona, "draft", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +169,7 @@ func TestEnhanceKeepsMarksOfAFencedDraft(t *testing.T) {
 	// The draft is itself a fenced block, so the model's matching fence is
 	// content: the answer is trimmed, never unwrapped.
 	text := &fakeText{answer: "```\ncode v2\n```"}
-	got, err := New(text).Enhance(t.Context(), enum.EnhanceKindPersona, "```\ncode v1\n```", "")
+	got, err := New(text).Enhance(t.Context(), enum.EnhanceKindPersona, "```\ncode v1\n```", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

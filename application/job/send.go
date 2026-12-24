@@ -147,6 +147,12 @@ type SendOptions struct {
 	// Build marks a new room as a skill builder room (#318); an existing
 	// room ignores it.
 	Build valueobject.SkillBuild
+	// Sandboxed marks a new room as sandbox-confined (#395): every later
+	// turn runs inside the project's folders and the mark never comes
+	// off. An existing room must already carry the mark — a send that
+	// asks for confinement into an unmarked room refuses rather than
+	// running it unconfined.
+	Sandboxed bool
 	// Title names the room this send creates — a cross-thread spawn, for
 	// one — instead of the first-message default. An existing room
 	// ignores it.
@@ -400,7 +406,7 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 			}
 			fresh = true
 		}
-		fact.loaded(conv)
+		fact.loaded(ctx, conv, d.Projects)
 		// A pick taken while this room was busy waits for exactly this moment:
 		// it applies before anything reads the room's runtime, so the turn that
 		// runs next — from any thread — is the one it changes. A brand-new room
@@ -481,7 +487,7 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 				// The room leads the fusion before its runtime resolves, so
 				// the first turn already runs the lead side's settings.
 				if err := conv.SetFusion(j.Opts.Fusion); err != nil {
-					return apperror.New(400, "invalid fusion", err)
+					return roomMoveError(err, "invalid fusion")
 				}
 				if err := BindRuntime(ctx, d, conv, f.Lead().Binding()); err != nil {
 					return err
@@ -513,7 +519,7 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 				if errors.Is(err, aggregate.ErrAgentNeedsLocal) {
 					return apperror.New(400, err.Error(), err)
 				}
-				return apperror.New(400, "invalid agent", err)
+				return roomMoveError(err, "invalid agent")
 			}
 		case j.ProviderID != "":
 			conv.UnbindAgent()
@@ -571,7 +577,7 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 				return err
 			}
 			if err := conv.SetProject(j.Opts.Project); err != nil {
-				return apperror.New(400, "invalid project", err)
+				return roomMoveError(err, "invalid project")
 			}
 		}
 		if fresh && j.Opts.ReviewOf != "" {
@@ -582,6 +588,20 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 		if fresh && !j.Opts.Build.IsZero() {
 			if err := conv.SetBuild(j.Opts.Build); err != nil {
 				return apperror.New(400, "invalid skill build room", err)
+			}
+		}
+		if j.Opts.Sandboxed {
+			switch {
+			case fresh:
+				if err := conv.SetSandboxed(); err != nil {
+					return apperror.New(400, "invalid sandboxed room", err)
+				}
+			case !conv.Sandboxed():
+				// A sandboxed send may only continue a marked room: an
+				// existing room without the mark — restored, raced, or
+				// imported before it carried one — would run the turn
+				// unconfined, so the send refuses instead (#395).
+				return apperror.NewCoded(409, "room_sandboxed", "a sandboxed run needs a sandboxed room", nil)
 			}
 		}
 		extra, err := d.applyProject(ctx, conv)
@@ -737,7 +757,7 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 				}
 			}
 			if err := conv.SetFusion(j.Opts.Fusion); err != nil {
-				return apperror.New(400, "invalid fusion", err)
+				return roomMoveError(err, "invalid fusion")
 			}
 			ex.rememberFresh(conv, j.Opts)
 			// An explicit creation title names the room from its first
@@ -940,4 +960,15 @@ func storedMessage(ctx context.Context, convs repository.Conversation, convID st
 		}
 	}
 	return false
+}
+
+// roomMoveError maps a refused room move: a sandboxed room's attempt to
+// leave its runtime, fusion, or project answers 409 room_sandboxed —
+// the mark is why, and it never comes off (#395). Every other invalid
+// pick stays a 400.
+func roomMoveError(err error, fallback string) error {
+	if errors.Is(err, aggregate.ErrRoomSandboxed) {
+		return apperror.NewCoded(409, "room_sandboxed", err.Error(), err)
+	}
+	return apperror.New(400, fallback, err)
 }

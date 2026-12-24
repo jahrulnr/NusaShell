@@ -16,7 +16,7 @@ import (
 
 // Service is the enhance use case.
 type Service interface {
-	Enhance(ctx context.Context, kind enum.EnhanceKind, text, name string) (string, error)
+	Enhance(ctx context.Context, kind enum.EnhanceKind, text, name, projectID string) (string, error)
 }
 
 // Register mounts the route under /api. A nil service registers nothing.
@@ -30,9 +30,10 @@ func Register(api *gin.RouterGroup, svc Service) {
 func post(svc Service) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var body struct {
-			Kind string `json:"kind"`
-			Text string `json:"text"`
-			Name string `json:"name"`
+			Kind      string `json:"kind"`
+			Text      string `json:"text"`
+			Name      string `json:"name"`
+			ProjectID string `json:"projectId"`
 		}
 		if !transport.DecodeJSON(c, &body) {
 			return
@@ -42,7 +43,7 @@ func post(svc Service) gin.HandlerFunc {
 			transport.WriteProblem(c, http.StatusBadRequest, "invalid_argument", "unknown instruction kind")
 			return
 		}
-		text, err := svc.Enhance(c.Request.Context(), kind, body.Text, body.Name)
+		text, err := svc.Enhance(c.Request.Context(), kind, body.Text, body.Name, body.ProjectID)
 		if err != nil {
 			transport.RespondError(c, err)
 			return

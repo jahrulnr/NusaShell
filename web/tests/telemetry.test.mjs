@@ -1,16 +1,19 @@
 // Telemetry pure rules (lib/telemetry.js) and the #/telemetry route
 // through the real chat controller.
 import { mockApi, sleep } from './env.mjs';
+import { installDOM, doc } from './dom.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { state } from '../lib/store.js';
 import * as chat from '../lib/chat.js';
 import {
-  fmtCount, fmtUsd, fmtBytes, fmtMs, fmtUptime, fmtRate, totalsMetric, delta, speed,
+  fmtCount, fmtUsd, fmtCost, fmtBytes, fmtMs, fmtUptime, fmtRate, totalsMetric, delta, speed,
   seriesColors, seriesColor, resetSeriesColors, foldSeries, breakdownSeries, bucketTotals,
   bucketLabel, modelValue, parseModelValue, usageParams, callsParams, filters,
-  niceAxis, dayTime,
+  niceAxis, dayTime, setFilters, setModelsQuery,
 } from '../lib/telemetry.js';
+
+installDOM();
 
 const T = (patch = {}) => ({
   requests: 0, failed: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0,
@@ -35,6 +38,13 @@ test('fmtUsd: null, sub-cent, and the hundred-dollar rule', () => {
   assert.equal(fmtUsd(12.345), '$12.35');
   assert.equal(fmtUsd(123.4), '$123');
   assert.equal(fmtUsd(1234.5), '$1,235');
+});
+
+test('fmtCost marks an estimate with ~', () => {
+  assert.equal(fmtCost(1.5, true), '~$1.50');
+  assert.equal(fmtCost(1.5, false), '$1.50');
+  assert.equal(fmtCost(null, true), '—');
+  assert.equal(fmtCost(null, false), '—');
 });
 
 test('fmtBytes / fmtMs / fmtUptime / fmtRate', () => {
@@ -248,4 +258,65 @@ test('#/telemetry/<tab> routes; unknown tab falls back to overview', async () =>
   chat.navigate('#/telemetry/system');
   await sleep(20);
   assert.deepEqual(state.route, { view: 'telemetry', tab: 'system' });
+});
+
+// ---------- Top models layout ----------
+
+// The Overview's Top models card renders through the real route and
+// component: one model row plus the folded Other row must share the
+// container-query grid, so a narrow card gives the name its own line.
+test('Top models: name carries a title, header labels align on the shared grid', async () => {
+  const { html, render } = await import('/vendor/preact/htm-preact.mjs');
+  const { TelemetryView } = await import('../components/telemetry.js');
+  setFilters({
+    range: '7d', runtime: '', runtimeId: '', model: '', purpose: '', status: '',
+    conversation: '', conversationTitle: '', guardContact: '', guardCheckpoint: '', guardVerdict: '',
+    modelQuery: '',
+  });
+  setModelsQuery('');
+  mockApi({
+    'GET /api/telemetry/usage': {
+      range: '7d', from: '', to: '', zone: 'UTC', bucket: 'day', buckets: [],
+      totals: T({ requests: 15 }), previous: T(),
+      series: [], purposes: [], threads: [],
+      models: [{
+        runtime: 'harness', runtimeId: 'prov-x', model: 'deepseek-v4.1-flash',
+        ...T({ requests: 11, input: 100, output: 50 }),
+      }],
+      modelsOther: { count: 3, ...T({ requests: 4, input: 40, output: 20 }) },
+    },
+  });
+  chat.navigate('#/telemetry/overview');
+  await sleep(10);
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${TelemetryView} />`, host);
+  try {
+    for (let i = 0; i < 150 && !host.textContent.includes('deepseek-v4.1-flash'); i++) await sleep(10);
+    assert.ok(host.textContent.includes('deepseek-v4.1-flash'), 'model row never rendered');
+    const title = [...host.querySelectorAll('span')].find((s) => s.textContent === 'Top models');
+    const card = title.closest('.bg-panel');
+    assert.ok(card, 'Top models card missing');
+    const wrapper = [...card.querySelectorAll('div')].find((d) => d.className.includes('@container'));
+    assert.ok(wrapper, 'the rows have no @container wrapper');
+    const head = wrapper.querySelector('div');
+    const row = card.querySelector('button');
+    const other = [...wrapper.querySelectorAll('div')].find((d) => d.textContent.includes('Other ·'));
+    assert.ok(head && row && other, 'head, row, or Other row missing');
+    for (const el of [head, row, other]) {
+      assert.equal(el.parentNode, wrapper, 'a grid element sits outside the @container wrapper');
+      assert.ok(el.className.includes('grid-cols-5'), `${el.tagName} lost the narrow grid`);
+      assert.ok(el.className.includes('@xl:grid-cols-[minmax(0,1fr)_3.25rem_3.5rem_3.5rem_3.75rem_4rem]'),
+        `${el.tagName} lost the wide grid`);
+    }
+    for (const label of ['Requests', 'Tokens', 'Cost', 'Latency', 'Errors']) {
+      assert.ok(head.textContent.includes(label), `header lost the ${label} label`);
+    }
+    const name = [...row.querySelectorAll('span')].find((s) => s.getAttribute('title') === 'deepseek-v4.1-flash');
+    assert.ok(name, 'the model name has no title attribute');
+    assert.ok(name.textContent.includes('deepseek-v4.1-flash'));
+    assert.ok(row.textContent.includes('deepseek-v4.1-flash'));
+  } finally {
+    render(null, host);
+  }
 });

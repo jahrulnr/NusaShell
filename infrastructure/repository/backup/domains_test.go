@@ -528,3 +528,79 @@ func TestDomainSnapshotRepoError(t *testing.T) {
 		t.Fatal("Snapshot on a closed database succeeded")
 	}
 }
+
+// TestExportAutomationsCarriesTheCheck: the pre-run check exports as the
+// definition's `check`; an automation without one omits the field, which is
+// also the shape an old document has.
+func TestExportAutomationsCarriesTheCheck(t *testing.T) {
+	l := newTestLayout(t)
+	defer l.close()
+	ctx := l.ctx
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	repo := repoautomation.New(l.appDB)
+
+	checked, err := aggregate.NewAutomation("", "Feed watch", "summarize", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sched, err := valueobject.NewCronSchedule("*/15 * * * *", "UTC")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checked.SetSchedule(sched, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := checked.SetRuntime("", "prov", "model", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := checked.SetCheck(aggregate.AutomationCheck{Kind: enum.WatchURL, Target: "https://example.com/feed", When: enum.WatchOnChange}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Create(ctx, checked); err != nil {
+		t.Fatal(err)
+	}
+	plain, err := aggregate.NewAutomation("", "Plain", "run", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := plain.SetSchedule(sched, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := plain.SetRuntime("", "prov", "model", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Create(ctx, plain); err != nil {
+		t.Fatal(err)
+	}
+
+	_, doc, err := exportAutomations(ctx, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recs := doc.(automationsDocument).Automations
+	if len(recs) != 2 {
+		t.Fatalf("records = %+v", recs)
+	}
+	var withCheck, without *valueobject.ExportedAutomation
+	for i := range recs {
+		if recs[i].Check != nil {
+			withCheck = &recs[i]
+		} else {
+			without = &recs[i]
+		}
+	}
+	if withCheck == nil || without == nil {
+		t.Fatalf("records = %+v", recs)
+	}
+	c := withCheck.Check
+	if c.Kind != "url" || c.Target != "https://example.com/feed" || c.When != "change" || c.Pattern != "" {
+		t.Fatalf("check = %+v", c)
+	}
+	raw, err := json.Marshal(without)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `"check"`) {
+		t.Fatalf("an automation without a check must omit the field: %s", raw)
+	}
+}

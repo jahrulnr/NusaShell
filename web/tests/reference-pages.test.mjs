@@ -162,6 +162,22 @@ test('an MCP server without a name keeps its toggle but offers no reference acti
   } finally { unmount(host); }
 });
 
+test('an enabled server that is still starting says Connecting, not an error', async () => {
+  mockApi({
+    'GET /api/mcp-servers': { data: [
+      { id: 's3', name: 'github', transport: 'http', url: 'https://mcp.example.com', enabled: true, status: { starting: true } },
+    ] },
+  });
+  const host = mount(html`<${McpServers} />`);
+  try {
+    await until('the server row', () => host.querySelector('[data-reference-kind="mcp"]'));
+    const row = host.querySelector('[data-reference-kind="mcp"]');
+    const note = [...row.querySelectorAll('div')].map((d) => d.textContent).find((t) => t.includes('Connecting'));
+    assert.ok(note, 'starting server must say Connecting…');
+    assert.ok(!row.textContent.includes('Not connected'), 'a starting server is not an error');
+  } finally { unmount(host); }
+});
+
 const skillRow = (over = {}) => ({
   name: 'release-notes', description: 'Use when writing release notes',
   source: 'nusashell', group: 'learned', path: '/data/skills/release-notes/SKILL.md',
@@ -294,4 +310,18 @@ test('the global pages carry no ad-hoc drag wiring', () => {
     const src = readFileSync(new URL('../components/' + f, import.meta.url), 'utf8');
     assert.ok(!/draggable|onDragStart|\bsetDrag\b/.test(src), f + ' has ad-hoc drag wiring');
   }
+});
+
+test('an MCP server still on its first connect says Connecting', async () => {
+  mockApi({
+    'GET /api/mcp-servers': { data: [
+      { id: 's1', name: 'github', transport: 'stdio', command: 'npx', args: ['-y', 'srv'], enabled: true, status: { starting: true, tools: 0 } },
+    ] },
+  });
+  const host = mount(html`<${McpServers} />`);
+  try {
+    await until('the server row', () => host.textContent.includes('github'));
+    assert.ok(host.textContent.includes('Connecting…'), `starting server does not say Connecting: ${host.textContent}`);
+    assert.ok(!host.textContent.includes('Not connected'), 'a starting server must not read as dropped');
+  } finally { unmount(host); }
 });

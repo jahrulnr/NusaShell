@@ -85,9 +85,9 @@ func (w *workspace) roots(c *gin.Context) {
 // localPath — the file: / ~ / %VAR% expansion a linked file needs — lives
 // in localfile.go, next to the helper every surface now shares.
 
-// file streams a linked file. Media and PDFs open inline; anything else,
-// or download=1, downloads. Range requests work, so a preview can read
-// just the head of a large file.
+// file streams a linked file under the shared serving rule: media, PDF,
+// and text open inline, anything else — or download=1 — downloads. Range
+// requests work, so a preview can read just the head of a large file.
 func (w *workspace) file(c *gin.Context) {
 	p, ok := transport.Place(c)
 	if !ok {
@@ -114,32 +114,24 @@ func (w *workspace) file(c *gin.Context) {
 	name := filepath.Base(path)
 	kind := mime.TypeByExtension(strings.ToLower(filepath.Ext(path)))
 	seeker, canSeek := rc.(io.ReadSeeker)
-	if kind == "" && canSeek {
-		var head [512]byte
-		n, _ := io.ReadFull(seeker, head[:])
-		kind = http.DetectContentType(head[:n])
+	var head []byte
+	if canSeek {
+		var buf [512]byte
+		n, _ := io.ReadFull(seeker, buf[:])
+		head = buf[:n]
 		if _, err := seeker.Seek(0, io.SeekStart); err != nil {
 			transport.RespondError(c, err)
 			return
 		}
+	} else {
+		// A reader that cannot seek gives no head to sniff, and a nil
+		// head reads as text — a byte the sniffer cannot mistake keeps
+		// the extension's own verdict: media opens, the rest downloads.
+		head = []byte{0}
 	}
-	if kind == "" {
-		kind = "application/octet-stream"
-	}
-	disposition := "attachment"
-	if c.Query("download") != "1" && (strings.HasPrefix(kind, "image/") || strings.HasPrefix(kind, "video/") || strings.HasPrefix(kind, "audio/") || kind == "application/pdf") {
-		disposition = "inline"
-	}
+	transport.ServeFileHeaders(c.Writer.Header(), name, kind, head, c.Query("download") == "1")
 	h := c.Writer.Header()
-	h.Set("Content-Type", kind)
-	h.Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": name}))
 	h.Set("Cache-Control", "no-cache")
-	h.Set("X-Content-Type-Options", "nosniff")
-	// A served file never runs as a page of this origin (an SVG opened in
-	// a tab would). The browser's PDF viewer does not work sandboxed.
-	if kind != "application/pdf" {
-		h.Set("Content-Security-Policy", "default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'; sandbox")
-	}
 	if canSeek {
 		http.ServeContent(c.Writer, c.Request, name, info.ModTime(), seeker)
 		return

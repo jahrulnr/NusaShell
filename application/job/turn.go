@@ -96,10 +96,14 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 	// Directory-aware tools work under the turn's resolved workspace —
 	// the room's binding, else the driver's default root.
 	dir := TurnWorkspace(conv, driver)
-	// A builder room's scope binds before the first ContactAccessFrom
+	// A scoped room's rules bind before the first ContactAccessFrom
 	// read: the confined rules, the builder marker, and the exec sandbox
-	// all ride this ctx from here on.
-	ctx = d.bindBuildScope(ctx, conv)
+	// all ride this ctx from here on. A marked room that cannot be
+	// confined is refused here, before any provider call.
+	ctx, err = d.bindRoomScope(ctx, conv)
+	if err != nil {
+		return err
+	}
 	accessRules, accessScoped := dservice.ContactAccessFrom(ctx)
 	confined := accessScoped && !accessRules.Unrestricted()
 	// A confined contact never inherits the driver's home fallback: when
@@ -266,6 +270,12 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 	if limit := model.MaxImages(); limit > 0 && conv.MediaCount(enum.ModalityImage) > limit {
 		hitMediaLimit = true
 	}
+	// The reply that closes a completed turn carries what the whole turn
+	// measured: turnStart is the turn's start, answerBytes the answer text
+	// every step appended — a local counter, not a slice index, because
+	// compaction shifts indexes.
+	turnStart := time.Now()
+	answerBytes := 0
 	if err := d.startOutcome(ctx, conv); err != nil {
 		return err
 	}
@@ -745,6 +755,7 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 		for i := range added {
 			if added[i].Role() == enum.RoleAssistant {
 				added[i].SetAuthor(author)
+				answerBytes += len(added[i].Content())
 			}
 		}
 		persistCtx := ctx
@@ -779,6 +790,12 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 		}
 		for i := range added {
 			if i == stampIdx {
+				// Only the reply that closed a completed turn carries the
+				// turn's measurement — an interrupted or failed turn, and a
+				// step that still owes tool output, records none.
+				if conv.Terminal() == "completed" && len(pendingCalls(added[stampIdx])) == 0 {
+					added[i].SetTurnStats(valueobject.NewTurnStats(time.Since(turnStart), answerBytes))
+				}
 				if err := rs.persist(persistCtx, &added[i]); err != nil {
 					return err
 				}
@@ -1432,6 +1449,18 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 func (d Deps) resolveProvider(ctx context.Context, convID string, conv *aggregate.Conversation, driver EnvironmentDriver, providerID, modelID string) (
 	prov *aggregate.Provider, model entity.Model, svc dservice.TextModelService, err error,
 ) {
+	// The room's project rides the context for the local-models-only gate:
+	// every caller — turn, fold, generate — resolves through here, so the
+	// declaration is bound once. A first turn resolves before the send job
+	// persists the room, so the aggregate's own project binds beside the
+	// id for the gate's stored read to union with. A call with no room
+	// declares nothing: the caller that knows its content is none says so
+	// itself, and anything else is refused as undeclared while a project
+	// is switched on.
+	if convID != "" {
+		ctx = dservice.WithConversationID(ctx, convID)
+		ctx = dservice.WithRoomProject(ctx, conv.ProjectID())
+	}
 	if providerID == "" {
 		providerID = conv.ProviderID()
 	}
@@ -1460,6 +1489,15 @@ func (d Deps) resolveProvider(ctx context.Context, convID string, conv *aggregat
 		// The provider config is fine; the server simply wired no adapter
 		// for this style — that's a deployment defect, not a user error.
 		return nil, model, nil, apperror.New(500, "no adapter for wire style", fmt.Errorf("style %s unregistered", style))
+	}
+	// The gate refuses here — after the pair is known, before credentials
+	// resolve and before the adapter is touched — so a switched-on room
+	// never sends its content to a cloud pair, and the wrapped adapter's
+	// own check stays as the backstop for paths that skip this one.
+	if d.LocalGate != nil {
+		if err := d.LocalGate.Admit(ctx, prov, m); err != nil {
+			return nil, model, nil, err
+		}
 	}
 	return prov, m, svc, nil
 }

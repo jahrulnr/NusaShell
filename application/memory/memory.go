@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	applocalmodel "github.com/jahrulnr/nusashell/application/localmodel"
 	appprofile "github.com/jahrulnr/nusashell/application/profile"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
@@ -226,6 +227,7 @@ type place struct {
 	project       string
 	memoryGlobal  bool
 	memoryProject bool
+	localOnly     bool
 	scopes        []valueobject.MemoryScope
 }
 
@@ -243,7 +245,14 @@ func (a *App) place(ctx context.Context, convID string) (place, error) {
 	if info.MemoryOff {
 		return place{}, errThreadOff
 	}
-	p := place{convID: convID, project: info.ProjectID, memoryGlobal: true, memoryProject: true}
+	// A sandboxed room's turns run confined to its project's folders
+	// (#395): what they read — webhook payloads, fetched pages — is not
+	// the owner's to learn from, so the room feeds no memory pass and
+	// keeps no memory reach of its own.
+	if info.Sandboxed {
+		return place{}, errThreadOff
+	}
+	p := place{convID: convID, project: info.ProjectID, memoryGlobal: true, memoryProject: true, localOnly: false}
 	if info.ProjectID != "" {
 		if a.projects == nil {
 			return place{}, apperror.New(503, "memory project settings are unavailable", nil)
@@ -260,10 +269,32 @@ func (a *App) place(ctx context.Context, convID string) (place, error) {
 		} else {
 			p.memoryGlobal = project.MemoryGlobalEnabled()
 			p.memoryProject = project.MemoryProjectEnabled()
+			p.localOnly = project.LocalModelsOnly()
 		}
 	}
 	p.scopes = valueobject.EnabledMemoryScopes(convID, p.project, p.memoryGlobal, p.memoryProject)
 	return p, nil
+}
+
+// roomLocalOnly reports whether the room's project has the local-models
+// switch on — the nightly pass leaves those rooms out entirely, because
+// its output reaches every thread. A deleted project releases its rooms
+// lazily, the same rule place() applies.
+func (a *App) roomLocalOnly(ctx context.Context, info drepo.ConversationInfo) (bool, error) {
+	if info.ProjectID == "" {
+		return false, nil
+	}
+	if a.projects == nil {
+		return false, apperror.New(503, "memory project settings are unavailable", nil)
+	}
+	project, err := a.projects.Get(ctx, info.ProjectID)
+	if err != nil {
+		if apperror.As(err).StatusCode() == apperror.StatusNotFound {
+			return false, nil
+		}
+		return false, err
+	}
+	return project.LocalModelsOnly(), nil
 }
 
 func memoryScopeOff(scope string) error {
@@ -356,15 +387,40 @@ func (a *App) Save(ctx context.Context, convID string, in SaveInput) (SaveResult
 	if err != nil {
 		return SaveResult{}, err
 	}
+	// The room's project gates every embed this save triggers; the room
+	// id on the context is what the gate reads it from.
+	ctx = dservice.WithConversationID(ctx, convID)
 	t, ok := enum.ParseMemoryType(in.Type)
 	if !ok {
 		return SaveResult{}, apperror.New(400, "type must be user, feedback, project, or reference", nil)
+	}
+	// A switched-on project keeps its threads' memories inside it: an
+	// unnamed scope resolves to the project rather than global, and an
+	// explicit global save is refused with the way out named.
+	if p.localOnly && in.Scope == "" && p.project != "" {
+		if !p.memoryProject {
+			return SaveResult{}, memoryScopeOff("project")
+		}
+		scope, err := valueobject.ProjectMemoryScope(p.project)
+		if err != nil {
+			return SaveResult{}, err
+		}
+		return a.finishSave(ctx, p, t, in, scope)
 	}
 	scope, err := p.scope(in.Scope, t)
 	if err != nil {
 		return SaveResult{}, err
 	}
-	m, created, err := a.write(ctx, scope, t, in.Name, in.Description, in.Body, enum.MemorySourceAgent, convID, "")
+	if p.localOnly && scope.Kind() == enum.MemoryScopeGlobal {
+		return SaveResult{}, apperror.New(403, "This project uses local models only, so memories from its threads stay in the project. Save it with project scope.", nil)
+	}
+	return a.finishSave(ctx, p, t, in, scope)
+}
+
+// finishSave writes the memory and runs its enrichment under one budget —
+// the tail of Save once the scope is settled.
+func (a *App) finishSave(ctx context.Context, p place, t enum.MemoryType, in SaveInput, scope valueobject.MemoryScope) (SaveResult, error) {
+	m, created, err := a.write(ctx, scope, t, in.Name, in.Description, in.Body, enum.MemorySourceAgent, p.convID, "")
 	if err != nil {
 		return SaveResult{}, err
 	}
@@ -452,10 +508,15 @@ func (a *App) embedOne(ctx context.Context, m *aggregate.Memory) {
 		return
 	}
 	ectx, cancel := context.WithTimeout(ctx, embedBudget)
+	// The memory's own scope is its content's owner: a project memory
+	// declares its project, a thread memory its room, a global one none.
+	ectx = memoryContentCtx(ectx, m.Scope())
 	vecs, model, err := a.embed.Embed(ectx, []string{document(m)}, dservice.EmbedDocument)
 	cancel()
 	if err != nil {
-		a.log.Warn("memory: could not embed", "memory", m.ID(), "err", err)
+		if !errors.Is(err, applocalmodel.ErrRefused) {
+			a.log.Warn("memory: could not embed", "memory", m.ID(), "err", err)
+		}
 		return
 	}
 	if model == "" || len(vecs) != 1 {
@@ -503,6 +564,7 @@ func (a *App) Recall(ctx context.Context, convID string, in RecallInput) (Recall
 	if err != nil {
 		return RecallResult{}, err
 	}
+	ctx = dservice.WithConversationID(ctx, convID)
 	var res RecallResult
 	scopes := p.scopes
 	if in.Scope != "" {
@@ -714,17 +776,32 @@ func (a *App) backfill(ctx context.Context, model string, scopes []valueobject.M
 	if len(missing) == 0 {
 		return
 	}
-	texts := make([]string, len(missing))
-	for i, m := range missing {
-		texts[i] = document(m)
+	// A batch never mixes scopes: project memories declare their project,
+	// thread memories their room, global ones none — so a switched-on
+	// project's memories refuse without blocking the rest.
+	groups := map[string][]*aggregate.Memory{}
+	var order []string
+	for _, m := range missing {
+		key := memoryContentKey(m.Scope())
+		if _, ok := groups[key]; !ok {
+			order = append(order, key)
+		}
+		groups[key] = append(groups[key], m)
 	}
-	vecs, got, err := a.embed.Embed(ctx, texts, dservice.EmbedDocument)
-	if err != nil || got != model || len(vecs) != len(missing) {
-		return
-	}
-	for i, m := range missing {
-		if err := a.repo.SetEmbedding(ctx, m.ID(), model, vecs[i]); err == nil {
-			have[m.ID()] = vecs[i]
+	for _, key := range order {
+		batch := groups[key]
+		texts := make([]string, len(batch))
+		for i, m := range batch {
+			texts[i] = document(m)
+		}
+		vecs, got, err := a.embed.Embed(memoryContentCtx(ctx, batch[0].Scope()), texts, dservice.EmbedDocument)
+		if err != nil || got != model || len(vecs) != len(batch) {
+			continue // a refused or failed group stays missing for the next search
+		}
+		for i, m := range batch {
+			if err := a.repo.SetEmbedding(ctx, m.ID(), model, vecs[i]); err == nil {
+				have[m.ID()] = vecs[i]
+			}
 		}
 	}
 }
@@ -758,6 +835,12 @@ func (a *App) Mark(ctx context.Context, convID, name, scope, state, reason strin
 	if err != nil {
 		return View{}, err
 	}
+	// A stale reason renders into the index line every thread's model
+	// reads, so a switched-on project's room cannot mark or forget a
+	// global memory — its words would reach rooms outside the rule.
+	if p.localOnly && m.Scope().Kind() == enum.MemoryScopeGlobal {
+		return View{}, apperror.New(403, "This project uses local models only, so memories from its threads stay in the project. Save it with project scope.", nil)
+	}
 	switch state {
 	case "verified":
 		m.Verify(a.now())
@@ -787,6 +870,9 @@ func (a *App) Forget(ctx context.Context, convID, name, scope, reason string) (V
 	m, err := a.find(ctx, p, strings.TrimSpace(name), scope)
 	if err != nil {
 		return View{}, err
+	}
+	if p.localOnly && m.Scope().Kind() == enum.MemoryScopeGlobal {
+		return View{}, apperror.New(403, "This project uses local models only, so memories from its threads stay in the project. Save it with project scope.", nil)
 	}
 	if err := m.Archive(reason, a.now()); err != nil {
 		return View{}, apperror.New(400, err.Error(), nil)
@@ -1167,4 +1253,24 @@ func ownerFields(in OwnerInput) (valueobject.MemoryScope, enum.MemoryType, error
 		return valueobject.MemoryScope{}, "", apperror.New(400, "type must be user, feedback, project, or reference", nil)
 	}
 	return scope, t, nil
+}
+
+// memoryContentKey groups memories that share one content declaration, so
+// a backfill batch never mixes owners.
+func memoryContentKey(scope valueobject.MemoryScope) string {
+	return string(scope.Kind()) + ":" + scope.ID()
+}
+
+// memoryContentCtx declares whose content a memory's embed carries: the
+// project for a project memory, the room for a thread memory, none for a
+// global one.
+func memoryContentCtx(ctx context.Context, scope valueobject.MemoryScope) context.Context {
+	switch scope.Kind() {
+	case enum.MemoryScopeProject:
+		return dservice.WithContentOf(ctx, scope.ID())
+	case enum.MemoryScopeRoom:
+		return dservice.WithConversationID(ctx, scope.ID())
+	default:
+		return dservice.WithoutProjectContent(ctx)
+	}
 }

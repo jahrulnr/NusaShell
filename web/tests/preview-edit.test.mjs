@@ -93,3 +93,35 @@ test('the footer actions carry icon-button labels for phones', async () => {
     unmount(pv);
   }
 });
+
+test('an unreadable file offers Download but no Open original', async () => {
+  mockApi({
+    'GET /api/files': () => new Response(new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x00, 0x00, 0x00]), {
+      status: 200,
+      headers: { 'content-type': 'application/zip' },
+    }),
+  });
+  openPreview('/api/files?path=%2Fw%2Fa.zip', 'a.zip', 0, null, null, { path: '/w/a.zip' });
+  const pv = mount(html`<${FilePreview} />`);
+  try {
+    // The error state renders the message; the footer keeps Download only.
+    for (let i = 0; i < 200 && !pv.textContent.includes('no preview'); i++) await sleep(5);
+    assert.ok(pv.textContent.includes('This file is not text, so there is no preview. Download it instead.'), pv.textContent);
+    assert.ok(byLabel(pv, 'Download'), 'the error state lost its Download action');
+    assert.ok(!byLabel(pv, 'Open original'), 'the error state still offers Open original');
+  } finally {
+    unmount(pv);
+  }
+});
+
+test('a ready preview keeps both Open original and Download', async () => {
+  openPreview(URL_A, 'a.txt', 0, null, null, { path: '/w/a.txt' });
+  const pv = mount(html`<${FilePreview} />`);
+  try {
+    for (let i = 0; i < 200 && !byLabel(pv, 'Open original'); i++) await sleep(5);
+    assert.ok(byLabel(pv, 'Open original'), 'the ready state lost Open original');
+    assert.ok(byLabel(pv, 'Download'), 'the ready state lost Download');
+  } finally {
+    unmount(pv);
+  }
+});

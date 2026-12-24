@@ -339,7 +339,9 @@ type AgentRuntime interface {
 	// next prompt starts the process again and restores its session.
 	ReapIdle(maxIdle time.Duration)
 	// Exclusive runs fn while no agent process launched from executable — a
-	// real path, symlinks resolved — is running. It waits for as long as those
+	// real path or an installation key from SelfUpdate, symlinks resolved —
+	// is running; processes running from any version folder of that
+	// installation count. It waits for as long as those
 	// processes hold work: an operation in flight, an agent-started run or
 	// background task, a terminal, or anything heard from the agent in the
 	// last few seconds. It then stops them, and holds new launches of that
@@ -408,6 +410,18 @@ type AgentDetector interface {
 	// Version asks a known agent CLI for its version. known is false for any
 	// other command, which is not run.
 	Version(ctx context.Context, command string) (version string, known bool)
+	// SelfUpdate names the installation behind command when it is a known
+	// agent CLI in a layout its own updater is proven to update. The key
+	// stays the same across that CLI's versions. ok is false for anything
+	// else. Nothing is run.
+	SelfUpdate(command string) (installation string, ok bool)
+	// RunSelfUpdate runs the CLI's own updater on such an installation and
+	// returns once it has exited; the caller reads the version again to
+	// learn what is installed. onOutput is called whenever the updater
+	// prints, with the percentage it reported (0-100), or -1 when that
+	// output names none; calls may be concurrent. It refuses a command
+	// SelfUpdate refuses.
+	RunSelfUpdate(ctx context.Context, command string, onOutput func(percent int)) error
 }
 
 // AgentPackages reads and installs published agent packages.

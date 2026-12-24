@@ -417,3 +417,201 @@ func TestAutomationFusionFlag(t *testing.T) {
 		t.Fatalf("set provider body = %v", f.body)
 	}
 }
+
+func TestAutomationCheckFlags(t *testing.T) {
+	t.Setenv("CONFIG_PATH", filepath.Join(t.TempDir(), "config.json"))
+	f := &fakeServer{reply: `{}`}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+
+	// add --check-url sends the check; --check-when defaults to change.
+	code, _, errOut := runAutomation(t, srv, "add", "--name", "n", "--prompt", "p",
+		"--agent", "a", "--cron", "* * * * *", "--check-url", "https://example.com/feed")
+	if code != 0 {
+		t.Fatalf("add check: %d %q", code, errOut)
+	}
+	want := map[string]any{"kind": "url", "target": "https://example.com/feed", "when": "change"}
+	if got, _ := json.Marshal(f.body["check"]); string(got) != string(must(json.Marshal(want))) {
+		t.Fatalf("add check = %s body=%v", got, f.body)
+	}
+
+	// --check-tcp with match and a pattern.
+	code, _, errOut = runAutomation(t, srv, "add", "--name", "n", "--prompt", "p",
+		"--agent", "a", "--cron", "* * * * *", "--check-tcp", "127.0.0.1:5432",
+		"--check-when", "fail")
+	if code != 0 {
+		t.Fatalf("add tcp: %d %q", code, errOut)
+	}
+	want = map[string]any{"kind": "tcp", "target": "127.0.0.1:5432", "when": "fail"}
+	if got, _ := json.Marshal(f.body["check"]); string(got) != string(must(json.Marshal(want))) {
+		t.Fatalf("add tcp check = %s", got)
+	}
+
+	// Both check targets at once is a usage error; so is --check-when
+	// without a check on add.
+	for _, args := range [][]string{
+		{"add", "--name", "n", "--prompt", "p", "--agent", "a", "--cron", "x",
+			"--check-url", "https://x", "--check-tcp", "h:1"},
+		{"add", "--name", "n", "--prompt", "p", "--agent", "a", "--cron", "x", "--check-when", "fail"},
+		{"add", "--name", "n", "--prompt", "p", "--agent", "a", "--cron", "x", "--check-pattern", "x"},
+	} {
+		if code, _, _ := runAutomation(t, srv, args...); code != 2 {
+			t.Fatalf("%v: want exit 2, got %d", args, code)
+		}
+	}
+}
+
+func TestAutomationSetCheckMerge(t *testing.T) {
+	t.Setenv("CONFIG_PATH", filepath.Join(t.TempDir(), "config.json"))
+	current := `{"id":"a1","name":"old","prompt":"p","agentId":"bot","schedule":"cron","cron":"* * * * *",` +
+		`"timezone":"UTC","thread":"new","enabled":true,"check":{"kind":"url","target":"https://example.com/feed","when":"match","pattern":"HTTP 5"},` +
+		`"createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-11-01T00:00:00Z"}`
+	f := &fakeServer{reply: current}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+
+	// An unrelated edit carries the stored check untouched.
+	code, _, errOut := runAutomation(t, srv, "set", "a1", "--name", "new")
+	if code != 0 {
+		t.Fatalf("set name: %d %q", code, errOut)
+	}
+	got, _ := json.Marshal(f.body["check"])
+	want, _ := json.Marshal(map[string]any{"kind": "url", "target": "https://example.com/feed", "when": "match", "pattern": "HTTP 5"})
+	if string(got) != string(want) {
+		t.Fatalf("set --name check = %s", got)
+	}
+
+	// --check-when alone edits the stored check; a non-match when drops
+	// the stored pattern.
+	code, _, errOut = runAutomation(t, srv, "set", "a1", "--check-when", "fail")
+	if code != 0 {
+		t.Fatalf("set when: %d %q", code, errOut)
+	}
+	got, _ = json.Marshal(f.body["check"])
+	want, _ = json.Marshal(map[string]any{"kind": "url", "target": "https://example.com/feed", "when": "fail"})
+	if string(got) != string(want) {
+		t.Fatalf("set --check-when check = %s", got)
+	}
+
+	// --check-url replaces the whole check.
+	code, _, errOut = runAutomation(t, srv, "set", "a1", "--check-tcp", "db:5432")
+	if code != 0 {
+		t.Fatalf("set tcp: %d %q", code, errOut)
+	}
+	got, _ = json.Marshal(f.body["check"])
+	want, _ = json.Marshal(map[string]any{"kind": "tcp", "target": "db:5432", "when": "change"})
+	if string(got) != string(want) {
+		t.Fatalf("set --check-tcp check = %s", got)
+	}
+
+	// --no-check removes it.
+	code, _, errOut = runAutomation(t, srv, "set", "a1", "--no-check")
+	if code != 0 {
+		t.Fatalf("set no-check: %d %q", code, errOut)
+	}
+	if v, ok := f.body["check"]; !ok || v != nil {
+		t.Fatalf("check = %v (want explicit null)", f.body["check"])
+	}
+
+	// --check-when on an automation without a check fails before dialing
+	// the PUT — the GET still ran, the PUT must not.
+	f.reply = `{"id":"a2","name":"plain","prompt":"p","agentId":"bot","schedule":"cron","cron":"* * * * *",` +
+		`"timezone":"UTC","thread":"new","enabled":true,"updatedAt":"2026-11-01T00:00:00Z"}`
+	code, _, errOut = runAutomation(t, srv, "set", "a2", "--check-when", "fail")
+	if code != 2 || !strings.Contains(errOut, "this automation has no check") {
+		t.Fatalf("set when without check: %d %q", code, errOut)
+	}
+	if f.method == "PUT" {
+		t.Fatal("a refused check edit must not PUT")
+	}
+}
+
+func TestAutomationCheckPatternNeedsMatch(t *testing.T) {
+	t.Setenv("CONFIG_PATH", filepath.Join(t.TempDir(), "config.json"))
+	f := &fakeServer{reply: `{}`}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+
+	// add: --check-pattern with no --check-when means change, and an
+	// explicit non-match --check-when fails the same way — before any
+	// request reaches the server.
+	for _, args := range [][]string{
+		{"add", "--name", "n", "--prompt", "p", "--agent", "a", "--cron", "x",
+			"--check-url", "https://x", "--check-pattern", "ERR"},
+		{"add", "--name", "n", "--prompt", "p", "--agent", "a", "--cron", "x",
+			"--check-url", "https://x", "--check-when", "fail", "--check-pattern", "ERR"},
+		{"add", "--name", "n", "--prompt", "p", "--agent", "a", "--cron", "x",
+			"--check-tcp", "h:1", "--check-when", "change", "--check-pattern", "ERR"},
+	} {
+		before := f.method
+		code, _, errOut := runAutomation(t, srv, args...)
+		if code != 2 || !strings.Contains(errOut, "--check-pattern needs --check-when match") {
+			t.Fatalf("%v: %d %q", args, code, errOut)
+		}
+		if f.method != before {
+			t.Fatalf("%v: a refused add still dialed the server", args)
+		}
+	}
+
+	// add with match and a pattern is accepted.
+	code, _, errOut := runAutomation(t, srv, "add", "--name", "n", "--prompt", "p",
+		"--agent", "a", "--cron", "* * * * *", "--check-url", "https://x",
+		"--check-when", "match", "--check-pattern", "ERR")
+	if code != 0 {
+		t.Fatalf("add match: %d %q", code, errOut)
+	}
+	want, _ := json.Marshal(map[string]any{"kind": "url", "target": "https://x", "when": "match", "pattern": "ERR"})
+	if got, _ := json.Marshal(f.body["check"]); string(got) != string(want) {
+		t.Fatalf("add match check = %s", got)
+	}
+
+	// set --check-url with a pattern and no --check-when defaults to
+	// change and fails before the PUT.
+	f.reply = `{"id":"a1","name":"n","prompt":"p","agentId":"a","schedule":"cron","cron":"* * * * *",` +
+		`"timezone":"UTC","thread":"new","enabled":true,"updatedAt":"2026-11-01T00:00:00Z"}`
+	code, _, errOut = runAutomation(t, srv, "set", "a1",
+		"--check-url", "https://x", "--check-pattern", "ERR")
+	if code != 2 || !strings.Contains(errOut, "--check-pattern needs --check-when match") {
+		t.Fatalf("set url+pattern: %d %q", code, errOut)
+	}
+	if f.method == "PUT" {
+		t.Fatal("a refused set must not PUT")
+	}
+
+	// set --check-pattern alone on a stored change check fails after the
+	// GET — the resulting condition is not match.
+	f.reply = `{"id":"a1","name":"n","prompt":"p","agentId":"a","schedule":"cron","cron":"* * * * *",` +
+		`"timezone":"UTC","thread":"new","enabled":true,"check":{"kind":"url","target":"https://x","when":"change"},` +
+		`"updatedAt":"2026-11-01T00:00:00Z"}`
+	code, _, errOut = runAutomation(t, srv, "set", "a1", "--check-pattern", "ERR")
+	if code != 2 || !strings.Contains(errOut, "--check-pattern needs --check-when match") {
+		t.Fatalf("set pattern on change: %d %q", code, errOut)
+	}
+	if f.method == "PUT" {
+		t.Fatal("a refused pattern edit must not PUT")
+	}
+
+	// The same flag on a stored match check edits the pattern.
+	f.reply = `{"id":"a1","name":"n","prompt":"p","agentId":"a","schedule":"cron","cron":"* * * * *",` +
+		`"timezone":"UTC","thread":"new","enabled":true,"check":{"kind":"url","target":"https://x","when":"match","pattern":"OLD"},` +
+		`"updatedAt":"2026-11-01T00:00:00Z"}`
+	code, _, errOut = runAutomation(t, srv, "set", "a1", "--check-pattern", "NEW")
+	if code != 0 {
+		t.Fatalf("set pattern on match: %d %q", code, errOut)
+	}
+	want, _ = json.Marshal(map[string]any{"kind": "url", "target": "https://x", "when": "match", "pattern": "NEW"})
+	if got, _ := json.Marshal(f.body["check"]); string(got) != string(want) {
+		t.Fatalf("set pattern check = %s", got)
+	}
+
+	// set --check-when change on that stored match check still drops the
+	// pattern — no pattern flag was given, so no refusal.
+	code, _, errOut = runAutomation(t, srv, "set", "a1", "--check-when", "change")
+	if code != 0 {
+		t.Fatalf("set when change: %d %q", code, errOut)
+	}
+	want, _ = json.Marshal(map[string]any{"kind": "url", "target": "https://x", "when": "change"})
+	if got, _ := json.Marshal(f.body["check"]); string(got) != string(want) {
+		t.Fatalf("set when change check = %s", got)
+	}
+}

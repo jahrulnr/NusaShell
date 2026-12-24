@@ -69,6 +69,7 @@ type createBody struct {
 	Pinned               bool     `json:"pinned"`
 	MemoryGlobalEnabled  *bool    `json:"memoryGlobalEnabled"`
 	MemoryProjectEnabled *bool    `json:"memoryProjectEnabled"`
+	LocalModelsOnly      *bool    `json:"localModelsOnly"`
 }
 
 func (s *server) create(c *gin.Context) {
@@ -79,6 +80,7 @@ func (s *server) create(c *gin.Context) {
 	v, err := s.svc.Create(c.Request.Context(), appproject.CreateInput{
 		Name: body.Name, Folders: body.Folders, Instructions: body.Instructions, Pinned: body.Pinned,
 		MemoryGlobalEnabled: body.MemoryGlobalEnabled, MemoryProjectEnabled: body.MemoryProjectEnabled,
+		LocalModelsOnly: body.LocalModelsOnly,
 	})
 	if err != nil {
 		transport.RespondError(c, err)
@@ -94,6 +96,7 @@ type updateBody struct {
 	Pinned               bool       `json:"pinned"`
 	MemoryGlobalEnabled  *bool      `json:"memoryGlobalEnabled"`
 	MemoryProjectEnabled *bool      `json:"memoryProjectEnabled"`
+	LocalModelsOnly      *bool      `json:"localModelsOnly"`
 	UpdatedAt            *time.Time `json:"updatedAt"`
 }
 
@@ -110,8 +113,8 @@ func (s *server) update(c *gin.Context) {
 		transport.WriteProblem(c, 400, "invalid_argument", "updatedAt from the project you edited is required")
 		return
 	}
-	if body.MemoryGlobalEnabled == nil || body.MemoryProjectEnabled == nil {
-		transport.WriteProblem(c, 400, "invalid_argument", "memoryGlobalEnabled and memoryProjectEnabled are required in a full edit")
+	if body.MemoryGlobalEnabled == nil || body.MemoryProjectEnabled == nil || body.LocalModelsOnly == nil {
+		transport.WriteProblem(c, 400, "invalid_argument", "memoryGlobalEnabled, memoryProjectEnabled, and localModelsOnly are required in a full edit")
 		return
 	}
 	v, err := s.svc.Edit(c.Request.Context(), id, appproject.EditPatch{
@@ -121,6 +124,7 @@ func (s *server) update(c *gin.Context) {
 		Pinned:               &body.Pinned,
 		MemoryGlobalEnabled:  body.MemoryGlobalEnabled,
 		MemoryProjectEnabled: body.MemoryProjectEnabled,
+		LocalModelsOnly:      body.LocalModelsOnly,
 		ReadAt:               body.UpdatedAt,
 	})
 	if err != nil {
@@ -176,6 +180,7 @@ type restoreBody struct {
 	Pinned               bool     `json:"pinned"`
 	MemoryGlobalEnabled  *bool    `json:"memoryGlobalEnabled"`
 	MemoryProjectEnabled *bool    `json:"memoryProjectEnabled"`
+	LocalModelsOnly      *bool    `json:"localModelsOnly"`
 	// Released are the thread ids the delete answered with.
 	Released []string `json:"released"`
 }
@@ -192,6 +197,7 @@ func (s *server) restore(c *gin.Context) {
 	v, rejoined, err := s.svc.Restore(c.Request.Context(), id, appproject.CreateInput{
 		Name: body.Name, Folders: body.Folders, Instructions: body.Instructions, Pinned: body.Pinned,
 		MemoryGlobalEnabled: body.MemoryGlobalEnabled, MemoryProjectEnabled: body.MemoryProjectEnabled,
+		LocalModelsOnly: body.LocalModelsOnly,
 	}, body.Released)
 	if err != nil {
 		transport.RespondError(c, err)

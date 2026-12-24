@@ -143,6 +143,26 @@ function runtimeName(s, a) {
 const chatKey = (c) => (c ? `${c.channel}:${c.chatId}:${c.thread || ''}` : '');
 const chatRowText = (c) => `${c.display || c.chatId} · ${c.channel === 'whatsapp' ? 'WhatsApp' : c.channel === 'telegram' ? 'Telegram' : c.channel}${c.group ? ' group' : ''}`;
 
+// checkWhenOptions are the "Run when" choices per check kind; a stored TCP
+// check with match keeps its third option.
+const CHECK_WHEN = {
+  url: [
+    { value: 'change', text: 'The answer changed' },
+    { value: 'match', text: 'The answer matches a pattern' },
+    { value: 'fail', text: 'It answers with an error' },
+  ],
+  tcp: [
+    { value: 'change', text: 'It opens or closes' },
+    { value: 'fail', text: 'The connection is refused' },
+  ],
+};
+function checkWhenOptions(kind, when) {
+  if (kind === 'tcp' && when === 'match') {
+    return [CHECK_WHEN.tcp[0], CHECK_WHEN.tcp[1], { value: 'match', text: 'The result matches a pattern' }];
+  }
+  return CHECK_WHEN[kind] || [];
+}
+
 function state(a) {
   if (!a.enabled) return ['Paused', 'text-faint'];
   if (a.expired) return ['Expired', 'text-faint'];
@@ -151,6 +171,20 @@ function state(a) {
 }
 
 const RUN_STYLE = { running: 'text-accent', completed: 'text-ok', failed: 'text-bad', cancelled: 'text-faint', interrupted: 'text-warn' };
+
+// checkStateLine is the card's one-line report of where the pre-run check
+// stood after its last look.
+function checkStateLine(st) {
+  if (!st) return '';
+  const at = st.checkedAt ? ` · ${relTime(st.checkedAt)}` : '';
+  switch (st.status) {
+    case 'new': return 'Check: not run yet';
+    case 'idle': return `Check: nothing new${at}`;
+    case 'started': return `Check: started a run${at}`;
+    case 'broken': return `Check could not look: ${st.detail}${at}`;
+    default: return '';
+  }
+}
 
 function CopyButton({ text, label = 'Copy' }) {
   const [done, setDone] = useState(false);
@@ -162,12 +196,12 @@ function CopyButton({ text, label = 'Copy' }) {
 
 export function Automations({ arg }) {
   const s = useStore();
-  const [list, setList] = useState({ status: 'loading', items: [], zone: '' });
+  const [list, setList] = useState({ status: 'loading', items: [], zone: '', sandbox: null });
   const [open, setOpen] = useState(null);
   const [busy, setBusy] = useState('');
   const load = async (quiet) => {
     if (!quiet) setList((l) => ({ ...l, status: l.items.length ? 'ready' : 'loading' }));
-    try { const r = await api.automations(); setList((l) => (l.status === 'ready' && same(l.items, r.data) && l.zone === r.timezone ? l : { status: 'ready', items: r.data, zone: r.timezone })); }
+    try { const r = await api.automations(); setList((l) => (l.status === 'ready' && same(l.items, r.data) && l.zone === r.timezone && same(l.sandbox, r.sandbox) ? l : { status: 'ready', items: r.data, zone: r.timezone, sandbox: r.sandbox })); }
     catch (e) { if (!quiet) setList((l) => ({ ...l, status: 'error', error: errorText(e) })); }
   };
   // Runs start and end on the server's clock; keep the list's next/last run
@@ -214,6 +248,8 @@ export function Automations({ arg }) {
                 ${last && html`${(a.enabled && (a.nextRunAt || a.schedule === 'webhook') && !a.expired) ? ' · ' : ''}Last run <span class=${RUN_STYLE[last.status]}>${last.status}</span>${last.skipped ? ' (skipped)' : ''}${last.quiet ? ' (quiet)' : ''} ${relTime(last.startedAt)}`}
                 ${a.notify && ' · reply goes to a chat'}${a.next && ' · chains on success'}
               </div>
+              ${a.check && a.checkState && html`<div class=${cx('text-xs truncate mt-0.5', a.checkState.status === 'broken' ? 'text-warn' : 'text-faint')}
+                title=${a.checkState.status === 'broken' ? a.checkState.detail : undefined}>${checkStateLine(a.checkState)}</div>`}
             </button>
             <div class="flex items-center gap-1.5 shrink-0">
               <${Button} busy=${busy === 'run:' + a.id} onClick=${() => act('run:' + a.id, () => api.runAutomation(a.id), `Started ${a.name}.`)}><${Icon} name="play" size=${13} /> Run now</${Button}>
@@ -235,7 +271,7 @@ export function Automations({ arg }) {
       })}
     </div>
     ${arg && list.status === 'ready' && !editing && html`<${ErrorBlock} class="mt-4" title="Automation not found" message=${`No automation with id “${arg}”.`} />`}
-    <${AutomationDialog} key=${(arg || '') + (editing ? ':1' : ':0')} auto=${editing} automations=${list.items} zone=${list.zone} onClose=${close} onSaved=${(savedId, connect) => { if (connect) setOpen('connect:' + savedId); load(true); }} />
+    <${AutomationDialog} key=${(arg || '') + (editing ? ':1' : ':0')} auto=${editing} automations=${list.items} zone=${list.zone} sandbox=${list.sandbox} onClose=${close} onSaved=${(savedId, connect) => { if (connect) setOpen('connect:' + savedId); load(true); }} />
   </div>`;
 }
 
@@ -309,7 +345,7 @@ function History({ auto: a }) {
 
 // ---- editor ----
 
-function AutomationDialog({ auto: a, automations = [], zone: serverZone, onClose, onSaved }) {
+function AutomationDialog({ auto: a, automations = [], zone: serverZone, sandbox = null, onClose, onSaved }) {
   const s = useStore();
   const open = !!a;
   const isNew = !!a?.isNew;
@@ -322,7 +358,9 @@ function AutomationDialog({ auto: a, automations = [], zone: serverZone, onClose
     preset: parsed.preset, every: parsed.every || 15, minute: parsed.minute ?? 0, time: parsed.time || '09:00',
     day: parsed.day ?? 1, date: parsed.date || 1, cron: a?.cron || '0 9 * * *', events: (a?.events || []).join(', '),
     thread: a?.thread || 'new', projectId: a?.projectId || '', notify: chatKey(a?.notify),
-    next: a?.next || '', gate: a?.gate?.when || 'always', quiet: !!a?.quiet,
+    next: a?.next || '', gate: a?.gate?.when || 'always', quiet: !!a?.quiet, sandboxed: !!a?.sandboxed,
+    checkKind: a?.check?.kind || '', checkTarget: a?.check?.target || '',
+    checkWhen: a?.check?.when || 'change', checkPattern: a?.check?.pattern || '',
     expires: a?.expiresAt ? zoned(Date.parse(a.expiresAt), tz) : '', enabled: a ? a.enabled !== false : true,
   }));
   const set = (k) => (v) => setF((x) => ({ ...x, [k]: v }));
@@ -429,7 +467,11 @@ function AutomationDialog({ auto: a, automations = [], zone: serverZone, onClose
         agentId: agent ? f.runtime.agentId : '', providerId, modelId,
         fusionId: fusion ? f.runtime.fusionId || '' : '',
         schedule: f.schedule, timezone: f.zone.trim(), thread: f.thread, projectId: f.projectId, notify,
-        next: f.next || '', gate: { when: f.gate }, quiet: f.quiet,
+        next: f.next || '', gate: { when: f.gate }, quiet: f.quiet, sandboxed: f.sandboxed,
+        check: f.schedule === 'cron' && f.checkKind
+          ? { kind: f.checkKind, target: f.checkTarget.trim(), when: f.checkWhen,
+              ...(f.checkWhen === 'match' && f.checkPattern ? { pattern: f.checkPattern } : {}) }
+          : null,
         enabled: f.enabled, expiresAt: f.expires ? fromZoned(f.expires, f.zone.trim()) : null,
         runAt: f.schedule === 'once' ? fromZoned(f.runAt, f.zone.trim()) : null,
         cron: f.schedule === 'cron' ? cron : '',
@@ -460,6 +502,18 @@ function AutomationDialog({ auto: a, automations = [], zone: serverZone, onClose
   const nextOptions = [{ value: '', text: 'Stop here' },
     ...automations.filter((x) => x.id !== a?.id).map((x) => ({ value: x.id, text: x.name })),
     ...(f.next && !automations.some((x) => x.id === f.next) ? [{ value: f.next, text: f.next + ' (missing)' }] : [])];
+  // The sandbox switch's block reason, first match wins: a runtime the
+  // sandbox cannot cover, no project to confine to, then the host's own
+  // verdict. A stored sandboxed automation keeps its switch so the owner
+  // can still turn it off.
+  const sandboxBlock = f.runtime?.runtime === 'agent' ? 'An agent runs its own tools — the sandbox cannot cover them.'
+    : f.runtime?.runtime === 'fusion' ? 'A fusion can hand work to an agent the sandbox cannot cover.'
+    : !f.projectId ? 'Pick a project first — the sandbox confines runs to its folders.'
+    : sandbox?.available === false ? (sandbox.reason || 'Sandboxed runs are unavailable on this host.')
+    : '';
+  const nextAuto = f.next ? automations.find((x) => x.id === f.next) : null;
+  const chainSandboxWarn = f.sandboxed && nextAuto && !nextAuto.sandboxed
+    ? "The next automation is not sandboxed and will receive this one's answer." : '';
 
   return html`<${Dialog} open=${open} onClose=${() => !busy && onClose()} title=${isNew ? 'New automation' : `Edit ${a?.name || ''}`}
     footer=${html`
@@ -478,11 +532,12 @@ function AutomationDialog({ auto: a, automations = [], zone: serverZone, onClose
           <textarea ref=${promptArea} class=${cx(inputCls, 'h-28 py-2 resize-y')} value=${f.prompt} onInput=${(e) => set('prompt')(e.target.value)}
             placeholder="Summarize what changed in the repo since yesterday and list anything that needs me."></textarea></label>
         <${EnhanceButton} key=${isNew ? 'new' : a?.id} kind="automation" id=${isNew ? undefined : a?.id} name=${f.name.trim()}
-          value=${f.prompt} onChange=${set('prompt')} field=${promptArea} disabled=${!!busy} />
+          value=${f.prompt} onChange=${set('prompt')} field=${promptArea} disabled=${!!busy} projectId=${f.projectId || undefined} />
       </div>
       ${field('Runs on', html`<div class="flex flex-col gap-1.5">
         ${(!!f.runtime || s.agents.items.length || s.providers.items.some((g) => g.models.length) || (s.fusions.status === 'ready' && s.fusions.items.length > 0))
-          ? html`<${ModelPicker} simple allowFusion placement="bottom-start" value=${f.runtime} onPick=${set('runtime')} />`
+          ? html`<${ModelPicker} simple allowFusion placement="bottom-start" value=${f.runtime} onPick=${set('runtime')}
+              localOnly=${!!(f.projectId && (s.projects.items || []).find((p) => p.id === f.projectId)?.localModelsOnly)} />`
           : html`<p class="text-warn text-xs">Add a provider, an agent, or a fusion first.</p>`}
         ${s.fusions.status === 'loading' && html`<div class="flex items-center gap-2 text-faint text-xs"><${Spinner} size=${12} /> Loading fusions…</div>`}
         ${s.fusions.status === 'error' && html`<div class="flex items-center gap-2 text-xs text-bad">${s.fusions.error}
@@ -519,6 +574,27 @@ function AutomationDialog({ auto: a, automations = [], zone: serverZone, onClose
             <span class="text-xs text-faint">${f.preset === 'custom' ? 'minute · hour · day of month · month · day of week' : html`Cron <code class="font-mono">${cron}</code>`}. A run missed while the server was off happens once when it is back.</span>`)}
         <label class="flex items-center gap-2 text-xs text-muted whitespace-nowrap">Time zone
           <input class=${cx(inputCls, 'max-w-56 h-7 text-xs')} value=${f.zone} onInput=${(e) => set('zone')(e.target.value)} placeholder="Asia/Jakarta" /></label>
+        ${f.schedule === 'cron' && html`<div class="flex flex-col gap-2 border-t border-line pt-3">
+          ${field('Before each run', html`<${Select} label="Before each run" class="w-64" value=${f.checkKind} onChange=${(v) => setF((x) => x.checkKind === v
+            ? x
+            : { ...x, checkKind: v, checkTarget: '', checkPattern: '', checkWhen: 'change' })} options=${[
+            { value: '', text: 'Always run' },
+            { value: 'url', text: 'Check a web address first' },
+            { value: 'tcp', text: 'Check a TCP port first' }]} />`)}
+          ${f.checkKind && html`<div class="flex flex-col gap-2">
+            ${f.checkKind === 'url'
+              ? html`<label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">Address</span>
+                  <input class=${inputCls} value=${f.checkTarget} onInput=${(e) => set('checkTarget')(e.target.value)} placeholder="https://example.com/feed.xml" /></label>`
+              : html`<label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">Host and port</span>
+                  <input class=${inputCls} value=${f.checkTarget} onInput=${(e) => set('checkTarget')(e.target.value)} placeholder="127.0.0.1:5432" /></label>`}
+            ${field('Run when', html`<${Select} label="Run when" class="w-64" value=${f.checkWhen} onChange=${set('checkWhen')} options=${checkWhenOptions(f.checkKind, f.checkWhen)} />`)}
+            ${f.checkWhen === 'match' && html`<label class="flex flex-col gap-1.5 text-[13px]"><span class="text-muted">Pattern</span>
+              <input class=${inputCls} value=${f.checkPattern} onInput=${(e) => set('checkPattern')(e.target.value)} placeholder="HTTP 5\\d\\d|ERROR" /></label>`}
+            <span class="text-xs text-faint">The check uses no model. When there is nothing to do, no run starts. Run now skips the check.</span>
+            ${f.checkKind === 'url' && f.checkWhen === 'change' && html`<span class="text-xs text-faint">Compares the first 16 KB of the answer. A page that prints a time or a random id changes every time.</span>`}
+            ${(f.checkWhen === 'match' || f.checkWhen === 'fail') && html`<span class="text-xs text-faint">Starts a run at every scheduled time while it holds.</span>`}
+          </div>`}
+        </div>`}
       </div>
 
       <div class="grid sm:grid-cols-2 gap-4">
@@ -534,11 +610,21 @@ function AutomationDialog({ auto: a, automations = [], zone: serverZone, onClose
         ${field('Stop after', html`<${DateTimeField} clearable label="Expires at" value=${f.expires} onChange=${set('expires')} />`, 'Optional. No run starts after this.')}
         ${field('Then run', html`<${Select} label="Next automation" value=${f.next} onChange=${set('next')} options=${nextOptions} />`,
           'On success, this run’s final reply becomes the next automation’s input.')}
+        ${chainSandboxWarn && html`<span class="text-xs text-warn">${chainSandboxWarn}</span>`}
         ${field('When the reply is unchanged', html`<${Select} label="Gate" value=${f.gate} onChange=${set('gate')} options=${[
           { value: 'always', text: 'Notify and chain every run' }, { value: 'changed', text: 'Only when the reply changed' }]} />`,
           'A gate never skips the run — only its chat message and chain.')}
         ${field('Quiet', html`<${Toggle} checked=${f.quiet} onChange=${set('quiet')} label="Quiet" />`,
           'A finished run sends no chat message; a failed one still notifies.')}
+      </div>
+      <div class="flex flex-col gap-1.5 text-[13px] border-t border-line pt-4">
+        <div class="flex items-center justify-between gap-3">
+          <span class="text-muted">Run in a sandbox</span>
+          <${Toggle} checked=${f.sandboxed} onChange=${set('sandboxed')} label="Run in a sandbox" disabled=${!!sandboxBlock && !f.sandboxed} />
+        </div>
+        <span class="text-xs text-faint">Commands and file tools reach only this project's folders. No browser, computer use, plugins, memory, or your profile. The internet stays open.</span>
+        ${f.schedule === 'webhook' && !f.sandboxed && html`<span class="text-xs text-faint">Suggested here: a webhook brings in text from outside.</span>`}
+        ${sandboxBlock && html`<span class="text-xs text-warn">${sandboxBlock}</span>`}
       </div>
       ${!isNew && html`<div class="flex items-center justify-between text-[13px] border-t border-line pt-4">
         <div><div>Enabled</div><div class="text-xs text-muted">A paused automation keeps its history.</div></div>

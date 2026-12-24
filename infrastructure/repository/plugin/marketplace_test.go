@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
@@ -51,7 +52,7 @@ func TestReadMarketplaceClaudeEntriesResolveEverySourceKind(t *testing.T) {
 			{"name":"Bad Name","source":"./plugins/bad"}
 		]}`)
 	market := valueobject.PluginSource{Kind: enum.PluginSourceGit, URL: "file:///repo.git", Ref: "main", Subdir: "catalog"}
-	name, entries, diags, err := marketplaceReader(t).ReadMarketplace(context.Background(), dir, market)
+	name, entries, _, diags, err := marketplaceReader(t).ReadMarketplace(context.Background(), os.DirFS(dir), dir, market)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +95,7 @@ func TestReadMarketplaceCodexCursorAndPathSources(t *testing.T) {
 		{"name":"blocked","source":"plugins/blocked","policy":{"installation":"NOT_AVAILABLE"}}
 	]}`)
 	market := valueobject.PluginSource{Kind: enum.PluginSourcePath, Path: dir}
-	name, entries, _, err := marketplaceReader(t).ReadMarketplace(context.Background(), dir, market)
+	name, entries, _, _, err := marketplaceReader(t).ReadMarketplace(context.Background(), os.DirFS(dir), dir, market)
 	if err != nil || name != "codex" || len(entries) != 2 {
 		t.Fatalf("codex = %q %+v %v", name, entries, err)
 	}
@@ -106,13 +107,87 @@ func TestReadMarketplaceCodexCursorAndPathSources(t *testing.T) {
 	}
 
 	dir = writeMarketplace(t, ".cursor-plugin/marketplace.json", `{"name":"cursor","metadata":{"pluginRoot":"plugins"},"plugins":[{"name":"one","source":"one","description":"Cursor"}]}`)
-	name, entries, _, err = marketplaceReader(t).ReadMarketplace(context.Background(), dir, valueobject.PluginSource{Kind: enum.PluginSourcePath, Path: dir})
+	name, entries, _, _, err = marketplaceReader(t).ReadMarketplace(context.Background(), os.DirFS(dir), dir, valueobject.PluginSource{Kind: enum.PluginSourcePath, Path: dir})
 	if err != nil || name != "cursor" || len(entries) != 1 || entries[0].Source.Path != filepath.Join(dir, "plugins", "one") {
 		t.Fatalf("cursor = %q %+v %v", name, entries, err)
 	}
 
-	bad := writeMarketplace(t, ".claude-plugin/marketplace.json", `{"name":"direct","plugins":[]}`)
-	if _, _, _, err := marketplaceReader(t).ReadMarketplace(context.Background(), bad, market); err == nil {
-		t.Fatal("reserved marketplace name accepted")
+	bad := writeMarketplace(t, ".claude-plugin/marketplace.json", `{"name":"bad name!","plugins":[]}`)
+	if _, _, _, _, err := marketplaceReader(t).ReadMarketplace(context.Background(), os.DirFS(bad), bad, market); err == nil {
+		t.Fatal("invalid marketplace name accepted")
+	}
+}
+
+// builtinMarketFS is an in-memory marketplace shaped like the embedded one:
+// the manifest at the root, plugin packages as sibling folders.
+func builtinMarketFS(t *testing.T) fstest.MapFS {
+	t.Helper()
+	return fstest.MapFS{
+		".claude-plugin/marketplace.json": {Data: []byte(`{
+			"name":"nusashell-recommended","plugins":[
+				{"name":"local-one","source":"./local-one","version":"1.0.0",
+				 "author":{"name":"Publisher A","email":"a@example.test"},"homepage":"https://example.test/one",
+				 "nusashell":{"title":"Local One","needs":[
+					{"kind":"program","name":"Helper","command":"helper-bin","hint":"Install helper."},
+					{"kind":"bogus","name":"Mystery"},
+					{"kind":"key","name":"Token","command":"stray"}],
+				 "systems":["linux","darwin"]}},
+				{"name":"string-author","source":"./string-author","author":"Plain Author","homepage":"http://insecure.test"}
+			],
+			"nusashell":{"suggestedMarketplaces":[{"name":"other-market","title":"Other","url":"https://example.test/mkt","plugins":3,"downloadMB":1.5}]}
+		}`)},
+		"local-one/.claude-plugin/plugin.json":     {Data: []byte(`{"name":"local-one","version":"1.0.0"}`)},
+		"string-author/.claude-plugin/plugin.json": {Data: []byte(`{"name":"string-author"}`)},
+	}
+}
+
+func TestReadMarketplaceBuiltinSourceAndEntryFields(t *testing.T) {
+	repo := marketplaceReader(t)
+	name, entries, suggested, diags, err := repo.ReadMarketplace(context.Background(), builtinMarketFS(t), "", valueobject.PluginSource{Kind: enum.PluginSourceBuiltin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if name != "nusashell-recommended" || len(entries) != 2 {
+		t.Fatalf("name/entries = %q/%d", name, len(entries))
+	}
+	if len(suggested) != 1 || suggested[0].Name != "other-market" || suggested[0].URL != "https://example.test/mkt" || suggested[0].Plugins != 3 || suggested[0].DownloadMB != 1.5 {
+		t.Fatalf("suggested = %+v", suggested)
+	}
+	if len(diags) != 2 {
+		t.Fatalf("diags = %+v, want unknown-kind and stray-command notes", diags)
+	}
+	one := entries[0]
+	if one.Source != (valueobject.PluginSource{Kind: enum.PluginSourceBuiltin, Path: "local-one"}) {
+		t.Fatalf("builtin entry source = %+v", one.Source)
+	}
+	if one.Title != "Local One" || one.Publisher != "Publisher A" || one.Homepage != "https://example.test/one" {
+		t.Fatalf("entry fields = %+v", one)
+	}
+	if len(one.Needs) != 2 || one.Needs[0].Kind != valueobject.PluginNeedProgram || one.Needs[0].Command != "helper-bin" || one.Needs[1].Kind != valueobject.PluginNeedKey {
+		t.Fatalf("needs = %+v", one.Needs)
+	}
+	if one.Needs[1].Command != "" {
+		t.Fatalf("non-program need kept a command: %+v", one.Needs[1])
+	}
+	if len(one.Systems) != 2 || one.Systems[0] != "linux" {
+		t.Fatalf("systems = %+v", one.Systems)
+	}
+	two := entries[1]
+	if two.Publisher != "Plain Author" || two.Homepage != "" {
+		t.Fatalf("string author/insecure homepage = %+v", two)
+	}
+
+	// The same manifest read as a stored directory ignores suggestedMarketplaces
+	// and resolves local entries to absolute paths.
+	dir := writeMarketplace(t, ".claude-plugin/marketplace.json", `{"name":"dir-market","nusashell":{"suggestedMarketplaces":[{"name":"x","url":"https://example.test"}]},"plugins":[{"name":"p","source":"./p"}]}`)
+	_, dirEntries, dirSuggested, _, err := repo.ReadMarketplace(context.Background(), os.DirFS(dir), dir, valueobject.PluginSource{Kind: enum.PluginSourcePath, Path: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dirSuggested) != 0 {
+		t.Fatalf("non-builtin read suggested = %+v", dirSuggested)
+	}
+	if len(dirEntries) != 1 || dirEntries[0].Source.Kind != enum.PluginSourcePath || dirEntries[0].Source.Path != filepath.Join(dir, "p") {
+		t.Fatalf("dir entries = %+v", dirEntries)
 	}
 }

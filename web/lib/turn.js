@@ -865,8 +865,8 @@ export function historyItems(messages) {
         // reply into a neighbouring one (user items keep their record on
         // msg instead).
         out.push(m.heartbeat
-          ? { id, kind: 'text', text: part.text, heartbeat: m.heartbeat, source: m.id, feedback: m.feedback ?? null }
-          : { id, kind: 'text', text: part.text, source: m.id, feedback: m.feedback ?? null, ...(withheld.has(m.id) ? { withheld: true } : {}) });
+          ? { id, kind: 'text', text: part.text, heartbeat: m.heartbeat, source: m.id, feedback: m.feedback ?? null, author: m.author ?? null, stats: m.turnStats ?? null }
+          : { id, kind: 'text', text: part.text, source: m.id, feedback: m.feedback ?? null, author: m.author ?? null, stats: m.turnStats ?? null, ...(withheld.has(m.id) ? { withheld: true } : {}) });
       }
       else if (part.kind === 'reasoning' && part.text) out.push({ id, kind: 'reasoning', text: part.text, done: true });
       else if (part.kind === 'plan') {
@@ -1355,22 +1355,27 @@ function placeTurn(turn, end) {
 // turnEndDetails is turnEnds' walk with the reply's identity kept: each
 // turn-end index maps to the Markdown the turn said, the stored message
 // the last contributing text came from (source — '' on live segments,
-// which carry none), and that message's rating as the items carry it
-// (feedback — null until the server says otherwise). A rating control
-// binds to source; a live turn has none, so it shows none until history
-// lands the stored messages.
+// which carry none), that message's rating as the items carry it
+// (feedback — null until the server says otherwise), and the same
+// message's author and turn stats. A rating control binds to source; a
+// live turn has none, so it shows none until history lands the stored
+// messages.
 export function turnEndDetails(items) {
   const ends = new Map();
   let texts = [];
   let last = -1;
   let source = '';
   let feedback = null;
+  let author = null;
+  let stats = null;
   const close = () => {
-    if (texts.length) ends.set(last, { md: texts.join('\n\n'), source, feedback });
+    if (texts.length) ends.set(last, { md: texts.join('\n\n'), source, feedback, author, stats });
     texts = [];
     last = -1;
     source = '';
     feedback = null;
+    author = null;
+    stats = null;
   };
   items.forEach((it, i) => {
     if (it.kind === 'user' || it.kind === 'event' || it.kind === 'heartbeats' || it.kind === 'routineHeartbeats') { close(); return; }
@@ -1383,6 +1388,8 @@ export function turnEndDetails(items) {
         last = i;
         source = it.source || '';
         feedback = it.feedback ?? null;
+        author = it.author ?? null;
+        stats = it.stats ?? null;
         close();
       }
       return;
@@ -1390,7 +1397,12 @@ export function turnEndDetails(items) {
     // The quiet all-clear is not an answer to copy.
     if (it.kind === 'text' && it.text?.trim() && !isQuietReply(it.text)) {
       texts.push(it.text.trim());
-      if (it.source) { source = it.source; feedback = it.feedback ?? null; }
+      if (it.source) {
+        source = it.source;
+        feedback = it.feedback ?? null;
+        author = it.author ?? null;
+        stats = it.stats ?? null;
+      }
     }
     last = i;
   });
@@ -1421,6 +1433,15 @@ export function formatDuration(ms) {
   const m = Math.floor(s / 60);
   if (m < 60) return `${m}m ${String(s % 60).padStart(2, '0')}s`;
   return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m`;
+}
+
+// replyPace is a finished turn's duration and average answer speed. The token
+// count is the server's estimate, so the speed always carries "~".
+export function replyPace(stats) {
+  if (!stats || !stats.durationMs) return '';
+  const took = formatDuration(Math.max(1000, stats.durationMs));
+  const rate = Math.round((stats.answerTokens || 0) / (stats.durationMs / 1000));
+  return rate > 0 ? `${took} · ~${rate} tok/s` : took;
 }
 
 // toolClock answers what a tool row says about time, or '' when it knows

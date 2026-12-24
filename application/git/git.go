@@ -15,6 +15,7 @@ import (
 	"time"
 
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
@@ -34,20 +35,29 @@ type Text interface {
 	UtilityWindow(ctx context.Context) (window, maxOutput int, err error)
 }
 
+// Projects lists the projects, so a staged diff can name the ones whose
+// folders it comes from.
+type Projects interface {
+	List(ctx context.Context) ([]aggregate.Project, error)
+}
+
 type Options struct {
 	Git    dservice.Git
 	Places Places
 	Text   Text
+	// Projects is required by Message alone.
+	Projects Projects
 	// Log receives warnings the use case shrugs off; nil means slog.Default.
 	Log *slog.Logger
 }
 
 // App is the source-control use case.
 type App struct {
-	git    dservice.Git
-	places Places
-	text   Text
-	log    *slog.Logger
+	git      dservice.Git
+	places   Places
+	text     Text
+	projects Projects
+	log      *slog.Logger
 }
 
 // New builds the use case over the host's git, the place's folders, and the
@@ -57,7 +67,7 @@ func New(o Options) *App {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &App{git: o.Git, places: o.Places, text: o.Text, log: log}
+	return &App{git: o.Git, places: o.Places, text: o.Text, projects: o.Projects, log: log}
 }
 
 const (
@@ -419,7 +429,7 @@ func (a *App) Push(ctx context.Context, p appconversation.Place, root string) (O
 func (a *App) Message(ctx context.Context, p appconversation.Place, root string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, messageTimeout)
 	defer cancel()
-	_, repo, err := a.locate(ctx, p, root)
+	listed, repo, err := a.locate(ctx, p, root)
 	if err != nil {
 		return "", err
 	}
@@ -455,6 +465,13 @@ func (a *App) Message(ctx context.Context, p appconversation.Place, root string)
 		return "", gitError(err)
 	}
 	user := messageInput(branch, commits, stats, staged, cut, budget, readLimit)
+	// The diff carries the words of every project that holds this repository,
+	// whatever place it was opened from.
+	projects, err := a.projects.List(ctx)
+	if err != nil {
+		return "", err
+	}
+	ctx = dservice.WithContentOf(dservice.WithoutProjectContent(ctx), dservice.ProjectsHolding(projects, listed, repo.Root)...)
 	answer, err := a.text.Utility(ctx, p.ConversationID, system, user)
 	if err != nil {
 		return "", appconversation.UtilityError(err)

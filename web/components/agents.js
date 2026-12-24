@@ -393,6 +393,7 @@ const UPDATE_STATUS = {
   checking: 'Checking for updates…',
   unknown: 'Update status unavailable.',
   current: 'Up to date',
+  unchecked: 'Newer version not checked',
   available: 'Update available',
   waiting: 'Waiting for the agent to finish…',
   updating: 'Updating…',
@@ -403,8 +404,8 @@ const UPDATE_STATUS = {
 // AgentUpdate is the edit dialog's Updates section. The first read starts
 // the server's check; while it reports checking, waiting, or updating the
 // section reads again every couple of seconds, one read at a time. Update
-// is offered only for state "available", and nothing retries by itself —
-// Check status only reads.
+// is offered only for state "available" or "unchecked", and nothing
+// retries by itself — Check status only reads.
 function AgentUpdate({ id }) {
   const [st, setSt] = useState({ data: null, error: '', postError: '', posting: false });
   const stRef = useRef(st);
@@ -442,7 +443,8 @@ function AgentUpdate({ id }) {
   const update = async () => {
     // A failed request leaves the outcome unknown: no second POST until a
     // read resolves the status.
-    if (postingRef.current || stRef.current.postError || dataRef.current?.state !== 'available') return;
+    if (postingRef.current || stRef.current.postError ||
+        (dataRef.current?.state !== 'available' && dataRef.current?.state !== 'unchecked')) return;
     postingRef.current = true;
     const mine = ++seq.current; // a read still in flight is now stale
     setSt((v) => ({ ...v, posting: true, postError: '' }));
@@ -475,7 +477,12 @@ function AgentUpdate({ id }) {
 
   const data = st.data;
   const shown = st.posting ? 'updating' : data?.state;
-  const statusText = shown ? (UPDATE_STATUS[shown] || shown) : (st.error ? '' : UPDATE_STATUS.checking);
+  let statusText = shown ? (UPDATE_STATUS[shown] || shown) : (st.error ? '' : UPDATE_STATUS.checking);
+  if (shown === 'updating' && data?.state === 'updating') {
+    statusText = 'Updating…';
+    if (typeof data.progress === 'number') statusText += ' ' + data.progress + '%';
+    if (data.elapsedSeconds >= 60) statusText += ' · ' + Math.floor(data.elapsedSeconds / 60) + ' min';
+  }
   const live = !st.posting && data && !UPDATE_POLLING.has(data.state) ? (UPDATE_STATUS[data.state] || data.state || '') : '';
   const installed = data?.installedVersion || '';
   const latest = data?.latestVersion || '';
@@ -483,9 +490,9 @@ function AgentUpdate({ id }) {
   return html`<section class="mt-5 pt-4 border-t border-line flex flex-col gap-2 text-[13px]" data-agent-update>
     <div class="flex items-center gap-2 flex-wrap">
       <span class="font-medium">Updates</span>
-      ${statusText && html`<span class="text-muted">${statusText}</span>`}
+      ${statusText && html`<span class="text-muted tabular-nums">${statusText}</span>`}
       <span class="flex-1"></span>
-      ${data?.state === 'available' && html`<${Button} busy=${st.posting} disabled=${!!st.postError} onClick=${update}>Update</${Button}>`}
+      ${(data?.state === 'available' || data?.state === 'unchecked') && html`<${Button} busy=${st.posting} disabled=${!!st.postError} onClick=${update}>Update</${Button}>`}
       ${canCheck && html`<${Button} kind="ghost" onClick=${() => { void refresh(); }}>Check status</${Button}>`}
     </div>
     ${(installed || latest) && html`<div class="flex flex-wrap gap-x-3 text-muted">

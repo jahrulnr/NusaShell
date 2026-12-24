@@ -1009,3 +1009,89 @@ func TestNotifyShownFalse(t *testing.T) {
 		t.Fatalf("Notify shown:false = %v, want ErrInvalidResponse", err)
 	}
 }
+
+// The fetch bridge passes headers whole: a pause's response header list
+// keeps every {name, value} entry in order, and an answer's
+// responseHeaders serializes as that same list — an empty non-nil one
+// still goes out as [].
+func TestFetchPauseHeadersAndAnswer(t *testing.T) {
+	tools := cannedTools()
+	longCookie := strings.Repeat("c", 3000)
+	bigCookie := strings.Repeat("k", 5000)
+	tools["native_browser_fetch_wait"] = func(json.RawMessage) any {
+		return toolResultOK(map[string]any{"request": map[string]any{
+			"requestId": "f1-abc", "stage": "response",
+			"url": "https://example.com/", "method": "GET",
+			"resourceType":   "XHR",
+			"headers":        map[string]any{"Cookie": bigCookie},
+			"responseStatus": 200,
+			"responseHeaders": []any{
+				map[string]any{"name": "Set-Cookie", "value": "a=1"},
+				map[string]any{"name": "Set-Cookie", "value": longCookie},
+			},
+		}})
+	}
+	var answerArgs []json.RawMessage
+	tools["native_browser_fetch_answer"] = func(args json.RawMessage) any {
+		answerArgs = append(answerArgs, append(json.RawMessage(nil), args...))
+		return toolResultOK(map[string]any{"answered": true})
+	}
+	b := bridgeTools(t, tools)
+	c := mustConnect(t, b)
+	ctx := context.Background()
+
+	pause, err := c.FetchWait(ctx, testRoomID, testTabID, 0)
+	if err != nil || pause == nil {
+		t.Fatalf("FetchWait = %+v, %v", pause, err)
+	}
+	if pause.Headers["Cookie"] != bigCookie {
+		t.Fatalf("request Cookie length = %d, want %d whole", len(pause.Headers["Cookie"]), len(bigCookie))
+	}
+	wantHeaders := []dservice.HeaderEntry{
+		{Name: "Set-Cookie", Value: "a=1"},
+		{Name: "Set-Cookie", Value: longCookie},
+	}
+	if !reflect.DeepEqual(pause.ResponseHeaders, wantHeaders) {
+		t.Fatalf("response headers = %+v", pause.ResponseHeaders)
+	}
+
+	// A continueResponse answer serializes responseHeaders as the
+	// {name, value} list, duplicates and all.
+	answered, err := c.FetchAnswer(ctx, testRoomID, testTabID, "f1-abc", dservice.NativeFetchAnswer{
+		Action: "continueResponse",
+		ResponseHeaders: []dservice.HeaderEntry{
+			{Name: "Set-Cookie", Value: "a=1"},
+			{Name: "Set-Cookie", Value: longCookie},
+			{Name: "X-Resp", Value: "yes"},
+		},
+	})
+	if err != nil || !answered {
+		t.Fatalf("FetchAnswer = %v, %v", answered, err)
+	}
+	var sent struct {
+		ResponseHeaders []map[string]string `json:"responseHeaders"`
+	}
+	if err := json.Unmarshal(answerArgs[0], &sent); err != nil {
+		t.Fatalf("answer args = %s: %v", answerArgs[0], err)
+	}
+	if len(sent.ResponseHeaders) != 3 ||
+		sent.ResponseHeaders[1]["value"] != longCookie ||
+		!reflect.DeepEqual(sent.ResponseHeaders[2], map[string]string{"name": "X-Resp", "value": "yes"}) {
+		t.Fatalf("answer responseHeaders = %+v", sent.ResponseHeaders)
+	}
+
+	// An empty non-nil list is still sent, as [].
+	if _, err := c.FetchAnswer(ctx, testRoomID, testTabID, "f1-abc", dservice.NativeFetchAnswer{
+		Action:          "continueResponse",
+		ResponseHeaders: []dservice.HeaderEntry{},
+	}); err != nil {
+		t.Fatalf("FetchAnswer empty = %v", err)
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(answerArgs[1], &raw); err != nil {
+		t.Fatalf("answer args = %s: %v", answerArgs[1], err)
+	}
+	if got, ok := raw["responseHeaders"]; !ok || string(got) != "[]" {
+		t.Fatalf("empty responseHeaders = %s (present=%v)", got, ok)
+	}
+}

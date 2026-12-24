@@ -109,13 +109,14 @@ func (app *ConversationApp) UseTurnLimits(fn func(conv *aggregate.Conversation) 
 	app.mu.Unlock()
 }
 
-// UseBuildScope wires the per-room builder scope the turn jobs enforce: the
-// resolver names the access rules and exec sandbox one builder room's turns
-// run under, and a room it does not bind runs as an ordinary turn. Nil
-// resolves nothing.
-func (app *ConversationApp) UseBuildScope(fn func(conv *aggregate.Conversation) (appjob.BuildScope, bool)) {
+// UseRoomScope wires the per-room confined scope the turn jobs enforce:
+// the resolver names the access rules and exec sandbox one scoped room's
+// turns run under — a skill builder room or a sandboxed automation's —
+// and a room it does not bind runs as an ordinary turn. Nil resolves
+// nothing.
+func (app *ConversationApp) UseRoomScope(fn func(conv *aggregate.Conversation) (appjob.RoomScope, bool, error)) {
 	app.mu.Lock()
-	app.deps.BuildScope = fn
+	app.deps.RoomScope = fn
 	app.mu.Unlock()
 }
 

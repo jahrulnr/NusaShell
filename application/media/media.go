@@ -82,14 +82,26 @@ type App struct {
 	// calls is the telemetry store each generation call records its
 	// model_calls row into; nil records nothing.
 	calls drepo.ModelCalls
+	// gate is the local-models-only admission check run before credentials
+	// resolve; nil admits — composition always wires it.
+	gate LocalGate
+}
+
+// LocalGate is the narrow admission check a media call runs before it
+// resolves credentials: the content-carrying generation paths admit the
+// (provider, model) pair first so a refused call never reaches the
+// provider, token refresh included. Capability reads carry no content and
+// do not ask.
+type LocalGate interface {
+	Admit(ctx context.Context, prov *aggregate.Provider, model entity.Model) error
 }
 
 // New builds the use case. roles is read on every request, so a change
 // in Settings applies at once. credentials resolves the bearer material
 // each provider call sends. calls is the model_calls recorder — nil
 // keeps generation unrecorded.
-func New(providers drepo.Provider, roles func() (Roles, error), adapters Adapters, credentials appprovider.CredentialResolver, calls drepo.ModelCalls) *App {
-	return &App{providers: providers, roles: roles, adapters: adapters, credentials: credentials, calls: calls}
+func New(providers drepo.Provider, roles func() (Roles, error), adapters Adapters, credentials appprovider.CredentialResolver, calls drepo.ModelCalls, gate LocalGate) *App {
+	return &App{providers: providers, roles: roles, adapters: adapters, credentials: credentials, calls: calls, gate: gate}
 }
 
 // bearer resolves the credential material one provider call sends — the
@@ -151,6 +163,11 @@ func (a *App) generateImage(ctx context.Context, prov *aggregate.Provider, model
 	if a.adapters.Image == nil {
 		return nil, apperror.New(501, "image generation is not available in this build", nil)
 	}
+	if a.gate != nil {
+		if err := a.gate.Admit(ctx, prov, model); err != nil {
+			return nil, err
+		}
+	}
 	bearer, err := a.bearer(ctx, prov)
 	if err != nil {
 		return nil, err
@@ -189,6 +206,11 @@ func (a *App) SpeakWith(ctx context.Context, providerID, modelID string, opts va
 func (a *App) speak(ctx context.Context, prov *aggregate.Provider, model entity.Model, saved valueobject.MediaOptions, req dservice.SpeechRequest) (dservice.Media, error) {
 	if a.adapters.Speech == nil {
 		return dservice.Media{}, apperror.New(501, "speech is not available in this build", nil)
+	}
+	if a.gate != nil {
+		if err := a.gate.Admit(ctx, prov, model); err != nil {
+			return dservice.Media{}, err
+		}
 	}
 	bearer, err := a.bearer(ctx, prov)
 	if err != nil {
@@ -308,6 +330,11 @@ func (a *App) generateVideo(ctx context.Context, prov *aggregate.Provider, model
 			return dservice.Media{}, apperror.New(400, fmt.Sprintf("the video model %s takes no %s input", model.ID(), mod), nil)
 		}
 	}
+	if a.gate != nil {
+		if err := a.gate.Admit(ctx, prov, model); err != nil {
+			return dservice.Media{}, err
+		}
+	}
 	bearer, err := a.bearer(ctx, prov)
 	if err != nil {
 		return dservice.Media{}, err
@@ -350,6 +377,11 @@ func (a *App) music(ctx context.Context, prov *aggregate.Provider, model entity.
 	}
 	if len(req.ReferenceImage) > 0 && !model.AcceptsInput(enum.ModalityImage) {
 		return dservice.MusicResult{}, apperror.New(400, fmt.Sprintf("the music model %s takes no reference images", model.ID()), nil)
+	}
+	if a.gate != nil {
+		if err := a.gate.Admit(ctx, prov, model); err != nil {
+			return dservice.MusicResult{}, err
+		}
 	}
 	bearer, err := a.bearer(ctx, prov)
 	if err != nil {
@@ -577,6 +609,11 @@ func (a *App) Embed(ctx context.Context, texts []string, purpose dservice.EmbedP
 	if err != nil {
 		return nil, "", err
 	}
+	if a.gate != nil {
+		if err := a.gate.Admit(ctx, prov, m); err != nil {
+			return nil, "", err
+		}
+	}
 	bearer, err := a.bearer(ctx, prov)
 	if err != nil {
 		return nil, "", err
@@ -605,6 +642,11 @@ func (a *App) Rerank(ctx context.Context, query string, documents []string) ([]f
 	prov, m, err := a.resolveAssignment(ctx, "rerank", enum.ModelTypeRerank, roles.Rerank)
 	if err != nil {
 		return nil, err
+	}
+	if a.gate != nil {
+		if err := a.gate.Admit(ctx, prov, m); err != nil {
+			return nil, err
+		}
 	}
 	bearer, err := a.bearer(ctx, prov)
 	if err != nil {

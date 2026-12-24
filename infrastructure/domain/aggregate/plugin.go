@@ -3,6 +3,7 @@ package aggregate
 import (
 	"time"
 
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
@@ -46,6 +47,27 @@ func (p *Plugin) Problem() string                        { return p.problem }
 func (p *Plugin) InstalledAt() time.Time                 { return p.installedAt }
 func (p *Plugin) UpdatedAt() time.Time                   { return p.updatedAt }
 
+// App is the manifest's nusashell block, honoured only for the builtin
+// source: a program, rendered files, and launch arguments a third-party
+// package must never reach. Nil for every other source and when the block
+// failed validation.
+func (p *Plugin) App() *valueobject.PluginApp {
+	if p.source.Kind != enum.PluginSourceBuiltin {
+		return nil
+	}
+	return p.manifest.App
+}
+
+// MissingConfig names the settings still required: the manifest's required
+// keys plus whatever a switched-on app rule demands.
+func (p *Plugin) MissingConfig(values valueobject.PluginConfigValues) []string {
+	missing := p.manifest.MissingConfig(values)
+	if app := p.App(); app != nil {
+		missing = append(missing, app.Missing(values)...)
+	}
+	return missing
+}
+
 func (p *Plugin) Enable()  { p.enabled = true }
 func (p *Plugin) Disable() { p.enabled = false }
 
@@ -87,7 +109,7 @@ type PluginMarketplace struct {
 }
 
 func NewPluginMarketplace(name string, source valueobject.PluginSource, revision string, now time.Time) (*PluginMarketplace, error) {
-	if _, err := valueobject.NewPluginID("plugin", name); err != nil || name == "direct" {
+	if _, err := valueobject.NewPluginID("plugin", name); err != nil || valueobject.IsReservedMarketplaceName(name) {
 		return nil, errPlugin("plugin marketplace name is invalid or reserved")
 	}
 	if err := source.Validate(); err != nil {

@@ -715,3 +715,38 @@ test('T2 a server-bound room on the diagonal fixture repicks to the member the r
     closePicker({ host });
   }
 });
+
+test('local models only: away rows stay listed, disabled, with their reason; admissible rows pick', async () => {
+  state.providers = providers(
+    provider('or', 'OpenRouter', [model('near', 'Near', { away: 'cloud_provider' }), model('far', 'Far', { away: 'cloud_model' })]),
+    provider('lm', 'Local', [model('nearby', 'Nearby')]),
+  );
+  emit();
+  const { host, dialog } = await mountPicker(room({}, { localModels: { only: true, refused: '' } }));
+  try {
+    const near = rows(dialog).find((el) => el.textContent.includes('Near'));
+    const far = rows(dialog).find((el) => el.textContent.includes('Far'));
+    const ok = rows(dialog).find((el) => el.textContent.includes('Nearby'));
+    assert.ok(near && far && ok, 'every row still lists');
+    assert.equal(near.hasAttribute('disabled'), true, 'the cloud provider row is disabled');
+    assert.equal(near.textContent.includes('Runs in the cloud'), true, 'it names why');
+    assert.equal(far.hasAttribute('disabled'), true, 'the cloud model row is disabled');
+    assert.equal(far.textContent.includes('Cloud model'), true);
+    assert.equal(ok.hasAttribute('disabled'), false, 'the admissible row stays pickable');
+  } finally {
+    closePicker({ host });
+  }
+});
+
+test('outside the rule the same rows stay enabled', async () => {
+  state.providers = providers(provider('or', 'OpenRouter', [model('near', 'Near', { away: 'cloud_provider' })]));
+  emit();
+  const { host, dialog } = await mountPicker(room({}, { localModels: { only: false, refused: '' } }));
+  try {
+    const near = rows(dialog).find((el) => el.textContent.includes('Near'));
+    assert.equal(near.hasAttribute('disabled'), false, 'away is ignored outside the rule');
+    assert.equal(near.textContent.includes('Runs in the cloud'), false, 'no reason shows');
+  } finally {
+    closePicker({ host });
+  }
+});

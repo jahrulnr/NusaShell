@@ -138,9 +138,11 @@ func (f *fakePackages) installCalls() []installCall {
 	return append([]installCall(nil), f.installs...)
 }
 
-// fakeDetector scripts the version probe.
+// fakeDetector scripts the version probe and the self-update verbs.
 type fakeDetector struct {
 	versionFn func(ctx context.Context, command string) (string, bool)
+	selfFn    func(command string) (string, bool)
+	runSelfFn func(ctx context.Context, command string, onOutput func(percent int)) error
 }
 
 func (f fakeDetector) Detect() []dservice.AgentCandidate { return nil }
@@ -150,6 +152,20 @@ func (f fakeDetector) Version(ctx context.Context, command string) (string, bool
 		return f.versionFn(ctx, command)
 	}
 	return "", false
+}
+
+func (f fakeDetector) SelfUpdate(command string) (string, bool) {
+	if f.selfFn != nil {
+		return f.selfFn(command)
+	}
+	return "", false
+}
+
+func (f fakeDetector) RunSelfUpdate(ctx context.Context, command string, onOutput func(percent int)) error {
+	if f.runSelfFn != nil {
+		return f.runSelfFn(ctx, command, onOutput)
+	}
+	return errors.New("no self-update scripted")
 }
 
 // fakeShell is a sign-in terminal the test ends explicitly.

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	"github.com/jahrulnr/nusashell/infrastructure/system"
@@ -80,6 +81,11 @@ type Options struct {
 	Ring       *serverlog.Ring
 	StorageDir string
 	Version    string
+	// Costs, Providers, and Prices feed the cost estimate for calls whose
+	// provider or agent reported no price. A nil one turns estimates off.
+	Costs     drepo.ModelCallCosts
+	Providers ProviderList
+	Prices    func(ctx context.Context) ([]dservice.CatalogModel, error)
 }
 
 // App is the telemetry use case.
@@ -98,6 +104,15 @@ type App struct {
 	storageCache []StoragePart
 	storageTotal int64
 	storageAt    time.Time
+
+	costs     drepo.ModelCallCosts
+	providers ProviderList
+	prices    func(ctx context.Context) ([]dservice.CatalogModel, error)
+
+	estimateMu   sync.Mutex
+	catalogMu    sync.Mutex
+	priceCatalog valueobject.PriceCatalog
+	hasCatalog   bool
 }
 
 // New wires the use case over the telemetry store and the conversation
@@ -112,6 +127,7 @@ func New(opts Options) *App {
 	return &App{
 		calls: opts.Calls, convs: opts.Convs, logs: opts.Logs, ring: opts.Ring,
 		storageDir: opts.StorageDir, version: opts.Version,
+		costs: opts.Costs, providers: opts.Providers, prices: opts.Prices,
 		now: time.Now, zone: zone, builtAt: time.Now(),
 	}
 }
@@ -164,6 +180,7 @@ func (a *App) Usage(ctx context.Context, rangeName string, f drepo.ModelCallFilt
 	if err != nil {
 		return UsageView{}, err
 	}
+	a.estimateCosts(ctx)
 	report, err := a.calls.Usage(ctx, drepo.UsageQuery{
 		From: from, To: to, Bucket: bucket, Offset: offset, Filter: f, TopThreads: 10,
 	})
@@ -229,6 +246,7 @@ func (a *App) Calls(ctx context.Context, rangeName string, before int64, limit i
 		return CallsView{}, err
 	}
 	limit = clampLimit(limit)
+	a.estimateCosts(ctx)
 	rows, err := a.calls.List(ctx, drepo.ModelCallQuery{
 		From: from, To: to, Before: before, Limit: limit, Filter: f,
 	})

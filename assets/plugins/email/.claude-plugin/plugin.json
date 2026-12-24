@@ -1,0 +1,99 @@
+{
+  "name": "email",
+  "version": "1.0.0",
+  "description": "Find, read, summarise, and triage your mail from any thread. Reads only, unless you allow more.",
+  "author": { "name": "NusaShell" },
+  "homepage": "https://github.com/pimalaya/himalaya",
+  "license": "MIT OR Apache-2.0",
+  "mcpServers": {
+    "email": {
+      "command": "${NUSASHELL_PROGRAM}",
+      "args": ["mcp", "--config", "${CLAUDE_PLUGIN_DATA}/himalaya.toml", "--max-attachment-size", "1048576"],
+      "env": { "NUSASHELL_EMAIL_PASSWORD": "${user_config.password}" }
+    }
+  },
+  "userConfig": {
+    "address": { "type": "string", "title": "Email address", "required": true },
+    "password": {
+      "type": "string",
+      "title": "App password",
+      "description": "A password made for one app, not your normal password. NusaShell keeps it in the vault.",
+      "sensitive": true,
+      "required": true
+    },
+    "imap_server": {
+      "type": "string",
+      "title": "Server for reading mail (IMAP)",
+      "description": "Filled in for common providers. For example imap.example.com.",
+      "required": true
+    },
+    "username": {
+      "type": "string",
+      "title": "Sign-in name",
+      "description": "Only when it is not the email address."
+    },
+    "allow_write": {
+      "type": "boolean",
+      "title": "Allow changing mail",
+      "description": "Lets a thread move, flag, and delete messages and folders. Off means reading only.",
+      "default": false
+    },
+    "allow_send": {
+      "type": "boolean",
+      "title": "Allow sending mail",
+      "description": "Messages go out from your address without asking you first.",
+      "default": false
+    },
+    "smtp_server": {
+      "type": "string",
+      "title": "Server for sending mail (SMTP)",
+      "description": "Needed only to send. For example smtp.example.com. It is tried when the first message goes out."
+    }
+  },
+  "nusashell": {
+    "review": "The mail a thread reads is sent to that thread's model.",
+    "program": {
+      "name": "himalaya",
+      "title": "Himalaya",
+      "version": "3.0.0",
+      "license": "MIT OR Apache-2.0",
+      "homepage": "https://github.com/pimalaya/himalaya",
+      "base": "https://github.com/pimalaya/himalaya/releases/download/v3.0.0/",
+      "builds": {
+        "linux/amd64": { "file": "himalaya.x86_64-linux.tgz", "sha256": "508514408465f03578b36d2c57e7ad5bbcfd023193931d7524a3a36664a2128b", "size": 10142043, "command": "himalaya" },
+        "linux/arm64": { "file": "himalaya.aarch64-linux.tgz", "sha256": "2045bb610f8c6829866a5f89f5e0e91606c3612c66533ff93c7eebbf36c1815f", "size": 9424130, "command": "himalaya" },
+        "darwin/amd64": { "file": "himalaya.x86_64-darwin.tgz", "sha256": "1e25542b573d23072b03cf24869ecf44daad33ed5813f8fd4d6f8ca905e3c882", "size": 9932825, "command": "himalaya" },
+        "darwin/arm64": { "file": "himalaya.aarch64-darwin.tgz", "sha256": "9668e824c7d518ce0db4f01a10aa2f6a8d6c631b03a4ad20c4aba58f19d85ccb", "size": 8826972, "command": "himalaya" },
+        "windows/amd64": { "file": "himalaya.x86_64-windows.tgz", "sha256": "07c8dcd7d5b01788661d3a2cb23aa4d683b14ff737370dad230df1a98480c103", "size": 9935612, "command": "himalaya.exe" }
+      }
+    },
+    "files": { "himalaya.toml": "himalaya.toml.tmpl" },
+    "argsWhen": [
+      { "server": "email", "setting": "allow_write", "args": ["--allow-write"] },
+      { "server": "email", "setting": "allow_send", "args": ["--allow-send"] }
+    ],
+    "requiredWhen": [{ "setting": "allow_send", "requires": "smtp_server" }],
+    "check": {
+      "server": "email",
+      "settings": ["address", "password", "imap_server", "username"],
+      "args": ["mailbox", "list", "--json", "--config", "${CLAUDE_PLUGIN_DATA}/himalaya.toml"],
+      "failures": [
+        { "match": "Basic authentication is disabled", "text": "This provider does not accept passwords, so NusaShell cannot connect to it yet." },
+        { "match": "pplication-specific password", "text": "Google wants an app password here, not your normal password." },
+        { "match": "LOGIN failed", "text": "The server refused the address or password. Check that you used an app password." },
+        { "match": "lookup address", "text": "That server name does not exist. Check the server for reading mail." },
+        { "match": "connect ", "text": "The server did not answer. Check the server name and your internet connection." }
+      ]
+    },
+    "presets": {
+      "setting": "address",
+      "options": [
+        { "title": "Gmail", "domains": ["gmail.com", "googlemail.com"], "values": { "imap_server": "imap.gmail.com", "smtp_server": "smtp.gmail.com" }, "help": "https://myaccount.google.com/apppasswords" },
+        { "title": "Yahoo Mail", "domains": ["yahoo.com", "yahoo.co.id", "ymail.com"], "values": { "imap_server": "imap.mail.yahoo.com", "smtp_server": "smtp.mail.yahoo.com" }, "help": "https://login.yahoo.com/account/security" },
+        { "title": "iCloud Mail", "domains": ["icloud.com", "me.com", "mac.com"], "values": { "imap_server": "imap.mail.me.com", "smtp_server": "starttls://smtp.mail.me.com:587" }, "help": "https://account.apple.com" },
+        { "title": "Fastmail", "domains": ["fastmail.com", "fastmail.fm"], "values": { "imap_server": "imap.fastmail.com", "smtp_server": "smtp.fastmail.com" }, "help": "https://app.fastmail.com/settings/security/apps" },
+        { "title": "Outlook", "domains": ["outlook.com", "hotmail.com", "live.com", "msn.com"], "blocked": "Microsoft does not accept passwords for Outlook mail, so NusaShell cannot connect to it yet." }
+      ]
+    }
+  }
+}

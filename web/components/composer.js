@@ -22,6 +22,8 @@ import { intakeFileBatch, intakeFor, referenceEvidence, studioReferenceAvailable
 import { readDrag, dragKind, DRAG_KINDS } from '../lib/dnd.js';
 import { useCommands, parseCommand, isNativeCommand, commandBusyLabel, firstEnabled, stepRow } from '../lib/commands.js';
 import { bindingSentence, catalogChecked, isAgentGone, isBindingBroken } from '../lib/binding.js';
+import { localModelsRefusedText } from '../lib/disclosures.js';
+import { hasLocalTextModel } from '../lib/models.js';
 import { useAutoGrow } from '../lib/autogrow.js';
 
 const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
@@ -271,7 +273,7 @@ const fmtClock = (ms) => { const s = Math.floor(ms / 1000); return Math.floor(s 
 // useDictation records the microphone and turns the recording into text on
 // the speech-to-text model Settings → Models assigns. phase is idle,
 // starting, recording, or transcribing; onText takes the words heard.
-export function useDictation(onText, key) {
+export function useDictation(onText, key, scope = {}) {
   const [phase, setPhase] = useState('idle');
   const [since, setSince] = useState(0);
   const [, tick] = useState(0);
@@ -331,7 +333,7 @@ export function useDictation(onText, key) {
       const ctl = new AbortController();
       abort.current = ctl;
       try {
-        const { text } = await api.transcribe(audio, ctl.signal);
+        const { text } = await api.transcribe(audio, ctl.signal, scope);
         if (text?.trim()) cb.current(text.trim());
         else toast('No speech was heard.', 'info');
       } catch (err) {
@@ -432,7 +434,30 @@ export function Composer({ room }) {
   // answer to their own path, not the model's.
   const selNow = selection(r);
   const studioMissing = fresh && studio && !(selNow.providerId && selNow.modelId);
-  const canSend = (hasText || readyFiles.length > 0 || r.quotes.length > 0) && !uploading && !(studioMissing && !native);
+  // Local models only (ADR-0021): an existing room reads the server's
+  // refused text off its info; a fresh thread has no room to ask, so the
+  // same static verdict — the picker's `away` on the chosen runtime —
+  // composes it. Either way the refusal disables Send and offers the way
+  // out: the model picker, or Providers when no local model exists.
+  const localRefused = (() => {
+    const refused = r.info?.localModels?.refused;
+    if (refused) return refused;
+    if (r.id) return '';
+    const pid = s.newProjectId || '';
+    const project = pid && (s.projects?.items || []).find((p) => p.id === pid);
+    if (!project?.localModelsOnly) return '';
+    if (selNow.runtime === 'agent') return localModelsRefusedText('agent', '', '');
+    if (selNow.fusionId) {
+      const f = (s.fusions.items || []).find((x) => x.id === selNow.fusionId);
+      if (f?.away) return 'This project uses local models only, and this fusion is not available in it. Pick a local model, or turn the switch off in the project settings.';
+    }
+    if (selNow.providerId && selNow.modelId) {
+      const m = (s.providers.items.find((g) => g.id === selNow.providerId)?.models || []).find((x) => x.id === selNow.modelId);
+      if (m?.away) return localModelsRefusedText(m.away, selNow.providerId, selNow.modelId);
+    }
+    return '';
+  })();
+  const canSend = (hasText || readyFiles.length > 0 || r.quotes.length > 0) && !uploading && !(studioMissing && !native) && !localRefused;
   // "@" and "/" open the reference picker at the caret; Tab picks, Escape
   // closes it until the caret leaves that word.
   const cmds = useCommands(r);
@@ -521,7 +546,7 @@ export function Composer({ room }) {
     r.caret = r.draft.length;
     bump((n) => n + 1);
     emit();
-  }, r.key);
+  }, r.key, { conversationId: r.id || '', projectId: !r.id ? (s.newProjectId || '') : '' });
   // The dictation takeover: while the microphone is open or the transcript
   // is on its way, the row keeps only the pill, Stop and Send — the settings
   // chip, the meter and attach step aside until it lands.
@@ -689,6 +714,14 @@ export function Composer({ room }) {
           : 'Attach files';
 
   return html`<div class="w-full pb-[max(12px,env(safe-area-inset-bottom))]">
+    ${localRefused && html`<div class="mb-1.5 px-1 flex items-start gap-2 text-[13px] text-muted">
+      <span class="flex-1 min-w-0 break-words">${localRefused}</span>
+      <button type="button" class="shrink-0 text-accent hover:underline"
+        onClick=${() => hasLocalTextModel(s)
+          ? (r.pickAgents = true, emit())
+          : navigate('#/settings/providers')}>
+        ${hasLocalTextModel(s) ? 'Choose a model' : 'Add a provider'}</button>
+    </div>`}
     ${(bindingLine || seedLine) && html`<p data-binding-line class="mb-1.5 px-1 text-[13px] text-muted break-words">${bindingLine || seedLine}</p>`}
     <${QuestionDock} room=${r} />
     <${Tray} room=${r} />

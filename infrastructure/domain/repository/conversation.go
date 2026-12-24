@@ -77,6 +77,9 @@ type ConversationInfo struct {
 	Pinned    bool
 	// Resident marks the permanent resident assistant (NusaBoss).
 	Resident bool
+	// Sandboxed marks a room whose turns run confined to the project's
+	// folders (#395); the mark never comes off.
+	Sandboxed bool
 	// MemoryOff keeps memory out of the room.
 	MemoryOff bool
 	// Label is the room's @handle; empty = none.
@@ -120,6 +123,19 @@ type ConversationInfo struct {
 	// application from one link read; storage never holds them. A room with
 	// none is a room no chat answers.
 	ChatLinks []ChatLinkInfo
+	// LocalModels is the project's local-models-only projection (ADR-0021):
+	// Only marks a switched-on project; Refused is the gate's text when the
+	// room's current runtime fails the static rule. The application fills
+	// it; storage never holds it.
+	LocalModels LocalModelsInfo
+}
+
+// LocalModelsInfo is a room's local-models-only projection: whether its
+// project keeps model calls on this machine, and — when the room's current
+// runtime cannot serve that — the refusal text the composer shows.
+type LocalModelsInfo struct {
+	Only    bool
+	Refused string
 }
 
 // ChatLinkInfo is one chat linked to a room, as a room projection carries

@@ -1863,3 +1863,77 @@ func TestLoadIgnoresRetiredSymbolMapRefusedAt(t *testing.T) {
 		t.Fatalf("rewritten meta still carries the retired field: %s", raw)
 	}
 }
+
+// The sandbox mark is room state like the build marker: it lands in
+// meta.json, hydrates back onto the aggregate, and projects onto Info —
+// which is what reload, resume, retry, compaction, and every later turn
+// read (#395). A meta.json without it loads unmarked; one whose other
+// bindings contradict it fails the load.
+func TestSandboxedRoomRoundTrips(t *testing.T) {
+	repo := newRepo(t)
+	c := newConv(t, "c_sandboxed")
+	if err := c.SetProject("p_work"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetSandboxed(); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Save(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := repo.Load(t.Context(), "c_sandboxed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Sandboxed() {
+		t.Fatal("Load lost the sandbox mark")
+	}
+	if got.ProjectID() != "p_work" {
+		t.Fatalf("Load ProjectID = %q", got.ProjectID())
+	}
+	info, err := repo.Info(t.Context(), "c_sandboxed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.Sandboxed {
+		t.Fatal("Info lost the sandbox mark")
+	}
+
+	// An ordinary room carries no mark.
+	plain := newConv(t, "c_plain")
+	if err := repo.Save(t.Context(), plain); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := repo.Load(t.Context(), "c_plain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Sandboxed() {
+		t.Fatal("an ordinary room loaded sandboxed")
+	}
+
+	// A stored mark beside a binding the sandbox refuses fails the load —
+	// the hydration order settles every other marker first.
+	r := repo.(*ConversationRepository)
+	dir := r.convDir("c_sandboxed")
+	raw, err := os.ReadFile(filepath.Join(dir, metaFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc["agentId"] = "claude"
+	bad, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, metaFile), bad, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.Load(t.Context(), "c_sandboxed"); err == nil {
+		t.Fatal("a meta.json with sandboxed + agentId loaded")
+	}
+}

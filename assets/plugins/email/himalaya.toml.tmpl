@@ -1,0 +1,22 @@
+# Written by NusaShell from this plugin's settings. Edits are overwritten.
+[accounts.main]
+default = true
+email = {{q .address}}
+envelope.list.page-size = 10
+
+imap.server = {{q (server "imap" .imap_server)}}
+{{- if starttls .imap_server}}
+imap.starttls = true
+{{- end}}
+imap.sasl.login.username = {{q (or .username .address)}}
+imap.sasl.login.password.command = {{template "password" .}}
+{{- if eq .allow_send "true"}}
+
+smtp.server = {{q (server "smtp" .smtp_server)}}
+{{- if starttls .smtp_server}}
+smtp.starttls = true
+{{- end}}
+smtp.sasl.login.username = {{q (or .username .address)}}
+smtp.sasl.login.password.command = {{template "password" .}}
+{{- end}}
+{{define "password"}}{{if eq .GOOS "windows"}}["powershell", "-NoProfile", "-Command", "[Console]::Out.Write($env:NUSASHELL_EMAIL_PASSWORD)"]{{else}}["printenv", "NUSASHELL_EMAIL_PASSWORD"]{{end}}{{end}}

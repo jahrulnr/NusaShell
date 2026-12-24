@@ -12,6 +12,7 @@ import (
 
 	appagent "github.com/jahrulnr/nusashell/application/agent"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	"github.com/jahrulnr/nusashell/infrastructure/prompt"
@@ -161,6 +162,12 @@ func (app *ConversationApp) utilityAgent(ctx context.Context, convID string, rol
 		return "", apperror.New(503, "agent runtime unavailable", nil)
 	}
 	start := time.Now()
+	// The call serves the named room (its title, a commit message): bind
+	// the id so the local-models-only gate reads the room's project — an
+	// agent is refused only where the room's own project switched on.
+	if convID != "" {
+		ctx = dservice.WithConversationID(ctx, convID)
+	}
 	res, err := appagent.OneShot(ctx, deps.Agents, deps.AgentRuntime, appagent.OneShotRequest{
 		AgentID: role.Agent, Model: role.AgentModel, RestrictMode: true,
 		Workspace: app.utilityWorkspace, Instructions: system, User: user,

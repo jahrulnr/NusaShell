@@ -2,10 +2,8 @@ package agent
 
 import (
 	"context"
-	"path/filepath"
 	"regexp"
 	"slices"
-	"strings"
 	"time"
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
@@ -47,7 +45,10 @@ var knownCLIs = []knownCLI{
 // is the PATH that probe's environment carries; a nil Run answers known
 // without running anything.
 type Detector struct {
-	Run       func(ctx context.Context, env []string, dir string, name string, args ...string) (stdout, stderr []byte, err error)
+	Run func(ctx context.Context, env []string, dir string, name string, args ...string) (stdout, stderr []byte, err error)
+	// RunOutput runs the CLI's own updater and hands over its output as it
+	// arrives; nil refuses self-updates.
+	RunOutput func(ctx context.Context, env []string, dir string, onOutput func([]byte), name string, args ...string) (stdout, stderr []byte, err error)
 	LoginPath func() string
 }
 
@@ -87,10 +88,7 @@ var versionPattern = regexp.MustCompile(`\d+(?:\.\d+)+(?:-[0-9A-Za-z.]+)?`)
 // without running. A probe that fails or prints no version-shaped token
 // answers "", true: the CLI is known, its version is not.
 func (d Detector) Version(ctx context.Context, command string) (string, bool) {
-	base := filepath.Base(command)
-	for _, suffix := range []string{".exe", ".cmd", ".bat"} {
-		base = strings.TrimSuffix(base, suffix)
-	}
+	base := cliBase(command)
 	known := false
 	for _, k := range knownCLIs {
 		for _, argv := range k.candidates {

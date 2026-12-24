@@ -1,6 +1,7 @@
 package coreimage
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -603,5 +604,406 @@ func TestChatGPTImageRejectsURLAnswer(t *testing.T) {
 		dservice.ImageRequest{Prompt: "p"})
 	if apperror.As(err).StatusCode() != 502 || err.Error() != "the ChatGPT plan answered an image link, not image data" {
 		t.Fatalf("err %v", err)
+	}
+}
+
+// nanoGPTFixture records each request body and answers with the given
+// image payload — b64_json or a url the same test server serves.
+func nanoGPTFixture(t *testing.T, answer string) (*Service, *[]map[string]any, *httptest.Server) {
+	t.Helper()
+	var bodies []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/img.png" {
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(png)
+			return
+		}
+		if r.URL.Path != "/api/v1/images" && r.URL.Path != "/v1/images" {
+			t.Errorf("unexpected path %s", r.URL.Path)
+			w.WriteHeader(404)
+			return
+		}
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		bodies = append(bodies, body)
+		_, _ = io.WriteString(w, strings.ReplaceAll(answer, "HOST", r.Host))
+	}))
+	t.Cleanup(srv.Close)
+	return service(srv), &bodies, srv
+}
+
+func TestNanoGPTImages(t *testing.T) {
+	t.Run("plain body", func(t *testing.T) {
+		s, bodies, _ := nanoGPTFixture(t, `{"data":[{"b64_json":"`+base64.StdEncoding.EncodeToString(png)+`"}]}`)
+		got, err := s.GenerateImage(context.Background(), provider(t, "https://nano-gpt.com/api/v1", enum.StyleCompletion), "k", "", model("bytedance/seedream-v5.5"),
+			dservice.ImageRequest{Prompt: "a fox", Count: 2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || string(got[0].Data) != string(png) {
+			t.Fatalf("got %+v", got)
+		}
+		body := (*bodies)[0]
+		if body["model"] != "bytedance/seedream-v5.5" || body["prompt"] != "a fox" || body["n"] != float64(2) {
+			t.Errorf("body = %+v", body)
+		}
+		for _, banned := range []string{"response_format", "size", "provider", "resolution", "aspect_ratio", "input_references"} {
+			if _, ok := body[banned]; ok {
+				t.Errorf("%s must not be sent: %+v", banned, body)
+			}
+		}
+	})
+
+	t.Run("size tier lowercases, pixel size verbatim", func(t *testing.T) {
+		s, bodies, _ := nanoGPTFixture(t, `{"data":[{"b64_json":"`+base64.StdEncoding.EncodeToString(png)+`"}]}`)
+		prov := provider(t, "https://api.nano-gpt.com/v1", enum.StyleCompletion)
+		for size, want := range map[string]string{"2K": "2k", "1.5k": "1.5k", "1024x1536": "1024x1536"} {
+			if _, err := s.GenerateImage(context.Background(), prov, "k", "", model("m/x"),
+				dservice.ImageRequest{Prompt: "p", Size: size, AspectRatio: "16:9"}); err != nil {
+				t.Fatal(err)
+			}
+			body := (*bodies)[len(*bodies)-1]
+			if body["resolution"] != want || body["aspect_ratio"] != "16:9" {
+				t.Errorf("size %q -> %+v, want resolution %q", size, body, want)
+			}
+		}
+	})
+
+	t.Run("references ride input_references", func(t *testing.T) {
+		s, bodies, _ := nanoGPTFixture(t, `{"data":[{"b64_json":"`+base64.StdEncoding.EncodeToString(png)+`"}]}`)
+		for _, n := range []int{1, 3} {
+			refs := make([]dservice.Media, n)
+			for i := range refs {
+				refs[i] = dservice.Media{MediaType: "image/png", Data: png}
+			}
+			if _, err := s.GenerateImage(context.Background(), provider(t, "https://nano-gpt.com/api/v1", enum.StyleCompletion), "k", "", model("m/x"),
+				dservice.ImageRequest{Prompt: "p", References: refs}); err != nil {
+				t.Fatal(err)
+			}
+			body := (*bodies)[len(*bodies)-1]
+			list, ok := body["input_references"].([]any)
+			if !ok || len(list) != n {
+				t.Fatalf("refs = %+v", body["input_references"])
+			}
+			first := list[0].(map[string]any)
+			if first["type"] != "image_url" {
+				t.Fatalf("ref = %+v", first)
+			}
+			u := first["image_url"].(map[string]any)["url"].(string)
+			if !strings.HasPrefix(u, "data:image/png;base64,") {
+				t.Fatalf("ref url = %q", u)
+			}
+		}
+	})
+
+	t.Run("saved resolution option is sent", func(t *testing.T) {
+		s, bodies, _ := nanoGPTFixture(t, `{"data":[{"b64_json":"`+base64.StdEncoding.EncodeToString(png)+`"}]}`)
+		_, err := s.GenerateImage(context.Background(), provider(t, "https://nano-gpt.com/api/v1", enum.StyleCompletion), "k", "", model("m/x"),
+			dservice.ImageRequest{Prompt: "p", Options: valueobject.MediaRequestOptions{Values: map[string]any{"resolution": "1.5k"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (*bodies)[0]["resolution"] != "1.5k" {
+			t.Fatalf("body = %+v", (*bodies)[0])
+		}
+	})
+
+	t.Run("url answer downloads", func(t *testing.T) {
+		s, _, _ := nanoGPTFixture(t, `{"data":[{"url":"https://nano-gpt.com/img.png"}]}`)
+		got, err := s.GenerateImage(context.Background(), provider(t, "https://nano-gpt.com/api/v1", enum.StyleCompletion), "k", "", model("m/x"),
+			dservice.ImageRequest{Prompt: "p"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || string(got[0].Data) != string(png) {
+			t.Fatalf("got %+v", got)
+		}
+	})
+
+	t.Run("api host takes the same route", func(t *testing.T) {
+		s, bodies, _ := nanoGPTFixture(t, `{"data":[{"b64_json":"`+base64.StdEncoding.EncodeToString(png)+`"}]}`)
+		if _, err := s.GenerateImage(context.Background(), provider(t, "https://api.nano-gpt.com/v1", enum.StyleCompletion), "k", "", model("m/x"),
+			dservice.ImageRequest{Prompt: "p"}); err != nil {
+			t.Fatal(err)
+		}
+		if len(*bodies) != 1 {
+			t.Fatalf("bodies = %+v", *bodies)
+		}
+	})
+}
+
+// imageFixture answers every image call with one b64 image and records
+// the request path and decoded JSON or multipart form values.
+func imageFixture(t *testing.T) (*Service, *[]string, *[]map[string]string) {
+	t.Helper()
+	var paths []string
+	var forms []map[string]string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.Method+" "+r.URL.Path)
+		if strings.HasSuffix(r.URL.Path, "/images/edits") {
+			if err := r.ParseMultipartForm(1 << 20); err != nil {
+				t.Error(err)
+			}
+			vals := map[string]string{}
+			for k, v := range r.MultipartForm.Value {
+				vals[k] = strings.Join(v, ",")
+			}
+			for k, fhs := range r.MultipartForm.File {
+				vals[k+"<files>"] = fmt.Sprint(len(fhs))
+			}
+			forms = append(forms, vals)
+		} else {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			vals := map[string]string{}
+			for k, v := range body {
+				vals[k] = fmt.Sprint(v)
+			}
+			forms = append(forms, vals)
+		}
+		_, _ = io.WriteString(w, `{"data":[{"b64_json":"`+base64.StdEncoding.EncodeToString(png)+`"}]}`)
+	}))
+	t.Cleanup(srv.Close)
+	return service(srv), &paths, &forms
+}
+
+// Meta's Muse Image speaks the OpenAI Images shape but takes only a
+// pixel size: an aspect ratio becomes one, and aspect_ratio never goes
+// out — on generations and on the multipart edit alike.
+func TestMetaImage(t *testing.T) {
+	s, paths, forms := imageFixture(t)
+	meta := provider(t, "https://api.meta.ai/v1", enum.StyleCompletion)
+	ref := dservice.Media{MediaType: "image/png", Data: png}
+
+	if _, err := s.GenerateImage(context.Background(), meta, "k", "", model("muse-image-2.0"),
+		dservice.ImageRequest{Prompt: "p", AspectRatio: "16:9"}); err != nil {
+		t.Fatal(err)
+	}
+	if (*paths)[0] != "POST /v1/images/generations" {
+		t.Fatalf("path %q", (*paths)[0])
+	}
+	body := (*forms)[0]
+	if body["size"] != "2133x1200" || body["n"] != "1" {
+		t.Errorf("generations body = %v", body)
+	}
+	if _, ok := body["aspect_ratio"]; ok {
+		t.Errorf("aspect_ratio must not be sent: %v", body)
+	}
+
+	for _, n := range []int{1, 2} {
+		refs := make([]dservice.Media, n)
+		for i := range refs {
+			refs[i] = ref
+		}
+		if _, err := s.GenerateImage(context.Background(), meta, "k", "", model("muse-image-2.0"),
+			dservice.ImageRequest{Prompt: "p", AspectRatio: "16:9", References: refs}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	edit1, edit2 := (*forms)[1], (*forms)[2]
+	if (*paths)[1] != "POST /v1/images/edits" || (*paths)[2] != "POST /v1/images/edits" {
+		t.Fatalf("paths %v", *paths)
+	}
+	if edit1["size"] != "2133x1200" || edit1["image<files>"] != "1" {
+		t.Errorf("one-ref edit = %v", edit1)
+	}
+	if edit2["size"] != "2133x1200" || edit2["image[]<files>"] != "2" {
+		t.Errorf("two-ref edit = %v", edit2)
+	}
+	for _, f := range []map[string]string{edit1, edit2} {
+		if _, ok := f["aspect_ratio"]; ok {
+			t.Errorf("aspect_ratio must not be sent: %v", f)
+		}
+	}
+}
+
+// Muse Image keeps the ratio it was asked for, inside Meta's limits: up to
+// 4,608,000 pixels and no longer than 4:1.
+func TestMetaImageKeepsTheRatio(t *testing.T) {
+	s, _, forms := imageFixture(t)
+	meta := provider(t, "https://api.meta.ai/v1", enum.StyleCompletion)
+	for aspect, want := range map[string]string{
+		"1:1": "1600x1600", "9:16": "1200x2133", "4:3": "1848x1386", "21:9": "2444x1047", "4:1": "3200x800", "wide": "",
+	} {
+		if _, err := s.GenerateImage(context.Background(), meta, "k", "", model("muse-image-2.0"),
+			dservice.ImageRequest{Prompt: "p", AspectRatio: aspect}); err != nil {
+			t.Fatal(err)
+		}
+		if got := (*forms)[len(*forms)-1]["size"]; got != want {
+			t.Errorf("%s -> size %q, want %q", aspect, got, want)
+		}
+	}
+}
+
+// Venice's own route takes sizing its OpenAI-shaped one refuses, and
+// answers a bare list of base64 images.
+func TestVeniceImage(t *testing.T) {
+	var path string
+	var body map[string]any
+	b64 := base64.StdEncoding.EncodeToString(png)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path, body = r.Method+" "+r.URL.Path, nil
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		_, _ = io.WriteString(w, `{"id":"x","images":["`+b64+`","`+b64+`"],"request":null}`)
+	}))
+	t.Cleanup(srv.Close)
+	s := service(srv)
+	venice := provider(t, "https://api.venice.ai/api/v1", enum.StyleCompletion)
+	for _, c := range []struct {
+		name string
+		req  dservice.ImageRequest
+		want map[string]any
+	}{
+		{"plain", dservice.ImageRequest{}, map[string]any{"variants": 1.0}},
+		{"tier and ratio", dservice.ImageRequest{Size: "2k", AspectRatio: "16:9", Count: 2},
+			map[string]any{"variants": 2.0, "resolution": "2K", "aspect_ratio": "16:9"}},
+		{"pixels win over the ratio", dservice.ImageRequest{Size: "1024x768", AspectRatio: "1:1"},
+			map[string]any{"variants": 1.0, "width": 1024.0, "height": 768.0}},
+	} {
+		c.req.Prompt = "p"
+		out, err := s.GenerateImage(context.Background(), venice, "k", "", model("qwen-image-3"), c.req)
+		if err != nil {
+			t.Fatal(c.name, err)
+		}
+		c.want["model"], c.want["prompt"] = "qwen-image-3", "p"
+		if path != "POST /api/v1/image/generate" || !reflect.DeepEqual(body, c.want) {
+			t.Errorf("%s: %s %v, want %v", c.name, path, body, c.want)
+		}
+		if len(out) != 2 || !bytes.Equal(out[0].Data, png) || out[0].MediaType != "image/png" {
+			t.Errorf("%s: %d images", c.name, len(out))
+		}
+	}
+	path = ""
+	_, err := s.GenerateImage(context.Background(), venice, "k", "", model("qwen-image-3"),
+		dservice.ImageRequest{Prompt: "p", References: []dservice.Media{{MediaType: "image/png", Data: png}}})
+	if err == nil || path != "" {
+		t.Errorf("a reference must be refused before any call: err=%v path=%q", err, path)
+	}
+}
+
+// Z.ai takes model, prompt, and a pixel size only: an aspect ratio maps
+// to the nearest recommended size, and count, references, and tiers
+// are refused before any call.
+func TestZaiImage(t *testing.T) {
+	s, paths, forms := imageFixture(t)
+	zai := provider(t, "https://api.z.ai/api/paas/v4", enum.StyleCompletion)
+
+	for aspect, want := range map[string]string{"16:9": "1728x960", "1:1": "1280x1280", "21:9": "1728x960"} {
+		if _, err := s.GenerateImage(context.Background(), zai, "k", "", model("glm-image"),
+			dservice.ImageRequest{Prompt: "p", AspectRatio: aspect}); err != nil {
+			t.Fatal(err)
+		}
+		body := (*forms)[len(*forms)-1]
+		if body["size"] != want {
+			t.Errorf("%s -> size %q, want %q (%v)", aspect, body["size"], want, body)
+		}
+		for _, banned := range []string{"n", "aspect_ratio", "response_format"} {
+			if _, ok := body[banned]; ok {
+				t.Errorf("%s sent: %v", banned, body)
+			}
+		}
+	}
+	if (*paths)[0] != "POST /api/paas/v4/images/generations" {
+		t.Fatalf("path %q", (*paths)[0])
+	}
+
+	// A size goes out verbatim; an unparsable ratio sends none.
+	if _, err := s.GenerateImage(context.Background(), zai, "k", "", model("glm-image"),
+		dservice.ImageRequest{Prompt: "p", Size: "1024x1024"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := (*forms)[len(*forms)-1]["size"]; got != "1024x1024" {
+		t.Fatalf("size = %q", got)
+	}
+	if _, err := s.GenerateImage(context.Background(), zai, "k", "", model("glm-image"),
+		dservice.ImageRequest{Prompt: "p", AspectRatio: "sideways"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := (*forms)[len(*forms)-1]["size"]; ok {
+		t.Fatalf("unparsable ratio sent a size: %v", (*forms)[len(*forms)-1])
+	}
+
+	calls := len(*paths)
+	for name, req := range map[string]dservice.ImageRequest{
+		"count":     {Prompt: "p", Count: 2},
+		"reference": {Prompt: "p", References: []dservice.Media{{MediaType: "image/png", Data: png}}},
+		"tier":      {Prompt: "p", Size: "2K"},
+	} {
+		_, err := s.GenerateImage(context.Background(), zai, "k", "", model("glm-image"), req)
+		if err == nil || !strings.Contains(err.Error(), map[string]string{
+			"count": "Z.ai makes one image per call", "reference": "takes no reference images", "tier": "not a tier",
+		}[name]) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+	if len(*paths) != calls {
+		t.Fatal("a refused request reached the provider")
+	}
+}
+
+// MiniMax splits sizing three ways: a pixel size excludes aspect_ratio
+// and area, a k-tier rides area, and aspect_ratio fills in otherwise.
+func TestMiniMaxImage(t *testing.T) {
+	s, paths, forms := imageFixture(t)
+	mm := provider(t, "https://api.minimax.io/v1", enum.StyleCompletion)
+	ref := dservice.Media{MediaType: "image/png", Data: png}
+
+	if _, err := s.GenerateImage(context.Background(), mm, "k", "", model("MiniMax-H3-Image"),
+		dservice.ImageRequest{Prompt: "p", Size: "2K", AspectRatio: "16:9"}); err != nil {
+		t.Fatal(err)
+	}
+	body := (*forms)[0]
+	if body["area"] != "2K" || body["aspect_ratio"] != "16:9" || body["n"] != "1" {
+		t.Errorf("tier body = %v", body)
+	}
+	for _, banned := range []string{"size", "response_format"} {
+		if _, ok := body[banned]; ok {
+			t.Errorf("%s sent: %v", banned, body)
+		}
+	}
+
+	if _, err := s.GenerateImage(context.Background(), mm, "k", "", model("MiniMax-H3-Image"),
+		dservice.ImageRequest{Prompt: "p", Size: "1024x1536", AspectRatio: "2:3"}); err != nil {
+		t.Fatal(err)
+	}
+	body = (*forms)[1]
+	if body["size"] != "1024x1536" {
+		t.Errorf("pixel body = %v", body)
+	}
+	for _, banned := range []string{"area", "aspect_ratio"} {
+		if _, ok := body[banned]; ok {
+			t.Errorf("%s sent beside a pixel size: %v", banned, body)
+		}
+	}
+
+	if _, err := s.GenerateImage(context.Background(), mm, "k", "", model("MiniMax-H3-Image"),
+		dservice.ImageRequest{Prompt: "p", Size: "1k", AspectRatio: "16:9",
+			References: []dservice.Media{ref, ref}}); err != nil {
+		t.Fatal(err)
+	}
+	if (*paths)[2] != "POST /v1/images/edits" {
+		t.Fatalf("edit path %q", (*paths)[2])
+	}
+	edit := (*forms)[2]
+	if edit["area"] != "1K" || edit["aspect_ratio"] != "16:9" || edit["image[]<files>"] != "2" {
+		t.Errorf("edit form = %v", edit)
+	}
+	if _, ok := edit["size"]; ok {
+		t.Errorf("size sent beside area: %v", edit)
+	}
+}
+
+// A host the table does not name keeps the OpenAI-shaped body: n and
+// aspect_ratio verbatim.
+func TestCompatibleHostImageUnchanged(t *testing.T) {
+	s, _, forms := imageFixture(t)
+	other := provider(t, "https://compatible.example.com/v1", enum.StyleCompletion)
+	if _, err := s.GenerateImage(context.Background(), other, "k", "", model("m/x"),
+		dservice.ImageRequest{Prompt: "p", Count: 2, AspectRatio: "16:9"}); err != nil {
+		t.Fatal(err)
+	}
+	body := (*forms)[0]
+	if body["n"] != "2" || body["aspect_ratio"] != "16:9" {
+		t.Fatalf("body = %v", body)
 	}
 }

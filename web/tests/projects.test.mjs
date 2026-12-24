@@ -298,3 +298,45 @@ test('undoing a delete restores the project with its instructions and memory swi
   render(null, host);
   host.remove();
 });
+
+test('the local-models switch defaults off, shows its hint only while on, and writes the flag', async () => {
+  const host = mount({ isNew: true, name: '', folders: ['/work/site'] });
+  await sleep(30);
+  const sw = switchFor(host, 'Local models only');
+  assert.ok(sw, 'the local models switch renders');
+  assert.equal(sw.getAttribute('aria-checked'), 'false', 'local models only starts off');
+  assert.ok(host.textContent.includes('stay on this computer'), 'the hint renders under the toggle');
+  assert.equal(host.textContent.includes('can still send data out'), false, 'the sides line waits for the switch');
+
+  fire(sw, 'click', { detail: 0 });
+  await sleep(10);
+  assert.equal(switchFor(host, 'Local models only').getAttribute('aria-checked'), 'true');
+  assert.ok(host.textContent.includes('can still send data out'), 'the sides line shows while on');
+  fire(byText(host, 'button', 'Create project'), 'click', { detail: 0 });
+  await sleep(30);
+  const write = calls.find((c) => c.method === 'POST' && c.url === '/api/projects');
+  assert.equal(write.body.localModelsOnly, true, 'the switch wrote on');
+  render(null, host);
+  host.remove();
+});
+
+test('an edit reads the stored local-models flag and the undo restore carries it', async () => {
+  const stored = project({ localModelsOnly: true });
+  state.projects = { status: 'ready', error: null, items: [stored] };
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<div><${ProjectDialog} project=${stored} onClose=${() => {}} /><${Toasts} /></div>`, host);
+  await sleep(30);
+  assert.equal(switchFor(host, 'Local models only').getAttribute('aria-checked'), 'true', 'the stored flag reads on');
+  fire(byText(host, 'button', 'Delete'), 'click', { detail: 0 });
+  await sleep(10);
+  fire(byText(host, 'button', 'Delete'), 'click', { detail: 0 });
+  await sleep(50);
+  const undo = [...doc.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Undo');
+  fire(undo, 'click', { detail: 0 });
+  await sleep(50);
+  const restore = calls.find((c) => c.method === 'POST' && c.url === '/api/projects/p_1/restore');
+  assert.equal(restore.body.localModelsOnly, true, 'the undo restores the flag');
+  render(null, host);
+  host.remove();
+});

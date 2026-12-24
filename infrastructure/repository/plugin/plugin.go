@@ -3,6 +3,7 @@
 package repoplugin
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -194,7 +195,7 @@ func (r *Repository) scanMarketplace(row scanner) (*aggregate.PluginMarketplace,
 	}
 	m.HydrateState(time.Unix(addedAt, 0), time.Unix(updatedAt, 0))
 	dir := filepath.Join(r.root, filepath.FromSlash(rel))
-	readName, entries, _, readErr := r.ReadMarketplace(context.Background(), dir, source)
+	readName, entries, _, _, readErr := r.ReadMarketplace(context.Background(), os.DirFS(dir), dir, source)
 	problem := ""
 	if readErr != nil {
 		problem = readErr.Error()
@@ -269,6 +270,7 @@ type rawManifest struct {
 	MCPServers  json.RawMessage `json:"mcpServers"`
 	UserConfig  json.RawMessage `json:"userConfig"`
 	Extensions  json.RawMessage `json:"extensions"`
+	Nusashell   json.RawMessage `json:"nusashell"`
 }
 
 // Read normalizes one package directory. Disk layout and manifest syntax are
@@ -499,25 +501,47 @@ func (r *Repository) Read(ctx context.Context, dir, fallbackName string) (valueo
 	m.Components.MCPServers = mcpServers
 
 	if len(raw.UserConfig) > 0 {
-		var entries map[string]struct {
-			Type        string `json:"type"`
-			Title       string `json:"title"`
-			Description string `json:"description"`
-			Sensitive   bool   `json:"sensitive"`
-			Required    bool   `json:"required"`
-			Default     any    `json:"default"`
-		}
-		if err := json.Unmarshal(raw.UserConfig, &entries); err != nil {
+		// The manifest's key order is the settings form's order — decode the
+		// object token by token; a map would sort it alphabetically.
+		dec := json.NewDecoder(bytes.NewReader(raw.UserConfig))
+		open, err := dec.Token()
+		if err != nil {
 			return m, fmt.Errorf("userConfig: %w", err)
 		}
-		keys := make([]string, 0, len(entries))
-		for key := range entries {
-			keys = append(keys, key)
+		if delim, ok := open.(json.Delim); !ok || delim != '{' {
+			return m, fmt.Errorf("userConfig: expected an object")
 		}
-		sort.Strings(keys)
-		for _, key := range keys {
-			v := entries[key]
+		for dec.More() {
+			tok, err := dec.Token()
+			if err != nil {
+				return m, fmt.Errorf("userConfig: %w", err)
+			}
+			key, _ := tok.(string)
+			var v struct {
+				Type        string `json:"type"`
+				Title       string `json:"title"`
+				Description string `json:"description"`
+				Sensitive   bool   `json:"sensitive"`
+				Required    bool   `json:"required"`
+				Default     any    `json:"default"`
+			}
+			if err := dec.Decode(&v); err != nil {
+				return m, fmt.Errorf("userConfig: %w", err)
+			}
 			m.Components.UserConfig = append(m.Components.UserConfig, valueobject.PluginUserConfig{Key: key, Type: pluginUserConfigType(v.Type), Title: v.Title, Description: v.Description, Sensitive: v.Sensitive, Required: v.Required, Default: pluginUserConfigDefault(v.Default)})
+		}
+		if _, err := dec.Token(); err != nil {
+			return m, fmt.Errorf("userConfig: %w", err)
+		}
+	}
+	if len(raw.Nusashell) > 0 {
+		var app valueobject.PluginApp
+		if err := json.Unmarshal(raw.Nusashell, &app); err != nil {
+			m.AppProblem = "nusashell block: " + err.Error()
+		} else if err := app.Validate(m.Components.UserConfig, m.Components.MCPServers); err != nil {
+			m.AppProblem = "nusashell block: " + err.Error()
+		} else {
+			m.App = &app
 		}
 	}
 	m.Components.Unsupported = unsupportedComponents(dir, body)
@@ -970,7 +994,7 @@ func (r *Repository) Store(ctx context.Context, src string, id valueobject.Plugi
 
 // StoreMarketplace copies the fetched marketplace into marketplaces/<name>.
 func (r *Repository) StoreMarketplace(ctx context.Context, src, name string) (string, error) {
-	if _, err := valueobject.NewPluginID("plugin", name); err != nil || name == "direct" {
+	if _, err := valueobject.NewPluginID("plugin", name); err != nil || valueobject.IsReservedMarketplaceName(name) {
 		return "", errors.New("invalid plugin marketplace name")
 	}
 	final := filepath.Join(r.root, "marketplaces", name)
@@ -1013,48 +1037,73 @@ type rawMarketplace struct {
 	Metadata struct {
 		PluginRoot string `json:"pluginRoot"`
 	} `json:"metadata"`
+	Nusashell struct {
+		SuggestedMarketplaces []struct {
+			Name        string  `json:"name"`
+			Title       string  `json:"title"`
+			Description string  `json:"description"`
+			URL         string  `json:"url"`
+			Plugins     int     `json:"plugins"`
+			DownloadMB  float64 `json:"downloadMB"`
+		} `json:"suggestedMarketplaces"`
+	} `json:"nusashell"`
 	Plugins []struct {
 		Name        string          `json:"name"`
 		Description string          `json:"description"`
 		Version     string          `json:"version"`
 		Category    string          `json:"category"`
+		Author      json.RawMessage `json:"author"`
+		Homepage    string          `json:"homepage"`
 		Source      json.RawMessage `json:"source"`
-		Policy      struct {
+		Nusashell   struct {
+			Title string `json:"title"`
+			Needs []struct {
+				Kind    string `json:"kind"`
+				Name    string `json:"name"`
+				Hint    string `json:"hint"`
+				Command string `json:"command"`
+			} `json:"needs"`
+			Systems []string `json:"systems"`
+		} `json:"nusashell"`
+		Policy struct {
 			Installation string `json:"installation"`
 		} `json:"policy"`
 	} `json:"plugins"`
 }
 
 // ReadMarketplace normalizes the first marketplace manifest in the harnesses'
-// precedence order and resolves every installable entry to NusaShell's source form.
-func (r *Repository) ReadMarketplace(ctx context.Context, dir string, source valueobject.PluginSource) (string, []valueobject.PluginMarketplaceEntry, []string, error) {
+// precedence order and resolves every installable entry to NusaShell's source
+// form. fsys is the marketplace root — os.DirFS for a fetched or stored
+// directory, the embedded catalog for the builtin source — and hostDir is the
+// directory behind it, needed only to give path-source entries absolute paths.
+func (r *Repository) ReadMarketplace(ctx context.Context, fsys fs.FS, hostDir string, source valueobject.PluginSource) (string, []valueobject.PluginMarketplaceEntry, []valueobject.SuggestedMarketplace, []string, error) {
 	if err := ctx.Err(); err != nil {
-		return "", nil, nil, err
+		return "", nil, nil, nil, err
 	}
 	manifest := ""
 	for _, rel := range []string{".claude-plugin/marketplace.json", ".agents/plugins/marketplace.json", ".cursor-plugin/marketplace.json"} {
-		candidate := filepath.Join(dir, filepath.FromSlash(rel))
-		if st, err := os.Stat(candidate); err == nil && !st.IsDir() {
-			manifest = candidate
+		if st, err := fs.Stat(fsys, rel); err == nil && !st.IsDir() {
+			manifest = rel
 			break
 		}
 	}
 	if manifest == "" {
-		return "", nil, nil, drepo.ErrPluginMarketplaceNotFound
+		return "", nil, nil, nil, drepo.ErrPluginMarketplaceNotFound
 	}
-	body, err := os.ReadFile(manifest)
+	body, err := fs.ReadFile(fsys, manifest)
 	if err != nil {
-		return "", nil, nil, err
+		return "", nil, nil, nil, err
 	}
 	var raw rawMarketplace
 	if err := json.Unmarshal(body, &raw); err != nil {
-		return "", nil, nil, fmt.Errorf("read %s: %w", manifest, err)
+		return "", nil, nil, nil, fmt.Errorf("read %s: %w", manifest, err)
 	}
 	name := strings.TrimSpace(raw.Name)
-	if _, err := valueobject.NewPluginID("plugin", name); err != nil || name == "direct" {
-		return "", nil, nil, fmt.Errorf("invalid plugin marketplace name %q", name)
+	if _, err := valueobject.NewPluginID("plugin", name); err != nil {
+		return "", nil, nil, nil, fmt.Errorf("invalid plugin marketplace name %q", name)
 	}
 	var entries []valueobject.PluginMarketplaceEntry
+	var suggested []valueobject.SuggestedMarketplace
 	var diags []string
 	for _, item := range raw.Plugins {
 		entryName := strings.TrimSpace(item.Name)
@@ -1062,20 +1111,92 @@ func (r *Repository) ReadMarketplace(ctx context.Context, dir string, source val
 			diags = append(diags, fmt.Sprintf("marketplace entry %q skipped: invalid plugin name", entryName))
 			continue
 		}
-		entry := valueobject.PluginMarketplaceEntry{Name: entryName, Description: item.Description, Version: item.Version, Category: item.Category, Installable: true}
-		entry.Source, entry.Installable, entry.Reason = resolveMarketplaceEntrySource(dir, source, raw.Metadata.PluginRoot, item.Source)
+		entry := valueobject.PluginMarketplaceEntry{Name: entryName, Description: item.Description, Version: item.Version, Category: item.Category,
+			Title: item.Nusashell.Title, Publisher: marketplaceAuthorName(item.Author), Homepage: marketplaceHomepage(item.Homepage),
+			Systems: append([]string(nil), item.Nusashell.Systems...), Installable: true}
+		entry.Needs = marketplaceNeeds(entryName, item.Nusashell.Needs, &diags)
+		entry.Source, entry.Installable, entry.Reason = resolveMarketplaceEntrySource(hostDir, source, raw.Metadata.PluginRoot, item.Source)
 		if item.Policy.Installation == "NOT_AVAILABLE" {
 			entry.Installable, entry.Reason = false, "the marketplace marks it unavailable"
 		}
 		entries = append(entries, entry)
 	}
-	return name, entries, diags, nil
+	if source.Kind == enum.PluginSourceBuiltin {
+		for _, item := range raw.Nusashell.SuggestedMarketplaces {
+			suggestedName := strings.TrimSpace(item.Name)
+			if _, err := valueobject.NewPluginID("plugin", suggestedName); err != nil {
+				diags = append(diags, fmt.Sprintf("suggested marketplace %q skipped: invalid name", suggestedName))
+				continue
+			}
+			suggested = append(suggested, valueobject.SuggestedMarketplace{Name: suggestedName, Title: item.Title,
+				Description: item.Description, URL: item.URL, Plugins: item.Plugins, DownloadMB: item.DownloadMB})
+		}
+	}
+	return name, entries, suggested, diags, nil
 }
 
-func resolveMarketplaceEntrySource(dir string, market valueobject.PluginSource, pluginRoot string, raw json.RawMessage) (valueobject.PluginSource, bool, string) {
+// marketplaceAuthorName reads the publisher from an author field in either
+// the string or the {name, email, url} object form; only the name survives.
+func marketplaceAuthorName(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return strings.TrimSpace(s)
+	}
+	var obj struct {
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(obj.Name)
+}
+
+// marketplaceHomepage keeps only https homepages; anything else is dropped
+// rather than shown as a link the owner could be sent to in plaintext.
+func marketplaceHomepage(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if strings.HasPrefix(raw, "https://") {
+		return raw
+	}
+	return ""
+}
+
+// marketplaceNeeds normalizes the nusashell.needs block. An unknown kind is a
+// diagnostic, not a crash; a command on a non-program need is dropped the same
+// way, since only program needs run anything.
+func marketplaceNeeds(entryName string, raw []struct {
+	Kind    string `json:"kind"`
+	Name    string `json:"name"`
+	Hint    string `json:"hint"`
+	Command string `json:"command"`
+}, diags *[]string) []valueobject.PluginNeed {
+	var out []valueobject.PluginNeed
+	for _, item := range raw {
+		kind := valueobject.PluginNeedKind(strings.TrimSpace(item.Kind))
+		switch kind {
+		case valueobject.PluginNeedAccount, valueobject.PluginNeedKey, valueobject.PluginNeedProgram, valueobject.PluginNeedService:
+		default:
+			*diags = append(*diags, fmt.Sprintf("marketplace entry %q need %q skipped: unknown kind %q", entryName, item.Name, item.Kind))
+			continue
+		}
+		need := valueobject.PluginNeed{Kind: kind, Name: strings.TrimSpace(item.Name), Hint: strings.TrimSpace(item.Hint)}
+		if kind == valueobject.PluginNeedProgram {
+			need.Command = strings.TrimSpace(item.Command)
+		} else if item.Command != "" {
+			*diags = append(*diags, fmt.Sprintf("marketplace entry %q need %q dropped a command: only program needs run one", entryName, item.Name))
+		}
+		out = append(out, need)
+	}
+	return out
+}
+
+func resolveMarketplaceEntrySource(hostDir string, market valueobject.PluginSource, pluginRoot string, raw json.RawMessage) (valueobject.PluginSource, bool, string) {
 	var text string
 	if err := json.Unmarshal(raw, &text); err == nil {
-		return marketplacePathSource(dir, market, pluginRoot, text)
+		return marketplacePathSource(hostDir, market, pluginRoot, text)
 	}
 	var object struct {
 		Kind    string `json:"source"`
@@ -1107,7 +1228,7 @@ func resolveMarketplaceEntrySource(dir string, market valueobject.PluginSource, 
 		}
 		return valueobject.PluginSource{Kind: enum.PluginSourceGit, URL: object.URL, Ref: object.Ref, SHA: object.SHA, Subdir: subdir}, true, ""
 	case "local":
-		return marketplacePathSource(dir, market, pluginRoot, object.Path)
+		return marketplacePathSource(hostDir, market, pluginRoot, object.Path)
 	case "npm":
 		src := valueobject.PluginSource{Kind: enum.PluginSourceNPM, Package: object.Package, Version: object.Version}
 		if err := src.Validate(); err != nil {
@@ -1124,7 +1245,7 @@ func resolveMarketplaceEntrySource(dir string, market valueobject.PluginSource, 
 	}
 }
 
-func marketplacePathSource(dir string, market valueobject.PluginSource, pluginRoot, rel string) (valueobject.PluginSource, bool, string) {
+func marketplacePathSource(hostDir string, market valueobject.PluginSource, pluginRoot, rel string) (valueobject.PluginSource, bool, string) {
 	rel = strings.TrimSpace(rel)
 	if after, ok := strings.CutPrefix(rel, "./"); ok {
 		rel = after
@@ -1149,7 +1270,10 @@ func marketplacePathSource(dir string, market valueobject.PluginSource, pluginRo
 		}
 		return valueobject.PluginSource{Kind: enum.PluginSourceGit, URL: market.URL, Ref: market.Ref, SHA: market.SHA, Subdir: joined}, true, ""
 	}
-	return valueobject.PluginSource{Kind: enum.PluginSourcePath, Path: filepath.Join(dir, filepath.FromSlash(subdir))}, true, ""
+	if market.Kind == enum.PluginSourceBuiltin {
+		return valueobject.PluginSource{Kind: enum.PluginSourceBuiltin, Path: path.Join(market.Path, subdir)}, true, ""
+	}
+	return valueobject.PluginSource{Kind: enum.PluginSourcePath, Path: filepath.Join(hostDir, filepath.FromSlash(subdir))}, true, ""
 }
 
 func marketplaceRelativeSubdir(rel string) (string, bool) {

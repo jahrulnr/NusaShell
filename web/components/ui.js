@@ -365,17 +365,20 @@ export function Dialog({ open, onClose, title, children, footer, backdrop = fals
   }, [open]);
   // The dialog element is its own backdrop: a click whose target is the
   // element, not anything inside, landed outside the panel.
+  // box-content keeps the borders out of the maximum height, which the panel
+  // inside uses too; otherwise the dialog itself would scroll by 2px. The
+  // content area is positioned so sr-only text in it cannot stretch the dialog.
   const outside = (e) => { if (backdrop && e.target === ref.current) onClose(); };
   const width = size === 'wide' ? 'w-[min(1100px,calc(100vw-24px))]' : 'w-[min(640px,calc(100vw-24px))]';
   return html`<dialog ref=${ref} onClose=${onClose} onCancel=${(e) => { e.preventDefault(); onClose(); }} onClick=${outside}
-    class=${cx('bg-panel text-fg border border-line rounded-2xl shadow-pop p-0 backdrop:bg-black/50 max-h-[min(85dvh,900px)] m-auto', width, cls)}>
+    class=${cx('bg-panel box-content text-fg border border-line rounded-2xl shadow-pop p-0 backdrop:bg-black/50 max-h-[min(85dvh,900px)] m-auto', width, cls)}>
     ${open && html`<div class=${cx('flex flex-col max-h-[min(85dvh,900px)]', contentClass)}>
       <header class="flex items-center justify-between gap-3 px-5 py-3.5 border-b border-line">
         <h2 class="text-[15px] font-semibold">${title}</h2>
         <${IconButton} icon="x" label="Close" onClick=${onClose} />
       </header>
-      ${children && html`<div class=${cx('flex-1 min-h-0 overflow-y-auto px-5 py-4', bodyClass)}>${children}</div>`}
-      ${footer && html`<footer class="flex items-center justify-end gap-2 px-5 py-3 border-t border-line">${footer}</footer>`}
+      ${children && html`<div class=${cx('flex-1 min-h-0 overflow-y-auto px-5 py-4 relative', bodyClass)}>${children}</div>`}
+      ${footer && html`<footer class="flex flex-wrap items-center justify-end gap-2 px-5 py-3 border-t border-line">${footer}</footer>`}
     </div>`}
   </dialog>`;
 }

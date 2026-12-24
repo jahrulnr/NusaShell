@@ -10,6 +10,7 @@ import (
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 
 	appjob "github.com/jahrulnr/nusashell/application/job"
+	applocalmodel "github.com/jahrulnr/nusashell/application/localmodel"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
@@ -64,6 +65,11 @@ func (app *ConversationApp) Info(ctx context.Context, id string) (drepo.Conversa
 			info.SidekickID = side.ID
 		}
 	}
+	one := []drepo.ConversationInfo{info}
+	if err := app.decorateLocalModels(ctx, deps, one); err != nil {
+		return info, err
+	}
+	info.LocalModels = one[0].LocalModels
 	return info, nil
 }
 
@@ -201,10 +207,118 @@ func (app *ConversationApp) decorateRows(ctx context.Context, deps appjob.Deps, 
 	if err := decorateBindingHealth(ctx, deps, rows, links); err != nil {
 		return err
 	}
+	if err := app.decorateLocalModels(ctx, deps, rows); err != nil {
+		return err
+	}
 	for i := range rows {
 		resolveCwd(&rows[i], deps)
 	}
 	return nil
+}
+
+// decorateLocalModels fills each row's LocalModels projection (ADR-0021):
+// one project list answers every row's switch, and the refusal text comes
+// from the same static verdict the gate applies — no forwarding probe, so
+// a list never waits on a model server. Providers and fusions load once
+// per distinct id.
+func (app *ConversationApp) decorateLocalModels(ctx context.Context, deps appjob.Deps, rows []drepo.ConversationInfo) error {
+	if deps.Projects == nil {
+		return nil
+	}
+	projects, err := deps.Projects.List(ctx)
+	if err != nil {
+		return err
+	}
+	on := make(map[string]bool, len(projects))
+	anyOn := false
+	for _, p := range projects {
+		on[p.ID()] = p.LocalModelsOnly()
+		anyOn = anyOn || p.LocalModelsOnly()
+	}
+	if !anyOn {
+		return nil
+	}
+	provCache := map[string]*aggregate.Provider{}
+	fusionCache := map[string]*aggregate.Fusion{}
+	for i := range rows {
+		rows[i].LocalModels.Only = on[rows[i].ProjectID]
+		if rows[i].LocalModels.Only {
+			rows[i].LocalModels.Refused = localRefusalText(ctx, deps, rows[i], provCache, fusionCache)
+		}
+	}
+	return nil
+}
+
+// localRefusalText answers the gate's refusal sentence for the room's
+// current runtime under the static rule — agent, fusion side, or the
+// bound provider/model. "" admits.
+func localRefusalText(ctx context.Context, deps appjob.Deps, info drepo.ConversationInfo, provCache map[string]*aggregate.Provider, fusionCache map[string]*aggregate.Fusion) string {
+	refuse := func(kind applocalmodel.RefusalKind, prov *aggregate.Provider, m entity.Model) string {
+		return (&applocalmodel.Refusal{Kind: kind, ProviderID: providerIDOf(prov), ModelID: m.ID()}).Text()
+	}
+	verdict := func(providerID, modelID string) string {
+		if providerID == "" {
+			return ""
+		}
+		prov, ok := provCache[providerID]
+		if !ok {
+			if deps.Providers == nil {
+				return ""
+			}
+			p, err := deps.Providers.Load(ctx, providerID)
+			if err != nil {
+				return ""
+			}
+			prov, provCache[providerID] = p, p
+		}
+		m, ok := prov.Model(modelID)
+		if !ok {
+			return ""
+		}
+		switch dservice.ModelLocalVerdict(prov, m, false) {
+		case dservice.LocalModelCloudProvider:
+			return refuse(applocalmodel.RefuseCloudProvider, prov, m)
+		case dservice.LocalModelForwards:
+			return refuse(applocalmodel.RefuseForwards, prov, m)
+		case dservice.LocalModelCloudModel:
+			return refuse(applocalmodel.RefuseCloudModel, prov, m)
+		}
+		return ""
+	}
+	if info.Kind().MirrorsAgentCommands() {
+		return refuse(applocalmodel.RefuseAgent, nil, entity.Model{})
+	}
+	if info.FusionID != "" {
+		if deps.Fusions == nil {
+			return ""
+		}
+		f, ok := fusionCache[info.FusionID]
+		if !ok {
+			fusion, err := deps.Fusions.Get(ctx, info.FusionID)
+			if err != nil {
+				return ""
+			}
+			f, fusionCache[info.FusionID] = fusion, fusion
+		}
+		for _, side := range []valueobject.FusionSide{f.Lead(), f.Sidekick()} {
+			b := side.Binding()
+			if b.Kind() == enum.RuntimeAgent {
+				return refuse(applocalmodel.RefuseAgent, nil, entity.Model{})
+			}
+			if text := verdict(b.ProviderID(), b.ModelID()); text != "" {
+				return text
+			}
+		}
+		return ""
+	}
+	return verdict(info.ProviderID, info.ModelID)
+}
+
+func providerIDOf(p *aggregate.Provider) string {
+	if p == nil {
+		return ""
+	}
+	return p.ID()
 }
 
 // resolveCwd fills the projected tool directory: the bound workspace, or

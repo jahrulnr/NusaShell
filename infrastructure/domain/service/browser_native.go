@@ -262,14 +262,16 @@ type NativeFetchPause struct {
 // continueResponse. Headers carries the request headers a continue
 // rewrites and the response headers a fulfill serves — the bridge reads
 // the same argument for both; ResponseHeaders is the response-stage
-// continue's header list. ErrorReason is the lowercase route vocabulary;
-// the transport maps it onto the wire's enum.
+// continue's header list, sent whole so repeated names survive —
+// omitzero keeps an empty non-nil list on the wire as [].
+// ErrorReason is the lowercase route vocabulary; the transport maps it
+// onto the wire's enum.
 type NativeFetchAnswer struct {
 	Action          string            `json:"action"`
 	URL             string            `json:"url,omitempty"`
 	Headers         map[string]string `json:"headers,omitempty"`
 	Status          int               `json:"status,omitempty"`
-	ResponseHeaders map[string]string `json:"responseHeaders,omitempty"`
+	ResponseHeaders []HeaderEntry     `json:"responseHeaders,omitzero"`
 	BodyBase64      string            `json:"bodyBase64,omitempty"`
 	ErrorReason     string            `json:"errorReason,omitempty"`
 }

@@ -52,6 +52,10 @@ func (j *Compact) Execute(execCtx context.Context) (err error) {
 		if err != nil {
 			return err // 404 — no room, nothing to fold
 		}
+		// The fold's Send carries the room's content: bind its id so the
+		// local-models-only gate reads the room's project (runTurn binds
+		// the same key for turns).
+		ctx = dservice.WithConversationID(ctx, convID)
 		keepTail := d.Config.CompactKeepTail
 		if !conv.Runtime().HarnessOwnsContext() {
 			return apperror.New(409, "agent conversations manage their own context", nil)
@@ -73,7 +77,11 @@ func (j *Compact) Execute(execCtx context.Context) (err error) {
 		// identical scope, allowlist, and worker-envelope bindings runTurn
 		// performs before cutting the catalog. Without them a scoped
 		// room's fold would offer a wider list than its own turn.
-		ctx = d.bindBuildScope(ctx, conv)
+		var scopeErr error
+		ctx, scopeErr = d.bindRoomScope(ctx, conv)
+		if scopeErr != nil {
+			return scopeErr
+		}
 		if d.ToolAllowlist != nil {
 			if names, ok := d.ToolAllowlist(conv); ok {
 				ctx = dservice.WithToolAllowlist(ctx, names)
@@ -173,7 +181,7 @@ func BindRuntime(ctx context.Context, d Deps, conv *aggregate.Conversation, b Ru
 			if errors.Is(err, aggregate.ErrAgentNeedsLocal) {
 				return apperror.New(400, err.Error(), err)
 			}
-			return apperror.New(400, "invalid agent", err)
+			return roomMoveError(err, "invalid agent")
 		}
 		if b.AgentModel() != "" {
 			// The id passes through verbatim — a bracketed id is a split or
@@ -278,7 +286,7 @@ func (j *Annotate) Execute(execCtx context.Context) (err error) {
 				}
 			}
 			if err := conv.SetProject(*j.ProjectID); err != nil {
-				return apperror.New(400, "invalid project", err)
+				return roomMoveError(err, "invalid project")
 			}
 		}
 		if j.Pinned != nil {
@@ -341,7 +349,7 @@ func (j *Annotate) Execute(execCtx context.Context) (err error) {
 		if j.Fusion != nil {
 			fusionBefore = conv.FusionID()
 			if err := conv.SetFusion(*j.Fusion); err != nil {
-				return apperror.New(400, "invalid fusion", err)
+				return roomMoveError(err, "invalid fusion")
 			}
 			fusionAfter = conv.FusionID()
 		}

@@ -180,6 +180,40 @@ func TestAgentTurnTelemetryExactUsageWinsOverEstimate(t *testing.T) {
 	}
 }
 
+// A finished report's served model names the row; a later report that
+// names none must not erase it, and no report at all keeps the picked name
+// (the row above).
+func TestAgentTurnRecordsServedModel(t *testing.T) {
+	stub := &promptStub{}
+	stub.fn = func(p dservice.AgentPrompt, _ int, on event.TurnEventHandler) error {
+		p.Conversation.SetAgentSession("sess-1")
+		on(event.NewAgentFinishedEvent(enum.FinishReasonStop, valueobject.Usage{},
+			valueobject.AgentTurnTelemetry{Model: "claude-opus-5-6"}, nil))
+		on(event.NewAgentFinishedEvent(enum.FinishReasonStop, valueobject.Usage{},
+			valueobject.AgentTurnTelemetry{}, nil))
+		m, err := entity.NewMessage(enum.RoleAssistant, "agent reply")
+		if err != nil {
+			return err
+		}
+		m.SetFinishReason(enum.FinishReasonStop)
+		p.Conversation.Append(m)
+		return nil
+	}
+	d := honestDeps(t, stub)
+	calls := &telemetryFake{}
+	d.Calls = calls
+	conv, input := agentRoom(t, d, "room-telemetry-model", "hello")
+	if err := d.runAgentTurn(t.Context(), conv.ID(), conv, nil, input, nil, nil, valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, "opus-4"); err != nil {
+		t.Fatal(err)
+	}
+	if len(calls.recs) != 1 {
+		t.Fatalf("recorded rows = %d, want 1", len(calls.recs))
+	}
+	if calls.recs[0].Model != "claude-opus-5-6" {
+		t.Fatalf("model = %q, want the served claude-opus-5-6", calls.recs[0].Model)
+	}
+}
+
 // The agent's reported per-turn cost lands on the row: the finished
 // reports' non-nil CostUSD values sum into ModelCall.CostUSD.
 func TestAgentTurnRecordsReportedCost(t *testing.T) {

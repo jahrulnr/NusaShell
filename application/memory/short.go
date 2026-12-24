@@ -73,7 +73,19 @@ func (a *App) ownerWindowLines(ctx context.Context, now time.Time, lastOK time.T
 		if err != nil {
 			return nil, nil, "", err
 		}
-		if info.MemoryOff {
+		if info.MemoryOff || info.Sandboxed {
+			continue
+		}
+		// A room in a local-models-only project stays out of the pass:
+		// its lines would reach the global short memory and learned
+		// profile every thread reads (ADR-0021 point 5). A sandboxed
+		// room's lines stay out for the same reason (#395): they are not
+		// the owner's.
+		local, err := a.roomLocalOnly(ctx, info)
+		if err != nil {
+			return nil, nil, "", err
+		}
+		if local {
 			continue
 		}
 		if convID == "" {

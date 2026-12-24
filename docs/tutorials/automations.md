@@ -32,6 +32,32 @@ nusashell automation add --name "Morning brief" \
 
 Reusing one conversation lets each run see the previous one. Both skills also work in any conversation: ask "what needs me today?" or "how did my week go?". A third, **`quick-capture`**, saves a thought, a link, or a voice note as a Markdown note when you say "save this".
 
+## Skip runs when nothing changed
+
+A schedule that asks "anything new?" pays for a model run every time, even when the answer is no. Under **When**, set **Before each run** to a check that uses no model:
+
+- **Check a web address first** reads a page, a feed, or a status endpoint. Start a run when the answer changed, when it matches a pattern, or when it is an error.
+- **Check a TCP port first** tries to connect. Start a run when the port opens or closes, or when the connection is refused.
+
+When there is nothing to do, no run starts and nothing is added to the history; the list shows when the check last looked. The first check starts a run, because there is nothing to compare with yet. If that run fails, the next check starts another one, so a change is not lost. What the check read is added to the run's message.
+
+If the check cannot look, for example because the address does not resolve, no run starts. The list shows the reason and you get one desktop notification. **Run now** always runs.
+
+Pick an address that stays the same while nothing happens, such as a feed or a JSON endpoint. A page that prints the current time changes every time. To check something else, such as disk space or a log, let a script on your computer start a webhook automation, as below.
+
+## Run in a sandbox
+
+An automation that reads text from outside, such as a webhook, can be told what to do by whoever wrote that text. Turn on **Run in a sandbox** in the form to limit the damage.
+
+- Commands and file tools reach only the project's folders.
+- Terminal sessions, the browser, computer use, plugins, memory, skills, and your other threads are off.
+- Commands cannot reach services on this computer. Docker, `ssh-agent`, and databases with a local socket do not work.
+- The internet stays open, so data can still leave that way. The run can also change any file in the project.
+
+It needs a project and a provider model, not an agent or a fusion. The thread is marked **Sandboxed** and stays that way, also when you write in it yourself. Turning the switch on or off starts a new thread.
+
+If this computer cannot confine commands, the switch shows why. An automation that already has it on then fails its run instead of running without the sandbox.
+
 ## Trigger from a webhook
 
 A webhook automation starts when an outside service posts to its hook instead of waiting for a clock time. Use it for repository events, CI results, payment events, or a small script of your own.

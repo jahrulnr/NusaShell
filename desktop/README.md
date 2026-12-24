@@ -211,9 +211,9 @@ callback never leave the shell.
 | `profile_clear` | `profile` | `{ "cleared": true }` — wipes the named profile partition's cookies, storage, and cache for every tab sharing it, open or not; the partition folder stays on disk |
 | `screenshot` | `roomId`, `tabId`, `format` (`png`/`jpeg`) | MCP `image` content, base64, quality 75 for JPEG; a tab the panel does not show is captured in the stash, at its device size, within 15 s |
 | `fetch_enable` | `roomId`, `tabId`, `responseStage` | `{ "enabled": true }` — Fetch-domain pauses on every request, plus responses when `responseStage` |
-| `fetch_disable` | `roomId`, `tabId` | `{ "enabled": false }` — queued pauses continue unchanged first |
-| `fetch_wait` | `roomId`, `tabId`, `timeoutMs` (0–1000) | `{ request }` — oldest unanswered pause or `null`; one waiter per tab |
-| `fetch_answer` | `roomId`, `tabId`, `requestId`, `action` (`fulfill`/`fail`/`continue`/`continueResponse`), `url?`, `headers?`, `status?`, `responseHeaders?`, `bodyBase64?`, `errorReason?` | `{ "answered": boolean }` — `false` for a stale or unknown requestId |
+| `fetch_disable` | `roomId`, `tabId` | `{ "enabled": false }` — queued pauses continue unchanged, and later requests pass through without reaching Core |
+| `fetch_wait` | `roomId`, `tabId`, `timeoutMs` (0–1000) | `{ request }` — oldest unanswered pause or `null`; one waiter per tab. Request `headers` is an object, `responseHeaders` a list of `{ name, value }`; both are whole, but Chromium leaves `Set-Cookie` out and stores the cookies itself |
+| `fetch_answer` | `roomId`, `tabId`, `requestId`, `action` (`fulfill`/`fail`/`continue`/`continueResponse`), `url?`, `headers?`, `status?`, `responseHeaders?`, `bodyBase64?`, `errorReason?` | `{ "answered": boolean }` — `false` for a stale or unknown requestId. `headers` is an object, `responseHeaders` a list of `{ name, value }`; `continueResponse` without it leaves the response as it came |
 | `trust_certificate` | `roomId`, `tabId`, `host` (≤253) | `{ "trusted": true }` — records the pending untrusted certificate's host+fingerprint in the profile's trust file (`browser-trust/<profile>.json` under the shell's user data); no reload |
 | `auth_answer` | `roomId`, `tabId`, `id`, `cancel`, `username` (≤256), `password` (≤1024) | `{ "answered": true }` — answers the tab's open sign-in prompt; `cancel` declines it and needs no `username` or `password`, any other answer needs both; a stale `id` is `no_auth_prompt` |
 
@@ -269,6 +269,10 @@ only through the preload's `window.nusashellDesktop.windowControl(action)`,
 where `action` is allowlisted to those three names in
 `src/window-controls.cjs`, and they render only where that API exists —
 a plain browser keeps the header's empty slot and never sees them.
+
+A link that opens a new window stays hidden until its page arrives. If
+the address is a download, only the Save dialog appears and the window
+closes by itself.
 
 ## Tray
 

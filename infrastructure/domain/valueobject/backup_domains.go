@@ -16,15 +16,18 @@ import (
 
 // ExportedProject is one project record.
 type ExportedProject struct {
-	ID                   string    `json:"id"`
-	Name                 string    `json:"name"`
-	Folders              []string  `json:"folders"`
-	Instructions         string    `json:"instructions"`
-	Pinned               bool      `json:"pinned"`
-	MemoryGlobalEnabled  *bool     `json:"memoryGlobalEnabled"`
-	MemoryProjectEnabled *bool     `json:"memoryProjectEnabled"`
-	CreatedAt            time.Time `json:"createdAt"`
-	UpdatedAt            time.Time `json:"updatedAt"`
+	ID                   string   `json:"id"`
+	Name                 string   `json:"name"`
+	Folders              []string `json:"folders"`
+	Instructions         string   `json:"instructions"`
+	Pinned               bool     `json:"pinned"`
+	MemoryGlobalEnabled  *bool    `json:"memoryGlobalEnabled"`
+	MemoryProjectEnabled *bool    `json:"memoryProjectEnabled"`
+	// LocalModelsOnly is absent in backups written before #394 — absent
+	// restores as off.
+	LocalModelsOnly *bool     `json:"localModelsOnly,omitempty"`
+	CreatedAt       time.Time `json:"createdAt"`
+	UpdatedAt       time.Time `json:"updatedAt"`
 }
 
 // ExportedSchedule is an automation's firing rule. At is set for a
@@ -43,32 +46,44 @@ type ExportedChatRef struct {
 	Thread  string `json:"thread"`
 }
 
+// ExportedAutomationCheck is an automation's pre-run check definition —
+// the same shape the API carries. Its state is never exported: a restored
+// check starts as not run yet.
+type ExportedAutomationCheck struct {
+	Kind    string `json:"kind"`
+	Target  string `json:"target"`
+	When    string `json:"when"`
+	Pattern string `json:"pattern,omitempty"`
+}
+
 // ExportedAutomation is an automation's definition — never its runs.
 // ConversationID is the kept thread's binding, part of the definition,
 // not run history.
 type ExportedAutomation struct {
-	ID             string           `json:"id"`
-	Name           string           `json:"name"`
-	Prompt         string           `json:"prompt"`
-	AgentID        string           `json:"agentId,omitempty"`
-	ProviderID     string           `json:"providerId,omitempty"`
-	ModelID        string           `json:"modelId,omitempty"`
-	FusionID       string           `json:"fusionId,omitempty"`
-	Schedule       ExportedSchedule `json:"schedule"`
-	Events         []string         `json:"events"`
-	Thread         string           `json:"thread"`
-	ConversationID string           `json:"conversationId,omitempty"`
-	ProjectID      string           `json:"projectId,omitempty"`
-	Notify         *ExportedChatRef `json:"notify,omitempty"`
-	Next           string           `json:"next,omitempty"`
-	Gate           string           `json:"gate"`
-	Quiet          bool             `json:"quiet"`
-	ExpiresAt      *time.Time       `json:"expiresAt,omitempty"`
-	Enabled        bool             `json:"enabled"`
-	NextRunAt      *time.Time       `json:"nextRunAt,omitempty"`
-	CreatedAt      time.Time        `json:"createdAt"`
-	UpdatedAt      time.Time        `json:"updatedAt"`
-	Version        int64            `json:"version"`
+	ID             string                   `json:"id"`
+	Name           string                   `json:"name"`
+	Prompt         string                   `json:"prompt"`
+	AgentID        string                   `json:"agentId,omitempty"`
+	ProviderID     string                   `json:"providerId,omitempty"`
+	ModelID        string                   `json:"modelId,omitempty"`
+	FusionID       string                   `json:"fusionId,omitempty"`
+	Schedule       ExportedSchedule         `json:"schedule"`
+	Events         []string                 `json:"events"`
+	Thread         string                   `json:"thread"`
+	ConversationID string                   `json:"conversationId,omitempty"`
+	ProjectID      string                   `json:"projectId,omitempty"`
+	Notify         *ExportedChatRef         `json:"notify,omitempty"`
+	Next           string                   `json:"next,omitempty"`
+	Gate           string                   `json:"gate"`
+	Quiet          bool                     `json:"quiet"`
+	Check          *ExportedAutomationCheck `json:"check,omitempty"`
+	Sandboxed      bool                     `json:"sandboxed,omitempty"`
+	ExpiresAt      *time.Time               `json:"expiresAt,omitempty"`
+	Enabled        bool                     `json:"enabled"`
+	NextRunAt      *time.Time               `json:"nextRunAt,omitempty"`
+	CreatedAt      time.Time                `json:"createdAt"`
+	UpdatedAt      time.Time                `json:"updatedAt"`
+	Version        int64                    `json:"version"`
 }
 
 // ExportedMCPServer is one MCP server. Env and Headers carry values only

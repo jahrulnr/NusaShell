@@ -23,7 +23,9 @@ const mergeSets = `name = excluded.name, prompt = excluded.prompt, agent_id = ex
 	notify_thread = excluded.notify_thread, next_id = excluded.next_id, gate_when = excluded.gate_when,
 	quiet = excluded.quiet, expires_at = excluded.expires_at, enabled = excluded.enabled,
 	next_run_at = excluded.next_run_at, created_at = excluded.created_at,
-	updated_at = excluded.updated_at, version = excluded.version`
+	updated_at = excluded.updated_at, check_kind = excluded.check_kind,
+	check_target = excluded.check_target, check_when = excluded.check_when,
+	check_pattern = excluded.check_pattern, sandboxed = excluded.sandboxed, version = excluded.version`
 
 // Merge upserts a by id, replacing the whole definition row in place —
 // the restore-merge write. automation_runs is a separate table and is

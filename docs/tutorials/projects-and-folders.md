@@ -19,6 +19,12 @@ The project editor's **Enable global memory** and **Enable project memory** swit
 
 Turning a switch off does not delete stored memories or hide them from you in **Settings → Memory**. Agents in the project cannot use that scope while it is off, including memories saved before; turning it back on makes them available again. Agents cannot change these switches themselves.
 
+## Keep model calls on this computer
+
+Turn on **Local models only** in the project editor and every model call that carries the project's content — its threads, files, tickets, and automations — must stay on a model on this computer. Cloud providers and models, a model a local server passes on to another server, and agents are refused there, background jobs included, and threads outside the project cannot read the project's threads. Pickers still show the other models, disabled with the reason.
+
+Commands, web tools, the browser, MCP servers, and chat channels can still send data out, and what was sent before the switch is not recalled. When no local model is set up yet, the editor says so — add one in **Settings → Providers**, for example Ollama.
+
 ## Work across folders
 
 The project folders become the workspace for conversations in that project. The primary folder is the working directory; additional folders provide more context to the agent and its file tools.

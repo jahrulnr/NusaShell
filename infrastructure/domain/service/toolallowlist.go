@@ -51,6 +51,15 @@ var ReviewRoomTools = []string{"skills", "read_skill", "read_file", "search", "s
 // Exec is dropped from the list on a host where it cannot be sandboxed.
 var BuilderRoomTools = []string{"skills", "read_skill", "read_file", "search", "write_file", "apply_patch", "web_search", "web_fetch", "exec", "skill_validate", "skill_manage"}
 
+// SandboxedRoomTools is the exact surface a sandboxed automation room's
+// turns may use (#395, ADR-0019 §8): the workspace file tools, web
+// research, and sandboxed exec — nothing else. Terminal sessions, the
+// computer, the browser, MCP servers and plugins, memory, the board,
+// other conversations, media, and skills are neither offered nor
+// executed: the allowlist refuses them at every choke point, and the
+// room's scope keeps even the offered ones inside the project's folders.
+var SandboxedRoomTools = []string{"read_file", "search", "write_file", "apply_patch", "web_search", "web_fetch", "exec"}
+
 type skillBuilderCtxKey struct{}
 
 // WithSkillBuilder marks the turn as a skill builder room's turn: the

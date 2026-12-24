@@ -8,10 +8,13 @@ has no Mac to verify it on. Until a platform's backend ships,
 `sandbox.Probe` reports it unavailable there and no caller runs an
 unconfined command in its place.
 
+Amended 2026-12-24, ticket #395: §8 adds sandboxed automation runs as the
+second user.
+
 This ADR does not change ADR-0015: the owner's `exec` and a contact's
 granted `exec` still run unconfined as the owner's account. It adds a
-second, confined way to run a command, which the skill builder (#318) is the
-first to use.
+second, confined way to run a command. The skill builder (#318) uses it, and
+so does an automation the owner switched to it (§8).
 
 ## Context
 
@@ -82,6 +85,25 @@ type Policy struct {
   - `/tmp`, `/run`, `/var`, and the whole of `$HOME` are not granted. The
     shared `/tmp` holds other processes' files, so the command gets its own
     `TMPDIR` instead (§4).
+- **Unix sockets: refused by a seccomp filter.** (Added by #395.) Landlock's
+  filesystem rules do not cover `connect` on a socket file, which an earlier
+  version of this ADR got wrong: a confined command could talk to
+  `/var/run/docker.sock`, which is as good as root for a user in the `docker`
+  group, or ask the user's `systemd` to run a program outside the sandbox.
+  After Landlock and before `execve`, the child installs a filter on all its
+  threads:
+  - `socket(AF_UNIX, …)` fails with `EACCES`. `socketpair` stays allowed.
+  - `io_uring_setup` fails with `ENOSYS`, because a ring can open sockets
+    without the `socket` call.
+  - A call through another architecture's table (32-bit, x32) fails with
+    `EPERM`, because its numbers would pass the checks above.
+  - Everything else is allowed. The filter closes this one gap; it is not a
+    second sandbox.
+
+  It covers amd64 and arm64. On any other architecture `Probe` reports the
+  sandbox unavailable.
+- **Signals.** Where the ABI is at least 6, signals and abstract sockets are
+  scoped to the sandbox.
 
 ### 3. Windows: an AppContainer launched by a re-executed helper
 
@@ -257,15 +279,57 @@ itself, and a consumer grants what it finds.
 - **The skill builder** grants each found `Root` and `Exe` read-only, puts
   each `Bin` ahead of `PATH`, and names each `Command` in its prompt.
 
+### 8. Sandboxed automation runs (#395)
+
+An automation can read text written by strangers (a webhook payload, a web
+page, mail) with nobody watching. Its owner can switch it to run confined.
+
+- **Opt-in.** Off by default, because many automations need `git`
+  credentials, `ssh`, or tools under the home folder. The form suggests it for
+  webhook automations.
+- **It closes more than `exec`.** A confined command next to an open
+  `exec_session` or `computer` tool would only look safe. The run gets the file
+  tools and `exec` inside its project's folders, web search, and web fetch.
+  Everything else is neither offered nor executed: terminal sessions, computer
+  use, the browser, MCP servers and plugins, memory, the board, other
+  conversations, media, and skills. It does not receive the owner's profile or
+  the project's instructions, as for any turn below the owner's access.
+- **Provider models only.** An ACP agent runs its own tools, which this sandbox
+  does not cover, and a fusion may lead or delegate to one. The switch is refused
+  for both.
+- **A project is required**, and its folders are what the run may write. These
+  folders are refused: the home folder or a parent of it, and the storage folder,
+  a parent of it, or anything inside it. An ordinary folder below home is fine.
+- **The room carries the mark, not the run.** The run marks the room it creates
+  and the mark never comes off, because the room keeps the strangers' text. Every
+  later turn is confined too: retries, resumes, automatic continuation, and what
+  the owner writes there by hand. Changing the switch starts a new room.
+- **HOME and TMPDIR** are a private folder per room under the storage folder,
+  listed first in `ReadWrite` (§4), so neither appears in the owner's project.
+- **Only outermost folders count.** A project folder inside another project
+  folder adds nothing, and the run could replace it with a link to somewhere
+  else before the next turn. Folders are resolved to their real path first,
+  and the refusals above apply to that path.
+- **Nothing is learned from it.** A marked room feeds neither memory suggestions
+  nor skill review, because its text comes from strangers.
+- **No fallback.** Where the host cannot confine, or cannot confine the network
+  and has no owner password (§5), saving the switch is refused and a stored
+  automation fails its run before any model call.
+
+It does not stop data from leaving over the internet: web ports stay open. It
+also does not protect the project itself. A run can change any file there,
+including Git hooks and scripts the owner runs later without a sandbox.
+
 ## Known limitations
 
 ### Linux
 
-- **Signals and abstract sockets before Landlock ABI 6 (kernel 6.12).** A
-  sandboxed process can send signals to other processes of the same user,
-  and can connect to abstract Unix sockets (an X11 display listens on one).
-  Wayland and the D-Bus session bus use path sockets, which the filesystem
-  rules already block.
+- **Signals before Landlock ABI 6 (kernel 6.12).** A sandboxed process can
+  send signals to other processes of the same user.
+- **No Unix sockets.** The filter in §2 stops a command from opening one, so
+  Docker, `ssh-agent`, the desktop bus, a database's local socket, and
+  Python's `multiprocessing` servers do not work inside. Pipes and socket
+  pairs do.
 - **Metadata stays visible.** Landlock controls opening, reading, writing,
   and executing, but not `stat` or directory traversal. A command can learn
   that a path exists and how large it is, but not what it contains.
@@ -300,6 +364,11 @@ itself, and a consumer grants what it finds.
   start-up resolving its entry script's real path (`EPERM: lstat 'C:\'`)
   unless run with `--preserve-symlinks-main`. Opening a file by its full
   path works, because traversal is not checked.
+  Measured on Windows 11 for #395, in a granted folder under a user
+  profile: a program reads, writes, lists, and creates by full path, and
+  `cmd` handles relative `type`, `copy`, `mkdir`, `cd`, `for`, `if exist`,
+  and redirection. What fails with "Access is denied" is `cmd`'s own `dir`
+  and `del` anywhere, and its `type` and `cd` when given a full path.
 - **A single granted file is opened, not listed.** `type <file>` lists the
   parent folder first and fails when only the file is granted; a program
   that opens the file directly reads it.

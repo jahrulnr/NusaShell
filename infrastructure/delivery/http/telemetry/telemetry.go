@@ -347,15 +347,16 @@ func paging(c *gin.Context) (before int64, limit int, ok bool) {
 // (0 when there is nothing to average).
 func totalsJSON(t valueobject.UsageTotals) map[string]any {
 	out := map[string]any{
-		"requests":       t.Requests,
-		"failed":         t.Failed,
-		"input":          t.Input,
-		"cacheRead":      t.CacheRead,
-		"cacheWrite":     t.CacheWrite,
-		"output":         t.Output,
-		"pricedRequests": t.Priced,
-		"avgDurationMs":  int64(0),
-		"avgTtftMs":      int64(0),
+		"requests":          t.Requests,
+		"failed":            t.Failed,
+		"input":             t.Input,
+		"cacheRead":         t.CacheRead,
+		"cacheWrite":        t.CacheWrite,
+		"output":            t.Output,
+		"pricedRequests":    t.Priced,
+		"estimatedRequests": t.Estimated,
+		"avgDurationMs":     int64(0),
+		"avgTtftMs":         int64(0),
 	}
 	if t.Priced > 0 {
 		out["costUsd"] = t.CostUSD
@@ -507,6 +508,7 @@ func callJSON(c apptelemetry.CallView) map[string]any {
 		"output":          m.Output,
 		"outputEstimated": m.OutputEstimated,
 		"costUsd":         cost,
+		"costEstimated":   m.CostEstimated,
 		"durationMs":      m.DurationMS,
 		"ttftMs":          m.TTFTMS,
 		"outputSpanMs":    m.OutputSpanMS,

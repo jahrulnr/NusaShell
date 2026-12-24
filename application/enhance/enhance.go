@@ -12,6 +12,7 @@ import (
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	"github.com/jahrulnr/nusashell/infrastructure/prompt"
 )
@@ -41,8 +42,11 @@ const (
 )
 
 // Enhance answers a rewrite of text for the field kind names. name is what
-// the text belongs to, as context for the model only.
-func (a *App) Enhance(ctx context.Context, kind enum.EnhanceKind, text, name string) (string, error) {
+// the text belongs to, as context for the model only. projectID names the
+// project the text belongs to when it has one — a project's instructions or
+// an automation prompt inside it — so the local-models-only gate can refuse
+// a cloud utility model for that content; "" declares owner-typed text.
+func (a *App) Enhance(ctx context.Context, kind enum.EnhanceKind, text, name, projectID string) (string, error) {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return "", apperror.New(400, "there is no text to enhance", nil)
@@ -64,6 +68,11 @@ func (a *App) Enhance(ctx context.Context, kind enum.EnhanceKind, text, name str
 	}
 	user.WriteString("Length limit: " + limit.String() + "\n\nDraft:\n" + text)
 
+	if projectID != "" {
+		ctx = dservice.WithContentOf(ctx, projectID)
+	} else {
+		ctx = dservice.WithoutProjectContent(ctx)
+	}
 	answer, err := a.text.Utility(ctx, "", system, user.String())
 	if err != nil {
 		return "", appconversation.UtilityError(err)

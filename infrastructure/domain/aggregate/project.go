@@ -31,6 +31,7 @@ type Project struct {
 	pinned               bool
 	memoryGlobalEnabled  bool
 	memoryProjectEnabled bool
+	localModelsOnly      bool
 	createdAt            time.Time
 	updatedAt            time.Time
 }
@@ -92,6 +93,10 @@ func (p *Project) SetMemoryGlobalEnabled(enabled bool) { p.memoryGlobalEnabled =
 // memories scoped to the project itself. It defaults on.
 func (p *Project) SetMemoryProjectEnabled(enabled bool) { p.memoryProjectEnabled = enabled }
 
+// SetLocalModelsOnly decides whether model calls that carry this project's
+// content must stay on this machine (ADR-0021). It defaults off.
+func (p *Project) SetLocalModelsOnly(only bool) { p.localModelsOnly = only }
+
 // SetInstructions sets the owner's standing instructions for the project's
 // threads. Text is kept as written; text that is only whitespace is stored
 // empty. Over ProjectInstructionsMax bytes is refused, never truncated.
@@ -123,6 +128,7 @@ func (p Project) Primary() string            { return p.folders[0] }
 func (p Project) Pinned() bool               { return p.pinned }
 func (p Project) MemoryGlobalEnabled() bool  { return p.memoryGlobalEnabled }
 func (p Project) MemoryProjectEnabled() bool { return p.memoryProjectEnabled }
+func (p Project) LocalModelsOnly() bool      { return p.localModelsOnly }
 func (p Project) CreatedAt() time.Time       { return p.createdAt }
 func (p Project) UpdatedAt() time.Time       { return p.updatedAt }
 

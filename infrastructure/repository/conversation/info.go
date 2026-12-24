@@ -88,6 +88,7 @@ func infoForMeta(meta metaRecord) drepo.ConversationInfo {
 		ProjectID:      meta.ProjectID,
 		Pinned:         meta.Pinned,
 		Resident:       meta.Resident,
+		Sandboxed:      meta.Sandboxed,
 		MemoryOff:      meta.MemoryOff,
 		Label:          meta.Label,
 		AgentOptions:   meta.AgentOptions,

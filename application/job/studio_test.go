@@ -157,7 +157,7 @@ func newStudioFixture(t *testing.T) studioFixture {
 	musicAdapter := &studioMusicAdapter{}
 	d.Media = appmedia.New(d.Providers, func() (appmedia.Roles, error) { return appmedia.Roles{}, nil }, appmedia.Adapters{
 		Image: images, Video: videos, Speech: speechAdapter, Music: musicAdapter, Options: studioCaps{},
-	}, testCredentials{}, nil)
+	}, testCredentials{}, nil, nil)
 	root := t.TempDir()
 	d.StudioRoot = func() (string, error) { return root, nil }
 	return studioFixture{deps: d, images: images, videos: videos, speech: speechAdapter, music: musicAdapter, root: root}

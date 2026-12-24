@@ -20,7 +20,7 @@ For example, Ollama's OpenAI-compatible endpoint is commonly available at `http:
 
 On a fresh install — or on any role nothing configured can serve — **Settings → Models** offers **OpenRouter** as a connection preset on that role's card: one API key reaches many models, and the free tier is rate-limited rather than unlimited. Connecting one adds its provider; whether its catalog offers a model the role can use is the catalog's answer, and you still pick the model in the role's own select.
 
-To find models with declared zero rates, use **Free models only** — the checkbox in a provider's model list under **Settings → Providers**, and in each role picker under **Settings → Models**. It shows the entries whose provider declares a zero rate card with no other charges; a model can declare zero token rates and still charge per request, image, or other unit, so the marker means *no declared charge at all*. Unlabeled entries may be paid or have unknown pricing. And connecting a provider never assigns a model to a role; pick one in the role's own select.
+To find models with declared zero rates, use **Free models only** — the checkbox in a provider's model list under **Settings → Providers**, and in each role picker under **Settings → Models**. It shows the entries whose provider declares a zero rate card with no other charges; a model can declare zero token rates and still charge per request, image, or other unit, so the marker means *no declared charge at all*. Unlabeled entries may be paid or have unknown pricing. And connecting a provider never assigns a model to a role; pick one in the role's own select. For NanoGPT, Venice, and PPQ the image and embedding models are imported together with the chat models.
 
 ## Choose a model
 

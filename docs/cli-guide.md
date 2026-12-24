@@ -969,6 +969,7 @@ nusashell plugin config <name@direct> KEY=VALUE … [--unset KEY]…
 nusashell plugin enable <name@direct> [--yes]
 nusashell plugin disable <name@direct>
 nusashell plugin update <name@direct>
+nusashell plugin program <name@marketplace> [--json]
 nusashell plugin uninstall <name@direct> [--keep-data]
 ```
 
@@ -980,6 +981,12 @@ command the plugin declares and asks before enabling on a terminal; use
 `--yes` in scripts. Installed files are cached under
 `<storage.dir>/plugins/cache`; persistent plugin data lives under
 `<storage.dir>/plugins/data` and survives `uninstall --keep-data`.
+A recommended plugin may pin a program it needs (the email plugin pins
+Himalaya); `plugin install` downloads it in the same command, `plugin
+program <name@marketplace>` retries or installs it later, `plugin show`
+reports its state, and `plugin config` runs the plugin's settings check
+against the real program before storing — a refused check exits non-zero
+and stores nothing.
 
 
 Marketplaces are fetched catalogs in the Claude, Codex, or Cursor marketplace
@@ -992,6 +999,18 @@ exact version: the host `npm pack` fetches that version from the npm registry,
 its bundled runtime is used as published, and no install script runs. `remove`
 is refused while any plugin installed from that marketplace remains installed.
 
+`nusashell-recommended` is the marketplace that ships inside the binary —
+`marketplace list` marks it `built in` and `marketplace show` lists each
+entry's title, declared needs, and what this machine is missing (a program
+not on `PATH`, or an entry whose `systems` exclude this OS). It cannot be
+added, refreshed, or removed. Install its entries like any other:
+`nusashell plugin install home-assistant@nusashell-recommended`. Entries are
+pinned — an update follows the catalog's new pin, and an entry the catalog
+drops keeps the installed copy working and refuses further updates.
+`marketplace list` also prints an `Also available:` line for each catalog the
+embedded marketplace recommends but you have not added, with the
+`marketplace add` command to fetch it.
+
 `plugin install <name>@<marketplace>` resolves an entry from a known
 marketplace. Relative plugin paths in a git marketplace install from the
 marketplace repository at the marketplace's revision/ref and subdirectory. A
@@ -1001,7 +1020,7 @@ and no plugin manifest — is refused with "… is a marketplace … add it unde
 Marketplaces instead"; run `plugin marketplace add` with the same source and
 install its entries. `plugin show` lists any component path the manifest
 declares but the package lacks (for example `skills: ./skills` in a Git
-checkout whose skills exist only in the published npm package). `plugin update` uses the plugin's stored source; if a marketplace
+checkout whose skills exist only in the published npm package). `plugin update` uses the plugin's stored source — except for `nusashell-recommended` entries, which follow the catalog's pin as described above; if another marketplace
 moves a plugin to another source, refresh the marketplace, uninstall the plugin,
 and install the entry again to pick up the move.
 
@@ -1170,13 +1189,27 @@ Optional flags:
 entries; empty takes every event), `--tz ZONE` (IANA zone; default the
 server's), `--thread new|same`, `--project P`, `--expires TIME`,
 `--notify-channel C --notify-target T`, and `--enabled=false`. `TIME` is RFC
-3339 or `YYYY-MM-DDTHH:MM` in `--tz`.
+3339 or `YYYY-MM-DDTHH:MM` in `--tz`. `--check-url URL` or `--check-tcp
+HOST:PORT` adds a check that runs before the model on a `--cron` automation,
+with `--check-when change|match|fail` (default `change`) and
+`--check-pattern RE` for `match`; without a reason to run, the firing passes
+without a run. `set --no-check` removes it.
 
 `set` reads the automation first, changes only the flags given, and writes it
 back with its `updatedAt`; it never clears an unmentioned field. `pause` and
 `resume` change only `enabled`; `run` fires immediately and prints the run id.
 `webhook <id>` prints the hook path and current secret; `webhook <id> --rotate`
 replaces the secret, after which senders using the old one are refused.
+
+`--sandboxed` confines every run to the project's folders: file tools and
+`exec` reach only those folders behind a private per-room folder, the network
+stays open, and browser, computer use, plugins, memory, skills, and agent or
+fusion runtimes are unavailable. It needs `--project` and a harness runtime —
+an agent or fusion is refused — and a host that cannot confine answers
+`sandbox_unavailable` with the reason. Flipping it in either direction starts
+a new kept thread, so confined and unconfined history never share a room.
+`set --no-sandboxed` turns it off; like every other field `set` carries the
+current value when neither flag is given.
 
 ### `nusashell watcher`
 
@@ -1312,7 +1345,7 @@ is set, it also lists messages that match by meaning, with `match: "meaning"`
 and a `score`. Read around a meaning hit before you rely on it.
 `create-project` calls `create_project`: its positional folders must
 be absolute paths of existing directories, the first is primary, and the
-command does not move the calling thread into the project. `spawn --persona` runs the new thread on that persona,
+command does not move the calling thread into the project. The memory gates and **Local models only** are WebUI-only project settings, like the memory gates before them. `spawn --persona` runs the new thread on that persona,
 and on the model it brings when you name no `--agent` or `--provider`. With no runtime at all, it runs on the owner's default thread model (Settings → Models → New threads), which may be a fusion. `send`
 does not wait for the reply; follow it with `wait`. `export` writes JSONL into
 the calling thread's tool-output folder and prints the path. `read` cuts long text;

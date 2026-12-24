@@ -109,6 +109,10 @@ type Options struct {
 	// models.threads role — agent, provider+model, or fusion), read on
 	// each new-agent assignment.
 	ThreadRoute func() (ThreadRoute, error)
+	// Projects reads the local-models switch a wake's ticket and target
+	// rooms answer to (ADR-0021 point 5); nil means no project can be
+	// under the rule, so every wake carries its lines.
+	Projects drepo.Project
 }
 
 // wakeLineCap bounds one wake text: a burst larger than this keeps the first
@@ -138,6 +142,7 @@ type App struct {
 	boardSearch BoardIndexer
 	spawner     ThreadSpawner
 	threadRoute func() (ThreadRoute, error)
+	projects    drepo.Project
 	wakeDelay   time.Duration
 	now         func() time.Time
 	log         *slog.Logger
@@ -162,7 +167,7 @@ func New(repo drepo.Board, convs ThreadInfo, files drepo.Uploads, waker Waker, o
 	if opts.Log == nil {
 		opts.Log = slog.Default()
 	}
-	return &App{repo: repo, convs: convs, files: files, waker: waker, spawner: opts.Spawner, threadRoute: opts.ThreadRoute, wakeDelay: opts.WakeDelay, now: opts.Now, log: opts.Log, pending: map[string]*wakeBatch{}}
+	return &App{repo: repo, convs: convs, files: files, waker: waker, spawner: opts.Spawner, threadRoute: opts.ThreadRoute, projects: opts.Projects, wakeDelay: opts.WakeDelay, now: opts.Now, log: opts.Log, pending: map[string]*wakeBatch{}}
 }
 
 // OnChange sets the socket broadcast hook. It is called after every
@@ -1861,7 +1866,7 @@ func (a *App) Delete(ctx context.Context, projectID string, by valueobject.Board
 	committed = true
 	ticketID = t.ID()
 	a.dropIndex(ctx, ticketID)
-	a.queueWakeTargets(t, by, []string{deleteLine(t, by)}, watchers)
+	a.queueWakeTargets(ctx, t, by, []string{deleteLine(t, by)}, watchers)
 	return nil
 }
 
@@ -2075,16 +2080,61 @@ func (a *App) queueWake(ctx context.Context, t *aggregate.Ticket, by valueobject
 		a.log.Warn("board: could not read watchers for a wake", "ticket", t.ID(), "err", err)
 		return
 	}
-	a.queueWakeTargets(t, by, lines, watchers)
+	a.queueWakeTargets(ctx, t, by, lines, watchers)
 }
 
-func (a *App) queueWakeTargets(t *aggregate.Ticket, by valueobject.BoardActor, lines []string, watchers []string) {
+func (a *App) queueWakeTargets(ctx context.Context, t *aggregate.Ticket, by valueobject.BoardActor, lines []string, watchers []string) {
 	if a.waker == nil || len(lines) == 0 {
 		return
 	}
 	for _, target := range t.WakeTargets(watchers, by) {
-		a.addWakeEntry(target, t.ID(), t.Ref(), lines)
+		a.addWakeEntry(target, t.ID(), t.Ref(), a.wakeLines(ctx, t, target, lines))
 	}
+}
+
+// wakeLines applies ADR-0021 point 5 to one wake: a ticket whose project
+// keeps model calls on this machine reaches only rooms under the same rule
+// with its content; anywhere else the notice stays and the content goes.
+// State that cannot be read is treated as under the rule — the wake keeps
+// its notice rather than risk the content.
+func (a *App) wakeLines(ctx context.Context, t *aggregate.Ticket, convID string, lines []string) []string {
+	withheld := func(why string, err error) []string {
+		a.log.Warn("board: wake content withheld from a room outside the local-models rule", "thread", convID, "ticket", t.ID(), "why", why, "err", err)
+		return []string{fmt.Sprintf("%s changed — its details stay in a project that uses local models only", t.Ref())}
+	}
+	ticketOn, err := a.projectOn(ctx, t.ProjectID())
+	if err != nil {
+		return withheld("ticket project unreadable", err)
+	}
+	if !ticketOn {
+		return lines
+	}
+	info, err := a.convs.Info(ctx, convID)
+	if err != nil {
+		return withheld("waking room unreadable", err)
+	}
+	roomOn, err := a.projectOn(ctx, info.ProjectID)
+	if err != nil {
+		return withheld("room project unreadable", err)
+	}
+	if !roomOn {
+		return withheld("room outside the rule", nil)
+	}
+	return lines
+}
+
+// projectOn reports whether the project's local-models switch is on. A nil
+// projects dependency means the feature is not wired — no project can be
+// under the rule.
+func (a *App) projectOn(ctx context.Context, projectID string) (bool, error) {
+	if a.projects == nil || projectID == "" {
+		return false, nil
+	}
+	p, err := a.projects.Get(ctx, projectID)
+	if err != nil {
+		return false, err
+	}
+	return p.LocalModelsOnly(), nil
 }
 
 func (a *App) addWakeEntry(convID, ticketID, ref string, lines []string) {

@@ -150,11 +150,11 @@ func TestBuilderManageSeesEarlierStepCalls(t *testing.T) {
 			}
 			return dservice.BuilderRoomTools, true
 		},
-		BuildScope: func(conv *aggregate.Conversation) (BuildScope, bool) {
+		RoomScope: func(conv *aggregate.Conversation) (RoomScope, bool, error) {
 			if conv == nil || conv.Build().IsZero() {
-				return BuildScope{}, false
+				return RoomScope{}, false, nil
 			}
-			return BuildScope{
+			return RoomScope{
 				Rules: valueobject.AccessRules{
 					Tools: []valueobject.AccessCategory{
 						valueobject.AccessReadWorkspace,
@@ -167,7 +167,7 @@ func TestBuilderManageSeesEarlierStepCalls(t *testing.T) {
 					Guard:       valueobject.GuardRules{GuardCheckpoints: valueobject.NoGuardCheckpoints},
 				},
 				Sandbox: &dservice.SandboxScope{ReadWrite: []string{conv.Workspace()}},
-			}, true
+			}, true, nil
 		},
 	}
 
@@ -252,11 +252,11 @@ func TestBuilderRoomTurnIsConfined(t *testing.T) {
 			}
 			return dservice.BuilderRoomTools, true
 		},
-		BuildScope: func(conv *aggregate.Conversation) (BuildScope, bool) {
+		RoomScope: func(conv *aggregate.Conversation) (RoomScope, bool, error) {
 			if conv == nil || conv.Build().IsZero() {
-				return BuildScope{}, false
+				return RoomScope{}, false, nil
 			}
-			return BuildScope{
+			return RoomScope{
 				Rules: valueobject.AccessRules{
 					Tools: []valueobject.AccessCategory{
 						valueobject.AccessReadWorkspace,
@@ -272,7 +272,7 @@ func TestBuilderRoomTurnIsConfined(t *testing.T) {
 					ReadOnly:  []string{refDir},
 					ReadWrite: []string{conv.Workspace()},
 				},
-			}, true
+			}, true, nil
 		},
 	}
 
@@ -304,7 +304,7 @@ func TestBuilderRoomTurnIsConfined(t *testing.T) {
 
 	// (b) read_file on an absolute path outside staging was refused.
 	outputs := toolOutputs(conv)
-	if !strings.Contains(outputs["read_file"], "outside this contact's workspace") {
+	if !strings.Contains(outputs["read_file"], "outside this room's workspace") {
 		t.Fatalf("read_file output = %q, want the confinement refusal", outputs["read_file"])
 	}
 

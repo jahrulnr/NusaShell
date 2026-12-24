@@ -8,6 +8,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
@@ -26,7 +27,14 @@ func (d Deps) GenerateUsage(ctx context.Context, convID, providerID, modelID, sy
 	if convID == "" {
 		// A call with no room of its own records no conversation: the
 		// scratch aggregate's generated id would read as a deleted thread.
+		// It declares no project content only when the caller said so —
+		// the gate refuses an undeclared call while a project is on.
 		ctx = valueobject.WithoutCallRoom(ctx)
+	} else {
+		// The call may carry the named room's content (its title, a
+		// utility prompt built from it): bind the id so the gate reads
+		// the room's project, as runTurn does for a turn.
+		ctx = dservice.WithConversationID(ctx, convID)
 	}
 	scratch, err := aggregate.NewConversation(convID)
 	if err != nil {

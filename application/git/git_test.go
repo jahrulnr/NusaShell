@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
@@ -187,10 +188,16 @@ type fakeText struct {
 	window, maxOutput int
 	windowErr         error
 	windowCalls       int
+
+	// content is what the last Utility call declared: the projects, and
+	// whether it declared at all.
+	content  []string
+	declared bool
 }
 
-func (f *fakeText) Utility(_ context.Context, convID, system, user string) (string, error) {
+func (f *fakeText) Utility(ctx context.Context, convID, system, user string) (string, error) {
 	f.calls++
+	f.content, f.declared = dservice.ContentProjects(ctx), dservice.ContentDeclared(ctx)
 	f.convID, f.system, f.user = convID, system, user
 	return f.answer, f.err
 }
@@ -200,13 +207,22 @@ func (f *fakeText) UtilityWindow(context.Context) (int, int, error) {
 	return f.window, f.maxOutput, f.windowErr
 }
 
+// fakeProjects is the project list.
+type fakeProjects struct {
+	list []aggregate.Project
+	err  error
+}
+
+func (f *fakeProjects) List(context.Context) ([]aggregate.Project, error) { return f.list, f.err }
+
 // rig wires the use case over the fakes. The fakes stay reachable so a test
 // can change an answer after New, which is also how settings reach the app.
 type rig struct {
-	app    *App
-	git    *fakeGit
-	places *fakePlaces
-	text   *fakeText
+	app      *App
+	git      *fakeGit
+	places   *fakePlaces
+	text     *fakeText
+	projects *fakeProjects
 }
 
 func newRig(roots ...string) *rig {
@@ -223,7 +239,8 @@ func newRig(roots ...string) *rig {
 	}
 	places := &fakePlaces{roots: roots}
 	txt := &fakeText{}
-	return &rig{app: New(Options{Git: g, Places: places, Text: txt}), git: g, places: places, text: txt}
+	projects := &fakeProjects{}
+	return &rig{app: New(Options{Git: g, Places: places, Text: txt, Projects: projects}), git: g, places: places, text: txt, projects: projects}
 }
 
 var thread = appconversation.Place{ConversationID: "c_thread"}

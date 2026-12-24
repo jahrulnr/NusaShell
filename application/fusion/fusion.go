@@ -13,19 +13,24 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
 // App is the fusion management use case.
 type App struct {
-	store drepo.Fusion
-	now   func() time.Time
-	mu    sync.Mutex // serializes read-modify-write per process
+	store     drepo.Fusion
+	providers drepo.Provider
+	now       func() time.Time
+	mu        sync.Mutex // serializes read-modify-write per process
 }
 
-// New wires the use case.
-func New(store drepo.Fusion) *App { return &App{store: store, now: time.Now} }
+// New wires the use case. providers may be nil — away flags then stay
+// empty and the gate still refuses at run time.
+func New(store drepo.Fusion, providers drepo.Provider) *App {
+	return &App{store: store, providers: providers, now: time.Now}
+}
 
 // Side is one side of a pair: its runtime — an agent (agentId, with the model
 // it reports in modelId) or a provider route (providerId + modelId) — and how
@@ -50,6 +55,10 @@ type View struct {
 	WaitTargetMinutes         int       `json:"waitTargetMinutes"`
 	WaitUnlimitedWithProgress bool      `json:"waitUnlimitedWithProgress"`
 	UpdatedAt                 time.Time `json:"updatedAt"`
+	// Away marks what a local-models-only project cannot use (ADR-0021):
+	// "agent" when either side is an agent, else the worst side's model
+	// verdict. "" admits. Pickers disable it there; elsewhere ignored.
+	Away string `json:"away,omitempty"`
 }
 
 func side(s valueobject.FusionSide) Side {
@@ -152,9 +161,43 @@ func (a *App) List(ctx context.Context) ([]View, error) {
 	}
 	out := make([]View, 0, len(fs))
 	for _, f := range fs {
-		out = append(out, view(f))
+		v := view(f)
+		v.Away = a.away(ctx, f)
+		out = append(out, v)
 	}
 	return out, nil
+}
+
+// away answers the fusion's worst side verdict under the static
+// local-model rule: an agent side reads "agent"; a provider side reads
+// its model's reason. Provider lookup failures leave the side unmarked —
+// the run's own gate still refuses.
+func (a *App) away(ctx context.Context, f *aggregate.Fusion) string {
+	if a.providers == nil {
+		return ""
+	}
+	worst := ""
+	for _, side := range []valueobject.FusionSide{f.Lead(), f.Sidekick()} {
+		b := side.Binding()
+		if b.Kind() == enum.RuntimeAgent {
+			return string(dservice.LocalModelAgent)
+		}
+		if b.ProviderID() == "" {
+			continue
+		}
+		prov, err := a.providers.Load(ctx, b.ProviderID())
+		if err != nil {
+			continue
+		}
+		m, ok := prov.Model(b.ModelID())
+		if !ok {
+			continue
+		}
+		if reason := dservice.ModelLocalVerdict(prov, m, false); reason != "" && worst == "" {
+			worst = reason.Away()
+		}
+	}
+	return worst
 }
 
 // Create stores a new fusion.
@@ -170,7 +213,9 @@ func (a *App) Create(ctx context.Context, in Input) (View, error) {
 	if err := a.store.Save(ctx, f, time.Time{}); err != nil {
 		return View{}, err
 	}
-	return view(f), nil
+	v := view(f)
+	v.Away = a.away(ctx, f)
+	return v, nil
 }
 
 // Update replaces a fusion's fields with in.
@@ -192,7 +237,9 @@ func (a *App) Update(ctx context.Context, id string, in Input) (View, error) {
 	if err := a.store.Save(ctx, f, readAt); err != nil {
 		return View{}, err
 	}
-	return view(f), nil
+	v := view(f)
+	v.Away = a.away(ctx, f)
+	return v, nil
 }
 
 // Delete removes a fusion. A room still on it runs its lead alone from its

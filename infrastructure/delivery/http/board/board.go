@@ -7,7 +7,6 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 
@@ -435,17 +434,10 @@ func (s *server) file(c *gin.Context, projectID string) {
 		transport.RespondError(c, err)
 		return
 	}
-	disposition := "attachment"
-	baseMediaType, _, _ := mime.ParseMediaType(mediaType)
-	if baseMediaType == "" {
-		baseMediaType = mediaType
+	head := data
+	if len(head) > 512 {
+		head = head[:512]
 	}
-	base, _, _ := strings.Cut(baseMediaType, "/")
-	if baseMediaType == "application/pdf" || baseMediaType == "text/plain" || base == "image" && baseMediaType != "image/svg+xml" || base == "video" || base == "audio" {
-		disposition = "inline"
-		c.Header("Content-Security-Policy", "sandbox")
-	}
-	c.Header("X-Content-Type-Options", "nosniff")
-	c.Header("Content-Disposition", disposition+"; filename*=UTF-8''"+url.PathEscape(name))
+	transport.ServeFileHeaders(c.Writer.Header(), name, mediaType, head, c.Query("download") == "1")
 	c.Data(200, mediaType, data)
 }

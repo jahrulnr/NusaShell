@@ -22,10 +22,16 @@ type Repository struct{ db *sql.DB }
 func New(db *sql.DB) *Repository { return &Repository{db: db} }
 
 var _ drepo.ModelCalls = (*Repository)(nil)
+var _ drepo.ModelCallCosts = (*Repository)(nil)
 
-const columns = `id,at_ms,conversation_id,runtime,runtime_id,model,purpose,stream,failed,status_code,error_kind,error,finish_reason,input,cache_read,cache_write,output,cost_usd,duration_ms,ttft_ms,request_bytes,messages,tools,tool_schema_bytes,output_estimated,output_span_ms`
+// unpricedCond is the one condition UnpricedModels and EstimateCost share:
+// a text call with tokens, no cost, and a provider- or agent-reported
+// output count.
+const unpricedCond = `cost_usd IS NULL AND model != '' AND output_estimated = 0 AND purpose IN ('turn','compact','title','guard','utility') AND input + cache_read + cache_write + output > 0`
 
-const insertColumns = `at_ms,conversation_id,runtime,runtime_id,model,purpose,stream,failed,status_code,error_kind,error,finish_reason,input,cache_read,cache_write,output,cost_usd,duration_ms,ttft_ms,request_bytes,messages,tools,tool_schema_bytes,output_estimated,output_span_ms`
+const columns = `id,at_ms,conversation_id,runtime,runtime_id,model,purpose,stream,failed,status_code,error_kind,error,finish_reason,input,cache_read,cache_write,output,cost_usd,cost_estimated,duration_ms,ttft_ms,request_bytes,messages,tools,tool_schema_bytes,output_estimated,output_span_ms`
+
+const insertColumns = `at_ms,conversation_id,runtime,runtime_id,model,purpose,stream,failed,status_code,error_kind,error,finish_reason,input,cache_read,cache_write,output,cost_usd,cost_estimated,duration_ms,ttft_ms,request_bytes,messages,tools,tool_schema_bytes,output_estimated,output_span_ms`
 
 // Record implements the repository port. A zero At is stored as the
 // current time; a nil CostUSD stores NULL (no price set).
@@ -38,10 +44,14 @@ func (r *Repository) Record(ctx context.Context, c valueobject.ModelCall) error 
 	if c.CostUSD != nil {
 		cost = *c.CostUSD
 	}
-	_, err := r.db.ExecContext(ctx, `INSERT INTO model_calls(`+insertColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	estimated := 0
+	if c.CostEstimated {
+		estimated = 1
+	}
+	_, err := r.db.ExecContext(ctx, `INSERT INTO model_calls(`+insertColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		at.UnixMilli(), c.ConversationID, string(c.Runtime), c.RuntimeID, c.Model, string(c.Purpose),
 		c.Stream, c.Failed, c.StatusCode, c.ErrorKind, c.Error, c.FinishReason,
-		c.Input, c.CacheRead, c.CacheWrite, c.Output, cost, c.DurationMS, c.TTFTMS,
+		c.Input, c.CacheRead, c.CacheWrite, c.Output, cost, estimated, c.DurationMS, c.TTFTMS,
 		c.RequestBytes, c.Messages, c.Tools, c.ToolSchemaBytes, c.OutputEstimated, c.OutputSpanMS)
 	return err
 }
@@ -51,15 +61,17 @@ func scan(row interface{ Scan(...any) error }) (valueobject.ModelCall, error) {
 	var at int64
 	var runtime, purpose string
 	var cost sql.NullFloat64
+	var estimated int
 	if err := row.Scan(&c.ID, &at, &c.ConversationID, &runtime, &c.RuntimeID, &c.Model, &purpose,
 		&c.Stream, &c.Failed, &c.StatusCode, &c.ErrorKind, &c.Error, &c.FinishReason,
-		&c.Input, &c.CacheRead, &c.CacheWrite, &c.Output, &cost, &c.DurationMS, &c.TTFTMS,
+		&c.Input, &c.CacheRead, &c.CacheWrite, &c.Output, &cost, &estimated, &c.DurationMS, &c.TTFTMS,
 		&c.RequestBytes, &c.Messages, &c.Tools, &c.ToolSchemaBytes, &c.OutputEstimated, &c.OutputSpanMS); err != nil {
 		return valueobject.ModelCall{}, err
 	}
 	c.At = time.UnixMilli(at).UTC()
 	c.Runtime = enum.Runtime(runtime)
 	c.Purpose, _ = enum.ParseCallPurpose(purpose)
+	c.CostEstimated = estimated != 0
 	if cost.Valid {
 		v := cost.Float64
 		c.CostUSD = &v
@@ -155,12 +167,12 @@ func clampLimit(limit int) int {
 // over one group of rows. TTFT sums only sampled calls; cost sums the
 // non-null costs (NULL when a group carries none — COALESCE to 0 and
 // count the priced rows separately).
-const totalsColumns = `COUNT(*), COALESCE(SUM(failed),0), COALESCE(SUM(input),0), COALESCE(SUM(cache_read),0), COALESCE(SUM(cache_write),0), COALESCE(SUM(output),0), COALESCE(SUM(cost_usd),0), COUNT(cost_usd), COALESCE(SUM(duration_ms),0), COALESCE(SUM(CASE WHEN ttft_ms > 0 THEN ttft_ms END),0), COALESCE(SUM(CASE WHEN ttft_ms > 0 THEN 1 END),0)`
+const totalsColumns = `COUNT(*), COALESCE(SUM(failed),0), COALESCE(SUM(input),0), COALESCE(SUM(cache_read),0), COALESCE(SUM(cache_write),0), COALESCE(SUM(output),0), COALESCE(SUM(cost_usd),0), COUNT(cost_usd), COALESCE(SUM(cost_estimated),0), COALESCE(SUM(duration_ms),0), COALESCE(SUM(CASE WHEN ttft_ms > 0 THEN ttft_ms END),0), COALESCE(SUM(CASE WHEN ttft_ms > 0 THEN 1 END),0)`
 
 func scanTotals(row interface{ Scan(...any) error }) (valueobject.UsageTotals, error) {
 	var t valueobject.UsageTotals
 	err := row.Scan(&t.Requests, &t.Failed, &t.Input, &t.CacheRead, &t.CacheWrite, &t.Output,
-		&t.CostUSD, &t.Priced, &t.DurationMS, &t.TTFTMS, &t.TTFTCount)
+		&t.CostUSD, &t.Priced, &t.Estimated, &t.DurationMS, &t.TTFTMS, &t.TTFTCount)
 	return t, err
 }
 
@@ -234,7 +246,7 @@ func (r *Repository) series(ctx context.Context, q drepo.UsageQuery, conds strin
 		var runtime string
 		if err := rows.Scan(&start, &runtime, &b.RuntimeID, &b.Model,
 			&b.Requests, &b.Failed, &b.Input, &b.CacheRead, &b.CacheWrite, &b.Output,
-			&b.CostUSD, &b.Priced, &b.DurationMS, &b.TTFTMS, &b.TTFTCount); err != nil {
+			&b.CostUSD, &b.Priced, &b.Estimated, &b.DurationMS, &b.TTFTMS, &b.TTFTCount); err != nil {
 			return nil, err
 		}
 		b.Start = time.UnixMilli(start).UTC()
@@ -258,7 +270,7 @@ func (r *Repository) models(ctx context.Context, conds string, args []any) ([]va
 		var runtime string
 		if err := rows.Scan(&runtime, &g.RuntimeID, &g.Model,
 			&g.Requests, &g.Failed, &g.Input, &g.CacheRead, &g.CacheWrite, &g.Output,
-			&g.CostUSD, &g.Priced, &g.DurationMS, &g.TTFTMS, &g.TTFTCount); err != nil {
+			&g.CostUSD, &g.Priced, &g.Estimated, &g.DurationMS, &g.TTFTMS, &g.TTFTCount); err != nil {
 			return nil, err
 		}
 		g.Runtime = enum.Runtime(runtime)
@@ -281,7 +293,7 @@ func (r *Repository) purposes(ctx context.Context, conds string, args []any) ([]
 		var purpose string
 		if err := rows.Scan(&purpose,
 			&p.Requests, &p.Failed, &p.Input, &p.CacheRead, &p.CacheWrite, &p.Output,
-			&p.CostUSD, &p.Priced, &p.DurationMS, &p.TTFTMS, &p.TTFTCount); err != nil {
+			&p.CostUSD, &p.Priced, &p.Estimated, &p.DurationMS, &p.TTFTMS, &p.TTFTCount); err != nil {
 			return nil, err
 		}
 		p.Purpose, _ = enum.ParseCallPurpose(purpose)
@@ -313,12 +325,47 @@ func (r *Repository) threads(ctx context.Context, top int, conds string, args []
 		var t valueobject.ThreadUsage
 		if err := rows.Scan(&t.ConversationID,
 			&t.Requests, &t.Failed, &t.Input, &t.CacheRead, &t.CacheWrite, &t.Output,
-			&t.CostUSD, &t.Priced, &t.DurationMS, &t.TTFTMS, &t.TTFTCount); err != nil {
+			&t.CostUSD, &t.Priced, &t.Estimated, &t.DurationMS, &t.TTFTMS, &t.TTFTCount); err != nil {
 			return nil, err
 		}
 		out = append(out, t)
 	}
 	return out, rows.Err()
+}
+
+// UnpricedModels implements the ModelCallCosts port.
+func (r *Repository) UnpricedModels(ctx context.Context) ([]valueobject.UnpricedModel, error) {
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT DISTINCT runtime, runtime_id, model FROM model_calls WHERE `+unpricedCond)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []valueobject.UnpricedModel{}
+	for rows.Next() {
+		var m valueobject.UnpricedModel
+		var runtime string
+		if err := rows.Scan(&runtime, &m.RuntimeID, &m.Model); err != nil {
+			return nil, err
+		}
+		m.Runtime = enum.Runtime(runtime)
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// EstimateCost implements the ModelCallCosts port: one UPDATE prices every
+// unpriced call of the model and marks the costs as estimates. A cost
+// already on a row fails the shared condition, so it is never changed.
+func (r *Repository) EstimateCost(ctx context.Context, m valueobject.UnpricedModel, p valueobject.Pricing) (int64, error) {
+	res, err := r.db.ExecContext(ctx,
+		`UPDATE model_calls SET cost_usd = (input * ? + cache_read * ? + cache_write * ? + output * ?) / 1000000.0, cost_estimated = 1 WHERE `+unpricedCond+` AND runtime = ? AND runtime_id = ? AND model = ?`,
+		p.InputPerM(), p.CacheReadPerM(), p.CacheWritePerM(), p.OutputPerM(),
+		string(m.Runtime), m.RuntimeID, m.Model)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 // Prune implements the repository port.

@@ -55,3 +55,14 @@ type ModelCalls interface {
 	// Prune deletes rows older than before and answers how many went.
 	Prune(ctx context.Context, before time.Time) (int64, error)
 }
+
+// ModelCallCosts fills in the cost of calls recorded without one.
+type ModelCallCosts interface {
+	// UnpricedModels lists the models that have calls an estimate may price:
+	// a text call with tokens, no cost, and a reported output count.
+	UnpricedModels(ctx context.Context) ([]valueobject.UnpricedModel, error)
+	// EstimateCost prices every such call of one model from the rate card,
+	// marks the costs as estimates, and answers how many calls it priced. A
+	// cost already on a row is never changed.
+	EstimateCost(ctx context.Context, m valueobject.UnpricedModel, p valueobject.Pricing) (int64, error)
+}

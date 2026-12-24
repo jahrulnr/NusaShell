@@ -118,6 +118,9 @@ func TestUsageHappyPath(t *testing.T) {
 	if totals["costUsd"] != 0.42 || totals["pricedRequests"] != float64(1) {
 		t.Fatalf("cost: %v priced %v", totals["costUsd"], totals["pricedRequests"])
 	}
+	if totals["estimatedRequests"] != float64(0) {
+		t.Fatalf("estimatedRequests = %v, want 0", totals["estimatedRequests"])
+	}
 	if totals["avgDurationMs"] != float64(1250) || totals["avgTtftMs"] != float64(400) {
 		t.Fatalf("averages: %v", totals)
 	}
@@ -176,6 +179,9 @@ func TestCallsHappyPathAndNext(t *testing.T) {
 	}
 	if row["outputEstimated"] != true || row["outputSpanMs"] != float64(250) {
 		t.Fatalf("agent telemetry fields: %v", row)
+	}
+	if row["costEstimated"] != false {
+		t.Fatalf("costEstimated = %v, want false", row["costEstimated"])
 	}
 	if row["deleted"] != true || row["title"] != "" {
 		t.Fatalf("deleted room row: %v", row)
@@ -317,6 +323,34 @@ func TestUsageModelsPageJSON(t *testing.T) {
 	data, _ = body["data"].([]any)
 	if body["total"] != float64(60) || len(data) != 1 {
 		t.Fatalf("last page = %v rows %v", body["total"], len(data))
+	}
+}
+
+// An estimated cost rides the same fields: costUsd carries the number and
+// costEstimated/estimatedRequests mark it as an estimate.
+func TestEstimatedCostJSON(t *testing.T) {
+	cost := 0.11
+	r := routerWithCalls(t, []valueobject.ModelCall{{
+		At: time.Now().Add(-time.Hour), ConversationID: "room-a",
+		Runtime: enum.RuntimeHarness, RuntimeID: "prov-1", Model: "m1", Purpose: enum.CallPurposeTurn,
+		Input: 10, Output: 5, CostUSD: &cost, CostEstimated: true,
+	}})
+	code, body := do(t, r, "/api/telemetry/usage?range=7d")
+	if code != 200 {
+		t.Fatalf("usage = %d %v", code, body)
+	}
+	totals, _ := body["totals"].(map[string]any)
+	if totals["estimatedRequests"] != float64(1) || totals["pricedRequests"] != float64(1) {
+		t.Fatalf("totals: %v", totals)
+	}
+	code, body = do(t, r, "/api/telemetry/calls?range=7d")
+	if code != 200 {
+		t.Fatalf("calls = %d %v", code, body)
+	}
+	calls, _ := body["calls"].([]any)
+	row := calls[0].(map[string]any)
+	if row["costEstimated"] != true || row["costUsd"] != 0.11 {
+		t.Fatalf("call row: %v", row)
 	}
 }
 

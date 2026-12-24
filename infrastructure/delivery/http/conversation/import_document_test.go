@@ -554,3 +554,32 @@ func TestDecodeImportDocumentIgnoresLiveProjections(t *testing.T) {
 		t.Fatalf("messages = %d", len(doc.Messages))
 	}
 }
+
+// A sandboxed room imports only in the shape its confinement was bound
+// to (#395): the harness runtime and a project. The mark beside an
+// agent runtime or without a project is a document no room can honor.
+func TestDecodeImportDocumentSandboxed(t *testing.T) {
+	base := importConvDTO()
+	base.Sandboxed = true
+
+	doc, err := decodeImportDocument(bytes.NewReader(importDoc(t, importTestTime, base, importMessages(t))))
+	if err != nil {
+		t.Fatalf("sandboxed harness+project decode: %v", err)
+	}
+	if !doc.Sandboxed {
+		t.Fatal("sandboxed mark not carried into the document")
+	}
+
+	for name, mutate := range map[string]func(*conversationDTO){
+		"agent runtime": func(c *conversationDTO) { c.Runtime = enum.RuntimeAgent; c.AgentID = "claude" },
+		"no project":    func(c *conversationDTO) { c.ProjectID = "" },
+	} {
+		bad := importConvDTO()
+		bad.Sandboxed = true
+		mutate(&bad)
+		if _, err := decodeImportDocument(bytes.NewReader(importDoc(t, importTestTime, bad, importMessages(t)))); err == nil ||
+			!strings.Contains(err.Error(), "sandboxed") {
+			t.Fatalf("%s: decode err = %v, want the sandboxed refusal", name, err)
+		}
+	}
+}

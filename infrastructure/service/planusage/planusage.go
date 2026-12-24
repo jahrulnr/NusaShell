@@ -127,6 +127,14 @@ func New(client *http.Client, files drepo.HostCredentials, opts Options) *Source
 // the command wrote to stdout and stderr, each kept to the first
 // maxRunOutput bytes. A context deadline kills the whole process group.
 func RunCommand(ctx context.Context, overlay []string, dir string, name string, args ...string) ([]byte, []byte, error) {
+	return RunCommandOutput(ctx, overlay, dir, nil, name, args...)
+}
+
+// RunCommandOutput is RunCommand that also hands onOutput every chunk the
+// command writes, as it arrives and past the capture limit. stdout and
+// stderr arrive on separate goroutines, so onOutput must be safe for
+// concurrent use and must not keep the slice.
+func RunCommandOutput(ctx context.Context, overlay []string, dir string, onOutput func([]byte), name string, args ...string) ([]byte, []byte, error) {
 	cmd := exec.Command(name, args...)
 	cmd.Dir = dir
 	env := os.Environ()
@@ -148,8 +156,9 @@ func RunCommand(ctx context.Context, overlay []string, dir string, name string, 
 	// The child gets its own process group so a deadline kill reaches
 	// the whole tree; on Windows KillGroup falls back to taskkill /T.
 	startInOwnGroup(cmd)
-	out := &cappedOutput{limit: maxRunOutput, kill: func() { killGroup(cmd) }}
-	errOut := &cappedOutput{limit: maxRunOutput, kill: func() { killGroup(cmd) }}
+	cmd.WaitDelay = waitDelay
+	out := &cappedOutput{limit: maxRunOutput, kill: func() { killGroup(cmd) }, tap: onOutput}
+	errOut := &cappedOutput{limit: maxRunOutput, kill: func() { killGroup(cmd) }, tap: onOutput}
 	if needles, ok := ctx.Value(killOnOutputKey{}).([]string); ok {
 		for _, needle := range needles {
 			out.needles = append(out.needles, []byte(needle))
@@ -161,7 +170,16 @@ func RunCommand(ctx context.Context, overlay []string, dir string, name string, 
 		return nil, nil, err
 	}
 	wait := make(chan error, 1)
-	go func() { wait <- cmd.Wait() }()
+	go func() {
+		err := cmd.Wait()
+		// A leftover child can hold the output pipes open past the
+		// command's exit; Wait then reports ErrWaitDelay. A clean exit is
+		// not a failure.
+		if errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.Success() {
+			err = nil
+		}
+		wait <- err
+	}()
 	select {
 	case err := <-wait:
 		return out.buf.Bytes(), errOut.buf.Bytes(), err
@@ -176,18 +194,27 @@ func RunCommand(ctx context.Context, overlay []string, dir string, name string, 
 // rest is drained and dropped so the child never blocks on a full pipe.
 const maxRunOutput = 512 << 10
 
+// waitDelay bounds how long Wait may block on output pipes a leftover
+// child still holds after the command itself exited.
+var waitDelay = 10 * time.Second
+
 // cappedOutput keeps the first limit bytes of a stream. When the context
 // carries killOnOutput needles, the first stream that shows one kills the
-// child — the sign-in probe's early exit.
+// child — the sign-in probe's early exit. tap, when set, sees every byte
+// the stream writes, past the capture limit.
 type cappedOutput struct {
 	buf     bytes.Buffer
 	limit   int
 	needles [][]byte
 	kill    func()
+	tap     func([]byte)
 	fired   bool
 }
 
 func (c *cappedOutput) Write(p []byte) (int, error) {
+	if c.tap != nil {
+		c.tap(p)
+	}
 	if rem := c.limit - c.buf.Len(); rem > 0 {
 		if rem > len(p) {
 			rem = len(p)

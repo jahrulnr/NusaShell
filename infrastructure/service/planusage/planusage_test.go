@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1594,5 +1595,73 @@ func TestReadBalanceUnmatchedEndpointIsUnsupported(t *testing.T) {
 	}
 	if _, err := src.ReadBalance(context.Background(), "https://openrouter.ai.evil.example/v1", "key"); !errors.Is(err, dservice.ErrPlanUsageUnsupported) {
 		t.Fatalf("lookalike err = %v, want unsupported", err)
+	}
+}
+
+// RunCommandOutput hands every chunk to onOutput as the command writes
+// it — while the command still runs, and past the capture limit the
+// returned buffers keep.
+func TestRunCommandOutputStreamsPastTheCaptureLimit(t *testing.T) {
+	var mu sync.Mutex
+	var chunks [][]byte
+	var firstAt time.Duration
+	start := time.Now()
+	done := make(chan error, 1)
+	var stdout, stderr []byte
+	go func() {
+		var err error
+		stdout, stderr, err = RunCommandOutput(context.Background(), nil, "", func(b []byte) {
+			mu.Lock()
+			defer mu.Unlock()
+			if firstAt == 0 {
+				firstAt = time.Since(start)
+			}
+			chunks = append(chunks, append([]byte(nil), b...))
+		}, "sh", "-c",
+			"echo start; head -c 600000 /dev/zero | tr '\\0' 'x'; echo; sleep 2; echo end")
+		done <- err
+	}()
+	err := <-done
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("RunCommandOutput: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	// The first chunk arrived while the command was still running: a
+	// runner that buffered output until exit would report it at ~elapsed.
+	if firstAt == 0 || firstAt > elapsed/2 {
+		t.Fatalf("first chunk at %v of a %v run; output was not streamed", firstAt, elapsed)
+	}
+	var total int
+	for _, c := range chunks {
+		total += len(c)
+	}
+	if total <= maxRunOutput {
+		t.Fatalf("onOutput saw %d bytes, want more than the %d-byte capture limit", total, maxRunOutput)
+	}
+	if len(stdout) != maxRunOutput {
+		t.Fatalf("captured stdout = %d bytes, want the %d-byte cap", len(stdout), maxRunOutput)
+	}
+	if len(stderr) != 0 {
+		t.Fatalf("stderr = %q, want empty", stderr)
+	}
+}
+
+// A command that exits cleanly while a leftover child still holds its
+// output pipes open returns nil once WaitDelay passes — the stray child
+// does not turn a finished command into an error.
+func TestRunCommandOutputLeftoverChild(t *testing.T) {
+	old := waitDelay
+	waitDelay = 200 * time.Millisecond
+	defer func() { waitDelay = old }()
+
+	start := time.Now()
+	_, _, err := RunCommandOutput(context.Background(), nil, "", nil, "sh", "-c", "sleep 30 & echo done")
+	if err != nil {
+		t.Fatalf("err = %v, want nil", err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("took %v; the leftover child held Wait open", d)
 	}
 }

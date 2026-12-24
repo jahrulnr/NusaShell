@@ -937,6 +937,8 @@ func TestAudioDefaultsFollowTheAPIFamily(t *testing.T) {
 		want     []string
 	}{
 		{"https://example.test/v1", enum.StyleCompletion, enum.ModelTypeSpeech, []string{"voice", "instructions", "speed"}},
+		{"https://api.mistral.ai/v1", enum.StyleCompletion, enum.ModelTypeSpeech, []string{"voice"}},
+		{"https://api.mistral.ai/v1", enum.StyleCompletion, enum.ModelTypeTranscription, []string{"language", "prompt"}},
 		{"https://example.test/v1", enum.StyleGenerateContent, enum.ModelTypeSpeech, []string{"voice", "instructions"}},
 		{"https://example.test/v1", enum.StyleCompletion, enum.ModelTypeTranscription, []string{"language", "prompt"}},
 		{"https://example.test/v1", enum.StyleGenerateContent, enum.ModelTypeTranscription, []string{"language", "prompt"}},
@@ -949,5 +951,158 @@ func TestAudioDefaultsFollowTheAPIFamily(t *testing.T) {
 		if got := keys(c.endpoint, c.style, c.media); !slices.Equal(got, c.want) {
 			t.Errorf("%s %s %s: %v, want %v", c.endpoint, c.style, c.media, got, c.want)
 		}
+	}
+}
+
+// NanoGPT's image options live at images/models/<id>/endpoints, read live
+// per model. The shape below is the answer NanoGPT gave for
+// bytedance/seedream-v5.5, cut to the fields the reader uses.
+const nanoSeedream = `{"id":"bytedance/seedream-v5.5","endpoints":[{"provider_name":"Doubao","provider_slug":"doubao","provider_tag":null,
+"supported_parameters":{"resolutions":["1k","1.5k","2k"],"aspect_ratio":["auto","1:1","16:9"],"max_output_images":4,"max_input_images":10},
+"capabilities":{"image_generation":true,"image_to_image":true,"inpainting":false}}]}`
+
+func nanoFixture(t *testing.T) (*Service, *[]string) {
+	t.Helper()
+	var hits []string
+	routes := map[string]string{
+		"/api/v1/images/models/bytedance/seedream-v5.5/endpoints": nanoSeedream,
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits = append(hits, r.URL.EscapedPath())
+		body, ok := routes[r.URL.Path]
+		if !ok {
+			w.WriteHeader(404)
+			return
+		}
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	return New(coremedia.New(coremedia.Options{Client: &http.Client{Transport: redirect{srv}}})), &hits
+}
+
+// NanoGPT answers one implicit endpoint — no slug, no tag — so nothing
+// can be pinned and no provider options exist.
+func TestNanoGPTImageCapabilities(t *testing.T) {
+	s, hits := nanoFixture(t)
+	nano := provider(t, "https://nano-gpt.com/api/v1")
+
+	caps, err := s.MediaCapabilities(context.Background(), nano, "k", model("bytedance/seedream-v5.5"), enum.ModelTypeImage, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if caps.Aggregated || len(caps.Endpoints) != 1 {
+		t.Fatalf("caps %#v", caps)
+	}
+	ep := caps.Endpoints[0]
+	if ep.Name != "NanoGPT" || ep.Slug != "" || ep.Tag != "" {
+		t.Errorf("endpoint %#v — one implicit endpoint, never pinnable", ep)
+	}
+	if got := keys(ep.Options); !slices.Equal(got, []string{"resolution"}) {
+		t.Errorf("options %v", got)
+	}
+	res := ep.Options[0]
+	if res.Kind != valueobject.MediaOptionEnum || !slices.Equal(res.Values, []string{"1k", "1.5k", "2k"}) {
+		t.Errorf("resolution %#v", res)
+	}
+	st := caps.StudioForEndpoint("")
+	ar := st.Parameter("aspectRatio")
+	if ar.Status != valueobject.StudioCapabilitySupported || ar.Descriptor.Key != "aspect_ratio" ||
+		ar.Descriptor.Label != "Aspect ratio" || !slices.Equal(ar.Descriptor.Values, []string{"auto", "1:1", "16:9"}) {
+		t.Errorf("aspectRatio %#v", ar)
+	}
+	count := st.Parameter("count")
+	if count.Status != valueobject.StudioCapabilitySupported || count.Descriptor.Key != "n" ||
+		count.Descriptor.Label != "Count" || count.Descriptor.Kind != valueobject.MediaOptionInteger ||
+		*count.Descriptor.Min != 1 || *count.Descriptor.Max != 4 {
+		t.Errorf("count %#v", count)
+	}
+	if st.Parameter("size").Status != valueobject.StudioCapabilityUnknown {
+		t.Errorf("size %#v — NanoGPT takes no size field", st.Parameter("size"))
+	}
+	img := st.Reference("image")
+	if img.Status != valueobject.StudioCapabilitySupported || img.MaxCount != 10 {
+		t.Errorf("image reference %#v", img)
+	}
+
+	// The implicit endpoint applies like a direct provider's: a saved
+	// resolution option is sendable, and nothing can be pinned.
+	opts, err := valueobject.NewMediaOptions("", map[string]any{"resolution": "2k"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	applied, err := caps.Apply(opts)
+	if err != nil || applied.Values["resolution"] != "2k" || applied.Pin != "" {
+		t.Fatalf("apply = %#v err %v", applied, err)
+	}
+
+	// The read is cached like the OpenRouter answer.
+	before := len(*hits)
+	if _, err := s.MediaCapabilities(context.Background(), nano, "k", model("bytedance/seedream-v5.5"), enum.ModelTypeImage, false); err != nil {
+		t.Fatal(err)
+	}
+	if len(*hits) != before {
+		t.Error("a second read within the TTL went to the provider")
+	}
+}
+
+// Fields of another shape never fail the read: an aspect_ratio object
+// reads unknown, an absent one unsupported, and a missing max makes the
+// reference evidence fall back to image_to_image.
+func TestNanoGPTImageCapabilitiesOddShapes(t *testing.T) {
+	for name, tc := range map[string]struct {
+		params string
+		caps   string
+		want   valueobject.StudioCapabilityStatus
+		max    int
+	}{
+		"aspect object":  {`"aspect_ratio":{"min":"1:4","max":"4:1"},"max_input_images":10`, `"image_to_image":true`, valueobject.StudioCapabilityUnknown, 10},
+		"aspect absent":  {`"max_input_images":10`, `"image_to_image":true`, valueobject.StudioCapabilityUnsupported, 10},
+		"no input max":   {`"aspect_ratio":["1:1"]`, `"image_to_image":true`, valueobject.StudioCapabilitySupported, 0},
+		"i2i false":      {`"max_input_images":10`, `"image_to_image":false`, valueobject.StudioCapabilityUnsupported, 10},
+		"i2i not stated": {`"aspect_ratio":["1:1"],"max_input_images":10`, ``, valueobject.StudioCapabilitySupported, 10},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(`{"id":"m/x","endpoints":[{"supported_parameters":{` + tc.params + `},"capabilities":{` + tc.caps + `}}]}`))
+			}))
+			defer srv.Close()
+			s := New(coremedia.New(coremedia.Options{Client: &http.Client{Transport: redirect{srv}}}))
+			nano := provider(t, "https://nano-gpt.com/api/v1")
+			caps, err := s.MediaCapabilities(context.Background(), nano, "k", model("m/x"), enum.ModelTypeImage, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			st := caps.StudioForEndpoint("")
+			if got := st.Parameter("aspectRatio").Status; got != tc.want {
+				t.Errorf("aspectRatio = %v, want %v", got, tc.want)
+			}
+			img := st.Reference("image")
+			if tc.max == 0 {
+				if img.Status != valueobject.StudioCapabilitySupported || img.MaxCount != 0 {
+					t.Errorf("image = %#v, want supported with no maximum", img)
+				}
+			} else if img.Status != valueobject.StudioCapabilitySupported || img.MaxCount != tc.max {
+				t.Errorf("image = %#v, want supported MaxCount %d", img, tc.max)
+			}
+		})
+	}
+}
+
+// A model NanoGPT does not publish options for gets a reason, not an
+// error; video keeps the generic "publishes no generation options".
+func TestNanoGPTImageCapabilitiesNotFound(t *testing.T) {
+	s, hits := nanoFixture(t)
+	nano := provider(t, "https://nano-gpt.com/api/v1")
+	caps, err := s.MediaCapabilities(context.Background(), nano, "k", model("unknown/model"), enum.ModelTypeImage, false)
+	if err != nil || len(caps.Endpoints) != 0 || !strings.Contains(caps.Reason, "publishes no image options") {
+		t.Fatalf("caps %#v err %v — a 404 is an answer, not a failure", caps, err)
+	}
+	if (*hits)[len(*hits)-1] != "/api/v1/images/models/unknown/model/endpoints" {
+		t.Errorf("path %q", (*hits)[len(*hits)-1])
+	}
+
+	caps, err = s.MediaCapabilities(context.Background(), nano, "k", model("bytedance/seedream-v5.5"), enum.ModelTypeVideo, false)
+	if err != nil || len(caps.Endpoints) != 0 || !strings.Contains(caps.Reason, "publishes no generation options") {
+		t.Fatalf("video caps %#v err %v", caps, err)
 	}
 }

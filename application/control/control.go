@@ -26,6 +26,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
@@ -353,9 +354,13 @@ func (a *App) List(ctx context.Context, self string, in ListInput) (result map[s
 		project = p.ID()
 	}
 	q := strings.ToLower(strings.TrimSpace(in.Query))
+	rule := a.ruleFor(self)
 	var out []Thread
 	for _, i := range infos {
 		if project != "" && i.ProjectID != project {
+			continue
+		}
+		if !rule.visible(ctx, i.ProjectID) {
 			continue
 		}
 		if q != "" && !strings.Contains(strings.ToLower(i.Title), q) && !strings.Contains(i.Label, strings.TrimPrefix(q, "@")) {
@@ -514,6 +519,9 @@ func (a *App) Read(ctx context.Context, self string, in ReadInput) (result map[s
 	if err != nil {
 		return nil, err
 	}
+	if err := a.ruleFor(self).mayRead(ctx, info.ProjectID); err != nil {
+		return nil, err
+	}
 	target = info.ID
 	limit := clamp(in.Limit, defaultRead, maxRead)
 	end := info.MessageCount
@@ -606,6 +614,9 @@ func (a *App) Wait(ctx context.Context, self string, in WaitInput) (result map[s
 	if err != nil {
 		return nil, err
 	}
+	if err := a.ruleFor(self).mayRead(ctx, info.ProjectID); err != nil {
+		return nil, err
+	}
 	target = info.ID
 	after := info.MessageCount - 1
 	if in.AfterSeq != nil {
@@ -676,6 +687,9 @@ func (a *App) Send(ctx context.Context, self string, in SendInput) (result map[s
 	target = info.ID
 	if info.ID == self {
 		return nil, apperror.New(400, "a thread cannot send to itself", nil)
+	}
+	if err := a.ruleFor(self).mayWrite(ctx, info.ProjectID); err != nil {
+		return nil, err
 	}
 	if n := len(a.rooms.PendingApprovals(info.ID)); n > 0 {
 		return nil, apperror.New(409, "that thread is waiting on a permission answer from the owner", nil)
@@ -997,6 +1011,22 @@ func (a *App) Spawn(ctx context.Context, self string, in SpawnInput) (result map
 			return nil, err
 		}
 		opts.Project = p.ID()
+	} else if isWorker && self != "" {
+		// A worker is its parent's arm: when the parent's project keeps
+		// model calls on this machine, the worker joins it, so the task
+		// brief it carries stays under the same rule. With the switch off
+		// the spawn is exactly what it was — no project is inherited.
+		if info, err := a.rooms.Info(ctx, self); err == nil && info.ProjectID != "" {
+			if p, err := a.projects.Get(ctx, info.ProjectID); err == nil && p.LocalModelsOnly() {
+				opts.Project = p.ID()
+			}
+		}
+	}
+	// The first turn's prompt is the caller's content reaching the new
+	// room: from inside the rule it may only land in a room that is itself
+	// under it.
+	if err := a.ruleFor(self).mayWrite(ctx, opts.Project); err != nil {
+		return nil, err
 	}
 	var workerEnvelope enum.WorkerEnvelope
 	if isWorker {
@@ -1265,9 +1295,13 @@ func (a *App) Search(ctx context.Context, self string, in SearchInput) (result m
 		kinds = []string{"text"}
 	}
 	var infos []drepo.ConversationInfo
+	rule := a.ruleFor(self)
 	if in.Thread != "" {
 		info, err := a.resolve(ctx, in.Thread)
 		if err != nil {
+			return nil, err
+		}
+		if err := rule.mayRead(ctx, info.ProjectID); err != nil {
 			return nil, err
 		}
 		target = info.ID
@@ -1286,9 +1320,13 @@ func (a *App) Search(ctx context.Context, self string, in SearchInput) (result m
 			project = p.ID()
 		}
 		for _, i := range all {
-			if project == "" || i.ProjectID == project {
-				infos = append(infos, i)
+			if project != "" && i.ProjectID != project {
+				continue
 			}
+			if !rule.visible(ctx, i.ProjectID) {
+				continue
+			}
+			infos = append(infos, i)
 		}
 		// The room list is a presentation projection (pinned first); search's
 		// contract is recency, so it orders its own scan window.
@@ -1338,7 +1376,19 @@ func (a *App) Search(ctx context.Context, self string, in SearchInput) (result m
 		for _, i := range infos {
 			ids = append(ids, i.ID)
 		}
-		model, scored, serr := a.search.Meaning(ctx, strings.TrimSpace(in.Query), ids)
+		// The query is the caller's words: declare whose content the
+		// embedding carries — the caller's project, or none when the
+		// caller's room has none. An unreadable caller declares nothing,
+		// which the gate refuses while any project is under the rule.
+		mctx := ctx
+		if selfInfo, err := a.rooms.Info(ctx, self); err == nil {
+			if selfInfo.ProjectID != "" {
+				mctx = dservice.WithContentOf(ctx, selfInfo.ProjectID)
+			} else {
+				mctx = dservice.WithoutProjectContent(ctx)
+			}
+		}
+		model, scored, serr := a.search.Meaning(mctx, strings.TrimSpace(in.Query), ids)
 		if serr != nil {
 			a.log.Warn("search: meaning search failed", "err", serr)
 			semantic = "unavailable"
@@ -1437,10 +1487,14 @@ func (a *App) Export(ctx context.Context, self string, in ExportInput) (result m
 		return nil, apperror.New(503, "exports are not available", nil)
 	}
 	var infos []drepo.ConversationInfo
+	rule := a.ruleFor(self)
 	switch {
 	case in.Thread != "":
 		info, err := a.resolve(ctx, in.Thread)
 		if err != nil {
+			return nil, err
+		}
+		if err := rule.mayRead(ctx, info.ProjectID); err != nil {
 			return nil, err
 		}
 		target = info.ID
@@ -1448,6 +1502,9 @@ func (a *App) Export(ctx context.Context, self string, in ExportInput) (result m
 	case in.Project != "":
 		p, err := a.project(ctx, in.Project)
 		if err != nil {
+			return nil, err
+		}
+		if err := rule.mayRead(ctx, p.ID()); err != nil {
 			return nil, err
 		}
 		all, err := a.rooms.List(ctx)

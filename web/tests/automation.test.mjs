@@ -538,3 +538,273 @@ test('C8 the empty-chats hint waits for the first unfiltered page', async () => 
     host2.remove();
   }
 });
+
+// ---- pre-run check (#393) ----
+
+const CHECKED_AUTO = {
+  id: 'au_1', name: 'Feed watch', prompt: 'Summarize', agentId: 'devin', modelId: 'swe-2-1-medium',
+  schedule: 'cron', cron: '* * * * *', timezone: 'UTC', thread: 'new', enabled: true,
+  createdAt: '2026-11-29T00:00:00Z', updatedAt: '2026-11-29T00:00:00Z',
+};
+
+const pick = (root, label, value) => {
+  const sel = [...root.querySelectorAll('select')].find((el) => el.getAttribute('aria-label') === label);
+  assert.ok(sel?._slim, `select ${label} mounted`);
+  sel._slim.events.afterChange([{ value }]);
+};
+const setInput = (root, placeholder, value) => {
+  const input = [...root.querySelectorAll('input')].find((i) => i.getAttribute('placeholder') === placeholder);
+  assert.ok(input, `input ${placeholder} mounted`);
+  input.value = value;
+  fire(input, 'input');
+};
+const saveBody = () => {
+  const write = calls.find((c) => (c.method === 'PUT' || c.method === 'POST') && c.url.startsWith('/api/automations'));
+  assert.ok(write, 'the dialog saved');
+  return write.body;
+};
+
+async function openEditor(auto) {
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${Automations} arg=${auto.id} />`, host);
+  await sleep(30);
+  return host;
+}
+
+test('the editor sends the check the form describes', async () => {
+  mockApi({
+    'GET /api/automations': { data: [CHECKED_AUTO], timezone: 'UTC' },
+    'GET /api/chats': { data: [] },
+    'PUT /api/automations/au_1': (call) => ({ ...call.body, id: 'au_1' }),
+  });
+  const host = await openEditor(CHECKED_AUTO);
+  try {
+    // The selects carry visible captions, not only accessible names.
+    assert.ok(host.textContent.includes('Before each run'), 'the kind caption rendered');
+    // A web-address check that matches a pattern.
+    pick(host, 'Before each run', 'url');
+    await sleep(30);
+    assert.ok(host.textContent.includes('Run when'), 'the condition caption rendered');
+    setInput(host, 'https://example.com/feed.xml', 'https://example.com/feed.xml');
+    pick(host, 'Run when', 'match');
+    await sleep(30);
+    // The pattern goes out as typed: edge spaces are part of the regex.
+    setInput(host, 'HTTP 5\\d\\d|ERROR', '  HTTP 5\\d\\d|ERROR  ');
+    await sleep(30);
+    fire(byText(host, 'button', 'Save'), 'click', { detail: 0 });
+    await sleep(30);
+    let body = saveBody();
+    assert.deepEqual(body.check, { kind: 'url', target: 'https://example.com/feed.xml', when: 'match', pattern: '  HTTP 5\\d\\d|ERROR  ' });
+
+    // Always run sends check: null.
+    calls.length = 0;
+    pick(host, 'Before each run', '');
+    await sleep(30);
+    fire(byText(host, 'button', 'Save'), 'click', { detail: 0 });
+    await sleep(30);
+    body = saveBody();
+    assert.equal(body.check, null);
+  } finally {
+    render(null, host);
+    host.remove();
+  }
+});
+
+test('a TCP check and a non-cron schedule send their own check document', async () => {
+  mockApi({
+    'GET /api/automations': { data: [CHECKED_AUTO], timezone: 'UTC' },
+    'GET /api/chats': { data: [] },
+    'PUT /api/automations/au_1': (call) => ({ ...call.body, id: 'au_1' }),
+  });
+  const host = await openEditor(CHECKED_AUTO);
+  try {
+    pick(host, 'Before each run', 'tcp');
+    await sleep(30);
+    setInput(host, '127.0.0.1:5432', 'db.internal:5432');
+    await sleep(30);
+    fire(byText(host, 'button', 'Save'), 'click', { detail: 0 });
+    await sleep(30);
+    let body = saveBody();
+    assert.deepEqual(body.check, { kind: 'tcp', target: 'db.internal:5432', when: 'change' });
+
+    // Switching to Once keeps the entered values in the form but sends
+    // check: null.
+    calls.length = 0;
+    fire(byText(host, 'button', 'Once'), 'click', { detail: 0 });
+    await sleep(30);
+    fire(byText(host, 'button', 'Save'), 'click', { detail: 0 });
+    await sleep(30);
+    body = saveBody();
+    assert.equal(body.schedule, 'once');
+    assert.equal(body.check, null);
+  } finally {
+    render(null, host);
+    host.remove();
+  }
+});
+
+test('changing the check kind clears the target, pattern, and condition', async () => {
+  mockApi({
+    'GET /api/automations': { data: [CHECKED_AUTO], timezone: 'UTC' },
+    'GET /api/chats': { data: [] },
+    'PUT /api/automations/au_1': (call) => ({ ...call.body, id: 'au_1' }),
+  });
+  const host = await openEditor(CHECKED_AUTO);
+  try {
+    pick(host, 'Before each run', 'url');
+    await sleep(30);
+    setInput(host, 'https://example.com/feed.xml', 'https://example.com/feed.xml');
+    pick(host, 'Run when', 'match');
+    await sleep(30);
+    setInput(host, 'HTTP 5\\d\\d|ERROR', 'ERROR');
+    await sleep(30);
+    // Web address → Always run → TCP: nothing of the URL check may survive.
+    pick(host, 'Before each run', '');
+    await sleep(30);
+    pick(host, 'Before each run', 'tcp');
+    await sleep(30);
+    fire(byText(host, 'button', 'Save'), 'click', { detail: 0 });
+    await sleep(30);
+    const body = saveBody();
+    assert.deepEqual(body.check, { kind: 'tcp', target: '', when: 'change' });
+  } finally {
+    render(null, host);
+    host.remove();
+  }
+});
+
+test('the card reports each check state', async () => {
+  const at = '2026-11-29T08:00:00Z';
+  const base = { ...CHECKED_AUTO };
+  const items = [
+    { ...base, id: 'au_new', name: 'new one', check: { kind: 'url', target: 'https://x', when: 'change' }, checkState: { status: 'new' } },
+    { ...base, id: 'au_idle', name: 'idle one', check: { kind: 'url', target: 'https://x', when: 'change' }, checkState: { status: 'idle', checkedAt: at } },
+    { ...base, id: 'au_started', name: 'started one', check: { kind: 'tcp', target: 'h:1', when: 'fail' }, checkState: { status: 'started', checkedAt: at } },
+    { ...base, id: 'au_broken', name: 'broken one', check: { kind: 'url', target: 'https://x', when: 'change' }, checkState: { status: 'broken', detail: 'dns lookup failed', checkedAt: at } },
+  ];
+  mockApi({ 'GET /api/automations': { data: items, timezone: 'UTC' }, 'GET /api/chats': { data: [] } });
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${Automations} arg=${null} />`, host);
+  try {
+    await sleep(30);
+    const text = host.textContent;
+    assert.ok(text.includes('Check: not run yet'), text);
+    assert.ok(text.includes('Check: nothing new'), text);
+    assert.ok(text.includes('Check: started a run'), text);
+    assert.ok(text.includes('Check could not look: dns lookup failed'), text);
+    const broken = [...host.querySelectorAll('div')].filter((el) => el.textContent.includes('Check could not look'))
+      .find((el) => el.className.includes('truncate'));
+    assert.ok(broken, 'the broken check line rendered');
+    assert.ok(broken.className.includes('text-warn'), 'the broken line warns');
+    assert.equal(broken.getAttribute('title'), 'dns lookup failed', 'the full detail is the title');
+  } finally {
+    render(null, host);
+    host.remove();
+  }
+});
+
+// ---- the sandbox switch (#395) ----
+
+const SANDBOX_AUTO = {
+  id: 'au_sb', name: 'Boxed', prompt: 'Go.', providerId: 'gw', modelId: 'm-1',
+  projectId: 'p_1', schedule: 'cron', cron: '0 9 * * *', timezone: 'UTC', thread: 'new',
+  enabled: true, createdAt: '2026-11-29T00:00:00Z', updatedAt: '2026-11-29T00:00:00Z',
+};
+const sandboxSwitch = (host) => [...host.querySelectorAll('[role="switch"]')].find((b) => b.getAttribute('aria-label') === 'Run in a sandbox');
+const sandboxApi = (sandbox, autos = [SANDBOX_AUTO]) => ({
+  'GET /api/automations': { data: autos, timezone: 'UTC', sandbox },
+  'GET /api/chats': { data: [] },
+  'PUT /api/automations/au_sb': (call) => ({ ...call.body, id: 'au_sb' }),
+});
+
+test('a new automation shows the sandbox switch off, with its helper line', async () => {
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${Automations} arg="new" />`, host);
+  try {
+    await sleep(30);
+    const sw = sandboxSwitch(host);
+    assert.ok(sw, 'the form has the Run in a sandbox switch');
+    assert.equal(sw.getAttribute('aria-checked'), 'false', 'the switch starts off');
+    assert.equal(sw.getAttribute('disabled') !== null, true, 'no project yet — the switch waits');
+    assert.ok(host.textContent.includes('Commands and file tools reach only this project'), 'the helper line renders');
+    assert.ok(!host.textContent.includes('Suggested here'), 'the webhook hint waits for a webhook schedule');
+    assert.ok(host.textContent.includes('Pick a project first'), 'the block reason names the missing project');
+  } finally {
+    render(null, host);
+    host.remove();
+  }
+});
+
+test('the webhook hint offers the sandbox only while the switch is off', async () => {
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${Automations} arg="new" />`, host);
+  try {
+    await sleep(30);
+    fire(byText(host, 'button', 'Webhook'), 'click', { detail: 0 });
+    await sleep(30);
+    assert.ok(host.textContent.includes('Suggested here: a webhook brings in text from outside.'), 'the webhook hint shows');
+  } finally {
+    render(null, host);
+    host.remove();
+  }
+});
+
+test('the switch disables with the reason for each impossible shape', async () => {
+  // Agent runtime: the sandbox cannot cover it.
+  mockApi(sandboxApi({ available: true }, [{ ...SANDBOX_AUTO, id: 'au_agent', agentId: 'devin', providerId: '', modelId: 'm' }]));
+  let host = await openEditor({ ...SANDBOX_AUTO, id: 'au_agent' });
+  try {
+    const sw = sandboxSwitch(host);
+    assert.equal(sw.getAttribute('disabled') !== null, true, 'agent runtime disables the switch');
+    assert.ok(host.textContent.includes('agent runs its own tools'), 'the reason names the runtime');
+  } finally { render(null, host); host.remove(); }
+
+  // Harness runtime without a project.
+  mockApi(sandboxApi({ available: true }, [{ ...SANDBOX_AUTO, id: 'au_noproj', projectId: '' }]));
+  host = await openEditor({ ...SANDBOX_AUTO, id: 'au_noproj' });
+  try {
+    const sw = sandboxSwitch(host);
+    assert.equal(sw.getAttribute('disabled') !== null, true, 'no project disables the switch');
+    assert.ok(host.textContent.includes('Pick a project first'), 'the reason names the project');
+  } finally { render(null, host); host.remove(); }
+
+  // A host that cannot confine: the server's reason shows.
+  mockApi(sandboxApi({ available: false, reason: 'no landlock on this kernel' }, [SANDBOX_AUTO]));
+  host = await openEditor(SANDBOX_AUTO);
+  try {
+    const sw = sandboxSwitch(host);
+    assert.equal(sw.getAttribute('disabled') !== null, true, 'an unavailable host disables the switch');
+    assert.ok(host.textContent.includes('no landlock on this kernel'), "the server's reason shows");
+  } finally { render(null, host); host.remove(); }
+});
+
+test('a stored sandboxed automation keeps its switch so it can be turned off', async () => {
+  mockApi(sandboxApi({ available: false, reason: 'no landlock on this kernel' }, [{ ...SANDBOX_AUTO, sandboxed: true }]));
+  const host = await openEditor({ ...SANDBOX_AUTO, sandboxed: true });
+  try {
+    const sw = sandboxSwitch(host);
+    assert.equal(sw.getAttribute('aria-checked'), 'true', 'the stored mark shows on');
+    assert.equal(sw.getAttribute('disabled'), null, 'the owner can still turn it off');
+    assert.ok(host.textContent.includes('no landlock on this kernel'), 'the reason still shows');
+  } finally { render(null, host); host.remove(); }
+});
+
+test('the save body carries sandboxed and the chain warning names an unconfined next', async () => {
+  const nextAuto = { ...SANDBOX_AUTO, id: 'au_next', name: 'Plain next', sandboxed: false };
+  const self = { ...SANDBOX_AUTO, sandboxed: true, next: 'au_next' };
+  mockApi(sandboxApi({ available: true }, [self, nextAuto]));
+  const host = await openEditor(self);
+  try {
+    assert.ok(host.textContent.includes('The next automation is not sandboxed and will receive this one'), 'the chain warning shows');
+    const sw = sandboxSwitch(host);
+    fire(sw, 'click', { detail: 0 });
+    await sleep(30);
+    fire(byText(host, 'button', 'Save'), 'click', { detail: 0 });
+    await sleep(30);
+    assert.equal(saveBody().sandboxed, false, 'turning the switch off saves false');
+  } finally { render(null, host); host.remove(); }
+});

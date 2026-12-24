@@ -10,6 +10,7 @@ const { NativeBrowser, PROBE } = require('./native-browser.cjs');
 const { launchCoreBackend } = require('./backend-launch.cjs');
 const { startBridgeRegistration } = require('./desktop-bridge.cjs');
 const { applyWindowAction } = require('./window-controls.cjs');
+const { trackChildWindow } = require('./child-window.cjs');
 const { buildTrayMenuTemplate } = require('./tray.cjs');
 const { Companion, petsSupported } = require('./pets/companion.cjs');
 
@@ -460,6 +461,11 @@ function configureWebContentsPolicy() {
         return {
           action: 'allow',
           overrideBrowserWindowOptions: {
+            // A link that opens a new window stays hidden until its page
+            // commits; a download leaves only the Save dialog.
+            show: false,
+            title: 'NusaShell',
+            autoHideMenuBar: true,
             webPreferences: secureWebPreferences(),
           },
         };
@@ -467,6 +473,7 @@ function configureWebContentsPolicy() {
       openExternalURL(url);
       return { action: 'deny' };
     });
+    contents.on('did-create-window', trackChildWindow);
 
     contents.on('will-navigate', (event, url) => {
       if (isSameOriginURL(url, applicationURL)) return;

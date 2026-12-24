@@ -57,58 +57,134 @@ func (e *catalogEfforts) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
+// optional decodes a catalog field that may arrive in a shape this reader
+// does not know. Such a value reads as not declared, so one odd field never
+// costs the rest of the list.
+type optional[T any] struct{ value T }
+
+func (o *optional[T]) UnmarshalJSON(raw []byte) error {
+	var v T
+	if json.Unmarshal(raw, &v) == nil {
+		o.value = v
+	}
+	return nil
+}
+
+// catalogAlias is alias_target's two spellings of one fact: {"slug":"x"}
+// and a bare "x". Any other shape declares no alias.
+type catalogAlias string
+
+func (a *catalogAlias) UnmarshalJSON(b []byte) error {
+	var s string
+	if json.Unmarshal(b, &s) == nil {
+		*a = catalogAlias(s)
+		return nil
+	}
+	var o struct {
+		Slug string `json:"slug"`
+	}
+	if json.Unmarshal(b, &o) == nil {
+		*a = catalogAlias(o.Slug)
+	}
+	return nil
+}
+
+type catalogTopProvider struct {
+	MaxCompletionTokens int `json:"max_completion_tokens"`
+}
+
+type catalogArchitecture struct {
+	InputModalities  []string `json:"input_modalities"`
+	OutputModalities []string `json:"output_modalities"`
+}
+
+type catalogModalities struct {
+	Input  []string `json:"input"`
+	Output []string `json:"output"`
+}
+
+type catalogLimit struct {
+	Context int `json:"context"`
+	Output  int `json:"output"`
+}
+
+type catalogCapabilities struct {
+	Reasoning catalogEfforts `json:"reasoning"`
+	// Mistral states what a model does as flags; each decodes on its
+	// own so one odd value never costs the rest.
+	CompletionChat     optional[*bool] `json:"completion_chat"`
+	Embedding          optional[*bool] `json:"embedding"`
+	AudioTranscription optional[*bool] `json:"audio_transcription"`
+	AudioSpeech        optional[*bool] `json:"audio_speech"`
+	Vision             optional[*bool] `json:"vision"`
+	Audio              optional[*bool] `json:"audio"`
+}
+
+type catalogMetadata struct {
+	Tags optional[[]string] `json:"tags"`
+}
+
+// catalogModelSpec is Venice's per-model block: it names the model and
+// its output limit where the flat fields stay empty. Its prices and
+// capabilities are deliberately not read.
+type catalogModelSpec struct {
+	Name                string `json:"name"`
+	MaxCompletionTokens int    `json:"maxCompletionTokens"`
+}
+
 // catalogEntry is the OpenRouter-shaped model payload — also what
 // OpenRouter-compatible relays and Anthropic's /v1/models answer with a
 // subset of. Every field is optional on the wire; undeclared metadata
-// stays zero so the merge reads it as "the provider did not say".
+// stays zero so the merge reads it as "the provider did not say". A field
+// whose shape this reader does not know decodes as undeclared through
+// optional[...], never failing the entry or the list.
 type catalogEntry struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	DisplayName   string `json:"display_name"` // Anthropic-style name key
-	CanonicalSlug string `json:"canonical_slug"`
-	AliasTarget   *struct {
-		Slug string `json:"slug"`
-	} `json:"alias_target"`
-	ContextLength int `json:"context_length"`
-	TopProvider   *struct {
-		MaxCompletionTokens int `json:"max_completion_tokens"`
-	} `json:"top_provider"`
-	Architecture *struct {
-		InputModalities  []string `json:"input_modalities"`
-		OutputModalities []string `json:"output_modalities"`
-	} `json:"architecture"`
+	ID            optional[string]              `json:"id"`
+	Name          optional[string]              `json:"name"`
+	DisplayName   optional[string]              `json:"display_name"` // Anthropic-style name key
+	CanonicalSlug optional[string]              `json:"canonical_slug"`
+	AliasTarget   catalogAlias                  `json:"alias_target"`
+	ContextLength optional[int]                 `json:"context_length"`
+	TopProvider   optional[catalogTopProvider]  `json:"top_provider"`
+	Architecture  optional[catalogArchitecture] `json:"architecture"`
 	// An aggregator declares the same lists at the top level, where
 	// OpenRouter and models.dev nest them under architecture/modalities.
-	InputModalities  []string `json:"input_modalities"`
-	OutputModalities []string `json:"output_modalities"`
+	InputModalities  optional[[]string] `json:"input_modalities"`
+	OutputModalities optional[[]string] `json:"output_modalities"`
 	// endpoints is the wire surface list an aggregator declares — the
 	// paths the model is actually served on ("/api/v1/chat/completions",
-	// "/api/v1/videos", …). Absent on catalogs that do not say.
-	Endpoints   []string       `json:"endpoints"`
-	Reasoning   catalogEfforts `json:"reasoning"`
-	EffortTiers []string       `json:"effort_tiers"` // the aggregator's spelling of the same fact
+	// "/api/v1/videos", …). supported_endpoints is the same fact under a
+	// second spelling; the two are read as one union. Absent on catalogs
+	// that do not say.
+	Endpoints          optional[[]string] `json:"endpoints"`
+	SupportedEndpoints optional[[]string] `json:"supported_endpoints"`
+	Reasoning          catalogEfforts     `json:"reasoning"`
+	EffortTiers        optional[[]string] `json:"effort_tiers"` // the aggregator's spelling of the same fact
 	// pricing is the provider's raw rate map — rates arrive as strings in
 	// arbitrary units and names beyond the four token fields (request,
 	// image, …), so catalogPricing reads it whole rather than naming fields.
-	Pricing map[string]json.RawMessage `json:"pricing"`
+	Pricing optional[map[string]json.RawMessage] `json:"pricing"`
 
 	// models.dev-shaped entries (opencode zen/go): a model kind, MIME-typed
 	// modality lists, token limits, and reasoning efforts under capabilities.
-	Type           string `json:"type"`
-	CanonicalID    string `json:"canonical_id"`
-	RecommendedAPI string `json:"recommended_api"`
-	APIFormat      string `json:"api_format"`
-	Modalities     *struct {
-		Input  []string `json:"input"`
-		Output []string `json:"output"`
-	} `json:"modalities"`
-	Limit *struct {
-		Context int `json:"context"`
-		Output  int `json:"output"`
-	} `json:"limit"`
-	Capabilities *struct {
-		Reasoning catalogEfforts `json:"reasoning"`
-	} `json:"capabilities"`
+	Type           optional[string]              `json:"type"`
+	CanonicalID    optional[string]              `json:"canonical_id"`
+	RecommendedAPI optional[string]              `json:"recommended_api"`
+	APIFormat      optional[string]              `json:"api_format"`
+	Modalities     optional[catalogModalities]   `json:"modalities"`
+	Limit          optional[catalogLimit]        `json:"limit"`
+	Capabilities   optional[catalogCapabilities] `json:"capabilities"`
+
+	// metadata.tags is an aggregator's own vocabulary for what a model
+	// is; category is NanoGPT's audio split. supports_image_in and
+	// supports_video_in are Kimi's declared inputs.
+	Metadata        optional[catalogMetadata]  `json:"metadata"`
+	Category        optional[string]           `json:"category"`
+	ModelSpec       optional[catalogModelSpec] `json:"model_spec"`
+	SupportsImageIn optional[*bool]            `json:"supports_image_in"`
+	SupportsVideoIn optional[*bool]            `json:"supports_video_in"`
+	// max_context_length is Mistral's name for the context window.
+	MaxContextLength optional[int] `json:"max_context_length"`
 }
 
 // catalogModelTypes maps a catalog's model kind onto the domain type.
@@ -128,8 +204,26 @@ var catalogModelTypes = map[string]enum.ModelType{
 	"audio":         enum.ModelTypeAudio,
 	"music":         enum.ModelTypeMusic,
 	"rerank":        enum.ModelTypeRerank,
+	"reranking":     enum.ModelTypeRerank,
+	"reranker":      enum.ModelTypeRerank,
+	"asr":           enum.ModelTypeTranscription,
 	"decision":      enum.ModelTypeDecision,
+	"evaluation":    enum.ModelTypeDecision,
 	"realtime":      enum.ModelTypeRealtime,
+	// AIMLAPI's type words name the API surface a model is served on. "language" is
+	// deliberately absent: Vercel uses it for models that also make
+	// images, and their outputs decide the kind.
+	"openai/chat-completions":           enum.ModelTypeText,
+	"openai/responses/submit":           enum.ModelTypeText,
+	"anthropic/messages":                enum.ModelTypeText,
+	"openai/image-generations":          enum.ModelTypeImage,
+	"openai/image-editing":              enum.ModelTypeImage,
+	"internal/video-generations/submit": enum.ModelTypeVideo,
+	"internal/text-to-speech":           enum.ModelTypeSpeech,
+	"internal/speech-to-text/submit":    enum.ModelTypeTranscription,
+	"openai/embeddings":                 enum.ModelTypeEmbedding,
+	"internal/decisions":                enum.ModelTypeDecision,
+	"internal/audio-generations/submit": enum.ModelTypeAudio,
 }
 
 // catalogStyles maps a models.dev recommended_api onto the wire style that
@@ -167,63 +261,66 @@ func parseModalities(raw []string) (mods []enum.Modality, declared bool) {
 // silently — the next catalog pass re-derives it once the enum learns it.
 func (e catalogEntry) toCatalogModel() dservice.CatalogModel {
 	m := dservice.CatalogModel{
-		ID:            e.ID,
-		Name:          e.Name,
-		Canonical:     e.CanonicalSlug,
-		ContextWindow: e.ContextLength,
+		ID:            e.ID.value,
+		Name:          e.Name.value,
+		Canonical:     e.CanonicalSlug.value,
+		ContextWindow: e.ContextLength.value,
 	}
 	if m.Name == "" {
-		m.Name = e.DisplayName
+		m.Name = e.DisplayName.value
 	}
-	if e.AliasTarget != nil {
-		m.AliasOf = e.AliasTarget.Slug
+	if m.Name == "" {
+		m.Name = e.ModelSpec.value.Name
 	}
-	if e.TopProvider != nil {
-		m.OutputLimit = e.TopProvider.MaxCompletionTokens
+	if e.AliasTarget != "" {
+		m.AliasOf = string(e.AliasTarget)
 	}
+	m.OutputLimit = e.TopProvider.value.MaxCompletionTokens
 	if m.Canonical == "" {
-		m.Canonical = e.CanonicalID
+		m.Canonical = e.CanonicalID.value
 	}
-	if e.Limit != nil {
+	if e.Limit.value.Context != 0 || e.Limit.value.Output != 0 {
 		if m.ContextWindow == 0 {
-			m.ContextWindow = e.Limit.Context
+			m.ContextWindow = e.Limit.value.Context
 		}
 		if m.OutputLimit == 0 {
-			m.OutputLimit = e.Limit.Output
+			m.OutputLimit = e.Limit.value.Output
 		}
 	}
-	if t, ok := catalogModelTypes[strings.ToLower(e.Type)]; ok {
+	if m.ContextWindow == 0 {
+		m.ContextWindow = e.MaxContextLength.value
+	}
+	if m.OutputLimit == 0 {
+		m.OutputLimit = e.ModelSpec.value.MaxCompletionTokens
+	}
+	if t, ok := catalogModelTypes[strings.ToLower(e.Type.value)]; ok {
 		m.ModelType = t
 	}
 	// A per-model wire pin, under either name a catalog gives it: models.dev
 	// calls it recommended_api, an aggregator api_format.
-	if st, ok := catalogStyles[strings.ToLower(e.RecommendedAPI)]; ok {
+	if st, ok := catalogStyles[strings.ToLower(e.RecommendedAPI.value)]; ok {
 		m.Style = st
-	} else if st, ok := catalogStyles[strings.ToLower(e.APIFormat)]; ok {
+	} else if st, ok := catalogStyles[strings.ToLower(e.APIFormat.value)]; ok {
 		m.Style = st
 	}
 	// Three modality vocabularies, one per side: OpenRouter and models.dev
 	// nest their lists under architecture/modalities, an aggregator declares
 	// them at the top level. A side the richer shape left empty falls through.
-	var in, out []string
-	if e.Architecture != nil {
-		in, out = e.Architecture.InputModalities, e.Architecture.OutputModalities
-	}
-	if e.Modalities != nil {
-		if in == nil {
-			in = e.Modalities.Input
-		}
-		if out == nil {
-			out = e.Modalities.Output
-		}
-	}
+	in, out := e.Architecture.value.InputModalities, e.Architecture.value.OutputModalities
 	if in == nil {
-		in = e.InputModalities
+		in = e.Modalities.value.Input
 	}
 	if out == nil {
-		out = e.OutputModalities
+		out = e.Modalities.value.Output
 	}
-	m.InputModalities, _ = parseModalities(in)
+	if in == nil {
+		in = e.InputModalities.value
+	}
+	if out == nil {
+		out = e.OutputModalities.value
+	}
+	var inDeclared bool
+	m.InputModalities, inDeclared = parseModalities(in)
 	var outDeclared bool
 	m.OutputModalities, outDeclared = parseModalities(out)
 	// An output list naming only kinds the domain does not model (e.g.
@@ -234,7 +331,32 @@ func (e catalogEntry) toCatalogModel() dservice.CatalogModel {
 			m.ModelType = t
 		}
 	}
-	m.Pricing = catalogPricing(e.Pricing)
+	// With no declared inputs, the provider's own flags say what the
+	// model reads: Mistral's vision and audio beside completion_chat —
+	// vision's presence is what makes the set stated — or Kimi's
+	// supports_*_in pair. Text is always implied.
+	if !inDeclared {
+		caps := e.Capabilities.value
+		switch {
+		case flagSet(caps.CompletionChat) && caps.Vision.value != nil:
+			m.InputModalities = []enum.Modality{enum.ModalityText}
+			if flagSet(caps.Vision) {
+				m.InputModalities = append(m.InputModalities, enum.ModalityImage)
+			}
+			if flagSet(caps.Audio) {
+				m.InputModalities = append(m.InputModalities, enum.ModalityAudio)
+			}
+		case e.SupportsImageIn.value != nil || e.SupportsVideoIn.value != nil:
+			m.InputModalities = []enum.Modality{enum.ModalityText}
+			if flagSet(e.SupportsImageIn) {
+				m.InputModalities = append(m.InputModalities, enum.ModalityImage)
+			}
+			if flagSet(e.SupportsVideoIn) {
+				m.InputModalities = append(m.InputModalities, enum.ModalityVideo)
+			}
+		}
+	}
+	m.Pricing = catalogPricing(e.Pricing.value)
 	// With no declared kind, what a model outputs says what it is: one that
 	// makes images or video is not a chat model even when it also answers
 	// in text (Gemini's image models do). Audio output is the domain's
@@ -247,20 +369,25 @@ func (e catalogEntry) toCatalogModel() dservice.CatalogModel {
 		case slices.Contains(m.OutputModalities, enum.ModalityVideo):
 			m.ModelType = enum.ModelTypeVideo
 		case slices.Contains(m.OutputModalities, enum.ModalityAudio):
-			m.ModelType = dservice.MusicModelType(m.OutputModalities, perRequestPriced(e.Pricing), m.Pricing)
+			m.ModelType = dservice.MusicModelType(m.OutputModalities, perRequestPriced(e.Pricing.value), m.Pricing)
 		}
 	}
 	// A provider that lists a model with neither a kind nor modalities
-	// (OpenAI and Ollama do) leaves only its name to go on.
+	// (OpenAI and Ollama do) leaves the entry's stated wire surface and
+	// tags, then only its name, to go on.
 	if m.ModelType == "" && !outDeclared {
-		m.ModelType = typeFromID(e.ID)
+		if kind, stated := statedKind(e); stated {
+			m.ModelType = kind
+		} else {
+			m.ModelType = typeFromID(e.ID.value)
+		}
 	}
 	efforts := []string(e.Reasoning)
-	if len(efforts) == 0 && e.Capabilities != nil {
-		efforts = []string(e.Capabilities.Reasoning)
+	if len(efforts) == 0 {
+		efforts = []string(e.Capabilities.value.Reasoning)
 	}
 	if len(efforts) == 0 {
-		efforts = e.EffortTiers
+		efforts = e.EffortTiers.value
 	}
 	for _, v := range efforts {
 		if eff, ok := enum.ParseEffort(v); ok && !eff.IsUnset() {
@@ -274,10 +401,105 @@ func (e catalogEntry) toCatalogModel() dservice.CatalogModel {
 	// an all-zero card there is unknown price, not free. A declared
 	// nonzero card is untouched, and a catalog that declares no
 	// endpoints keeps today's verdict.
-	if m.Pricing != nil && m.Pricing.IsFree() && mediaOnly(e.Endpoints) {
+	if m.Pricing != nil && m.Pricing.IsFree() && mediaOnly(e.Endpoints.value) {
 		m.Pricing = nil
 	}
 	return m
+}
+
+// statedKind reads the kind an entry declares outside its type word and
+// output modalities: the endpoints it is served on first, then its tags.
+// The second result is false when nothing was stated; a stated chat
+// surface or tag decides the empty kind — a chat model is never guessed
+// from its name.
+func statedKind(e catalogEntry) (enum.ModelType, bool) {
+	eps := make([]string, 0, len(e.Endpoints.value)+len(e.SupportedEndpoints.value))
+	eps = append(eps, e.Endpoints.value...)
+	eps = append(eps, e.SupportedEndpoints.value...)
+	for _, ep := range eps {
+		if chatEndpoint(ep) {
+			return "", true
+		}
+	}
+	for _, ep := range eps {
+		if kind, ok := endpointKind(ep); ok {
+			return kind, true
+		}
+	}
+	// Mistral's capability flags state the kind directly: a chat model
+	// is never guessed from its name, and the media flags name theirs.
+	caps := e.Capabilities.value
+	if flagSet(caps.CompletionChat) {
+		return "", true
+	}
+	if flagSet(caps.AudioSpeech) {
+		return enum.ModelTypeSpeech, true
+	}
+	if flagSet(caps.AudioTranscription) {
+		return enum.ModelTypeTranscription, true
+	}
+	if flagSet(caps.Embedding) {
+		return enum.ModelTypeEmbedding, true
+	}
+	tags := e.Metadata.value.Tags.value
+	for _, tag := range tags {
+		if kind, ok := catalogTagKinds[strings.ToLower(strings.TrimSpace(tag))]; ok {
+			return kind, true
+		}
+	}
+	for _, tag := range tags {
+		if strings.EqualFold(strings.TrimSpace(tag), "chat") {
+			return "", true
+		}
+	}
+	return "", false
+}
+
+// flagSet reads a tolerant optional bool: only a decoded true counts, and
+// an absent or foreign-shaped flag reads as unset.
+func flagSet(o optional[*bool]) bool {
+	return o.value != nil && *o.value
+}
+
+// catalogTagKinds maps an aggregator's metadata.tags vocabulary onto the
+// domain type.
+var catalogTagKinds = map[string]enum.ModelType{
+	"image-gen": enum.ModelTypeImage,
+	"video-gen": enum.ModelTypeVideo,
+	"tts":       enum.ModelTypeSpeech,
+	"stt":       enum.ModelTypeTranscription,
+	"embed":     enum.ModelTypeEmbedding,
+	"rerank":    enum.ModelTypeRerank,
+	"reranker":  enum.ModelTypeRerank,
+}
+
+// chatEndpoint reports whether an endpoint path is a leg a chat turn can
+// take — the completion-style paths.
+func chatEndpoint(ep string) bool {
+	return strings.Contains(ep, "/chat/completions") || strings.Contains(ep, "/completions") ||
+		strings.Contains(ep, "/messages") || strings.Contains(ep, "/responses")
+}
+
+// endpointKind reads the model kind off one declared endpoint path.
+func endpointKind(ep string) (enum.ModelType, bool) {
+	ep = strings.ToLower(ep)
+	switch {
+	case strings.Contains(ep, "/images"):
+		return enum.ModelTypeImage, true
+	case strings.Contains(ep, "audio/speech"):
+		return enum.ModelTypeSpeech, true
+	case strings.Contains(ep, "audio/transcriptions"):
+		return enum.ModelTypeTranscription, true
+	case strings.Contains(ep, "embeddings"):
+		return enum.ModelTypeEmbedding, true
+	case strings.Contains(ep, "rerank"):
+		return enum.ModelTypeRerank, true
+	case strings.Contains(ep, "/videos"):
+		return enum.ModelTypeVideo, true
+	case strings.Contains(ep, "decisions") || strings.Contains(ep, "systemone"):
+		return enum.ModelTypeDecision, true
+	}
+	return "", false
 }
 
 // mediaOnly reports whether the declared endpoints serve the model on
@@ -289,12 +511,76 @@ func mediaOnly(endpoints []string) bool {
 		return false
 	}
 	for _, ep := range endpoints {
-		if strings.Contains(ep, "/chat/completions") || strings.Contains(ep, "/completions") ||
-			strings.Contains(ep, "/messages") || strings.Contains(ep, "/responses") {
+		if chatEndpoint(ep) {
 			return false
 		}
 	}
 	return true
+}
+
+// modelList is one list a provider keeps its models in.
+type modelList struct {
+	path  string
+	query string
+	// kind is what every entry of the list is; empty reads it off the entry.
+	kind enum.ModelType
+	// keep drops entries no adapter can run; nil keeps all.
+	keep func(catalogEntry, dservice.CatalogModel) bool
+}
+
+// modelLists is the table of model lists a host keeps, keyed by endpoint
+// host — never probed on a provider the table does not name. An entry
+// that states nothing new still reads its kind off the entry; a list
+// whose every entry is one kind declares it instead.
+func modelLists(endpoint string) []modelList {
+	switch {
+	case enum.OpenRouter.MatchesEndpoint(endpoint):
+		// OpenRouter lists only the models that answer in text unless asked
+		// for every output: the image, video, speech, transcription,
+		// embedding, rerank, and decision models are left out of /models
+		// otherwise, and name their kind as their output.
+		return []modelList{{path: "models", query: "output_modalities=all"}}
+	case enum.Venice.MatchesEndpoint(endpoint):
+		// Venice hides its media models behind type=all; only the kinds an
+		// adapter here can run are kept — its video, music, inpaint, and
+		// upscale entries stay out until one exists.
+		return []modelList{{path: "models", query: "type=all", keep: func(e catalogEntry, _ dservice.CatalogModel) bool {
+			switch strings.ToLower(e.Type.value) {
+			case "text", "image", "embedding", "tts", "asr", "decision":
+				return true
+			}
+			return false
+		}}}
+	case enum.PPQ.MatchesEndpoint(endpoint):
+		return []modelList{{path: "models", query: "type=all", keep: func(e catalogEntry, _ dservice.CatalogModel) bool {
+			switch strings.ToLower(e.Type.value) {
+			case "chat", "image", "embedding":
+				return true
+			}
+			return false
+		}}}
+	case enum.NanoGPT.MatchesEndpoint(endpoint) || enum.NanoGPTAPI.MatchesEndpoint(endpoint):
+		// NanoGPT keeps each media kind in its own list; /models?output_
+		// modalities=transcription is the only filtered view of the text
+		// list. The audio list mixes tools with speech, so only plain
+		// text-to-speech entries are kept.
+		return []modelList{
+			{path: "models"},
+			{path: "images/models", kind: enum.ModelTypeImage},
+			{path: "embedding-models", kind: enum.ModelTypeEmbedding},
+			{path: "rerank-models", kind: enum.ModelTypeRerank},
+			{path: "audio-models", kind: enum.ModelTypeSpeech, keep: func(e catalogEntry, m dservice.CatalogModel) bool {
+				// Only plain text-to-speech: the list also carries music,
+				// transcription, and voice tools no adapter here runs, and
+				// a TTS entry that also takes audio input is not one.
+				return strings.EqualFold(e.Category.value, "audio_tts") &&
+					len(m.InputModalities) == 1 && m.InputModalities[0] == enum.ModalityText
+			}},
+			{path: "models", query: "output_modalities=transcription&detailed=true", kind: enum.ModelTypeTranscription},
+		}
+	default:
+		return []modelList{{path: "models"}}
+	}
 }
 
 // idKinds are the names that mark a model that is not a chat model, for
@@ -307,10 +593,12 @@ var idKinds = []struct {
 }{
 	{enum.ModelTypeEmbedding, regexp.MustCompile(`(^|[-_/.:])embed(ding)?s?($|[-_/.:\d])`)},
 	{enum.ModelTypeRerank, regexp.MustCompile(`(^|[-_/.:])rerank(er)?s?($|[-_/.:\d])`)},
-	{enum.ModelTypeTranscription, regexp.MustCompile(`(^|[-_/.:])(whisper|transcribe|stt)($|[-_/.:\d])`)},
+	{enum.ModelTypeTranscription, regexp.MustCompile(`(^|[-_/.:])(whisper|transcribe|stt|asr)($|[-_/.:\d])`)},
 	{enum.ModelTypeSpeech, regexp.MustCompile(`(^|[-_/.:])tts($|[-_/.:\d])|text-to-speech`)},
-	{enum.ModelTypeImage, regexp.MustCompile(`(^|[-_/.:])(dall-e|gpt-image|imagen|flux|stable-diffusion|sdxl)`)},
-	{enum.ModelTypeVideo, regexp.MustCompile(`(^|[-_/.:])(sora|veo|kling)($|[-_/.:\d])`)},
+	// Video before image: "kling-image-to-video" names both, and the
+	// video word is the one that decides.
+	{enum.ModelTypeVideo, regexp.MustCompile(`(^|[-_/.:])(sora|veo|kling|seedance|hailuo|cogvideox|vidu)($|[-_/.:\d])|muse-video|to-video`)},
+	{enum.ModelTypeImage, regexp.MustCompile(`(^|[-_/.:])(dall-e|gpt-image|imagen|flux|stable-diffusion|sdxl|seedream|cogview|nano-banana)|(^|[-_/.:])image($|[-_/.:\d])`)},
 	{enum.ModelTypeDecision, regexp.MustCompile(`(^|[-_/.:])(decisions?|decide|decider|systemone)($|[-_/.:\d])`)},
 }
 
@@ -425,128 +713,146 @@ func (c *Catalog) ListModels(ctx context.Context, provider *aggregate.Provider, 
 		return mapCodexModels(infos, c.codexImageModels(ctx)), nil
 	}
 	family := provider.APIFamily()
-	base := strings.TrimRight(provider.Endpoint(), "/") + "/models"
+	lists := modelLists(provider.Endpoint())
+	if family == enum.APIGemini || family == enum.APIAnthropic {
+		// The extra lists are OpenAI-shaped; the vendor paths keep their
+		// own decode and their own single list, exactly as before.
+		lists = lists[:1]
+	}
 	models := make([]dservice.CatalogModel, 0)
 	seenIDs := make(map[string]bool)
-	seenPages := make(map[string]bool)
-	page := ""
-	for {
-		u, err := url.Parse(base)
-		if err != nil {
-			return nil, apperror.New(400, "invalid provider endpoint", err)
-		}
-		query := u.Query()
-		// OpenRouter lists only the models that answer in text unless asked
-		// for every output: the image, video, speech, transcription,
-		// embedding, rerank, and decision models are left out of /models
-		// otherwise, and name their kind as their output.
-		if enum.OpenRouter.MatchesEndpoint(provider.Endpoint()) {
-			query.Set("output_modalities", "all")
-		}
-		switch family {
-		case enum.APIAnthropic:
-			query.Set("limit", "1000")
-			if page != "" {
-				query.Set("after_id", page)
+	for _, ml := range lists {
+		seenPages := make(map[string]bool)
+		page := ""
+		for {
+			u, err := url.Parse(strings.TrimRight(provider.Endpoint(), "/") + "/" + ml.path)
+			if err != nil {
+				return nil, apperror.New(400, "invalid provider endpoint", err)
 			}
-		case enum.APIGemini:
-			query.Set("pageSize", "1000")
-			if page != "" {
-				query.Set("pageToken", page)
+			query := u.Query()
+			if ml.query != "" {
+				extra, err := url.ParseQuery(ml.query)
+				if err != nil {
+					return nil, apperror.New(400, "invalid provider endpoint", err)
+				}
+				for k, vs := range extra {
+					query[k] = vs
+				}
 			}
-		}
-		u.RawQuery = query.Encode()
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-		if err != nil {
-			return nil, apperror.New(400, "invalid provider endpoint", err)
-		}
-		req.Header.Set("User-Agent", wire.UserAgent())
-		if key := key; key != "" {
 			switch family {
 			case enum.APIAnthropic:
-				req.Header.Set("x-api-key", key)
+				query.Set("limit", "1000")
+				if page != "" {
+					query.Set("after_id", page)
+				}
 			case enum.APIGemini:
-				req.Header.Set("x-goog-api-key", key)
-			default:
-				req.Header.Set("Authorization", "Bearer "+key)
+				query.Set("pageSize", "1000")
+				if page != "" {
+					query.Set("pageToken", page)
+				}
 			}
-		}
-		if family == enum.APIAnthropic {
-			req.Header.Set("anthropic-version", "2023-06-01")
-		}
-		resp, err := c.client.Do(req)
-		if err != nil {
-			return nil, apperror.New(502, "could not fetch provider models", err)
-		}
-		if resp.StatusCode != http.StatusOK {
+			u.RawQuery = query.Encode()
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+			if err != nil {
+				return nil, apperror.New(400, "invalid provider endpoint", err)
+			}
+			req.Header.Set("User-Agent", wire.UserAgent())
+			if key := key; key != "" {
+				switch family {
+				case enum.APIAnthropic:
+					req.Header.Set("x-api-key", key)
+				case enum.APIGemini:
+					req.Header.Set("x-goog-api-key", key)
+				default:
+					req.Header.Set("Authorization", "Bearer "+key)
+				}
+			}
+			if family == enum.APIAnthropic {
+				req.Header.Set("anthropic-version", "2023-06-01")
+			}
+			resp, err := c.client.Do(req)
+			if err != nil {
+				return nil, apperror.New(502, "could not fetch provider models", err)
+			}
+			if resp.StatusCode != http.StatusOK {
+				resp.Body.Close()
+				return nil, apperror.New(502, fmt.Sprintf("provider model list failed (HTTP %d)", resp.StatusCode), fmt.Errorf("upstream status %d", resp.StatusCode))
+			}
+			var body struct {
+				Data   []optional[catalogEntry] `json:"data"`
+				Models []struct {
+					Name                       string   `json:"name"`
+					DisplayName                string   `json:"displayName"`
+					InputTokenLimit            int      `json:"inputTokenLimit"`
+					OutputTokenLimit           int      `json:"outputTokenLimit"`
+					SupportedGenerationMethods []string `json:"supportedGenerationMethods"`
+				} `json:"models"`
+				HasMore       bool   `json:"has_more"`
+				LastID        string `json:"last_id"`
+				NextPageToken string `json:"nextPageToken"`
+			}
+			err = json.NewDecoder(resp.Body).Decode(&body)
 			resp.Body.Close()
-			return nil, apperror.New(502, fmt.Sprintf("provider model list failed (HTTP %d)", resp.StatusCode), fmt.Errorf("upstream status %d", resp.StatusCode))
-		}
-		var body struct {
-			Data   []catalogEntry `json:"data"`
-			Models []struct {
-				Name                       string   `json:"name"`
-				DisplayName                string   `json:"displayName"`
-				InputTokenLimit            int      `json:"inputTokenLimit"`
-				OutputTokenLimit           int      `json:"outputTokenLimit"`
-				SupportedGenerationMethods []string `json:"supportedGenerationMethods"`
-			} `json:"models"`
-			HasMore       bool   `json:"has_more"`
-			LastID        string `json:"last_id"`
-			NextPageToken string `json:"nextPageToken"`
-		}
-		err = json.NewDecoder(resp.Body).Decode(&body)
-		resp.Body.Close()
-		if err != nil {
-			return nil, apperror.New(502, "invalid provider model list: "+err.Error(), err)
-		}
-		if family == enum.APIGemini && body.Models == nil ||
-			family != enum.APIGemini && body.Data == nil {
-			return nil, apperror.New(502, "invalid provider model list: model array missing", fmt.Errorf("model array missing"))
-		}
-		if family == enum.APIGemini {
-			for _, entry := range body.Models {
-				if len(entry.SupportedGenerationMethods) > 0 {
-					chat := slices.Contains(entry.SupportedGenerationMethods, "generateContent")
-					if !chat {
-						continue
+			if err != nil {
+				return nil, apperror.New(502, "invalid provider model list: "+err.Error(), err)
+			}
+			if family == enum.APIGemini && body.Models == nil ||
+				family != enum.APIGemini && body.Data == nil {
+				return nil, apperror.New(502, "invalid provider model list: model array missing", fmt.Errorf("model array missing"))
+			}
+			if family == enum.APIGemini {
+				for _, entry := range body.Models {
+					if len(entry.SupportedGenerationMethods) > 0 {
+						chat := slices.Contains(entry.SupportedGenerationMethods, "generateContent")
+						if !chat {
+							continue
+						}
+					}
+					id := strings.TrimPrefix(entry.Name, "models/")
+					if id != "" && !seenIDs[id] {
+						models = append(models, dservice.CatalogModel{
+							ID:            id,
+							Name:          entry.DisplayName,
+							ContextWindow: entry.InputTokenLimit,
+							OutputLimit:   entry.OutputTokenLimit,
+						})
+						seenIDs[id] = true
 					}
 				}
-				id := strings.TrimPrefix(entry.Name, "models/")
-				if id != "" && !seenIDs[id] {
-					models = append(models, dservice.CatalogModel{
-						ID:            id,
-						Name:          entry.DisplayName,
-						ContextWindow: entry.InputTokenLimit,
-						OutputLimit:   entry.OutputTokenLimit,
-					})
-					seenIDs[id] = true
-				}
-			}
-			page = body.NextPageToken
-		} else {
-			for _, entry := range body.Data {
-				if entry.ID != "" && !seenIDs[entry.ID] {
-					models = append(models, entry.toCatalogModel())
-					seenIDs[entry.ID] = true
-				}
-			}
-			if family == enum.APIAnthropic && body.HasMore {
-				if body.LastID == "" {
-					return nil, apperror.New(502, "invalid provider model pagination", fmt.Errorf("cursor missing"))
-				}
-				page = body.LastID
+				page = body.NextPageToken
 			} else {
-				page = ""
+				for _, entry := range body.Data {
+					e := entry.value
+					if e.ID.value == "" || seenIDs[e.ID.value] {
+						continue
+					}
+					m := e.toCatalogModel()
+					if ml.keep != nil && !ml.keep(e, m) {
+						continue
+					}
+					if ml.kind != "" {
+						m.ModelType = ml.kind
+					}
+					models = append(models, m)
+					seenIDs[e.ID.value] = true
+				}
+				if family == enum.APIAnthropic && body.HasMore {
+					if body.LastID == "" {
+						return nil, apperror.New(502, "invalid provider model pagination", fmt.Errorf("cursor missing"))
+					}
+					page = body.LastID
+				} else {
+					page = ""
+				}
 			}
+			if page == "" {
+				break
+			}
+			if seenPages[page] {
+				return nil, apperror.New(502, "invalid provider model pagination", fmt.Errorf("repeated cursor"))
+			}
+			seenPages[page] = true
 		}
-		if page == "" {
-			break
-		}
-		if seenPages[page] {
-			return nil, apperror.New(502, "invalid provider model pagination", fmt.Errorf("repeated cursor"))
-		}
-		seenPages[page] = true
 	}
 	return models, nil
 }

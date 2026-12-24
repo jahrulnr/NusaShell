@@ -29,6 +29,7 @@ type oneShotRuntime struct {
 	promptErr  error
 	answer     string
 	model      string
+	telemetry  *valueobject.AgentTurnTelemetry
 	session    string
 	approvals  []string
 	discards   [][2]string
@@ -39,7 +40,7 @@ func (r *oneShotRuntime) Exclusive(ctx context.Context, _ string, fn func(contex
 	return fn(ctx)
 }
 
-func (r *oneShotRuntime) Prompt(_ context.Context, p dservice.AgentPrompt, _ event.TurnEventHandler, approve dservice.Approver) error {
+func (r *oneShotRuntime) Prompt(_ context.Context, p dservice.AgentPrompt, onEvent event.TurnEventHandler, approve dservice.Approver) error {
 	r.mu.Lock()
 	r.prompt = p
 	r.prompts++
@@ -82,6 +83,12 @@ func (r *oneShotRuntime) Prompt(_ context.Context, p dservice.AgentPrompt, _ eve
 	}
 	msg.SetAuthor(valueobject.Author{AgentID: p.Agent.ID(), ModelID: model})
 	p.Conversation.Append(msg)
+	r.mu.Lock()
+	telemetry := r.telemetry
+	r.mu.Unlock()
+	if onEvent != nil && telemetry != nil {
+		onEvent(event.NewAgentFinishedEvent(enum.FinishReasonStop, valueobject.Usage{}, *telemetry, nil))
+	}
 	return nil
 }
 
@@ -172,6 +179,21 @@ func TestOneShotRunsATrowlessThrowawaySession(t *testing.T) {
 	}
 	if len(deleted) != 1 || deleted[0] != convID {
 		t.Fatalf("command reports dropped = %v for %s", deleted, convID)
+	}
+}
+
+// The result's model is the one the finished event reports the agent
+// served with; the reply author's model stands in when it reports none
+// (the fixture above answers "fake-smart" with no event).
+func TestOneShotModelIsTheServedModel(t *testing.T) {
+	rt, repo := oneShotFixture(t)
+	rt.telemetry = &valueobject.AgentTurnTelemetry{Model: "claude-opus-5-6"}
+	res, err := OneShot(t.Context(), repo, rt, OneShotRequest{AgentID: "util", User: "hi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Model != "claude-opus-5-6" {
+		t.Fatalf("model = %q, want the served claude-opus-5-6", res.Model)
 	}
 }
 

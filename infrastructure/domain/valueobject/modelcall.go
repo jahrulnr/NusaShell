@@ -25,10 +25,10 @@ func CutErrorMessage(s string) string {
 // ModelCall is one recorded model call — a provider request the harness
 // made, or one agent turn — the telemetry row behind the owner's usage
 // pages. Token counters follow the Usage convention: Input is the
-// UNCACHED input count. CostUSD is nil when the call carried no cost: a
-// harness call on a model with no price set (all four rates zero), or an
-// agent turn whose agent reports none — an agent row otherwise holds the
-// agent-reported per-turn cost in USD.
+// UNCACHED input count. CostUSD is nil when no price is known: a harness
+// call on a model with no price set (all four rates zero), or an agent
+// turn whose agent reports none, that no estimate has priced since — an
+// agent row otherwise holds the agent-reported per-turn cost in USD.
 type ModelCall struct {
 	ID             int64
 	At             time.Time
@@ -52,8 +52,11 @@ type ModelCall struct {
 	// output never feeds cost.
 	OutputEstimated bool
 	CostUSD         *float64
-	DurationMS      int64
-	TTFTMS          int64
+	// CostEstimated marks CostUSD as estimated from a public price list,
+	// because neither the provider nor the agent reported a price.
+	CostEstimated bool
+	DurationMS    int64
+	TTFTMS        int64
 	// OutputSpanMS is the measured basis of an agent turn's speed estimate:
 	// the first visible answer-text update to the last one. 0 when the text
 	// arrived in fewer than two updates, so no speed can be derived from it.
@@ -74,6 +77,8 @@ type AgentTurnTelemetry struct {
 	TTFTMS         int64
 	OutputEstimate int
 	OutputSpanMS   int64
+	// Model is the model the agent reports it served the prompt with; empty when it reports none.
+	Model string
 }
 
 // callPurposeKey tags a context with the purpose of the model calls made
@@ -132,6 +137,8 @@ type UsageTotals struct {
 	Output     int64
 	CostUSD    float64
 	Priced     int64
+	// Estimated counts calls whose cost is an estimate; a subset of Priced.
+	Estimated  int64
 	DurationMS int64
 	TTFTMS     int64
 	TTFTCount  int64
@@ -173,6 +180,13 @@ type PurposeUsage struct {
 type ThreadUsage struct {
 	ConversationID string
 	UsageTotals
+}
+
+// UnpricedModel names one runtime/model pair with calls an estimate may price.
+type UnpricedModel struct {
+	Runtime   enum.Runtime
+	RuntimeID string
+	Model     string
 }
 
 // UsageReport is the full telemetry aggregation over one window: the
