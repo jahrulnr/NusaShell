@@ -389,7 +389,7 @@ adapter.
 | `LLMUserType` | `origin`, `system` | Real user input vs system payload (compaction checkpoints are `system`) |
 | `ToolPermission` | `system`, `agent`, `general` | Who may invoke a `ToolSchema` |
 | `FinishReason` | `stop`, `tool_calls`, `length`, `content_filter`, `interrupted` | Normalized turn end; `length` means tool arguments may be truncated and must not be executed; `interrupted` is a caller cancel, never a provider verdict |
-| `Effort` | `default`, `none`, `low`, `medium`, `high`, `xhigh`, `max` | `IsUnset()` = `""` or `default` → omit from the wire; `max` requires validating model support first |
+| `Effort` | `default`, `none`, `low`, `medium`, `high`, `xhigh`, `max` | `IsUnset()` = `""` or `default` → omit from the wire; a level the wire has is sent as chosen, and pickers offer only the catalog's declared levels when there are any |
 | `Modality` | `text`, `image`, `audio`, `video`, `file` | Content kinds for `AcceptsInput`/`AcceptsOutput` and `Attachment.Modality()` |
 | `ModelType` | `text`, `embedding`, `video`, `image`, `speech`, `music`, `transcription`, `audio`, `rerank`, `decision` | Catalog categorization matching OpenRouter's model categories |
 | `TurnEventKind` | `delta`, `reasoning`, `tool_call`, `tool_output`, `finished`, `error` | Which payload a `TurnEvent` carries |

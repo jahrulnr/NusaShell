@@ -12809,7 +12809,7 @@ components:
 
     Model:
       type: object
-      required: [id, promptCacheTtl, addedBy, free]
+      required: [id, promptCacheTtl, addedBy, free, listed]
       description: |
         One catalog entry. Generation parameters that are unset are simply
         absent — "absent" means "don't send" and lets the provider default
@@ -12839,8 +12839,10 @@ components:
           enum: [auto, concise, detailed]
           description: |
             How detailed the published thinking summary should be; sent as
-            `reasoning.summary` on the `responses` surface only. Absent asks
-            for `auto` when an effort is set and for nothing otherwise.
+            `reasoning.summary` on `responses`, and on `completion` only to
+            OpenRouter (`openrouter.ai`). Never sent with effort `none`.
+            Absent asks for `auto` on `responses` when an effort is set and
+            for nothing otherwise.
         verbosity:
           type: string
           enum: [low, medium, high]
@@ -12927,6 +12929,17 @@ components:
           type: boolean
           readOnly: true
           description: True only for a declared zero rate card with no other charges.
+        listed:
+          type: boolean
+          readOnly: true
+          description: True when the chat model picker offers this entry.
+        away:
+          type: string
+          enum: [cloud_provider, forwards, cloud_model]
+          readOnly: true
+          description: |
+            Why a project with **Local models only** cannot use this model.
+            Absent when it can. Not part of the write model.
         inputModalities:
           type: array
           items: { $ref: "#/components/schemas/Modality" }
@@ -12980,8 +12993,10 @@ components:
           enum: [auto, concise, detailed]
           description: |
             How detailed the published thinking summary should be; sent as
-            `reasoning.summary` on the `responses` surface only. Absent asks
-            for `auto` when an effort is set and for nothing otherwise.
+            `reasoning.summary` on `responses`, and on `completion` only to
+            OpenRouter (`openrouter.ai`). Never sent with effort `none`.
+            Absent asks for `auto` on `responses` when an effort is set and
+            for nothing otherwise.
         verbosity:
           type: string
           enum: [low, medium, high]

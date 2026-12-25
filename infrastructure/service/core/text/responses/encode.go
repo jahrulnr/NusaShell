@@ -78,11 +78,6 @@ func encodeRequest(conv *aggregate.Conversation, model entity.Model, stream bool
 	// provider validates what it receives.
 	summary := model.ReasoningSummary().String()
 	if e := model.Effort(); !e.IsUnset() && e != enum.EffortNone {
-		effort := e.String()
-		switch e {
-		case enum.EffortXHigh, enum.EffortMax:
-			effort = "high" // no wire equivalent — clamp to the ceiling
-		}
 		// Effort already implies a reasoning model — a non-reasoning
 		// model rejects effort the same with or without summary. Asking
 		// for the auto summary is what makes its reasoning visible;
@@ -91,7 +86,7 @@ func encodeRequest(conv *aggregate.Conversation, model entity.Model, stream bool
 		if summary == "" {
 			summary = enum.ReasoningSummaryAuto.String()
 		}
-		body.Reasoning = &ReasoningBody{Effort: effort, Summary: summary}
+		body.Reasoning = &ReasoningBody{Effort: e.String(), Summary: summary}
 	} else if summary != "" && e != enum.EffortNone {
 		// The owner asked for a summary without picking an effort.
 		body.Reasoning = &ReasoningBody{Summary: summary}

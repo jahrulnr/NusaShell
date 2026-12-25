@@ -398,7 +398,15 @@ func dropTornTail(f *os.File) error {
 		}
 		return nil
 	}
-	if err := f.Truncate(start); err != nil {
+	return cutTail(f, start)
+}
+
+// cutTail shortens an append-mode file to size and makes that durable. It
+// cuts by path: on Windows an O_APPEND handle has no right to shorten its
+// file, so f.Truncate is refused there. The caller's f stays usable — an
+// append always lands on the new end.
+func cutTail(f *os.File, size int64) error {
+	if err := os.Truncate(f.Name(), size); err != nil {
 		return err
 	}
 	return f.Sync()

@@ -140,7 +140,11 @@ func CanRead(path string) bool {
 // environ and cmdline. Paths missing on the host are skipped by
 // IgnoreIfMissing.
 var (
-	roSystemDirs  = []string{"/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/etc", "/opt", "/sys", "/dev"}
+	roSystemDirs = []string{"/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/etc", "/opt", "/sys", "/dev"}
+	// roEtcTargets are the /etc files that are often symlinks out of /etc: a
+	// rule on the link grants the file it names. systemd-resolved, for one,
+	// keeps resolv.conf under /run, and without it no name resolves.
+	roEtcTargets  = []string{"/etc/resolv.conf"}
 	roProcFiles   = []string{"/proc/cpuinfo", "/proc/meminfo", "/proc/stat", "/proc/loadavg", "/proc/uptime", "/proc/version", "/proc/filesystems"}
 	rwSystemFiles = []string{"/dev/null", "/dev/zero", "/dev/full", "/dev/tty", "/dev/random", "/dev/urandom"}
 	rwSystemDirs  = []string{"/dev/pts", "/dev/shm"}
@@ -150,6 +154,7 @@ func pathRules(p Policy, selfProc string) ([]landlock.Rule, error) {
 	roDirs := append(append([]string{}, roSystemDirs...), "/proc/sys", selfProc)
 	var roFiles, rwDirs []string
 	roFiles = append(roFiles, roProcFiles...)
+	roFiles = append(roFiles, roEtcTargets...)
 	rwFiles := append([]string{}, rwSystemFiles...)
 	rwDirs = append(rwDirs, rwSystemDirs...)
 	rwDirs = append(rwDirs, p.ReadWrite...)

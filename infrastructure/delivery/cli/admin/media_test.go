@@ -254,7 +254,7 @@ func TestCreateSavesOutputAndRetriesCollision(t *testing.T) {
 	dir := t.TempDir()
 	oldNow, oldRandom := mediaNow, mediaRandom
 	t.Cleanup(func() { mediaNow, mediaRandom = oldNow, oldRandom })
-	mediaNow = func() time.Time { return time.Date(2026, 12, 20, 10, 11, 12, 0, time.FixedZone("JKT", 7*60*60)) }
+	mediaNow = func() time.Time { return time.Date(2026, 12, 20, 10, 11, 12, 0, time.Local) }
 	first := []byte{0, 0, 0, 1}
 	second := []byte{0, 0, 0, 2}
 	mediaRandom = bytes.NewReader(append(first, second...))

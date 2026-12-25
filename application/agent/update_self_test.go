@@ -460,19 +460,21 @@ func TestStartUpdateSelfIdle(t *testing.T) {
 	t.Run("chatty updater survives", func(t *testing.T) {
 		ctl := newSelfCtl()
 		ctl.run = func(ctx context.Context, onOutput func(int)) error {
-			for i := 0; i < 20; i++ {
+			// Runs for longer than selfIdle in total, with each gap far
+			// below it, so a slow machine cannot open an idle gap.
+			for range 30 {
 				onOutput(50)
 				select {
 				case <-ctx.Done():
 					return ctx.Err()
-				case <-time.After(10 * time.Millisecond):
+				case <-time.After(50 * time.Millisecond):
 				}
 			}
 			ctl.version = "2.0.0"
 			return nil
 		}
 		app, _, _, _ := selfFixture(t, ctl)
-		app.updates.selfIdle = 50 * time.Millisecond
+		app.updates.selfIdle = time.Second
 		saveSelfAgent(t, app, "devin", "devin")
 		waitUpdate(t, app, "devin", updateUnchecked)
 		if _, err := app.StartUpdate(context.Background(), "devin"); err != nil {

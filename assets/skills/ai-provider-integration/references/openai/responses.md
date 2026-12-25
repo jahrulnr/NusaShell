@@ -39,7 +39,9 @@ maintaining legacy code.
 - `store: true` (default) persists the response server-side, enabling
   `previous_response_id` chaining. `store: false` for zero-data-retention —
   then send full history each turn.
-- `reasoning.effort`: `minimal|low|medium|high` — reasoning models only.
+- `reasoning.effort`: `none|minimal|low|medium|high|xhigh|max` — reasoning
+  models only, and each model takes a subset (`xhigh`/`max` on newer ones);
+  an unsupported value is a `400`, not remapped.
   `reasoning.summary`: `auto|concise|detailed` (model support varies — do not
   send for models without reasoning-summary support).
 - `text.verbosity`: `low|medium|high` — GPT-5-family output length control;

@@ -100,9 +100,16 @@ func copyStream(src, dst, srcDir, dstDir string) error {
 	}
 	from := "file://" + filepath.Join(srcDir, toolOutputDir) + string(filepath.Separator)
 	to := "file://" + filepath.Join(dstDir, toolOutputDir) + string(filepath.Separator)
+	// A stored line holds the path as JSON text, where a Windows separator
+	// and characters such as & are escaped.
+	quoted, err := json.Marshal(from)
+	if err != nil {
+		return err
+	}
+	stored := quoted[1 : len(quoted)-1]
 	out := make([][]byte, 0, len(lines))
 	for _, line := range lines {
-		if !bytes.Contains(line, []byte(from)) {
+		if !bytes.Contains(line, stored) {
 			out = append(out, line)
 			continue
 		}

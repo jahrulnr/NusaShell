@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -28,6 +29,19 @@ const WorkloadSlice = "nusashellworkloads.slice"
 // Manager vocabulary (systemd-run, systemctl, busctl, memory.events)
 // stays inside this file.
 
+// keepArgv is the option that makes systemd-run pass a scope's command as it
+// is. systemd 254 added the option with expansion off for scopes, and a later
+// release (seen in 259, Ubuntu 26.04) turned it on, so systemd-run replaces
+// every ${...} meant for the command's own shell. Older releases never expand
+// and refuse the option, so systemd-run itself is asked whether it knows it.
+var keepArgv = sync.OnceValue(func() []string {
+	const option = "--expand-environment=no"
+	if _, code, err := scopeExec("systemd-run", option, "--version"); err != nil || code != 0 {
+		return nil
+	}
+	return []string{option}
+})
+
 // ScopeArgv wraps argv in a transient user scope inside slice, with the
 // scope's OOM policy: "kill" ends every process of the scope when the
 // kernel runs out of memory, "continue" ends only the process it
@@ -35,14 +49,14 @@ const WorkloadSlice = "nusashellworkloads.slice"
 // garbage-collects the unit once it dies. The memory bound lives on the
 // instance slice above the lease's, not on the scope.
 func ScopeArgv(slice, unit, oomPolicy string, argv []string) []string {
-	return append([]string{
+	scope := append([]string{
 		"systemd-run", "--user", "--scope",
 		"--slice=" + slice,
 		"--unit=" + unit + ".scope",
 		"--collect", "--quiet",
 		"-p", "OOMPolicy=" + oomPolicy,
-		"--",
-	}, argv...)
+	}, keepArgv()...)
+	return append(append(scope, "--"), argv...)
 }
 
 // scopeExecTimeout bounds every user-manager call — a wedged bus must

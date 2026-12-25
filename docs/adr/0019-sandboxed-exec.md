@@ -68,7 +68,10 @@ type Policy struct {
   finds 0.
 - **Filesystem: deny by default.**
   - Read-only: `/usr`, `/bin`, `/sbin`, `/lib`, `/lib32`, `/lib64`,
-    `/etc`, `/opt`, `/sys`, `/dev`, plus `Policy.ReadOnly`.
+    `/etc`, `/opt`, `/sys`, `/dev`, plus `Policy.ReadOnly`. The file that
+    `/etc/resolv.conf` points to is granted too, and nothing else beside it:
+    systemd-resolved keeps it under `/run`, and without it a confined command
+    cannot resolve a name.
   - `/proc` is **not** granted whole: `/proc/<pid>/environ` and
     `/proc/<pid>/cmdline` of every process of the same user, the server
     included, would be readable, and the server's environment can hold

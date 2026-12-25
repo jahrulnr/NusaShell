@@ -82,6 +82,14 @@ func encodeRequest(conv *aggregate.Conversation, model entity.Model, stream bool
 		}
 		body.Extra["verbosity"] = json.RawMessage(`"` + v.String() + `"`)
 	}
+	// OpenRouter takes the summary detail beside reasoning_effort; OpenAI's
+	// own chat completions has no such field, so no other host is sent it.
+	if v := model.ReasoningSummary(); v != "" && model.Effort() != enum.EffortNone && enum.OpenRouter.MatchesEndpoint(endpoint) {
+		if body.Extra == nil {
+			body.Extra = map[string]json.RawMessage{}
+		}
+		body.Extra["reasoning"] = json.RawMessage(`{"summary":"` + v.String() + `"}`)
+	}
 	// An upstream pin routes an aggregator request to one named backend —
 	// no silent fallback to a provider the user did not pick.
 	if up := model.Upstream(); up != "" && enum.OpenRouter.MatchesEndpoint(endpoint) {

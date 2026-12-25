@@ -166,7 +166,10 @@ immediately and one instance serves all providers (`completion.go`).
   or disabled tools are filtered before marshal.
 - Generation parameters are `*T` fields with `omitempty` throughout: unset
   means "provider default," and a zero is never sent. `enum.Effort` maps to
-  `reasoning_effort` only when `IsUnset()` is false. `max_tokens` is emitted
+  `reasoning_effort` only when `IsUnset()` is false. A model's
+  `reasoningSummary` rides as `reasoning: {"summary": …}` to OpenRouter
+  only, beside `reasoning_effort`, and never with effort `none`: OpenAI's
+  own chat completions has no summary field. `max_tokens` is emitted
   as `max_completion_tokens`; `top_k` is an OpenRouter extension that the
   compatible wire tolerates.
 - `prompt_cache_key` is the conversation id on every chat-completions
@@ -422,8 +425,10 @@ Streaming is named SSE: text/reasoning deltas stream live,
 loop closes on it rather than waiting for server EOF), with accumulated
 `output_item.done` items as a fallback. `status: "incomplete"` +
 `max_output_tokens` maps to finish reason `length`. Effort maps to
-`reasoning.effort` with `xhigh`/`max` clamped to `high` — the wire ceiling —
-and asks for `reasoning.summary: "auto"` as well so the reasoning actually
+`reasoning.effort` exactly as chosen, `xhigh` and `max` included — which
+levels a model takes is the model's own rule, and an unsupported one comes
+back as the provider's `400` — and asks for `reasoning.summary: "auto"` as
+well so the reasoning actually
 surfaces to the user rather than running silently.
 
 **Attachments cost no upload unless they have to.** An `input_file` part on

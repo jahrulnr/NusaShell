@@ -37,7 +37,7 @@ jobs:
       - name: Install actionlint
         run: go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
       - name: Check workflows
-        run: actionlint .github/workflows/*.yml
+        run: '"$(go env GOPATH)/bin/actionlint" .github/workflows/*.yml'
       - run: npm ci
         working-directory: desktop
       - run: npm test

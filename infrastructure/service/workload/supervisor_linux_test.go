@@ -505,3 +505,28 @@ func TestSurvivesNewKillPlusNormalExitIsNotLeaseKill(t *testing.T) {
 		t.Fatal("a new kill with a normal exit must not report the lease kill")
 	}
 }
+
+// A command's own ${...} and $$ reach its shell untouched: newer systemd
+// releases expand both in a scope's command line unless told not to.
+func TestSupervisorRealScopeKeepsShellExpansions(t *testing.T) {
+	sup, _, _ := newRealScopeSupervisor(t, 64<<20, "25%")
+	lease, err := sup.Lease(dservice.WorkloadEndsWhole)
+	if err != nil {
+		t.Fatalf("lease: %v", err)
+	}
+	var out bytes.Buffer
+	cmd := exec.Command("/bin/sh", "-c", `p=dir/file; echo "${p%/*} ${p##*/} ${unset:-default}"; test "$$" -gt 0 && echo pid`)
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := lease.Start(cmd); err != nil {
+		lease.Finish(nil)
+		t.Fatalf("start: %v", err)
+	}
+	err = cmd.Wait()
+	lease.Finish(err)
+	if err != nil {
+		t.Fatalf("wait: %v (%s)", err, out.String())
+	}
+	if got, want := out.String(), "dir file default\npid\n"; got != want {
+		t.Fatalf("output = %q, want %q", got, want)
+	}
+}

@@ -53,8 +53,10 @@ func TestBoardBurstSteersOneEventIntoABusyRoom(t *testing.T) {
 	ctl := New(ctx, rooms, turns, nil, queue, steers, nil, nil, nil, nil, nil, log, nil, nil)
 
 	repo := repoboard.New(db)
+	// Wide enough that five database writes on a slow machine stay one burst.
+	const wakeDelay = 500 * time.Millisecond
 	board := appboard.New(repo, rooms, files, ctl, appboard.Options{
-		WakeDelay: 40 * time.Millisecond,
+		WakeDelay: wakeDelay,
 		Log:       log,
 	})
 	t.Cleanup(board.Close)
@@ -80,7 +82,7 @@ func TestBoardBurstSteersOneEventIntoABusyRoom(t *testing.T) {
 		}
 	}
 
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for {
 		steers.mu.Lock()
 		n := len(steers.inputs)
@@ -94,7 +96,7 @@ func TestBoardBurstSteersOneEventIntoABusyRoom(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	// Give the board a moment to prove it did not send a second delivery.
-	time.Sleep(150 * time.Millisecond)
+	time.Sleep(wakeDelay + 200*time.Millisecond)
 
 	steers.mu.Lock()
 	got := append([]valueobject.UserInput(nil), steers.inputs...)

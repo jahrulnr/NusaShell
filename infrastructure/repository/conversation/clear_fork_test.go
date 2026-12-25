@@ -359,7 +359,9 @@ func TestPublishCarriesMetaBeforeRename(t *testing.T) {
 // pin, the agent session, the agent title, and accumulated usage. The source is
 // never modified, and deleting the copy leaves it intact.
 func TestForkCopiesHistoryAndDropsRoomBindings(t *testing.T) {
-	repo := newRepo(t).(*ConversationRepository)
+	// JSON escapes the & in this folder's name, as it does every separator of
+	// a Windows path; the copy must still find the reference.
+	repo := NewConversationRepository(filepath.Join(t.TempDir(), "rooms & more"))
 	src := roomWithHistory(t, repo, "c_src")
 
 	// A message whose attachment lives in the room's own tool-output folder:

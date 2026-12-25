@@ -294,10 +294,7 @@ func dropTornStreamTail(f *os.File) error {
 		}
 		return nil
 	}
-	if err := f.Truncate(start); err != nil {
-		return err
-	}
-	return f.Sync()
+	return cutTail(f, start)
 }
 
 // readStreamJournalFile slurps the journal with the same tail tolerance

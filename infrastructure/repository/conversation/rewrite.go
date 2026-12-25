@@ -167,12 +167,7 @@ func (r *ConversationRepository) RewriteFrom(ctx context.Context, convID, msgID 
 			// The parked names must be durable before the publish: after
 			// it they are the only copies of their eras until the payload
 			// wins.
-			if d, err := os.Open(dir); err == nil {
-				parkErr = d.Sync()
-				_ = d.Close()
-			} else {
-				parkErr = err
-			}
+			parkErr = syncJournalDir(dir)
 		}
 		if parkErr != nil {
 			rollback()

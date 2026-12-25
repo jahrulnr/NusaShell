@@ -431,8 +431,8 @@ function SignInView({ view }) {
 }
 
 function stripModel(m) {
-  // variant is derived from the model id on read; the write schema refuses it.
-  const { listed, free, variant, ...rest } = m;
+  // Read-only facts the server derives; the write schema refuses them.
+  const { listed, free, variant, away, ...rest } = m;
   // An empty or unknown token is not a declaration. Absent clears it.
   if (rest.promptCacheTtl !== '5m' && rest.promptCacheTtl !== '1h') delete rest.promptCacheTtl;
   // requestUsd is server-owned like free/listed: the write schema is
@@ -875,9 +875,10 @@ function ModelRow({ model: m, providerStyle, onChange, onRemove }) {
           options=${[{ value: 'default', text: 'Provider default' }, ...EFFORTS.map((e) => ({ value: e, text: e[0].toUpperCase() + e.slice(1) }))]}
           onChange=${(v) => put('effort', v === 'default' ? '' : v)} />
       </label>
-      ${(m.style || providerStyle) === 'responses' && html`<label class="flex flex-col gap-1">
+      ${['responses', 'completion'].includes(m.style || providerStyle) && html`<label class="flex flex-col gap-1">
         <span class="text-xs text-muted">Thinking summary</span>
         <${Select} label="Thinking summary" value=${m.reasoningSummary || ''} options=${REASONING_SUMMARIES} onChange=${(v) => put('reasoningSummary', v)} />
+        ${(m.style || providerStyle) === 'completion' && html`<span class="text-xs text-faint">Sent to OpenRouter only.</span>`}
       </label>`}
       ${['responses', 'completion'].includes(m.style || providerStyle) && html`<label class="flex flex-col gap-1">
         <span class="text-xs text-muted">Answer verbosity</span>
