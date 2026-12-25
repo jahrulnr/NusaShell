@@ -1,5 +1,5 @@
 // Small shared primitives: popover, dialog, select, spinner, state blocks.
-import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
+import { html, useEffect, useErrorBoundary, useLayoutEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import SlimSelect from '/vendor/slim-select/slimselect.es.js';
 import { state, emit, useStore, dismissToast, answerNameConflict, setNameConflictAll } from '../lib/store.js';
 import { chooseSide } from '../lib/placement.js';
@@ -548,6 +548,23 @@ export function ErrorBlock({ title = 'Something went wrong', message, onRetry, c
       ${onRetry && html`<${Button} onClick=${onRetry}>Retry</${Button}>`}
     </div>
   </div>`;
+}
+
+// PageBoundary keeps a page that throws while rendering from taking the app
+// down with it: the navigation around it stays usable, and going to another
+// route renders again. route is the store's route object, new per navigation.
+export function PageBoundary({ route, children }) {
+  const failedAt = useRef(null);
+  const [error, reset] = useErrorBoundary((e) => {
+    failedAt.current = route;
+    console.error(e);
+  });
+  if (error && failedAt.current === route) {
+    return html`<div class="h-full flex items-center justify-center px-4">
+      <${ErrorBlock} class="max-w-md w-full" title="This page could not be shown" message=${error.message || String(error)} onRetry=${reset} />
+    </div>`;
+  }
+  return children;
 }
 
 export function Toasts() {

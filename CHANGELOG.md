@@ -8,6 +8,10 @@ NusaShell Desktop releases separately; its notes are in [desktop/CHANGELOG.md](d
 
 ## [Unreleased]
 
+### Fixed
+
+- **Settings → About no longer freezes when an update is available.** Showing the release notes crashed the page, so the update button never appeared and nothing else could be clicked. A page that fails to render now shows its error with **Retry**, and the rest of the app keeps working. Versions 0.2.0 and 0.2.1 are affected; no data change.
+
 ## [0.2.1] - 2026-12-25
 
 ### Added

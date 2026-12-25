@@ -235,6 +235,9 @@ not-found view (`MissingView`).
   a thread's first, the server drops the thread, so the view goes back to
   the home composer with the text, the model choice in the thread-settings chip, and the project, and
   the error as a toast.
+- **Page errors.** A page that throws while rendering shows its error with
+  *Retry* inside `PageBoundary` (`components/ui.js`); the sidebar, settings
+  navigation, and dialogs stay usable, and another route renders again.
 - **Reconnects.** Live turns re-watch from their last `seq`; a send still
   waiting for `turn.opened` has unknown delivery, so its text returns to the
   draft with a warning; such commands are never replayed automatically. A

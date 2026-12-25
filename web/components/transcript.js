@@ -242,8 +242,9 @@ export function Markdown({ text, room, class: cls = '', quote = false }) {
   // its key moves when a label does, which re-renders the blocks that link it.
   const mention = mentionIndex(useStore().convs.items, room);
   // "#N" links only exist for a room whose project the board knows — a
-  // projectless room's ticket index is the empty one and links nothing.
-  const ticket = ticketIndex(paneProjectId(room));
+  // projectless room's ticket index is the empty one and links nothing, and
+  // so does prose shown outside any room, such as release notes.
+  const ticket = ticketIndex(room ? paneProjectId(room) : '');
   useLayoutEffect(() => { renderInto(ref.current, text, { conversationId, mention, ticket }); }, [text, conversationId, mention.key, ticket.key]);
   useEffect(() => () => ref.current && disposeTree(ref.current), []);
   return html`<div ref=${ref} class=${cx('md', cls)} data-quote=${quote ? '' : undefined} onClick=${(e) => onMarkdownClick(e, room)} onKeyDown=${openDiagramKey}></div>`;

@@ -5,7 +5,7 @@ import { start } from './lib/chat.js';
 import { api, setCsrf, onUnauthenticated, errorText } from './lib/api.js';
 import { keySignInCallbackPath, finishKeySignIn } from './lib/keysignin.js';
 import { LoginView } from './components/login.js';
-import { Spinner, ErrorBlock } from './components/ui.js';
+import { Spinner, ErrorBlock, PageBoundary } from './components/ui.js';
 import { Sidebar } from './components/sidebar.js';
 import { ChatView, HomeView, MissingView } from './components/chat.js';
 import { SettingsView, SettingsNav } from './components/settings.js';
@@ -75,7 +75,7 @@ function App() {
         <div class="w-[min(300px,86vw)] h-full border-r border-line shadow-pop">${drawerNav}</div>
         <button class="flex-1 bg-black/50" aria-label="Close sidebar" onClick=${close}></button>
       </div>`}
-      <main class="flex-1 min-w-0 h-full">${view}</main>
+      <main class="flex-1 min-w-0 h-full"><${PageBoundary} route=${s.route}>${view}</${PageBoundary}></main>
       <${FilePreview} />
       <${ProjectEditor} />
       <${Toasts} />

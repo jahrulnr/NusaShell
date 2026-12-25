@@ -761,7 +761,7 @@ test('the Embedding backfill box is off when the server sends no leaf', async ()
 // Settings → About: the Desktop section is the server's word. It renders
 // only while the Desktop picture says enabled, and its install button only
 // when the server says this platform can install.
-async function renderAbout(desktopUpdate) {
+async function renderAbout(desktopUpdate, coreUpdate = {}) {
   const proto = Object.getPrototypeOf(doc.createElement('div'));
   proto.showModal = function showModal() { this.open = true; };
   proto.close = function close() { this.open = false; };
@@ -772,7 +772,7 @@ async function renderAbout(desktopUpdate) {
   state.projects = { items: [], status: 'ready', error: null };
   while (state.toasts[0]) dismissToast(state.toasts[0].id);
   state.route = { view: 'settings', section: 'about' };
-  state.update = { enabled: true, current: '0.2.0', installable: true };
+  state.update = { enabled: true, current: '0.2.0', installable: true, ...coreUpdate };
   state.desktopUpdate = desktopUpdate;
   mockApi({ 'GET /api/skills': [404, { code: 'not_found', detail: 'no such skill' }] });
   const host = doc.createElement('div');
@@ -807,6 +807,50 @@ test('About offers the Desktop install when the server says it can run', async (
     const install = [...doc.querySelectorAll('button')].find((el) => el.textContent.includes('Install & reopen'));
     assert.ok(install, 'the Install & reopen button is missing');
     assert.ok(!doc.body.textContent.includes('sudo apt'), 'an installable Desktop showed the fallback command');
+  } finally {
+    render(null, host);
+    host.remove();
+    state.update = null;
+    state.desktopUpdate = null;
+  }
+});
+
+
+test('About renders a core update and its release notes outside a room', async () => {
+  const host = await renderAbout({ enabled: false, current: '' }, {
+    available: true, installable: true, latest: '0.2.1',
+    notes: '### Added\n\n- **Thing** (#415)',
+  });
+  try {
+    await until(() => doc.body.textContent.includes('Thing'), 'the core release notes did not render');
+    assert.ok(doc.body.textContent.includes('Update to 0.2.1'), 'the core update title is missing');
+    const install = [...doc.querySelectorAll('button')].find((el) => el.textContent.includes('Install & restart'));
+    assert.ok(install, 'the Install & restart button is missing');
+    assert.ok(doc.body.textContent.includes('#415'), 'the ticket number in the notes is missing');
+    assert.equal(doc.querySelector('a[data-ticket]'), null, 'release notes outside a room linked a ticket');
+  } finally {
+    render(null, host);
+    host.remove();
+    state.update = null;
+    state.desktopUpdate = null;
+  }
+});
+
+test('About renders a Desktop update and its release notes outside a room', async () => {
+  const host = await renderAbout({
+    enabled: true, available: true, installable: true,
+    current: '0.2.0', latest: '0.2.1',
+    releaseUrl: 'https://github.test/r/desktop-v0.2.1',
+    checkedAt: '2026-10-28T01:00:00Z', installCommand: '', error: '',
+    notes: '### Added\n\n- **Thing** (#415)',
+  });
+  try {
+    await until(() => doc.body.textContent.includes('Thing'), 'the Desktop release notes did not render');
+    assert.ok(doc.body.textContent.includes('Update to 0.2.1'), 'the Desktop update title is missing');
+    const install = [...doc.querySelectorAll('button')].find((el) => el.textContent.includes('Install & reopen'));
+    assert.ok(install, 'the Install & reopen button is missing');
+    assert.ok(doc.body.textContent.includes('#415'), 'the ticket number in the notes is missing');
+    assert.equal(doc.querySelector('a[data-ticket]'), null, 'release notes outside a room linked a ticket');
   } finally {
     render(null, host);
     host.remove();
