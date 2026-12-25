@@ -78,7 +78,7 @@ jobs:
           deb=$(find "$RUNNER_TEMP/deb" -name 'NusaShell-Desktop-*-linux-amd64.deb' | head -n 1)
           scripts/build-apt-repo.sh docs-src/site/apt "$deb"
       - uses: actions/configure-pages@v6.0.0
-      - uses: actions/upload-pages-artifact@v5.0.0
+      - uses: actions/upload-pages-artifact@v5.0.1
         with:
           name: github-pages-${{ github.run_id }}-${{ github.run_attempt }}
           path: docs-src/site
