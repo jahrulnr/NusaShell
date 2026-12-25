@@ -301,15 +301,20 @@ Core running, exactly like quit.
 when threads work, with a chat popup beside it. It is off until the owner
 turns it on in Settings → Desktop pet or in the tray.
 
-- **Where it runs.** Linux on X11 (`petsSupported`). Native Wayland gives
-  a window neither a position nor an outline of its own, so the tray item
-  is absent there and the Settings page says so.
+- **Where it runs.** Windows, macOS, and Linux on X11 (`petsSupported`).
+  Native Wayland gives a window neither a position nor an outline of its
+  own, so the tray item is absent there and the Settings page says so. The
+  macOS paths have never run on a Mac.
 - **Click-through is the window's shape.** `pet.js` reports the outline of
   the current animation and `companion.cjs` cuts the window to it with
   `BrowserWindow.setShape`. Outside that outline the window does not exist
   for the pointer. `setIgnoreMouseEvents(true, { forward: true })` is not a
   substitute on X11: it swallows presses on transparent pixels. Without a
   compositor, transparent pixels inside the outline draw black.
+- **macOS has no `setShape`.** There main checks the cursor against the
+  same outline every 30 ms and turns `setIgnoreMouseEvents` on or off. The
+  window is a panel, so a click on it leaves the app in front where it is;
+  the chat popup and the main window ask for the focus themselves.
 - **Activity.** Main holds one `/api/ws` socket and reads only
   `conversation.activity`: thinking while any turn is live, then a
   six-second reaction to one that finished or failed. A turn the owner

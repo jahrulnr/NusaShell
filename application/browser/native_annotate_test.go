@@ -3,6 +3,7 @@ package appbrowser
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -226,9 +227,9 @@ func TestNativeAnnotateModeRefusals(t *testing.T) {
 	}
 }
 
-// Annotate on a native tab runs describe → paint → png screenshot →
-// badge removal, in the chromedp order, and stores the pick like the
-// chromedp path does.
+// Annotate on a native tab runs describe → chrome hidden → paint → png
+// screenshot → badge removal → chrome shown, in the chromedp order, and
+// stores the pick like the chromedp path does.
 func TestNativeAnnotateSequence(t *testing.T) {
 	app, conn, _, _ := nativeFixture(t)
 	annotateStoresOn(t, app)
@@ -262,20 +263,154 @@ func TestNativeAnnotateSequence(t *testing.T) {
 	if pick.Marker != 2 || pick.PickID == "" || pick.Upload == "" {
 		t.Fatalf("pick = %+v", pick)
 	}
-	if got := namesOf(nb.calls); strings.Join(got, ",") != "List,Evaluate,Evaluate,Screenshot,Evaluate" {
+	if got := namesOf(nb.calls); strings.Join(got, ",") != "List,Evaluate,Evaluate,Evaluate,Screenshot,Evaluate,Evaluate" {
 		t.Fatalf("port calls = %v", got)
 	}
-	if len(evals) != 3 {
+	if len(evals) != 5 {
 		t.Fatalf("evals = %v", evals)
 	}
 	if evals[0] != pagescript.AnnotateDescribeAt(10, 20) {
 		t.Fatalf("first eval = %q", evals[0][:80])
 	}
-	if !strings.Contains(evals[1], pagescript.AnnotateMarkerPaint) || !strings.HasSuffix(evals[1], ",2)") {
-		t.Fatalf("paint eval = %q", evals[1][:120])
+	if evals[1] != pagescript.AnnotateChromeHide {
+		t.Fatalf("hide eval = %q", evals[1][:80])
 	}
-	if evals[2] != pagescript.AnnotateMarkerRemove {
-		t.Fatalf("remove eval = %q", evals[2][:80])
+	if !strings.Contains(evals[2], pagescript.AnnotateMarkerPaint) || !strings.HasSuffix(evals[2], ",2)") {
+		t.Fatalf("paint eval = %q", evals[2][:120])
+	}
+	if evals[3] != pagescript.AnnotateMarkerRemove {
+		t.Fatalf("remove eval = %q", evals[3][:80])
+	}
+	if evals[4] != pagescript.AnnotateChromeShow {
+		t.Fatalf("show eval = %q", evals[4][:80])
+	}
+}
+
+// A region and a page mark run the same sequence with PageInfo as the
+// first evaluation instead of the hit-test describe.
+func TestNativeAnnotateSequenceRegionPage(t *testing.T) {
+	for _, tc := range []struct {
+		kind string
+		in   AnnotateInput
+	}{
+		{"region", AnnotateInput{Kind: "region", X: 5, Y: 6, Width: 100, Height: 50, Marker: 3}},
+		{"page", AnnotateInput{Kind: "page", Marker: 4}},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			app, conn, _, _ := nativeFixture(t)
+			annotateStoresOn(t, app)
+			ctx := context.Background()
+			nb := conn.live(t)
+			if _, err := app.Navigate(ctx, "c1", "https://a.test/"); err != nil {
+				t.Fatal(err)
+			}
+			descriptor := `{"missed":false,"selector":"","tagName":"","name":"","rect":{"x":0,"y":0,"width":800,"height":600}}`
+			var evals []string
+			nb.evalFunc = func(expr string, _, _ bool) (json.RawMessage, error) {
+				evals = append(evals, expr)
+				if expr == pagescript.AnnotatePageInfo {
+					return json.RawMessage(descriptor), nil
+				}
+				return json.RawMessage("null"), nil
+			}
+			nb.shot = []byte("PNG-BYTES")
+			nb.reset()
+
+			if _, err := app.Annotate(ctx, "c1", tc.in); err != nil {
+				t.Fatal(err)
+			}
+			if got := namesOf(nb.calls); strings.Join(got, ",") != "List,Evaluate,Evaluate,Evaluate,Screenshot,Evaluate,Evaluate" {
+				t.Fatalf("port calls = %v", got)
+			}
+			if len(evals) != 5 {
+				t.Fatalf("evals = %v", evals)
+			}
+			if evals[0] != pagescript.AnnotatePageInfo {
+				t.Fatalf("first eval = %q", evals[0][:80])
+			}
+			if evals[1] != pagescript.AnnotateChromeHide {
+				t.Fatalf("hide eval = %q", evals[1][:80])
+			}
+			if !strings.Contains(evals[2], pagescript.AnnotateRegionPaint) {
+				t.Fatalf("paint eval = %q", evals[2][:120])
+			}
+			if evals[3] != pagescript.AnnotateMarkerRemove || evals[4] != pagescript.AnnotateChromeShow {
+				t.Fatalf("tail evals = %q %q", evals[3][:80], evals[4][:80])
+			}
+		})
+	}
+}
+
+// A failed chrome hide fails the mark: no badge paint, no screenshot —
+// but the badge removal and the chrome show still run, so the page is
+// never left veiled.
+func TestNativeAnnotateChromeHideFails(t *testing.T) {
+	app, conn, _, _ := nativeFixture(t)
+	annotateStoresOn(t, app)
+	ctx := context.Background()
+	nb := conn.live(t)
+	if _, err := app.Navigate(ctx, "c1", "https://a.test/"); err != nil {
+		t.Fatal(err)
+	}
+	descriptor := `{"missed":false,"selector":"button#go","tagName":"button","name":"Go","rect":{"x":1,"y":2,"width":30,"height":14}}`
+	var evals []string
+	nb.evalFunc = func(expr string, _, _ bool) (json.RawMessage, error) {
+		evals = append(evals, expr)
+		if expr == pagescript.AnnotateDescribeAt(10, 20) {
+			return json.RawMessage(descriptor), nil
+		}
+		if expr == pagescript.AnnotateChromeHide {
+			return nil, errors.New("hide failed")
+		}
+		return json.RawMessage("null"), nil
+	}
+	nb.shot = []byte("PNG-BYTES")
+	nb.reset()
+
+	if _, err := app.Annotate(ctx, "c1", AnnotateInput{Kind: "element", X: 10, Y: 20, Marker: 2}); err == nil {
+		t.Fatal("annotate succeeded despite the failed hide")
+	}
+	if nb.called("Screenshot") {
+		t.Fatal("screenshot ran after the hide failed")
+	}
+	for _, e := range evals {
+		if strings.Contains(e, pagescript.AnnotateMarkerPaint) || strings.Contains(e, pagescript.AnnotateRegionPaint) {
+			t.Fatalf("badge painted after the hide failed: %q", e[:120])
+		}
+	}
+	if len(evals) != 4 || evals[0] != pagescript.AnnotateDescribeAt(10, 20) ||
+		evals[1] != pagescript.AnnotateChromeHide || evals[2] != pagescript.AnnotateMarkerRemove ||
+		evals[3] != pagescript.AnnotateChromeShow {
+		t.Fatalf("evals = %v", evals)
+	}
+}
+
+// A failed screenshot still fails the mark, and the badge removal and
+// the chrome show run on their own budget.
+func TestNativeAnnotateScreenshotFails(t *testing.T) {
+	app, conn, _, _ := nativeFixture(t)
+	annotateStoresOn(t, app)
+	ctx := context.Background()
+	nb := conn.live(t)
+	if _, err := app.Navigate(ctx, "c1", "https://a.test/"); err != nil {
+		t.Fatal(err)
+	}
+	descriptor := `{"missed":false,"selector":"button#go","tagName":"button","name":"Go","rect":{"x":1,"y":2,"width":30,"height":14}}`
+	nb.evalFunc = func(expr string, _, _ bool) (json.RawMessage, error) {
+		if expr == pagescript.AnnotateDescribeAt(10, 20) {
+			return json.RawMessage(descriptor), nil
+		}
+		return json.RawMessage("null"), nil
+	}
+	nb.failCall("Screenshot", errors.New("shot failed"))
+	nb.reset()
+
+	if _, err := app.Annotate(ctx, "c1", AnnotateInput{Kind: "element", X: 10, Y: 20, Marker: 2}); err == nil {
+		t.Fatal("annotate succeeded despite the failed screenshot")
+	}
+	evals := evalExprs(nb)
+	if len(evals) != 5 || evals[3] != pagescript.AnnotateMarkerRemove || evals[4] != pagescript.AnnotateChromeShow {
+		t.Fatalf("evals = %v", evals)
 	}
 }
 

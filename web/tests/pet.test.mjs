@@ -91,7 +91,7 @@ test('the page toggles, picks, and imports through the bridge, and follows a cha
 
 test('a display that cannot host the pet says so instead of offering controls', async () => {
   await mount(null);
-  assert.match(host.textContent, /needs Linux with an X11 session/);
+  assert.match(host.textContent, /needs the latest NusaShell Desktop on Windows, macOS, or Linux with an X11 session/);
   assert.equal(labelled('Show the pet'), undefined);
 });
 

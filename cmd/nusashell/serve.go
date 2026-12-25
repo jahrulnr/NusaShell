@@ -652,6 +652,8 @@ func serve(args []string, svc system.Service) (serveErr error) {
 			MarkerPaint:      pagescript.AnnotateMarkerPaint,
 			RegionPaint:      pagescript.AnnotateRegionPaint,
 			MarkerRemove:     pagescript.AnnotateMarkerRemove,
+			ChromeHide:       pagescript.AnnotateChromeHide,
+			ChromeShow:       pagescript.AnnotateChromeShow,
 		},
 	})
 	browsers.UseAnnotations(eng.uploads, eng.picks)

@@ -17,12 +17,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from sprite_layout import read_run_request
 
 
+def desktop_data() -> Path:
+    """NusaShell Desktop's data folder, where Electron puts it on each system."""
+    if override := os.environ.get("NUSASHELL_ELECTRON_USER_DATA"):
+        return Path(override)
+    if sys.platform == "win32":
+        config = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
+    elif sys.platform == "darwin":
+        config = Path.home() / "Library" / "Application Support"
+    else:
+        config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    return config / "nusashell-desktop"
+
+
 def default_destination(run: Path) -> Path:
     """The pet's folder in the library NusaShell Desktop lists in Settings."""
-    override = os.environ.get("NUSASHELL_ELECTRON_USER_DATA")
-    config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
-    desktop = Path(override) if override else config / "nusashell-desktop"
-    return desktop / "pets" / read_run_request(run)["pet_id"]
+    return desktop_data() / "pets" / read_run_request(run)["pet_id"]
 
 
 def is_lossless_webp(path: Path) -> bool:

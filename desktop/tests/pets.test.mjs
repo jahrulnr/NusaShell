@@ -5,8 +5,8 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { NOTICE_MIN_MS, NOTICE_MS, PHRASES, PetActivity, followActivity } from '../src/pets/activity.cjs';
-import { petsSupported } from '../src/pets/companion.cjs';
-import { PET_SIZE, gazeHeading, homePosition, keepInside, popupBounds } from '../src/pets/geometry.cjs';
+import { Companion, petsSupported } from '../src/pets/companion.cjs';
+import { PET_SIZE, gazeHeading, homePosition, insideOutline, keepInside, popupBounds } from '../src/pets/geometry.cjs';
 import { ANIMATIONS, BUILTIN_KEY, PetLibrary, webpSize } from '../src/pets/library.cjs';
 
 // ---------- library ----------
@@ -238,12 +238,153 @@ test('the gaze runs clockwise from up, and rests when the cursor is on the pet o
   assert.deepEqual([at(5, 5), at(0, -900)], [-1, -1]);
 });
 
-test('the pet needs an X11 display', () => {
+test('the pet runs on Windows, macOS, and an X11 display', () => {
   const x11 = { DISPLAY: ':1', XDG_SESSION_TYPE: 'x11' };
   const wayland = { DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0', XDG_SESSION_TYPE: 'wayland' };
   assert.equal(petsSupported({ platform: 'linux', env: x11 }), true);
   assert.equal(petsSupported({ platform: 'linux', env: wayland }), false);
   assert.equal(petsSupported({ platform: 'linux', env: wayland, ozonePlatform: 'x11' }), true);
   assert.equal(petsSupported({ platform: 'linux', env: {} }), false);
-  assert.equal(petsSupported({ platform: 'darwin', env: x11 }), false);
+  assert.equal(petsSupported({ platform: 'win32', env: {} }), true);
+  assert.equal(petsSupported({ platform: 'darwin', env: {} }), true);
+});
+
+test("insideOutline is the pet's clickable area", () => {
+  const rects = [{ x: 10, y: 20, width: 30, height: 4 }];
+  const on = (x, y) => insideOutline(rects, { x, y });
+  assert.equal(on(10, 20), true);
+  assert.equal(on(39, 23), true);
+  assert.equal(on(40, 20), false);
+  assert.equal(on(10, 24), false);
+  assert.equal(on(9, 20), false);
+  assert.equal(insideOutline([], { x: 10, y: 20 }), false);
+});
+
+// ---------- companion ----------
+
+// A Companion on a fake Electron: enough of the window, screen, session,
+// and app surface for show() and the click-through poll, recording the
+// calls the platform branches make. coreURL points at a dead port so the
+// activity socket fails fast; hide() at the end leaves nothing open.
+function companionFixture(t, platform) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pets-companion-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(root, 'data'), { recursive: true });
+  const workArea = { x: 0, y: 0, width: 1600, height: 1000 };
+  const cursor = { x: 0, y: 0 };
+  const windows = [];
+  class FakeWindow {
+    constructor(options) {
+      Object.assign(this, { options, x: options.x, y: options.y });
+      this.ipcHandlers = {};
+      this.ignoreCalls = [];
+      this.shapeCalls = [];
+      this.webContents = {
+        setWindowOpenHandler() {},
+        on() {},
+        send() {},
+        ipc: { on: (channel, handler) => { this.ipcHandlers[channel] = handler; } },
+      };
+      windows.push(this);
+    }
+    setAlwaysOnTop() {}
+    setVisibleOnAllWorkspaces() {}
+    setIgnoreMouseEvents(value) { this.ignoreCalls.push(value); }
+    setShape(rects) { this.shapeCalls.push(rects); }
+    getBounds() { return { x: this.x, y: this.y, width: this.options.width, height: this.options.height }; }
+    setBounds(bounds) { this.x = bounds.x; this.y = bounds.y; }
+    getPosition() { return [this.x, this.y]; }
+    showInactive() {}
+    isVisible() { return true; }
+    isDestroyed() { return false; }
+    isMinimized() { return false; }
+    restore() {}
+    focus() {}
+    hide() {}
+    destroy() {}
+    loadFile() { return Promise.resolve(); }
+    loadURL() { return Promise.resolve(); }
+    on() {}
+  }
+  const electron = {
+    app: { focus() {} },
+    BrowserWindow: FakeWindow,
+    Menu: { buildFromTemplate: () => ({ popup() {} }) },
+    screen: {
+      getPrimaryDisplay: () => ({ workArea }),
+      getDisplayNearestPoint: () => ({ workArea }),
+      getDisplayMatching: () => ({ workArea }),
+      getCursorScreenPoint: () => ({ ...cursor }),
+      on() {},
+      off() {},
+    },
+    session: { defaultSession: { cookies: { get: async () => [] } } },
+  };
+  const companion = new Companion({
+    electron,
+    coreURL: new URL('http://127.0.0.1:1/'),
+    dataDir: path.join(root, 'data'),
+    codexHome: path.join(root, 'codex'),
+    openMain: () => {},
+    webPreferences: {},
+    onChange: () => {},
+    platform,
+  });
+  t.after(() => companion.hide());
+  return { companion, cursor, windows };
+}
+
+test('on macOS the pet polls the cursor and switches click-through itself', (t) => {
+  const { companion, cursor, windows } = companionFixture(t, 'darwin');
+  companion.setEnabled(true);
+  const win = windows[0];
+  assert.equal(win.options.type, 'panel');
+  assert.equal(win.options.acceptFirstMouse, true);
+  assert.equal(win.ignoreCalls.at(-1), true);
+
+  const rects = [{ x: 0, y: 0, width: 100, height: 100 }];
+  win.ipcHandlers['pet:shape']({}, rects);
+  assert.equal(companion.outline, rects);
+  const at = (x, y) => { const b = win.getBounds(); cursor.x = b.x + x; cursor.y = b.y + y; };
+
+  at(50, 50);
+  companion.touch();
+  assert.equal(win.ignoreCalls.at(-1), false);
+  at(200, 250);
+  companion.touch();
+  assert.equal(win.ignoreCalls.at(-1), true);
+
+  const calls = win.ignoreCalls.length;
+  companion.touch();
+  companion.touch();
+  assert.equal(win.ignoreCalls.length, calls);
+
+  at(50, 50);
+  companion.touch();
+  assert.equal(win.ignoreCalls.at(-1), false);
+  win.ipcHandlers['pet:drag']({}, { x: 20, y: 20 });
+  at(900, 900);
+  const duringDrag = win.ignoreCalls.length;
+  companion.touch();
+  assert.equal(win.ignoreCalls.length, duringDrag);
+  assert.equal(win.ignoreCalls.at(-1), false);
+  win.ipcHandlers['pet:drag']({}, null);
+
+  companion.hide();
+  assert.equal(win.shapeCalls.length, 0);
+});
+
+test('on Windows and Linux the window keeps its shape instead', (t) => {
+  for (const platform of ['win32', 'linux']) {
+    const { companion, windows } = companionFixture(t, platform);
+    companion.setEnabled(true);
+    const win = windows.at(-1);
+    const rects = [{ x: 0, y: 0, width: 100, height: 100 }];
+    win.ipcHandlers['pet:shape']({}, rects);
+    assert.deepEqual(win.shapeCalls, [rects]);
+    assert.equal(win.ignoreCalls.length, 0);
+    assert.equal('type' in win.options, false);
+    assert.equal('acceptFirstMouse' in win.options, false);
+    companion.hide();
+  }
 });

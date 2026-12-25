@@ -7,33 +7,38 @@
 // Click-through is the window's shape. Outside setShape's rectangles the
 // window does not exist for the pointer, so a click beside the pet lands on
 // whatever is under it. setIgnoreMouseEvents(true, {forward: true}) is no
-// substitute on X11: it swallows the presses it should pass on.
+// substitute on X11: it swallows the presses it should pass on. macOS has no
+// setShape, so there touch() switches setIgnoreMouseEvents as the cursor
+// comes and goes.
 
 const fs = require('node:fs');
 const path = require('node:path');
 
 const { PetActivity, followActivity } = require('./activity.cjs');
-const { PET_SIZE, gazeHeading, homePosition, keepInside, popupBounds } = require('./geometry.cjs');
+const { PET_SIZE, gazeHeading, homePosition, insideOutline, keepInside, popupBounds } = require('./geometry.cjs');
 const { ANIMATIONS, BUILTIN_KEY, CELL, GAZE_ROW, PetLibrary } = require('./library.cjs');
 
 const POPUP_SIZE = Object.freeze({ width: 376, height: 640 });
 const POPUP_MIN = Object.freeze({ width: 340, height: 420 });
 const GAZE_POLL_MS = 100;
 const DRAG_POLL_MS = 16;
+const TOUCH_POLL_MS = 30;
 // Horizontal travel before a dragged pet turns the other way.
 const TURN_PX = 16;
 
 // petsSupported: the pet places itself on screen and cuts its own outline.
-// Native Wayland gives a window neither, so it takes an X11 display.
+// Native Wayland gives a window neither, so Linux takes an X11 display.
 function petsSupported({ platform = process.platform, env = process.env, ozonePlatform = '' } = {}) {
+  if (platform === 'win32' || platform === 'darwin') return true;
   if (platform !== 'linux' || !env.DISPLAY) return false;
   if (ozonePlatform) return ozonePlatform === 'x11';
   return env.XDG_SESSION_TYPE !== 'wayland' && !env.WAYLAND_DISPLAY;
 }
 
 class Companion {
-  constructor({ electron, coreURL, dataDir, codexHome, openMain, webPreferences, onChange }) {
+  constructor({ electron, coreURL, dataDir, codexHome, openMain, webPreferences, onChange, platform = process.platform }) {
     Object.assign(this, { electron, coreURL, openMain, webPreferences, onChange });
+    this.mac = platform === 'darwin';
     this.settingsFile = path.join(dataDir, 'pet.json');
     this.settings = { enabled: false, pet: BUILTIN_KEY, position: null, popup: null };
     try {
@@ -47,9 +52,12 @@ class Companion {
     this.activity = new PetActivity(() => this.pose());
     this.stopFollowing = null;
     this.gazeTimer = null;
+    this.touchTimer = null;
     this.dragTimer = null;
     this.drag = null;
     this.heading = -1;
+    this.outline = [];
+    this.touchable = true;
     this.onDisplays = () => this.settle();
   }
 
@@ -116,6 +124,8 @@ class Companion {
       focusable: false,
       skipTaskbar: true,
       hasShadow: false,
+      // A panel takes a click without bringing the app forward.
+      ...(this.mac ? { type: 'panel', acceptFirstMouse: true } : {}),
       show: false,
       title: 'NusaShell pet',
       webPreferences: {
@@ -131,7 +141,8 @@ class Companion {
     });
     this.window = win;
     win.setAlwaysOnTop(true, 'floating');
-    win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    // Without skipTransformProcessType macOS takes the app out of the Dock.
+    win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     win.webContents.on('will-navigate', (event) => event.preventDefault());
     win.webContents.ipc.on('pet:ready', () => {
@@ -139,7 +150,9 @@ class Companion {
       win.showInactive();
     });
     win.webContents.ipc.on('pet:shape', (_event, rects) => {
-      if (Array.isArray(rects) && rects.length > 0) win.setShape(rects);
+      if (!Array.isArray(rects) || rects.length === 0) return;
+      if (this.mac) this.outline = rects;
+      else win.setShape(rects);
     });
     win.webContents.ipc.on('pet:drag', (_event, grip) => {
       if (grip) this.startDrag(grip);
@@ -157,6 +170,12 @@ class Companion {
       console.error('[nusashell] pet window failed to load:', error.message);
     });
     this.gazeTimer = setInterval(() => this.gaze(), GAZE_POLL_MS);
+    if (this.mac) {
+      this.outline = [];
+      this.touchable = true;
+      this.touch();
+      this.touchTimer = setInterval(() => this.touch(), TOUCH_POLL_MS);
+    }
     screen.on('display-removed', this.onDisplays);
     screen.on('display-metrics-changed', this.onDisplays);
     this.stopFollowing = followActivity({
@@ -177,6 +196,7 @@ class Companion {
 
   halt() {
     clearInterval(this.gazeTimer);
+    clearInterval(this.touchTimer);
     clearInterval(this.dragTimer);
     this.drag = null;
     this.stopFollowing?.();
@@ -231,6 +251,18 @@ class Companion {
     if (heading === this.heading) return;
     this.heading = heading;
     this.pose();
+  }
+
+  // touch is click-through where setShape does not exist (macOS): the window
+  // takes the mouse only while the cursor is on the outline. A drag keeps it.
+  touch() {
+    if (!this.window || this.drag) return;
+    const { x, y } = this.window.getBounds();
+    const cursor = this.electron.screen.getCursorScreenPoint();
+    const touchable = insideOutline(this.outline, { x: cursor.x - x, y: cursor.y - y });
+    if (touchable === this.touchable) return;
+    this.touchable = touchable;
+    this.window.setIgnoreMouseEvents(!touchable);
   }
 
   // startDrag keeps the spot the owner pressed (grip) under the cursor,
@@ -298,6 +330,7 @@ class Companion {
     if (!this.popup) this.createPopup(conversationId);
     else if (conversationId) this.loadThread(conversationId);
     this.placePopup();
+    if (this.mac) this.electron.app.focus({ steal: true });
     this.popup.show();
     this.popup.focus();
   }

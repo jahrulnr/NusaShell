@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **The desktop pet runs on Windows and macOS.** Turn it on in Settings → Desktop pet or the tray, as on Linux. Clicks beside it reach the window behind on both. The macOS version has not been tested on a real Mac. Wayland is still not supported. No Core API or data change. (#416)
+
 ## [0.2.1] - 2026-12-25
 
 ### Added

@@ -93,6 +93,12 @@ if (!hasSingleInstanceLock) {
   app.on('window-all-closed', () => {
     app.quit();
   });
+
+  // macOS only: a click on the Dock icon brings back the window the pet
+  // stands in for.
+  app.on('activate', () => {
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) showMainWindow();
+  });
 }
 
 async function startApplication() {
@@ -153,7 +159,7 @@ async function startApplication() {
   });
   if (petsSupported({ ozonePlatform: app.commandLine.getSwitchValue('ozone-platform') })) {
     companion = new Companion({
-      electron: { BrowserWindow, Menu, screen, session },
+      electron: { app, BrowserWindow, Menu, screen, session },
       coreURL: applicationURL,
       dataDir: app.getPath('userData'),
       codexHome: process.env.CODEX_HOME || path.join(os.homedir(), '.codex'),
@@ -300,6 +306,7 @@ function stopBackend() {
 function showMainWindow() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   if (mainWindow.isMinimized()) mainWindow.restore();
+  if (process.platform === 'darwin') app.focus({ steal: true });
   mainWindow.show();
   mainWindow.focus();
 }

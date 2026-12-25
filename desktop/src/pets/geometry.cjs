@@ -40,6 +40,12 @@ function popupBounds(pet, area, size) {
   }, area);
 }
 
+// insideOutline tells whether a point of the window is on the pet: the test
+// macOS needs, where a window cannot be cut to a shape.
+function insideOutline(rects, { x, y }) {
+  return rects.some((rect) => x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height);
+}
+
 // gazeHeading is the pose looking at the cursor: 0 is up, clockwise in
 // sixteenths. -1 is no gaze — on top of the pet, or too far away to care.
 function gazeHeading(center, cursor) {
@@ -51,4 +57,4 @@ function gazeHeading(center, cursor) {
   return Math.floor((((degrees + 360) % 360) + 11.25) / 22.5) % 16;
 }
 
-module.exports = { PET_SIZE, gazeHeading, homePosition, keepInside, popupBounds };
+module.exports = { PET_SIZE, gazeHeading, homePosition, insideOutline, keepInside, popupBounds };

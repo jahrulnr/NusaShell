@@ -183,8 +183,8 @@ Never use the time target to skip blind direction QA, labeled semantics, continu
 
 Review the encoded 17-row WebP at pet size, including all eight run headings, the jump landing, loop timing, and the 16 gaze poses.
 
-`package_pet.py` installs into `${XDG_CONFIG_HOME:-~/.config}/nusashell-desktop/pets/<pet-id>/`. It refuses a folder that exists, so a repaired pet goes to a new one: pass `--destination` with another folder name beside it and leave the original there. Never write into a pet folder by hand.
+`package_pet.py` installs into `pets/<pet-id>/` under NusaShell Desktop's data folder and prints the path: `%APPDATA%\nusashell-desktop` on Windows, `~/Library/Application Support/nusashell-desktop` on macOS, `${XDG_CONFIG_HOME:-~/.config}/nusashell-desktop` on Linux. It refuses a folder that exists, so a repaired pet goes to a new one: pass `--destination` with another folder name beside it and leave the original there. Never write into a pet folder by hand.
 
-Show the owner the preview, then tell them to open **Settings → Desktop pet** and press **Use** on the new pet (reopen the page if it was already open). Pets run only in NusaShell Desktop on Linux with X11; elsewhere, hand over the pet folder. Remind them to put the image model's **Background** option back if they changed it.
+Show the owner the preview, then tell them to open **Settings → Desktop pet** and press **Use** on the new pet (reopen the page if it was already open). Pets run only in NusaShell Desktop, on Windows, macOS, and Linux with X11; elsewhere, hand over the pet folder. Remind them to put the image model's **Background** option back if they changed it.
 
 Keep the originals, job manifest, look mechanics, mirror decisions, and reviewed frames, which a later repair needs. In the run summary record the final validation, the visual review, output paths, image calls, repairs, and anything unresolved.

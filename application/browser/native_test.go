@@ -1024,6 +1024,8 @@ func testPageScripts() PageScripts {
 			MarkerPaint:      pagescript.AnnotateMarkerPaint,
 			RegionPaint:      pagescript.AnnotateRegionPaint,
 			MarkerRemove:     pagescript.AnnotateMarkerRemove,
+			ChromeHide:       pagescript.AnnotateChromeHide,
+			ChromeShow:       pagescript.AnnotateChromeShow,
 		},
 	}
 }

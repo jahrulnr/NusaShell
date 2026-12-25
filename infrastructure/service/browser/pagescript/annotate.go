@@ -168,6 +168,25 @@ return new Promise(function(res){var t=setTimeout(res,250);requestAnimationFrame
 // AnnotateMarkerRemove takes the painted badge down again.
 const AnnotateMarkerRemove = `(function(){var m=document.getElementById('__nusashell_marker');if(m)m.remove();return true})()`
 
+// AnnotateChromeHide makes the picker's own chrome — the pick outline and
+// the comment card — transparent for a screenshot. Transparent, not hidden:
+// a hidden textarea loses the focus while the owner types. One stylesheet
+// covers a card a new pick opens meanwhile, and a constructed one is not
+// subject to the page's content security policy. It answers after two
+// frames, like the badge paint, and does nothing where no picker is armed.
+const AnnotateChromeHide = `(function(){
+if(!window.__nusaAnnotatePicker)return true;
+if(!window.__nusaAnnotateVeil){
+	var s=new CSSStyleSheet();
+	s.replaceSync('#__nusaAnnotateOverlay,#__nusaAnnotateCard{opacity:0!important;transition:none!important}');
+	document.adoptedStyleSheets=[...document.adoptedStyleSheets,s];
+	window.__nusaAnnotateVeil=s;
+}
+return new Promise(function(res){var t=setTimeout(function(){res(true)},250);requestAnimationFrame(function(){requestAnimationFrame(function(){clearTimeout(t);res(true)})})});})()`
+
+// AnnotateChromeShow undoes AnnotateChromeHide.
+const AnnotateChromeShow = `(function(){var s=window.__nusaAnnotateVeil;if(s){document.adoptedStyleSheets=[...document.adoptedStyleSheets].filter(function(x){return x!==s});delete window.__nusaAnnotateVeil}return true})()`
+
 // AnnotateRegionPaint strokes a drawn region dashed, so it reads as a drawn
 // area rather than an element's box; a null rect (a page mark) paints only
 // the badge at the top of the viewport.
@@ -489,7 +508,8 @@ const AnnotatePicker = `(() => {
 // AnnotatePickerOff removes every listener the install added, takes the
 // overlay and the comment card down, and deletes the recorded pick and
 // its result. A picker installed by an older build stored the click
-// handler itself — it is removed too.
+// handler itself — it is removed too. It also shows the chrome again, in
+// case a capture never got to.
 const AnnotatePickerOff = `(() => {
   const p = window.__nusaAnnotatePicker;
   if (p && p.offs) {
@@ -504,6 +524,7 @@ const AnnotatePickerOff = `(() => {
   if (c) c.remove();
   delete window.__nusaAnnotate;
   delete window.__nusaAnnotateResult;
+` + AnnotateChromeShow + `;
   return true;
 })()`
 
@@ -517,7 +538,8 @@ const AnnotatePickerResultRead = `(window.__nusaAnnotateResult || null)`
 // AnnotatePickClear consumes the recorded pick and the card's answer —
 // the pending comment closed — so the picker's suppressed hover draws
 // again on the next pointer move. The badge and the card go down with
-// it, like MarkerRemove; the picker itself stays armed.
+// it, like MarkerRemove; the picker itself stays armed. It also shows
+// the chrome again, in case a capture never got to.
 const AnnotatePickClear = `(function(){
   delete window.__nusaAnnotate;
   delete window.__nusaAnnotateResult;
@@ -525,6 +547,7 @@ const AnnotatePickClear = `(function(){
   if (m) m.remove();
   var c = document.getElementById('__nusaAnnotateCard');
   if (c) c.remove();
+` + AnnotateChromeShow + `;
   return true;
 })()`
 

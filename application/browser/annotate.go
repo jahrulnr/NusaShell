@@ -194,7 +194,8 @@ func (a *App) nativeAnnotateScripts() (AnnotateScripts, error) {
 	}
 	an := s.Annotate
 	if an.DescribeAt == nil || an.PageInfo == "" || an.MarkerPaint == "" ||
-		an.RegionPaint == "" || an.MarkerRemove == "" || an.PickerClear == "" {
+		an.RegionPaint == "" || an.MarkerRemove == "" || an.PickerClear == "" ||
+		an.ChromeHide == "" || an.ChromeShow == "" {
 		return AnnotateScripts{}, errors.New("the native annotate scripts are not wired")
 	}
 	return an, nil
@@ -226,8 +227,9 @@ func annotateDescriptor(raw json.RawMessage) (valueobject.AnnotationDescriptor, 
 
 // nativeAnnotate is Session.Annotate over the bridge, in its order:
 // the room's mark guard, the hit-test describe (or page info), the
-// badge paint, a PNG capture, and the badge removed again — the pick
-// and image then store exactly like the chromedp path's.
+// picker's chrome hidden, the badge paint, a PNG capture, then the
+// badge removed and the chrome shown again — the pick and image then
+// store exactly like the chromedp path's.
 func (a *App) nativeAnnotate(ctx context.Context, convID string, kind enum.AnnotationKind, in AnnotateInput, nb dservice.NativeBrowser) (valueobject.AnnotationDescriptor, []byte, error) {
 	var d valueobject.AnnotationDescriptor
 	if kind == enum.AnnotationRegion && (in.Width <= 0 || in.Height <= 0) {
@@ -297,17 +299,27 @@ func (a *App) nativeAnnotate(ctx context.Context, convID string, kind enum.Annot
 		return d, nil, apperror.New(400, "unknown annotation kind "+kind.String(), nil)
 	}
 	d.Kind = kind
-	// The badge is cosmetic: a paint failure warns and the capture still
-	// answers, as the chromedp path does.
-	_, _ = a.nativeEval(mctx, convID, cur.ID, paint, nb)
-	img, _, err := nb.Screenshot(mctx, convID, cur.ID, "png")
-	// Its own budget: the capture may have spent mctx's, and the badge
-	// comes down even when the shot failed.
+	// The picker's card and outline are still open on the page. Unlike a
+	// missing badge, a picture with them in it is wrong, so a failed hide
+	// fails the mark.
+	var img []byte
+	_, err = a.nativeEval(mctx, convID, cur.ID, an.ChromeHide, nb)
+	if err == nil {
+		// The badge is cosmetic: a paint failure warns and the capture
+		// still answers, as the chromedp path does.
+		_, _ = a.nativeEval(mctx, convID, cur.ID, paint, nb)
+		if img, _, err = nb.Screenshot(mctx, convID, cur.ID, "png"); err != nil {
+			err = a.nativeDo(convID, cur.ID, err)
+		}
+	}
+	// Its own budget: the capture may have spent mctx's, and the page gets
+	// its card back even when the hide or the shot failed.
 	rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer rcancel()
 	_, _ = a.nativeEval(rctx, convID, cur.ID, an.MarkerRemove, nb)
-	rcancel()
+	_, _ = a.nativeEval(rctx, convID, cur.ID, an.ChromeShow, nb)
 	if err != nil {
-		return d, nil, a.nativeDo(convID, cur.ID, err)
+		return d, nil, err
 	}
 	return d, img, nil
 }

@@ -106,7 +106,7 @@ export function DesktopPet() {
     return html`<div>${header}<section class="rounded-xl border border-line bg-panel px-4 py-3.5" aria-busy="true">
       <div class="skeleton h-5 w-44 rounded"></div></section></div>`;
   }
-  if (data === null) return html`<div>${header}<p class="text-[13px] text-muted">Not available here yet. It needs Linux with an X11 session.</p></div>`;
+  if (data === null) return html`<div>${header}<p class="text-[13px] text-muted">Not available here. The pet needs the latest NusaShell Desktop on Windows, macOS, or Linux with an X11 session.</p></div>`;
 
   return html`<div>${header}
     <div class="flex flex-col gap-3">

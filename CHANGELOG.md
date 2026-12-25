@@ -8,8 +8,13 @@ NusaShell Desktop releases separately; its notes are in [desktop/CHANGELOG.md](d
 
 ## [Unreleased]
 
+### Changed
+
+- **The `hatch-pet` skill installs pets on Windows and macOS.** A finished pet now goes into NusaShell Desktop's own data folder on each system, so it shows up in Settings → Desktop pet there too; before, it always went to the Linux folder. The pet itself runs on Windows and macOS from the next NusaShell Desktop release. No data change. (#416)
+
 ### Fixed
 
+- **Annotation screenshots in NusaShell Desktop show only the page and the numbered mark.** The comment box and the green outline were in the picture too. They now blink out for a moment while it is taken; what you typed stays. No API or data change. (#417)
 - **Settings → About no longer freezes when an update is available.** Showing the release notes crashed the page, so the update button never appeared and nothing else could be clicked. A page that fails to render now shows its error with **Retry**, and the rest of the app keeps working. Versions 0.2.0 and 0.2.1 are affected; no data change.
 
 ## [0.2.1] - 2026-12-25

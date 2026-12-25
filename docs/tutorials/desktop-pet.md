@@ -4,8 +4,9 @@ The desktop pet is a small companion that stays on top of your other
 windows. It shows when your threads are working, and a click on it opens a
 chat without bringing up the whole app.
 
-It is part of NusaShell Desktop and needs Linux with an X11 session. A
-browser tab has no pet, and Wayland sessions are not supported yet.
+It is part of NusaShell Desktop, on Windows, macOS, and Linux with an X11
+session. A browser tab has no pet, and Wayland sessions are not supported
+yet. The macOS version has not been tested on a real Mac.
 
 ## Turn it on
 

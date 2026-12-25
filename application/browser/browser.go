@@ -111,6 +111,10 @@ type AnnotateScripts struct {
 	RegionPaint string
 	// MarkerRemove is the badge-removal expression.
 	MarkerRemove string
+	// ChromeHide and ChromeShow take the picker's outline and comment
+	// card out of a screenshot and bring them back.
+	ChromeHide string
+	ChromeShow string
 }
 
 // App drives the threads' browser sessions.

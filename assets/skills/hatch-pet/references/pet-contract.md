@@ -4,7 +4,7 @@ New hatches use a transparent, static, lossless WebP measuring 1536×3536 pixels
 
 Rows 9 and 10 hold the 16 clockwise screen-relative gaze headings in order, from 0° through 337.5° in 22.5° steps. Straight up is 0°. The 9-row standard sheet and 11-row registered gaze sheet are intermediates.
 
-Place the reviewed WebP and its manifest together in a fresh folder under `${XDG_CONFIG_HOME:-~/.config}/nusashell-desktop/pets/` using `package_pet.py`, which picks that folder by default. ChatGPT desktop reads the same format from `~/.codex/pets/`.
+Place the reviewed WebP and its manifest together in a fresh folder under `pets/` in NusaShell Desktop's data folder using `package_pet.py`, which picks that folder by default on every platform. ChatGPT desktop reads the same format from `~/.codex/pets/`.
 
 ```json
 {

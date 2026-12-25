@@ -189,3 +189,43 @@ func TestAnnotateDescribeAtFormatsCoordinates(t *testing.T) {
 		t.Fatalf("sanity: %s", got)
 	}
 }
+
+// The chrome veil names both picker elements, fades them with one
+// constructed stylesheet — never visibility, never removal — only while
+// a picker is armed, and the disarm and clear programs show them again.
+func TestAnnotateChromeVeil(t *testing.T) {
+	h := AnnotateChromeHide
+	for _, want := range []string{
+		"__nusaAnnotateOverlay",
+		"__nusaAnnotateCard",
+		"opacity:0!important",
+		"__nusaAnnotatePicker", // the armed check comes first
+		"adoptedStyleSheets",
+		"__nusaAnnotateVeil",
+		"CSSStyleSheet",
+	} {
+		if !strings.Contains(h, want) {
+			t.Errorf("chrome hide lacks %q", want)
+		}
+	}
+	for _, ban := range []string{"visibility", "remove()"} {
+		if strings.Contains(h, ban) {
+			t.Errorf("chrome hide uses %q — it must only fade", ban)
+		}
+	}
+	if strings.Index(h, "__nusaAnnotatePicker") > strings.Index(h, "adoptedStyleSheets") {
+		t.Error("chrome hide creates the sheet before checking the picker is armed")
+	}
+	s := AnnotateChromeShow
+	for _, want := range []string{"__nusaAnnotateVeil", "adoptedStyleSheets"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("chrome show lacks %q", want)
+		}
+	}
+	if !strings.Contains(AnnotatePickerOff, AnnotateChromeShow) {
+		t.Error("picker off does not show the chrome again")
+	}
+	if !strings.Contains(AnnotatePickClear, AnnotateChromeShow) {
+		t.Error("pick clear does not show the chrome again")
+	}
+}

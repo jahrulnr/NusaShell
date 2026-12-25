@@ -22,11 +22,13 @@
 //
 // Usage:
 //   xvfb-run -a -s '-screen 0 1600x1080x24' \
-//     node tests/desktop-native-e2e.mjs [--electron /path/to/electron] [--keep] [--only <prefix>]
+//     node tests/desktop-native-e2e.mjs [--electron /path/to/electron] [--core /path/to/nusashell] [--keep] [--only <prefix>]
 //
 // The script starts its own Xvfb when DISPLAY is unset. ELECTRON_PATH or
 // --electron selects the binary; the default is
-// node_modules/electron/dist/electron. Evidence lands in
+// node_modules/electron/dist/electron. --core names a prebuilt Core
+// binary and skips the go build — the default builds ./cmd/nusashell
+// into the run root. Evidence lands in
 // /tmp/opusflash/e2e-<timestamp>/ and the ext4 scratch is removed at the
 // end unless --keep/NUSASHELL_E2E_KEEP=1.
 
@@ -100,7 +102,9 @@ fs.mkdirSync(storageDir, { recursive: true });
 fs.mkdirSync(wsDir, { recursive: true });
 
 const keyFile = path.join(xdg, 'nusashell', 'desktop-bridge.key');
-const coreBin = path.join(e2eRoot, 'nusashell');
+// --core names a prebuilt Core; otherwise the run builds one into
+// e2eRoot. Either way coreBin is what startCore spawns.
+const coreBin = opt('--core') ? path.resolve(opt('--core')) : path.join(e2eRoot, 'nusashell');
 
 console.log(`evidence: ${evidenceDir}`);
 console.log(`scratch:  ${diskRoot} (storage; ext4)`);
@@ -1061,6 +1065,12 @@ const browserAnnotateRegion = (convID, x, y, width, height, marker) => httpJSON(
   `${coreOrigin()}/api/conversations/${convID}/browser/annotate`,
   { method: 'POST', headers: apiHeaders(),
     body: JSON.stringify({ kind: 'region', x, y, width, height, marker }) });
+// P417: the page mark takes no coordinates — the descriptor comes from
+// PageInfo, not a point.
+const browserAnnotatePage = (convID, marker) => httpJSON(
+  `${coreOrigin()}/api/conversations/${convID}/browser/annotate`,
+  { method: 'POST', headers: apiHeaders(),
+    body: JSON.stringify({ kind: 'page', marker }) });
 const browserProfile = (convID, profile) => httpJSON(
   `${coreOrigin()}/api/conversations/${convID}/browser/profile`,
   { method: 'PUT', headers: apiHeaders(), body: JSON.stringify({ profile }) });
@@ -1334,13 +1344,18 @@ try {
   console.log(`fixture:  ${fixtureOrigin}`);
   console.log(`provider: ${providerOrigin}`);
 
-  console.log('== build core ==');
-  fs.mkdirSync(path.dirname(coreBin), { recursive: true });
-  const build = spawnSync('go', ['build', '-o', coreBin, './cmd/nusashell'], {
-    cwd: repoRoot, encoding: 'utf8', timeout: 300000,
-  });
-  assert.equal(build.status, 0, `go build failed:\n${build.stdout}\n${build.stderr}`);
-  console.log(`core:     ${coreBin}`);
+  if (opt('--core')) {
+    assert.ok(fs.existsSync(coreBin), `--core ${coreBin} does not exist`);
+    console.log(`core:     ${coreBin} (--core, no build)`);
+  } else {
+    console.log('== build core ==');
+    fs.mkdirSync(path.dirname(coreBin), { recursive: true });
+    const build = spawnSync('go', ['build', '-o', coreBin, './cmd/nusashell'], {
+      cwd: repoRoot, encoding: 'utf8', timeout: 300000,
+    });
+    assert.equal(build.status, 0, `go build failed:\n${build.stdout}\n${build.stderr}`);
+    console.log(`core:     ${coreBin}`);
+  }
 
   corePort = await getFreePort();
   coreURL = coreOrigin();
@@ -2367,6 +2382,215 @@ try {
     assert.equal(off.body?.annotation?.armed, false,
       `disarm annotation: ${JSON.stringify(off.body?.annotation)}`);
     return `element annotate 201 (${el.body?.descriptor?.tagName}) + region annotate 201 (${rg.body?.descriptor?.kind}) → disarm`;
+  });
+
+  // ---------- P417: the mark screenshot must not contain the picker chrome ----------
+  //
+  // For each mark kind the same REST POST runs twice on /tall at
+  // scrollY 1500: once with the picker disarmed (baseline — no card, no
+  // outline) and once with a real pick's card open and answered in
+  // place ("half a sent", screenshot unticked). The pane left open
+  // posts its own annotate for every pick, so the armed POST retries
+  // its 409s; the saved PNGs must be pixel-identical — the card and the
+  // pick outline are chrome, not page. Afterwards the card keeps its
+  // text, its unticked box, its focus, and its opacity.
+  await check('P417-S1 annotation screenshot: no comment card, no outline, card survives', async () => {
+    const dir = path.join(CAPTURE_DIR, `p417-${stamp}`);
+    fs.mkdirSync(dir, { recursive: true });
+    const cdpWS = cdpBrowserWS('electron1.log');
+    assert.ok(cdpWS, 'no DevTools websocket URL in electron1.log');
+
+    // Self-contained: --only P417 skips the P327 scenarios, so the page,
+    // the scroll, and the pane are set up here.
+    const nav = await navigate(convA, `${fixtureOrigin}/tall`);
+    assert.equal(nav.status, 200, `nav /tall -> ${nav.status}`);
+    await waitTitle(convA, 'E2E Tall');
+    const scrolled = await p1Eval(convA, 'window.scrollTo(0, 1500); window.scrollY');
+    assert.equal(scrolled, 1500, `scrollTo -> ${scrolled}`);
+    const panePage = await openBrowserPane(cdpWS, convA);
+    const winId = shellWindowId(electron1.pid);
+
+    const pt = await p327TargetPoint();
+    assert.ok(pt && Number.isFinite(pt.x), `no #target point: ${JSON.stringify(pt)}`);
+    // One body per kind, shared by the baseline and the armed POST — the
+    // badge number and rect must match or the pixels cannot.
+    const rx = pt.x - 100, ry = pt.y - 60;
+    const marks = [
+      { kind: 'element', marker: 21,
+        body: { kind: 'element', x: pt.x, y: pt.y },
+        pick: async () => {
+          await p327Mouse('move', pt.x, pt.y);
+          await p327Mouse('press', pt.x, pt.y);
+          await p327Mouse('release', pt.x, pt.y);
+        },
+        finish: 'cancel' },
+      { kind: 'region', marker: 22,
+        body: { kind: 'region', x: rx, y: ry, width: 200, height: 120 },
+        pick: async () => {
+          await p327Mouse('move', rx, ry);
+          await p327Mouse('press', rx, ry);
+          await p327Mouse('move', pt.x + 100, pt.y + 60);
+          await p327Mouse('release', pt.x + 100, pt.y + 60);
+        },
+        finish: 'add' },
+      { kind: 'page', marker: 23,
+        body: { kind: 'page' },
+        pick: async () => {
+          await p327Mouse('move', pt.x, pt.y);
+          await p327Mouse('press', pt.x, pt.y);
+          await p327Mouse('release', pt.x, pt.y);
+        },
+        finish: 'cancel' },
+    ];
+
+    // The pane's own annotate for the pick holds the mark guard; retry
+    // the 409 for at most ten seconds.
+    const postMark = async (body, marker) => {
+      const deadline = Date.now() + 10000;
+      for (;;) {
+        const r = await httpJSON(`${coreOrigin()}/api/conversations/${convA}/browser/annotate`,
+          { method: 'POST', headers: apiHeaders(), body: JSON.stringify({ ...body, marker }) });
+        if (r.status !== 409 || Date.now() >= deadline) return r;
+        await delay(250);
+      }
+    };
+    const uploadPNG = (uploadId) => {
+      const upDir = path.join(storageDir, 'uploads', uploadId);
+      const file = fs.readdirSync(upDir).find((f) => f.endsWith('.png'));
+      assert.ok(file, `no png under ${upDir}`);
+      return path.join(upDir, file);
+    };
+    const pixelDiff = (a, b, out) => {
+      const res = spawnSync('compare', ['-metric', 'AE', a, b, out], { encoding: 'utf8' });
+      assert.equal(res.error, undefined, `compare failed: ${res.error}`);
+      const n = parseInt((res.stderr || '').trim().split(/\s+/).pop(), 10);
+      assert.ok(Number.isFinite(n), `compare gave no AE count: ${JSON.stringify(res.stderr)}`);
+      return n;
+    };
+    const cardState = () => p1Eval(convA, `(() => {
+      const h = document.getElementById('__nusaAnnotateCard');
+      const st = { missing: false, text: null, shotChecked: null, activeIsTA: false,
+        cardOpacity: null, overlayOpacity: null, veil: 'gone' };
+      if (!h || !h.shadowRoot) { st.missing = true; return st; }
+      const r = h.shadowRoot;
+      const ta = r.querySelector('.nac-ta');
+      const shot = r.querySelector('.nac-shot input');
+      const op = (id) => { const e = document.getElementById(id); return e ? getComputedStyle(e).opacity : null; };
+      st.text = ta ? ta.value : null;
+      st.shotChecked = shot ? shot.checked : null;
+      st.activeIsTA = !!(ta && r.activeElement === ta);
+      st.cardOpacity = op('__nusaAnnotateCard');
+      st.overlayOpacity = op('__nusaAnnotateOverlay');
+      st.veil = window.__nusaAnnotateVeil === undefined ? 'gone' : 'present';
+      return st;
+    })()`);
+    const finishCard = async (which) => {
+      const sel = which === 'add' ? '.nac-add' : '.nac-cancel';
+      await p1Eval(convA, `(() => {
+        const h = document.getElementById('__nusaAnnotateCard');
+        const b = h && h.shadowRoot && h.shadowRoot.querySelector('${sel}');
+        if (b) b.click();
+        return !!b;
+      })()`);
+      await waitFor('the comment card dismissed', async () =>
+        !(await p1Eval(convA, `!!document.querySelector('#__nusaAnnotateCard')`)), 10000, 200);
+      // The pane clears the pick on its next status poll after the
+      // card's answer; a clear that lands mid-mark is a server no-op,
+      // so give the poll and the REST round-trip room.
+      await waitFor('the native pick cleared', async () =>
+        !(await browserStatus(convA)).body?.annotation?.pick, 20000, 300);
+    };
+
+    // Phase 1 — baselines, picker disarmed. Phase 2 arms once and takes
+    // the three picks back to back: the page picker's seq climbs 1, 2, 3
+    // inside one install, and the open pane's dedup (nativePickSeq,
+    // handledResult) only accepts a pick whose seq grew — a disarm and
+    // re-arm between picks restarts it at 1, which the pane then mistakes
+    // for the pick it already answered.
+    const off = await browserAnnotateMode(convA, false);
+    assert.equal(off.status, 200, `disarm -> ${off.status}`);
+    const baselines = {};
+    for (const m of marks) {
+      const base = await postMark(m.body, m.marker);
+      assert.equal(base.status, 201, `${m.kind} baseline annotate -> ${base.status}: ${JSON.stringify(base.body).slice(0, 300)}`);
+      const baseOut = path.join(dir, `p417-${m.kind}-baseline.png`);
+      fs.copyFileSync(uploadPNG(base.body.upload), baseOut);
+      baselines[m.kind] = baseOut;
+    }
+
+    const arm = await browserAnnotateMode(convA, true);
+    assert.equal(arm.status, 200, `arm -> ${arm.status}: ${JSON.stringify(arm.body).slice(0, 200)}`);
+    assert.equal(arm.body?.annotation?.armed, true, `arm annotation: ${JSON.stringify(arm.body?.annotation)}`);
+
+    const uploadCount = () => fs.readdirSync(path.join(storageDir, 'uploads')).length;
+    const results = [];
+    for (const [i, m] of marks.entries()) {
+      const seq = i + 1;
+      const uploadsBefore = uploadCount();
+      await m.pick();
+      await waitFor(`${m.kind} pick seq ${seq}`, async () => {
+        const p = (await browserStatus(convA)).body?.annotation?.pick;
+        return p && p.seq === seq ? p : null;
+      }, 10000, 150);
+      await waitFor('the comment card', async () =>
+        p1Eval(convA, `!!document.querySelector('#__nusaAnnotateCard')?.shadowRoot?.querySelector('.nac-ta')`),
+        10000, 200);
+      const typed = await p1Eval(convA, `(() => {
+        const h = document.getElementById('__nusaAnnotateCard');
+        if (!h || !h.shadowRoot) return false;
+        const r = h.shadowRoot;
+        const ta = r.querySelector('.nac-ta');
+        const shot = r.querySelector('.nac-shot input');
+        if (!ta || !shot) return false;
+        ta.value = 'half a sent';
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+        shot.checked = false;
+        shot.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+      })()`);
+      assert.equal(typed, true, 'could not fill the comment card');
+
+      // Park the pointer off the picked element: the real press leaves
+      // :hover on it, and a hover style is page pixels, not chrome —
+      // the baseline has no pointer at all.
+      await p327Mouse('move', 8, 8);
+      await delay(300);
+
+      // The open pane posts its own annotate for the pick on its 1s
+      // status poll and does not retry a 409. Wait for its upload — one
+      // more entry under uploads/ — so the mark guard is provably free
+      // before ours runs; the 409 retry below stays as the margin.
+      await waitFor(`the pane's ${m.kind} mark stored`, async () =>
+        uploadCount() > uploadsBefore, 20000, 250);
+      const armed = await postMark(m.body, m.marker);
+      assert.equal(armed.status, 201, `${m.kind} armed annotate -> ${armed.status}: ${JSON.stringify(armed.body).slice(0, 300)}`);
+      const armedPNG = uploadPNG(armed.body.upload);
+      const armedOut = path.join(dir, `p417-${m.kind}-armed.png`);
+      fs.copyFileSync(armedPNG, armedOut);
+
+      const ae = pixelDiff(baselines[m.kind], armedOut, path.join(dir, `p417-${m.kind}-diff.png`));
+      assert.equal(ae, 0,
+        `${m.kind}: armed PNG differs from baseline by ${ae} px — the card or outline leaked into the capture`);
+
+      const st = await cardState();
+      assert.deepEqual(st, { missing: false, text: 'half a sent', shotChecked: false,
+        activeIsTA: true, cardOpacity: '1', overlayOpacity: '1', veil: 'gone' },
+        `${m.kind}: card state after capture = ${JSON.stringify(st)}`);
+      captureWindow(winId, path.join(dir, `p417-${m.kind}-card-open.png`));
+
+      await finishCard(m.finish);
+      if (m.finish === 'add') {
+        await waitFor('the composer shows the comment', async () =>
+          cdpEvaluate(panePage.webSocketDebuggerUrl,
+            `document.body.innerText.includes('half a sent')`).catch(() => false),
+          10000, 300);
+      }
+      results.push(`${m.kind} AE=0, card kept text/focus/opacity`);
+    }
+
+    const finalOff = await browserAnnotateMode(convA, false);
+    assert.equal(finalOff.status, 200, `final disarm -> ${finalOff.status}`);
+    return `${results.join('; ')} -> ${dir}`;
   });
 
   await check('P327-CAPTURE hover overlay PNGs at 1040x760 and 480x360', async () => {
